@@ -34,6 +34,22 @@ db.exec(`
   DROP TABLE IF EXISTS items;
 `);
 
+const profileColumns = (db.prepare('PRAGMA table_info(profiles)').all() as { name: string }[]).map((c) => c.name);
+if (!profileColumns.includes('default_model')) db.exec('ALTER TABLE profiles ADD COLUMN default_model TEXT');
+if (!profileColumns.includes('known_models')) db.exec('ALTER TABLE profiles ADD COLUMN known_models TEXT');
+
+// Agents registered before known_models existed take the list from their latest conversation
+{
+  const rows = db
+    .prepare('SELECT s.profile_id, s.data FROM sessions s JOIN profiles p ON p.id = s.profile_id WHERE p.known_models IS NULL ORDER BY s.updated_at DESC')
+    .all() as { profile_id: string; data: string }[];
+  const fill = db.prepare('UPDATE profiles SET known_models = ? WHERE id = ? AND known_models IS NULL');
+  for (const r of rows) {
+    const models = (JSON.parse(r.data) as { models?: unknown[] }).models;
+    if (models?.length) fill.run(JSON.stringify(models), r.profile_id);
+  }
+}
+
 // Import from the pre-SQLite agents.json once
 const legacy = join(HUB_DIR, 'agents.json');
 if (existsSync(legacy)) {

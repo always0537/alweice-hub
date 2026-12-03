@@ -18,6 +18,7 @@ export const claude: AgentAdapter = {
   command: 'claude',
   protocol: 'claude-sdk',
   supportsConfigDir: true,
+  autoMode: 'auto',
 
   defaultConfigDir,
   detect: (host) => detectCommand(host, 'claude'),

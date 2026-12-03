@@ -3,10 +3,26 @@ import { adapters, getAdapter } from './agents/index.ts';
 import { UserError } from './errors.ts';
 import { getMachine } from './machines.ts';
 import { db } from './storage.ts';
-import type { AgentProfile, AgentProfileView } from '../src/types.ts';
+import type { AgentProfile, AgentProfileView, Choice } from '../src/types.ts';
 
-type Row = { id: string; machine_id: string; name: string; kind: string; config_dir: string | null };
-const fromRow = (r: Row): AgentProfile => ({ id: r.id, machineId: r.machine_id, name: r.name, kind: r.kind, configDir: r.config_dir });
+type Row = {
+  id: string;
+  machine_id: string;
+  name: string;
+  kind: string;
+  config_dir: string | null;
+  default_model: string | null;
+  known_models: string | null;
+};
+const fromRow = (r: Row): AgentProfile => ({
+  id: r.id,
+  machineId: r.machine_id,
+  name: r.name,
+  kind: r.kind,
+  configDir: r.config_dir,
+  defaultModel: r.default_model,
+  models: r.known_models ? (JSON.parse(r.known_models) as Choice[]) : [],
+});
 
 async function load(): Promise<AgentProfile[]> {
   return (db.prepare('SELECT * FROM profiles ORDER BY created_at').all() as Row[]).map(fromRow);
@@ -74,7 +90,7 @@ export async function addProfile(
   );
   if (dup) throw new UserError(409, 'error.configDirTaken', { name: dup.name });
 
-  const profile: AgentProfile = { id: randomUUID(), machineId, name, kind: adapter.kind, configDir };
+  const profile: AgentProfile = { id: randomUUID(), machineId, name, kind: adapter.kind, configDir, defaultModel: null, models: [] };
   db.prepare('INSERT INTO profiles (id, machine_id, name, kind, config_dir, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
     profile.id,
     machineId,
@@ -92,14 +108,30 @@ function findOn(profiles: AgentProfile[], machineId: string, id: string) {
   return p;
 }
 
-export async function renameProfile(machineId: string, id: string, rawName: unknown): Promise<AgentProfileView> {
-  const name = cleanName(rawName);
+export async function updateProfile(
+  machineId: string,
+  id: string,
+  input: { name?: unknown; defaultModel?: unknown },
+): Promise<AgentProfileView> {
   const profiles = await load();
   const target = findOn(profiles, machineId, id);
-  assertUniqueName(profiles, name, id);
-  target.name = name;
-  db.prepare('UPDATE profiles SET name = ? WHERE id = ?').run(name, id);
+  if (input.name !== undefined) {
+    const name = cleanName(input.name);
+    assertUniqueName(profiles, name, id);
+    target.name = name;
+  }
+  if (input.defaultModel !== undefined) {
+    const model = typeof input.defaultModel === 'string' ? input.defaultModel : null;
+    if (input.defaultModel !== null && !target.models.some((m) => m.id === model)) throw new UserError(400, 'error.unknownModel');
+    target.defaultModel = model;
+  }
+  db.prepare('UPDATE profiles SET name = ?, default_model = ? WHERE id = ?').run(target.name, target.defaultModel, id);
   return toView(target);
+}
+
+/** Kept so Agent settings can offer them as the default model */
+export function rememberModels(id: string, models: Choice[]) {
+  db.prepare('UPDATE profiles SET known_models = ? WHERE id = ?').run(JSON.stringify(models), id);
 }
 
 export async function removeProfile(machineId: string, id: string) {

@@ -11,9 +11,10 @@ const done = computed(() => entries.filter((e) => e.status === 'completed').leng
 </script>
 
 <template>
-  <section class="rounded-lg border border-line bg-surface px-3.5 py-3 text-[13.5px]" :aria-label="t('plan.title')">
+  <section class="rounded-xl border border-line bg-surface px-4 py-3 text-[14px]" :aria-label="t('plan.title')">
     <header class="mb-2 flex items-center gap-2">
-      <h3 class="flex-1 text-[13px] font-semibold text-fg">{{ t('plan.title') }}</h3>
+      <Icon name="list" :size="15" class="text-faint" />
+      <h3 class="flex-1 text-[13.5px] font-medium text-fg">{{ t('plan.title') }}</h3>
       <span class="font-mono text-xs text-muted tabular-nums" :aria-label="t('plan.progress', { done, total: entries.length })">
         {{ done }}/{{ entries.length }}
       </span>

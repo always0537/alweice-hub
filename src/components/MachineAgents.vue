@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { api } from '../api';
-import type { AgentInfo, AgentProfileView, Machine } from '../types';
+import type { AgentInfo, AgentProfileView, Choice, Machine } from '../types';
 import Btn from './Btn.vue';
 import FolderPicker from './FolderPicker.vue';
 import Select from './Select.vue';
@@ -66,10 +66,18 @@ const add = () =>
 const saveRename = () =>
   act(async () => {
     const r = renaming.value!;
-    const p = await api.renameProfile(machine.id, r.id, r.name);
-    profiles.value = profiles.value.map((x) => (x.id === p.id ? p : x));
+    replace(await api.updateProfile(machine.id, r.id, { name: r.name }));
     renaming.value = null;
   });
+
+const setDefaultModel = (id: string, model: string | null) =>
+  act(async () => replace(await api.updateProfile(machine.id, id, { defaultModel: model || null })));
+
+function replace(p: AgentProfileView) {
+  profiles.value = profiles.value.map((x) => (x.id === p.id ? p : x));
+}
+
+const modelOptions = (p: AgentProfileView): Choice[] => [{ id: '', label: t('settings.agentDefaultModel') }, ...p.models];
 
 const remove = (id: string) =>
   act(async () => {
@@ -169,6 +177,20 @@ const label = 'mb-1 block text-xs font-medium text-muted';
               <p class="truncate text-xs text-muted" :data-tip="p.resolvedConfigDir">
                 {{ p.label }} · <span class="font-mono">{{ p.resolvedConfigDir }}</span>
               </p>
+              <div class="mt-2 flex items-center gap-2">
+                <span class="shrink-0 text-xs text-muted">{{ t('settings.defaultModel') }}</span>
+                <div class="w-60 max-w-full">
+                  <Select
+                    size="sm"
+                    :model-value="p.defaultModel ?? ''"
+                    :options="modelOptions(p)"
+                    :label="t('settings.defaultModel')"
+                    :disabled="busy || p.models.length === 0"
+                    @update:model-value="setDefaultModel(p.id, $event)"
+                  />
+                </div>
+                <span v-if="p.models.length === 0" class="min-w-0 text-xs text-faint">{{ t('settings.noModelsYet') }}</span>
+              </div>
             </div>
             <template v-if="removing === p.id">
               <span class="text-[13px] text-muted">{{ t('settings.removeHint') }}</span>

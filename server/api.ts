@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { adapters } from './agents/index.ts';
 import { UserError } from './errors.ts';
 import { getMachine, listMachines } from './machines.ts';
-import { addProfile, listProfiles, removeProfile, renameProfile } from './profiles.ts';
+import { addProfile, listProfiles, removeProfile, updateProfile } from './profiles.ts';
 import {
   answer,
   cancel,
@@ -91,7 +91,7 @@ const routes: Route[] = [
   [
     'PATCH',
     /^\/api\/machines\/([\w-]+)\/profiles\/([\w-]+)$/,
-    async ([id, pid], req) => [200, await renameProfile(id, pid, (await readJson(req)).name)],
+    async ([id, pid], req) => [200, await updateProfile(id, pid, await readJson(req))],
   ],
   [
     'DELETE',

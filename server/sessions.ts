@@ -4,8 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { getAdapter } from './agents/index.ts';
 import type { AgentSession, SessionCallbacks } from './agents/types.ts';
 import { UserError } from './errors.ts';
+import { gitBranch } from './git.ts';
 import { getMachine } from './machines.ts';
-import { getProfile } from './profiles.ts';
+import { getProfile, rememberModels } from './profiles.ts';
 import { db } from './storage.ts';
 import type { AgentProfile, HubEvent, Item, Msg, Pending, PendingAnswer, PendingBody, Session } from '../src/types.ts';
 
@@ -81,6 +82,14 @@ function ensureLoaded() {
   }
 }
 
+async function refreshBranch(l: Live) {
+  const branch = await gitBranch(getMachine(l.session.machineId).host, l.session.cwd).catch(() => null);
+  if (branch === (l.session.branch ?? null)) return;
+  l.session.branch = branch;
+  emitSession(l);
+  saveSession(l);
+}
+
 function touch(l: Live) {
   l.session.updatedAt = Date.now();
   emitSession(l);
@@ -115,7 +124,10 @@ function callbacks(l: Live, owner: () => AgentSession | undefined): SessionCallb
       const s = l.session;
       if (info.agentSessionId) l.agentSessionId = info.agentSessionId;
       if (info.title) s.title = info.title;
-      if (info.models) s.models = info.models;
+      if (info.models) {
+        s.models = info.models;
+        if (info.models.length > 0) rememberModels(s.profileId, info.models);
+      }
       if (info.model !== undefined) s.model = info.model;
       if (info.modes) s.modes = info.modes;
       if (info.mode !== undefined) s.mode = info.mode;
@@ -125,6 +137,7 @@ function callbacks(l: Live, owner: () => AgentSession | undefined): SessionCallb
       if (!alive()) return;
       l.busy = status === 'working';
       refreshStatus(l);
+      if (!l.busy) void refreshBranch(l);
     },
     ask(body: PendingBody, signal) {
       return new Promise<PendingAnswer>((resolve, reject) => {
@@ -180,6 +193,7 @@ function requireAgent(l: Live) {
 
 export async function listSessions(): Promise<Session[]> {
   ensureLoaded();
+  await Promise.all([...lives.values()].map(refreshBranch));
   return [...lives.values()].map((l) => ({ ...l.session })).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
@@ -239,10 +253,11 @@ export async function createSession(input: { profileId?: unknown; cwd?: unknown 
       agentName: profile.name,
       title: null,
       cwd,
+      branch: await gitBranch(host, cwd),
       status: 'idle',
-      model: null,
-      models: [],
-      mode: null,
+      model: profile.defaultModel,
+      models: profile.models,
+      mode: getAdapter(profile.kind).autoMode ?? null,
       modes: [],
       pending: null,
       createdAt: now,
@@ -324,6 +339,7 @@ export async function resume(id: string): Promise<Session> {
   notice(l, { key: 'notice.resumed' });
   startAgent(l, profile, executable, l.agentSessionId);
   touch(l);
+  void refreshBranch(l);
   return { ...l.session };
 }
 

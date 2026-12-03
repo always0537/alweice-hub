@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef } from 'vue';
 import type { Choice } from '../types';
 import Icon from './Icon.vue';
+import type { IconName } from './icons';
 
 // Native <select> lists are drawn by the OS and ignore the theme. The list is a popover so dialogs and
 // scroll containers can't clip it.
@@ -11,7 +12,18 @@ const {
   disabled = false,
   placeholder = '',
   size = 'md',
-} = defineProps<{ options: Choice[]; label: string; disabled?: boolean; placeholder?: string; size?: 'sm' | 'md' }>();
+  variant = 'field',
+  icon,
+} = defineProps<{
+  options: Choice[];
+  label: string;
+  disabled?: boolean;
+  placeholder?: string;
+  size?: 'sm' | 'md';
+  /** chip: borderless, sized to its text, for toolbars */
+  variant?: 'field' | 'chip';
+  icon?: IconName;
+}>();
 const model = defineModel<string | null>({ default: null });
 
 const uid = useId();
@@ -29,8 +41,8 @@ function position() {
   const above = r.top - 8;
   const down = below >= 200 || below >= above;
   place.value = {
-    left: `${Math.min(r.left, window.innerWidth - 8 - Math.max(r.width, 180))}px`,
-    minWidth: `${r.width}px`,
+    left: `${Math.max(8, Math.min(r.left, window.innerWidth - 8 - Math.max(r.width, 220)))}px`,
+    minWidth: `${variant === 'chip' ? Math.max(r.width, 220) : r.width}px`,
     maxHeight: `${Math.min(320, down ? below : above)}px`,
     ...(down ? { top: `${r.bottom + 4}px` } : { bottom: `${window.innerHeight - r.top + 4}px` }),
   };
@@ -93,11 +105,18 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', onScroll);
 });
 
-const btn = computed(() => [
-  'inline-flex w-full min-w-0 items-center gap-2 rounded-lg border border-line bg-surface text-left text-fg transition-colors duration-100 enabled:hover:border-line-strong disabled:cursor-default disabled:opacity-55 focus-visible:border-accent focus-visible:outline-none',
-  size === 'sm' ? 'h-[30px] pr-2 pl-2.5 text-[13px]' : 'h-8 pr-2 pl-2.5 text-[13px]',
-  open.value ? 'border-accent' : '',
-]);
+const btn = computed(() =>
+  variant === 'chip'
+    ? [
+        'inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-[13px] text-muted transition-colors duration-100 enabled:hover:bg-surface-hover enabled:hover:text-fg disabled:cursor-default disabled:opacity-55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+        open.value ? 'bg-surface-hover text-fg' : '',
+      ]
+    : [
+        'inline-flex w-full min-w-0 items-center gap-2 rounded-lg border border-line bg-surface text-left text-fg transition-colors duration-100 enabled:hover:border-line-strong disabled:cursor-default disabled:opacity-55 focus-visible:border-accent focus-visible:outline-none',
+        size === 'sm' ? 'h-[30px] pr-2 pl-2.5 text-[13px]' : 'h-8 pr-2 pl-2.5 text-[13px]',
+        open.value ? 'border-accent' : '',
+      ],
+);
 </script>
 
 <template>
@@ -114,8 +133,14 @@ const btn = computed(() => [
     @click="open ? hide() : show()"
     @keydown="onButtonKey"
   >
-    <span class="min-w-0 flex-1 truncate" :class="current ? '' : 'text-faint'">{{ current?.label ?? placeholder }}</span>
-    <Icon name="chevron" :size="13" class="shrink-0 text-muted transition-transform duration-150 motion-reduce:transition-none" :class="open ? '-rotate-90' : 'rotate-90'" />
+    <Icon v-if="icon" :name="icon" :size="14" class="shrink-0" />
+    <span class="min-w-0 truncate" :class="[variant === 'chip' ? '' : 'flex-1', current || variant === 'chip' ? '' : 'text-faint']">{{ current?.label ?? placeholder }}</span>
+    <Icon
+      name="chevron"
+      :size="variant === 'chip' ? 12 : 13"
+      class="shrink-0 transition-transform duration-150 motion-reduce:transition-none"
+      :class="[open ? '-rotate-90' : 'rotate-90', variant === 'chip' ? '' : 'text-muted']"
+    />
   </button>
   <ul
     :id="`${uid}-list`"

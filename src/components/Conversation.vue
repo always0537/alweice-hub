@@ -2,20 +2,18 @@
 import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { api } from '../api';
-import { choiceDescription, choiceLabel, machineLabel, msgText } from '../i18n';
-import type { Choice, Item, Machine, PendingAnswer, Session } from '../types';
-import { useCopy } from '../useCopy';
+import { choiceDescription, choiceLabel, msgText } from '../i18n';
+import type { Choice, Item, PendingAnswer, Session } from '../types';
 import Btn from './Btn.vue';
 import Composer from './Composer.vue';
 import Icon from './Icon.vue';
 import Markdown from './Markdown.vue';
 import PendingCard from './PendingCard.vue';
 import PlanCard from './PlanCard.vue';
-import Select from './Select.vue';
-import StatusPill from './StatusPill.vue';
+import StatusMark from './StatusMark.vue';
 import ToolCard from './ToolCard.vue';
 
-const props = defineProps<{ session: Session; machine: Machine; items?: Item[]; itemsError?: string }>();
+const props = defineProps<{ session: Session; items?: Item[]; itemsError?: string }>();
 const emit = defineEmits<{ openRail: [] }>();
 const { t } = useI18n();
 
@@ -34,7 +32,6 @@ const modeOptions = computed<Choice[]>(() =>
 
 const scrollerEl = useTemplateRef<HTMLDivElement>('scroller');
 const showJumpBottom = ref(false);
-const { copied: cwdCopied, copy: copyCwd } = useCopy();
 
 async function toBottom(smooth = false) {
   await nextTick();
@@ -42,7 +39,7 @@ async function toBottom(smooth = false) {
 }
 onMounted(() => toBottom());
 watch(
-  () => [props.items?.length, props.items?.at(-1)],
+  () => [props.items?.length, props.items?.at(-1), props.session.status],
   () => !showJumpBottom.value && toBottom(),
 );
 
@@ -72,97 +69,46 @@ const setModel = (model: string | null) => model && act(() => api.update(id, { m
 const setMode = (mode: string | null) => mode && act(() => api.update(id, { mode }));
 const resume = () => act(() => api.resume(id));
 
-const iconBtn = 'inline-grid size-[30px] place-items-center rounded-lg border border-transparent text-muted transition-colors duration-100 hover:bg-sunken hover:text-fg';
+const iconBtn = 'inline-grid size-7 place-items-center rounded-md text-muted transition-colors duration-100 hover:bg-sunken hover:text-fg';
+const errorBox = 'rounded-lg border border-error-border bg-error-tint px-3.5 py-2.5 text-[13.5px] whitespace-pre-wrap text-error';
 </script>
 
 <template>
-  <main class="flex min-h-0 min-w-0 flex-col bg-bg" :style="{ '--host': machine.color }">
-    <header
-      class="flex items-center gap-3.5 border-b border-line bg-surface px-5 py-3 shadow-[inset_0_3px_0_var(--host)] max-md:flex-wrap max-md:gap-x-2.5 max-md:gap-y-2 max-md:px-3 max-md:py-2.5"
-    >
-      <button type="button" :class="[iconBtn, 'md:hidden']" :aria-label="t('nav.openList')" @click="emit('openRail')">
+  <main class="flex min-h-0 min-w-0 flex-col bg-bg">
+    <header class="flex h-11 shrink-0 items-center gap-1.5 border-b border-line px-1.5 md:hidden">
+      <button type="button" :class="iconBtn" :aria-label="t('nav.openList')" @click="emit('openRail')">
         <Icon name="menu" />
       </button>
-      <div class="min-w-0 flex-1">
-        <h1 class="truncate text-base font-semibold text-fg">{{ session.title ?? t('session.untitled') }}</h1>
-        <p class="mt-[3px] flex min-w-0 items-center gap-2 text-[12.5px] text-muted">
-          <span class="host-tag shrink-0 rounded-sm px-[7px] text-xs font-medium" :data-tip="machine.address">{{ machineLabel(machine) }}</span>
-          <span class="shrink-0 rounded-sm bg-sunken px-[7px] text-xs font-medium text-fg-2" :data-tip="t('conversation.openedWith', { agent: session.agentName })">
-            {{ session.agentName }}
-          </span>
-          <button
-            type="button"
-            class="group -ml-1.5 inline-flex min-w-0 items-center gap-[5px] rounded-sm px-1.5 py-px transition-colors duration-100 hover:bg-sunken hover:text-fg"
-            :class="cwdCopied ? 'text-idle' : 'text-muted'"
-            :data-tip="t('conversation.copyPath', { path: session.cwd })"
-            :aria-label="t('conversation.copyPath', { path: session.cwd })"
-            @click="copyCwd(session.cwd)"
-          >
-            <span class="truncate font-mono text-xs">{{ session.cwd }}</span>
-            <Icon
-              :name="cwdCopied ? 'check' : 'copy'"
-              :size="13"
-              class="transition-opacity duration-100 group-hover:opacity-100 group-focus-visible:opacity-100"
-              :class="cwdCopied ? 'opacity-100' : 'opacity-0'"
-            />
-          </button>
-        </p>
-      </div>
-      <div class="flex shrink-0 items-center gap-2 max-md:w-full">
-        <StatusPill :status="session.status" />
-        <div class="w-[190px] max-md:min-w-0 max-md:flex-1">
-          <Select
-            :model-value="session.model"
-            :options="modelOptions"
-            :label="t('conversation.model')"
-            :placeholder="t('conversation.defaultModel')"
-            size="sm"
-            :disabled="!live || modelOptions.length === 0"
-            @update:model-value="setModel"
-          />
-        </div>
-        <div class="w-[150px] max-md:min-w-0 max-md:flex-1">
-          <Select
-            :model-value="session.mode"
-            :options="modeOptions"
-            :label="t('conversation.mode')"
-            :placeholder="t('conversation.mode')"
-            size="sm"
-            :disabled="!live || modeOptions.length === 0"
-            @update:model-value="setMode"
-          />
-        </div>
-      </div>
+      <StatusMark :status="session.status" :data-tip="t(`status.${session.status}`)" />
+      <h1 class="truncate text-[13.5px] font-medium text-fg">{{ session.title ?? t('session.untitled') }}</h1>
     </header>
 
     <div class="relative flex min-h-0 flex-1">
       <div ref="scroller" class="scroll-thin flex-1 overflow-y-auto" @scroll="onScroll">
-        <div class="mx-auto flex max-w-[828px] flex-col gap-4 px-6 pt-[26px] pb-5 max-md:px-3.5 max-md:pt-[18px] max-md:pb-3">
-          <p v-if="itemsError" class="rounded-lg border border-error-border bg-error-tint px-3.5 py-2.5 text-[13px] text-error" role="alert">
-            {{ itemsError }}
-          </p>
+        <div class="mx-auto flex max-w-[780px] flex-col gap-3 px-6 pt-6 pb-4 max-md:px-3.5 max-md:pt-4">
+          <p v-if="itemsError" :class="errorBox" role="alert">{{ itemsError }}</p>
           <p v-if="!items && !itemsError" class="self-center text-[13px] text-faint">{{ t('conversation.loadingHistory', { agent: session.agentName }) }}</p>
           <p v-else-if="items && items.length === 0" class="self-center text-[13px] text-faint">
             {{ live ? t('conversation.ready', { agent: session.agentName }) : t('conversation.empty') }}
           </p>
           <template v-for="it in items" :key="it.id">
-            <div v-if="it.kind === 'user'" class="max-w-[82%] self-end max-md:max-w-[92%]">
+            <div v-if="it.kind === 'user'" class="my-1 max-w-[80%] self-end max-md:max-w-[92%]">
               <!-- No whitespace around the text: pre-wrap would render it -->
-              <p class="rounded-[12px_12px_4px_12px] border border-line bg-surface px-3.5 py-2.5 text-[15px] leading-[1.6] whitespace-pre-wrap text-fg shadow-sm">{{ it.text }}</p>
+              <p class="rounded-xl border border-line bg-surface px-3.5 py-2.5 text-[14px] leading-[1.6] whitespace-pre-wrap text-fg">{{ it.text }}</p>
             </div>
 
-            <div v-else-if="it.kind === 'text'" class="text-[15px] leading-[1.7] text-fg" :class="{ 'is-streaming': it.streaming }">
+            <div v-else-if="it.kind === 'text'" class="text-[14px] leading-[1.7] text-fg" :class="{ 'is-streaming': it.streaming }">
               <Markdown :text="it.text" />
             </div>
 
-            <details v-else-if="it.kind === 'thinking'" class="group text-[13.5px] text-muted">
+            <details v-else-if="it.kind === 'thinking'" class="group text-[14px]">
               <summary
-                class="inline-flex cursor-pointer list-none items-center gap-1.5 rounded-sm py-[3px] pr-2 pl-1 select-none hover:bg-sunken hover:text-fg [&::-webkit-details-marker]:hidden"
+                class="inline-flex min-h-[26px] cursor-pointer list-none items-center gap-1.5 rounded-md text-faint select-none hover:text-fg [&::-webkit-details-marker]:hidden"
               >
-                <Icon name="chevron" :size="14" class="transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none" />
                 <span>{{ t('conversation.thinking') }}</span>
+                <Icon name="chevron" :size="13" class="transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none" />
               </summary>
-              <p class="mt-1.5 ml-2 border-l-2 border-line-strong pl-3 whitespace-pre-wrap text-fg-2">{{ it.text }}</p>
+              <p class="mt-1 border-l-2 border-line pl-3 text-[13.5px] whitespace-pre-wrap text-muted">{{ it.text }}</p>
             </details>
 
             <ToolCard v-else-if="it.kind === 'tool'" :tool="it" />
@@ -170,48 +116,53 @@ const iconBtn = 'inline-grid size-[30px] place-items-center rounded-lg border bo
 
             <p
               v-else
-              :class="
-                it.tone === 'error'
-                  ? 'self-stretch rounded-lg border border-error-border bg-error-tint px-3.5 py-2.5 text-[13.5px] whitespace-pre-wrap text-error'
-                  : 'self-center text-center text-[12.5px] whitespace-pre-wrap text-faint'
-              "
+              :class="it.tone === 'error' ? errorBox : 'self-center text-center text-[12.5px] whitespace-pre-wrap text-faint'"
             >
               {{ msgText(it.msg) }}
             </p>
           </template>
 
-          <p
-            v-if="session.status === 'error' && session.error"
-            class="self-stretch rounded-lg border border-error-border bg-error-tint px-3.5 py-2.5 text-[13.5px] whitespace-pre-wrap text-error"
-          >
-            {{ msgText(session.error) }}
-          </p>
+          <div v-if="session.status === 'working'" class="flex min-h-[26px] items-center gap-2 text-[14px] text-faint" aria-live="polite">
+            <span class="mark mark-working" aria-hidden="true" />
+            <span>{{ t('conversation.working') }}</span>
+          </div>
+
+          <p v-if="session.status === 'error' && session.error" :class="errorBox">{{ msgText(session.error) }}</p>
         </div>
       </div>
 
       <button
         v-if="showJumpBottom"
         type="button"
-        class="absolute right-6 bottom-3.5 z-[5] inline-flex items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3 py-1.5 text-[12.5px] font-medium text-fg shadow-md transition-colors duration-150 hover:border-accent hover:bg-surface-hover max-md:right-3.5 max-md:bottom-2.5"
+        class="absolute bottom-3 left-1/2 z-[5] inline-grid size-8 -translate-x-1/2 place-items-center rounded-full border border-line-strong bg-surface text-fg shadow-md transition-colors duration-150 hover:bg-surface-hover"
+        :aria-label="t('conversation.jumpToBottom')"
+        :data-tip="t('conversation.jumpToBottom')"
         @click="toBottom(true)"
       >
-        <Icon name="arrowDown" :size="14" />
-        <span>{{ t('conversation.jumpToBottom') }}</span>
+        <Icon name="arrowDown" :size="15" />
       </button>
     </div>
 
-    <div class="px-6 pb-5 max-md:px-3 max-md:pb-3 [&>*]:mx-auto [&>*]:max-w-[780px]">
-      <p v-if="error" class="mb-3 rounded-lg border border-error-border bg-error-tint px-3.5 py-2.5 text-[13px] text-error" role="alert">{{ error }}</p>
+    <div class="px-6 pt-1 pb-4 max-md:px-3 max-md:pb-3 [&>*]:mx-auto [&>*]:max-w-[780px]">
+      <p v-if="error" :class="[errorBox, 'mb-2.5']" role="alert">{{ error }}</p>
       <!-- key: a new pending request must not inherit a half-made answer -->
       <PendingCard v-if="session.pending" :key="session.pending.id" :pending="session.pending" :busy="busy" @answer="answer" />
-      <div
-        v-if="!live"
-        class="flex items-center justify-between gap-3 rounded-xl border border-dashed border-line-strong bg-surface px-3.5 py-3 text-muted"
-      >
+      <div v-if="!live" class="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface px-4 py-3 text-[13.5px] text-muted">
         <span>{{ session.status === 'error' ? t('conversation.stoppedByError') : t('conversation.ended') }}</span>
-        <Btn variant="primary" :disabled="busy" @click="resume">{{ t('conversation.resume') }}</Btn>
+        <Btn variant="primary" size="sm" :disabled="busy" @click="resume">{{ t('conversation.resume') }}</Btn>
       </div>
-      <Composer v-else :working="session.status === 'working'" @send="send" @cancel="cancel" />
+      <Composer
+        v-else
+        :working="session.status === 'working'"
+        :modes="modeOptions"
+        :mode="session.mode"
+        :models="modelOptions"
+        :model="session.model"
+        @send="send"
+        @cancel="cancel"
+        @set-mode="setMode"
+        @set-model="setModel"
+      />
     </div>
   </main>
 </template>

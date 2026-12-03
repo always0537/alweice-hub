@@ -62,6 +62,8 @@ export interface AgentAdapter {
   /** Display only: 'acp' or the vendor's SDK */
   protocol: string;
   supportsConfigDir: boolean;
+  /** Permission mode new conversations start in */
+  autoMode?: string;
 
   defaultConfigDir(host: HostOps): string;
   detect(host: HostOps): Promise<{ path: string; version?: string } | null>;

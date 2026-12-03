@@ -31,7 +31,7 @@ const optionVariant = (kind: string) => (kind === 'allow_once' ? 'waiting' : kin
 </script>
 
 <template>
-  <section class="mb-3 rounded-lg border border-l-4 border-waiting-border border-l-waiting bg-waiting-tint px-4 py-3.5" :aria-label="t('status.waiting')">
+  <section class="mb-3 rounded-xl border border-waiting-border bg-waiting-tint px-4 py-3.5 shadow-sm" :aria-label="t('status.waiting')">
     <div class="mb-1.5 inline-flex items-center gap-[7px] text-xs font-semibold text-waiting-ink">
       <StatusMark status="waiting" />
       <span>{{ eyebrow }}</span>

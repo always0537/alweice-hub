@@ -10,7 +10,7 @@ import Tooltip from './components/Tooltip.vue';
 import Sidebar from './components/Sidebar.vue';
 import { useSessions } from './sessions';
 import { useTheme } from './theme';
-import type { AgentProfileView, Machine, Session } from './types';
+import type { AgentProfileView, Machine, NewSessionPreset, Session } from './types';
 
 const theme = useTheme();
 const { t } = useI18n();
@@ -23,6 +23,7 @@ const profiles = ref<AgentProfileView[]>([]);
 const profilesLoading = ref(true);
 const loadError = ref('');
 const dialog = ref<'none' | 'settings' | 'newSession'>('none');
+const newSessionPreset = ref<NewSessionPreset>();
 
 onMounted(async () => {
   try {
@@ -35,7 +36,6 @@ onMounted(async () => {
 });
 
 const session = computed(() => sessions.value.find((s) => s.id === selectedId.value));
-const machine = computed(() => (session.value ? machines.value.find((m) => m.id === session.value!.machineId) : undefined));
 const sessionItems = computed(() => (session.value ? items.value[session.value.id] : undefined));
 
 watch(
@@ -53,8 +53,9 @@ function select(id: string) {
   railOpen.value = false;
 }
 
-function openDialog(which: 'settings' | 'newSession') {
+function openDialog(which: 'settings' | 'newSession', preset?: NewSessionPreset) {
   dialog.value = which;
+  newSessionPreset.value = preset;
   railOpen.value = false;
 }
 
@@ -85,17 +86,16 @@ async function remove(id: string) {
       :class="railOpen ? '' : 'max-md:-translate-x-full'"
       @select="select"
       @remove="remove"
-      @new-session="openDialog('newSession')"
+      @new-session="(preset) => openDialog('newSession', preset)"
       @open-settings="openDialog('settings')"
     />
     <div v-if="railOpen" class="fixed inset-0 z-[25] bg-scrim md:hidden" aria-hidden="true" @click="railOpen = false" />
 
     <!-- key: switching conversations resets the composer and scroll position -->
     <Conversation
-      v-if="session && machine"
+      v-if="session"
       :key="session.id"
       :session="session"
-      :machine="machine"
       :items="sessionItems"
       :items-error="session ? itemErrors[session.id] : undefined"
       @open-rail="railOpen = true"
@@ -115,7 +115,7 @@ async function remove(id: string) {
       <button
         type="button"
         class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent bg-accent px-3 text-[13.5px] font-medium text-accent-ink hover:bg-accent-hover"
-        @click="openDialog('newSession')"
+        @click="openDialog('newSession', machines.length === 1 ? { machineId: machines[0].id } : undefined)"
       >
         <Icon name="plus" />
         {{ t('newSession.title') }}
@@ -128,6 +128,7 @@ async function remove(id: string) {
       :profiles="profiles"
       :machines="machines"
       :loading="profilesLoading"
+      :preset="newSessionPreset"
       @close="dialog = 'none'"
       @created="created"
       @open-settings="dialog = 'settings'"

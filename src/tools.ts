@@ -1,3 +1,4 @@
+import type { IconName } from './components/icons';
 import { i18n } from './i18n';
 
 /** Claude Code tools (no ACP kind): verb key and the input field that names the target */
@@ -18,10 +19,30 @@ const claudeTools: Record<string, [verb: string, targetField: string]> = {
   TaskList: ['todos', ''],
 };
 
+const verbKey = (tool: { name: string; toolKind?: string }) => tool.toolKind ?? claudeTools[tool.name]?.[0];
+
 export function toolVerb(tool: { name: string; toolKind?: string }): string {
   const { t, te } = i18n.global;
-  const key = tool.toolKind ?? claudeTools[tool.name]?.[0];
+  const key = verbKey(tool);
   return key && te(`tool.verb.${key}`) ? t(`tool.verb.${key}`) : tool.name;
+}
+
+const icons: Record<string, IconName> = {
+  read: 'file',
+  edit: 'pencil',
+  write: 'pencil',
+  delete: 'close',
+  move: 'files',
+  search: 'search',
+  execute: 'terminal',
+  fetch: 'globe',
+  webSearch: 'globe',
+  todos: 'list',
+  think: 'info',
+};
+
+export function toolIcon(tool: { name: string; toolKind?: string }): IconName {
+  return icons[verbKey(tool) ?? ''] ?? 'bolt';
 }
 
 export function toolTarget(tool: { name: string; title?: string; input?: Record<string, unknown> }): string {

@@ -17,6 +17,7 @@ export const agy: AgentAdapter = {
   command: 'agy',
   protocol: 'acp',
   supportsConfigDir: false,
+  autoMode: 'auto',
 
   defaultConfigDir,
   detect: (host) => detectCommand(host, 'agy'),

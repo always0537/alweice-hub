@@ -32,8 +32,8 @@ export const api = {
     call<DirListing>('GET', `${m(machineId)}/dirs${path ? `?path=${encodeURIComponent(path)}` : ''}`),
   addProfile: (machineId: string, p: { name: string; kind: string; configDir: string }) =>
     call<AgentProfileView>('POST', `${m(machineId)}/profiles`, p),
-  renameProfile: (machineId: string, id: string, name: string) =>
-    call<AgentProfileView>('PATCH', `${m(machineId)}/profiles/${id}`, { name }),
+  updateProfile: (machineId: string, id: string, patch: { name?: string; defaultModel?: string | null }) =>
+    call<AgentProfileView>('PATCH', `${m(machineId)}/profiles/${id}`, patch),
   removeProfile: (machineId: string, id: string) => call<void>('DELETE', `${m(machineId)}/profiles/${id}`),
 
   sessions: () => call<Session[]>('GET', '/api/sessions'),

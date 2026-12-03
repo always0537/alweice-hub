@@ -53,6 +53,10 @@ export interface AgentProfile {
   kind: AgentKind;
   /** null = the agent's default folder */
   configDir: string | null;
+  /** Model new conversations start with; null = the agent's own default */
+  defaultModel: string | null;
+  /** The model list this agent last reported, for picking defaultModel without starting it */
+  models: Choice[];
 }
 
 /** A registered agent as the API returns it, with display-only fields that are not stored */
@@ -78,6 +82,12 @@ export interface DirListing {
  * Agents that report their own names fill label; options the Hub defines for an agent set key
  * instead, and the browser looks up `${key}.label` / `${key}.description` in the locale files.
  */
+/** Where a new conversation starts when opened from a machine or folder in the sidebar */
+export interface NewSessionPreset {
+  machineId: string;
+  cwd?: string;
+}
+
 export interface Choice {
   id: string;
   label: string;
@@ -94,6 +104,8 @@ export interface Session {
   /** null until the first message (or a title from the agent) */
   title: string | null;
   cwd: string;
+  /** Git branch of cwd; null when it isn't a repository */
+  branch?: string | null;
   status: Status;
   /** Current model; null until the agent reports one */
   model: string | null;
