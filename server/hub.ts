@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { handleApi, isLoopback } from './api.ts';
+import { crossSite, handleApi, isLoopback } from './api.ts';
 import { DEFAULT_HOST, DEFAULT_PORT, STOP_HEADER } from './config.ts';
 import { shutdownSessions } from './sessions.ts';
 
@@ -51,7 +51,7 @@ export function startHub({ host = DEFAULT_HOST, port = DEFAULT_PORT }: HubOption
     // Lets the alweice-hub CLI stop a Hub that no service manager owns (Windows).
     // A web page can't send STOP_HEADER without a CORS preflight, which the Hub never approves.
     if (req.method === 'POST' && req.url === '/api/hub/stop') {
-      res.statusCode = isLoopback(req) && req.headers[STOP_HEADER] === '1' ? 202 : 403;
+      res.statusCode = isLoopback(req) && !crossSite(req) && req.headers[STOP_HEADER] === '1' ? 202 : 403;
       res.end();
       if (res.statusCode === 202) void stop();
       return;

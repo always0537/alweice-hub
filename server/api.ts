@@ -1,4 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { isIP } from 'node:net';
+import { hostname } from 'node:os';
 import { adapters } from './agents/index.ts';
 import { UserError } from './errors.ts';
 import { VERSION } from './version.ts';
@@ -183,12 +185,43 @@ const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 export const isLoopback = (req: IncomingMessage) => LOOPBACK.has(req.socket.remoteAddress ?? '');
 const lanCanWrite = process.env.HUB_ALLOW_LAN === '1';
 
+function hostAllowed(host: string): boolean {
+  let name: string;
+  try {
+    name = new URL(`http://${host}`).hostname.replace(/^\[|\]$/g, '');
+  } catch {
+    return false;
+  }
+  return isIP(name) !== 0 || name === 'localhost' || name.toLowerCase() === hostname().toLowerCase();
+}
+
+/**
+ * Same-origin policy hides responses from other sites but still lets them send simple requests,
+ * and the Hub has no login. Rejects:
+ * - a Host that is a domain name: a site that points its own domain at this machine (DNS rebinding)
+ *   would otherwise be same-origin with the Hub and could read files through it;
+ * - changes sent by a page that isn't the Hub's own. Browsers always send Origin on those;
+ *   the CLI and other programs send none.
+ */
+export function crossSite(req: IncomingMessage): Msg | null {
+  const host = req.headers.host;
+  if (host !== undefined && !hostAllowed(host)) return { key: 'error.badHost' };
+  const origin = req.headers.origin;
+  if ((req.method ?? 'GET') !== 'GET' && origin !== undefined && origin !== `http://${host}`) return { key: 'error.foreignOrigin' };
+  return null;
+}
+
 /** Returns false for anything outside /api so the caller can serve it. */
 export async function handleApi(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
   const url = new URL(req.url ?? '/', 'http://localhost');
   if (!url.pathname.startsWith('/api/')) return false;
   const method = req.method ?? 'GET';
 
+  const refused = crossSite(req);
+  if (refused) {
+    sendError(res, 403, refused);
+    return true;
+  }
   // The API can start agents, which means running commands on this machine
   if (method !== 'GET' && !lanCanWrite && !isLoopback(req)) {
     sendError(res, 403, { key: 'error.lanReadOnly' });

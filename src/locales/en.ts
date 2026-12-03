@@ -260,6 +260,8 @@ export default {
     badJson: 'The request body is not a JSON object.',
     lanReadOnly:
       'Connections from the local network are read-only. To allow changes, restart the Hub on this machine with HUB_ALLOW_LAN=1.',
+    badHost: 'Open the Hub by IP address, localhost, or this machine’s name; other domain names are refused.',
+    foreignOrigin: 'This request came from a page outside the Hub, so it was refused.',
     machineNotFound: 'Machine “{id}” not found. It may not be registered yet.',
     profileNotFound: 'This agent was not found. It may have been removed.',
     unknownModel: "This agent didn't list that model. Pick one from the list.",

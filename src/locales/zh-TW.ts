@@ -263,6 +263,8 @@ const zhTW: Messages<typeof en> = {
     bodyTooLarge: '送來的資料太大。',
     badJson: '送來的資料不是 JSON 物件。',
     lanReadOnly: '從區網連進來只能看，不能操作 agent。要開放就在這台機器用 HUB_ALLOW_LAN=1 重新啟動 Hub。',
+    badHost: '請用 IP、localhost 或這台機器的名稱開啟 Hub，其他網域名稱一律拒絕。',
+    foreignOrigin: '這個請求來自 Hub 以外的網頁，已拒絕。',
     machineNotFound: '找不到機器「{id}」，可能還沒註冊。',
     profileNotFound: '找不到這個 agent，可能已經被移除了。',
     unknownModel: '這個 agent 沒有列出這個模型，請從清單裡選。',

@@ -3,8 +3,8 @@ import { Readable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { handleApi } from './api.ts';
 
-function request(method: string, url: string, remoteAddress: string) {
-  const req = Object.assign(Readable.from([]), { method, url, socket: { remoteAddress }, headers: {} }) as unknown as IncomingMessage;
+function request(method: string, url: string, remoteAddress: string, headers: Record<string, string> = {}) {
+  const req = Object.assign(Readable.from([]), { method, url, socket: { remoteAddress }, headers }) as unknown as IncomingMessage;
   const res = {
     statusCode: 0,
     body: '',
@@ -42,5 +42,33 @@ describe('LAN access', () => {
 
   it('leaves non-API paths to the caller', async () => {
     expect(await request('GET', '/index.html', '192.168.1.20').run()).toBe(false);
+  });
+});
+
+describe('requests from other sites', () => {
+  const refusal = async (method: string, headers: Record<string, string>) => {
+    const r = request(method, '/api/no-such-route', '127.0.0.1', headers);
+    await r.run();
+    return r.res.statusCode === 403 ? JSON.parse(r.res.body).error.key : r.res.statusCode;
+  };
+
+  it('refuses changes sent by another page', async () => {
+    expect(await refusal('POST', { host: '127.0.0.1:7800', origin: 'https://example.com' })).toBe('error.foreignOrigin');
+    expect(await refusal('POST', { host: '127.0.0.1:7800', origin: 'null' })).toBe('error.foreignOrigin');
+    expect(await refusal('DELETE', { host: '127.0.0.1:7800', origin: 'http://localhost:7800' })).toBe('error.foreignOrigin');
+  });
+
+  it("accepts the Hub's own pages and programs that send no Origin", async () => {
+    expect(await refusal('POST', { host: '127.0.0.1:7800', origin: 'http://127.0.0.1:7800' })).toBe(404);
+    expect(await refusal('POST', { host: 'localhost:7801', origin: 'http://localhost:7801' })).toBe(404);
+    expect(await refusal('POST', { host: '[::1]:7800', origin: 'http://[::1]:7800' })).toBe(404);
+    expect(await refusal('POST', { host: '127.0.0.1:7800' })).toBe(404);
+    expect(await refusal('GET', { host: '127.0.0.1:7800', origin: 'https://example.com' })).toBe(404);
+  });
+
+  it('refuses a domain name pointed at this machine, even for reads', async () => {
+    expect(await refusal('GET', { host: 'evil.example:7800' })).toBe('error.badHost');
+    expect(await refusal('POST', { host: 'evil.example:7800', origin: 'http://evil.example:7800' })).toBe('error.badHost');
+    expect(await refusal('GET', { host: '192.168.1.20:7800' })).toBe(404);
   });
 });
