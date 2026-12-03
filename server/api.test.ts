@@ -27,6 +27,12 @@ describe('LAN access', () => {
     }
   });
 
+  it("doesn't let another machine make the Hub connect over SSH", async () => {
+    const r = request('POST', '/api/machines/m-12345678/remote/check', '192.168.1.20');
+    await r.run();
+    expect(r.res.statusCode).toBe(403);
+  });
+
   it('lets another machine read', async () => {
     const r = request('GET', '/api/machines', '192.168.1.20');
     await r.run();

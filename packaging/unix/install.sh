@@ -3,7 +3,7 @@
 set -eu
 
 src=$(cd "$(dirname "$0")" && pwd)
-dest=${ALWEICE_HUB_HOME:-$HOME/.local/share/alweice-hub}
+dest=$HOME/.local/share/alweice-hub
 bindir=$HOME/.local/bin
 
 for a in "$@"; do
@@ -23,10 +23,39 @@ if ! err=$("$src/runtime/bin/node" -v 2>&1); then
   exit 1
 fi
 
+old=$dest/.previous
+moved=
+stopped=
+
+restore() {
+  set +e
+  if [ -n "$moved" ]; then
+    for d in runtime app bin uninstall.sh; do rm -rf "${dest:?}/$d"; done
+    for d in $moved; do mv "$old/$d" "$dest/"; done
+    rm -rf "$old"
+    echo "Put the previous version back." >&2
+  fi
+  if [ -n "$stopped" ]; then "$dest/bin/alweice-hub" start || true; fi
+}
+
 if [ "$src" != "$dest" ]; then
-  if [ -x "$dest/bin/alweice-hub" ]; then "$dest/bin/alweice-hub" stop || true; fi
+  if [ -x "$dest/bin/alweice-hub" ]; then
+    if "$dest/bin/alweice-hub" status --json 2>/dev/null | grep -q '"state":"running"'; then stopped=1; fi
+    if ! "$dest/bin/alweice-hub" stop && "$dest/runtime/bin/node" -v >/dev/null 2>&1; then
+      echo "The running Hub did not stop; nothing was changed." >&2
+      exit 1
+    fi
+  fi
   mkdir -p "$dest"
-  rm -rf "$dest/runtime" "$dest/app" "$dest/bin"
+  rm -rf "$old"
+  mkdir "$old"
+  trap 'restore' EXIT
+  for d in runtime app bin uninstall.sh; do
+    if [ -e "$dest/$d" ]; then
+      mv "$dest/$d" "$old/"
+      moved="$moved $d"
+    fi
+  done
   cp -R "$src/runtime" "$src/app" "$src/bin" "$src/uninstall.sh" "$dest/"
 fi
 chmod +x "$dest/runtime/bin/node" "$dest/bin/alweice-hub" "$dest/uninstall.sh"
@@ -34,6 +63,8 @@ chmod +x "$dest/runtime/bin/node" "$dest/bin/alweice-hub" "$dest/uninstall.sh"
 mkdir -p "$bindir"
 ln -sf "$dest/bin/alweice-hub" "$bindir/alweice-hub"
 "$dest/bin/alweice-hub" install
+trap - EXIT
+rm -rf "$old"
 
 case ":$PATH:" in
   *":$bindir:"*) ;;

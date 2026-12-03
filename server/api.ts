@@ -5,7 +5,8 @@ import { adapters } from './agents/index.ts';
 import { UserError } from './errors.ts';
 import { VERSION } from './version.ts';
 import { listFolder, readFileView, readImage } from './files.ts';
-import { getMachine, listMachines } from './machines.ts';
+import { addMachine, getMachine, getRemote, listMachines, removeMachine } from './machines.ts';
+import { installRemote, remoteStatus, startRemote } from './remote/deploy.ts';
 import { addProfile, listProfiles, removeProfile, updateProfile } from './profiles.ts';
 import {
   answer,
@@ -106,6 +107,11 @@ type Route = [method: string, pattern: RegExp, handler: (m: string[], req: Incom
 const routes: Route[] = [
   ['GET', /^\/api\/hub$/, async () => [200, { version: VERSION, pid: process.pid, platform: process.platform, arch: process.arch }]],
   ['GET', /^\/api\/machines$/, async () => [200, listMachines()]],
+  ['POST', /^\/api\/machines$/, async (_m, req) => [201, await addMachine(await readJson(req))]],
+  ['DELETE', /^\/api\/machines\/([\w-]+)$/, async ([id]) => (removeMachine(id), [204])],
+  ['POST', /^\/api\/machines\/([\w-]+)\/remote\/check$/, async ([id]) => [200, await remoteStatus(getRemote(id).ssh)]],
+  ['POST', /^\/api\/machines\/([\w-]+)\/remote\/install$/, async ([id]) => [200, await installRemote(getRemote(id).ssh)]],
+  ['POST', /^\/api\/machines\/([\w-]+)\/remote\/start$/, async ([id]) => [200, await startRemote(getRemote(id).ssh)]],
   [
     'GET',
     /^\/api\/profiles$/,

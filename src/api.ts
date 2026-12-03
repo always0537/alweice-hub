@@ -1,5 +1,5 @@
 import { i18n, msgText } from './i18n';
-import type { AgentInfo, AgentProfileView, DirListing, ExistingSession, FileEntry, FileView, Item, Machine, Msg, PendingAnswer, Session } from './types';
+import type { AgentInfo, AgentProfileView, DirListing, ExistingSession, FileEntry, FileView, Item, Machine, MachineOs, Msg, PendingAnswer, RemoteStatus, Session } from './types';
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   let res: Response;
@@ -26,6 +26,11 @@ const s = (sessionId: string) => `/api/sessions/${encodeURIComponent(sessionId)}
 
 export const api = {
   machines: () => call<Machine[]>('GET', '/api/machines'),
+  addMachine: (input: { target: string; port: string; name: string; os: MachineOs | null }) => call<Machine>('POST', '/api/machines', input),
+  removeMachine: (machineId: string) => call<void>('DELETE', m(machineId)),
+  remoteStatus: (machineId: string) => call<RemoteStatus>('POST', `${m(machineId)}/remote/check`),
+  installRemote: (machineId: string) => call<RemoteStatus>('POST', `${m(machineId)}/remote/install`),
+  startRemote: (machineId: string) => call<RemoteStatus>('POST', `${m(machineId)}/remote/start`),
   allProfiles: () => call<AgentProfileView[]>('GET', '/api/profiles'),
   agents: (machineId: string) => call<AgentInfo[]>('GET', `${m(machineId)}/agents`),
   dirs: (machineId: string, path?: string) =>

@@ -21,6 +21,7 @@ const railOpen = ref(false);
 const { width: railWidth, collapsed: railCollapsed } = useSidebarLayout();
 
 const machines = ref<Machine[]>([]);
+const usable = computed(() => machines.value.filter((m) => !m.ssh));
 const profiles = ref<AgentProfileView[]>([]);
 const profilesLoading = ref(true);
 const loadError = ref('');
@@ -92,7 +93,7 @@ async function remove(id: string) {
     <Sidebar
       v-model:theme="theme"
       v-model:width="railWidth"
-      :machines="machines"
+      :machines="usable"
       :sessions="sessions"
       :selected-id="session?.id ?? ''"
       :agent-count="profiles.length"
@@ -121,7 +122,7 @@ async function remove(id: string) {
       :session="session"
       :items="sessionItems"
       :items-error="session ? itemErrors[session.id] : undefined"
-      :machines="machines"
+      :machines="usable"
       @open-rail="railOpen = true"
     >
       <main class="flex flex-1 flex-col items-center justify-center p-6 text-center">
@@ -138,7 +139,7 @@ async function remove(id: string) {
         <button
           type="button"
           class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent bg-accent px-3 text-[13.5px] font-medium text-accent-ink hover:bg-accent-hover"
-          @click="openDialog('newSession', machines.length === 1 ? { machineId: machines[0].id } : undefined)"
+          @click="openDialog('newSession', usable.length === 1 ? { machineId: usable[0].id } : undefined)"
         >
           <Icon name="plus" />
           {{ t('newSession.title') }}
@@ -146,11 +147,11 @@ async function remove(id: string) {
       </main>
     </Workspace>
 
-    <AgentSettings v-if="dialog === 'settings'" v-model:profiles="profiles" :machines="machines" @close="dialog = 'none'" />
+    <AgentSettings v-if="dialog === 'settings'" v-model:profiles="profiles" v-model:machines="machines" @close="dialog = 'none'" />
     <NewSessionDialog
       v-if="dialog === 'newSession'"
       :profiles="profiles"
-      :machines="machines"
+      :machines="usable"
       :loading="profilesLoading"
       :preset="newSessionPreset"
       @close="dialog = 'none'"

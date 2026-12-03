@@ -27,6 +27,30 @@ export interface Machine {
   local?: boolean;
   /** Identifying color, used for the sidebar group and the conversation header */
   color: string;
+  /** Reached over SSH: user@host or a ~/.ssh/config alias; port null leaves it to ssh_config */
+  ssh?: { target: string; port: number | null; os: MachineOs };
+}
+
+/** Chosen when the machine is added and checked against what it reports */
+export type MachineOs = 'linux' | 'darwin' | 'windows';
+
+/** What the Hub found on a machine reached over SSH */
+export interface RemoteStatus {
+  /** uname -s / uname -m, or Windows and PROCESSOR_ARCHITECTURE */
+  os: string;
+  arch: string;
+  /** The package that fits it; null when there is none */
+  target: string | null;
+  installed: boolean;
+  /** Its Hub version; null when it can't run (e.g. a missing system library) */
+  version: string | null;
+  running: boolean;
+  autostart: boolean | null;
+  linger: boolean | null;
+  /** This Hub's version, which an install or update puts there */
+  currentVersion: string;
+  /** The release page and package of this Hub's version for that machine, for installing by hand; null when no package fits */
+  release: { page: string; file: string } | null;
 }
 
 /** What a scan found for one agent kind on one machine */

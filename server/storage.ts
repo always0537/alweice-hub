@@ -21,6 +21,16 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS machines (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    target     TEXT NOT NULL,
+    port       INTEGER,
+    os         TEXT NOT NULL DEFAULT 'linux',
+    color      TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS sessions (
     id         TEXT PRIMARY KEY,
     profile_id TEXT NOT NULL,
@@ -36,6 +46,8 @@ db.exec(`
 const profileColumns = (db.prepare('PRAGMA table_info(profiles)').all() as { name: string }[]).map((c) => c.name);
 if (!profileColumns.includes('default_model')) db.exec('ALTER TABLE profiles ADD COLUMN default_model TEXT');
 if (!profileColumns.includes('known_models')) db.exec('ALTER TABLE profiles ADD COLUMN known_models TEXT');
+const machineColumns = (db.prepare('PRAGMA table_info(machines)').all() as { name: string }[]).map((c) => c.name);
+if (!machineColumns.includes('os')) db.exec("ALTER TABLE machines ADD COLUMN os TEXT NOT NULL DEFAULT 'linux'");
 
 // Agents registered before known_models existed take the list from their latest conversation
 {

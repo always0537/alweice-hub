@@ -1,5 +1,5 @@
 // Builds the Hub package for each platform: node scripts/package.ts [target...] [--skip-build]
-// Output: release/alweice-hub-<version>-<target>.(zip|tar.gz)
+// Output: release/alweice-hub-<version>-<target>.(zip|tar.gz) and release/SHA256SUMS
 import { execFileSync, execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -133,6 +133,17 @@ async function main(argv: string[]) {
     writeFileSync(join(RELEASE, name), TARGETS[target].ext === 'zip' ? zip(list) : tarGz(list));
     console.log(`${name}: ${(statSync(join(RELEASE, name)).size / 1048576).toFixed(1)} MB`);
   }
+  writeFileSync(join(RELEASE, 'SHA256SUMS'), checksums(RELEASE, version));
+}
+
+/** sha256sum's format, for this version's package of each known target found in the folder; machines check their download against it */
+export function checksums(dir: string, version: string): string {
+  const names = new Set(Object.entries(TARGETS).map(([target, t]) => `alweice-hub-${version}-${target}.${t.ext}`));
+  return readdirSync(dir)
+    .filter((f) => names.has(f))
+    .sort()
+    .map((f) => `${createHash('sha256').update(readFileSync(join(dir, f))).digest('hex')}  ${f}\n`)
+    .join('');
 }
 
 if (import.meta.main) {

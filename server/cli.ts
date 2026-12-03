@@ -62,6 +62,16 @@ async function waitFor(port: number, state: Probe['state'], ms = 15000): Promise
   }
 }
 
+/** PowerShell that runs argv through Win32_Process.Create with its output appended to log, and fails when WMI refuses */
+export function wmiCreate(argv: string[], log: string): string {
+  const line = `cmd.exe /d /c "${argv.map((a) => `"${a}"`).join(' ')} >> "${log}" 2>&1"`;
+  const cmd = line.replace(/'/g, "''");
+  return [
+    `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${cmd}' }`,
+    `if ($r.ReturnValue -ne 0) { [Console]::Error.WriteLine('Win32_Process.Create returned ' + $r.ReturnValue); exit 1 }`,
+  ].join('\n');
+}
+
 const CLI = fileURLToPath(import.meta.url);
 const url = (port: number) => `http://${DEFAULT_HOST}:${port}`;
 
@@ -82,7 +92,12 @@ export async function main(argv: string[]): Promise<number> {
     if (now.state === 'foreign') return console.error(`Port ${port} is used by another program.`), 1;
     const byManager = (await managed()) ? manager.start() : null;
     if (byManager) await byManager;
-    else {
+    else if (process.platform === 'win32' && process.env.SSH_CONNECTION) {
+      // Windows' sshd ends everything a session started when it closes; WMI starts it outside the session
+      mkdirSync(dirname(LOG_FILE), { recursive: true });
+      const r = await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', wmiCreate([launch.node, CLI, 'run', ...launch.args], LOG_FILE)]);
+      if (r.code !== 0) return console.error(`Could not start the Hub outside the SSH session: ${(r.stderr || r.stdout).trim()}`), 1;
+    } else {
       mkdirSync(dirname(LOG_FILE), { recursive: true });
       const log = openSync(LOG_FILE, 'a');
       spawn(launch.node, [CLI, 'run', ...launch.args], { detached: true, windowsHide: true, stdio: ['ignore', log, log] }).unref();
@@ -135,6 +150,7 @@ export async function main(argv: string[]): Promise<number> {
       const { startHub } = await import('./hub.ts');
       await startHub({ port });
       console.log(`Alweice Agent Hub ${VERSION}: ${url(port)}`);
+      console.log(`PATH: ${process.env.PATH ?? ''}`);
       return -1;
     }
     case 'start':
