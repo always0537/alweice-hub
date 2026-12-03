@@ -3,11 +3,11 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { api } from './api';
 import AgentSettings from './components/AgentSettings.vue';
-import Conversation from './components/Conversation.vue';
 import Icon from './components/Icon.vue';
 import NewSessionDialog from './components/NewSessionDialog.vue';
 import Tooltip from './components/Tooltip.vue';
 import Sidebar from './components/Sidebar.vue';
+import Workspace from './components/Workspace.vue';
 import { useSessions } from './sessions';
 import { useSidebarLayout } from './useSidebarLayout';
 import { useTheme } from './theme';
@@ -117,36 +117,34 @@ async function remove(id: string) {
       <Icon name="sidebar" />
     </button>
 
-    <!-- key: switching conversations resets the composer and scroll position -->
-    <Conversation
-      v-if="session"
-      :key="session.id"
+    <Workspace
       :session="session"
       :items="sessionItems"
       :items-error="session ? itemErrors[session.id] : undefined"
+      :machines="machines"
       @open-rail="railOpen = true"
-    />
-
-    <main v-else class="relative flex flex-col items-center justify-center p-6 text-center">
-      <button
-        type="button"
-        class="absolute top-3 left-3 inline-grid size-[30px] place-items-center rounded-lg text-muted hover:bg-sunken hover:text-fg md:hidden"
-        :aria-label="t('nav.openList')"
-        @click="railOpen = true"
-      >
-        <Icon name="menu" />
-      </button>
-      <p class="mb-1.5 text-base font-semibold">{{ t('app.emptyTitle') }}</p>
-      <p class="mb-4 text-[13.5px] text-muted">{{ t('app.emptyHint') }}</p>
-      <button
-        type="button"
-        class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent bg-accent px-3 text-[13.5px] font-medium text-accent-ink hover:bg-accent-hover"
-        @click="openDialog('newSession', machines.length === 1 ? { machineId: machines[0].id } : undefined)"
-      >
-        <Icon name="plus" />
-        {{ t('newSession.title') }}
-      </button>
-    </main>
+    >
+      <main class="flex flex-1 flex-col items-center justify-center p-6 text-center">
+        <button
+          type="button"
+          class="absolute top-3 left-3 inline-grid size-[30px] place-items-center rounded-lg text-muted hover:bg-sunken hover:text-fg md:hidden"
+          :aria-label="t('nav.openList')"
+          @click="railOpen = true"
+        >
+          <Icon name="menu" />
+        </button>
+        <p class="mb-1.5 text-base font-semibold">{{ t('app.emptyTitle') }}</p>
+        <p class="mb-4 text-[13.5px] text-muted">{{ t('app.emptyHint') }}</p>
+        <button
+          type="button"
+          class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent bg-accent px-3 text-[13.5px] font-medium text-accent-ink hover:bg-accent-hover"
+          @click="openDialog('newSession', machines.length === 1 ? { machineId: machines[0].id } : undefined)"
+        >
+          <Icon name="plus" />
+          {{ t('newSession.title') }}
+        </button>
+      </main>
+    </Workspace>
 
     <AgentSettings v-if="dialog === 'settings'" v-model:profiles="profiles" :machines="machines" @close="dialog = 'none'" />
     <NewSessionDialog

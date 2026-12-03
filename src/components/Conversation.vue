@@ -13,8 +13,9 @@ import PlanCard from './PlanCard.vue';
 import StatusMark from './StatusMark.vue';
 import ToolCard from './ToolCard.vue';
 
-const props = defineProps<{ session: Session; items?: Item[]; itemsError?: string }>();
-const emit = defineEmits<{ openRail: [] }>();
+// tabbed: the workspace shows a tab strip above, which replaces the narrow-screen header
+const props = defineProps<{ session: Session; items?: Item[]; itemsError?: string; tabbed?: boolean }>();
+const emit = defineEmits<{ openRail: []; openFiles: [] }>();
 const { t } = useI18n();
 
 const live = computed(() => props.session.status !== 'ended' && props.session.status !== 'error');
@@ -84,12 +85,15 @@ const errorBox = 'rounded-lg border border-error-border bg-error-tint px-3.5 py-
 
 <template>
   <main class="flex min-h-0 min-w-0 flex-col bg-bg">
-    <header class="flex h-11 shrink-0 items-center gap-1.5 border-b border-line px-1.5 md:hidden">
+    <header v-if="!tabbed" class="flex h-11 shrink-0 items-center gap-1.5 border-b border-line px-1.5 md:hidden">
       <button type="button" :class="iconBtn" :aria-label="t('nav.openList')" @click="emit('openRail')">
         <Icon name="menu" />
       </button>
       <StatusMark :status="session.status" :data-tip="t(`status.${session.status}`)" />
-      <h1 class="truncate text-[13.5px] font-medium text-fg">{{ sessionTitle(session) }}</h1>
+      <h1 class="min-w-0 flex-1 truncate text-[13.5px] font-medium text-fg">{{ sessionTitle(session) }}</h1>
+      <button type="button" :class="iconBtn" :aria-label="t('files.show')" @click="emit('openFiles')">
+        <Icon name="files" />
+      </button>
     </header>
 
     <div class="relative flex min-h-0 flex-1">

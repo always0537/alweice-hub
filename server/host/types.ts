@@ -9,6 +9,15 @@ export interface HostProcess {
   kill(): void;
 }
 
+export interface DirEntry {
+  name: string;
+  dir: boolean;
+  /** Bytes; 0 for folders */
+  size: number;
+  /** Last modified, ms since epoch */
+  mtime: number;
+}
+
 export interface HostOps {
   platform: 'win32' | 'linux' | 'darwin' | string;
   homeDir: string;
@@ -24,6 +33,12 @@ export interface HostOps {
   readText(path: string): Promise<string | undefined>;
   /** Subfolder names, hidden ones included, sorted */
   listDirs(path: string): Promise<string[]>;
+  /** Files and folders in path, unsorted; links are followed (a broken link is left out) */
+  listEntries(path: string): Promise<DirEntry[]>;
+  /** At most maxBytes from the start of the file, and its full size; undefined when it can't be read */
+  readBytes(path: string, maxBytes: number): Promise<{ data: Uint8Array; size: number } | undefined>;
+  /** undefined when path doesn't exist */
+  stat(path: string): Promise<DirEntry | undefined>;
   /** Drives on Windows, / elsewhere */
   roots(): Promise<string[]>;
   /** Expands ~ and makes the path absolute */

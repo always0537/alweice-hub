@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { adapters } from './agents/index.ts';
 import { UserError } from './errors.ts';
+import { listFolder, readFileView, readImage } from './files.ts';
 import { getMachine, listMachines } from './machines.ts';
 import { addProfile, listProfiles, removeProfile, updateProfile } from './profiles.ts';
 import {
@@ -22,9 +23,24 @@ import type { AgentInfo, DirListing, Msg } from '../src/types.ts';
 
 const MAX_BODY = 64 * 1024;
 
+/** A response that is not JSON */
+class Raw {
+  data: Uint8Array;
+  headers: Record<string, string>;
+  constructor(data: Uint8Array, headers: Record<string, string>) {
+    this.data = data;
+    this.headers = headers;
+  }
+}
+
 function send(res: ServerResponse, status: number, body?: unknown) {
   res.statusCode = status;
   if (body === undefined) return res.end();
+  if (body instanceof Raw) {
+    for (const [k, v] of Object.entries(body.headers)) res.setHeader(k, v);
+    res.setHeader('Content-Length', body.data.length);
+    return res.end(body.data);
+  }
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.end(JSON.stringify(body));
 }
@@ -130,6 +146,23 @@ const routes: Route[] = [
   ['POST', /^\/api\/sessions\/([\w-]+)\/answer$/, async ([id], req) => (answer(id, await readJson(req)), [204])],
   ['POST', /^\/api\/sessions\/([\w-]+)\/cancel$/, async ([id]) => (await cancel(id), [204])],
   ['POST', /^\/api\/sessions\/([\w-]+)\/resume$/, async ([id]) => [200, await resume(id)]],
+  ['GET', /^\/api\/machines\/([\w-]+)\/files$/, async ([id], _req, url) => [200, await listFolder(getMachine(id).host, url.searchParams.get('path'))]],
+  ['GET', /^\/api\/machines\/([\w-]+)\/file$/, async ([id], _req, url) => [200, await readFileView(getMachine(id).host, url.searchParams.get('path'))]],
+  [
+    'GET',
+    /^\/api\/machines\/([\w-]+)\/raw$/,
+    async ([id], _req, url) => {
+      const { data, mime } = await readImage(getMachine(id).host, url.searchParams.get('path'));
+      // SVG can carry script: never let it run, even when the URL is opened directly
+      const headers = {
+        'Content-Type': mime,
+        'Cache-Control': 'no-cache',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+      };
+      return [200, new Raw(data, headers)];
+    },
+  ],
 ];
 
 function openEvents(req: IncomingMessage, res: ServerResponse) {

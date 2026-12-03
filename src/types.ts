@@ -201,10 +201,23 @@ export type HubEvent =
   | { type: 'items'; sessionId: string; items: Item[] }
   | { type: 'removed'; sessionId: string };
 
-export interface FileNode {
+/** One entry of a folder under a conversation's working folder; path is relative to it, with / */
+export interface FileEntry {
   name: string;
-  type: 'dir' | 'file';
-  children?: FileNode[];
-  content?: string;
-  size?: string;
+  path: string;
+  dir: boolean;
+  size: number;
+  mtime: number;
 }
+
+interface FileBase {
+  path: string;
+  size: number;
+  mtime: number;
+}
+
+export type FileView =
+  | (FileBase & { kind: 'text'; text: string; /** Only the first TEXT_MAX bytes were read */ truncated: boolean })
+  | (FileBase & { kind: 'image'; mime: string })
+  | (FileBase & { kind: 'binary' })
+  | (FileBase & { kind: 'tooLarge'; limit: number });

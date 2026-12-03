@@ -1,5 +1,5 @@
 import { i18n, msgText } from './i18n';
-import type { AgentInfo, AgentProfileView, DirListing, ExistingSession, Item, Machine, Msg, PendingAnswer, Session } from './types';
+import type { AgentInfo, AgentProfileView, DirListing, ExistingSession, FileEntry, FileView, Item, Machine, Msg, PendingAnswer, Session } from './types';
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   let res: Response;
@@ -48,4 +48,9 @@ export const api = {
   update: (id: string, patch: { model?: string; mode?: string; name?: string | null }) => call<Session>('PATCH', s(id), patch),
   resume: (id: string) => call<Session>('POST', `${s(id)}/resume`),
   removeSession: (id: string) => call<void>('DELETE', s(id)),
+
+  files: (machineId: string, path: string) => call<FileEntry[]>('GET', `${m(machineId)}/files?path=${encodeURIComponent(path)}`),
+  file: (machineId: string, path: string) => call<FileView>('GET', `${m(machineId)}/file?path=${encodeURIComponent(path)}`),
+  /** For <img src>; v changes the URL when the file changes */
+  rawUrl: (machineId: string, path: string, v?: number) => `${m(machineId)}/raw?path=${encodeURIComponent(path)}${v ? `&v=${v}` : ''}`,
 };

@@ -1,8 +1,8 @@
 import { execFile, spawn } from 'node:child_process';
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { open, readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, extname, join, parse, resolve } from 'node:path';
-import type { HostOps, HostProcess } from './types.ts';
+import { basename, dirname, extname, join, parse, resolve } from 'node:path';
+import type { DirEntry, HostOps, HostProcess } from './types.ts';
 
 const isWin = process.platform === 'win32';
 
@@ -55,6 +55,12 @@ async function statOf(p: string) {
   }
 }
 
+async function entryOf(p: string, name: string): Promise<DirEntry | undefined> {
+  const s = await statOf(p);
+  if (!s) return undefined;
+  return { name, dir: s.isDirectory(), size: s.isDirectory() ? 0 : s.size, mtime: s.mtimeMs };
+}
+
 const normalize = (p: string) => {
   const r = resolve(p);
   const trimmed = r === parse(r).root ? r : r.replace(/[\\/]+$/, '');
@@ -94,6 +100,34 @@ export const localHost: HostOps = {
       .map((e) => e.name)
       .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
   },
+
+  async listEntries(p) {
+    const names = await readdir(p);
+    const entries = await Promise.all(names.map((name) => entryOf(join(p, name), name)));
+    return entries.filter((e): e is DirEntry => e !== undefined);
+  },
+
+  async readBytes(p, maxBytes) {
+    let file;
+    try {
+      file = await open(p, 'r');
+      const { size } = await file.stat();
+      const data = new Uint8Array(Math.min(size, maxBytes));
+      let read = 0;
+      while (read < data.length) {
+        const { bytesRead } = await file.read(data, read, data.length - read, read);
+        if (bytesRead === 0) break;
+        read += bytesRead;
+      }
+      return { data: data.subarray(0, read), size };
+    } catch {
+      return undefined;
+    } finally {
+      await file?.close();
+    }
+  },
+
+  stat: (p) => entryOf(p, basename(p)),
 
   async roots() {
     if (!isWin) return ['/'];
