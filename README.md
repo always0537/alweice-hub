@@ -56,7 +56,7 @@ On Linux the bundled Node.js needs `libatomic1`, and a user service stops when y
 
 ## Desktop app
 
-An optional window with a tray icon around the same Hub. It starts the Hub if it isn't running and shows `http://127.0.0.1:7800`; closing the window keeps the Hub running, and the tray menu can quit the app alone or stop the Hub too. It looks for the Hub where the package installs it (`%LOCALAPPDATA%ProgramsAlweiceHub` on Windows, `~/.local/share/alweice-hub` elsewhere); `npm run desktop` uses this repo instead.
+An optional window with a tray icon around the same Hub. It starts the Hub if it isn't running and shows `http://127.0.0.1:7800`; closing the window keeps the Hub running, and the tray menu can quit the app alone or stop the Hub too. It looks for the Hub where the package installs it (`%LOCALAPPDATA%\Programs\AlweiceHub` on Windows, `~/.local/share/alweice-hub` elsewhere); `npm run desktop` uses this repo instead.
 
 ```bash
 npm run build && npm run desktop   # needs dist/ for the UI

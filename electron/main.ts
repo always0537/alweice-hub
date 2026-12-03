@@ -62,13 +62,15 @@ async function showWindow() {
 
 async function quit(stopHub: boolean) {
   if (stopHub) await cli(core(), 'stop');
-  quitting = true;
   app.quit();
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => void showWindow());
+  app.on('before-quit', () => {
+    quitting = true;
+  });
   app.on('window-all-closed', () => {});
   app.on('activate', () => void showWindow());
   app.whenReady().then(() => {
