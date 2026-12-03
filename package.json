@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "description": "One browser window for coding-agent conversations across your machines",
+  "license": "MIT",
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",

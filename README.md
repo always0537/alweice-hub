@@ -39,3 +39,7 @@ Each agent is one module in `server/agents/` implementing `AgentAdapter` (`serve
 ## Translations
 
 UI text lives in `src/locales/`. Add a key to every locale file; the server sends message keys, never display text.
+
+## License
+
+[MIT](LICENSE)
