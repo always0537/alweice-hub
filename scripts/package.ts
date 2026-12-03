@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { tarGz, zip, type Entry } from './archive.ts';
 
 /** The Node version bundled into every package */
-export const NODE_VERSION = '25.9.0';
+export const NODE_VERSION = '26.14.0';
 
 export const TARGETS = {
   'win-x64': { node: 'win-x64', ext: 'zip' },
