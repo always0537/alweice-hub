@@ -64,6 +64,7 @@ export default {
     ended: 'This conversation has ended.',
     stoppedByError: 'This conversation stopped because of an error.',
     resume: 'Resume conversation',
+    resuming: 'Resuming… reading the conversation and starting {agent}',
   },
   composer: {
     label: 'Message',

@@ -5,6 +5,7 @@ import { locales, machineLabel } from '../i18n';
 import { ago } from '../sessions';
 import type { Theme } from '../theme';
 import type { Machine, NewSessionPreset, Session } from '../types';
+import AgentLogo from './AgentLogo.vue';
 import Btn from './Btn.vue';
 import Icon from './Icon.vue';
 import StatusMark from './StatusMark.vue';
@@ -39,6 +40,8 @@ const visibleSessions = computed(() =>
   }),
 );
 
+const folderKey = (machineId: string, cwd: string) => `${machineId}
+${cwd}`;
 const basename = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 
 /** Machine → working folder → conversations, by creation time so busy ones don't jump around */
@@ -175,9 +178,24 @@ const footBtn = 'inline-grid size-8 place-items-center rounded-md text-rail-mute
         <template v-if="!collapsed[g.machine.id]">
           <p v-if="g.folders.length === 0" class="px-3 py-2 text-[12.5px] text-rail-faint">{{ t('sidebar.noSessions') }}</p>
           <div v-for="f in g.folders" :key="f.cwd" class="mt-1.5">
-            <div class="group/folder flex h-7 items-center gap-2 pr-1 pl-2.5 text-[13px] font-medium text-rail-fg">
-              <Icon name="folder" :size="14" class="shrink-0 text-rail-faint" />
-              <span class="min-w-0 flex-1 truncate" :data-tip="f.cwd">{{ f.name }}</span>
+            <div class="group/folder flex h-7 items-center pr-1 text-[13px] font-medium text-rail-fg">
+              <button
+                type="button"
+                class="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pl-1 text-left hover:bg-rail-raise"
+                :aria-expanded="!collapsed[folderKey(g.machine.id, f.cwd)]"
+                :data-tip="f.cwd"
+                @click="collapsed[folderKey(g.machine.id, f.cwd)] = !collapsed[folderKey(g.machine.id, f.cwd)]"
+              >
+                <Icon
+                  name="chevron"
+                  :size="11"
+                  class="shrink-0 text-rail-faint transition-transform duration-150 motion-reduce:transition-none"
+                  :class="collapsed[folderKey(g.machine.id, f.cwd)] ? '' : 'rotate-90'"
+                />
+                <Icon name="folder" :size="14" class="shrink-0 text-rail-faint" />
+                <span class="min-w-0 truncate">{{ f.name }}</span>
+                <span v-if="collapsed[folderKey(g.machine.id, f.cwd)]" class="shrink-0 font-mono text-[11px] font-normal text-rail-faint">{{ f.list.length }}</span>
+              </button>
               <button
                 type="button"
                 class="grid size-6 shrink-0 place-items-center rounded-md text-rail-muted opacity-0 group-hover/folder:opacity-100 hover:bg-rail-raise hover:text-rail-fg focus-visible:opacity-100 max-md:opacity-100"
@@ -188,7 +206,7 @@ const footBtn = 'inline-grid size-8 place-items-center rounded-md text-rail-mute
                 <Icon name="plus" :size="14" />
               </button>
             </div>
-            <ul class="flex flex-col gap-1.5 pt-0.5 pl-[22px]">
+            <ul v-if="!collapsed[folderKey(g.machine.id, f.cwd)]" class="flex flex-col gap-1.5 pt-0.5 pl-[22px]">
               <li v-for="s in f.list" :key="s.id" class="group relative">
                 <button
                   type="button"
@@ -204,7 +222,7 @@ const footBtn = 'inline-grid size-8 place-items-center rounded-md text-rail-mute
                     <span class="shrink-0 font-mono text-[11px] text-rail-faint group-hover:invisible">{{ ago(s.updatedAt, now) }}</span>
                   </span>
                   <span class="flex w-full min-w-0 items-center gap-1.5 pl-[18px] text-[11.5px] text-rail-muted">
-                    <Icon name="terminal" :size="12" class="text-rail-faint" />
+                    <AgentLogo :kind="s.agent" :size="12" class="text-rail-faint" />
                     <span class="shrink-0">{{ s.agentName }}</span>
                     <template v-if="s.branch">
                       <Icon name="branch" :size="12" class="ml-1 text-rail-faint" />

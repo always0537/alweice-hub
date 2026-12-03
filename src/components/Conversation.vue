@@ -67,7 +67,16 @@ const cancel = () => act(() => api.cancel(id));
 const answer = (pendingId: string, a: PendingAnswer) => act(() => api.answer(id, pendingId, a));
 const setModel = (model: string | null) => model && act(() => api.update(id, { model }));
 const setMode = (mode: string | null) => mode && act(() => api.update(id, { mode }));
-const resume = () => act(() => api.resume(id));
+const resuming = ref(false);
+async function resume() {
+  resuming.value = true;
+  await act(() => api.resume(id));
+  resuming.value = false;
+  if (!error.value && matchMedia('(min-width: 761px)').matches) {
+    await nextTick();
+    document.getElementById('composer-input')?.focus();
+  }
+}
 
 const iconBtn = 'inline-grid size-7 place-items-center rounded-md text-muted transition-colors duration-100 hover:bg-sunken hover:text-fg';
 const errorBox = 'rounded-lg border border-error-border bg-error-tint px-3.5 py-2.5 text-[13.5px] whitespace-pre-wrap text-error';
@@ -85,7 +94,11 @@ const errorBox = 'rounded-lg border border-error-border bg-error-tint px-3.5 py-
 
     <div class="relative flex min-h-0 flex-1">
       <div ref="scroller" class="scroll-thin flex-1 overflow-y-auto" @scroll="onScroll">
-        <div class="mx-auto flex max-w-[780px] flex-col gap-3 px-6 pt-6 pb-4 max-md:px-3.5 max-md:pt-4">
+        <div
+          class="mx-auto flex max-w-[780px] flex-col gap-3 px-6 pt-6 pb-4 transition-opacity duration-200 max-md:px-3.5 max-md:pt-4 motion-reduce:transition-none"
+          :class="resuming ? 'opacity-50' : ''"
+          :aria-busy="resuming"
+        >
           <p v-if="itemsError" :class="errorBox" role="alert">{{ itemsError }}</p>
           <p v-if="!items && !itemsError" class="self-center text-[13px] text-faint">{{ t('conversation.loadingHistory', { agent: session.agentName }) }}</p>
           <p v-else-if="items && items.length === 0" class="self-center text-[13px] text-faint">
@@ -147,22 +160,47 @@ const errorBox = 'rounded-lg border border-error-border bg-error-tint px-3.5 py-
       <p v-if="error" :class="[errorBox, 'mb-2.5']" role="alert">{{ error }}</p>
       <!-- key: a new pending request must not inherit a half-made answer -->
       <PendingCard v-if="session.pending" :key="session.pending.id" :pending="session.pending" :busy="busy" @answer="answer" />
-      <div v-if="!live" class="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface px-4 py-3 text-[13.5px] text-muted">
-        <span>{{ session.status === 'error' ? t('conversation.stoppedByError') : t('conversation.ended') }}</span>
-        <Btn variant="primary" size="sm" :disabled="busy" @click="resume">{{ t('conversation.resume') }}</Btn>
-      </div>
-      <Composer
-        v-else
-        :working="session.status === 'working'"
-        :modes="modeOptions"
-        :mode="session.mode"
-        :models="modelOptions"
-        :model="session.model"
-        @send="send"
-        @cancel="cancel"
-        @set-mode="setMode"
-        @set-model="setModel"
-      />
+      <Transition
+        mode="out-in"
+        enter-active-class="transition duration-200 ease-out motion-reduce:transition-none"
+        enter-from-class="translate-y-1 opacity-0"
+        leave-active-class="transition duration-150 ease-in motion-reduce:transition-none"
+        leave-to-class="translate-y-1 opacity-0"
+      >
+        <div
+          v-if="!live"
+          key="ended"
+          class="relative flex min-h-[54px] items-center justify-between gap-3 overflow-hidden rounded-xl border border-line bg-surface px-4 py-3 text-[13.5px] text-muted"
+          :aria-busy="resuming"
+        >
+          <span
+            v-if="resuming"
+            class="absolute inset-x-0 top-0 h-0.5 w-2/5 animate-indeterminate bg-accent motion-reduce:hidden"
+            aria-hidden="true"
+          />
+          <span v-if="resuming" class="flex min-w-0 items-center gap-2.5 text-fg-2" role="status">
+            <span class="mark mark-working" aria-hidden="true" />
+            <span class="truncate">{{ t('conversation.resuming', { agent: session.agentName }) }}</span>
+          </span>
+          <template v-else>
+            <span>{{ session.status === 'error' ? t('conversation.stoppedByError') : t('conversation.ended') }}</span>
+            <Btn variant="primary" size="sm" :disabled="busy" @click="resume">{{ t('conversation.resume') }}</Btn>
+          </template>
+        </div>
+        <Composer
+          v-else
+          key="composer"
+          :working="session.status === 'working'"
+          :modes="modeOptions"
+          :mode="session.mode"
+          :models="modelOptions"
+          :model="session.model"
+          @send="send"
+          @cancel="cancel"
+          @set-mode="setMode"
+          @set-model="setModel"
+        />
+      </Transition>
     </div>
   </main>
 </template>

@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n';
 import { api } from '../api';
 import { machineLabel } from '../i18n';
 import type { AgentProfileView, Choice, Machine, NewSessionPreset, Session } from '../types';
+import AgentLogo from './AgentLogo.vue';
 import Btn from './Btn.vue';
 import FolderPicker from './FolderPicker.vue';
 import Icon from './Icon.vue';
@@ -76,7 +77,11 @@ async function create() {
           <span id="new-session-agent" class="text-[13px] font-medium text-fg-2">{{ t('newSession.agent') }}</span>
           <Btn size="sm" variant="quiet" @click="emit('openSettings')">{{ t('newSession.manageAgents') }}</Btn>
         </div>
-        <Select v-model="selectedId" :options="agentOptions" :label="t('newSession.agent')" />
+        <Select v-model="selectedId" :options="agentOptions" :label="t('newSession.agent')">
+          <template #lead="{ option }">
+            <AgentLogo :kind="profiles.find((p) => p.id === option.id)?.kind ?? ''" />
+          </template>
+        </Select>
         <p v-if="selected?.loggedIn === false" class="mt-1.5 text-xs text-error">{{ t('agent.loggedOut') }}</p>
       </div>
 

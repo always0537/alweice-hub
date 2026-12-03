@@ -68,6 +68,7 @@ const zhTW: Messages<typeof en> = {
     ended: '這個對話已結束。',
     stoppedByError: '這個對話因錯誤停止了。',
     resume: '繼續這個對話',
+    resuming: '接回中…正在讀取對話並啟動 {agent}',
   },
   composer: {
     label: '訊息',

@@ -162,6 +162,15 @@
   --font-mono: 'IBM Plex Mono', 'Noto Sans TC', ui-monospace, Consolas, monospace;
 
   --animate-blink: blink 1s steps(2) infinite;
+  --animate-indeterminate: indeterminate 1.2s ease-in-out infinite;
+  @keyframes indeterminate {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(250%);
+    }
+  }
   @keyframes blink {
     50% {
       opacity: 0;

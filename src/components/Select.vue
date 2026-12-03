@@ -134,6 +134,7 @@ const btn = computed(() =>
     @keydown="onButtonKey"
   >
     <Icon v-if="icon" :name="icon" :size="14" class="shrink-0" />
+    <slot v-if="current" name="lead" :option="current" />
     <span class="min-w-0 truncate" :class="[variant === 'chip' ? '' : 'flex-1', current || variant === 'chip' ? '' : 'text-faint']">{{ current?.label ?? placeholder }}</span>
     <Icon
       name="chevron"
@@ -166,6 +167,7 @@ const btn = computed(() =>
       @mouseenter="active = i"
       @click="pick(i)"
     >
+      <span v-if="$slots.lead" class="mt-0.5 flex shrink-0"><slot name="lead" :option="o" /></span>
       <span class="min-w-0 flex-1">
         <span class="block truncate" :class="o.id === model ? 'font-medium text-accent' : ''">{{ o.label }}</span>
         <span v-if="o.description" class="block text-xs text-muted">{{ o.description }}</span>

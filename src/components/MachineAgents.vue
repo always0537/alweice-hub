@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { api } from '../api';
 import type { AgentInfo, AgentProfileView, Choice, Machine } from '../types';
+import AgentLogo from './AgentLogo.vue';
 import Btn from './Btn.vue';
 import FolderPicker from './FolderPicker.vue';
 import Select from './Select.vue';
@@ -114,7 +115,9 @@ const label = 'mb-1 block text-xs font-medium text-muted';
       <form v-else class="grid grid-cols-[160px_minmax(0,1fr)] gap-x-3 gap-y-3 max-md:grid-cols-1" @submit.prevent="add">
         <div>
           <span :class="label">Agent</span>
-          <Select v-model="form.kind" :options="kindOptions" label="Agent" />
+          <Select v-model="form.kind" :options="kindOptions" label="Agent">
+            <template #lead="{ option }"><AgentLogo :kind="option.id" /></template>
+          </Select>
         </div>
         <div>
           <span :class="label">{{ t('settings.executable') }}</span>
@@ -170,7 +173,8 @@ const label = 'mb-1 block text-xs font-medium text-muted';
           </template>
           <template v-else>
             <div class="min-w-0 flex-1">
-              <p class="flex min-w-0 items-baseline gap-1.5 text-[14px] font-medium">
+              <p class="flex min-w-0 items-center gap-1.5 text-[14px] font-medium">
+                <AgentLogo :kind="p.kind" />
                 <span class="truncate">{{ p.name }}</span>
                 <span v-if="loginTag(p.loggedIn).text" class="shrink-0 text-xs font-normal" :class="loginTag(p.loggedIn).cls">{{ loginTag(p.loggedIn).text }}</span>
               </p>
