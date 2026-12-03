@@ -1,8 +1,8 @@
 // ACP client over stdio JSON-RPC (https://agentclientprotocol.com).
 // The Hub offers no file system or terminal to the agent; all clientCapabilities are off.
-import type { Choice, Item, Msg, PendingAnswer } from '../../src/types.ts';
+import type { Choice, ExistingSession, Item, Msg, PendingAnswer } from '../../src/types.ts';
 import type { HostOps } from '../host/types.ts';
-import type { AgentSession, HistoryOptions, SessionCallbacks, StartSessionOptions } from './types.ts';
+import type { AgentSession, HistoryOptions, ListOptions, SessionCallbacks, StartSessionOptions } from './types.ts';
 import { planStatus } from './common.ts';
 
 type Json = Record<string, unknown>;
@@ -217,6 +217,28 @@ export function itemMapper(emit: (item: Item) => void, info: SessionCallbacks['i
 
 /** Starts the agent, has session/load replay the conversation, then kills it. */
 
+type Conn = ReturnType<typeof connect>;
+
+/** Starts the agent for one job and always stops it afterwards */
+async function oneShot<T>(opts: ListOptions, launch: AcpLaunch, update: (u: Json) => void, job: (conn: Conn, caps: Json) => Promise<T>): Promise<T> {
+  let exited: ((e: Error) => void) | null = null;
+  const conn = connect(opts.host, opts.executable, opts.cwd, launch, {
+    update,
+    permission: async () => ({ outcome: { outcome: 'cancelled' } }),
+    exit: (code, error) => exited?.(error ?? new Error(`agent exited with code ${code}. ${conn.stderrTail()}`)),
+  });
+  const died = new Promise<never>((_r, reject) => (exited = reject));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_r, reject) => (timer = setTimeout(() => reject(new Error('agent did not respond in time')), HISTORY_TIMEOUT)));
+  try {
+    return await Promise.race([(async () => job(conn, await conn.initialize()))(), died, timeout]);
+  } finally {
+    clearTimeout(timer);
+    exited = null;
+    conn.kill();
+  }
+}
+
 export async function loadAcpHistory(opts: HistoryOptions, launch: AcpLaunch): Promise<Item[]> {
   const items: Item[] = [];
   const byId = new Map<string, number>();
@@ -226,32 +248,39 @@ export async function loadAcpHistory(opts: HistoryOptions, launch: AcpLaunch): P
     else items[i] = item;
   };
   const map = itemMapper(emit, () => {});
-  let exited: ((e: Error) => void) | null = null;
-  const conn = connect(opts.host, opts.executable, opts.cwd, launch, {
-    update: (u) => map.update(u),
-    permission: async () => ({ outcome: { outcome: 'cancelled' } }),
-    exit: (code, error) => exited?.(error ?? new Error(`agent exited with code ${code}. ${conn.stderrTail()}`)),
+  await oneShot(opts, launch, (u) => map.update(u), async (conn, caps) => {
+    if (!caps.loadSession) throw new Error('agent does not support session/load');
+    await conn.request('session/load', { cwd: opts.cwd, mcpServers: [], sessionId: opts.agentSessionId });
   });
-  const died = new Promise<never>((_r, reject) => (exited = reject));
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_r, reject) => (timer = setTimeout(() => reject(new Error('agent did not respond in time')), HISTORY_TIMEOUT)));
-  try {
-    await Promise.race([
-      (async () => {
-        const caps = await conn.initialize();
-        if (!caps.loadSession) throw new Error('agent does not support session/load');
-        await conn.request('session/load', { cwd: opts.cwd, mcpServers: [], sessionId: opts.agentSessionId });
-      })(),
-      died,
-      timeout,
-    ]);
-    map.endStream();
-    return items.map((it) => (it.kind === 'tool' && it.running ? { ...it, running: false } : it));
-  } finally {
-    clearTimeout(timer);
-    exited = null;
-    conn.kill();
-  }
+  map.endStream();
+  return items.map((it) => (it.kind === 'tool' && it.running ? { ...it, running: false } : it));
+}
+
+const LIST_PAGES = 10;
+
+export function listAcpSessions(opts: ListOptions, launch: AcpLaunch): Promise<ExistingSession[]> {
+  return oneShot(opts, launch, () => {}, async (conn, caps) => {
+    if (!obj(caps.sessionCapabilities)?.list) return [];
+    const found: ExistingSession[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < LIST_PAGES; page++) {
+      const r = await conn.request('session/list', cursor ? { cwd: opts.cwd, cursor } : { cwd: opts.cwd });
+      found.push(...acpSessionList(r, opts.cwd, (a, b) => opts.host.samePath(a, b)));
+      cursor = str(r.nextCursor);
+      if (!cursor) break;
+    }
+    return found.sort((a, b) => b.updatedAt - a.updatedAt);
+  });
+}
+
+export function acpSessionList(r: Json, cwd: string, samePath: (a: string, b: string) => boolean): ExistingSession[] {
+  return (Array.isArray(r.sessions) ? r.sessions : [])
+    .map((x) => obj(x))
+    .filter((s): s is Json => !!s && typeof s.sessionId === 'string' && (!str(s.cwd) || samePath(str(s.cwd)!, cwd)))
+    .map((s) => {
+      const updatedAt = Date.parse(str(s.updatedAt) ?? '');
+      return { agentSessionId: s.sessionId as string, title: str(s.title) || null, updatedAt: updatedAt > 0 ? updatedAt : 0 };
+    });
 }
 
 export function startAcpSession(opts: StartSessionOptions, launch: AcpLaunch, cb: SessionCallbacks): AgentSession {

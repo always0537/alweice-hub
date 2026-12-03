@@ -1,5 +1,5 @@
 import { i18n, msgText } from './i18n';
-import type { AgentInfo, AgentProfileView, DirListing, Item, Machine, Msg, PendingAnswer, Session } from './types';
+import type { AgentInfo, AgentProfileView, DirListing, ExistingSession, Item, Machine, Msg, PendingAnswer, Session } from './types';
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   let res: Response;
@@ -37,7 +37,10 @@ export const api = {
   removeProfile: (machineId: string, id: string) => call<void>('DELETE', `${m(machineId)}/profiles/${id}`),
 
   sessions: () => call<Session[]>('GET', '/api/sessions'),
-  createSession: (profileId: string, cwd: string) => call<Session>('POST', '/api/sessions', { profileId, cwd }),
+  createSession: (profileId: string, cwd: string, agentSessionId?: string) =>
+    call<Session>('POST', '/api/sessions', { profileId, cwd, agentSessionId }),
+  existingSessions: (profileId: string, cwd: string) =>
+    call<ExistingSession[]>('GET', `/api/profiles/${encodeURIComponent(profileId)}/existing-sessions?cwd=${encodeURIComponent(cwd)}`),
   items: (id: string) => call<Item[]>('GET', `${s(id)}/items`),
   send: (id: string, text: string) => call<void>('POST', `${s(id)}/messages`, { text }),
   answer: (id: string, pendingId: string, answer: PendingAnswer) => call<void>('POST', `${s(id)}/answer`, { pendingId, answer }),

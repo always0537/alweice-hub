@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { api } from '../api';
 import { machineLabel } from '../i18n';
-import type { AgentProfileView, Choice, Machine, NewSessionPreset, Session } from '../types';
+import { ago } from '../sessions';
+import type { AgentProfileView, Choice, ExistingSession, Machine, NewSessionPreset, Session } from '../types';
 import AgentLogo from './AgentLogo.vue';
 import Btn from './Btn.vue';
 import FolderPicker from './FolderPicker.vue';
@@ -46,12 +47,62 @@ const agentOptions = computed<Choice[]>(() =>
   }),
 );
 
+/** null while looking */
+const existing = ref<ExistingSession[] | null>([]);
+const existingError = ref('');
+const pickedId = ref('');
+let lookup = 0;
+let lookupTimer: ReturnType<typeof setTimeout> | undefined;
+watch(
+  [selectedId, () => cwd.value.trim()],
+  ([profileId, dir]) => {
+    clearTimeout(lookupTimer);
+    const ticket = ++lookup;
+    pickedId.value = '';
+    existingError.value = '';
+    if (!profileId || !dir) {
+      existing.value = [];
+      return;
+    }
+    existing.value = null;
+    lookupTimer = setTimeout(async () => {
+      try {
+        const list = await api.existingSessions(profileId, dir);
+        if (ticket === lookup) existing.value = list;
+      } catch (e) {
+        if (ticket !== lookup) return;
+        existing.value = [];
+        existingError.value = (e as Error).message;
+      }
+    }, 300);
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => clearTimeout(lookupTimer));
+
+const conversationOptions = computed<Choice[]>(() => {
+  const now = Date.now();
+  return [
+    { id: '', label: t('newSession.newConversation') },
+    ...(existing.value ?? []).map((x) => ({
+      id: x.agentSessionId,
+      label: x.title ?? t('session.untitled'),
+      description: x.updatedAt ? ago(x.updatedAt, now) : undefined,
+    })),
+  ];
+});
+
+const submitLabel = computed(() => {
+  if (pickedId.value) return creating.value ? t('newSession.adding') : t('newSession.add');
+  return creating.value ? t('newSession.starting') : t('newSession.create');
+});
+
 async function create() {
   if (!canCreate.value) return;
   creating.value = true;
   error.value = '';
   try {
-    emit('created', await api.createSession(selected.value!.id, cwd.value.trim()));
+    emit('created', await api.createSession(selected.value!.id, cwd.value.trim(), pickedId.value || undefined));
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -106,12 +157,20 @@ async function create() {
         </div>
       </div>
 
+      <div>
+        <p class="mb-1.5 text-[13px] font-medium text-fg-2">{{ t('newSession.conversation') }}</p>
+        <Select v-model="pickedId" :options="conversationOptions" :label="t('newSession.conversation')" :disabled="existing === null" />
+        <p v-if="existing === null" class="mt-1.5 text-xs text-muted" role="status">{{ t('newSession.existingLoading') }}</p>
+        <p v-else-if="existingError" class="mt-1.5 text-xs text-error">{{ existingError }}</p>
+        <p v-else-if="cwd.trim() && existing.length === 0" class="mt-1.5 text-xs text-muted">{{ t('newSession.existingNone') }}</p>
+      </div>
+
       <p v-if="error" class="rounded-lg border border-error-border bg-error-tint px-3 py-2 text-[13px] text-error" role="alert">{{ error }}</p>
     </form>
 
     <template v-if="!loading && profiles.length > 0" #footer>
       <Btn variant="quiet" @click="emit('close')">{{ t('common.cancel') }}</Btn>
-      <Btn type="submit" form="new-session-form" variant="primary" :disabled="!canCreate">{{ creating ? t('newSession.starting') : t('newSession.create') }}</Btn>
+      <Btn type="submit" form="new-session-form" variant="primary" :disabled="!canCreate">{{ submitLabel }}</Btn>
     </template>
 
     <FolderPicker

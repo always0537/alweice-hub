@@ -1,5 +1,5 @@
 import type { HostOps } from '../host/types.ts';
-import { loadClaudeHistory, startClaudeSession } from './claude-session.ts';
+import { listClaudeSessions, loadClaudeHistory, startClaudeSession } from './claude-session.ts';
 import { detectCommand, homeDirsMatching, jsonHasKey } from './common.ts';
 import type { AgentAdapter } from './types.ts';
 
@@ -32,4 +32,5 @@ export const claude: AgentAdapter = {
 
   startSession: startClaudeSession,
   loadHistory: loadClaudeHistory,
+  listSessions: listClaudeSessions,
 };

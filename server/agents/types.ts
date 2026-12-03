@@ -1,5 +1,5 @@
 import type { HostOps } from '../host/types.ts';
-import type { Choice, Item, Msg, PendingAnswer, PendingBody } from '../../src/types.ts';
+import type { Choice, ExistingSession, Item, Msg, PendingAnswer, PendingBody } from '../../src/types.ts';
 
 export interface ConfigDirCandidate {
   dir: string;
@@ -19,11 +19,14 @@ export interface StartSessionOptions {
   mode?: string | null;
 }
 
-export interface HistoryOptions {
+export interface ListOptions {
   host: HostOps;
   executable: string;
   cwd: string;
   configDir: string | null;
+}
+
+export interface HistoryOptions extends ListOptions {
   agentSessionId: string;
 }
 
@@ -74,4 +77,6 @@ export interface AgentAdapter {
   startSession(opts: StartSessionOptions, cb: SessionCallbacks): AgentSession;
   /** The whole conversation so far, read from the agent's own records */
   loadHistory(opts: HistoryOptions): Promise<Item[]>;
+  /** Conversations started in opts.cwd, newest first */
+  listSessions(opts: ListOptions): Promise<ExistingSession[]>;
 }

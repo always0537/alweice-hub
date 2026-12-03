@@ -1,6 +1,7 @@
 // Claude Code has no ACP, so its SDK messages are translated into the same SessionCallbacks here.
 import {
   getSessionMessages,
+  listSessions,
   query,
   type CanUseTool,
   type PermissionResult,
@@ -9,9 +10,9 @@ import {
   type SDKUserMessage,
   type SessionMessage,
 } from '@anthropic-ai/claude-agent-sdk';
-import type { Choice, Item, PlanEntry, Question } from '../../src/types.ts';
+import type { Choice, ExistingSession, Item, PlanEntry, Question } from '../../src/types.ts';
 import { planStatus } from './common.ts';
-import type { AgentSession, HistoryOptions, SessionCallbacks, StartSessionOptions } from './types.ts';
+import type { AgentSession, HistoryOptions, ListOptions, SessionCallbacks, StartSessionOptions } from './types.ts';
 
 /** The SDK has no list of permission modes */
 export const claudeModes: Choice[] = [
@@ -216,25 +217,36 @@ export function userText(content: unknown): { text: string } | { interrupted: tr
   return { text };
 }
 
-// getSessionMessages reads process.env.CLAUDE_CONFIG_DIR on every call and takes no option for it,
+// getSessionMessages and listSessions read process.env.CLAUDE_CONFIG_DIR on every call and take no option for it,
 // so it is swapped in for one read at a time. Spawned sessions get it explicitly from claudeEnv.
-let historyLock: Promise<unknown> = Promise.resolve();
+let readLock: Promise<unknown> = Promise.resolve();
 
-export function loadClaudeHistory(opts: HistoryOptions): Promise<Item[]> {
+function withConfigDir<T>(configDir: string | null, read: () => Promise<T>): Promise<T> {
   const run = async () => {
     const saved = process.env.CLAUDE_CONFIG_DIR;
-    if (opts.configDir) process.env.CLAUDE_CONFIG_DIR = opts.configDir;
+    if (configDir) process.env.CLAUDE_CONFIG_DIR = configDir;
     else delete process.env.CLAUDE_CONFIG_DIR;
     try {
-      return await getSessionMessages(opts.agentSessionId, { dir: opts.cwd });
+      return await read();
     } finally {
       if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR;
       else process.env.CLAUDE_CONFIG_DIR = saved;
     }
   };
-  const p = historyLock.then(run, run);
-  historyLock = p.catch(() => {});
-  return p.then(messagesToItems);
+  const p = readLock.then(run, run);
+  readLock = p.catch(() => {});
+  return p;
+}
+
+export function loadClaudeHistory(opts: HistoryOptions): Promise<Item[]> {
+  return withConfigDir(opts.configDir, () => getSessionMessages(opts.agentSessionId, { dir: opts.cwd })).then(messagesToItems);
+}
+
+export async function listClaudeSessions(opts: ListOptions): Promise<ExistingSession[]> {
+  const list = await withConfigDir(opts.configDir, () => listSessions({ dir: opts.cwd, includeWorktrees: false, includeProgrammatic: false }));
+  return list
+    .map((s) => ({ agentSessionId: s.sessionId, title: s.customTitle || s.summary || null, updatedAt: s.lastModified }))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 export function messagesToItems(messages: SessionMessage[]): Item[] {

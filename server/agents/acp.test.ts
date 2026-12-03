@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Item } from '../../src/types.ts';
-import { itemMapper } from './acp.ts';
+import { acpSessionList, itemMapper } from './acp.ts';
 
 function setup() {
   const items = new Map<string, Item>();
@@ -71,5 +71,30 @@ describe('ACP itemMapper', () => {
     map.update({ sessionUpdate: 'session_info_update', title: 'Fix login' });
     expect(info).toHaveBeenCalledWith({ mode: 'auto' });
     expect(info).toHaveBeenCalledWith({ title: 'Fix login' });
+  });
+});
+
+describe('acpSessionList', () => {
+  const same = (x: string, y: string) => x.toLowerCase() === y.toLowerCase();
+
+  it('keeps conversations in the folder, with title and time', () => {
+    const r = {
+      sessions: [
+        { sessionId: 's1', cwd: 'D:/Proj', title: 'Fix login', updatedAt: '2026-12-01T10:00:00Z' },
+        { sessionId: 's2', cwd: 'D:/other', title: 'Elsewhere' },
+        { sessionId: 's3', title: '', updatedAt: 'not a date' },
+        { sessionId: 's4', updatedAt: '0001-01-01T00:00:00Z' },
+        { cwd: 'D:/proj' },
+      ],
+    };
+    expect(acpSessionList(r, 'd:/proj', same)).toEqual([
+      { agentSessionId: 's1', title: 'Fix login', updatedAt: Date.parse('2026-12-01T10:00:00Z') },
+      { agentSessionId: 's3', title: null, updatedAt: 0 },
+      { agentSessionId: 's4', title: null, updatedAt: 0 },
+    ]);
+  });
+
+  it('returns nothing when the agent sends no list', () => {
+    expect(acpSessionList({}, 'd:/proj', same)).toEqual([]);
   });
 });

@@ -8,6 +8,7 @@ import {
   cancel,
   createSession,
   getItems,
+  listExistingSessions,
   listSessions,
   removeSession,
   resume,
@@ -107,6 +108,11 @@ const routes: Route[] = [
     },
   ],
 
+  [
+    'GET',
+    /^\/api\/profiles\/([\w-]+)\/existing-sessions$/,
+    async ([id], _req, url) => [200, await listExistingSessions({ profileId: id, cwd: url.searchParams.get('cwd') })],
+  ],
   ['GET', /^\/api\/sessions$/, async () => [200, await listSessions()]],
   ['POST', /^\/api\/sessions$/, async (_m, req) => [201, await createSession(await readJson(req))]],
   ['GET', /^\/api\/sessions\/([\w-]+)\/items$/, async ([id]) => [200, await getItems(id)]],

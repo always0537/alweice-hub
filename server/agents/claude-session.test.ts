@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { claudeEnv, messagesToItems, userText } from './claude-session.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { localHost } from '../host/local.ts';
+import { claudeEnv, listClaudeSessions, messagesToItems, userText } from './claude-session.ts';
+
+const sdk = vi.hoisted(() => ({ listSessions: vi.fn() }));
+vi.mock('@anthropic-ai/claude-agent-sdk', async (original) => ({ ...(await original<object>()), listSessions: sdk.listSessions }));
 
 type Msg = Parameters<typeof messagesToItems>[0][number];
 const user = (uuid: string, content: unknown, extra: object = {}) => ({ type: 'user', uuid, message: { content }, ...extra }) as unknown as Msg;
@@ -96,5 +100,27 @@ describe('claudeEnv', () => {
 
   it('points the agent at the profile config folder', () => {
     expect(claudeEnv({}, '/home/me/.claude-work').CLAUDE_CONFIG_DIR).toBe('/home/me/.claude-work');
+  });
+});
+
+describe('listClaudeSessions', () => {
+  it('prefers the /rename title, sorts newest first and reads the profile folder', async () => {
+    let seenDir: string | undefined;
+    sdk.listSessions.mockImplementation(async () => {
+      seenDir = process.env.CLAUDE_CONFIG_DIR;
+      return [
+        { sessionId: 'old', summary: 'first prompt', lastModified: 1 },
+        { sessionId: 'new', summary: 'auto summary', customTitle: 'Named', lastModified: 2 },
+      ];
+    });
+    const before = process.env.CLAUDE_CONFIG_DIR;
+    const list = await listClaudeSessions({ host: localHost, executable: 'claude', cwd: 'D:/proj', configDir: 'D:/cfg' });
+    expect(list).toEqual([
+      { agentSessionId: 'new', title: 'Named', updatedAt: 2 },
+      { agentSessionId: 'old', title: 'first prompt', updatedAt: 1 },
+    ]);
+    expect(sdk.listSessions).toHaveBeenCalledWith({ dir: 'D:/proj', includeWorktrees: false, includeProgrammatic: false });
+    expect(seenDir).toBe('D:/cfg');
+    expect(process.env.CLAUDE_CONFIG_DIR).toBe(before);
   });
 });

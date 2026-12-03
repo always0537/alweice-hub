@@ -83,6 +83,13 @@ export interface DirListing {
  * instead, and the browser looks up `${key}.label` / `${key}.description` in the locale files.
  */
 /** Where a new conversation starts when opened from a machine or folder in the sidebar */
+/** A conversation in the agent's own records that the Hub doesn't list yet */
+export interface ExistingSession {
+  agentSessionId: string;
+  title: string | null;
+  updatedAt: number;
+}
+
 export interface NewSessionPreset {
   machineId: string;
   cwd?: string;

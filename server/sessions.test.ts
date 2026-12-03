@@ -1,8 +1,9 @@
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { listSessions, syncAgentName, updateSession } from './sessions.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { claude } from './agents/claude.ts';
+import { createSession, listExistingSessions, listSessions, syncAgentName, updateSession } from './sessions.ts';
 import { db } from './storage.ts';
 
 const cwd = mkdtempSync(join(tmpdir(), 'session-cwd-'));
@@ -78,5 +79,30 @@ describe('display name', () => {
 
   it('still needs a running agent to change the model', async () => {
     await expect(updateSession('s1', { model: 'm' })).rejects.toMatchObject({ status: 409, msg: { key: 'error.sessionEnded' } });
+  });
+});
+
+describe('adding an existing conversation', () => {
+  vi.spyOn(claude, 'detect').mockResolvedValue({ path: 'claude' });
+  vi.spyOn(claude, 'loadHistory').mockResolvedValue([]);
+  const start = vi.spyOn(claude, 'startSession').mockReturnValue({ prompt() {}, async cancel() {}, async setMode() {}, async setModel() {}, close() {} });
+  vi.spyOn(claude, 'listSessions').mockResolvedValue([
+    { agentSessionId: 'a1', title: 'Earlier work', updatedAt: 5 },
+    { agentSessionId: 'a2', title: null, updatedAt: 4 },
+  ]);
+
+  it("lists the agent's conversations in the folder", async () => {
+    expect((await listExistingSessions({ profileId: 'p1', cwd })).map((x) => x.agentSessionId)).toEqual(['a1', 'a2']);
+  });
+
+  it('adds one with its title and resumes it', async () => {
+    const session = await createSession({ profileId: 'p1', cwd, agentSessionId: 'a1' });
+    expect(session).toMatchObject({ title: 'Earlier work', status: 'idle', profileId: 'p1' });
+    expect(start.mock.calls.at(-1)?.[0]).toMatchObject({ resume: 'a1', cwd });
+  });
+
+  it('no longer offers one the Hub already lists', async () => {
+    expect((await listExistingSessions({ profileId: 'p1', cwd })).map((x) => x.agentSessionId)).toEqual(['a2']);
+    await expect(createSession({ profileId: 'p1', cwd, agentSessionId: 'a1' })).rejects.toMatchObject({ status: 409, msg: { key: 'error.existingGone' } });
   });
 });

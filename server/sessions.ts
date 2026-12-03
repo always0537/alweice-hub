@@ -8,7 +8,7 @@ import { gitBranch } from './git.ts';
 import { getMachine } from './machines.ts';
 import { getProfile, loadProfiles, rememberModels } from './profiles.ts';
 import { db } from './storage.ts';
-import type { AgentProfile, HubEvent, Item, Msg, Pending, PendingAnswer, PendingBody, Session } from '../src/types.ts';
+import type { AgentProfile, ExistingSession, HubEvent, Item, Msg, Pending, PendingAnswer, PendingBody, Session } from '../src/types.ts';
 
 interface Ask {
   pending: Pending;
@@ -244,15 +244,41 @@ async function resolveExecutable(profile: AgentProfile) {
   return found.path;
 }
 
-export async function createSession(input: { profileId?: unknown; cwd?: unknown }): Promise<Session> {
-  ensureLoaded();
+async function target(input: { profileId?: unknown; cwd?: unknown }) {
   const profile = await getProfile(input.profileId);
   const { host } = getMachine(profile.machineId);
   const raw = typeof input.cwd === 'string' ? input.cwd.trim() : '';
   if (!raw) throw new UserError(400, 'error.cwdRequired');
   const cwd = host.resolvePath(raw);
   if (!(await host.isDir(cwd))) throw new UserError(400, 'error.dirNotFound', { path: cwd });
-  const executable = await resolveExecutable(profile);
+  return { profile, host, cwd, executable: await resolveExecutable(profile) };
+}
+
+async function unlisted({ profile, host, cwd, executable }: Awaited<ReturnType<typeof target>>): Promise<ExistingSession[]> {
+  const adapter = getAdapter(profile.kind);
+  let found: ExistingSession[];
+  try {
+    found = await adapter.listSessions({ host, executable, cwd, configDir: profile.configDir });
+  } catch (e) {
+    throw new UserError(502, 'error.listFailed', { agent: adapter.label, detail: (e as Error).message });
+  }
+  const listed = new Set([...lives.values()].map((l) => l.agentSessionId));
+  return found.filter((s) => !listed.has(s.agentSessionId));
+}
+
+/** The agent's conversations in that folder that the Hub doesn't list yet */
+export async function listExistingSessions(input: { profileId?: unknown; cwd?: unknown }): Promise<ExistingSession[]> {
+  ensureLoaded();
+  return unlisted(await target(input));
+}
+
+/** With agentSessionId, adds and resumes one of listExistingSessions instead of starting a new conversation */
+export async function createSession(input: { profileId?: unknown; cwd?: unknown; agentSessionId?: unknown }): Promise<Session> {
+  ensureLoaded();
+  const t = await target(input);
+  const { profile, host, cwd, executable } = t;
+  const existing = input.agentSessionId === undefined ? undefined : (await unlisted(t)).find((s) => s.agentSessionId === input.agentSessionId);
+  if (input.agentSessionId !== undefined && !existing) throw new UserError(409, 'error.existingGone');
 
   const now = Date.now();
   const l: Live = {
@@ -262,10 +288,10 @@ export async function createSession(input: { profileId?: unknown; cwd?: unknown 
       profileId: profile.id,
       agent: profile.kind,
       agentName: profile.name,
-      title: null,
+      title: existing?.title ?? null,
       cwd,
       branch: await gitBranch(host, cwd),
-      status: 'idle',
+      status: existing ? 'ended' : 'idle',
       model: profile.defaultModel,
       models: profile.models,
       mode: getAdapter(profile.kind).autoMode ?? null,
@@ -275,11 +301,13 @@ export async function createSession(input: { profileId?: unknown; cwd?: unknown 
       updatedAt: now,
     },
     profileConfigDir: profile.configDir,
+    agentSessionId: existing?.agentSessionId,
     items: [],
     busy: false,
     asks: [],
   };
   lives.set(l.session.id, l);
+  if (existing) return resume(l.session.id);
   startAgent(l, profile, executable);
   touch(l);
   return { ...l.session };
