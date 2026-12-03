@@ -59,7 +59,10 @@ const groups = computed(() =>
     .map((m) => {
       const mine = visibleSessions.value.filter((s) => s.machineId === m.id).sort((a, b) => b.createdAt - a.createdAt);
       const folders = new Map<string, Session[]>();
-      for (const s of mine) folders.set(s.cwd, [...(folders.get(s.cwd) ?? []), s]);
+      for (const s of mine) {
+        const key = s.mainCwd ?? s.cwd;
+        folders.set(key, [...(folders.get(key) ?? []), s]);
+      }
       return { machine: m, count: mine.length, folders: [...folders].map(([cwd, list]) => ({ cwd, name: basename(cwd), list })) };
     })
     .filter((g) => !hasActiveFilter.value || g.count > 0),
@@ -309,6 +312,14 @@ const footBtn = 'inline-grid size-8 place-items-center rounded-md text-rail-mute
                   <span class="flex w-full min-w-0 items-center gap-1.5 pl-[18px] text-[11.5px] text-rail-muted">
                     <AgentLogo :kind="s.agent" :size="12" class="text-rail-faint" />
                     <span class="shrink-0">{{ s.agentName }}</span>
+                    <span
+                      v-if="s.worktree"
+                      class="ml-1 inline-flex min-w-0 shrink items-center gap-1 rounded border border-rail-line px-1 font-mono text-[10.5px] leading-4"
+                      :data-tip="t('sidebar.worktree', { path: s.cwd })"
+                    >
+                      <Icon name="folder" :size="11" class="shrink-0 text-rail-faint" />
+                      <span class="truncate">{{ s.worktree }}</span>
+                    </span>
                     <template v-if="s.branch">
                       <Icon name="branch" :size="12" class="ml-1 text-rail-faint" />
                       <span class="min-w-0 truncate font-mono">{{ s.branch }}</span>

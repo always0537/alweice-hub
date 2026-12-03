@@ -87,7 +87,7 @@ const conversationOptions = computed<Choice[]>(() => {
     ...(existing.value ?? []).map((x) => ({
       id: x.agentSessionId,
       label: x.title ?? t('session.untitled'),
-      description: x.updatedAt ? ago(x.updatedAt, now) : undefined,
+      description: [x.updatedAt ? ago(x.updatedAt, now) : '', x.worktree ? t('newSession.inWorktree', { name: x.worktree }) : ''].filter(Boolean).join(' · ') || undefined,
     })),
   ];
 });

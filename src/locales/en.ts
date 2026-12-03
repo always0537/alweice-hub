@@ -45,6 +45,7 @@ export default {
     noSessions: 'No conversations on this machine yet',
     remove: 'Delete “{title}”',
     rename: 'Rename “{title}”',
+    worktree: 'Runs in the worktree {path}',
     nameLabel: 'Conversation name',
     nameHint: 'Only shown in the Hub. Leave empty to use the automatic title.',
     theme: 'Color theme',
@@ -156,6 +157,7 @@ export default {
     existingNone: 'No earlier conversations in this folder that aren’t already listed.',
     add: 'Add conversation',
     adding: 'Adding…',
+    inWorktree: 'worktree {name}',
   },
   agent: {
     loggedIn: 'Signed in',

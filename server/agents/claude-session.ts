@@ -10,9 +10,9 @@ import {
   type SDKUserMessage,
   type SessionMessage,
 } from '@anthropic-ai/claude-agent-sdk';
-import type { Choice, ExistingSession, Item, PlanEntry, Question } from '../../src/types.ts';
+import type { Choice, Item, PlanEntry, Question } from '../../src/types.ts';
 import { planStatus } from './common.ts';
-import type { AgentSession, HistoryOptions, ListOptions, SessionCallbacks, StartSessionOptions } from './types.ts';
+import type { AgentSession, HistoryOptions, ListedSession, ListOptions, SessionCallbacks, StartSessionOptions } from './types.ts';
 
 /** The SDK has no list of permission modes */
 export const claudeModes: Choice[] = [
@@ -253,7 +253,7 @@ export function loadClaudeHistory(opts: HistoryOptions): Promise<Item[]> {
   return withConfigDir(opts.configDir, () => getSessionMessages(opts.agentSessionId, { dir: opts.cwd })).then(messagesToItems);
 }
 
-export async function listClaudeSessions(opts: ListOptions): Promise<ExistingSession[]> {
+export async function listClaudeSessions(opts: ListOptions): Promise<ListedSession[]> {
   const list = await withConfigDir(opts.configDir, () => listSessions({ dir: opts.cwd, includeWorktrees: false, includeProgrammatic: false }));
   return list
     .map((s) => ({ agentSessionId: s.sessionId, title: s.customTitle || s.summary || null, updatedAt: s.lastModified }))

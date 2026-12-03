@@ -19,6 +19,8 @@ export interface StartSessionOptions {
   mode?: string | null;
 }
 
+export type ListedSession = Omit<ExistingSession, 'cwd' | 'worktree'>;
+
 export interface ListOptions {
   host: HostOps;
   executable: string;
@@ -78,5 +80,5 @@ export interface AgentAdapter {
   /** The whole conversation so far, read from the agent's own records */
   loadHistory(opts: HistoryOptions): Promise<Item[]>;
   /** Conversations started in opts.cwd, newest first */
-  listSessions(opts: ListOptions): Promise<ExistingSession[]>;
+  listSessions(opts: ListOptions): Promise<ListedSession[]>;
 }

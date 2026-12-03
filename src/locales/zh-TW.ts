@@ -49,6 +49,7 @@ const zhTW: Messages<typeof en> = {
     noSessions: '這台還沒有對話',
     remove: '刪除「{title}」',
     rename: '重新命名「{title}」',
+    worktree: '在 worktree 執行：{path}',
     nameLabel: '對話名稱',
     nameHint: '只在 Hub 顯示，清空就用自動標題。',
     theme: '配色主題',
@@ -160,6 +161,7 @@ const zhTW: Messages<typeof en> = {
     existingNone: '這個資料夾沒有還沒加進來的既有對話。',
     add: '加入對話',
     adding: '加入中…',
+    inWorktree: 'worktree {name}',
   },
   agent: {
     loggedIn: '已登入',

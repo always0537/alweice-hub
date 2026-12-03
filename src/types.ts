@@ -88,6 +88,10 @@ export interface ExistingSession {
   agentSessionId: string;
   title: string | null;
   updatedAt: number;
+  /** The folder it runs in: the one asked about, or the same folder in one of the repository's worktrees */
+  cwd: string;
+  /** Folder name of that worktree; null in the folder asked about */
+  worktree: string | null;
 }
 
 export interface NewSessionPreset {
@@ -110,6 +114,10 @@ export interface Session {
   agentName: string;
   /** null until the first message (or a title from the agent) */
   title: string | null;
+  /** Folder name of the git worktree cwd is in */
+  worktree?: string | null;
+  /** The same folder in the repository's main checkout, when cwd is in a worktree; the sidebar groups by it */
+  mainCwd?: string | null;
   /** Display name set in the Hub; shown instead of title and never sent to the agent */
   name?: string | null;
   cwd: string;

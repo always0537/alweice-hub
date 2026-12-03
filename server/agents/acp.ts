@@ -1,8 +1,8 @@
 // ACP client over stdio JSON-RPC (https://agentclientprotocol.com).
 // The Hub offers no file system or terminal to the agent; all clientCapabilities are off.
-import type { Choice, ExistingSession, Item, Msg, PendingAnswer } from '../../src/types.ts';
+import type { Choice, Item, Msg, PendingAnswer } from '../../src/types.ts';
 import type { HostOps } from '../host/types.ts';
-import type { AgentSession, HistoryOptions, ListOptions, SessionCallbacks, StartSessionOptions } from './types.ts';
+import type { AgentSession, HistoryOptions, ListedSession, ListOptions, SessionCallbacks, StartSessionOptions } from './types.ts';
 import { planStatus } from './common.ts';
 
 type Json = Record<string, unknown>;
@@ -258,7 +258,7 @@ export async function loadAcpHistory(opts: HistoryOptions, launch: AcpLaunch): P
 
 const LIST_PAGES = 10;
 
-interface Listed extends ExistingSession {
+interface Listed extends ListedSession {
   cwd: string;
 }
 
@@ -297,7 +297,7 @@ export function latest<T>(entry: Latest<T>, fetch: () => Promise<T>): Promise<T>
 // So the whole list is kept per agent and filtered by folder here.
 const sessionLists = new WeakMap<HostOps, Map<string, Latest<Listed[]>>>();
 
-export async function listAcpSessions(opts: ListOptions, launch: AcpLaunch): Promise<ExistingSession[]> {
+export async function listAcpSessions(opts: ListOptions, launch: AcpLaunch): Promise<ListedSession[]> {
   let byAgent = sessionLists.get(opts.host);
   if (!byAgent) sessionLists.set(opts.host, (byAgent = new Map()));
   const key = `${opts.executable}\n${opts.configDir ?? ''}`;
