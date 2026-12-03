@@ -230,6 +230,8 @@ const zhTW: Messages<typeof en> = {
     refusal: 'agent 拒絕回應這個要求。',
     turnLimit: 'agent 到達這一輪的上限，停下來了。',
     turnFailed: '這一輪出錯了：{detail}',
+    compacted: '前面的對話已壓縮成摘要',
+    taskEnded: '背景工作：{summary}',
   },
   error: {
     unreachable: '連不到 Hub 的後端，確認 npm run dev 或 npm start 還在跑。',

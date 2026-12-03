@@ -226,6 +226,8 @@ export default {
     refusal: 'The agent declined this request.',
     turnLimit: 'The agent reached its limit for this turn and stopped.',
     turnFailed: 'This turn failed: {detail}',
+    compacted: 'Earlier messages were compacted into a summary.',
+    taskEnded: 'Background task: {summary}',
   },
   error: {
     unreachable: "Can't reach the Hub server. Check that npm run dev or npm start is still running.",

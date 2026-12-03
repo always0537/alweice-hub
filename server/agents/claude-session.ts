@@ -201,7 +201,13 @@ function itemMapper(emit: (item: Item) => void) {
 }
 
 /** null for messages Claude Code injects itself (command output, skill text, reminders) */
-export function userText(content: unknown): { text: string } | { interrupted: true } | null {
+// getSessionMessages drops the transcript's isCompactSummary and origin flags, so Claude Code's own
+// entries are recognised by their text (checked against CLI 2.1.335 transcripts).
+const COMPACT_PREFIX = 'This session is being continued from a previous conversation';
+
+export function userText(
+  content: unknown,
+): { text: string } | { interrupted: true } | { compacted: string } | { task: string } | null {
   const text =
     typeof content === 'string'
       ? content
@@ -213,6 +219,11 @@ export function userText(content: unknown): { text: string } | { interrupted: tr
   // Slash commands typed in the terminal are stored as tags
   const cmd = /<command-name>([^<]*)<\/command-name>/.exec(text);
   if (cmd) return { text: `${cmd[1]} ${/<command-args>([^<]*)<\/command-args>/.exec(text)?.[1] ?? ''}`.trim() };
+  if (text.startsWith(COMPACT_PREFIX)) return { compacted: text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>\s*/g, '') };
+  if (text.trimStart().startsWith('<task-notification>')) {
+    const summary = /<summary>([\s\S]*?)<\/summary>/.exec(text)?.[1].trim();
+    return summary ? { task: summary } : null;
+  }
   if (/^<(local-command-|command-message|system-reminder)/.test(text.trimStart())) return null;
   return { text };
 }
@@ -276,6 +287,15 @@ export function messagesToItems(messages: SessionMessage[]): Item[] {
     if ('interrupted' in u) {
       map.settle();
       push({ kind: 'notice', id: map.newId('n'), msg: { key: 'notice.interrupted' } });
+      continue;
+    }
+    if ('compacted' in u) {
+      map.settle();
+      push({ kind: 'notice', id: map.newId('n'), msg: { key: 'notice.compacted' }, detail: u.compacted });
+      continue;
+    }
+    if ('task' in u) {
+      push({ kind: 'notice', id: map.newId('n'), msg: { key: 'notice.taskEnded', params: { summary: u.task } } });
       continue;
     }
     map.newTurn();
@@ -352,6 +372,8 @@ export function startClaudeSession(opts: StartSessionOptions, cb: SessionCallbac
         if (m.subtype === 'init') cb.info({ agentSessionId: m.session_id, model: modelChoice(m.model), mode: m.permissionMode });
         else if (m.subtype === 'session_state_changed') cb.status(m.state === 'running' ? 'working' : 'idle');
         else if (m.subtype === 'status' && m.permissionMode) cb.info({ mode: m.permissionMode });
+        else if (m.subtype === 'compact_boundary') cb.item({ kind: 'notice', id: map.newId('n'), msg: { key: 'notice.compacted' } });
+        else if (m.subtype === 'task_notification') cb.item({ kind: 'notice', id: map.newId('n'), msg: { key: 'notice.taskEnded', params: { summary: m.summary } } });
         return;
       case 'stream_event': {
         const e = m.event as unknown as Json;

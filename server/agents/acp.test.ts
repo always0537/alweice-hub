@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Item } from '../../src/types.ts';
-import { acpSessionList, itemMapper } from './acp.ts';
+import { acpSessionList, itemMapper, latest, type Latest } from './acp.ts';
 
 function setup() {
   const items = new Map<string, Item>();
@@ -75,26 +75,70 @@ describe('ACP itemMapper', () => {
 });
 
 describe('acpSessionList', () => {
-  const same = (x: string, y: string) => x.toLowerCase() === y.toLowerCase();
-
-  it('keeps conversations in the folder, with title and time', () => {
+  it('reads id, folder, title and time, turning /D:/ folders into D:/', () => {
     const r = {
       sessions: [
-        { sessionId: 's1', cwd: 'D:/Proj', title: 'Fix login', updatedAt: '2026-12-01T10:00:00Z' },
-        { sessionId: 's2', cwd: 'D:/other', title: 'Elsewhere' },
-        { sessionId: 's3', title: '', updatedAt: 'not a date' },
-        { sessionId: 's4', updatedAt: '0001-01-01T00:00:00Z' },
-        { cwd: 'D:/proj' },
+        { sessionId: 's1', cwd: '/D:/wc/proj', title: 'Fix login', updatedAt: '2026-12-01T10:00:00Z' },
+        { sessionId: 's2', cwd: '/home/me/proj', title: '', updatedAt: 'not a date' },
+        { sessionId: 's3', cwd: '/D:/wc/proj', updatedAt: '0001-01-01T00:00:00Z' },
+        { sessionId: 's4' },
+        { cwd: '/D:/wc/proj' },
       ],
     };
-    expect(acpSessionList(r, 'd:/proj', same)).toEqual([
-      { agentSessionId: 's1', title: 'Fix login', updatedAt: Date.parse('2026-12-01T10:00:00Z') },
-      { agentSessionId: 's3', title: null, updatedAt: 0 },
-      { agentSessionId: 's4', title: null, updatedAt: 0 },
+    expect(acpSessionList(r)).toEqual([
+      { agentSessionId: 's1', cwd: 'D:/wc/proj', title: 'Fix login', updatedAt: Date.parse('2026-12-01T10:00:00Z') },
+      { agentSessionId: 's2', cwd: '/home/me/proj', title: null, updatedAt: 0 },
+      { agentSessionId: 's3', cwd: 'D:/wc/proj', title: null, updatedAt: 0 },
     ]);
   });
 
   it('returns nothing when the agent sends no list', () => {
-    expect(acpSessionList({}, 'd:/proj', same)).toEqual([]);
+    expect(acpSessionList({})).toEqual([]);
+  });
+});
+
+describe('latest', () => {
+  const deferred = <T,>() => {
+    let resolve!: (v: T) => void;
+    let reject!: (e: Error) => void;
+    const promise = new Promise<T>((res, rej) => ((resolve = res), (reject = rej)));
+    return { promise, resolve, reject };
+  };
+
+  it('waits for the first result, then answers with the last one while refreshing once', async () => {
+    const entry: Latest<number> = {};
+    const fetch = vi.fn<() => Promise<number>>();
+    const first = deferred<number>();
+    fetch.mockReturnValueOnce(first.promise);
+    const a = latest(entry, fetch);
+    const b = latest(entry, fetch);
+    first.resolve(1);
+    expect([await a, await b]).toEqual([1, 1]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    const second = deferred<number>();
+    fetch.mockReturnValueOnce(second.promise);
+    expect(await latest(entry, fetch)).toBe(1);
+    expect(await latest(entry, fetch)).toBe(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    second.resolve(2);
+    await second.promise;
+    await Promise.resolve();
+    expect(entry.current).toBe(2);
+  });
+
+  it('keeps the last result when a refresh fails', async () => {
+    const entry: Latest<number> = { current: 1 };
+    const failed = deferred<number>();
+    expect(await latest(entry, () => failed.promise)).toBe(1);
+    failed.reject(new Error('agent exited'));
+    await failed.promise.catch(() => {});
+    await Promise.resolve();
+    expect(entry.current).toBe(1);
+    expect(entry.pending).toBeUndefined();
+  });
+
+  it('passes the error on when there is nothing to fall back to', async () => {
+    await expect(latest({}, () => Promise.reject(new Error('agent exited')))).rejects.toThrow('agent exited');
   });
 });

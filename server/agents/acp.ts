@@ -258,14 +258,18 @@ export async function loadAcpHistory(opts: HistoryOptions, launch: AcpLaunch): P
 
 const LIST_PAGES = 10;
 
-export function listAcpSessions(opts: ListOptions, launch: AcpLaunch): Promise<ExistingSession[]> {
+interface Listed extends ExistingSession {
+  cwd: string;
+}
+
+function fetchSessionList(opts: ListOptions, launch: AcpLaunch): Promise<Listed[]> {
   return oneShot(opts, launch, () => {}, async (conn, caps) => {
     if (!obj(caps.sessionCapabilities)?.list) return [];
-    const found: ExistingSession[] = [];
+    const found: Listed[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < LIST_PAGES; page++) {
       const r = await conn.request('session/list', cursor ? { cwd: opts.cwd, cursor } : { cwd: opts.cwd });
-      found.push(...acpSessionList(r, opts.cwd, (a, b) => opts.host.samePath(a, b)));
+      found.push(...acpSessionList(r));
       cursor = str(r.nextCursor);
       if (!cursor) break;
     }
@@ -273,13 +277,51 @@ export function listAcpSessions(opts: ListOptions, launch: AcpLaunch): Promise<E
   });
 }
 
-export function acpSessionList(r: Json, cwd: string, samePath: (a: string, b: string) => boolean): ExistingSession[] {
+export interface Latest<T> {
+  current?: T;
+  pending?: Promise<T>;
+}
+
+/** The last result right away (refreshed behind it for next time); waits only when there is none yet */
+export function latest<T>(entry: Latest<T>, fetch: () => Promise<T>): Promise<T> {
+  const refresh = () =>
+    (entry.pending ??= fetch()
+      .then((v) => (entry.current = v))
+      .finally(() => (entry.pending = undefined)));
+  if (entry.current === undefined) return refresh();
+  refresh().catch(() => {});
+  return Promise.resolve(entry.current);
+}
+
+// agy 1.5.22 ignores session/list's cwd and returns every conversation, taking 1-2 s for ~550 of them.
+// So the whole list is kept per agent and filtered by folder here.
+const sessionLists = new WeakMap<HostOps, Map<string, Latest<Listed[]>>>();
+
+export async function listAcpSessions(opts: ListOptions, launch: AcpLaunch): Promise<ExistingSession[]> {
+  let byAgent = sessionLists.get(opts.host);
+  if (!byAgent) sessionLists.set(opts.host, (byAgent = new Map()));
+  const key = `${opts.executable}\n${opts.configDir ?? ''}`;
+  let entry = byAgent.get(key);
+  if (!entry) byAgent.set(key, (entry = {}));
+  const all = await latest(entry, () => fetchSessionList(opts, launch));
+  return all.filter((x) => opts.host.samePath(x.cwd, opts.cwd)).map(({ cwd: _cwd, ...x }) => x);
+}
+
+/** agy reports Windows folders as /D:/path */
+const acpPath = (p: string) => (/^\/[A-Za-z]:[\\/]/.test(p) ? p.slice(1) : p);
+
+export function acpSessionList(r: Json): Listed[] {
   return (Array.isArray(r.sessions) ? r.sessions : [])
     .map((x) => obj(x))
-    .filter((s): s is Json => !!s && typeof s.sessionId === 'string' && (!str(s.cwd) || samePath(str(s.cwd)!, cwd)))
-    .map((s) => {
-      const updatedAt = Date.parse(str(s.updatedAt) ?? '');
-      return { agentSessionId: s.sessionId as string, title: str(s.title) || null, updatedAt: updatedAt > 0 ? updatedAt : 0 };
+    .filter((x): x is Json => !!x && typeof x.sessionId === 'string' && typeof x.cwd === 'string')
+    .map((x) => {
+      const updatedAt = Date.parse(str(x.updatedAt) ?? '');
+      return {
+        agentSessionId: x.sessionId as string,
+        title: str(x.title) || null,
+        updatedAt: updatedAt > 0 ? updatedAt : 0,
+        cwd: acpPath(x.cwd as string),
+      };
     });
 }
 

@@ -92,6 +92,43 @@ describe('userText', () => {
   });
 });
 
+describe("Claude Code's own entries in a transcript", () => {
+  const summary = 'This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\nSummary:\n1. Work';
+  const notification = [
+    '<task-notification>',
+    '<task-id>b6</task-id>',
+    '<status>killed</status>',
+    '<summary>Background command "wait for images" was stopped because the system is running low on memory</summary>',
+    '<note>Do not start it again.</note>',
+    '</task-notification>',
+  ].join('\n');
+
+  it('turns a compaction summary into a notice that holds the summary', () => {
+    const withReminder = summary.replace('Summary:', '<system-reminder>\n<tools-used-before-summary>Bash</tools-used-before-summary>\n</system-reminder>\nSummary:');
+    expect(messagesToItems([user('u1', withReminder)])).toEqual([
+      { kind: 'notice', id: expect.any(String), msg: { key: 'notice.compacted' }, detail: summary },
+    ]);
+  });
+
+  it('turns a background task notification into a one-line notice', () => {
+    expect(messagesToItems([user('u1', notification)])).toEqual([
+      {
+        kind: 'notice',
+        id: expect.any(String),
+        msg: { key: 'notice.taskEnded', params: { summary: 'Background command "wait for images" was stopped because the system is running low on memory' } },
+      },
+    ]);
+  });
+
+  it('drops a task notification without a summary', () => {
+    expect(userText('<task-notification><task-id>x</task-id></task-notification>')).toBeNull();
+  });
+
+  it('keeps a message that only mentions these words', () => {
+    expect(userText('Why did I get a <task-notification>?')).toEqual({ text: 'Why did I get a <task-notification>?' });
+  });
+});
+
 describe('claudeEnv', () => {
   it('drops inherited Claude Code variables and sets the Hub ones', () => {
     const env = claudeEnv({ PATH: '/bin', CLAUDECODE: '1', CLAUDE_CODE_SSE_PORT: '9', CLAUDE_CONFIG_DIR: '/old' }, null);

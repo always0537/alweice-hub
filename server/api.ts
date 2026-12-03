@@ -9,6 +9,7 @@ import {
   createSession,
   getItems,
   listExistingSessions,
+  prefetchExistingSessions,
   listSessions,
   removeSession,
   resume,
@@ -85,7 +86,14 @@ type Route = [method: string, pattern: RegExp, handler: (m: string[], req: Incom
 
 const routes: Route[] = [
   ['GET', /^\/api\/machines$/, async () => [200, listMachines()]],
-  ['GET', /^\/api\/profiles$/, async () => [200, await listProfiles()]],
+  [
+    'GET',
+    /^\/api\/profiles$/,
+    async () => {
+      void prefetchExistingSessions();
+      return [200, await listProfiles()];
+    },
+  ],
   ['GET', /^\/api\/machines\/([\w-]+)\/agents$/, async ([id]) => [200, await scanAgents(id)]],
   ['GET', /^\/api\/machines\/([\w-]+)\/dirs$/, async ([id], _req, url) => [200, await listDirs(id, url.searchParams.get('path'))]],
   ['GET', /^\/api\/machines\/([\w-]+)\/profiles$/, async ([id]) => [200, await listProfiles(getMachine(id).id)]],

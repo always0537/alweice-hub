@@ -266,6 +266,16 @@ async function unlisted({ profile, host, cwd, executable }: Awaited<ReturnType<t
   return found.filter((s) => !listed.has(s.agentSessionId));
 }
 
+/** Starts reading every agent's conversation list so the new-conversation dialog has it at hand */
+export async function prefetchExistingSessions() {
+  for (const profile of await loadProfiles()) {
+    const { host } = getMachine(profile.machineId);
+    resolveExecutable(profile)
+      .then((executable) => getAdapter(profile.kind).listSessions({ host, executable, cwd: host.homeDir, configDir: profile.configDir }))
+      .catch(() => {});
+  }
+}
+
 /** The agent's conversations in that folder that the Hub doesn't list yet */
 export async function listExistingSessions(input: { profileId?: unknown; cwd?: unknown }): Promise<ExistingSession[]> {
   ensureLoaded();

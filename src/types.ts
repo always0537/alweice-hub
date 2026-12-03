@@ -146,7 +146,7 @@ export type Item =
       running?: boolean;
     }
   | { kind: 'plan'; id: string; entries: PlanEntry[] }
-  | { kind: 'notice'; id: string; msg: Msg; tone?: 'info' | 'error' };
+  | { kind: 'notice'; id: string; msg: Msg; tone?: 'info' | 'error'; /** Shown when the notice is opened */ detail?: string };
 
 /** One entry of the agent's to-do list, as in ACP's PlanEntry (Claude's TodoWrite / TaskCreate are converted to this) */
 export interface PlanEntry {

@@ -127,6 +127,18 @@ const errorBox = 'rounded-lg border border-error-border bg-error-tint px-3.5 py-
             <ToolCard v-else-if="it.kind === 'tool'" :tool="it" />
             <PlanCard v-else-if="it.kind === 'plan'" :entries="it.entries" />
 
+            <details v-else-if="it.kind === 'notice' && it.detail" class="group w-full min-w-0 text-[12.5px]">
+              <summary
+                class="mx-auto flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-md text-faint select-none hover:text-fg [&::-webkit-details-marker]:hidden"
+              >
+                <span>{{ msgText(it.msg) }}</span>
+                <Icon name="chevron" :size="13" class="transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none" />
+              </summary>
+              <div class="mt-2 max-h-96 overflow-y-auto rounded-lg border border-line bg-surface px-3.5 py-2.5 text-[13px] leading-[1.6] [overflow-wrap:anywhere] text-muted">
+                <Markdown :text="it.detail" />
+              </div>
+            </details>
+
             <p
               v-else
               :class="it.tone === 'error' ? errorBox : 'self-center text-center text-[12.5px] whitespace-pre-wrap text-faint'"
