@@ -1,6 +1,6 @@
 import type { HostOps } from '../host/types.ts';
 import { listClaudeSessions, loadClaudeHistory, startClaudeSession } from './claude-session.ts';
-import { detectCommand, homeDirsMatching, jsonHasKey } from './common.ts';
+import { detectCommand, homeDirsMatching, jsonHasKey, unwrapCmdShim } from './common.ts';
 import type { AgentAdapter } from './types.ts';
 
 const defaultConfigDir = (host: HostOps) => host.join(host.homeDir, '.claude');
@@ -21,7 +21,11 @@ export const claude: AgentAdapter = {
   autoMode: 'auto',
 
   defaultConfigDir,
-  detect: (host) => detectCommand(host, 'claude'),
+  async detect(host) {
+    const found = await detectCommand(host, 'claude');
+    // The SDK can't start npm's .cmd wrapper on Windows
+    return found && { ...found, path: (await unwrapCmdShim(host, found.path)) ?? found.path };
+  },
 
   async findConfigDirs(host) {
     const dirs = await homeDirsMatching(host, /^\.claude(-.+)?$/, defaultConfigDir(host));
