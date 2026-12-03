@@ -1,5 +1,7 @@
 node_modules/
 dist/
+.cache/
+release/
 
 # Local notes for AI coding agents (project notes: notes/INDEX.md)
 AGENTS.md

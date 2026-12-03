@@ -11,7 +11,8 @@
     "start": "node server/index.ts",
     "typecheck": "vue-tsc --noEmit",
     "test": "vitest run --changed --passWithNoTests",
-    "test:all": "vitest run"
+    "test:all": "vitest run",
+    "package": "node scripts/package.ts"
   },
   "devDependencies": {
     "@fontsource/ibm-plex-mono": "^5.3.0",

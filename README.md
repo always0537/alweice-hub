@@ -32,6 +32,26 @@ The dev server listens on all interfaces so you can look at it from a phone, but
 
 `npm start` binds to 127.0.0.1 only. To reach it from elsewhere, put your own tunnel or reverse proxy (with authentication) in front of it.
 
+## Install a package
+
+`npm run package` builds a self-contained package per platform in `release/` (it bundles Node.js, so the machine needs nothing else besides the agents):
+
+```bash
+npm run package                       # all targets
+node scripts/package.ts linux-x64     # win-x64, linux-x64, linux-arm64, darwin-x64, darwin-arm64
+```
+
+On Linux and macOS, unpack it and run `./install.sh`. It installs into `~/.local/share/alweice-hub` without sudo, links `~/.local/bin/alweice-hub`, and registers a user service (systemd `--user` or launchd) so the Hub starts when you log in. On Windows, unpack it and run `bin\alweice-hub.cmd install`, which adds a login entry under `HKCU\...\Run`.
+
+```bash
+alweice-hub status     # running? starts at login?  (--json for scripts)
+alweice-hub open       # start if needed and open http://127.0.0.1:7800
+alweice-hub start | stop | restart
+alweice-hub uninstall  # stop and remove the login entry; your data stays in ~/.alweice-agent-hub
+```
+
+On Linux the bundled Node.js needs `libatomic1`, and a user service stops when you log out unless lingering is on (`loginctl enable-linger`).
+
 ## Adding an agent
 
 Each agent is one module in `server/agents/` implementing `AgentAdapter` (`server/agents/types.ts`), listed in `server/agents/index.ts`. An agent with ACP support only needs to say how to launch it; see `agy.ts`.

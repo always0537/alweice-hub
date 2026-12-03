@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { adapters } from './agents/index.ts';
 import { UserError } from './errors.ts';
+import { VERSION } from './version.ts';
 import { listFolder, readFileView, readImage } from './files.ts';
 import { getMachine, listMachines } from './machines.ts';
 import { addProfile, listProfiles, removeProfile, updateProfile } from './profiles.ts';
@@ -101,6 +102,7 @@ async function listDirs(machineId: string, rawPath: string | null): Promise<DirL
 type Route = [method: string, pattern: RegExp, handler: (m: string[], req: IncomingMessage, url: URL) => Promise<[number, unknown?]>];
 
 const routes: Route[] = [
+  ['GET', /^\/api\/hub$/, async () => [200, { version: VERSION, pid: process.pid, platform: process.platform, arch: process.arch }]],
   ['GET', /^\/api\/machines$/, async () => [200, listMachines()]],
   [
     'GET',
@@ -178,6 +180,7 @@ function openEvents(req: IncomingMessage, res: ServerResponse) {
 }
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+export const isLoopback = (req: IncomingMessage) => LOOPBACK.has(req.socket.remoteAddress ?? '');
 const lanCanWrite = process.env.HUB_ALLOW_LAN === '1';
 
 /** Returns false for anything outside /api so the caller can serve it. */
@@ -187,7 +190,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
   const method = req.method ?? 'GET';
 
   // The API can start agents, which means running commands on this machine
-  if (method !== 'GET' && !lanCanWrite && !LOOPBACK.has(req.socket.remoteAddress ?? '')) {
+  if (method !== 'GET' && !lanCanWrite && !isLoopback(req)) {
     sendError(res, 403, { key: 'error.lanReadOnly' });
     return true;
   }
