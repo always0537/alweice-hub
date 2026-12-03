@@ -54,6 +54,15 @@ alweice-hub uninstall  # stop and remove the login entry; your data stays in ~/.
 
 On Linux the bundled Node.js needs `libatomic1`, and a user service stops when you log out unless lingering is on (`loginctl enable-linger`).
 
+## Desktop app
+
+An optional window with a tray icon around the same Hub. It starts the Hub if it isn't running and shows `http://127.0.0.1:7800`; closing the window keeps the Hub running, and the tray menu can quit the app alone or stop the Hub too. It looks for the Hub where the package installs it (`%LOCALAPPDATA%ProgramsAlweiceHub` on Windows, `~/.local/share/alweice-hub` elsewhere); `npm run desktop` uses this repo instead.
+
+```bash
+npm run build && npm run desktop   # needs dist/ for the UI
+npm run desktop:pack               # unpacked app in release/desktop/
+```
+
 ## Adding an agent
 
 Each agent is one module in `server/agents/` implementing `AgentAdapter` (`server/agents/types.ts`), listed in `server/agents/index.ts`. An agent with ACP support only needs to say how to launch it; see `agy.ts`.
