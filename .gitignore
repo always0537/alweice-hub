@@ -1,6 +1,7 @@
 node_modules/
 dist/
 
-# Local notes for AI coding agents
+# Local notes for AI coding agents (project notes: notes/INDEX.md)
 AGENTS.md
 CLAUDE.md
+notes/
