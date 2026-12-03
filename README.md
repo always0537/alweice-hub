@@ -32,6 +32,8 @@ The dev server listens on all interfaces so you can look at it from a phone, but
 
 `npm start` binds to 127.0.0.1 only. To reach it from elsewhere, put your own tunnel or reverse proxy (with authentication) in front of it.
 
+The Hub has no login, so it refuses requests that don't look like its own: a Host other than an IP address, `localhost` or the machine's name (`<name>` or `<name>.local`), and changes sent by a page on another origin. If a reverse proxy serves it under a domain name, list that name in `HUB_ALLOWED_HOSTS` (comma-separated).
+
 ## Install a package
 
 `npm run package` builds a self-contained package per platform in `release/` (it bundles Node.js, so the machine needs nothing else besides the agents):

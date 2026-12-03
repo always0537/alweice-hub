@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { hostname } from 'node:os';
 import { Readable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { handleApi } from './api.ts';
@@ -70,5 +71,23 @@ describe('requests from other sites', () => {
     expect(await refusal('GET', { host: 'evil.example:7800' })).toBe('error.badHost');
     expect(await refusal('POST', { host: 'evil.example:7800', origin: 'http://evil.example:7800' })).toBe('error.badHost');
     expect(await refusal('GET', { host: '192.168.1.20:7800' })).toBe(404);
+  });
+
+  it("accepts this machine's .local name and an HTTPS page on the same host", async () => {
+    const local = `${hostname()}.local:7800`;
+    expect(await refusal('POST', { host: local, origin: `http://${local}` })).toBe(404);
+    expect(await refusal('POST', { host: '10.0.0.5', origin: 'https://10.0.0.5' })).toBe(404);
+  });
+
+  it('accepts the names in HUB_ALLOWED_HOSTS, also when a proxy rewrites Host', async () => {
+    expect(await refusal('GET', { host: 'hub.example.com' })).toBe('error.badHost');
+    process.env.HUB_ALLOWED_HOSTS = 'other.test, Hub.Example.com';
+    try {
+      expect(await refusal('POST', { host: 'hub.example.com', origin: 'https://hub.example.com' })).toBe(404);
+      expect(await refusal('POST', { host: '127.0.0.1:7800', origin: 'https://hub.example.com' })).toBe(404);
+      expect(await refusal('POST', { host: '127.0.0.1:7800', origin: 'https://evil.example' })).toBe('error.foreignOrigin');
+    } finally {
+      delete process.env.HUB_ALLOWED_HOSTS;
+    }
   });
 });

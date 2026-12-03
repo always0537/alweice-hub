@@ -185,21 +185,42 @@ const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 export const isLoopback = (req: IncomingMessage) => LOOPBACK.has(req.socket.remoteAddress ?? '');
 const lanCanWrite = process.env.HUB_ALLOW_LAN === '1';
 
+/** HUB_ALLOWED_HOSTS: extra names the Hub is reached by, e.g. a reverse proxy's domain */
+const extraHosts = () =>
+  (process.env.HUB_ALLOWED_HOSTS ?? '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+
+const nameOf = (host: string) => new URL(`http://${host}`).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+
 function hostAllowed(host: string): boolean {
   let name: string;
   try {
-    name = new URL(`http://${host}`).hostname.replace(/^\[|\]$/g, '');
+    name = nameOf(host);
   } catch {
     return false;
   }
-  return isIP(name) !== 0 || name === 'localhost' || name.toLowerCase() === hostname().toLowerCase();
+  const self = hostname().toLowerCase();
+  return isIP(name) !== 0 || name === 'localhost' || name === self || name === `${self}.local` || extraHosts().includes(name);
+}
+
+function originAllowed(origin: string, host: string | undefined): boolean {
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return false;
+  }
+  // The scheme may differ behind an HTTPS proxy; a proxy that rewrites Host needs its name in HUB_ALLOWED_HOSTS
+  return url.host === host || extraHosts().includes(url.hostname.toLowerCase());
 }
 
 /**
  * Same-origin policy hides responses from other sites but still lets them send simple requests,
  * and the Hub has no login. Rejects:
- * - a Host that is a domain name: a site that points its own domain at this machine (DNS rebinding)
- *   would otherwise be same-origin with the Hub and could read files through it;
+ * - a Host that is an unknown domain name: a site that points its own domain at this machine
+ *   (DNS rebinding) would otherwise be same-origin with the Hub and could read files through it;
  * - changes sent by a page that isn't the Hub's own. Browsers always send Origin on those;
  *   the CLI and other programs send none.
  */
@@ -207,7 +228,7 @@ export function crossSite(req: IncomingMessage): Msg | null {
   const host = req.headers.host;
   if (host !== undefined && !hostAllowed(host)) return { key: 'error.badHost' };
   const origin = req.headers.origin;
-  if ((req.method ?? 'GET') !== 'GET' && origin !== undefined && origin !== `http://${host}`) return { key: 'error.foreignOrigin' };
+  if ((req.method ?? 'GET') !== 'GET' && origin !== undefined && !originAllowed(origin, host)) return { key: 'error.foreignOrigin' };
   return null;
 }
 
