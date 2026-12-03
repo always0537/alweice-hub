@@ -7,3 +7,4 @@ export const LOG_FILE = join(HUB_DIR, 'logs', 'hub.log');
 
 export const DEFAULT_HOST = '127.0.0.1';
 export const DEFAULT_PORT = 7800;
+export const STOP_HEADER = 'x-alweice-hub-stop';

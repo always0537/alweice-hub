@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, openSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_HOST, DEFAULT_PORT, HUB_DIR, LOG_FILE } from './config.ts';
+import { DEFAULT_HOST, DEFAULT_PORT, HUB_DIR, LOG_FILE, STOP_HEADER } from './config.ts';
 import { lingering, serviceManager, type Launch } from './service/index.ts';
 import { run } from './service/types.ts';
 import { VERSION } from './version.ts';
@@ -98,7 +98,7 @@ export async function main(argv: string[]): Promise<number> {
     const byManager = (await managed()) ? manager.stop() : null;
     if (byManager) await byManager;
     if ((await waitFor(port, 'stopped', byManager ? 10000 : 0)).state !== 'stopped') {
-      await fetch(`${url(port)}/api/hub/stop`, { method: 'POST' }).catch(() => {});
+      await fetch(`${url(port)}/api/hub/stop`, { method: 'POST', headers: { [STOP_HEADER]: '1' } }).catch(() => {});
     }
     if ((await waitFor(port, 'stopped')).state !== 'stopped') return console.error('The Hub did not stop.'), 1;
     console.log('Stopped.');
