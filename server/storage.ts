@@ -4,7 +4,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-export const HUB_DIR = join(homedir(), '.alweice-agent-hub');
+// HUB_DATA_DIR: tests point it at a temp folder
+export const HUB_DIR = process.env.HUB_DATA_DIR || join(homedir(), '.alweice-agent-hub');
 mkdirSync(HUB_DIR, { recursive: true });
 
 export const db = new DatabaseSync(join(HUB_DIR, 'hub.db'));

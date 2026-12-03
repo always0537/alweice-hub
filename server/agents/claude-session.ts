@@ -200,7 +200,7 @@ function itemMapper(emit: (item: Item) => void) {
 }
 
 /** null for messages Claude Code injects itself (command output, skill text, reminders) */
-function userText(content: unknown): { text: string } | { interrupted: true } | null {
+export function userText(content: unknown): { text: string } | { interrupted: true } | null {
   const text =
     typeof content === 'string'
       ? content
@@ -237,7 +237,7 @@ export function loadClaudeHistory(opts: HistoryOptions): Promise<Item[]> {
   return p.then(messagesToItems);
 }
 
-function messagesToItems(messages: SessionMessage[]): Item[] {
+export function messagesToItems(messages: SessionMessage[]): Item[] {
   const items: Item[] = [];
   const byId = new Map<string, number>();
   const push = (item: Item) => {

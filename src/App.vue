@@ -9,6 +9,7 @@ import NewSessionDialog from './components/NewSessionDialog.vue';
 import Tooltip from './components/Tooltip.vue';
 import Sidebar from './components/Sidebar.vue';
 import { useSessions } from './sessions';
+import { useSidebarLayout } from './useSidebarLayout';
 import { useTheme } from './theme';
 import type { AgentProfileView, Machine, NewSessionPreset, Session } from './types';
 
@@ -17,6 +18,7 @@ const { t } = useI18n();
 const { sessions, items, itemErrors, connected, error: sessionsError, upsert, loadItems } = useSessions();
 const selectedId = ref('');
 const railOpen = ref(false);
+const { width: railWidth, collapsed: railCollapsed } = useSidebarLayout();
 
 const machines = ref<Machine[]>([]);
 const profiles = ref<AgentProfileView[]>([]);
@@ -75,21 +77,36 @@ async function remove(id: string) {
 </script>
 
 <template>
-  <div class="grid h-dvh grid-cols-[minmax(0,1fr)] bg-bg md:grid-cols-[280px_minmax(0,1fr)]">
+  <div
+    class="grid h-dvh grid-cols-[minmax(0,1fr)] bg-bg md:grid-cols-(--rail-cols)"
+    :style="{ '--rail-cols': railCollapsed ? 'minmax(0,1fr)' : `${railWidth}px minmax(0,1fr)` }"
+  >
     <Sidebar
       v-model:theme="theme"
+      v-model:width="railWidth"
       :machines="machines"
       :sessions="sessions"
       :selected-id="session?.id ?? ''"
       :agent-count="profiles.length"
       class="max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-30 max-md:w-[min(300px,86vw)] max-md:transition-transform max-md:duration-200 motion-reduce:transition-none"
-      :class="railOpen ? '' : 'max-md:-translate-x-full'"
+      :class="[railOpen ? '' : 'max-md:-translate-x-full', railCollapsed ? 'md:hidden' : '']"
+      @collapse="railCollapsed = true"
       @select="select"
       @remove="remove"
       @new-session="(preset) => openDialog('newSession', preset)"
       @open-settings="openDialog('settings')"
     />
     <div v-if="railOpen" class="fixed inset-0 z-[25] bg-scrim md:hidden" aria-hidden="true" @click="railOpen = false" />
+    <button
+      v-if="railCollapsed"
+      type="button"
+      class="fixed top-2.5 left-2.5 z-20 inline-grid size-8 place-items-center rounded-lg border border-line bg-surface text-muted shadow-sm hover:bg-surface-hover hover:text-fg max-md:hidden"
+      :aria-label="t('sidebar.expand')"
+      :data-tip="t('sidebar.expand')"
+      @click="railCollapsed = false"
+    >
+      <Icon name="sidebar" />
+    </button>
 
     <!-- key: switching conversations resets the composer and scroll position -->
     <Conversation

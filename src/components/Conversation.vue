@@ -4,7 +4,6 @@ import { useI18n } from 'vue-i18n';
 import { api } from '../api';
 import { choiceDescription, choiceLabel, msgText } from '../i18n';
 import type { Choice, Item, PendingAnswer, Session } from '../types';
-import Btn from './Btn.vue';
 import Composer from './Composer.vue';
 import Icon from './Icon.vue';
 import Markdown from './Markdown.vue';
@@ -184,7 +183,16 @@ const errorBox = 'rounded-lg border border-error-border bg-error-tint px-3.5 py-
           </span>
           <template v-else>
             <span>{{ session.status === 'error' ? t('conversation.stoppedByError') : t('conversation.ended') }}</span>
-            <Btn variant="primary" size="sm" :disabled="busy" @click="resume">{{ t('conversation.resume') }}</Btn>
+            <button
+              type="button"
+              class="inline-grid size-8 shrink-0 place-items-center rounded-full bg-fg text-bg transition-colors duration-100 enabled:hover:opacity-85 disabled:opacity-40"
+              :disabled="busy"
+              :aria-label="t('conversation.resume')"
+              :data-tip="t('conversation.resume')"
+              @click="resume"
+            >
+              <Icon name="play" :size="14" />
+            </button>
           </template>
         </div>
         <Composer

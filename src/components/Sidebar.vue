@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { locales, machineLabel } from '../i18n';
+import { clampWidth, SIDEBAR_WIDTH } from '../useSidebarLayout';
 import { ago } from '../sessions';
 import type { Theme } from '../theme';
 import type { Machine, NewSessionPreset, Session } from '../types';
@@ -12,7 +13,14 @@ import StatusMark from './StatusMark.vue';
 
 const props = defineProps<{ machines: Machine[]; sessions: Session[]; selectedId: string; agentCount: number }>();
 const theme = defineModel<Theme>('theme', { required: true });
-const emit = defineEmits<{ select: [id: string]; remove: [id: string]; newSession: [preset?: NewSessionPreset]; openSettings: [] }>();
+const width = defineModel<number>('width', { required: true });
+const emit = defineEmits<{
+  select: [id: string];
+  remove: [id: string];
+  newSession: [preset?: NewSessionPreset];
+  openSettings: [];
+  collapse: [];
+}>();
 const { t, locale } = useI18n();
 
 type Filter = 'all' | 'waiting' | 'working';
@@ -87,15 +95,55 @@ function titleClass(s: Session) {
   return 'text-rail-fg';
 }
 
+const resizing = ref(false);
+
+function startResize(e: PointerEvent) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const handle = e.currentTarget as HTMLElement;
+  const startX = e.clientX;
+  const startWidth = width.value;
+  handle.setPointerCapture(e.pointerId);
+  resizing.value = true;
+  document.body.classList.add('cursor-col-resize', 'select-none');
+  const move = (ev: PointerEvent) => (width.value = clampWidth(startWidth + ev.clientX - startX));
+  const end = () => {
+    resizing.value = false;
+    document.body.classList.remove('cursor-col-resize', 'select-none');
+    handle.removeEventListener('pointermove', move);
+    handle.removeEventListener('pointerup', end);
+    handle.removeEventListener('pointercancel', end);
+  };
+  handle.addEventListener('pointermove', move);
+  handle.addEventListener('pointerup', end);
+  handle.addEventListener('pointercancel', end);
+}
+
+function onResizeKey(e: KeyboardEvent) {
+  const next = { ArrowLeft: width.value - 16, ArrowRight: width.value + 16, Home: SIDEBAR_WIDTH.min, End: SIDEBAR_WIDTH.max }[e.key];
+  if (next === undefined) return;
+  e.preventDefault();
+  width.value = clampWidth(next);
+}
+
 const nextLocale = computed(() => locales.find((l) => l.key !== locale.value)!);
 const footBtn = 'inline-grid size-8 place-items-center rounded-md text-rail-muted transition-colors duration-100 hover:bg-rail-raise hover:text-rail-fg';
 </script>
 
 <template>
-  <nav class="flex min-h-0 flex-col border-r border-rail-line bg-rail text-rail-fg" :aria-label="t('sidebar.label')">
+  <nav class="relative flex min-h-0 flex-col border-r border-rail-line bg-rail text-rail-fg" :aria-label="t('sidebar.label')">
     <div class="flex h-12 shrink-0 items-center gap-2 px-4">
       <Icon name="brand" class="text-accent" />
-      <span class="text-[14px] font-semibold">Alweice Agent Hub</span>
+      <span class="min-w-0 flex-1 truncate text-[14px] font-semibold">Alweice Agent Hub</span>
+      <button
+        type="button"
+        class="-mr-1.5 grid size-7 shrink-0 place-items-center rounded-md text-rail-muted hover:bg-rail-raise hover:text-rail-fg max-md:hidden"
+        :aria-label="t('sidebar.collapse')"
+        :data-tip="t('sidebar.collapse')"
+        @click="emit('collapse')"
+      >
+        <Icon name="sidebar" />
+      </button>
     </div>
 
     <div class="flex flex-col gap-0.5 px-2.5 pb-2">
@@ -269,6 +317,25 @@ const footBtn = 'inline-grid size-8 place-items-center rounded-md text-rail-mute
         <Icon name="language" />
       </button>
       <span class="ml-auto pr-1.5 font-mono text-[11px] text-rail-faint" :data-tip="t('settings.title')">{{ t('sidebar.agentCount', { n: agentCount }) }}</span>
+    </div>
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      tabindex="0"
+      :aria-label="t('sidebar.resize')"
+      :aria-valuenow="width"
+      :aria-valuemin="SIDEBAR_WIDTH.min"
+      :aria-valuemax="SIDEBAR_WIDTH.max"
+      :data-tip="t('sidebar.resize')"
+      class="group/handle absolute inset-y-0 -right-1 z-10 w-2 cursor-col-resize outline-none max-md:hidden"
+      @pointerdown="startResize"
+      @dblclick="width = SIDEBAR_WIDTH.initial"
+      @keydown="onResizeKey"
+    >
+      <span
+        class="absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 bg-accent transition-opacity duration-100 group-hover/handle:opacity-100 group-focus-visible/handle:opacity-100 motion-reduce:transition-none"
+        :class="resizing ? 'opacity-100' : 'opacity-0'"
+      />
     </div>
   </nav>
 </template>

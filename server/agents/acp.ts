@@ -114,7 +114,7 @@ function connect(host: HostOps, executable: string, cwd: string, launch: AcpLaun
 
 // session/update → Items. Shared by live sessions and history (session/load replay) so both render the same.
 
-function itemMapper(emit: (item: Item) => void, info: SessionCallbacks['info']) {
+export function itemMapper(emit: (item: Item) => void, info: SessionCallbacks['info']) {
   const tools = new Map<string, ToolItem>();
   let seq = 0;
   let turn = 0;

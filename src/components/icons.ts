@@ -8,6 +8,8 @@ export const iconPaths = {
   bolt: '<path d="M9 1.8L3.5 9H8l-1 5.2L12.5 7H8z"/>',
   language: '<path d="M2 3.5h7M5.5 2v1.5M3.5 3.5c.6 2.4 2.2 4.3 4.5 5.3M7.5 3.5c-.6 2.6-2.4 4.7-5 5.8"/><path d="M8.5 14l2.5-6 2.5 6M9.3 12h3.4"/>',
   branch: '<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5" r="1.5"/><path d="M4.5 5v6M11.5 6.5c0 3-7 2.5-7 4.5"/>',
+  play: '<path d="M5.5 3.2v9.6L13 8z"/>',
+  sidebar: '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M6.5 2.5v11"/>',
   plus: '<path d="M8 3v10M3 8h10"/>',
   chevron: '<path d="M6 4l4 4-4 4"/>',
   folder: '<path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/>',

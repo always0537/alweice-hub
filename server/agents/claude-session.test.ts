@@ -1,0 +1,100 @@
+import { describe, expect, it } from 'vitest';
+import { claudeEnv, messagesToItems, userText } from './claude-session.ts';
+
+type Msg = Parameters<typeof messagesToItems>[0][number];
+const user = (uuid: string, content: unknown, extra: object = {}) => ({ type: 'user', uuid, message: { content }, ...extra }) as unknown as Msg;
+const assistant = (content: unknown[], extra: object = {}) => ({ type: 'assistant', uuid: 'a', message: { content }, ...extra }) as unknown as Msg;
+
+describe('messagesToItems', () => {
+  it('turns a transcript into user, text and finished tool items', () => {
+    const items = messagesToItems([
+      user('u1', 'list files'),
+      assistant([
+        { type: 'text', text: 'Looking.' },
+        { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'ls' } },
+      ]),
+      user('u2', [{ type: 'tool_result', tool_use_id: 't1', content: 'a.txt' }]),
+    ]);
+    expect(items).toEqual([
+      { kind: 'user', id: 'user-u1', text: 'list files' },
+      expect.objectContaining({ kind: 'text', text: 'Looking.' }),
+      expect.objectContaining({ kind: 'tool', name: 'Bash', input: { command: 'ls' }, running: false, result: { text: 'a.txt', isError: false } }),
+    ]);
+  });
+
+  it('stops tools that never got a result and notes the interruption', () => {
+    const items = messagesToItems([
+      user('u1', 'go'),
+      assistant([{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }]),
+      user('u2', [{ type: 'text', text: '[Request interrupted by user]' }]),
+    ]);
+    expect(items[1]).toMatchObject({ kind: 'tool', running: false });
+    expect(items[2]).toMatchObject({ kind: 'notice', msg: { key: 'notice.interrupted' } });
+  });
+
+  it('shows TodoWrite as a plan instead of a tool', () => {
+    const items = messagesToItems([
+      user('u1', 'plan it'),
+      assistant([
+        {
+          type: 'tool_use',
+          id: 't1',
+          name: 'TodoWrite',
+          input: {
+            todos: [
+              { content: 'a', status: 'completed' },
+              { content: 'b', status: 'in_progress' },
+            ],
+          },
+        },
+      ]),
+    ]);
+    expect(items.map((i) => i.kind)).toEqual(['user', 'plan']);
+    expect(items[1]).toMatchObject({
+      entries: [
+        { content: 'a', status: 'completed' },
+        { content: 'b', status: 'in_progress' },
+      ],
+    });
+  });
+
+  it('builds the plan from TaskCreate results and TaskUpdate calls', () => {
+    const items = messagesToItems([
+      user('u1', 'go'),
+      assistant([{ type: 'tool_use', id: 't1', name: 'TaskCreate', input: { subject: 'write tests' } }]),
+      user('u2', [{ type: 'tool_result', tool_use_id: 't1', content: 'Task #7 created' }]),
+      assistant([{ type: 'tool_use', id: 't2', name: 'TaskUpdate', input: { taskId: '7', status: 'completed' } }]),
+    ]);
+    const plans = items.filter((i) => i.kind === 'plan');
+    expect(plans).toHaveLength(1);
+    expect(plans[0]).toMatchObject({ entries: [{ content: 'write tests', status: 'completed' }] });
+  });
+
+  it('leaves subagent messages out', () => {
+    const items = messagesToItems([user('u1', 'hi'), assistant([{ type: 'text', text: 'inner' }], { parent_tool_use_id: 'x' })]);
+    expect(items).toHaveLength(1);
+  });
+});
+
+describe('userText', () => {
+  it('shows a terminal slash command as typed', () => {
+    expect(userText('<command-name>/review</command-name><command-args>42</command-args>')).toEqual({ text: '/review 42' });
+  });
+
+  it('drops text Claude Code injects itself', () => {
+    expect(userText('<system-reminder>x</system-reminder>')).toBeNull();
+    expect(userText('<local-command-stdout>x</local-command-stdout>')).toBeNull();
+    expect(userText('   ')).toBeNull();
+  });
+});
+
+describe('claudeEnv', () => {
+  it('drops inherited Claude Code variables and sets the Hub ones', () => {
+    const env = claudeEnv({ PATH: '/bin', CLAUDECODE: '1', CLAUDE_CODE_SSE_PORT: '9', CLAUDE_CONFIG_DIR: '/old' }, null);
+    expect(env).toEqual({ PATH: '/bin', CLAUDE_CODE_ENTRYPOINT: 'local-agent', CLAUDE_CODE_ENABLE_TODO_TOOLS: '1' });
+  });
+
+  it('points the agent at the profile config folder', () => {
+    expect(claudeEnv({}, '/home/me/.claude-work').CLAUDE_CONFIG_DIR).toBe('/home/me/.claude-work');
+  });
+});
