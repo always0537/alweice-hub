@@ -1,0 +1,145 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
+import { api } from './api';
+import AgentSettings from './components/AgentSettings.vue';
+import Conversation from './components/Conversation.vue';
+import Icon from './components/Icon.vue';
+import NewSessionDialog from './components/NewSessionDialog.vue';
+import Tooltip from './components/Tooltip.vue';
+import Sidebar from './components/Sidebar.vue';
+import { useSessions } from './sessions';
+import { useTheme } from './theme';
+import type { AgentProfileView, Machine, Session } from './types';
+
+const theme = useTheme();
+const { t } = useI18n();
+const { sessions, items, itemErrors, connected, error: sessionsError, upsert, loadItems } = useSessions();
+const selectedId = ref('');
+const railOpen = ref(false);
+
+const machines = ref<Machine[]>([]);
+const profiles = ref<AgentProfileView[]>([]);
+const profilesLoading = ref(true);
+const loadError = ref('');
+const dialog = ref<'none' | 'settings' | 'newSession'>('none');
+
+onMounted(async () => {
+  try {
+    [machines.value, profiles.value] = await Promise.all([api.machines(), api.allProfiles()]);
+  } catch (e) {
+    loadError.value = (e as Error).message;
+  } finally {
+    profilesLoading.value = false;
+  }
+});
+
+const session = computed(() => sessions.value.find((s) => s.id === selectedId.value));
+const machine = computed(() => (session.value ? machines.value.find((m) => m.id === session.value!.machineId) : undefined));
+const sessionItems = computed(() => (session.value ? items.value[session.value.id] : undefined));
+
+watch(
+  () => sessions.value.map((s) => s.id).join(),
+  () => {
+    if (!sessions.value.some((s) => s.id === selectedId.value)) selectedId.value = sessions.value[0]?.id ?? '';
+  },
+);
+watch(selectedId, (id) => id && loadItems(id), { immediate: true });
+
+const banner = computed(() => loadError.value || sessionsError.value || (connected.value ? '' : t('error.disconnected')));
+
+function select(id: string) {
+  selectedId.value = id;
+  railOpen.value = false;
+}
+
+function openDialog(which: 'settings' | 'newSession') {
+  dialog.value = which;
+  railOpen.value = false;
+}
+
+function created(s: Session) {
+  upsert(s);
+  selectedId.value = s.id;
+  dialog.value = 'none';
+}
+
+async function remove(id: string) {
+  try {
+    await api.removeSession(id);
+  } catch (e) {
+    loadError.value = (e as Error).message;
+  }
+}
+</script>
+
+<template>
+  <div class="grid h-dvh grid-cols-[minmax(0,1fr)] bg-bg md:grid-cols-[280px_minmax(0,1fr)]">
+    <Sidebar
+      v-model:theme="theme"
+      :machines="machines"
+      :sessions="sessions"
+      :selected-id="session?.id ?? ''"
+      :agent-count="profiles.length"
+      class="max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-30 max-md:w-[min(300px,86vw)] max-md:transition-transform max-md:duration-200 motion-reduce:transition-none"
+      :class="railOpen ? '' : 'max-md:-translate-x-full'"
+      @select="select"
+      @remove="remove"
+      @new-session="openDialog('newSession')"
+      @open-settings="openDialog('settings')"
+    />
+    <div v-if="railOpen" class="fixed inset-0 z-[25] bg-scrim md:hidden" aria-hidden="true" @click="railOpen = false" />
+
+    <!-- key: switching conversations resets the composer and scroll position -->
+    <Conversation
+      v-if="session && machine"
+      :key="session.id"
+      :session="session"
+      :machine="machine"
+      :items="sessionItems"
+      :items-error="session ? itemErrors[session.id] : undefined"
+      @open-rail="railOpen = true"
+    />
+
+    <main v-else class="relative flex flex-col items-center justify-center p-6 text-center">
+      <button
+        type="button"
+        class="absolute top-3 left-3 inline-grid size-[30px] place-items-center rounded-lg text-muted hover:bg-sunken hover:text-fg md:hidden"
+        :aria-label="t('nav.openList')"
+        @click="railOpen = true"
+      >
+        <Icon name="menu" />
+      </button>
+      <p class="mb-1.5 text-base font-semibold">{{ t('app.emptyTitle') }}</p>
+      <p class="mb-4 text-[13.5px] text-muted">{{ t('app.emptyHint') }}</p>
+      <button
+        type="button"
+        class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-accent bg-accent px-3 text-[13.5px] font-medium text-accent-ink hover:bg-accent-hover"
+        @click="openDialog('newSession')"
+      >
+        <Icon name="plus" />
+        {{ t('newSession.title') }}
+      </button>
+    </main>
+
+    <AgentSettings v-if="dialog === 'settings'" v-model:profiles="profiles" :machines="machines" @close="dialog = 'none'" />
+    <NewSessionDialog
+      v-if="dialog === 'newSession'"
+      :profiles="profiles"
+      :machines="machines"
+      :loading="profilesLoading"
+      @close="dialog = 'none'"
+      @created="created"
+      @open-settings="dialog = 'settings'"
+    />
+
+    <p
+      v-if="banner"
+      class="fixed right-4 bottom-4 z-40 max-w-sm rounded-lg border border-error-border bg-error-tint px-3.5 py-2.5 text-[13px] text-error shadow-md"
+      role="alert"
+    >
+      {{ banner }}
+    </p>
+    <Tooltip />
+  </div>
+</template>

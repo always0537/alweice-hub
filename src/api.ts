@@ -1,0 +1,48 @@
+import { i18n, msgText } from './i18n';
+import type { AgentInfo, AgentProfileView, DirListing, Item, Machine, Msg, PendingAnswer, Session } from './types';
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new Error(i18n.global.t('error.unreachable'));
+  }
+  if (res.status === 204) return undefined as T;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const error = (data as { error?: Msg }).error;
+    throw new Error(error ? msgText(error) : i18n.global.t('error.status', { status: res.status }));
+  }
+  return data as T;
+}
+
+const m = (machineId: string) => `/api/machines/${encodeURIComponent(machineId)}`;
+const s = (sessionId: string) => `/api/sessions/${encodeURIComponent(sessionId)}`;
+
+export const api = {
+  machines: () => call<Machine[]>('GET', '/api/machines'),
+  allProfiles: () => call<AgentProfileView[]>('GET', '/api/profiles'),
+  agents: (machineId: string) => call<AgentInfo[]>('GET', `${m(machineId)}/agents`),
+  dirs: (machineId: string, path?: string) =>
+    call<DirListing>('GET', `${m(machineId)}/dirs${path ? `?path=${encodeURIComponent(path)}` : ''}`),
+  addProfile: (machineId: string, p: { name: string; kind: string; configDir: string }) =>
+    call<AgentProfileView>('POST', `${m(machineId)}/profiles`, p),
+  renameProfile: (machineId: string, id: string, name: string) =>
+    call<AgentProfileView>('PATCH', `${m(machineId)}/profiles/${id}`, { name }),
+  removeProfile: (machineId: string, id: string) => call<void>('DELETE', `${m(machineId)}/profiles/${id}`),
+
+  sessions: () => call<Session[]>('GET', '/api/sessions'),
+  createSession: (profileId: string, cwd: string) => call<Session>('POST', '/api/sessions', { profileId, cwd }),
+  items: (id: string) => call<Item[]>('GET', `${s(id)}/items`),
+  send: (id: string, text: string) => call<void>('POST', `${s(id)}/messages`, { text }),
+  answer: (id: string, pendingId: string, answer: PendingAnswer) => call<void>('POST', `${s(id)}/answer`, { pendingId, answer }),
+  cancel: (id: string) => call<void>('POST', `${s(id)}/cancel`),
+  update: (id: string, patch: { model?: string; mode?: string }) => call<Session>('PATCH', s(id), patch),
+  resume: (id: string) => call<Session>('POST', `${s(id)}/resume`),
+  removeSession: (id: string) => call<void>('DELETE', s(id)),
+};

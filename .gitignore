@@ -1,0 +1,6 @@
+node_modules/
+dist/
+
+# Local notes for AI coding agents
+AGENTS.md
+CLAUDE.md

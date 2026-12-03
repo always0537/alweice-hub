@@ -1,0 +1,164 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { adapters } from './agents/index.ts';
+import { UserError } from './errors.ts';
+import { getMachine, listMachines } from './machines.ts';
+import { addProfile, listProfiles, removeProfile, renameProfile } from './profiles.ts';
+import {
+  answer,
+  cancel,
+  createSession,
+  getItems,
+  listSessions,
+  removeSession,
+  resume,
+  sendMessage,
+  subscribe,
+  updateSession,
+} from './sessions.ts';
+import type { AgentInfo, DirListing, Msg } from '../src/types.ts';
+
+const MAX_BODY = 64 * 1024;
+
+function send(res: ServerResponse, status: number, body?: unknown) {
+  res.statusCode = status;
+  if (body === undefined) return res.end();
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(body));
+}
+
+const sendError = (res: ServerResponse, status: number, error: Msg) => send(res, status, { error });
+
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_BODY) throw new UserError(413, 'error.bodyTooLarge');
+    chunks.push(chunk as Buffer);
+  }
+  if (chunks.length === 0) return {};
+  try {
+    const data: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (typeof data !== 'object' || data === null || Array.isArray(data)) throw new Error();
+    return data as Record<string, unknown>;
+  } catch {
+    throw new UserError(400, 'error.badJson');
+  }
+}
+
+async function scanAgents(machineId: string): Promise<AgentInfo[]> {
+  const { host } = getMachine(machineId);
+  return Promise.all(
+    adapters.map(async (a) => {
+      const found = await a.detect(host);
+      return {
+        kind: a.kind,
+        label: a.label,
+        protocol: a.protocol,
+        installed: !!found,
+        path: found?.path,
+        version: found?.version,
+        supportsConfigDir: a.supportsConfigDir,
+        defaultConfigDir: a.defaultConfigDir(host),
+        configDirs: found ? await a.findConfigDirs(host) : [],
+      };
+    }),
+  );
+}
+
+async function listDirs(machineId: string, rawPath: string | null): Promise<DirListing> {
+  const { host } = getMachine(machineId);
+  const path = host.resolvePath(rawPath || host.homeDir);
+  if (!(await host.isDir(path))) throw new UserError(400, 'error.dirNotFound', { path });
+  let dirs: string[];
+  try {
+    dirs = await host.listDirs(path);
+  } catch {
+    throw new UserError(403, 'error.dirForbidden', { path });
+  }
+  return { path, parent: host.parentOf(path), dirs, roots: await host.roots() };
+}
+
+type Route = [method: string, pattern: RegExp, handler: (m: string[], req: IncomingMessage, url: URL) => Promise<[number, unknown?]>];
+
+const routes: Route[] = [
+  ['GET', /^\/api\/machines$/, async () => [200, listMachines()]],
+  ['GET', /^\/api\/profiles$/, async () => [200, await listProfiles()]],
+  ['GET', /^\/api\/machines\/([\w-]+)\/agents$/, async ([id]) => [200, await scanAgents(id)]],
+  ['GET', /^\/api\/machines\/([\w-]+)\/dirs$/, async ([id], _req, url) => [200, await listDirs(id, url.searchParams.get('path'))]],
+  ['GET', /^\/api\/machines\/([\w-]+)\/profiles$/, async ([id]) => [200, await listProfiles(getMachine(id).id)]],
+  ['POST', /^\/api\/machines\/([\w-]+)\/profiles$/, async ([id], req) => [201, await addProfile(id, await readJson(req))]],
+  [
+    'PATCH',
+    /^\/api\/machines\/([\w-]+)\/profiles\/([\w-]+)$/,
+    async ([id, pid], req) => [200, await renameProfile(id, pid, (await readJson(req)).name)],
+  ],
+  [
+    'DELETE',
+    /^\/api\/machines\/([\w-]+)\/profiles\/([\w-]+)$/,
+    async ([id, pid]) => {
+      await removeProfile(id, pid);
+      return [204];
+    },
+  ],
+
+  ['GET', /^\/api\/sessions$/, async () => [200, await listSessions()]],
+  ['POST', /^\/api\/sessions$/, async (_m, req) => [201, await createSession(await readJson(req))]],
+  ['GET', /^\/api\/sessions\/([\w-]+)\/items$/, async ([id]) => [200, await getItems(id)]],
+  ['PATCH', /^\/api\/sessions\/([\w-]+)$/, async ([id], req) => [200, await updateSession(id, await readJson(req))]],
+  ['DELETE', /^\/api\/sessions\/([\w-]+)$/, async ([id]) => (await removeSession(id), [204])],
+  ['POST', /^\/api\/sessions\/([\w-]+)\/messages$/, async ([id], req) => (await sendMessage(id, (await readJson(req)).text), [204])],
+  ['POST', /^\/api\/sessions\/([\w-]+)\/answer$/, async ([id], req) => (answer(id, await readJson(req)), [204])],
+  ['POST', /^\/api\/sessions\/([\w-]+)\/cancel$/, async ([id]) => (await cancel(id), [204])],
+  ['POST', /^\/api\/sessions\/([\w-]+)\/resume$/, async ([id]) => [200, await resume(id)]],
+];
+
+function openEvents(req: IncomingMessage, res: ServerResponse) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+  res.write('retry: 2000\n\n');
+  const off = subscribe((e) => res.write(`data: ${JSON.stringify(e)}\n\n`));
+  // Keeps proxies from closing an idle stream
+  const ping = setInterval(() => res.write(': ping\n\n'), 25000);
+  req.on('close', () => {
+    off();
+    clearInterval(ping);
+  });
+}
+
+const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+const lanCanWrite = process.env.HUB_ALLOW_LAN === '1';
+
+/** Returns false for anything outside /api so the caller can serve it. */
+export async function handleApi(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+  const url = new URL(req.url ?? '/', 'http://localhost');
+  if (!url.pathname.startsWith('/api/')) return false;
+  const method = req.method ?? 'GET';
+
+  // The API can start agents, which means running commands on this machine
+  if (method !== 'GET' && !lanCanWrite && !LOOPBACK.has(req.socket.remoteAddress ?? '')) {
+    sendError(res, 403, { key: 'error.lanReadOnly' });
+    return true;
+  }
+  if (method === 'GET' && url.pathname === '/api/events') {
+    openEvents(req, res);
+    return true;
+  }
+
+  try {
+    for (const [m, pattern, handler] of routes) {
+      const match = m === method ? url.pathname.match(pattern) : null;
+      if (!match) continue;
+      const [status, body] = await handler(match.slice(1), req, url);
+      send(res, status, body);
+      return true;
+    }
+    sendError(res, 404, { key: 'error.noRoute', params: { route: `${method} ${url.pathname}` } });
+  } catch (e) {
+    if (e instanceof UserError) sendError(res, e.status, e.msg);
+    else {
+      console.error(e);
+      sendError(res, 500, { key: 'error.internal' });
+    }
+  }
+  return true;
+}
