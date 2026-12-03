@@ -43,7 +43,7 @@ npm run package                       # all targets
 node scripts/package.ts linux-x64     # win-x64, linux-x64, linux-arm64, darwin-x64, darwin-arm64
 ```
 
-On Linux and macOS, unpack it and run `./install.sh`. It installs into `~/.local/share/alweice-hub` without sudo, links `~/.local/bin/alweice-hub`, and registers a user service (systemd `--user` or launchd) so the Hub starts when you log in. On Windows, unpack it and run `bin\alweice-hub.cmd install`, which adds a login entry under `HKCU\...\Run`.
+On Linux and macOS, unpack it and run `./install.sh`. It installs into `~/.local/share/alweice-hub` without sudo, links `~/.local/bin/alweice-hub`, and registers a user service (systemd `--user` or launchd) so the Hub starts when you log in. On Windows, unpack it and run `bin\alweice-hub.cmd install`, which adds a login entry under `HKCU\...\Run`; it doesn't add itself to PATH, so run the commands below as `bin\alweice-hub.cmd`.
 
 ```bash
 alweice-hub status     # running? starts at login?  (--json for scripts)
