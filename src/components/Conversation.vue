@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { api } from '../api';
+import { sessionTitle } from '../sessions';
 import { choiceDescription, choiceLabel, msgText } from '../i18n';
 import type { Choice, Item, PendingAnswer, Session } from '../types';
 import Composer from './Composer.vue';
@@ -88,7 +89,7 @@ const errorBox = 'rounded-lg border border-error-border bg-error-tint px-3.5 py-
         <Icon name="menu" />
       </button>
       <StatusMark :status="session.status" :data-tip="t(`status.${session.status}`)" />
-      <h1 class="truncate text-[13.5px] font-medium text-fg">{{ session.title ?? t('session.untitled') }}</h1>
+      <h1 class="truncate text-[13.5px] font-medium text-fg">{{ sessionTitle(session) }}</h1>
     </header>
 
     <div class="relative flex min-h-0 flex-1">

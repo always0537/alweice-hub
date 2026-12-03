@@ -67,6 +67,14 @@ function created(s: Session) {
   dialog.value = 'none';
 }
 
+async function rename(id: string, name: string | null) {
+  try {
+    upsert(await api.update(id, { name }));
+  } catch (e) {
+    loadError.value = (e as Error).message;
+  }
+}
+
 async function remove(id: string) {
   try {
     await api.removeSession(id);
@@ -93,6 +101,7 @@ async function remove(id: string) {
       @collapse="railCollapsed = true"
       @select="select"
       @remove="remove"
+      @rename="rename"
       @new-session="(preset) => openDialog('newSession', preset)"
       @open-settings="openDialog('settings')"
     />

@@ -6,7 +6,7 @@ import type { AgentSession, SessionCallbacks } from './agents/types.ts';
 import { UserError } from './errors.ts';
 import { gitBranch } from './git.ts';
 import { getMachine } from './machines.ts';
-import { getProfile, rememberModels } from './profiles.ts';
+import { getProfile, loadProfiles, rememberModels } from './profiles.ts';
 import { db } from './storage.ts';
 import type { AgentProfile, HubEvent, Item, Msg, Pending, PendingAnswer, PendingBody, Session } from '../src/types.ts';
 
@@ -191,8 +191,19 @@ function requireAgent(l: Live) {
   return l.agent;
 }
 
+/** Conversations keep the agent's name for display; follow a rename in Agent settings */
+export function syncAgentName(profileId: string, name: string) {
+  for (const l of lives.values()) {
+    if (l.session.profileId !== profileId || l.session.agentName === name) continue;
+    l.session.agentName = name;
+    emitSession(l);
+    saveSession(l);
+  }
+}
+
 export async function listSessions(): Promise<Session[]> {
   ensureLoaded();
+  for (const p of await loadProfiles()) syncAgentName(p.id, p.name);
   await Promise.all([...lives.values()].map(refreshBranch));
   return [...lives.values()].map((l) => ({ ...l.session })).sort((a, b) => b.updatedAt - a.updatedAt);
 }
@@ -306,14 +317,32 @@ export async function cancel(id: string) {
   await requireAgent(l).cancel();
 }
 
+const NAME_MAX = 80;
+
+/** null or an empty string clears the name */
+function cleanName(raw: unknown): string | null {
+  if (raw === null) return null;
+  if (typeof raw !== 'string') throw new UserError(400, 'error.badJson');
+  const name = raw.trim();
+  if (name.length > NAME_MAX) throw new UserError(400, 'error.nameTooLong', { max: NAME_MAX });
+  return name || null;
+}
+
 export async function updateSession(id: string, body: Record<string, unknown>): Promise<Session> {
   const l = getLive(id);
-  const agent = requireAgent(l);
-  try {
-    if (typeof body.mode === 'string') await agent.setMode(body.mode);
-    if (typeof body.model === 'string') await agent.setModel(body.model);
-  } catch (e) {
-    throw new UserError(400, 'error.settingRejected', { detail: (e as Error).message });
+  if (body.name !== undefined) {
+    l.session.name = cleanName(body.name);
+    emitSession(l);
+    saveSession(l);
+  }
+  if (typeof body.mode === 'string' || typeof body.model === 'string') {
+    const agent = requireAgent(l);
+    try {
+      if (typeof body.mode === 'string') await agent.setMode(body.mode);
+      if (typeof body.model === 'string') await agent.setModel(body.model);
+    } catch (e) {
+      throw new UserError(400, 'error.settingRejected', { detail: (e as Error).message });
+    }
   }
   return { ...l.session };
 }

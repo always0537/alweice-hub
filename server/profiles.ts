@@ -24,12 +24,12 @@ const fromRow = (r: Row): AgentProfile => ({
   models: r.known_models ? (JSON.parse(r.known_models) as Choice[]) : [],
 });
 
-async function load(): Promise<AgentProfile[]> {
+export async function loadProfiles(): Promise<AgentProfile[]> {
   return (db.prepare('SELECT * FROM profiles ORDER BY created_at').all() as Row[]).map(fromRow);
 }
 
 export async function getProfile(id: unknown): Promise<AgentProfile> {
-  const p = (await load()).find((x) => x.id === id);
+  const p = (await loadProfiles()).find((x) => x.id === id);
   if (!p) throw new UserError(404, 'error.profileNotFound');
   return p;
 }
@@ -43,7 +43,7 @@ async function toView(p: AgentProfile): Promise<AgentProfileView> {
 }
 
 export async function listProfiles(machineId?: string): Promise<AgentProfileView[]> {
-  const all = await load();
+  const all = await loadProfiles();
   return Promise.all(all.filter((p) => !machineId || p.machineId === machineId).map(toView));
 }
 
@@ -82,7 +82,7 @@ export async function addProfile(
     if (host.samePath(configDir, adapter.defaultConfigDir(host))) configDir = null;
   }
 
-  const profiles = await load();
+  const profiles = await loadProfiles();
   assertUniqueName(profiles, name);
   const target = configDir ?? adapter.defaultConfigDir(host);
   const dup = profiles.find(
@@ -113,7 +113,7 @@ export async function updateProfile(
   id: string,
   input: { name?: unknown; defaultModel?: unknown },
 ): Promise<AgentProfileView> {
-  const profiles = await load();
+  const profiles = await loadProfiles();
   const target = findOn(profiles, machineId, id);
   if (input.name !== undefined) {
     const name = cleanName(input.name);
@@ -135,7 +135,7 @@ export function rememberModels(id: string, models: Choice[]) {
 }
 
 export async function removeProfile(machineId: string, id: string) {
-  const profiles = await load();
+  const profiles = await loadProfiles();
   findOn(profiles, machineId, id);
   db.prepare('DELETE FROM profiles WHERE id = ?').run(id);
 }

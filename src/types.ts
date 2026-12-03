@@ -103,6 +103,8 @@ export interface Session {
   agentName: string;
   /** null until the first message (or a title from the agent) */
   title: string | null;
+  /** Display name set in the Hub; shown instead of title and never sent to the agent */
+  name?: string | null;
   cwd: string;
   /** Git branch of cwd; null when it isn't a repository */
   branch?: string | null;

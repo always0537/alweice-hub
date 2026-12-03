@@ -13,6 +13,7 @@ import {
   resume,
   sendMessage,
   subscribe,
+  syncAgentName,
   updateSession,
 } from './sessions.ts';
 import type { AgentInfo, DirListing, Msg } from '../src/types.ts';
@@ -91,7 +92,11 @@ const routes: Route[] = [
   [
     'PATCH',
     /^\/api\/machines\/([\w-]+)\/profiles\/([\w-]+)$/,
-    async ([id, pid], req) => [200, await updateProfile(id, pid, await readJson(req))],
+    async ([id, pid], req) => {
+      const profile = await updateProfile(id, pid, await readJson(req));
+      syncAgentName(profile.id, profile.name);
+      return [200, profile];
+    },
   ],
   [
     'DELETE',

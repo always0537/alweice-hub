@@ -1,0 +1,82 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { listSessions, syncAgentName, updateSession } from './sessions.ts';
+import { db } from './storage.ts';
+
+const cwd = mkdtempSync(join(tmpdir(), 'session-cwd-'));
+
+function insertProfile(id: string, name: string) {
+  db.prepare('INSERT INTO profiles (id, machine_id, name, kind, config_dir, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+    id,
+    'local',
+    name,
+    'claude',
+    null,
+    Date.now(),
+  );
+}
+
+function insertSession(id: string, profileId: string, agentName: string) {
+  const session = {
+    id,
+    machineId: 'local',
+    profileId,
+    agent: 'claude',
+    agentName,
+    title: null,
+    cwd,
+    status: 'ended',
+    model: null,
+    models: [],
+    mode: null,
+    modes: [],
+    createdAt: 1,
+    updatedAt: 1,
+    profileConfigDir: null,
+  };
+  db.prepare('INSERT INTO sessions (id, profile_id, updated_at, data) VALUES (?, ?, ?, ?)').run(id, profileId, 1, JSON.stringify(session));
+}
+
+insertProfile('p1', 'claude work');
+insertProfile('p2', 'agy');
+insertSession('s1', 'p1', 'old name');
+insertSession('s2', 'p1', 'claude work');
+insertSession('s3', 'p2', 'agy');
+
+const names = async () => Object.fromEntries((await listSessions()).map((s) => [s.id, s.agentName]));
+
+describe('agent name on conversations', () => {
+  it('follows the name in Agent settings when the list loads', async () => {
+    expect(await names()).toEqual({ s1: 'claude work', s2: 'claude work', s3: 'agy' });
+  });
+
+  it('renames every conversation of that agent and no other', async () => {
+    db.prepare('UPDATE profiles SET name = ? WHERE id = ?').run('office', 'p1');
+    syncAgentName('p1', 'office');
+    expect(await names()).toEqual({ s1: 'office', s2: 'office', s3: 'agy' });
+  });
+});
+
+describe('display name', () => {
+  const saved = () => JSON.parse((db.prepare('SELECT data FROM sessions WHERE id = ?').get('s1') as { data: string }).data).name;
+
+  it('is set, trimmed and cleared without the agent running', async () => {
+    await listSessions();
+    expect((await updateSession('s1', { name: '  hub only  ' })).name).toBe('hub only');
+    expect(saved()).toBe('hub only');
+    expect((await updateSession('s1', { name: '' })).name).toBeNull();
+    expect((await updateSession('s1', { name: 'again' })).name).toBe('again');
+    expect((await updateSession('s1', { name: null })).name).toBeNull();
+    expect(saved()).toBeNull();
+  });
+
+  it('rejects names over 80 characters', async () => {
+    await expect(updateSession('s1', { name: 'x'.repeat(81) })).rejects.toMatchObject({ status: 400, msg: { key: 'error.nameTooLong' } });
+  });
+
+  it('still needs a running agent to change the model', async () => {
+    await expect(updateSession('s1', { model: 'm' })).rejects.toMatchObject({ status: 409, msg: { key: 'error.sessionEnded' } });
+  });
+});

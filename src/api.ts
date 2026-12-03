@@ -42,7 +42,7 @@ export const api = {
   send: (id: string, text: string) => call<void>('POST', `${s(id)}/messages`, { text }),
   answer: (id: string, pendingId: string, answer: PendingAnswer) => call<void>('POST', `${s(id)}/answer`, { pendingId, answer }),
   cancel: (id: string) => call<void>('POST', `${s(id)}/cancel`),
-  update: (id: string, patch: { model?: string; mode?: string }) => call<Session>('PATCH', s(id), patch),
+  update: (id: string, patch: { model?: string; mode?: string; name?: string | null }) => call<Session>('PATCH', s(id), patch),
   resume: (id: string) => call<Session>('POST', `${s(id)}/resume`),
   removeSession: (id: string) => call<void>('DELETE', s(id)),
 };

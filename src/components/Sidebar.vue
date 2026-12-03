@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { locales, machineLabel } from '../i18n';
 import { clampWidth, SIDEBAR_WIDTH } from '../useSidebarLayout';
-import { ago } from '../sessions';
+import { ago, sessionTitle } from '../sessions';
 import type { Theme } from '../theme';
 import type { Machine, NewSessionPreset, Session } from '../types';
 import AgentLogo from './AgentLogo.vue';
@@ -20,6 +20,7 @@ const emit = defineEmits<{
   newSession: [preset?: NewSessionPreset];
   openSettings: [];
   collapse: [];
+  rename: [id: string, name: string | null];
 }>();
 const { t, locale } = useI18n();
 
@@ -31,7 +32,7 @@ const now = ref(Date.now());
 const tick = setInterval(() => (now.value = Date.now()), 30000);
 onBeforeUnmount(() => clearInterval(tick));
 
-const title = (s: Session) => s.title ?? t('session.untitled');
+const title = sessionTitle;
 const waitingSessions = computed(() => props.sessions.filter((s) => s.status === 'waiting'));
 const workingCount = computed(() => props.sessions.filter((s) => s.status === 'working').length);
 const machineById = computed(() => new Map(props.machines.map((m) => [m.id, m])));
@@ -95,6 +96,25 @@ function titleClass(s: Session) {
   return 'text-rail-fg';
 }
 
+const renamingId = ref<string | null>(null);
+const draft = ref('');
+
+async function startRename(s: Session) {
+  renamingId.value = s.id;
+  draft.value = s.name ?? '';
+  await nextTick();
+  const input = document.getElementById(`rename-${s.id}`) as HTMLInputElement | null;
+  input?.focus();
+  input?.select();
+}
+
+function commitRename(s: Session) {
+  if (renamingId.value !== s.id) return;
+  renamingId.value = null;
+  const name = draft.value.trim();
+  if (name !== (s.name ?? '')) emit('rename', s.id, name || null);
+}
+
 const resizing = ref(false);
 
 function startResize(e: PointerEvent) {
@@ -127,6 +147,7 @@ function onResizeKey(e: KeyboardEvent) {
 }
 
 const nextLocale = computed(() => locales.find((l) => l.key !== locale.value)!);
+const cardAction = 'grid size-6 place-items-center rounded-md text-rail-muted hover:bg-rail-active hover:text-rail-fg';
 const footBtn = 'inline-grid size-8 place-items-center rounded-md text-rail-muted transition-colors duration-100 hover:bg-rail-raise hover:text-rail-fg';
 </script>
 
@@ -256,13 +277,29 @@ const footBtn = 'inline-grid size-8 place-items-center rounded-md text-rail-mute
             </div>
             <ul v-if="!collapsed[folderKey(g.machine.id, f.cwd)]" class="flex flex-col gap-1.5 pt-0.5 pl-[22px]">
               <li v-for="s in f.list" :key="s.id" class="group relative">
+                <div v-if="renamingId === s.id" class="rounded-lg border border-accent bg-accent-tint px-2 py-1.5">
+                  <input
+                    :id="`rename-${s.id}`"
+                    v-model="draft"
+                    maxlength="80"
+                    class="h-7 w-full rounded-md border border-rail-line bg-rail px-2 text-[13px] text-rail-fg placeholder:text-rail-faint focus:border-accent focus:outline-none"
+                    :placeholder="s.title ?? t('session.untitled')"
+                    :aria-label="t('sidebar.nameLabel')"
+                    @keydown.enter.prevent="commitRename(s)"
+                    @keydown.esc.prevent="renamingId = null"
+                    @blur="commitRename(s)"
+                  />
+                  <p class="mt-1 px-0.5 text-[11px] text-rail-faint">{{ t('sidebar.nameHint') }}</p>
+                </div>
                 <button
+                  v-else
                   type="button"
                   class="flex w-full flex-col gap-1 rounded-lg border px-2.5 py-2 text-left text-[13px] transition-colors duration-100"
                   :class="cardClass(s)"
                   :aria-current="s.id === selectedId ? 'true' : undefined"
                   :data-tip="`${title(s)} (${t(`status.${s.status}`)})`"
                   @click="emit('select', s.id)"
+                  @dblclick="startRename(s)"
                 >
                   <span class="flex w-full items-center gap-2">
                     <StatusMark :status="s.status" />
@@ -278,15 +315,26 @@ const footBtn = 'inline-grid size-8 place-items-center rounded-md text-rail-mute
                     </template>
                   </span>
                 </button>
-                <button
-                  type="button"
-                  class="absolute top-1.5 right-1.5 hidden size-6 place-items-center rounded-md text-rail-muted group-hover:grid hover:bg-rail-active hover:text-error focus-visible:grid"
-                  :aria-label="t('sidebar.remove', { title: title(s) })"
-                  :data-tip="t('sidebar.remove', { title: title(s) })"
-                  @click="emit('remove', s.id)"
-                >
-                  <Icon name="close" :size="13" />
-                </button>
+                <div v-if="renamingId !== s.id" class="absolute top-1.5 right-1.5 hidden gap-0.5 group-focus-within:flex group-hover:flex">
+                  <button
+                    type="button"
+                    :class="cardAction"
+                    :aria-label="t('sidebar.rename', { title: title(s) })"
+                    :data-tip="t('sidebar.rename', { title: title(s) })"
+                    @click="startRename(s)"
+                  >
+                    <Icon name="pencil" :size="13" />
+                  </button>
+                  <button
+                    type="button"
+                    :class="[cardAction, 'hover:text-error']"
+                    :aria-label="t('sidebar.remove', { title: title(s) })"
+                    :data-tip="t('sidebar.remove', { title: title(s) })"
+                    @click="emit('remove', s.id)"
+                  >
+                    <Icon name="close" :size="13" />
+                  </button>
+                </div>
               </li>
             </ul>
           </div>

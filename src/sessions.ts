@@ -80,6 +80,11 @@ export function useSessions() {
   return { sessions, items, itemErrors, connected, error, upsert, loadItems };
 }
 
+/** The name set in the Hub, else the agent's or first message's title */
+export function sessionTitle(s: Pick<Session, 'name' | 'title'>) {
+  return s.name || s.title || i18n.global.t('session.untitled');
+}
+
 export function ago(ts: number, now: number) {
   const { t, d } = i18n.global;
   const sec = Math.max(0, (now - ts) / 1000);
