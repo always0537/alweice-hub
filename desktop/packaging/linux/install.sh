@@ -34,13 +34,13 @@ esac
 
 moved=
 stopped=
-installing=
+stop_new=
 
 restore() {
   set +e
   if [ -n "$moved" ]; then
     # install can fail after starting the new core (e.g. the login item could not be set)
-    if [ -n "$installing" ]; then "$hub" stop $portargs >/dev/null 2>&1; fi
+    if [ -n "$stop_new" ]; then "$hub" stop $portargs >/dev/null 2>&1; fi
     rm -rf "$dest"
     mv "$old" "$dest"
     echo "Put the previous version back." >&2
@@ -49,7 +49,8 @@ restore() {
 }
 
 trap 'restore' EXIT
-# Only a core this installation registered is stopped for the upgrade
+# dash skips the EXIT trap when a signal ends the script
+trap 'exit 1' INT TERM HUP
 if [ -x "$hub" ]; then
   status=$("$hub" status --json $portargs 2>/dev/null || true)
   if printf '%s' "$status" | grep -qF "\"launcher\":[\"$hub\"]" && printf '%s' "$status" | grep -qF '"state":"running"'; then
@@ -98,11 +99,16 @@ add_line() {
   if [ -s "$1" ] && [ -n "$(tail -c 1 "$1")" ]; then echo >>"$1"; fi
   printf '%s\n' "$line" >>"$1"
 }
-add_line "$HOME/.bashrc"
-if [ -f "$HOME/.zshrc" ]; then add_line "$HOME/.zshrc"; fi
+for profile in "$HOME/.bashrc" "$HOME/.zshrc"; do
+  if [ "$profile" = "$HOME/.zshrc" ] && [ ! -f "$profile" ]; then continue; fi
+  add_line "$profile" 2>/dev/null || echo "Could not change $profile; add this line to it yourself: $line" >&2
+done
 
-installing=1
+case $("$hub" status --json $portargs 2>/dev/null || true) in
+  *'"state":"running"'*) ;;
+  *) stop_new=1 ;;
+esac
 "$hub" install --if-none $portargs
-trap - EXIT
+trap - EXIT INT TERM HUP
 rm -rf "$old"
 echo "Installed Alweice Hub in $dest. It is in your applications menu; open a new terminal to use the alweice-hub command."

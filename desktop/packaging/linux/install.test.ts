@@ -57,7 +57,10 @@ describe.skipIf(process.platform === 'win32')('install.sh and uninstall.sh', () 
     expect(readlinkSync(join(home, '.local', 'bin', 'alweice-hub'))).toBe(hub());
     expect(readFileSync(join(home, '.bashrc'), 'utf8')).toBe(`alias ll="ls -l"\n${PATH_LINE}\n`);
     expect(existsSync(join(home, '.zshrc'))).toBe(false);
-    expect(calls()).toEqual([`${hub()}|${dest}/resources/core/dist/cli.js install --if-none --port 7801`]);
+    expect(calls()).toEqual([
+      `${hub()}|${dest}/resources/core/dist/cli.js status --json --port 7801`,
+      `${hub()}|${dest}/resources/core/dist/cli.js install --if-none --port 7801`,
+    ]);
   });
 
   it('adds the PATH line once and to an existing .zshrc, and keeps an existing link', () => {
@@ -76,7 +79,12 @@ describe.skipIf(process.platform === 'win32')('install.sh and uninstall.sh', () 
     writeFileSync(join(home, 'status.json'), JSON.stringify({ state: 'running', launcher: [hub()] }));
     rmSync(join(home, 'calls.log'));
     expect(run(join(pkg, 'install.sh'), '--port', '7801').code).toBe(0);
-    expect(calls().map((c) => c.split(' ').slice(1).join(' '))).toEqual(['status --json --port 7801', 'stop --port 7801', 'install --if-none --port 7801']);
+    expect(calls().map((c) => c.split(' ').slice(1).join(' '))).toEqual([
+      'status --json --port 7801',
+      'stop --port 7801',
+      'status --json --port 7801',
+      'install --if-none --port 7801',
+    ]);
     expect(existsSync(`${dest}.previous`)).toBe(false);
   });
 
@@ -88,9 +96,26 @@ describe.skipIf(process.platform === 'win32')('install.sh and uninstall.sh', () 
     const r = run(join(pkg, 'install.sh'));
     expect(r.code).not.toBe(0);
     expect(r.out).toContain('Put the previous version back.');
-    expect(calls().map((c) => c.split(' ')[1])).toEqual(['status', 'install', 'stop']);
+    expect(calls().map((c) => c.split(' ')[1])).toEqual(['status', 'status', 'install', 'stop']);
     expect(existsSync(join(dest, 'previous-version'))).toBe(true);
     expect(existsSync(`${dest}.previous`)).toBe(false);
+  });
+
+  it('leaves a core it did not start running when install fails', () => {
+    expect(run(join(pkg, 'install.sh')).code).toBe(0);
+    writeFileSync(join(home, 'status.json'), JSON.stringify({ state: 'running', launcher: null }));
+    writeFileSync(join(home, 'fail-install'), '');
+    rmSync(join(home, 'calls.log'));
+    expect(run(join(pkg, 'install.sh')).code).not.toBe(0);
+    expect(calls().map((c) => c.split(' ')[1])).toEqual(['status', 'status', 'install']);
+  });
+
+  it('installs even when a shell profile can not be changed', () => {
+    mkdirSync(join(home, '.bashrc'));
+    const r = run(join(pkg, 'install.sh'));
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('add this line to it yourself');
+    expect(calls().map((c) => c.split(' ')[1])).toEqual(['status', 'install']);
   });
 
   it('leaves a core registered by another copy running', () => {
@@ -98,7 +123,7 @@ describe.skipIf(process.platform === 'win32')('install.sh and uninstall.sh', () 
     writeFileSync(join(home, 'status.json'), JSON.stringify({ state: 'running', launcher: ['/usr/bin/node', '/x/alweice-hub.js'] }));
     rmSync(join(home, 'calls.log'));
     expect(run(join(pkg, 'install.sh')).code).toBe(0);
-    expect(calls().map((c) => c.split(' ')[1])).toEqual(['status', 'install']);
+    expect(calls().map((c) => c.split(' ')[1])).toEqual(['status', 'status', 'install']);
   });
 
   it('refuses unknown options', () => {

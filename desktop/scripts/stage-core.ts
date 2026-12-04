@@ -57,4 +57,4 @@ export function stageCore(repo: string = REPO, stage: string = STAGE): void {
   writeFileSync(join(launchers, 'linux', 'launcher.template'), linuxLauncherTemplate());
 }
 
-if (import.meta.main) stageCore();
+if (process.argv[1] === import.meta.filename) stageCore();

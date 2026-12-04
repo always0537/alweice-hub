@@ -113,7 +113,6 @@ async function start() {
     ipcMain.on('hub:refresh', () => send(fake));
     return;
   }
-  // Until the core is loaded and ensure is done, the window keeps showing loading
   let ready = false;
   ipcMain.on('hub:refresh', () => (ready ? void poll() : send(current)));
   try {
@@ -136,7 +135,6 @@ if (!app.requestSingleInstanceLock()) {
     win.show();
     win.focus();
   });
-  // Closing the window ends the app; the core keeps running on its own
   app.on('window-all-closed', () => app.quit());
   void app.whenReady().then(start);
 }

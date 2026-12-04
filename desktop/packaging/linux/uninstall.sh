@@ -24,7 +24,6 @@ if [ ! -x "$hub" ]; then
   exit 1
 fi
 
-# Only a login item this installation registered is removed
 if "$hub" status --json $portargs 2>/dev/null | grep -qF "\"launcher\":[\"$hub\"]"; then
   "$hub" uninstall $portargs
 fi

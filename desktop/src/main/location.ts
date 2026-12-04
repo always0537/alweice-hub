@@ -20,7 +20,8 @@ export function inApplications(appPath: string, home: string): boolean {
 export function portArg(argv: readonly string[], defaultPort = 7800): number {
   const i = argv.indexOf('--port');
   if (i < 0) return defaultPort;
-  const n = Number(argv[i + 1]);
-  if (!Number.isInteger(n) || n < 1 || n > 65535) throw new Error(`--port needs a number from 1 to 65535, not ${argv[i + 1]}`);
+  const raw = argv[i + 1] ?? '';
+  const n = /^\d+$/.test(raw) ? Number(raw) : 0;
+  if (n < 1 || n > 65535) throw new Error(`--port needs a number from 1 to 65535, not ${raw}`);
   return n;
 }

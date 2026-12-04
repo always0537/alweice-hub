@@ -206,7 +206,6 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  { Only a login item this installation registered is removed; another copy's core keeps running }
   if (CurUninstallStep = usUninstall) and RunValueIsOurs() then Hub('uninstall');
   if CurUninstallStep = usPostUninstall then SetOnPath(False);
 end;
