@@ -54,6 +54,8 @@ describe('npm login item', () => {
     expect(loginItemAlive(plist(launch(join(dir, 'gone.js')), 7800, '/l'))).toBe(false);
     expect(loginItemAlive(plist({ ...launch(script), argv: [join(dir, 'no-node'), script] }, 7800, '/l'))).toBe(true);
     expect(loginItemAlive('<plist></plist>')).toBe(false);
+    // The shape the desktop app's launcher writes: the second argument is the command, not a path
+    expect(loginItemAlive(plist({ ...launch(script), argv: ['/Applications/Alweice Hub.app/Contents/Resources/bin/alweice-hub'] }, 7800, '/l'))).toBe(false);
   });
 });
 

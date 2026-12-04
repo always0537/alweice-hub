@@ -33,6 +33,7 @@ Usage: alweice-hub <command>
   version           Print the version
 `;
 
+const AUTOSTART_MESSAGE = 'Start at login is managed by the installer for the desktop app.';
 const START_MS = 30000;
 // `stop` worst case, app and core both hung: --quit 2 + app exit 8 + one start-time query 5 + port 3 = 18 s
 const QUIT_PROCESS_MS = 2000;
@@ -144,11 +145,13 @@ async function stop(rt: DesktopRuntime, defaultPort: number): Promise<number> {
       // One query for both: each start-time lookup can take seconds on Windows
       const times = await startTimes(corePid === null ? [appPid] : [appPid, corePid]);
       const app = before?.startedAt ? await verify(appPid, before.startedAt, times) : false;
+      // A start time that could not be looked up is not proof the pid now belongs to another program
+      const unknown = !app && times.get(appPid) == null;
       const targets = [...(app ? [appPid] : []), ...(corePid !== null && (await verify(corePid, core!.startedAt, times)) ? [corePid] : [])];
       for (const pid of targets) kill(pid);
       forced = targets.length > 0;
       if (forced) await Promise.all([waitFor(port, 'stopped', PORT_FREE_MS, POLL_MS), until(() => !alive(appPid), PORT_FREE_MS)]);
-      if (app && alive(appPid)) {
+      if ((app || unknown) && alive(appPid)) {
         console.error(`Alweice Hub did not quit. See ${logFile()}`);
         return 1;
       }
@@ -176,6 +179,10 @@ async function stop(rt: DesktopRuntime, defaultPort: number): Promise<number> {
 export async function desktopMain(argv: string[], rt: DesktopRuntime, deps: DesktopDeps = {}): Promise<number> {
   const defaultPort = deps.defaultPort ?? DEFAULT_PORT;
   const noDesktop = deps.noDesktop ?? realNoDesktop;
+  if (argv[0] === 'autostart') {
+    console.error(AUTOSTART_MESSAGE);
+    return 1;
+  }
   let args: ReturnType<typeof parseArgs>;
   try {
     args = parseArgs(argv);
@@ -206,9 +213,6 @@ export async function desktopMain(argv: string[], rt: DesktopRuntime, deps: Desk
       const code = await stop(rt, defaultPort);
       return code === 0 ? start(rt, port, noDesktop) : code;
     }
-    case 'autostart':
-      console.error('Start at login is managed by the installer for the desktop app.');
-      return 1;
   }
   return 1;
 }

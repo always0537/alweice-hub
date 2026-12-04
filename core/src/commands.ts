@@ -20,7 +20,7 @@ Usage: alweice-hub <command> [--port <n>]
   version           Print the version
 `;
 
-/** The desktop app's copy (run under Electron) keeps these commands until the app itself manages the core */
+/** The commands of the desktop app's copy (run under Electron) */
 export const DESKTOP_USAGE = `Alweice Hub ${VERSION}
 
 Usage: alweice-hub <command> [--port <n>]

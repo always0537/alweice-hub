@@ -80,9 +80,11 @@ async function spawnRunValue(): Promise<() => void> {
 /** Starts the copy the macOS or Linux login item names, as the login item would */
 function spawnRegistered(argv: string[], port: number) {
   const [exe, ...args] = argv;
+  const env = spawnEnv();
+  delete env.ALWEICE_HUB_BACKGROUND;
   const log = openLog();
   try {
-    const child = spawn(exe!, [...args, 'run', ...portArgs(port, DEFAULT_PORT)], { detached: true, stdio: ['ignore', log, log], env: spawnEnv() });
+    const child = spawn(exe!, [...args, 'run', ...portArgs(port, DEFAULT_PORT)], { detached: true, stdio: ['ignore', log, log], env });
     child.on('error', () => {});
     child.unref();
   } finally {

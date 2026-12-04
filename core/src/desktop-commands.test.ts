@@ -180,8 +180,8 @@ describe('the desktop copy of alweice-hub', () => {
 
   it('refuses autostart', async () => {
     const u = await user();
-    for (const value of ['on', 'off']) {
-      const r = await u.run(['autostart', value]);
+    for (const argv of [['autostart', 'on'], ['autostart', 'off'], ['autostart'], ['autostart', '--port', '7810', 'on']]) {
+      const r = await u.run(argv);
       expect(r.code).toBe(1);
       expect(r.err).toContain('managed by the installer');
     }

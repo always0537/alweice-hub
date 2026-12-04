@@ -66,7 +66,7 @@ export async function loginShellPath(): Promise<string[]> {
  */
 export function loginItemAlive(plistText: string): boolean {
   const script = programArguments(plistText)?.[1];
-  return script !== undefined && existsSync(script);
+  return script !== undefined && isAbsolute(script) && existsSync(script);
 }
 
 /** macOS: the npm package's login item exists and the package it starts is still installed */
