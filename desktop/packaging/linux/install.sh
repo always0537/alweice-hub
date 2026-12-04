@@ -27,6 +27,10 @@ if [ "$src" = "$dest" ]; then
   echo "Run install.sh from the folder you downloaded, not from $dest." >&2
   exit 1
 fi
+# The path goes inside double quotes in the launcher and the menu entry
+case $dest in
+  *[\"\$\`%]* | *'\'*) echo "Can't install into $dest: the path has one of \" \$ \` \\ %" >&2; exit 1 ;;
+esac
 
 moved=
 stopped=
@@ -44,6 +48,7 @@ restore() {
   if [ -n "$stopped" ]; then "$hub" start $portargs; fi
 }
 
+trap 'restore' EXIT
 # Only a core this installation registered is stopped for the upgrade
 if [ -x "$hub" ]; then
   status=$("$hub" status --json $portargs 2>/dev/null || true)
@@ -58,7 +63,6 @@ fi
 
 mkdir -p "$(dirname "$dest")"
 rm -rf "$old"
-trap 'restore' EXIT
 if [ -e "$dest" ]; then
   mv "$dest" "$old"
   moved=1

@@ -109,6 +109,15 @@ describe.skipIf(process.platform === 'win32')('install.sh and uninstall.sh', () 
     expect(existsSync(dest)).toBe(false);
   });
 
+  it('refuses a home folder whose path can not be quoted in the launcher', () => {
+    const odd = join(root, 'a%b');
+    mkdirSync(odd);
+    const r = spawnSync('sh', [join(pkg, 'install.sh')], { env: { ...process.env, HOME: odd }, encoding: 'utf8' });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain("Can't install into");
+    expect(existsSync(join(odd, '.local'))).toBe(false);
+  });
+
   it('uninstalls the login item only when it points here, and keeps the PATH line', () => {
     expect(run(join(pkg, 'install.sh'), '--port', '7801').code).toBe(0);
     writeFileSync(join(home, 'status.json'), JSON.stringify({ state: 'running', launcher: [hub()] }));
