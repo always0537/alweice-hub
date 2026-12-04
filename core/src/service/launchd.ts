@@ -8,9 +8,9 @@ export const label = (): string => {
   const name = serviceName();
   return name ? `com.alweice.${name}` : 'com.alweice.hub';
 };
-const plistPath = () => join(homedir(), 'Library', 'LaunchAgents', `${label()}.plist`);
+export const plistPath = (): string => join(homedir(), 'Library', 'LaunchAgents', `${label()}.plist`);
 
-const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+export const xml = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const unxml = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 
 export function plist(l: Launch, port: number, log: string): string {
@@ -43,7 +43,7 @@ ${env}
 `;
 }
 
-function programArguments(text: string): string[] | null {
+export function programArguments(text: string): string[] | null {
   const array = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(text);
   if (!array) return null;
   const args = [...array[1]!.matchAll(/<string>([\s\S]*?)<\/string>/g)].map((m) => unxml(m[1]!));

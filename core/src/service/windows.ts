@@ -68,12 +68,12 @@ export const runValuePort = (value: string): number => tailPort(runArgs(value), 
  * Measured: `reg query` writes to a pipe in the console's OEM code page (e.g. cp950), so non-ASCII
  * paths come back garbled; `reg export` writes UTF-16 to a file.
  */
-export async function readRunValue(): Promise<string | null> {
+export async function readRunValue(name: string = valueName()): Promise<string | null> {
   const dir = await mkdtemp(join(tmpdir(), 'alweice-hub-reg-'));
   try {
     const file = join(dir, 'run.reg');
     if ((await run('reg', ['export', RUN_KEY, file, '/y'], T)).code !== 0) return null;
-    return regExportValue((await readFile(file, 'utf16le')).replace(/^\uFEFF/, ''), valueName());
+    return regExportValue((await readFile(file, 'utf16le')).replace(/^\uFEFF/, ''), name);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
