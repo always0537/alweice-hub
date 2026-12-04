@@ -6,7 +6,8 @@
   "include": [
     "src/**/*.ts",
     "src/**/*.cts",
-    "scripts/**/*.ts"
+    "scripts/**/*.ts",
+    "packaging/**/*.ts"
   ],
   "exclude": [
     "src/renderer/**"

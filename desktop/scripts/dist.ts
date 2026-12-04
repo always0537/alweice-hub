@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { stageCore } from './stage-core.ts';
+import { STAGE, stageCore } from './stage-core.ts';
 
 const DESKTOP = join(import.meta.dirname, '..');
 
@@ -47,6 +47,24 @@ function windowsSetup(): void {
   execFileSync(findIscc(), [`/DVersion=${VERSION}`, `/DOutDir=${RELEASE}`, iss], { stdio: 'inherit' });
 }
 
+/** linux-unpacked plus install.sh and friends, as one top-level folder in a tar.gz that keeps execute bits */
+function linuxTarball(): void {
+  const unpacked = join(RELEASE, arch === 'x64' ? 'linux-unpacked' : `linux-${arch}-unpacked`);
+  const name = `alweice-hub-${VERSION}-linux-${arch}`;
+  const top = join(RELEASE, name);
+  rmSync(top, { recursive: true, force: true });
+  cpSync(unpacked, top, { recursive: true, verbatimSymlinks: true });
+  const linux = join(DESKTOP, 'packaging', 'linux');
+  for (const f of ['install.sh', 'uninstall.sh']) {
+    cpSync(join(linux, f), join(top, f));
+    chmodSync(join(top, f), 0o755);
+  }
+  cpSync(join(STAGE, 'launchers', 'linux', 'launcher.template'), join(top, 'launcher.template'));
+  cpSync(join(DESKTOP, 'resources', 'icon.png'), join(top, 'icon.png'));
+  execFileSync('tar', ['-czf', join(RELEASE, `${name}.tar.gz`), '-C', RELEASE, name], { stdio: 'inherit' });
+  rmSync(top, { recursive: true, force: true });
+}
+
 stageCore();
 if (values.dir) {
   electronBuilder([platformFlag, 'dir']);
@@ -58,4 +76,5 @@ if (values.dir) {
   electronBuilder([platformFlag, 'dmg']);
 } else {
   electronBuilder([platformFlag, 'dir']);
+  linuxTarball();
 }
