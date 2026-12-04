@@ -1,0 +1,9 @@
+node_modules/
+dist/
+release/
+.cache/
+*.tgz
+# Local notes for AI coding agents
+AGENTS.md
+CLAUDE.md
+notes/
