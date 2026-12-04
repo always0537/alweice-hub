@@ -24,8 +24,13 @@ if [ ! -x "$hub" ]; then
   exit 1
 fi
 
-if "$hub" status --json $portargs 2>/dev/null | grep -qF "\"launcher\":[\"$hub\"]"; then
+status=$("$hub" status --json $portargs 2>/dev/null || true)
+if printf '%s' "$status" | grep -qF "\"launcher\":[\"$hub\"]"; then
   "$hub" uninstall $portargs
+elif printf '%s' "$status" | grep -qF '"state":"running"' &&
+  printf '%s' "$status" | grep -qF "\"runningExecPath\":\"$dest/alweice-hub-desktop\""; then
+  # Started from this folder without a login item; it would keep running from deleted files
+  "$hub" stop $portargs
 fi
 
 link=$HOME/.local/bin/alweice-hub

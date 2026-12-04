@@ -12,6 +12,8 @@ export type StatusJson = {
   runningVersion?: string;
   runningApi?: number;
   pid?: number;
+  /** The running core's executable: node, or the desktop app */
+  runningExecPath?: string;
   manager: string;
   autostart: boolean | null;
   linger: boolean | null;
@@ -33,7 +35,7 @@ export async function getStatus(port: number): Promise<StatusJson> {
     api: API,
     port,
     state: p.state,
-    ...(p.state === 'running' ? { runningVersion: p.version, runningApi: p.api, pid: p.pid } : {}),
+    ...(p.state === 'running' ? { runningVersion: p.version, runningApi: p.api, pid: p.pid, ...(p.execPath ? { runningExecPath: p.execPath } : {}) } : {}),
     manager: manager.name,
     autostart,
     linger,

@@ -34,7 +34,7 @@ describe('probe', () => {
     const port = await freePort();
     const core = await startServer({ port, onStop: () => {} });
     try {
-      expect(await probe(port)).toEqual({ state: 'running', version: VERSION, api: API, pid: process.pid });
+      expect(await probe(port)).toEqual({ state: 'running', version: VERSION, api: API, pid: process.pid, execPath: process.execPath });
     } finally {
       await core.close();
     }

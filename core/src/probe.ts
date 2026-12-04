@@ -1,11 +1,11 @@
 import { get } from 'node:http';
 import { DEFAULT_HOST, dataDir } from './config.ts';
 
-export type Probe = { state: 'running'; version: string; api: number; pid: number } | { state: 'stopped' } | { state: 'foreign' };
+export type Probe = { state: 'running'; version: string; api: number; pid: number; execPath?: string } | { state: 'stopped' } | { state: 'foreign' };
 
 const TIMEOUT_MS = 2000;
 
-function isCore(body: unknown): body is { version: string; api: number; pid: number } {
+function isCore(body: unknown): body is { version: string; api: number; pid: number; execPath?: unknown } {
   if (typeof body !== 'object' || body === null) return false;
   const b = body as Record<string, unknown>;
   return (
@@ -31,7 +31,9 @@ export function probe(port: number): Promise<Probe> {
         } catch {
           body = null;
         }
-        resolve(res.statusCode === 200 && isCore(body) ? { state: 'running', version: body.version, api: body.api, pid: body.pid } : { state: 'foreign' });
+        resolve(res.statusCode === 200 && isCore(body)
+            ? { state: 'running', version: body.version, api: body.api, pid: body.pid, ...(typeof body.execPath === 'string' ? { execPath: body.execPath } : {}) }
+            : { state: 'foreign' });
       });
       res.on('error', () => resolve({ state: 'foreign' }));
     });

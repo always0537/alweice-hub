@@ -126,6 +126,37 @@ describe.skipIf(process.platform === 'win32')('install.sh and uninstall.sh', () 
     expect(calls().map((c) => c.split(' ')[1])).toEqual(['status', 'status', 'install']);
   });
 
+  it('stops a core started from this folder without a login item before upgrading', () => {
+    expect(run(join(pkg, 'install.sh')).code).toBe(0);
+    writeFileSync(join(home, 'status.json'), JSON.stringify({ state: 'running', launcher: null, runningExecPath: `${dest}/alweice-hub-desktop` }));
+    rmSync(join(home, 'calls.log'));
+    expect(run(join(pkg, 'install.sh')).code).toBe(0);
+    expect(calls().map((c) => c.split(' ')[1])).toEqual(['status', 'stop', 'status', 'install']);
+  });
+
+  it('leaves a core started from elsewhere without a login item running', () => {
+    expect(run(join(pkg, 'install.sh')).code).toBe(0);
+    writeFileSync(join(home, 'status.json'), JSON.stringify({ state: 'running', launcher: null, runningExecPath: '/usr/bin/node' }));
+    rmSync(join(home, 'calls.log'));
+    expect(run(join(pkg, 'install.sh')).code).toBe(0);
+    expect(calls().map((c) => c.split(' ')[1])).toEqual(['status', 'status', 'install']);
+  });
+
+  it('uninstall stops a core started from this folder without a login item, and only that one', () => {
+    expect(run(join(pkg, 'install.sh')).code).toBe(0);
+    writeFileSync(join(home, 'status.json'), JSON.stringify({ state: 'running', launcher: null, runningExecPath: '/usr/bin/node' }));
+    rmSync(join(home, 'calls.log'));
+    expect(run(join(dest, 'uninstall.sh')).code).toBe(0);
+    expect(calls().map((c) => c.split(' ')[1])).toEqual(['status']);
+
+    expect(run(join(pkg, 'install.sh')).code).toBe(0);
+    writeFileSync(join(home, 'status.json'), JSON.stringify({ state: 'running', launcher: null, runningExecPath: `${dest}/alweice-hub-desktop` }));
+    rmSync(join(home, 'calls.log'));
+    expect(run(join(dest, 'uninstall.sh'), '--port', '7801').code).toBe(0);
+    expect(calls().map((c) => c.split(' ').slice(1).join(' '))).toEqual(['status --json --port 7801', 'stop --port 7801']);
+    expect(existsSync(dest)).toBe(false);
+  });
+
   it('refuses unknown options', () => {
     const r = run(join(pkg, 'install.sh'), '--prefix', '/usr');
     expect(r.code).not.toBe(0);

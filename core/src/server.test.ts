@@ -47,7 +47,7 @@ describe('startServer', () => {
     await start();
     const r = await send(port, 'GET', '/api/hub');
     expect(r.status).toBe(200);
-    expect(JSON.parse(r.body)).toEqual({ name: 'alweice-hub', version: VERSION, api: API, pid: process.pid, dataDir: dataDir() });
+    expect(JSON.parse(r.body)).toEqual({ name: 'alweice-hub', version: VERSION, api: API, pid: process.pid, dataDir: dataDir(), execPath: process.execPath });
   });
 
   it('refuses an unknown domain in Host', async () => {
