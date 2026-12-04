@@ -68,7 +68,7 @@ describe('startServer', () => {
     expect(foreign).toEqual({ status: 403, body: '{"error":"forbidden"}' });
     expect(onStop).not.toHaveBeenCalled();
     expect(await send(port, 'POST', '/api/hub/stop', { 'x-alweice-hub-stop': '1' })).toEqual({ status: 202, body: '' });
-    expect(onStop).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(onStop).toHaveBeenCalledTimes(1));
   });
 
   it('answers 404 for other methods and paths', async () => {

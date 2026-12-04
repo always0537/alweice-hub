@@ -25,11 +25,9 @@ export function startServer({ port, onStop }: ServerOptions): Promise<RunningSer
       // A web page can't send STOP_HEADER without a CORS preflight, which the core never approves
       if (!isLoopback(req) || req.headers[STOP_HEADER] !== '1') return json(res, 403, { error: 'forbidden' });
       res.statusCode = 202;
-      res.end();
-      if (!stopping) {
-        stopping = true;
-        onStop();
-      }
+      if (stopping) return res.end();
+      stopping = true;
+      res.end(onStop);
       return;
     }
     json(res, 404, { error: 'not found' });
