@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   check:
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
