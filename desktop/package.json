@@ -10,9 +10,9 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "dist": "node scripts/dist.ts"
+    "dist": "node scripts/dist.ts",
+    "start": "electron ."
   },
-  "dependencies": {},
   "devDependencies": {
     "electron": "^45.6.1",
     "electron-builder": "^26.18.0"
