@@ -10,6 +10,8 @@
     "src/**/*.cts"
   ],
   "exclude": [
-    "src/**/*.test.ts"
-  ]
+    "src/**/*.test.ts",
+    "src/renderer/**"
+  ],
+  "files": []
 }

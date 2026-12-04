@@ -8,13 +8,16 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "vite build --config src/renderer/vite.config.ts && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p src/renderer/tsconfig.json",
     "dist": "node scripts/dist.ts",
     "start": "electron ."
   },
   "devDependencies": {
+    "@vitejs/plugin-vue": "^6.1.1",
     "electron": "^45.6.1",
-    "electron-builder": "^26.18.0"
+    "electron-builder": "^26.18.0",
+    "vite": "^8.4.1",
+    "vue": "^3.5.47"
   }
 }
