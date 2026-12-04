@@ -157,7 +157,7 @@ begin
   DeleteFile(StatusFile);
   if Exec(ExpandConstant('{cmd}'), '/d /c ""' + Launcher() + '" status --json --port ' + Port() + ' > "' + StatusFile + '""', '', SW_HIDE, ewWaitUntilTerminated, Code)
     and LoadStringFromFile(StatusFile, Status) then
-    Result := String(Status);
+    Result := UTF8Decode(Status);
 end;
 
 function Running(Status: String): Boolean;
@@ -235,7 +235,10 @@ begin
   if CurUninstallStep = usUninstall then
   begin
     if RunValueIsOurs() then
-      Hub('uninstall')
+    begin
+      { uninstall keeps the login item when the core does not stop; it would point at deleted files }
+      if (Hub('uninstall') <> 0) and RunValueIsOurs() then RegDeleteValue(HKCU, RunKey, ValueName());
+    end
     else
     begin
       Status := CoreStatus();

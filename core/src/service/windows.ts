@@ -23,6 +23,9 @@ export function runValue(l: Launch, port: number): string {
 /** True for the npm package's shape, which starts the core through conhost */
 export const viaConsole = (value: string): boolean => win32.basename(splitCommandLine(value)[0] ?? '').toLowerCase() === 'conhost.exe';
 
+/** The desktop app shape as [exe, ...args] to start without a shell; null for the npm package's shape */
+export const appCommand = (value: string): string[] | null => (viaConsole(value) ? null : splitCommandLine(value));
+
 const unescapeReg = (s: string) => s.replace(/\\(.)/g, '$1');
 
 /** The string data of `name` in a .reg export, or null */

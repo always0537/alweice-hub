@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import type { CoreApi, EnsureResult, StatusJson } from '../core-api.ts';
 import type { HubState } from '../hub-state.ts';
 import { addToPath } from '../shell-profile.ts';
@@ -14,7 +14,13 @@ import { restrictContents, webPreferences } from './window.ts';
 
 const POLL_MS = 5000;
 
-const port = portArg(process.argv);
+let port = 7800;
+let portError: string | null = null;
+try {
+  port = portArg(process.argv);
+} catch (e) {
+  portError = (e as Error).message;
+}
 let win: BrowserWindow | null = null;
 let current: HubState = loadingState(port, VERSION);
 let core: CoreApi | null = null;
@@ -131,13 +137,18 @@ async function runInBackground() {
   let code = 1;
   try {
     const c = await loadCore();
-    const launcher = launcherPath(process.platform, process.execPath, process.resourcesPath);
-    // Lets the core recognize the login item as this copy's
-    if (app.isPackaged && existsSync(launcher)) process.env.ALWEICE_HUB_LAUNCHER = launcher;
-    code = await startInBackground(c, port, (line) => {
+    const log = (line: string) => {
       mkdirSync(dirname(c.logFile()), { recursive: true });
       appendFileSync(c.logFile(), logLine(line));
-    });
+    };
+    if (portError) {
+      log(`${BACKGROUND_FLAG}: ${portError}`);
+    } else {
+      const launcher = launcherPath(process.platform, process.execPath, process.resourcesPath);
+      const installed = app.isPackaged && existsSync(launcher);
+      if (installed) process.env.ALWEICE_HUB_LAUNCHER = launcher;
+      code = await startInBackground(c, port, installed, log);
+    }
   } catch (e) {
     report(e);
   }
@@ -147,6 +158,9 @@ async function runInBackground() {
 // Not behind the single-instance lock: the window must still open while this runs, and this exits on its own
 if (process.argv.includes(BACKGROUND_FLAG)) {
   void runInBackground();
+} else if (portError) {
+  dialog.showErrorBox('Alweice Hub', portError);
+  app.exit(1);
 } else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {

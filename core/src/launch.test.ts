@@ -18,16 +18,16 @@ describe('selfLaunch', () => {
 });
 
 describe('selfLaunch on Windows', () => {
-  const env = { ALWEICE_HUB_LAUNCHER: 'C:\Hub\bin\alweice-hub.cmd' };
+  const env = { ALWEICE_HUB_LAUNCHER: 'C:\\Hub\\bin\\alweice-hub.cmd' };
 
   it('registers the desktop app itself with its background flag', () => {
-    const rt = { platform: 'win32' as const, execPath: 'C:\Hub\Alweice Hub.exe', electron: true };
-    expect(selfLaunch(env, rt).argv).toEqual(['C:\Hub\Alweice Hub.exe', BACKGROUND_FLAG]);
+    const rt = { platform: 'win32' as const, execPath: 'C:\\Hub\\Alweice Hub.exe', electron: true };
+    expect(selfLaunch(env, rt).argv).toEqual(['C:\\Hub\\Alweice Hub.exe', BACKGROUND_FLAG]);
   });
 
   it('keeps the npm package on node and its bin', () => {
-    const rt = { platform: 'win32' as const, execPath: 'C:\node\node.exe', electron: false };
-    expect(selfLaunch({}, rt).argv).toEqual(['C:\node\node.exe', BIN]);
+    const rt = { platform: 'win32' as const, execPath: 'C:\\node\\node.exe', electron: false };
+    expect(selfLaunch({}, rt).argv).toEqual(['C:\\node\\node.exe', BIN]);
   });
 
   it('keeps the launcher on macOS and Linux', () => {
