@@ -27,7 +27,7 @@ describe('menuTemplate', () => {
 });
 
 describe('lightTaskbar', () => {
-  const out = (v: string) => `\r\nHKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\r\n    SystemUsesLightTheme    REG_DWORD    ${v}\r\n\r\n`;
+  const out = (v: string) => `\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\r\n    SystemUsesLightTheme    REG_DWORD    ${v}\r\n\r\n`;
 
   it('reads 0x1 as light and 0x0 as dark', () => {
     expect(lightTaskbar(out('0x1'))).toBe(true);

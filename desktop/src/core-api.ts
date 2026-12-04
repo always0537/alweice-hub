@@ -1,11 +1,5 @@
-// A copy of the core's types (core/src/ensure.ts, probe.ts, stop.ts, desktop-file.ts,
+// A copy of the core's types (core/src/probe.ts, stop.ts, desktop-file.ts,
 // service/desktop-login-item.ts, npm-copy.ts); the desktop app loads the core's files at run time
-
-export type EnsureResult =
-  | { ok: true; action: string; message: string }
-  | { ok: false; reason: 'foreign' | 'start-failed' | 'autostart-failed'; message: string; log: string };
-
-export type EnsureMode = 'start' | 'install' | 'install-if-none';
 
 export type Probe = { state: 'running'; version: string; api: number; pid: number; execPath?: string } | { state: 'stopped' } | { state: 'foreign' };
 

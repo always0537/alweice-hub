@@ -1,4 +1,5 @@
-import { DEFAULT_PORT, dataDir } from './config.ts';
+import { DEFAULT_PORT } from './config.ts';
+import { desktopMain } from './desktop-commands.ts';
 import { ensure } from './ensure.ts';
 import { selfLaunch, thisRuntime, type Runtime } from './launch.ts';
 import { REFUSAL, route } from './route.ts';
@@ -20,38 +21,17 @@ Usage: alweice-hub <command> [--port <n>]
   version           Print the version
 `;
 
-/** The commands of the desktop app's copy (run under Electron) */
-export const DESKTOP_USAGE = `Alweice Hub ${VERSION}
+const COMMANDS = new Set(['version', 'status', 'start', 'stop', 'restart', 'autostart', 'run']);
 
-Usage: alweice-hub <command> [--port <n>]
+export type Args = { command: string; port: number; json: boolean; autostart?: 'on' | 'off' };
 
-  status [--json]      Is the core running, and does it start at login
-  start                Start the core in the background
-  stop                 Stop it
-  restart              Stop, then start
-  install [--if-none]  Start it now and every time you log in
-                       (--if-none: keep a login item that is already there)
-  uninstall            Stop it and stop starting it at login (keeps your data)
-  run                  Run in the foreground (what the login item runs)
-  version              Print the version
-`;
-
-export type Kind = 'core' | 'desktop';
-
-const COMMANDS: Record<Kind, Set<string>> = {
-  core: new Set(['version', 'status', 'start', 'stop', 'restart', 'autostart', 'run']),
-  desktop: new Set(['version', 'status', 'start', 'stop', 'restart', 'install', 'uninstall', 'run']),
-};
-
-export type Args = { command: string; port: number; json: boolean; ifNone: boolean; autostart?: 'on' | 'off' };
-
-export function parseArgs(argv: string[], kind: Kind = 'core'): Args {
-  const help: Args = { command: 'help', port: DEFAULT_PORT, json: false, ifNone: false };
+export function parseArgs(argv: string[]): Args {
+  const help: Args = { command: 'help', port: DEFAULT_PORT, json: false };
   if (argv.length === 1 && argv[0] === '--help') return help;
   const [command, ...rest] = argv;
   if (command === undefined) return help;
-  if (command.startsWith('-') || !COMMANDS[kind].has(command)) throw new Error(`Unknown command ${command}`);
-  const args: Args = { command, port: DEFAULT_PORT, json: false, ifNone: false };
+  if (command.startsWith('-') || !COMMANDS.has(command)) throw new Error(`Unknown command ${command}`);
+  const args: Args = { command, port: DEFAULT_PORT, json: false };
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
     if (a === '--port') {
@@ -60,7 +40,6 @@ export function parseArgs(argv: string[], kind: Kind = 'core'): Args {
       if (value === undefined || !/^\d+$/.test(value) || port < 1 || port > 65535) throw new Error('--port needs a number from 1 to 65535');
       args.port = port;
     } else if (a === '--json' && command === 'status') args.json = true;
-    else if (a === '--if-none' && command === 'install') args.ifNone = true;
     else if (a.startsWith('-')) throw new Error(`Unknown option ${a} for ${command}`);
     else if (command === 'autostart' && args.autostart === undefined && (a === 'on' || a === 'off')) args.autostart = a;
     else if (command === 'autostart' && args.autostart === undefined) throw new Error('autostart needs on or off');
@@ -83,7 +62,7 @@ export async function runServer(port: number): Promise<number> {
 }
 
 async function start(port: number): Promise<number> {
-  const r = await ensure({ port, mode: 'start' });
+  const r = await ensure({ port });
   (r.ok ? console.log : console.error)(r.message);
   return r.ok ? 0 : 1;
 }
@@ -126,24 +105,24 @@ async function autostart(value: 'on' | 'off', port: number): Promise<number> {
 /** Runs one CLI command; returns the exit code, or -1 while `run` keeps serving */
 export async function main(argv: string[], rt: Runtime = thisRuntime()): Promise<number> {
   const kind = route(rt);
+  if (kind === 'desktop') return desktopMain(argv, { execPath: rt.execPath, platform: rt.platform, env: process.env });
   if (kind === 'npm-refuse') {
     console.error(REFUSAL);
     return 1;
   }
-  const usage = kind === 'desktop' ? DESKTOP_USAGE : USAGE;
   let args: Args;
   try {
-    args = parseArgs(argv, kind);
+    args = parseArgs(argv);
   } catch (e) {
     console.error(`${(e as Error).message}\n`);
-    console.error(usage);
+    console.error(USAGE);
     return 1;
   }
   const { command, port } = args;
 
   switch (command) {
     case 'help':
-      console.log(usage);
+      console.log(USAGE);
       return 0;
     case 'version':
       console.log(VERSION);
@@ -163,28 +142,6 @@ export async function main(argv: string[], rt: Runtime = thisRuntime()): Promise
       return restart(port);
     case 'autostart':
       return autostart(args.autostart!, port);
-    case 'install': {
-      const r = await ensure({ port, mode: args.ifNone ? 'install-if-none' : 'install' });
-      (r.ok ? console.log : console.error)(r.message);
-      return r.ok ? 0 : 1;
-    }
-    case 'uninstall': {
-      const manager = serviceManager();
-      const available = await manager.available();
-      const regPort = available ? await manager.registeredPort() : null;
-      // The login item's core may run on another port than --port
-      for (const p of new Set([port, ...(regPort === null ? [] : [regPort])])) {
-        const stopped = await stopCore(p);
-        if (!stopped.ok) {
-          console.error(`${stopped.message} The login item stays.`);
-          return 1;
-        }
-      }
-      const had = available && (await manager.registered()) !== null;
-      if (available) await manager.uninstall();
-      console.log(had ? `No longer starts at login. Your data stays in ${dataDir()}` : 'Not registered.');
-      return 0;
-    }
   }
   return 1;
 }

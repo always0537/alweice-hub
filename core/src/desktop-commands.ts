@@ -1,5 +1,3 @@
-// Not wired into main yet: the desktop app's copy of the CLI switches to this module once the desktop
-// app handles --quit and writes desktop.json. Written here so it is not mistaken for something left out.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { DEFAULT_PORT, dataDir, logFile } from './config.ts';
 import { readCoreFile } from './core-file.ts';

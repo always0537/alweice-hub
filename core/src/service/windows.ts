@@ -2,34 +2,19 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
 import { DEFAULT_PORT, serviceName } from '../config.ts';
-import { BACKGROUND_FLAG } from '../launch.ts';
 import { portArgs, run, runOk, stripTail, tailPort, T, type Launch, type ServiceManager } from './types.ts';
 
 const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
 export const valueName = (): string => serviceName() ?? 'AlweiceHub';
 
-/**
- * The npm package: runs `<argv> start` at logon without a console window; start then launches the core in the background.
- * The desktop app: runs `<app exe> --background`, a GUI program that starts the core and exits.
- */
+/** Runs `<argv> start` at logon without a console window; start then launches the core in the background */
 export function runValue(l: Launch, port: number): string {
-  const tail = portArgs(port, DEFAULT_PORT);
-  const app = l.argv.at(-1) === BACKGROUND_FLAG;
   const conhost = win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'conhost.exe');
-  const args = app ? [...l.argv, ...tail] : [conhost, '--headless', ...l.argv, 'start', ...tail];
-  return args.map((a) => `"${a}"`).join(' ');
+  return [conhost, '--headless', ...l.argv, 'start', ...portArgs(port, DEFAULT_PORT)].map((a) => `"${a}"`).join(' ');
 }
 
 /** True for the npm package's shape, which starts the core through conhost */
 export const viaConsole = (value: string): boolean => win32.basename(splitCommandLine(value)[0] ?? '').toLowerCase() === 'conhost.exe';
-
-/** The desktop app shape as [exe, ...args] to start without a shell; null for anything else, which runs through cmd */
-export function appCommand(value: string): string[] | null {
-  if (viaConsole(value)) return null;
-  const args = splitCommandLine(value);
-  const isApp = args[0]?.toLowerCase().endsWith('.exe') && parseRunValue(value).at(-1) === BACKGROUND_FLAG;
-  return isApp ? args : null;
-}
 
 const unescapeReg = (s: string) => s.replace(/\\(.)/g, '$1');
 

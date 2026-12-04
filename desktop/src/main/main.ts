@@ -169,28 +169,44 @@ function showWindow() {
   void readAtLogin();
 }
 
-async function boot(mode: Mode) {
+/** Loads the core once; a failure is shown and ends the app */
+async function getCore(): Promise<CoreApi | null> {
+  if (core) return core;
   try {
     core = await loadCore();
+    return core;
   } catch (e) {
     report(e);
     dialog.showErrorBox('Alweice Hub', `Alweice Hub could not load its core: ${message(e)}`);
     exitSoon(1);
-    return;
+    return null;
   }
+}
+
+async function boot(mode: Mode) {
   const launcher = launcherPath(process.platform, process.execPath, process.resourcesPath);
   const appPath = process.platform === 'darwin' ? appBundlePath(app.getPath('exe')) : process.execPath;
   const home = app.getPath('home');
-  const c = core;
-  const refused = await precheck({
-    platform: process.platform,
-    isPackaged: app.isPackaged,
-    appPath,
-    home,
-    launcherExists: existsSync(launcher),
-    desktopJsonExists: existsSync(join(dataDirOf(process.env, homedir()), 'desktop.json')),
-    npmInstalled: async () => c.npmCopyPresent({ pathDirs: await c.loginShellPath(), exclude: [appPath] }),
-  });
+  // The core is loaded only when the check needs it, so a second copy reaches the lock and leaves sooner
+  let refused: Awaited<ReturnType<typeof precheck>>;
+  try {
+    refused = await precheck({
+      platform: process.platform,
+      isPackaged: app.isPackaged,
+      appPath,
+      home,
+      launcherExists: existsSync(launcher),
+      desktopJsonExists: existsSync(join(dataDirOf(process.env, homedir()), 'desktop.json')),
+      npmInstalled: async () => {
+        const c = await getCore();
+        if (!c) throw new Error('the core could not be loaded');
+        return c.npmCopyPresent({ pathDirs: await c.loginShellPath(), exclude: [appPath] });
+      },
+    });
+  } catch {
+    // getCore has shown the error and is ending the app
+    return;
+  }
   if (refused) {
     dialog.showMessageBoxSync({ type: 'info', title: 'Alweice Hub', message: refused.message, buttons: ['OK'] });
     exitSoon(0);
@@ -201,6 +217,8 @@ async function boot(mode: Mode) {
     exitSoon(0);
     return;
   }
+  const c = await getCore();
+  if (!c) return;
   const gate = activateGate(mode === 'background');
   app.on('second-instance', (_event, argv, _cwd, additionalData) => {
     const action = secondInstanceAction(argv, additionalData);
@@ -224,15 +242,15 @@ async function boot(mode: Mode) {
   });
   if (quit.quitting()) return;
 
-  const reopen = mode === 'resume' && core.readDesktopFile()?.windowOpen === true;
+  const reopen = mode === 'resume' && c.readDesktopFile()?.windowOpen === true;
   try {
-    core.writeDesktopFile({ app: process.execPath, pid: process.pid, startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(), port: null });
+    c.writeDesktopFile({ app: process.execPath, pid: process.pid, startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(), port: null });
   } catch (e) {
     log(`desktop app: could not write desktop.json: ${message(e)}`);
   }
 
   if (fake) current = fake;
-  else startCore(core);
+  else startCore(c);
   ipcMain.on('hub:refresh', () => send(current));
   void readAtLogin();
   try {
