@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { coreEnv, HEALTHY_MS, initialHealth, killMethod, nextDelay, onExit, onProbe, onStarted, shouldKill, testHooks, type Health } from './core-policy.ts';
+import { coreEnv, HEALTHY_MS, initialHealth, killMethod, nextDelay, onExit, onProbe, onStarted, shouldKill, STARTUP_MS, testHooks, type Health } from './core-policy.ts';
 
 describe('nextDelay', () => {
   it('doubles from 1 second and stops at 30', () => {
@@ -16,7 +16,7 @@ describe('shouldKill', () => {
 /** Starts a core at `at`, applies the probe answers, then ends it at `end` */
 function life(h: Health, at: number, probes: boolean[], end: number) {
   let next = onStarted(h, at);
-  for (const p of probes) next = onProbe(next, p);
+  for (const p of probes) next = onProbe(next, p, at);
   return onExit(next, end);
 }
 
@@ -46,12 +46,20 @@ describe('restarting the core', () => {
     expect(life(h, 0, [false, false], HEALTHY_MS * 2).delay).toBe(8000);
   });
 
-  it('counts missed probes and resets them on an answer', () => {
-    let h = onStarted(initialHealth(), 0);
-    h = onProbe(onProbe(h, false), false);
+  it('counts missed probes of a core that answered and resets them on an answer', () => {
+    let h = onProbe(onStarted(initialHealth(), 0), true, 0);
+    h = onProbe(onProbe(h, false, 5000), false, 10000);
     expect(h.misses).toBe(2);
-    expect(onProbe(h, true).misses).toBe(0);
-    expect(shouldKill(onProbe(h, false).misses)).toBe(true);
+    expect(onProbe(h, true, 15000).misses).toBe(0);
+    expect(shouldKill(onProbe(h, false, 15000).misses)).toBe(true);
+  });
+
+  it('gives a core that has not answered yet time to start before its probes count', () => {
+    let h = onStarted(initialHealth(), 0);
+    for (const t of [5000, 10000, STARTUP_MS - 1]) h = onProbe(h, false, t);
+    expect(h.misses).toBe(0);
+    for (const t of [STARTUP_MS, STARTUP_MS + 5000, STARTUP_MS + 10000]) h = onProbe(h, false, t);
+    expect(shouldKill(h.misses)).toBe(true);
   });
 });
 
@@ -79,7 +87,7 @@ describe('startFailed', () => {
     let h = initialHealth();
     for (let i = 0; i < 3; i++) h = life(h, 0, [], 10).health;
     expect(h.startFailed).toBe(true);
-    h = onProbe(onStarted(h, 0), true);
+    h = onProbe(onStarted(h, 0), true, 0);
     expect(h.startFailed).toBe(false);
     expect(h.silentExits).toBe(0);
   });

@@ -12,6 +12,8 @@ const KILL_WAIT_MS = 2000;
 export type CoreProcessDeps = {
   /** The script forked as the core */
   entry: string;
+  /** The port to fall back on when choosing one fails */
+  defaultPort: number;
   env(port: number): NodeJS.ProcessEnv;
   /** The port for the next core */
   choosePort(): Promise<number>;
@@ -71,7 +73,7 @@ export function coreProcess(d: CoreProcessDeps) {
 
   function answered(c: UtilityProcess, p: Probe): void {
     const first = !health.answered;
-    health = onProbe(health, p.state === 'running');
+    health = onProbe(health, p.state === 'running', Date.now());
     if (first && health.answered && c === child && port !== null) d.onAnswered(port);
   }
 
@@ -113,7 +115,7 @@ export function coreProcess(d: CoreProcessDeps) {
       p = await d.choosePort();
     } catch (e) {
       d.log(`desktop app: could not pick a port for the core: ${e instanceof Error ? e.message : String(e)}`);
-      p = port ?? 7800;
+      p = port ?? d.defaultPort;
     }
     if (stopping || child) return;
     port = p;
@@ -177,13 +179,13 @@ export function coreProcess(d: CoreProcessDeps) {
       if (pollTimer) clearInterval(pollTimer);
     },
 
-    /** Asks the core to stop, forces it after 3 seconds and waits at most 2 more; no restarts after this */
+    /** Asks the core to stop, forces it when it has not ended 3 seconds later and waits at most 2 more; no restarts after this */
     async stop(): Promise<void> {
       this.halt();
       const c = child;
       if (!c) return;
       const done = exited.get(c) ?? Promise.resolve();
-      if (port !== null) await Promise.race([askToStop(port, d.stopHeader), done]);
+      if (port !== null) void askToStop(port, d.stopHeader);
       await Promise.race([done, sleep(STOP_WAIT_MS)]);
       if (exited.has(c)) {
         d.log(`desktop app: the core (pid ${c.pid}) did not stop; ending it`);

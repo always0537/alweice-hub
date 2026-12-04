@@ -124,6 +124,7 @@ async function readAtLogin() {
 function startCore(c: CoreApi) {
   child = coreProcess({
     entry: hooks.coreEntry ?? join(coreDir(), 'desktop-core.js'),
+    defaultPort,
     env: (p) => coreEnv(process.env, p, hooks.noParentPid ? null : process.pid),
     choosePort: () => choosePort(fixedPort, defaultPort, { probe: c.probe, stopCore: c.stopCore, freePort, log }),
     probe: c.probe,
@@ -203,9 +204,11 @@ async function boot(mode: Mode) {
         return c.npmCopyPresent({ pathDirs: await c.loginShellPath(), exclude: [appPath] });
       },
     });
-  } catch {
-    // getCore has shown the error and is ending the app
-    return;
+  } catch (e) {
+    // Without the core, getCore has shown the error and is ending the app
+    if (!core) return;
+    log(`desktop app: could not check for the npm version: ${message(e)}`);
+    refused = null;
   }
   if (refused) {
     dialog.showMessageBoxSync({ type: 'info', title: 'Alweice Hub', message: refused.message, buttons: ['OK'] });
@@ -217,8 +220,7 @@ async function boot(mode: Mode) {
     exitSoon(0);
     return;
   }
-  const c = await getCore();
-  if (!c) return;
+  // Before any await: a copy that finds the lock taken hands over at once, and Electron drops it without a listener
   const gate = activateGate(mode === 'background');
   app.on('second-instance', (_event, argv, _cwd, additionalData) => {
     const action = secondInstanceAction(argv, additionalData);
@@ -228,6 +230,8 @@ async function boot(mode: Mode) {
   app.on('activate', () => {
     if (gate.activate() && !quit.quitting()) showWindow();
   });
+  const c = await getCore();
+  if (!c || quit.quitting()) return;
 
   await loginSetup({
     platform: process.platform,

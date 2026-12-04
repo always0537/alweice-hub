@@ -2,6 +2,8 @@
 
 export const PROBE_MS = 5000;
 export const MAX_MISSES = 3;
+/** A core that has not answered yet is still starting for this long; its missed probes count only after that */
+export const STARTUP_MS = 15000;
 const FIRST_DELAY_MS = 1000;
 const MAX_DELAY_MS = 30000;
 /** A core that answered and lived this long was healthy; the next failure starts the backoff over */
@@ -33,8 +35,9 @@ export const initialHealth = (): Health => ({ failures: 0, silentExits: 0, start
 
 export const onStarted = (h: Health, now: number): Health => ({ ...h, misses: 0, answered: false, startedAt: now });
 
-export function onProbe(h: Health, running: boolean): Health {
+export function onProbe(h: Health, running: boolean, now: number): Health {
   if (running) return { ...h, misses: 0, answered: true, silentExits: 0, startFailed: false };
+  if (!h.answered && now - h.startedAt < STARTUP_MS) return h;
   return { ...h, misses: h.misses + 1 };
 }
 
