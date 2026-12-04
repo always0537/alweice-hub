@@ -3,6 +3,8 @@ dist/
 release/
 .cache/
 *.tgz
+desktop/.stage/
+desktop/release/
 # Local notes for AI coding agents
 AGENTS.md
 CLAUDE.md

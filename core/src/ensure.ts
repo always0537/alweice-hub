@@ -8,7 +8,7 @@ import { probe } from './probe.ts';
 import { decideRestart, type Action, type Mode, type Registered } from './restart.ts';
 import { serviceManager } from './service/index.ts';
 import { portArgs, type ServiceManager } from './service/types.ts';
-import { readRunValue } from './service/windows.ts';
+import { appCommand, readRunValue } from './service/windows.ts';
 import { spawnEnv } from './spawn-env.ts';
 import { url } from './status.ts';
 import { stopCore } from './stop.ts';
@@ -31,6 +31,8 @@ function openLog(): number {
 function spawnSelf(port: number) {
   const env = spawnEnv();
   if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
+  // The desktop's --background run marks itself so a login item it runs can't loop; the core must not carry the mark
+  delete env.ALWEICE_HUB_BACKGROUND;
   const log = openLog();
   try {
     const child = spawn(process.execPath, [CLI, 'run', ...portArgs(port, DEFAULT_PORT)], {
@@ -51,6 +53,14 @@ function spawnSelf(port: number) {
 async function spawnRunValue(): Promise<() => void> {
   const value = await readRunValue();
   if (value === null) throw new Error('The login item is gone.');
+  const app = appCommand(value);
+  if (app) {
+    const [exe, ...args] = app;
+    const child = spawn(exe!, args, { detached: true, windowsHide: true, stdio: 'ignore', env: spawnEnv() });
+    child.on('error', () => {});
+    child.unref();
+    return () => {};
+  }
   // cmd /s strips the outermost quotes, so the whole line gets one more pair
   const child = spawn('cmd.exe', ['/d', '/s', '/c', `"${value}"`], {
     detached: true,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BIN, sameLaunch, selfLaunch } from './launch.ts';
+import { BACKGROUND_FLAG, BIN, sameLaunch, selfLaunch } from './launch.ts';
 import { spawnEnv } from './spawn-env.ts';
 
 describe('selfLaunch', () => {
@@ -14,6 +14,25 @@ describe('selfLaunch', () => {
       env: { HUB_DATA_DIR: '/tmp/x' },
       path: '',
     });
+  });
+});
+
+describe('selfLaunch on Windows', () => {
+  const env = { ALWEICE_HUB_LAUNCHER: 'C:\\Hub\\bin\\alweice-hub.cmd' };
+
+  it('registers the desktop app itself with its background flag', () => {
+    const rt = { platform: 'win32' as const, execPath: 'C:\\Hub\\Alweice Hub.exe', electron: true };
+    expect(selfLaunch(env, rt).argv).toEqual(['C:\\Hub\\Alweice Hub.exe', BACKGROUND_FLAG]);
+  });
+
+  it('keeps the npm package on node and its bin', () => {
+    const rt = { platform: 'win32' as const, execPath: 'C:\\node\\node.exe', electron: false };
+    expect(selfLaunch({}, rt).argv).toEqual(['C:\\node\\node.exe', BIN]);
+  });
+
+  it('keeps the launcher on macOS and Linux', () => {
+    const rt = { platform: 'linux' as const, execPath: '/opt/hub/alweice-hub-desktop', electron: true };
+    expect(selfLaunch({ ALWEICE_HUB_LAUNCHER: '/opt/hub/bin/alweice-hub' }, rt).argv).toEqual(['/opt/hub/bin/alweice-hub']);
   });
 });
 

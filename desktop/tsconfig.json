@@ -3,5 +3,16 @@
   "compilerOptions": {
     "noEmit": true
   },
-  "include": ["src/**/*.ts"]
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.cts",
+    "scripts/**/*.ts",
+    "packaging/**/*.ts"
+  ],
+  "exclude": [
+    "src/renderer/**"
+  ],
+  "files": [
+    "src/renderer/vite.config.ts"
+  ]
 }

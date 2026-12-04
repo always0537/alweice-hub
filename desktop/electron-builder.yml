@@ -1,0 +1,32 @@
+appId: com.alweice.hub
+productName: Alweice Hub
+asar: false
+directories:
+  output: release
+  buildResources: resources
+files:
+  - dist/**
+  - package.json
+extraResources:
+  - from: .stage/core
+    to: core
+electronLanguages:
+  - en-US
+win:
+  target: dir
+  icon: resources/icon.ico
+  extraFiles:
+    - from: .stage/launchers/win
+      to: bin
+mac:
+  target: dmg
+  identity: '-'
+  extraResources:
+    - from: .stage/launchers/mac
+      to: bin
+dmg:
+  artifactName: alweice-hub-${version}-mac-${arch}.${ext}
+linux:
+  target: dir
+  executableName: alweice-hub-desktop
+  icon: resources/icon.png

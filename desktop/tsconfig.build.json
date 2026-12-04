@@ -5,5 +5,13 @@
     "rootDir": "src",
     "outDir": "dist"
   },
-  "exclude": ["src/**/*.test.ts"]
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.cts"
+  ],
+  "exclude": [
+    "src/**/*.test.ts",
+    "src/renderer/**"
+  ],
+  "files": []
 }

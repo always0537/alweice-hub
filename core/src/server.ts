@@ -25,7 +25,7 @@ export function startServer({ port, onStop }: ServerOptions): Promise<RunningSer
       return json(res, 404, { error: 'not found' });
     }
     if (req.method === 'GET' && path === '/api/hub') {
-      return json(res, 200, { name: 'alweice-hub', version: VERSION, api: API, pid: process.pid, dataDir: dataDir() });
+      return json(res, 200, { name: 'alweice-hub', version: VERSION, api: API, pid: process.pid, dataDir: dataDir(), execPath: process.execPath });
     }
     if (req.method === 'POST' && path === '/api/hub/stop') {
       // A web page can't send STOP_HEADER without a CORS preflight, which the core never approves
