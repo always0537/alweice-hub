@@ -8,17 +8,19 @@ Requires Node.js 24 or later.
 
 ```bash
 npm i -g @alweice0537/alweice-hub
-alweice-hub install
+alweice-hub start
+alweice-hub autostart on
 alweice-hub status
 ```
 
-`install` starts the core now and every time you log in, without administrator rights or `sudo`. The core listens on `127.0.0.1:7800`.
+Installing does not start anything and does not set anything to start at login. `alweice-hub start` starts the core now; `alweice-hub autostart on` makes it start every time you log in (`autostart off` undoes that; neither starts nor stops the core). No administrator rights or `sudo` are needed. The core listens on `127.0.0.1:7800`. `alweice-hub stop` stops it, and ends it if it does not answer.
 
 - **Upgrade:** `npm i -g @alweice0537/alweice-hub@latest`, then `alweice-hub restart`. Until you restart, the older version keeps running; `alweice-hub status` points this out.
-- **Remove:** run `alweice-hub uninstall` first, then `npm uninstall -g @alweice0537/alweice-hub`. npm does not remove the login item for you. Your data in `~/.alweice-hub` stays.
-- **Moved Node** (for example switched versions with nvm): run `alweice-hub install` again, since the login item points at the Node it was installed with.
+- **Remove:** decide whether to run `alweice-hub stop` and `alweice-hub autostart off` first, then `npm uninstall -g @alweice0537/alweice-hub`. npm does not remove the login item for you. Your data in `~/.alweice-hub` stays.
+- **Moved Node** (for example switched versions with nvm): run `alweice-hub autostart on` again, since the login item points at the Node it was turned on with.
 - **Linux:** without lingering, the core stops when you log out. To keep it running, enable it with `loginctl enable-linger`.
-- **Port 7800 taken** (for example another user on the same machine already runs the core): add `--port <n>` to every command, such as `alweice-hub install --port 7810`.
+- **Port 7800 taken** (for example another user on the same machine already runs the core): add `--port <n>` to every command, such as `alweice-hub start --port 7810`.
+- **The desktop app is installed:** the npm package refuses to run next to it; use one or the other.
 
 Run `alweice-hub` without arguments for all commands.
 
