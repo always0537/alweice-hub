@@ -48,5 +48,14 @@ function windowsSetup(): void {
 }
 
 stageCore();
-electronBuilder([platformFlag, 'dir']);
-if (!values.dir && process.platform === 'win32') windowsSetup();
+if (values.dir) {
+  electronBuilder([platformFlag, 'dir']);
+} else if (process.platform === 'win32') {
+  electronBuilder([platformFlag, 'dir']);
+  windowsSetup();
+} else if (process.platform === 'darwin') {
+  // dmg.artifactName in electron-builder.yml names it alweice-hub-<version>-mac-<arch>.dmg
+  electronBuilder([platformFlag, 'dmg']);
+} else {
+  electronBuilder([platformFlag, 'dir']);
+}

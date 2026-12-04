@@ -24,6 +24,8 @@ mac:
   extraResources:
     - from: .stage/launchers/mac
       to: bin
+dmg:
+  artifactName: alweice-hub-${version}-mac-${arch}.${ext}
 linux:
   target: dir
   executableName: alweice-hub-desktop

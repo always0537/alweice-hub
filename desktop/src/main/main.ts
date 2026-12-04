@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, ipcMain } from 'electron';
 import type { CoreApi, EnsureResult, StatusJson } from '../core-api.ts';
 import type { HubState } from '../hub-state.ts';
+import { addToPath } from '../shell-profile.ts';
 import { VERSION } from '../version.ts';
 import { fakeState } from './fake.ts';
 import { appBundlePath, inApplications, launcherPath, portArg } from './location.ts';
@@ -78,6 +79,13 @@ async function setUp(c: CoreApi) {
     ensureResult = await c.ensure({ port, mode: 'install-if-none' });
   } catch (e) {
     report(e);
+  }
+  if (process.platform === 'darwin') {
+    try {
+      await addToPath(launcher, app.getPath('home'));
+    } catch (e) {
+      report(e);
+    }
   }
 }
 
