@@ -65,6 +65,11 @@ begin
   Result := ExpandConstant('{app}\bin\alweice-hub.cmd');
 end;
 
+function AppExe(): String;
+begin
+  Result := ExpandConstant('{app}\{#AppExe}');
+end;
+
 { The port goes into a cmd.exe command line, so only digits get through }
 function ValidPort(S: String): Boolean;
 var
@@ -122,13 +127,13 @@ begin
     Result := ExpandConstant('{%USERPROFILE}') + '\.alweice-hub\logs\hub.log';
 end;
 
-{ The login item starts this installation's launcher }
+{ The login item starts this installation's app: "<app>\Alweice Hub.exe" "--background" ["--port" "<n>"] }
 function RunValueIsOurs(): Boolean;
 var
   Value: String;
 begin
   Result := RegQueryStringValue(HKCU, RunKey, ValueName(), Value)
-    and (Pos(Lowercase(Launcher()), Lowercase(Value)) > 0);
+    and (Pos('"' + Lowercase(AppExe()) + '"', Lowercase(Value)) > 0);
 end;
 
 function Hub(Args: String): Integer;
@@ -139,25 +144,44 @@ begin
     Result := -1;
 end;
 
-function CoreRunning(): Boolean;
+{ status --json of the core on Port(), or '' }
+function CoreStatus(): String;
 var
   StatusFile: String;
   Status: AnsiString;
   Code: Integer;
 begin
-  Result := False;
+  Result := '';
   if not FileExists(Launcher()) then Exit;
   StatusFile := ExpandConstant('{tmp}\status.json');
   DeleteFile(StatusFile);
   if Exec(ExpandConstant('{cmd}'), '/d /c ""' + Launcher() + '" status --json --port ' + Port() + ' > "' + StatusFile + '""', '', SW_HIDE, ewWaitUntilTerminated, Code)
     and LoadStringFromFile(StatusFile, Status) then
-    Result := Pos('"state":"running"', String(Status)) > 0;
+    Result := String(Status);
+end;
+
+function Running(Status: String): Boolean;
+begin
+  Result := Pos('"state":"running"', Status) > 0;
+end;
+
+{ The running core is this installation's app, whether or not a login item points here }
+function RunsFromHere(Status: String): Boolean;
+var
+  Path: String;
+begin
+  Path := AppExe();
+  StringChangeEx(Path, '\', '\\', True);
+  Result := Pos(Lowercase('"runningExecPath":"' + Path + '"'), Lowercase(Status)) > 0;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Status: String;
 begin
   Result := '';
-  if RunValueIsOurs() and CoreRunning() then
+  Status := CoreStatus();
+  if Running(Status) and (RunValueIsOurs() or RunsFromHere(Status)) then
   begin
     if Hub('stop') <> 0 then
       Result := CustomMessage('StopFailed')
@@ -205,7 +229,18 @@ begin
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Status: String;
 begin
-  if (CurUninstallStep = usUninstall) and RunValueIsOurs() then Hub('uninstall');
+  if CurUninstallStep = usUninstall then
+  begin
+    if RunValueIsOurs() then
+      Hub('uninstall')
+    else
+    begin
+      Status := CoreStatus();
+      if Running(Status) and RunsFromHere(Status) then Hub('stop');
+    end;
+  end;
   if CurUninstallStep = usPostUninstall then SetOnPath(False);
 end;

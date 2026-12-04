@@ -3,7 +3,7 @@ import { serviceManager } from './index.ts';
 import { label, parsePlist, plist, plistPort } from './launchd.ts';
 import { parseUnit, unitFile, unitName, unitPort } from './systemd.ts';
 import type { Launch } from './types.ts';
-import { parseRunValue, regExportValue, runValue, runValuePort, valueName } from './windows.ts';
+import { parseRunValue, regExportValue, runValue, runValuePort, valueName, viaConsole } from './windows.ts';
 
 const unix: Launch = {
   argv: ['/home/a b/.nvm/versions/node/v24.0.0/bin/node', '/home/a b/lib/node_modules/@alweice0537/alweice-hub/bin/alweice-hub.js'],
@@ -58,6 +58,19 @@ describe('Windows Run value', () => {
     expect(parseRunValue(runValue(win, 7801))).toEqual(win.argv);
     expect(parseRunValue(runValue(win, 7800))).toEqual(win.argv);
     expect(parseRunValue(runValue({ ...win, argv: ['C:\\Hub\\Alweice Hub.cmd'] }, 7800))).toEqual(['C:\\Hub\\Alweice Hub.cmd']);
+  });
+
+  it('starts the desktop app directly with its background flag', () => {
+    const app = { ...win, argv: ['C:\Hub\Alweice Hub.exe', '--background'] };
+    expect(runValue(app, 7801)).toBe('"C:\Hub\Alweice Hub.exe" "--background" "--port" "7801"');
+    expect(runValue(app, 7800)).toBe('"C:\Hub\Alweice Hub.exe" "--background"');
+    expect(viaConsole(runValue(app, 7800))).toBe(false);
+    expect(viaConsole(runValue(win, 7800))).toBe(true);
+    expect(parseRunValue(runValue(app, 7801))).toEqual(app.argv);
+    expect(parseRunValue(runValue(app, 7800))).toEqual(app.argv);
+    expect(runValuePort(runValue(app, 7801))).toBe(7801);
+    expect(runValuePort(runValue(app, 7800))).toBe(7800);
+    expect(parseRunValue('"C:\Hub\Alweice Hub.exe" --background --port 7801')).toEqual(app.argv);
   });
 
   it('reads the port back, 7800 when there is no --port', () => {

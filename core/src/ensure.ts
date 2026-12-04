@@ -8,7 +8,7 @@ import { probe } from './probe.ts';
 import { decideRestart, type Action, type Mode, type Registered } from './restart.ts';
 import { serviceManager } from './service/index.ts';
 import { portArgs, type ServiceManager } from './service/types.ts';
-import { readRunValue } from './service/windows.ts';
+import { readRunValue, splitCommandLine, viaConsole } from './service/windows.ts';
 import { spawnEnv } from './spawn-env.ts';
 import { url } from './status.ts';
 import { stopCore } from './stop.ts';
@@ -51,6 +51,13 @@ function spawnSelf(port: number) {
 async function spawnRunValue(): Promise<() => void> {
   const value = await readRunValue();
   if (value === null) throw new Error('The login item is gone.');
+  if (!viaConsole(value)) {
+    const [exe, ...args] = splitCommandLine(value);
+    const child = spawn(exe!, args, { detached: true, windowsHide: true, stdio: 'ignore', env: spawnEnv() });
+    child.on('error', () => {});
+    child.unref();
+    return () => {};
+  }
   // cmd /s strips the outermost quotes, so the whole line gets one more pair
   const child = spawn('cmd.exe', ['/d', '/s', '/c', `"${value}"`], {
     detached: true,

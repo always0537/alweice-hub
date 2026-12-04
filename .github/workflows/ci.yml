@@ -165,6 +165,9 @@ jobs:
           $s = $json | ConvertFrom-Json
           if ($s.state -ne 'running') { throw "state is $($s.state)" }
           if ($s.autostart -ne $true) { throw "autostart is $($s.autostart)" }
+          $value = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').'alweice-hub-ci'
+          $value
+          if ($value -ne "`"$dir\Alweice Hub.exe`" `"--background`" `"--port`" `"7801`"") { throw 'The Run value does not start the app' }
           $u = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/PORT=7801' -PassThru
           $u.WaitForExit()
           if ($u.ExitCode -ne 0) { throw "The uninstaller ended with $($u.ExitCode)" }

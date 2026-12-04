@@ -1,11 +1,12 @@
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, ipcMain } from 'electron';
 import type { CoreApi, EnsureResult, StatusJson } from '../core-api.ts';
 import type { HubState } from '../hub-state.ts';
 import { addToPath } from '../shell-profile.ts';
 import { VERSION } from '../version.ts';
+import { BACKGROUND_FLAG, logLine, startInBackground } from './background.ts';
 import { fakeState } from './fake.ts';
 import { appBundlePath, inApplications, launcherPath, portArg } from './location.ts';
 import { hubState, loadingState } from './state.ts';
@@ -32,11 +33,10 @@ function send(state: HubState) {
 
 async function loadCore(): Promise<CoreApi> {
   const dir = app.isPackaged ? join(process.resourcesPath, 'core', 'dist') : join(app.getAppPath(), '..', 'core', 'dist');
-  const [status, ensure] = await Promise.all([
-    import(pathToFileURL(join(dir, 'status.js')).href),
-    import(pathToFileURL(join(dir, 'ensure.js')).href),
-  ]);
-  return { getStatus: status.getStatus, ensure: ensure.ensure };
+  const [status, ensure, config] = await Promise.all(
+    ['status.js', 'ensure.js', 'config.js'].map((f) => import(pathToFileURL(join(dir, f)).href)),
+  );
+  return { getStatus: status.getStatus, ensure: ensure.ensure, logFile: config.logFile };
 }
 
 async function poll() {
@@ -126,7 +126,28 @@ async function start() {
   setInterval(() => void poll(), POLL_MS);
 }
 
-if (!app.requestSingleInstanceLock()) {
+/** The Windows login item: start the core, then exit without having shown anything */
+async function runInBackground() {
+  let code = 1;
+  try {
+    const c = await loadCore();
+    const launcher = launcherPath(process.platform, process.execPath, process.resourcesPath);
+    // Lets the core recognize the login item as this copy's
+    if (app.isPackaged && existsSync(launcher)) process.env.ALWEICE_HUB_LAUNCHER = launcher;
+    code = await startInBackground(c, port, (line) => {
+      mkdirSync(dirname(c.logFile()), { recursive: true });
+      appendFileSync(c.logFile(), logLine(line));
+    });
+  } catch (e) {
+    report(e);
+  }
+  app.exit(code);
+}
+
+// Not behind the single-instance lock: the window must still open while this runs, and this exits on its own
+if (process.argv.includes(BACKGROUND_FLAG)) {
+  void runInBackground();
+} else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => {

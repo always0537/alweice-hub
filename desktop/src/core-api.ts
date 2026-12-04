@@ -12,6 +12,7 @@ export type StatusJson = {
   runningVersion?: string;
   runningApi?: number;
   pid?: number;
+  runningExecPath?: string;
   manager: string;
   autostart: boolean | null;
   linger: boolean | null;
@@ -25,4 +26,5 @@ export type EnsureMode = 'start' | 'install' | 'install-if-none';
 export type CoreApi = {
   getStatus(port: number): Promise<StatusJson>;
   ensure(options: { port: number; mode: EnsureMode }): Promise<EnsureResult>;
+  logFile(): string;
 };
