@@ -16,12 +16,3 @@ export function inApplications(appPath: string, home: string): boolean {
   return parent === '/Applications' || parent === posix.join(home, 'Applications');
 }
 
-/** `--port <n>` anywhere in argv, or the default */
-export function portArg(argv: readonly string[], defaultPort = 7800): number {
-  const i = argv.indexOf('--port');
-  if (i < 0) return defaultPort;
-  const raw = argv[i + 1] ?? '';
-  const n = /^\d+$/.test(raw) ? Number(raw) : 0;
-  if (n < 1 || n > 65535) throw new Error(`--port needs a number from 1 to 65535, not ${raw}`);
-  return n;
-}

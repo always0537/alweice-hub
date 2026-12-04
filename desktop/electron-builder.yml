@@ -21,6 +21,9 @@ win:
 mac:
   target: dmg
   identity: '-'
+  # Only in the menu bar; main.ts shows the Dock icon while the window is open
+  extendInfo:
+    LSUIElement: true
   extraResources:
     - from: .stage/launchers/mac
       to: bin

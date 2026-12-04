@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appBundlePath, inApplications, launcherPath, portArg } from './location.ts';
+import { appBundlePath, inApplications, launcherPath } from './location.ts';
 
 describe('inApplications', () => {
   const home = '/Users/me';
@@ -35,12 +35,3 @@ describe('launcherPath', () => {
   });
 });
 
-describe('portArg', () => {
-  it('reads --port or defaults to 7800', () => {
-    expect(portArg(['electron', '.'])).toBe(7800);
-    expect(portArg(['Alweice Hub.exe', '--port', '7801'])).toBe(7801);
-    expect(() => portArg(['x', '--port', 'abc'])).toThrow(/--port/);
-    expect(() => portArg(['x', '--port', '1e3'])).toThrow(/--port/);
-    expect(() => portArg(['x', '--port'])).toThrow(/--port/);
-  });
-});

@@ -1,18 +1,19 @@
-import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
-import type { CoreApi, EnsureResult, StatusJson } from '../core-api.ts';
+import type { CoreApi, StatusJson } from '../core-api.ts';
 import type { HubState } from '../hub-state.ts';
 import { addToPath } from '../shell-profile.ts';
 import { VERSION } from '../version.ts';
-import { BACKGROUND_ENV, BACKGROUND_FLAG, fallbackLogFile, logLine, reentered, startInBackground } from './background.ts';
 import { coreEnv, testHooks } from './core-policy.ts';
 import { coreProcess, type CoreProcess } from './core-process.ts';
 import { fakeState } from './fake.ts';
-import { appendLog } from './log.ts';
-import { appBundlePath, inApplications, launcherPath, portArg } from './location.ts';
+import { activateGate, launchMode, secondInstanceAction, type Mode } from './launch-mode.ts';
+import { appBundlePath, inApplications, launcherPath } from './location.ts';
+import { appendLog, fallbackLogFile } from './log.ts';
+import { quitter } from './quit.ts';
 import { hubState, loadingState } from './state.ts';
 import { testUserData } from './user-data.ts';
 import { restrictContents, webPreferences } from './window.ts';
@@ -23,24 +24,37 @@ const POLL_MS = 5000;
 const userData = testUserData(process.env, homedir());
 if (userData) app.setPath('userData', userData);
 
-let port = 7800;
-let portError: string | null = null;
-try {
-  port = portArg(process.argv);
-} catch (e) {
-  portError = (e as Error).message;
-}
+const launch = launchMode(process.argv);
+let port = 'error' in launch ? 7800 : (launch.port ?? 7800);
 let win: BrowserWindow | null = null;
 let current: HubState = loadingState(port, VERSION);
 let core: CoreApi | null = null;
 let child: CoreProcess | null = null;
-let ensureResult: EnsureResult | null = null;
 let wrongLocation = false;
 let notInstalled = false;
 let polling = false;
 let pollAgain = false;
+let pollTimer: NodeJS.Timeout | null = null;
 
 const report = (e: unknown) => console.error(e instanceof Error ? (e.stack ?? e.message) : String(e));
+
+function log(text: string): void {
+  appendLog(core ? core.logFile() : fallbackLogFile(process.env, homedir()), text);
+}
+
+const quit = quitter({
+  halt: () => {
+    if (pollTimer) clearInterval(pollTimer);
+    child?.halt();
+  },
+  windowOpen: () => win !== null && !win.isDestroyed(),
+  writeState: (patch) => core?.writeDesktopFile(patch),
+  closeWindow: () => win?.destroy(),
+  removeTray: () => {},
+  stopCore: async () => child?.stop(),
+  exit: (code) => app.exit(code),
+  log,
+});
 
 function coreDir(): string {
   return app.isPackaged ? join(process.resourcesPath, 'core', 'dist') : join(app.getAppPath(), '..', 'core', 'dist');
@@ -76,22 +90,8 @@ async function loadCore(): Promise<CoreApi> {
   };
 }
 
-function startCore(c: CoreApi) {
-  const hooks = testHooks(app.isPackaged, process.env);
-  child = coreProcess({
-    entry: hooks.coreEntry ?? join(coreDir(), 'desktop-core.js'),
-    env: (p) => coreEnv(process.env, p, hooks.noParentPid ? null : process.pid),
-    choosePort: async () => port,
-    probe: c.probe,
-    stopHeader: c.stopHeader,
-    log: (text) => appendLog(c.logFile(), text),
-    onAnswered: () => void poll(),
-    onChange: () => {},
-  });
-  child.start();
-}
-
 async function poll() {
+  if (!win || quit.quitting()) return;
   if (polling) {
     pollAgain = true;
     return;
@@ -104,7 +104,7 @@ async function poll() {
     } catch (e) {
       report(e);
     }
-    send(hubState({ port, desktopVersion: VERSION, status, ensure: ensureResult, wrongLocation, notInstalled }));
+    send(hubState({ port, desktopVersion: VERSION, status, ensure: null, wrongLocation, notInstalled }));
   } finally {
     polling = false;
   }
@@ -121,8 +121,6 @@ async function setUp() {
     notInstalled = true;
     return;
   }
-  // The core registers this as the login item's command; it is not passed on to processes the core starts
-  process.env.ALWEICE_HUB_LAUNCHER = launcher;
   if (process.platform === 'darwin' && !inApplications(appBundlePath(app.getPath('exe')), app.getPath('home'))) {
     wrongLocation = true;
     return;
@@ -136,7 +134,29 @@ async function setUp() {
   }
 }
 
-function createWindow() {
+function startCore(c: CoreApi) {
+  const hooks = testHooks(app.isPackaged, process.env);
+  child = coreProcess({
+    entry: hooks.coreEntry ?? join(coreDir(), 'desktop-core.js'),
+    env: (p) => coreEnv(process.env, p, hooks.noParentPid ? null : process.pid),
+    choosePort: async () => port,
+    probe: c.probe,
+    stopHeader: c.stopHeader,
+    log,
+    onAnswered: () => void poll(),
+    onChange: () => {},
+  });
+  child.start();
+}
+
+/** Opens the status window, or brings it to the front */
+function showWindow() {
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    return;
+  }
   win = new BrowserWindow({
     width: 640,
     height: 400,
@@ -148,78 +168,74 @@ function createWindow() {
   win.webContents.on('did-finish-load', () => send(current));
   win.on('closed', () => {
     win = null;
+    app.dock?.hide();
   });
   void win.loadFile(join(import.meta.dirname, '..', 'renderer', 'index.html'));
+  app.dock?.show();
+  void poll();
 }
 
-async function start() {
-  createWindow();
-  const fake = fakeState(app.isPackaged, process.env);
-  if (fake) {
-    send(fake);
-    ipcMain.on('hub:refresh', () => send(fake));
-    return;
-  }
-  let ready = false;
-  ipcMain.on('hub:refresh', () => (ready ? void poll() : send(current)));
+async function boot(mode: Mode) {
   try {
     core = await loadCore();
-    if (app.isPackaged) await setUp();
-    startCore(core);
   } catch (e) {
     report(e);
+    dialog.showErrorBox('Alweice Hub', `Alweice Hub could not load its core: ${e instanceof Error ? e.message : String(e)}`);
+    app.exit(1);
+    return;
   }
-  ready = true;
-  await poll();
-  setInterval(() => void poll(), POLL_MS);
-}
+  if (app.isPackaged) await setUp();
 
-/** The Windows login item: start the core, then exit without having shown anything */
-async function runInBackground() {
-  let logFile = fallbackLogFile(process.env, app.getPath('home'));
-  const log = (line: string) => {
-    mkdirSync(dirname(logFile), { recursive: true });
-    appendFileSync(logFile, logLine(line));
-  };
-  let code = 1;
-  try {
-    const refused = reentered(process.env) ?? (portError ? `${BACKGROUND_FLAG}: ${portError}` : null);
-    if (refused) {
-      log(refused);
-    } else {
-      process.env[BACKGROUND_ENV] = '1';
-      const c = await loadCore();
-      logFile = c.logFile();
-      const launcher = launcherPath(process.platform, process.execPath, process.resourcesPath);
-      const installed = app.isPackaged && existsSync(launcher);
-      if (installed) process.env.ALWEICE_HUB_LAUNCHER = launcher;
-      code = await startInBackground(c, port, installed, log);
-    }
-  } catch (e) {
-    try {
-      log(`${BACKGROUND_FLAG}: ${e instanceof Error ? e.message : String(e)}`);
-    } catch {
-      report(e);
-    }
+  if (!app.requestSingleInstanceLock()) {
+    app.exit(0);
+    return;
   }
-  app.exit(code);
-}
-
-// Not behind the single-instance lock: the window must still open while this runs, and this exits on its own
-if (process.argv.includes(BACKGROUND_FLAG)) {
-  void runInBackground();
-} else if (portError) {
-  dialog.showErrorBox('Alweice Hub', portError);
-  app.exit(1);
-} else if (!app.requestSingleInstanceLock()) {
-  app.quit();
-} else {
-  app.on('second-instance', () => {
-    if (!win) return;
-    if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
+  const gate = activateGate(mode === 'background');
+  app.on('second-instance', (_event, argv, _cwd, additionalData) => {
+    const action = secondInstanceAction(argv, additionalData);
+    if (action === 'quit') void quit.quit();
+    else if (action === 'show' && !quit.quitting()) showWindow();
   });
-  app.on('window-all-closed', () => app.quit());
-  void app.whenReady().then(start);
+  app.on('activate', () => {
+    if (gate.activate() && !quit.quitting()) showWindow();
+  });
+
+  const reopen = mode === 'resume' && core.readDesktopFile()?.windowOpen === true;
+  try {
+    core.writeDesktopFile({ app: process.execPath, pid: process.pid, startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(), port: null });
+  } catch (e) {
+    log(`desktop app: could not write desktop.json: ${e instanceof Error ? e.message : String(e)}`);
+  }
+
+  const fake = fakeState(app.isPackaged, process.env);
+  if (fake) {
+    current = fake;
+    ipcMain.on('hub:refresh', () => send(fake));
+  } else {
+    startCore(core);
+    ipcMain.on('hub:refresh', () => void poll());
+    pollTimer = setInterval(() => void poll(), POLL_MS);
+  }
+  if (mode === 'normal' || reopen) showWindow();
+  gate.ready();
+}
+
+if ('error' in launch) {
+  dialog.showErrorBox('Alweice Hub', launch.error);
+  app.exit(1);
+} else if (launch.mode === 'quit') {
+  // Tells the running copy to quit through the lock's data, not argv; this copy leaves either way
+  app.requestSingleInstanceLock({ quit: true });
+  app.exit(0);
+} else {
+  const mode = launch.mode;
+  // Closing the window leaves the app running; without a listener Electron would quit
+  app.on('window-all-closed', () => {});
+  // Cmd+Q and the Dock's Quit on macOS
+  app.on('before-quit', (event) => {
+    if (quit.quitting()) return;
+    event.preventDefault();
+    void quit.quit();
+  });
+  void app.whenReady().then(() => boot(mode));
 }

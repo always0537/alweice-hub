@@ -170,11 +170,16 @@ export function coreProcess(d: CoreProcessDeps) {
       return { port, probe: lastProbe, startFailed: health.startFailed, alive: child !== null };
     },
 
-    /** Asks the core to stop, forces it after 3 seconds and waits at most 2 more; no restarts after this */
-    async stop(): Promise<void> {
+    /** No more probes or restarts */
+    halt(): void {
       stopping = true;
       if (restartTimer) clearTimeout(restartTimer);
       if (pollTimer) clearInterval(pollTimer);
+    },
+
+    /** Asks the core to stop, forces it after 3 seconds and waits at most 2 more; no restarts after this */
+    async stop(): Promise<void> {
+      this.halt();
       const c = child;
       if (!c) return;
       const done = exited.get(c) ?? Promise.resolve();
