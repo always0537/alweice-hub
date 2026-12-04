@@ -73,6 +73,8 @@ describe('Windows Run value', () => {
     expect(parseRunValue('"C:\\Users\\a b\\AppData\\Local\\Programs\\AlweiceHub\\Alweice Hub.exe" --background --port 7801')).toEqual(app.argv);
     expect(appCommand(runValue(app, 7801))).toEqual([...app.argv, '--port', '7801']);
     expect(appCommand(runValue(win, 7801))).toBeNull();
+    expect(appCommand('"C:\\Hub\\bin\\alweice-hub.cmd" start')).toBeNull();
+    expect(appCommand('"C:\\Hub\\other.exe" --port 7801')).toBeNull();
   });
 
   it('reads the port back, 7800 when there is no --port', () => {

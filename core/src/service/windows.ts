@@ -23,8 +23,13 @@ export function runValue(l: Launch, port: number): string {
 /** True for the npm package's shape, which starts the core through conhost */
 export const viaConsole = (value: string): boolean => win32.basename(splitCommandLine(value)[0] ?? '').toLowerCase() === 'conhost.exe';
 
-/** The desktop app shape as [exe, ...args] to start without a shell; null for the npm package's shape */
-export const appCommand = (value: string): string[] | null => (viaConsole(value) ? null : splitCommandLine(value));
+/** The desktop app shape as [exe, ...args] to start without a shell; null for anything else, which runs through cmd */
+export function appCommand(value: string): string[] | null {
+  if (viaConsole(value)) return null;
+  const args = splitCommandLine(value);
+  const isApp = args[0]?.toLowerCase().endsWith('.exe') && parseRunValue(value).at(-1) === BACKGROUND_FLAG;
+  return isApp ? args : null;
+}
 
 const unescapeReg = (s: string) => s.replace(/\\(.)/g, '$1');
 

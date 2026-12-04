@@ -39,6 +39,7 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 LaunchApp=Launch Alweice Hub
 StopFailed=The running core did not stop, so nothing was changed. Run alweice-hub stop, then run Setup again.
 BadPort=/PORT needs a number from 1 to 65535.
+BadDir=Alweice Hub can't be installed in a folder whose path contains %.
 StartFailed=Alweice Hub was installed, but the core did not start. See the log: %1
 
 [Files]
@@ -179,6 +180,12 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Status: String;
 begin
+  { The folder goes into cmd.exe command lines, where %...% would be expanded }
+  if Pos('%', ExpandConstant('{app}')) > 0 then
+  begin
+    Result := CustomMessage('BadDir');
+    Exit;
+  end;
   Result := '';
   Status := CoreStatus();
   if Running(Status) and (RunValueIsOurs() or RunsFromHere(Status)) then

@@ -31,6 +31,8 @@ function openLog(): number {
 function spawnSelf(port: number) {
   const env = spawnEnv();
   if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
+  // The desktop's --background run marks itself so a login item it runs can't loop; the core must not carry the mark
+  delete env.ALWEICE_HUB_BACKGROUND;
   const log = openLog();
   try {
     const child = spawn(process.execPath, [CLI, 'run', ...portArgs(port, DEFAULT_PORT)], {
