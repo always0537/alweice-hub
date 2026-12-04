@@ -36,6 +36,7 @@ describe('parseArgs', () => {
     expect(() => parseArgs(['autostart'])).toThrow('autostart needs on or off');
     expect(() => parseArgs(['autostart', 'maybe'])).toThrow('autostart needs on or off');
     expect(() => parseArgs(['autostart', '--port', '7810'])).toThrow('autostart needs on or off');
+    expect(parseArgs(['autostart', '--port', '7810', 'on'])).toMatchObject({ autostart: 'on', port: 7810 });
     expect(() => parseArgs(['autostart', 'on', 'off'])).toThrow('Unexpected argument off');
   });
 

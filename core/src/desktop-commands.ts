@@ -11,7 +11,7 @@ import { alive, kill, startTimes, verify } from './proc.ts';
 import { desktopLoginItem } from './service/desktop-login-item.ts';
 import { spawnEnv } from './spawn-env.ts';
 import { url, type StatusJson } from './status.ts';
-import { stopCore } from './stop.ts';
+import { STOPPED_FORCED, stopCore } from './stop.ts';
 import { API, VERSION } from './version.ts';
 import { waitFor } from './wait.ts';
 
@@ -162,9 +162,13 @@ async function stop(rt: DesktopRuntime, defaultPort: number): Promise<number> {
       console.error(r.message);
       return 1;
     }
-    forced ||= r.message === 'Stopped (forced).';
+    if (r.foreign) {
+      console.log(r.message);
+      return 0;
+    }
+    forced ||= r.message === STOPPED_FORCED;
   }
-  console.log(forced ? 'Stopped (forced).' : 'Stopped.');
+  console.log(forced ? STOPPED_FORCED : 'Stopped.');
   return 0;
 }
 

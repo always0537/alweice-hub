@@ -52,11 +52,6 @@ export function parseArgs(argv: string[], kind: Kind = 'core'): Args {
   if (command === undefined) return help;
   if (command.startsWith('-') || !COMMANDS[kind].has(command)) throw new Error(`Unknown command ${command}`);
   const args: Args = { command, port: DEFAULT_PORT, json: false, ifNone: false };
-  if (command === 'autostart') {
-    const value = rest.shift();
-    if (value !== 'on' && value !== 'off') throw new Error('autostart needs on or off');
-    args.autostart = value;
-  }
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
     if (a === '--port') {
@@ -67,8 +62,11 @@ export function parseArgs(argv: string[], kind: Kind = 'core'): Args {
     } else if (a === '--json' && command === 'status') args.json = true;
     else if (a === '--if-none' && command === 'install') args.ifNone = true;
     else if (a.startsWith('-')) throw new Error(`Unknown option ${a} for ${command}`);
+    else if (command === 'autostart' && args.autostart === undefined && (a === 'on' || a === 'off')) args.autostart = a;
+    else if (command === 'autostart' && args.autostart === undefined) throw new Error('autostart needs on or off');
     else throw new Error(`Unexpected argument ${a}`);
   }
+  if (command === 'autostart' && args.autostart === undefined) throw new Error('autostart needs on or off');
   return args;
 }
 

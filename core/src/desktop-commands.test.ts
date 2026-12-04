@@ -169,6 +169,15 @@ describe('the desktop copy of alweice-hub', () => {
     expect(u.app()).toBeNull();
   }, 10000);
 
+  it('leaves another program on the port alone when the app is not running', async () => {
+    const u = await user();
+    const other = procs.spawn(process.execPath, ['-e', `require('http').createServer((q, s) => s.end('{}')).listen(${u.defaultPort}, '127.0.0.1')`], process.env);
+    expect(await until(async () => (await probe(u.defaultPort)).state === 'foreign', 10000)).toBe(true);
+    const r = await u.run(['stop']);
+    expect(r).toMatchObject({ code: 0, out: `Not running. Port ${u.defaultPort} is used by another program.` });
+    expect(alive(other.pid!)).toBe(true);
+  }, 30000);
+
   it('refuses autostart', async () => {
     const u = await user();
     for (const value of ['on', 'off']) {

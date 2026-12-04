@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { findOnPath, loginItemAlive, npmCopyPresent } from './npm-copy.ts';
+import { findOnPath, loginItemAlive, npmCopyPresent, pathFromShell } from './npm-copy.ts';
 import { plist } from './service/launchd.ts';
 
 const win = process.platform === 'win32';
@@ -54,6 +54,14 @@ describe('npm login item', () => {
     expect(loginItemAlive(plist(launch(join(dir, 'gone.js')), 7800, '/l'))).toBe(false);
     expect(loginItemAlive(plist({ ...launch(script), argv: [join(dir, 'no-node'), script] }, 7800, '/l'))).toBe(true);
     expect(loginItemAlive('<plist></plist>')).toBe(false);
+  });
+});
+
+describe('pathFromShell', () => {
+  it('takes the last line, after anything a login profile printed', () => {
+    expect(pathFromShell('/opt/homebrew/bin:/usr/bin\n')).toEqual(['/opt/homebrew/bin', '/usr/bin']);
+    expect(pathFromShell('Welcome\nnvm: using v24\n/Users/a/.nvm/bin:/usr/bin\n')).toEqual(['/Users/a/.nvm/bin', '/usr/bin']);
+    expect(pathFromShell('')).toEqual([]);
   });
 });
 

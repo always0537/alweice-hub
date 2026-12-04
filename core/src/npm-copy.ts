@@ -51,10 +51,13 @@ export async function findOnPath(dirs: string[], exclude: string[], platform: No
   return null;
 }
 
+/** The last line: a login profile may print its own lines first */
+export const pathFromShell = (stdout: string): string[] => (stdout.trim().split(/\r?\n/).at(-1) ?? '').split(':').filter(Boolean);
+
 /** macOS: the PATH of a login shell, which has nvm and the like that a GUI app's own PATH lacks */
 export async function loginShellPath(): Promise<string[]> {
   const r = await run('/bin/zsh', ['-lc', 'print -r -- $PATH'], { timeoutMs: SHELL_MS });
-  return r.code === 0 ? r.stdout.trim().split(':').filter(Boolean) : [];
+  return r.code === 0 ? pathFromShell(r.stdout) : [];
 }
 
 /**

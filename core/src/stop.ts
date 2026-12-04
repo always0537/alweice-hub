@@ -15,6 +15,8 @@ const KILL_WAIT_MS = 3000;
 
 export type StopResult = { ok: boolean; foreign: boolean; message: string };
 
+export const STOPPED_FORCED = 'Stopped (forced).';
+
 export type StopDeps = {
   probe(port: number, timeoutMs: number): Promise<Probe>;
   readCoreFile(): CoreFile | null;
@@ -65,7 +67,7 @@ export async function stopCore(port: number, deps: StopDeps = realDeps): Promise
     deps.kill(pid);
     const after = await waitFor(port, 'stopped', KILL_WAIT_MS, POLL_MS, deps);
     return after.state === 'stopped'
-      ? { ok: true, foreign: false, message: 'Stopped (forced).' }
+      ? { ok: true, foreign: false, message: STOPPED_FORCED }
       : { ok: false, foreign: false, message: `The core on port ${port} did not stop. See ${log}` };
   };
 
