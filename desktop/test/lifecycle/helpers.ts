@@ -238,23 +238,24 @@ export function kill(pid: number): void {
   killPid(pid);
 }
 
-/** Runs a script in the window's page through the remote debugging protocol */
-export async function evaluate(debugPort: number, expression: string): Promise<void> {
+/** Runs a script in the window's page through the remote debugging protocol; its value when it is a string */
+export async function evaluate(debugPort: number, expression: string): Promise<string | undefined> {
   const page = (await windows(debugPort))[0];
   if (!page?.webSocketDebuggerUrl) throw new Error('no window to run the script in');
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   let sent = false;
-  await new Promise<void>((resolve, reject) => {
+  return new Promise<string | undefined>((resolve, reject) => {
     ws.onopen = () => {
       ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression } }));
       sent = true;
     };
-    ws.onmessage = () => {
+    ws.onmessage = (m) => {
       ws.close();
-      resolve();
+      const value: unknown = JSON.parse(String(m.data))?.result?.result?.value;
+      resolve(typeof value === 'string' ? value : undefined);
     };
-    ws.onclose = () => resolve();
+    ws.onclose = () => resolve(undefined);
     // A script that closes the window drops the connection before it answers
-    ws.onerror = () => (sent ? resolve() : reject(new Error(`could not connect to ${page.webSocketDebuggerUrl}`)));
+    ws.onerror = () => (sent ? resolve(undefined) : reject(new Error(`could not connect to ${page.webSocketDebuggerUrl}`)));
   });
 }

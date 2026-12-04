@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
-import type { CoreApi, StatusJson } from '../core-api.ts';
+import type { CoreApi } from '../core-api.ts';
 import type { HubState } from '../hub-state.ts';
 import { addToPath } from '../shell-profile.ts';
 import { VERSION } from '../version.ts';
@@ -21,8 +21,6 @@ import { hubState, loadingState } from './state.ts';
 import { dataDirOf, testUserData } from './user-data.ts';
 import { restrictContents, webPreferences } from './window.ts';
 
-const POLL_MS = 5000;
-
 // Before anything uses the profile: the single-instance lock and the session are keyed on this folder
 const userData = testUserData(process.env, homedir());
 if (userData) app.setPath('userData', userData);
@@ -31,28 +29,28 @@ const launch = launchMode(process.argv);
 const hooks = testHooks(app.isPackaged, process.env);
 const defaultPort = hooks.defaultPort ?? 7800;
 const fixedPort = 'error' in launch ? null : launch.port;
-/** The port of the current core */
-let port = fixedPort ?? defaultPort;
 let win: BrowserWindow | null = null;
-let current: HubState = loadingState(port, VERSION);
+let current: HubState = loadingState(fixedPort ?? defaultPort, VERSION);
 let core: CoreApi | null = null;
 let child: CoreProcess | null = null;
-let polling = false;
-let pollAgain = false;
-let pollTimer: NodeJS.Timeout | null = null;
+/** The desktop app's login item exists; read at start and whenever the window opens, not on every probe */
+let atLogin = false;
+const fake = fakeState(app.isPackaged, process.env);
 let tray: { remove(): void } | null = null;
 
 const report = (e: unknown) => console.error(e instanceof Error ? (e.stack ?? e.message) : String(e));
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 function log(text: string): void {
   appendLog(core ? core.logFile() : fallbackLogFile(process.env, homedir()), text);
 }
 
+// Measured on Windows: app.exit() run straight from boot's promise chain crashed a second copy with 0xC0000005
+// about one time in three; from a timer it never did in 60 tries
+const exitSoon = (code: number) => setTimeout(() => app.exit(code), 0);
+
 const quit = quitter({
-  halt: () => {
-    if (pollTimer) clearInterval(pollTimer);
-    child?.halt();
-  },
+  halt: () => child?.halt(),
   windowOpen: () => win !== null && !win.isDestroyed(),
   writeState: (patch) => core?.writeDesktopFile(patch),
   closeWindow: () => win?.destroy(),
@@ -61,7 +59,7 @@ const quit = quitter({
     tray = null;
   },
   stopCore: async () => child?.stop(),
-  exit: (code) => app.exit(code),
+  exit: exitSoon,
   log,
 });
 
@@ -76,13 +74,12 @@ function send(state: HubState) {
 
 async function loadCore(): Promise<CoreApi> {
   const dir = coreDir();
-  const [status, config, probe, stop, desktopFile, loginItem, npmCopy] = await Promise.all(
-    ['status.js', 'config.js', 'probe.js', 'stop.js', 'desktop-file.js', 'service/desktop-login-item.js', 'npm-copy.js'].map(
+  const [config, probe, stop, desktopFile, loginItem, npmCopy] = await Promise.all(
+    ['config.js', 'probe.js', 'stop.js', 'desktop-file.js', 'service/desktop-login-item.js', 'npm-copy.js'].map(
       (f) => import(pathToFileURL(join(dir, f)).href),
     ),
   );
   return {
-    getStatus: status.getStatus,
     logFile: config.logFile,
     stopHeader: config.STOP_HEADER,
     probe: (p: number) => probe.probe(p),
@@ -98,28 +95,30 @@ async function loadCore(): Promise<CoreApi> {
   };
 }
 
-async function poll() {
-  if (!win || quit.quitting()) return;
-  if (polling) {
-    pollAgain = true;
-    return;
-  }
-  polling = true;
+/** Sends the window what it shows, from the core's latest probe */
+function refresh() {
+  if (fake || !core) return;
+  const v = child?.view();
+  send(
+    hubState({
+      port: v?.port ?? fixedPort ?? defaultPort,
+      desktopVersion: VERSION,
+      probe: v?.probe ?? null,
+      coreAlive: v?.alive ?? false,
+      startFailed: v?.startFailed ?? false,
+      atLogin,
+      log: core.logFile(),
+    }),
+  );
+}
+
+async function readAtLogin() {
   try {
-    let status: StatusJson | null = null;
-    try {
-      if (core) status = await core.getStatus(port);
-    } catch (e) {
-      report(e);
-    }
-    send(hubState({ port, desktopVersion: VERSION, status, ensure: null, wrongLocation: false, notInstalled: false }));
-  } finally {
-    polling = false;
+    atLogin = core ? await core.desktopLoginItem.read() : false;
+  } catch {
+    atLogin = false;
   }
-  if (pollAgain) {
-    pollAgain = false;
-    await poll();
-  }
+  refresh();
 }
 
 function startCore(c: CoreApi) {
@@ -131,15 +130,13 @@ function startCore(c: CoreApi) {
     stopHeader: c.stopHeader,
     log,
     onAnswered: (p) => {
-      port = p;
       try {
         c.writeDesktopFile({ port: p });
       } catch (e) {
-        log(`desktop app: could not write desktop.json: ${e instanceof Error ? e.message : String(e)}`);
+        log(`desktop app: could not write desktop.json: ${message(e)}`);
       }
-      void poll();
     },
-    onChange: () => {},
+    onChange: refresh,
   });
   child.start();
 }
@@ -169,7 +166,7 @@ function showWindow() {
   });
   void win.loadFile(join(import.meta.dirname, '..', 'renderer', 'index.html'));
   app.dock?.show();
-  void poll();
+  void readAtLogin();
 }
 
 async function boot(mode: Mode) {
@@ -177,8 +174,8 @@ async function boot(mode: Mode) {
     core = await loadCore();
   } catch (e) {
     report(e);
-    dialog.showErrorBox('Alweice Hub', `Alweice Hub could not load its core: ${e instanceof Error ? e.message : String(e)}`);
-    app.exit(1);
+    dialog.showErrorBox('Alweice Hub', `Alweice Hub could not load its core: ${message(e)}`);
+    exitSoon(1);
     return;
   }
   const launcher = launcherPath(process.platform, process.execPath, process.resourcesPath);
@@ -196,12 +193,12 @@ async function boot(mode: Mode) {
   });
   if (refused) {
     dialog.showMessageBoxSync({ type: 'info', title: 'Alweice Hub', message: refused.message, buttons: ['OK'] });
-    app.exit(0);
+    exitSoon(0);
     return;
   }
 
   if (!app.requestSingleInstanceLock()) {
-    app.exit(0);
+    exitSoon(0);
     return;
   }
   const gate = activateGate(mode === 'background');
@@ -231,22 +228,17 @@ async function boot(mode: Mode) {
   try {
     core.writeDesktopFile({ app: process.execPath, pid: process.pid, startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(), port: null });
   } catch (e) {
-    log(`desktop app: could not write desktop.json: ${e instanceof Error ? e.message : String(e)}`);
+    log(`desktop app: could not write desktop.json: ${message(e)}`);
   }
 
-  const fake = fakeState(app.isPackaged, process.env);
-  if (fake) {
-    current = fake;
-    ipcMain.on('hub:refresh', () => send(fake));
-  } else {
-    startCore(core);
-    ipcMain.on('hub:refresh', () => void poll());
-    pollTimer = setInterval(() => void poll(), POLL_MS);
-  }
+  if (fake) current = fake;
+  else startCore(core);
+  ipcMain.on('hub:refresh', () => send(current));
+  void readAtLogin();
   try {
     tray = createTray({ open: showWindow, quit: () => void quit.quit() });
   } catch (e) {
-    log(`desktop app: could not create the tray icon: ${e instanceof Error ? e.message : String(e)}`);
+    log(`desktop app: could not create the tray icon: ${message(e)}`);
   }
   if (mode === 'normal' || reopen) showWindow();
   gate.ready();

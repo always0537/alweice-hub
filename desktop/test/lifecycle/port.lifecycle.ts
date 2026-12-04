@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { alive, Apps, hub, PORT, portFree, REPO, until, type User } from './helpers.ts';
+import { alive, Apps, evaluate, hub, PORT, portFree, REPO, until, windows, type User } from './helpers.ts';
 
 const apps = new Apps();
 let occupier: Server | null = null;
@@ -51,6 +51,23 @@ describe('the core moves off a default port another program holds', () => {
     apps.start(u, ['--background']);
     expect(await until(() => u.desktopFile()?.port === PORT, 30000)).toBe(true);
     expect((await hub(PORT))?.dataDir).toBe(u.dir);
+  });
+
+  it('shows the port it moved to in the window', async () => {
+    await occupy(PORT);
+    const u = apps.user({ ALWEICE_HUB_TEST_DEFAULT_PORT: String(PORT) });
+    apps.start(u, ['--remote-debugging-port=9302', '--remote-allow-origins=*']);
+    const port = await recordedPort(u);
+    let text: string | undefined;
+    expect(
+      await until(async () => {
+        if ((await windows(9302)).length === 0) return false;
+        text = await evaluate(9302, 'document.body.innerText');
+        return text?.includes('The core is running') ?? false;
+      }, 20000),
+    ).toBe(true);
+    console.log(`window with ${PORT} taken: ${JSON.stringify(text)}`);
+    expect(text).toContain(`http://127.0.0.1:${port}`);
   });
 
   it("takes the default port back from this user's hung core instead of moving", async () => {
