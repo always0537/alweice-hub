@@ -87,6 +87,8 @@ describe('systemd unit', () => {
         '[Unit]',
         'Description=Alweice Hub',
         'After=network.target',
+        'StartLimitIntervalSec=60',
+        'StartLimitBurst=5',
         '',
         '[Service]',
         'ExecStart="/home/a b/.nvm/versions/node/v24.0.0/bin/node" "/home/a b/lib/node_modules/@alweice0537/alweice-hub/bin/alweice-hub.js" "run" "--port" "7801"',

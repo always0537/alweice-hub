@@ -19,6 +19,9 @@ export function unitFile(l: Launch, port: number, log: string): string {
     '[Unit]',
     'Description=Alweice Hub',
     'After=network.target',
+    // With RestartSec=3 the default limit (5 starts in 10s) never trips, so a broken command would restart all session
+    'StartLimitIntervalSec=60',
+    'StartLimitBurst=5',
     '',
     '[Service]',
     `ExecStart=${[...l.argv, 'run', ...portArgs(port, DEFAULT_PORT)].map(quoteExec).join(' ')}`,

@@ -101,7 +101,10 @@ export async function ensure({ port, mode }: { port: number; mode: Mode }): Prom
     }
     try {
       // The login item moves to this port; the core it started on the old one would keep running
-      if (regPort !== null && regPort !== port) await stopCore(regPort);
+      if (regPort !== null && regPort !== port) {
+        const old = await stopCore(regPort);
+        if (!old.ok) throw new Error(`${old.message} The login item stays on port ${regPort}.`);
+      }
       await manager.install(launch, port);
       managedHere = true;
       lines.push(`Starts at login (${manager.name}).`);
