@@ -104,8 +104,6 @@ describe('systemd unit', () => {
         '[Unit]',
         'Description=Alweice Hub',
         'After=network.target',
-        'StartLimitIntervalSec=60',
-        'StartLimitBurst=5',
         '',
         '[Service]',
         'ExecStart="/home/a b/.nvm/versions/node/v24.0.0/bin/node" "/home/a b/lib/node_modules/@alweice0537/alweice-hub/bin/alweice-hub.js" "run" "--port" "7801"',
@@ -113,8 +111,7 @@ describe('systemd unit', () => {
         'Environment="PATH=/home/a b/.local/bin:/usr/bin"',
         'StandardOutput=append:/home/a/.alweice-hub/logs/hub.log',
         'StandardError=append:/home/a/.alweice-hub/logs/hub.log',
-        'Restart=on-failure',
-        'RestartSec=3',
+        'Restart=no',
         '',
         '[Install]',
         'WantedBy=default.target',
@@ -171,11 +168,6 @@ describe('launchd plist', () => {
   </dict>
   <key>RunAtLoad</key>
   <true/>
-  <key>KeepAlive</key>
-  <dict>
-    <key>SuccessfulExit</key>
-    <false/>
-  </dict>
   <key>StandardOutPath</key>
   <string>/Users/a/hub.log</string>
   <key>StandardErrorPath</key>

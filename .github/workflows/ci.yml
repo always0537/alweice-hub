@@ -67,34 +67,45 @@ jobs:
           echo "HUB_DATA_DIR=$RUNNER_TEMP/hub" >> "$GITHUB_ENV"
           if [ "$RUNNER_OS" = Windows ]; then hub="$(cygpath -u "$(npm prefix -g)")/alweice-hub.cmd"; else hub="$(npm prefix -g)/bin/alweice-hub"; fi
           echo "HUB=$hub" >> "$GITHUB_ENV"
-      - name: Install, check status, uninstall
+      - name: Install, turn on autostart, start, stop, turn it off
         working-directory: ${{ runner.temp }}/pkg
         run: |
           npm i -g ./new.tgz
           "$HUB" version
           test "$("$HUB" version)" = "$NEW_VERSION"
-          "$HUB" install --port 7801
+          # Exits 1 where there is no systemd user instance; the status check below tells the cases apart
+          "$HUB" autostart on --port 7801 || [ "$RUNNER_OS" = Linux ]
+          "$HUB" status --json --port 7801 | tee registered.json
+          "$HUB" start --port 7801
           "$HUB" status --json --port 7801 | tee status.json
           node -e '
-            const s = JSON.parse(require("fs").readFileSync("status.json", "utf8"));
-            if (s.state !== "running") throw new Error("state is " + s.state);
+            const read = (f) => JSON.parse(require("fs").readFileSync(f, "utf8"));
             const linux = process.env.RUNNER_OS === "Linux";
+            const registered = read("registered.json");
+            // autostart on only registers: the core is not started
+            if (registered.state !== "stopped") throw new Error("after autostart on, state is " + registered.state);
+            const s = read("status.json");
+            if (s.state !== "running") throw new Error("state is " + s.state);
             if (!(s.autostart === true || (linux && s.autostart === null))) throw new Error("autostart is " + s.autostart);
           '
-          "$HUB" uninstall --port 7801
+          "$HUB" stop --port 7801
+          "$HUB" autostart off
+          if "$HUB" status --json --port 7801 | grep -q '"autostart":true'; then echo 'autostart off left the login item'; exit 1; fi
       - name: Upgrade while the older version runs
         working-directory: ${{ runner.temp }}/pkg
         run: |
           npm i -g ./old.tgz
-          "$HUB" install --port 7801
+          "$HUB" autostart on --port 7801 || [ "$RUNNER_OS" = Linux ]
+          "$HUB" start --port 7801
           "$HUB" status --json --port 7801 | tee old.json
           npm i -g ./new.tgz
           "$HUB" status --port 7801 | tee status.txt
           if [ "$(node -p 'require("./old.json").autostart')" = true ]; then grep -q 'Running 0.0.1' status.txt; fi
-          "$HUB" install --port 7801
+          "$HUB" start --port 7801
           "$HUB" status --json --port 7801 | tee new.json
           test "$(node -p 'require("./new.json").runningVersion')" = "$NEW_VERSION"
-          "$HUB" uninstall --port 7801
+          "$HUB" stop --port 7801
+          "$HUB" autostart off
       - name: Show the core's log
         if: failure()
         run: cat "$HUB_DATA_DIR/logs/hub.log" || true

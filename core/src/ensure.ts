@@ -77,6 +77,21 @@ async function spawnRunValue(): Promise<() => void> {
   return () => child.stdin?.end();
 }
 
+/** Starts the copy the macOS or Linux login item names, as the login item would */
+function spawnRegistered(argv: string[], port: number) {
+  const [exe, ...args] = argv;
+  const env = spawnEnv();
+  delete env.ALWEICE_HUB_BACKGROUND;
+  const log = openLog();
+  try {
+    const child = spawn(exe!, [...args, 'run', ...portArgs(port, DEFAULT_PORT)], { detached: true, stdio: ['ignore', log, log], env });
+    child.on('error', () => {});
+    child.unref();
+  } finally {
+    closeSync(log);
+  }
+}
+
 async function waitRunning(port: number): Promise<boolean> {
   return (await waitFor(port, 'running', START_MS)).state === 'running';
 }
@@ -100,8 +115,6 @@ export async function ensure({ port, mode }: { port: number; mode: Mode }): Prom
   const done = (message: string): EnsureResult => ({ ok: true, action, message: [...lines, message].join('\n') });
 
   const regPort = available ? await manager.registeredPort() : null;
-  // The manager starts the login item on its own port, which may not be this one
-  let managedHere = registered === 'self' && regPort === port;
   let autostartError: string | null = null;
 
   async function register() {
@@ -116,19 +129,15 @@ export async function ensure({ port, mode }: { port: number; mode: Mode }): Prom
         if (!old.ok) throw new Error(`${old.message} The login item stays on port ${regPort}.`);
       }
       await manager.install(launch, port);
-      managedHere = true;
       lines.push(`Starts at login (${manager.name}).`);
     } catch (e) {
       autostartError = `Could not register the core to start at login: ${(e as Error).message}`;
-      managedHere = false;
     }
   }
 
   async function startSelf(): Promise<string | null> {
     try {
-      const byManager = available && managedHere ? manager.start() : null;
-      if (byManager) await byManager;
-      else spawnSelf(port);
+      spawnSelf(port);
     } catch (e) {
       return `The core did not start: ${(e as Error).message}. See ${log}`;
     }
@@ -139,9 +148,8 @@ export async function ensure({ port, mode }: { port: number; mode: Mode }): Prom
     if (regPort !== port) return `The login item starts the core on port ${regPort}, not ${port}.`;
     let release = () => {};
     try {
-      const byManager = manager.start();
-      if (byManager) await byManager;
-      else release = await spawnRunValue();
+      if (process.platform === 'win32') release = await spawnRunValue();
+      else spawnRegistered(reg!, port);
     } catch (e) {
       return `The login item did not start: ${(e as Error).message}. See ${log}`;
     }

@@ -7,8 +7,8 @@ export const BIN = fileURLToPath(new URL('../bin/alweice-hub.js', import.meta.ur
 /** Started with this, the Windows desktop app starts the core and exits without a window */
 export const BACKGROUND_FLAG = '--background';
 
-type Runtime = { platform: NodeJS.Platform; execPath: string; electron: boolean };
-const thisRuntime = (): Runtime => ({ platform: process.platform, execPath: process.execPath, electron: Boolean(process.versions.electron) });
+export type Runtime = { platform: NodeJS.Platform; execPath: string; electron: boolean };
+export const thisRuntime = (): Runtime => ({ platform: process.platform, execPath: process.execPath, electron: Boolean(process.versions.electron) });
 
 /** How a login item starts this copy of the core */
 export function selfLaunch(env: NodeJS.ProcessEnv = process.env, rt: Runtime = thisRuntime()): Launch {

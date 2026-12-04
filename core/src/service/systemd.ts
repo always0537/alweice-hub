@@ -2,7 +2,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DEFAULT_PORT, logFile, serviceName } from '../config.ts';
-import { portArgs, run, runOk, stripTail, tailPort, type Launch, type ServiceManager } from './types.ts';
+import { portArgs, run, runOk, stripTail, tailPort, T, type Launch, type ServiceManager } from './types.ts';
 
 export const unitName = (): string => `${serviceName() ?? 'alweice-hub'}.service`;
 const unitPath = () => join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'systemd', 'user', unitName());
@@ -19,17 +19,13 @@ export function unitFile(l: Launch, port: number, log: string): string {
     '[Unit]',
     'Description=Alweice Hub',
     'After=network.target',
-    // With RestartSec=3 the default limit (5 starts in 10s) never trips, so a broken command would restart all session
-    'StartLimitIntervalSec=60',
-    'StartLimitBurst=5',
     '',
     '[Service]',
     `ExecStart=${[...l.argv, 'run', ...portArgs(port, DEFAULT_PORT)].map(quoteExec).join(' ')}`,
     ...Object.entries(env).map(([k, v]) => `Environment=${quote(`${k}=${v}`)}`),
     `StandardOutput=append:${escapeLog(log)}`,
     `StandardError=append:${escapeLog(log)}`,
-    'Restart=on-failure',
-    'RestartSec=3',
+    'Restart=no',
     '',
     '[Install]',
     'WantedBy=default.target',
@@ -65,15 +61,15 @@ async function enabledUnit(): Promise<string | null> {
   } catch {
     return null;
   }
-  return (await run('systemctl', ['--user', 'is-enabled', unitName()])).code === 0 ? text : null;
+  return (await run('systemctl', ['--user', 'is-enabled', unitName()], T)).code === 0 ? text : null;
 }
 
-const systemctl = (...args: string[]) => runOk('systemctl', ['--user', ...args]);
+const systemctl = (...args: string[]) => runOk('systemctl', ['--user', ...args], T);
 
 export const systemd: ServiceManager = {
   name: 'systemd',
   async available() {
-    return (await run('systemctl', ['--user', 'show-environment'])).code === 0;
+    return (await run('systemctl', ['--user', 'show-environment'], T)).code === 0;
   },
   async registered() {
     const text = await enabledUnit();
@@ -91,18 +87,17 @@ export const systemd: ServiceManager = {
     await systemctl('enable', unitName());
   },
   async uninstall() {
-    await run('systemctl', ['--user', 'disable', '--now', unitName()]);
+    // Without --now: it would also stop a core this login item started
+    await run('systemctl', ['--user', 'disable', unitName()], T);
     await rm(unitPath(), { force: true });
     await systemctl('daemon-reload');
   },
-  start: () => systemctl('start', unitName()).then(() => {}),
-  stop: () => systemctl('stop', unitName()).then(() => {}),
 };
 
 /** Without lingering, user services stop when the user's last session ends */
 export async function lingering(): Promise<boolean | null> {
   const user = process.env.USER;
   if (!user) return null;
-  const r = await run('loginctl', ['show-user', user, '--property=Linger', '--value']);
+  const r = await run('loginctl', ['show-user', user, '--property=Linger', '--value'], T);
   return r.code === 0 ? r.stdout.trim() === 'yes' : null;
 }

@@ -3,7 +3,7 @@ import { DEFAULT_HOST, dataDir } from './config.ts';
 
 export type Probe = { state: 'running'; version: string; api: number; pid: number; execPath?: string } | { state: 'stopped' } | { state: 'foreign' };
 
-const TIMEOUT_MS = 2000;
+export const PROBE_MS = 2000;
 
 function isCore(body: unknown): body is { version: string; api: number; pid: number; execPath?: unknown } {
   if (typeof body !== 'object' || body === null) return false;
@@ -18,7 +18,7 @@ function isCore(body: unknown): body is { version: string; api: number; pid: num
 }
 
 /** What is listening on 127.0.0.1:port: this core (same data folder), nothing, or something else */
-export function probe(port: number): Promise<Probe> {
+export function probe(port: number, timeoutMs: number = PROBE_MS): Promise<Probe> {
   return new Promise((resolve) => {
     const req = get({ host: DEFAULT_HOST, port, path: '/api/hub', agent: false }, (res) => {
       let text = '';
@@ -37,7 +37,7 @@ export function probe(port: number): Promise<Probe> {
       });
       res.on('error', () => resolve({ state: 'foreign' }));
     });
-    const timer = setTimeout(() => req.destroy(new Error('timeout')), TIMEOUT_MS);
+    const timer = setTimeout(() => req.destroy(new Error('timeout')), timeoutMs);
     req.on('close', () => clearTimeout(timer));
     req.on('error', (e: NodeJS.ErrnoException) => resolve(e.code === 'ECONNREFUSED' ? { state: 'stopped' } : { state: 'foreign' }));
   });
