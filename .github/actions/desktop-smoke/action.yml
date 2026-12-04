@@ -77,9 +77,13 @@ runs:
         # Not open(1): it does not pass this environment (HUB_SERVICE_NAME, HUB_DATA_DIR) to the app
         "$app/Contents/MacOS/Alweice Hub" --port 7801 --remote-debugging-port=9222 &
         pid=$!
-        sleep 10
-        kill -0 "$pid"
-        curl -s http://127.0.0.1:9222/json | tee "$RUNNER_TEMP/pages.json"
+        for i in $(seq 30); do
+          sleep 2
+          kill -0 "$pid"
+          curl -s http://127.0.0.1:9222/json > "$RUNNER_TEMP/pages.json" || true
+          grep -q '"title": "The core is running"' "$RUNNER_TEMP/pages.json" && break
+        done
+        cat "$RUNNER_TEMP/pages.json"
         grep -q '"title": "The core is running"' "$RUNNER_TEMP/pages.json"
         kill "$pid"
         "$hub" uninstall --port 7801

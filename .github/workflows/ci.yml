@@ -149,6 +149,7 @@ jobs:
           name: desktop-linux-x64
           path: ${{ env.INSTALLER }}
           if-no-files-found: error
+          overwrite: true
       - uses: ./.github/actions/desktop-smoke
         with:
           target: ${{ matrix.target }}

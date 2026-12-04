@@ -133,12 +133,16 @@ function missingCommand(args: string[]): void {
   output('missing', missing.join(' '));
 }
 
+export function missingArtifacts(version: string, files: string[]): string[] {
+  const missing = missingAssets(expectedAssets(version), files);
+  if (!files.some((f) => f.endsWith('.tgz'))) missing.push('the core .tgz');
+  return missing;
+}
+
 function checkArtifacts(args: string[]): void {
   const [version, dir] = args;
   if (!version || !dir) fail('Usage: check-artifacts <version> <dir>');
-  const files = existsSync(dir) ? readdirSync(dir) : [];
-  const missing = missingAssets(expectedAssets(version), files);
-  if (!files.some((f) => f.endsWith('.tgz'))) missing.push('the core .tgz');
+  const missing = missingArtifacts(version, existsSync(dir) ? readdirSync(dir) : []);
   if (missing.length > 0) {
     fail(`Missing: ${missing.join(', ')}\nArtifacts from this attempt are missing; use Re-run all jobs`);
   }

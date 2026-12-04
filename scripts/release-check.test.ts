@@ -6,6 +6,7 @@ import {
   ancestorError,
   checkVersions,
   expectedAssets,
+  missingArtifacts,
   missingAssets,
   npmDecision,
   parseTag,
@@ -115,6 +116,27 @@ describe('missingAssets', () => {
     const expected = expectedAssets('1.2.3');
     const existing = [expected[0]!, expected[2]!, expected[4]!, 'SHA256SUMS'];
     expect(missingAssets(expected, existing)).toEqual([expected[1], expected[3]]);
+  });
+});
+
+describe('missingArtifacts', () => {
+  const installers = expectedAssets('1.2.3');
+  const tgz = 'alweice0537-alweice-hub-1.2.3.tgz';
+
+  it('is empty when the five installers and a tgz are there', () => {
+    expect(missingArtifacts('1.2.3', [...installers, tgz])).toEqual([]);
+  });
+
+  it('names a missing tgz', () => {
+    expect(missingArtifacts('1.2.3', installers)).toEqual(['the core .tgz']);
+  });
+
+  it('names missing installers', () => {
+    expect(missingArtifacts('1.2.3', [installers[0]!, tgz])).toEqual(installers.slice(1));
+  });
+
+  it('does not take installers of another version', () => {
+    expect(missingArtifacts('1.2.3', [...expectedAssets('1.2.2'), tgz])).toEqual(installers);
   });
 });
 
