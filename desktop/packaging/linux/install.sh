@@ -38,13 +38,15 @@ esac
 
 # The npm version's alweice-hub on PATH; the link install.sh makes points into $dest, which a fresh install does not have yet
 npm_on_path() {
+  # readlink -f resolves symlinks in the home folder's own path too
+  real_dest=$(cd "$HOME" && pwd -P)/.local/share/alweice-hub/desktop
   rest=$PATH:
   while [ -n "$rest" ]; do
     d=${rest%%:*}
     rest=${rest#*:}
     [ -n "$d" ] && [ -x "$d/alweice-hub" ] || continue
     target=$(readlink -f "$d/alweice-hub" 2>/dev/null || printf '%s' "$d/alweice-hub")
-    case $target in "$dest"/*) continue ;; esac
+    case $target in "$dest"/* | "$real_dest"/*) continue ;; esac
     return 0
   done
   return 1
