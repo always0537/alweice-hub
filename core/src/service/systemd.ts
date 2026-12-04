@@ -19,17 +19,13 @@ export function unitFile(l: Launch, port: number, log: string): string {
     '[Unit]',
     'Description=Alweice Hub',
     'After=network.target',
-    // With RestartSec=3 the default limit (5 starts in 10s) never trips, so a broken command would restart all session
-    'StartLimitIntervalSec=60',
-    'StartLimitBurst=5',
     '',
     '[Service]',
     `ExecStart=${[...l.argv, 'run', ...portArgs(port, DEFAULT_PORT)].map(quoteExec).join(' ')}`,
     ...Object.entries(env).map(([k, v]) => `Environment=${quote(`${k}=${v}`)}`),
     `StandardOutput=append:${escapeLog(log)}`,
     `StandardError=append:${escapeLog(log)}`,
-    'Restart=on-failure',
-    'RestartSec=3',
+    'Restart=no',
     '',
     '[Install]',
     'WantedBy=default.target',
@@ -91,12 +87,11 @@ export const systemd: ServiceManager = {
     await systemctl('enable', unitName());
   },
   async uninstall() {
-    await run('systemctl', ['--user', 'disable', '--now', unitName()], T);
+    // Without --now: it would also stop a core this login item started
+    await run('systemctl', ['--user', 'disable', unitName()], T);
     await rm(unitPath(), { force: true });
     await systemctl('daemon-reload');
   },
-  start: () => systemctl('start', unitName()).then(() => {}),
-  stop: () => systemctl('stop', unitName()).then(() => {}),
 };
 
 /** Without lingering, user services stop when the user's last session ends */

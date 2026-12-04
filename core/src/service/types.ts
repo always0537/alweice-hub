@@ -4,7 +4,7 @@ import { spawnEnv } from '../spawn-env.ts';
 /** argv starts the core's CLI; env and path go into the login item where the platform allows it */
 export type Launch = { argv: string[]; env: Record<string, string>; path: string };
 
-/** Starts the core when the user logs in */
+/** Starts the core once when the user logs in; never restarts it */
 export interface ServiceManager {
   readonly name: string;
   /** False when this machine has no usable service manager (e.g. no systemd user instance) */
@@ -15,11 +15,8 @@ export interface ServiceManager {
   registeredPort(): Promise<number | null>;
   /** Registers only; does not start anything */
   install(launch: Launch, port: number): Promise<void>;
+  /** Removes the login item only; a core it started keeps running */
   uninstall(): Promise<void>;
-  /** Starts the registered core; null: this manager does not own the process */
-  start(): Promise<void> | null;
-  /** Null or a failure: the caller stops the core over HTTP */
-  stop(): Promise<void> | null;
 }
 
 export const portArgs = (port: number, defaultPort: number): string[] => (port === defaultPort ? [] : ['--port', String(port)]);

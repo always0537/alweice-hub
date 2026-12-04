@@ -22,16 +22,15 @@ describe('decideRestart', () => {
     }
   });
 
+  it('start runs this copy itself whatever the login item starts', () => {
+    for (const reg of regs) {
+      expect(decideRestart('start', reg, same, SELF)).toBe('none');
+      expect(decideRestart('start', reg, old, SELF)).toBe('restart-self');
+      expect(decideRestart('start', reg, stopped, SELF)).toBe('start-self');
+    }
+  });
+
   const rows: [Mode, Registered, Running, Action][] = [
-    ['start', 'self', same, 'none'],
-    ['start', 'self', old, 'restart-self'],
-    ['start', 'self', stopped, 'start-self'],
-    ['start', 'other', same, 'none'],
-    ['start', 'other', old, 'none'],
-    ['start', 'other', stopped, 'start-registered'],
-    ['start', 'none', same, 'none'],
-    ['start', 'none', old, 'none'],
-    ['start', 'none', stopped, 'start-self'],
     ['install-if-none', 'self', same, 'none'],
     ['install-if-none', 'self', old, 'restart-self'],
     ['install-if-none', 'self', stopped, 'start-self'],

@@ -97,6 +97,4 @@ export const windows: ServiceManager = {
   async uninstall() {
     if ((await readRunValue()) !== null) await runOk('reg', ['delete', RUN_KEY, '/v', valueName(), '/f'], T);
   },
-  start: () => null,
-  stop: () => null,
 };
