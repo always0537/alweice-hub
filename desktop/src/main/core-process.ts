@@ -1,7 +1,7 @@
 import { request } from 'node:http';
 import { utilityProcess, type UtilityProcess } from 'electron';
 import type { Probe } from '../core-api.ts';
-import { initialHealth, killMethod, onExit, onProbe, onStarted, PROBE_MS, shouldKill, type Health } from './core-policy.ts';
+import { initialHealth, killMethod, onExit, onProbe, onStarted, ownProbe, PROBE_MS, shouldKill, takeLines, type Health } from './core-policy.ts';
 
 const ANSWER_POLL_MS = 250;
 const ANSWER_WAIT_MS = 15000;
@@ -80,7 +80,7 @@ export function coreProcess(d: CoreProcessDeps) {
   async function waitAnswer(c: UtilityProcess, p: number): Promise<void> {
     const end = Date.now() + ANSWER_WAIT_MS;
     while (c === child && !health.answered && !stopping && Date.now() < end) {
-      const r = await d.probe(p);
+      const r = ownProbe(await d.probe(p), c.pid);
       if (c !== child || stopping) return;
       if (r.state === 'running') {
         lastProbe = r;
@@ -95,6 +95,8 @@ export function coreProcess(d: CoreProcessDeps) {
   function exitedFor(c: UtilityProcess, code: number): void {
     if (c !== child) return;
     child = null;
+    // Until the next probe the window shows it as not running, not as the core that just ended
+    lastProbe = { state: 'stopped' };
     if (stopping) return;
     const r = onExit(health, Date.now());
     const wasFailed = health.startFailed;
@@ -132,9 +134,16 @@ export function coreProcess(d: CoreProcessDeps) {
         }),
       ),
     );
-    const write = (chunk: Buffer | string) => d.log(String(chunk));
-    c.stdout?.on('data', write);
-    c.stderr?.on('data', write);
+    // Chunks do not end at line ends; each stream logs whole lines
+    for (const stream of [c.stdout, c.stderr]) {
+      let pending = '';
+      stream?.on('data', (chunk: Buffer | string) => {
+        const t = takeLines(pending, String(chunk));
+        pending = t.pending;
+        if (t.lines) d.log(t.lines);
+      });
+      stream?.on('end', () => pending && d.log(pending));
+    }
     c.once('spawn', () => d.log(`desktop app: started the core (pid ${c.pid}, port ${p})`));
     d.onChange();
     void waitAnswer(c, p);
@@ -146,7 +155,7 @@ export function coreProcess(d: CoreProcessDeps) {
     try {
       const c = child;
       const p = port;
-      const r = await d.probe(p);
+      const r = ownProbe(await d.probe(p), c?.pid);
       if (stopping) return;
       lastProbe = r;
       if (c && c === child) {

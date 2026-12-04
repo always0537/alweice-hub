@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { coreEnv, HEALTHY_MS, initialHealth, killMethod, nextDelay, onExit, onProbe, onStarted, shouldKill, STARTUP_MS, testHooks, type Health } from './core-policy.ts';
+import { coreEnv, HEALTHY_MS, initialHealth, killMethod, nextDelay, onExit, onProbe, onStarted, ownProbe, shouldKill, STARTUP_MS, takeLines, testHooks, type Health } from './core-policy.ts';
 
 describe('nextDelay', () => {
   it('doubles from 1 second and stops at 30', () => {
@@ -134,5 +134,25 @@ describe('coreEnv', () => {
 
   it('leaves the parent pid out when asked to', () => {
     expect(coreEnv({ ALWEICE_HUB_PARENT_PID: '9' }, 7801, null)).toEqual({ ALWEICE_HUB_PORT: '7801' });
+  });
+});
+
+describe('ownProbe', () => {
+  it("takes a core answering with another pid for another program's", () => {
+    const running = { state: 'running' as const, pid: 42, version: '0.1.0', api: 1 };
+    expect(ownProbe(running, 42)).toBe(running);
+    expect(ownProbe(running, 43)).toEqual({ state: 'foreign' });
+    expect(ownProbe(running, undefined)).toEqual({ state: 'foreign' });
+    expect(ownProbe({ state: 'stopped' }, 42)).toEqual({ state: 'stopped' });
+  });
+});
+
+describe('takeLines', () => {
+  it('keeps an unfinished line for the next chunk', () => {
+    let t = takeLines('', 'one\ntw');
+    expect(t).toEqual({ lines: 'one\n', pending: 'tw' });
+    t = takeLines(t.pending, 'o\nthree\n');
+    expect(t).toEqual({ lines: 'two\nthree\n', pending: '' });
+    expect(takeLines('a', 'b')).toEqual({ lines: '', pending: 'ab' });
   });
 });

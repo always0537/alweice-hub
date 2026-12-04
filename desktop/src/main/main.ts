@@ -211,6 +211,8 @@ async function boot(mode: Mode) {
     refused = null;
   }
   if (refused) {
+    // A menu-bar-only app (LSUIElement) is not brought forward by its own dialog
+    app.focus({ steal: true });
     dialog.showMessageBoxSync({ type: 'info', title: 'Alweice Hub', message: refused.message, buttons: ['OK'] });
     exitSoon(0);
     return;

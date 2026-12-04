@@ -21,10 +21,7 @@ export type PrecheckInput = {
   npmInstalled: () => Promise<boolean>;
 };
 
-/**
- * Why this copy must not run, or null. Windows is only ever installed by Setup, which also checks for the npm
- * version; install.sh does the same on Linux. On macOS the first open is the install, so the app checks itself.
- */
+/** Why this copy must not run, or null: only a packaged app on macOS (location, then the npm version on first open) or Linux (launcher) */
 export async function precheck(i: PrecheckInput): Promise<null | { message: string }> {
   if (!i.isPackaged || i.platform === 'win32') return null;
   if (i.platform === 'darwin') {

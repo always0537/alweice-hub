@@ -222,7 +222,6 @@ begin
   FreshInstall := not FileExists(AppExe());
   if FreshInstall then
   begin
-    { An update skips this: the npm copy refuses to run next to the desktop app on its own }
     if NpmOnPath() then Result := CustomMessage('NpmInstalled');
     Exit;
   end;

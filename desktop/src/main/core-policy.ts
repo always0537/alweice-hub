@@ -17,6 +17,20 @@ export const nextDelay = (failures: number): number => Math.min(MAX_DELAY_MS, FI
 /** A core that is alive but missed this many probes in a row is hung */
 export const shouldKill = (misses: number): boolean => misses >= MAX_MISSES;
 
+export type ProbeState = { state: 'running'; pid: number } | { state: 'stopped' } | { state: 'foreign' };
+
+/** A core that answers on the port but is not the app's own process counts as another program */
+export function ownProbe<P extends ProbeState>(probe: P, childPid: number | undefined): P | { state: 'foreign' } {
+  return probe.state === 'running' && probe.pid !== childPid ? { state: 'foreign' } : probe;
+}
+
+/** Splits output into whole lines; the unfinished end waits for the next chunk */
+export function takeLines(pending: string, chunk: string): { lines: string; pending: string } {
+  const text = pending + chunk;
+  const end = text.lastIndexOf('\n');
+  return end < 0 ? { lines: '', pending: text } : { lines: text.slice(0, end + 1), pending: text.slice(end + 1) };
+}
+
 export type Health = {
   /** Failures in a row, for the backoff */
   failures: number;
