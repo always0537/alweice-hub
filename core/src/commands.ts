@@ -72,7 +72,7 @@ export function parseArgs(argv: string[], kind: Kind = 'core'): Args {
   return args;
 }
 
-async function runServer(port: number): Promise<number> {
+export async function runServer(port: number): Promise<number> {
   const { serve } = await import('./serve.ts');
   const r = await serve(port);
   if (!r.ok) {
