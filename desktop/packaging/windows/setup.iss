@@ -1,6 +1,6 @@
 ; Windows installer for the Alweice Hub desktop app, built by desktop/scripts/dist.ts:
 ; ISCC /DVersion=<version> /DOutDir=<release folder> setup.iss
-; Silent: /VERYSILENT /SUPPRESSMSGBOXES. /PORT=<n> is for tests only; Setup keeps it in {app}\port.txt.
+; Silent: /VERYSILENT /SUPPRESSMSGBOXES. /PORT=<n> is for tests only.
 
 #define AppName "Alweice Hub"
 #define AppExe "Alweice Hub.exe"
@@ -37,29 +37,27 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
 LaunchApp=Launch Alweice Hub
-StopFailed=The running core did not stop, so nothing was changed. Run alweice-hub stop, then run Setup again.
+StopFailed=Alweice Hub is running and did not quit, so nothing was changed. Quit Alweice Hub from its tray icon, then run Setup again.
 BadPort=/PORT needs a number from 1 to 65535.
 BadDir=Alweice Hub can't be installed in a folder whose path contains %.
-StartFailed=Alweice Hub was installed, but the core did not start. See the log: %1
+NpmInstalled=The npm version of Alweice Hub (@alweice0537/alweice-hub) is installed on this computer. Only one kind can be installed.%n- To use the desktop app: run alweice-hub stop, alweice-hub autostart off and npm uninstall -g @alweice0537/alweice-hub, then run this installer again.%n- To keep the npm version: cancel this installation.
 
 [Files]
 Source: "..\..\release\win-unpacked\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-[UninstallDelete]
-Type: files; Name: "{app}\port.txt"
-
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 
+[Registry]
+; The desktop app's own login item, written at every install and update and removed by the uninstaller
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{code:DesktopValueName}"; ValueData: """{app}\{#AppExe}"" ""--background""{code:PortRunArgs}"; Flags: uninsdeletevalue
+
 [Run]
-Filename: "{app}\{#AppExe}"; Parameters: "{code:PortArgs}"; Description: "{cm:LaunchApp}"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\{#AppExe}"; Parameters: "{code:PortArgs}"; Description: "{cm:LaunchApp}"; Flags: postinstall nowait skipifsilent; Check: IsFreshInstall
 
 [Code]
-const
-  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
-
 var
-  StoppedCore, Installed: Boolean;
+  FreshInstall, WasRunning, StoppedApp, Installed: Boolean;
 
 function Launcher(): String;
 begin
@@ -82,15 +80,11 @@ begin
   if Result then Result := (StrToIntDef(S, 0) >= 1) and (StrToIntDef(S, 0) <= 65535);
 end;
 
-{ /PORT, else the port an earlier Setup was given, else 7800 }
+{ /PORT, or '' without it }
 function Port(): String;
-var
-  Saved: AnsiString;
 begin
   Result := ExpandConstant('{param:PORT|}');
-  if (Result = '') and LoadStringFromFile(ExpandConstant('{app}\port.txt'), Saved) then
-    Result := Trim(String(Saved));
-  if not ValidPort(Result) then Result := '7800';
+  if not ValidPort(Result) then Result := '';
 end;
 
 function PortParamOk(): Boolean;
@@ -109,43 +103,51 @@ begin
   Result := PortParamOk();
 end;
 
+{ ' --port <n>' with /PORT, else '' }
+function PortTail(): String;
+begin
+  if Port() = '' then Result := '' else Result := ' --port ' + Port();
+end;
+
 function PortArgs(Param: String): String;
 begin
-  if Port() = '7800' then Result := '' else Result := '--port ' + Port();
+  Result := Trim(PortTail());
 end;
 
-function ValueName(): String;
+{ The Run value's arguments after "--background": ' "--port" "<n>"' with /PORT }
+function PortRunArgs(Param: String): String;
+begin
+  if Port() = '' then Result := '' else Result := ' "--port" "' + Port() + '"';
+end;
+
+{ Same rule as the core (service/desktop-login-item.ts): a test name gets -desktop }
+function DesktopValueName(Param: String): String;
 begin
   Result := GetEnv('HUB_SERVICE_NAME');
-  if Result = '' then Result := 'AlweiceHub';
+  if Result = '' then Result := 'AlweiceHubDesktop' else Result := Result + '-desktop';
 end;
 
-function LogPath(): String;
+function IsFreshInstall(): Boolean;
 begin
-  if GetEnv('HUB_DATA_DIR') <> '' then
-    Result := GetEnv('HUB_DATA_DIR') + '\logs\hub.log'
-  else
-    Result := ExpandConstant('{%USERPROFILE}') + '\.alweice-hub\logs\hub.log';
+  Result := FreshInstall;
 end;
 
-{ The login item starts this installation's app: "<app>\Alweice Hub.exe" "--background" ["--port" "<n>"] }
-function RunValueIsOurs(): Boolean;
-var
-  Value: String;
+function DataDir(): String;
 begin
-  Result := RegQueryStringValue(HKCU, RunKey, ValueName(), Value)
-    and (Pos('"' + Lowercase(AppExe()) + '"', Lowercase(Value)) > 0);
+  Result := GetEnv('HUB_DATA_DIR');
+  if Result = '' then Result := ExpandConstant('{%USERPROFILE}') + '\.alweice-hub';
 end;
 
+{ Runs the installed alweice-hub; -1 when it is not there }
 function Hub(Args: String): Integer;
 begin
   Result := -1;
   if not FileExists(Launcher()) then Exit;
-  if not Exec(ExpandConstant('{cmd}'), '/d /c ""' + Launcher() + '" ' + Args + ' --port ' + Port() + '"', '', SW_HIDE, ewWaitUntilTerminated, Result) then
+  if not Exec(ExpandConstant('{cmd}'), '/d /c ""' + Launcher() + '" ' + Args + PortTail() + '"', '', SW_HIDE, ewWaitUntilTerminated, Result) then
     Result := -1;
 end;
 
-{ status --json of the core on Port(), or '' }
+{ status --json of the installed alweice-hub, or '' }
 function CoreStatus(): String;
 var
   StatusFile: String;
@@ -156,50 +158,92 @@ begin
   if not FileExists(Launcher()) then Exit;
   StatusFile := ExpandConstant('{tmp}\status.json');
   DeleteFile(StatusFile);
-  if Exec(ExpandConstant('{cmd}'), '/d /c ""' + Launcher() + '" status --json --port ' + Port() + ' > "' + StatusFile + '""', '', SW_HIDE, ewWaitUntilTerminated, Code)
+  if Exec(ExpandConstant('{cmd}'), '/d /c ""' + Launcher() + '" status --json' + PortTail() + ' > "' + StatusFile + '""', '', SW_HIDE, ewWaitUntilTerminated, Code)
     and LoadStringFromFile(StatusFile, Status) then
     Result := UTF8Decode(Status);
 end;
 
-function Running(Status: String): Boolean;
+{ The app itself, not through cmd.exe; Setup has no ELECTRON_RUN_AS_NODE to pass on }
+procedure StartApp(Args: String);
+var
+  Code: Integer;
 begin
-  Result := Pos('"state":"running"', Status) > 0;
+  if not ExecAsOriginalUser(AppExe(), Args + PortTail(), '', SW_SHOWNORMAL, ewNoWait, Code) then
+    Log('Could not start ' + AppExe() + ': ' + SysErrorMessage(Code));
 end;
 
-{ The running core is this installation's app, whether or not a login item points here }
-function RunsFromHere(Status: String): Boolean;
-var
-  Path: String;
+function StripQuotes(S: String): String;
 begin
-  Path := AppExe();
-  StringChangeEx(Path, '\', '\\', True);
-  Result := Pos(Lowercase('"runningExecPath":"' + Path + '"'), Lowercase(Status)) > 0;
+  Result := Trim(S);
+  if (Length(Result) >= 2) and (Result[1] = '"') and (Result[Length(Result)] = '"') then
+    Result := Copy(Result, 2, Length(Result) - 2);
+end;
+
+function NoTrailingSlash(S: String): String;
+begin
+  Result := S;
+  while (Length(Result) > 3) and (Result[Length(Result)] = '\') do
+    Result := Copy(Result, 1, Length(Result) - 1);
+end;
+
+{ An alweice-hub on Setup's own PATH (user and system, expanded) that is not this app's: the npm version }
+function NpmOnPath(): Boolean;
+var
+  Rest, Dir, Own: String;
+  I: Integer;
+begin
+  Result := False;
+  Own := Lowercase(NoTrailingSlash(ExpandConstant('{app}\bin')));
+  Rest := GetEnv('PATH') + ';';
+  while Rest <> '' do
+  begin
+    I := Pos(';', Rest);
+    Dir := NoTrailingSlash(StripQuotes(Copy(Rest, 1, I - 1)));
+    Delete(Rest, 1, I);
+    if (Dir = '') or (Lowercase(Dir) = Own) then Continue;
+    if FileExists(Dir + '\alweice-hub.cmd') or FileExists(Dir + '\alweice-hub.exe') then
+    begin
+      Log('The npm version is on PATH in ' + Dir);
+      Result := True;
+      Exit;
+    end;
+  end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-  Status: String;
 begin
+  Result := '';
   { The folder goes into cmd.exe command lines, where %...% would be expanded }
   if Pos('%', ExpandConstant('{app}')) > 0 then
   begin
     Result := CustomMessage('BadDir');
     Exit;
   end;
-  Result := '';
-  Status := CoreStatus();
-  if Running(Status) and (RunValueIsOurs() or RunsFromHere(Status)) then
+  FreshInstall := not FileExists(AppExe());
+  if FreshInstall then
+  begin
+    { An update skips this: the npm copy refuses to run next to the desktop app on its own }
+    if NpmOnPath() then Result := CustomMessage('NpmInstalled');
+    Exit;
+  end;
+  // The installed copy's status --json comes from JSON.stringify, without spaces
+  WasRunning := Pos('"desktop":{"running":true}', CoreStatus()) > 0;
+  if WasRunning then
   begin
     if Hub('stop') <> 0 then
       Result := CustomMessage('StopFailed')
     else
-      StoppedCore := True;
+      StoppedApp := True;
   end;
 end;
 
 procedure DeinitializeSetup();
+var
+  Code: Integer;
 begin
-  if StoppedCore and not Installed then Hub('start');
+  { Setup failed or was cancelled after it quit the app: bring the app that is there back }
+  if StoppedApp and not Installed and FileExists(AppExe()) then
+    Exec(AppExe(), '--resume' + PortTail(), '', SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
 procedure SetOnPath(Add: Boolean);
@@ -226,31 +270,36 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep <> ssPostInstall then Exit;
-  Installed := True;
-  if ExpandConstant('{param:PORT|}') <> '' then
-    SaveStringToFile(ExpandConstant('{app}\port.txt'), ExpandConstant('{param:PORT|}'), False);
-  SetOnPath(True);
-  if Hub('install --if-none') <> 0 then
-    SuppressibleMsgBox(FmtMessage(CustomMessage('StartFailed'), [LogPath()]), mbError, MB_OK, IDOK);
+  if CurStep = ssPostInstall then
+  begin
+    Installed := True;
+    SetOnPath(True);
+  end;
+  { After the Finished page, where the Launch box has been read; a checked box opens the app through [Run] }
+  if CurStep = ssDone then
+  begin
+    if FreshInstall then
+    begin
+      if WizardSilent() then
+        StartApp('--background')
+      else if (WizardForm.RunList.Items.Count = 0) or not WizardForm.RunList.Checked[0] then
+        StartApp('--background');
+    end
+    else if WasRunning then
+      StartApp('--resume');
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Status: String;
+  Code: Integer;
 begin
   if CurUninstallStep = usUninstall then
   begin
-    if RunValueIsOurs() then
-    begin
-      { uninstall keeps the login item when the core does not stop; it would point at deleted files }
-      if (Hub('uninstall') <> 0) and RunValueIsOurs() then RegDeleteValue(HKCU, RunKey, ValueName());
-    end
-    else
-    begin
-      Status := CoreStatus();
-      if Running(Status) and RunsFromHere(Status) then Hub('stop');
-    end;
+    { Quits the whole app, whatever it answers; the Run value goes with uninsdeletevalue }
+    Code := Hub('stop');
+    Log('alweice-hub stop ended with ' + IntToStr(Code));
+    DeleteFile(DataDir() + '\desktop.json');
   end;
   if CurUninstallStep = usPostUninstall then SetOnPath(False);
 end;
