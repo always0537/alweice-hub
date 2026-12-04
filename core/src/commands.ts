@@ -1,5 +1,7 @@
 import { DEFAULT_PORT, dataDir } from './config.ts';
 import { ensure } from './ensure.ts';
+import { thisRuntime, type Runtime } from './launch.ts';
+import { REFUSAL, route } from './route.ts';
 import { serviceManager } from './service/index.ts';
 import { formatStatus, getStatus, url } from './status.ts';
 import { stopCore } from './stop.ts';
@@ -58,7 +60,12 @@ async function runServer(port: number): Promise<number> {
 }
 
 /** Runs one CLI command; returns the exit code, or -1 while `run` keeps serving */
-export async function main(argv: string[]): Promise<number> {
+export async function main(argv: string[], rt: Runtime = thisRuntime()): Promise<number> {
+  // The npm copy does nothing at all next to the desktop app, not even --help
+  if (route(rt) === 'npm-refuse') {
+    console.error(REFUSAL);
+    return 1;
+  }
   let args: Args;
   try {
     args = parseArgs(argv);
