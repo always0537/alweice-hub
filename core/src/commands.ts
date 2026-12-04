@@ -113,13 +113,17 @@ export async function main(argv: string[]): Promise<number> {
       return r.ok ? 0 : 1;
     }
     case 'uninstall': {
-      const stopped = await stopCore(port);
-      if (!stopped.ok) {
-        console.error(`${stopped.message} The login item stays.`);
-        return 1;
-      }
       const manager = serviceManager();
       const available = await manager.available();
+      const regPort = available ? await manager.registeredPort() : null;
+      // The login item's core may run on another port than --port
+      for (const p of new Set([port, ...(regPort === null ? [] : [regPort])])) {
+        const stopped = await stopCore(p);
+        if (!stopped.ok) {
+          console.error(`${stopped.message} The login item stays.`);
+          return 1;
+        }
+      }
       const had = available && (await manager.registered()) !== null;
       if (available) await manager.uninstall();
       console.log(had ? `No longer starts at login. Your data stays in ${dataDir()}` : 'Not registered.');

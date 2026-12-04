@@ -90,6 +90,22 @@ describe('the core lifecycle', () => {
     expect(io.take()).toBe('Not registered.');
   }, 90000);
 
+  it('moves the login item to a new port and stops its core on uninstall', async () => {
+    const [a, b] = [await freePort(), await freePort()];
+    ports.push(a, b);
+    const io = capture();
+    expect(await main(['install', '--port', String(a)]), io.take()).toBe(0);
+    expect(await main(['install', '--port', String(b)]), io.take()).toBe(0);
+    expect((await probe(b)).state).toBe('running');
+    if (await manager.available()) {
+      expect(await probe(a)).toEqual({ state: 'stopped' });
+      expect(await manager.registeredPort()).toBe(b);
+    }
+    expect(await main(['uninstall', '--port', String(a)]), io.take()).toBe(0);
+    expect(await probe(b)).toEqual({ state: 'stopped' });
+    await stopCore(a);
+  }, 120000);
+
   it('starts the login item when it points at another copy', async () => {
     if (!(await manager.available())) return;
     const port = await freePort();

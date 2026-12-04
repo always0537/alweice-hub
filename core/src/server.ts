@@ -17,7 +17,13 @@ export function startServer({ port, onStop }: ServerOptions): Promise<RunningSer
   let stopping = false;
   const server = createServer((req, res) => {
     if (crossSite(req)) return json(res, 403, { error: 'forbidden' });
-    const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+    let path: string;
+    try {
+      path = new URL(req.url ?? '/', 'http://localhost').pathname;
+    } catch {
+      // Node's HTTP parser accepts targets such as `http://%zz/` that URL rejects; a throw here would end the core
+      return json(res, 404, { error: 'not found' });
+    }
     if (req.method === 'GET' && path === '/api/hub') {
       return json(res, 200, { name: 'alweice-hub', version: VERSION, api: API, pid: process.pid, dataDir: dataDir() });
     }

@@ -1,5 +1,5 @@
 import { request } from 'node:http';
-import { createServer as createNetServer, type AddressInfo } from 'node:net';
+import { connect, createServer as createNetServer, type AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { dataDir } from './config.ts';
 import { startServer, type RunningServer } from './server.ts';
@@ -76,6 +76,19 @@ describe('startServer', () => {
     expect(await send(port, 'GET', '/api/hub/stop')).toEqual({ status: 404, body: '{"error":"not found"}' });
     expect((await send(port, 'POST', '/api/hub')).status).toBe(404);
     expect((await send(port, 'GET', '/')).status).toBe(404);
+  });
+
+  it('survives a request target that URL cannot parse', async () => {
+    await start();
+    const raw = await new Promise<string>((resolve, reject) => {
+      const socket = connect(port, '127.0.0.1', () => socket.end('GET http://%zz/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n'));
+      let text = '';
+      socket.on('data', (c) => (text += c));
+      socket.on('end', () => resolve(text));
+      socket.on('error', reject);
+    });
+    expect(raw).toMatch(/^HTTP\/1\.1 (400|404) /);
+    expect((await send(port, 'GET', '/api/hub')).status).toBe(200);
   });
 
   it('rejects when the port is taken', async () => {

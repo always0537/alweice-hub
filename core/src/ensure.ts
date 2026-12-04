@@ -33,12 +33,15 @@ function spawnSelf(port: number) {
   if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
   const log = openLog();
   try {
-    spawn(process.execPath, [CLI, 'run', ...portArgs(port, DEFAULT_PORT)], {
+    const child = spawn(process.execPath, [CLI, 'run', ...portArgs(port, DEFAULT_PORT)], {
       detached: true,
       windowsHide: true,
       stdio: ['ignore', log, log],
       env,
-    }).unref();
+    });
+    // A failed spawn shows up as the core not answering
+    child.on('error', () => {});
+    child.unref();
   } finally {
     closeSync(log);
   }
@@ -97,8 +100,8 @@ export async function ensure({ port, mode }: { port: number; mode: Mode }): Prom
       return;
     }
     try {
-      // The service keeps one definition; a core it runs on the old port would keep it busy
-      if (regPort !== null && regPort !== port) await manager.stop()?.catch(() => {});
+      // The login item moves to this port; the core it started on the old one would keep running
+      if (regPort !== null && regPort !== port) await stopCore(regPort);
       await manager.install(launch, port);
       managedHere = true;
       lines.push(`Starts at login (${manager.name}).`);
