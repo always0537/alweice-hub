@@ -4,3 +4,6 @@ import { readFileSync } from 'node:fs';
 const packageJsonUrl = new URL('../package.json', import.meta.url);
 
 export const VERSION: string = JSON.parse(readFileSync(packageJsonUrl, 'utf8')).version;
+
+/** Goes up by one only when the HTTP interface breaks compatibility */
+export const API = 1;

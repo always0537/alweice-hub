@@ -29,3 +29,85 @@ jobs:
       - run: npm run build
       - run: npm run typecheck
       - run: npm test
+
+  core-install:
+    needs: check
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      HUB_SERVICE_NAME: alweice-hub-ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci && npm run build
+      - name: Pack this version and an older one
+        run: |
+          mkdir -p "$RUNNER_TEMP/pkg"
+          cd core
+          npm pack
+          mv alweice0537-alweice-hub-*.tgz "$RUNNER_TEMP/pkg/new.tgz"
+          # VERSION is read from package.json at run time, so the same build packs as 0.0.1
+          npm pkg set version=0.0.1
+          npm pack
+          mv alweice0537-alweice-hub-0.0.1.tgz "$RUNNER_TEMP/pkg/old.tgz"
+          git checkout -- package.json
+          echo "NEW_VERSION=$(node -p "require('./package.json').version")" >> "$GITHUB_ENV"
+          echo "HUB_DATA_DIR=$RUNNER_TEMP/hub" >> "$GITHUB_ENV"
+          if [ "$RUNNER_OS" = Windows ]; then hub="$(cygpath -u "$(npm prefix -g)")/alweice-hub.cmd"; else hub="$(npm prefix -g)/bin/alweice-hub"; fi
+          echo "HUB=$hub" >> "$GITHUB_ENV"
+      - name: Install, check status, uninstall
+        working-directory: ${{ runner.temp }}/pkg
+        run: |
+          npm i -g ./new.tgz
+          "$HUB" version
+          test "$("$HUB" version)" = "$NEW_VERSION"
+          "$HUB" install --port 7801
+          "$HUB" status --json --port 7801 | tee status.json
+          node -e '
+            const s = JSON.parse(require("fs").readFileSync("status.json", "utf8"));
+            if (s.state !== "running") throw new Error("state is " + s.state);
+            const linux = process.env.RUNNER_OS === "Linux";
+            if (!(s.autostart === true || (linux && s.autostart === null))) throw new Error("autostart is " + s.autostart);
+          '
+          "$HUB" uninstall --port 7801
+      - name: Upgrade while the older version runs
+        working-directory: ${{ runner.temp }}/pkg
+        run: |
+          npm i -g ./old.tgz
+          "$HUB" install --port 7801
+          "$HUB" status --json --port 7801 | tee old.json
+          npm i -g ./new.tgz
+          "$HUB" status --port 7801 | tee status.txt
+          if [ "$(node -p 'require("./old.json").autostart')" = true ]; then grep -q 'Running 0.0.1' status.txt; fi
+          "$HUB" install --port 7801
+          "$HUB" status --json --port 7801 | tee new.json
+          test "$(node -p 'require("./new.json").runningVersion')" = "$NEW_VERSION"
+          "$HUB" uninstall --port 7801
+      - name: Show the core's log
+        if: failure()
+        run: cat "$HUB_DATA_DIR/logs/hub.log" || true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Refuse an old Node with one line
+        run: |
+          node --version
+          set +e
+          node core/bin/alweice-hub.js version 2> err.txt
+          code=$?
+          set -e
+          cat err.txt
+          test "$code" = 1
+          grep -q 'needs Node.js 24' err.txt
