@@ -16,6 +16,7 @@ import { appendLog, fallbackLogFile } from './log.ts';
 import { choosePort, freePort } from './port.ts';
 import { loginSetup, precheck } from './precheck.ts';
 import { quitter } from './quit.ts';
+import { createTray } from './tray.ts';
 import { hubState, loadingState } from './state.ts';
 import { dataDirOf, testUserData } from './user-data.ts';
 import { restrictContents, webPreferences } from './window.ts';
@@ -39,6 +40,7 @@ let child: CoreProcess | null = null;
 let polling = false;
 let pollAgain = false;
 let pollTimer: NodeJS.Timeout | null = null;
+let tray: { remove(): void } | null = null;
 
 const report = (e: unknown) => console.error(e instanceof Error ? (e.stack ?? e.message) : String(e));
 
@@ -54,7 +56,10 @@ const quit = quitter({
   windowOpen: () => win !== null && !win.isDestroyed(),
   writeState: (patch) => core?.writeDesktopFile(patch),
   closeWindow: () => win?.destroy(),
-  removeTray: () => {},
+  removeTray: () => {
+    tray?.remove();
+    tray = null;
+  },
   stopCore: async () => child?.stop(),
   exit: (code) => app.exit(code),
   log,
@@ -235,6 +240,11 @@ async function boot(mode: Mode) {
     startCore(core);
     ipcMain.on('hub:refresh', () => void poll());
     pollTimer = setInterval(() => void poll(), POLL_MS);
+  }
+  try {
+    tray = createTray({ open: showWindow, quit: () => void quit.quit() });
+  } catch (e) {
+    log(`desktop app: could not create the tray icon: ${e instanceof Error ? e.message : String(e)}`);
   }
   if (mode === 'normal' || reopen) showWindow();
   gate.ready();

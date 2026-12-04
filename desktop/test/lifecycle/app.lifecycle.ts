@@ -114,3 +114,14 @@ describe('the app runs until it is told to quit', () => {
     expect((await hub(PORT))?.pid).toBe(core);
   });
 });
+
+describe('the tray icon', () => {
+  it('is created when the app starts in the background, and --quit still ends the app', async () => {
+    const u = apps.user();
+    const app = apps.start(u, ['--background', '--port', String(PORT)]);
+    const core = await coreUp();
+    await sleep(2000);
+    expect(u.log()).not.toContain('could not create the tray icon');
+    await quitAndCheck(u, app.pid!, core);
+  });
+});

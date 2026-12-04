@@ -10,6 +10,8 @@ files:
 extraResources:
   - from: .stage/core
     to: core
+  - from: resources/tray
+    to: tray
 electronLanguages:
   - en-US
 win:
