@@ -28,7 +28,7 @@ let dest = '';
  * fresh install look like the npm version is there.
  */
 function run(script: string, args: string[] = [], env: NodeJS.ProcessEnv = {}) {
-  const base: NodeJS.ProcessEnv = { PATH: '/usr/bin:/bin', HOME: home, HUB_DATA_DIR: join(home, 'data'), DISPLAY: ':99' };
+  const base: NodeJS.ProcessEnv = { PATH: '/usr/bin:/bin', HOME: home, HUB_DATA_DIR: join(home, 'data'), HUB_SERVICE_NAME: SERVICE, DISPLAY: ':99' };
   const all = { ...base, ...env };
   for (const [k, v] of Object.entries(all)) if (v === undefined) delete all[k];
   const r = spawnSync('sh', [script, ...args], { env: all, encoding: 'utf8' });
@@ -38,7 +38,8 @@ const calls = () => (existsSync(join(home, 'calls.log')) ? readFileSync(join(hom
 /** The command of each call: status, stop, --background, --resume */
 const commands = () => calls().map((c) => (c.startsWith('|') ? c.slice(1).split(' ')[0] : c.split(' ')[1]));
 const hub = () => join(dest, 'bin', 'alweice-hub');
-const autostart = (name = 'alweice-hub') => join(home, '.config', 'autostart', `${name}.desktop`);
+const SERVICE = 'alweice-hub-test-linux';
+const autostart = (name = SERVICE) => join(home, '.config', 'autostart', `${name}.desktop`);
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** install.sh starts the app in the background; waits until it has recorded the call */
@@ -120,11 +121,12 @@ describe.skipIf(process.platform === 'win32')('install.sh and uninstall.sh', () 
     expect(calls()).toEqual(['|--background --no-sandbox --port 7801']);
   });
 
-  it('names the login item after HUB_SERVICE_NAME and leaves --port out without it', async () => {
-    const r = run(join(pkg, 'install.sh'), [], { HUB_SERVICE_NAME: 'alweice-hub-test-linux' });
+  it('names the login item alweice-hub without HUB_SERVICE_NAME and leaves --port out without it', async () => {
+    // Under a temporary HOME, so the real name touches nothing of the user's
+    const r = run(join(pkg, 'install.sh'), [], { HUB_SERVICE_NAME: undefined });
     expect(r.code, r.out).toBe(0);
     expect(existsSync(autostart())).toBe(false);
-    expect(readFileSync(autostart('alweice-hub-test-linux'), 'utf8')).toContain(`Exec="${dest}/alweice-hub-desktop" --background --no-sandbox\n`);
+    expect(readFileSync(autostart('alweice-hub'), 'utf8')).toContain(`Exec="${dest}/alweice-hub-desktop" --background --no-sandbox\n`);
     await waitFor('--background');
     expect(calls()).toEqual(['|--background --no-sandbox']);
   });

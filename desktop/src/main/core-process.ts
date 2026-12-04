@@ -145,6 +145,8 @@ export function coreProcess(d: CoreProcessDeps) {
       stream?.on('end', () => pending && d.log(pending));
     }
     c.once('spawn', () => d.log(`desktop app: started the core (pid ${c.pid}, port ${p})`));
+    // A fatal V8 error in the core; its exit follows and restarts it
+    c.on('error', (type, location) => d.log(`desktop app: the core failed: ${type} at ${location}`));
     d.onChange();
     void waitAnswer(c, p);
   }
