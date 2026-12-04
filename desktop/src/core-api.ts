@@ -38,7 +38,6 @@ export type DesktopLoginItem = {
 
 export type CoreApi = {
   getStatus(port: number): Promise<StatusJson>;
-  ensure(options: { port: number; mode: EnsureMode }): Promise<EnsureResult>;
   logFile(): string;
   /** The header a stop request must carry */
   stopHeader: string;

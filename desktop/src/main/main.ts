@@ -11,12 +11,13 @@ import { coreEnv, testHooks } from './core-policy.ts';
 import { coreProcess, type CoreProcess } from './core-process.ts';
 import { fakeState } from './fake.ts';
 import { activateGate, launchMode, secondInstanceAction, type Mode } from './launch-mode.ts';
-import { appBundlePath, inApplications, launcherPath } from './location.ts';
+import { appBundlePath, launcherPath } from './location.ts';
 import { appendLog, fallbackLogFile } from './log.ts';
 import { choosePort, freePort } from './port.ts';
+import { loginSetup, precheck } from './precheck.ts';
 import { quitter } from './quit.ts';
 import { hubState, loadingState } from './state.ts';
-import { testUserData } from './user-data.ts';
+import { dataDirOf, testUserData } from './user-data.ts';
 import { restrictContents, webPreferences } from './window.ts';
 
 const POLL_MS = 5000;
@@ -35,8 +36,6 @@ let win: BrowserWindow | null = null;
 let current: HubState = loadingState(port, VERSION);
 let core: CoreApi | null = null;
 let child: CoreProcess | null = null;
-let wrongLocation = false;
-let notInstalled = false;
 let polling = false;
 let pollAgain = false;
 let pollTimer: NodeJS.Timeout | null = null;
@@ -72,14 +71,13 @@ function send(state: HubState) {
 
 async function loadCore(): Promise<CoreApi> {
   const dir = coreDir();
-  const [status, ensure, config, probe, stop, desktopFile, loginItem, npmCopy] = await Promise.all(
-    ['status.js', 'ensure.js', 'config.js', 'probe.js', 'stop.js', 'desktop-file.js', 'service/desktop-login-item.js', 'npm-copy.js'].map(
+  const [status, config, probe, stop, desktopFile, loginItem, npmCopy] = await Promise.all(
+    ['status.js', 'config.js', 'probe.js', 'stop.js', 'desktop-file.js', 'service/desktop-login-item.js', 'npm-copy.js'].map(
       (f) => import(pathToFileURL(join(dir, f)).href),
     ),
   );
   return {
     getStatus: status.getStatus,
-    ensure: ensure.ensure,
     logFile: config.logFile,
     stopHeader: config.STOP_HEADER,
     probe: (p: number) => probe.probe(p),
@@ -109,33 +107,13 @@ async function poll() {
     } catch (e) {
       report(e);
     }
-    send(hubState({ port, desktopVersion: VERSION, status, ensure: null, wrongLocation, notInstalled }));
+    send(hubState({ port, desktopVersion: VERSION, status, ensure: null, wrongLocation: false, notInstalled: false }));
   } finally {
     polling = false;
   }
   if (pollAgain) {
     pollAgain = false;
     await poll();
-  }
-}
-
-/** Checks where the app is installed and puts the command on PATH (packaged app only) */
-async function setUp() {
-  const launcher = launcherPath(process.platform, process.execPath, process.resourcesPath);
-  if (!existsSync(launcher)) {
-    notInstalled = true;
-    return;
-  }
-  if (process.platform === 'darwin' && !inApplications(appBundlePath(app.getPath('exe')), app.getPath('home'))) {
-    wrongLocation = true;
-    return;
-  }
-  if (process.platform === 'darwin') {
-    try {
-      await addToPath(launcher, app.getPath('home'));
-    } catch (e) {
-      report(e);
-    }
   }
 }
 
@@ -196,7 +174,24 @@ async function boot(mode: Mode) {
     app.exit(1);
     return;
   }
-  if (app.isPackaged) await setUp();
+  const launcher = launcherPath(process.platform, process.execPath, process.resourcesPath);
+  const appPath = process.platform === 'darwin' ? appBundlePath(app.getPath('exe')) : process.execPath;
+  const home = app.getPath('home');
+  const c = core;
+  const refused = await precheck({
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+    appPath,
+    home,
+    launcherExists: existsSync(launcher),
+    desktopJsonExists: existsSync(join(dataDirOf(process.env, homedir()), 'desktop.json')),
+    npmInstalled: async () => c.npmCopyPresent({ pathDirs: await c.loginShellPath(), exclude: [appPath] }),
+  });
+  if (refused) {
+    dialog.showMessageBoxSync({ type: 'info', title: 'Alweice Hub', message: refused.message, buttons: ['OK'] });
+    app.exit(0);
+    return;
+  }
 
   if (!app.requestSingleInstanceLock()) {
     app.exit(0);
@@ -211,6 +206,19 @@ async function boot(mode: Mode) {
   app.on('activate', () => {
     if (gate.activate() && !quit.quitting()) showWindow();
   });
+
+  await loginSetup({
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+    appPath,
+    port: fixedPort,
+    launcher,
+    home,
+    register: c.desktopLoginItem.register,
+    addToPath,
+    log,
+  });
+  if (quit.quitting()) return;
 
   const reopen = mode === 'resume' && core.readDesktopFile()?.windowOpen === true;
   try {
