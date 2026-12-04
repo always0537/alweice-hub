@@ -146,6 +146,16 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci && npm run build
+      - name: Make sure the Electron executable is there
+        run: node node_modules/electron/install.js
+      - name: Lifecycle tests of the unpackaged app
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update && sudo apt-get install -y xvfb
+            xvfb-run -a npm run test:lifecycle -w desktop -- --reporter=verbose
+          else
+            npm run test:lifecycle -w desktop -- --reporter=verbose
+          fi
       - name: Build the installer
         env:
           # electron-builder skips the ad-hoc macOS signing on pull requests
