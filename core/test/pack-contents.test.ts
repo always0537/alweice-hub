@@ -10,6 +10,8 @@ it('publishes only the entry, the compiled JavaScript and the package docs', () 
   const files: string[] = JSON.parse(out)[0].files.map((f: { path: string }) => f.path.replaceAll('\\', '/'));
   expect(files).toContain('bin/alweice-hub.js');
   expect(files).toContain('dist/cli.js');
+  // The desktop app starts its bundled core from this entry
+  expect(files).toContain('dist/desktop-core.js');
   const allowed = (f: string) => ['package.json', 'README.md', 'LICENSE'].includes(f) || f.startsWith('bin/') || f.startsWith('dist/');
   expect(files.filter((f) => !allowed(f))).toEqual([]);
   const dist = files.filter((f) => f.startsWith('dist/'));
