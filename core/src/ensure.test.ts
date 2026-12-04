@@ -132,8 +132,7 @@ describe('the core lifecycle', () => {
       expect(io.take()).toContain(`Port ${port} is used by another program`);
       expect(await main(['stop', '--port', String(port)])).toBe(0);
       expect(io.take()).toBe(`Not running. Port ${port} is used by another program.`);
-      // A service manager would restart a core that exits non-zero, which can't free the port
-      expect(await main(['run', '--port', String(port)])).toBe(0);
+      expect(await main(['run', '--port', String(port)])).toBe(1);
       expect(io.take()).toBe(`Port ${port} is used by another program.`);
     } finally {
       if (server) await new Promise((r) => server!.close(r));

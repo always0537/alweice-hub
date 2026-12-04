@@ -2,7 +2,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DEFAULT_PORT, logFile, serviceName } from '../config.ts';
-import { portArgs, run, runOk, stripTail, tailPort, type Launch, type ServiceManager } from './types.ts';
+import { portArgs, run, runOk, stripTail, tailPort, T, type Launch, type ServiceManager } from './types.ts';
 
 export const label = (): string => {
   const name = serviceName();
@@ -76,12 +76,12 @@ async function readPlist(): Promise<string | null> {
   }
 }
 
-const loaded = async () => (await run('launchctl', ['print', target()])).code === 0;
+const loaded = async () => (await run('launchctl', ['print', target()], T)).code === 0;
 
 // bootstrap can fail for a moment right after bootout while launchd tears the old job down
 async function bootstrap() {
   for (let attempt = 1; ; attempt++) {
-    const r = await run('launchctl', ['bootstrap', domain(), plistPath()]);
+    const r = await run('launchctl', ['bootstrap', domain(), plistPath()], T);
     if (r.code === 0) return;
     if (attempt === 5) throw new Error(`launchctl bootstrap failed: ${(r.stderr || r.stdout).trim()}`);
     await new Promise((resolve) => setTimeout(resolve, 500));
@@ -106,16 +106,16 @@ export const launchd: ServiceManager = {
     await writeFile(plistPath(), plist(l, port, logFile()));
   },
   async uninstall() {
-    await run('launchctl', ['bootout', target()]);
+    await run('launchctl', ['bootout', target()], T);
     await rm(plistPath(), { force: true });
   },
   // Only called while the core isn't running. A loaded job keeps the definition launchd read when it was
   // bootstrapped, so it is booted out first to pick up a plist that install rewrote.
   start: async () => {
-    if (await loaded()) await run('launchctl', ['bootout', target()]);
+    if (await loaded()) await run('launchctl', ['bootout', target()], T);
     await bootstrap();
-    await runOk('launchctl', ['kickstart', target()]);
+    await runOk('launchctl', ['kickstart', target()], T);
   },
   // KeepAlive restarts it only after a failed exit; the core exits 0 on SIGTERM
-  stop: () => runOk('launchctl', ['kill', 'SIGTERM', target()]).then(() => {}),
+  stop: () => runOk('launchctl', ['kill', 'SIGTERM', target()], T).then(() => {}),
 };

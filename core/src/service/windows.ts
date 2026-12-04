@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
 import { DEFAULT_PORT, serviceName } from '../config.ts';
 import { BACKGROUND_FLAG } from '../launch.ts';
-import { portArgs, run, runOk, stripTail, tailPort, type Launch, type ServiceManager } from './types.ts';
+import { portArgs, run, runOk, stripTail, tailPort, T, type Launch, type ServiceManager } from './types.ts';
 
 const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
 export const valueName = (): string => serviceName() ?? 'AlweiceHub';
@@ -72,7 +72,7 @@ export async function readRunValue(): Promise<string | null> {
   const dir = await mkdtemp(join(tmpdir(), 'alweice-hub-reg-'));
   try {
     const file = join(dir, 'run.reg');
-    if ((await run('reg', ['export', RUN_KEY, file, '/y'])).code !== 0) return null;
+    if ((await run('reg', ['export', RUN_KEY, file, '/y'], T)).code !== 0) return null;
     return regExportValue((await readFile(file, 'utf16le')).replace(/^\uFEFF/, ''), valueName());
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -92,10 +92,10 @@ export const windows: ServiceManager = {
   },
   // A Run value can't carry environment variables, so Launch.env is not used
   async install(l, port) {
-    await runOk('reg', ['add', RUN_KEY, '/v', valueName(), '/t', 'REG_SZ', '/d', runValue(l, port), '/f']);
+    await runOk('reg', ['add', RUN_KEY, '/v', valueName(), '/t', 'REG_SZ', '/d', runValue(l, port), '/f'], T);
   },
   async uninstall() {
-    if ((await readRunValue()) !== null) await runOk('reg', ['delete', RUN_KEY, '/v', valueName(), '/f']);
+    if ((await readRunValue()) !== null) await runOk('reg', ['delete', RUN_KEY, '/v', valueName(), '/f'], T);
   },
   start: () => null,
   stop: () => null,

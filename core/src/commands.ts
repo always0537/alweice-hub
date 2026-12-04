@@ -46,19 +46,12 @@ export function parseArgs(argv: string[]): Args {
 }
 
 async function runServer(port: number): Promise<number> {
-  const { startServer } = await import('./server.ts');
-  let server: Awaited<ReturnType<typeof startServer>>;
-  try {
-    server = await startServer({ port, onStop: () => process.exit(0) });
-  } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    console.error(code === 'EADDRINUSE' ? `Port ${port} is used by another program.` : (e as Error).message);
-    // Exit 0: systemd (Restart=on-failure) and launchd (KeepAlive.SuccessfulExit=false) would otherwise
-    // retry every few seconds for the whole session, and retrying can't free the port
-    return 0;
-  }
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-    process.once(signal, () => void server.close().then(() => process.exit(0)));
+  const { serve } = await import('./serve.ts');
+  const r = await serve(port);
+  if (!r.ok) {
+    console.error(r.error.code === 'EADDRINUSE' ? `Port ${port} is used by another program.` : r.error.message);
+    // The login items never restart the core, so a failure exit can't start a retry loop
+    return 1;
   }
   console.log(`Alweice Hub ${VERSION} (pid ${process.pid}): ${url(port)}`);
   return -1;
