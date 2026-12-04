@@ -3,5 +3,5 @@
   "compilerOptions": {
     "noEmit": true
   },
-  "include": ["vitest.config.ts", "vitest.setup.ts"]
+  "include": ["vitest.config.ts", "vitest.setup.ts", "scripts/**/*.ts"]
 }
