@@ -58,12 +58,16 @@ export type TestHooks = {
   coreEntry: string | null;
   /** The core is not told the app's pid, so it does not end with the app */
   noParentPid: boolean;
+  /** Replaces the default port 7800, so tests never touch the user's core */
+  defaultPort: number | null;
 };
 
 /** Settings for the lifecycle tests; a packaged app ignores them all */
 export function testHooks(isPackaged: boolean, env: NodeJS.ProcessEnv): TestHooks {
-  if (isPackaged) return { coreEntry: null, noParentPid: false };
-  return { coreEntry: env.ALWEICE_HUB_TEST_CORE_ENTRY || null, noParentPid: env.ALWEICE_HUB_TEST_NO_PARENT_PID === '1' };
+  if (isPackaged) return { coreEntry: null, noParentPid: false, defaultPort: null };
+  const raw = env.ALWEICE_HUB_TEST_DEFAULT_PORT ?? '';
+  const port = /^\d+$/.test(raw) && Number(raw) >= 1 && Number(raw) <= 65535 ? Number(raw) : null;
+  return { coreEntry: env.ALWEICE_HUB_TEST_CORE_ENTRY || null, noParentPid: env.ALWEICE_HUB_TEST_NO_PARENT_PID === '1', defaultPort: port };
 }
 
 /** The environment of the core process */

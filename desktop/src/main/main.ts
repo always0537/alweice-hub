@@ -13,6 +13,7 @@ import { fakeState } from './fake.ts';
 import { activateGate, launchMode, secondInstanceAction, type Mode } from './launch-mode.ts';
 import { appBundlePath, inApplications, launcherPath } from './location.ts';
 import { appendLog, fallbackLogFile } from './log.ts';
+import { choosePort, freePort } from './port.ts';
 import { quitter } from './quit.ts';
 import { hubState, loadingState } from './state.ts';
 import { testUserData } from './user-data.ts';
@@ -25,7 +26,11 @@ const userData = testUserData(process.env, homedir());
 if (userData) app.setPath('userData', userData);
 
 const launch = launchMode(process.argv);
-let port = 'error' in launch ? 7800 : (launch.port ?? 7800);
+const hooks = testHooks(app.isPackaged, process.env);
+const defaultPort = hooks.defaultPort ?? 7800;
+const fixedPort = 'error' in launch ? null : launch.port;
+/** The port of the current core */
+let port = fixedPort ?? defaultPort;
 let win: BrowserWindow | null = null;
 let current: HubState = loadingState(port, VERSION);
 let core: CoreApi | null = null;
@@ -135,15 +140,22 @@ async function setUp() {
 }
 
 function startCore(c: CoreApi) {
-  const hooks = testHooks(app.isPackaged, process.env);
   child = coreProcess({
     entry: hooks.coreEntry ?? join(coreDir(), 'desktop-core.js'),
     env: (p) => coreEnv(process.env, p, hooks.noParentPid ? null : process.pid),
-    choosePort: async () => port,
+    choosePort: () => choosePort(fixedPort, defaultPort, { probe: c.probe, stopCore: c.stopCore, freePort, log }),
     probe: c.probe,
     stopHeader: c.stopHeader,
     log,
-    onAnswered: () => void poll(),
+    onAnswered: (p) => {
+      port = p;
+      try {
+        c.writeDesktopFile({ port: p });
+      } catch (e) {
+        log(`desktop app: could not write desktop.json: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      void poll();
+    },
     onChange: () => {},
   });
   child.start();
