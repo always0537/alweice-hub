@@ -30,5 +30,11 @@ export async function serve(port: number, _opts: { parentPid?: number } = {}): P
     console.error('Could not write core.json; alweice-hub stop can only ask this core to stop, not force it.');
   }
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, shutdown);
+  // For tests only, like HUB_DATA_DIR: a core that holds its port but never answers again
+  if (process.env.ALWEICE_HUB_TEST_HANG === '1') {
+    setTimeout(() => {
+      for (;;);
+    }, 500);
+  }
   return { ok: true, close };
 }

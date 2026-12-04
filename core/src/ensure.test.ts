@@ -117,7 +117,7 @@ describe('the core lifecycle', () => {
     expect(r, r.message).toMatchObject({ ok: true, action: 'start-registered' });
     expect((await probe(port)).state).toBe('running');
     vi.unstubAllEnvs();
-    expect(await stopCore(port)).toEqual({ ok: true, message: 'Stopped.' });
+    expect(await stopCore(port)).toEqual({ ok: true, foreign: false, message: 'Stopped.' });
     await manager.uninstall();
   }, 90000);
 
