@@ -22,7 +22,7 @@ runs:
         test -f "$INSTALLER"
         echo "CORE_VERSION=$(node -p "require('./core/package.json').version")" >> "$GITHUB_ENV"
         echo "HUB_DATA_DIR=$RUNNER_TEMP/hub" >> "$GITHUB_ENV"
-        echo "HUB_SERVICE_NAME=alweice-hub-ci" >> "$GITHUB_ENV"
+        echo "HUB_SERVICE_NAME=alweice-hub-test-ci" >> "$GITHUB_ENV"
 
     - name: Windows - install with Setup, check, uninstall
       if: startsWith(inputs.target, 'win-')
@@ -43,14 +43,14 @@ runs:
         $s = $json | ConvertFrom-Json
         if ($s.state -ne 'running') { throw "state is $($s.state)" }
         if ($s.autostart -ne $true) { throw "autostart is $($s.autostart)" }
-        $value = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').'alweice-hub-ci'
+        $value = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').'alweice-hub-test-ci'
         $value
         if ($value -ne "`"$dir\Alweice Hub.exe`" `"--background`" `"--port`" `"7801`"") { throw 'The Run value does not start the app' }
         $u = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/PORT=7801' -PassThru
         $u.WaitForExit()
         if ($u.ExitCode -ne 0) { throw "The uninstaller ended with $($u.ExitCode)" }
         $run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-        if ($null -ne $run.'alweice-hub-ci') { throw 'The Run value is still there' }
+        if ($null -ne $run.'alweice-hub-test-ci') { throw 'The Run value is still there' }
 
     - name: macOS - install from the dmg, check, open, uninstall
       if: startsWith(inputs.target, 'mac-')

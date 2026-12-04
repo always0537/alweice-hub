@@ -135,7 +135,6 @@ function checkArtifacts(args: string[]): void {
   console.log('All artifacts are here');
 }
 
-/** Writes <dir>/SHA256SUMS for the installers of this version only; returns the missing ones instead if any */
 export function writeSums(version: string, dir: string): { text: string } | { missing: string[] } {
   const files = expectedAssets(version).map((name) => ({ name, path: join(dir, name) }));
   const missing = files.filter((f) => !existsSync(f.path)).map((f) => f.name);
@@ -161,7 +160,7 @@ const COMMANDS: Record<string, (args: string[]) => void> = {
   sums,
 };
 
-if (import.meta.main) {
+if (process.argv[1] === import.meta.filename) {
   const [command, ...rest] = process.argv.slice(2);
   const run = command ? COMMANDS[command] : undefined;
   if (!run) fail(`Usage: release-check.ts <${Object.keys(COMMANDS).join('|')}> ...`);

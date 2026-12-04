@@ -136,6 +136,9 @@ jobs:
           cache: npm
       - run: npm ci && npm run build
       - name: Build the installer
+        env:
+          # electron-builder skips the ad-hoc macOS signing on pull requests
+          CSC_FOR_PULL_REQUEST: 'true'
         run: |
           npm run dist -w desktop -- --arch ${{ matrix.arch }}
           ls desktop/release

@@ -103,7 +103,7 @@ jobs:
       - name: Pack the core
         if: matrix.target == 'linux-x64'
         run: |
-          # The same npm packs the same bytes, so a re-run's tgz matches what npm already has
+          # npm-decision compares this tgz's sha1 with the one on npm, and another npm version may pack different bytes
           npm i -g npm@11.12.1
           mkdir -p "$RUNNER_TEMP/tgz"
           npm pack -w core --pack-destination "$RUNNER_TEMP/tgz"
