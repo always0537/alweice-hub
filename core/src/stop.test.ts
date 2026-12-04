@@ -93,6 +93,14 @@ describe('stopCore decisions', () => {
     expect(d.kill).not.toHaveBeenCalled();
   });
 
+  it('does not end anything without core.json', async () => {
+    const d = fake(['running'], { file: null });
+    const r = await stopCore(PORT, d);
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain("is missing, so it can't be forced");
+    expect(d.kill).not.toHaveBeenCalled();
+  });
+
   it('fails with the log path when the port stays taken after the kill', async () => {
     const d = fake(['foreign']);
     const r = await stopCore(PORT, d);

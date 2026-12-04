@@ -146,7 +146,7 @@ async function stop(rt: DesktopRuntime, defaultPort: number): Promise<number> {
       const times = await startTimes(corePid === null ? [appPid] : [appPid, corePid]);
       const app = before?.startedAt ? await verify(appPid, before.startedAt, times) : false;
       // A start time that could not be looked up is not proof the pid now belongs to another program
-      const unknown = !app && times.get(appPid) == null;
+      const unknown = !app && (!before?.startedAt || times.get(appPid) == null);
       const targets = [...(app ? [appPid] : []), ...(corePid !== null && (await verify(corePid, core!.startedAt, times)) ? [corePid] : [])];
       for (const pid of targets) kill(pid);
       forced = targets.length > 0;

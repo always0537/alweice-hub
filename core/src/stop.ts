@@ -82,7 +82,10 @@ export async function stopCore(port: number, deps: StopDeps = realDeps): Promise
   if ((await waitFor(port, 'stopped', STOP_WAIT_MS, POLL_MS, deps)).state === 'stopped') return { ok: true, foreign: false, message: 'Stopped.' };
 
   const file = deps.readCoreFile();
-  if (!file || file.port !== port || file.pid !== first.pid) {
+  if (!file) {
+    return { ok: false, foreign: false, message: `The core on port ${port} did not stop, and ${coreFilePath()} is missing, so it can't be forced. See ${log}` };
+  }
+  if (file.port !== port || file.pid !== first.pid) {
     return { ok: false, foreign: false, message: `The core on port ${port} did not stop, and its pid does not match ${coreFilePath()}. See ${log}` };
   }
   if (!(await deps.verify(file.pid, file.startedAt, VERIFY_MS))) {

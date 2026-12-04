@@ -56,7 +56,8 @@ async function windowsTimes(pids: number[], timeoutMs: number): Promise<Map<numb
   const filter = pids.map((p) => `ProcessId=${p}`).join(' OR ');
   const script = `Get-CimInstance Win32_Process -Filter '${filter}' | ForEach-Object { "$($_.ProcessId)\`t$($_.CreationDate.ToUniversalTime().ToString('o'))" }`;
   const r = await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { timeoutMs });
-  return r.code === 0 ? parsePidTimes(r.stdout) : new Map();
+  // Keeps the lines for the pids it could read even when it fails on another
+  return parsePidTimes(r.stdout);
 }
 
 async function macTimes(pids: number[], timeoutMs: number): Promise<Map<number, Date>> {

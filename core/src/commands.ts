@@ -126,7 +126,6 @@ async function autostart(value: 'on' | 'off', port: number): Promise<number> {
 /** Runs one CLI command; returns the exit code, or -1 while `run` keeps serving */
 export async function main(argv: string[], rt: Runtime = thisRuntime()): Promise<number> {
   const kind = route(rt);
-  // The npm copy does nothing at all next to the desktop app, not even --help
   if (kind === 'npm-refuse') {
     console.error(REFUSAL);
     return 1;
