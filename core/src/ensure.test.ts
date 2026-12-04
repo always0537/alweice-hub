@@ -96,7 +96,7 @@ describe('the core lifecycle', () => {
     ports.push(port);
     await manager.install(selfLaunch(), port);
     // Makes this process see the login item as someone else's; the core it starts doesn't inherit the variable
-    vi.stubEnv('ALWEICE_HUB_LAUNCHER', process.platform === 'win32' ? 'C:\nowhere\Alweice Hub.cmd' : '/nowhere/alweice-hub');
+    vi.stubEnv('ALWEICE_HUB_LAUNCHER', process.platform === 'win32' ? 'C:\\nowhere\\Alweice Hub.cmd' : '/nowhere/alweice-hub');
     const r = await ensure({ port, mode: 'start' });
     expect(r, r.message).toMatchObject({ ok: true, action: 'start-registered' });
     expect((await probe(port)).state).toBe('running');
