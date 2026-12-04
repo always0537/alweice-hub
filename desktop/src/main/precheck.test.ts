@@ -75,7 +75,7 @@ describe('precheck', () => {
   });
 
   it('gives both ways out and all three commands when the npm version is there', () => {
-    for (const s of ['`alweice-hub stop`', '`alweice-hub autostart off`', '`npm uninstall -g @alweice0537/alweice-hub`', 'open Alweice Hub again', 'move Alweice Hub to the Trash']) {
+    for (const s of ['alweice-hub stop', 'alweice-hub autostart off', 'npm uninstall -g @alweice0537/alweice-hub', 'open Alweice Hub again', 'move Alweice Hub to the Trash']) {
       expect(NPM_INSTALLED_MAC).toContain(s);
     }
   });

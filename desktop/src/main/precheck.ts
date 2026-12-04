@@ -1,7 +1,7 @@
 import { inApplications } from './location.ts';
 
 export const NPM_INSTALLED_MAC = `The npm version of Alweice Hub (@alweice0537/alweice-hub) is installed on this computer. Only one kind can be installed.
-- To use the desktop app: run \`alweice-hub stop\`, \`alweice-hub autostart off\` and \`npm uninstall -g @alweice0537/alweice-hub\`, then open Alweice Hub again.
+- To use the desktop app: run alweice-hub stop, alweice-hub autostart off and npm uninstall -g @alweice0537/alweice-hub, then open Alweice Hub again.
 - To keep the npm version: move Alweice Hub to the Trash.`;
 
 export const NOT_INSTALLED_MAC = 'Move Alweice Hub to Applications, then open it from there.';
