@@ -26,8 +26,10 @@ describe('core.json', () => {
     expect(existsSync(coreFilePath())).toBe(false);
   });
 
-  it('records when this process started, not when the file is written', () => {
-    expect(Math.abs(Date.parse(processStartedAt()) - (Date.now() - process.uptime() * 1000))).toBeLessThan(1000);
-    expect(Date.parse(processStartedAt())).toBeLessThan(Date.now() - 100);
+  it('records when this process started, not when the file is written', async () => {
+    const first = Date.parse(processStartedAt());
+    expect(Math.abs(first - (Date.now() - process.uptime() * 1000))).toBeLessThan(1000);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(Math.abs(Date.parse(processStartedAt()) - first)).toBeLessThan(100);
   });
 });
