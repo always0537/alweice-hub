@@ -56,13 +56,16 @@
       "!node_modules/**/*"
     ],
     "win": {
-      "target": "dir"
+      "target": "dir",
+      "icon": "packaging/icon.ico"
     },
     "linux": {
-      "target": "dir"
+      "target": "dir",
+      "icon": "packaging/icon.png"
     },
     "mac": {
-      "target": "dir"
+      "target": "dir",
+      "icon": "packaging/icon.png"
     },
     "electronLanguages": [
       "en-US",

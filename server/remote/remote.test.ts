@@ -102,7 +102,7 @@ describe('release', () => {
       file: `alweice-hub-${VERSION}-linux-x64.tar.gz`,
       page: `https://github.com/always0537/alweice-agent-hub/releases/tag/v${VERSION}`,
     });
-    expect(release('win-x64', 'http://127.0.0.1:8080/').file).toBe(`alweice-hub-${VERSION}-win-x64.zip`);
+    expect(release('win-x64', 'http://127.0.0.1:8080/').file).toBe(`alweice-hub-${VERSION}-win-x64.exe`);
     expect(release('win-x64', 'http://127.0.0.1:8080/').base).toBe(`http://127.0.0.1:8080/v${VERSION}`);
   });
 

@@ -218,7 +218,7 @@ const zhTW: Messages<typeof en> = {
     notInstalled: '這台還沒裝 Hub。',
     cannotRun: 'Hub 裝了但跑不起來，可以試著重新安裝；錯誤在它的 log 裡。',
     outdated: '裝的是 {version} 版，這個 Hub 是 {current} 版。',
-    manualWindows: 'Windows 還不能從這裡安裝或更新。請在那台手動安裝 {version} 版：下載 {file}，把裡面 alweice-hub 資料夾的內容放到 %LOCALAPPDATA%\\Programs\\AlweiceHub，再執行那裡的 bin\\alweice-hub.cmd install。',
+    manualWindows: 'Windows 還不能從這裡安裝或更新。請在那台手動安裝 {version} 版：下載 {file} 並執行它。',
     downloadPage: '打開下載頁',
     stopped: '{version} 版，沒有在執行。',
     running: '{version} 版，執行中。',

@@ -6,12 +6,60 @@ src=$(cd "$(dirname "$0")" && pwd)
 dest=$HOME/.local/share/alweice-hub
 bindir=$HOME/.local/bin
 
+with_ui=
 for a in "$@"; do
   case $a in
-    --with-ui) echo "The desktop app is not available yet; installing the Hub only." >&2 ;;
+    --with-ui) with_ui=1 ;;
     *) echo "Unknown option $a" >&2; exit 1 ;;
   esac
 done
+
+# The desktop app comes as its own archive from the same release, next to this folder or inside it
+install_ui() {
+  version=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$dest/app/package.json" | head -n 1)
+  case $(uname -s)-$(uname -m) in
+    Linux-x86_64) t=linux-x64 ;;
+    Linux-aarch64 | Linux-arm64) t=linux-arm64 ;;
+    Darwin-x86_64) t=darwin-x64 ;;
+    Darwin-arm64) t=darwin-arm64 ;;
+    *) echo "There is no desktop app for $(uname -s) $(uname -m)." >&2; return 1 ;;
+  esac
+  name=alweice-hub-desktop-$version-$t.tar.gz
+  archive=
+  for d in "$src/.." "$src"; do
+    if [ -f "$d/$name" ]; then archive=$d/$name; fi
+  done
+  if [ -z "$archive" ]; then
+    echo "The Hub is installed, but not the desktop app: download $name from the same release, put it next to this folder and run ./install.sh --with-ui again." >&2
+    return 1
+  fi
+  ui=$(mktemp -d)
+  tar -xzf "$archive" -C "$ui"
+  if [ "$(uname -s)" = Darwin ]; then
+    mkdir -p "$HOME/Applications"
+    rm -rf "$HOME/Applications/Alweice Agent Hub.app"
+    mv "$ui/Alweice Agent Hub.app" "$HOME/Applications/"
+    # An unsigned app downloaded by a browser would be blocked by Gatekeeper
+    xattr -dr com.apple.quarantine "$HOME/Applications/Alweice Agent Hub.app" 2>/dev/null || true
+    echo "Installed the desktop app in ~/Applications."
+  else
+    rm -rf "$dest/desktop"
+    mv "$ui/alweice-hub-desktop" "$dest/desktop"
+    mkdir -p "$HOME/.local/share/applications"
+    # chrome-sandbox would need root to be set up, and Electron aborts without it unless --no-sandbox is given
+    # on the command line (app.commandLine is too late); the window only shows this machine's Hub
+    cat >"$HOME/.local/share/applications/alweice-hub.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Alweice Agent Hub
+Exec="$dest/desktop/alweice-agent-hub" --no-sandbox
+Icon=$dest/desktop/icon.png
+Categories=Development;
+EOF
+    echo "Installed the desktop app; it is in your applications menu."
+  fi
+  rm -rf "$ui"
+}
 
 chmod +x "$src/runtime/bin/node"
 if ! err=$("$src/runtime/bin/node" -v 2>&1); then
@@ -65,6 +113,7 @@ ln -sf "$dest/bin/alweice-hub" "$bindir/alweice-hub"
 "$dest/bin/alweice-hub" install
 trap - EXIT
 rm -rf "$old"
+if [ -n "$with_ui" ]; then install_ui || exit 1; fi
 
 case ":$PATH:" in
   *":$bindir:"*) ;;

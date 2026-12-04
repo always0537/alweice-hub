@@ -1,22 +1,23 @@
 // Builds the Hub package for each platform: node scripts/package.ts [target...] [--skip-build]
-// Output: release/alweice-hub-<version>-<target>.(zip|tar.gz) and release/SHA256SUMS
+// Output in release/: alweice-hub-<version>-win-x64.exe (installer), alweice-hub-<version>-<target>.tar.gz,
+// alweice-hub-desktop-<version>-<target>.tar.gz (desktop app for install.sh --with-ui) and SHA256SUMS
 import { execFileSync, execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { tarGz, zip, type Entry } from './archive.ts';
+import { tarGz, type Entry } from './archive.ts';
 
 /** The Node version bundled into every package */
 export const NODE_VERSION = '26.14.0';
 
 export const TARGETS = {
-  'win-x64': { node: 'win-x64', ext: 'zip' },
-  'linux-x64': { node: 'linux-x64', ext: 'tar.gz' },
-  'linux-arm64': { node: 'linux-arm64', ext: 'tar.gz' },
-  'darwin-x64': { node: 'darwin-x64', ext: 'tar.gz' },
-  'darwin-arm64': { node: 'darwin-arm64', ext: 'tar.gz' },
+  'win-x64': { node: 'win-x64', ext: 'exe', builder: ['--win', '--x64'] },
+  'linux-x64': { node: 'linux-x64', ext: 'tar.gz', builder: ['--linux', '--x64'] },
+  'linux-arm64': { node: 'linux-arm64', ext: 'tar.gz', builder: ['--linux', '--arm64'] },
+  'darwin-x64': { node: 'darwin-x64', ext: 'tar.gz', builder: ['--mac', '--x64'] },
+  'darwin-arm64': { node: 'darwin-arm64', ext: 'tar.gz', builder: ['--mac', '--arm64'] },
 } as const;
 export type Target = keyof typeof TARGETS;
 
@@ -115,6 +116,66 @@ function entries(target: Target, node: Buffer, modules: string): Entry[] {
   return out;
 }
 
+export const packageName = (version: string, target: Target) => `alweice-hub-${version}-${target}.${TARGETS[target].ext}`;
+export const desktopName = (version: string, target: Target) => `alweice-hub-desktop-${version}-${target}.tar.gz`;
+
+function writeTree(dir: string, list: Entry[]) {
+  for (const e of list) {
+    const p = join(dir, e.path);
+    if ('dir' in e) mkdirSync(p, { recursive: true });
+    else {
+      mkdirSync(dirname(p), { recursive: true });
+      writeFileSync(p, e.data);
+    }
+  }
+}
+
+/** The desktop app for a target as electron-builder leaves it unpacked */
+function desktopApp(target: Target): string {
+  const out = join(RELEASE, 'desktop', target);
+  rmSync(out, { recursive: true, force: true });
+  const cli = join(ROOT, 'node_modules', 'electron-builder', 'cli.js');
+  execFileSync(process.execPath, [cli, '--dir', ...TARGETS[target].builder, `-c.directories.output=${out}`], { cwd: ROOT, stdio: 'inherit' });
+  const dir = readdirSync(out).find((d) => d.endsWith('-unpacked') || d.startsWith('mac'));
+  if (!dir) throw new Error(`electron-builder left no app in ${out}`);
+  return join(out, dir);
+}
+
+/** Files at the top of a Linux Electron folder without an extension are its programs */
+export const desktopMode = (rel: string) => (!rel.includes('/') && !rel.includes('.') ? 0o755 : 0o644);
+
+function desktopArchive(target: Target, version: string) {
+  const app = desktopApp(target);
+  const file = join(RELEASE, desktopName(version, target));
+  if (target.startsWith('darwin')) {
+    execFileSync(TAR, ['-czf', file, '-C', app, 'Alweice Agent Hub.app']);
+    return;
+  }
+  const top = 'alweice-hub-desktop';
+  const list: Entry[] = [{ path: top, dir: true }, { path: `${top}/icon.png`, data: readFileSync(join(ROOT, 'packaging', 'icon.png')), mode: 0o644 }];
+  for (const f of walk(app)) list.push({ path: `${top}/${f}`, data: readFileSync(join(app, f)), mode: desktopMode(f) });
+  writeFileSync(file, tarGz(list));
+}
+
+function iscc(): string {
+  const found = [
+    process.env.ISCC,
+    join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Inno Setup 6', 'ISCC.exe'),
+    join(process.env['ProgramFiles(x86)'] ?? 'C:/Program Files (x86)', 'Inno Setup 6', 'ISCC.exe'),
+  ].find((c) => c && existsSync(c));
+  if (!found) throw new Error('The Windows installer needs Inno Setup 6: winget install JRSoftware.InnoSetup, or set ISCC to its ISCC.exe');
+  return found;
+}
+
+function windowsSetup(list: Entry[], version: string) {
+  if (process.platform !== 'win32') throw new Error('The Windows installer can only be built on Windows');
+  const stage = mkdtempSync(join(tmpdir(), 'hub-setup-'));
+  writeTree(stage, list);
+  const args = [`/DVersion=${version}`, `/DCore=${join(stage, 'alweice-hub')}`, `/DDesktop=${desktopApp('win-x64')}`, `/DOutDir=${RELEASE}`];
+  execFileSync(iscc(), ['/Q', ...args, join(ROOT, 'packaging', 'setup', 'setup.iss')], { stdio: 'inherit' });
+  rmSync(stage, { recursive: true, force: true });
+}
+
 async function main(argv: string[]) {
   const skipBuild = argv.includes('--skip-build');
   const asked = argv.filter((a) => !a.startsWith('--'));
@@ -129,16 +190,22 @@ async function main(argv: string[]) {
   mkdirSync(RELEASE, { recursive: true });
   for (const target of targets) {
     const list = entries(target, await nodeBinary(target), modules);
-    const name = `alweice-hub-${version}-${target}.${TARGETS[target].ext}`;
-    writeFileSync(join(RELEASE, name), TARGETS[target].ext === 'zip' ? zip(list) : tarGz(list));
-    console.log(`${name}: ${(statSync(join(RELEASE, name)).size / 1048576).toFixed(1)} MB`);
+    const name = packageName(version, target);
+    if (target === 'win-x64') windowsSetup(list, version);
+    else {
+      writeFileSync(join(RELEASE, name), tarGz(list));
+      if (target.startsWith('darwin') && process.platform !== 'darwin') console.log(`Skipped the ${target} desktop app: it can only be built on macOS`);
+      else desktopArchive(target, version);
+    }
+    for (const f of [name, desktopName(version, target)])
+      if (existsSync(join(RELEASE, f))) console.log(`${f}: ${(statSync(join(RELEASE, f)).size / 1048576).toFixed(1)} MB`);
   }
   writeFileSync(join(RELEASE, 'SHA256SUMS'), checksums(RELEASE, version));
 }
 
-/** sha256sum's format, for this version's package of each known target found in the folder; machines check their download against it */
+/** sha256sum's format, for this version's packages and desktop apps found in the folder; machines check their download against it */
 export function checksums(dir: string, version: string): string {
-  const names = new Set(Object.entries(TARGETS).map(([target, t]) => `alweice-hub-${version}-${target}.${t.ext}`));
+  const names = new Set((Object.keys(TARGETS) as Target[]).flatMap((t) => [packageName(version, t), desktopName(version, t)]));
   return readdirSync(dir)
     .filter((f) => names.has(f))
     .sort()

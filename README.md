@@ -36,14 +36,21 @@ The Hub has no login, so it refuses requests that don't look like its own: a Hos
 
 ## Install a package
 
-`npm run package` builds a self-contained package per platform in `release/` (it bundles Node.js, so the machine needs nothing else besides the agents):
+`npm run package` builds the packages for every platform in `release/` (each bundles Node.js, so the machine needs nothing else besides the agents), plus `SHA256SUMS`:
 
 ```bash
 npm run package                       # all targets
 node scripts/package.ts linux-x64     # win-x64, linux-x64, linux-arm64, darwin-x64, darwin-arm64
 ```
 
-On Linux and macOS, unpack it and run `./install.sh`. It installs into `~/.local/share/alweice-hub` without sudo, links `~/.local/bin/alweice-hub`, and registers a user service (systemd `--user` or launchd) so the Hub starts when you log in. On Windows, unpack it and run `bin\alweice-hub.cmd install`, which adds a login entry under `HKCU\...\Run`; it doesn't add itself to PATH, so run the commands below as `bin\alweice-hub.cmd`.
+| Target | Files |
+| :--- | :--- |
+| Windows | `alweice-hub-<version>-win-x64.exe`, an installer (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) to build, so Windows only) |
+| Linux, macOS | `alweice-hub-<version>-<target>.tar.gz` and the desktop app `alweice-hub-desktop-<version>-<target>.tar.gz` (the macOS desktop app can only be built on a Mac) |
+
+**Windows:** run the installer. It installs into `%LOCALAPPDATA%\Programs\AlweiceHub` without admin rights, adds a login entry under `HKCU\...\Run` and starts the Hub. Two options, both on by default: the desktop app, and adding `alweice-hub` to PATH. Run it again to update; uninstall it from Settings > Apps (your data stays). Silent install: `/VERYSILENT`, and `/MERGETASKS="!desktop"` for the Hub only.
+
+**Linux and macOS:** unpack it and run `./install.sh`. It installs into `~/.local/share/alweice-hub` without sudo, links `~/.local/bin/alweice-hub`, and registers a user service (systemd `--user` or launchd) so the Hub starts when you log in. For the desktop app, put the desktop archive next to the unpacked folder and run `./install.sh --with-ui`: on Linux it goes into the same folder with an applications-menu entry, on macOS into `~/Applications`. `uninstall.sh` in the install folder removes both.
 
 ```bash
 alweice-hub status     # running? starts at login?  (--json for scripts)
@@ -52,11 +59,11 @@ alweice-hub start | stop | restart
 alweice-hub uninstall  # stop and remove the login entry; your data stays in ~/.alweice-agent-hub
 ```
 
-On Linux the bundled Node.js needs `libatomic1`, and a user service stops when you log out unless lingering is on (`loginctl enable-linger`).
+On Linux the bundled Node.js needs `libatomic1`, and a user service stops when you log out unless lingering is on (`loginctl enable-linger`). The Linux desktop app runs with `--no-sandbox`: Chromium's sandbox helper would need root to set up, and the window only shows this machine's Hub.
 
 ## Desktop app
 
-An optional window with a tray icon around the same Hub. It starts the Hub if it isn't running and shows `http://127.0.0.1:7800`; closing the window keeps the Hub running, and the tray menu can quit the app alone or stop the Hub too. It looks for the Hub where the package installs it (`%LOCALAPPDATA%\Programs\AlweiceHub` on Windows, `~/.local/share/alweice-hub` elsewhere); `npm run desktop` uses this repo instead.
+An optional window with a tray icon around the same Hub. It starts the Hub if it isn't running and shows `http://127.0.0.1:7800`; closing the window keeps the Hub running, and the tray menu can quit the app alone or stop the Hub too. It looks for the Hub where the installer puts it (`%LOCALAPPDATA%\Programs\AlweiceHub` on Windows, `~/.local/share/alweice-hub` elsewhere); `npm run desktop` uses this repo instead.
 
 ```bash
 npm run build && npm run desktop   # needs dist/ for the UI

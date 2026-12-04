@@ -127,7 +127,7 @@ export function readProbe(os: MachineOs, r: SshResult): Probed {
 
 /** Where this version's packages are published; HUB_RELEASE_URL replaces the address for tests */
 export function release(target: Target, env = process.env.HUB_RELEASE_URL) {
-  const file = `alweice-hub-${VERSION}-${target}.${target === 'win-x64' ? 'zip' : 'tar.gz'}`;
+  const file = `alweice-hub-${VERSION}-${target}.${target === 'win-x64' ? 'exe' : 'tar.gz'}`;
   const base = env ? `${env.replace(/\/+$/, '')}/v${VERSION}` : `${REPO}/releases/download/v${VERSION}`;
   const page = env ? base : `${REPO}/releases/tag/v${VERSION}`;
   if (!SAFE.test(base) || !SAFE.test(file)) throw new Error(`Unusable release address ${base}`);

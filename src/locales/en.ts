@@ -215,7 +215,7 @@ export default {
     notInstalled: 'The Hub is not installed here yet.',
     cannotRun: "The Hub is installed but can't run. Reinstalling may help; the error is in its log.",
     outdated: 'Version {version} is installed; this Hub is {current}.',
-    manualWindows: "Windows machines can't be installed or updated from here yet. Install version {version} there by hand: download {file}, put the contents of its alweice-hub folder in %LOCALAPPDATA%\\Programs\\AlweiceHub, then run bin\\alweice-hub.cmd install there.",
+    manualWindows: "Windows machines can't be installed or updated from here yet. Install version {version} there by hand: download {file} and run it.",
     downloadPage: 'Open the download page',
     stopped: 'Version {version}, not running.',
     running: 'Version {version}, running.',
