@@ -50,3 +50,17 @@ npm run build
 npm run typecheck
 npm test
 ```
+
+## Releasing
+
+1. Set the same `version` in `core/package.json` and `desktop/package.json`, and merge that into `master`.
+2. On that commit of `master`, push a tag `v<version>`, for example `git tag v0.1.0 && git push origin v0.1.0`. Only `v<major>.<minor>.<patch>` is released; pre-release tags such as `v1.0.0-beta.1` fail.
+3. The Release workflow checks the tag (format, both versions, on `master`), runs the tests on Windows, macOS and Linux, builds and smoke-tests every installer, then publishes the core to npm as `@alweice0537/alweice-hub` and creates the GitHub Release `v<version>` with these files:
+   - `alweice-hub-<version>-win-x64.exe`
+   - `alweice-hub-<version>-mac-arm64.dmg`
+   - `alweice-hub-<version>-mac-x64.dmg`
+   - `alweice-hub-<version>-linux-x64.tar.gz`
+   - `alweice-hub-<version>-linux-arm64.tar.gz`
+   - `SHA256SUMS`
+
+If the workflow fails partway, open its run for the same tag and use **Re-run all jobs**. It skips npm if that version is already there with the same content (and fails if the content differs), uploads only the files the Release is missing, and regenerates `SHA256SUMS`.
