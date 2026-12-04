@@ -1,5 +1,6 @@
-import { join } from 'node:path';
 import type { CoreApi } from '../core-api.ts';
+
+export { fallbackLogFile, logLine } from './log.ts';
 
 /** The Windows login item starts the app with this; the core registers the same flag (core/src/launch.ts) */
 export const BACKGROUND_FLAG = '--background';
@@ -29,8 +30,6 @@ export async function startInBackground(
   return 1;
 }
 
-export const logLine = (text: string, now: Date = new Date()): string => `${now.toISOString()} ${text}\n`;
-
 /** Set for everything a --background run starts; the core passes it on when it runs the login item */
 export const BACKGROUND_ENV = 'ALWEICE_HUB_BACKGROUND';
 
@@ -41,6 +40,3 @@ export const BACKGROUND_ENV = 'ALWEICE_HUB_BACKGROUND';
 export const reentered = (env: NodeJS.ProcessEnv): string | null =>
   env[BACKGROUND_ENV] ? `${BACKGROUND_FLAG}: started by another ${BACKGROUND_FLAG} run; not starting the login item again` : null;
 
-/** The core's log when the core itself can't be loaded (core/src/config.ts) */
-export const fallbackLogFile = (env: NodeJS.ProcessEnv, home: string): string =>
-  join(env.HUB_DATA_DIR || join(home, '.alweice-hub'), 'logs', 'hub.log');

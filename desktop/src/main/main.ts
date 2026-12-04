@@ -1,4 +1,5 @@
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain } from 'electron';
@@ -7,12 +8,20 @@ import type { HubState } from '../hub-state.ts';
 import { addToPath } from '../shell-profile.ts';
 import { VERSION } from '../version.ts';
 import { BACKGROUND_ENV, BACKGROUND_FLAG, fallbackLogFile, logLine, reentered, startInBackground } from './background.ts';
+import { coreEnv, testHooks } from './core-policy.ts';
+import { coreProcess, type CoreProcess } from './core-process.ts';
 import { fakeState } from './fake.ts';
+import { appendLog } from './log.ts';
 import { appBundlePath, inApplications, launcherPath, portArg } from './location.ts';
 import { hubState, loadingState } from './state.ts';
+import { testUserData } from './user-data.ts';
 import { restrictContents, webPreferences } from './window.ts';
 
 const POLL_MS = 5000;
+
+// Before anything uses the profile: the single-instance lock and the session are keyed on this folder
+const userData = testUserData(process.env, homedir());
+if (userData) app.setPath('userData', userData);
 
 let port = 7800;
 let portError: string | null = null;
@@ -24,6 +33,7 @@ try {
 let win: BrowserWindow | null = null;
 let current: HubState = loadingState(port, VERSION);
 let core: CoreApi | null = null;
+let child: CoreProcess | null = null;
 let ensureResult: EnsureResult | null = null;
 let wrongLocation = false;
 let notInstalled = false;
@@ -32,17 +42,53 @@ let pollAgain = false;
 
 const report = (e: unknown) => console.error(e instanceof Error ? (e.stack ?? e.message) : String(e));
 
+function coreDir(): string {
+  return app.isPackaged ? join(process.resourcesPath, 'core', 'dist') : join(app.getAppPath(), '..', 'core', 'dist');
+}
+
 function send(state: HubState) {
   current = state;
   if (win && !win.isDestroyed()) win.webContents.send('hub:state', state);
 }
 
 async function loadCore(): Promise<CoreApi> {
-  const dir = app.isPackaged ? join(process.resourcesPath, 'core', 'dist') : join(app.getAppPath(), '..', 'core', 'dist');
-  const [status, ensure, config] = await Promise.all(
-    ['status.js', 'ensure.js', 'config.js'].map((f) => import(pathToFileURL(join(dir, f)).href)),
+  const dir = coreDir();
+  const [status, ensure, config, probe, stop, desktopFile, loginItem, npmCopy] = await Promise.all(
+    ['status.js', 'ensure.js', 'config.js', 'probe.js', 'stop.js', 'desktop-file.js', 'service/desktop-login-item.js', 'npm-copy.js'].map(
+      (f) => import(pathToFileURL(join(dir, f)).href),
+    ),
   );
-  return { getStatus: status.getStatus, ensure: ensure.ensure, logFile: config.logFile };
+  return {
+    getStatus: status.getStatus,
+    ensure: ensure.ensure,
+    logFile: config.logFile,
+    stopHeader: config.STOP_HEADER,
+    probe: (p: number) => probe.probe(p),
+    stopCore: (p: number) => stop.stopCore(p),
+    readDesktopFile: desktopFile.readDesktopFile,
+    writeDesktopFile: desktopFile.writeDesktopFile,
+    desktopLoginItem: {
+      read: () => loginItem.desktopLoginItem.read(),
+      register: (a: string, p?: number) => loginItem.desktopLoginItem.register(a, p),
+    },
+    npmCopyPresent: (o: { pathDirs: string[]; exclude: string[] }) => npmCopy.npmCopyPresent(o),
+    loginShellPath: npmCopy.loginShellPath,
+  };
+}
+
+function startCore(c: CoreApi) {
+  const hooks = testHooks(app.isPackaged, process.env);
+  child = coreProcess({
+    entry: hooks.coreEntry ?? join(coreDir(), 'desktop-core.js'),
+    env: (p) => coreEnv(process.env, p, hooks.noParentPid ? null : process.pid),
+    choosePort: async () => port,
+    probe: c.probe,
+    stopHeader: c.stopHeader,
+    log: (text) => appendLog(c.logFile(), text),
+    onAnswered: () => void poll(),
+    onChange: () => {},
+  });
+  child.start();
 }
 
 async function poll() {
@@ -68,8 +114,8 @@ async function poll() {
   }
 }
 
-/** Registers and starts the bundled core unless something already is (packaged app only) */
-async function setUp(c: CoreApi) {
+/** Checks where the app is installed and puts the command on PATH (packaged app only) */
+async function setUp() {
   const launcher = launcherPath(process.platform, process.execPath, process.resourcesPath);
   if (!existsSync(launcher)) {
     notInstalled = true;
@@ -80,11 +126,6 @@ async function setUp(c: CoreApi) {
   if (process.platform === 'darwin' && !inApplications(appBundlePath(app.getPath('exe')), app.getPath('home'))) {
     wrongLocation = true;
     return;
-  }
-  try {
-    ensureResult = await c.ensure({ port, mode: 'install-if-none' });
-  } catch (e) {
-    report(e);
   }
   if (process.platform === 'darwin') {
     try {
@@ -123,7 +164,8 @@ async function start() {
   ipcMain.on('hub:refresh', () => (ready ? void poll() : send(current)));
   try {
     core = await loadCore();
-    if (app.isPackaged) await setUp(core);
+    if (app.isPackaged) await setUp();
+    startCore(core);
   } catch (e) {
     report(e);
   }
