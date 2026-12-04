@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { serviceManager } from './index.ts';
-import { label, parsePlist, plist } from './launchd.ts';
-import { parseUnit, unitFile, unitName } from './systemd.ts';
+import { label, parsePlist, plist, plistPort } from './launchd.ts';
+import { parseUnit, unitFile, unitName, unitPort } from './systemd.ts';
 import type { Launch } from './types.ts';
-import { parseRunValue, regData, runValue, valueName } from './windows.ts';
+import { parseRunValue, regExportValue, runValue, runValuePort, valueName } from './windows.ts';
 
 const unix: Launch = {
   argv: ['/home/a b/.nvm/versions/node/v24.0.0/bin/node', '/home/a b/lib/node_modules/@alweice0537/alweice-hub/bin/alweice-hub.js'],
@@ -60,11 +60,23 @@ describe('Windows Run value', () => {
     expect(parseRunValue(runValue({ ...win, argv: ['C:\\Hub\\Alweice Hub.cmd'] }, 7800))).toEqual(['C:\\Hub\\Alweice Hub.cmd']);
   });
 
-  it('reads the data out of reg query output', () => {
-    const data = '"C:\\Windows\\System32\\conhost.exe" "--headless" "C:\\a b\\node.exe" "start"';
-    const out = `\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    alweice-hub-test    REG_SZ    ${data}\r\n\r\n`;
-    expect(regData(out, 'alweice-hub-test')).toBe(data);
-    expect(regData(out, 'AlweiceHub')).toBeNull();
+  it('reads the port back, 7800 when there is no --port', () => {
+    expect(runValuePort(runValue(win, 7801))).toBe(7801);
+    expect(runValuePort(runValue(win, 7800))).toBe(7800);
+  });
+
+  it('reads a value out of a reg export, unescaping it', () => {
+    const text = [
+      'Windows Registry Editor Version 5.00',
+      '',
+      '[HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run]',
+      '"OneDrive"="\\"C:\\\\Program Files\\\\OneDrive.exe\\" /background"',
+      '"alweice-hub-test"="\\"C:\\\\WINDOWS\\\\System32\\\\conhost.exe\\" \\"--headless\\" \\"C:\\\\Users\\\\王小明\\\\node.exe\\" \\"start\\""',
+      '"Expanding"=hex(2):25,00,00,00',
+      '',
+    ].join('\r\n');
+    expect(regExportValue(text, 'alweice-hub-test')).toBe('"C:\\WINDOWS\\System32\\conhost.exe" "--headless" "C:\\Users\\王小明\\node.exe" "start"');
+    expect(regExportValue(text, 'AlweiceHub')).toBeNull();
   });
 });
 
@@ -98,10 +110,18 @@ describe('systemd unit', () => {
     expect(text).not.toContain('HUB_DATA_DIR');
   });
 
-  it('parses back to the argv', () => {
+  it('escapes $ in ExecStart and % in the log path', () => {
+    const text = unitFile({ ...unix, argv: ['/opt/$HOME/node'] }, 7800, '/home/100%h/hub.log');
+    expect(text).toContain('ExecStart="/opt/$$HOME/node" "run"\n');
+    expect(text).toContain('StandardOutput=append:/home/100%%h/hub.log\n');
+  });
+
+  it('parses back to the argv and port', () => {
     expect(parseUnit(unitFile(unix, 7801, '/l'))).toEqual(unix.argv);
     expect(parseUnit(unitFile(unix, 7800, '/l'))).toEqual(unix.argv);
-    const odd = { ...unix, argv: ['/a "q"/50%/b\\c'] };
+    expect(unitPort(unitFile(unix, 7801, '/l'))).toBe(7801);
+    expect(unitPort(unitFile(unix, 7800, '/l'))).toBe(7800);
+    const odd = { ...unix, argv: ['/a "q"/50%/$x/b\\c'] };
     expect(parseUnit(unitFile(odd, 7800, '/l'))).toEqual(odd.argv);
   });
 });
@@ -146,9 +166,11 @@ describe('launchd plist', () => {
 `);
   });
 
-  it('parses back to the argv', () => {
+  it('parses back to the argv and port', () => {
     expect(parsePlist(plist(unix, 7801, '/l'))).toEqual(unix.argv);
     expect(parsePlist(plist(unix, 7800, '/l'))).toEqual(unix.argv);
+    expect(plistPort(plist(unix, 7801, '/l'))).toBe(7801);
+    expect(plistPort(plist(unix, 7800, '/l'))).toBe(7800);
     const odd = { ...unix, argv: ['/a<b>&c/node'] };
     expect(parsePlist(plist(odd, 7800, '/l'))).toEqual(odd.argv);
   });

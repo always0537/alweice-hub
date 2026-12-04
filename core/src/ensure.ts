@@ -86,7 +86,9 @@ export async function ensure({ port, mode }: { port: number; mode: Mode }): Prom
   });
   const done = (message: string): EnsureResult => ({ ok: true, action, message: [...lines, message].join('\n') });
 
-  let ownedBySelf = registered === 'self';
+  const regPort = available ? await manager.registeredPort() : null;
+  // The manager starts the login item on its own port, which may not be this one
+  let managedHere = registered === 'self' && regPort === port;
   let autostartError: string | null = null;
 
   async function register() {
@@ -95,18 +97,20 @@ export async function ensure({ port, mode }: { port: number; mode: Mode }): Prom
       return;
     }
     try {
+      // The service keeps one definition; a core it runs on the old port would keep it busy
+      if (regPort !== null && regPort !== port) await manager.stop()?.catch(() => {});
       await manager.install(launch, port);
-      ownedBySelf = true;
+      managedHere = true;
       lines.push(`Starts at login (${manager.name}).`);
     } catch (e) {
       autostartError = `Could not register the core to start at login: ${(e as Error).message}`;
-      ownedBySelf = false;
+      managedHere = false;
     }
   }
 
   async function startSelf(): Promise<string | null> {
     try {
-      const byManager = available && ownedBySelf ? manager.start() : null;
+      const byManager = available && managedHere ? manager.start() : null;
       if (byManager) await byManager;
       else spawnSelf(port);
     } catch (e) {
@@ -116,6 +120,7 @@ export async function ensure({ port, mode }: { port: number; mode: Mode }): Prom
   }
 
   async function startRegistered(): Promise<string | null> {
+    if (regPort !== port) return `The login item starts the core on port ${regPort}, not ${port}.`;
     let release = () => {};
     try {
       const byManager = manager.start();

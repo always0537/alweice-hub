@@ -11,6 +11,8 @@ export interface ServiceManager {
   available(): Promise<boolean>;
   /** The argv the login item starts (without the trailing command and --port), or null when there is none */
   registered(): Promise<string[] | null>;
+  /** The port the login item starts the core on, or null when there is none */
+  registeredPort(): Promise<number | null>;
   /** Registers only; does not start anything */
   install(launch: Launch, port: number): Promise<void>;
   uninstall(): Promise<void>;
@@ -28,6 +30,11 @@ export function stripTail(args: string[], command: string): string[] {
   if (out.length >= 2 && out[out.length - 2] === '--port') out.splice(-2);
   if (out[out.length - 1] === command) out.pop();
   return out;
+}
+
+/** The port of a trailing `--port n`, or defaultPort */
+export function tailPort(args: string[], defaultPort: number): number {
+  return args.length >= 2 && args[args.length - 2] === '--port' ? Number(args[args.length - 1]) : defaultPort;
 }
 
 export function run(cmd: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {

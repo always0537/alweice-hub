@@ -53,7 +53,9 @@ async function runServer(port: number): Promise<number> {
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
     console.error(code === 'EADDRINUSE' ? `Port ${port} is used by another program.` : (e as Error).message);
-    return 1;
+    // Exit 0: systemd (Restart=on-failure) and launchd (KeepAlive.SuccessfulExit=false) would otherwise
+    // retry every few seconds for the whole session, and retrying can't free the port
+    return 0;
   }
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.once(signal, () => void server.close().then(() => process.exit(0)));

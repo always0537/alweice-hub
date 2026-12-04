@@ -2,7 +2,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DEFAULT_PORT, logFile, serviceName } from '../config.ts';
-import { portArgs, run, runOk, stripTail, type Launch, type ServiceManager } from './types.ts';
+import { portArgs, run, runOk, stripTail, tailPort, type Launch, type ServiceManager } from './types.ts';
 
 export const label = (): string => {
   const name = serviceName();
@@ -50,25 +50,54 @@ ${env}
 `;
 }
 
-/** The ProgramArguments, without the trailing `run [--port n]` */
-export function parsePlist(text: string): string[] | null {
+function programArguments(text: string): string[] | null {
   const array = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(text);
   if (!array) return null;
   const args = [...array[1]!.matchAll(/<string>([\s\S]*?)<\/string>/g)].map((m) => unxml(m[1]!));
-  return stripTail(args, 'run');
+  return args;
+}
+
+/** The ProgramArguments, without the trailing `run [--port n]` */
+export function parsePlist(text: string): string[] | null {
+  const args = programArguments(text);
+  return args && stripTail(args, 'run');
+}
+
+export function plistPort(text: string): number | null {
+  const args = programArguments(text);
+  return args && tailPort(args, DEFAULT_PORT);
+}
+
+async function readPlist(): Promise<string | null> {
+  try {
+    return await readFile(plistPath(), 'utf8');
+  } catch {
+    return null;
+  }
 }
 
 const loaded = async () => (await run('launchctl', ['print', target()])).code === 0;
+
+// bootstrap can fail for a moment right after bootout while launchd tears the old job down
+async function bootstrap() {
+  for (let attempt = 1; ; attempt++) {
+    const r = await run('launchctl', ['bootstrap', domain(), plistPath()]);
+    if (r.code === 0) return;
+    if (attempt === 5) throw new Error(`launchctl bootstrap failed: ${(r.stderr || r.stdout).trim()}`);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+}
 
 export const launchd: ServiceManager = {
   name: 'launchd',
   available: async () => true,
   async registered() {
-    try {
-      return parsePlist(await readFile(plistPath(), 'utf8'));
-    } catch {
-      return null;
-    }
+    const text = await readPlist();
+    return text === null ? null : parsePlist(text);
+  },
+  async registeredPort() {
+    const text = await readPlist();
+    return text === null ? null : plistPort(text);
   },
   // Only writes the plist: bootstrap would start it at once (RunAtLoad); launchd loads it at the next login
   async install(l, port) {
@@ -80,8 +109,11 @@ export const launchd: ServiceManager = {
     await run('launchctl', ['bootout', target()]);
     await rm(plistPath(), { force: true });
   },
+  // Only called while the core isn't running. A loaded job keeps the definition launchd read when it was
+  // bootstrapped, so it is booted out first to pick up a plist that install rewrote.
   start: async () => {
-    if (!(await loaded())) await runOk('launchctl', ['bootstrap', domain(), plistPath()]);
+    if (await loaded()) await run('launchctl', ['bootout', target()]);
+    await bootstrap();
     await runOk('launchctl', ['kickstart', target()]);
   },
   // KeepAlive restarts it only after a failed exit; the core exits 0 on SIGTERM

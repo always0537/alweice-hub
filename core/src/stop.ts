@@ -23,10 +23,13 @@ function askToStop(port: number): Promise<void> {
 
 /** Stops the core on this port: through the service manager when it can, otherwise over HTTP */
 export async function stopCore(port: number): Promise<{ ok: boolean; message: string }> {
-  if ((await probe(port)).state !== 'running') return { ok: true, message: 'Not running.' };
+  const now = (await probe(port)).state;
+  if (now === 'stopped') return { ok: true, message: 'Not running.' };
+  if (now === 'foreign') return { ok: true, message: `Not running. Port ${port} is used by another program.` };
   const manager = serviceManager();
   let stopped = false;
-  if (await manager.available()) {
+  // The manager would stop the login item's core, which runs on the port it was registered with
+  if ((await manager.available()) && (await manager.registeredPort()) === port) {
     const byManager = manager.stop();
     if (byManager) {
       try {
