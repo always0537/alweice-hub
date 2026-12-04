@@ -1,6 +1,6 @@
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 export const PACKAGE = '@alweice0537/alweice-hub';
@@ -48,6 +48,28 @@ export function sha256sums(files: { name: string; path: string }[]): string {
     .join('');
 }
 
+export type Run = { status: number | null; stdout: string; stderr: string };
+
+/** From `git merge-base --is-ancestor <tag> origin/master` */
+export function ancestorError(tag: string, git: Run): string | null {
+  if (git.status === 0) return null;
+  if (git.status === 1) return `Tag ${tag} points at a commit that is not on origin/master`;
+  return `Could not check whether tag ${tag} is on origin/master:\n${git.stderr}`;
+}
+
+/** From `npm view <package>@<version> dist.shasum` */
+export function remoteShasumFrom(npm: Run): { shasum: string | null } | { error: string } {
+  if (npm.status === 0) return { shasum: npm.stdout.trim() || null };
+  // npm 11 exits 1 with E404 when the package or the version does not exist
+  if (npm.stderr.includes('E404')) return { shasum: null };
+  return { error: `npm view failed:\n${npm.stderr}` };
+}
+
+function run(file: string, args: string[]): Run {
+  const r = spawnSync(file, args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  return { status: r.status, stdout: r.stdout ?? '', stderr: (r.stderr ?? '') + (r.error ? String(r.error) : '') };
+}
+
 function packageVersion(dir: string): string {
   return JSON.parse(readFileSync(join(ROOT, dir, 'package.json'), 'utf8')).version;
 }
@@ -69,11 +91,8 @@ function verify(args: string[]): void {
   const errors = checkVersions(parsed.version, packageVersion('core'), packageVersion('desktop'));
   if (errors.length > 0) fail(errors.join('\n'));
   if (!args.includes('--skip-ancestor')) {
-    try {
-      execFileSync('git', ['merge-base', '--is-ancestor', `${tag}^{commit}`, 'origin/master'], { cwd: ROOT });
-    } catch {
-      fail(`Tag ${tag} points at a commit that is not on origin/master`);
-    }
+    const error = ancestorError(tag, run('git', ['merge-base', '--is-ancestor', `${tag}^{commit}`, 'origin/master']));
+    if (error) fail(error);
   }
   console.log(`${tag} is ready to release`);
 }
@@ -85,19 +104,10 @@ function npmCommand(): string[] {
 }
 
 function remoteShasum(version: string): string | null {
-  try {
-    const [file, ...pre] = npmCommand();
-    const out = execFileSync(file!, [...pre, 'view', `${PACKAGE}@${version}`, 'dist.shasum'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    return out.trim() || null;
-  } catch (e) {
-    const stderr = String((e as { stderr?: unknown }).stderr ?? '');
-    // npm 11 exits 1 with E404 when the package or the version does not exist
-    if (stderr.includes('E404')) return null;
-    fail(`npm view ${PACKAGE}@${version} failed:\n${stderr}`);
-  }
+  const [file, ...pre] = npmCommand();
+  const result = remoteShasumFrom(run(file!, [...pre, 'view', `${PACKAGE}@${version}`, 'dist.shasum']));
+  if ('error' in result) fail(result.error);
+  return result.shasum;
 }
 
 function npmDecisionCommand(args: string[]): void {
@@ -160,7 +170,8 @@ const COMMANDS: Record<string, (args: string[]) => void> = {
   sums,
 };
 
-if (process.argv[1] === import.meta.filename) {
+// argv[1] keeps a symlinked path while import.meta.filename resolves it
+if (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename) {
   const [command, ...rest] = process.argv.slice(2);
   const run = command ? COMMANDS[command] : undefined;
   if (!run) fail(`Usage: release-check.ts <${Object.keys(COMMANDS).join('|')}> ...`);

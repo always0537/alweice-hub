@@ -3,11 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  ancestorError,
   checkVersions,
   expectedAssets,
   missingAssets,
   npmDecision,
   parseTag,
+  remoteShasumFrom,
   sha256sums,
   writeSums,
 } from './release-check.ts';
@@ -41,6 +43,44 @@ describe('checkVersions', () => {
     const errors = checkVersions('1.2.3', '1.2.3', '0.9.0');
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain('desktop/package.json has version 0.9.0');
+  });
+});
+
+describe('ancestorError', () => {
+  it('passes a tag on origin/master', () => {
+    expect(ancestorError('v1.2.3', { status: 0, stdout: '', stderr: '' })).toBeNull();
+  });
+
+  it('names a tag off origin/master', () => {
+    expect(ancestorError('v1.2.3', { status: 1, stdout: '', stderr: '' })).toBe(
+      'Tag v1.2.3 points at a commit that is not on origin/master',
+    );
+  });
+
+  it('reports a git error instead of calling it off master', () => {
+    const error = ancestorError('v1.2.3', { status: 128, stdout: '', stderr: 'fatal: Not a valid object name' });
+    expect(error).toContain('Could not check');
+    expect(error).toContain('fatal: Not a valid object name');
+  });
+});
+
+describe('remoteShasumFrom', () => {
+  it('reads the shasum npm prints', () => {
+    expect(remoteShasumFrom({ status: 0, stdout: 'abc123\n', stderr: '' })).toEqual({ shasum: 'abc123' });
+  });
+
+  it('treats empty output as no such version', () => {
+    expect(remoteShasumFrom({ status: 0, stdout: '\n', stderr: '' })).toEqual({ shasum: null });
+  });
+
+  it('treats E404 as no such version', () => {
+    const stderr = 'npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/@alweice0537%2falweice-hub';
+    expect(remoteShasumFrom({ status: 1, stdout: '', stderr })).toEqual({ shasum: null });
+  });
+
+  it('fails on other errors', () => {
+    const result = remoteShasumFrom({ status: 1, stdout: '', stderr: 'npm error code ECONNRESET' });
+    expect(result).toHaveProperty('error', expect.stringContaining('ECONNRESET'));
   });
 });
 
