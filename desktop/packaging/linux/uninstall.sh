@@ -25,10 +25,12 @@ if [ ! -x "$hub" ]; then
 fi
 
 status=$("$hub" status --json $portargs 2>/dev/null || true)
+# The core reports its executable with symlinks resolved
+real=$(cd "$dest" && pwd -P)
 if printf '%s' "$status" | grep -qF "\"launcher\":[\"$hub\"]"; then
   "$hub" uninstall $portargs
 elif printf '%s' "$status" | grep -qF '"state":"running"' &&
-  printf '%s' "$status" | grep -qF "\"runningExecPath\":\"$dest/alweice-hub-desktop\""; then
+  printf '%s' "$status" | grep -qF "\"runningExecPath\":\"$real/alweice-hub-desktop\""; then
   # Started from this folder without a login item; it would keep running from deleted files
   "$hub" stop $portargs
 fi

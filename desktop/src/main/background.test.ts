@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { BACKGROUND_FLAG as CORE_FLAG } from '../../../core/src/launch.ts';
 import type { EnsureResult } from '../core-api.ts';
-import { BACKGROUND_FLAG, logLine, startInBackground } from './background.ts';
+import { join } from 'node:path';
+import { BACKGROUND_ENV, BACKGROUND_FLAG, fallbackLogFile, logLine, reentered, startInBackground } from './background.ts';
 
 const core = (result: EnsureResult | Error) => ({
   calls: [] as unknown[],
@@ -43,5 +44,19 @@ describe('startInBackground', () => {
 
   it('formats a log line', () => {
     expect(logLine('x', new Date('2026-12-04T00:00:00Z'))).toBe('2026-12-04T00:00:00.000Z x\n');
+  });
+});
+
+describe('reentered', () => {
+  it('refuses a run started by another --background run', () => {
+    expect(reentered({})).toBeNull();
+    expect(reentered({ [BACKGROUND_ENV]: '1' })).toContain('not starting the login item again');
+  });
+});
+
+describe('fallbackLogFile', () => {
+  it('follows the core: HUB_DATA_DIR, else ~/.alweice-hub', () => {
+    expect(fallbackLogFile({ HUB_DATA_DIR: join('/tmp', 'd') }, '/home/me')).toBe(join('/tmp', 'd', 'logs', 'hub.log'));
+    expect(fallbackLogFile({}, join('/home', 'me'))).toBe(join('/home', 'me', '.alweice-hub', 'logs', 'hub.log'));
   });
 });

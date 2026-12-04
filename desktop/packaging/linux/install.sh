@@ -53,10 +53,11 @@ trap 'restore' EXIT
 trap 'exit 1' INT TERM HUP
 if [ -x "$hub" ]; then
   status=$("$hub" status --json $portargs 2>/dev/null || true)
+  real=$(cd "$dest" && pwd -P)
   # A core this copy registered, or one started from this folder without a login item
   if printf '%s' "$status" | grep -qF '"state":"running"' &&
     { printf '%s' "$status" | grep -qF "\"launcher\":[\"$hub\"]" ||
-      printf '%s' "$status" | grep -qF "\"runningExecPath\":\"$dest/alweice-hub-desktop\""; }; then
+      printf '%s' "$status" | grep -qF "\"runningExecPath\":\"$real/alweice-hub-desktop\""; }; then
     if ! "$hub" stop $portargs; then
       echo "The running core did not stop, so nothing was changed. Run alweice-hub stop, then run install.sh again." >&2
       exit 1

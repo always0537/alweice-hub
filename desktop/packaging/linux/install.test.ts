@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -128,7 +128,7 @@ describe.skipIf(process.platform === 'win32')('install.sh and uninstall.sh', () 
 
   it('stops a core started from this folder without a login item before upgrading', () => {
     expect(run(join(pkg, 'install.sh')).code).toBe(0);
-    writeFileSync(join(home, 'status.json'), JSON.stringify({ state: 'running', launcher: null, runningExecPath: `${dest}/alweice-hub-desktop` }));
+    writeFileSync(join(home, 'status.json'), JSON.stringify({ state: 'running', launcher: null, runningExecPath: `${realpathSync(dest)}/alweice-hub-desktop` }));
     rmSync(join(home, 'calls.log'));
     expect(run(join(pkg, 'install.sh')).code).toBe(0);
     expect(calls().map((c) => c.split(' ')[1])).toEqual(['status', 'stop', 'status', 'install']);
@@ -150,7 +150,7 @@ describe.skipIf(process.platform === 'win32')('install.sh and uninstall.sh', () 
     expect(calls().map((c) => c.split(' ')[1])).toEqual(['status']);
 
     expect(run(join(pkg, 'install.sh')).code).toBe(0);
-    writeFileSync(join(home, 'status.json'), JSON.stringify({ state: 'running', launcher: null, runningExecPath: `${dest}/alweice-hub-desktop` }));
+    writeFileSync(join(home, 'status.json'), JSON.stringify({ state: 'running', launcher: null, runningExecPath: `${realpathSync(dest)}/alweice-hub-desktop` }));
     rmSync(join(home, 'calls.log'));
     expect(run(join(dest, 'uninstall.sh'), '--port', '7801').code).toBe(0);
     expect(calls().map((c) => c.split(' ').slice(1).join(' '))).toEqual(['status --json --port 7801', 'stop --port 7801']);

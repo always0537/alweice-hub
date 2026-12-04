@@ -6,7 +6,7 @@ import type { CoreApi, EnsureResult, StatusJson } from '../core-api.ts';
 import type { HubState } from '../hub-state.ts';
 import { addToPath } from '../shell-profile.ts';
 import { VERSION } from '../version.ts';
-import { BACKGROUND_FLAG, logLine, startInBackground } from './background.ts';
+import { BACKGROUND_ENV, BACKGROUND_FLAG, fallbackLogFile, logLine, reentered, startInBackground } from './background.ts';
 import { fakeState } from './fake.ts';
 import { appBundlePath, inApplications, launcherPath, portArg } from './location.ts';
 import { hubState, loadingState } from './state.ts';
@@ -134,23 +134,31 @@ async function start() {
 
 /** The Windows login item: start the core, then exit without having shown anything */
 async function runInBackground() {
+  let logFile = fallbackLogFile(process.env, app.getPath('home'));
+  const log = (line: string) => {
+    mkdirSync(dirname(logFile), { recursive: true });
+    appendFileSync(logFile, logLine(line));
+  };
   let code = 1;
   try {
-    const c = await loadCore();
-    const log = (line: string) => {
-      mkdirSync(dirname(c.logFile()), { recursive: true });
-      appendFileSync(c.logFile(), logLine(line));
-    };
-    if (portError) {
-      log(`${BACKGROUND_FLAG}: ${portError}`);
+    const refused = reentered(process.env) ?? (portError ? `${BACKGROUND_FLAG}: ${portError}` : null);
+    if (refused) {
+      log(refused);
     } else {
+      process.env[BACKGROUND_ENV] = '1';
+      const c = await loadCore();
+      logFile = c.logFile();
       const launcher = launcherPath(process.platform, process.execPath, process.resourcesPath);
       const installed = app.isPackaged && existsSync(launcher);
       if (installed) process.env.ALWEICE_HUB_LAUNCHER = launcher;
       code = await startInBackground(c, port, installed, log);
     }
   } catch (e) {
-    report(e);
+    try {
+      log(`${BACKGROUND_FLAG}: ${e instanceof Error ? e.message : String(e)}`);
+    } catch {
+      report(e);
+    }
   }
   app.exit(code);
 }
