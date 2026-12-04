@@ -12,6 +12,8 @@ extraResources:
     to: core
   - from: resources/tray
     to: tray
+  - from: resources/icon.png
+    to: icon.png
 electronLanguages:
   - en-US
 win:
@@ -23,6 +25,7 @@ win:
 mac:
   target: dmg
   identity: '-'
+  icon: resources/icon.png
   # Only in the menu bar; main.ts shows the Dock icon while the window is open
   extendInfo:
     LSUIElement: true

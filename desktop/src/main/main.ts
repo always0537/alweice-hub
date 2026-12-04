@@ -16,7 +16,7 @@ import { appendLog, fallbackLogFile } from './log.ts';
 import { choosePort, freePort } from './port.ts';
 import { loginSetup, precheck } from './precheck.ts';
 import { quitter } from './quit.ts';
-import { createTray } from './tray.ts';
+import { asset, createTray } from './tray.ts';
 import { hubState, loadingState } from './state.ts';
 import { dataDirOf, testUserData } from './user-data.ts';
 import { restrictContents, webPreferences } from './window.ts';
@@ -157,6 +157,8 @@ function showWindow() {
     height: 400,
     title: 'Alweice Hub',
     autoHideMenuBar: true,
+    // macOS shows the app's own icon
+    ...(process.platform === 'darwin' ? {} : { icon: asset('icon.png') }),
     webPreferences: webPreferences(join(import.meta.dirname, '..', 'preload', 'preload.cjs')),
   });
   restrictContents(win.webContents);
