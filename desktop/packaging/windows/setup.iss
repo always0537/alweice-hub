@@ -1,0 +1,188 @@
+; Windows installer for the Alweice Hub desktop app, built by desktop/scripts/dist.ts:
+; ISCC /DVersion=<version> /DOutDir=<release folder> setup.iss
+; Silent: /VERYSILENT /SUPPRESSMSGBOXES. /PORT=<n> is for tests only; Setup keeps it in {app}\port.txt.
+
+#define AppName "Alweice Hub"
+#define AppExe "Alweice Hub.exe"
+
+[Setup]
+AppId={{A9D37C93-8DD2-477D-BF52-74128BD0689D}
+AppName={#AppName}
+AppVersion={#Version}
+AppPublisher=Alweice
+AppPublisherURL=https://github.com/always0537/alweice-hub
+DefaultDirName={localappdata}\Programs\AlweiceHub
+DisableDirPage=yes
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir={#OutDir}
+OutputBaseFilename=alweice-hub-{#Version}-win-x64
+SetupIconFile=..\..\resources\icon.ico
+UninstallDisplayIcon={app}\{#AppExe}
+UninstallDisplayName={#AppName}
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+ChangesEnvironment=yes
+; Electron's windowless child processes keep files open; without force Setup ends with code 5
+CloseApplications=force
+RestartApplications=no
+UsedUserAreasWarning=no
+ShowLanguageDialog=no
+
+[Languages]
+Name: "en"; MessagesFile: "compiler:Default.isl"
+
+[CustomMessages]
+LaunchApp=Launch Alweice Hub
+StopFailed=The running core did not stop, so nothing was changed. Run alweice-hub stop, then run Setup again.
+StartFailed=Alweice Hub was installed, but the core did not start. See the log: %1
+
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\resources"
+Type: filesandordirs; Name: "{app}\bin"
+
+[Files]
+Source: "..\..\release\win-unpacked\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[UninstallDelete]
+Type: files; Name: "{app}\port.txt"
+
+[Icons]
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
+
+[Run]
+Filename: "{app}\{#AppExe}"; Parameters: "{code:PortArgs}"; Description: "{cm:LaunchApp}"; Flags: postinstall nowait skipifsilent
+
+[Code]
+const
+  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+
+var
+  StoppedCore, Installed: Boolean;
+
+function Launcher(): String;
+begin
+  Result := ExpandConstant('{app}\bin\alweice-hub.cmd');
+end;
+
+{ /PORT, else the port an earlier Setup was given, else 7800 }
+function Port(): String;
+var
+  Saved: AnsiString;
+begin
+  Result := ExpandConstant('{param:PORT|}');
+  if (Result = '') and LoadStringFromFile(ExpandConstant('{app}\port.txt'), Saved) then
+    Result := Trim(String(Saved));
+  if Result = '' then Result := '7800';
+end;
+
+function PortArgs(Param: String): String;
+begin
+  if Port() = '7800' then Result := '' else Result := '--port ' + Port();
+end;
+
+function ValueName(): String;
+begin
+  Result := GetEnv('HUB_SERVICE_NAME');
+  if Result = '' then Result := 'AlweiceHub';
+end;
+
+function LogPath(): String;
+begin
+  if GetEnv('HUB_DATA_DIR') <> '' then
+    Result := GetEnv('HUB_DATA_DIR') + '\logs\hub.log'
+  else
+    Result := ExpandConstant('{%USERPROFILE}') + '\.alweice-hub\logs\hub.log';
+end;
+
+{ The login item starts this installation's launcher }
+function RunValueIsOurs(): Boolean;
+var
+  Value: String;
+begin
+  Result := RegQueryStringValue(HKCU, RunKey, ValueName(), Value)
+    and (Pos(Lowercase(Launcher()), Lowercase(Value)) > 0);
+end;
+
+function Hub(Args: String): Integer;
+begin
+  Result := -1;
+  if not FileExists(Launcher()) then Exit;
+  if not Exec(ExpandConstant('{cmd}'), '/d /c ""' + Launcher() + '" ' + Args + ' --port ' + Port() + '"', '', SW_HIDE, ewWaitUntilTerminated, Result) then
+    Result := -1;
+end;
+
+function CoreRunning(): Boolean;
+var
+  StatusFile: String;
+  Status: AnsiString;
+  Code: Integer;
+begin
+  Result := False;
+  if not FileExists(Launcher()) then Exit;
+  StatusFile := ExpandConstant('{tmp}\status.json');
+  DeleteFile(StatusFile);
+  if Exec(ExpandConstant('{cmd}'), '/d /c ""' + Launcher() + '" status --json --port ' + Port() + ' > "' + StatusFile + '""', '', SW_HIDE, ewWaitUntilTerminated, Code)
+    and LoadStringFromFile(StatusFile, Status) then
+    Result := Pos('"state":"running"', String(Status)) > 0;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if RunValueIsOurs() and CoreRunning() then
+  begin
+    if Hub('stop') <> 0 then
+      Result := CustomMessage('StopFailed')
+    else
+      StoppedCore := True;
+  end;
+end;
+
+procedure DeinitializeSetup();
+begin
+  if StoppedCore and not Installed then Hub('start');
+end;
+
+procedure SetOnPath(Add: Boolean);
+var
+  Path, Padded, Dir: String;
+  I: Integer;
+begin
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', Path) then Path := '';
+  Dir := ExpandConstant('{app}\bin');
+  Padded := ';' + Path + ';';
+  I := Pos(';' + Uppercase(Dir) + ';', Uppercase(Padded));
+  if Add and (I = 0) then
+  begin
+    if (Path <> '') and (Path[Length(Path)] <> ';') then Path := Path + ';';
+    RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Path + Dir);
+  end
+  else if (not Add) and (I > 0) then
+  begin
+    Delete(Padded, I, Length(Dir) + 1);
+    Path := Copy(Padded, 2, Length(Padded) - 2);
+    RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Path);
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep <> ssPostInstall then Exit;
+  Installed := True;
+  if ExpandConstant('{param:PORT|}') <> '' then
+    SaveStringToFile(ExpandConstant('{app}\port.txt'), ExpandConstant('{param:PORT|}'), False);
+  SetOnPath(True);
+  if Hub('install --if-none') <> 0 then
+    SuppressibleMsgBox(FmtMessage(CustomMessage('StartFailed'), [LogPath()]), mbError, MB_OK, IDOK);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  { Only a login item this installation registered is removed; another copy's core keeps running }
+  if (CurUninstallStep = usUninstall) and RunValueIsOurs() then Hub('uninstall');
+  if CurUninstallStep = usPostUninstall then SetOnPath(False);
+end;

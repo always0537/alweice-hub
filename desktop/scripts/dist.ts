@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -28,5 +28,25 @@ function electronBuilder(args: string[]): void {
   execFileSync(process.execPath, all, { cwd: DESKTOP, stdio: 'inherit' });
 }
 
+const RELEASE = join(DESKTOP, 'release');
+const VERSION: string = JSON.parse(readFileSync(join(DESKTOP, 'package.json'), 'utf8')).version;
+
+function findIscc(): string {
+  const candidates = [
+    join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Inno Setup 6', 'ISCC.exe'),
+    'C:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe',
+  ];
+  const found = candidates.find((c) => existsSync(c));
+  if (!found) throw new Error(`Inno Setup 6 is not installed (looked for ${candidates.join(', ')})`);
+  return found;
+}
+
+function windowsSetup(): void {
+  if (arch !== 'x64') throw new Error('The Windows installer is x64 only');
+  const iss = join(DESKTOP, 'packaging', 'windows', 'setup.iss');
+  execFileSync(findIscc(), [`/DVersion=${VERSION}`, `/DOutDir=${RELEASE}`, iss], { stdio: 'inherit' });
+}
+
 stageCore();
 electronBuilder([platformFlag, 'dir']);
+if (!values.dir && process.platform === 'win32') windowsSetup();
