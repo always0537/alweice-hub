@@ -21,14 +21,17 @@ function findPackage(name: string, from: string): string {
 
 /** The core's production dependencies and theirs, flattened into one node_modules */
 function copyDependencies(coreDir: string, out: string): void {
-  const seen = new Set<string>();
+  const seen = new Map<string, string>();
   const queue: [string, string][] = Object.keys(readPackage(coreDir).dependencies ?? {}).map((n) => [n, coreDir]);
   mkdirSync(join(out, 'node_modules'), { recursive: true });
   while (queue.length > 0) {
     const [name, from] = queue.shift()!;
-    if (seen.has(name)) continue;
-    seen.add(name);
     const dir = findPackage(name, from);
+    const earlier = seen.get(name);
+    if (earlier === dir) continue;
+    // One flat node_modules can hold only one copy of each package
+    if (earlier !== undefined) throw new Error(`Two copies of ${name} are needed (${earlier}, ${dir}); stage-core can't flatten them`);
+    seen.set(name, dir);
     cpSync(dir, join(out, 'node_modules', name), { recursive: true, dereference: true });
     for (const dep of Object.keys(readPackage(dir).dependencies ?? {})) queue.push([dep, dir]);
   }

@@ -10,6 +10,7 @@ import { PATH_LINE } from '../../src/shell-profile.ts';
 const FAKE_APP = `#!/bin/sh
 echo "$ALWEICE_HUB_LAUNCHER|$*" >>"$HOME/calls.log"
 if [ "$2" = status ] && [ -f "$HOME/status.json" ]; then cat "$HOME/status.json"; fi
+if [ "$2" = install ] && [ -f "$HOME/fail-install" ]; then exit 1; fi
 exit 0
 `;
 
@@ -76,6 +77,19 @@ describe.skipIf(process.platform === 'win32')('install.sh and uninstall.sh', () 
     rmSync(join(home, 'calls.log'));
     expect(run(join(pkg, 'install.sh'), '--port', '7801').code).toBe(0);
     expect(calls().map((c) => c.split(' ').slice(1).join(' '))).toEqual(['status --json --port 7801', 'stop --port 7801', 'install --if-none --port 7801']);
+    expect(existsSync(`${dest}.previous`)).toBe(false);
+  });
+
+  it('puts the previous version back and stops the new core when install fails', () => {
+    expect(run(join(pkg, 'install.sh')).code).toBe(0);
+    writeFileSync(join(dest, 'previous-version'), '');
+    writeFileSync(join(home, 'fail-install'), '');
+    rmSync(join(home, 'calls.log'));
+    const r = run(join(pkg, 'install.sh'));
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain('Put the previous version back.');
+    expect(calls().map((c) => c.split(' ')[1])).toEqual(['status', 'install', 'stop']);
+    expect(existsSync(join(dest, 'previous-version'))).toBe(true);
     expect(existsSync(`${dest}.previous`)).toBe(false);
   });
 

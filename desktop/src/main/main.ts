@@ -113,13 +113,16 @@ async function start() {
     ipcMain.on('hub:refresh', () => send(fake));
     return;
   }
-  ipcMain.on('hub:refresh', () => void poll());
+  // Until the core is loaded and ensure is done, the window keeps showing loading
+  let ready = false;
+  ipcMain.on('hub:refresh', () => (ready ? void poll() : send(current)));
   try {
     core = await loadCore();
     if (app.isPackaged) await setUp(core);
   } catch (e) {
     report(e);
   }
+  ready = true;
   await poll();
   setInterval(() => void poll(), POLL_MS);
 }

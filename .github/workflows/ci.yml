@@ -138,6 +138,7 @@ jobs:
         run: |
           echo "HUB_DATA_DIR=$RUNNER_TEMP/hub" >> "$GITHUB_ENV"
           echo "CORE_VERSION=$(node -p "require('./core/package.json').version")" >> "$GITHUB_ENV"
+          echo "APP_VERSION=$(node -p "require('./desktop/package.json').version")" >> "$GITHUB_ENV"
           npm run dist -w desktop
           ls desktop/release
       - uses: actions/upload-artifact@v4
@@ -152,7 +153,7 @@ jobs:
         shell: pwsh
         run: |
           $dir = "$env:RUNNER_TEMP\app"
-          $setup = (Get-Item "desktop\release\alweice-hub-$env:CORE_VERSION-win-x64.exe").FullName
+          $setup = (Get-Item "desktop\release\alweice-hub-$env:APP_VERSION-win-x64.exe").FullName
           # Start-Process -Wait would also wait for the core that Setup starts
           $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', "/DIR=`"$dir`"", '/PORT=7801' -PassThru
           $p.WaitForExit()
@@ -173,7 +174,7 @@ jobs:
       - name: macOS - install from the dmg, check, open, uninstall
         if: runner.os == 'macOS'
         run: |
-          dmg="desktop/release/alweice-hub-$CORE_VERSION-mac-arm64.dmg"
+          dmg="desktop/release/alweice-hub-$APP_VERSION-mac-arm64.dmg"
           hdiutil attach "$dmg" -mountpoint "$RUNNER_TEMP/dmg" -nobrowse
           mkdir -p "$HOME/Applications"
           cp -R "$RUNNER_TEMP/dmg/Alweice Hub.app" "$HOME/Applications/"
@@ -204,8 +205,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           mkdir -p "$RUNNER_TEMP/linux"
-          tar -xzf "desktop/release/alweice-hub-$CORE_VERSION-linux-x64.tar.gz" -C "$RUNNER_TEMP/linux"
-          cd "$RUNNER_TEMP/linux/alweice-hub-$CORE_VERSION-linux-x64"
+          tar -xzf "desktop/release/alweice-hub-$APP_VERSION-linux-x64.tar.gz" -C "$RUNNER_TEMP/linux"
+          cd "$RUNNER_TEMP/linux/alweice-hub-$APP_VERSION-linux-x64"
           ./install.sh --port 7801
           dest="$HOME/.local/share/alweice-hub/desktop"
           test "$(node -p "require('$dest/resources/core/package.json').version")" = "$CORE_VERSION"

@@ -30,10 +30,13 @@ fi
 
 moved=
 stopped=
+installing=
 
 restore() {
   set +e
   if [ -n "$moved" ]; then
+    # install can fail after starting the new core (e.g. the login item could not be set)
+    if [ -n "$installing" ]; then "$hub" stop $portargs >/dev/null 2>&1; fi
     rm -rf "$dest"
     mv "$old" "$dest"
     echo "Put the previous version back." >&2
@@ -94,6 +97,7 @@ add_line() {
 add_line "$HOME/.bashrc"
 if [ -f "$HOME/.zshrc" ]; then add_line "$HOME/.zshrc"; fi
 
+installing=1
 "$hub" install --if-none $portargs
 trap - EXIT
 rm -rf "$old"

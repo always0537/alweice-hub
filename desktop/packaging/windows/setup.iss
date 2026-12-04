@@ -38,11 +38,8 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 [CustomMessages]
 LaunchApp=Launch Alweice Hub
 StopFailed=The running core did not stop, so nothing was changed. Run alweice-hub stop, then run Setup again.
+BadPort=/PORT needs a number from 1 to 65535.
 StartFailed=Alweice Hub was installed, but the core did not start. See the log: %1
-
-[InstallDelete]
-Type: filesandordirs; Name: "{app}\resources"
-Type: filesandordirs; Name: "{app}\bin"
 
 [Files]
 Source: "..\..\release\win-unpacked\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -68,6 +65,17 @@ begin
   Result := ExpandConstant('{app}\bin\alweice-hub.cmd');
 end;
 
+{ The port goes into a cmd.exe command line, so only digits get through }
+function ValidPort(S: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := (Length(S) >= 1) and (Length(S) <= 5);
+  for I := 1 to Length(S) do
+    if (S[I] < '0') or (S[I] > '9') then Result := False;
+  if Result then Result := (StrToIntDef(S, 0) >= 1) and (StrToIntDef(S, 0) <= 65535);
+end;
+
 { /PORT, else the port an earlier Setup was given, else 7800 }
 function Port(): String;
 var
@@ -76,7 +84,23 @@ begin
   Result := ExpandConstant('{param:PORT|}');
   if (Result = '') and LoadStringFromFile(ExpandConstant('{app}\port.txt'), Saved) then
     Result := Trim(String(Saved));
-  if Result = '' then Result := '7800';
+  if not ValidPort(Result) then Result := '7800';
+end;
+
+function PortParamOk(): Boolean;
+begin
+  Result := (ExpandConstant('{param:PORT|}') = '') or ValidPort(ExpandConstant('{param:PORT|}'));
+  if not Result then SuppressibleMsgBox(CustomMessage('BadPort'), mbError, MB_OK, IDOK);
+end;
+
+function InitializeSetup(): Boolean;
+begin
+  Result := PortParamOk();
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  Result := PortParamOk();
 end;
 
 function PortArgs(Param: String): String;
