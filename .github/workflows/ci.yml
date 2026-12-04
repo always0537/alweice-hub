@@ -111,3 +111,114 @@ jobs:
           cat err.txt
           test "$code" = 1
           grep -q 'needs Node.js 24' err.txt
+
+  desktop:
+    needs: check
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      HUB_SERVICE_NAME: alweice-hub-ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci && npm run build
+      - name: Build the installer
+        run: |
+          echo "HUB_DATA_DIR=$RUNNER_TEMP/hub" >> "$GITHUB_ENV"
+          echo "CORE_VERSION=$(node -p "require('./core/package.json').version")" >> "$GITHUB_ENV"
+          npm run dist -w desktop
+          ls desktop/release
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: desktop-linux-x64
+          path: desktop/release/*.tar.gz
+          if-no-files-found: error
+
+      - name: Windows - install with Setup, check, uninstall
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\app"
+          $setup = (Get-Item "desktop\release\alweice-hub-$env:CORE_VERSION-win-x64.exe").FullName
+          # Start-Process -Wait would also wait for the core that Setup starts
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', "/DIR=`"$dir`"", '/PORT=7801' -PassThru
+          $p.WaitForExit()
+          if ($p.ExitCode -ne 0) { throw "Setup ended with $($p.ExitCode)" }
+          $bundled = (Get-Content "$dir\resources\core\package.json" | ConvertFrom-Json).version
+          if ($bundled -ne $env:CORE_VERSION) { throw "The app has core $bundled, not $env:CORE_VERSION" }
+          $json = & "$dir\bin\alweice-hub.cmd" status --json --port 7801
+          $json
+          $s = $json | ConvertFrom-Json
+          if ($s.state -ne 'running') { throw "state is $($s.state)" }
+          if ($s.autostart -ne $true) { throw "autostart is $($s.autostart)" }
+          $u = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/PORT=7801' -PassThru
+          $u.WaitForExit()
+          if ($u.ExitCode -ne 0) { throw "The uninstaller ended with $($u.ExitCode)" }
+          $run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          if ($null -ne $run.'alweice-hub-ci') { throw 'The Run value is still there' }
+
+      - name: macOS - install from the dmg, check, open, uninstall
+        if: runner.os == 'macOS'
+        run: |
+          dmg="desktop/release/alweice-hub-$CORE_VERSION-mac-arm64.dmg"
+          hdiutil attach "$dmg" -mountpoint "$RUNNER_TEMP/dmg" -nobrowse
+          mkdir -p "$HOME/Applications"
+          cp -R "$RUNNER_TEMP/dmg/Alweice Hub.app" "$HOME/Applications/"
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          app="$HOME/Applications/Alweice Hub.app"
+          hub="$app/Contents/Resources/bin/alweice-hub"
+          codesign -dv "$app" 2>&1 | tee codesign.txt
+          grep -q 'Signature=adhoc' codesign.txt
+          test "$(node -p "require('$app/Contents/Resources/core/package.json').version")" = "$CORE_VERSION"
+          "$hub" install --if-none --port 7801
+          "$hub" status --json --port 7801 | tee status.json
+          node -e '
+            const s = JSON.parse(require("fs").readFileSync("status.json", "utf8"));
+            if (s.state !== "running") throw new Error("state is " + s.state);
+            if (s.autostart !== true) throw new Error("autostart is " + s.autostart);
+          '
+          # Not open(1): it does not pass this environment (HUB_SERVICE_NAME, HUB_DATA_DIR) to the app
+          "$app/Contents/MacOS/Alweice Hub" --port 7801 --remote-debugging-port=9222 &
+          pid=$!
+          sleep 10
+          kill -0 "$pid"
+          curl -s http://127.0.0.1:9222/json | tee pages.json
+          grep -q '"title": "The core is running"' pages.json
+          kill "$pid"
+          "$hub" uninstall --port 7801
+
+      - name: Linux - install from the tar.gz, check, uninstall
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$RUNNER_TEMP/linux"
+          tar -xzf "desktop/release/alweice-hub-$CORE_VERSION-linux-x64.tar.gz" -C "$RUNNER_TEMP/linux"
+          cd "$RUNNER_TEMP/linux/alweice-hub-$CORE_VERSION-linux-x64"
+          ./install.sh --port 7801
+          dest="$HOME/.local/share/alweice-hub/desktop"
+          test "$(node -p "require('$dest/resources/core/package.json').version")" = "$CORE_VERSION"
+          "$dest/bin/alweice-hub" status --json --port 7801 | tee "$RUNNER_TEMP/status.json"
+          node -e '
+            const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+            if (s.state !== "running") throw new Error("state is " + s.state);
+            // The runner may have no systemd user instance
+            if (!(s.autostart === true || s.autostart === null)) throw new Error("autostart is " + s.autostart);
+          ' "$RUNNER_TEMP/status.json"
+          "$dest/uninstall.sh" --port 7801
+          test ! -e "$dest"
+
+      - name: Show the core's log
+        if: failure()
+        run: cat "$HUB_DATA_DIR/logs/hub.log" || true
