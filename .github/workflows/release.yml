@@ -140,3 +140,47 @@ jobs:
           version="$(node -p "require('./core/package.json').version")"
           echo "VERSION=$version" >> "$GITHUB_ENV"
           node scripts/release-check.ts check-artifacts "$version" "$RUNNER_TEMP/artifacts"
+          echo "TGZ=$(ls "$RUNNER_TEMP"/artifacts/*.tgz)" >> "$GITHUB_ENV"
+      - name: Decide whether npm needs this version
+        id: npm
+        run: node scripts/release-check.ts npm-decision "$TGZ"
+      - name: Publish to npm
+        if: steps.npm.outputs.decision == 'publish'
+        run: npm publish "$TGZ" --access public --provenance
+      - name: Find the installers the Release is missing
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="v$VERSION"
+          if gh release view "$tag" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/existing.txt" 2> "$RUNNER_TEMP/view-error.txt"; then
+            cat "$RUNNER_TEMP/existing.txt"
+          elif grep -q 'release not found' "$RUNNER_TEMP/view-error.txt"; then
+            gh release create "$tag" --verify-tag --title "$tag" --generate-notes
+            : > "$RUNNER_TEMP/existing.txt"
+          else
+            cat "$RUNNER_TEMP/view-error.txt"
+            exit 1
+          fi
+          # Asset names have no spaces, so one argument per line is safe here
+          node scripts/release-check.ts missing "$VERSION" --existing $(cat "$RUNNER_TEMP/existing.txt")
+      - name: Upload the missing installers
+        if: steps.release.outputs.missing != ''
+        working-directory: ${{ runner.temp }}/artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MISSING: ${{ steps.release.outputs.missing }}
+        run: gh release upload "v$VERSION" $MISSING
+      - name: Regenerate SHA256SUMS from the Release's installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          dir="$RUNNER_TEMP/released"
+          rm -rf "$dir"
+          mkdir "$dir"
+          gh release download "v$VERSION" --pattern 'alweice-hub-*' --dir "$dir"
+          node scripts/release-check.ts sums "$VERSION" "$dir"
+          gh release upload "v$VERSION" "$dir/SHA256SUMS" --clobber
