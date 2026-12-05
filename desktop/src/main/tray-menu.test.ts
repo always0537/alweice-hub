@@ -1,6 +1,6 @@
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { assetPath, lightTaskbar, menuTemplate, trayIcon } from './tray-menu.ts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { assetPath, lightTaskbar, menuTemplate, THEME_REREAD_MS, themeRereader, trayIcon } from './tray-menu.ts';
 
 describe('trayIcon', () => {
   it('uses the colour icon on a light Windows taskbar and the white one on a dark one', () => {
@@ -45,5 +45,41 @@ describe('assetPath', () => {
     const at = { resourcesPath: join('/app', 'resources'), appPath: join('/repo', 'desktop') };
     expect(assetPath('tray/linux.png', { ...at, isPackaged: true })).toBe(join('/app', 'resources', 'tray', 'linux.png'));
     expect(assetPath('icon.png', { ...at, isPackaged: false })).toBe(join('/repo', 'desktop', 'resources', 'icon.png'));
+  });
+});
+
+describe('themeRereader', () => {
+  afterEach(() => vi.useRealTimers());
+
+  const make = () => {
+    vi.useFakeTimers();
+    const reads: number[] = [];
+    const r = themeRereader(() => reads.push(Date.now()), { set: (f, ms) => setTimeout(f, ms), clear: (t) => clearTimeout(t as NodeJS.Timeout) });
+    return { r, reads, start: Date.now() };
+  };
+
+  it('reads at once and again after 1 and 3 seconds, then stops', () => {
+    const { r, reads, start } = make();
+    r.changed();
+    vi.advanceTimersByTime(60000);
+    expect(reads.map((t) => t - start)).toEqual([0, ...THEME_REREAD_MS]);
+    expect(THEME_REREAD_MS).toEqual([1000, 3000]);
+  });
+
+  it('starts over on a newer change instead of piling up reads', () => {
+    const { r, reads, start } = make();
+    r.changed();
+    vi.advanceTimersByTime(500);
+    r.changed();
+    vi.advanceTimersByTime(60000);
+    expect(reads.map((t) => t - start)).toEqual([0, 500, 1500, 3500]);
+  });
+
+  it('reads nothing more after stop', () => {
+    const { r, reads } = make();
+    r.changed();
+    r.stop();
+    vi.advanceTimersByTime(60000);
+    expect(reads).toHaveLength(1);
   });
 });

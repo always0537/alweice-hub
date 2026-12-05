@@ -95,9 +95,15 @@ describe('startFailed', () => {
 
 describe('killMethod', () => {
   it('terminates on Windows and sends SIGKILL elsewhere', () => {
-    expect(killMethod('win32')).toBe('terminate');
-    expect(killMethod('darwin')).toBe('sigkill');
-    expect(killMethod('linux')).toBe('sigkill');
+    expect(killMethod('win32', 42)).toBe('terminate');
+    expect(killMethod('darwin', 42)).toBe('sigkill');
+    expect(killMethod('linux', 42)).toBe('sigkill');
+  });
+
+  it('sends nothing on macOS or Linux without a pid, and still terminates on Windows', () => {
+    expect(killMethod('darwin', undefined)).toBe('none');
+    expect(killMethod('linux', undefined)).toBe('none');
+    expect(killMethod('win32', undefined)).toBe('terminate');
   });
 });
 

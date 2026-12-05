@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { app, Menu, nativeImage, nativeTheme, Tray } from 'electron';
-import { assetPath, lightTaskbar, menuTemplate, THEME_KEY, TOOLTIP, trayIcon } from './tray-menu.ts';
+import { assetPath, lightTaskbar, menuTemplate, THEME_KEY, themeRereader, TOOLTIP, trayIcon } from './tray-menu.ts';
 
 const REG_MS = 5000;
 
@@ -16,7 +16,7 @@ export const asset = (name: string): string =>
   assetPath(name, { isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath() });
 
 /** The tray icon and its menu; throws when the platform can't make one */
-export function createTray(h: { open: () => void; quit: () => void }): { remove(): void } {
+export function createTray(h: { open: () => void; quit: () => void; log: (text: string) => void }): { remove(): void } {
   const windows = process.platform === 'win32';
   const image = (light: boolean) => nativeImage.createFromPath(asset(`tray/${trayIcon(process.platform, light)}`));
   // Without a GUID: Windows remembers the icon by the executable's path, which Setup never changes
@@ -31,12 +31,22 @@ export function createTray(h: { open: () => void; quit: () => void }): { remove(
   }
 
   let removed = false;
+  let reads = 0;
+  let shown = '';
   const refresh = async () => {
+    const n = ++reads;
     const light = await readLightTaskbar();
-    if (!removed) tray.setImage(image(light));
+    // An older read that finishes late must not undo a newer one
+    if (removed || n !== reads) return;
+    const file = trayIcon(process.platform, light);
+    if (file === shown) return;
+    shown = file;
+    tray.setImage(image(light));
+    h.log(`desktop app: tray icon ${file}`);
   };
   void refresh();
-  const onTheme = () => void refresh();
+  const rereader = themeRereader(() => void refresh(), { set: setTimeout, clear: (t) => clearTimeout(t as NodeJS.Timeout) });
+  const onTheme = () => rereader.changed();
   nativeTheme.on('updated', onTheme);
   tray.on('double-click', () => h.open());
   tray.on('right-click', () => {
@@ -46,6 +56,7 @@ export function createTray(h: { open: () => void; quit: () => void }): { remove(
   return {
     remove: () => {
       removed = true;
+      rereader.stop();
       nativeTheme.off('updated', onTheme);
       tray.destroy();
     },

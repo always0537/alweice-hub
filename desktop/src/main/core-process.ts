@@ -60,14 +60,14 @@ export function coreProcess(d: CoreProcessDeps) {
   const exited = new Map<UtilityProcess, Promise<void>>();
 
   function kill(c: UtilityProcess): void {
-    if (killMethod(process.platform) === 'terminate' || c.pid === undefined) {
-      c.kill();
-      return;
-    }
-    try {
-      process.kill(c.pid, 'SIGKILL');
-    } catch {
-      // Already gone
+    const method = killMethod(process.platform, c.pid);
+    if (method === 'terminate') c.kill();
+    else if (method === 'sigkill') {
+      try {
+        process.kill(c.pid!, 'SIGKILL');
+      } catch {
+        // Already gone
+      }
     }
   }
 

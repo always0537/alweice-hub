@@ -260,7 +260,7 @@ async function boot(mode: Mode) {
   ipcMain.on('hub:refresh', () => send(current));
   void readAtLogin();
   try {
-    tray = createTray({ open: showWindow, quit: () => void quit.quit() });
+    tray = createTray({ open: showWindow, quit: () => void quit.quit(), log });
   } catch (e) {
     log(`desktop app: could not create the tray icon: ${message(e)}`);
   }

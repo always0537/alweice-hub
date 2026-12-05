@@ -68,7 +68,11 @@ export function onExit(h: Health, now: number): { health: Health; delay: number 
  * Ending a hung core: on Windows ChildProcess.kill() is TerminateProcess; elsewhere it sends SIGTERM, which a
  * core whose event loop is stuck never handles, so SIGKILL goes to the pid instead.
  */
-export const killMethod = (platform: NodeJS.Platform): 'terminate' | 'sigkill' => (platform === 'win32' ? 'terminate' : 'sigkill');
+export function killMethod(platform: NodeJS.Platform, pid: number | undefined): 'terminate' | 'sigkill' | 'none' {
+  if (platform === 'win32') return 'terminate';
+  // Without a pid the core has not started yet or has already ended; ChildProcess.kill() would only send SIGTERM
+  return pid === undefined ? 'none' : 'sigkill';
+}
 
 export type TestHooks = {
   /** Forked instead of the core's desktop-core.js */
