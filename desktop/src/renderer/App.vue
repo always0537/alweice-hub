@@ -1,16 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import type { HubState } from '../hub-state.ts';
-import { body, notice, parts, title, TITLES } from './texts.ts';
+import { body, parts, title, TITLES } from './texts.ts';
 
 const state = ref<HubState | null>(null);
 
 const heading = computed(() => (state.value ? title(state.value) : TITLES.loading));
 const paragraphs = computed(() => (state.value ? body(state.value).map(parts) : []));
-const notices = computed(() => {
-  const s = state.value;
-  return s ? s.notices.map((n) => parts(notice(n, s))) : [];
-});
 const bad = computed(() => {
   const k = state.value?.kind;
   return k === 'foreign' || k === 'startFailed' || k === 'incompatible';
@@ -34,14 +30,6 @@ onMounted(() => {
         <template v-else>{{ part.text }}</template>
       </template>
     </p>
-    <ul v-if="notices.length > 0" class="notices">
-      <li v-for="(n, i) in notices" :key="i">
-        <template v-for="(part, j) in n" :key="j">
-          <code v-if="part.code">{{ part.text }}</code>
-          <template v-else>{{ part.text }}</template>
-        </template>
-      </li>
-    </ul>
   </main>
 </template>
 
@@ -70,13 +58,6 @@ code {
   border-radius: 4px;
 }
 p {
-  overflow-wrap: anywhere;
-}
-.notices {
-  margin: 16px 0 0;
-  padding: 12px 16px 12px 32px;
-  background: #fff8e6;
-  border-radius: 6px;
   overflow-wrap: anywhere;
 }
 </style>

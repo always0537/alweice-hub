@@ -7,12 +7,14 @@
     "src/**/*.ts",
     "src/**/*.cts",
     "scripts/**/*.ts",
-    "packaging/**/*.ts"
+    "packaging/**/*.ts",
+    "test/**/*.ts"
   ],
   "exclude": [
     "src/renderer/**"
   ],
   "files": [
-    "src/renderer/vite.config.ts"
+    "src/renderer/vite.config.ts",
+    "vitest.lifecycle.config.ts"
   ]
 }

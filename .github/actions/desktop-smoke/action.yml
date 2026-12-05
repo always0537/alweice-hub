@@ -1,5 +1,5 @@
 name: Desktop smoke test
-description: Install the desktop app from its installer, check the core it starts on port 7801, then uninstall
+description: Install the desktop app from its installer, check that it runs in the background with its core on port 7801, then remove it
 
 inputs:
   target:
@@ -24,35 +24,59 @@ runs:
         echo "HUB_DATA_DIR=$RUNNER_TEMP/hub" >> "$GITHUB_ENV"
         echo "HUB_SERVICE_NAME=alweice-hub-test-ci" >> "$GITHUB_ENV"
 
-    - name: Windows - install with Setup, check, uninstall
+    - name: Windows - install with Setup, check, uninstall, refuse next to the npm version
       if: startsWith(inputs.target, 'win-')
       shell: pwsh
       env:
         INSTALLER: ${{ inputs.installer }}
       run: |
-        $dir = "$env:RUNNER_TEMP\app"
         $setup = (Get-Item $env:INSTALLER).FullName
-        # Start-Process -Wait would also wait for the core that Setup starts
+        $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+        $name = 'alweice-hub-test-ci-desktop'
+        $dir = "$env:RUNNER_TEMP\app"
+        # Start-Process -Wait would also wait for the app that Setup starts
         $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', "/DIR=`"$dir`"", '/PORT=7801' -PassThru
         $p.WaitForExit()
         if ($p.ExitCode -ne 0) { throw "Setup ended with $($p.ExitCode)" }
         $bundled = (Get-Content "$dir\resources\core\package.json" | ConvertFrom-Json).version
         if ($bundled -ne $env:CORE_VERSION) { throw "The app has core $bundled, not $env:CORE_VERSION" }
-        $json = & "$dir\bin\alweice-hub.cmd" status --json --port 7801
+        $value = (Get-ItemProperty $runKey).$name
+        "Run value: $value"
+        if ($value -ne "`"$dir\Alweice Hub.exe`" `"--background`" `"--port`" `"7801`"") { throw 'The Run value does not start the app in the background' }
+        $s = $null
+        for ($i = 0; $i -lt 30; $i++) {
+          Start-Sleep 2
+          $json = & "$dir\bin\alweice-hub.cmd" status --json
+          $s = $json | ConvertFrom-Json
+          if ($s.desktop.running -and $s.state -eq 'running') { break }
+        }
         $json
-        $s = $json | ConvertFrom-Json
+        if (-not $s.desktop.running) { throw 'The app is not running' }
         if ($s.state -ne 'running') { throw "state is $($s.state)" }
-        if ($s.autostart -ne $true) { throw "autostart is $($s.autostart)" }
-        $value = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').'alweice-hub-test-ci'
-        $value
-        if ($value -ne "`"$dir\Alweice Hub.exe`" `"--background`" `"--port`" `"7801`"") { throw 'The Run value does not start the app' }
+        $app = (Get-Content "$env:HUB_DATA_DIR\desktop.json" | ConvertFrom-Json).pid
+
         $u = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/PORT=7801' -PassThru
         $u.WaitForExit()
         if ($u.ExitCode -ne 0) { throw "The uninstaller ended with $($u.ExitCode)" }
-        $run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-        if ($null -ne $run.'alweice-hub-test-ci') { throw 'The Run value is still there' }
+        if (Get-Process -Id $app -ErrorAction SilentlyContinue) { throw 'The app is still running' }
+        if ($null -ne (Get-ItemProperty $runKey).$name) { throw 'The Run value is still there' }
+        if (Test-Path "$env:HUB_DATA_DIR\desktop.json") { throw 'desktop.json is still there' }
+        if (-not (Test-Path $env:HUB_DATA_DIR)) { throw 'The data folder is gone' }
 
-    - name: macOS - install from the dmg, check, open, uninstall
+        # Another round with an npm alweice-hub on PATH: Setup must refuse before changing anything
+        $npm = "$env:RUNNER_TEMP\npm-bin"
+        New-Item -ItemType Directory -Force $npm | Out-Null
+        Set-Content "$npm\alweice-hub.cmd" '@echo off'
+        $env:PATH = "$npm;$env:PATH"
+        $dir2 = "$env:RUNNER_TEMP\app2"
+        $r = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', "/DIR=`"$dir2`"", '/PORT=7801' -PassThru
+        $r.WaitForExit()
+        "Setup next to the npm version ended with $($r.ExitCode)"
+        if ($r.ExitCode -ne 7) { throw "Setup ended with $($r.ExitCode), not 7" }
+        if (Test-Path "$dir2\Alweice Hub.exe") { throw 'Setup installed the app anyway' }
+        if ($null -ne (Get-ItemProperty $runKey).$name) { throw 'Setup wrote the Run value anyway' }
+
+    - name: macOS - install from the dmg, run in the background, stop
       if: startsWith(inputs.target, 'mac-')
       shell: bash
       env:
@@ -64,29 +88,33 @@ runs:
         hdiutil detach "$RUNNER_TEMP/dmg"
         app="$HOME/Applications/Alweice Hub.app"
         hub="$app/Contents/Resources/bin/alweice-hub"
+        plist="$HOME/Library/LaunchAgents/com.alweice.alweice-hub-test-ci.desktop.plist"
         codesign -dv "$app" 2>&1 | tee "$RUNNER_TEMP/codesign.txt"
         grep -q 'Signature=adhoc' "$RUNNER_TEMP/codesign.txt"
+        echo "LSUIElement: $(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$app/Contents/Info.plist")"
+        test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$app/Contents/Info.plist")" = true
         test "$(node -p "require('$app/Contents/Resources/core/package.json').version")" = "$CORE_VERSION"
-        "$hub" install --if-none --port 7801
-        "$hub" status --json --port 7801 | tee "$RUNNER_TEMP/status.json"
-        node -e '
-          const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-          if (s.state !== "running") throw new Error("state is " + s.state);
-          if (s.autostart !== true) throw new Error("autostart is " + s.autostart);
-        ' "$RUNNER_TEMP/status.json"
-        # Not open(1): it does not pass this environment (HUB_SERVICE_NAME, HUB_DATA_DIR) to the app
-        "$app/Contents/MacOS/Alweice Hub" --port 7801 --remote-debugging-port=9222 &
+        # Not open(1): it does not pass this environment (HUB_SERVICE_NAME, HUB_DATA_DIR) to the app.
+        # Packaged and in ~/Applications, so the app checks for the npm version first; the runner has none.
+        "$app/Contents/MacOS/Alweice Hub" --background --port 7801 &
         pid=$!
+        running=
         for i in $(seq 30); do
           sleep 2
-          kill -0 "$pid"
-          curl -s http://127.0.0.1:9222/json > "$RUNNER_TEMP/pages.json" || true
-          grep -q '"title": "The core is running"' "$RUNNER_TEMP/pages.json" && break
+          if "$hub" status --json | grep -qF '"desktop":{"running":true}'; then running=1; break; fi
         done
-        cat "$RUNNER_TEMP/pages.json"
-        grep -q '"title": "The core is running"' "$RUNNER_TEMP/pages.json"
-        kill "$pid"
-        "$hub" uninstall --port 7801
+        "$hub" status --json
+        test -n "$running"
+        # The packaged app writes its own login item at every start
+        cat "$plist"
+        grep -qF "<string>$app/Contents/MacOS/Alweice Hub</string>" "$plist"
+        grep -qF '<string>--background</string>' "$plist"
+        grep -qF '<string>7801</string>' "$plist"
+        grep -qF '<string>Aqua</string>' "$plist"
+        "$hub" stop
+        sleep 1
+        if kill -0 "$pid" 2>/dev/null; then echo 'The app is still running after stop'; exit 1; fi
+        rm -f "$plist"
 
     - name: Linux - install from the tar.gz, check, uninstall
       if: startsWith(inputs.target, 'linux-')
@@ -94,21 +122,37 @@ runs:
       env:
         INSTALLER: ${{ inputs.installer }}
       run: |
+        # Neither the x64 nor the arm64 runner can be assumed to have it
+        sudo apt-get update && sudo apt-get install -y xvfb
         mkdir -p "$RUNNER_TEMP/linux"
         tar -xzf "$INSTALLER" -C "$RUNNER_TEMP/linux"
         cd "$RUNNER_TEMP/linux/$(basename "$INSTALLER" .tar.gz)"
+        cat > "$RUNNER_TEMP/linux-smoke.sh" <<'EOF'
+        set -eu
+        dest=$HOME/.local/share/alweice-hub/desktop
+        hub=$dest/bin/alweice-hub
+        auto=${XDG_CONFIG_HOME:-$HOME/.config}/autostart/alweice-hub-test-ci.desktop
         ./install.sh --port 7801
-        dest="$HOME/.local/share/alweice-hub/desktop"
         test "$(node -p "require('$dest/resources/core/package.json').version")" = "$CORE_VERSION"
-        "$dest/bin/alweice-hub" status --json --port 7801 | tee "$RUNNER_TEMP/status.json"
-        node -e '
-          const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-          if (s.state !== "running") throw new Error("state is " + s.state);
-          // The runner may have no systemd user instance
-          if (!(s.autostart === true || s.autostart === null)) throw new Error("autostart is " + s.autostart);
-        ' "$RUNNER_TEMP/status.json"
+        cat "$auto"
+        grep -qxF "Exec=\"$dest/alweice-hub-desktop\" --background --no-sandbox --port 7801" "$auto"
+        running=
+        for i in $(seq 30); do
+          sleep 2
+          if "$hub" status --json | grep -qF '"desktop":{"running":true}'; then running=1; break; fi
+        done
+        "$hub" status --json
+        test -n "$running"
+        pid=$(node -p "require(process.env.HUB_DATA_DIR + '/desktop.json').pid")
         "$dest/uninstall.sh" --port 7801
+        sleep 1
+        if kill -0 "$pid" 2>/dev/null; then echo 'The app is still running after uninstall'; exit 1; fi
+        test ! -e "$auto"
+        test ! -e "$HUB_DATA_DIR/desktop.json"
         test ! -e "$dest"
+        EOF
+        # The app has to live in the same X session as the commands that check it
+        xvfb-run -a sh "$RUNNER_TEMP/linux-smoke.sh"
 
     - name: Show the core's log
       if: failure()

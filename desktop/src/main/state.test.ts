@@ -1,31 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import type { EnsureResult, StatusJson } from '../core-api.ts';
+import type { Probe } from '../core-api.ts';
 import { compatible, hubState, loadingState, MAX_API, MIN_API, type StateInput } from './state.ts';
 
-const status = (over: Partial<StatusJson> = {}): StatusJson => ({
-  version: '0.1.0',
-  api: 1,
-  port: 7800,
-  state: 'stopped',
-  manager: 'logon',
-  autostart: true,
-  linger: null,
-  launcher: null,
-  dataDir: '/data',
-  log: '/data/logs/hub.log',
-  ...over,
-});
-const running = (over: Partial<StatusJson> = {}) => status({ state: 'running', runningVersion: '0.1.0', runningApi: 1, pid: 1, ...over });
-const failed = (reason: 'foreign' | 'start-failed' | 'autostart-failed'): EnsureResult => ({ ok: false, reason, message: 'x', log: '/data/logs/hub.log' });
-const ok: EnsureResult = { ok: true, action: 'none', message: 'x' };
+const running = (over: Partial<Extract<Probe, { state: 'running' }>> = {}): Probe => ({ state: 'running', version: '0.1.0', api: 1, pid: 1, ...over });
 
 const input = (over: Partial<StateInput>): StateInput => ({
   port: 7800,
   desktopVersion: '0.1.0',
-  status: null,
-  ensure: null,
-  wrongLocation: false,
-  notInstalled: false,
+  probe: null,
+  coreAlive: true,
+  startFailed: false,
+  atLogin: true,
+  log: '/data/logs/hub.log',
   ...over,
 });
 
@@ -39,76 +25,51 @@ describe('compatible', () => {
   });
 });
 
-describe('hubState kind', () => {
+describe('hubState', () => {
   it('starts as loading', () => {
-    expect(loadingState(7801, '0.1.0')).toMatchObject({ kind: 'loading', notices: [], core: { port: 7801 }, minApi: 1, maxApi: 1 });
+    expect(loadingState(7801, '0.1.0')).toEqual({ kind: 'loading', core: { port: 7801, atLogin: false }, desktopVersion: '0.1.0', minApi: 1, maxApi: 1 });
+    expect(hubState(input({ probe: null })).kind).toBe('loading');
   });
 
-  it('running shows the running core version and API', () => {
-    const s = hubState(input({ status: running({ runningVersion: '0.0.9' }), ensure: ok }));
-    expect(s).toEqual({
+  it('running shows the core version and API, the port and the login item', () => {
+    expect(hubState(input({ port: 50123, probe: running({ version: '0.0.9' }), atLogin: false }))).toEqual({
       kind: 'running',
-      notices: [],
-      core: { port: 7800, autostart: true, version: '0.0.9', api: 1 },
+      core: { port: 50123, atLogin: false, version: '0.0.9', api: 1 },
       desktopVersion: '0.1.0',
       minApi: 1,
       maxApi: 1,
     });
   });
 
-  it('stopped', () => {
-    const s = hubState(input({ status: status(), ensure: ok }));
+  it('incompatible for an API outside the range', () => {
+    expect(hubState(input({ probe: running({ api: 2 }) }))).toMatchObject({ kind: 'incompatible', core: { version: '0.1.0', api: 2 } });
+    expect(hubState(input({ probe: running({ api: 0 }) })).kind).toBe('incompatible');
+  });
+
+  it('stopped while the app starts its core again', () => {
+    const s = hubState(input({ probe: { state: 'stopped' }, coreAlive: false }));
     expect(s.kind).toBe('stopped');
     expect(s.core.version).toBeUndefined();
     expect(s.log).toBeUndefined();
   });
 
-  it('stopped when getStatus threw', () => {
-    expect(hubState(input({ status: null })).kind).toBe('stopped');
+  it('foreign when another program holds the port and the core is not running', () => {
+    expect(hubState(input({ probe: { state: 'foreign' }, coreAlive: false })).kind).toBe('foreign');
+    expect(hubState(input({ probe: { state: 'foreign' }, coreAlive: false, startFailed: true })).kind).toBe('foreign');
   });
 
-  it('foreign, even when ensure failed to start', () => {
-    expect(hubState(input({ status: status({ state: 'foreign' }), ensure: failed('start-failed') })).kind).toBe('foreign');
-    expect(hubState(input({ status: status({ state: 'foreign' }), ensure: failed('foreign') })).kind).toBe('foreign');
+  it('not foreign while its own core runs but does not answer', () => {
+    expect(hubState(input({ probe: { state: 'foreign' }, coreAlive: true })).kind).toBe('stopped');
   });
 
-  it('startFailed when stopped after ensure could not start the core, with the log', () => {
-    const s = hubState(input({ status: status(), ensure: failed('start-failed') }));
+  it('startFailed when cores keep ending before they answer, with the log', () => {
+    const s = hubState(input({ probe: { state: 'stopped' }, coreAlive: false, startFailed: true }));
     expect(s.kind).toBe('startFailed');
     expect(s.log).toBe('/data/logs/hub.log');
+    expect(hubState(input({ probe: null, startFailed: true })).kind).toBe('startFailed');
   });
 
-  it('running once polled after a failed start', () => {
-    expect(hubState(input({ status: running(), ensure: failed('start-failed') })).kind).toBe('running');
-  });
-
-  it('incompatible with autostart unavailable keeps incompatible and adds the notice', () => {
-    const s = hubState(input({ status: running({ runningVersion: '9.9.9', runningApi: 2, autostart: null }) }));
-    expect(s.kind).toBe('incompatible');
-    expect(s.notices).toEqual(['autostartUnavailable']);
-    expect(s.core).toMatchObject({ version: '9.9.9', api: 2 });
-  });
-
-  it('incompatible for an API older than this app supports', () => {
-    expect(hubState(input({ status: running({ runningApi: 0 }) })).kind).toBe('incompatible');
-  });
-});
-
-describe('hubState notices', () => {
-  it('autostartFailed comes from ensure and carries the log', () => {
-    const s = hubState(input({ status: running(), ensure: failed('autostart-failed') }));
-    expect(s.kind).toBe('running');
-    expect(s.notices).toEqual(['autostartFailed']);
-    expect(s.log).toBe('/data/logs/hub.log');
-  });
-
-  it('autostartUnavailable when the status says there is no login item manager', () => {
-    expect(hubState(input({ status: status({ autostart: null }) })).notices).toEqual(['autostartUnavailable']);
-    expect(hubState(input({ status: status({ autostart: false }) })).notices).toEqual([]);
-  });
-
-  it('wrongLocation and notInstalled', () => {
-    expect(hubState(input({ status: status(), wrongLocation: true })).notices).toEqual(['wrongLocation']);
-    expect(hubState(input({ status: status(), notInstalled: true })).notices).toEqual(['notInstalled']);
+  it('running as soon as a core answers', () => {
+    expect(hubState(input({ probe: running(), startFailed: true })).kind).toBe('running');
   });
 });

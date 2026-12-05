@@ -2,13 +2,10 @@
 
 export type Kind = 'loading' | 'running' | 'stopped' | 'foreign' | 'startFailed' | 'incompatible';
 
-export type Notice = 'autostartFailed' | 'autostartUnavailable' | 'wrongLocation' | 'notInstalled';
-
 export type HubState = {
   kind: Kind;
-  notices: Notice[];
-  /** version and api are the running core's, present only for running and incompatible */
-  core: { port: number; autostart: boolean | null; version?: string; api?: number };
+  /** version and api are the running core's, present only for running and incompatible; atLogin is the desktop app's login item */
+  core: { port: number; atLogin: boolean; version?: string; api?: number };
   desktopVersion: string;
   minApi: number;
   maxApi: number;
@@ -16,4 +13,3 @@ export type HubState = {
 };
 
 export const KINDS: readonly Kind[] = ['loading', 'running', 'stopped', 'foreign', 'startFailed', 'incompatible'];
-export const NOTICES: readonly Notice[] = ['autostartFailed', 'autostartUnavailable', 'wrongLocation', 'notInstalled'];

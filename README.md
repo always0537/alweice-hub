@@ -26,20 +26,26 @@ Run `alweice-hub` without arguments for all commands.
 
 ## Install the desktop app
 
-The desktop app includes the core, so it needs neither Node.js nor administrator rights or `sudo`. Its window shows the core's version, whether it is running, its port and whether it starts at login. Closing the window leaves the core running.
+The desktop app is one program: the core, a tray icon (the menu bar on macOS) and a status window. It includes the core, so it needs neither Node.js nor administrator rights or `sudo`. After you log in it runs in the background with its tray icon and no window. Open the window from the tray icon (double-click on Windows, or **Open Alweice Hub** in its menu) or from the Start menu, Launchpad or your applications menu; it shows the core's version, its address and whether Alweice Hub starts at login. Closing the window leaves the app and its core running. **Quit** in the tray icon's menu, or `alweice-hub stop`, ends the whole app; so do Cmd+Q and the Dock's **Quit** on macOS.
 
-- **Windows:** run `alweice-hub-<version>-win-x64.exe`. If SmartScreen says "Windows protected your PC" (the installer is not signed), click **More info**, then **Run anyway**.
-- **macOS:** open `alweice-hub-<version>-mac-arm64.dmg` (Apple silicon) or `alweice-hub-<version>-mac-x64.dmg` (Intel) and drag Alweice Hub into Applications, then open it from there. The first time, macOS blocks it because it is not notarized: go to **System Settings → Privacy & Security** and click **Open Anyway**. The app only registers the core to start at login when it runs from Applications.
-- **Linux:** extract `alweice-hub-<version>-linux-x64.tar.gz` (or `-linux-arm64`), then run `./install.sh` in the extracted folder. It installs into `~/.local/share/alweice-hub/desktop` and adds Alweice Hub to your applications menu. The menu entry starts the app with `--no-sandbox`, because Chromium's sandbox helper has to be set up by root and the installer runs without `sudo`.
+Only one kind can be installed on a computer. If you already have the npm package, run `alweice-hub stop`, `alweice-hub autostart off` and `npm uninstall -g @alweice0537/alweice-hub` first; the installer stops and explains this when it finds it.
 
-The desktop app also provides the `alweice-hub` command with the same subcommands as the npm package, working on the core inside the app; open a new terminal to use it. On macOS and Linux the command is linked from `~/.local/bin`, which the installer adds to your shell profile (`~/.zprofile` or `~/.bashrc`, plus `~/.bash_profile` or `~/.zshrc` if you have one) with a line ending in `# added by Alweice Hub`. fish users add `~/.local/bin` to their PATH themselves.
+- **Windows:** run `alweice-hub-<version>-win-x64.exe`. If SmartScreen says "Windows protected your PC" (the installer is not signed), click **More info**, then **Run anyway**. Windows 11 puts new tray icons in the overflow area (the `^` on the taskbar); drag the Alweice Hub icon onto the taskbar to keep it in view.
+- **macOS:** open `alweice-hub-<version>-mac-arm64.dmg` (Apple silicon) or `alweice-hub-<version>-mac-x64.dmg` (Intel), drag Alweice Hub into Applications, then open it from there. Opened anywhere else (for example straight from the disk image), it only explains this and quits. The first time, macOS blocks it because it is not notarized: go to **System Settings → Privacy & Security** and click **Open Anyway**.
+- **Linux:** extract `alweice-hub-<version>-linux-x64.tar.gz` (or `-linux-arm64`), then run `./install.sh` in the extracted folder. It installs into `~/.local/share/alweice-hub/desktop`, adds Alweice Hub to your applications menu and to the programs that start at login, and starts it in the background. Run without `install.sh`, the app only explains this and quits. The app runs with `--no-sandbox`, because Chromium's sandbox helper has to be set up by root and the installer runs without `sudo`. On GNOME the tray icon only shows with the AppIndicator extension installed (for example `gnome-shell-extension-appindicator`); the app can't tell whether its icon is visible.
 
-If the core is already set to start at login (for example by the npm package), the desktop app leaves that login item alone and shows the core that is running.
+The installer manages whether Alweice Hub starts at login: Setup and `install.sh` set it up and the uninstallers remove it; on macOS the app sets it up each time it starts. `alweice-hub autostart` does not work with the desktop app.
 
-- **Upgrade:** install the new version over the old one; the core restarts with the new version.
-- **Remove on Windows:** use **Settings → Apps**. The uninstaller removes the login item if this app registered it, and leaves one registered by the npm package.
-- **Remove on macOS:** run `alweice-hub uninstall` first, then delete Alweice Hub from Applications and `~/.local/bin/alweice-hub`.
-- **Remove on Linux:** run `alweice-hub uninstall` first, then `~/.local/share/alweice-hub/desktop/uninstall.sh`.
+The desktop app also provides the `alweice-hub` command with the same subcommands as the npm package; open a new terminal to use it. `start` starts the whole app in the background, `stop` ends it, `restart` does both, and `status` shows whether it runs and where its core listens. On macOS and Linux the command is linked from `~/.local/bin`, which the installer adds to your shell profile (`~/.zprofile` or `~/.bashrc`, plus `~/.bash_profile` or `~/.zshrc` if you have one) with a line ending in `# added by Alweice Hub`. fish users add `~/.local/bin` to their PATH themselves.
+
+If another program already uses port 7800, the core moves to a free port; the window and `alweice-hub status` show the one it uses, and it tries 7800 again the next time it starts.
+
+- **Upgrade on Windows and Linux:** run the new installer. A running app quits while it updates and comes back as it was, with or without its window; an app that was not running stays that way.
+- **Upgrade on macOS:** **Quit** Alweice Hub first, then drag the new version into Applications over the old one.
+- **Upgrading from 0.1.0:** remove 0.1.0 first (on macOS and Linux with its `alweice-hub uninstall`, then as below), then install the new version.
+- **Remove on Windows:** use **Settings → Apps**.
+- **Remove on Linux:** run `~/.local/share/alweice-hub/desktop/uninstall.sh`.
+- **Remove on macOS:** **Quit** Alweice Hub, then move it from Applications to the Trash and delete `~/.local/bin/alweice-hub`. The login item it leaves behind does nothing once the app is gone.
 - On macOS and Linux you can delete the line ending in `# added by Alweice Hub` from your shell profile by hand. Your data in `~/.alweice-hub` stays.
 
 ## Development

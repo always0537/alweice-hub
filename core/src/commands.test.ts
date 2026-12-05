@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DESKTOP_USAGE, main, parseArgs, USAGE } from './commands.ts';
+import { DESKTOP_APP_USAGE } from './desktop-commands.ts';
+import { main, parseArgs, USAGE } from './commands.ts';
+import { removeDesktopFile, writeDesktopFile } from './desktop-file.ts';
 import { VERSION } from './version.ts';
 
 afterEach(() => vi.restoreAllMocks());
+
+const desktop = { platform: process.platform, execPath: process.execPath, electron: true };
 
 function capture() {
   const out = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -12,9 +16,9 @@ function capture() {
 
 describe('parseArgs', () => {
   it('reads the command and options', () => {
-    expect(parseArgs([])).toEqual({ command: 'help', port: 7800, json: false, ifNone: false });
-    expect(parseArgs(['--help'])).toEqual({ command: 'help', port: 7800, json: false, ifNone: false });
-    expect(parseArgs(['status', '--json', '--port', '7801'])).toEqual({ command: 'status', port: 7801, json: true, ifNone: false });
+    expect(parseArgs([])).toEqual({ command: 'help', port: 7800, json: false });
+    expect(parseArgs(['--help'])).toEqual({ command: 'help', port: 7800, json: false });
+    expect(parseArgs(['status', '--json', '--port', '7801'])).toEqual({ command: 'status', port: 7801, json: true });
     expect(parseArgs(['start', '--port', '1']).port).toBe(1);
     expect(parseArgs(['start', '--port', '65535']).port).toBe(65535);
   });
@@ -30,7 +34,7 @@ describe('parseArgs', () => {
   });
 
   it('reads autostart on and off, with a port for on', () => {
-    expect(parseArgs(['autostart', 'on'])).toEqual({ command: 'autostart', port: 7800, json: false, ifNone: false, autostart: 'on' });
+    expect(parseArgs(['autostart', 'on'])).toEqual({ command: 'autostart', port: 7800, json: false, autostart: 'on' });
     expect(parseArgs(['autostart', 'off'])).toMatchObject({ command: 'autostart', autostart: 'off' });
     expect(parseArgs(['autostart', 'on', '--port', '7810'])).toMatchObject({ autostart: 'on', port: 7810 });
     expect(() => parseArgs(['autostart'])).toThrow('autostart needs on or off');
@@ -40,17 +44,11 @@ describe('parseArgs', () => {
     expect(() => parseArgs(['autostart', 'on', 'off'])).toThrow('Unexpected argument off');
   });
 
-  it('has no install or uninstall in the npm copy', () => {
+  it('has no install or uninstall', () => {
     expect(() => parseArgs(['install'])).toThrow('Unknown command install');
     expect(() => parseArgs(['install', '--if-none'])).toThrow('Unknown command install');
     expect(() => parseArgs(['uninstall'])).toThrow('Unknown command uninstall');
-  });
-
-  it('keeps install and uninstall in the desktop copy, without autostart', () => {
-    expect(parseArgs(['install', '--if-none'], 'desktop')).toEqual({ command: 'install', port: 7800, json: false, ifNone: true });
-    expect(parseArgs(['uninstall', '--port', '7801'], 'desktop')).toMatchObject({ command: 'uninstall', port: 7801 });
-    expect(() => parseArgs(['status', '--if-none'], 'desktop')).toThrow('Unknown option --if-none');
-    expect(() => parseArgs(['autostart', 'on'], 'desktop')).toThrow('Unknown command autostart');
+    expect(() => parseArgs(['status', '--if-none'])).toThrow('Unknown option --if-none');
   });
 });
 
@@ -64,10 +62,10 @@ describe('main', () => {
     expect(USAGE).not.toContain('install');
   });
 
-  it('prints the old usage in the desktop copy', async () => {
+  it('prints the desktop app usage in the desktop copy', async () => {
     const io = capture();
-    expect(await main(['--help'], { platform: process.platform, execPath: process.execPath, electron: true })).toBe(0);
-    expect(io.out()).toBe(DESKTOP_USAGE);
+    expect(await main(['--help'], desktop)).toBe(0);
+    expect(io.out()).toBe(DESKTOP_APP_USAGE);
   });
 
   it('prints the version', async () => {
@@ -95,5 +93,40 @@ describe('main', () => {
     expect(err).toContain('Unknown command uninstall');
     expect(err).toContain('autostart needs on or off');
     expect(err).toContain('autostart on|off');
+  });
+});
+
+describe('main in the desktop copy', () => {
+  it('has no install or uninstall: they are unknown commands', async () => {
+    const io = capture();
+    expect(await main(['install'], desktop)).toBe(1);
+    expect(await main(['install', '--if-none', '--port', '7801'], desktop)).toBe(1);
+    expect(await main(['uninstall', '--port', '7801'], desktop)).toBe(1);
+    const err = io.err();
+    expect(err).toContain('Unknown command install');
+    expect(err).toContain('Unknown command uninstall');
+    expect(err).toContain('Usage: alweice-hub');
+  });
+
+  it('refuses autostart: the installer manages it', async () => {
+    const io = capture();
+    expect(await main(['autostart', 'on'], desktop)).toBe(1);
+    expect(await main(['autostart', 'off'], desktop)).toBe(1);
+    expect(io.err()).toContain('managed by the installer');
+  });
+
+  it('reports whether the desktop app runs in status --json', async () => {
+    // The desktop status probes the port desktop.json records (7800 without one): point it at a test port
+    writeDesktopFile({ app: 'x', port: 7801 });
+    try {
+      const io = capture();
+      expect(await main(['status', '--json'], desktop)).toBe(0);
+      const s = JSON.parse(io.out());
+      expect(s.port).toBe(7801);
+      expect(s.desktop).toEqual({ running: false });
+      expect(s.manager).toBe('desktop');
+    } finally {
+      removeDesktopFile();
+    }
   });
 });

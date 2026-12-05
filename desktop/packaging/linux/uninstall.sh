@@ -4,14 +4,16 @@ set -eu
 
 dest=$(cd "$(dirname "$0")" && pwd)
 hub=$dest/bin/alweice-hub
+autostart=${XDG_CONFIG_HOME:-$HOME/.config}/autostart/${HUB_SERVICE_NAME:-alweice-hub}.desktop
 
 portargs=
 while [ $# -gt 0 ]; do
   case $1 in
     --port)
       case ${2:-} in
-        '' | *[!0-9]*) echo "--port needs a number" >&2; exit 1 ;;
+        '' | *[!0-9]*) echo "--port needs a number from 1 to 65535" >&2; exit 1 ;;
       esac
+      if [ ${#2} -gt 5 ] || [ "$2" -lt 1 ] || [ "$2" -gt 65535 ]; then echo "--port needs a number from 1 to 65535" >&2; exit 1; fi
       portargs="--port $2"
       shift 2
       ;;
@@ -24,16 +26,11 @@ if [ ! -x "$hub" ]; then
   exit 1
 fi
 
-status=$("$hub" status --json $portargs 2>/dev/null || true)
-# The core reports its executable with symlinks resolved
-real=$(cd "$dest" && pwd -P)
-if printf '%s' "$status" | grep -qF "\"launcher\":[\"$hub\"]"; then
-  "$hub" uninstall $portargs
-elif printf '%s' "$status" | grep -qF '"state":"running"' &&
-  printf '%s' "$status" | grep -qF "\"runningExecPath\":\"$real/alweice-hub-desktop\""; then
-  # Started from this folder without a login item; it would keep running from deleted files
-  "$hub" stop $portargs
-fi
+# Quits the whole app, whatever it answers
+"$hub" stop $portargs || true
+
+if grep -qF "Exec=\"$dest/alweice-hub-desktop\"" "$autostart" 2>/dev/null; then rm -f "$autostart"; fi
+rm -f "${HUB_DATA_DIR:-$HOME/.alweice-hub}/desktop.json"
 
 link=$HOME/.local/bin/alweice-hub
 if [ "$(readlink "$link" 2>/dev/null || true)" = "$hub" ]; then rm -f "$link"; fi
