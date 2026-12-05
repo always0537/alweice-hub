@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DESKTOP_APP_USAGE } from './desktop-commands.ts';
 import { main, parseArgs, USAGE } from './commands.ts';
+import { removeDesktopFile, writeDesktopFile } from './desktop-file.ts';
 import { VERSION } from './version.ts';
 
 afterEach(() => vi.restoreAllMocks());
@@ -115,10 +116,17 @@ describe('main in the desktop copy', () => {
   });
 
   it('reports whether the desktop app runs in status --json', async () => {
-    const io = capture();
-    expect(await main(['status', '--json', '--port', '7801'], desktop)).toBe(0);
-    const s = JSON.parse(io.out());
-    expect(s.desktop).toEqual({ running: false });
-    expect(s.manager).toBe('desktop');
+    // The desktop status probes the port desktop.json records (7800 without one): point it at a test port
+    writeDesktopFile({ app: 'x', port: 7801 });
+    try {
+      const io = capture();
+      expect(await main(['status', '--json'], desktop)).toBe(0);
+      const s = JSON.parse(io.out());
+      expect(s.port).toBe(7801);
+      expect(s.desktop).toEqual({ running: false });
+      expect(s.manager).toBe('desktop');
+    } finally {
+      removeDesktopFile();
+    }
   });
 });

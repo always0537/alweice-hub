@@ -137,8 +137,10 @@ export function coreProcess(d: CoreProcessDeps) {
     // Chunks do not end at line ends; each stream logs whole lines
     for (const stream of [c.stdout, c.stderr]) {
       let pending = '';
-      stream?.on('data', (chunk: Buffer | string) => {
-        const t = takeLines(pending, String(chunk));
+      // Decodes across chunks, so a UTF-8 character split between two stays whole
+      stream?.setEncoding('utf8');
+      stream?.on('data', (chunk: string) => {
+        const t = takeLines(pending, chunk);
         pending = t.pending;
         if (t.lines) d.log(t.lines);
       });
