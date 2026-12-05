@@ -242,7 +242,7 @@ var
 begin
   { Setup failed or was cancelled after it quit the app: bring the app that is there back }
   if StoppedApp and not Installed and FileExists(AppExe()) then
-    Exec(AppExe(), '--resume' + PortTail(), '', SW_SHOWNORMAL, ewNoWait, Code);
+    ExecAsOriginalUser(AppExe(), '--resume' + PortTail(), '', SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
 procedure SetOnPath(Add: Boolean);
