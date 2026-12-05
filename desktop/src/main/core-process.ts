@@ -158,7 +158,8 @@ export function coreProcess(d: CoreProcessDeps) {
       const c = child;
       const p = port;
       const r = ownProbe(await d.probe(p), c?.pid);
-      if (stopping) return;
+      // A restart may have moved the core while this probe ran
+      if (stopping || p !== port || c !== child) return;
       lastProbe = r;
       if (c && c === child) {
         answered(c, r);
@@ -196,7 +197,8 @@ export function coreProcess(d: CoreProcessDeps) {
       const c = child;
       if (!c) return;
       const done = exited.get(c) ?? Promise.resolve();
-      if (port !== null) void askToStop(port, d.stopHeader);
+      // Only a port where the child itself answered: anything else there is not the app's to stop
+      if (port !== null && lastProbe?.state === 'running') void askToStop(port, d.stopHeader);
       await Promise.race([done, sleep(STOP_WAIT_MS)]);
       if (exited.has(c)) {
         d.log(`desktop app: the core (pid ${c.pid}) did not stop; ending it`);

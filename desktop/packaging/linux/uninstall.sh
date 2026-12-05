@@ -11,8 +11,9 @@ while [ $# -gt 0 ]; do
   case $1 in
     --port)
       case ${2:-} in
-        '' | *[!0-9]*) echo "--port needs a number" >&2; exit 1 ;;
+        '' | *[!0-9]*) echo "--port needs a number from 1 to 65535" >&2; exit 1 ;;
       esac
+      if [ ${#2} -gt 5 ] || [ "$2" -lt 1 ] || [ "$2" -gt 65535 ]; then echo "--port needs a number from 1 to 65535" >&2; exit 1; fi
       portargs="--port $2"
       shift 2
       ;;

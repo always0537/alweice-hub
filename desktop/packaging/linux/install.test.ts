@@ -252,7 +252,7 @@ describe.skipIf(process.platform === 'win32')('install.sh and uninstall.sh', () 
     const r = run(join(pkg, 'install.sh'), ['--prefix', '/usr']);
     expect(r.code).not.toBe(0);
     expect(r.out).toContain('Unknown option --prefix');
-    expect(run(join(pkg, 'install.sh'), ['--port', 'x']).code).not.toBe(0);
+    for (const bad of ['x', '0', '65536', '999999']) expect(run(join(pkg, 'install.sh'), ['--port', bad]).out).toContain('--port needs a number from 1 to 65535');
     expect(existsSync(dest)).toBe(false);
   });
 
