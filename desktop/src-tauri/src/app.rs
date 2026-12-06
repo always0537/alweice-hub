@@ -48,7 +48,14 @@ fn on_second_instance(app: &AppHandle, argv: Vec<String>) {
 
 fn handle_intent(app: &AppHandle, intent: Intent) {
     match intent {
-        Intent::Quit | Intent::QuitForUpdate => quit(app, intent),
+        Intent::Quit | Intent::QuitForUpdate => {
+            #[cfg(feature = "test-hooks")]
+            if crate::hooks::ignore_quit() {
+                app.state::<Arc<Shared>>().log("quit ignored (test)");
+                return;
+            }
+            quit(app, intent)
+        }
         Intent::Normal => window::open(app),
         Intent::Background | Intent::Resume => {}
     }

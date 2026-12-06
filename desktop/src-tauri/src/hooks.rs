@@ -8,3 +8,8 @@ pub fn default_port() -> Option<u16> {
         .and_then(|v| v.parse::<u16>().ok())
         .filter(|p| *p != 0)
 }
+
+/// HUB_TEST_IGNORE_QUIT=1: quit intents handed over by another copy are logged and ignored.
+pub fn ignore_quit() -> bool {
+    std::env::var_os("HUB_TEST_IGNORE_QUIT").is_some_and(|v| v == "1")
+}

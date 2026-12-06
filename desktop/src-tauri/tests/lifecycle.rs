@@ -33,7 +33,6 @@ fn app_exe() -> PathBuf {
     app_dir().join("Alweice Hub.exe")
 }
 
-#[allow(dead_code)]
 fn cli_exe() -> PathBuf {
     app_dir().join("bin").join("alweice-hub.exe")
 }
@@ -116,6 +115,15 @@ impl Case {
 
     fn track(&self, pid: u32) {
         self.pids.lock().unwrap().push(pid);
+    }
+
+    /// Runs the desktop app's `alweice-hub` and waits for it.
+    fn cli(&self, args: &[&str]) -> std::process::Output {
+        self.command(&cli_exe(), args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap()
     }
 
     /// Starts the app; the pid is killed when the case ends.
@@ -885,4 +893,154 @@ fn hang_limit() {
         case.log()
     );
     println!("hang_limit took {:?}", began.elapsed());
+}
+
+fn text(out: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn stdout(out: &std::process::Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn cli_start_status_stop() {
+    let case = Case::new(7871);
+    let out = case.cli(&["start"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(stdout(&out).trim(), "Running: http://127.0.0.1:7871");
+    let record = case.record().unwrap();
+    let pid = record.pid.unwrap();
+    case.track(pid);
+    assert!(!record.window_open);
+
+    let out = case.cli(&["status"]);
+    assert_eq!(out.status.code(), Some(0));
+    let status = stdout(&out);
+    let lines: Vec<&str> = status.lines().collect();
+    assert_eq!(lines[0], "Alweice Hub 0.2.0 (desktop app)");
+    assert_eq!(lines[1], "App:       running");
+    assert!(
+        lines[2].starts_with(&format!("Core:      yes, core 0.2.0, pid {pid}, ")),
+        "{status}"
+    );
+    let out = case.cli(&["status", "--json"]);
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["desktop"]["running"], true);
+    assert_eq!(value["port"], case.record().unwrap().port.unwrap());
+    assert_eq!(value["state"], "running");
+
+    let out = case.cli(&["stop"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(stdout(&out).trim(), "Stopped.");
+    assert!(case.wait_gone(pid, Duration::from_secs(20)));
+    assert!(wait_until(Duration::from_secs(5), || case.refused(7871)));
+    let out = case.cli(&["stop"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(stdout(&out).trim(), "Not running.");
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn cli_restart_background() {
+    let case = Case::new(7872);
+    let old = case.start_recorded(&[]);
+    assert!(wait_window_open(&case, true));
+    let out = case.cli(&["restart"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let record = case.record().unwrap();
+    let new = record.pid.unwrap();
+    case.track(new);
+    assert_ne!(new, old);
+    assert!(!case.alive(old));
+    assert!(!record.window_open);
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn cli_stop_forced() {
+    let case = Case::new(7873).with_env("HUB_TEST_IGNORE_QUIT", "1");
+    let pid = case.start_recorded(&["--background"]);
+    let began = Instant::now();
+    let out = case.cli(&["stop"]);
+    assert!(began.elapsed() < Duration::from_secs(20));
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(stdout(&out).trim(), "Stopped (forced).");
+    assert!(!case.alive(pid));
+    assert!(case.log().contains("desktop: quit ignored (test)"));
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn cli_stop_does_not_kill_other_exe() {
+    let case = Case::new(7874);
+    let mut ping = Command::new("ping")
+        .args(["-n", "60", "127.0.0.1"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    case.track(ping.id());
+    let started = case.platform.processes.start_time(ping.id()).unwrap();
+    files::write_desktop_file(
+        &case.data_dir,
+        &DesktopFile {
+            app: app_exe().to_string_lossy().into_owned(),
+            pid: Some(ping.id()),
+            started_at: Some(hub_core::time::format_time(started)),
+            port: None,
+            window_open: false,
+        },
+    )
+    .unwrap();
+    let out = case.cli(&["stop"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(stdout(&out).trim(), "Not running.");
+    assert!(matches!(ping.try_wait(), Ok(None)), "ping was killed");
+    let _ = ping.kill();
+    let _ = ping.wait();
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn cli_port_switch() {
+    let case = Case::new(7875);
+    let listener = std::net::TcpListener::bind("127.0.0.1:7875").unwrap();
+    let out = case.cli(&["start"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let port = case.record().unwrap().port.unwrap();
+    case.track(case.record().unwrap().pid.unwrap());
+    assert_ne!(port, 7875);
+    assert_eq!(
+        stdout(&out).trim(),
+        format!("Running: http://127.0.0.1:{port}")
+    );
+    let status = stdout(&case.cli(&["status"]));
+    assert!(
+        status.contains("Core:      yes, core 0.2.0, pid "),
+        "{status}"
+    );
+    assert!(
+        status.contains(&format!("http://127.0.0.1:{port}")),
+        "{status}"
+    );
+    let pid = case.record().unwrap().pid.unwrap();
+    let out = case.cli(&["stop"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(case.wait_gone(pid, Duration::from_secs(20)));
+    drop(listener);
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn cli_run_when_app_running() {
+    let case = Case::new(7876);
+    case.start_recorded(&["--background"]);
+    assert_eq!(wait_port(&case, Duration::from_secs(10)), Some(7876));
+    let out = case.cli(&["run", "--port", "7876"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
 }

@@ -23,6 +23,8 @@ pub struct StatusView {
     pub log: PathBuf,
     /// `latest` from `update.json` when it is newer than this build.
     pub update: Option<String>,
+    /// The desktop app's `alweice-hub` only: whether the app runs.
+    pub desktop_running: Option<bool>,
 }
 
 const INDENT: &str = "           ";
@@ -97,6 +99,13 @@ struct StatusJson<'a> {
     launcher: Option<&'a [String]>,
     data_dir: String,
     log: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    desktop: Option<DesktopJson>,
+}
+
+#[derive(Serialize)]
+struct DesktopJson {
+    running: bool,
 }
 
 /// One line, no indentation.
@@ -131,6 +140,7 @@ pub fn format_json(s: &StatusView) -> String {
         },
         data_dir: s.data_dir.to_string_lossy().into_owned(),
         log: s.log.to_string_lossy().into_owned(),
+        desktop: s.desktop_running.map(|running| DesktopJson { running }),
     };
     serde_json::to_string(&json).unwrap_or_default()
 }
@@ -217,6 +227,7 @@ pub async fn gather(platform: &Platform, data_dir: &Path, port: u16) -> StatusVi
         data_dir: data_dir.to_path_buf(),
         log: log_path(platform, data_dir),
         update,
+        desktop_running: None,
     }
 }
 
@@ -240,6 +251,7 @@ mod tests {
             data_dir: data(),
             log: data().join("logs").join("hub.log"),
             update: None,
+            desktop_running: None,
         }
     }
 
