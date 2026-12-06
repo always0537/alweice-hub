@@ -19,3 +19,5 @@ mod tests {
         assert_eq!(API, 1);
     }
 }
+
+#[cfg(windows)] pub fn x() {}
