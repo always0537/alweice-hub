@@ -177,8 +177,10 @@ fn start_update_check(platform: &Platform, data_dir: &Path, copy: &Path) {
     if !update::update_due_in(data_dir, now) {
         return;
     }
+    // Without a recorded attempt every status would start another check.
     if let Err(e) = update::record_attempt(data_dir, now) {
         log::write_in(data_dir, "cli", &format!("cannot write update.json: {e}"));
+        return;
     }
     let exe = copy.join(platform.paths.background_exe_name());
     if let Err(e) = platform

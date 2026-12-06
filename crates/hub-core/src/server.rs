@@ -136,10 +136,10 @@ fn hostname() -> String {
 }
 
 /// `update::run_schedule` with the real clock and `check_npm`, until `shutdown`.
-fn start_update_schedule(data_dir: PathBuf, shutdown: CancellationToken, platform: &Platform) {
+fn start_update_schedule(data_dir: PathBuf, shutdown: CancellationToken) {
     let Some(http) = update::http_client() else {
-        log::append(
-            platform,
+        log::append_in(
+            &data_dir,
             "update check",
             "cannot set up HTTPS; not checking",
         );
@@ -199,7 +199,7 @@ pub async fn serve(
         &format!("listening on http://127.0.0.1:{port}"),
     );
     if opts.update_check {
-        start_update_schedule(opts.data_dir.clone(), shutdown.clone(), &platform);
+        start_update_schedule(opts.data_dir.clone(), shutdown.clone());
     }
     let signal = shutdown.clone().cancelled_owned();
     let task = tokio::spawn(async move {

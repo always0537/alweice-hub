@@ -191,13 +191,24 @@ fn status_with_checks_off_records_nothing() {
 fn status_then_status_shows_what_the_background_check_found() {
     let hub = Hub::checking();
     let url = fake_registry(Reply::Respond("200 OK", r#"{"latest":"9.9.9"}"#));
-    let first = common::stdout(&status_text(&hub, &[("HUB_TEST_NPM_URL", &url)]));
+    let pid_file = hub.root().join("check.pid");
+    let pid_path = pid_file.to_string_lossy().into_owned();
+    let env = [
+        ("HUB_TEST_NPM_URL", url.as_str()),
+        ("HUB_TEST_PID_FILE", pid_path.as_str()),
+    ];
+    let first = common::stdout(&status_text(&hub, &env));
     assert!(!first.contains("Update:"), "{first}");
+    let pid = wait_pid(&hub, &pid_file, Duration::from_secs(5)).expect("no pid file");
     assert!(wait_until(Duration::from_secs(10), || {
         update_json(&hub.data_dir)["latest"] == "9.9.9"
     }));
-    let second = common::stdout(&status_text(&hub, &[("HUB_TEST_NPM_URL", &url)]));
+    let second = common::stdout(&status_text(&hub, &env));
     assert!(second.contains(UPDATE_LINE), "{second}");
+    let platform = Platform::native();
+    assert!(wait_until(Duration::from_secs(22), || !platform
+        .processes
+        .is_alive(pid)));
 }
 
 #[test]

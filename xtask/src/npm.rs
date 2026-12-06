@@ -216,7 +216,10 @@ pub fn assemble(o: &AssembleOptions) -> Result<Assembled, String> {
         for entry in entries {
             let entry = entry.map_err(|e| format!("Cannot read {}: {e}", dir.display()))?;
             if !entry.path().is_file() {
-                continue;
+                return Err(format!(
+                    "unexpected: native/{key}/{} is not a file",
+                    entry.file_name().to_string_lossy()
+                ));
             }
             let target = package.join("native").join(key).join(entry.file_name());
             copy(&entry.path(), &target)?;
@@ -558,6 +561,14 @@ mod tests {
             err.contains("unexpected: native/linux-x64/debug.pdb"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn an_extra_folder_is_named() {
+        let (_dir, opts) = fixture();
+        std::fs::create_dir_all(opts.native.join("win32-x64").join("deps")).unwrap();
+        let err = assemble(&opts).unwrap_err();
+        assert!(err.contains("native/win32-x64/deps"), "{err}");
     }
 
     #[test]
