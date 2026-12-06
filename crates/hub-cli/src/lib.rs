@@ -4,6 +4,7 @@ use hub_core::{paths, version};
 use hub_platform::Platform;
 
 mod args;
+mod autostart;
 mod common;
 mod desktop;
 mod out;
@@ -24,11 +25,6 @@ async fn stop(platform: &Platform, port: u16) -> i32 {
         err(&result.message);
         1
     }
-}
-
-fn not_implemented(name: &str) -> i32 {
-    err(&format!("{name}: not implemented yet"));
-    0
 }
 
 async fn cli(argv: &[String], platform: Arc<Platform>) -> i32 {
@@ -69,7 +65,23 @@ async fn cli(argv: &[String], platform: Arc<Platform>) -> i32 {
             }
             start::start(&platform, &data_dir, args.port).await
         }
-        Command::Autostart(_) => not_implemented("autostart"),
+        Command::Autostart(on) => {
+            let result = if on {
+                autostart::autostart_on(&platform, &data_dir, args.port)
+            } else {
+                autostart::autostart_off(&platform, &data_dir)
+            };
+            match result {
+                Ok(message) => {
+                    out(&message);
+                    0
+                }
+                Err(message) => {
+                    err(&message);
+                    1
+                }
+            }
+        }
         Command::Run => run::run(platform, data_dir, args.port).await,
     }
 }

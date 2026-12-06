@@ -10,3 +10,4 @@ Written down so they are not read as omissions later. One bullet per decision: o
 - The core's HTTP port refuses unknown host names and cross-site changes even though it only listens on 127.0.0.1. Reason: any web page the user opens can send requests to 127.0.0.1, and a site that points its own domain at this machine (DNS rebinding) would otherwise be same-origin.
 - The npm copy refuses every command when the desktop app is installed. Reason: two copies would share the same port and data folder.
 - Force stop kills a process only when its pid and start time match `core.json` in the user's own data folder. Reason: the OS reuses pids, and the port may belong to another program or another user's core.
+- The login item starts the core once at login and never restarts it (`Restart=no` on Linux; a Run value runs once on Windows). Reason: open the unit file or the Run value; `alweice-hub run` also exits with 1 when the port is taken, since nothing would retry it.

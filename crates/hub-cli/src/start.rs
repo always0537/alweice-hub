@@ -7,6 +7,7 @@ use hub_core::runtime::{self, clean_runtime, ensure_runtime_copy};
 use hub_core::{PROBE_TIMEOUT, Probe, log, probe};
 use hub_platform::Platform;
 
+use crate::autostart::repoint_autostart;
 use crate::common::{log_path, login_item_exe, run_args, url};
 use crate::out::{err, out};
 
@@ -95,6 +96,7 @@ pub async fn start(platform: &Platform, data_dir: &Path, port: u16) -> i32 {
     }
 
     out(&format!("Running: {}", url(port)));
+    repoint_autostart(platform, data_dir);
     clean_runtime(platform, data_dir, login_item_exe(platform).as_deref());
     0
 }

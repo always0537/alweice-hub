@@ -138,13 +138,24 @@ pub async fn status(platform: &Platform, data_dir: &Path, port: u16, json: bool)
             ),
         );
     }
+    let view = gather(platform, data_dir, port).await;
+    out(&if json {
+        format_json(&view)
+    } else {
+        format_status(&view)
+    });
+    0
+}
+
+/// Probes the port and reads the login item.
+pub async fn gather(platform: &Platform, data_dir: &Path, port: u16) -> StatusView {
     let probe = probe(platform, port, PROBE_TIMEOUT, data_dir).await;
     let autostart = query_npm(platform);
     let linger = match autostart {
         AutostartState::Registered { .. } => platform.linger.lingering(),
         _ => None,
     };
-    let view = StatusView {
+    StatusView {
         version: version().to_string(),
         port,
         probe,
@@ -153,13 +164,7 @@ pub async fn status(platform: &Platform, data_dir: &Path, port: u16, json: bool)
         linger,
         data_dir: data_dir.to_path_buf(),
         log: log_path(platform, data_dir),
-    };
-    out(&if json {
-        format_json(&view)
-    } else {
-        format_status(&view)
-    });
-    0
+    }
 }
 
 #[cfg(test)]
@@ -341,6 +346,36 @@ mod tests {
         assert!(json.contains(r#""state":"running""#));
         assert!(json.contains(r#""autostart":true"#));
         assert!(json.contains(r#""linger":null"#));
+    }
+
+    #[test]
+    fn unavailable_login_item_from_the_platform() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = hub_platform::FakeState::new(dir.path().join("home"))
+            .with_data_dir(dir.path().to_path_buf());
+        state.set_autostart_available(false);
+        let platform = Platform::fake(state);
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let v = rt.block_on(gather(&platform, dir.path(), port));
+        assert!(
+            format_status(&v).contains(
+                "
+At login:  unavailable (no fake)
+"
+            ),
+            "{}",
+            format_status(&v)
+        );
+        let json: serde_json::Value = serde_json::from_str(&format_json(&v)).unwrap();
+        assert!(json["autostart"].is_null());
     }
 
     #[test]
