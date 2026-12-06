@@ -401,3 +401,106 @@ fn tray_theme_reads_without_panicking() {
     let light: bool = super::WindowsTrayTheme.is_light_taskbar();
     println!("light taskbar: {light}");
 }
+
+/// A `Path` value under `HKCU\Software\alweice-hub-test-<pid>-<n>`, never `HKCU\Environment`.
+/// The whole test key is deleted when dropped, whether the test passed or not.
+struct TestUserPath {
+    key: String,
+}
+
+impl TestUserPath {
+    fn new() -> TestUserPath {
+        let key = format!(r"Software\{}", unique_name());
+        windows_registry::CURRENT_USER.create(&key).unwrap();
+        TestUserPath { key }
+    }
+
+    fn at(&self) -> UserPathValue<'_> {
+        UserPathValue {
+            key: &self.key,
+            name: "Path",
+            broadcast: false,
+        }
+    }
+
+    fn key(&self) -> windows_registry::Key {
+        windows_registry::CURRENT_USER.create(&self.key).unwrap()
+    }
+
+    /// The stored text and whether it is REG_EXPAND_SZ.
+    fn read(&self) -> Option<(String, bool)> {
+        read_raw_string(&self.key(), "Path").unwrap()
+    }
+}
+
+impl Drop for TestUserPath {
+    fn drop(&mut self) {
+        let _ = windows_registry::CURRENT_USER.remove_tree(&self.key);
+    }
+}
+
+#[test]
+fn user_path_add_keeps_variables_and_type() {
+    let t = TestUserPath::new();
+    assert!(t.key.starts_with(r"Software\alweice-hub-test-"));
+    t.key()
+        .set_expand_string("Path", r"%USERPROFILE%\bin;;C:\x")
+        .unwrap();
+    let dir = Path::new(r"C:\测试 dir\Alweice Hub\bin");
+    add_user_path_in(&t.at(), dir).unwrap();
+    let want = r"%USERPROFILE%\bin;;C:\x;C:\测试 dir\Alweice Hub\bin";
+    assert_eq!(t.read(), Some((want.to_string(), true)));
+    assert_eq!(
+        t.key().get_type("Path").unwrap(),
+        windows_registry::Type::ExpandString
+    );
+
+    // Again, with other case and a trailing backslash: no change.
+    add_user_path_in(&t.at(), Path::new(r"c:\测试 DIR\alweice hub\bin\")).unwrap();
+    assert_eq!(t.read(), Some((want.to_string(), true)));
+
+    remove_user_path_in(&t.at(), dir).unwrap();
+    assert_eq!(
+        t.read(),
+        Some((r"%USERPROFILE%\bin;;C:\x".to_string(), true))
+    );
+    remove_user_path_in(&t.at(), dir).unwrap();
+    assert_eq!(
+        t.read(),
+        Some((r"%USERPROFILE%\bin;;C:\x".to_string(), true))
+    );
+}
+
+#[test]
+fn user_path_keeps_a_plain_string_type() {
+    let t = TestUserPath::new();
+    t.key().set_string("Path", r"C:\x").unwrap();
+    add_user_path_in(&t.at(), Path::new(r"C:\a\bin")).unwrap();
+    assert_eq!(t.read(), Some((r"C:\x;C:\a\bin".to_string(), false)));
+    assert_eq!(
+        t.key().get_type("Path").unwrap(),
+        windows_registry::Type::String
+    );
+    remove_user_path_in(&t.at(), Path::new(r"C:\a\bin")).unwrap();
+    assert_eq!(t.read(), Some((r"C:\x".to_string(), false)));
+}
+
+#[test]
+fn user_path_missing_value() {
+    let t = TestUserPath::new();
+    remove_user_path_in(&t.at(), Path::new(r"C:\a\bin")).unwrap();
+    assert_eq!(t.read(), None);
+    add_user_path_in(&t.at(), Path::new(r"C:\a\bin")).unwrap();
+    assert_eq!(t.read(), Some((r"C:\a\bin".to_string(), true)));
+}
+
+#[test]
+fn user_path_long_value() {
+    let t = TestUserPath::new();
+    let long: Vec<String> = (0..400).map(|i| format!(r"C:\dir{i:04}\bin")).collect();
+    let long = long.join(";");
+    assert!(long.len() > 4096);
+    t.key().set_expand_string("Path", &long).unwrap();
+    add_user_path_in(&t.at(), Path::new(r"C:\a\bin")).unwrap();
+    assert_eq!(t.read(), Some((format!(r"{long};C:\a\bin"), true)));
+}

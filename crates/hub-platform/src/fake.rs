@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use tokio::sync::Notify;
 
-use crate::common::{find_in_dirs, port_from_argv, trimmed_dir};
+use crate::common::{add_entry, find_in_dirs, port_from_argv, remove_entry, trimmed_dir};
 use crate::{
     Autostart, AutostartItem, AutostartState, Linger, Net, PathEnv, Paths, Platform, PlatformError,
     Processes, Result, Session, Signals,
@@ -38,6 +38,7 @@ struct State {
     stop_signaled: bool,
     exe_names: Option<(&'static str, &'static str)>,
     light_taskbar: bool,
+    user_path: String,
 }
 
 impl State {
@@ -131,6 +132,15 @@ impl FakeState {
     /// What `TrayTheme::is_light_taskbar` returns; may change while a test runs.
     pub fn set_light_taskbar(&self, light: bool) {
         self.lock().light_taskbar = light;
+    }
+
+    /// The user's own PATH value (`;`-separated) that `add_user_path`/`remove_user_path` change.
+    pub fn user_path(&self) -> String {
+        self.lock().user_path.clone()
+    }
+
+    pub fn set_user_path(&self, value: &str) {
+        self.lock().user_path = value.to_string();
     }
 
     fn exe_names(&self) -> (&'static str, &'static str) {
@@ -266,6 +276,22 @@ impl PathEnv for Fake {
         Ok(find_in_dirs(dirs, &[name], exclude_dirs, |a, b| {
             trimmed_dir(a) == trimmed_dir(b)
         }))
+    }
+
+    fn add_user_path(&self, dir: &Path) -> Result<()> {
+        let mut state = self.0.lock();
+        if let Some(changed) = add_entry(&state.user_path, &dir.to_string_lossy()) {
+            state.user_path = changed;
+        }
+        Ok(())
+    }
+
+    fn remove_user_path(&self, dir: &Path) -> Result<()> {
+        let mut state = self.0.lock();
+        if let Some(changed) = remove_entry(&state.user_path, &dir.to_string_lossy()) {
+            state.user_path = changed;
+        }
+        Ok(())
     }
 }
 
@@ -442,6 +468,18 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn user_path_add_and_remove() {
+        let (state, p) = fake();
+        state.set_user_path(r"C:\x;;%USERPROFILE%\bin");
+        p.path_env.add_user_path(Path::new(r"C:\a\bin")).unwrap();
+        p.path_env.add_user_path(Path::new(r"c:\A\bin\")).unwrap();
+        assert_eq!(state.user_path(), r"C:\x;;%USERPROFILE%\bin;C:\a\bin");
+        p.path_env.remove_user_path(Path::new(r"C:\a\bin")).unwrap();
+        p.path_env.remove_user_path(Path::new(r"C:\a\bin")).unwrap();
+        assert_eq!(state.user_path(), r"C:\x;;%USERPROFILE%\bin");
     }
 
     #[test]

@@ -64,9 +64,94 @@ pub(crate) fn trimmed_dir(p: &Path) -> String {
     }
 }
 
+/// Whether two entries of a Windows PATH value name the same directory: case-insensitive, ignoring
+/// trailing `\` or `/`. The text is compared as written; `%VAR%` is not expanded.
+#[cfg(any(windows, test, feature = "fake"))]
+fn same_path_entry(a: &str, b: &str) -> bool {
+    let normal = |s: &str| s.trim_end_matches(['\\', '/']).to_lowercase();
+    !a.is_empty() && normal(a) == normal(b)
+}
+
+/// `raw` (a PATH value, `;`-separated) with `dir` appended; `None` when an equal entry is there.
+/// The rest of `raw`, empty entries included, stays as it is.
+#[cfg(any(windows, test, feature = "fake"))]
+pub(crate) fn add_entry(raw: &str, dir: &str) -> Option<String> {
+    if raw.split(';').any(|e| same_path_entry(e, dir)) {
+        return None;
+    }
+    Some(if raw.is_empty() || raw.ends_with(';') {
+        format!("{raw}{dir}")
+    } else {
+        format!("{raw};{dir}")
+    })
+}
+
+/// `raw` without the entries equal to `dir`; `None` when there is none.
+#[cfg(any(windows, test, feature = "fake"))]
+pub(crate) fn remove_entry(raw: &str, dir: &str) -> Option<String> {
+    let entries: Vec<&str> = raw.split(';').collect();
+    let kept: Vec<&str> = entries
+        .iter()
+        .copied()
+        .filter(|e| !same_path_entry(e, dir))
+        .collect();
+    (kept.len() != entries.len()).then(|| kept.join(";"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn add_to_empty_is_the_dir() {
+        assert_eq!(add_entry("", r"C:\a\bin").as_deref(), Some(r"C:\a\bin"));
+    }
+
+    #[test]
+    fn add_appends_after_a_separator() {
+        assert_eq!(
+            add_entry(r"C:\x;C:\y", r"C:\a\bin").as_deref(),
+            Some(r"C:\x;C:\y;C:\a\bin")
+        );
+        assert_eq!(
+            add_entry(r"C:\x;", r"C:\a\bin").as_deref(),
+            Some(r"C:\x;C:\a\bin")
+        );
+    }
+
+    #[test]
+    fn add_skips_an_equal_entry() {
+        assert_eq!(add_entry(r"C:\x;c:\A\BIN\;C:\y", r"C:\a\bin"), None);
+        assert_eq!(add_entry(r"C:\a\bin", r"C:\a\bin\"), None);
+    }
+
+    #[test]
+    fn add_keeps_variables_and_empty_entries() {
+        assert_eq!(
+            add_entry(r"%USERPROFILE%\bin;;C:\x", r"C:\a\bin").as_deref(),
+            Some(r"%USERPROFILE%\bin;;C:\x;C:\a\bin")
+        );
+    }
+
+    #[test]
+    fn remove_only_the_equal_entry() {
+        assert_eq!(
+            remove_entry(r"C:\a;C:\a\bin;;%USERPROFILE%\bin;C:\A\BIN\", r"C:\a\bin").as_deref(),
+            Some(r"C:\a;;%USERPROFILE%\bin")
+        );
+        assert_eq!(remove_entry(r"C:\a\bin;C:\b", r"C:\a").as_deref(), None);
+    }
+
+    #[test]
+    fn remove_the_only_entry() {
+        assert_eq!(remove_entry(r"C:\a\bin", r"C:\a\bin").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn remove_missing_is_none() {
+        assert_eq!(remove_entry(r"C:\x;;C:\y", r"C:\a\bin"), None);
+        assert_eq!(remove_entry("", r"C:\a\bin"), None);
+    }
 
     fn argv(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()

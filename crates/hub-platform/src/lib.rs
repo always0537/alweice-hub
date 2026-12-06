@@ -118,6 +118,11 @@ pub trait Signals: Send + Sync {
 
 pub trait PathEnv: Send + Sync {
     fn find_other_cli(&self, exclude_dirs: &[PathBuf]) -> Result<Option<PathBuf>>;
+    /// Appends `dir` to the user's own PATH unless an equal entry (case-insensitive, ignoring a
+    /// trailing separator) is there. Other entries and the value's type stay as they are.
+    fn add_user_path(&self, dir: &Path) -> Result<()>;
+    /// Removes the entries of the user's own PATH equal to `dir`; `Ok` when there is none.
+    fn remove_user_path(&self, dir: &Path) -> Result<()>;
 }
 
 pub trait Session: Send + Sync {

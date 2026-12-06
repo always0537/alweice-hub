@@ -10,7 +10,8 @@ use std::pin::Pin;
 use std::time::{Duration, SystemTime};
 
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, HANDLE, STILL_ACTIVE,
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, HANDLE, LPARAM,
+    STILL_ACTIVE, WPARAM,
 };
 use windows::Win32::Networking::WinSock::{
     SIO_TCP_INITIAL_RTO, SOCKET, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS,
@@ -21,6 +22,10 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ,
     FILE_SHARE_WRITE, OPEN_EXISTING,
 };
+use windows::Win32::System::Registry::{
+    HKEY, REG_EXPAND_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+    RegGetValueW,
+};
 use windows::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
@@ -30,9 +35,15 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
     TerminateProcess, UpdateProcThreadAttribute,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+};
 use windows::core::{PCWSTR, PWSTR};
 
-use crate::common::{find_in_dirs, loopback, normalize_connect_error, port_from_argv, trimmed_dir};
+use crate::common::{
+    add_entry, find_in_dirs, loopback, normalize_connect_error, port_from_argv, remove_entry,
+    trimmed_dir,
+};
 use crate::{
     Autostart, AutostartItem, AutostartState, Linger, Net, PathEnv, Paths, Platform, PlatformError,
     Processes, Result, Session, Signals, procs,
@@ -480,11 +491,160 @@ pub fn find_in(path_var: &OsStr, exclude_dirs: &[PathBuf]) -> Option<PathBuf> {
     )
 }
 
+/// Where the user's own PATH lives. Tests point this at a key of their own.
+pub(crate) struct UserPathValue<'a> {
+    /// Under HKEY_CURRENT_USER.
+    pub key: &'a str,
+    pub name: &'a str,
+    /// Tell running programs (Explorer) that the environment changed.
+    pub broadcast: bool,
+}
+
+const USER_PATH: UserPathValue<'static> = UserPathValue {
+    key: "Environment",
+    name: "Path",
+    broadcast: true,
+};
+
+/// The value's text exactly as stored (`%VAR%` not expanded) and whether it is REG_EXPAND_SZ;
+/// `None` when there is no such value.
+fn read_raw_string(key: &windows_registry::Key, name: &str) -> Result<Option<(String, bool)>> {
+    let name_w = wide(OsStr::new(name));
+    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
+    let hkey = HKEY(key.as_raw());
+    let mut buf: Vec<u16> = Vec::new();
+    loop {
+        let mut ty = REG_VALUE_TYPE::default();
+        let mut bytes = (buf.len() * 2) as u32;
+        let data = if buf.is_empty() {
+            None
+        } else {
+            Some(buf.as_mut_ptr().cast::<c_void>())
+        };
+        // SAFETY: `name_w` is NUL-terminated; `data` points to `bytes` writable bytes or is null.
+        let status = unsafe {
+            RegGetValueW(
+                hkey,
+                PCWSTR::null(),
+                PCWSTR(name_w.as_ptr()),
+                flags,
+                Some(&mut ty),
+                data,
+                Some(&mut bytes),
+            )
+        };
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        let too_small = status == ERROR_MORE_DATA || (status.is_ok() && data.is_none());
+        if too_small {
+            // The value may grow between the two calls; ask again with the size just reported.
+            buf = vec![0; (bytes as usize).div_ceil(2) + 1];
+            continue;
+        }
+        if status.is_err() {
+            return Err(failed(
+                &format!("cannot read {name}"),
+                windows::core::Error::from_hresult(status.to_hresult()),
+            ));
+        }
+        let len = (bytes as usize / 2).min(buf.len());
+        let text = &buf[..len];
+        let end = text.iter().position(|&c| c == 0).unwrap_or(text.len());
+        let value = String::from_utf16(&text[..end])
+            .map_err(|_| failed(&format!("cannot read {name}"), "not valid UTF-16"))?;
+        return Ok(Some((value, ty == REG_EXPAND_SZ)));
+    }
+}
+
+fn broadcast_environment_change() {
+    let what = wide(OsStr::new("Environment"));
+    let mut result = 0usize;
+    // SAFETY: `what` is NUL-terminated and outlives the call; the result pointer is valid.
+    // A program that does not answer within 5 s is skipped; failing to notify changes nothing.
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            WPARAM(0),
+            LPARAM(what.as_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            5000,
+            Some(&mut result),
+        );
+    }
+}
+
+fn dir_text(dir: &Path) -> Result<&str> {
+    dir.to_str()
+        .ok_or_else(|| failed("cannot store in PATH", dir.display()))
+}
+
+pub(crate) fn add_user_path_in(at: &UserPathValue, dir: &Path) -> Result<()> {
+    let dir = dir_text(dir)?;
+    let key = windows_registry::CURRENT_USER
+        .create(at.key)
+        .map_err(|e| failed("cannot open the environment key", e))?;
+    // A missing value is created as REG_EXPAND_SZ, the type Windows itself uses for Path.
+    let (raw, expand) = read_raw_string(&key, at.name)?.unwrap_or((String::new(), true));
+    let Some(changed) = add_entry(&raw, dir) else {
+        return Ok(());
+    };
+    write_string(&key, at, &changed, expand)
+}
+
+pub(crate) fn remove_user_path_in(at: &UserPathValue, dir: &Path) -> Result<()> {
+    let dir = dir_text(dir)?;
+    let key = match windows_registry::CURRENT_USER
+        .options()
+        .read()
+        .write()
+        .open(at.key)
+    {
+        Ok(key) => key,
+        Err(e) if is_not_found(&e) => return Ok(()),
+        Err(e) => return Err(failed("cannot open the environment key", e)),
+    };
+    let Some((raw, expand)) = read_raw_string(&key, at.name)? else {
+        return Ok(());
+    };
+    let Some(changed) = remove_entry(&raw, dir) else {
+        return Ok(());
+    };
+    write_string(&key, at, &changed, expand)
+}
+
+fn write_string(
+    key: &windows_registry::Key,
+    at: &UserPathValue,
+    value: &str,
+    expand: bool,
+) -> Result<()> {
+    let written = if expand {
+        key.set_expand_string(at.name, value)
+    } else {
+        key.set_string(at.name, value)
+    };
+    written.map_err(|e| failed(&format!("cannot write {}", at.name), e))?;
+    if at.broadcast {
+        broadcast_environment_change();
+    }
+    Ok(())
+}
+
 struct WindowsPathEnv;
 
 impl PathEnv for WindowsPathEnv {
     fn find_other_cli(&self, exclude_dirs: &[PathBuf]) -> Result<Option<PathBuf>> {
         Ok(std::env::var_os("PATH").and_then(|path| find_in(&path, exclude_dirs)))
+    }
+
+    fn add_user_path(&self, dir: &Path) -> Result<()> {
+        add_user_path_in(&USER_PATH, dir)
+    }
+
+    fn remove_user_path(&self, dir: &Path) -> Result<()> {
+        remove_user_path_in(&USER_PATH, dir)
     }
 }
 

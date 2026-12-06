@@ -429,6 +429,15 @@ impl PathEnv for LinuxPathEnv {
     fn find_other_cli(&self, exclude_dirs: &[PathBuf]) -> Result<Option<PathBuf>> {
         Ok(std::env::var_os("PATH").and_then(|path| find_in(&path, exclude_dirs)))
     }
+
+    /// Only the Windows desktop app's installer changes the user's PATH.
+    fn add_user_path(&self, _dir: &Path) -> Result<()> {
+        Err(PlatformError::Unsupported)
+    }
+
+    fn remove_user_path(&self, _dir: &Path) -> Result<()> {
+        Err(PlatformError::Unsupported)
+    }
 }
 
 /// There is no desktop app on Linux.
