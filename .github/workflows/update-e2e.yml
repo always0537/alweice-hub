@@ -54,7 +54,12 @@ jobs:
           cache: npm
       - name: Prepare
         run: |
-          echo "HUB_DATA_DIR=$RUNNER_TEMP/hub" >> "$GITHUB_ENV"
+          if [ "$RUNNER_OS" = Windows ]; then
+            # With a space, so the updater's /LOG= for Setup has to arrive in one piece
+            echo "HUB_DATA_DIR=$RUNNER_TEMP/data with space" >> "$GITHUB_ENV"
+          else
+            echo "HUB_DATA_DIR=$RUNNER_TEMP/hub" >> "$GITHUB_ENV"
+          fi
           echo "E2E=$RUNNER_TEMP/update-e2e" >> "$GITHUB_ENV"
       - run: npm ci
       - name: Make a test signing key

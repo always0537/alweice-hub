@@ -414,7 +414,10 @@ async function round(r: Round): Promise<'passed' | 'skipped'> {
   if (mac) check(!existsSync(join(macApps, '.Alweice Hub.app.old')) && !existsSync(join(macApps, '.Alweice Hub.app.new')), 'no second copy of the app');
   const log = join(DATA!, 'logs', 'update.log');
   check(existsSync(log) && readFileSync(log, 'utf8').trim() !== '', `${log} has content`);
-  if (win) check(existsSync(join(DATA!, 'logs', 'update-setup.log')), 'update-setup.log is there');
+  if (win) {
+    const setupLog = join(DATA!, 'logs', 'update-setup.log');
+    check(existsSync(setupLog) && readFileSync(setupLog, 'utf8').trim() !== '', `Setup wrote its log to ${setupLog}${DATA!.includes(' ') ? ' (a path with a space)' : ''}`);
+  }
   return 'passed';
 }
 
