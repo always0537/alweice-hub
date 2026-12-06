@@ -1,0 +1,23 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Alweice Hub",
+  "mainBinaryName": "Alweice Hub",
+  "version": "0.2.0",
+  "identifier": "com.alweice.hub",
+  "build": {
+    "frontendDist": "../ui/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Alweice Hub",
+        "width": 640,
+        "height": 400
+      }
+    ]
+  },
+  "bundle": {
+    "icon": ["icons/icon.ico"]
+  }
+}

@@ -1,0 +1,9 @@
+# Decisions
+
+Written down so they are not read as omissions later. One bullet per decision: one sentence, then `Reason:` with a fact the reader can check on the spot (a command to run, a file to open). Later changes only add bullets.
+
+- OS-specific code lives only in `crates/hub-platform`; `cargo xtask check-platform` fails the build when `hub-core` or `hub-cli` contains any. Reason: run `cargo xtask check-platform` after adding `#[cfg(windows)]` to `hub-core`.
+- The desktop crate (`hub-desktop`) is built and tested only on Windows; `cargo xtask ci` excludes it on Linux. Reason: the desktop app only targets Windows, and Tauri on Linux needs system WebKit libraries that the core does not.
+- PR checks run on Windows x64 and Linux x64 only; Linux arm64 is built and smoke-tested when a release is published. Reason: the arm64 binary comes from the same source with no arm64-specific code (see `check-platform`).
+- `alweice-hubw` is also built on Linux, where it is not shipped. Reason: it is the same `main` as `alweice-hub`; the only difference is the Windows subsystem attribute.
+- On Linux kernels without `CLOSE_RANGE_CLOEXEC` (before 5.11), `spawn_detached` marks only descriptors 3 to 65535 close-on-exec instead of every descriptor up to `_SC_OPEN_MAX`. Reason: in containers `ulimit -n` can report about a billion, and that many `fcntl` calls between fork and exec would delay the start by minutes.

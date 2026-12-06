@@ -1,0 +1,26 @@
+[package]
+name = "hub-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+fake = []
+
+[dependencies]
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
+tokio = { version = "1.54.1", features = ["macros", "signal", "sync"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt", "macros", "time"] }
+
+[target."cfg(windows)".dependencies]
+socket2 = "0.6.5"
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_Networking_WinSock", "Win32_System_IO"] }
+windows-registry = "0.101.0"
+windows-result = "0.101.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.191"
