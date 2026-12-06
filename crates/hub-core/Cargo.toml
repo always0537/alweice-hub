@@ -6,3 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+hub-platform.workspace = true
+
+[dev-dependencies]
+hub-platform = { workspace = true, features = ["fake"] }

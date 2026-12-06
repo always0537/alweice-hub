@@ -1,3 +1,5 @@
+pub mod paths;
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Bumped only when the HTTP interface changes incompatibly.
