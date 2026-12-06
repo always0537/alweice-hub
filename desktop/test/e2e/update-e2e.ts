@@ -103,6 +103,7 @@ const agentLabel = 'com.alweice.e2e-launcher';
 const agentPlist = join(homedir(), 'Library', 'LaunchAgents', `${agentLabel}.plist`);
 const fakeBin = join(E2E, 'fake-bin');
 const openLog = join(E2E, 'open.log');
+const agentLog = join(E2E, 'agent.log');
 
 const appExe = (): string => (win ? join(winDir, 'Alweice Hub.exe') : mac ? join(macApp, 'Contents', 'MacOS', 'Alweice Hub') : join(linuxDir, 'alweice-hub-desktop'));
 const installed = (): boolean => existsSync(appExe());
@@ -198,6 +199,12 @@ function writeAgent(): void {
     <string>--port</string>
     <string>${PORT}</string>
   </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>${xml(agentLog)}</string>
+  <key>StandardErrorPath</key>
+  <string>${xml(agentLog)}</string>
   <key>EnvironmentVariables</key>
   <dict>
 ${Object.entries(env)
@@ -227,6 +234,8 @@ async function uninstall(): Promise<void> {
   if (win && existsSync(join(winDir, 'unins000.exe'))) {
     const code = runToEnd(join(winDir, 'unins000.exe'), ['/VERYSILENT', '/SUPPRESSMSGBOXES', `/PORT=${PORT}`]);
     if (code !== 0) throw new Error(`the uninstaller ended with ${code}`);
+    // Measured on the runner: unins000.exe hands over to a copy of itself in %TEMP% and ends at once
+    await until('the uninstaller to finish', 2 * 60000, () => !existsSync(join(winDir, 'unins000.exe')) && !existsSync(appExe()));
   } else if (process.platform === 'linux' && existsSync(join(linuxDir, 'uninstall.sh'))) {
     runToEnd('/bin/sh', [join(linuxDir, 'uninstall.sh'), '--port', String(PORT)]);
   } else if (mac) {
@@ -309,6 +318,7 @@ async function round(r: Round): Promise<'passed' | 'skipped'> {
   serving.armed = false;
   serving.bad = r.bad === true;
   rmSync(openLog, { force: true });
+  rmSync(agentLog, { force: true });
   rmSync(join(homedir(), 'Downloads', installerName(NEW, KEY!)), { force: true });
 
   installOld();
@@ -377,8 +387,7 @@ async function round(r: Round): Promise<'passed' | 'skipped'> {
 }
 
 function showLogs(): void {
-  for (const f of ['logs/hub.log', 'logs/update.log', 'logs/update-setup.log', 'update.json', 'desktop.json']) {
-    const p = join(DATA!, f);
+  for (const p of [...['logs/hub.log', 'logs/update.log', 'logs/update-setup.log', 'update.json', 'desktop.json'].map((f) => join(DATA!, f)), agentLog]) {
     if (existsSync(p)) console.log(`---- ${p}\n${readFileSync(p, 'utf8').slice(-20000)}`);
   }
 }

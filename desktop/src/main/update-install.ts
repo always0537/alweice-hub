@@ -107,15 +107,9 @@ export function installerEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 export type SpawnLike = (command: string, args: string[], options: Parameters<typeof nodeSpawn>[2]) => ChildProcess;
 
 /**
- * Starts the installer so it outlives this app. Setup and install.sh stop the app themselves through
- * `alweice-hub stop`; swap.sh waits for it to end.
- *
- * - detached: on Windows a child in the app's job object is killed with the app, and on macOS launchd ends the
- *   process group of a LaunchAgent's program when it exits.
- * - No `setsid` around it on Linux: setsid forks again when it is already a group leader, and the parent's
- *   immediate exit 0 would read as the installer having finished.
- * - spawn, not shell.openPath or open(1), on a file net.fetch wrote: nothing marks it as downloaded from the
- *   internet, so SmartScreen and Gatekeeper do not stop it.
+ * Starts the installer so it outlives this app (see docs/decisions.md). Run straight from the file net.fetch
+ * wrote, never through shell.openPath or open(1): nothing marks it as downloaded, so SmartScreen and Gatekeeper
+ * do not stop it.
  */
 export function launchInstaller(
   cmd: { command: string; args: string[] },

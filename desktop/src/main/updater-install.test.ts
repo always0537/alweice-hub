@@ -37,7 +37,7 @@ function body(kind: Body): Response {
   );
 }
 
-function setup(o: { platform?: NodeJS.Platform; arch?: string; body?: Body; file?: UpdateFile; autoInstall?: boolean; manifest?: string; appPath?: string; portError?: boolean; showThrows?: boolean } = {}) {
+function setup(o: { platform?: NodeJS.Platform; arch?: string; body?: Body; file?: UpdateFile; autoInstall?: boolean; manifest?: string; appPath?: string; portError?: boolean; showThrows?: boolean; extractHangs?: boolean } = {}) {
   const platform = o.platform ?? 'win32';
   const arch = o.arch ?? 'x64';
   const clock = fakeClock();
@@ -92,7 +92,10 @@ function setup(o: { platform?: NodeJS.Platform; arch?: string; body?: Body; file
         return 7801;
       },
       spawn,
-      extract: async (file, dir) => void extracted.push(`${file} -> ${dir}`),
+      extract: (file, dir) => {
+        extracted.push(`${file} -> ${dir}`);
+        return o.extractHangs ? new Promise(() => {}) : Promise.resolve();
+      },
       mac: { appPath: o.appPath ?? '/Users/a/Applications/Alweice Hub.app', home: '/Users/a', pid: 4321, swapScript, quit: () => void quits.push(1) },
     },
   });
@@ -275,6 +278,22 @@ describe('quitting during an update', () => {
   });
 });
 
+describe('quitting while the tar.gz is unpacked', () => {
+  it('waits for it at most 10 seconds, then removes the download', async () => {
+    const s = setup({ platform: 'linux', extractHangs: true });
+    s.updater.start();
+    await vi.waitFor(() => expect(s.extracted).toHaveLength(1));
+    let done = false;
+    void s.updater.stop().then(() => (done = true));
+    await s.clock.advance(9000);
+    expect(done).toBe(false);
+    await s.clock.advance(1000);
+    await vi.waitFor(() => expect(done).toBe(true));
+    expect(s.leftovers()).toEqual([]);
+    expect(s.spawned).toEqual([]);
+  });
+});
+
 describe('an update on Linux', () => {
   it("unpacks the tar.gz next to it and runs the new install.sh with /bin/sh and the login item's port", async () => {
     const s = setup({ platform: 'linux' });
@@ -305,7 +324,7 @@ describe('autoInstall in a test build', () => {
 });
 
 describe('an update on macOS', () => {
-  it('copies swap.sh next to the dmg, writes pending, starts it detached and quits', async () => {
+  it('copies swap.sh next to the dmg, writes pending, starts it detached and quits once it has started', async () => {
     const s = setup({ platform: 'darwin', arch: 'arm64' });
     s.updater.start();
     await started(s);
@@ -316,7 +335,19 @@ describe('an update on macOS', () => {
     expect(s.spawned[0]!.files.sort()).toEqual([join(basename(dir), basename(dmg)), join(basename(dir), 'swap.sh')].sort());
     expect(s.spawned[0]!.options).toMatchObject({ detached: true });
     expect(s.order.slice(-2)).toEqual(['write pending', 'spawn']);
+    expect(s.quits).toEqual([]);
+    s.spawned[0]!.child.emit('spawn');
     expect(s.quits).toEqual([1]);
+  });
+
+  it('does not quit when swap.sh fails to start, and marks the update failed', async () => {
+    const s = setup({ platform: 'darwin', arch: 'arm64' });
+    s.updater.start();
+    await started(s);
+    s.spawned[0]!.child.emit('error', new Error('spawn /bin/sh EAGAIN'));
+    await settled(s);
+    expectFailed(s, /EAGAIN/);
+    expect(s.quits).toEqual([]);
   });
 
   it('replaces nothing when the app is not in an Applications folder', async () => {

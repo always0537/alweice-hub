@@ -187,6 +187,12 @@ describe('a check', () => {
     expect(s.logs.join('\n')).toContain('schema 2 is not 1');
   });
 
+  it('refuses a manifest over 64 KB before reading all of it', async () => {
+    const s = setup({ replies: [{ status: 200, body: 'x'.repeat(64 * 1024 + 1) }] });
+    expect(await s.updater.check()).toBe(false);
+    expect(s.logs.join(' ')).toContain('larger than 65536 bytes');
+  });
+
   it('gives up after 30 seconds without an answer', async () => {
     const s = setup({ replies: ['hang'] });
     const result = s.updater.check();
@@ -233,6 +239,14 @@ describe('the notification for a new version', () => {
     await s.updater.check();
     expect(s.notices()).toEqual([{ notify: 'available', version: '0.4.0' }]);
     expect(s.updater.state()).toEqual({ phase: 'available', version: '0.4.0' });
+  });
+
+  it('comes for a version restored from update.json that was never notified', async () => {
+    const s = setup({ file: { latest: '0.3.0' }, replies: [ok('0.3.0'), ok('0.3.0')] });
+    expect(s.updater.state()).toEqual({ phase: 'available', version: '0.3.0' });
+    await s.updater.check();
+    await s.updater.check();
+    expect(s.notices()).toEqual([{ notify: 'available', version: '0.3.0' }]);
   });
 
   it('comes when the record of what was notified is not a version', async () => {

@@ -69,8 +69,16 @@ finish() {
   # Before the old app starts: at start it removes the download folder, where the dmg stays if the move failed.
   # From PATH, not /usr/bin/open, so a test can stand in for it
   open "$kept" || say "could not open $kept"
-  # The old app never ended: starting another copy would only hand over to it
-  if kill -0 "$oldpid" 2>/dev/null; then return; fi
+  # A second copy would only hand over to an old app still quitting, so wait for it to end first
+  i=0
+  while kill -0 "$oldpid" 2>/dev/null && [ "$i" -lt 600 ]; do
+    i=$((i + 1))
+    sleep 1
+  done
+  if kill -0 "$oldpid" 2>/dev/null; then
+    say "process $oldpid still runs after 10 minutes; not starting another copy"
+    return
+  fi
   start_app
 }
 trap finish EXIT

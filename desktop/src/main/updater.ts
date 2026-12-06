@@ -14,6 +14,10 @@ export const RETRY_AFTER_WAKE_MS = 5 * 60 * 1000;
 export const MANIFEST_TIMEOUT_MS = 30 * 1000;
 export const INSTALLER_TIMEOUT_MS = 10 * 60 * 1000;
 export const DOWNLOAD_PREFIX = 'alweice-hub-update-';
+/** The core's MANIFEST_MAX_BYTES; a longer answer is refused before it is all read */
+export const MANIFEST_MAX_BYTES = 64 * 1024;
+/** How long quitting waits for an unfinished download to stop before removing its folder */
+export const STOP_WAIT_MS = 10 * 1000;
 
 export type UpdaterState = { phase: 'idle' } | { phase: 'available' | 'downloading' | 'failed'; version: string; log?: string };
 export type UpdateEvent = { notify: 'available' | 'failed'; version: string };
@@ -124,6 +128,25 @@ export function withTimeout<T>(timers: Timers, ms: number, run: (signal: AbortSi
   });
 }
 
+/** The body as text, refused once it passes max bytes */
+async function readLimited(res: Response, max: number, url: string): Promise<string> {
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      void reader.cancel();
+      throw new Error(`${url} is larger than ${max} bytes`);
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 const untar = (file: string, dir: string): Promise<void> =>
   new Promise((resolve, reject) =>
     execFile('tar', ['-xzf', file, '-C', dir], { env: installerEnv(process.env) }, (err, _out, stderr) =>
@@ -177,7 +200,7 @@ export function createUpdater(d: UpdaterDeps): Updater {
       async (signal) => {
         const res = await d.fetch(url, { signal });
         if (!res.ok) throw new Error(`${url} answered ${res.status}`);
-        return res.text();
+        return readLimited(res, MANIFEST_MAX_BYTES, url);
       },
       url,
       signal,
@@ -198,8 +221,11 @@ export function createUpdater(d: UpdaterDeps): Updater {
       if (state.phase !== 'idle') set({ phase: 'idle' });
       return;
     }
-    if ((state.phase === 'available' || state.phase === 'failed') && state.version === version) return;
-    if (notYetNotified(version, core.readUpdateFile().notified)) {
+    if (state.phase === 'failed' && state.version === version) return;
+    const notify = notYetNotified(version, core.readUpdateFile().notified);
+    // A version restored from update.json may never have been notified, if the app quit right after finding it
+    if (state.phase === 'available' && state.version === version && !notify) return;
+    if (notify) {
       save({ notified: version });
       set({ phase: 'available', version }, { notify: 'available', version });
     } else {
@@ -323,8 +349,8 @@ export function createUpdater(d: UpdaterDeps): Updater {
     child.on('error', (e) => ended(`could not start the installer: ${e.message}`));
     child.on('exit', (code, signal) => ended(code === 0 ? 'the installer ended without quitting the app' : `the installer ended with ${code ?? signal}`));
     after(() => ended(`the installer did not quit the app within ${INSTALLER_TIMEOUT_MS / 60000} minutes`), INSTALLER_TIMEOUT_MS);
-    // swap.sh waits for this process to end before it replaces the app
-    mac?.quit();
+    // swap.sh waits for this process to end before it replaces the app; spawn reports a failure to start later, as 'error'
+    if (mac) child.once('spawn', () => mac.quit());
   }
 
   function start(): void {
@@ -367,7 +393,10 @@ export function createUpdater(d: UpdaterDeps): Updater {
       const j = job;
       if (!j || j.pending) return;
       j.abort.abort();
-      await j.done;
+      // Unpacking or reading the login item does not stop on the signal; quitting does not wait for them long
+      let timer: Timer;
+      await Promise.race([j.done, new Promise<void>((r) => (timer = d.timers.setTimeout(r, STOP_WAIT_MS)))]);
+      d.timers.clearTimeout(timer!);
       await removeDir(j.dir);
     },
   };

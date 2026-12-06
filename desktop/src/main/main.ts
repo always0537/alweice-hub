@@ -61,8 +61,8 @@ const exitSoon = (code: number) => setTimeout(() => app.exit(code), 0);
 
 const quit = quitter({
   halt: () => {
-    child?.halt();
     if (updater) updaterStopped = updater.stop();
+    child?.halt();
   },
   windowOpen: () => win !== null && !win.isDestroyed(),
   writeState: (patch) => core?.writeDesktopFile(patch),
@@ -72,8 +72,8 @@ const quit = quitter({
     tray = null;
   },
   stopCore: async () => {
-    await child?.stop();
-    await updaterStopped;
+    const [core] = await Promise.allSettled([child?.stop(), updaterStopped]);
+    if (core.status === 'rejected') throw core.reason;
   },
   exit: exitSoon,
   log,
