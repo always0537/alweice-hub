@@ -5,7 +5,7 @@
 //   node desktop/test/e2e/update-e2e.ts run           every round for this platform
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -294,6 +294,8 @@ type Round = {
   start: 'installer' | 'normal' | 'agent';
   bad?: boolean;
   readOnlyApps?: boolean;
+  /** macOS: no update; the installed swap.sh is run with a bad argument and has to start the app again */
+  swapArgs?: boolean;
 };
 
 const ROUNDS: Round[] = [
@@ -304,6 +306,7 @@ const ROUNDS: Round[] = [
     ? ([
         { name: 'when the app can not be replaced', start: 'agent', readOnlyApps: true },
         { name: 'started by a LaunchAgent', start: 'agent' },
+        { name: 'when swap.sh gets a bad argument', start: 'installer', swapArgs: true },
       ] as Round[])
     : []),
 ];
@@ -324,7 +327,7 @@ async function round(r: Round): Promise<'passed' | 'skipped'> {
   installOld();
   if (r.start === 'installer') {
     // Armed before the app's first check, 30 s after it starts
-    serving.armed = true;
+    serving.armed = !r.swapArgs;
     if (mac) startApp(['--background']);
   } else if (r.start === 'agent') {
     serving.armed = true;
@@ -342,6 +345,34 @@ async function round(r: Round): Promise<'passed' | 'skipped'> {
   }
   await running(OLD);
   const runBefore = win ? runValue() : null;
+
+  if (r.swapArgs) {
+    const before = desktopFile()?.pid;
+    const dir = join(E2E, 'swap-args');
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true });
+    // A copy, as the updater runs it
+    copyFileSync(join(macApp, 'Contents', 'Resources', 'swap.sh'), join(dir, 'swap.sh'));
+    const out = join(dir, 'swap.log');
+    const args = [join(dir, 'swap.sh'), macApp, join(dir, 'missing.dmg'), String(before), '--port', String(PORT), '--unknown'];
+    say(`running /bin/sh ${args.join(' ')}`);
+    const fd = openSync(out, 'a');
+    spawn('/bin/sh', args, { detached: true, stdio: ['ignore', fd, fd] }).unref();
+    // What the updater does right after swap.sh starts
+    check(hub(['stop']).code === 0, 'the old app quit');
+    await until('the old app to end', 30000, () => !alive(before));
+    const s = await until('the app to be started again', 2 * 60000, () => {
+      const st = status();
+      const pid = desktopFile()?.pid;
+      return st?.desktop.running && st.runningVersion === OLD && pid && pid !== before ? st : null;
+    });
+    check(s.runningVersion === OLD, `swap.sh started ${OLD} again after a bad argument`);
+    const text = readFileSync(out, 'utf8');
+    console.log(text);
+    check(text.includes("unknown argument '--unknown'") && text.includes('putting the old app back'), 'swap.sh logged the bad argument and put the old app back');
+    check(!existsSync(openLog), 'no dmg was opened (there was none)');
+    return 'passed';
+  }
 
   if (r.bad) {
     const file = await until('update.json to record the failure', 5 * 60000, () => (updateFile()?.failed ? updateFile() : null));
