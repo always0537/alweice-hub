@@ -11,3 +11,4 @@ Written down so they are not read as omissions later. One bullet per decision: o
 - The npm copy refuses every command when the desktop app is installed. Reason: two copies would share the same port and data folder.
 - Force stop kills a process only when its pid and start time match `core.json` in the user's own data folder. Reason: the OS reuses pids, and the port may belong to another program or another user's core.
 - The login item starts the core once at login and never restarts it (`Restart=no` on Linux; a Run value runs once on Windows). Reason: open the unit file or the Run value; `alweice-hub run` also exits with 1 when the port is taken, since nothing would retry it.
+- Windows builds link the VC++ runtime statically (`+crt-static` in `.cargo/config.toml`), for the whole workspace. Reason: `dumpbin /dependents` on a dynamically linked build lists `VCRUNTIME140.dll`, which is not part of Windows; a machine with only Node installed does not have it.

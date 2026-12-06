@@ -1,2 +1,8 @@
 [alias]
 xtask = "run --package xtask --"
+
+# Static VC++ runtime: a machine with only Node installed has no VCRUNTIME140.dll.
+# RUSTFLAGS replaces this whole list (measured: the build then needs VCRUNTIME140.dll again).
+# Do not set RUSTFLAGS or CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
