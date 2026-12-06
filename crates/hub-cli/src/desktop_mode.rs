@@ -1,6 +1,6 @@
 //! The desktop app's own `alweice-hub` (`<install folder>\bin\alweice-hub.exe`). It controls the
 //! whole app through the app's single-instance hand-over (`--background`, `--quit`) and watches
-//! `desktop.json` to see the result (ADR-038).
+//! `desktop.json` to see the result.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -194,11 +194,16 @@ impl Desktop<'_> {
             );
         }
         loop {
-            // The port the app's core got may differ from the one it tried first, and a port left
-            // from an earlier run counts only once something answers on it.
-            if let Some(port) = self.record().and_then(|r| r.port)
-                && let Probe::Running(_) =
+            // The port the app's core got may differ from the one it tried first. A port left from
+            // an earlier run, or another hub on it, counts only when the core answering is the
+            // running app itself (the core runs in the app's process).
+            let record = self.record();
+            let app_pid = running_pid(self.platform, record.as_ref(), self.app);
+            if let Some(port) = record.and_then(|r| r.port)
+                && app_pid.is_some()
+                && let Probe::Running(info) =
                     probe(self.platform, port, PROBE_TIMEOUT, self.data_dir).await
+                && Some(info.pid) == app_pid
             {
                 out(&format!("Running: {}", url(port)));
                 return 0;

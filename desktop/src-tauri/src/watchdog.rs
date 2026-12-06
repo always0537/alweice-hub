@@ -1,6 +1,6 @@
 //! Probes the core every 5 s from a thread of its own (with its own small runtime, never the
 //! core's): a core that refuses is restarted; a core that hangs makes the whole app restart
-//! itself (ADR-031), since a task stuck in a synchronous loop cannot be stopped from outside.
+//! itself, since a task stuck in a synchronous loop cannot be stopped from outside.
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};

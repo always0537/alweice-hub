@@ -1,4 +1,4 @@
-//! `--after-pid`: wait for the copy the watchdog replaces, and end it if it does not go (R4).
+//! `--after-pid`: wait for the copy the watchdog replaces, and end it if it does not go.
 
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
@@ -32,7 +32,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// R4: the process is alive, the OS created it within 10 s of the recorded time, and it runs
+/// The process is alive, the OS created it within 10 s of the recorded time, and it runs
 /// `exe`.
 pub fn is_same_app(platform: &Platform, pid: u32, started: SystemTime, exe: &Path) -> bool {
     platform.processes.is_alive(pid)
@@ -72,11 +72,17 @@ pub fn wait_for(
     if platform.processes.kill_force(after.pid).is_err() {
         return AfterPidResult::LeftAlone;
     }
+    // TerminateProcess returns before the process is gone; until it is, it still holds the
+    // single-instance lock this copy is about to ask for.
     let began = Instant::now();
-    while platform.processes.is_alive(after.pid) && began.elapsed() < Duration::from_secs(3) {
+    while platform.processes.is_alive(after.pid) && began.elapsed() < WAIT {
         std::thread::sleep(POLL);
     }
-    AfterPidResult::Killed
+    if platform.processes.is_alive(after.pid) {
+        AfterPidResult::LeftAlone
+    } else {
+        AfterPidResult::Killed
+    }
 }
 
 #[cfg(test)]

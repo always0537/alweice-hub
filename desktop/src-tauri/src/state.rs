@@ -1,4 +1,4 @@
-//! What the window shows (I10): `HubState`, sent on `hub://state` and returned by `hub_state`.
+//! What the window shows: `HubState`, sent on `hub://state` and returned by `hub_state`.
 
 use serde::Serialize;
 
@@ -15,7 +15,7 @@ pub struct CoreView {
     pub at_login: bool,
 }
 
-/// Only the updater (S6) makes these; until then `HubState::update` is always `None`.
+/// Only the updater (a later version) makes these; until then `HubState::update` is always `None`.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

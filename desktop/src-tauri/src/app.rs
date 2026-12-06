@@ -99,7 +99,7 @@ pub fn quit(app: &AppHandle, intent: Intent) {
     });
 }
 
-/// Step 5 of the start-up: this copy's record.
+/// This copy's record, written once it holds the single-instance lock.
 fn write_start_record(shared: &Shared) {
     let pid = std::process::id();
     let started_at = match shared.platform.processes.start_time(pid) {

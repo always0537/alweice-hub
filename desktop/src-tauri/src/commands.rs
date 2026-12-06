@@ -1,4 +1,4 @@
-//! The only calls the window can make (I10).
+//! The only calls the window can make.
 
 use std::sync::Arc;
 

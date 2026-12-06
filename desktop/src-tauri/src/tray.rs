@@ -1,4 +1,4 @@
-//! The tray icon and its menu. The icon never shows the core's state (D27); it follows the
+//! The tray icon and its menu. The icon never shows the core's state; it follows the
 //! taskbar's colour, read when the icon is made and each time the menu opens.
 
 use std::sync::Arc;
@@ -94,7 +94,7 @@ pub fn create(app: &AppHandle, shared: &Shared) {
     }
 }
 
-/// Rebuilds the menu after a state change. Its items do not change yet (S6 adds the update item).
+/// Rebuilds the menu after a state change. Its items do not change yet (the updater will add one).
 pub fn refresh_menu(app: &AppHandle) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;

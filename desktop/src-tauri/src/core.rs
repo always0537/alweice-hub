@@ -1,4 +1,4 @@
-//! The core, served in this process on a thread of its own with its own tokio runtime (ADR-030):
+//! The core, served in this process on a thread of its own with its own tokio runtime:
 //! a hung core leaves Tauri's commands and the tray responsive.
 
 use std::sync::Arc;

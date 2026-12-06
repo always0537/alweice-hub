@@ -1,4 +1,4 @@
-//! The desktop app's command line (I9) and the intent it carries. A second copy forwards its
+//! The desktop app's command line and the intent it carries. A second copy forwards its
 //! whole argv to the first, which reads the intent with the same rules.
 
 use std::time::SystemTime;

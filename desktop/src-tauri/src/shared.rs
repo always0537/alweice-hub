@@ -132,10 +132,9 @@ impl Shared {
         self.wake_watchdog();
     }
 
+    /// The core thread sets the new kind right after, which tells the window.
     pub fn core_unbound(&self) -> (bool, Option<std::time::Duration>) {
-        let ended = self.status.core_unbound();
-        self.changed();
-        ended
+        self.status.core_unbound()
     }
 
     /// Makes the watchdog probe now rather than at its next tick.
