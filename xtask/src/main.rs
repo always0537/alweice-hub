@@ -1,4 +1,5 @@
 mod ci;
+mod dist;
 mod lifecycle;
 mod npm;
 mod platform;
@@ -15,6 +16,9 @@ const USAGE: &str = "Usage: cargo xtask <command>
   desktop-lifecycle [-- <test>]
                             Build the desktop app with the test switches and run its
                             lifecycle tests (Windows only)
+  dist-win [--test-fail-after-stop]
+                            Build the Windows installer into <target>/dist (Windows only;
+                            run npm ci in desktop/ui first)
   npm-assemble --native <dir> --commit <sha> --out <dir> [--allow-missing]
                [--package-version <x.y.z-tag>]
                             Build the npm package from the native executables
@@ -51,6 +55,7 @@ fn main() -> ExitCode {
                 false
             }
         },
+        Some("dist-win") => dist::run(&args[1..]),
         Some("npm-assemble") => npm::assemble_main(&args[1..]),
         Some("npm-decision") => npm::decision_main(&args[1..]),
         _ => {
