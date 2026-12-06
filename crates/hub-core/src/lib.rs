@@ -5,6 +5,9 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Bumped only when the HTTP interface changes incompatibly.
 pub const API: u32 = 1;
 
+#[cfg(windows)]
+pub fn x() {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -19,6 +22,3 @@ mod tests {
         assert_eq!(API, 1);
     }
 }
-
-#[cfg(windows)]
-pub fn x() {}
