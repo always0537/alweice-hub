@@ -10,6 +10,9 @@ function exit(code: number) {
   process.stderr.write('', done);
 }
 
+// _update-check runs detached with nobody to end it: it ends within 20 s whatever hangs
+if (process.argv[2] === '_update-check') setTimeout(() => process.exit(0), 20000).unref();
+
 main(process.argv.slice(2)).then(
   (code) => {
     if (code >= 0) exit(code);

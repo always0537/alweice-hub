@@ -1,7 +1,10 @@
+import { spawn } from 'node:child_process';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { logFile } from './config.ts';
 import { parseVersion } from './semver.ts';
+import { spawnEnv } from './spawn-env.ts';
 import { readUpdateFile, writeUpdateFile, type UpdateFile } from './update-file.ts';
 
 export const DIST_TAGS_URL = 'https://registry.npmjs.org/-/package/@alweice0537%2Falweice-hub/dist-tags';
@@ -9,6 +12,8 @@ export const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
 const FIRST_CHECK_MS = 30 * 1000;
 const LOOK_EVERY_MS = 10 * 60 * 1000;
 const TIMEOUT_MS = 15000;
+// Next to this module in dist/; only the npm package's status starts it
+const CLI = fileURLToPath(new URL('./cli.js', import.meta.url));
 
 export const updateCheckEnabled = (env: NodeJS.ProcessEnv): boolean => env.HUB_UPDATE_CHECK !== 'off';
 
@@ -96,4 +101,29 @@ export function scheduleNpmCheck({
       clearInterval(interval as NodeJS.Timeout | undefined);
     },
   };
+}
+
+/** The hidden `_update-check` command: one check and done; cli.ts ends the process at the latest after 20 s */
+export async function runUpdateCheck({ env = process.env, ...deps }: CheckDeps & { env?: NodeJS.ProcessEnv } = {}): Promise<void> {
+  if (updateCheckEnabled(env)) await checkNpm(deps);
+}
+
+export type BackgroundDeps = { spawn?: typeof spawn; env?: NodeJS.ProcessEnv; now?: Date; cli?: string };
+
+/**
+ * When the record is stale, starts `_update-check` in a process of its own and returns at once, so status
+ * never waits for the network. Checks whether or not a core runs: the running one may predate this check.
+ */
+export function startBackgroundCheck(file: UpdateFile, { spawn: start = spawn, env = process.env, now = new Date(), cli = CLI }: BackgroundDeps = {}): boolean {
+  if (!updateCheckEnabled(env) || !checkDue(file, now)) return false;
+  try {
+    // windowsHide: a detached child on Windows gets a console window of its own otherwise
+    const child = start(process.execPath, [cli, '_update-check'], { detached: true, stdio: 'ignore', windowsHide: true, env: spawnEnv(env) });
+    child.on('error', (e) => log(`could not start the background check: ${e.message}`));
+    child.unref();
+    return true;
+  } catch (e) {
+    log(`could not start the background check: ${(e as Error).message}`);
+    return false;
+  }
 }

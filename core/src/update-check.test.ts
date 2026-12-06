@@ -1,7 +1,8 @@
-import { readFileSync, rmSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { logFile } from './config.ts';
-import { checkDue, checkNpm, DIST_TAGS_URL, scheduleNpmCheck, updateCheckEnabled } from './update-check.ts';
+import { checkDue, checkNpm, DIST_TAGS_URL, runUpdateCheck, scheduleNpmCheck, startBackgroundCheck, updateCheckEnabled } from './update-check.ts';
 import { readUpdateFile, updateFilePath, writeUpdateFile } from './update-file.ts';
 
 const NOW = new Date('2026-12-06T08:00:00.000Z');
@@ -123,5 +124,62 @@ describe('updateCheckEnabled', () => {
     expect(updateCheckEnabled({})).toBe(true);
     expect(updateCheckEnabled({ HUB_UPDATE_CHECK: 'on' })).toBe(true);
     expect(updateCheckEnabled({ HUB_UPDATE_CHECK: 'off' })).toBe(false);
+  });
+});
+
+describe('runUpdateCheck', () => {
+  it('ends at the timeout when npm never answers and only records the attempt', async () => {
+    const hang = (() => new Promise(() => {})) as unknown as typeof fetch;
+    const started = Date.now();
+    await runUpdateCheck({ env: {}, fetch: hang, timeoutMs: 100, now: () => NOW });
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(readUpdateFile()).toEqual({ attemptedAt: NOW.toISOString() });
+  });
+
+  it('does nothing with HUB_UPDATE_CHECK=off', async () => {
+    const fetch = answer({ latest: '0.3.0' });
+    await runUpdateCheck({ env: { HUB_UPDATE_CHECK: 'off' }, fetch });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(existsSync(updateFilePath())).toBe(false);
+  });
+});
+
+describe('startBackgroundCheck', () => {
+  const child = () => Object.assign(new EventEmitter(), { unref: vi.fn() });
+  const spawner = () => {
+    const c = child();
+    return { c, spawn: vi.fn(() => c) as unknown as typeof import('node:child_process').spawn };
+  };
+  const stale = { attemptedAt: new Date(NOW.getTime() - 7 * HOUR).toISOString() };
+
+  it.each([['no attempt', {}], ['an attempt 7 hours old', stale]])('starts a hidden detached _update-check after %s', (_, file) => {
+    const { c, spawn } = spawner();
+    expect(startBackgroundCheck(file, { spawn, env: { PATH: 'x', ELECTRON_RUN_AS_NODE: '1' }, now: NOW, cli: '/lib/cli.js' })).toBe(true);
+    expect(spawn).toHaveBeenCalledWith(process.execPath, ['/lib/cli.js', '_update-check'], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env: { PATH: 'x' },
+    });
+    expect(c.unref).toHaveBeenCalled();
+  });
+
+  it('starts nothing within 6 hours of the last attempt or with HUB_UPDATE_CHECK=off', () => {
+    const { spawn } = spawner();
+    expect(startBackgroundCheck({ attemptedAt: new Date(NOW.getTime() - HOUR).toISOString() }, { spawn, env: {}, now: NOW })).toBe(false);
+    expect(startBackgroundCheck(stale, { spawn, env: { HUB_UPDATE_CHECK: 'off' }, now: NOW })).toBe(false);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('only logs when the process can not be started', () => {
+    const spawn = vi.fn(() => {
+      throw new Error('EMFILE');
+    }) as unknown as typeof import('node:child_process').spawn;
+    expect(startBackgroundCheck({}, { spawn, env: {}, now: NOW })).toBe(false);
+    const { c, spawn: later } = spawner();
+    startBackgroundCheck({}, { spawn: later, env: {}, now: NOW });
+    c.emit('error', new Error('ENOENT'));
+    expect(logText()).toContain('EMFILE');
+    expect(logText()).toContain('ENOENT');
   });
 });

@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # Tests and smoke runs never ask npm for the latest version
+  HUB_UPDATE_CHECK: 'off'
+
 jobs:
   check:
     timeout-minutes: 15

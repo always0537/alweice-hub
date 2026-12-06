@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -210,4 +210,44 @@ describe('run in the desktop copy', () => {
     expect(runServer).toHaveBeenCalledTimes(1);
     expect(runServer.mock.calls[0]).toEqual([7801]);
   });
+});
+
+describe('updates in the desktop copy', () => {
+  const newer = (dir: string) =>
+    writeFileSync(join(dir, 'update.json'), JSON.stringify({ attemptedAt: new Date().toISOString(), checkedAt: new Date().toISOString(), latest: '9.9.9' }));
+  const line = 'Update:    9.9.9 is available. Choose "Update to v9.9.9" from the tray menu';
+
+  it('does not know _update-check', async () => {
+    const u = await user();
+    const r = await u.run(['_update-check']);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('Unknown command _update-check');
+    expect(existsSync(join(u.dir, 'update.json'))).toBe(false);
+  });
+
+  it('prints the update line only while the app runs, and never an npm command', async () => {
+    const u = await user();
+    newer(u.dir);
+    expect((await u.run(['status'])).out).not.toContain('Update:');
+    expect((await u.run(['start', '--port', String(await freePort())])).code).toBe(0);
+    const out = (await u.run(['status'])).out;
+    expect(out).toMatch(new RegExp(`\nCore: .*\n${line.replace(/[.()]/g, '\$&')}\nAt login:`));
+    expect(out).not.toContain('npm');
+  }, 40000);
+
+  it('leaves status --json byte for byte as it was, running or not', async () => {
+    const u = await user();
+    const compare = async (running: boolean) => {
+      rmSync(join(u.dir, 'update.json'), { force: true });
+      const without = (await u.run(['status', '--json'])).out;
+      newer(u.dir);
+      const withUpdate = (await u.run(['status', '--json'])).out;
+      expect(withUpdate).toBe(without);
+      expect(without).toContain(`"desktop":{"running":${running}}`);
+      expect(without).not.toContain('9.9.9');
+    };
+    await compare(false);
+    expect((await u.run(['start', '--port', String(await freePort())])).code).toBe(0);
+    await compare(true);
+  }, 40000);
 });

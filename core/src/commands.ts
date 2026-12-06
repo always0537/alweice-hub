@@ -7,7 +7,8 @@ import { serviceManager } from './service/index.ts';
 import type { ServeResult } from './serve.ts';
 import { formatStatus, getStatus, url } from './status.ts';
 import { stopCore } from './stop.ts';
-import { checkNpm, scheduleNpmCheck, updateCheckEnabled } from './update-check.ts';
+import { checkNpm, runUpdateCheck, scheduleNpmCheck, startBackgroundCheck, updateCheckEnabled } from './update-check.ts';
+import { readUpdateFile } from './update-file.ts';
 import { VERSION } from './version.ts';
 
 export const USAGE = `Alweice Hub ${VERSION}
@@ -23,7 +24,8 @@ Usage: alweice-hub <command> [--port <n>]
   version           Print the version
 `;
 
-const COMMANDS = new Set(['version', 'status', 'start', 'stop', 'restart', 'autostart', 'run']);
+// _update-check is left out of USAGE: status starts it in the background
+const COMMANDS = new Set(['version', 'status', 'start', 'stop', 'restart', 'autostart', 'run', '_update-check']);
 
 export type Args = { command: string; port: number; json: boolean; autostart?: 'on' | 'off' };
 
@@ -33,6 +35,7 @@ export function parseArgs(argv: string[]): Args {
   const [command, ...rest] = argv;
   if (command === undefined) return help;
   if (command.startsWith('-') || !COMMANDS.has(command)) throw new Error(`Unknown command ${command}`);
+  if (command === '_update-check' && rest.length > 0) throw new Error(`Unexpected argument ${rest[0]}`);
   const args: Args = { command, port: DEFAULT_PORT, json: false };
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
@@ -141,9 +144,15 @@ export async function main(argv: string[], rt: Runtime = thisRuntime()): Promise
       return runServer(port, { updateCheck: true });
     case 'status': {
       const s = await getStatus(port);
-      console.log(args.json ? JSON.stringify(s) : formatStatus(s));
+      const update = readUpdateFile();
+      console.log(args.json ? JSON.stringify(s) : formatStatus(s, undefined, update.latest ?? null));
+      // After the output, so a failure to start it can't change what status printed
+      startBackgroundCheck(update);
       return 0;
     }
+    case '_update-check':
+      await runUpdateCheck();
+      return 0;
     case 'start':
       return start(port);
     case 'stop':

@@ -1,12 +1,12 @@
 import { existsSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import { DEFAULT_PORT, serviceName } from '../config.ts';
 import { BACKGROUND_FLAG } from '../launch.ts';
 import { xml } from './launchd.ts';
 import { portArgs } from './types.ts';
-import { readRunValue } from './windows.ts';
+import { readRunValue, splitCommandLine } from './windows.ts';
 
 /** The desktop app's login item has its own name on every platform, so it is never mistaken for the npm package's */
 export const windowsName = (): string => {
@@ -67,4 +67,39 @@ export const desktopLoginItem = {
     if (platform !== 'darwin') throw new Error(MAC_ONLY);
     await rm(macPlistPath(), { force: true });
   },
+
+  /** The `--port <n>` the login item starts the app with, or null when it has none or there is no login item */
+  async port(platform: NodeJS.Platform = process.platform): Promise<number | null> {
+    if (platform === 'win32') {
+      const value = await readRunValue(windowsName());
+      return value === null ? null : portInArgs(splitCommandLine(value));
+    }
+    let text: string;
+    try {
+      text = await readFile(platform === 'darwin' ? macPlistPath() : linuxFilePath(), 'utf8');
+    } catch {
+      return null;
+    }
+    return portInArgs(platform === 'darwin' ? plistArgs(text) : execArgs(text));
+  },
 };
+
+export function portInArgs(args: string[]): number | null {
+  const at = args.indexOf('--port');
+  const value = at === -1 ? undefined : args[at + 1];
+  if (value === undefined || !/^\d+$/.test(value)) return null;
+  const port = Number(value);
+  return port >= 1 && port <= 65535 ? port : null;
+}
+
+/** The ProgramArguments strings of a plist; `--port` and digits never need XML escapes */
+export function plistArgs(text: string): string[] {
+  const array = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(text)?.[1] ?? '';
+  return [...array.matchAll(/<string>([^<]*)<\/string>/g)].map((m) => m[1]!);
+}
+
+/** The arguments on the Exec= line of a .desktop file */
+export function execArgs(text: string): string[] {
+  const line = text.split(/\r?\n/).find((l) => l.startsWith('Exec='));
+  return line === undefined ? [] : splitCommandLine(line.slice('Exec='.length));
+}
