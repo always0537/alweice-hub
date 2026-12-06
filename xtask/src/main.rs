@@ -3,6 +3,7 @@ mod dist;
 mod lifecycle;
 mod npm;
 mod platform;
+mod release;
 mod smoke;
 mod versions;
 
@@ -26,6 +27,10 @@ const USAGE: &str = "Usage: cargo xtask <command>
   npm-assemble --native <dir> --commit <sha> --out <dir> [--allow-missing]
                [--package-version <x.y.z-tag>]
                             Build the npm package from the native executables
+  release-sha256sums <dir> <out>
+                            SHA256SUMS of the alweice-hub-*-win-x64.exe in <dir>
+  release-latest --version <v>
+                            true when <v> is at least every vX.Y.Z tag read from stdin
   npm-decision --version <v> --commit <sha>
                             Publish, skip (same commit on npm) or fail
 ";
@@ -61,6 +66,8 @@ fn main() -> ExitCode {
         },
         Some("dist-win") => dist::run(&args[1..]),
         Some("installer-smoke") => smoke::run(&args[1..]),
+        Some("release-sha256sums") => release::sha256sums_main(&args[1..]),
+        Some("release-latest") => release::release_latest_main(&args[1..]),
         Some("npm-assemble") => npm::assemble_main(&args[1..]),
         Some("npm-decision") => npm::decision_main(&args[1..]),
         _ => {

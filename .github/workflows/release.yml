@@ -82,7 +82,7 @@ jobs:
   build-win:
     needs: [verify, check]
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     defaults:
       run:
         shell: pwsh
@@ -133,6 +133,31 @@ jobs:
           name: native-win32-x64-${{ github.run_attempt }}
           path: ${{ runner.temp }}/out
           if-no-files-found: error
+      # The installer, only for a tag: ci.yml's installer-windows runs the same build and smoke
+      # test on every PR.
+      - name: npm ci (Tauri CLI)
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: desktop/ui
+        run: npm ci
+      - name: Build the installer
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: cargo xtask dist-win
+      - name: Build the test installer
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: cargo xtask dist-win --test-fail-after-stop
+      - name: Installer smoke test
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo xtask installer-smoke \n            --setup "target/dist/alweice-hub-$VERSION-win-x64.exe" \n            --fail-after-stop-setup "target/dist/test-fail-after-stop/alweice-hub-$VERSION-win-x64.exe"
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: setup-win
+          path: target/dist/alweice-hub-${{ env.VERSION }}-win-x64.exe
+          if-no-files-found: error
+          overwrite: true
 
   build-linux:
     name: build-${{ matrix.key }}
@@ -242,9 +267,25 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           TGZ: ${{ steps.assemble.outputs.tgz }}
+          V: ${{ steps.assemble.outputs.version }}
         run: |
           set -euo pipefail
           ls -l "$TGZ"
+          # npm refuses to publish a version it already has, so a dry run of that version always
+          # fails without saying anything about the package.
+          set +e
+          found=$(npm view "@alweice0537/alweice-hub@$V" version 2>&1)
+          code=$?
+          set -e
+          if [ "$code" -eq 0 ] && [ -n "$found" ]; then
+            echo "::notice::npm already has @alweice0537/alweice-hub@$V; skipping the publish dry run"
+            exit 0
+          fi
+          # A version npm does not have: empty output, or E404 when the package itself is new.
+          if [ "$code" -ne 0 ] && ! grep -q E404 <<<"$found"; then
+            echo "::error::npm view failed: $found"
+            exit 1
+          fi
           npm publish "$TGZ" --dry-run
       - uses: actions/upload-artifact@v4
         with:
@@ -314,7 +355,8 @@ jobs:
     timeout-minutes: 20
     permissions:
       id-token: write
-      contents: read
+      # Creates and edits the GitHub Release.
+      contents: write
     concurrency:
       group: release-publish
       cancel-in-progress: false
@@ -345,3 +387,80 @@ jobs:
       - name: Publish
         if: vars.SKIP_NPM != 'true' && steps.decision.outputs.decision == 'publish' && vars.NPM_DRY_RUN != 'true'
         run: npm publish "./$(ls tgz/*.tgz)" --access public --provenance
+      # The GitHub Release: a draft until every file is on it, then published, latest only when no
+      # larger version is published. A re-run adds only what is missing.
+      - uses: actions/download-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: setup-win
+          path: setup
+      - name: Release exists (draft)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          V="${GITHUB_REF_NAME#v}"
+          if ! gh release view "v$V" >/dev/null 2>&1; then
+            gh release create "v$V" --draft --verify-tag --title "v$V" --notes ""
+          fi
+      - name: Upload the installer
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          V="${GITHUB_REF_NAME#v}"
+          SETUP="alweice-hub-$V-win-x64.exe"
+          assets=$(gh release view "v$V" --json assets --jq '.assets[].name')
+          if grep -qxF "$SETUP" <<<"$assets"; then
+            echo "$SETUP is already on the Release"
+          else
+            gh release upload "v$V" "setup/$SETUP"
+          fi
+      - name: SHA256SUMS
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          V="${GITHUB_REF_NAME#v}"
+          work="$RUNNER_TEMP/sums"
+          rm -rf "$work"
+          mkdir -p "$work/release" "$work/old"
+          # From the files actually on the Release, not the ones this run built.
+          gh release download "v$V" --pattern 'alweice-hub-*-win-x64.exe' --dir "$work/release"
+          cargo xtask release-sha256sums "$work/release" "$work/SHA256SUMS"
+          draft=$(gh release view "v$V" --json isDraft --jq .isDraft)
+          assets=$(gh release view "v$V" --json assets --jq '.assets[].name')
+          upload=yes
+          if [ "$draft" != true ] && grep -qxF SHA256SUMS <<<"$assets"; then
+            gh release download "v$V" --pattern SHA256SUMS --dir "$work/old"
+            # --clobber deletes before uploading: a published Release only gets it when it changed.
+            if cmp -s "$work/SHA256SUMS" "$work/old/SHA256SUMS"; then
+              upload=no
+            fi
+          fi
+          if [ "$upload" = yes ]; then
+            gh release upload "v$V" "$work/SHA256SUMS" --clobber
+          else
+            echo "SHA256SUMS on the Release is up to date"
+          fi
+      - name: Publish the Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          V="${GITHUB_REF_NAME#v}"
+          if [ "$(gh release view "v$V" --json isDraft --jq .isDraft)" = true ]; then
+            latest=$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName' \
+              | cargo xtask release-latest --version "$V")
+            gh release edit "v$V" --draft=false --latest="$latest"
+          else
+            echo "v$V is already published"
+          fi
