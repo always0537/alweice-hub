@@ -6,7 +6,8 @@ import type { HubState } from './hub-state.ts';
 import { body, parts, title, TITLES, updateLine } from './texts.ts';
 
 const state = ref<HubState | null>(null);
-const startUpdate = () => invoke('hub_update');
+// The app logs what it does with the request; the window has nothing to add.
+const startUpdate = () => invoke('hub_update').catch(() => {});
 
 const heading = computed(() => (state.value ? title(state.value) : TITLES.loading));
 const paragraphs = computed(() => (state.value ? body(state.value).map(parts) : []));
@@ -14,19 +15,32 @@ const update = computed(() => (state.value ? updateLine(state.value) : null));
 const bad = computed(() => state.value?.kind === 'startFailed');
 
 let unlisten: UnlistenFn | null = null;
+let unmounted = false;
 
 onMounted(async () => {
   // An event that arrives while hub_state is on its way is newer than its answer.
   let heard = false;
-  unlisten = await listen<HubState>('hub://state', (e) => {
-    heard = true;
-    state.value = e.payload;
-  });
-  const current = await invoke<HubState>('hub_state');
-  if (!heard) state.value = current;
+  try {
+    const stop = await listen<HubState>('hub://state', (e) => {
+      heard = true;
+      state.value = e.payload;
+    });
+    if (unmounted) {
+      stop();
+      return;
+    }
+    unlisten = stop;
+    const current = await invoke<HubState>('hub_state');
+    if (!heard) state.value = current;
+  } catch {
+    // Without an answer the window keeps showing the loading state; later events still update it.
+  }
 });
 
-onUnmounted(() => unlisten?.());
+onUnmounted(() => {
+  unmounted = true;
+  unlisten?.();
+});
 </script>
 
 <template>

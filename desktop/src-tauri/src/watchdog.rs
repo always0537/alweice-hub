@@ -72,7 +72,10 @@ fn restart_app(app: &AppHandle, shared: &Shared, hang_restarts: u32) {
     let args = restart_args(pid, &started_at, hang_restarts, shared.launch.port);
     match shared.platform.processes.spawn_detached(&shared.exe, &args) {
         Ok(_) => exit_now(app, shared),
-        Err(e) => shared.log(&format!("cannot start a new copy: {e}")),
+        Err(e) => {
+            shared.log(&format!("cannot start a new copy: {e}"));
+            shared.set_kind(Kind::StartFailed);
+        }
     }
 }
 

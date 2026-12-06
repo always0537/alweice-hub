@@ -100,6 +100,18 @@ async fn bind(shared: &Arc<Shared>) -> Result<hub_core::RunningServer, String> {
         .map_err(|e| format!("cannot listen on a port the system chooses: {e}"))
 }
 
+/// Waits for a cancelled server to stop; one that does not within `SHUTDOWN_WAIT` is aborted, so
+/// it lets go of its port before the next bind.
+async fn stop_within(task: &mut tokio::task::JoinHandle<()>) {
+    if tokio::time::timeout(SHUTDOWN_WAIT, &mut *task)
+        .await
+        .is_err()
+    {
+        task.abort();
+        let _ = task.await;
+    }
+}
+
 /// Waits `delay`, or less when Quit arrives. `true` when the thread must end.
 async fn backoff(delay: Duration, rx: &mut mpsc::UnboundedReceiver<CoreCommand>) -> bool {
     let sleep = tokio::time::sleep(delay);
@@ -143,12 +155,12 @@ async fn run(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<CoreCommand>) 
                     cmd = rx.recv() => match cmd {
                         Some(CoreCommand::Restart) => {
                             shutdown.cancel();
-                            let _ = tokio::time::timeout(SHUTDOWN_WAIT, &mut task).await;
+                            stop_within(&mut task).await;
                             "refused"
                         }
                         Some(CoreCommand::Quit(done)) => {
                             shutdown.cancel();
-                            let _ = tokio::time::timeout(SHUTDOWN_WAIT, &mut task).await;
+                            stop_within(&mut task).await;
                             shared.core_unbound();
                             let _ = done.send(());
                             return;

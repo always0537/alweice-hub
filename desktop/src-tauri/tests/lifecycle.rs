@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use hub_core::files::{self, DesktopFile};
 use hub_platform::{DEFAULT_PORT, Platform};
@@ -65,7 +65,8 @@ struct Case {
     data_dir: PathBuf,
     port: u16,
     env: Vec<(String, String)>,
-    pids: Mutex<Vec<u32>>,
+    /// With the start time the OS gave each one, so a pid reused since is never killed.
+    pids: Mutex<Vec<(u32, Option<SystemTime>)>>,
     platform: Platform,
 }
 
@@ -114,7 +115,8 @@ impl Case {
     }
 
     fn track(&self, pid: u32) {
-        self.pids.lock().unwrap().push(pid);
+        let started = self.platform.processes.start_time(pid);
+        self.pids.lock().unwrap().push((pid, started));
     }
 
     /// Runs the desktop app's `alweice-hub` and waits for it.
@@ -205,10 +207,24 @@ impl Case {
 
 impl Drop for Case {
     fn drop(&mut self) {
-        let mut pids = std::mem::take(&mut *self.pids.lock().unwrap_or_else(|e| e.into_inner()));
-        // A watchdog restart starts a copy this test did not.
-        if let Some(pid) = self.record().and_then(|r| r.pid)
+        let tracked = std::mem::take(&mut *self.pids.lock().unwrap_or_else(|e| e.into_inner()));
+        // Only processes that are still the ones this test started.
+        let mut pids: Vec<u32> = tracked
+            .into_iter()
+            .filter(|(pid, started)| {
+                started.is_some() && self.platform.processes.start_time(*pid) == *started
+            })
+            .map(|(pid, _)| pid)
+            .collect();
+        // A watchdog restart starts a copy this test did not; desktop.json names it.
+        if let Some(record) = self.record()
+            && let Some(pid) = record.pid
             && self.is_app(pid)
+            && record
+                .started_at
+                .as_deref()
+                .and_then(hub_core::time::parse_time)
+                .is_some_and(|t| self.platform.processes.start_time(pid) == Some(t))
         {
             pids.push(pid);
         }
