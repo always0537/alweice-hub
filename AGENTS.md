@@ -35,7 +35,7 @@ The Rust version is pinned in `rust-toolchain.toml`; rustup installs it on the f
 
 ## Platform code
 
-- OS-specific code goes only in `crates/hub-platform`: `cfg(target_os ...)`, `cfg(windows)`/`cfg(unix)`, `std::os::*`, crates such as `windows`, `windows-sys`, `windows-registry`, `libc`, `nix`, the registry and `systemctl`/`loginctl`. `cargo xtask check-platform` scans `hub-core` and `hub-cli` (sources and `Cargo.toml`) and fails on any of these. The only exception is the `windows_subsystem` line in `crates/hub-cli/src/bin/alweice-hubw.rs`. Do not add exceptions.
+- OS-specific code goes only in `crates/hub-platform`: `cfg(target_os ...)`, `cfg(windows)`/`cfg(unix)`, `std::os::*`, crates such as `windows`, `windows-sys`, `windows-registry`, `libc`, `nix`, the registry and `systemctl`/`loginctl`. `cargo xtask check-platform` scans `hub-core` and `hub-cli` (sources and `Cargo.toml`) and fails on any of these. Within those two crates the only exception is the `windows_subsystem` line in `crates/hub-cli/src/bin/alweice-hubw.rs`. Do not add exceptions there.
 - `desktop/src-tauri` (`hub-desktop`) is a Windows-only crate outside the `check-platform` scan; it may call Win32 and the `windows` crate directly (the one exception to ADR-029). Every other crate keeps OS code in `hub-platform` only.
 - A new OS difference means: extend the trait, then implement it three times (Windows, Linux, fake).
 - Platform calls return `PlatformError` instead of panicking.

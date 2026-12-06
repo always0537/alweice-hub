@@ -1,7 +1,7 @@
 //! A caller whose stdout is a pipe must see the pipe close as soon as it exits, even while the
 //! process it started with `spawn_detached` keeps running.
 
-use std::io::Read;
+use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -60,24 +60,36 @@ fn pipe_closes_while_detached_child_lives() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut stdout = parent.stdout.take().unwrap();
-    let (tx, rx) = mpsc::channel();
+    let stdout = parent.stdout.take().unwrap();
+    // Lines arrive one by one, so the child's pid is known even when EOF never comes.
+    let (tx, rx) = mpsc::channel::<Option<String>>();
     std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = stdout.read_to_string(&mut text);
-        let _ = tx.send(text);
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let _ = tx.send(Some(line));
+        }
+        let _ = tx.send(None);
     });
 
-    let text = match rx.recv_timeout(Duration::from_secs(10)) {
-        Ok(text) => text,
-        Err(_) => {
-            let _ = platform.processes.kill_force(parent.id());
-            let _ = parent.wait();
-            // The child pid is unknown here (stdout was never read to the end); the child sleeps
-            // only 20 s and exits by itself.
-            panic!("the parent's stdout did not reach EOF within 10 s");
+    let mut text = String::new();
+    let deadline = started + Duration::from_secs(10);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(Some(line)) => {
+                text.push_str(&line);
+                text.push('\n');
+            }
+            Ok(None) => break,
+            Err(_) => {
+                if let Some(pid) = child_pid(&text) {
+                    let _ = platform.processes.kill_force(pid);
+                }
+                let _ = platform.processes.kill_force(parent.id());
+                let _ = parent.wait();
+                panic!("the parent's stdout did not reach EOF within 10 s");
+            }
         }
-    };
+    }
     let elapsed = started.elapsed();
     eprintln!("timing: spawn_detached_pipe_eof {} ms", elapsed.as_millis());
     let _ = parent.wait();

@@ -6,7 +6,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::{BACKGROUND, Hub, stderr, stdout};
+use common::{Hub, stderr, stdout};
 
 fn canon(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
@@ -30,8 +30,9 @@ fn launcher(hub: &Hub) -> Vec<String> {
         .collect()
 }
 
+/// What `start` and the login item run from the copy (`alweice-hub` on Linux).
 fn background_name() -> &'static str {
-    Path::new(BACKGROUND).file_name().unwrap().to_str().unwrap()
+    hub_platform::Platform::native().paths.background_exe_name()
 }
 
 #[test]

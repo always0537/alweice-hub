@@ -24,7 +24,7 @@ fn copy_exe(platform: &Platform, dir: &Path) -> PathBuf {
 /// `Ok` is the line for stdout, `Err` the line for stderr (exit code 1).
 pub fn autostart_on(platform: &Platform, data_dir: &Path, port: u16) -> Result<String, String> {
     let mechanism = platform.autostart.mechanism();
-    if query_npm(platform) == AutostartState::Unavailable {
+    if query_npm(platform) == Some(AutostartState::Unavailable) {
         return Err(format!(
             "This machine can't start the core at login (no {mechanism})."
         ));
@@ -59,9 +59,10 @@ pub fn autostart_on(platform: &Platform, data_dir: &Path, port: u16) -> Result<S
 }
 
 pub fn autostart_off(platform: &Platform, data_dir: &Path) -> Result<String, String> {
-    let AutostartState::Registered { .. } = query_npm(platform) else {
+    // An item that cannot be read may still exist, so it is removed all the same.
+    if let Some(AutostartState::NotRegistered | AutostartState::Unavailable) = query_npm(platform) {
         return Ok("Not registered.".to_string());
-    };
+    }
     platform
         .autostart
         .unregister(AutostartItem::Npm)
@@ -82,7 +83,7 @@ pub fn autostart_off(platform: &Platform, data_dir: &Path) -> Result<String, Str
 /// After a successful `start`: a registered login item that runs anything but this version's
 /// copy is pointed at it, keeping the item's own port. Failures are only logged.
 pub fn repoint_autostart(platform: &Platform, data_dir: &Path) {
-    let AutostartState::Registered { argv, port } = query_npm(platform) else {
+    let Some(AutostartState::Registered { argv, port }) = query_npm(platform) else {
         return;
     };
     let exe = copy_exe(platform, &runtime::version_dir(data_dir));

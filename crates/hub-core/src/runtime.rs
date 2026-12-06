@@ -127,8 +127,11 @@ pub fn clean_runtime_at(
     let Ok(entries) = fs::read_dir(&root) else {
         return;
     };
-    // Linux lets a running executable be deleted, so the process list must be read first.
+    // Linux lets a running executable be deleted, so the process list must be read first. It
+    // always holds this process, so an empty list means it could not be read: then no version
+    // folder is known to be unused.
     let in_use = platform.processes.exe_paths();
+    let list_readable = !in_use.is_empty();
     for entry in entries.flatten() {
         let Ok(kind) = entry.file_type() else {
             continue;
@@ -150,7 +153,7 @@ pub fn clean_runtime_at(
             }
             continue;
         }
-        if name == version() {
+        if name == version() || !list_readable {
             continue;
         }
         let canonical_dir = canonical(&dir);
@@ -305,6 +308,23 @@ mod tests {
             TMP_MAX_AGE,
         );
         assert_eq!(names(&root), ["0.1.5", "0.1.8", "0.2.0", "stray-file"]);
+    }
+
+    #[test]
+    fn cleanup_keeps_versions_when_the_process_list_is_unreadable() {
+        let s = setup();
+        let root = s.data.join("runtime");
+        for name in ["0.1.0", "0.2.0", ".tmp-0.1.9-1"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+        }
+        clean_runtime_at(
+            &s.platform,
+            &s.data,
+            None,
+            SystemTime::now() + Duration::from_secs(2 * 60 * 60),
+            TMP_MAX_AGE,
+        );
+        assert_eq!(names(&root), ["0.1.0", "0.2.0"]);
     }
 
     #[test]

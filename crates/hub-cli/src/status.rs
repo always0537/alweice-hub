@@ -150,7 +150,8 @@ pub async fn status(platform: &Platform, data_dir: &Path, port: u16, json: bool)
 /// Probes the port and reads the login item.
 pub async fn gather(platform: &Platform, data_dir: &Path, port: u16) -> StatusView {
     let probe = probe(platform, port, PROBE_TIMEOUT, data_dir).await;
-    let autostart = query_npm(platform);
+    // An unreadable login item shows as not registered; the log says why.
+    let autostart = query_npm(platform).unwrap_or(AutostartState::NotRegistered);
     let linger = match autostart {
         AutostartState::Registered { .. } => platform.linger.lingering(),
         _ => None,

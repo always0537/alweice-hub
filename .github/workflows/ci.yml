@@ -118,7 +118,8 @@ jobs:
           done
           echo "$json"
           [ "$state" = "running" ]
-          [ "$(jq -r .runningExecPath <<<"$json")" = "$HOME/.alweice-hub/runtime/0.2.0/alweice-hub" ]
+          version=$(target/debug/alweice-hub version)
+          [ "$(jq -r .runningExecPath <<<"$json")" = "$HOME/.alweice-hub/runtime/$version/alweice-hub" ]
           target/debug/alweice-hub status --port 7811 | tee status.txt
           grep -F "At login:  yes (systemd)" status.txt
       - name: SIGTERM stops it and nothing restarts it

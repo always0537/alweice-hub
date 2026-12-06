@@ -12,13 +12,19 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use hub_core::{Probe, probe};
-use hub_platform::{DEFAULT_PORT, Platform};
+use hub_platform::{DEFAULT_PORT, FakeState, Platform};
 
 pub const CLI: &str = env!("CARGO_BIN_EXE_alweice-hub");
 pub const BACKGROUND: &str = env!("CARGO_BIN_EXE_alweice-hubw");
 
 const PROTECTED_ENV: &[&str] = &["HUB_DATA_DIR", "HUB_SERVICE_NAME", "HUB_UPDATE_CHECK"];
 const PORT_COMMANDS: &[&str] = &["status", "start", "stop", "restart", "run", "autostart"];
+
+/// For HTTP to the test's own core: the fake connects with the OS's real loopback connect and
+/// has no other OS access. Killing and inspecting real processes needs `Platform::native()`.
+fn net_platform() -> Platform {
+    Platform::fake(FakeState::new(PathBuf::from("unused-home")))
+}
 
 fn random() -> u64 {
     RandomState::new().build_hasher().finish()
@@ -149,7 +155,7 @@ impl Hub {
             .enable_all()
             .build()
             .unwrap();
-        let platform = Platform::native();
+        let platform = net_platform();
         rt.block_on(probe(
             &platform,
             port,
@@ -254,7 +260,7 @@ pub fn post_stop(port: u16) -> Option<u16> {
         .enable_all()
         .build()
         .unwrap();
-    let platform = Platform::native();
+    let platform = net_platform();
     rt.block_on(hub_core::http::request(
         &platform,
         port,

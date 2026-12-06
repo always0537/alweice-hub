@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 
 use hub_core::runtime::{self, clean_runtime, ensure_runtime_copy};
 use hub_core::{PROBE_TIMEOUT, Probe, log, probe};
-use hub_platform::Platform;
+use hub_platform::{AutostartState, Platform};
 
 use crate::autostart::repoint_autostart;
-use crate::common::{log_path, login_item_exe, run_args, url};
+use crate::common::{log_path, query_npm, run_args, url};
 use crate::out::{err, out};
 
 /// The whole `start` gives up after this, counted from when it began.
@@ -97,6 +97,17 @@ pub async fn start(platform: &Platform, data_dir: &Path, port: u16) -> i32 {
 
     out(&format!("Running: {}", url(port)));
     repoint_autostart(platform, data_dir);
-    clean_runtime(platform, data_dir, login_item_exe(platform).as_deref());
+    match query_npm(platform) {
+        Some(AutostartState::Registered { argv, .. }) => {
+            clean_runtime(platform, data_dir, argv.first().map(Path::new));
+        }
+        Some(_) => clean_runtime(platform, data_dir, None),
+        // Without knowing what the login item runs, any old copy might be the one it needs.
+        None => log::append(
+            platform,
+            "cli",
+            "left old copies in place: the login item could not be read",
+        ),
+    }
     0
 }

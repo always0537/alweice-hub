@@ -24,21 +24,13 @@ pub fn run_args(port: u16) -> Vec<String> {
     args
 }
 
-/// The npm login item; an error reading it is logged and treated as not registered.
-pub fn query_npm(platform: &Platform) -> AutostartState {
+/// The npm login item; `None` (with the reason in the log) when it cannot be read.
+pub fn query_npm(platform: &Platform) -> Option<AutostartState> {
     match platform.autostart.query(AutostartItem::Npm) {
-        Ok(state) => state,
+        Ok(state) => Some(state),
         Err(e) => {
             log::append(platform, "cli", &format!("cannot read the login item: {e}"));
-            AutostartState::NotRegistered
+            None
         }
-    }
-}
-
-/// The executable the npm login item runs, if one is registered.
-pub fn login_item_exe(platform: &Platform) -> Option<PathBuf> {
-    match query_npm(platform) {
-        AutostartState::Registered { argv, .. } => argv.first().map(PathBuf::from),
-        _ => None,
     }
 }

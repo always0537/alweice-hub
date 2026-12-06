@@ -12,12 +12,13 @@ use common::{BACKGROUND, CLI, Hub, stderr, stdout, write_desktop_json};
 use hub_core::Probe;
 use hub_platform::Platform;
 
+/// What `start` runs from the copy (`alweice-hub` on Linux).
 fn background_name() -> &'static str {
-    Path::new(BACKGROUND).file_name().unwrap().to_str().unwrap()
+    Platform::native().paths.background_exe_name()
 }
 
-fn cli_name() -> &'static str {
-    Path::new(CLI).file_name().unwrap().to_str().unwrap()
+fn file_name(exe: &str) -> &str {
+    Path::new(exe).file_name().unwrap().to_str().unwrap()
 }
 
 fn canon(p: &Path) -> PathBuf {
@@ -152,7 +153,7 @@ fn package_files_can_be_replaced_while_the_core_runs() {
     let cli = hub.install_copy(&pkg);
     let out = start(&hub, Some(&cli), &[]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    for name in [cli_name(), background_name()] {
+    for name in [file_name(CLI), file_name(BACKGROUND)] {
         std::fs::remove_file(pkg.join(name)).unwrap();
     }
     hub.install_copy(&pkg);
