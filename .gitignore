@@ -1,0 +1,9 @@
+/target/
+node_modules/
+dist/
+release/
+.stage/
+*.tgz
+desktop/src-tauri/gen/schemas
+# Local notes
+notes/

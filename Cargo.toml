@@ -1,0 +1,15 @@
+[workspace]
+resolver = "3"
+members = ["crates/hub-core", "crates/hub-cli"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+hub-core = { path = "crates/hub-core" }
+
+[profile.release]
+# The desktop app runs the core as a task; unwinding ends only that task, abort would end the whole app.
+panic = "unwind"
