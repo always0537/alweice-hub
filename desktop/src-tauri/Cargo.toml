@@ -14,7 +14,7 @@ test-hooks = ["hub-core/test-hooks"]
 hub-core.workspace = true
 hub-platform = { workspace = true, features = ["desktop"] }
 serde = { version = "1.0.229", features = ["derive"] }
-tauri = { version = "2.13.0", features = [] }
+tauri = { version = "2.13.0", features = ["image-png", "tray-icon"] }
 tauri-plugin-single-instance = "2.5.5"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 

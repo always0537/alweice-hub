@@ -705,3 +705,25 @@ fn resume_restores_window() {
     );
     assert!(!closed.record().unwrap().window_open);
 }
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn tray_created() {
+    let case = Case::new(7851);
+    let pid = case.start_recorded(&["--background"]);
+    assert!(
+        case.wait_log("desktop: tray created", Duration::from_secs(10)),
+        "log:\n{}",
+        case.log()
+    );
+    let mut quitter = case.spawn(&["--quit"]);
+    assert!(wait_exit(&mut quitter, Duration::from_secs(20)));
+    assert!(case.wait_gone(pid, Duration::from_secs(20)));
+    let log = case.log();
+    let quit = log.find("desktop: quit").expect("no quit line");
+    let removed = log
+        .find("desktop: tray removed")
+        .expect("no tray removed line");
+    assert!(quit < removed, "{log}");
+    assert!(!log.contains("desktop: tray error"), "{log}");
+}

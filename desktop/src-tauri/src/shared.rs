@@ -2,7 +2,7 @@
 //! app's state and the record in `desktop.json`.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -27,6 +27,8 @@ pub struct Shared {
     core: OnceLock<CoreHandle>,
     on_change: OnceLock<Listener>,
     quitting: AtomicBool,
+    /// The taskbar colour the tray icon was made for: 0 not yet, 1 dark, 2 light.
+    tray_light: AtomicU8,
     record: Mutex<()>,
     wake: Mutex<Sender<()>>,
     wake_rx: Mutex<Option<Receiver<()>>>,
@@ -44,6 +46,7 @@ impl Shared {
             core: OnceLock::new(),
             on_change: OnceLock::new(),
             quitting: AtomicBool::new(false),
+            tray_light: AtomicU8::new(0),
             record: Mutex::new(()),
             wake: Mutex::new(wake),
             wake_rx: Mutex::new(Some(wake_rx)),
@@ -61,6 +64,18 @@ impl Shared {
     /// Marks the app as quitting; `false` when it already was.
     pub fn start_quitting(&self) -> bool {
         !self.quitting.swap(true, Ordering::SeqCst)
+    }
+
+    /// Records the taskbar colour the icon now shows; returns the one it showed before.
+    pub fn swap_tray_light(&self, light: bool) -> Option<bool> {
+        match self
+            .tray_light
+            .swap(if light { 2 } else { 1 }, Ordering::SeqCst)
+        {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
     }
 
     pub fn set_core(&self, core: CoreHandle) {

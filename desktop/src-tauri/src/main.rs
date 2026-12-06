@@ -11,6 +11,7 @@ mod launch;
 mod shared;
 mod state;
 mod status;
+mod tray;
 mod watchdog;
 mod window;
 

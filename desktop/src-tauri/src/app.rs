@@ -12,7 +12,7 @@ use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 use crate::after_pid::{self, AfterPidResult};
 use crate::launch::{self, Intent};
 use crate::shared::Shared;
-use crate::window;
+use crate::{tray, window};
 
 fn panic_message(info: &std::panic::PanicHookInfo<'_>) -> String {
     let payload = info.payload();
@@ -71,6 +71,7 @@ pub fn quit(app: &AppHandle, intent: Intent) {
         if let Some(window) = handle.get_webview_window(window::LABEL) {
             let _ = window.destroy();
         }
+        tray::remove(&handle, &handle.state::<Arc<Shared>>());
         let _ = closed_tx.send(());
     });
     let app = app.clone();
@@ -131,9 +132,12 @@ fn setup(app: &AppHandle, shared: &Arc<Shared>) {
     shared.set_listener(Box::new(move || {
         let shared = handle.state::<Arc<Shared>>();
         crate::commands::emit_state(&handle, &shared);
+        let menu_handle = handle.clone();
+        let _ = handle.run_on_main_thread(move || tray::refresh_menu(&menu_handle));
     }));
     let core = crate::core::start(shared.clone());
     shared.set_core(core.clone());
+    tray::create(app, shared);
     let open = match intent {
         Intent::Normal => true,
         Intent::Resume => files::read_desktop_file(&shared.data_dir).is_some_and(|r| r.window_open),
