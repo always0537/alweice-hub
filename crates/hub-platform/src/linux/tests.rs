@@ -274,3 +274,12 @@ fn spawn_detached_reports_a_failed_exec() {
     std::fs::write(&not_executable, b"#!/bin/sh\n").unwrap();
     assert!(LinuxProcesses.spawn_detached(&not_executable, &[]).is_err());
 }
+
+#[test]
+fn exe_path_of_self_and_of_a_missing_pid() {
+    let p = LinuxProcesses;
+    let canon = |path: &std::path::Path| std::fs::canonicalize(path).unwrap();
+    let mine = p.exe_path(std::process::id()).unwrap();
+    assert_eq!(canon(&mine), canon(&std::env::current_exe().unwrap()));
+    assert_eq!(p.exe_path(u32::MAX - 3), None);
+}

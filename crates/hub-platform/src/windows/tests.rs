@@ -383,3 +383,21 @@ fn excluded_dir_matches_either_slash() {
     let forward = PathBuf::from(a.path().to_string_lossy().replace('\\', "/"));
     assert_eq!(find_in(&path, &[forward]), None);
 }
+
+#[test]
+fn exe_path_of_self_and_of_a_missing_pid() {
+    let p = WindowsProcesses;
+    let canon = |path: &Path| std::fs::canonicalize(path).unwrap();
+    let mine = p.exe_path(std::process::id()).unwrap();
+    assert_eq!(canon(&mine), canon(&std::env::current_exe().unwrap()));
+    assert_eq!(p.exe_path(u32::MAX - 3), None);
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn tray_theme_reads_without_panicking() {
+    use crate::TrayTheme;
+    // The value follows this machine's setting, so only the call is checked.
+    let light: bool = super::WindowsTrayTheme.is_light_taskbar();
+    println!("light taskbar: {light}");
+}

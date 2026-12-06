@@ -375,6 +375,11 @@ impl Processes for LinuxProcesses {
     fn spawn_detached(&self, exe: &Path, args: &[String]) -> Result<u32> {
         spawn_detached(exe, args)
     }
+
+    fn terminate_self(&self) -> ! {
+        // SAFETY: _exit only ends the process; it never returns.
+        unsafe { libc::_exit(1) }
+    }
 }
 
 struct LinuxSignals;
@@ -486,6 +491,17 @@ pub(crate) fn connect_loopback(port: u16, timeout: Duration) -> io::Result<TcpSt
     connect_std(port, timeout)
 }
 
+/// The desktop app is Windows only; Linux has no taskbar setting to follow.
+#[cfg(feature = "desktop")]
+struct DarkTaskbar;
+
+#[cfg(feature = "desktop")]
+impl crate::TrayTheme for DarkTaskbar {
+    fn is_light_taskbar(&self) -> bool {
+        false
+    }
+}
+
 struct LinuxNet;
 
 impl Net for LinuxNet {
@@ -513,6 +529,8 @@ pub(crate) fn native(service_name: Option<String>, data_dir_override: Option<Pat
         session: Box::new(NoDesktop),
         linger: Box::new(LoginctlLinger),
         net: Box::new(LinuxNet),
+        #[cfg(feature = "desktop")]
+        tray_theme: Box::new(DarkTaskbar),
         data_dir_override,
     }
 }

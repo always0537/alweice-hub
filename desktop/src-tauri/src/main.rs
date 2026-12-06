@@ -1,8 +1,20 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![windows_subsystem = "windows"]
+
+mod after_pid;
+mod app;
+mod commands;
+mod core;
+mod core_policy;
+#[cfg(feature = "test-hooks")]
+mod hooks;
+mod launch;
+mod shared;
+mod state;
+mod status;
+mod tray;
+mod watchdog;
+mod window;
 
 fn main() {
-    if let Err(err) = tauri::Builder::default().run(tauri::generate_context!()) {
-        eprintln!("Alweice Hub failed to start: {err}");
-        std::process::exit(1);
-    }
+    app::main()
 }

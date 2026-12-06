@@ -25,7 +25,7 @@ use windows as os;
 compile_error!("hub-platform supports Windows and Linux");
 
 #[cfg(any(test, feature = "fake"))]
-pub use fake::FakeState;
+pub use fake::{FakeState, TERMINATE_SELF_PANIC};
 #[cfg(target_os = "linux")]
 pub use linux::SystemdAutostart;
 #[cfg(windows)]
@@ -108,6 +108,8 @@ pub trait Processes: Send + Sync {
     /// `Ok` when the process is already gone.
     fn kill_force(&self, pid: u32) -> Result<()>;
     fn spawn_detached(&self, exe: &Path, args: &[String]) -> Result<u32>;
+    /// Ends this process at once with exit code 1, without running exit handlers or destructors.
+    fn terminate_self(&self) -> !;
 }
 
 pub trait Signals: Send + Sync {
@@ -131,6 +133,13 @@ pub trait Net: Send + Sync {
     fn connect_loopback(&self, port: u16, timeout: Duration) -> std::io::Result<TcpStream>;
 }
 
+/// The colour of the taskbar the tray icon sits on.
+#[cfg(feature = "desktop")]
+pub trait TrayTheme: Send + Sync {
+    /// `false` (dark) when the setting cannot be read.
+    fn is_light_taskbar(&self) -> bool;
+}
+
 pub struct Platform {
     pub autostart: Box<dyn Autostart>,
     pub paths: Box<dyn Paths>,
@@ -140,6 +149,8 @@ pub struct Platform {
     pub session: Box<dyn Session>,
     pub linger: Box<dyn Linger>,
     pub net: Box<dyn Net>,
+    #[cfg(feature = "desktop")]
+    pub tray_theme: Box<dyn TrayTheme>,
     /// HUB_DATA_DIR (lets tests move the data directory); `native()` reads it once, the fake takes it from `FakeState`.
     pub data_dir_override: Option<PathBuf>,
 }

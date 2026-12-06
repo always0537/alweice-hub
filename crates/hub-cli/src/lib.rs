@@ -8,6 +8,7 @@ mod args;
 mod autostart;
 mod common;
 mod desktop;
+mod desktop_mode;
 #[cfg(feature = "test-hooks")]
 mod hooks;
 mod out;
@@ -31,6 +32,12 @@ async fn stop(platform: &Platform, port: u16) -> i32 {
 }
 
 async fn cli(argv: &[String], platform: Arc<Platform>) -> i32 {
+    if let Some(app) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| desktop_mode::app_for(&exe))
+    {
+        return desktop_mode::main(argv, platform, &app).await;
+    }
     // Without a data folder there is no desktop.json to read; help and version still work.
     let data_dir = paths::data_dir(&platform);
     let is_run = argv.first().is_some_and(|a| a == "run");

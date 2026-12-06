@@ -75,6 +75,31 @@ jobs:
         shell: bash
         working-directory: desktop/src-tauri
         run: ../ui/node_modules/.bin/tauri build --no-bundle
+      # The desktop-mode alweice-hub finds the app by its place, so these two folders run as
+      # they are, without an installer.
+      - name: Lay out the portable build
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release -p hub-cli
+          mkdir -p "portable/Alweice Hub/bin"
+          cp "target/release/Alweice Hub.exe" "portable/Alweice Hub/"
+          cp target/release/alweice-hub.exe "portable/Alweice Hub/bin/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-portable
+          path: portable/
+          retention-days: 14
+          if-no-files-found: error
+          overwrite: true
+      # Built by the lifecycle tests: test switches on, identifier com.alweice.hub.test.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-portable-test-hooks
+          path: target/desktop-lifecycle/
+          retention-days: 14
+          if-no-files-found: error
+          overwrite: true
 
   # The real systemd login item, started the way a login would start it. Login items carry no
   # environment, so this uses the runner's own ~/.alweice-hub (thrown away with the runner).

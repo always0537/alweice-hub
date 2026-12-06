@@ -2,7 +2,7 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use crate::{platform, repo_root, versions};
+use crate::{lifecycle, platform, repo_root, versions};
 
 /// `Command::new("npm")` does not find `npm.cmd` on Windows.
 pub fn npm_program(name: &str) -> String {
@@ -13,7 +13,7 @@ pub fn npm_program(name: &str) -> String {
     }
 }
 
-fn cargo_program() -> String {
+pub fn cargo_program() -> String {
     std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string())
 }
 
@@ -26,7 +26,13 @@ fn exclude_args() -> &'static [&'static str] {
 }
 
 /// Tests and clippy cover the code behind the test-only switches too.
-const TEST_FEATURES: &[&str] = &["--features", "hub-cli/test-hooks"];
+fn test_features() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &["--features", "hub-cli/test-hooks,hub-desktop/test-hooks"]
+    } else {
+        &["--features", "hub-cli/test-hooks"]
+    }
+}
 
 fn status_ok(cmd: &mut Command) -> bool {
     match cmd.status() {
@@ -59,7 +65,7 @@ pub fn count_vitest_total(json: &str) -> Option<u64> {
     value["numTotalTests"].as_u64()
 }
 
-fn npm_ci(ui: &Path) -> bool {
+pub fn npm_ci(ui: &Path) -> bool {
     if !status_ok(Command::new(npm_program("npm")).arg("ci").current_dir(ui)) {
         return false;
     }
@@ -77,7 +83,7 @@ fn cargo_test(root: &Path) -> bool {
     let mut child = match Command::new(cargo_program())
         .args(["test", "--workspace"])
         .args(exclude_args())
-        .args(TEST_FEATURES)
+        .args(test_features())
         // Prints what passing tests wrote, e.g. the connect timings.
         .args(["--", "--show-output"])
         .current_dir(root)
@@ -142,6 +148,7 @@ const STEPS: &[&str] = &[
     "check-platform",
     "check-versions",
     "vitest",
+    "desktop-lifecycle",
 ];
 
 fn run_step(name: &str, root: &Path, ui: &Path) -> bool {
@@ -156,7 +163,7 @@ fn run_step(name: &str, root: &Path, ui: &Path) -> bool {
             Command::new(cargo_program())
                 .args(["clippy", "--workspace", "--all-targets"])
                 .args(exclude_args())
-                .args(TEST_FEATURES)
+                .args(test_features())
                 .args(["--", "-D", "warnings"])
                 .current_dir(root),
         ),
@@ -164,6 +171,8 @@ fn run_step(name: &str, root: &Path, ui: &Path) -> bool {
         "check-platform" => platform::run(),
         "check-versions" => versions::run(None),
         "vitest" => vitest(root, ui),
+        // Windows only; it prints a line and passes elsewhere. `npm ci` above built the UI.
+        "desktop-lifecycle" => lifecycle::run(None, false),
         _ => unreachable!("unknown step {name}"),
     }
 }

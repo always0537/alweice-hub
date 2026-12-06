@@ -8,3 +8,11 @@ pub fn write_pid_file() {
         let _ = std::fs::write(path, format!("{}\n", std::process::id()));
     }
 }
+
+/// HUB_TEST_DEFAULT_PORT: the desktop app's first port when `desktop.json` records none.
+pub fn default_port() -> Option<u16> {
+    std::env::var("HUB_TEST_DEFAULT_PORT")
+        .ok()
+        .and_then(|v| v.parse::<u16>().ok())
+        .filter(|p| *p != 0)
+}
