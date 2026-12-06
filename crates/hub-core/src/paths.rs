@@ -1,6 +1,6 @@
 //! Where the hub keeps its files. Only computes paths; creates nothing.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use hub_platform::{Platform, PlatformError};
 
@@ -13,7 +13,11 @@ pub fn data_dir(p: &Platform) -> Result<PathBuf, PlatformError> {
 }
 
 pub fn log_file(p: &Platform) -> Result<PathBuf, PlatformError> {
-    Ok(data_dir(p)?.join("logs").join("hub.log"))
+    Ok(log_file_in(&data_dir(p)?))
+}
+
+pub fn log_file_in(data_dir: &Path) -> PathBuf {
+    data_dir.join("logs").join("hub.log")
 }
 
 pub fn runtime_dir(p: &Platform) -> Result<PathBuf, PlatformError> {
