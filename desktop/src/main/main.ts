@@ -20,6 +20,7 @@ import { availableNotice, failedNotice, notifier } from './notify.ts';
 import { asset, createTray, type TrayHandle } from './tray.ts';
 import { hubState, loadingState, withUpdate } from './state.ts';
 import { readUpdateConfig } from './update-config.ts';
+import { settleUpdate } from './update-result.ts';
 import { createUpdater, requestUpdate, updaterEnabled, type UpdateEvent, type Updater, type UpdaterState } from './updater.ts';
 import { dataDirOf, testUserData } from './user-data.ts';
 import { restrictContents, webPreferences } from './window.ts';
@@ -289,12 +290,27 @@ async function boot(mode: Mode) {
   ipcMain.on('hub:refresh', () => send(current));
   ipcMain.on('hub:update', () => void requestUpdate(updater));
   void readAtLogin();
+  // Apart from the updater: the result is told and the download removed even with checks turned off
+  const lastUpdate = app.isPackaged
+    ? settleUpdate({
+        appVersion: app.getVersion(),
+        platform: process.platform,
+        now: () => new Date(),
+        core: { readUpdateFile: c.readUpdateFile, writeUpdateFile: c.writeUpdateFile, logDir: dirname(c.logFile()) },
+        tmpDir: tmpdir(),
+        uid: process.getuid?.() ?? null,
+        ...(process.platform === 'darwin' ? { appPath } : {}),
+        setTimeout: (f, ms) => setTimeout(f, ms),
+        log,
+      }).failed
+    : null;
   try {
     tray = createTray({ open: showWindow, quit: () => void quit.quit(), update: () => void requestUpdate(updater), log });
   } catch (e) {
     log(`desktop app: could not create the tray icon: ${message(e)}`);
   }
-  startUpdater(c);
+  startUpdater(c, lastUpdate);
+  if (lastUpdate) notices.show(failedNotice(lastUpdate.log));
   if (mode === 'normal' || reopen) showWindow();
   gate.ready();
 }
@@ -312,7 +328,7 @@ function updateChanged(state: UpdaterState, event?: UpdateEvent) {
   else if (event?.notify === 'failed') notices.show(failedNotice('log' in state && state.log ? state.log : dirname(core?.logFile() ?? '')));
 }
 
-function startUpdater(c: CoreApi) {
+function startUpdater(c: CoreApi, failed: { version: string; log: string } | null) {
   const config = readUpdateConfig(import.meta.dirname, log);
   if (!updaterEnabled(app.isPackaged, config, process.env)) return;
   updater = createUpdater({
@@ -339,6 +355,7 @@ function startUpdater(c: CoreApi) {
     },
     log,
     onChange: updateChanged,
+    failed,
     install: {
       tmpDir: tmpdir(),
       env: process.env,

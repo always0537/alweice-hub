@@ -51,6 +51,8 @@ export type UpdaterDeps = {
   log: (text: string) => void;
   onChange: (state: UpdaterState, event?: UpdateEvent) => void;
   install: InstallDeps;
+  /** The update that ended the last run and did not happen, from settleUpdate */
+  failed?: { version: string; log: string } | null;
 };
 
 export type InstallDeps = {
@@ -339,6 +341,7 @@ export function createUpdater(d: UpdaterDeps): Updater {
   // Restore what the last check found, so the menu has the item before the first check of this run
   const latest = core.readUpdateFile().latest;
   if (latest && core.isNewer(latest, d.appVersion)) state = { phase: 'available', version: latest };
+  if (d.failed && core.isNewer(d.failed.version, d.appVersion)) state = { phase: 'failed', version: d.failed.version, log: d.failed.log };
 
   after(() => {
     void check();
