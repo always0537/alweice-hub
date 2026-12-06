@@ -93,6 +93,8 @@ jobs:
           node desktop/test/e2e/update-e2e.ts release
           UPDATE_SIGNING_KEY="$(cat "$E2E/key.pem")" node scripts/release-check.ts manifest 0.0.2 "$E2E/release"
       - name: Update rounds
+        # Under the job's limit, so a hang still leaves this step's log
+        timeout-minutes: 30
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update && sudo apt-get install -y xvfb

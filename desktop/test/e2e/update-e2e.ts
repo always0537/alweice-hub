@@ -16,6 +16,9 @@ const DATA = process.env.HUB_DATA_DIR;
 const SERVICE = process.env.HUB_SERVICE_NAME;
 const PORT = 7801;
 const SERVER_PORT = 7899;
+/** A hang becomes a failure with a log instead of the job's time limit */
+const HUB_TIMEOUT_MS = 60 * 1000;
+const INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
 const OLD = '0.0.1';
 const NEW = '0.0.2';
 const KEY = platformKey(process.platform, process.arch);
@@ -111,8 +114,8 @@ const installed = (): boolean => existsSync(appExe());
 /** The installed alweice-hub; a .cmd on Windows, which only cmd.exe runs */
 function hub(args: string[]): { code: number; out: string; err: string } {
   const r = win
-    ? spawnSync('cmd.exe', ['/d', '/c', join(winDir, 'bin', 'alweice-hub.cmd'), ...args], { encoding: 'utf8', windowsHide: true })
-    : spawnSync(mac ? join(macApp, 'Contents', 'Resources', 'bin', 'alweice-hub') : join(linuxDir, 'bin', 'alweice-hub'), args, { encoding: 'utf8' });
+    ? spawnSync('cmd.exe', ['/d', '/c', join(winDir, 'bin', 'alweice-hub.cmd'), ...args], { encoding: 'utf8', windowsHide: true, timeout: HUB_TIMEOUT_MS })
+    : spawnSync(mac ? join(macApp, 'Contents', 'Resources', 'bin', 'alweice-hub') : join(linuxDir, 'bin', 'alweice-hub'), args, { encoding: 'utf8', timeout: HUB_TIMEOUT_MS });
   return { code: r.status ?? -1, out: r.stdout ?? '', err: r.stderr ?? '' };
 }
 
@@ -153,12 +156,13 @@ function startApp(args: string[], env: NodeJS.ProcessEnv = {}): void {
 
 function runToEnd(command: string, args: string[]): number {
   say(`running ${command} ${args.join(' ')}`);
-  const r = spawnSync(command, args, { stdio: 'inherit', windowsHide: true });
+  const r = spawnSync(command, args, { stdio: 'inherit', windowsHide: true, timeout: INSTALL_TIMEOUT_MS });
+  if (r.error) say(`${command}: ${r.error.message}`);
   return r.status ?? -1;
 }
 
 function runValue(): string | null {
-  const r = spawnSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', '/v', `${SERVICE}-desktop`], { encoding: 'utf8', windowsHide: true });
+  const r = spawnSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', '/v', `${SERVICE}-desktop`], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
   return r.status === 0 ? (r.stdout.split(/\r?\n/).find((l) => l.includes(`${SERVICE}-desktop`))?.trim() ?? null) : null;
 }
 
@@ -229,8 +233,12 @@ function removeAgent(): void {
 /** Stops whatever runs, removes the app and wipes the data folder */
 async function uninstall(): Promise<void> {
   removeAgent();
-  if (installed()) hub(['stop']);
-  const pid = desktopFile()?.pid;
+  // Read while the app runs; after a forced stop desktop.json can keep a pid the OS has since given to another process
+  const pid = desktopFile()?.pid ?? null;
+  if (installed()) {
+    const stop = hub(['stop']);
+    if (stop.code !== 0) say(`alweice-hub stop ended with ${stop.code}: ${stop.out}${stop.err}`);
+  }
   if (win && existsSync(join(winDir, 'unins000.exe'))) {
     const code = runToEnd(join(winDir, 'unins000.exe'), ['/VERYSILENT', '/SUPPRESSMSGBOXES', `/PORT=${PORT}`]);
     if (code !== 0) throw new Error(`the uninstaller ended with ${code}`);
@@ -243,11 +251,8 @@ async function uninstall(): Promise<void> {
     rmSync(macApp, { recursive: true, force: true });
     rmSync(join(homedir(), 'Library', 'LaunchAgents', `com.alweice.${SERVICE}.desktop.plist`), { force: true });
   }
-  if (alive(pid)) {
-    say(`ending leftover app ${pid}`);
-    process.kill(pid!);
-  }
-  await until('the app to end', 30000, () => !alive(pid));
+  // Never killed here: a pid alone can name a process that is not the app
+  await until(`the app (pid ${pid}) to end`, 30000, () => !alive(pid));
   rmSync(DATA!, { recursive: true, force: true });
   mkdirSync(DATA!, { recursive: true });
   for (const name of readdirSync(tmpdir())) if (name.startsWith('alweice-hub-update-')) rmSync(join(tmpdir(), name), { recursive: true, force: true });
@@ -458,6 +463,8 @@ async function run(): Promise<void> {
     } catch (e) {
       say(`cleanup: ${(e as Error).message}`);
     }
+    // An app's keep-alive connection would otherwise keep this process running
+    server.closeAllConnections();
     server.close();
   }
   console.log(`\n${results.join('\n')}`);
