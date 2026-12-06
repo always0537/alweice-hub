@@ -11,6 +11,7 @@ mod desktop;
 mod desktop_mode;
 #[cfg(feature = "test-hooks")]
 mod hooks;
+mod installer;
 mod out;
 mod run;
 mod start;
@@ -32,10 +33,18 @@ async fn stop(platform: &Platform, port: u16) -> i32 {
 }
 
 async fn cli(argv: &[String], platform: Arc<Platform>) -> i32 {
-    if let Some(app) = std::env::current_exe()
+    let app = std::env::current_exe()
         .ok()
-        .and_then(|exe| desktop_mode::app_for(&exe))
+        .and_then(|exe| desktop_mode::app_for(&exe));
+    // Before the mode: the installer runs `check-npm` from a temporary copy, where an existing
+    // desktop.json must not make it refuse.
+    if argv
+        .first()
+        .is_some_and(|a| a == installer::INSTALLER_COMMAND)
     {
+        return installer::main(&argv[1..], &platform, app.as_deref()).await;
+    }
+    if let Some(app) = app {
         return desktop_mode::main(argv, platform, &app).await;
     }
     // Without a data folder there is no desktop.json to read; help and version still work.

@@ -73,9 +73,24 @@ fn close_in_time(a: SystemTime, b: SystemTime) -> bool {
     a.duration_since(b).unwrap_or_else(|e| e.duration()) <= START_TOLERANCE
 }
 
+/// The OS created `pid` within 10 s of the time `record` gives for it.
+pub(crate) fn started_as_recorded(platform: &Platform, pid: u32, record: &DesktopFile) -> bool {
+    let Some(started) = record.started_at.as_deref().and_then(time::parse_time) else {
+        return false;
+    };
+    platform
+        .processes
+        .start_time(pid)
+        .is_some_and(|t| close_in_time(t, started))
+}
+
 /// The app is running: the recorded pid is alive, the OS created it within 10 s of the recorded
 /// time, and it runs `app`. Anything else (another user's app, a reused pid) is not this app.
-fn running_pid(platform: &Platform, record: Option<&DesktopFile>, app: &Path) -> Option<u32> {
+pub(crate) fn running_pid(
+    platform: &Platform,
+    record: Option<&DesktopFile>,
+    app: &Path,
+) -> Option<u32> {
     let record = record?;
     let pid = record.pid?;
     let started = time::parse_time(record.started_at.as_deref()?)?;
@@ -91,7 +106,7 @@ fn running_pid(platform: &Platform, record: Option<&DesktopFile>, app: &Path) ->
     (alive && same_start && same_exe).then_some(pid)
 }
 
-fn is_same_app(platform: &Platform, pid: u32, record: &DesktopFile, app: &Path) -> bool {
+pub(crate) fn is_same_app(platform: &Platform, pid: u32, record: &DesktopFile, app: &Path) -> bool {
     running_pid(platform, Some(record), app) == Some(pid)
 }
 

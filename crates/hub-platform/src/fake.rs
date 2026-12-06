@@ -39,7 +39,11 @@ struct State {
     exe_names: Option<(&'static str, &'static str)>,
     light_taskbar: bool,
     user_path: String,
+    on_spawn: Option<SpawnHook>,
 }
+
+/// Called after `spawn_detached` with the new pid, the executable and the arguments.
+type SpawnHook = Arc<dyn Fn(u32, &Path, &[String]) + Send + Sync>;
 
 impl State {
     fn entry(&mut self, item: AutostartItem) -> &mut Option<Vec<String>> {
@@ -132,6 +136,16 @@ impl FakeState {
     /// What `TrayTheme::is_light_taskbar` returns; may change while a test runs.
     pub fn set_light_taskbar(&self, light: bool) {
         self.lock().light_taskbar = light;
+    }
+
+    /// Runs `hook` after every later `spawn_detached`, e.g. to act as the started program would.
+    pub fn on_spawn(&self, hook: impl Fn(u32, &Path, &[String]) + Send + Sync + 'static) {
+        self.lock().on_spawn = Some(Arc::new(hook));
+    }
+
+    /// The process exits.
+    pub fn remove_process(&self, pid: u32) {
+        self.lock().processes.remove(&pid);
     }
 
     /// The user's own PATH value (`;`-separated) that `add_user_path`/`remove_user_path` change.
@@ -238,13 +252,20 @@ impl Processes for Fake {
     }
 
     fn spawn_detached(&self, exe: &Path, args: &[String]) -> Result<u32> {
-        let mut state = self.0.lock();
-        let pid = FIRST_FAKE_PID + state.next_pid;
-        state.next_pid += 1;
-        state.spawned.push((exe.to_path_buf(), args.to_vec()));
-        state
-            .processes
-            .insert(pid, (exe.to_path_buf(), SystemTime::now()));
+        let (pid, hook) = {
+            let mut state = self.0.lock();
+            let pid = FIRST_FAKE_PID + state.next_pid;
+            state.next_pid += 1;
+            state.spawned.push((exe.to_path_buf(), args.to_vec()));
+            state
+                .processes
+                .insert(pid, (exe.to_path_buf(), SystemTime::now()));
+            (pid, state.on_spawn.clone())
+        };
+        // Outside the lock, so the hook may change the state.
+        if let Some(hook) = hook {
+            hook(pid, exe, args);
+        }
         Ok(pid)
     }
 
@@ -468,6 +489,28 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn spawn_hook_sees_each_spawn_and_may_change_the_state() {
+        let (state, p) = fake();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (s, hook_state) = (seen.clone(), state.clone());
+        state.on_spawn(move |pid, exe, args| {
+            s.lock()
+                .unwrap()
+                .push((pid, exe.to_path_buf(), args.to_vec()));
+            hook_state.remove_process(pid);
+        });
+        let pid = p
+            .processes
+            .spawn_detached(Path::new("/x/app"), &strings(&["--quit"]))
+            .unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![(pid, PathBuf::from("/x/app"), strings(&["--quit"]))]
+        );
+        assert!(!p.processes.is_alive(pid));
     }
 
     #[test]
