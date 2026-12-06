@@ -104,7 +104,7 @@ pub fn run(filter: Option<&str>, build_ui: bool) -> bool {
             "lifecycle",
         ],
     );
-    cmd.args(["--", "--ignored", "--test-threads=1"])
+    cmd.args(["--", "--ignored", "--test-threads=1", "--show-output"])
         .env("HUB_TEST_APP_DIR", &app_dir)
         .stdout(Stdio::piped());
     if let Some(name) = filter {

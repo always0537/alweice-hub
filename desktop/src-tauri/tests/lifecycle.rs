@@ -86,13 +86,11 @@ impl Case {
         }
     }
 
-    #[allow(dead_code)]
     fn with_env(mut self, name: &str, value: &str) -> Case {
         self.env.push((name.to_string(), value.to_string()));
         self
     }
 
-    #[allow(dead_code)]
     fn root(&self) -> &Path {
         self._root.path()
     }
@@ -726,4 +724,165 @@ fn tray_created() {
         .expect("no tray removed line");
     assert!(quit < removed, "{log}");
     assert!(!log.contains("desktop: tray error"), "{log}");
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn panic_restarts_core_only() {
+    let case = Case::new(7861);
+    let file = case.root().join("panic");
+    std::fs::write(&file, b"").unwrap();
+    let case = case.with_env("HUB_TEST_PANIC_FILE", file.to_str().unwrap());
+    let pid = case.start_recorded(&["--background"]);
+    assert!(
+        case.wait_log(
+            "desktop: core restart reason=panic",
+            Duration::from_secs(10)
+        ),
+        "log:\n{}",
+        case.log()
+    );
+    assert!(
+        wait_until(Duration::from_secs(10), || api_hub(7861)
+            .is_some_and(|(c, _)| c == 200)),
+        "log:\n{}",
+        case.log()
+    );
+    assert_eq!(case.record().unwrap().pid, Some(pid));
+    assert!(case.alive(pid));
+    assert!(!case.log().contains("desktop: tray removed"));
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn panic_forever_start_failed() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let case = Case::new(7862);
+    let file = case.root().join("panic");
+    std::fs::write(&file, b"").unwrap();
+    let case = case.with_env("HUB_TEST_PANIC_FILE", file.to_str().unwrap());
+    let stop = Arc::new(AtomicBool::new(false));
+    let recreate = {
+        let stop = stop.clone();
+        let file = file.clone();
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            while !stop.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(30) {
+                let _ = std::fs::write(&file, b"");
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        })
+    };
+    let pid = case.start_recorded(&["--background"]);
+    let failed = case.wait_log("desktop: state startFailed", Duration::from_secs(30));
+    stop.store(true, Ordering::SeqCst);
+    let _ = recreate.join();
+    assert!(failed, "log:\n{}", case.log());
+    assert!(case.alive(pid));
+    assert!(!case.log().contains("desktop: tray removed"));
+}
+
+/// Starts the app with a hang file, waits for the watchdog to restart it, and removes the file.
+/// Returns the new copy's pid.
+fn hang_once(case: &Case, file: &Path, args: &[&str]) -> u32 {
+    let old = case.start_recorded(args);
+    assert!(
+        case.wait_log("desktop: hang detected", Duration::from_secs(60)),
+        "log:\n{}",
+        case.log()
+    );
+    std::fs::remove_file(file).unwrap();
+    let mut new = None;
+    assert!(
+        wait_until(Duration::from_secs(15), || {
+            new = case.record().and_then(|r| r.pid).filter(|p| *p != old);
+            new.is_some_and(|p| case.alive(p)) && !case.alive(old)
+        }),
+        "log:\n{}",
+        case.log()
+    );
+    let new = new.unwrap();
+    case.track(new);
+    assert!(
+        wait_until(Duration::from_secs(15), || api_hub(case.port)
+            .is_some_and(|(c, _)| c == 200)),
+        "log:\n{}",
+        case.log()
+    );
+    assert!(case.log().contains("desktop: started intent=resume"));
+    new
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn hang_restarts_whole_app_background() {
+    let case = Case::new(7863);
+    let file = case.root().join("hang");
+    std::fs::write(&file, b"").unwrap();
+    let case = case.with_env("HUB_TEST_HANG_FILE", file.to_str().unwrap());
+    hang_once(&case, &file, &["--background"]);
+    assert!(!case.record().unwrap().window_open);
+    assert_eq!(case.log_count("desktop: window opened"), 0);
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn hang_restarts_whole_app_full_open() {
+    let case = Case::new(7864);
+    let file = case.root().join("hang");
+    std::fs::write(&file, b"").unwrap();
+    let case = case.with_env("HUB_TEST_HANG_FILE", file.to_str().unwrap());
+    hang_once(&case, &file, &[]);
+    assert!(wait_until(Duration::from_secs(10), || case
+        .log()
+        .split("desktop: started intent=resume")
+        .nth(1)
+        .is_some_and(|after| after.contains("desktop: window opened"))));
+    assert!(case.record().unwrap().window_open);
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn hang_limit() {
+    let began = Instant::now();
+    let case = Case::new(7865);
+    let file = case.root().join("hang");
+    std::fs::write(&file, b"").unwrap();
+    let case = case.with_env("HUB_TEST_HANG_FILE", file.to_str().unwrap());
+    case.start_recorded(&["--background"]);
+    assert!(
+        case.wait_log("desktop: hang restarts exhausted", Duration::from_secs(240)),
+        "log:\n{}",
+        case.log()
+    );
+    println!("hang restarts exhausted after {:?}", began.elapsed());
+    assert_eq!(
+        case.log_count("desktop: hang detected"),
+        3,
+        "{}",
+        case.log()
+    );
+    let last = case.record().unwrap().pid.unwrap();
+    case.track(last);
+    std::thread::sleep(Duration::from_secs(30));
+    assert_eq!(
+        case.log_count("desktop: hang detected"),
+        3,
+        "{}",
+        case.log()
+    );
+    assert_eq!(case.log_count("desktop: hang restarts exhausted"), 1);
+    assert!(case.alive(last));
+    std::fs::remove_file(&file).unwrap();
+    assert!(
+        wait_until(Duration::from_secs(15), || case
+            .log()
+            .split("desktop: hang restarts exhausted")
+            .nth(1)
+            .is_some_and(|after| after.contains("desktop: state running"))),
+        "log:\n{}",
+        case.log()
+    );
+    println!("hang_limit took {:?}", began.elapsed());
 }

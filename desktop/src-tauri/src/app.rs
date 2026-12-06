@@ -146,7 +146,7 @@ fn setup(app: &AppHandle, shared: &Arc<Shared>) {
     if open {
         window::open(app);
     }
-    crate::watchdog::start(shared.clone(), core);
+    crate::watchdog::start(app, shared.clone(), core);
 }
 
 pub fn main() {

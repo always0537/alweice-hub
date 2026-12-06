@@ -1,7 +1,5 @@
 //! When the watchdog restarts the core or the whole app. Pure; the numbers come from the design
 //! (DESIGN-05, ADR-031) and must not change.
-// The watchdog uses the probe rules from the commit that completes it.
-#![allow(dead_code)]
 
 use std::time::Duration;
 

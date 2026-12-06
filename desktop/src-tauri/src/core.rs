@@ -17,7 +17,6 @@ pub const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
 
 pub enum CoreCommand {
     /// The watchdog saw the core refuse connections.
-    #[allow(dead_code)]
     Restart,
     /// Stop serving and end the thread; the sender learns when the server has stopped.
     Quit(std_mpsc::Sender<()>),
@@ -27,7 +26,6 @@ pub enum CoreCommand {
 pub struct CoreHandle(mpsc::UnboundedSender<CoreCommand>);
 
 impl CoreHandle {
-    #[allow(dead_code)]
     pub fn restart(&self) {
         let _ = self.0.send(CoreCommand::Restart);
     }
