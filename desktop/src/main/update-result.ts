@@ -44,7 +44,6 @@ export function settleUpdate(d: SettleDeps): { failed: { version: string; log: s
   const patch: Partial<UpdateFile> = {};
   let failed: { version: string; log: string } | null = null;
 
-  // A failure stays on screen for the run that found it and goes at the next start
   if (file.failed) patch.failed = null;
   const p = file.pending;
   if (p) {

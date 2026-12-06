@@ -210,7 +210,10 @@ export function createUpdater(d: UpdaterDeps): Updater {
       MANIFEST_TIMEOUT_MS,
       async (signal) => {
         const res = await d.fetch(url, { signal });
-        if (!res.ok) throw new Error(`${url} answered ${res.status}`);
+        if (!res.ok) {
+          void res.body?.cancel();
+          throw new Error(`${url} answered ${res.status}`);
+        }
         return readLimited(res, MANIFEST_MAX_BYTES, url);
       },
       url,
@@ -297,7 +300,8 @@ export function createUpdater(d: UpdaterDeps): Updater {
     if (j?.pending) save({ pending: null });
     save({ failed: { log: core.logDir } });
     set({ phase: 'failed', version, log: core.logDir }, { notify: 'failed', version });
-    await removeDir(j?.dir ?? null);
+    // An installer still running from the folder needs it; a later start removes it once it is an hour old
+    if (!lateInstaller) await removeDir(j?.dir ?? null);
   }
 
   async function update(j: Job, version: string): Promise<void> {

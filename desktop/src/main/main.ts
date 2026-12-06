@@ -290,7 +290,6 @@ async function boot(mode: Mode) {
   ipcMain.on('hub:refresh', () => send(current));
   ipcMain.on('hub:update', () => void requestUpdate(updater));
   void readAtLogin();
-  // Apart from the updater: the result is told and the download removed even with checks turned off
   const lastUpdate = app.isPackaged
     ? settleUpdate({
         appVersion: app.getVersion(),

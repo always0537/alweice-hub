@@ -27,6 +27,12 @@ describe('makeUpdateConfig', () => {
     expect(c).toEqual({ baseUrl: 'http://127.0.0.1:7899/', publicKey: '-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n' });
   });
 
+  it('refuses at build time an address the app would turn updates off for', () => {
+    for (const bad of ['http://example.com/', 'ftp://127.0.0.1/', 'not a url']) {
+      expect(() => makeUpdateConfig({ env: { ALWEICE_UPDATE_BASE_URL: bad }, readFile: realRead }), bad).toThrow(/must be https/);
+    }
+  });
+
   it('adds autoInstall only for ALWEICE_UPDATE_TEST_AUTO_INSTALL=1', () => {
     expect(makeUpdateConfig({ env: { ALWEICE_UPDATE_TEST_AUTO_INSTALL: '1' }, readFile: realRead }).autoInstall).toBe(true);
     expect(makeUpdateConfig({ env: { ALWEICE_UPDATE_TEST_AUTO_INSTALL: 'true' }, readFile: realRead })).not.toHaveProperty('autoInstall');

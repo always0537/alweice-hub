@@ -254,6 +254,8 @@ describe('an update on Windows', () => {
     await settled(s);
     expect(s.updater.state().phase).toBe('failed');
     expect(s.notices()).toHaveLength(1);
+    // The installer still runs from the download folder
+    expect(s.leftovers()).toHaveLength(1);
     s.updater.start();
     await s.clock.flush();
     expect(s.spawned).toHaveLength(1);

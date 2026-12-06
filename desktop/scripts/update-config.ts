@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { allowedBaseUrl } from '../src/main/update-config.ts';
 
 const DESKTOP = join(import.meta.dirname, '..');
 export const DEFAULT_BASE_URL = 'https://github.com/always0537/alweice-hub/releases/';
@@ -14,6 +15,8 @@ export type UpdateConfigFile = { baseUrl: string; publicKey: string; autoInstall
  */
 export function makeUpdateConfig({ env, readFile }: { env: NodeJS.ProcessEnv; readFile: (file: string) => string }): UpdateConfigFile {
   const base = env.ALWEICE_UPDATE_BASE_URL || DEFAULT_BASE_URL;
+  // The app would turn updates off for any other address, so the build refuses it
+  if (!allowedBaseUrl(base)) throw new Error(`ALWEICE_UPDATE_BASE_URL must be https, or http://127.0.0.1 for tests: ${base}`);
   const config: UpdateConfigFile = {
     baseUrl: base.endsWith('/') ? base : `${base}/`,
     publicKey: readFile(env.ALWEICE_UPDATE_PUBLIC_KEY_FILE || DEFAULT_PUBLIC_KEY_FILE).replace(/\r\n?/g, '\n'),
