@@ -17,6 +17,8 @@ use crate::{
 };
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long to wait for the rest of the output once the command has exited.
+const OUTPUT_GRACE: Duration = Duration::from_secs(1);
 
 fn failed(what: &str, e: impl std::fmt::Display) -> PlatformError {
     PlatformError::Failed(format!("{what}: {e}"))
@@ -52,9 +54,7 @@ fn run_with_timeout(program: &str, args: &[&str]) -> Option<Output> {
             }
         }
     };
-    let stdout = rx
-        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .ok()?;
+    let stdout = rx.recv_timeout(OUTPUT_GRACE).ok()?;
     Some(Output {
         status,
         stdout,
@@ -78,11 +78,13 @@ fn quote_exec(arg: &str) -> String {
     format!("\"{escaped}\"")
 }
 
-/// A unit file cannot hold control characters (a newline would end the ExecStart line), and
+/// An empty argv would write `ExecStart=`, which clears the command. A unit file cannot hold
+/// control characters (a newline would end the ExecStart line), and
 /// systemd.service(5) does not say whether `$$` is unescaped in the program path, so a `$`
 /// there is refused rather than risked.
 fn fits_unit(argv: &[String]) -> bool {
-    argv.iter().all(|a| !a.chars().any(char::is_control))
+    !argv.is_empty()
+        && argv.iter().all(|a| !a.chars().any(char::is_control))
         && argv.first().is_none_or(|exe| !exe.contains('$'))
 }
 
@@ -122,6 +124,9 @@ pub fn parse_unit(text: &str) -> Option<(Vec<String>, u16)> {
             }
         }
         argv.push(arg);
+    }
+    if argv.is_empty() {
+        return None;
     }
     let port = port_from_argv(&argv);
     Some((argv, port))
@@ -190,6 +195,7 @@ impl Autostart for SystemdAutostart {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
+        let previous = std::fs::read_to_string(&path).ok();
         std::fs::write(&path, format_unit(argv))?;
         let error = if !systemctl(&["daemon-reload"]) {
             failed("systemctl --user daemon-reload", "failed")
@@ -198,8 +204,11 @@ impl Autostart for SystemdAutostart {
         } else {
             return Ok(());
         };
-        // Do not leave a unit behind that systemd never accepted.
-        let _ = std::fs::remove_file(&path);
+        // Put back the earlier registration, or leave no unit that systemd never accepted.
+        let _ = match previous {
+            Some(text) => std::fs::write(&path, text),
+            None => std::fs::remove_file(&path),
+        };
         let _ = systemctl(&["daemon-reload"]);
         Err(error)
     }

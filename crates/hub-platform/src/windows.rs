@@ -129,6 +129,9 @@ impl Autostart for WindowsAutostart {
     }
 
     fn register(&self, item: AutostartItem, argv: &[String]) -> Result<()> {
+        if argv.is_empty() {
+            return Err(failed("cannot register", "an empty command line"));
+        }
         if let Some(arg) = argv.iter().find(|a| !fits_run_value(a)) {
             return Err(failed("cannot store in a Run value", arg));
         }
@@ -460,12 +463,12 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     normal(a) == normal(b)
 }
 
-/// Searches a PATH value for `alweice-hub.cmd` or `alweice-hub.exe`. Quoted entries are unquoted
+/// Searches a PATH value for `alweice-hub.exe` or `alweice-hub.cmd` (PATHEXT order). Quoted entries are unquoted
 /// by `split_paths`.
 pub fn find_in(path_var: &OsStr, exclude_dirs: &[PathBuf]) -> Option<PathBuf> {
     find_in_dirs(
         std::env::split_paths(path_var),
-        &["alweice-hub.cmd", "alweice-hub.exe"],
+        &["alweice-hub.exe", "alweice-hub.cmd"],
         exclude_dirs,
         same_dir,
     )

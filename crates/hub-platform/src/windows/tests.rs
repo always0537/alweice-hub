@@ -365,6 +365,7 @@ fn native_platform_has_no_linger() {
 #[test]
 fn register_rejects_arguments_the_run_value_cannot_hold() {
     let a = TestAutostart::new();
+    assert!(a.0.register(AutostartItem::Npm, &[]).is_err());
     for bad in [r"C:\data\", r#"say "hi""#] {
         let argv = strings(&[r"C:\x\alweice-hubw.exe", "run", bad]);
         assert!(a.0.register(AutostartItem::Npm, &argv).is_err(), "{bad}");

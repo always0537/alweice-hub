@@ -18,11 +18,13 @@ const REGISTRY_SYSTEMD: &str = "registry or systemd";
 const TARGET_WORDS: &[&str] = &["target_os", "target_family", "target_env", "target_vendor"];
 const OS_MODULES: &[&str] = &["consts::OS", "consts::FAMILY", "std::os;", "std::os::{"];
 /// Matched as path prefixes, so `std::{os::unix::...}` and `use std::os; os::unix::...` count too.
-const OS_MODULE_PATHS: &[&str] = &["os::windows", "os::unix", "os::linux"];
+const OS_MODULE_PATHS: &[&str] = &["os::windows", "os::unix", "os::linux", "os::fd"];
 const OS_CRATES: &[&str] = &[
     "windows",
     "windows_sys",
     "windows_registry",
+    "windows_result",
+    "windows_core",
     "winreg",
     "winapi",
     "libc",
@@ -32,6 +34,8 @@ const OS_CRATE_NAMES: &[&str] = &[
     "windows",
     "windows-sys",
     "windows-registry",
+    "windows-result",
+    "windows-core",
     "winreg",
     "winapi",
     "libc",
@@ -298,6 +302,7 @@ mod tests {
             "use std::os;",
             "use std::os::{unix, raw};",
             "    os::linux::fs::MetadataExt,",
+            "use std::os::fd::AsRawFd;",
         ] {
             assert_eq!(rule_of(RS, line), Some(OS_MODULE), "{line}");
         }
@@ -308,6 +313,7 @@ mod tests {
         for line in [
             "let k = windows_registry::CURRENT_USER;",
             "unsafe { libc::kill(pid, 9) };",
+            "let e: windows_result::Error = x;",
         ] {
             assert_eq!(rule_of(RS, line), Some(OS_CRATE), "{line}");
         }

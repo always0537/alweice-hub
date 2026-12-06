@@ -50,6 +50,10 @@ fn unit_escapes_special_characters() {
 #[test]
 fn unit_without_exec_start_is_none() {
     assert_eq!(parse_unit("[Unit]\nDescription=x\n"), None);
+    assert_eq!(
+        parse_unit("[Service]\nExecStart=/usr/bin/alweice-hub run\n"),
+        None
+    );
 }
 
 fn unique_unit() -> String {
@@ -122,9 +126,11 @@ fn kill_force_ends_a_process_before_it_is_reaped() {
     p.kill_force(pid).unwrap();
     // Not waited for yet: the child is a zombie, which counts as ended.
     let dead = wait_until_dead(&p, pid);
+    let start_time_after_kill = p.start_time(pid);
     let _ = child.kill();
     let _ = child.wait();
     assert!(dead);
+    assert_eq!(start_time_after_kill, None);
 }
 
 /// Above the largest pid_max Linux allows (2^22): a reaped child's pid could already belong to
@@ -143,6 +149,7 @@ fn unit_refuses_what_it_cannot_hold() {
     assert!(fits_unit(&strings(&["/x/alweice-hub", "run", "a$b%c"])));
     assert!(!fits_unit(&strings(&["/x/alweice-hub", "line\nbreak"])));
     assert!(!fits_unit(&strings(&["/home/a$b/alweice-hub", "run"])));
+    assert!(!fits_unit(&[]));
 }
 
 #[test]
