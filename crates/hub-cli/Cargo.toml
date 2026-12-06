@@ -19,3 +19,4 @@ hub-platform.workspace = true
 
 [dev-dependencies]
 hub-platform = { workspace = true, features = ["fake"] }
+tempfile = "3.27.0"

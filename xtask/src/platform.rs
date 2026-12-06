@@ -16,13 +16,9 @@ const OS_CRATE: &str = "OS-specific crate";
 const REGISTRY_SYSTEMD: &str = "registry or systemd";
 
 const TARGET_WORDS: &[&str] = &["target_os", "target_family", "target_env", "target_vendor"];
-const OS_MODULES: &[&str] = &[
-    "std::os::windows",
-    "std::os::unix",
-    "std::os::linux",
-    "consts::OS",
-    "consts::FAMILY",
-];
+const OS_MODULES: &[&str] = &["consts::OS", "consts::FAMILY", "std::os;", "std::os::{"];
+/// Matched as path prefixes, so `std::{os::unix::...}` and `use std::os; os::unix::...` count too.
+const OS_MODULE_PATHS: &[&str] = &["os::windows", "os::unix", "os::linux"];
 const OS_CRATES: &[&str] = &[
     "windows",
     "windows_sys",
@@ -94,7 +90,9 @@ fn rs_rule(line: &str) -> Option<&'static str> {
     {
         return Some(OS_CHECK);
     }
-    if OS_MODULES.iter().any(|m| line.contains(m)) {
+    if OS_MODULES.iter().any(|m| line.contains(m))
+        || OS_MODULE_PATHS.iter().any(|p| has_path_prefix(line, p))
+    {
         return Some(OS_MODULE);
     }
     if OS_CRATES
@@ -296,6 +294,10 @@ mod tests {
         for line in [
             "use std::os::windows::process::CommandExt;",
             "let os = std::env::consts::OS;",
+            "use std::{fs, os::unix::fs::PermissionsExt};",
+            "use std::os;",
+            "use std::os::{unix, raw};",
+            "    os::linux::fs::MetadataExt,",
         ] {
             assert_eq!(rule_of(RS, line), Some(OS_MODULE), "{line}");
         }

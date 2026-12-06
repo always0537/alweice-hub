@@ -33,10 +33,12 @@ fn run_with_timeout(program: &str, args: &[&str]) -> Option<Output> {
         .spawn()
         .ok()?;
     let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+    let (tx, rx) = std::sync::mpsc::channel();
+    // The reader thread is left behind if a grandchild keeps the pipe open past the deadline.
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = stdout.read_to_end(&mut buf);
-        buf
+        let _ = tx.send(buf);
     });
     let deadline = Instant::now() + COMMAND_TIMEOUT;
     let status = loop {
@@ -50,7 +52,9 @@ fn run_with_timeout(program: &str, args: &[&str]) -> Option<Output> {
             }
         }
     };
-    let stdout = reader.join().unwrap_or_default();
+    let stdout = rx
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()?;
     Some(Output {
         status,
         stdout,
@@ -72,6 +76,14 @@ fn quote_exec(arg: &str) -> String {
         .replace('%', "%%")
         .replace('$', "$$");
     format!("\"{escaped}\"")
+}
+
+/// A unit file cannot hold control characters (a newline would end the ExecStart line), and
+/// systemd.service(5) does not say whether `$$` is unescaped in the program path, so a `$`
+/// there is refused rather than risked.
+fn fits_unit(argv: &[String]) -> bool {
+    argv.iter().all(|a| !a.chars().any(char::is_control))
+        && argv.first().is_none_or(|exe| !exe.contains('$'))
 }
 
 pub fn format_unit(argv: &[String]) -> String {
@@ -171,18 +183,25 @@ impl Autostart for SystemdAutostart {
         if item == AutostartItem::Desktop || !self.available() {
             return Err(PlatformError::Unsupported);
         }
+        if !fits_unit(argv) {
+            return Err(failed("cannot store in a unit file", argv.join(" ")));
+        }
         let path = self.unit_path()?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         std::fs::write(&path, format_unit(argv))?;
-        if !systemctl(&["daemon-reload"]) {
-            return Err(failed("systemctl --user daemon-reload", "failed"));
-        }
-        if !systemctl(&["enable", &self.unit_name]) {
-            return Err(failed("systemctl --user enable", &self.unit_name));
-        }
-        Ok(())
+        let error = if !systemctl(&["daemon-reload"]) {
+            failed("systemctl --user daemon-reload", "failed")
+        } else if !systemctl(&["enable", &self.unit_name]) {
+            failed("systemctl --user enable", &self.unit_name)
+        } else {
+            return Ok(());
+        };
+        // Do not leave a unit behind that systemd never accepted.
+        let _ = std::fs::remove_file(&path);
+        let _ = systemctl(&["daemon-reload"]);
+        Err(error)
     }
 
     fn unregister(&self, item: AutostartItem) -> Result<()> {
@@ -254,13 +273,26 @@ fn kill_force(pid: u32) -> Result<()> {
     }
 }
 
-/// Upper bound for the fallback loop; `_SC_OPEN_MAX` can be around 1e9 in containers.
+/// Upper bound for the fallback loop; `_SC_OPEN_MAX` can be around 1e9 in containers. Kernels
+/// without CLOSE_RANGE_CLOEXEC still pass descriptors above it to the child.
 const FALLBACK_FD_LIMIT: libc::c_long = 1 << 16;
+
+/// The end of the fallback loop. Read before fork: sysconf is not async-signal-safe.
+fn fallback_fd_end() -> libc::c_int {
+    // SAFETY: plain libc call.
+    let max = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) };
+    let max = if max < 0 {
+        1024
+    } else {
+        max.min(FALLBACK_FD_LIMIT)
+    };
+    max as libc::c_int
+}
 
 /// Marks every descriptor from 3 up close-on-exec, so the program started by exec inherits none
 /// of them. Close-on-exec instead of close keeps the pipe std uses to report a failed exec.
 /// Only async-signal-safe calls: this runs between fork and exec.
-fn cloexec_fds_from_3() {
+fn cloexec_fds_from_3(fallback_end: libc::c_int) {
     // musl has no close_range wrapper, so call the syscall directly. CLOSE_RANGE_CLOEXEC needs
     // Linux 5.11; older kernels fail with ENOSYS or EINVAL and take the loop.
     // SAFETY: close_range/fcntl only change descriptor flags of this (forked) process.
@@ -274,14 +306,7 @@ fn cloexec_fds_from_3() {
         {
             return;
         }
-        let max = libc::sysconf(libc::_SC_OPEN_MAX);
-        let max = if max < 0 {
-            1024
-        } else {
-            max.min(FALLBACK_FD_LIMIT)
-        };
-        for fd in 3..max {
-            let fd = fd as libc::c_int;
+        for fd in 3..fallback_end {
             let flags = libc::fcntl(fd, libc::F_GETFD);
             if flags >= 0 {
                 libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
@@ -293,6 +318,7 @@ fn cloexec_fds_from_3() {
 /// Starts `exe` in a new session with stdio on /dev/null and no other inherited descriptor.
 /// The child is not waited for: it stays a zombie until this process exits, if it ends first.
 fn spawn_detached(exe: &Path, args: &[String]) -> Result<u32> {
+    let fallback_end = fallback_fd_end();
     let mut cmd = Command::new(exe);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -300,11 +326,11 @@ fn spawn_detached(exe: &Path, args: &[String]) -> Result<u32> {
         .stderr(Stdio::null());
     // SAFETY: the hook only calls setsid, close_range and fcntl, all async-signal-safe.
     unsafe {
-        cmd.pre_exec(|| {
+        cmd.pre_exec(move || {
             if libc::setsid() == -1 {
                 return Err(io::Error::last_os_error());
             }
-            cloexec_fds_from_3();
+            cloexec_fds_from_3(fallback_end);
             Ok(())
         });
     }

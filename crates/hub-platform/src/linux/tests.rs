@@ -127,12 +127,22 @@ fn kill_force_ends_a_process_before_it_is_reaped() {
     assert!(dead);
 }
 
+/// Above the largest pid_max Linux allows (2^22): a reaped child's pid could already belong to
+/// an unrelated process.
+const ABSENT_PID: u32 = i32::MAX as u32;
+
 #[test]
-fn kill_force_of_a_reaped_process_is_ok() {
-    let mut child = Command::new("true").spawn().unwrap();
-    let pid = child.id();
-    child.wait().unwrap();
-    LinuxProcesses.kill_force(pid).unwrap();
+fn kill_force_of_a_missing_process_is_ok() {
+    let p = LinuxProcesses;
+    assert!(!p.is_alive(ABSENT_PID));
+    p.kill_force(ABSENT_PID).unwrap();
+}
+
+#[test]
+fn unit_refuses_what_it_cannot_hold() {
+    assert!(fits_unit(&strings(&["/x/alweice-hub", "run", "a$b%c"])));
+    assert!(!fits_unit(&strings(&["/x/alweice-hub", "line\nbreak"])));
+    assert!(!fits_unit(&strings(&["/home/a$b/alweice-hub", "run"])));
 }
 
 #[test]
