@@ -15,6 +15,7 @@ hub-core.workspace = true
 hub-platform = { workspace = true, features = ["desktop"] }
 tauri = { version = "2.13.0", features = [] }
 tauri-plugin-single-instance = "2.5.5"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 
 [build-dependencies]
 tauri-build = { version = "2.8.0", features = [] }

@@ -55,13 +55,21 @@ pub fn quit(app: &AppHandle, shared: &Arc<Shared>, intent: Intent) {
         return;
     }
     shared.log("quit");
-    if intent != Intent::QuitForUpdate {
-        shared.update_record(|r| {
-            r.pid = None;
-            r.port = None;
-        });
-    }
-    app.exit(0);
+    // Stopping the core may take seconds; the main thread keeps running the event loop.
+    let app = app.clone();
+    let shared = shared.clone();
+    std::thread::spawn(move || {
+        if let Some(core) = shared.core() {
+            core.quit();
+        }
+        if intent != Intent::QuitForUpdate {
+            shared.update_record(|r| {
+                r.pid = None;
+                r.port = None;
+            });
+        }
+        app.exit(0);
+    });
 }
 
 /// Step 5 of the start-up: this copy's record.
@@ -101,6 +109,9 @@ fn setup(app: &AppHandle, shared: &Arc<Shared>) {
     }
     write_start_record(shared);
     let _ = app;
+    let core = crate::core::start(shared.clone());
+    shared.set_core(core.clone());
+    crate::watchdog::start(shared.clone(), core);
 }
 
 pub fn main() {

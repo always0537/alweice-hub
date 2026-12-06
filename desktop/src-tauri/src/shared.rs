@@ -1,15 +1,20 @@
-//! What every part of the app shares: the platform, the data folder, the launch arguments and the
-//! record in `desktop.json`.
+//! What every part of the app shares: the platform, the data folder, the launch arguments, the
+//! app's state and the record in `desktop.json`.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use hub_core::files::{self, DesktopFile};
 use hub_core::log;
 use hub_platform::Platform;
 
+use crate::core::CoreHandle;
 use crate::launch::Launch;
+use crate::status::{Kind, Status};
+
+type Listener = Box<dyn Fn() + Send + Sync>;
 
 pub struct Shared {
     pub platform: Arc<Platform>,
@@ -17,19 +22,30 @@ pub struct Shared {
     /// This executable, absolute.
     pub exe: PathBuf,
     pub launch: Launch,
+    pub status: Status,
+    core: OnceLock<CoreHandle>,
+    on_change: OnceLock<Listener>,
     quitting: AtomicBool,
     record: Mutex<()>,
+    wake: Mutex<Sender<()>>,
+    wake_rx: Mutex<Option<Receiver<()>>>,
 }
 
 impl Shared {
     pub fn new(platform: Arc<Platform>, data_dir: PathBuf, exe: PathBuf, launch: Launch) -> Shared {
+        let (wake, wake_rx) = channel();
         Shared {
             platform,
             data_dir,
             exe,
             launch,
+            status: Status::new(),
+            core: OnceLock::new(),
+            on_change: OnceLock::new(),
             quitting: AtomicBool::new(false),
             record: Mutex::new(()),
+            wake: Mutex::new(wake),
+            wake_rx: Mutex::new(Some(wake_rx)),
         }
     }
 
@@ -37,9 +53,60 @@ impl Shared {
         log::write_in(&self.data_dir, "desktop", line);
     }
 
+    pub fn is_quitting(&self) -> bool {
+        self.quitting.load(Ordering::SeqCst)
+    }
+
     /// Marks the app as quitting; `false` when it already was.
     pub fn start_quitting(&self) -> bool {
         !self.quitting.swap(true, Ordering::SeqCst)
+    }
+
+    pub fn set_core(&self, core: CoreHandle) {
+        let _ = self.core.set(core);
+    }
+
+    pub fn core(&self) -> Option<&CoreHandle> {
+        self.core.get()
+    }
+
+    pub fn set_kind(&self, kind: Kind) {
+        if self.status.set_kind(kind) {
+            self.log(&format!("state {}", kind.name()));
+            self.changed();
+        }
+    }
+
+    pub fn changed(&self) {
+        if let Some(listener) = self.on_change.get() {
+            listener();
+        }
+    }
+
+    pub fn core_bound(&self, port: u16) {
+        self.status.core_bound(port);
+        self.update_record(|r| r.port = Some(port));
+        self.log(&format!("core listening port={port}"));
+        self.changed();
+        self.wake_watchdog();
+    }
+
+    pub fn core_unbound(&self) -> (bool, Option<std::time::Duration>) {
+        let ended = self.status.core_unbound();
+        self.changed();
+        ended
+    }
+
+    /// Makes the watchdog probe now rather than at its next tick.
+    pub fn wake_watchdog(&self) {
+        let _ = self.wake.lock().unwrap_or_else(|e| e.into_inner()).send(());
+    }
+
+    pub fn take_wake_receiver(&self) -> Option<Receiver<()>> {
+        self.wake_rx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 
     /// Reads `desktop.json` (defaults when missing), changes it and writes it back. `app` is

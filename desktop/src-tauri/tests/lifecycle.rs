@@ -181,6 +181,15 @@ impl Case {
             .count()
     }
 
+    /// Nobody listens on 127.0.0.1:<port>.
+    fn refused(&self, port: u16) -> bool {
+        assert_ne!(port, DEFAULT_PORT, "never the user's hub");
+        matches!(
+            self.platform.net.connect_loopback(port, Duration::from_secs(2)),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused
+        )
+    }
+
     fn is_app(&self, pid: u32) -> bool {
         self.platform
             .processes
@@ -353,4 +362,148 @@ fn after_pid_waits() {
         let _ = ping.kill();
         let _ = ping.wait();
     }
+}
+
+/// GET /api/hub on 127.0.0.1:<port> with a short timeout; `None` when nothing answers.
+fn api_hub(port: u16) -> Option<(u16, serde_json::Value)> {
+    http(port, "GET", "/api/hub", &[])
+}
+
+fn http(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> Option<(u16, serde_json::Value)> {
+    use std::io::{Read, Write};
+    assert_ne!(port, DEFAULT_PORT, "never the user's hub");
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut s = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
+    let mut head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Length: 0\r\n"
+    );
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    s.write_all(head.as_bytes()).ok()?;
+    let mut text = String::new();
+    s.read_to_string(&mut text).ok()?;
+    let code = text.split_whitespace().nth(1)?.parse().ok()?;
+    let body = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    Some((
+        code,
+        serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+    ))
+}
+
+/// Waits until `desktop.json` records a port, and returns it.
+fn wait_port(case: &Case, limit: Duration) -> Option<u16> {
+    let mut port = None;
+    wait_until(limit, || {
+        port = case.record().and_then(|r| r.port);
+        port.is_some()
+    });
+    port
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn core_in_process() {
+    let case = Case::new(7831);
+    let pid = case.start_recorded(&["--background"]);
+    assert_eq!(
+        wait_port(&case, Duration::from_secs(10)),
+        Some(7831),
+        "log:\n{}",
+        case.log()
+    );
+    let (code, body) = api_hub(7831).expect("the core did not answer");
+    assert_eq!(code, 200);
+    assert!(
+        same_file(Path::new(body["execPath"].as_str().unwrap()), &app_exe()),
+        "{body}"
+    );
+    assert_eq!(body["pid"], pid);
+    assert_eq!(body["dataDir"], case.data_dir.to_string_lossy().as_ref());
+    assert_eq!(case.app_count(), 1);
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn http_cannot_quit() {
+    let case = Case::new(7832);
+    let pid = case.start_recorded(&["--background"]);
+    assert_eq!(wait_port(&case, Duration::from_secs(10)), Some(7832));
+    let (code, _) = http(
+        7832,
+        "POST",
+        "/api/hub/stop",
+        &[("x-alweice-hub-stop", "1")],
+    )
+    .unwrap();
+    assert_eq!(code, 404);
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(case.alive(pid));
+    assert_eq!(api_hub(7832).unwrap().0, 200);
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn killed_means_no_core() {
+    let case = Case::new(7833);
+    let pid = case.start_recorded(&["--background"]);
+    assert_eq!(wait_port(&case, Duration::from_secs(10)), Some(7833));
+    case.platform.processes.kill_force(pid).unwrap();
+    assert!(wait_until(Duration::from_secs(5), || case.refused(7833)));
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn port_taken_switches() {
+    let case = Case::new(7834);
+    let listener = std::net::TcpListener::bind("127.0.0.1:7834").unwrap();
+    let pid = case.start_recorded(&["--background"]);
+    let port = wait_port(&case, Duration::from_secs(15)).expect("no port recorded");
+    assert_ne!(port, 7834);
+    assert!(wait_until(Duration::from_secs(10), || api_hub(port)
+        .is_some_and(|(c, _)| c == 200)));
+    let mut quitter = case.spawn(&["--quit"]);
+    assert!(wait_exit(&mut quitter, Duration::from_secs(20)));
+    assert!(case.wait_gone(pid, Duration::from_secs(20)));
+    drop(listener);
+    case.start_recorded(&["--background"]);
+    assert_eq!(
+        wait_port(&case, Duration::from_secs(10)),
+        Some(7834),
+        "log:\n{}",
+        case.log()
+    );
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn explicit_port_taken_retries() {
+    let case = Case::new(7835);
+    let listener = std::net::TcpListener::bind("127.0.0.1:7836").unwrap();
+    let pid = case.start(&["--background", "--port", "7836"]);
+    assert!(
+        case.wait_log("desktop: state stopped", Duration::from_secs(10)),
+        "log:\n{}",
+        case.log()
+    );
+    assert!(
+        case.wait_log("desktop: state startFailed", Duration::from_secs(15)),
+        "log:\n{}",
+        case.log()
+    );
+    assert!(case.alive(pid));
+    drop(listener);
+    assert!(
+        case.wait_log("desktop: state running", Duration::from_secs(35)),
+        "log:\n{}",
+        case.log()
+    );
+    assert_eq!(api_hub(7836).unwrap().0, 200);
 }
