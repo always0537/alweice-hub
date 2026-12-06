@@ -38,6 +38,7 @@ function setup(o: { version?: string; file?: UpdateFile; replies?: Reply[]; arch
     core,
     log: (t) => logs.push(t),
     onChange: (state, event) => changes.push({ state, ...(event ? { event } : {}) }),
+    install: { tmpDir: '/nowhere', env: {}, loginItemPort: async () => null },
   });
   const notices = () => changes.filter((c) => c.event).map((c) => c.event);
   return { clock, core, urls, replies, resume, logs, changes, notices, updater, wake: () => resume.forEach((f) => f()) };

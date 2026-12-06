@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain, net, Notification, powerMonitor } from 'electron';
@@ -44,6 +44,8 @@ let atLogin = false;
 const fake = fakeState(app.isPackaged, process.env);
 let tray: TrayHandle | null = null;
 let updater: Updater | null = null;
+/** Removing an unfinished download, started when quitting begins */
+let updaterStopped: Promise<void> = Promise.resolve();
 
 const report = (e: unknown) => console.error(e instanceof Error ? (e.stack ?? e.message) : String(e));
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -59,7 +61,7 @@ const exitSoon = (code: number) => setTimeout(() => app.exit(code), 0);
 const quit = quitter({
   halt: () => {
     child?.halt();
-    updater?.stop();
+    if (updater) updaterStopped = updater.stop();
   },
   windowOpen: () => win !== null && !win.isDestroyed(),
   writeState: (patch) => core?.writeDesktopFile(patch),
@@ -68,7 +70,10 @@ const quit = quitter({
     tray?.remove();
     tray = null;
   },
-  stopCore: async () => child?.stop(),
+  stopCore: async () => {
+    await child?.stop();
+    await updaterStopped;
+  },
   exit: exitSoon,
   log,
 });
@@ -334,6 +339,11 @@ function startUpdater(c: CoreApi) {
     },
     log,
     onChange: updateChanged,
+    install: {
+      tmpDir: tmpdir(),
+      env: process.env,
+      loginItemPort: () => c.desktopLoginItem.port(),
+    },
   });
   updateChanged(updater.state());
 }

@@ -1,5 +1,6 @@
 // Shared by the updater's tests: a signing key, manifests, a clock the test moves and an in-memory update.json
-import { generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { isNewer } from '../../core/src/semver.ts';
 import { buildPayload, installerName, PLATFORM_KEYS, platformKey, signManifest, verifyManifest, type ManifestFile, type PlatformKey } from '../../core/src/update-manifest.ts';
 import type { UpdateFile } from '../src/core-api.ts';
@@ -89,3 +90,15 @@ export function fakeCore(initial: UpdateFile = {}) {
   };
 }
 
+
+/** A manifest that gives these bytes as every platform's installer */
+export function manifestFor(version: string, bytes: Buffer, over: { size?: number; sha256?: string } = {}): string {
+  const sha256 = over.sha256 ?? createHash('sha256').update(bytes).digest('hex');
+  const all = Object.fromEntries(PLATFORM_KEYS.map((k) => [k, { name: installerName(version, k), sha256, size: over.size ?? bytes.length }]));
+  return JSON.stringify(signManifest(buildPayload(version, all as Record<PlatformKey, ManifestFile>), PRIV));
+}
+
+/** A started installer the test ends by hand */
+export class FakeChild extends EventEmitter {
+  unref(): void {}
+}

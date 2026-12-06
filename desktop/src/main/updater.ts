@@ -1,11 +1,18 @@
+import { execFile, type ChildProcess } from 'node:child_process';
+import { closeSync, mkdirSync, openSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { Manifest, PlatformKey, UpdateFile } from '../core-api.ts';
 import type { UpdateConfig } from './update-config.ts';
+import { download, installerCommand, installerEnv, launchInstaller, type SpawnLike } from './update-install.ts';
 
 export const FIRST_CHECK_MS = 30 * 1000;
 export const LOOK_EVERY_MS = 10 * 60 * 1000;
 export const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
 export const RETRY_AFTER_WAKE_MS = 5 * 60 * 1000;
 export const MANIFEST_TIMEOUT_MS = 30 * 1000;
+export const INSTALLER_TIMEOUT_MS = 10 * 60 * 1000;
+export const DOWNLOAD_PREFIX = 'alweice-hub-update-';
 
 export type UpdaterState = { phase: 'idle' } | { phase: 'available' | 'downloading' | 'failed'; version: string; log?: string };
 export type UpdateEvent = { notify: 'available' | 'failed'; version: string };
@@ -42,6 +49,18 @@ export type UpdaterDeps = {
   core: UpdaterCore;
   log: (text: string) => void;
   onChange: (state: UpdaterState, event?: UpdateEvent) => void;
+  install: InstallDeps;
+};
+
+export type InstallDeps = {
+  /** os.tmpdir(); downloads go into a fresh folder under it */
+  tmpDir: string;
+  env: NodeJS.ProcessEnv;
+  /** The login item's --port; not this run's argv, so an update keeps what starts at login */
+  loginItemPort(): Promise<number | null>;
+  spawn?: SpawnLike;
+  /** Unpacks the Linux tar.gz into dir */
+  extract?: (file: string, dir: string) => Promise<void>;
 };
 
 export type Updater = {
@@ -50,8 +69,11 @@ export type Updater = {
   check(): Promise<boolean>;
   /** Starts the update the menu, the window or a notification asked for */
   start(): void;
-  /** Stops the schedule */
-  stop(): void;
+  /**
+   * Stops the schedule and, before the installer has started, the download, whose folder it removes; resolves
+   * once that is done. Once the installer runs, quitting is what it asked for and nothing is undone.
+   */
+  stop(): Promise<void>;
 };
 
 /** An unpackaged app never checks (anyone could point it anywhere); HUB_UPDATE_CHECK=off turns checks off */
@@ -76,19 +98,35 @@ export function checkDue(attemptedAt: string | null | undefined, now: Date): boo
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** Rejects after ms through the injected timers, whatever the promise does with the signal */
-export function withTimeout<T>(timers: Timers, ms: number, run: (signal: AbortSignal) => Promise<T>, what: string): Promise<T> {
+/** Rejects after ms through the injected timers, or when outer aborts, whatever the promise does with the signal */
+export function withTimeout<T>(timers: Timers, ms: number, run: (signal: AbortSignal) => Promise<T>, what: string, outer?: AbortSignal): Promise<T> {
   const ac = new AbortController();
   let timer: Timer;
+  let onAbort = () => {};
   const timedOut = new Promise<never>((_, reject) => {
-    timer = timers.setTimeout(() => {
-      const e = new Error(`${what}: no answer within ${ms / 1000} s`);
+    const stop = (e: Error) => {
       ac.abort(e);
       reject(e);
-    }, ms);
+    };
+    timer = timers.setTimeout(() => stop(new Error(`${what}: no answer within ${ms / 1000} s`)), ms);
+    onAbort = () => stop(new Error('stopped'));
+    if (outer?.aborted) onAbort();
+    outer?.addEventListener('abort', onAbort, { once: true });
   });
-  return Promise.race([run(ac.signal), timedOut]).finally(() => timers.clearTimeout(timer));
+  return Promise.race([run(ac.signal), timedOut]).finally(() => {
+    timers.clearTimeout(timer);
+    outer?.removeEventListener('abort', onAbort);
+  });
 }
+
+const untar = (file: string, dir: string): Promise<void> =>
+  new Promise((resolve, reject) =>
+    execFile('tar', ['-xzf', file, '-C', dir], { env: installerEnv(process.env) }, (err, _out, stderr) =>
+      err ? reject(new Error(`tar could not unpack ${file}: ${String(stderr).trim() || err.message}`)) : resolve(),
+    ),
+  );
+
+type Job = { abort: AbortController; dir: string | null; pending: boolean; done: Promise<void> };
 
 export function createUpdater(d: UpdaterDeps): Updater {
   const { core } = d;
@@ -97,6 +135,8 @@ export function createUpdater(d: UpdaterDeps): Updater {
   let checking: Promise<boolean> | null = null;
   const timers: Timer[] = [];
   let interval: Timer | null = null;
+  /** The update in progress, from the click until the installer ends or the app quits */
+  let job: Job | null = null;
 
   const log = (text: string) => d.log(`desktop app: update: ${text}`);
   const save = (patch: Partial<UpdateFile>): void => {
@@ -119,7 +159,7 @@ export function createUpdater(d: UpdaterDeps): Updater {
   };
 
   /** The signed manifest for this machine, or an error naming the step that failed */
-  async function fetchManifest(): Promise<Manifest> {
+  async function fetchManifest(signal?: AbortSignal): Promise<Manifest> {
     if (!core.platformKey(d.platform, d.arch)) throw new Error(`there is no installer for ${d.platform}-${d.arch}`);
     const url = `${d.config.baseUrl}latest/download/update-manifest.json`;
     const text = await withTimeout(
@@ -131,6 +171,7 @@ export function createUpdater(d: UpdaterDeps): Updater {
         return res.text();
       },
       url,
+      signal,
     );
     const m = core.verifyManifest(text, d.config.publicKey);
     if ('error' in m) throw new Error(`refused the manifest: ${m.error}`);
@@ -167,6 +208,8 @@ export function createUpdater(d: UpdaterDeps): Updater {
       const m = await fetchManifest();
       save({ attemptedAt: at, checkedAt: at, latest: m.version });
       if (!stopped) found(m.version);
+      // Test builds only: the packaged app has no other way to be told to install
+      if (d.config.autoInstall && state.phase === 'available') start();
       return true;
     } catch (e) {
       log(`check failed: ${message(e)}`);
@@ -191,6 +234,91 @@ export function createUpdater(d: UpdaterDeps): Updater {
     });
   };
 
+  const removeDir = async (dir: string | null) => {
+    if (!dir) return;
+    try {
+      await rm(dir, { recursive: true, force: true });
+    } catch (e) {
+      // A running Setup keeps its file open on Windows; the next start removes the folder
+      log(`could not remove ${dir}: ${message(e)}`);
+    }
+  };
+
+  /** Ends the update as failed: the window and menu offer Update again, and a notification says so */
+  async function fail(version: string, why: string): Promise<void> {
+    const j = job;
+    job = null;
+    log(`update to ${version} failed: ${why}`);
+    if (j?.pending) save({ pending: null });
+    save({ failed: { log: core.logDir } });
+    set({ phase: 'failed', version, log: core.logDir }, { notify: 'failed', version });
+    await removeDir(j?.dir ?? null);
+  }
+
+  async function update(j: Job, version: string): Promise<void> {
+    const m = await fetchManifest(j.abort.signal);
+    if (!core.isNewer(m.version, d.appVersion)) throw new Error(`${m.version} is not newer than ${d.appVersion}`);
+    if (m.version !== version && !stopped) set({ phase: 'downloading', version: m.version });
+    const f = m.files[core.platformKey(d.platform, d.arch)!];
+    j.dir = await mkdtemp(join(d.install.tmpDir, DOWNLOAD_PREFIX));
+    if (stopped) return;
+    const file = join(j.dir, f.name);
+    const got = await download(`${d.config.baseUrl}download/v${m.version}/${f.name}`, file, {
+      fetch: d.fetch,
+      timers: d.timers,
+      maxBytes: f.size,
+      signal: j.abort.signal,
+    });
+    if (got.size !== f.size || got.sha256 !== f.sha256) {
+      throw new Error(`${f.name} is ${got.size} bytes with SHA-256 ${got.sha256}; the manifest says ${f.size} bytes and ${f.sha256}`);
+    }
+    let port: number | null = null;
+    try {
+      port = await d.install.loginItemPort();
+    } catch (e) {
+      log(`could not read the login item's port: ${message(e)}`);
+    }
+    if (d.platform === 'linux') await (d.install.extract ?? untar)(file, j.dir);
+    const cmd = installerCommand(d.platform, { file, dir: j.dir, port, logDir: core.logDir });
+    if (stopped) return;
+
+    mkdirSync(core.logDir, { recursive: true });
+    const fd = openSync(join(core.logDir, 'update.log'), 'a');
+    let child: ChildProcess;
+    try {
+      // Right before the installer starts, never after: the app it starts next reads this to tell how it went
+      core.writeUpdateFile({ pending: { version: m.version, download: j.dir, startedAt: d.now().toISOString() } });
+      j.pending = true;
+      log(`starting ${cmd.command} ${cmd.args.join(' ')}`);
+      child = launchInstaller(cmd, { spawn: d.install.spawn, env: d.install.env, logFd: fd });
+    } finally {
+      closeSync(fd);
+    }
+    // Setup and install.sh quit this app through alweice-hub stop, so while it still runs the installer has not finished
+    const ended = (why: string) => {
+      if (!stopped && job === j) void fail(m.version, why);
+    };
+    child.on('error', (e) => ended(`could not start the installer: ${e.message}`));
+    child.on('exit', (code, signal) => ended(code === 0 ? 'the installer ended without quitting the app' : `the installer ended with ${code ?? signal}`));
+    after(() => ended(`the installer did not quit the app within ${INSTALLER_TIMEOUT_MS / 60000} minutes`), INSTALLER_TIMEOUT_MS);
+  }
+
+  function start(): void {
+    if (stopped || job || !acceptsUpdate(state) || state.phase === 'idle') return;
+    const version = state.version;
+    save({ failed: null });
+    set({ phase: 'downloading', version });
+    const j: Job = { abort: new AbortController(), dir: null, pending: false, done: Promise.resolve() };
+    job = j;
+    j.done = update(j, version).catch(async (e) => {
+      if (stopped) {
+        if (!j.pending) await removeDir(j.dir);
+        return;
+      }
+      await fail(state.phase === 'downloading' ? state.version : version, message(e));
+    });
+  }
+
   // Restore what the last check found, so the menu has the item before the first check of this run
   const latest = core.readUpdateFile().latest;
   if (latest && core.isNewer(latest, d.appVersion)) state = { phase: 'available', version: latest };
@@ -204,16 +332,18 @@ export function createUpdater(d: UpdaterDeps): Updater {
   return {
     state: () => state,
     check,
-    start() {
-      if (stopped || !acceptsUpdate(state)) return;
-      log(`no installer step yet for ${'version' in state ? state.version : ''}`);
-    },
-    stop() {
+    start,
+    async stop() {
       if (stopped) return;
       stopped = true;
       for (const t of timers.splice(0)) d.timers.clearTimeout(t);
       if (interval !== null) d.timers.clearInterval(interval);
       d.powerMonitor.off('resume', onResume);
+      const j = job;
+      if (!j || j.pending) return;
+      j.abort.abort();
+      await j.done;
+      await removeDir(j.dir);
     },
   };
 }
