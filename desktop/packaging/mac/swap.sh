@@ -47,6 +47,7 @@ detach() {
 }
 
 # The only trap handler: the stage decides between putting the old app back and starting the new one anyway
+# shellcheck disable=SC2329 # run by the EXIT trap below
 finish() {
   [ -n "$finished" ] && return
   finished=1
@@ -100,7 +101,6 @@ mv "$new" "$app" || exit 1
 stage=placed
 rm -rf "$old" || say "could not remove $old"
 detach
-stage=done
 say "starting the new app"
 start_app
 finished=1
