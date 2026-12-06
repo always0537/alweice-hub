@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { app, Menu, nativeImage, nativeTheme, Tray } from 'electron';
-import { assetPath, lightTaskbar, menuTemplate, THEME_KEY, themeRereader, TOOLTIP, trayIcon } from './tray-menu.ts';
+import { assetPath, lightTaskbar, menuTemplate, THEME_KEY, themeRereader, TOOLTIP, trayIcon, type MenuUpdate } from './tray-menu.ts';
 
 const REG_MS = 5000;
 
@@ -15,19 +15,32 @@ function readLightTaskbar(): Promise<boolean> {
 export const asset = (name: string): string =>
   assetPath(name, { isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath() });
 
+export type TrayHandle = {
+  remove(): void;
+  /** Rebuilds the menu with or without the update item; the icon stays the same */
+  setUpdate(update?: MenuUpdate): void;
+};
+
 /** The tray icon and its menu; throws when the platform can't make one */
-export function createTray(h: { open: () => void; quit: () => void; log: (text: string) => void }): { remove(): void } {
+export function createTray(h: { open: () => void; quit: () => void; update: () => void; log: (text: string) => void }): TrayHandle {
   const windows = process.platform === 'win32';
   const image = (light: boolean) => nativeImage.createFromPath(asset(`tray/${trayIcon(process.platform, light)}`));
   // Without a GUID: Windows remembers the icon by the executable's path, which Setup never changes
   const tray = new Tray(image(false));
   tray.setToolTip(TOOLTIP);
-  const menu = Menu.buildFromTemplate(menuTemplate({ open: h.open, quit: h.quit }));
+  const build = (update?: MenuUpdate) => Menu.buildFromTemplate(menuTemplate({ open: h.open, quit: h.quit, update: h.update }, update));
+  let menu = build();
 
   if (!windows) {
-    // macOS and Linux: a click opens the menu
+    // macOS and Linux: a click opens the menu. Linux's AppIndicator only picks up a menu set again, not a changed item
     tray.setContextMenu(menu);
-    return { remove: () => tray.destroy() };
+    return {
+      remove: () => tray.destroy(),
+      setUpdate: (update) => {
+        menu = build(update);
+        tray.setContextMenu(menu);
+      },
+    };
   }
 
   let removed = false;
@@ -54,6 +67,10 @@ export function createTray(h: { open: () => void; quit: () => void; log: (text: 
     tray.popUpContextMenu(menu);
   });
   return {
+    // The right-click handler pops up whatever menu is current
+    setUpdate: (update) => {
+      menu = build(update);
+    },
     remove: () => {
       removed = true;
       rereader.stop();

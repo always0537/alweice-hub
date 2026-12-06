@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { KINDS, type HubState } from '../hub-state.ts';
-import { body, parts, title } from './texts.ts';
+import { body, parts, title, updateLine } from './texts.ts';
 
 const state = (over: Partial<HubState> = {}): HubState => ({
   kind: 'running',
@@ -64,5 +64,45 @@ describe('texts', () => {
       { text: 'alweice-hub status', code: true },
       { text: '.', code: false },
     ]);
+  });
+
+  describe('updateLine', () => {
+    const available = { version: '0.3.0', phase: 'available' as const };
+
+    it('adds a line under every kind but loading, and leaves the body as it was', () => {
+      for (const kind of KINDS) {
+        const line = updateLine(state({ kind, update: available }));
+        if (kind === 'loading') expect(line).toBeNull();
+        else expect(line).toEqual({ text: 'Version 0.3.0 is available', button: 'Update', disabled: false });
+        expect(body(state({ kind, update: available }))).toEqual(body(state({ kind })));
+        expect(title(state({ kind, update: available }))).toBe(title(state({ kind })));
+      }
+    });
+
+    it('is null without a newer version', () => {
+      expect(updateLine(state())).toBeNull();
+    });
+
+    it('keeps the incompatible text and puts the update on its own line', () => {
+      const s = state({ kind: 'incompatible', core: { port: 7800, atLogin: true, version: '9.9.9', api: 2 }, update: available });
+      expect(body(s)).toEqual(['The core is version 9.9.9 (API 2); this app is 0.1.0 and needs API 1–1. Reinstall Alweice Hub.']);
+      expect(updateLine(s)?.text).toBe('Version 0.3.0 is available');
+    });
+
+    it('greys out the button as Downloading… while the update runs', () => {
+      expect(updateLine(state({ update: { version: '0.3.0', phase: 'downloading' } }))).toEqual({ text: 'Version 0.3.0 is available', button: 'Downloading…', disabled: true });
+    });
+
+    it('says the last installer still runs when Update could not start another', () => {
+      expect(updateLine(state({ update: { version: '0.3.0', phase: 'failed', log: '/data/logs', reason: 'installerRunning' } }))).toEqual({
+        text: 'Update failed: the last installer is still running; try again later. See /data/logs',
+        button: 'Update',
+        disabled: false,
+      });
+    });
+
+    it('says the update failed and where the log is, with Update to try again', () => {
+      expect(updateLine(state({ update: { version: '0.3.0', phase: 'failed', log: '/data/logs' } }))).toEqual({ text: 'Update failed. See /data/logs', button: 'Update', disabled: false });
+    });
   });
 });

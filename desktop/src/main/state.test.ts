@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Probe } from '../core-api.ts';
-import { compatible, hubState, loadingState, MAX_API, MIN_API, type StateInput } from './state.ts';
+import { compatible, hubState, loadingState, MAX_API, MIN_API, withUpdate, type StateInput } from './state.ts';
 
 const running = (over: Partial<Extract<Probe, { state: 'running' }>> = {}): Probe => ({ state: 'running', version: '0.1.0', api: 1, pid: 1, ...over });
 
@@ -71,5 +71,23 @@ describe('hubState', () => {
 
   it('running as soon as a core answers', () => {
     expect(hubState(input({ probe: running(), startFailed: true })).kind).toBe('running');
+  });
+});
+
+describe('withUpdate', () => {
+  const base = hubState(input({ probe: running() }));
+
+  it('adds the update while there is a newer version and takes it off when idle', () => {
+    const s = withUpdate(base, { phase: 'available', version: '0.3.0' });
+    expect(s).toEqual({ ...base, update: { version: '0.3.0', phase: 'available' } });
+    expect(withUpdate(s, { phase: 'idle' })).toEqual(base);
+  });
+
+  it('carries why Update could not start', () => {
+    expect(withUpdate(base, { phase: 'failed', version: '0.3.0', log: '/l', reason: 'installerRunning' }).update).toEqual({ version: '0.3.0', phase: 'failed', log: '/l', reason: 'installerRunning' });
+  });
+
+  it('carries the log of a failed update', () => {
+    expect(withUpdate(base, { phase: 'failed', version: '0.3.0', log: '/data/logs' }).update).toEqual({ version: '0.3.0', phase: 'failed', log: '/data/logs' });
   });
 });

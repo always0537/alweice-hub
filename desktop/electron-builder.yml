@@ -32,6 +32,8 @@ mac:
   extraResources:
     - from: .stage/launchers/mac
       to: bin
+    - from: packaging/mac/swap.sh
+      to: swap.sh
 dmg:
   artifactName: alweice-hub-${version}-mac-${arch}.${ext}
 linux:

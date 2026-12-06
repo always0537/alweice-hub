@@ -1,8 +1,8 @@
 import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, Notification, powerMonitor } from 'electron';
 import type { CoreApi } from '../core-api.ts';
 import type { HubState } from '../hub-state.ts';
 import { addToPath } from '../shell-profile.ts';
@@ -16,10 +16,17 @@ import { appendLog, fallbackLogFile } from './log.ts';
 import { choosePort, freePort } from './port.ts';
 import { loginSetup, precheck } from './precheck.ts';
 import { quitter } from './quit.ts';
-import { asset, createTray } from './tray.ts';
-import { hubState, loadingState } from './state.ts';
+import { availableNotice, failedNotice, notifier } from './notify.ts';
+import { asset, createTray, type TrayHandle } from './tray.ts';
+import { hubState, loadingState, withUpdate } from './state.ts';
+import { readUpdateConfig } from './update-config.ts';
+import { settleUpdate } from './update-result.ts';
+import { createUpdater, requestUpdate, updaterEnabled, type UpdateEvent, type Updater, type UpdaterState } from './updater.ts';
 import { dataDirOf, testUserData } from './user-data.ts';
 import { restrictContents, webPreferences } from './window.ts';
+
+// Equal to appId in electron-builder.yml and to the Start menu shortcut's, so Windows names notifications Alweice Hub
+if (process.platform === 'win32') app.setAppUserModelId('com.alweice.hub');
 
 // Before anything uses the profile: the single-instance lock and the session are keyed on this folder
 const userData = testUserData(process.env, homedir());
@@ -36,7 +43,10 @@ let child: CoreProcess | null = null;
 /** The desktop app's login item exists; read at start and whenever the window opens, not on every probe */
 let atLogin = false;
 const fake = fakeState(app.isPackaged, process.env);
-let tray: { remove(): void } | null = null;
+let tray: TrayHandle | null = null;
+let updater: Updater | null = null;
+/** Removing an unfinished download, started when quitting begins */
+let updaterStopped: Promise<void> = Promise.resolve();
 
 const report = (e: unknown) => console.error(e instanceof Error ? (e.stack ?? e.message) : String(e));
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -50,7 +60,10 @@ function log(text: string): void {
 const exitSoon = (code: number) => setTimeout(() => app.exit(code), 0);
 
 const quit = quitter({
-  halt: () => child?.halt(),
+  halt: () => {
+    if (updater) updaterStopped = updater.stop();
+    child?.halt();
+  },
   windowOpen: () => win !== null && !win.isDestroyed(),
   writeState: (patch) => core?.writeDesktopFile(patch),
   closeWindow: () => win?.destroy(),
@@ -58,7 +71,10 @@ const quit = quitter({
     tray?.remove();
     tray = null;
   },
-  stopCore: async () => child?.stop(),
+  stopCore: async () => {
+    const [core] = await Promise.allSettled([child?.stop(), updaterStopped]);
+    if (core.status === 'rejected') throw core.reason;
+  },
   exit: exitSoon,
   log,
 });
@@ -68,16 +84,24 @@ function coreDir(): string {
 }
 
 function send(state: HubState) {
-  current = state;
-  if (win && !win.isDestroyed()) win.webContents.send('hub:state', state);
+  current = updater ? withUpdate(state, updater.state()) : state;
+  if (win && !win.isDestroyed()) win.webContents.send('hub:state', current);
 }
 
 async function loadCore(): Promise<CoreApi> {
   const dir = coreDir();
-  const [config, probe, stop, desktopFile, loginItem, npmCopy] = await Promise.all(
-    ['config.js', 'probe.js', 'stop.js', 'desktop-file.js', 'service/desktop-login-item.js', 'npm-copy.js'].map(
-      (f) => import(pathToFileURL(join(dir, f)).href),
-    ),
+  const [config, probe, stop, desktopFile, loginItem, npmCopy, updateFile, manifest, semver] = await Promise.all(
+    [
+      'config.js',
+      'probe.js',
+      'stop.js',
+      'desktop-file.js',
+      'service/desktop-login-item.js',
+      'npm-copy.js',
+      'update-file.js',
+      'update-manifest.js',
+      'semver.js',
+    ].map((f) => import(pathToFileURL(join(dir, f)).href)),
   );
   return {
     logFile: config.logFile,
@@ -89,9 +113,15 @@ async function loadCore(): Promise<CoreApi> {
     desktopLoginItem: {
       read: () => loginItem.desktopLoginItem.read(),
       register: (a: string, p?: number) => loginItem.desktopLoginItem.register(a, p),
+      port: () => loginItem.desktopLoginItem.port(),
     },
     npmCopyPresent: (o: { pathDirs: string[]; exclude: string[] }) => npmCopy.npmCopyPresent(o),
     loginShellPath: npmCopy.loginShellPath,
+    readUpdateFile: updateFile.readUpdateFile,
+    writeUpdateFile: updateFile.writeUpdateFile,
+    verifyManifest: manifest.verifyManifest,
+    platformKey: manifest.platformKey,
+    isNewer: semver.isNewer,
   };
 }
 
@@ -258,14 +288,87 @@ async function boot(mode: Mode) {
   if (fake) current = fake;
   else startCore(c);
   ipcMain.on('hub:refresh', () => send(current));
+  ipcMain.on('hub:update', () => void requestUpdate(updater));
   void readAtLogin();
+  const lastUpdate = app.isPackaged
+    ? settleUpdate({
+        appVersion: app.getVersion(),
+        platform: process.platform,
+        now: () => new Date(),
+        core: { readUpdateFile: c.readUpdateFile, writeUpdateFile: c.writeUpdateFile, logDir: dirname(c.logFile()) },
+        tmpDir: tmpdir(),
+        uid: process.getuid?.() ?? null,
+        ...(process.platform === 'darwin' ? { appPath } : {}),
+        setTimeout: (f, ms) => setTimeout(f, ms),
+        log,
+      }).failed
+    : null;
   try {
-    tray = createTray({ open: showWindow, quit: () => void quit.quit(), log });
+    tray = createTray({ open: showWindow, quit: () => void quit.quit(), update: () => void requestUpdate(updater), log });
   } catch (e) {
     log(`desktop app: could not create the tray icon: ${message(e)}`);
   }
+  startUpdater(c, lastUpdate);
+  if (lastUpdate) notices.show(failedNotice(lastUpdate.log));
   if (mode === 'normal' || reopen) showWindow();
   gate.ready();
+}
+
+const notices = notifier(
+  { isSupported: () => Notification.isSupported(), create: (n) => new Notification(n) },
+  { open: () => !quit.quitting() && showWindow(), log },
+);
+
+function updateChanged(state: UpdaterState, event?: UpdateEvent) {
+  log(`desktop app: update: ${state.phase}${'version' in state ? ` ${state.version}` : ''}`);
+  tray?.setUpdate(state.phase === 'idle' ? undefined : { version: state.version, phase: state.phase });
+  send(current);
+  if (event?.notify === 'available') notices.show(availableNotice(event.version));
+  else if (event?.notify === 'failed' && state.phase === 'failed') notices.show(failedNotice(state.log, state.reason));
+}
+
+function startUpdater(c: CoreApi, failed: { version: string; log: string } | null) {
+  const config = readUpdateConfig(import.meta.dirname, log);
+  if (!updaterEnabled(app.isPackaged, config, process.env)) return;
+  updater = createUpdater({
+    config,
+    appVersion: app.getVersion(),
+    platform: process.platform,
+    arch: process.arch,
+    fetch: (url, init) => net.fetch(url, init),
+    now: () => new Date(),
+    timers: {
+      setTimeout: (f, ms) => setTimeout(f, ms),
+      clearTimeout: (t) => clearTimeout(t as NodeJS.Timeout),
+      setInterval: (f, ms) => setInterval(f, ms),
+      clearInterval: (t) => clearInterval(t as NodeJS.Timeout),
+    },
+    powerMonitor,
+    core: {
+      readUpdateFile: c.readUpdateFile,
+      writeUpdateFile: c.writeUpdateFile,
+      verifyManifest: c.verifyManifest,
+      platformKey: c.platformKey,
+      isNewer: c.isNewer,
+      logDir: dirname(c.logFile()),
+    },
+    log,
+    onChange: updateChanged,
+    failed,
+    install: {
+      tmpDir: tmpdir(),
+      env: process.env,
+      loginItemPort: () => c.desktopLoginItem.port(),
+      mac: {
+        appPath: appBundlePath(app.getPath('exe')),
+        home: app.getPath('home'),
+        pid: process.pid,
+        swapScript: join(process.resourcesPath, 'swap.sh'),
+        quit: () => void quit.quit(),
+      },
+    },
+  });
+  updateChanged(updater.state());
 }
 
 if ('error' in launch) {

@@ -24,6 +24,38 @@ describe('menuTemplate', () => {
     // Quit goes straight to quitting, without asking first
     expect(calls).toEqual(['open', 'quit']);
   });
+
+  const labels = (items: ReturnType<typeof menuTemplate>) => items.map((i) => ('label' in i ? i.label : i.type));
+  const h = (calls: string[]) => ({ open: () => calls.push('open'), quit: () => calls.push('quit'), update: () => calls.push('update') });
+
+  it('adds Update to v<version> second while a version is available, and it starts the update', () => {
+    const calls: string[] = [];
+    const items = menuTemplate(h(calls), { version: '0.3.0', phase: 'available' });
+    expect(labels(items)).toEqual(['Open Alweice Hub', 'Update to v0.3.0', 'separator', 'Quit']);
+    const item = items[1]!;
+    if ('click' in item) item.click();
+    expect(calls).toEqual(['update']);
+    expect('enabled' in item ? item.enabled : undefined).toBeUndefined();
+  });
+
+  it('shows Downloading v<version>… greyed out while the update runs', () => {
+    const calls: string[] = [];
+    const items = menuTemplate(h(calls), { version: '0.3.0', phase: 'downloading' });
+    expect(labels(items)).toEqual(['Open Alweice Hub', 'Downloading v0.3.0…', 'separator', 'Quit']);
+    expect(items[1]).toMatchObject({ enabled: false });
+    const item = items[1]!;
+    if ('click' in item) item.click();
+    expect(calls).toEqual([]);
+  });
+
+  it('keeps Update to v<version> clickable after a failed update', () => {
+    const calls: string[] = [];
+    const items = menuTemplate(h(calls), { version: '0.3.0', phase: 'failed' });
+    expect(labels(items)).toEqual(['Open Alweice Hub', 'Update to v0.3.0', 'separator', 'Quit']);
+    const item = items[1]!;
+    if ('click' in item) item.click();
+    expect(calls).toEqual(['update']);
+  });
 });
 
 describe('lightTaskbar', () => {

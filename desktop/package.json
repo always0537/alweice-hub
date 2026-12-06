@@ -8,7 +8,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "vite build --config src/renderer/vite.config.ts && tsc -p tsconfig.build.json",
+    "build": "vite build --config src/renderer/vite.config.ts && tsc -p tsconfig.build.json && node scripts/update-config.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p src/renderer/tsconfig.json",
     "dist": "node scripts/dist.ts",
     "icons": "node scripts/icons.ts",

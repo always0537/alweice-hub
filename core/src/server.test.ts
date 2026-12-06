@@ -96,3 +96,20 @@ describe('startServer', () => {
     await expect(startServer({ port, onStop })).rejects.toMatchObject({ code: 'EADDRINUSE' });
   });
 });
+
+describe('the core has no update endpoints', () => {
+  let server: RunningServer | undefined;
+
+  afterEach(async () => {
+    await server?.close();
+    server = undefined;
+  });
+
+  it('answers 404 to GET and POST on every update path', async () => {
+    const port = await freePort();
+    server = await startServer({ port, onStop: () => {} });
+    for (const path of ['/api/update', '/api/hub/update', '/api/update/check']) {
+      for (const method of ['GET', 'POST']) expect((await send(port, method, path)).status, `${method} ${path}`).toBe(404);
+    }
+  });
+});

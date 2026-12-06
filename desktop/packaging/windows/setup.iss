@@ -46,7 +46,8 @@ NpmInstalled=The npm version of Alweice Hub (@alweice0537/alweice-hub) is instal
 Source: "..\..\release\win-unpacked\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
+; The same AppUserModelID as the app sets, so Windows shows its notifications as Alweice Hub
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "com.alweice.hub"
 
 [Registry]
 ; The desktop app's own login item, written at every install and update and removed by the uninstaller
