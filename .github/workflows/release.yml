@@ -301,10 +301,10 @@ jobs:
           if alweice-hub status --port abc; then echo "expected non-zero"; exit 1; fi
           export HUB_DATA_DIR="$RUNNER_TEMP/hub" HUB_SERVICE_NAME=alweice-hub-test-ci
           alweice-hub start --port 7811
-          alweice-hub status --port 7811 | tee /dev/stderr | grep -F 'Running:   yes'
+          s=$(alweice-hub status --port 7811); echo "$s"; grep -F 'Running:   yes' <<<"$s"
           # Another version while the core runs from its runtime copy.
           npm i -g "./$(ls tgz-next/*.tgz)"
-          alweice-hub status --port 7811 | tee /dev/stderr | grep -F 'Running:   yes'
+          s=$(alweice-hub status --port 7811); echo "$s"; grep -F 'Running:   yes' <<<"$s"
           alweice-hub stop --port 7811
 
   publish:
