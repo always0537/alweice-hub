@@ -13,7 +13,11 @@ pub enum Command {
     Restart,
     Autostart(bool),
     Run,
+    /// `_update-check`: started by `status`, not listed in the usage.
+    UpdateCheck,
 }
+
+pub const UPDATE_CHECK_COMMAND: &str = "_update-check";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Args {
@@ -66,6 +70,15 @@ pub fn parse_args(argv: &[String]) -> Result<Args, String> {
     };
     if name == "--help" && rest.is_empty() {
         return Ok(help);
+    }
+    if name == UPDATE_CHECK_COMMAND {
+        if let Some(a) = rest.first() {
+            return Err(format!("Unexpected argument {a}"));
+        }
+        return Ok(Args {
+            command: Command::UpdateCheck,
+            ..help
+        });
     }
     let mut command = match name.as_str() {
         "version" => Command::Version,
@@ -134,6 +147,16 @@ mod tests {
         assert_eq!(command(&["run"]), Command::Run);
         assert_eq!(command(&["autostart", "on"]), Command::Autostart(true));
         assert_eq!(command(&["autostart", "off"]), Command::Autostart(false));
+        assert_eq!(command(&["_update-check"]), Command::UpdateCheck);
+    }
+
+    #[test]
+    fn update_check_takes_nothing_and_is_hidden() {
+        assert_eq!(
+            parse(&["_update-check", "--port", "7801"]).unwrap_err(),
+            "Unexpected argument --port"
+        );
+        assert!(!usage().contains("_update-check"));
     }
 
     #[test]

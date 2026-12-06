@@ -5,6 +5,14 @@ on:
     branches: [master]
   push:
     branches: [master]
+  # release.yml runs these checks before building a release.
+  workflow_call:
+    inputs:
+      caller:
+        description: Keeps the caller's run out of this workflow's own concurrency group
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -12,8 +20,9 @@ permissions:
 env:
   HUB_UPDATE_CHECK: 'off'
 
+# Not github.workflow: when release.yml calls this workflow, that is the caller's name.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ inputs.caller || 'ci' }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -108,6 +117,8 @@ jobs:
       - name: A simulated login starts the runtime copy
         run: |
           set -euo pipefail
+          # The unit gets no environment from this job; without this the core would ask npm.
+          systemctl --user set-environment HUB_UPDATE_CHECK=off
           systemctl --user start alweice-hub-test-ci.service
           state=""
           for _ in $(seq 1 30); do

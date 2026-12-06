@@ -1,0 +1,55 @@
+# After a release: install the published package the way the npm README says, on each platform.
+name: npm install check
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The published version to install, for example 0.2.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  HUB_UPDATE_CHECK: 'off'
+
+jobs:
+  install:
+    name: install-${{ matrix.key }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, key: win32-x64 }
+          - { os: ubuntu-latest, key: linux-x64 }
+          - { os: ubuntu-24.04-arm, key: linux-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ inputs.version }}
+      KEY: ${{ matrix.key }}
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install
+        run: |
+          set -euo pipefail
+          npm i -g "@alweice0537/alweice-hub@$VERSION"
+          if [ "$KEY" != win32-x64 ]; then
+            test -x "$(npm root -g)/@alweice0537/alweice-hub/native/$KEY/alweice-hub" && echo exec-bit=yes || echo exec-bit=no
+          fi
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          test "$(alweice-hub version | tr -d '\r')" = "$VERSION"
+          if alweice-hub status --port abc; then echo "expected non-zero"; exit 1; fi
+          export HUB_DATA_DIR="$RUNNER_TEMP/hub" HUB_SERVICE_NAME=alweice-hub-test-ci
+          alweice-hub start --port 7811
+          s=$(alweice-hub status --port 7811); echo "$s"; grep -F 'Running:   yes' <<<"$s"
+          alweice-hub stop --port 7811

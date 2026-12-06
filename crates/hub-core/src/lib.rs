@@ -10,6 +10,7 @@ pub mod runtime;
 mod server;
 mod stop;
 pub mod time;
+pub mod update;
 
 pub use probe::{ForeignKind, HubInfo, PROBE_TIMEOUT, Probe, probe};
 pub use runtime::{clean_runtime, ensure_runtime_copy};

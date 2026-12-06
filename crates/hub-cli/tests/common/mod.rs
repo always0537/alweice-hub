@@ -1,6 +1,8 @@
 //! The only way hub-cli tests start the CLI or a core. Every process gets a temporary
-//! HUB_DATA_DIR, an `alweice-hub-test-*` HUB_SERVICE_NAME and HUB_UPDATE_CHECK=off, and every
-//! command that touches a port must name one, so nothing reaches the user's real hub on 7800.
+//! HUB_DATA_DIR, an `alweice-hub-test-*` HUB_SERVICE_NAME and HUB_UPDATE_CHECK=off (unless the
+//! hub was made with `Hub::checking`), and every command that touches a port must name one, so
+//! nothing reaches the user's real hub on 7800. Test builds never ask the real npm registry:
+//! they check only HUB_TEST_NPM_URL.
 #![allow(dead_code)]
 
 use std::collections::hash_map::RandomState;
@@ -71,6 +73,7 @@ pub struct Hub {
     pub service: String,
     pub port: u16,
     tracked: Mutex<Vec<u32>>,
+    update_check: bool,
 }
 
 impl Hub {
@@ -84,7 +87,16 @@ impl Hub {
             service: format!("alweice-hub-test-{:016x}", random()),
             port: free_port(),
             tracked: Mutex::new(Vec::new()),
+            update_check: false,
         }
+    }
+
+    /// A hub whose processes run without HUB_UPDATE_CHECK, whatever the test's own
+    /// environment says, so they check for updates (HUB_TEST_NPM_URL only).
+    pub fn checking() -> Hub {
+        let mut hub = Hub::new();
+        hub.update_check = true;
+        hub
     }
 
     /// A scratch directory next to the data directory, removed with the hub.
@@ -103,8 +115,14 @@ impl Hub {
         cmd.args(args)
             .env("HUB_DATA_DIR", &self.data_dir)
             .env("HUB_SERVICE_NAME", &self.service)
-            .env("HUB_UPDATE_CHECK", "off")
+            .env_remove("HUB_TEST_NPM_URL")
+            .env_remove("HUB_TEST_PID_FILE")
             .stdin(Stdio::null());
+        if self.update_check {
+            cmd.env_remove("HUB_UPDATE_CHECK");
+        } else {
+            cmd.env("HUB_UPDATE_CHECK", "off");
+        }
         for (name, value) in extra_env {
             cmd.env(name, value);
         }
@@ -229,6 +247,71 @@ impl Hub {
         exe == canon(Path::new(CLI))
             || exe == canon(Path::new(BACKGROUND))
             || exe.starts_with(canon(self.root.path()))
+    }
+}
+
+pub enum Reply {
+    /// Status line (`200 OK`) and JSON body.
+    Respond(&'static str, &'static str),
+    /// Accepts the connection and never answers.
+    Hang,
+}
+
+/// A stand-in for the npm registry on 127.0.0.1; every path gets `reply`. Returns the full
+/// dist-tags URL to put in HUB_TEST_NPM_URL.
+pub fn fake_registry(reply: Reply) -> String {
+    use std::io::{Read, Write};
+    let listener = loop {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        if l.local_addr().unwrap().port() > DEFAULT_PORT {
+            break l;
+        }
+    };
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            match reply {
+                Reply::Respond(status, body) => {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status}
+Content-Type: application/json
+Content-Length: {}
+Connection: close
+
+{body}",
+                        body.len()
+                    );
+                }
+                Reply::Hang => held.push(stream),
+            }
+        }
+    });
+    format!("http://127.0.0.1:{port}/-/package/@alweice0537%2Falweice-hub/dist-tags")
+}
+
+/// `update.json` parsed; `Null` when it is missing or not JSON.
+pub fn update_json(data_dir: &Path) -> serde_json::Value {
+    std::fs::read(data_dir.join("update.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or(serde_json::Value::Null)
+}
+
+/// Polls `f` every 200 ms until it holds or `limit` passes.
+pub fn wait_until(limit: Duration, mut f: impl FnMut() -> bool) -> bool {
+    let started = Instant::now();
+    loop {
+        if f() {
+            return true;
+        }
+        if started.elapsed() > limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 

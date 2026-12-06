@@ -32,3 +32,11 @@ pub fn version() -> Option<&'static str> {
         })
         .as_deref()
 }
+
+/// HUB_TEST_NPM_URL: the full dist-tags URL update checks ask instead of the npm registry. Unset
+/// means test builds do not check at all.
+pub fn npm_url() -> Option<String> {
+    std::env::var("HUB_TEST_NPM_URL")
+        .ok()
+        .filter(|v| !v.is_empty())
+}

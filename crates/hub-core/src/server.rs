@@ -15,7 +15,7 @@ use serde::Serialize;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
-use crate::{API, guard, log, version};
+use crate::{API, guard, log, update, version};
 
 pub struct ServeOptions {
     /// 0 lets the OS choose; `RunningServer::port` is the actual port.
@@ -23,6 +23,8 @@ pub struct ServeOptions {
     pub data_dir: PathBuf,
     /// Serve `POST /api/hub/stop`; without it that path is a 404.
     pub allow_stop: bool,
+    /// Check npm for a newer version on a schedule (the npm build's `run`).
+    pub update_check: bool,
 }
 
 #[derive(Debug)]
@@ -133,6 +135,27 @@ fn hostname() -> String {
     gethostname::gethostname().to_string_lossy().to_lowercase()
 }
 
+/// `update::run_schedule` with the real clock and `check_npm`, until `shutdown`.
+fn start_update_schedule(data_dir: PathBuf, shutdown: CancellationToken) {
+    let Some(http) = update::http_client() else {
+        log::append_in(
+            &data_dir,
+            "update check",
+            "cannot set up HTTPS; not checking",
+        );
+        return;
+    };
+    tokio::spawn(async move {
+        let schedule = update::run_schedule(&update::SystemClock, &data_dir, || {
+            update::check_npm(&data_dir, &http)
+        });
+        tokio::select! {
+            () = shutdown.cancelled() => {}
+            () = schedule => {}
+        }
+    });
+}
+
 /// Binds 127.0.0.1:<port> and serves in a task. Returns only after the port is bound.
 pub async fn serve(
     opts: ServeOptions,
@@ -175,6 +198,9 @@ pub async fn serve(
         "core",
         &format!("listening on http://127.0.0.1:{port}"),
     );
+    if opts.update_check {
+        start_update_schedule(opts.data_dir.clone(), shutdown.clone());
+    }
     let signal = shutdown.clone().cancelled_owned();
     let task = tokio::spawn(async move {
         #[cfg(feature = "test-hooks")]

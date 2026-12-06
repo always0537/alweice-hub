@@ -2,6 +2,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::path::Path;
 
 use hub_platform::Platform;
 
@@ -10,10 +11,23 @@ use crate::{paths, time};
 /// Appends one line to `hub.log` and echoes it to stderr. Failures are ignored: `alweice-hubw`
 /// has no stderr, and logging must never stop the hub.
 pub fn append(platform: &Platform, scope: &str, line: &str) {
+    match paths::data_dir(platform) {
+        Ok(dir) => append_in(&dir, scope, line),
+        Err(_) => {
+            let _ = writeln!(std::io::stderr(), "{scope}: {line}");
+        }
+    }
+}
+
+/// `append` for a known data directory.
+pub fn append_in(data_dir: &Path, scope: &str, line: &str) {
     let _ = writeln!(std::io::stderr(), "{scope}: {line}");
-    let Ok(file) = paths::log_file(platform) else {
-        return;
-    };
+    write_in(data_dir, scope, line);
+}
+
+/// `append_in` without the echo to stderr, for commands whose output must not change.
+pub fn write_in(data_dir: &Path, scope: &str, line: &str) {
+    let file = paths::log_file_in(data_dir);
     if let Some(dir) = file.parent() {
         let _ = fs::create_dir_all(dir);
     }

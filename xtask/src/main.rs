@@ -1,4 +1,5 @@
 mod ci;
+mod npm;
 mod platform;
 mod versions;
 
@@ -10,6 +11,11 @@ const USAGE: &str = "Usage: cargo xtask <command>
   ci                        Run every check
   check-platform            Check that OS-specific code stays in hub-platform
   check-versions [--tag T]  Check that every version matches (and the tag)
+  npm-assemble --native <dir> --commit <sha> --out <dir> [--allow-missing]
+               [--package-version <x.y.z-tag>]
+                            Build the npm package from the native executables
+  npm-decision --version <v> --commit <sha>
+                            Publish, skip (same commit on npm) or fail
 ";
 
 pub fn repo_root() -> PathBuf {
@@ -32,6 +38,8 @@ fn main() -> ExitCode {
                 false
             }
         },
+        Some("npm-assemble") => npm::assemble_main(&args[1..]),
+        Some("npm-decision") => npm::decision_main(&args[1..]),
         _ => {
             eprint!("{USAGE}");
             false

@@ -34,3 +34,9 @@ pub fn query_npm(platform: &Platform) -> Option<AutostartState> {
         }
     }
 }
+
+/// HUB_UPDATE_CHECK=off turns off checking npm for a newer version (the core's schedule and the
+/// check `status` starts). It never changes where the check asks.
+pub fn update_check_enabled() -> bool {
+    std::env::var_os("HUB_UPDATE_CHECK").is_none_or(|v| v != "off")
+}
