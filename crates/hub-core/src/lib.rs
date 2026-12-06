@@ -1,7 +1,16 @@
 pub mod files;
+pub mod guard;
+#[cfg(feature = "test-hooks")]
+mod hooks;
+pub mod http;
 pub mod log;
 pub mod paths;
+mod probe;
+mod server;
 pub mod time;
+
+pub use probe::{ForeignKind, HubInfo, PROBE_TIMEOUT, Probe, probe};
+pub use server::{RunningServer, STOP_HEADER, ServeError, ServeOptions, serve};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -10,6 +19,10 @@ pub const API: u32 = 1;
 
 /// The version this build reports everywhere (`/api/hub`, `version`, `runtime/<version>/`).
 pub fn version() -> &'static str {
+    #[cfg(feature = "test-hooks")]
+    if let Some(v) = hooks::version() {
+        return v;
+    }
     VERSION
 }
 

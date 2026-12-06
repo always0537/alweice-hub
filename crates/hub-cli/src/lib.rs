@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
-use hub_core::VERSION;
+use hub_core::version;
 use hub_platform::Platform;
 
 fn usage() -> String {
     format!(
-        "Alweice Hub {VERSION}\n\nUsage: alweice-hub <command>\n\n  version           Print the version\n"
+        "Alweice Hub {}\n\nUsage: alweice-hub <command>\n\n  version           Print the version\n",
+        version()
     )
 }
 
@@ -13,7 +14,7 @@ fn usage() -> String {
 pub fn main_with(args: &[String], _platform: Arc<Platform>) -> i32 {
     match args.first().map(String::as_str) {
         Some("version") => {
-            println!("{VERSION}");
+            println!("{}", version());
             0
         }
         None | Some("--help") => {

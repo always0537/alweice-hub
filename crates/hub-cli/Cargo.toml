@@ -20,3 +20,7 @@ hub-platform.workspace = true
 [dev-dependencies]
 hub-platform = { workspace = true, features = ["fake"] }
 tempfile = "3.27.0"
+
+[features]
+# Passes the HUB_TEST_* switches through to hub-core; never enabled in release builds.
+test-hooks = ["hub-core/test-hooks"]
