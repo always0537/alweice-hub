@@ -66,9 +66,12 @@ finish() {
   mkdir -p "$downloads"
   kept=$downloads/$(basename "$dmg")
   mv -f "$dmg" "$kept" || kept=$dmg
-  start_app
+  # Before the old app starts: at start it removes the download folder, where the dmg stays if the move failed.
   # From PATH, not /usr/bin/open, so a test can stand in for it
   open "$kept" || say "could not open $kept"
+  # The old app never ended: starting another copy would only hand over to it
+  if kill -0 "$oldpid" 2>/dev/null; then return; fi
+  start_app
 }
 trap finish EXIT
 # sh skips the EXIT trap when a signal ends the script

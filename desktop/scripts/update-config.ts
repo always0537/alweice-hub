@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const DESKTOP = join(import.meta.dirname, '..');
@@ -18,12 +18,12 @@ export function makeUpdateConfig({ env, readFile }: { env: NodeJS.ProcessEnv; re
     baseUrl: base.endsWith('/') ? base : `${base}/`,
     publicKey: readFile(env.ALWEICE_UPDATE_PUBLIC_KEY_FILE || DEFAULT_PUBLIC_KEY_FILE).replace(/\r\n?/g, '\n'),
   };
-  // Test builds only (update-e2e): the packaged app has no other way to be told to install
   if (env.ALWEICE_UPDATE_TEST_AUTO_INSTALL === '1') config.autoInstall = true;
   return config;
 }
 
-if (import.meta.main) {
+// Not import.meta.main, which Node 24.0 and 24.1 do not have
+if (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename) {
   const config = makeUpdateConfig({ env: process.env, readFile: (f) => readFileSync(f, 'utf8') });
   mkdirSync(join(OUT_FILE, '..'), { recursive: true });
   writeFileSync(OUT_FILE, `${JSON.stringify(config, null, 2)}\n`);

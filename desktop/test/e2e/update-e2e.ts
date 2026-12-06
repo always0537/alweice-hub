@@ -384,6 +384,9 @@ function showLogs(): void {
 }
 
 async function run(): Promise<void> {
+  // The app installs only into its fixed places (~/.local/share/alweice-hub, ~/Applications), so a run replaces and
+  // then removes the copy a person uses
+  if (process.env.GITHUB_ACTIONS !== 'true') throw new Error('update-e2e installs into the real app locations: it only runs on CI runners');
   if (!DATA || !SERVICE?.startsWith('alweice-hub-test')) throw new Error('set HUB_DATA_DIR and a HUB_SERVICE_NAME starting with alweice-hub-test');
   if (process.env.HUB_UPDATE_CHECK === 'off') throw new Error('HUB_UPDATE_CHECK=off would turn the updater off');
   if (mac) {

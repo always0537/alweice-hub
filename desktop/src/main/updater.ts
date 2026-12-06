@@ -153,7 +153,11 @@ export function createUpdater(d: UpdaterDeps): Updater {
   };
   const set = (next: UpdaterState, event?: UpdateEvent) => {
     state = next;
-    d.onChange(state, event);
+    try {
+      d.onChange(state, event);
+    } catch (e) {
+      log(`could not show the update state: ${message(e)}`);
+    }
   };
   const after = (f: () => void, ms: number) => {
     const t = d.timers.setTimeout(() => {
@@ -189,13 +193,11 @@ export function createUpdater(d: UpdaterDeps): Updater {
 
   function found(version: string): void {
     const newer = core.isNewer(version, d.appVersion);
-    // An update in progress keeps its phase; the window and the menu show it until it ends
     if (state.phase === 'downloading') return;
     if (!newer) {
       if (state.phase !== 'idle') set({ phase: 'idle' });
       return;
     }
-    // A failed update stays on screen until Update is chosen again or the app restarts
     if ((state.phase === 'available' || state.phase === 'failed') && state.version === version) return;
     if (notYetNotified(version, core.readUpdateFile().notified)) {
       save({ notified: version });
@@ -213,7 +215,6 @@ export function createUpdater(d: UpdaterDeps): Updater {
       const m = await fetchManifest();
       save({ attemptedAt: at, checkedAt: at, latest: m.version });
       if (!stopped) found(m.version);
-      // Test builds only: the packaged app has no other way to be told to install
       if (d.config.autoInstall && state.phase === 'available') start();
       return true;
     } catch (e) {
@@ -283,11 +284,12 @@ export function createUpdater(d: UpdaterDeps): Updater {
     if (got.size !== f.size || got.sha256 !== f.sha256) {
       throw new Error(`${f.name} is ${got.size} bytes with SHA-256 ${got.sha256}; the manifest says ${f.size} bytes and ${f.sha256}`);
     }
-    let port: number | null = null;
+    let port: number | null;
     try {
       port = await d.install.loginItemPort();
     } catch (e) {
-      log(`could not read the login item's port: ${message(e)}`);
+      // Without it the installer would write the login item again without its --port
+      throw new Error(`could not read the login item's port: ${message(e)}`);
     }
     if (d.platform === 'linux') await (d.install.extract ?? untar)(file, j.dir);
     let swapScript: string | undefined;

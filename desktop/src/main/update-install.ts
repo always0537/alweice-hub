@@ -49,7 +49,8 @@ export async function download(
       size += value.byteLength;
       if (size > o.maxBytes) throw new Error(`${url} is larger than the ${o.maxBytes} bytes the manifest gives`);
       hash.update(value);
-      await out.write(value);
+      // One write can take fewer bytes than given, for example on a nearly full disk
+      for (let done = 0; done < value.byteLength; ) done += (await out.write(value, done)).bytesWritten;
     }
     return { sha256: hash.digest('hex'), size };
   } catch (e) {

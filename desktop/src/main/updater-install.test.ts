@@ -37,7 +37,7 @@ function body(kind: Body): Response {
   );
 }
 
-function setup(o: { platform?: NodeJS.Platform; arch?: string; body?: Body; file?: UpdateFile; autoInstall?: boolean; manifest?: string; appPath?: string } = {}) {
+function setup(o: { platform?: NodeJS.Platform; arch?: string; body?: Body; file?: UpdateFile; autoInstall?: boolean; manifest?: string; appPath?: string; portError?: boolean; showThrows?: boolean } = {}) {
   const platform = o.platform ?? 'win32';
   const arch = o.arch ?? 'x64';
   const clock = fakeClock();
@@ -80,11 +80,17 @@ function setup(o: { platform?: NodeJS.Platform; arch?: string; body?: Body; file
     powerMonitor: { on: () => {}, off: () => {} },
     core,
     log: (t) => logs.push(t),
-    onChange: (state, event) => changes.push({ state, ...(event ? { event } : {}) }),
+    onChange: (state, event) => {
+      changes.push({ state, ...(event ? { event } : {}) });
+      if (o.showThrows && state.phase === 'failed') throw new Error('the tray is gone');
+    },
     install: {
       tmpDir: tmp,
       env: { PATH: '/bin', ELECTRON_RUN_AS_NODE: '1', ALWEICE_HUB_LAUNCHER: '1' },
-      loginItemPort: async () => 7801,
+      loginItemPort: async () => {
+        if (o.portError) throw new Error('reg query failed');
+        return 7801;
+      },
       spawn,
       extract: async (file, dir) => void extracted.push(`${file} -> ${dir}`),
       mac: { appPath: o.appPath ?? '/Users/a/Applications/Alweice Hub.app', home: '/Users/a', pid: 4321, swapScript, quit: () => void quits.push(1) },
@@ -163,6 +169,24 @@ describe('an update on Windows', () => {
       await vi.waitFor(() => expect(s.leftovers()).toEqual([]));
     });
   }
+
+  it("fails rather than drop the login item's port when it can't be read", async () => {
+    const s = setup({ portError: true });
+    s.updater.start();
+    await settled(s);
+    expectFailed(s, /reg query failed/);
+    expect(s.spawned).toEqual([]);
+    await vi.waitFor(() => expect(s.leftovers()).toEqual([]));
+  });
+
+  it('still records the failure and removes the download when showing it throws', async () => {
+    const s = setup({ body: 'other', showThrows: true });
+    s.updater.start();
+    await settled(s);
+    expect(s.core.data.failed).toEqual({ log: s.core.logDir });
+    expect(s.logs.join(' ')).toContain('the tray is gone');
+    await vi.waitFor(() => expect(s.leftovers()).toEqual([]));
+  });
 
   it('fails when the manifest gives another size', async () => {
     const s = setup({ manifest: manifestFor('0.3.0', BYTES, { size: BYTES.length + 1 }) });
