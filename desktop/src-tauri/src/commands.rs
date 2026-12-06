@@ -8,7 +8,6 @@ use crate::shared::Shared;
 use crate::state::{HubState, accepts_update};
 
 pub const STATE_EVENT: &str = "hub://state";
-const WINDOW: &str = "main";
 
 #[tauri::command]
 pub fn hub_state(shared: State<'_, Arc<Shared>>) -> HubState {
@@ -26,5 +25,5 @@ pub fn hub_update(shared: State<'_, Arc<Shared>>) {
 
 /// Sends the current state to the window, if it is open.
 pub fn emit_state(app: &AppHandle, shared: &Shared) {
-    let _ = app.emit_to(WINDOW, STATE_EVENT, shared.hub_state());
+    let _ = app.emit_to(crate::window::LABEL, STATE_EVENT, shared.hub_state());
 }

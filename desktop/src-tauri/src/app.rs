@@ -2,14 +2,17 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::Duration;
 
-use hub_core::time;
+use hub_core::{files, time};
 use hub_platform::Platform;
-use tauri::{AppHandle, Manager, RunEvent};
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
 use crate::after_pid::{self, AfterPidResult};
 use crate::launch::{self, Intent};
 use crate::shared::Shared;
+use crate::window;
 
 fn panic_message(info: &std::panic::PanicHookInfo<'_>) -> String {
     let payload = info.payload();
@@ -40,25 +43,41 @@ fn on_second_instance(app: &AppHandle, argv: Vec<String>) {
     if !launch.ignored.is_empty() {
         shared.log(&format!("ignored arguments {:?}", launch.ignored));
     }
-    handle_intent(app, &shared, launch.intent);
+    handle_intent(app, launch.intent);
 }
 
-fn handle_intent(app: &AppHandle, shared: &Arc<Shared>, intent: Intent) {
+fn handle_intent(app: &AppHandle, intent: Intent) {
     match intent {
-        Intent::Quit | Intent::QuitForUpdate => quit(app, shared, intent),
-        Intent::Normal | Intent::Background | Intent::Resume => {}
+        Intent::Quit | Intent::QuitForUpdate => quit(app, intent),
+        Intent::Normal => window::open(app),
+        Intent::Background | Intent::Resume => {}
     }
 }
 
-pub fn quit(app: &AppHandle, shared: &Arc<Shared>, intent: Intent) {
+/// Quit: window, tray, core, then the process. Steps 1-3 run here (the caller is on the main
+/// thread or hands them to it); stopping the core may take seconds, so the rest runs on a
+/// thread of its own while the event loop keeps going.
+pub fn quit(app: &AppHandle, intent: Intent) {
+    let shared = app.state::<Arc<Shared>>().inner().clone();
     if !shared.start_quitting() {
         return;
     }
     shared.log("quit");
-    // Stopping the core may take seconds; the main thread keeps running the event loop.
+    let window_open = window::is_open(app);
+    shared.update_record(|r| r.window_open = window_open);
+    let (closed_tx, closed_rx) = mpsc::channel();
+    let handle = app.clone();
+    let on_main = app.run_on_main_thread(move || {
+        if let Some(window) = handle.get_webview_window(window::LABEL) {
+            let _ = window.destroy();
+        }
+        let _ = closed_tx.send(());
+    });
     let app = app.clone();
-    let shared = shared.clone();
     std::thread::spawn(move || {
+        if on_main.is_ok() {
+            let _ = closed_rx.recv_timeout(Duration::from_secs(2));
+        }
         if let Some(core) = shared.core() {
             core.quit();
         }
@@ -115,6 +134,14 @@ fn setup(app: &AppHandle, shared: &Arc<Shared>) {
     }));
     let core = crate::core::start(shared.clone());
     shared.set_core(core.clone());
+    let open = match intent {
+        Intent::Normal => true,
+        Intent::Resume => files::read_desktop_file(&shared.data_dir).is_some_and(|r| r.window_open),
+        _ => false,
+    };
+    if open {
+        window::open(app);
+    }
     crate::watchdog::start(shared.clone(), core);
 }
 
@@ -160,6 +187,11 @@ pub fn main() {
             crate::commands::hub_state,
             crate::commands::hub_update
         ])
+        .on_window_event(|window, event| {
+            if window.label() == window::LABEL && matches!(event, WindowEvent::Destroyed) {
+                window::destroyed(window.app_handle());
+            }
+        })
         .setup({
             let shared = shared.clone();
             move |app| {

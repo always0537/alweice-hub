@@ -152,7 +152,6 @@ impl Case {
         std::fs::read_to_string(self.data_dir.join("logs").join("hub.log")).unwrap_or_default()
     }
 
-    #[allow(dead_code)]
     fn log_count(&self, needle: &str) -> usize {
         self.log().matches(needle).count()
     }
@@ -506,4 +505,203 @@ fn explicit_port_taken_retries() {
         case.log()
     );
     assert_eq!(api_hub(7836).unwrap().0, 200);
+}
+
+/// Posts WM_CLOSE to every visible top-level window of `pid` titled "Alweice Hub", as the close
+/// button would. Returns how many it found.
+fn close_window(pid: u32) -> usize {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
+        WM_CLOSE,
+    };
+    use windows::core::BOOL;
+
+    struct Search {
+        pid: u32,
+        found: Vec<HWND>,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: lparam is the &mut Search passed to EnumWindows below, alive for the call.
+        let search = unsafe { &mut *(lparam.0 as *mut Search) };
+        let mut owner = 0u32;
+        // SAFETY: plain Win32 queries on a window handle EnumWindows gave us.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut owner));
+            if owner == search.pid && IsWindowVisible(hwnd).as_bool() {
+                let mut buf = [0u16; 64];
+                let n = GetWindowTextW(hwnd, &mut buf);
+                if String::from_utf16_lossy(&buf[..n as usize]) == "Alweice Hub" {
+                    search.found.push(hwnd);
+                }
+            }
+        }
+        true.into()
+    }
+    let mut search = Search {
+        pid,
+        found: Vec::new(),
+    };
+    // SAFETY: the callback only touches `search`, which outlives the call.
+    unsafe {
+        let _ = EnumWindows(Some(visit), LPARAM(&mut search as *mut Search as isize));
+        for hwnd in &search.found {
+            let _ = PostMessageW(Some(*hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+    search.found.len()
+}
+
+fn wait_window_open(case: &Case, open: bool) -> bool {
+    wait_until(Duration::from_secs(10), || {
+        case.record().is_some_and(|r| r.window_open == open)
+    })
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn normal_opens_window() {
+    let case = Case::new(7841);
+    case.start_recorded(&[]);
+    assert!(wait_window_open(&case, true), "log:\n{}", case.log());
+    assert!(case.wait_log("desktop: window opened", Duration::from_secs(5)));
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn normal_when_background_shows() {
+    let case = Case::new(7842);
+    case.start_recorded(&["--background"]);
+    let mut second = case.spawn(&[]);
+    assert!(wait_exit(&mut second, Duration::from_secs(5)));
+    assert!(wait_window_open(&case, true), "log:\n{}", case.log());
+    assert_eq!(case.app_count(), 1);
+    let mut third = case.spawn(&[]);
+    assert!(wait_exit(&mut third, Duration::from_secs(5)));
+    assert!(
+        case.wait_log("desktop: window shown", Duration::from_secs(5)),
+        "log:\n{}",
+        case.log()
+    );
+    assert_eq!(case.log_count("desktop: window opened"), 1);
+    assert_eq!(case.app_count(), 1);
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn background_when_running_changes_nothing() {
+    let case = Case::new(7843);
+    case.start_recorded(&[]);
+    assert!(case.wait_log("desktop: window opened", Duration::from_secs(10)));
+    let mut second = case.spawn(&["--background"]);
+    assert!(wait_exit(&mut second, Duration::from_secs(5)));
+    assert!(case.wait_log(
+        "desktop: second instance intent=background",
+        Duration::from_secs(5)
+    ));
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(case.record().unwrap().window_open);
+    assert_eq!(case.log_count("desktop: window"), 1, "log:\n{}", case.log());
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn close_returns_to_background() {
+    let case = Case::new(7844);
+    let pid = case.start_recorded(&[]);
+    assert!(case.wait_log("desktop: window opened", Duration::from_secs(10)));
+    assert!(
+        wait_until(Duration::from_secs(10), || close_window(pid) > 0),
+        "no window found"
+    );
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            case.record().is_some_and(|r| !r.window_open)
+        }),
+        "log:\n{}",
+        case.log()
+    );
+    assert!(case.log().contains("desktop: window closed"));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(case.alive(pid));
+    assert_eq!(api_hub(7844).unwrap().0, 200);
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn quit_from_full_open() {
+    let case = Case::new(7845);
+    let pid = case.start_recorded(&[]);
+    assert!(case.wait_log("desktop: window opened", Duration::from_secs(10)));
+    assert_eq!(wait_port(&case, Duration::from_secs(10)), Some(7845));
+    let mut quitter = case.spawn(&["--quit"]);
+    assert!(wait_exit(&mut quitter, Duration::from_secs(20)));
+    assert!(
+        case.wait_gone(pid, Duration::from_secs(20)),
+        "log:\n{}",
+        case.log()
+    );
+    assert!(wait_until(Duration::from_secs(5), || case.refused(7845)));
+    let record = case.record().unwrap();
+    assert_eq!(record.pid, None);
+    assert_eq!(record.port, None);
+    assert!(record.window_open);
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn quit_for_update_keeps_pid() {
+    let case = Case::new(7846);
+    let pid = case.start_recorded(&["--background"]);
+    let mut quitter = case.spawn(&["--quit-for-update"]);
+    assert!(wait_exit(&mut quitter, Duration::from_secs(20)));
+    assert!(
+        case.wait_gone(pid, Duration::from_secs(20)),
+        "log:\n{}",
+        case.log()
+    );
+    let record = case.record().unwrap();
+    assert_eq!(record.pid, Some(pid));
+    assert!(!record.window_open);
+}
+
+fn write_record(case: &Case, window_open: bool) {
+    files::write_desktop_file(
+        &case.data_dir,
+        &DesktopFile {
+            app: app_exe().to_string_lossy().into_owned(),
+            pid: None,
+            started_at: None,
+            port: None,
+            window_open,
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+#[ignore = "run by cargo xtask desktop-lifecycle"]
+fn resume_restores_window() {
+    let open = Case::new(7847);
+    write_record(&open, true);
+    open.start_recorded(&["--resume"]);
+    assert!(
+        open.wait_log("desktop: window opened", Duration::from_secs(10)),
+        "log:\n{}",
+        open.log()
+    );
+    assert!(open.record().unwrap().window_open);
+    drop(open);
+
+    let closed = Case::new(7848);
+    write_record(&closed, false);
+    closed.start_recorded(&["--resume"]);
+    assert_eq!(wait_port(&closed, Duration::from_secs(10)), Some(7848));
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(
+        !closed.log().contains("desktop: window opened"),
+        "log:\n{}",
+        closed.log()
+    );
+    assert!(!closed.record().unwrap().window_open);
 }

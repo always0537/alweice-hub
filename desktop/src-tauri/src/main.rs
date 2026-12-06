@@ -12,6 +12,7 @@ mod shared;
 mod state;
 mod status;
 mod watchdog;
+mod window;
 
 fn main() {
     app::main()
