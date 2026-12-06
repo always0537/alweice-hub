@@ -1,0 +1,347 @@
+# npm trusted publishing is bound to this file name; renaming it breaks publishing.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  # A PR that changes the release runs everything except publish.
+  pull_request:
+    branches: [master]
+    paths:
+      - .github/workflows/release.yml
+      - npm/**
+      - xtask/**
+
+permissions:
+  contents: read
+
+env:
+  HUB_UPDATE_CHECK: 'off'
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Tag is vX.Y.Z on master
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Tag $TAG is not v<major>.<minor>.<patch> (pre-release and other formats are not released)"
+            exit 1
+          fi
+          set +e
+          err=$(git merge-base --is-ancestor "$TAG^{commit}" origin/master 2>&1)
+          code=$?
+          set -e
+          if [ "$code" -eq 1 ]; then
+            echo "::error::Tag $TAG points at a commit that is not on origin/master"
+            exit 1
+          elif [ "$code" -ne 0 ]; then
+            echo "::error::git merge-base failed: $err"
+            exit 1
+          fi
+      - name: Versions
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            cargo xtask check-versions --tag "$TAG"
+            version="${TAG#v}"
+          else
+            out=$(cargo xtask check-versions)
+            echo "$out"
+            version="${out#Versions match: }"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  check:
+    uses: ./.github/workflows/ci.yml
+    with:
+      caller: release
+
+  build-win:
+    needs: [verify, check]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: cargo build --release -p hub-cli
+      - name: Stage
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'out\win32-x64'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item target\release\alweice-hub.exe, target\release\alweice-hubw.exe $out
+      - name: No VC++ runtime dependency
+        run: |
+          $dumpbin = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -find '**\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if (-not $dumpbin) { Write-Output 'dumpbin not found'; exit 1 }
+          foreach ($name in 'alweice-hub.exe', 'alweice-hubw.exe') {
+            $d = & $dumpbin /nologo /dependents (Join-Path $env:RUNNER_TEMP "out\win32-x64\$name") | Out-String
+            Write-Output $d
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            if ($d -match 'VCRUNTIME|MSVCP|api-ms-win-crt') { exit 1 }
+          }
+      - name: Smoke test
+        env:
+          HUB_SERVICE_NAME: alweice-hub-test-ci
+        run: |
+          $env:HUB_DATA_DIR = Join-Path $env:RUNNER_TEMP 'hub'
+          $exe = Join-Path $env:RUNNER_TEMP 'out\win32-x64\alweice-hub.exe'
+          $v = & $exe version
+          if ($LASTEXITCODE -ne 0 -or "$v".Trim() -ne $env:VERSION) { Write-Output "version printed '$v', expected '$env:VERSION'"; exit 1 }
+          & $exe start --port 7811
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $s = & $exe status --port 7811 | Out-String
+          Write-Output $s
+          if ($s -notmatch 'Running:\s+yes') { exit 1 }
+          & $exe stop --port 7811
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-win32-x64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+
+  build-linux:
+    name: build-${{ matrix.key }}
+    needs: [verify, check]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, key: linux-x64, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, key: linux-arm64, target: aarch64-unknown-linux-musl }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      KEY: ${{ matrix.key }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          rustup target add "$TARGET"
+      - run: cargo build --release -p hub-cli --bin alweice-hub --target "$TARGET"
+      - name: Stage
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out/$KEY"
+          cp "target/$TARGET/release/alweice-hub" "$RUNNER_TEMP/out/$KEY/alweice-hub"
+      - name: Statically linked
+        run: |
+          set -euo pipefail
+          file "$RUNNER_TEMP/out/$KEY/alweice-hub" | tee /dev/stderr | grep -Eq 'statically linked|static-pie linked'
+      - name: Docker
+        run: |
+          set -euo pipefail
+          if command -v docker >/dev/null; then
+            echo "docker: preinstalled"
+          else
+            echo "docker: not preinstalled, installing docker.io"
+            sudo apt-get install -y docker.io
+          fi
+          docker version
+      - name: Smoke test in ubuntu:20.04
+        run: |
+          set -euo pipefail
+          docker run --rm -e HUB_UPDATE_CHECK=off -e HUB_DATA_DIR=/tmp/hub -e HUB_SERVICE_NAME=alweice-hub-test-ci \
+            -v "$RUNNER_TEMP/out/$KEY":/w ubuntu:20.04 sh -ec '
+              test "$(/w/alweice-hub version)" = "'"$VERSION"'"
+              /w/alweice-hub start --port 7811
+              /w/alweice-hub status --port 7811 | tee /dev/stderr | grep -F "Running:   yes"
+              /w/alweice-hub stop --port 7811'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.key }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+
+  pack:
+    needs: [verify, build-win, build-linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      version: ${{ steps.assemble.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*-${{ github.run_attempt }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/native
+      # Artifacts do not keep the executable bit.
+      - run: |
+          set -euo pipefail
+          chmod 755 "$RUNNER_TEMP"/native/linux-*/alweice-hub
+          ls -lR "$RUNNER_TEMP/native"
+      - run: npm i -g npm@11.12.1
+      - id: assemble
+        run: cargo xtask npm-assemble --native "$RUNNER_TEMP/native" --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/pack"
+      - name: Another version for the smoke test (never published)
+        env:
+          VERSION: ${{ steps.assemble.outputs.version }}
+        run: cargo xtask npm-assemble --native "$RUNNER_TEMP/native" --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/pack-next" --package-version "$VERSION-smoke.1"
+      - name: Package contents (dry run)
+        if: github.event_name == 'pull_request'
+        env:
+          TGZ: ${{ steps.assemble.outputs.tgz }}
+        run: |
+          set -euo pipefail
+          ls -l "$TGZ"
+          npm publish "$TGZ" --dry-run
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-tgz-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pack/*.tgz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-tgz-next-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pack-next/*.tgz
+          if-no-files-found: error
+
+  npm-smoke:
+    name: npm-smoke-${{ matrix.key }}
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, key: win32-x64 }
+          - { os: ubuntu-latest, key: linux-x64 }
+          - { os: ubuntu-24.04-arm, key: linux-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.pack.outputs.version }}
+      KEY: ${{ matrix.key }}
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-tgz-${{ github.run_attempt }}
+          path: tgz
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-tgz-next-${{ github.run_attempt }}
+          path: tgz-next
+      - name: Install
+        run: |
+          set -euo pipefail
+          npm i -g "./$(ls tgz/*.tgz)"
+          if [ "$KEY" != win32-x64 ]; then
+            test -x "$(npm root -g)/@alweice0537/alweice-hub/native/$KEY/alweice-hub" && echo exec-bit=yes || echo exec-bit=no
+          fi
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          test "$(alweice-hub version | tr -d '\r')" = "$VERSION"
+          if alweice-hub status --port abc; then echo "expected non-zero"; exit 1; fi
+          export HUB_DATA_DIR="$RUNNER_TEMP/hub" HUB_SERVICE_NAME=alweice-hub-test-ci
+          alweice-hub start --port 7811
+          alweice-hub status --port 7811 | tee /dev/stderr | grep -F 'Running:   yes'
+          # Another version while the core runs from its runtime copy.
+          npm i -g "./$(ls tgz-next/*.tgz)"
+          alweice-hub status --port 7811 | tee /dev/stderr | grep -F 'Running:   yes'
+          alweice-hub stop --port 7811
+
+  publish:
+    needs: [pack, npm-smoke]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      id-token: write
+      contents: read
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-tgz-${{ github.run_attempt }}
+          path: tgz
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm i -g npm@11.12.1
+      - id: decision
+        if: vars.SKIP_NPM != 'true'
+        run: cargo xtask npm-decision --version "${GITHUB_REF_NAME#v}" --commit "$GITHUB_SHA"
+      - name: Publish (dry run)
+        if: vars.SKIP_NPM != 'true' && steps.decision.outputs.decision == 'publish' && vars.NPM_DRY_RUN == 'true'
+        run: npm publish "./$(ls tgz/*.tgz)" --dry-run
+      - name: Publish
+        if: vars.SKIP_NPM != 'true' && steps.decision.outputs.decision == 'publish' && vars.NPM_DRY_RUN != 'true'
+        run: npm publish "./$(ls tgz/*.tgz)" --access public --provenance
