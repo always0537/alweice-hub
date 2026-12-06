@@ -17,3 +17,9 @@ Things Alweice Hub deliberately does not do, and why.
 - **Nothing stops macOS from reopening the window at login**: macOS may reopen the window when it restores apps at login; there is no Mac to test a workaround on.
 - **The desktop app's `alweice-hub autostart` is refused**: the installers manage the desktop app's login item (Setup and `install.sh` write it, the uninstallers remove it, the macOS app writes it at every start).
 - **Installing over 0.1.0 does not migrate it**: 0.1.0's desktop app registered its core under the npm package's login item name (`AlweiceHub`, `com.alweice.hub`, `alweice-hub.service`), which this version never removes, so the README asks to remove 0.1.0 first.
+
+Written down here so they are not read as oversights:
+
+- **`alweice-hub status --json` carries no update information**: Setup (`desktop/packaging/windows/setup.iss`), `install.sh` and CI match its text, for example `"desktop":{"running":true}`, without a JSON parser, and no program needs to read update information from it.
+- **The npm package does not update itself, and `alweice-hub status` does not ask npm on the spot**: on a machine that can't reach `registry.npmjs.org`, a request waits for its timeout (15 seconds here) before failing, and `status` would wait with it; it reads the last check's result instead and asks again in the background.
+- **The installers are not signed one by one**: `update-manifest.json` already lists each installer's SHA-256, so signing the manifest once covers all of them.

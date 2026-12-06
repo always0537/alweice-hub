@@ -1,10 +1,16 @@
+import { existsSync, rmSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DESKTOP_APP_USAGE } from './desktop-commands.ts';
-import { main, parseArgs, USAGE } from './commands.ts';
+import { main, parseArgs, runServer, USAGE } from './commands.ts';
 import { removeDesktopFile, writeDesktopFile } from './desktop-file.ts';
+import { getStatus } from './status.ts';
+import { updateFilePath, writeUpdateFile } from './update-file.ts';
 import { VERSION } from './version.ts';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 const desktop = { platform: process.platform, execPath: process.execPath, electron: true };
 
@@ -128,5 +134,77 @@ describe('main in the desktop copy', () => {
     } finally {
       removeDesktopFile();
     }
+  });
+});
+
+describe('runServer', () => {
+  const served = async () => ({ ok: true as const, close: async () => {} });
+
+  it('starts the npm update check only when asked and not turned off', async () => {
+    capture();
+    vi.stubEnv('HUB_UPDATE_CHECK', '');
+    const startUpdateCheck = vi.fn();
+    expect(await runServer(7801, { updateCheck: true }, { serve: served, startUpdateCheck })).toBe(-1);
+    expect(startUpdateCheck).toHaveBeenCalledTimes(1);
+
+    startUpdateCheck.mockClear();
+    expect(await runServer(7801, {}, { serve: served, startUpdateCheck })).toBe(-1);
+    expect(await runServer(7801, undefined, { serve: served, startUpdateCheck })).toBe(-1);
+    expect(startUpdateCheck).not.toHaveBeenCalled();
+
+    vi.stubEnv('HUB_UPDATE_CHECK', 'off');
+    expect(await runServer(7801, { updateCheck: true }, { serve: served, startUpdateCheck })).toBe(-1);
+    expect(startUpdateCheck).not.toHaveBeenCalled();
+  });
+
+  it('does not start the check when the port is taken', async () => {
+    capture();
+    vi.stubEnv('HUB_UPDATE_CHECK', '');
+    const startUpdateCheck = vi.fn();
+    const error = Object.assign(new Error('in use'), { code: 'EADDRINUSE' });
+    expect(await runServer(7801, { updateCheck: true }, { serve: async () => ({ ok: false, error }), startUpdateCheck })).toBe(1);
+    expect(startUpdateCheck).not.toHaveBeenCalled();
+  });
+});
+
+describe('the update check in the npm copy', () => {
+  afterEach(() => rmSync(updateFilePath(), { force: true }));
+
+  it('knows _update-check without listing it, and takes no arguments', () => {
+    expect(parseArgs(['_update-check'])).toEqual({ command: '_update-check', port: 7800, json: false });
+    expect(() => parseArgs(['_update-check', '--port', '7801'])).toThrow('Unexpected argument --port');
+    expect(() => parseArgs(['_update-check', 'now'])).toThrow('Unexpected argument now');
+    expect(USAGE).not.toContain('_update-check');
+  });
+
+  it('runs _update-check without asking npm when the check is off', async () => {
+    capture();
+    vi.stubEnv('HUB_UPDATE_CHECK', 'off');
+    expect(await main(['_update-check'])).toBe(0);
+    expect(existsSync(updateFilePath())).toBe(false);
+  });
+
+  it('prints the update line from update.json and leaves status --json as it was', async () => {
+    // A login item name no other test file registers, so the output can't change between runs
+    vi.stubEnv('HUB_SERVICE_NAME', 'alweice-hub-test-cmd-update');
+    const run = async (argv: string[]) => {
+      const io = capture();
+      expect(await main(argv)).toBe(0);
+      const out = io.out();
+      vi.restoreAllMocks();
+      return out;
+    };
+    const status = ['status', '--port', '7801'];
+    const before = { text: await run(status), json: await run([...status, '--json']) };
+    expect(before.text).not.toContain('Update:');
+
+    writeUpdateFile({ attemptedAt: new Date().toISOString(), checkedAt: new Date().toISOString(), latest: '9.9.9' });
+    const text = await run(status);
+    expect(text).toContain('Update:    9.9.9 is available. Run npm i -g @alweice0537/alweice-hub@latest, then alweice-hub restart\nAt login:');
+    expect(await run([...status, '--json'])).toBe(before.json);
+    // What status --json printed before update.json existed: getStatus, stringified, nothing else
+    expect(before.json).toBe(JSON.stringify(await getStatus(7801)));
+    const known = ['version', 'api', 'port', 'state', 'runningVersion', 'runningApi', 'pid', 'runningExecPath', 'manager', 'autostart', 'linger', 'launcher', 'dataDir', 'log'];
+    expect(Object.keys(JSON.parse(before.json)).filter((k) => !known.includes(k))).toEqual([]);
   });
 });

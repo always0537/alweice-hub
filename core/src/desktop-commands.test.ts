@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +7,10 @@ import { freePort, Procs, until } from '../test/helpers.ts';
 import { desktopMain, type DesktopRuntime } from './desktop-commands.ts';
 import { probe } from './probe.ts';
 import { alive, kill } from './proc.ts';
+
+// Only `run` reaches runServer, which would otherwise serve inside the test worker
+const runServer = vi.hoisted(() => vi.fn(async (_port: number, _opts?: { updateCheck?: boolean }) => 0));
+vi.mock('./commands.ts', async (importOriginal) => ({ ...(await importOriginal<typeof import('./commands.ts')>()), runServer }));
 
 const FAKE_APP = fileURLToPath(new URL('../test/fake-desktop-app.mjs', import.meta.url));
 const procs = new Procs();
@@ -197,4 +201,56 @@ describe('the desktop copy of alweice-hub', () => {
     expect(alive(app)).toBe(true);
     expect((await probe(port)).state).not.toBe('stopped');
   }, 30000);
+});
+
+describe('run in the desktop copy', () => {
+  it('serves without the npm update check', async () => {
+    const u = await user();
+    expect((await u.run(['run', '--port', '7801'])).code).toBe(0);
+    expect(runServer).toHaveBeenCalledTimes(1);
+    expect(runServer.mock.calls[0]).toEqual([7801]);
+  });
+});
+
+describe('updates in the desktop copy', () => {
+  const newer = (dir: string) =>
+    writeFileSync(join(dir, 'update.json'), JSON.stringify({ attemptedAt: new Date().toISOString(), checkedAt: new Date().toISOString(), latest: '9.9.9' }));
+  const line = 'Update:    9.9.9 is available. Choose "Update to v9.9.9" from the tray menu';
+
+  it('does not know _update-check', async () => {
+    const u = await user();
+    const r = await u.run(['_update-check']);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('Unknown command _update-check');
+    expect(existsSync(join(u.dir, 'update.json'))).toBe(false);
+  });
+
+  it('prints the update line only while the app runs, and never an npm command', async () => {
+    const u = await user();
+    newer(u.dir);
+    expect((await u.run(['status'])).out).not.toContain('Update:');
+    expect((await u.run(['start', '--port', String(await freePort())])).code).toBe(0);
+    const out = (await u.run(['status'])).out;
+    const lines = out.split('\n');
+    const core = lines.findIndex((l) => l.startsWith('Core:'));
+    expect(lines[core + 1]).toBe(line);
+    expect(lines[core + 2]).toMatch(/^At login:/);
+    expect(out).not.toContain('npm');
+  }, 40000);
+
+  it('leaves status --json byte for byte as it was, running or not', async () => {
+    const u = await user();
+    const compare = async (running: boolean) => {
+      rmSync(join(u.dir, 'update.json'), { force: true });
+      const without = (await u.run(['status', '--json'])).out;
+      newer(u.dir);
+      const withUpdate = (await u.run(['status', '--json'])).out;
+      expect(withUpdate).toBe(without);
+      expect(without).toContain(`"desktop":{"running":${running}}`);
+      expect(without).not.toContain('9.9.9');
+    };
+    await compare(false);
+    expect((await u.run(['start', '--port', String(await freePort())])).code).toBe(0);
+    await compare(true);
+  }, 40000);
 });

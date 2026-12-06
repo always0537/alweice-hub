@@ -47,3 +47,34 @@ describe('formatStatus', () => {
     );
   });
 });
+
+describe('formatStatus with the last update check', () => {
+  const update = 'Update:    0.3.0 is available. Run npm i -g @alweice0537/alweice-hub@latest, then alweice-hub restart';
+
+  it('adds the update line after Running when npm has a newer version', () => {
+    expect(formatStatus(base, self, '0.3.0')).toBe(
+      [
+        'Alweice Hub 0.1.0',
+        'Running:   yes, pid 12345, http://127.0.0.1:7800',
+        update,
+        'At login:  yes (systemd)',
+        'Data:      /home/me/.alweice-hub',
+        'Log:       /home/me/.alweice-hub/logs/hub.log',
+      ].join('\n'),
+    );
+    const { runningVersion: _v, runningApi: _a, pid: _p, ...rest } = base;
+    expect(formatStatus({ ...rest, state: 'stopped' }, self, '0.3.0')).toContain(`Running:   no\n${update}\nAt login:`);
+  });
+
+  it.each([['0.1.0'], ['0.0.9'], [null], ['garbage']])('leaves it out for %j', (latest) => {
+    const text = formatStatus(base, self, latest);
+    expect(text).not.toContain('Update:');
+    expect(text).toBe(formatStatus(base, self));
+  });
+
+  it('keeps the restart hint, then the update line', () => {
+    expect(formatStatus({ ...base, runningVersion: '0.0.1' }, self, '0.3.0')).toContain(
+      `Running:   yes, pid 12345, http://127.0.0.1:7800\n           Running 0.0.1; run alweice-hub restart to use 0.1.0\n${update}\nAt login:`,
+    );
+  });
+});

@@ -4,8 +4,11 @@ import { ensure } from './ensure.ts';
 import { selfLaunch, thisRuntime, type Runtime } from './launch.ts';
 import { REFUSAL, route } from './route.ts';
 import { serviceManager } from './service/index.ts';
+import type { ServeResult } from './serve.ts';
 import { formatStatus, getStatus, url } from './status.ts';
 import { stopCore } from './stop.ts';
+import { checkNpm, runUpdateCheck, scheduleNpmCheck, startBackgroundCheck, updateCheckEnabled } from './update-check.ts';
+import { readUpdateFile } from './update-file.ts';
 import { VERSION } from './version.ts';
 
 export const USAGE = `Alweice Hub ${VERSION}
@@ -21,7 +24,8 @@ Usage: alweice-hub <command> [--port <n>]
   version           Print the version
 `;
 
-const COMMANDS = new Set(['version', 'status', 'start', 'stop', 'restart', 'autostart', 'run']);
+// _update-check is left out of USAGE: status starts it in the background
+const COMMANDS = new Set(['version', 'status', 'start', 'stop', 'restart', 'autostart', 'run', '_update-check']);
 
 export type Args = { command: string; port: number; json: boolean; autostart?: 'on' | 'off' };
 
@@ -31,6 +35,7 @@ export function parseArgs(argv: string[]): Args {
   const [command, ...rest] = argv;
   if (command === undefined) return help;
   if (command.startsWith('-') || !COMMANDS.has(command)) throw new Error(`Unknown command ${command}`);
+  if (command === '_update-check' && rest.length > 0) throw new Error(`Unexpected argument ${rest[0]}`);
   const args: Args = { command, port: DEFAULT_PORT, json: false };
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
@@ -49,8 +54,14 @@ export function parseArgs(argv: string[]): Args {
   return args;
 }
 
-export async function runServer(port: number): Promise<number> {
-  const { serve } = await import('./serve.ts');
+export type RunServerDeps = { startUpdateCheck?: () => void; serve?: (port: number) => Promise<ServeResult> };
+
+const startNpmCheck = (): void => {
+  scheduleNpmCheck({ check: () => checkNpm() });
+};
+
+export async function runServer(port: number, { updateCheck = false }: { updateCheck?: boolean } = {}, deps: RunServerDeps = {}): Promise<number> {
+  const serve = deps.serve ?? (await import('./serve.ts')).serve;
   const r = await serve(port);
   if (!r.ok) {
     console.error(r.error.code === 'EADDRINUSE' ? `Port ${port} is used by another program.` : r.error.message);
@@ -58,6 +69,7 @@ export async function runServer(port: number): Promise<number> {
     return 1;
   }
   console.log(`Alweice Hub ${VERSION} (pid ${process.pid}): ${url(port)}`);
+  if (updateCheck && updateCheckEnabled(process.env)) (deps.startUpdateCheck ?? startNpmCheck)();
   return -1;
 }
 
@@ -128,12 +140,18 @@ export async function main(argv: string[], rt: Runtime = thisRuntime()): Promise
       console.log(VERSION);
       return 0;
     case 'run':
-      return runServer(port);
+      return runServer(port, { updateCheck: true });
     case 'status': {
       const s = await getStatus(port);
-      console.log(args.json ? JSON.stringify(s) : formatStatus(s));
+      const update = readUpdateFile();
+      console.log(args.json ? JSON.stringify(s) : formatStatus(s, undefined, update.latest ?? null));
+      // After the output, so a failure to start it can't change what status printed
+      startBackgroundCheck(update);
       return 0;
     }
+    case '_update-check':
+      await runUpdateCheck();
+      return 0;
     case 'start':
       return start(port);
     case 'stop':

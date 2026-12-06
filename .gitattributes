@@ -1,2 +1,3 @@
 *.sh text eol=lf
 desktop/packaging/linux/* text eol=lf
+*.pem text eol=lf

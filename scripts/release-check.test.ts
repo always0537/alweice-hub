@@ -1,17 +1,24 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { verifyManifest } from '../core/src/update-manifest.ts';
 import {
   ancestorError,
   checkVersions,
   expectedAssets,
+  isLatest,
   missingArtifacts,
   missingAssets,
   npmDecision,
   parseTag,
   remoteShasumFrom,
+  sameManifest,
   sha256sums,
+  writeManifest,
   writeSums,
 } from './release-check.ts';
 
@@ -179,5 +186,136 @@ describe('sha256sums', () => {
     writeFileSync(join(dir, names[0]!), 'abc');
     expect(writeSums('1.2.3', dir)).toEqual({ missing: names.slice(1) });
     expect(() => readFileSync(join(dir, 'SHA256SUMS'))).toThrow();
+  });
+});
+
+const SCRIPT = fileURLToPath(new URL('./release-check.ts', import.meta.url));
+const PUBLIC_KEY = fileURLToPath(new URL('../desktop/update/public-key.pem', import.meta.url));
+
+function keyPair() {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  return { pub: publicKey.export({ type: 'spki', format: 'pem' }).toString(), priv: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString() };
+}
+
+/** Runs a command of the script the way the workflow does; GITHUB_OUTPUT goes to a file in dir */
+function script(args: string[], dir: string, key?: string) {
+  const env: NodeJS.ProcessEnv = { ...process.env, GITHUB_OUTPUT: join(dir, 'github-output') };
+  delete env.UPDATE_SIGNING_KEY;
+  if (key !== undefined) env.UPDATE_SIGNING_KEY = key;
+  const r = spawnSync(process.execPath, [SCRIPT, ...args], { env, encoding: 'utf8' });
+  const outputs = existsSync(env.GITHUB_OUTPUT!) ? readFileSync(env.GITHUB_OUTPUT!, 'utf8') : '';
+  return { status: r.status, all: `${r.stdout}${r.stderr}`, outputs };
+}
+
+/** The base64 body of a PEM, which must never be printed */
+const pemBody = (pem: string) =>
+  pem
+    .split(/\r?\n/)
+    .filter((line) => line !== '' && !line.startsWith('-----'))
+    .join('');
+
+describe('the update manifest commands', () => {
+  let dir: string;
+  const keys = keyPair();
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('key-check fails without the secret or with another key, and never prints the key', () => {
+    dir = mkdtempSync(join(tmpdir(), 'release-check-'));
+    const pub = join(dir, 'public-key.pem');
+    writeFileSync(pub, keys.pub);
+    const missing = script(['key-check', pub], dir);
+    expect(missing.status).toBe(1);
+    expect(missing.all).toContain('UPDATE_SIGNING_KEY is not set');
+
+    const good = script(['key-check', pub], dir, keys.priv.replace(/\n/g, '\r\n'));
+    expect(good.status, good.all).toBe(0);
+
+    const other = keyPair();
+    const wrong = script(['key-check', pub], dir, other.priv);
+    expect(wrong.status).toBe(1);
+    expect(wrong.all).toContain('does not match');
+
+    const garbage = script(['key-check', pub], dir, 'not a key');
+    expect(garbage.status).toBe(1);
+    expect(garbage.all).toContain('not a PEM private key');
+
+    writeFileSync(pub, 'truncated');
+    const badPublic = script(['key-check', pub], dir, keys.priv);
+    expect(badPublic.status).toBe(1);
+    expect(badPublic.all).toBe('The public key file is not a PEM public key\n');
+    writeFileSync(pub, keys.pub);
+
+    expect(good.all).not.toContain(pemBody(keys.priv));
+    expect(wrong.all).not.toContain(pemBody(other.priv));
+    expect(script(['key-check', PUBLIC_KEY], dir, keys.priv).status).toBe(1);
+  });
+
+  it('manifest hashes the five installers in the folder and signs them', () => {
+    dir = mkdtempSync(join(tmpdir(), 'release-check-'));
+    const names = expectedAssets('1.2.3');
+    names.forEach((name, i) => writeFileSync(join(dir, name), 'x'.repeat(i)));
+    const r = script(['manifest', '1.2.3', dir], dir, keys.priv);
+    expect(r.status, r.all).toBe(0);
+    expect(r.all).not.toContain(pemBody(keys.priv));
+
+    const m = verifyManifest(readFileSync(join(dir, 'update-manifest.json'), 'utf8'), keys.pub);
+    if ('error' in m) throw new Error(m.error);
+    expect(m.version).toBe('1.2.3');
+    expect(Object.values(m.files).map((f) => [f.name, f.size, f.sha256])).toEqual(
+      names.map((name, i) => [name, i, createHash('sha256').update('x'.repeat(i)).digest('hex')]),
+    );
+  });
+
+  it('manifest lists the missing installers and writes nothing', () => {
+    dir = mkdtempSync(join(tmpdir(), 'release-check-'));
+    const names = expectedAssets('1.2.3');
+    for (const name of names.slice(0, 4)) writeFileSync(join(dir, name), 'x');
+    const r = script(['manifest', '1.2.3', dir], dir, keys.priv);
+    expect(r.status).toBe(1);
+    expect(r.all).toContain(`Missing: ${names[4]}`);
+    expect(existsSync(join(dir, 'update-manifest.json'))).toBe(false);
+    expect(script(['manifest', '1.2.3', dir], dir).status).toBe(1);
+  });
+
+  it('manifest-same compares payloads, not signatures', () => {
+    dir = mkdtempSync(join(tmpdir(), 'release-check-'));
+    for (const name of expectedAssets('1.2.3')) writeFileSync(join(dir, name), 'x');
+    const a = join(dir, 'a.json');
+    const b = join(dir, 'b.json');
+    writeManifest('1.2.3', dir, keys.priv);
+    renameSync(join(dir, 'update-manifest.json'), a);
+    // Another key gives another signature over the same payload
+    writeManifest('1.2.3', dir, keyPair().priv);
+    renameSync(join(dir, 'update-manifest.json'), b);
+    expect(sameManifest(a, b)).toBe(true);
+    expect(script(['manifest-same', a, b], dir)).toMatchObject({ status: 0, outputs: 'same=true\n' });
+
+    writeFileSync(join(dir, expectedAssets('1.2.3')[0]!), 'changed');
+    writeManifest('1.2.3', dir, keys.priv);
+    expect(sameManifest(a, join(dir, 'update-manifest.json'))).toBe(false);
+    expect(sameManifest(a, join(dir, 'nowhere.json'))).toBe(false);
+    rmSync(join(dir, 'github-output'));
+    expect(script(['manifest-same', a, join(dir, 'nowhere.json')], dir)).toMatchObject({ status: 0, outputs: 'same=false\n' });
+  });
+});
+
+describe('isLatest', () => {
+  it('compares with the published releases other than this one', () => {
+    expect(isLatest('0.2.1', ['v0.3.0'])).toBe(false);
+    expect(isLatest('0.3.1', ['v0.3.0', 'v0.2.0'])).toBe(true);
+    expect(isLatest('0.3.0', ['v0.3.0'])).toBe(true);
+    expect(isLatest('0.3.0', [])).toBe(true);
+    expect(isLatest('0.3.0', ['v0.4.0-beta', 'foo', 'v0.2.0'])).toBe(true);
+    expect(isLatest('0.10.0', ['v0.9.0'])).toBe(true);
+  });
+
+  it('writes latest to GITHUB_OUTPUT', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'release-check-'));
+    try {
+      expect(script(['latest', '0.2.1', '--published', 'v0.3.0'], dir)).toMatchObject({ status: 0, outputs: 'latest=false\n' });
+      expect(script(['latest', 'v0.2.1', '--published'], dir).status).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

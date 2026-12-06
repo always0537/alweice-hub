@@ -8,8 +8,10 @@ import { probe } from './probe.ts';
 import { alive, kill, startTimes, verify } from './proc.ts';
 import { desktopLoginItem } from './service/desktop-login-item.ts';
 import { spawnEnv } from './spawn-env.ts';
+import { isNewer } from './semver.ts';
 import { url, type StatusJson } from './status.ts';
 import { STOPPED_FORCED, stopCore } from './stop.ts';
+import { readUpdateFile } from './update-file.ts';
 import { API, VERSION } from './version.ts';
 import { waitFor } from './wait.ts';
 
@@ -81,6 +83,9 @@ async function status(json: boolean, defaultPort: number, platform: NodeJS.Platf
     console.log(JSON.stringify(s));
     return 0;
   }
+  // The running app's updater writes update.json; with the app not running, its offer can't be taken
+  const latest = s.desktop.running ? readUpdateFile().latest : null;
+  const update = latest && isNewer(latest, VERSION) ? [`Update:    ${latest} is available. Choose "Update to v${latest}" from the tray menu`] : [];
   const core =
     s.state === 'running' ? `yes, core ${s.runningVersion}, pid ${s.pid}, ${url(port)}` : s.state === 'stopped' ? 'no' : `no, port ${port} is used by another program`;
   console.log(
@@ -88,6 +93,7 @@ async function status(json: boolean, defaultPort: number, platform: NodeJS.Platf
       `Alweice Hub ${VERSION} (desktop app)`,
       `App:       ${s.desktop.running ? 'running' : 'not running'}`,
       `Core:      ${core}`,
+      ...update,
       `At login:  ${autostart === null ? 'unknown' : autostart ? 'yes' : 'no'}`,
       `Data:      ${s.dataDir}`,
       `Log:       ${s.log}`,
@@ -177,6 +183,12 @@ async function stop(rt: DesktopRuntime, defaultPort: number): Promise<number> {
 export async function desktopMain(argv: string[], rt: DesktopRuntime, deps: DesktopDeps = {}): Promise<number> {
   const defaultPort = deps.defaultPort ?? DEFAULT_PORT;
   const noDesktop = deps.noDesktop ?? realNoDesktop;
+  // The npm package's hidden command; parseArgs knows it
+  if (argv[0] === '_update-check') {
+    console.error('Unknown command _update-check\n');
+    console.error(DESKTOP_APP_USAGE);
+    return 1;
+  }
   if (argv[0] === 'autostart') {
     console.error(AUTOSTART_MESSAGE);
     return 1;

@@ -1,6 +1,7 @@
 import { DEFAULT_HOST, dataDir, logFile } from './config.ts';
 import { sameLaunch, selfLaunch } from './launch.ts';
 import { probe } from './probe.ts';
+import { isNewer } from './semver.ts';
 import { lingering, serviceManager } from './service/index.ts';
 import { API, VERSION } from './version.ts';
 
@@ -47,7 +48,8 @@ export async function getStatus(port: number): Promise<StatusJson> {
 
 const INDENT = '           ';
 
-export function formatStatus(s: StatusJson, self: readonly string[] = selfLaunch().argv): string {
+/** latest is the version the last update check found */
+export function formatStatus(s: StatusJson, self: readonly string[] = selfLaunch().argv, latest: string | null = null): string {
   const lines = [`Alweice Hub ${s.version}`];
   if (s.state === 'running') {
     lines.push(`Running:   yes, pid ${s.pid}, ${url(s.port)}`);
@@ -56,6 +58,9 @@ export function formatStatus(s: StatusJson, self: readonly string[] = selfLaunch
     }
   } else {
     lines.push(`Running:   ${s.state === 'stopped' ? 'no' : `no, port ${s.port} is used by another program`}`);
+  }
+  if (latest !== null && isNewer(latest, s.version)) {
+    lines.push(`Update:    ${latest} is available. Run npm i -g @alweice0537/alweice-hub@latest, then alweice-hub restart`);
   }
   lines.push(`At login:  ${s.autostart === null ? `unavailable (no ${s.manager})` : s.autostart ? `yes (${s.manager})` : 'no'}`);
   if (s.linger === false) lines.push(`${INDENT}Stops when you log out. To keep it running: loginctl enable-linger`);

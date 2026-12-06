@@ -15,7 +15,7 @@ alweice-hub status
 
 Installing does not start anything and does not set anything to start at login. `alweice-hub start` starts the core now; `alweice-hub autostart on` makes it start every time you log in (`autostart off` undoes that; neither starts nor stops the core). No administrator rights or `sudo` are needed. The core listens on `127.0.0.1:7800`. `alweice-hub stop` stops it, and ends it if it does not answer.
 
-- **Upgrade:** `npm i -g @alweice0537/alweice-hub@latest`, then `alweice-hub restart`. Until you restart, the older version keeps running; `alweice-hub status` points this out.
+- **Upgrade:** `npm i -g @alweice0537/alweice-hub@latest`, then `alweice-hub restart`. Until you restart, the older version keeps running; `alweice-hub status` points this out. `alweice-hub status` also tells you when npm has a newer version: the core asks npm every 6 hours while it runs. `status` only reads the last answer, so it never waits for the network; when that answer is older than 6 hours, it asks again in the background and the next `status` shows the result. Set `HUB_UPDATE_CHECK=off` to turn the check off; the core reads it from its own environment, so a core started at login does not see a value set only in your shell.
 - **Remove:** decide whether to run `alweice-hub stop` and `alweice-hub autostart off` first, then `npm uninstall -g @alweice0537/alweice-hub`. npm does not remove the login item for you. Your data in `~/.alweice-hub` stays.
 - **Moved Node** (for example switched versions with nvm): run `alweice-hub autostart on` again, since the login item points at the Node it was turned on with.
 - **Linux:** without lingering, the core stops when you log out. To keep it running, enable it with `loginctl enable-linger`.
@@ -63,12 +63,18 @@ npm test
 
 1. Set the same `version` in `core/package.json` and `desktop/package.json`, and merge that into `master`.
 2. On that commit of `master`, push a tag `v<version>`, for example `git tag v0.1.0 && git push origin v0.1.0`. Only `v<major>.<minor>.<patch>` is released; pre-release tags such as `v1.0.0-beta.1` fail.
-3. The Release workflow checks the tag (format, both versions, on `master`), runs the tests on Windows, macOS and Linux, builds and smoke-tests every installer, then publishes the core to npm as `@alweice0537/alweice-hub` and creates the GitHub Release `v<version>` with these files:
+3. The Release workflow checks the tag (format, both versions, on `master`), runs the tests on Windows, macOS and Linux, builds and smoke-tests every installer, then publishes the core to npm as `@alweice0537/alweice-hub` and creates the GitHub Release `v<version>` as a draft with these files:
    - `alweice-hub-<version>-win-x64.exe`
    - `alweice-hub-<version>-mac-arm64.dmg`
    - `alweice-hub-<version>-mac-x64.dmg`
    - `alweice-hub-<version>-linux-x64.tar.gz`
    - `alweice-hub-<version>-linux-arm64.tar.gz`
    - `SHA256SUMS`
+   - `update-manifest.json`: the version and the SHA-256 and size of each installer, signed with Ed25519, for the desktop app's updates
+4. Only once every file is on it does the workflow publish the Release. It becomes the latest Release unless a Release with a higher version is already published, so releasing a fix for an older version later does not move latest back.
 
-If the workflow fails partway, open its run for the same tag and use **Re-run all jobs**. It skips npm if that version is already there with the same content (and fails if the content differs), uploads only the files the Release is missing, and regenerates `SHA256SUMS`.
+If the workflow fails partway, open its run for the same tag and use **Re-run all jobs**. It skips npm if that version is already there with the same content (and fails if the content differs), uploads only the files the Release is missing, and regenerates `SHA256SUMS` and `update-manifest.json` from the files on the Release. On a Release that is already published, it only replaces `update-manifest.json` when the content changed.
+
+Only one publish job runs at a time, and GitHub keeps only one more waiting: if you push three or more tags together, a waiting publish job is cancelled when the next one arrives. Use **Re-run all jobs** on the cancelled tag's run once the others are done.
+
+The workflow needs the repository secret `UPDATE_SIGNING_KEY`: the Ed25519 private key (PKCS#8 PEM) whose public key is `desktop/update/public-key.pem`. Without it, or with a key that does not match, the workflow fails before it publishes to npm. A test repository can set the repository variable `SKIP_NPM` to `true` to skip npm. If the private key is lost or leaks, generate a new pair, put the new public key in `desktop/update/public-key.pem` and release a version with it; apps that have the old key can't verify that version, so users install it once by hand.
