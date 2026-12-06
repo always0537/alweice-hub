@@ -1272,6 +1272,7 @@ dependencies = [
 name = "hub-platform"
 version = "0.2.0"
 dependencies = [
+ "libc",
  "socket2",
  "sysinfo",
  "tempfile",

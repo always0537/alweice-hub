@@ -12,7 +12,7 @@ mod common;
 mod fake;
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod procs;
 #[cfg(windows)]
 mod windows;
@@ -26,6 +26,8 @@ compile_error!("hub-platform supports Windows and Linux");
 
 #[cfg(any(test, feature = "fake"))]
 pub use fake::FakeState;
+#[cfg(target_os = "linux")]
+pub use linux::SystemdAutostart;
 #[cfg(windows)]
 pub use windows::WindowsAutostart;
 
