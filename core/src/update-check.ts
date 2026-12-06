@@ -12,8 +12,8 @@ export const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
 const FIRST_CHECK_MS = 30 * 1000;
 const LOOK_EVERY_MS = 10 * 60 * 1000;
 const TIMEOUT_MS = 15000;
-// Next to this module in dist/; only the npm package's status starts it
-const CLI = fileURLToPath(new URL('./cli.js', import.meta.url));
+// Both src/ and dist/ sit directly under the package root
+const CLI = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 
 export const updateCheckEnabled = (env: NodeJS.ProcessEnv): boolean => env.HUB_UPDATE_CHECK !== 'off';
 
@@ -46,6 +46,8 @@ export type CheckDeps = { fetch?: typeof fetch; now?: () => Date; timeoutMs?: nu
 /** Asks npm for the `latest` tag once and records the attempt; never throws */
 export async function checkNpm({ fetch: get = fetch, now = () => new Date(), timeoutMs = TIMEOUT_MS }: CheckDeps = {}): Promise<void> {
   const at = now().toISOString();
+  // Recorded first, so a status meanwhile does not start another check
+  save({ attemptedAt: at });
   const signal = AbortSignal.timeout(timeoutMs);
   // Ends at the timeout even if fetch or reading the body ignores the signal
   const timedOut = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error(`no answer within ${timeoutMs} ms`)), { once: true }));
@@ -63,7 +65,6 @@ export async function checkNpm({ fetch: get = fetch, now = () => new Date(), tim
     save({ attemptedAt: at, checkedAt: at, latest });
   } catch (e) {
     log(`npm: ${(e as Error).message}`);
-    save({ attemptedAt: at });
   }
 }
 

@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { readUpdateFile, updateFilePath, writeUpdateFile } from './update-file.ts';
@@ -43,6 +43,17 @@ describe('update.json', () => {
     const second = writeUpdateFile({ attemptedAt: '2026-12-06T09:00:00.000Z', pending, failed: null });
     expect(second).toEqual({ attemptedAt: '2026-12-06T09:00:00.000Z', checkedAt: '2026-12-06T08:00:00.000Z', latest: '0.3.0', pending, failed: null });
     expect(readUpdateFile()).toEqual(second);
+  });
+
+  it('throws when the file can not be replaced, and removes its temporary file', () => {
+    // A folder in the way makes the rename fail on every platform
+    mkdirSync(updateFilePath());
+    try {
+      expect(() => writeUpdateFile({ latest: '0.3.0' })).toThrow();
+      expect(readdirSync(dirname(updateFilePath())).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+    } finally {
+      rmSync(updateFilePath(), { recursive: true, force: true });
+    }
   });
 
   it('leaves no temporary file behind', () => {

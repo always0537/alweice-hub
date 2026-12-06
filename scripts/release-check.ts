@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, st
 import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { isNewer, parseVersion } from '../core/src/semver.ts';
-import { buildPayload, MANIFEST_NAME, PLATFORM_KEYS, signManifest, type ManifestFile, type PlatformKey } from '../core/src/update-manifest.ts';
+import { buildPayload, installerName, MANIFEST_NAME, PLATFORM_KEYS, signManifest, type ManifestFile, type PlatformKey } from '../core/src/update-manifest.ts';
 
 export const PACKAGE = '@alweice0537/alweice-hub';
 const ROOT = join(import.meta.dirname, '..');
@@ -34,18 +34,8 @@ export function npmDecision(remoteShasum: string | null, localShasum: string): N
   return remoteShasum === localShasum ? 'skip' : 'fail';
 }
 
-const ASSET_SUFFIX: Record<PlatformKey, string> = {
-  'win-x64': 'win-x64.exe',
-  'mac-arm64': 'mac-arm64.dmg',
-  'mac-x64': 'mac-x64.dmg',
-  'linux-x64': 'linux-x64.tar.gz',
-  'linux-arm64': 'linux-arm64.tar.gz',
-};
-
-const assetName = (version: string, key: PlatformKey): string => `alweice-hub-${version}-${ASSET_SUFFIX[key]}`;
-
 export function expectedAssets(version: string): string[] {
-  return PLATFORM_KEYS.map((key) => assetName(version, key));
+  return PLATFORM_KEYS.map((key) => installerName(version, key));
 }
 
 export function missingAssets(expected: string[], existing: string[]): string[] {
@@ -203,11 +193,11 @@ function keyCheck(args: string[]): void {
 
 /** Hashes the five installers in dir (downloaded from the Release) and writes the signed manifest next to them */
 export function writeManifest(version: string, dir: string, privateKeyPem: string): { text: string } | { missing: string[] } {
-  const missing = PLATFORM_KEYS.map((key) => assetName(version, key)).filter((name) => !existsSync(join(dir, name)));
+  const missing = PLATFORM_KEYS.map((key) => installerName(version, key)).filter((name) => !existsSync(join(dir, name)));
   if (missing.length > 0) return { missing };
   const files = Object.fromEntries(
     PLATFORM_KEYS.map((key): [PlatformKey, ManifestFile] => {
-      const name = assetName(version, key);
+      const name = installerName(version, key);
       const path = join(dir, name);
       return [key, { name, sha256: createHash('sha256').update(readFileSync(path)).digest('hex'), size: statSync(path).size }];
     }),

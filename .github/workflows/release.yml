@@ -123,7 +123,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # Two tags pushed together must not publish over each other
+    # Publish jobs run one at a time. GitHub keeps only one waiting job per group: a third tag cancels the
+    # one already waiting, which then needs Re-run all jobs (README, Releasing)
     concurrency:
       group: release-publish
       cancel-in-progress: false

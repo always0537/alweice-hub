@@ -59,6 +59,9 @@ describe('verifyManifest', () => {
     ['a size that is not whole', (p: Record<string, any>) => ({ ...p, files: { ...p.files, 'win-x64': { ...p.files['win-x64'], size: 1.5 } } }), 'size'],
     ['an uppercase hash', (p: Record<string, any>) => ({ ...p, files: { ...p.files, 'win-x64': { ...p.files['win-x64'], sha256: 'A'.repeat(64) } } }), 'sha256'],
     ['a name with a path', (p: Record<string, any>) => ({ ...p, files: { ...p.files, 'win-x64': { ...p.files['win-x64'], name: '../x.exe' } } }), 'name'],
+    ['the name ..', (p: Record<string, any>) => ({ ...p, files: { ...p.files, 'win-x64': { ...p.files['win-x64'], name: '..' } } }), 'name'],
+    ['another version’s installer', (p: Record<string, any>) => ({ ...p, files: { ...p.files, 'win-x64': { ...p.files['win-x64'], name: 'alweice-hub-0.2.0-win-x64.exe' } } }), 'name'],
+    ['another platform’s installer', (p: Record<string, any>) => ({ ...p, files: { ...p.files, 'win-x64': p.files['linux-x64'] } }), 'name'],
   ])('refuses a signed payload with %s', (_, change, word) => {
     const r = verifyManifest(signed(change(payloadObject())), keys.pub);
     expect(r).toHaveProperty('error', expect.stringContaining(word));

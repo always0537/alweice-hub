@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { dataDir } from './config.ts';
 
@@ -50,6 +50,11 @@ export function writeUpdateFile(patch: Partial<UpdateFile>): UpdateFile {
   const tmp = `${file}.${process.pid}.tmp`;
   mkdirSync(dataDir(), { recursive: true });
   writeFileSync(tmp, JSON.stringify(next));
-  renameSync(tmp, file);
+  try {
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
   return next;
 }

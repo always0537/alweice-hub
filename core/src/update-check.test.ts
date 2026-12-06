@@ -50,6 +50,18 @@ describe('checkNpm', () => {
     expect(logText()).toContain(logged);
   });
 
+  it('records the attempt before npm answers, so status does not start a second check meanwhile', async () => {
+    writeUpdateFile({ attemptedAt: '2026-12-01T00:00:00.000Z', checkedAt: '2026-12-01T00:00:00.000Z', latest: '0.2.0' });
+    let seen: unknown;
+    const peek = (async () => {
+      seen = readUpdateFile();
+      return new Response('{"latest":"0.3.0"}');
+    }) as unknown as typeof fetch;
+    await checkNpm({ fetch: peek, now: () => NOW });
+    expect(seen).toEqual({ attemptedAt: NOW.toISOString(), checkedAt: '2026-12-01T00:00:00.000Z', latest: '0.2.0' });
+    expect(readUpdateFile()).toEqual({ attemptedAt: NOW.toISOString(), checkedAt: NOW.toISOString(), latest: '0.3.0' });
+  });
+
   it('gives up at the timeout, even when fetch ignores the signal', async () => {
     const hang = (() => new Promise(() => {})) as unknown as typeof fetch;
     const started = Date.now();

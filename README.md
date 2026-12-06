@@ -75,4 +75,6 @@ npm test
 
 If the workflow fails partway, open its run for the same tag and use **Re-run all jobs**. It skips npm if that version is already there with the same content (and fails if the content differs), uploads only the files the Release is missing, and regenerates `SHA256SUMS` and `update-manifest.json` from the files on the Release. On a Release that is already published, it only replaces `update-manifest.json` when the content changed.
 
+Only one publish job runs at a time, and GitHub keeps only one more waiting: if you push three or more tags together, a waiting publish job is cancelled when the next one arrives. Use **Re-run all jobs** on the cancelled tag's run once the others are done.
+
 The workflow needs the repository secret `UPDATE_SIGNING_KEY`: the Ed25519 private key (PKCS#8 PEM) whose public key is `desktop/update/public-key.pem`. Without it, or with a key that does not match, the workflow fails before it publishes to npm. A test repository can set the repository variable `SKIP_NPM` to `true` to skip npm. If the private key is lost or leaks, generate a new pair, put the new public key in `desktop/update/public-key.pem` and release a version with it; apps that have the old key can't verify that version, so users install it once by hand.

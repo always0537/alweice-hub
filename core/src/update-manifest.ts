@@ -7,6 +7,17 @@ export type ManifestFile = { name: string; sha256: string; size: number };
 export type Manifest = { schema: 1; version: string; files: Record<PlatformKey, ManifestFile> };
 export type SignedManifest = { payload: string; signature: string };
 
+const SUFFIX: Record<PlatformKey, string> = {
+  'win-x64': 'win-x64.exe',
+  'mac-arm64': 'mac-arm64.dmg',
+  'mac-x64': 'mac-x64.dmg',
+  'linux-x64': 'linux-x64.tar.gz',
+  'linux-arm64': 'linux-arm64.tar.gz',
+};
+
+/** The installer's file name on the Release */
+export const installerName = (version: string, key: PlatformKey): string => `alweice-hub-${version}-${SUFFIX[key]}`;
+
 export const MANIFEST_NAME = 'update-manifest.json';
 export const MANIFEST_MAX_BYTES = 64 * 1024;
 
@@ -23,9 +34,10 @@ export function signManifest(payload: string, privateKeyPem: string): SignedMani
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-function fileError(key: string, f: unknown): string | null {
+function fileError(version: string, key: PlatformKey, f: unknown): string | null {
   if (!isObject(f)) return `files.${key} is missing`;
-  if (typeof f.name !== 'string' || f.name === '' || /[\\/]/.test(f.name)) return `files.${key}.name is not a file name`;
+  // The updater joins the name onto its download folder, so only the exact installer name is safe
+  if (f.name !== installerName(version, key)) return `files.${key}.name is not ${installerName(version, key)}`;
   if (typeof f.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(f.sha256)) return `files.${key}.sha256 is not 64 lowercase hex digits`;
   if (!Number.isSafeInteger(f.size) || (f.size as number) < 0) return `files.${key}.size is not a whole number of bytes`;
   return null;
@@ -63,7 +75,7 @@ export function verifyManifest(text: string, publicKeyPem: string): Manifest | {
   const all = m.files;
   if (!isObject(all)) return { error: 'files is missing' };
   for (const key of PLATFORM_KEYS) {
-    const error = fileError(key, all[key]);
+    const error = fileError(m.version, key, all[key]);
     if (error) return { error };
   }
   const files = Object.fromEntries(
