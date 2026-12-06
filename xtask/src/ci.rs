@@ -2,7 +2,7 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use crate::{repo_root, versions};
+use crate::{platform, repo_root, versions};
 
 /// `Command::new("npm")` does not find `npm.cmd` on Windows.
 fn npm_program(name: &str) -> String {
@@ -134,6 +134,7 @@ const STEPS: &[&str] = &[
     "cargo fmt",
     "cargo clippy",
     "cargo test",
+    "check-platform",
     "check-versions",
     "vitest",
 ];
@@ -154,6 +155,7 @@ fn run_step(name: &str, root: &Path, ui: &Path) -> bool {
                 .current_dir(root),
         ),
         "cargo test" => cargo_test(root),
+        "check-platform" => platform::run(),
         "check-versions" => versions::run(None),
         "vitest" => vitest(root, ui),
         _ => unreachable!("unknown step {name}"),
