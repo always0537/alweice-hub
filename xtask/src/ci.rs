@@ -75,6 +75,8 @@ fn cargo_test(root: &Path) -> bool {
     let mut child = match Command::new(cargo_program())
         .args(["test", "--workspace"])
         .args(exclude_args())
+        // Prints what passing tests wrote, e.g. the connect timings.
+        .args(["--", "--show-output"])
         .current_dir(root)
         .stdout(Stdio::piped())
         .spawn()
