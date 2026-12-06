@@ -69,13 +69,30 @@ fn background_entry_runs_too() {
 #[test]
 fn run_on_a_taken_port_fails() {
     let hub = Hub::new();
-    let _taken = TcpListener::bind(("127.0.0.1", hub.port)).unwrap();
+    // Bound but not listening: connections are refused, so the probe passes and the bind fails.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _taken = rt.block_on(async {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], hub.port)))
+            .unwrap();
+        socket
+    });
     let out = hub.cmd(None, &["run", "--port", &hub.port_str()]);
     assert_eq!(out.status.code(), Some(1));
     assert!(
         stderr(&out).contains(&format!("Port {} is used by another program.", hub.port)),
         "{}",
         stderr(&out)
+    );
+    assert!(
+        hub.log()
+            .contains(&format!("cannot listen on port {}", hub.port)),
+        "{}",
+        hub.log()
     );
 }
 
