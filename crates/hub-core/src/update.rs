@@ -131,10 +131,12 @@ pub fn update_due_in(data_dir: &Path, now: SystemTime) -> bool {
 
 /// The client every check uses. `None` when TLS cannot be set up.
 pub fn http_client() -> Option<reqwest::Client> {
-    reqwest::Client::builder()
-        .user_agent(concat!("alweice-hub/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .ok()
+    let builder =
+        reqwest::Client::builder().user_agent(concat!("alweice-hub/", env!("CARGO_PKG_VERSION")));
+    // Test builds only ask a fake registry on 127.0.0.1, which a configured proxy would not reach.
+    #[cfg(any(test, feature = "test-hooks"))]
+    let builder = builder.no_proxy();
+    builder.build().ok()
 }
 
 /// reqwest's own message leaves out the cause ("error sending request for url ...").
@@ -247,17 +249,21 @@ pub const FIRST_CHECK_DELAY: Duration = Duration::from_secs(30);
 pub const DUE_POLL_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Runs `check` after `FIRST_CHECK_DELAY`, then whenever `update_due` says so. Never returns;
-/// one check finishes before the next is considered.
+/// one check finishes before the next is considered. The last attempt is also kept in memory,
+/// so an `update.json` that cannot be written does not turn into a check every minute.
 pub async fn run_schedule<F, Fut>(clock: &dyn Clock, data_dir: &Path, mut check: F)
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
     tokio::time::sleep(FIRST_CHECK_DELAY).await;
+    let mut last = clock.now();
     check().await;
     loop {
         tokio::time::sleep(DUE_POLL_INTERVAL).await;
-        if update_due_in(data_dir, clock.now()) {
+        let now = clock.now();
+        if update_due(Some(last), now) && update_due_in(data_dir, now) {
+            last = now;
             check().await;
         }
     }
@@ -558,6 +564,41 @@ mod tests {
         pass(Duration::from_secs(61)).await;
         assert_eq!(count(), 3, "an attempt in the future is due");
 
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn schedule_without_a_writable_file_still_waits_six_hours() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let clock = Arc::new(FakeClock(std::sync::Mutex::new(start)));
+        let checks = Arc::new(AtomicUsize::new(0));
+        let task = {
+            let clock = clock.clone();
+            let checks = checks.clone();
+            let data_dir = dir.path().to_path_buf();
+            tokio::spawn(async move {
+                // The check never manages to record its attempt.
+                run_schedule(&*clock, &data_dir, move || {
+                    checks.fetch_add(1, Ordering::SeqCst);
+                    std::future::ready(())
+                })
+                .await
+            })
+        };
+        pass(Duration::from_secs(31)).await;
+        assert_eq!(checks.load(Ordering::SeqCst), 1);
+        for minute in 1..=30 {
+            clock.set(start + Duration::from_secs(60 * minute));
+            pass(Duration::from_secs(60)).await;
+        }
+        assert_eq!(checks.load(Ordering::SeqCst), 1, "no check every minute");
+        clock.set(start + 6 * HOUR);
+        pass(Duration::from_secs(61)).await;
+        assert_eq!(checks.load(Ordering::SeqCst), 2);
         task.abort();
     }
 

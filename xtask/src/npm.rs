@@ -146,6 +146,9 @@ pub fn assemble(o: &AssembleOptions) -> Result<Assembled, String> {
             o.commit
         ));
     }
+    // npm pack runs inside <out>/package and would resolve a relative destination from there.
+    let out_dir = std::path::absolute(&o.out)
+        .map_err(|e| format!("Cannot resolve {}: {e}", o.out.display()))?;
     let template_path = o.npm_dir.join("package.json");
     let template = std::fs::read_to_string(&template_path)
         .map_err(|e| format!("Cannot read {}: {e}", template_path.display()))?;
@@ -191,7 +194,7 @@ pub fn assemble(o: &AssembleOptions) -> Result<Assembled, String> {
         }
     }
 
-    let package = o.out.join("package");
+    let package = out_dir.join("package");
     if package.exists() {
         std::fs::remove_dir_all(&package)
             .map_err(|e| format!("Cannot remove {}: {e}", package.display()))?;
@@ -225,7 +228,7 @@ pub fn assemble(o: &AssembleOptions) -> Result<Assembled, String> {
 
     let out = Command::new(npm_program("npm"))
         .args(["pack", "--json", "--pack-destination"])
-        .arg(&o.out)
+        .arg(&out_dir)
         .current_dir(&package)
         .output()
         .map_err(|e| format!("Cannot run npm pack: {e}"))?;
@@ -249,7 +252,7 @@ pub fn assemble(o: &AssembleOptions) -> Result<Assembled, String> {
             diff.join("\n  ")
         ));
     }
-    let tgz = std::path::absolute(o.out.join(filename)).map_err(|e| e.to_string())?;
+    let tgz = out_dir.join(filename);
     Ok(Assembled { tgz, version })
 }
 
@@ -574,6 +577,41 @@ mod tests {
         assert_eq!(a.version, "9.9.9-smoke.1");
         let (_, manifest) = tgz_contents(&a.tgz);
         assert_eq!(manifest["version"], "9.9.9-smoke.1");
+    }
+
+    #[test]
+    fn a_relative_out_folder_works() {
+        let (_dir, mut opts) = fixture();
+        // Under target/, so a relative path from the working folder reaches it on any drive.
+        let base = tempfile::tempdir_in(repo_root().join("target")).unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        opts.out = relative_from(&cwd, base.path());
+        assert!(opts.out.is_relative(), "{}", opts.out.display());
+        let a = assemble(&opts).unwrap();
+        assert!(
+            a.tgz.is_absolute() && a.tgz.is_file(),
+            "{}",
+            a.tgz.display()
+        );
+        assert_eq!(
+            std::fs::canonicalize(a.tgz.parent().unwrap()).unwrap(),
+            std::fs::canonicalize(base.path()).unwrap()
+        );
+    }
+
+    /// `to` as a path relative to `from` (both absolute, same drive).
+    fn relative_from(from: &Path, to: &Path) -> PathBuf {
+        let from: Vec<_> = from.components().collect();
+        let to: Vec<_> = to.components().collect();
+        let common = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+        let mut rel = PathBuf::new();
+        for _ in common..from.len() {
+            rel.push("..");
+        }
+        for c in &to[common..] {
+            rel.push(c);
+        }
+        rel
     }
 
     #[test]

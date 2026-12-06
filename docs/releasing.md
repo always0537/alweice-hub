@@ -21,7 +21,7 @@ A PR that changes `release.yml`, `npm/` or `xtask/` runs steps 1 to 5 (step 4 ad
 
 ## When it fails
 
-Fix the cause if it is in the code (that needs a new version and tag), or open the failed run and use **Re-run all jobs**. A re-run builds everything again and then:
+Fix the cause if it is in the code (that needs a new version and tag), or open the failed run and use **Re-run all jobs**. Do not use "Re-run failed jobs": artifact names carry the attempt number, so jobs that are not re-run leave nothing for the new attempt and `pack` fails. A re-run of all jobs builds everything again and then:
 
 - publishes when the version is not on npm yet;
 - skips publishing when npm already has the version from the same commit (`buildCommit`);

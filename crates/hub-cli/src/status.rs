@@ -180,7 +180,7 @@ fn start_update_check(platform: &Platform, data_dir: &Path, copy: &Path) {
     let exe = copy.join(platform.paths.background_exe_name());
     if let Err(e) = platform
         .processes
-        .spawn_detached(&exe, &["_update-check".to_string()])
+        .spawn_detached(&exe, &[crate::UPDATE_CHECK_COMMAND.to_string()])
     {
         log::append(
             platform,
