@@ -134,7 +134,21 @@ impl Hub {
     }
 
     pub fn cmd_env(&self, exe: Option<&Path>, args: &[&str], extra_env: &[(&str, &str)]) -> Output {
-        self.command(exe, args, extra_env).output().unwrap()
+        // Linux: a test thread that forks while another has just copied an executable keeps the
+        // copy's write handle open in the child until it execs, and exec of the copy fails with
+        // ETXTBSY meanwhile.
+        let started = Instant::now();
+        loop {
+            match self.command(exe, args, extra_env).output() {
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::ExecutableFileBusy
+                        && started.elapsed() < Duration::from_secs(5) =>
+                {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                result => return result.unwrap(),
+            }
+        }
     }
 
     /// Starts without waiting; the pid is tracked and killed when the hub is dropped.
