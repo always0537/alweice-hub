@@ -6,6 +6,7 @@ import { afterAll } from 'vitest';
 const dataDir = mkdtempSync(join(tmpdir(), 'alweice-hub-test-'));
 process.env.HUB_DATA_DIR = dataDir;
 process.env.HUB_SERVICE_NAME = 'alweice-hub-test';
+process.env.HUB_UPDATE_CHECK ??= 'off';
 
 afterAll(() => {
   try {
