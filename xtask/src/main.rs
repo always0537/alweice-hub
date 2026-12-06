@@ -3,6 +3,7 @@ mod dist;
 mod lifecycle;
 mod npm;
 mod platform;
+mod smoke;
 mod versions;
 
 use std::path::PathBuf;
@@ -19,6 +20,9 @@ const USAGE: &str = "Usage: cargo xtask <command>
   dist-win [--test-fail-after-stop]
                             Build the Windows installer into <target>/dist (Windows only;
                             run npm ci in desktop/ui first)
+  installer-smoke --setup <exe> --fail-after-stop-setup <exe> [--allow-install]
+                            Install, update and uninstall the installer and check each step
+                            (CI only: it changes the machine)
   npm-assemble --native <dir> --commit <sha> --out <dir> [--allow-missing]
                [--package-version <x.y.z-tag>]
                             Build the npm package from the native executables
@@ -56,6 +60,7 @@ fn main() -> ExitCode {
             }
         },
         Some("dist-win") => dist::run(&args[1..]),
+        Some("installer-smoke") => smoke::run(&args[1..]),
         Some("npm-assemble") => npm::assemble_main(&args[1..]),
         Some("npm-decision") => npm::decision_main(&args[1..]),
         _ => {
