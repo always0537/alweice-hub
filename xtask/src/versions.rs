@@ -59,9 +59,8 @@ fn json_version(root: &Path, rel: &str) -> Result<(String, String), String> {
     Ok((rel.to_string(), v.to_string()))
 }
 
-fn collect(root: &Path) -> Result<Vec<(String, String)>, String> {
-    let mut entries = Vec::new();
-
+/// `[workspace.package] version` from the root `Cargo.toml`.
+pub fn workspace_version(root: &Path) -> Result<String, String> {
     let cargo_toml: toml::Table = read(&root.join("Cargo.toml"))?
         .parse()
         .map_err(|e| format!("Cannot parse Cargo.toml: {e}"))?;
@@ -71,7 +70,11 @@ fn collect(root: &Path) -> Result<Vec<(String, String)>, String> {
         .and_then(|p| p.get("version"))
         .and_then(|v| v.as_str())
         .ok_or("Cargo.toml has no [workspace.package] version")?;
-    entries.push(("Cargo.toml".to_string(), workspace.to_string()));
+    Ok(workspace.to_string())
+}
+
+fn collect(root: &Path) -> Result<Vec<(String, String)>, String> {
+    let mut entries = vec![("Cargo.toml".to_string(), workspace_version(root)?)];
 
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     let out = Command::new(cargo)

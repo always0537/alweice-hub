@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 use crate::{platform, repo_root, versions};
 
 /// `Command::new("npm")` does not find `npm.cmd` on Windows.
-fn npm_program(name: &str) -> String {
+pub fn npm_program(name: &str) -> String {
     if cfg!(windows) {
         format!("{name}.cmd")
     } else {
