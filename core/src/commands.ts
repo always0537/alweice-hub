@@ -60,7 +60,6 @@ const startNpmCheck = (): void => {
   scheduleNpmCheck({ check: () => checkNpm() });
 };
 
-/** updateCheck is only for the npm package's core */
 export async function runServer(port: number, { updateCheck = false }: { updateCheck?: boolean } = {}, deps: RunServerDeps = {}): Promise<number> {
   const serve = deps.serve ?? (await import('./serve.ts')).serve;
   const r = await serve(port);

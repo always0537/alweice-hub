@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -113,7 +113,8 @@ describe('desktopLoginItem.port', () => {
   });
 
   it('finds the arguments in a plist and an Exec= line', () => {
-    expect(plistArgs(plist('/Applications/A&B Hub.app', 7801))).toEqual(['/Applications/A&amp;B Hub.app/Contents/MacOS/Alweice Hub', '--background', '--port', '7801']);
+    const app = `/Applications/A&B <"Hub's">.app`;
+    expect(plistArgs(plist(app, 7801))).toEqual([`${app}/Contents/MacOS/Alweice Hub`, '--background', '--port', '7801']);
     expect(plistArgs('<plist/>')).toEqual([]);
     expect(execArgs('[Desktop Entry]\nType=Application\nExec="/opt/alweice hub/alweice-hub-desktop" --background --no-sandbox --port 7801\n')).toEqual([
       '/opt/alweice hub/alweice-hub-desktop',
@@ -145,22 +146,26 @@ describe('desktopLoginItem.port', () => {
 
   it.skipIf(process.platform === 'win32')('reads the port from the plist or autostart file under a temporary home', async () => {
     const home = mkdtempSync(join(tmpdir(), 'alweice-hub-home-'));
-    vi.stubEnv('HOME', home);
-    vi.stubEnv('XDG_CONFIG_HOME', join(home, 'config'));
-    expect(await desktopLoginItem.port('linux')).toBeNull();
-    mkdirSync(join(home, 'config', 'autostart'), { recursive: true });
-    const file = join(home, 'config', 'autostart', linuxFileName());
-    writeFileSync(file, '[Desktop Entry]\nExec="/opt/alweice-hub/alweice-hub-desktop" --background --no-sandbox --port 7801\n');
-    expect(await desktopLoginItem.port('linux')).toBe(7801);
-    writeFileSync(file, '[Desktop Entry]\nExec="/opt/alweice-hub/alweice-hub-desktop" --background --no-sandbox\n');
-    expect(await desktopLoginItem.port('linux')).toBeNull();
+    try {
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('XDG_CONFIG_HOME', join(home, 'config'));
+      expect(await desktopLoginItem.port('linux')).toBeNull();
+      mkdirSync(join(home, 'config', 'autostart'), { recursive: true });
+      const file = join(home, 'config', 'autostart', linuxFileName());
+      writeFileSync(file, '[Desktop Entry]\nExec="/opt/alweice-hub/alweice-hub-desktop" --background --no-sandbox --port 7801\n');
+      expect(await desktopLoginItem.port('linux')).toBe(7801);
+      writeFileSync(file, '[Desktop Entry]\nExec="/opt/alweice-hub/alweice-hub-desktop" --background --no-sandbox\n');
+      expect(await desktopLoginItem.port('linux')).toBeNull();
 
-    expect(await desktopLoginItem.port('darwin')).toBeNull();
-    await desktopLoginItem.register('/Applications/Alweice Hub.app', 7801, 'darwin');
-    expect(await desktopLoginItem.port('darwin')).toBe(7801);
-    await desktopLoginItem.register('/Applications/Alweice Hub.app', undefined, 'darwin');
-    expect(await desktopLoginItem.port('darwin')).toBeNull();
-    await desktopLoginItem.unregister('darwin');
-    expect(await desktopLoginItem.port('darwin')).toBeNull();
+      expect(await desktopLoginItem.port('darwin')).toBeNull();
+      await desktopLoginItem.register('/Applications/Alweice Hub.app', 7801, 'darwin');
+      expect(await desktopLoginItem.port('darwin')).toBe(7801);
+      await desktopLoginItem.register('/Applications/Alweice Hub.app', undefined, 'darwin');
+      expect(await desktopLoginItem.port('darwin')).toBeNull();
+      await desktopLoginItem.unregister('darwin');
+      expect(await desktopLoginItem.port('darwin')).toBeNull();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });

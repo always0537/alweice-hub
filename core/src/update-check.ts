@@ -113,7 +113,7 @@ export type BackgroundDeps = { spawn?: typeof spawn; env?: NodeJS.ProcessEnv; no
 
 /**
  * When the record is stale, starts `_update-check` in a process of its own and returns at once, so status
- * never waits for the network. Checks whether or not a core runs: the running one may predate this check.
+ * never waits for the network.
  */
 export function startBackgroundCheck(file: UpdateFile, { spawn: start = spawn, env = process.env, now = new Date(), cli = CLI }: BackgroundDeps = {}): boolean {
   if (!updateCheckEnabled(env) || !checkDue(file, now)) return false;

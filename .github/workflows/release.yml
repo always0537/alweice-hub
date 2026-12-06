@@ -181,7 +181,13 @@ jobs:
             cat "$RUNNER_TEMP/view-error.txt"
             exit 1
           fi
-          echo "draft=$(gh release view "$tag" --json isDraft --jq .isDraft)" >> "$GITHUB_OUTPUT"
+          # Assigned on its own line so a failing gh stops the step (-e ignores failures inside echo "$(...)")
+          draft="$(gh release view "$tag" --json isDraft --jq .isDraft)"
+          if [ "$draft" != true ] && [ "$draft" != false ]; then
+            echo "Could not tell whether $tag is a draft: '$draft'"
+            exit 1
+          fi
+          echo "draft=$draft" >> "$GITHUB_OUTPUT"
           # Asset names have no spaces, so one argument per line is safe here
           node scripts/release-check.ts missing "$VERSION" --existing $(cat "$RUNNER_TEMP/existing.txt")
       - name: Upload the missing installers

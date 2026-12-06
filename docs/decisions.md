@@ -21,5 +21,5 @@ Things Alweice Hub deliberately does not do, and why.
 Written down here so they are not read as oversights:
 
 - **`alweice-hub status --json` carries no update information**: Setup (`desktop/packaging/windows/setup.iss`), `install.sh` and CI match its text, for example `"desktop":{"running":true}`, without a JSON parser, and no program needs to read update information from it.
-- **The npm package does not update itself, and `alweice-hub status` does not ask npm on the spot**: how long the command takes and its exit code must not depend on the network, so it only reads the last check's result.
+- **The npm package does not update itself, and `alweice-hub status` does not ask npm on the spot**: on a machine that can't reach `registry.npmjs.org`, a request waits for its timeout (15 seconds here) before failing, and `status` would wait with it; it reads the last check's result instead and asks again in the background.
 - **The installers are not signed one by one**: `update-manifest.json` already lists each installer's SHA-256, so signing the manifest once covers all of them.

@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import { DEFAULT_PORT, serviceName } from '../config.ts';
 import { BACKGROUND_FLAG } from '../launch.ts';
-import { xml } from './launchd.ts';
+import { unxml, xml } from './launchd.ts';
 import { portArgs } from './types.ts';
 import { readRunValue, splitCommandLine } from './windows.ts';
 
@@ -92,10 +92,10 @@ export function portInArgs(args: string[]): number | null {
   return port >= 1 && port <= 65535 ? port : null;
 }
 
-/** The ProgramArguments strings of a plist; `--port` and digits never need XML escapes */
+/** The ProgramArguments strings of a plist */
 export function plistArgs(text: string): string[] {
   const array = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(text)?.[1] ?? '';
-  return [...array.matchAll(/<string>([^<]*)<\/string>/g)].map((m) => m[1]!);
+  return [...array.matchAll(/<string>([^<]*)<\/string>/g)].map((m) => unxml(m[1]!));
 }
 
 /** The arguments on the Exec= line of a .desktop file */

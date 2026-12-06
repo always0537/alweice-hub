@@ -72,6 +72,13 @@ describe('verifyManifest', () => {
     expect(verifyManifest(big, keys.pub)).toEqual({ error: 'the manifest is larger than 65536 bytes' });
   });
 
+  it('says so when the public key itself is broken or not Ed25519', () => {
+    const text = signed(buildPayload('0.3.0', FILES));
+    expect(verifyManifest(text, 'not a key')).toEqual({ error: 'the public key is not a PEM public key' });
+    const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    expect(verifyManifest(text, rsa)).toEqual({ error: 'the public key is not an Ed25519 key' });
+  });
+
   it('refuses text that is not a signed manifest', () => {
     expect(verifyManifest('nope', keys.pub)).toHaveProperty('error');
     expect(verifyManifest('{"payload":1,"signature":"x"}', keys.pub)).toHaveProperty('error');

@@ -11,7 +11,7 @@ export const label = (): string => {
 export const plistPath = (): string => join(homedir(), 'Library', 'LaunchAgents', `${label()}.plist`);
 
 export const xml = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-const unxml = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+export const unxml = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 
 export function plist(l: Launch, port: number, log: string): string {
   const args = [...l.argv, 'run', ...portArgs(port, DEFAULT_PORT)].map((a) => `    <string>${xml(a)}</string>`).join('\n');

@@ -55,9 +55,16 @@ export function verifyManifest(text: string, publicKeyPem: string): Manifest | {
   if (!isObject(outer) || typeof outer.payload !== 'string' || typeof outer.signature !== 'string') {
     return { error: 'the manifest needs a payload and a signature' };
   }
+  let key: ReturnType<typeof createPublicKey>;
+  try {
+    key = createPublicKey(publicKeyPem);
+  } catch {
+    return { error: 'the public key is not a PEM public key' };
+  }
+  if (key.asymmetricKeyType !== 'ed25519') return { error: 'the public key is not an Ed25519 key' };
   let good: boolean;
   try {
-    good = verify(null, Buffer.from(outer.payload, 'utf8'), createPublicKey(publicKeyPem), Buffer.from(outer.signature, 'base64'));
+    good = verify(null, Buffer.from(outer.payload, 'utf8'), key, Buffer.from(outer.signature, 'base64'));
   } catch {
     good = false;
   }
