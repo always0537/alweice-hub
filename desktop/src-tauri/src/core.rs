@@ -59,19 +59,40 @@ fn options(shared: &Shared, port: u16) -> ServeOptions {
     }
 }
 
+/// Measured on Windows 11 (see hub-cli `run`): binding 127.0.0.1:<port> succeeds while another
+/// program listens on 0.0.0.0:<port>, and the two then split loopback traffic. So a port that
+/// accepts a connection is taken. Only connects; sends nothing.
+fn taken(shared: &Shared, port: u16) -> bool {
+    let connect = || {
+        shared
+            .platform
+            .net
+            .connect_loopback(port, Duration::from_secs(1))
+    };
+    !matches!(
+        tokio::task::block_in_place(connect),
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused
+    )
+}
+
 /// `--port`: only that port. Otherwise the default port, and a port the OS picks when something
 /// holds it.
 async fn bind(shared: &Arc<Shared>) -> Result<hub_core::RunningServer, String> {
     if let Some(port) = shared.launch.port {
+        if taken(shared, port) {
+            return Err(format!("cannot listen on port {port}: it is taken"));
+        }
         return serve(options(shared, port), shared.platform.clone())
             .await
             .map_err(|e| format!("cannot listen on port {port}: {e}"));
     }
     let port = default_port();
-    match serve(options(shared, port), shared.platform.clone()).await {
-        Ok(server) => return Ok(server),
-        Err(ServeError::AddrInUse) => {}
-        Err(e) => return Err(format!("cannot listen on port {port}: {e}")),
+    if !taken(shared, port) {
+        match serve(options(shared, port), shared.platform.clone()).await {
+            Ok(server) => return Ok(server),
+            Err(ServeError::AddrInUse) => {}
+            Err(e) => return Err(format!("cannot listen on port {port}: {e}")),
+        }
     }
     shared.log(&format!("port {port} is taken; letting the system choose"));
     serve(options(shared, 0), shared.platform.clone())

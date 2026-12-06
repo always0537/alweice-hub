@@ -26,7 +26,13 @@ fn exclude_args() -> &'static [&'static str] {
 }
 
 /// Tests and clippy cover the code behind the test-only switches too.
-const TEST_FEATURES: &[&str] = &["--features", "hub-cli/test-hooks"];
+fn test_features() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &["--features", "hub-cli/test-hooks,hub-desktop/test-hooks"]
+    } else {
+        &["--features", "hub-cli/test-hooks"]
+    }
+}
 
 fn status_ok(cmd: &mut Command) -> bool {
     match cmd.status() {
@@ -77,7 +83,7 @@ fn cargo_test(root: &Path) -> bool {
     let mut child = match Command::new(cargo_program())
         .args(["test", "--workspace"])
         .args(exclude_args())
-        .args(TEST_FEATURES)
+        .args(test_features())
         // Prints what passing tests wrote, e.g. the connect timings.
         .args(["--", "--show-output"])
         .current_dir(root)
@@ -157,7 +163,7 @@ fn run_step(name: &str, root: &Path, ui: &Path) -> bool {
             Command::new(cargo_program())
                 .args(["clippy", "--workspace", "--all-targets"])
                 .args(exclude_args())
-                .args(TEST_FEATURES)
+                .args(test_features())
                 .args(["--", "-D", "warnings"])
                 .current_dir(root),
         ),

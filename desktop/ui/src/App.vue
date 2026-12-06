@@ -16,10 +16,14 @@ const bad = computed(() => state.value?.kind === 'startFailed');
 let unlisten: UnlistenFn | null = null;
 
 onMounted(async () => {
+  // An event that arrives while hub_state is on its way is newer than its answer.
+  let heard = false;
   unlisten = await listen<HubState>('hub://state', (e) => {
+    heard = true;
     state.value = e.payload;
   });
-  state.value = await invoke<HubState>('hub_state');
+  const current = await invoke<HubState>('hub_state');
+  if (!heard) state.value = current;
 });
 
 onUnmounted(() => unlisten?.());
