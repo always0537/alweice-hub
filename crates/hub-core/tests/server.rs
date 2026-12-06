@@ -24,6 +24,7 @@ async fn start(allow_stop: bool) -> (tempfile::TempDir, Arc<Platform>, RunningSe
             port: 0,
             data_dir: dir.path().to_path_buf(),
             allow_stop,
+            update_check: false,
         },
         p.clone(),
     )
@@ -200,6 +201,7 @@ async fn second_bind_is_addr_in_use() {
             port: server.port,
             data_dir: dir.path().to_path_buf(),
             allow_stop: true,
+            update_check: false,
         },
         p,
     )

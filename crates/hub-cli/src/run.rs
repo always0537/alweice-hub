@@ -45,7 +45,7 @@ fn write_record(platform: &Platform, data_dir: &std::path::Path, port: u16) {
     }
 }
 
-pub async fn run(platform: Arc<Platform>, data_dir: PathBuf, port: u16) -> i32 {
+pub async fn run(platform: Arc<Platform>, data_dir: PathBuf, port: u16, update_check: bool) -> i32 {
     // Measured on Windows 11: binding 127.0.0.1:<port> succeeds while another program listens
     // on 0.0.0.0:<port>, and the two would then split loopback traffic. Anything that already
     // answers on 127.0.0.1:<port> means the port is taken.
@@ -63,6 +63,7 @@ pub async fn run(platform: Arc<Platform>, data_dir: PathBuf, port: u16) -> i32 {
             port,
             data_dir: data_dir.clone(),
             allow_stop: true,
+            update_check,
         },
         platform.clone(),
     )

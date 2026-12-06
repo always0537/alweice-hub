@@ -226,6 +226,43 @@ pub async fn check_npm(data_dir: &Path, http: &reqwest::Client) {
     check_npm_at(data_dir, http, npm_url().as_deref(), REQUEST_TIMEOUT).await
 }
 
+/// The time on the wall, which keeps going while the machine sleeps (tokio's timers do not).
+pub trait Clock: Send + Sync {
+    fn now(&self) -> SystemTime;
+}
+
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> SystemTime {
+        SystemTime::now()
+    }
+}
+
+/// The first check runs this long after the core starts, whatever `update.json` says.
+pub const FIRST_CHECK_DELAY: Duration = Duration::from_secs(30);
+
+/// After the first check, `update.json` is looked at this often; the network is used only when
+/// a check is due.
+pub const DUE_POLL_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Runs `check` after `FIRST_CHECK_DELAY`, then whenever `update_due` says so. Never returns;
+/// one check finishes before the next is considered.
+pub async fn run_schedule<F, Fut>(clock: &dyn Clock, data_dir: &Path, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    tokio::time::sleep(FIRST_CHECK_DELAY).await;
+    check().await;
+    loop {
+        tokio::time::sleep(DUE_POLL_INTERVAL).await;
+        if update_due_in(data_dir, clock.now()) {
+            check().await;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -448,6 +485,80 @@ mod tests {
         assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(read_update_file(dir.path()).attempted_at.is_some());
         assert!(log_text(dir.path()).contains("update check: npm: "));
+    }
+
+    struct FakeClock(std::sync::Mutex<SystemTime>);
+
+    impl FakeClock {
+        fn set(&self, t: SystemTime) {
+            *self.0.lock().unwrap() = t;
+        }
+    }
+
+    impl Clock for FakeClock {
+        fn now(&self) -> SystemTime {
+            *self.0.lock().unwrap()
+        }
+    }
+
+    /// Advances paused tokio time by `d`, letting the schedule run.
+    async fn pass(d: Duration) {
+        tokio::time::sleep(d).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn schedule_first_check_then_when_due() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let clock = Arc::new(FakeClock(std::sync::Mutex::new(start)));
+        // A check made just before start: the first scheduled check runs anyway.
+        record_attempt(dir.path(), start);
+        let checks = Arc::new(AtomicUsize::new(0));
+
+        let task = {
+            let clock = clock.clone();
+            let checks = checks.clone();
+            let data_dir = dir.path().to_path_buf();
+            tokio::spawn(async move {
+                let c = clock.clone();
+                run_schedule(&*clock, &data_dir.clone(), move || {
+                    checks.fetch_add(1, Ordering::SeqCst);
+                    record_attempt(&data_dir, c.now());
+                    std::future::ready(())
+                })
+                .await
+            })
+        };
+        let count = || checks.load(Ordering::SeqCst);
+
+        pass(Duration::from_secs(29)).await;
+        assert_eq!(count(), 0, "before 30 s");
+        pass(Duration::from_secs(2)).await;
+        assert_eq!(count(), 1, "at 30 s");
+
+        // Wall time moves with tokio time, short of six hours since the attempt.
+        for minute in 1..=10 {
+            clock.set(start + Duration::from_secs(60 * minute));
+            pass(Duration::from_secs(60)).await;
+        }
+        assert_eq!(count(), 1, "not due yet");
+
+        // The machine slept: tokio time barely moved, the wall clock jumped six hours.
+        clock.set(start + 6 * HOUR);
+        pass(Duration::from_secs(61)).await;
+        assert_eq!(count(), 2, "due after six hours, within a minute");
+        pass(Duration::from_secs(60 * 5)).await;
+        assert_eq!(count(), 2, "the new attempt is recent");
+
+        // The clock went back before the recorded attempt.
+        clock.set(start);
+        pass(Duration::from_secs(61)).await;
+        assert_eq!(count(), 3, "an attempt in the future is due");
+
+        task.abort();
     }
 
     #[test]

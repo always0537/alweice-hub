@@ -87,7 +87,15 @@ async fn cli(argv: &[String], platform: Arc<Platform>) -> i32 {
                 }
             }
         }
-        Command::Run => run::run(platform, data_dir, args.port).await,
+        Command::Run => {
+            run::run(
+                platform,
+                data_dir,
+                args.port,
+                common::update_check_enabled(),
+            )
+            .await
+        }
     }
 }
 
