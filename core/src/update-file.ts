@@ -42,9 +42,25 @@ export function readUpdateFile(): UpdateFile {
   }
 }
 
+/** Like readUpdateFile, but throws when the file exists and can't be read, so a write never drops its fields */
+function currentForWrite(): UpdateFile {
+  let text: string;
+  try {
+    text = readFileSync(updateFilePath(), 'utf8');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    throw e;
+  }
+  try {
+    return clean(JSON.parse(text));
+  } catch {
+    return {};
+  }
+}
+
 /** Merges the patch into the current file and replaces it in one rename; throws when the write fails */
 export function writeUpdateFile(patch: Partial<UpdateFile>): UpdateFile {
-  const next = clean({ ...readUpdateFile(), ...patch });
+  const next = clean({ ...currentForWrite(), ...patch });
   const file = updateFilePath();
   // Same folder as the target: a rename across drives fails on Windows
   const tmp = `${file}.${process.pid}.tmp`;

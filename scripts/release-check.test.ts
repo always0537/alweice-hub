@@ -239,6 +239,12 @@ describe('the update manifest commands', () => {
     expect(garbage.status).toBe(1);
     expect(garbage.all).toContain('not a PEM private key');
 
+    writeFileSync(pub, 'truncated');
+    const badPublic = script(['key-check', pub], dir, keys.priv);
+    expect(badPublic.status).toBe(1);
+    expect(badPublic.all).toBe('The public key file is not a PEM public key\n');
+    writeFileSync(pub, keys.pub);
+
     expect(good.all).not.toContain(pemBody(keys.priv));
     expect(wrong.all).not.toContain(pemBody(other.priv));
     expect(script(['key-check', PUBLIC_KEY], dir, keys.priv).status).toBe(1);

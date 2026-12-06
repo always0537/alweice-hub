@@ -231,7 +231,10 @@ describe('updates in the desktop copy', () => {
     expect((await u.run(['status'])).out).not.toContain('Update:');
     expect((await u.run(['start', '--port', String(await freePort())])).code).toBe(0);
     const out = (await u.run(['status'])).out;
-    expect(out).toMatch(new RegExp(`\nCore: .*\n${line.replace(/[.()]/g, '\$&')}\nAt login:`));
+    const lines = out.split('\n');
+    const core = lines.findIndex((l) => l.startsWith('Core:'));
+    expect(lines[core + 1]).toBe(line);
+    expect(lines[core + 2]).toMatch(/^At login:/);
     expect(out).not.toContain('npm');
   }, 40000);
 

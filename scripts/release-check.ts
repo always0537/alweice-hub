@@ -176,8 +176,14 @@ export function signingKeyError(privateKeyPem: string | undefined, publicKeyPem:
   } catch {
     return 'UPDATE_SIGNING_KEY is not a PEM private key';
   }
+  let expected: ReturnType<typeof createPublicKey>;
+  try {
+    expected = createPublicKey(publicKeyPem);
+  } catch {
+    return 'The public key file is not a PEM public key';
+  }
   // Compares keys, not text: a PEM from a secret may have other line endings
-  if (derived.asymmetricKeyType !== 'ed25519' || !derived.equals(createPublicKey(publicKeyPem))) {
+  if (derived.asymmetricKeyType !== 'ed25519' || !derived.equals(expected)) {
     return 'UPDATE_SIGNING_KEY does not match the public key in the repository';
   }
   return null;

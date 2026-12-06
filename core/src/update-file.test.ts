@@ -45,6 +45,12 @@ describe('update.json', () => {
     expect(readUpdateFile()).toEqual(second);
   });
 
+  it('replaces a file that is not JSON with the patch', () => {
+    writeFileSync(updateFilePath(), '{broken');
+    expect(writeUpdateFile({ latest: '0.3.0' })).toEqual({ latest: '0.3.0' });
+    expect(readUpdateFile()).toEqual({ latest: '0.3.0' });
+  });
+
   it('throws when the file can not be replaced, and removes its temporary file', () => {
     // A folder in the way makes the rename fail on every platform
     mkdirSync(updateFilePath());
