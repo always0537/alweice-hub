@@ -9,6 +9,13 @@ publish = false
 name = "alweice-hub"
 path = "src/main.rs"
 
+[[bin]]
+name = "alweice-hubw"
+path = "src/bin/alweice-hubw.rs"
+
 [dependencies]
 hub-core.workspace = true
 hub-platform.workspace = true
+
+[dev-dependencies]
+hub-platform = { workspace = true, features = ["fake"] }
