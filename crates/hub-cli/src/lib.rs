@@ -15,6 +15,17 @@ pub use args::{Args, Command, parse_args, usage};
 
 use out::{err, err_raw, out, out_raw};
 
+async fn stop(platform: &Platform, port: u16) -> i32 {
+    let result = hub_core::stop_core(port, platform).await;
+    if result.ok {
+        out(&result.message);
+        0
+    } else {
+        err(&result.message);
+        1
+    }
+}
+
 fn not_implemented(name: &str) -> i32 {
     err(&format!("{name}: not implemented yet"));
     0
@@ -50,8 +61,14 @@ async fn cli(argv: &[String], platform: Arc<Platform>) -> i32 {
         }
         Command::Status => status::status(&platform, &data_dir, args.port, args.json).await,
         Command::Start => start::start(&platform, &data_dir, args.port).await,
-        Command::Stop => not_implemented("stop"),
-        Command::Restart => not_implemented("restart"),
+        Command::Stop => stop(&platform, args.port).await,
+        Command::Restart => {
+            let code = stop(&platform, args.port).await;
+            if code != 0 {
+                return code;
+            }
+            start::start(&platform, &data_dir, args.port).await
+        }
         Command::Autostart(_) => not_implemented("autostart"),
         Command::Run => run::run(platform, data_dir, args.port).await,
     }

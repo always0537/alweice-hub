@@ -8,11 +8,13 @@ pub mod paths;
 mod probe;
 pub mod runtime;
 mod server;
+mod stop;
 pub mod time;
 
 pub use probe::{ForeignKind, HubInfo, PROBE_TIMEOUT, Probe, probe};
 pub use runtime::{clean_runtime, ensure_runtime_copy};
 pub use server::{RunningServer, STOP_HEADER, ServeError, ServeOptions, serve};
+pub use stop::{StopResult, record_matches, stop_core};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
