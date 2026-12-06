@@ -24,11 +24,11 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList,
-    LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_TERMINATE, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
-    UpdateProcThreadAttribute,
+    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
+    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    TerminateProcess, UpdateProcThreadAttribute,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -415,6 +415,12 @@ impl Processes for WindowsProcesses {
     fn spawn_detached(&self, exe: &Path, args: &[String]) -> Result<u32> {
         spawn_detached(exe, args)
     }
+
+    fn terminate_self(&self) -> ! {
+        // SAFETY: the pseudo handle of the current process needs no closing.
+        let _ = unsafe { TerminateProcess(GetCurrentProcess(), 1) };
+        std::process::abort()
+    }
 }
 
 struct WindowsSignals;
@@ -536,6 +542,22 @@ pub(crate) fn connect_loopback(port: u16, timeout: Duration) -> std::io::Result<
     Ok(socket.into())
 }
 
+#[cfg(feature = "desktop")]
+const PERSONALIZE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+
+#[cfg(feature = "desktop")]
+pub(crate) struct WindowsTrayTheme;
+
+#[cfg(feature = "desktop")]
+impl crate::TrayTheme for WindowsTrayTheme {
+    fn is_light_taskbar(&self) -> bool {
+        windows_registry::CURRENT_USER
+            .open(PERSONALIZE_KEY)
+            .and_then(|key| key.get_u32("SystemUsesLightTheme"))
+            .is_ok_and(|v| v == 1)
+    }
+}
+
 struct WindowsNet;
 
 impl Net for WindowsNet {
@@ -558,6 +580,8 @@ pub(crate) fn native(service_name: Option<String>, data_dir_override: Option<Pat
         session: Box::new(WindowsSession),
         linger: Box::new(NoLinger),
         net: Box::new(WindowsNet),
+        #[cfg(feature = "desktop")]
+        tray_theme: Box::new(WindowsTrayTheme),
         data_dir_override,
     }
 }

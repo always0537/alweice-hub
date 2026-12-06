@@ -7,6 +7,8 @@ publish = false
 
 [features]
 fake = []
+# What only the desktop app needs (the tray icon's theme).
+desktop = []
 
 [dependencies]
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }

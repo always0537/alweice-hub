@@ -18,6 +18,9 @@ use crate::{
 
 const FIRST_FAKE_PID: u32 = 100_000;
 
+/// The fake `terminate_self` panics with this message instead of ending the test process.
+pub const TERMINATE_SELF_PANIC: &str = "fake terminate_self";
+
 #[derive(Default)]
 struct State {
     home: PathBuf,
@@ -34,6 +37,7 @@ struct State {
     linger: Option<bool>,
     stop_signaled: bool,
     exe_names: Option<(&'static str, &'static str)>,
+    light_taskbar: bool,
 }
 
 impl State {
@@ -122,6 +126,11 @@ impl FakeState {
 
     pub fn set_exe_names(&self, cli: &'static str, background: &'static str) {
         self.lock().exe_names = Some((cli, background));
+    }
+
+    /// What `TrayTheme::is_light_taskbar` returns; may change while a test runs.
+    pub fn set_light_taskbar(&self, light: bool) {
+        self.lock().light_taskbar = light;
     }
 
     fn exe_names(&self) -> (&'static str, &'static str) {
@@ -228,6 +237,10 @@ impl Processes for Fake {
             .insert(pid, (exe.to_path_buf(), SystemTime::now()));
         Ok(pid)
     }
+
+    fn terminate_self(&self) -> ! {
+        panic!("{TERMINATE_SELF_PANIC}")
+    }
 }
 
 impl Signals for Fake {
@@ -275,6 +288,13 @@ impl Net for Fake {
     }
 }
 
+#[cfg(feature = "desktop")]
+impl crate::TrayTheme for Fake {
+    fn is_light_taskbar(&self) -> bool {
+        self.0.lock().light_taskbar
+    }
+}
+
 pub(crate) fn platform(state: FakeState) -> Platform {
     let data_dir_override = state.lock().data_dir.clone();
     Platform {
@@ -285,7 +305,9 @@ pub(crate) fn platform(state: FakeState) -> Platform {
         path_env: Box::new(Fake(state.clone())),
         session: Box::new(Fake(state.clone())),
         linger: Box::new(Fake(state.clone())),
-        net: Box::new(Fake(state)),
+        net: Box::new(Fake(state.clone())),
+        #[cfg(feature = "desktop")]
+        tray_theme: Box::new(Fake(state.clone())),
         data_dir_override,
     }
 }
@@ -430,6 +452,24 @@ mod tests {
         state.set_exe_names("alweice-hub", "alweice-hub");
         assert_eq!(p.paths.background_exe_name(), "alweice-hub");
         assert_eq!(p.paths.home().unwrap(), PathBuf::from("home"));
+    }
+
+    #[test]
+    #[should_panic(expected = "fake terminate_self")]
+    fn terminate_self_panics() {
+        let (_, p) = fake();
+        p.processes.terminate_self();
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn tray_theme_follows_state() {
+        let (state, p) = fake();
+        assert!(!p.tray_theme.is_light_taskbar());
+        state.set_light_taskbar(true);
+        assert!(p.tray_theme.is_light_taskbar());
+        state.set_light_taskbar(false);
+        assert!(!p.tray_theme.is_light_taskbar());
     }
 
     #[test]
