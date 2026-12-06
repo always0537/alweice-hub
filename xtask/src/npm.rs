@@ -582,8 +582,12 @@ mod tests {
     #[test]
     fn a_relative_out_folder_works() {
         let (_dir, mut opts) = fixture();
-        // Under target/, so a relative path from the working folder reaches it on any drive.
-        let base = tempfile::tempdir_in(repo_root().join("target")).unwrap();
+        // Under the target folder, so a relative path from the working folder reaches it.
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| repo_root().join("target"));
+        std::fs::create_dir_all(&target).unwrap();
+        let base = tempfile::tempdir_in(&target).unwrap();
         let cwd = std::env::current_dir().unwrap();
         opts.out = relative_from(&cwd, base.path());
         assert!(opts.out.is_relative(), "{}", opts.out.display());

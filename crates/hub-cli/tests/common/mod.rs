@@ -261,7 +261,12 @@ pub enum Reply {
 /// dist-tags URL to put in HUB_TEST_NPM_URL.
 pub fn fake_registry(reply: Reply) -> String {
     use std::io::{Read, Write};
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = loop {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        if l.local_addr().unwrap().port() > DEFAULT_PORT {
+            break l;
+        }
+    };
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
         let mut held = Vec::new();

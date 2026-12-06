@@ -117,6 +117,8 @@ jobs:
       - name: A simulated login starts the runtime copy
         run: |
           set -euo pipefail
+          # The unit gets no environment from this job; without this the core would ask npm.
+          systemctl --user set-environment HUB_UPDATE_CHECK=off
           systemctl --user start alweice-hub-test-ci.service
           state=""
           for _ in $(seq 1 30); do

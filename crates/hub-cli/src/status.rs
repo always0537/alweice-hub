@@ -171,19 +171,22 @@ pub async fn status(
 /// Starts `_update-check` from the runtime copy when a check is due, without waiting for it.
 /// The attempt is recorded first, so `status` run again right away starts no second one. The
 /// copy's background executable keeps the npm package's own files free and shows no console.
+/// Failures go to the log only: they must not change what `status` prints.
 fn start_update_check(platform: &Platform, data_dir: &Path, copy: &Path) {
     let now = SystemTime::now();
     if !update::update_due_in(data_dir, now) {
         return;
     }
-    update::record_attempt(data_dir, now);
+    if let Err(e) = update::record_attempt(data_dir, now) {
+        log::write_in(data_dir, "cli", &format!("cannot write update.json: {e}"));
+    }
     let exe = copy.join(platform.paths.background_exe_name());
     if let Err(e) = platform
         .processes
         .spawn_detached(&exe, &[crate::UPDATE_CHECK_COMMAND.to_string()])
     {
-        log::append(
-            platform,
+        log::write_in(
+            data_dir,
             "cli",
             &format!("cannot start {} _update-check: {e}", exe.display()),
         );

@@ -22,6 +22,11 @@ pub fn append(platform: &Platform, scope: &str, line: &str) {
 /// `append` for a known data directory.
 pub fn append_in(data_dir: &Path, scope: &str, line: &str) {
     let _ = writeln!(std::io::stderr(), "{scope}: {line}");
+    write_in(data_dir, scope, line);
+}
+
+/// `append_in` without the echo to stderr, for commands whose output must not change.
+pub fn write_in(data_dir: &Path, scope: &str, line: &str) {
     let file = paths::log_file_in(data_dir);
     if let Some(dir) = file.parent() {
         let _ = fs::create_dir_all(dir);

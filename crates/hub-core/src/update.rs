@@ -78,15 +78,13 @@ pub fn write_update_file(data_dir: &Path, fields: &UpdateFile) -> io::Result<()>
     write_atomic(&update_file_path(data_dir), &bytes)
 }
 
-/// Writes `attemptedAt`; the log says why when that fails.
-pub fn record_attempt(data_dir: &Path, now: SystemTime) {
+/// Writes `attemptedAt`.
+pub fn record_attempt(data_dir: &Path, now: SystemTime) -> io::Result<()> {
     let fields = UpdateFile {
         attempted_at: Some(time::format_time(now)),
         ..Default::default()
     };
-    if let Err(e) = write_update_file(data_dir, &fields) {
-        log::append_in(data_dir, SCOPE, &format!("cannot write update.json: {e}"));
-    }
+    write_update_file(data_dir, &fields)
 }
 
 /// `x.y.z`, three non-negative integers; anything else (`v1.0.0`, `1.0.0-beta.1`) is `None`.
@@ -187,7 +185,9 @@ pub async fn check_npm_at(
     url: Option<&str>,
     timeout: Duration,
 ) {
-    record_attempt(data_dir, SystemTime::now());
+    if let Err(e) = record_attempt(data_dir, SystemTime::now()) {
+        log::append_in(data_dir, SCOPE, &format!("cannot write update.json: {e}"));
+    }
     log::append_in(data_dir, SCOPE, "started");
     let Some(url) = url else {
         log::append_in(data_dir, SCOPE, "npm: no test registry");
@@ -384,7 +384,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let now = SystemTime::now();
         assert!(update_due_in(dir.path(), now));
-        record_attempt(dir.path(), now);
+        record_attempt(dir.path(), now).unwrap();
         assert!(!update_due_in(dir.path(), now));
         fs::write(update_file_path(dir.path()), r#"{"attemptedAt":"garbage"}"#).unwrap();
         assert!(update_due_in(dir.path(), now));
@@ -398,7 +398,13 @@ mod tests {
     /// Serves `reply` to every connection on 127.0.0.1:<port> and returns the URL and a counter
     /// of the requests seen.
     fn fake_registry(reply: Reply) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        // Above 7800, the user's real hub.
+        let listener = loop {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            if l.local_addr().unwrap().port() > hub_platform::DEFAULT_PORT {
+                break l;
+            }
+        };
         let port = listener.local_addr().unwrap().port();
         let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = seen.clone();
@@ -521,7 +527,7 @@ mod tests {
         let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
         let clock = Arc::new(FakeClock(std::sync::Mutex::new(start)));
         // A check made just before start: the first scheduled check runs anyway.
-        record_attempt(dir.path(), start);
+        record_attempt(dir.path(), start).unwrap();
         let checks = Arc::new(AtomicUsize::new(0));
 
         let task = {
@@ -532,7 +538,7 @@ mod tests {
                 let c = clock.clone();
                 run_schedule(&*clock, &data_dir.clone(), move || {
                     checks.fetch_add(1, Ordering::SeqCst);
-                    record_attempt(&data_dir, c.now());
+                    record_attempt(&data_dir, c.now()).unwrap();
                     std::future::ready(())
                 })
                 .await
