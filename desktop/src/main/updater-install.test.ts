@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -127,7 +127,7 @@ describe('an update on Windows', () => {
     expect(s.core.data.pending).toEqual({ version: '0.3.0', download: dir, startedAt: s.clock.now().toISOString() });
     // pending is written first, right before the installer starts
     expect(s.order.slice(-2)).toEqual(['write pending', 'spawn']);
-    expect(existsSync(join(s.core.logDir, 'update.log'))).toBe(true);
+    expect(readFileSync(join(s.core.logDir, 'update.log'), 'utf8')).toContain(`starting ${run!.command} /SILENT`);
     expect(s.updater.state()).toEqual({ phase: 'downloading', version: '0.3.0' });
   });
 

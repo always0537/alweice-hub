@@ -1,5 +1,5 @@
 import { execFile, type ChildProcess } from 'node:child_process';
-import { closeSync, mkdirSync, openSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, writeSync } from 'node:fs';
 import { copyFile, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Manifest, PlatformKey, UpdateFile } from '../core-api.ts';
@@ -306,7 +306,10 @@ export function createUpdater(d: UpdaterDeps): Updater {
       // Right before the installer starts, never after: the app it starts next reads this to tell how it went
       core.writeUpdateFile({ pending: { version: m.version, download: j.dir, startedAt: d.now().toISOString() } });
       j.pending = true;
-      log(`starting ${cmd.command} ${cmd.args.join(' ')}`);
+      const line = `starting ${cmd.command} ${cmd.args.join(' ')}`;
+      log(line);
+      // Setup prints nothing; the line says when and what ran
+      writeSync(fd, `${d.now().toISOString()} ${line}\n`);
       child = launchInstaller(cmd, { spawn: d.install.spawn, env: d.install.env, logFd: fd });
     } finally {
       closeSync(fd);

@@ -1,0 +1,98 @@
+name: update-e2e
+
+# Installs a 0.0.1 test build and lets it update itself to 0.0.2 from a release server on this runner.
+# The test builds carry a key made here, http://127.0.0.1:7899/ and autoInstall; real builds have none of them.
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'desktop/src/main/update*'
+      - 'desktop/src/main/updater*'
+      - 'desktop/packaging/**'
+      - 'desktop/scripts/update-config.ts'
+      - 'desktop/test/e2e/**'
+      - 'core/src/update-*'
+      - '.github/workflows/update-e2e.yml'
+  pull_request:
+    paths:
+      - 'desktop/src/main/update*'
+      - 'desktop/src/main/updater*'
+      - 'desktop/packaging/**'
+      - 'desktop/scripts/update-config.ts'
+      - 'desktop/test/e2e/**'
+      - 'core/src/update-*'
+      - '.github/workflows/update-e2e.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, arch: x64, file: win-x64.exe }
+          - { os: ubuntu-latest, arch: x64, file: linux-x64.tar.gz }
+          - { os: macos-latest, arch: arm64, file: mac-arm64.dmg }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      HUB_SERVICE_NAME: alweice-hub-test-e2e
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Prepare
+        run: |
+          echo "HUB_DATA_DIR=$RUNNER_TEMP/hub" >> "$GITHUB_ENV"
+          echo "E2E=$RUNNER_TEMP/update-e2e" >> "$GITHUB_ENV"
+      - run: npm ci
+      - name: Make a test signing key
+        run: node desktop/test/e2e/update-e2e.ts keys
+      - name: Build 0.0.1 and 0.0.2 as test builds
+        env:
+          ALWEICE_UPDATE_BASE_URL: http://127.0.0.1:7899/
+          ALWEICE_UPDATE_TEST_AUTO_INSTALL: '1'
+          # electron-builder skips the ad-hoc macOS signing on pull requests
+          CSC_FOR_PULL_REQUEST: 'true'
+        run: |
+          export ALWEICE_UPDATE_PUBLIC_KEY_FILE="$E2E/pub.pem"
+          for v in 0.0.1 0.0.2; do
+            # Only on this runner; the app and its core read their versions from these files
+            (cd core && npm pkg set version=$v)
+            (cd desktop && npm pkg set version=$v)
+            rm -rf desktop/release
+            npm run build
+            node -e '
+              const c = require("./desktop/dist/main/update-config.json");
+              const key = require("fs").readFileSync(process.env.ALWEICE_UPDATE_PUBLIC_KEY_FILE, "utf8").replace(/\r\n/g, "\n");
+              if (c.baseUrl !== "http://127.0.0.1:7899/" || c.autoInstall !== true || c.publicKey !== key) throw new Error("not a test build: " + JSON.stringify(c));
+            '
+            npm run dist -w desktop -- --arch ${{ matrix.arch }}
+            mkdir -p "$E2E/$v"
+            cp "desktop/release/alweice-hub-$v-${{ matrix.file }}" "$E2E/$v/"
+          done
+          git checkout -- core/package.json desktop/package.json
+      - name: Sign a manifest for 0.0.2 with the test key
+        run: |
+          node desktop/test/e2e/update-e2e.ts release
+          UPDATE_SIGNING_KEY="$(cat "$E2E/key.pem")" node scripts/release-check.ts manifest 0.0.2 "$E2E/release"
+      - name: Update rounds
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update && sudo apt-get install -y xvfb
+            # The app, install.sh and the checks share one X session
+            xvfb-run -a node desktop/test/e2e/update-e2e.ts run
+          else
+            node desktop/test/e2e/update-e2e.ts run
+          fi
