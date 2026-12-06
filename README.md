@@ -40,8 +40,12 @@ The desktop app also provides the `alweice-hub` command with the same subcommand
 
 If another program already uses port 7800, the core moves to a free port; the window and `alweice-hub status` show the one it uses, and it tries 7800 again the next time it starts.
 
-- **Upgrade on Windows and Linux:** run the new installer. A running app quits while it updates and comes back as it was, with or without its window; an app that was not running stays that way.
-- **Upgrade on macOS:** **Quit** Alweice Hub first, then drag the new version into Applications over the old one.
+- **Upgrade:** when a newer version is out, the app shows a notification once and adds `Update to v<version>` under **Open Alweice Hub** in the tray icon's menu; the window shows it too, with an **Update** button. Choose it and the app downloads the new version, checks its signature, installs it and comes back as it was, with or without its window. If anything goes wrong, a notification says "Update failed" and the window points to the log folder; the old version keeps running and you can choose **Update** again. The app checks every 6 hours while it runs, and on waking from sleep once 6 hours have passed. Set `HUB_UPDATE_CHECK=off` to turn the check off; the app reads it from its own environment.
+- On macOS the app replaces `Alweice Hub.app` itself. If macOS does not let it (for example **App Management** under **Privacy & Security**), the old version comes back and the downloaded disk image opens: drag the new version into Applications as below.
+- On Windows, Smart App Control may block the update; run the new installer yourself then.
+- Version 0.1.0 and older can't update themselves: install the new version once by hand.
+- **Upgrade by hand on Windows and Linux:** run the new installer. A running app quits while it updates and comes back as it was, with or without its window; an app that was not running stays that way.
+- **Upgrade by hand on macOS:** **Quit** Alweice Hub first, then drag the new version into Applications over the old one.
 - **Upgrading from 0.1.0:** remove 0.1.0 first (on macOS and Linux with its `alweice-hub uninstall`, then as below), then install the new version.
 - **Remove on Windows:** use **Settings → Apps**.
 - **Remove on Linux:** run `~/.local/share/alweice-hub/desktop/uninstall.sh`.
