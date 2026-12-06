@@ -371,6 +371,8 @@ async function round(r: Round): Promise<'passed' | 'skipped'> {
 
   const s = await running(NEW);
   check(s.runningVersion === NEW && s.desktop.running, `running ${NEW}`);
+  // While the new version runs: it removes a download Setup still holds a minute later
+  await noLeftovers();
   check(hub(['stop']).code === 0, 'stopped the new version');
   const windowOpen = desktopFile()?.windowOpen;
   check(windowOpen === (r.start === 'normal'), `windowOpen is ${windowOpen} after the update, as before it`);
@@ -379,7 +381,6 @@ async function round(r: Round): Promise<'passed' | 'skipped'> {
     check(after === runBefore, `the Run value is unchanged: ${after}`);
   }
   if (mac) check(!existsSync(join(macApps, '.Alweice Hub.app.old')) && !existsSync(join(macApps, '.Alweice Hub.app.new')), 'no second copy of the app');
-  await noLeftovers();
   const log = join(DATA!, 'logs', 'update.log');
   check(existsSync(log) && readFileSync(log, 'utf8').trim() !== '', `${log} has content`);
   if (win) check(existsSync(join(DATA!, 'logs', 'update-setup.log')), 'update-setup.log is there');
