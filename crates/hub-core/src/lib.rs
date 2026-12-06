@@ -19,11 +19,3 @@ mod tests {
         assert_eq!(API, 1);
     }
 }
-
-#[cfg(test)]
-mod probe {
-    #[test]
-    fn ci_probe_fails() {
-        assert_eq!(1, 2, "CI probe: this test must fail");
-    }
-}

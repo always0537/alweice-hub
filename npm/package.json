@@ -1,6 +1,6 @@
 {
   "name": "@alweice0537/alweice-hub",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Alweice Hub: a local hub that listens on 127.0.0.1 only",
   "bin": { "alweice-hub": "bin/alweice-hub.js" },
   "files": ["bin", "native"],
