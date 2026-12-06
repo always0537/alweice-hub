@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DESKTOP_APP_USAGE } from './desktop-commands.ts';
-import { main, parseArgs, USAGE } from './commands.ts';
+import { main, parseArgs, runServer, USAGE } from './commands.ts';
 import { removeDesktopFile, writeDesktopFile } from './desktop-file.ts';
 import { VERSION } from './version.ts';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 const desktop = { platform: process.platform, execPath: process.execPath, electron: true };
 
@@ -128,5 +131,35 @@ describe('main in the desktop copy', () => {
     } finally {
       removeDesktopFile();
     }
+  });
+});
+
+describe('runServer', () => {
+  const served = async () => ({ ok: true as const, close: async () => {} });
+
+  it('starts the npm update check only when asked and not turned off', async () => {
+    capture();
+    vi.stubEnv('HUB_UPDATE_CHECK', '');
+    const startUpdateCheck = vi.fn();
+    expect(await runServer(7801, { updateCheck: true }, { serve: served, startUpdateCheck })).toBe(-1);
+    expect(startUpdateCheck).toHaveBeenCalledTimes(1);
+
+    startUpdateCheck.mockClear();
+    expect(await runServer(7801, {}, { serve: served, startUpdateCheck })).toBe(-1);
+    expect(await runServer(7801, undefined, { serve: served, startUpdateCheck })).toBe(-1);
+    expect(startUpdateCheck).not.toHaveBeenCalled();
+
+    vi.stubEnv('HUB_UPDATE_CHECK', 'off');
+    expect(await runServer(7801, { updateCheck: true }, { serve: served, startUpdateCheck })).toBe(-1);
+    expect(startUpdateCheck).not.toHaveBeenCalled();
+  });
+
+  it('does not start the check when the port is taken', async () => {
+    capture();
+    vi.stubEnv('HUB_UPDATE_CHECK', '');
+    const startUpdateCheck = vi.fn();
+    const error = Object.assign(new Error('in use'), { code: 'EADDRINUSE' });
+    expect(await runServer(7801, { updateCheck: true }, { serve: async () => ({ ok: false, error }), startUpdateCheck })).toBe(1);
+    expect(startUpdateCheck).not.toHaveBeenCalled();
   });
 });

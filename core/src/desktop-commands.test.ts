@@ -8,6 +8,10 @@ import { desktopMain, type DesktopRuntime } from './desktop-commands.ts';
 import { probe } from './probe.ts';
 import { alive, kill } from './proc.ts';
 
+// Only `run` reaches runServer, which would otherwise serve inside the test worker
+const runServer = vi.hoisted(() => vi.fn(async (_port: number, _opts?: { updateCheck?: boolean }) => 0));
+vi.mock('./commands.ts', async (importOriginal) => ({ ...(await importOriginal<typeof import('./commands.ts')>()), runServer }));
+
 const FAKE_APP = fileURLToPath(new URL('../test/fake-desktop-app.mjs', import.meta.url));
 const procs = new Procs();
 const dirs: string[] = [];
@@ -197,4 +201,13 @@ describe('the desktop copy of alweice-hub', () => {
     expect(alive(app)).toBe(true);
     expect((await probe(port)).state).not.toBe('stopped');
   }, 30000);
+});
+
+describe('run in the desktop copy', () => {
+  it('serves without the npm update check', async () => {
+    const u = await user();
+    expect((await u.run(['run', '--port', '7801'])).code).toBe(0);
+    expect(runServer).toHaveBeenCalledTimes(1);
+    expect(runServer.mock.calls[0]).toEqual([7801]);
+  });
 });

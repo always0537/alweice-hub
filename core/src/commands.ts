@@ -4,8 +4,10 @@ import { ensure } from './ensure.ts';
 import { selfLaunch, thisRuntime, type Runtime } from './launch.ts';
 import { REFUSAL, route } from './route.ts';
 import { serviceManager } from './service/index.ts';
+import type { ServeResult } from './serve.ts';
 import { formatStatus, getStatus, url } from './status.ts';
 import { stopCore } from './stop.ts';
+import { checkNpm, scheduleNpmCheck, updateCheckEnabled } from './update-check.ts';
 import { VERSION } from './version.ts';
 
 export const USAGE = `Alweice Hub ${VERSION}
@@ -49,8 +51,15 @@ export function parseArgs(argv: string[]): Args {
   return args;
 }
 
-export async function runServer(port: number): Promise<number> {
-  const { serve } = await import('./serve.ts');
+export type RunServerDeps = { startUpdateCheck?: () => void; serve?: (port: number) => Promise<ServeResult> };
+
+const startNpmCheck = (): void => {
+  scheduleNpmCheck({ check: () => checkNpm() });
+};
+
+/** updateCheck is only for the npm package's core */
+export async function runServer(port: number, { updateCheck = false }: { updateCheck?: boolean } = {}, deps: RunServerDeps = {}): Promise<number> {
+  const serve = deps.serve ?? (await import('./serve.ts')).serve;
   const r = await serve(port);
   if (!r.ok) {
     console.error(r.error.code === 'EADDRINUSE' ? `Port ${port} is used by another program.` : r.error.message);
@@ -58,6 +67,7 @@ export async function runServer(port: number): Promise<number> {
     return 1;
   }
   console.log(`Alweice Hub ${VERSION} (pid ${process.pid}): ${url(port)}`);
+  if (updateCheck && updateCheckEnabled(process.env)) (deps.startUpdateCheck ?? startNpmCheck)();
   return -1;
 }
 
@@ -128,7 +138,7 @@ export async function main(argv: string[], rt: Runtime = thisRuntime()): Promise
       console.log(VERSION);
       return 0;
     case 'run':
-      return runServer(port);
+      return runServer(port, { updateCheck: true });
     case 'status': {
       const s = await getStatus(port);
       console.log(args.json ? JSON.stringify(s) : formatStatus(s));
