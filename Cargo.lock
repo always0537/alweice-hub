@@ -1315,7 +1315,9 @@ version = "0.2.0"
 dependencies = [
  "hub-core",
  "hub-platform",
+ "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

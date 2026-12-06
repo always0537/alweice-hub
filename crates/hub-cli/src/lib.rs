@@ -1,52 +1,111 @@
 use std::sync::Arc;
 
-use hub_core::version;
+use hub_core::{paths, version};
 use hub_platform::Platform;
 
-fn usage() -> String {
-    format!(
-        "Alweice Hub {}\n\nUsage: alweice-hub <command>\n\n  version           Print the version\n",
-        version()
-    )
+mod args;
+mod desktop;
+mod out;
+
+pub use args::{Args, Command, parse_args, usage};
+
+use out::{err, err_raw, out, out_raw};
+
+fn not_implemented(name: &str) -> i32 {
+    err(&format!("{name}: not implemented yet"));
+    0
 }
 
-/// The shared entry point of `alweice-hub` and `alweice-hubw`; returns the exit code.
-pub fn main_with(args: &[String], _platform: Arc<Platform>) -> i32 {
-    match args.first().map(String::as_str) {
-        Some("version") => {
-            println!("{}", version());
+async fn cli(argv: &[String], platform: Arc<Platform>) -> i32 {
+    let data_dir = match paths::data_dir(&platform) {
+        Ok(dir) => dir,
+        Err(e) => {
+            err(&format!("Cannot find the data folder: {e}"));
+            return 1;
+        }
+    };
+    let is_run = argv.first().is_some_and(|a| a == "run");
+    if let Some(code) = desktop::refuse_if_desktop(&platform, &data_dir, is_run) {
+        return code;
+    }
+    let args = match parse_args(argv) {
+        Ok(args) => args,
+        Err(message) => {
+            err_raw(&format!("{message}\n\n{}", usage()));
+            return 1;
+        }
+    };
+    match args.command {
+        Command::Help => {
+            out_raw(&usage());
             0
         }
-        None | Some("--help") => {
-            print!("{}", usage());
+        Command::Version => {
+            out(version());
             0
         }
-        Some(other) => {
-            eprintln!("Unknown command {other}\n");
-            eprint!("{}", usage());
-            1
-        }
+        Command::Status => not_implemented("status"),
+        Command::Start => not_implemented("start"),
+        Command::Stop => not_implemented("stop"),
+        Command::Restart => not_implemented("restart"),
+        Command::Autostart(_) => not_implemented("autostart"),
+        Command::Run => not_implemented("run"),
+    }
+}
+
+/// The shared entry point of `alweice-hub` and `alweice-hubw`; returns the exit code. Runs on
+/// the runtime `main` entered, or on a new one.
+pub fn main_with(args: &[String], platform: Arc<Platform>) -> i32 {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => handle.block_on(cli(args, platform)),
+        Err(_) => match tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt.block_on(cli(args, platform)),
+            Err(e) => {
+                err(&format!("Cannot start: {e}"));
+                1
+            }
+        },
     }
 }
 
 pub fn main() -> ! {
-    let platform = Arc::new(Platform::native());
     let args: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    std::process::exit(main_with(&args, platform))
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            err(&format!("Cannot start: {e}"));
+            std::process::exit(1);
+        }
+    };
+    let code = {
+        let _entered = rt.enter();
+        main_with(&args, Arc::new(Platform::native()))
+    };
+    // A request handler stuck in a test hook would make dropping the runtime wait forever.
+    rt.shutdown_background();
+    std::process::exit(code)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use hub_platform::FakeState;
-    use std::path::PathBuf;
 
     fn run(args: &[&str]) -> i32 {
+        let dir = tempfile::tempdir().unwrap();
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        let platform = Arc::new(Platform::fake(FakeState::new(PathBuf::from("home"))));
+        let platform = Arc::new(Platform::fake(
+            FakeState::new(dir.path().join("home")).with_data_dir(dir.path().to_path_buf()),
+        ));
         main_with(&args, platform)
     }
 
@@ -58,6 +117,7 @@ mod tests {
     #[test]
     fn help_returns_zero() {
         assert_eq!(run(&["--help"]), 0);
+        assert_eq!(run(&[]), 0);
     }
 
     #[test]

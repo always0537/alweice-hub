@@ -16,9 +16,11 @@ path = "src/bin/alweice-hubw.rs"
 [dependencies]
 hub-core.workspace = true
 hub-platform.workspace = true
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
 
 [dev-dependencies]
 hub-platform = { workspace = true, features = ["fake"] }
+serde_json = "1.0.154"
 tempfile = "3.27.0"
 
 [features]
