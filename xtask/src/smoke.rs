@@ -1,6 +1,8 @@
 //! `installer-smoke`: installs, updates and uninstalls the real Windows installer, checking the
 //! login item, the user's PATH, `desktop.json` and the running app after each step. It changes
 //! the machine it runs on, so it only runs on CI or with `--allow-install` on a test machine.
+// Only the Windows runner calls the checks below; their tests run everywhere.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 pub const REFUSAL: &str = "installer-smoke installs software; it only runs on CI (or with --allow-install on a test machine).";
 
