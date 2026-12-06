@@ -32,6 +32,13 @@ jobs:
           cache: npm
           cache-dependency-path: desktop/ui/package-lock.json
       - run: cargo xtask ci
+      - name: Timings
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test -p hub-platform --test spawn_detached_pipe -- --nocapture
+          cargo test -p hub-core probe_refused -- --nocapture
+          cargo test -p hub-cli --features test-hooks stop_hung -- --nocapture
 
   check-windows:
     runs-on: windows-latest
@@ -48,7 +55,100 @@ jobs:
           cache: npm
           cache-dependency-path: desktop/ui/package-lock.json
       - run: cargo xtask ci
+      - name: Timings
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test -p hub-platform --test spawn_detached_pipe -- --nocapture
+          cargo test -p hub-core probe_refused -- --nocapture
+          cargo test -p hub-cli --features test-hooks stop_hung -- --nocapture
       - name: tauri build --no-bundle
         shell: bash
         working-directory: desktop/src-tauri
         run: ../ui/node_modules/.bin/tauri build --no-bundle
+
+  # The real systemd login item, started the way a login would start it. Login items carry no
+  # environment, so this uses the runner's own ~/.alweice-hub (thrown away with the runner).
+  autostart-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HUB_SERVICE_NAME: alweice-hub-test-ci
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p hub-cli
+      - name: Start the user's systemd instance
+        run: |
+          set -euo pipefail
+          sudo loginctl enable-linger "$USER"
+          bus="/run/user/$(id -u)/bus"
+          for _ in $(seq 1 30); do
+            [ -S "$bus" ] && break
+            sleep 1
+          done
+          [ -S "$bus" ]
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+      - name: autostart on registers without starting
+        run: |
+          set -euo pipefail
+          out=$(target/debug/alweice-hub autostart on --port 7811)
+          echo "$out"
+          [ "$out" = "Starts at login (systemd)." ]
+          json=$(target/debug/alweice-hub status --port 7811 --json)
+          echo "$json"
+          [ "$(jq -r .autostart <<<"$json")" = "true" ]
+          [ "$(jq -r .state <<<"$json")" = "stopped" ]
+      - name: A simulated login starts the runtime copy
+        run: |
+          set -euo pipefail
+          systemctl --user start alweice-hub-test-ci.service
+          state=""
+          for _ in $(seq 1 30); do
+            json=$(target/debug/alweice-hub status --port 7811 --json)
+            state=$(jq -r .state <<<"$json")
+            [ "$state" = "running" ] && break
+            sleep 1
+          done
+          echo "$json"
+          [ "$state" = "running" ]
+          version=$(target/debug/alweice-hub version)
+          [ "$(jq -r .runningExecPath <<<"$json")" = "$HOME/.alweice-hub/runtime/$version/alweice-hub" ]
+          target/debug/alweice-hub status --port 7811 | tee status.txt
+          grep -F "At login:  yes (systemd)" status.txt
+      - name: SIGTERM stops it and nothing restarts it
+        run: |
+          set -euo pipefail
+          systemctl --user stop alweice-hub-test-ci.service
+          state=""
+          for _ in $(seq 1 10); do
+            state=$(target/debug/alweice-hub status --port 7811 --json | jq -r .state)
+            [ "$state" = "stopped" ] && break
+            sleep 1
+          done
+          [ "$state" = "stopped" ]
+          [ ! -e "$HOME/.alweice-hub/core.json" ]
+          sleep 5
+          state=$(target/debug/alweice-hub status --port 7811 --json | jq -r .state)
+          echo "state after 5 s: $state"
+          [ "$state" = "stopped" ]
+      - name: autostart off removes the unit
+        run: |
+          set -euo pipefail
+          out=$(target/debug/alweice-hub autostart off --port 7811)
+          echo "$out"
+          [ "$out" = "No longer starts at login." ]
+          [ "$(target/debug/alweice-hub status --port 7811 --json | jq -r .autostart)" = "false" ]
+          [ ! -e "$HOME/.config/systemd/user/alweice-hub-test-ci.service" ]
+      - name: Diagnostics
+        if: failure()
+        run: |
+          systemctl --user status alweice-hub-test-ci.service || true
+          journalctl --user -u alweice-hub-test-ci.service --no-pager || true
+          cat "$HOME/.alweice-hub/logs/hub.log" || true

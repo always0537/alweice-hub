@@ -16,7 +16,14 @@ path = "src/bin/alweice-hubw.rs"
 [dependencies]
 hub-core.workspace = true
 hub-platform.workspace = true
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
 
 [dev-dependencies]
 hub-platform = { workspace = true, features = ["fake"] }
 tempfile = "3.27.0"
+
+[features]
+# Passes the HUB_TEST_* switches through to hub-core; never enabled in release builds.
+test-hooks = ["hub-core/test-hooks"]

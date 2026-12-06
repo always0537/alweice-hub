@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use tokio::sync::Notify;
 
-use crate::common::{connect_std, find_in_dirs, port_from_argv, trimmed_dir};
+use crate::common::{find_in_dirs, port_from_argv, trimmed_dir};
 use crate::{
     Autostart, AutostartItem, AutostartState, Linger, Net, PathEnv, Paths, Platform, PlatformError,
     Processes, Result, Session, Signals,
@@ -269,8 +269,9 @@ impl Linger for Fake {
 }
 
 impl Net for Fake {
+    /// The real connect of this OS, so a refused port answers as fast as in production.
     fn connect_loopback(&self, port: u16, timeout: Duration) -> std::io::Result<TcpStream> {
-        connect_std(port, timeout)
+        crate::os::connect_loopback(port, timeout)
     }
 }
 
@@ -489,5 +490,25 @@ mod tests {
             .connect_loopback(port, Duration::from_secs(5))
             .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::ConnectionRefused);
+    }
+
+    #[test]
+    fn connect_loopback_refused_within_200_ms() {
+        let (_, p) = fake();
+        let port = {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let started = std::time::Instant::now();
+        let err = p
+            .net
+            .connect_loopback(port, Duration::from_secs(5))
+            .unwrap_err();
+        let elapsed = started.elapsed();
+        assert_eq!(err.kind(), ErrorKind::ConnectionRefused);
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "refused after {elapsed:?}"
+        );
     }
 }
