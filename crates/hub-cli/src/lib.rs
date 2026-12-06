@@ -1,18 +1,21 @@
 use std::sync::Arc;
+use std::time::Duration;
 
-use hub_core::{paths, version};
+use hub_core::{log, paths, version};
 use hub_platform::Platform;
 
 mod args;
 mod autostart;
 mod common;
 mod desktop;
+#[cfg(feature = "test-hooks")]
+mod hooks;
 mod out;
 mod run;
 mod start;
 mod status;
 
-pub use args::{Args, Command, parse_args, usage};
+pub use args::{Args, Command, UPDATE_CHECK_COMMAND, parse_args, usage};
 
 use out::{err, err_raw, out, out_raw};
 
@@ -60,7 +63,16 @@ async fn cli(argv: &[String], platform: Arc<Platform>) -> i32 {
             out(version());
             0
         }
-        Command::Status => status::status(&platform, &data_dir, args.port, args.json).await,
+        Command::Status => {
+            status::status(
+                &platform,
+                &data_dir,
+                args.port,
+                args.json,
+                common::update_check_enabled(),
+            )
+            .await
+        }
         Command::Start => start::start(&platform, &data_dir, args.port).await,
         Command::Stop => stop(&platform, args.port).await,
         Command::Restart => {
@@ -87,6 +99,7 @@ async fn cli(argv: &[String], platform: Arc<Platform>) -> i32 {
                 }
             }
         }
+        Command::UpdateCheck => update_check(&data_dir).await,
         Command::Run => {
             run::run(
                 platform,
@@ -98,6 +111,24 @@ async fn cli(argv: &[String], platform: Arc<Platform>) -> i32 {
         }
     }
 }
+
+/// `_update-check`: one check, then exit. `main` ends the process after
+/// `UPDATE_CHECK_LIMIT` whatever happens here.
+async fn update_check(data_dir: &std::path::Path) -> i32 {
+    #[cfg(feature = "test-hooks")]
+    hooks::write_pid_file();
+    if !common::update_check_enabled() {
+        return 0;
+    }
+    match hub_core::update::http_client() {
+        Some(http) => hub_core::update::check_npm(data_dir, &http).await,
+        None => log::append_in(data_dir, "update check", "cannot set up HTTPS"),
+    }
+    0
+}
+
+/// The longest `_update-check` may run.
+pub const UPDATE_CHECK_LIMIT: Duration = Duration::from_secs(20);
 
 /// The shared entry point of `alweice-hub` and `alweice-hubw`; returns the exit code. Runs on
 /// the runtime `main` entered, or on a new one.
@@ -122,6 +153,13 @@ pub fn main() -> ! {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
+    if args.first().is_some_and(|a| a == UPDATE_CHECK_COMMAND) {
+        // A background process nobody waits for must end even if something hangs.
+        std::thread::spawn(|| {
+            std::thread::sleep(UPDATE_CHECK_LIMIT);
+            std::process::exit(0);
+        });
+    }
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

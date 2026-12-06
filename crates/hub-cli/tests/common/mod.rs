@@ -297,7 +297,7 @@ pub fn update_json(data_dir: &Path) -> serde_json::Value {
 }
 
 /// Polls `f` every 200 ms until it holds or `limit` passes.
-pub fn wait_until(limit: Duration, f: impl Fn() -> bool) -> bool {
+pub fn wait_until(limit: Duration, mut f: impl FnMut() -> bool) -> bool {
     let started = Instant::now();
     loop {
         if f() {

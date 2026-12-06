@@ -1,9 +1,10 @@
 //! `status [--json]`.
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use hub_core::runtime::{self, is_under};
-use hub_core::{API, PROBE_TIMEOUT, Probe, log, probe, version};
+use hub_core::{API, PROBE_TIMEOUT, Probe, log, probe, update, version};
 use hub_platform::{AutostartState, LINGER_HINT, Platform};
 use serde::Serialize;
 
@@ -20,6 +21,8 @@ pub struct StatusView {
     pub linger: Option<bool>,
     pub data_dir: PathBuf,
     pub log: PathBuf,
+    /// `latest` from `update.json` when it is newer than this build.
+    pub update: Option<String>,
 }
 
 const INDENT: &str = "           ";
@@ -54,6 +57,11 @@ pub fn format_status(s: &StatusView) -> String {
             "Running:   no, port {} is used by another program",
             s.port
         )),
+    }
+    if let Some(latest) = &s.update {
+        lines.push(format!(
+            "Update:    {latest} is available. Run npm i -g @alweice0537/alweice-hub@latest, then alweice-hub restart"
+        ));
     }
     lines.push(match &s.autostart {
         AutostartState::Registered { .. } => format!("At login:  yes ({})", s.mechanism),
@@ -127,24 +135,59 @@ pub fn format_json(s: &StatusView) -> String {
     serde_json::to_string(&json).unwrap_or_default()
 }
 
-pub async fn status(platform: &Platform, data_dir: &Path, port: u16, json: bool) -> i32 {
-    if let Err(e) = runtime::ensure_runtime_copy(platform, data_dir) {
-        log::append(
-            platform,
-            "cli",
-            &format!(
-                "could not prepare {}: {e}",
-                runtime::version_dir(data_dir).display()
-            ),
-        );
-    }
+pub async fn status(
+    platform: &Platform,
+    data_dir: &Path,
+    port: u16,
+    json: bool,
+    update_check: bool,
+) -> i32 {
+    let copy = match runtime::ensure_runtime_copy(platform, data_dir) {
+        Ok(dir) => Some(dir),
+        Err(e) => {
+            log::append(
+                platform,
+                "cli",
+                &format!(
+                    "could not prepare {}: {e}",
+                    runtime::version_dir(data_dir).display()
+                ),
+            );
+            None
+        }
+    };
     let view = gather(platform, data_dir, port).await;
     out(&if json {
         format_json(&view)
     } else {
         format_status(&view)
     });
+    if update_check && let Some(copy) = copy {
+        start_update_check(platform, data_dir, &copy);
+    }
     0
+}
+
+/// Starts `_update-check` from the runtime copy when a check is due, without waiting for it.
+/// The attempt is recorded first, so `status` run again right away starts no second one. The
+/// copy's background executable keeps the npm package's own files free and shows no console.
+fn start_update_check(platform: &Platform, data_dir: &Path, copy: &Path) {
+    let now = SystemTime::now();
+    if !update::update_due_in(data_dir, now) {
+        return;
+    }
+    update::record_attempt(data_dir, now);
+    let exe = copy.join(platform.paths.background_exe_name());
+    if let Err(e) = platform
+        .processes
+        .spawn_detached(&exe, &["_update-check".to_string()])
+    {
+        log::append(
+            platform,
+            "cli",
+            &format!("cannot start {} _update-check: {e}", exe.display()),
+        );
+    }
 }
 
 /// Probes the port and reads the login item.
@@ -156,6 +199,9 @@ pub async fn gather(platform: &Platform, data_dir: &Path, port: u16) -> StatusVi
         AutostartState::Registered { .. } => platform.linger.lingering(),
         _ => None,
     };
+    let update = update::read_update_file(data_dir)
+        .latest
+        .filter(|latest| update::is_newer(latest, version()));
     StatusView {
         version: version().to_string(),
         port,
@@ -165,6 +211,7 @@ pub async fn gather(platform: &Platform, data_dir: &Path, port: u16) -> StatusVi
         linger,
         data_dir: data_dir.to_path_buf(),
         log: log_path(platform, data_dir),
+        update,
     }
 }
 
@@ -187,6 +234,7 @@ mod tests {
             linger: None,
             data_dir: data(),
             log: data().join("logs").join("hub.log"),
+            update: None,
         }
     }
 
@@ -247,6 +295,35 @@ mod tests {
                 tail(&v)
             )
         );
+    }
+
+    #[test]
+    fn update_line_after_running_before_at_login() {
+        let mut v = view(running(
+            "0.1.9",
+            data().join("runtime").join("0.1.9").join("alweice-hub"),
+        ));
+        v.update = Some("0.3.0".to_string());
+        assert_eq!(
+            format_status(&v),
+            format!(
+                "Alweice Hub 0.2.0
+Running:   yes, pid 4242, http://127.0.0.1:7800
+           Running 0.1.9; run alweice-hub restart to use 0.2.0
+Update:    0.3.0 is available. Run npm i -g @alweice0537/alweice-hub@latest, then alweice-hub restart
+At login:  no
+{}",
+                tail(&v)
+            )
+        );
+        let mut v = view(Probe::Stopped);
+        v.update = Some("0.3.0".to_string());
+        assert!(format_status(&v).contains(
+            "
+Running:   no
+Update:    0.3.0 is available."
+        ));
+        assert!(!format_json(&v).contains("0.3.0"));
     }
 
     #[test]
