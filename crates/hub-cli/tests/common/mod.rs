@@ -230,3 +230,45 @@ pub fn write_desktop_json(data_dir: &Path, app: &Path) {
     )
     .unwrap();
 }
+
+/// Sends the stop request a CLI would send; returns the HTTP status.
+pub fn post_stop(port: u16) -> Option<u16> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let platform = Platform::native();
+    rt.block_on(hub_core::http::request(
+        &platform,
+        port,
+        "POST",
+        "/api/hub/stop",
+        &[(hub_core::STOP_HEADER, "1")],
+        Duration::from_secs(3),
+    ))
+    .ok()
+    .map(|r| r.status)
+}
+
+/// Waits up to `limit` for the child to exit.
+pub fn wait_exit(child: &mut Child, limit: Duration) -> Option<std::process::ExitStatus> {
+    let started = Instant::now();
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Some(status);
+        }
+        if started.elapsed() > limit {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The first line the child prints on stdout.
+pub fn first_line(child: &mut Child) -> String {
+    use std::io::BufRead;
+    let stdout = child.stdout.take().unwrap();
+    let mut line = String::new();
+    let _ = std::io::BufReader::new(stdout).read_line(&mut line);
+    line.trim_end().to_string()
+}

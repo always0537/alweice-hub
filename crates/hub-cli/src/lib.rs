@@ -6,6 +6,7 @@ use hub_platform::Platform;
 mod args;
 mod desktop;
 mod out;
+mod run;
 
 pub use args::{Args, Command, parse_args, usage};
 
@@ -49,7 +50,7 @@ async fn cli(argv: &[String], platform: Arc<Platform>) -> i32 {
         Command::Stop => not_implemented("stop"),
         Command::Restart => not_implemented("restart"),
         Command::Autostart(_) => not_implemented("autostart"),
-        Command::Run => not_implemented("run"),
+        Command::Run => run::run(platform, data_dir, args.port).await,
     }
 }
 

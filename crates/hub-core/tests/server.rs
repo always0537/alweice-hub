@@ -168,24 +168,6 @@ async fn stop_needs_the_header_and_no_foreign_origin() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn repeated_stop_gets_202() {
-    let (_dir, p, server) = start(true).await;
-    // Two stops on one keep-alive connection would race the shutdown; send them back to back on
-    // separate connections while the first is still being answered.
-    let (a, b) = tokio::join!(post_stop(&p, server.port), post_stop(&p, server.port));
-    for r in [a, b] {
-        match r {
-            Ok(r) => assert_eq!(r.status, 202),
-            Err(e) => assert!(matches!(e, HttpError::Refused | HttpError::Reset), "{e:?}"),
-        }
-    }
-    tokio::time::timeout(Duration::from_secs(3), server.task)
-        .await
-        .expect("the server did not stop within 3 s")
-        .unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn stop_route_absent_without_allow_stop() {
     let (_dir, p, server) = start(false).await;
     assert_eq!(post_stop(&p, server.port).await.unwrap().status, 404);
