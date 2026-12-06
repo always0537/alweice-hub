@@ -325,7 +325,7 @@ function updateChanged(state: UpdaterState, event?: UpdateEvent) {
   tray?.setUpdate(state.phase === 'idle' ? undefined : { version: state.version, phase: state.phase });
   send(current);
   if (event?.notify === 'available') notices.show(availableNotice(event.version));
-  else if (event?.notify === 'failed') notices.show(failedNotice('log' in state && state.log ? state.log : dirname(core?.logFile() ?? '')));
+  else if (event?.notify === 'failed' && state.phase === 'failed') notices.show(failedNotice(state.log, state.reason));
 }
 
 function startUpdater(c: CoreApi, failed: { version: string; log: string } | null) {

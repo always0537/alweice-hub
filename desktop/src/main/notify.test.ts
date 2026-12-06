@@ -23,6 +23,7 @@ describe('notifier', () => {
   it('words the new-version and failure notifications', () => {
     expect(availableNotice('0.3.0')).toEqual({ title: 'Alweice Hub 0.3.0 is available', body: 'Choose "Update to v0.3.0" from the tray menu.' });
     expect(failedNotice('/data/logs')).toEqual({ title: 'Update failed', body: 'See /data/logs' });
+    expect(failedNotice('/data/logs', 'installerRunning')).toEqual({ title: 'Update failed', body: 'The last installer is still running; try again later. See /data/logs' });
   });
 
   it('opens the status window on a click and does nothing else', () => {

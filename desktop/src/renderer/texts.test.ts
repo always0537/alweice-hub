@@ -93,6 +93,14 @@ describe('texts', () => {
       expect(updateLine(state({ update: { version: '0.3.0', phase: 'downloading' } }))).toEqual({ text: 'Version 0.3.0 is available', button: 'Downloading…', disabled: true });
     });
 
+    it('says the last installer still runs when Update could not start another', () => {
+      expect(updateLine(state({ update: { version: '0.3.0', phase: 'failed', log: '/data/logs', reason: 'installerRunning' } }))).toEqual({
+        text: 'Update failed: the last installer is still running; try again later. See /data/logs',
+        button: 'Update',
+        disabled: false,
+      });
+    });
+
     it('says the update failed and where the log is, with Update to try again', () => {
       expect(updateLine(state({ update: { version: '0.3.0', phase: 'failed', log: '/data/logs' } }))).toEqual({ text: 'Update failed. See /data/logs', button: 'Update', disabled: false });
     });

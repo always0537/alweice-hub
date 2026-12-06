@@ -54,5 +54,5 @@ export function hubState(i: StateInput): HubState {
 export function withUpdate(s: HubState, u: { phase: 'idle' } | UpdateView): HubState {
   const { update: _, ...rest } = s;
   if (u.phase === 'idle') return rest;
-  return { ...rest, update: { version: u.version, phase: u.phase, ...(u.log ? { log: u.log } : {}) } };
+  return { ...rest, update: { version: u.version, phase: u.phase, ...(u.log ? { log: u.log } : {}), ...(u.reason ? { reason: u.reason } : {}) } };
 }

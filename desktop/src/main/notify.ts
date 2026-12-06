@@ -5,7 +5,10 @@ export const availableNotice = (version: string): Notice => ({
   body: `Choose "Update to v${version}" from the tray menu.`,
 });
 
-export const failedNotice = (log: string): Notice => ({ title: 'Update failed', body: `See ${log}` });
+export const failedNotice = (log: string, reason?: 'installerRunning'): Notice => ({
+  title: 'Update failed',
+  body: reason === 'installerRunning' ? `The last installer is still running; try again later. See ${log}` : `See ${log}`,
+});
 
 type Shown = { on(event: 'click' | 'close' | 'failed', f: (...args: unknown[]) => void): unknown; show(): void; close(): void };
 

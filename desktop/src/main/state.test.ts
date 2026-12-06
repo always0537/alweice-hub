@@ -83,6 +83,10 @@ describe('withUpdate', () => {
     expect(withUpdate(s, { phase: 'idle' })).toEqual(base);
   });
 
+  it('carries why Update could not start', () => {
+    expect(withUpdate(base, { phase: 'failed', version: '0.3.0', log: '/l', reason: 'installerRunning' }).update).toEqual({ version: '0.3.0', phase: 'failed', log: '/l', reason: 'installerRunning' });
+  });
+
   it('carries the log of a failed update', () => {
     expect(withUpdate(base, { phase: 'failed', version: '0.3.0', log: '/data/logs' }).update).toEqual({ version: '0.3.0', phase: 'failed', log: '/data/logs' });
   });

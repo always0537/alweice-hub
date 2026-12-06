@@ -14,6 +14,7 @@ export type HubState = {
   update?: UpdateView;
 };
 
-export type UpdateView = { version: string; phase: 'available' | 'downloading' | 'failed'; log?: string };
+/** reason installerRunning: Update was chosen while the last installer still runs */
+export type UpdateView = { version: string; phase: 'available' | 'downloading' | 'failed'; log?: string; reason?: 'installerRunning' };
 
 export const KINDS: readonly Kind[] = ['loading', 'running', 'stopped', 'foreign', 'startFailed', 'incompatible'];

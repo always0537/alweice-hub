@@ -18,8 +18,17 @@ export const DOWNLOAD_PREFIX = 'alweice-hub-update-';
 export const MANIFEST_MAX_BYTES = 64 * 1024;
 /** How long quitting waits for an unfinished download to stop before removing its folder */
 export const STOP_WAIT_MS = 10 * 1000;
+/** Reading the login item is a registry or file read that takes well under a second; longer means it hangs */
+export const PORT_TIMEOUT_MS = 10 * 1000;
+/** Unpacking the Linux tar.gz (about 100 MB) takes seconds; two minutes covers a slow disk */
+export const UNPACK_TIMEOUT_MS = 2 * 60 * 1000;
 
-export type UpdaterState = { phase: 'idle' } | { phase: 'available' | 'downloading' | 'failed'; version: string; log?: string };
+/** installerRunning: Update was chosen while an installer that outlived its 10 minutes still runs */
+export type FailReason = 'installerRunning';
+export type UpdaterState =
+  | { phase: 'idle' }
+  | { phase: 'available' | 'downloading'; version: string }
+  | { phase: 'failed'; version: string; log: string; reason?: FailReason };
 export type UpdateEvent = { notify: 'available' | 'failed'; version: string };
 
 type Timer = unknown;
@@ -220,11 +229,12 @@ export function createUpdater(d: UpdaterDeps): Updater {
     const newer = core.isNewer(version, d.appVersion);
     if (state.phase === 'downloading') return;
     if (!newer) {
-      if (state.phase === 'available') set({ phase: 'idle' });
+      if (state.phase === 'available' || state.phase === 'failed') set({ phase: 'idle' });
       return;
     }
-    // A failure stays on screen until Update is chosen or the app restarts
-    if (state.phase === 'failed') return;
+    // A failure stays on screen until Update is chosen or the app restarts; the one exception is a version newer
+    // than the one that failed, which replaces it like any newly found version
+    if (state.phase === 'failed' && !core.isNewer(version, state.version)) return;
     const notify = notYetNotified(version, core.readUpdateFile().notified);
     // A version restored from update.json may never have been notified, if the app quit right after finding it
     if (state.phase === 'available' && state.version === version && !notify) return;
@@ -315,12 +325,16 @@ export function createUpdater(d: UpdaterDeps): Updater {
     }
     let port: number | null;
     try {
-      port = await d.install.loginItemPort();
+      port = await withTimeout(d.timers, PORT_TIMEOUT_MS, () => d.install.loginItemPort(), 'reading the login item', j.abort.signal);
     } catch (e) {
       // Without it the installer would write the login item again without its --port
       throw new Error(`could not read the login item's port: ${message(e)}`);
     }
-    if (d.platform === 'linux') await (d.install.extract ?? untar)(file, j.dir, { env: d.install.env, signal: j.abort.signal });
+    if (d.platform === 'linux') {
+      const dir = j.dir;
+      const extract = d.install.extract ?? untar;
+      await withTimeout(d.timers, UNPACK_TIMEOUT_MS, (signal) => extract(file, dir, { env: d.install.env, signal }), `unpacking ${f.name}`, j.abort.signal);
+    }
     let swapScript: string | undefined;
     if (mac) {
       // A copy: swap.sh replaces the app it ships in
@@ -367,7 +381,9 @@ export function createUpdater(d: UpdaterDeps): Updater {
   function start(): void {
     if (stopped || job || !acceptsUpdate(state) || state.phase === 'idle') return;
     if (lateInstaller) {
+      // Two installers must never run at once; the person is told why nothing starts
       log('the last installer still runs; not starting another');
+      set({ phase: 'failed', version: state.version, log: core.logDir, reason: 'installerRunning' }, { notify: 'failed', version: state.version });
       return;
     }
     const version = state.version;
@@ -408,7 +424,7 @@ export function createUpdater(d: UpdaterDeps): Updater {
       const j = job;
       if (!j || j.pending) return;
       j.abort.abort();
-      // Unpacking or reading the login item does not stop on the signal; quitting does not wait for them long
+      // Creating the folder and copying swap.sh do not stop on the signal; quitting does not wait for them long
       let timer: Timer;
       await Promise.race([j.done, new Promise<void>((r) => (timer = d.timers.setTimeout(r, STOP_WAIT_MS)))]);
       d.timers.clearTimeout(timer!);

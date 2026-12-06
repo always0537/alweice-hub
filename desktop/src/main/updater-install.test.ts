@@ -6,7 +6,7 @@ import { installerName } from '../../../core/src/update-manifest.ts';
 import { BASE, fakeClock, FakeChild, fakeCore, MANIFEST_URL, manifestFor, PUB } from '../../test/updater-fixtures.ts';
 import type { UpdateFile } from '../core-api.ts';
 import type { SpawnLike } from './update-install.ts';
-import { createUpdater, INSTALLER_TIMEOUT_MS, type FetchLike, type UpdateEvent, type UpdaterState } from './updater.ts';
+import { createUpdater, INSTALLER_TIMEOUT_MS, PORT_TIMEOUT_MS, UNPACK_TIMEOUT_MS, type FetchLike, type UpdateEvent, type UpdaterState } from './updater.ts';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -37,7 +37,7 @@ function body(kind: Body): Response {
   );
 }
 
-function setup(o: { platform?: NodeJS.Platform; arch?: string; body?: Body; file?: UpdateFile; autoInstall?: boolean; manifest?: string; appPath?: string; portError?: boolean; showThrows?: boolean; extractHangs?: boolean } = {}) {
+function setup(o: { platform?: NodeJS.Platform; arch?: string; body?: Body; file?: UpdateFile; autoInstall?: boolean; manifest?: string; appPath?: string; portError?: boolean; portHangs?: boolean; showThrows?: boolean; extractHangs?: boolean } = {}) {
   const platform = o.platform ?? 'win32';
   const arch = o.arch ?? 'x64';
   const clock = fakeClock();
@@ -64,6 +64,7 @@ function setup(o: { platform?: NodeJS.Platform; arch?: string; body?: Body; file
     return child as never;
   };
   const extracted: string[] = [];
+  const signals: AbortSignal[] = [];
   const quits: number[] = [];
   const swapScript = join(tempDir('resources'), 'swap.sh');
   writeFileSync(swapScript, 'echo swap');
@@ -88,12 +89,15 @@ function setup(o: { platform?: NodeJS.Platform; arch?: string; body?: Body; file
       tmpDir: tmp,
       env: { PATH: '/bin', ELECTRON_RUN_AS_NODE: '1', ALWEICE_HUB_LAUNCHER: '1' },
       loginItemPort: async () => {
+        order.push('port');
         if (o.portError) throw new Error('reg query failed');
+        if (o.portHangs) return new Promise(() => {});
         return 7801;
       },
       spawn,
-      extract: (file, dir) => {
+      extract: (file, dir, x) => {
         extracted.push(`${file} -> ${dir}`);
+        signals.push(x.signal);
         return o.extractHangs ? new Promise(() => {}) : Promise.resolve();
       },
       mac: { appPath: o.appPath ?? '/Users/a/Applications/Alweice Hub.app', home: '/Users/a', pid: 4321, swapScript, quit: () => void quits.push(1) },
@@ -102,7 +106,7 @@ function setup(o: { platform?: NodeJS.Platform; arch?: string; body?: Body; file
   const notices = () => changes.filter((c) => c.event).map((c) => c.event);
   const downloads = () => urls.filter((u) => u.includes('/download/v'));
   const leftovers = () => readdirSync(tmp);
-  return { clock, core, order, urls, spawned, extracted, quits, changes, logs, updater, notices, downloads, leftovers, tmp };
+  return { clock, core, order, urls, spawned, extracted, signals, quits, changes, logs, updater, notices, downloads, leftovers, tmp };
 }
 
 type S = ReturnType<typeof setup>;
@@ -249,11 +253,18 @@ describe('an update on Windows', () => {
     await s.clock.advance(INSTALLER_TIMEOUT_MS);
     await settled(s);
     expect(s.updater.state().phase).toBe('failed');
+    expect(s.notices()).toHaveLength(1);
     s.updater.start();
     await s.clock.flush();
     expect(s.spawned).toHaveLength(1);
     expect(s.downloads()).toHaveLength(1);
     expect(s.logs.join(' ')).toContain('the last installer still runs');
+    // Shown, not only logged: the window line and a notification say why nothing started
+    expect(s.updater.state()).toEqual({ phase: 'failed', version: '0.3.0', log: s.core.logDir, reason: 'installerRunning' });
+    expect(s.notices()).toEqual([
+      { notify: 'failed', version: '0.3.0' },
+      { notify: 'failed', version: '0.3.0' },
+    ]);
     s.spawned[0]!.child.end(1);
     s.updater.start();
     await vi.waitFor(() => expect(s.spawned).toHaveLength(2));
@@ -296,18 +307,45 @@ describe('quitting during an update', () => {
 });
 
 describe('quitting while the tar.gz is unpacked', () => {
-  it('waits for it at most 10 seconds, then removes the download', async () => {
+  it('stops tar at once and removes the download', async () => {
     const s = setup({ platform: 'linux', extractHangs: true });
     s.updater.start();
     await vi.waitFor(() => expect(s.extracted).toHaveLength(1));
-    let done = false;
-    void s.updater.stop().then(() => (done = true));
-    await s.clock.advance(9000);
-    expect(done).toBe(false);
-    await s.clock.advance(1000);
-    await vi.waitFor(() => expect(done).toBe(true));
+    await s.updater.stop();
+    expect(s.signals[0]!.aborted).toBe(true);
     expect(s.leftovers()).toEqual([]);
     expect(s.spawned).toEqual([]);
+    expect(s.core.data.failed ?? null).toBeNull();
+  });
+});
+
+describe('steps that hang between the download and the installer', () => {
+  it('fails after 10 seconds reading the login item', async () => {
+    const s = setup({ portHangs: true });
+    s.updater.start();
+    await vi.waitFor(() => expect(s.downloads()).toHaveLength(1));
+    await vi.waitFor(() => expect(s.order).toContain('port'));
+    await s.clock.advance(PORT_TIMEOUT_MS - 1000);
+    expect(s.updater.state().phase).toBe('downloading');
+    await s.clock.advance(1000);
+    await settled(s);
+    expectFailed(s, /reading the login item: no answer within 10 s/);
+    expect(s.spawned).toEqual([]);
+    await vi.waitFor(() => expect(s.leftovers()).toEqual([]));
+  });
+
+  it('fails after 2 minutes unpacking the tar.gz, and stops tar', async () => {
+    const s = setup({ platform: 'linux', extractHangs: true });
+    s.updater.start();
+    await vi.waitFor(() => expect(s.extracted).toHaveLength(1));
+    await s.clock.advance(UNPACK_TIMEOUT_MS - 1000);
+    expect(s.updater.state().phase).toBe('downloading');
+    await s.clock.advance(1000);
+    await settled(s);
+    expectFailed(s, /unpacking alweice-hub-0.3.0-linux-x64.tar.gz: no answer within 120 s/);
+    expect(s.signals[0]!.aborted).toBe(true);
+    expect(s.spawned).toEqual([]);
+    await vi.waitFor(() => expect(s.leftovers()).toEqual([]));
   });
 });
 

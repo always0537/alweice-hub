@@ -218,17 +218,50 @@ describe('a check', () => {
   });
 });
 
-describe('a failed update', () => {
-  it('stays on screen through later checks, whatever they find', async () => {
-    const s = setup({ replies: [ok('0.4.0'), ok('0.2.0')] });
-    const u = createUpdater({ ...s.deps, failed: { version: '0.3.0', log: '/data/logs' } });
-    const failed = { phase: 'failed', version: '0.3.0', log: '/data/logs' };
-    expect(u.state()).toEqual(failed);
+describe('a failed update and the checks after it', () => {
+  const failedOf = (version: string) => ({ phase: 'failed', version, log: '/data/logs' });
+  const make = (replies: Reply[], file: UpdateFile = {}) => {
+    const s = setup({ replies, file });
+    const changes: { state: UpdaterState; event?: UpdateEvent }[] = [];
+    const u = createUpdater({ ...s.deps, onChange: (state, event) => changes.push({ state, ...(event ? { event } : {}) }), failed: { version: '0.3.0', log: '/data/logs' } });
+    return { s, u, notices: () => changes.filter((c) => c.event).map((c) => c.event) };
+  };
+
+  it('keeps the failure, without a notification, when a check finds the same version', async () => {
+    const { u, notices } = make([ok('0.3.0')], { notified: '0.3.0' });
+    expect(u.state()).toEqual(failedOf('0.3.0'));
     await u.check();
-    expect(u.state()).toEqual(failed);
+    expect(u.state()).toEqual(failedOf('0.3.0'));
+    expect(notices()).toEqual([]);
+    await u.stop();
+  });
+
+  it('gives way to a version newer than the one that failed, with its notification', async () => {
+    const { s, u, notices } = make([ok('0.4.0'), ok('0.4.0')], { notified: '0.3.0' });
     await u.check();
-    expect(u.state()).toEqual(failed);
-    u.stop();
+    expect(u.state()).toEqual({ phase: 'available', version: '0.4.0' });
+    expect(notices()).toEqual([{ notify: 'available', version: '0.4.0' }]);
+    expect(s.core.data.notified).toBe('0.4.0');
+    await u.check();
+    expect(notices()).toHaveLength(1);
+    await u.stop();
+  });
+
+  it('goes back to idle when a check finds nothing newer than this app, as when the release was pulled', async () => {
+    const { u, notices } = make([ok('0.2.0')]);
+    await u.check();
+    expect(u.state()).toEqual({ phase: 'idle' });
+    expect(notices()).toEqual([]);
+    await u.stop();
+  });
+
+  it('keeps the failure when the check itself fails', async () => {
+    const { u } = make(['error', { status: 200, body: 'not a manifest' }]);
+    await u.check();
+    expect(u.state()).toEqual(failedOf('0.3.0'));
+    await u.check();
+    expect(u.state()).toEqual(failedOf('0.3.0'));
+    await u.stop();
   });
 });
 

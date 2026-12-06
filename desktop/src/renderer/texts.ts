@@ -71,6 +71,9 @@ export function updateLine(s: HubState): UpdateLine | null {
     case 'downloading':
       return { text: `Version ${u.version} is available`, button: 'Downloading…', disabled: true };
     case 'failed':
+      if (u.reason === 'installerRunning') {
+        return { text: `Update failed: the last installer is still running; try again later.${u.log ? ` See ${u.log}` : ''}`, button: 'Update', disabled: false };
+      }
       return { text: u.log ? `Update failed. See ${u.log}` : 'Update failed.', button: 'Update', disabled: false };
   }
 }
