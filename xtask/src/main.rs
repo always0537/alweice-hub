@@ -1,4 +1,5 @@
 mod ci;
+mod lifecycle;
 mod npm;
 mod platform;
 mod versions;
@@ -11,6 +12,9 @@ const USAGE: &str = "Usage: cargo xtask <command>
   ci                        Run every check
   check-platform            Check that OS-specific code stays in hub-platform
   check-versions [--tag T]  Check that every version matches (and the tag)
+  desktop-lifecycle [-- <test>]
+                            Build the desktop app with the test switches and run its
+                            lifecycle tests (Windows only)
   npm-assemble --native <dir> --commit <sha> --out <dir> [--allow-missing]
                [--package-version <x.y.z-tag>]
                             Build the npm package from the native executables
@@ -30,6 +34,15 @@ fn main() -> ExitCode {
     let ok = match args.first().map(String::as_str) {
         Some("ci") if args.len() == 1 => ci::run(),
         Some("check-platform") if args.len() == 1 => platform::run(),
+        Some("desktop-lifecycle") => match args.get(1..).unwrap_or_default() {
+            [] => lifecycle::run(None, true),
+            [name] => lifecycle::run(Some(name), true),
+            [dash, name] if dash == "--" => lifecycle::run(Some(name), true),
+            _ => {
+                eprint!("{USAGE}");
+                false
+            }
+        },
         Some("check-versions") => match args.get(1..).unwrap_or_default() {
             [] => versions::run(None),
             [flag, tag] if flag == "--tag" => versions::run(Some(tag)),
