@@ -1,0 +1,48 @@
+//! `<dataDir>/logs/hub.log`: one line per event, `<time> <scope>: <text>`.
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+
+use hub_platform::Platform;
+
+use crate::{paths, time};
+
+/// Appends one line to `hub.log` and echoes it to stderr. Failures are ignored: `alweice-hubw`
+/// has no stderr, and logging must never stop the hub.
+pub fn append(platform: &Platform, scope: &str, line: &str) {
+    let _ = writeln!(std::io::stderr(), "{scope}: {line}");
+    let Ok(file) = paths::log_file(platform) else {
+        return;
+    };
+    if let Some(dir) = file.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&file) {
+        let _ = writeln!(f, "{} {scope}: {line}", time::now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_platform::FakeState;
+    use std::path::PathBuf;
+
+    #[test]
+    fn appends_lines_with_time_and_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let platform = Platform::fake(
+            FakeState::new(PathBuf::from("home")).with_data_dir(dir.path().to_path_buf()),
+        );
+        append(&platform, "cli", "first");
+        append(&platform, "cli", "second");
+        let text = fs::read_to_string(paths::log_file(&platform).unwrap()).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        for (line, want) in lines.iter().zip(["first", "second"]) {
+            let (stamp, rest) = line.split_once(' ').unwrap();
+            assert!(time::parse_time(stamp).is_some(), "{line}");
+            assert_eq!(rest, format!("cli: {want}"));
+        }
+    }
+}

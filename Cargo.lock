@@ -1258,7 +1258,11 @@ dependencies = [
 name = "hub-core"
 version = "0.2.0"
 dependencies = [
+ "chrono",
  "hub-platform",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
