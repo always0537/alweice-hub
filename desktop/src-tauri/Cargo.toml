@@ -1,0 +1,12 @@
+[package]
+name = "hub-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+tauri = "2.13.0"
+
+[build-dependencies]
+tauri-build = "2.8.0"
