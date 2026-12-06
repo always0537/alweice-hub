@@ -574,8 +574,12 @@ fn close_window(pid: u32) -> usize {
     search.found.len()
 }
 
+/// The first window on a fresh CI runner waited this long for WebView2 to start (measured over
+/// 10 s).
+const WINDOW_LIMIT: Duration = Duration::from_secs(30);
+
 fn wait_window_open(case: &Case, open: bool) -> bool {
-    wait_until(Duration::from_secs(10), || {
+    wait_until(WINDOW_LIMIT, || {
         case.record().is_some_and(|r| r.window_open == open)
     })
 }
@@ -614,7 +618,12 @@ fn normal_when_background_shows() {
 fn background_when_running_changes_nothing() {
     let case = Case::new(7843);
     case.start_recorded(&[]);
-    assert!(case.wait_log("desktop: window opened", Duration::from_secs(10)));
+    assert!(
+        case.wait_log("desktop: window opened", WINDOW_LIMIT),
+        "log:
+{}",
+        case.log()
+    );
     let mut second = case.spawn(&["--background"]);
     assert!(wait_exit(&mut second, Duration::from_secs(5)));
     assert!(case.wait_log(
@@ -631,7 +640,12 @@ fn background_when_running_changes_nothing() {
 fn close_returns_to_background() {
     let case = Case::new(7844);
     let pid = case.start_recorded(&[]);
-    assert!(case.wait_log("desktop: window opened", Duration::from_secs(10)));
+    assert!(
+        case.wait_log("desktop: window opened", WINDOW_LIMIT),
+        "log:
+{}",
+        case.log()
+    );
     assert!(
         wait_until(Duration::from_secs(10), || close_window(pid) > 0),
         "no window found"
@@ -654,7 +668,12 @@ fn close_returns_to_background() {
 fn quit_from_full_open() {
     let case = Case::new(7845);
     let pid = case.start_recorded(&[]);
-    assert!(case.wait_log("desktop: window opened", Duration::from_secs(10)));
+    assert!(
+        case.wait_log("desktop: window opened", WINDOW_LIMIT),
+        "log:
+{}",
+        case.log()
+    );
     assert_eq!(wait_port(&case, Duration::from_secs(10)), Some(7845));
     let mut quitter = case.spawn(&["--quit"]);
     assert!(wait_exit(&mut quitter, Duration::from_secs(20)));
@@ -708,7 +727,7 @@ fn resume_restores_window() {
     write_record(&open, true);
     open.start_recorded(&["--resume"]);
     assert!(
-        open.wait_log("desktop: window opened", Duration::from_secs(10)),
+        open.wait_log("desktop: window opened", WINDOW_LIMIT),
         "log:\n{}",
         open.log()
     );
@@ -858,7 +877,7 @@ fn hang_restarts_whole_app_full_open() {
     std::fs::write(&file, b"").unwrap();
     let case = case.with_env("HUB_TEST_HANG_FILE", file.to_str().unwrap());
     hang_once(&case, &file, &[]);
-    assert!(wait_until(Duration::from_secs(10), || case
+    assert!(wait_until(WINDOW_LIMIT, || case
         .log()
         .split("desktop: started intent=resume")
         .nth(1)
