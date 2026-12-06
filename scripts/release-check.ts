@@ -1,7 +1,10 @@
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { createHash, createPrivateKey, createPublicKey } from 'node:crypto';
+import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { isNewer, parseVersion } from '../core/src/semver.ts';
+import { buildPayload, MANIFEST_NAME, PLATFORM_KEYS, signManifest, type ManifestFile, type PlatformKey } from '../core/src/update-manifest.ts';
 
 export const PACKAGE = '@alweice0537/alweice-hub';
 const ROOT = join(import.meta.dirname, '..');
@@ -31,10 +34,18 @@ export function npmDecision(remoteShasum: string | null, localShasum: string): N
   return remoteShasum === localShasum ? 'skip' : 'fail';
 }
 
+const ASSET_SUFFIX: Record<PlatformKey, string> = {
+  'win-x64': 'win-x64.exe',
+  'mac-arm64': 'mac-arm64.dmg',
+  'mac-x64': 'mac-x64.dmg',
+  'linux-x64': 'linux-x64.tar.gz',
+  'linux-arm64': 'linux-arm64.tar.gz',
+};
+
+const assetName = (version: string, key: PlatformKey): string => `alweice-hub-${version}-${ASSET_SUFFIX[key]}`;
+
 export function expectedAssets(version: string): string[] {
-  return ['win-x64.exe', 'mac-arm64.dmg', 'mac-x64.dmg', 'linux-x64.tar.gz', 'linux-arm64.tar.gz'].map(
-    (suffix) => `alweice-hub-${version}-${suffix}`,
-  );
+  return PLATFORM_KEYS.map((key) => assetName(version, key));
 }
 
 export function missingAssets(expected: string[], existing: string[]): string[] {
@@ -166,12 +177,102 @@ function sums(args: string[]): void {
   process.stdout.write(result.text);
 }
 
+/** Why the signing key can't be used, or null; never includes any of the key */
+export function signingKeyError(privateKeyPem: string | undefined, publicKeyPem: string): string | null {
+  if (!privateKeyPem?.trim()) return 'The secret UPDATE_SIGNING_KEY is not set';
+  let derived: ReturnType<typeof createPublicKey>;
+  try {
+    derived = createPublicKey(createPrivateKey(privateKeyPem));
+  } catch {
+    return 'UPDATE_SIGNING_KEY is not a PEM private key';
+  }
+  // Compares keys, not text: a PEM from a secret may have other line endings
+  if (derived.asymmetricKeyType !== 'ed25519' || !derived.equals(createPublicKey(publicKeyPem))) {
+    return 'UPDATE_SIGNING_KEY does not match the public key in the repository';
+  }
+  return null;
+}
+
+function keyCheck(args: string[]): void {
+  const file = args[0];
+  if (!file) fail('Usage: key-check <public-key.pem>');
+  const error = signingKeyError(process.env.UPDATE_SIGNING_KEY, readFileSync(file, 'utf8'));
+  if (error) fail(error);
+  console.log(`UPDATE_SIGNING_KEY matches ${file}`);
+}
+
+/** Hashes the five installers in dir (downloaded from the Release) and writes the signed manifest next to them */
+export function writeManifest(version: string, dir: string, privateKeyPem: string): { text: string } | { missing: string[] } {
+  const missing = PLATFORM_KEYS.map((key) => assetName(version, key)).filter((name) => !existsSync(join(dir, name)));
+  if (missing.length > 0) return { missing };
+  const files = Object.fromEntries(
+    PLATFORM_KEYS.map((key): [PlatformKey, ManifestFile] => {
+      const name = assetName(version, key);
+      const path = join(dir, name);
+      return [key, { name, sha256: createHash('sha256').update(readFileSync(path)).digest('hex'), size: statSync(path).size }];
+    }),
+  ) as Record<PlatformKey, ManifestFile>;
+  const text = JSON.stringify(signManifest(buildPayload(version, files), privateKeyPem));
+  writeFileSync(join(dir, MANIFEST_NAME), text);
+  return { text };
+}
+
+function manifest(args: string[]): void {
+  const [version, dir] = args;
+  if (!version || !dir) fail('Usage: manifest <version> <dir>');
+  const key = process.env.UPDATE_SIGNING_KEY;
+  if (!key?.trim()) fail('The secret UPDATE_SIGNING_KEY is not set');
+  const result = writeManifest(version, dir, key);
+  if ('missing' in result) fail(`Missing: ${result.missing.join(', ')}`);
+  console.log(`Wrote ${join(dir, MANIFEST_NAME)}`);
+}
+
+/** Whether two manifest files carry the same payload; signatures are not compared */
+export function sameManifest(a: string, b: string): boolean {
+  try {
+    const payload = (file: string): unknown => JSON.parse(JSON.parse(readFileSync(file, 'utf8')).payload);
+    return isDeepStrictEqual(payload(a), payload(b));
+  } catch {
+    return false;
+  }
+}
+
+function manifestSame(args: string[]): void {
+  const [a, b] = args;
+  if (!a || !b) fail('Usage: manifest-same <a.json> <b.json>');
+  const same = sameManifest(a, b);
+  console.log(`same=${same}`);
+  output('same', String(same));
+}
+
+/** Whether version should be the Release marked latest, given the tags of the published Releases */
+export function isLatest(version: string, publishedTags: string[]): boolean {
+  const others = publishedTags.flatMap((tag) => {
+    const parsed = parseTag(tag);
+    return 'version' in parsed && parsed.version !== version ? [parsed.version] : [];
+  });
+  return others.every((other) => !isNewer(other, version));
+}
+
+function latest(args: string[]): void {
+  const version = args[0];
+  const at = args.indexOf('--published');
+  if (!version || !parseVersion(version) || at !== 1) fail('Usage: latest <version> --published <tag...>');
+  const result = isLatest(version, args.slice(at + 1));
+  console.log(`latest=${result}`);
+  output('latest', String(result));
+}
+
 const COMMANDS: Record<string, (args: string[]) => void> = {
   verify,
   'npm-decision': npmDecisionCommand,
   missing: missingCommand,
   'check-artifacts': checkArtifacts,
   sums,
+  'key-check': keyCheck,
+  manifest,
+  'manifest-same': manifestSame,
+  latest,
 };
 
 // argv[1] keeps a symlinked path while import.meta.filename resolves it
