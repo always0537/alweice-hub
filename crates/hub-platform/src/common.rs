@@ -1,9 +1,8 @@
 //! Helpers shared by more than one implementation.
 
 use std::io;
-use std::net::{SocketAddr, TcpStream};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use crate::DEFAULT_PORT;
 
@@ -27,8 +26,12 @@ pub(crate) fn normalize_connect_error(e: io::Error) -> io::Error {
     }
 }
 
-pub(crate) fn connect_std(port: u16, timeout: Duration) -> io::Result<TcpStream> {
-    TcpStream::connect_timeout(&loopback(port), timeout).map_err(normalize_connect_error)
+#[cfg(any(test, feature = "fake", target_os = "linux"))]
+pub(crate) fn connect_std(
+    port: u16,
+    timeout: std::time::Duration,
+) -> io::Result<std::net::TcpStream> {
+    std::net::TcpStream::connect_timeout(&loopback(port), timeout).map_err(normalize_connect_error)
 }
 
 /// Searches each directory for the first of `names`, skipping excluded directories, empty

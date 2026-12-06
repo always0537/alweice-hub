@@ -13,6 +13,8 @@ mod fake;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]
+mod procs;
+#[cfg(windows)]
 mod windows;
 
 #[cfg(target_os = "linux")]
@@ -24,6 +26,8 @@ compile_error!("hub-platform supports Windows and Linux");
 
 #[cfg(any(test, feature = "fake"))]
 pub use fake::FakeState;
+#[cfg(windows)]
+pub use windows::WindowsAutostart;
 
 pub const DEFAULT_PORT: u16 = 7800;
 
