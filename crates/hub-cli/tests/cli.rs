@@ -134,3 +134,40 @@ fn helper_refuses_to_override_the_data_dir() {
     let hub = Hub::new();
     hub.cmd_env(None, &["version"], &[("HUB_DATA_DIR", "elsewhere")]);
 }
+
+fn desktop_app_installed(hub: &Hub) {
+    let app = hub.root().join("Alweice Hub.exe");
+    std::fs::write(&app, b"").unwrap();
+    write_desktop_json(&hub.data_dir, &app);
+}
+
+#[test]
+fn the_npm_package_copy_refuses() {
+    let hub = Hub::new();
+    desktop_app_installed(&hub);
+    let cli = hub.install_copy(&hub.root().join("pkg"));
+    let out = hub.cmd(Some(&cli), &["start", "--port", &hub.port_str()]);
+    assert_refused(&out);
+    assert_eq!(hub.probe(), Probe::Stopped);
+}
+
+#[test]
+fn the_runtime_copy_refuses() {
+    let hub = Hub::new();
+    desktop_app_installed(&hub);
+    let dir = hub.data_dir.join("runtime").join("0.2.0");
+    let cli = hub.install_copy(&dir);
+    let out = hub.cmd(Some(&cli), &["status", "--port", &hub.port_str()]);
+    assert_refused(&out);
+
+    // What the login item runs.
+    let background = dir.join(Path::new(BACKGROUND).file_name().unwrap());
+    let out = hub.cmd(Some(&background), &["run", "--port", &hub.port_str()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(std::net::TcpListener::bind(("127.0.0.1", hub.port)).is_ok());
+    assert!(
+        hub.log().contains("desktop app present; not starting"),
+        "{}",
+        hub.log()
+    );
+}
