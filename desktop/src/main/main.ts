@@ -74,10 +74,18 @@ function send(state: HubState) {
 
 async function loadCore(): Promise<CoreApi> {
   const dir = coreDir();
-  const [config, probe, stop, desktopFile, loginItem, npmCopy] = await Promise.all(
-    ['config.js', 'probe.js', 'stop.js', 'desktop-file.js', 'service/desktop-login-item.js', 'npm-copy.js'].map(
-      (f) => import(pathToFileURL(join(dir, f)).href),
-    ),
+  const [config, probe, stop, desktopFile, loginItem, npmCopy, updateFile, manifest, semver] = await Promise.all(
+    [
+      'config.js',
+      'probe.js',
+      'stop.js',
+      'desktop-file.js',
+      'service/desktop-login-item.js',
+      'npm-copy.js',
+      'update-file.js',
+      'update-manifest.js',
+      'semver.js',
+    ].map((f) => import(pathToFileURL(join(dir, f)).href)),
   );
   return {
     logFile: config.logFile,
@@ -89,9 +97,15 @@ async function loadCore(): Promise<CoreApi> {
     desktopLoginItem: {
       read: () => loginItem.desktopLoginItem.read(),
       register: (a: string, p?: number) => loginItem.desktopLoginItem.register(a, p),
+      port: () => loginItem.desktopLoginItem.port(),
     },
     npmCopyPresent: (o: { pathDirs: string[]; exclude: string[] }) => npmCopy.npmCopyPresent(o),
     loginShellPath: npmCopy.loginShellPath,
+    readUpdateFile: updateFile.readUpdateFile,
+    writeUpdateFile: updateFile.writeUpdateFile,
+    verifyManifest: manifest.verifyManifest,
+    platformKey: manifest.platformKey,
+    isNewer: semver.isNewer,
   };
 }
 
