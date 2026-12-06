@@ -186,16 +186,7 @@ fn spawn_detached_starts_a_process() {
         .unwrap();
     let _guard = Spawned(pid);
     assert!(p.is_alive(pid));
-    // spawn returns once the descriptors are closed, which can be just before exec.
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut exe = None;
-    while Instant::now() < deadline {
-        exe = p.exe_path(pid);
-        if exe.as_ref().is_some_and(|e| e.ends_with("sleep")) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let exe = p.exe_path(pid);
     assert!(
         exe.as_ref().is_some_and(|e| e.ends_with("sleep")),
         "{exe:?}"
@@ -257,4 +248,12 @@ fn no_desktop_session_and_names() {
     assert!(!NoDesktop.has_interactive_desktop());
     assert_eq!(LinuxPaths.cli_exe_name(), "alweice-hub");
     assert_eq!(LinuxPaths.background_exe_name(), "alweice-hub");
+}
+
+#[test]
+fn spawn_detached_reports_a_failed_exec() {
+    let dir = tempfile::tempdir().unwrap();
+    let not_executable = dir.path().join("alweice-hub");
+    std::fs::write(&not_executable, b"#!/bin/sh\n").unwrap();
+    assert!(LinuxProcesses.spawn_detached(&not_executable, &[]).is_err());
 }

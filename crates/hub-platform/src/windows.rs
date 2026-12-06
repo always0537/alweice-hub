@@ -101,6 +101,12 @@ pub fn parse_run_value(value: &str) -> (Vec<String>, u16) {
     (argv, port)
 }
 
+/// The Run value format has no escapes: at logon Windows would read a `"` inside an argument, or
+/// a `\` right before the closing quote, as part of the quoting.
+fn fits_run_value(arg: &str) -> bool {
+    !arg.contains('"') && !arg.ends_with('\\')
+}
+
 fn is_not_found(e: &windows_result::Error) -> bool {
     e.code() == ERROR_FILE_NOT_FOUND.to_hresult()
 }
@@ -123,6 +129,9 @@ impl Autostart for WindowsAutostart {
     }
 
     fn register(&self, item: AutostartItem, argv: &[String]) -> Result<()> {
+        if let Some(arg) = argv.iter().find(|a| !fits_run_value(a)) {
+            return Err(failed("cannot store in a Run value", arg));
+        }
         windows_registry::CURRENT_USER
             .create(RUN_KEY)
             .and_then(|key| key.set_string(self.name(item), format_run_value(argv)))
@@ -165,7 +174,6 @@ impl Paths for WindowsPaths {
     }
 }
 
-/// Closes the handle when dropped.
 struct OwnedHandle(HANDLE);
 
 impl Drop for OwnedHandle {
@@ -345,6 +353,10 @@ fn spawn_detached(exe: &Path, args: &[String]) -> Result<u32> {
 }
 
 fn kill_force(pid: u32) -> Result<()> {
+    // OpenProcess(0) fails with ERROR_INVALID_PARAMETER, which would read as "already gone".
+    if pid == 0 {
+        return Err(failed("not a process id", pid));
+    }
     // SAFETY: plain Win32 call; the returned handle is owned below.
     let handle = match unsafe {
         OpenProcess(
@@ -444,7 +456,8 @@ impl Signals for WindowsSignals {
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {
-    trimmed_dir(a).to_lowercase() == trimmed_dir(b).to_lowercase()
+    let normal = |p: &Path| trimmed_dir(p).replace('/', "\\").to_lowercase();
+    normal(a) == normal(b)
 }
 
 /// Searches a PATH value for `alweice-hub.cmd` or `alweice-hub.exe`. Quoted entries are unquoted

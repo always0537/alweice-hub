@@ -138,7 +138,6 @@ impl SystemdAutostart {
         Ok(base.join("systemd").join("user").join(&self.unit_name))
     }
 
-    /// The systemd user instance answers.
     fn available(&self) -> bool {
         systemctl(&["show-environment"])
     }
@@ -255,18 +254,38 @@ fn kill_force(pid: u32) -> Result<()> {
     }
 }
 
-/// Closes every descriptor from 3 up. Only async-signal-safe calls: it runs between fork and exec.
-fn close_fds_from_3() {
-    // musl has no close_range wrapper, so call the syscall directly.
-    // SAFETY: close_range/close only close descriptors of this (forked) process.
+/// Upper bound for the fallback loop; `_SC_OPEN_MAX` can be around 1e9 in containers.
+const FALLBACK_FD_LIMIT: libc::c_long = 1 << 16;
+
+/// Marks every descriptor from 3 up close-on-exec, so the program started by exec inherits none
+/// of them. Close-on-exec instead of close keeps the pipe std uses to report a failed exec.
+/// Only async-signal-safe calls: this runs between fork and exec.
+fn cloexec_fds_from_3() {
+    // musl has no close_range wrapper, so call the syscall directly. CLOSE_RANGE_CLOEXEC needs
+    // Linux 5.11; older kernels fail with ENOSYS or EINVAL and take the loop.
+    // SAFETY: close_range/fcntl only change descriptor flags of this (forked) process.
     unsafe {
-        if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) == 0 {
+        if libc::syscall(
+            libc::SYS_close_range,
+            3u32,
+            u32::MAX,
+            libc::CLOSE_RANGE_CLOEXEC,
+        ) == 0
+        {
             return;
         }
         let max = libc::sysconf(libc::_SC_OPEN_MAX);
-        let max = if max < 0 { 1024 } else { max };
+        let max = if max < 0 {
+            1024
+        } else {
+            max.min(FALLBACK_FD_LIMIT)
+        };
         for fd in 3..max {
-            libc::close(fd as libc::c_int);
+            let fd = fd as libc::c_int;
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags >= 0 {
+                libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+            }
         }
     }
 }
@@ -274,23 +293,18 @@ fn close_fds_from_3() {
 /// Starts `exe` in a new session with stdio on /dev/null and no other inherited descriptor.
 /// The child is not waited for: it stays a zombie until this process exits, if it ends first.
 fn spawn_detached(exe: &Path, args: &[String]) -> Result<u32> {
-    // Closing descriptors also closes the pipe std uses to report a failed exec, so a missing
-    // executable has to be caught here.
-    if !exe.is_file() {
-        return Err(failed("no such executable", exe.display()));
-    }
     let mut cmd = Command::new(exe);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    // SAFETY: the hook only calls setsid and close, both async-signal-safe.
+    // SAFETY: the hook only calls setsid, close_range and fcntl, all async-signal-safe.
     unsafe {
         cmd.pre_exec(|| {
             if libc::setsid() == -1 {
                 return Err(io::Error::last_os_error());
             }
-            close_fds_from_3();
+            cloexec_fds_from_3();
             Ok(())
         });
     }

@@ -199,16 +199,20 @@ fn kill_force_ends_a_process() {
     assert!(dead);
 }
 
+/// A pid far above any Windows assigns: a recycled pid of a reaped child could belong to an
+/// unrelated process by the time kill_force runs.
+const ABSENT_PID: u32 = 0xFFFF_FFFC;
+
 #[test]
-fn kill_force_of_a_reaped_process_is_ok() {
-    let mut child = Command::new("cmd.exe")
-        .args(["/c", "exit"])
-        .spawn()
-        .unwrap();
-    let pid = child.id();
-    child.wait().unwrap();
-    drop(child);
-    WindowsProcesses.kill_force(pid).unwrap();
+fn kill_force_of_a_missing_process_is_ok() {
+    let p = WindowsProcesses;
+    assert!(!p.is_alive(ABSENT_PID));
+    p.kill_force(ABSENT_PID).unwrap();
+}
+
+#[test]
+fn kill_force_rejects_pid_zero() {
+    assert!(WindowsProcesses.kill_force(0).is_err());
 }
 
 #[test]
@@ -356,4 +360,25 @@ fn native_platform_has_no_linger() {
     assert_eq!(NoLinger.lingering(), None);
     assert_eq!(WindowsPaths.cli_exe_name(), "alweice-hub.exe");
     assert_eq!(WindowsPaths.background_exe_name(), "alweice-hubw.exe");
+}
+
+#[test]
+fn register_rejects_arguments_the_run_value_cannot_hold() {
+    let a = TestAutostart::new();
+    for bad in [r"C:\data\", r#"say "hi""#] {
+        let argv = strings(&[r"C:\x\alweice-hubw.exe", "run", bad]);
+        assert!(a.0.register(AutostartItem::Npm, &argv).is_err(), "{bad}");
+    }
+    assert_eq!(
+        a.0.query(AutostartItem::Npm).unwrap(),
+        AutostartState::NotRegistered
+    );
+}
+
+#[test]
+fn excluded_dir_matches_either_slash() {
+    let a = dir_with("alweice-hub.cmd");
+    let path = OsString::from(a.path().as_os_str());
+    let forward = PathBuf::from(a.path().to_string_lossy().replace('\\', "/"));
+    assert_eq!(find_in(&path, &[forward]), None);
 }

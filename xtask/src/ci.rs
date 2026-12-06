@@ -17,7 +17,6 @@ fn cargo_program() -> String {
     std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string())
 }
 
-/// The desktop crate targets Windows only.
 fn exclude_args() -> &'static [&'static str] {
     if cfg!(windows) {
         &[]

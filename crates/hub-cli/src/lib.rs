@@ -30,7 +30,10 @@ pub fn main_with(args: &[String], _platform: Arc<Platform>) -> i32 {
 
 pub fn main() -> ! {
     let platform = Arc::new(Platform::native());
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     std::process::exit(main_with(&args, platform))
 }
 

@@ -109,22 +109,80 @@ fn rs_rule(line: &str) -> Option<&'static str> {
     None
 }
 
-fn is_dependency_table(header: &str) -> bool {
-    header.ends_with("dependencies")
+/// Which kind of Cargo.toml table the current line is in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Table {
+    /// `[dependencies]`, `[dev-dependencies]`, ...: one dependency per line.
+    Dependencies,
+    /// `[dependencies.<name>]`: the fields of one dependency.
+    Dependency,
+    Other,
+}
+
+fn unquote(s: &str) -> &str {
+    s.trim().trim_matches('"').trim_matches('\'')
 }
 
 /// The key of a `name = ...` line, without quotes.
 fn toml_key(line: &str) -> Option<&str> {
     let (key, _) = line.split_once('=')?;
-    let key = key.trim().trim_matches('"').trim_matches('\'');
+    let key = unquote(key);
     Some(key.split('.').next().unwrap_or(key).trim())
+}
+
+/// A `package = "<os crate>"` field (a renamed dependency).
+fn renames_os_crate(line: &str) -> bool {
+    line.match_indices("package").any(|(i, _)| {
+        let Some(rest) = line[i + "package".len()..].trim_start().strip_prefix('=') else {
+            return false;
+        };
+        let rest = rest.trim_start();
+        OS_CRATE_NAMES
+            .iter()
+            .any(|c| rest.starts_with(&format!("\"{c}\"")) || rest.starts_with(&format!("'{c}'")))
+    })
+}
+
+fn toml_rule(line: &str, table: &mut Table) -> Option<&'static str> {
+    let code = line.split('#').next().unwrap_or("").trim();
+    if code.starts_with('[') {
+        let header = code.trim_matches(['[', ']']).trim();
+        let entry = header
+            .rsplit_once("dependencies.")
+            .map(|(_, name)| unquote(name));
+        *table = if header.ends_with("dependencies") {
+            Table::Dependencies
+        } else if entry.is_some() {
+            Table::Dependency
+        } else {
+            Table::Other
+        };
+        let os_entry = entry.is_some_and(|name| OS_CRATE_NAMES.contains(&name));
+        if header.starts_with("target.") || os_entry {
+            return Some(OS_CRATE);
+        }
+    }
+    let os_dependency = match *table {
+        Table::Dependencies => {
+            toml_key(code).is_some_and(|k| OS_CRATE_NAMES.contains(&k)) || renames_os_crate(code)
+        }
+        Table::Dependency => renames_os_crate(code),
+        Table::Other => false,
+    };
+    if os_dependency {
+        return Some(OS_CRATE);
+    }
+    REGISTRY_WORDS
+        .iter()
+        .any(|w| code.contains(w))
+        .then_some(REGISTRY_SYSTEMD)
 }
 
 /// Scans one file. `path` is relative to the repo root, with `/` separators.
 pub fn scan(path: &str, content: &str) -> Vec<Violation> {
     let is_toml = path.ends_with("Cargo.toml");
     let mut violations = Vec::new();
-    let mut in_dependencies = false;
+    let mut table = Table::Other;
     for (index, raw) in content.lines().enumerate() {
         let line = raw.trim();
         if line.starts_with("//") {
@@ -134,25 +192,7 @@ pub fn scan(path: &str, content: &str) -> Vec<Violation> {
             continue;
         }
         let rule = if is_toml {
-            if line.starts_with('[') {
-                let header = line.trim_matches(['[', ']']).trim();
-                in_dependencies = is_dependency_table(header);
-                let os_subtable = header
-                    .rsplit_once("dependencies.")
-                    .is_some_and(|(_, name)| OS_CRATE_NAMES.contains(&name.trim_matches('"')));
-                (header.starts_with("target.") || os_subtable).then_some(OS_CRATE)
-            } else if in_dependencies && toml_key(line).is_some_and(|k| OS_CRATE_NAMES.contains(&k))
-            {
-                Some(OS_CRATE)
-            } else {
-                None
-            }
-            .or_else(|| {
-                REGISTRY_WORDS
-                    .iter()
-                    .any(|w| line.contains(w))
-                    .then_some(REGISTRY_SYSTEMD)
-            })
+            toml_rule(line, &mut table)
         } else {
             rs_rule(line)
         };
@@ -293,6 +333,22 @@ mod tests {
     #[test]
     fn cargo_toml_dependency_subtable_is_a_violation() {
         let toml = "[dependencies.nix]\nversion = \"0.29\"\n";
+        assert_eq!(scan(TOML, toml).len(), 1);
+    }
+
+    #[test]
+    fn cargo_toml_renamed_os_crate_is_a_violation() {
+        let inline = "[dependencies]\nsys = { package = \"libc\", version = \"0.2\" }\n";
+        assert_eq!(scan(TOML, inline).len(), 1);
+        let table = "[dependencies.sys]\npackage = \"nix\"\nversion = \"0.29\"\n";
+        let found = scan(TOML, table);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].line, 2);
+    }
+
+    #[test]
+    fn cargo_toml_header_with_comment() {
+        let toml = "[dependencies] # OS stuff\nlibc = \"0.2\"\n";
         assert_eq!(scan(TOML, toml).len(), 1);
     }
 
