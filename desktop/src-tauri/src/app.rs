@@ -108,7 +108,11 @@ fn setup(app: &AppHandle, shared: &Arc<Shared>) {
         shared.log(&format!("ignored arguments {:?}", shared.launch.ignored));
     }
     write_start_record(shared);
-    let _ = app;
+    let handle = app.clone();
+    shared.set_listener(Box::new(move || {
+        let shared = handle.state::<Arc<Shared>>();
+        crate::commands::emit_state(&handle, &shared);
+    }));
     let core = crate::core::start(shared.clone());
     shared.set_core(core.clone());
     crate::watchdog::start(shared.clone(), core);
@@ -152,6 +156,10 @@ pub fn main() {
             on_second_instance(app, argv);
         }))
         .manage(shared.clone())
+        .invoke_handler(tauri::generate_handler![
+            crate::commands::hub_state,
+            crate::commands::hub_update
+        ])
         .setup({
             let shared = shared.clone();
             move |app| {

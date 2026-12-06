@@ -8,10 +8,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use hub_core::files::{self, DesktopFile};
 use hub_core::log;
-use hub_platform::Platform;
+use hub_platform::{AutostartItem, AutostartState, Platform};
 
 use crate::core::CoreHandle;
 use crate::launch::Launch;
+use crate::state::{CoreView, HubState};
 use crate::status::{Kind, Status};
 
 type Listener = Box<dyn Fn() + Send + Sync>;
@@ -68,6 +69,31 @@ impl Shared {
 
     pub fn core(&self) -> Option<&CoreHandle> {
         self.core.get()
+    }
+
+    /// Called after every state change (the window and the tray menu follow it).
+    pub fn set_listener(&self, listener: Listener) {
+        let _ = self.on_change.set(listener);
+    }
+
+    pub fn hub_state(&self) -> HubState {
+        let at_login = matches!(
+            self.platform.autostart.query(AutostartItem::Desktop),
+            Ok(AutostartState::Registered { .. })
+        );
+        HubState {
+            kind: self.status.kind(),
+            core: CoreView {
+                version: hub_core::version().to_string(),
+                api: hub_core::API,
+                port: self.status.port(),
+                at_login,
+            },
+            log: hub_core::paths::log_file_in(&self.data_dir)
+                .to_string_lossy()
+                .into_owned(),
+            update: None,
+        }
     }
 
     pub fn set_kind(&self, kind: Kind) {

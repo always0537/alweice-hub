@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 
 use crate::core_policy::RestartCounter;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Kind {
     Loading,
     Running,
@@ -61,6 +62,14 @@ impl Status {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn kind(&self) -> Kind {
+        self.lock().kind
+    }
+
+    pub fn port(&self) -> Option<u16> {
+        self.lock().bound.map(|b| b.port)
     }
 
     /// `true` when it changed.
