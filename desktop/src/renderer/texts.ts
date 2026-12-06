@@ -77,3 +77,6 @@ export function updateLine(s: HubState): UpdateLine | null {
       return { text: u.log ? `Update failed. See ${u.log}` : 'Update failed.', button: 'Update', disabled: false };
   }
 }
+
+/** The drag prototype's labels */
+export const DRAG_PROTOTYPE = { copy: 'Copy', move: 'Move' };

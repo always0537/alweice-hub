@@ -81,14 +81,16 @@ export type TestHooks = {
   noParentPid: boolean;
   /** Replaces the default port 7800, so tests never touch the user's core */
   defaultPort: number | null;
+  /** Shows the drag prototype under the status page */
+  dragPrototype: boolean;
 };
 
 /** Settings for the lifecycle tests; a packaged app ignores them all */
 export function testHooks(isPackaged: boolean, env: NodeJS.ProcessEnv): TestHooks {
-  if (isPackaged) return { coreEntry: null, noParentPid: false, defaultPort: null };
+  if (isPackaged) return { coreEntry: null, noParentPid: false, defaultPort: null, dragPrototype: false };
   const raw = env.ALWEICE_HUB_TEST_DEFAULT_PORT ?? '';
   const port = /^\d+$/.test(raw) && Number(raw) >= 1 && Number(raw) <= 65535 ? Number(raw) : null;
-  return { coreEntry: env.ALWEICE_HUB_TEST_CORE_ENTRY || null, noParentPid: env.ALWEICE_HUB_TEST_NO_PARENT_PID === '1', defaultPort: port };
+  return { coreEntry: env.ALWEICE_HUB_TEST_CORE_ENTRY || null, noParentPid: env.ALWEICE_HUB_TEST_NO_PARENT_PID === '1', defaultPort: port, dragPrototype: env.ALWEICE_HUB_DRAG_PROTOTYPE === '1' };
 }
 
 /** The environment of the core process */

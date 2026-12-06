@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import type { HubState } from '../hub-state.ts';
+import DragPrototype from './DragPrototype.vue';
 import { body, parts, title, TITLES, updateLine } from './texts.ts';
 
 const state = ref<HubState | null>(null);
@@ -37,6 +38,7 @@ onMounted(() => {
       <button type="button" :disabled="update.disabled" @click="startUpdate">{{ update.button }}</button>
     </p>
   </main>
+  <DragPrototype />
 </template>
 
 <style>

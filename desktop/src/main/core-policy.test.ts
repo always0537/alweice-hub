@@ -108,11 +108,16 @@ describe('killMethod', () => {
 });
 
 describe('testHooks', () => {
-  const env = { ALWEICE_HUB_TEST_CORE_ENTRY: '/x/crash-core.mjs', ALWEICE_HUB_TEST_NO_PARENT_PID: '1', ALWEICE_HUB_TEST_DEFAULT_PORT: '7801' };
+  const env = {
+    ALWEICE_HUB_TEST_CORE_ENTRY: '/x/crash-core.mjs',
+    ALWEICE_HUB_TEST_NO_PARENT_PID: '1',
+    ALWEICE_HUB_TEST_DEFAULT_PORT: '7801',
+    ALWEICE_HUB_DRAG_PROTOTYPE: '1',
+  };
 
   it('reads the test settings when the app is not packaged', () => {
-    expect(testHooks(false, env)).toEqual({ coreEntry: '/x/crash-core.mjs', noParentPid: true, defaultPort: 7801 });
-    expect(testHooks(false, {})).toEqual({ coreEntry: null, noParentPid: false, defaultPort: null });
+    expect(testHooks(false, env)).toEqual({ coreEntry: '/x/crash-core.mjs', noParentPid: true, defaultPort: 7801, dragPrototype: true });
+    expect(testHooks(false, {})).toEqual({ coreEntry: null, noParentPid: false, defaultPort: null, dragPrototype: false });
   });
 
   it('ignores a default port that is not 1 to 65535', () => {
@@ -121,7 +126,7 @@ describe('testHooks', () => {
   });
 
   it('ignores them all in a packaged app', () => {
-    expect(testHooks(true, env)).toEqual({ coreEntry: null, noParentPid: false, defaultPort: null });
+    expect(testHooks(true, env)).toEqual({ coreEntry: null, noParentPid: false, defaultPort: null, dragPrototype: false });
   });
 });
 

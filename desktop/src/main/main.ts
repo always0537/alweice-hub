@@ -10,6 +10,7 @@ import { VERSION } from '../version.ts';
 import { coreEnv, testHooks } from './core-policy.ts';
 import { coreProcess, type CoreProcess } from './core-process.ts';
 import { fakeState } from './fake.ts';
+import { registerDragIpc, registerDragPrototype } from './drag-ipc.ts';
 import { activateGate, launchMode, secondInstanceAction, type Mode } from './launch-mode.ts';
 import { appBundlePath, launcherPath } from './location.ts';
 import { appendLog, fallbackLogFile } from './log.ts';
@@ -289,6 +290,14 @@ async function boot(mode: Mode) {
   else startCore(c);
   ipcMain.on('hub:refresh', () => send(current));
   ipcMain.on('hub:update', () => void requestUpdate(updater));
+  registerDragIpc();
+  if (hooks.dragPrototype) {
+    try {
+      registerDragPrototype(log);
+    } catch (e) {
+      log(`drag prototype: could not set up: ${message(e)}`);
+    }
+  }
   void readAtLogin();
   const lastUpdate = app.isPackaged
     ? settleUpdate({
