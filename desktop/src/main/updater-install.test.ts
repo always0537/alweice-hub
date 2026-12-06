@@ -268,6 +268,7 @@ describe('an update on Windows', () => {
       { notify: 'failed', version: '0.3.0' },
     ]);
     s.spawned[0]!.child.end(1);
+    expect(s.updater.state()).toEqual({ phase: 'failed', version: '0.3.0', log: s.core.logDir });
     s.updater.start();
     await vi.waitFor(() => expect(s.spawned).toHaveLength(2));
   });

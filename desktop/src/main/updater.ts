@@ -101,7 +101,6 @@ export const updaterEnabled = (isPackaged: boolean, config: UpdateConfig | null,
 /** The menu item and the window's button do something only in these phases */
 export const acceptsUpdate = (s: UpdaterState): boolean => s.phase === 'available' || s.phase === 'failed';
 
-/** What hub:update and the menu item do */
 export function requestUpdate(updater: Pick<Updater, 'state' | 'start'> | null): boolean {
   if (!updater || !acceptsUpdate(updater.state())) return false;
   updater.start();
@@ -275,10 +274,17 @@ export function createUpdater(d: UpdaterDeps): Updater {
     if (checkDue(core.readUpdateFile().attemptedAt, d.now())) void check();
   };
 
+  let wakeRetry = false;
   const onResume = () => {
     if (stopped || !checkDue(core.readUpdateFile().attemptedAt, d.now())) return;
     void check().then((ok) => {
-      if (!ok) after(() => void check(), RETRY_AFTER_WAKE_MS);
+      if (ok || wakeRetry) return;
+      // One retry however often the machine wakes meanwhile
+      wakeRetry = true;
+      after(() => {
+        wakeRetry = false;
+        void check();
+      }, RETRY_AFTER_WAKE_MS);
     });
   };
 
@@ -369,7 +375,11 @@ export function createUpdater(d: UpdaterDeps): Updater {
     };
     child.on('error', (e) => ended(`could not start the installer: ${e.message}`));
     child.on('exit', (code, signal) => {
-      if (lateInstaller === child) lateInstaller = null;
+      if (lateInstaller === child) {
+        lateInstaller = null;
+        // "Still running" is no longer true; Update can try again
+        if (state.phase === 'failed' && state.reason === 'installerRunning') set({ phase: 'failed', version: state.version, log: state.log });
+      }
       ended(code === 0 ? 'the installer ended without quitting the app' : `the installer ended with ${code ?? signal}`);
     });
     after(() => {
@@ -385,7 +395,6 @@ export function createUpdater(d: UpdaterDeps): Updater {
   function start(): void {
     if (stopped || job || !acceptsUpdate(state) || state.phase === 'idle') return;
     if (lateInstaller) {
-      // Two installers must never run at once; the person is told why nothing starts
       log('the last installer still runs; not starting another');
       set({ phase: 'failed', version: state.version, log: core.logDir, reason: 'installerRunning' }, { notify: 'failed', version: state.version });
       return;

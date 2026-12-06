@@ -16,6 +16,8 @@ export async function download(
   o: { fetch: FetchLike; timers: Timers; idleMs?: number; maxBytes: number; signal?: AbortSignal },
 ): Promise<{ sha256: string; size: number }> {
   const idleMs = o.idleMs ?? IDLE_MS;
+  // First: nothing below is set up when the file can't be created
+  const out = await open(file, 'wx', 0o600);
   const ac = new AbortController();
   let fail: (e: Error) => void = () => {};
   const failed = new Promise<never>((_, reject) => (fail = reject));
@@ -34,7 +36,6 @@ export async function download(
     idle = o.timers.setTimeout(() => stop(new Error(`no data for ${idleMs / 1000} s from ${url}`)), idleMs);
   };
 
-  const out = await open(file, 'wx', 0o600);
   try {
     touch();
     const res = await Promise.race([o.fetch(url, { signal: ac.signal }), failed]);

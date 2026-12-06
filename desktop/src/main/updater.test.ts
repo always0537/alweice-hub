@@ -125,6 +125,22 @@ describe('the schedule', () => {
     expect(s.urls).toHaveLength(3);
   });
 
+  it('retries once after failed wake checks, however often the machine woke', async () => {
+    const s = setup({ replies: [ok('0.2.0'), 'error', 'error', ok('0.2.0'), ok('0.2.0')] });
+    await s.clock.advance(30000);
+    s.clock.jump(7 * HOUR);
+    s.wake();
+    await s.clock.flush();
+    s.clock.jump(7 * HOUR);
+    s.wake();
+    await s.clock.flush();
+    expect(s.urls).toHaveLength(3);
+    await s.clock.advance(5 * 60000);
+    expect(s.urls).toHaveLength(4);
+    await s.clock.advance(5 * 60000);
+    expect(s.urls).toHaveLength(4);
+  });
+
   it('does not check on wake within 6 hours of the last attempt', async () => {
     const s = setup({ replies: [ok('0.2.0')] });
     await s.clock.advance(30000);
