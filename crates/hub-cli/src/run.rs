@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hub_core::files::{self, CoreFile};
-use hub_core::{ServeOptions, log, serve, time, version};
+use hub_core::{PROBE_TIMEOUT, Probe, ServeOptions, log, probe, serve, time, version};
 use hub_platform::Platform;
 
 use crate::out::{err, out};
@@ -46,6 +46,18 @@ fn write_record(platform: &Platform, data_dir: &std::path::Path, port: u16) {
 }
 
 pub async fn run(platform: Arc<Platform>, data_dir: PathBuf, port: u16) -> i32 {
+    // Measured on Windows 11: binding 127.0.0.1:<port> succeeds while another program listens
+    // on 0.0.0.0:<port>, and the two would then split loopback traffic. Anything that already
+    // answers on 127.0.0.1:<port> means the port is taken.
+    if probe(&platform, port, PROBE_TIMEOUT, &data_dir).await != Probe::Stopped {
+        log::append(
+            &platform,
+            "core",
+            &format!("port {port} already answers on 127.0.0.1; not listening"),
+        );
+        err(&format!("Port {port} is used by another program."));
+        return 1;
+    }
     let server = match serve(
         ServeOptions {
             port,

@@ -80,6 +80,20 @@ fn run_on_a_taken_port_fails() {
 }
 
 #[test]
+fn run_checks_the_port_before_binding() {
+    let hub = Hub::new();
+    let _taken = TcpListener::bind(("127.0.0.1", hub.port)).unwrap();
+    let out = hub.cmd(None, &["run", "--port", &hub.port_str()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        hub.log()
+            .contains("already answers on 127.0.0.1; not listening"),
+        "{}",
+        hub.log()
+    );
+}
+
+#[test]
 fn run_refuses_quietly_when_the_desktop_app_is_there() {
     let hub = Hub::new();
     let app = hub.root().join("Alweice Hub.exe");

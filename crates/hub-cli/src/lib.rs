@@ -28,21 +28,26 @@ async fn stop(platform: &Platform, port: u16) -> i32 {
 }
 
 async fn cli(argv: &[String], platform: Arc<Platform>) -> i32 {
-    let data_dir = match paths::data_dir(&platform) {
-        Ok(dir) => dir,
-        Err(e) => {
-            err(&format!("Cannot find the data folder: {e}"));
-            return 1;
-        }
-    };
+    // Without a data folder there is no desktop.json to read; help and version still work.
+    let data_dir = paths::data_dir(&platform);
     let is_run = argv.first().is_some_and(|a| a == "run");
-    if let Some(code) = desktop::refuse_if_desktop(&platform, &data_dir, is_run) {
+    if let Ok(dir) = &data_dir
+        && let Some(code) = desktop::refuse_if_desktop(&platform, dir, is_run)
+    {
         return code;
     }
     let args = match parse_args(argv) {
         Ok(args) => args,
         Err(message) => {
             err_raw(&format!("{message}\n\n{}", usage()));
+            return 1;
+        }
+    };
+    let data_dir = match (args.command, data_dir) {
+        (Command::Help | Command::Version, _) => Default::default(),
+        (_, Ok(dir)) => dir,
+        (_, Err(e)) => {
+            err(&format!("Cannot find the data folder: {e}"));
             return 1;
         }
     };

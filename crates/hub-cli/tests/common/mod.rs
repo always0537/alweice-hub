@@ -38,7 +38,8 @@ pub fn free_port() -> u16 {
             .local_addr()
             .unwrap()
             .port();
-        if port != DEFAULT_PORT {
+        // 7800 is the user's real hub; tests stay at 7801 and up.
+        if port > DEFAULT_PORT {
             return port;
         }
     }
