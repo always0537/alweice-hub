@@ -123,6 +123,10 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Two tags pushed together must not publish over each other
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     permissions:
       contents: write
       id-token: write
@@ -133,6 +137,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      # Before npm: a version on npm whose desktop Release can't be signed would be left half released
+      - name: Check the update signing key
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: node scripts/release-check.ts key-check desktop/update/public-key.pem
       - run: npm i -g npm@11.12.1
       - uses: actions/download-artifact@v4
         with:
@@ -145,11 +154,13 @@ jobs:
           echo "VERSION=$version" >> "$GITHUB_ENV"
           node scripts/release-check.ts check-artifacts "$version" "$RUNNER_TEMP/artifacts"
           echo "TGZ=$(ls "$RUNNER_TEMP"/artifacts/*.tgz)" >> "$GITHUB_ENV"
+      # A test repository sets the variable SKIP_NPM to true; unset, it is empty and npm runs
       - name: Decide whether npm needs this version
         id: npm
+        if: vars.SKIP_NPM != 'true'
         run: node scripts/release-check.ts npm-decision "$TGZ"
       - name: Publish to npm
-        if: steps.npm.outputs.decision == 'publish'
+        if: vars.SKIP_NPM != 'true' && steps.npm.outputs.decision == 'publish'
         run: npm publish "$TGZ" --access public --provenance
       - name: Find the installers the Release is missing
         id: release
@@ -158,15 +169,18 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           tag="v$VERSION"
+          # gh release view also finds a draft, which a failed earlier run may have left
           if gh release view "$tag" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/existing.txt" 2> "$RUNNER_TEMP/view-error.txt"; then
             cat "$RUNNER_TEMP/existing.txt"
           elif grep -q 'release not found' "$RUNNER_TEMP/view-error.txt"; then
-            gh release create "$tag" --verify-tag --title "$tag" --generate-notes
+            # A draft is invisible to the updaters until every file is on it
+            gh release create "$tag" --verify-tag --title "$tag" --generate-notes --draft
             : > "$RUNNER_TEMP/existing.txt"
           else
             cat "$RUNNER_TEMP/view-error.txt"
             exit 1
           fi
+          echo "draft=$(gh release view "$tag" --json isDraft --jq .isDraft)" >> "$GITHUB_OUTPUT"
           # Asset names have no spaces, so one argument per line is safe here
           node scripts/release-check.ts missing "$VERSION" --existing $(cat "$RUNNER_TEMP/existing.txt")
       - name: Upload the missing installers
@@ -177,10 +191,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
           MISSING: ${{ steps.release.outputs.missing }}
         run: gh release upload "v$VERSION" $MISSING
-      - name: Regenerate SHA256SUMS from the Release's installers
+      - name: Regenerate SHA256SUMS and the update manifest from the Release's installers
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
           dir="$RUNNER_TEMP/released"
           rm -rf "$dir"
@@ -188,3 +203,38 @@ jobs:
           gh release download "v$VERSION" --pattern 'alweice-hub-*' --dir "$dir"
           node scripts/release-check.ts sums "$VERSION" "$dir"
           gh release upload "v$VERSION" "$dir/SHA256SUMS" --clobber
+          node scripts/release-check.ts manifest "$VERSION" "$dir"
+          echo "MANIFEST=$dir/update-manifest.json" >> "$GITHUB_ENV"
+      - name: Upload the update manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DRAFT: ${{ steps.release.outputs.draft }}
+        run: |
+          if [ "$DRAFT" = true ]; then
+            gh release upload "v$VERSION" "$MANIFEST" --clobber
+            exit 0
+          fi
+          # --clobber deletes before it uploads: on a published Release, updaters could find no manifest meanwhile
+          old="$RUNNER_TEMP/published-manifest"
+          rm -rf "$old"
+          mkdir "$old"
+          gh release download "v$VERSION" --pattern update-manifest.json --dir "$old" || true
+          same="$(node scripts/release-check.ts manifest-same "$old/update-manifest.json" "$MANIFEST")"
+          if [ "$same" = same=true ]; then
+            echo "The published manifest already has this content"
+          else
+            echo "Replacing the manifest of a published release"
+            gh release upload "v$VERSION" "$MANIFEST" --clobber
+          fi
+      - name: Publish the release
+        if: steps.release.outputs.draft == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # Tag names have no spaces, so one argument per line is safe here
+          published="$(gh release list --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName')"
+          latest="$(node scripts/release-check.ts latest "$VERSION" --published $published)"
+          # An older version released later must not take latest from a newer one
+          gh release edit "v$VERSION" --draft=false --latest="${latest#latest=}"
