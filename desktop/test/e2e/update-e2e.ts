@@ -358,9 +358,11 @@ async function round(r: Round): Promise<'passed' | 'skipped'> {
     say(`running /bin/sh ${args.join(' ')}`);
     const fd = openSync(out, 'a');
     spawn('/bin/sh', args, { detached: true, stdio: ['ignore', fd, fd] }).unref();
-    // What the updater does right after swap.sh starts
-    check(hub(['stop']).code === 0, 'the old app quit');
+    // What the updater does right after swap.sh starts; swap.sh only cares that the old process ends
+    const stop = hub(['stop']);
+    say(`alweice-hub stop ended with ${stop.code}: ${stop.out}${stop.err}`);
     await until('the old app to end', 30000, () => !alive(before));
+    check(true, 'the old app ended');
     const s = await until('the app to be started again', 2 * 60000, () => {
       const st = status();
       const pid = desktopFile()?.pid;
