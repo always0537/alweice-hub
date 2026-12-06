@@ -507,7 +507,7 @@ impl Linger for NoLinger {
 /// Measured on Windows 11: connecting to a loopback port nobody listens on takes about 2 s
 /// before "refused" (the SYN is retransmitted after the RST). With SIO_TCP_INITIAL_RTO set to
 /// no SYN retransmissions it takes about 0.2 ms.
-fn connect_loopback(port: u16, timeout: Duration) -> std::io::Result<TcpStream> {
+pub(crate) fn connect_loopback(port: u16, timeout: Duration) -> std::io::Result<TcpStream> {
     use socket2::{Domain, Protocol, Socket, Type};
     let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
     let params = TCP_INITIAL_RTO_PARAMETERS {

@@ -26,7 +26,7 @@ pub(crate) fn normalize_connect_error(e: io::Error) -> io::Error {
     }
 }
 
-#[cfg(any(test, feature = "fake", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 pub(crate) fn connect_std(
     port: u16,
     timeout: std::time::Duration,

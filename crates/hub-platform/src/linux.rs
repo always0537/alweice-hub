@@ -481,11 +481,16 @@ impl Linger for LoginctlLinger {
     }
 }
 
+/// Linux answers a connect to a closed loopback port with "refused" right away.
+pub(crate) fn connect_loopback(port: u16, timeout: Duration) -> io::Result<TcpStream> {
+    connect_std(port, timeout)
+}
+
 struct LinuxNet;
 
 impl Net for LinuxNet {
     fn connect_loopback(&self, port: u16, timeout: Duration) -> io::Result<TcpStream> {
-        connect_std(port, timeout)
+        connect_loopback(port, timeout)
     }
 }
 
