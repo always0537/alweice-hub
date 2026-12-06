@@ -1,8 +1,8 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor } from 'electron';
 import type { CoreApi } from '../core-api.ts';
 import type { HubState } from '../hub-state.ts';
 import { addToPath } from '../shell-profile.ts';
@@ -18,6 +18,8 @@ import { loginSetup, precheck } from './precheck.ts';
 import { quitter } from './quit.ts';
 import { asset, createTray } from './tray.ts';
 import { hubState, loadingState } from './state.ts';
+import { readUpdateConfig } from './update-config.ts';
+import { createUpdater, updaterEnabled, type Updater, type UpdaterState } from './updater.ts';
 import { dataDirOf, testUserData } from './user-data.ts';
 import { restrictContents, webPreferences } from './window.ts';
 
@@ -37,6 +39,7 @@ let child: CoreProcess | null = null;
 let atLogin = false;
 const fake = fakeState(app.isPackaged, process.env);
 let tray: { remove(): void } | null = null;
+let updater: Updater | null = null;
 
 const report = (e: unknown) => console.error(e instanceof Error ? (e.stack ?? e.message) : String(e));
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -50,7 +53,10 @@ function log(text: string): void {
 const exitSoon = (code: number) => setTimeout(() => app.exit(code), 0);
 
 const quit = quitter({
-  halt: () => child?.halt(),
+  halt: () => {
+    child?.halt();
+    updater?.stop();
+  },
   windowOpen: () => win !== null && !win.isDestroyed(),
   writeState: (patch) => core?.writeDesktopFile(patch),
   closeWindow: () => win?.destroy(),
@@ -278,8 +284,44 @@ async function boot(mode: Mode) {
   } catch (e) {
     log(`desktop app: could not create the tray icon: ${message(e)}`);
   }
+  startUpdater(c);
   if (mode === 'normal' || reopen) showWindow();
   gate.ready();
+}
+
+function updateChanged(state: UpdaterState) {
+  log(`desktop app: update: ${state.phase}${'version' in state ? ` ${state.version}` : ''}`);
+}
+
+function startUpdater(c: CoreApi) {
+  const config = readUpdateConfig(import.meta.dirname, log);
+  if (!updaterEnabled(app.isPackaged, config, process.env)) return;
+  updater = createUpdater({
+    config,
+    appVersion: app.getVersion(),
+    platform: process.platform,
+    arch: process.arch,
+    fetch: (url, init) => net.fetch(url, init),
+    now: () => new Date(),
+    timers: {
+      setTimeout: (f, ms) => setTimeout(f, ms),
+      clearTimeout: (t) => clearTimeout(t as NodeJS.Timeout),
+      setInterval: (f, ms) => setInterval(f, ms),
+      clearInterval: (t) => clearInterval(t as NodeJS.Timeout),
+    },
+    powerMonitor,
+    core: {
+      readUpdateFile: c.readUpdateFile,
+      writeUpdateFile: c.writeUpdateFile,
+      verifyManifest: c.verifyManifest,
+      platformKey: c.platformKey,
+      isNewer: c.isNewer,
+      logDir: dirname(c.logFile()),
+    },
+    log,
+    onChange: updateChanged,
+  });
+  updateChanged(updater.state());
 }
 
 if ('error' in launch) {

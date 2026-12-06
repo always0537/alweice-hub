@@ -96,3 +96,28 @@ describe('startServer', () => {
     await expect(startServer({ port, onStop })).rejects.toMatchObject({ code: 'EADDRINUSE' });
   });
 });
+
+describe('the core has no update endpoints', () => {
+  let server: RunningServer | undefined;
+
+  afterEach(async () => {
+    await server?.close();
+    server = undefined;
+  });
+
+  it('answers 404 to GET and POST on every update path', async () => {
+    // Above 7800, the user's own core, and away from the 7801 the lifecycle tests use
+    let port = 7849;
+    while (!server) {
+      port++;
+      try {
+        server = await startServer({ port, onStop: () => {} });
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EADDRINUSE' || port >= 7899) throw e;
+      }
+    }
+    for (const path of ['/api/update', '/api/hub/update', '/api/update/check']) {
+      for (const method of ['GET', 'POST']) expect((await send(port, method, path)).status, `${method} ${path}`).toBe(404);
+    }
+  });
+});
