@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { buildPayload, signManifest } from '../../../core/src/update-manifest.ts';
 import { BASE, fakeClock, fakeCore, files, HOUR, MANIFEST_URL, manifestText, PRIV, PUB, START } from '../../test/updater-fixtures.ts';
 import type { UpdateFile } from '../core-api.ts';
-import { checkDue, createUpdater, requestUpdate, updaterEnabled, type FetchLike, type UpdateEvent, type UpdaterState } from './updater.ts';
+import { checkDue, createUpdater, requestUpdate, updaterEnabled, type FetchLike, type UpdateEvent, type UpdaterDeps, type UpdaterState } from './updater.ts';
 
 type Reply = { status?: number; body?: string } | 'hang' | 'error';
 
@@ -26,7 +26,7 @@ function setup(o: { version?: string; file?: UpdateFile; replies?: Reply[]; arch
   };
   const logs: string[] = [];
   const changes: { state: UpdaterState; event?: UpdateEvent }[] = [];
-  const updater = createUpdater({
+  const deps: UpdaterDeps = {
     config: { baseUrl: BASE, publicKey: PUB, autoInstall: false },
     appVersion: o.version ?? '0.2.0',
     platform: 'win32',
@@ -39,9 +39,10 @@ function setup(o: { version?: string; file?: UpdateFile; replies?: Reply[]; arch
     log: (t) => logs.push(t),
     onChange: (state, event) => changes.push({ state, ...(event ? { event } : {}) }),
     install: { tmpDir: '/nowhere', env: {}, loginItemPort: async () => null },
-  });
+  };
+  const updater = createUpdater(deps);
   const notices = () => changes.filter((c) => c.event).map((c) => c.event);
-  return { clock, core, urls, replies, resume, logs, changes, notices, updater, wake: () => resume.forEach((f) => f()) };
+  return { clock, core, urls, replies, resume, logs, changes, notices, updater, deps, wake: () => resume.forEach((f) => f()) };
 }
 
 const ok = (version: string): Reply => ({ status: 200, body: manifestText(version) });
@@ -214,6 +215,20 @@ describe('a check', () => {
     const s = setup({ replies: [ok('0.3.0')] });
     await Promise.all([s.updater.check(), s.updater.check()]);
     expect(s.urls).toHaveLength(1);
+  });
+});
+
+describe('a failed update', () => {
+  it('stays on screen through later checks, whatever they find', async () => {
+    const s = setup({ replies: [ok('0.4.0'), ok('0.2.0')] });
+    const u = createUpdater({ ...s.deps, failed: { version: '0.3.0', log: '/data/logs' } });
+    const failed = { phase: 'failed', version: '0.3.0', log: '/data/logs' };
+    expect(u.state()).toEqual(failed);
+    await u.check();
+    expect(u.state()).toEqual(failed);
+    await u.check();
+    expect(u.state()).toEqual(failed);
+    u.stop();
   });
 });
 

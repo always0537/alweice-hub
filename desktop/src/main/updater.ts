@@ -67,7 +67,7 @@ export type InstallDeps = {
   loginItemPort(): Promise<number | null>;
   spawn?: SpawnLike;
   /** Unpacks the Linux tar.gz into dir */
-  extract?: (file: string, dir: string) => Promise<void>;
+  extract?: (file: string, dir: string, o: { env: NodeJS.ProcessEnv; signal: AbortSignal }) => Promise<void>;
   /** macOS: the running .app, the home folder, this process, swap.sh in the app's resources, and how the app quits */
   mac?: { appPath: string; home: string; pid: number; swapScript: string; quit: () => void };
 };
@@ -147,9 +147,9 @@ async function readLimited(res: Response, max: number, url: string): Promise<str
   return Buffer.concat(chunks).toString('utf8');
 }
 
-const untar = (file: string, dir: string): Promise<void> =>
+const untar = (file: string, dir: string, o: { env: NodeJS.ProcessEnv; signal: AbortSignal }): Promise<void> =>
   new Promise((resolve, reject) =>
-    execFile('tar', ['-xzf', file, '-C', dir], { env: installerEnv(process.env) }, (err, _out, stderr) =>
+    execFile('tar', ['-xzf', file, '-C', dir], { env: installerEnv(o.env), signal: o.signal }, (err, _out, stderr) =>
       err ? reject(new Error(`tar could not unpack ${file}: ${String(stderr).trim() || err.message}`)) : resolve(),
     ),
   );
@@ -165,6 +165,8 @@ export function createUpdater(d: UpdaterDeps): Updater {
   let interval: Timer | null = null;
   /** The update in progress, from the click until the installer ends or the app quits */
   let job: Job | null = null;
+  /** An installer that outlived its 10 minutes; no second one starts while it runs */
+  let lateInstaller: ChildProcess | null = null;
 
   const log = (text: string) => d.log(`desktop app: update: ${text}`);
   const save = (patch: Partial<UpdateFile>): void => {
@@ -218,10 +220,11 @@ export function createUpdater(d: UpdaterDeps): Updater {
     const newer = core.isNewer(version, d.appVersion);
     if (state.phase === 'downloading') return;
     if (!newer) {
-      if (state.phase !== 'idle') set({ phase: 'idle' });
+      if (state.phase === 'available') set({ phase: 'idle' });
       return;
     }
-    if (state.phase === 'failed' && state.version === version) return;
+    // A failure stays on screen until Update is chosen or the app restarts
+    if (state.phase === 'failed') return;
     const notify = notYetNotified(version, core.readUpdateFile().notified);
     // A version restored from update.json may never have been notified, if the app quit right after finding it
     if (state.phase === 'available' && state.version === version && !notify) return;
@@ -299,7 +302,7 @@ export function createUpdater(d: UpdaterDeps): Updater {
       if (!inApplications(mac.appPath, mac.home)) throw new Error(`${mac.appPath} is not in /Applications or ~/Applications`);
     }
     j.dir = await mkdtemp(join(d.install.tmpDir, DOWNLOAD_PREFIX));
-    if (stopped) return;
+    if (stopped) throw new Error('stopped');
     const file = join(j.dir, f.name);
     const got = await download(`${d.config.baseUrl}download/v${m.version}/${f.name}`, file, {
       fetch: d.fetch,
@@ -317,7 +320,7 @@ export function createUpdater(d: UpdaterDeps): Updater {
       // Without it the installer would write the login item again without its --port
       throw new Error(`could not read the login item's port: ${message(e)}`);
     }
-    if (d.platform === 'linux') await (d.install.extract ?? untar)(file, j.dir);
+    if (d.platform === 'linux') await (d.install.extract ?? untar)(file, j.dir, { env: d.install.env, signal: j.abort.signal });
     let swapScript: string | undefined;
     if (mac) {
       // A copy: swap.sh replaces the app it ships in
@@ -325,7 +328,7 @@ export function createUpdater(d: UpdaterDeps): Updater {
       await copyFile(mac.swapScript, swapScript);
     }
     const cmd = installerCommand(d.platform, { file, dir: j.dir, port, logDir: core.logDir, swapScript, appPath: mac?.appPath, pid: mac?.pid });
-    if (stopped) return;
+    if (stopped) throw new Error('stopped');
 
     mkdirSync(core.logDir, { recursive: true });
     const fd = openSync(join(core.logDir, 'update.log'), 'a');
@@ -347,14 +350,26 @@ export function createUpdater(d: UpdaterDeps): Updater {
       if (!stopped && job === j) void fail(m.version, why);
     };
     child.on('error', (e) => ended(`could not start the installer: ${e.message}`));
-    child.on('exit', (code, signal) => ended(code === 0 ? 'the installer ended without quitting the app' : `the installer ended with ${code ?? signal}`));
-    after(() => ended(`the installer did not quit the app within ${INSTALLER_TIMEOUT_MS / 60000} minutes`), INSTALLER_TIMEOUT_MS);
+    child.on('exit', (code, signal) => {
+      if (lateInstaller === child) lateInstaller = null;
+      ended(code === 0 ? 'the installer ended without quitting the app' : `the installer ended with ${code ?? signal}`);
+    });
+    after(() => {
+      if (stopped || job !== j) return;
+      // Left running: it may still be waiting for the person, and two installers must never run at once
+      if (child.exitCode === null && child.signalCode === null) lateInstaller = child;
+      ended(`the installer did not quit the app within ${INSTALLER_TIMEOUT_MS / 60000} minutes`);
+    }, INSTALLER_TIMEOUT_MS);
     // swap.sh waits for this process to end before it replaces the app; spawn reports a failure to start later, as 'error'
     if (mac) child.once('spawn', () => mac.quit());
   }
 
   function start(): void {
     if (stopped || job || !acceptsUpdate(state) || state.phase === 'idle') return;
+    if (lateInstaller) {
+      log('the last installer still runs; not starting another');
+      return;
+    }
     const version = state.version;
     save({ failed: null });
     set({ phase: 'downloading', version });

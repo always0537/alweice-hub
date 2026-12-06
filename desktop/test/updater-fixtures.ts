@@ -100,5 +100,11 @@ export function manifestFor(version: string, bytes: Buffer, over: { size?: numbe
 
 /** A started installer the test ends by hand */
 export class FakeChild extends EventEmitter {
+  exitCode: number | null = null;
+  signalCode: string | null = null;
   unref(): void {}
+  end(code: number): void {
+    this.exitCode = code;
+    this.emit('exit', code, null);
+  }
 }

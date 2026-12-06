@@ -242,6 +242,23 @@ describe('an update on Windows', () => {
     expectFailed(s, /within 10 minutes/);
   });
 
+  it('starts no second Setup while the one that timed out still runs', async () => {
+    const s = setup();
+    s.updater.start();
+    await started(s);
+    await s.clock.advance(INSTALLER_TIMEOUT_MS);
+    await settled(s);
+    expect(s.updater.state().phase).toBe('failed');
+    s.updater.start();
+    await s.clock.flush();
+    expect(s.spawned).toHaveLength(1);
+    expect(s.downloads()).toHaveLength(1);
+    expect(s.logs.join(' ')).toContain('the last installer still runs');
+    s.spawned[0]!.child.end(1);
+    s.updater.start();
+    await vi.waitFor(() => expect(s.spawned).toHaveLength(2));
+  });
+
   it('fails when Setup can not be started', async () => {
     const s = setup();
     s.updater.start();
