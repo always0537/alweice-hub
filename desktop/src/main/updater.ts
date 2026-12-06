@@ -16,8 +16,8 @@ export const INSTALLER_TIMEOUT_MS = 10 * 60 * 1000;
 export const DOWNLOAD_PREFIX = 'alweice-hub-update-';
 /** The core's MANIFEST_MAX_BYTES; a longer answer is refused before it is all read */
 export const MANIFEST_MAX_BYTES = 64 * 1024;
-/** How long quitting waits for an unfinished download to stop before removing its folder */
-export const STOP_WAIT_MS = 10 * 1000;
+/** How long quitting waits for an unfinished download to stop; alweice-hub stop kills the app after 8 s (APP_EXIT_MS) */
+export const STOP_WAIT_MS = 5 * 1000;
 /** Reading the login item is a registry or file read that takes well under a second; longer means it hangs */
 export const PORT_TIMEOUT_MS = 10 * 1000;
 /** Unpacking the Linux tar.gz (about 100 MB) takes seconds; two minutes covers a slow disk */
@@ -318,7 +318,6 @@ export function createUpdater(d: UpdaterDeps): Updater {
     const mac = d.platform === 'darwin' ? d.install.mac : undefined;
     if (d.platform === 'darwin') {
       if (!mac) throw new Error('macOS needs the app path');
-      // Only the copy in an Applications folder is replaced, never a copy run from somewhere else
       if (!inApplications(mac.appPath, mac.home)) throw new Error(`${mac.appPath} is not in /Applications or ~/Applications`);
     }
     j.dir = await mkdtemp(join(d.install.tmpDir, DOWNLOAD_PREFIX));
@@ -384,7 +383,6 @@ export function createUpdater(d: UpdaterDeps): Updater {
     });
     after(() => {
       if (stopped || job !== j) return;
-      // Left running: it may still be waiting for the person, and two installers must never run at once
       if (child.exitCode === null && child.signalCode === null) lateInstaller = child;
       ended(`the installer did not quit the app within ${INSTALLER_TIMEOUT_MS / 60000} minutes`);
     }, INSTALLER_TIMEOUT_MS);
