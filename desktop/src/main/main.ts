@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, Notification, powerMonitor } from 'electron';
 import type { CoreApi } from '../core-api.ts';
 import type { HubState } from '../hub-state.ts';
 import { addToPath } from '../shell-profile.ts';
@@ -16,12 +16,16 @@ import { appendLog, fallbackLogFile } from './log.ts';
 import { choosePort, freePort } from './port.ts';
 import { loginSetup, precheck } from './precheck.ts';
 import { quitter } from './quit.ts';
-import { asset, createTray } from './tray.ts';
-import { hubState, loadingState } from './state.ts';
+import { availableNotice, failedNotice, notifier } from './notify.ts';
+import { asset, createTray, type TrayHandle } from './tray.ts';
+import { hubState, loadingState, withUpdate } from './state.ts';
 import { readUpdateConfig } from './update-config.ts';
-import { createUpdater, updaterEnabled, type Updater, type UpdaterState } from './updater.ts';
+import { createUpdater, requestUpdate, updaterEnabled, type UpdateEvent, type Updater, type UpdaterState } from './updater.ts';
 import { dataDirOf, testUserData } from './user-data.ts';
 import { restrictContents, webPreferences } from './window.ts';
+
+// Equal to appId in electron-builder.yml and to the Start menu shortcut's, so Windows names notifications Alweice Hub
+if (process.platform === 'win32') app.setAppUserModelId('com.alweice.hub');
 
 // Before anything uses the profile: the single-instance lock and the session are keyed on this folder
 const userData = testUserData(process.env, homedir());
@@ -38,7 +42,7 @@ let child: CoreProcess | null = null;
 /** The desktop app's login item exists; read at start and whenever the window opens, not on every probe */
 let atLogin = false;
 const fake = fakeState(app.isPackaged, process.env);
-let tray: { remove(): void } | null = null;
+let tray: TrayHandle | null = null;
 let updater: Updater | null = null;
 
 const report = (e: unknown) => console.error(e instanceof Error ? (e.stack ?? e.message) : String(e));
@@ -74,8 +78,8 @@ function coreDir(): string {
 }
 
 function send(state: HubState) {
-  current = state;
-  if (win && !win.isDestroyed()) win.webContents.send('hub:state', state);
+  current = updater ? withUpdate(state, updater.state()) : state;
+  if (win && !win.isDestroyed()) win.webContents.send('hub:state', current);
 }
 
 async function loadCore(): Promise<CoreApi> {
@@ -278,9 +282,10 @@ async function boot(mode: Mode) {
   if (fake) current = fake;
   else startCore(c);
   ipcMain.on('hub:refresh', () => send(current));
+  ipcMain.on('hub:update', () => void requestUpdate(updater));
   void readAtLogin();
   try {
-    tray = createTray({ open: showWindow, quit: () => void quit.quit(), log });
+    tray = createTray({ open: showWindow, quit: () => void quit.quit(), update: () => void requestUpdate(updater), log });
   } catch (e) {
     log(`desktop app: could not create the tray icon: ${message(e)}`);
   }
@@ -289,8 +294,17 @@ async function boot(mode: Mode) {
   gate.ready();
 }
 
-function updateChanged(state: UpdaterState) {
+const notices = notifier(
+  { isSupported: () => Notification.isSupported(), create: (n) => new Notification(n) },
+  { open: () => !quit.quitting() && showWindow(), log },
+);
+
+function updateChanged(state: UpdaterState, event?: UpdateEvent) {
   log(`desktop app: update: ${state.phase}${'version' in state ? ` ${state.version}` : ''}`);
+  tray?.setUpdate(state.phase === 'idle' ? undefined : { version: state.version, phase: state.phase });
+  send(current);
+  if (event?.notify === 'available') notices.show(availableNotice(event.version));
+  else if (event?.notify === 'failed') notices.show(failedNotice('log' in state && state.log ? state.log : dirname(core?.logFile() ?? '')));
 }
 
 function startUpdater(c: CoreApi) {

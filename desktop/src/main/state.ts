@@ -1,5 +1,5 @@
 import type { Probe } from '../core-api.ts';
-import type { HubState, Kind } from '../hub-state.ts';
+import type { HubState, Kind, UpdateView } from '../hub-state.ts';
 
 /** The range of core HTTP API versions this app can use */
 export const MIN_API = 1;
@@ -48,4 +48,11 @@ export function hubState(i: StateInput): HubState {
     maxApi: MAX_API,
     ...(kind === 'startFailed' ? { log: i.log } : {}),
   };
+}
+
+/** The state with the updater's phase on it; idle leaves update out */
+export function withUpdate(s: HubState, u: { phase: 'idle' } | UpdateView): HubState {
+  const { update: _, ...rest } = s;
+  if (u.phase === 'idle') return rest;
+  return { ...rest, update: { version: u.version, phase: u.phase, ...(u.log ? { log: u.log } : {}) } };
 }

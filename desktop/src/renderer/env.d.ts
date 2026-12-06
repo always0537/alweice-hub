@@ -3,6 +3,7 @@ interface Window {
   hub: {
     onState(cb: (state: import('../hub-state.ts').HubState) => void): void;
     refresh(): void;
+    update(): void;
   };
 }
 

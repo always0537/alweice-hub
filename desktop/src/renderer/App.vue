@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import type { HubState } from '../hub-state.ts';
-import { body, parts, title, TITLES } from './texts.ts';
+import { body, parts, title, TITLES, updateLine } from './texts.ts';
 
 const state = ref<HubState | null>(null);
+const startUpdate = () => window.hub.update();
 
 const heading = computed(() => (state.value ? title(state.value) : TITLES.loading));
 const paragraphs = computed(() => (state.value ? body(state.value).map(parts) : []));
+const update = computed(() => (state.value ? updateLine(state.value) : null));
 const bad = computed(() => {
   const k = state.value?.kind;
   return k === 'foreign' || k === 'startFailed' || k === 'incompatible';
@@ -29,6 +31,10 @@ onMounted(() => {
         <code v-if="part.code">{{ part.text }}</code>
         <template v-else>{{ part.text }}</template>
       </template>
+    </p>
+    <p v-if="update" class="update">
+      <span>{{ update.text }}</span>
+      <button type="button" :disabled="update.disabled" @click="startUpdate">{{ update.button }}</button>
     </p>
   </main>
 </template>
@@ -59,5 +65,14 @@ code {
 }
 p {
   overflow-wrap: anywhere;
+}
+.update {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+button {
+  font: inherit;
+  padding: 2px 12px;
 }
 </style>

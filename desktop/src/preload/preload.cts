@@ -10,4 +10,7 @@ contextBridge.exposeInMainWorld('hub', {
   refresh(): void {
     ipcRenderer.send('hub:refresh');
   },
+  update(): void {
+    ipcRenderer.send('hub:update');
+  },
 });

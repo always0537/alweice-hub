@@ -10,11 +10,17 @@ export function trayIcon(platform: NodeJS.Platform, lightTaskbar: boolean): stri
   return 'linux.png';
 }
 
-export type MenuItem = { label: string; click: () => void } | { type: 'separator' };
+export type MenuItem = { label: string; click: () => void; enabled?: boolean } | { type: 'separator' };
 
-/** The tray menu has these two items and nothing else; Quit does not ask first */
-export function menuTemplate(h: { open: () => void; quit: () => void }): MenuItem[] {
-  return [{ label: 'Open Alweice Hub', click: h.open }, { type: 'separator' }, { label: 'Quit', click: h.quit }];
+export type MenuUpdate = { version: string; phase: 'available' | 'downloading' | 'failed' };
+
+/** Open Alweice Hub, the update item while there is a newer version, and Quit; Quit does not ask first */
+export function menuTemplate(h: { open: () => void; quit: () => void; update?: () => void }, update?: MenuUpdate): MenuItem[] {
+  const items: MenuItem[] = [{ label: 'Open Alweice Hub', click: h.open }];
+  if (update?.phase === 'downloading') items.push({ label: `Downloading v${update.version}…`, click: () => {}, enabled: false });
+  else if (update) items.push({ label: `Update to v${update.version}`, click: () => h.update?.() });
+  items.push({ type: 'separator' }, { label: 'Quit', click: h.quit });
+  return items;
 }
 
 export const THEME_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize';

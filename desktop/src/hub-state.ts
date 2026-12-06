@@ -10,6 +10,10 @@ export type HubState = {
   minApi: number;
   maxApi: number;
   log?: string;
+  /** A newer version and how its update is going; missing when there is none. The window ignores it while loading */
+  update?: UpdateView;
 };
+
+export type UpdateView = { version: string; phase: 'available' | 'downloading' | 'failed'; log?: string };
 
 export const KINDS: readonly Kind[] = ['loading', 'running', 'stopped', 'foreign', 'startFailed', 'incompatible'];

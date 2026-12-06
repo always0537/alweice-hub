@@ -58,3 +58,19 @@ export const parts = (text: string): { text: string; code: boolean }[] =>
     .split('`')
     .map((t, i) => ({ text: t, code: i % 2 === 1 }))
     .filter((p) => p.text !== '');
+
+export type UpdateLine = { text: string; button: string; disabled: boolean };
+
+/** The line about a newer version, under the body; null without one or while loading */
+export function updateLine(s: HubState): UpdateLine | null {
+  const u = s.update;
+  if (!u || s.kind === 'loading') return null;
+  switch (u.phase) {
+    case 'available':
+      return { text: `Version ${u.version} is available`, button: 'Update', disabled: false };
+    case 'downloading':
+      return { text: `Version ${u.version} is available`, button: 'Downloading…', disabled: true };
+    case 'failed':
+      return { text: u.log ? `Update failed. See ${u.log}` : 'Update failed.', button: 'Update', disabled: false };
+  }
+}
