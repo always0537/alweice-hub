@@ -20,4 +20,5 @@ mod tests {
     }
 }
 
-#[cfg(windows)] pub fn x() {}
+#[cfg(windows)]
+pub fn x() {}
