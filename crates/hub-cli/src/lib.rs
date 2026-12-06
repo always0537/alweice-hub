@@ -4,9 +4,12 @@ use hub_core::{paths, version};
 use hub_platform::Platform;
 
 mod args;
+mod common;
 mod desktop;
 mod out;
 mod run;
+mod start;
+mod status;
 
 pub use args::{Args, Command, parse_args, usage};
 
@@ -45,8 +48,8 @@ async fn cli(argv: &[String], platform: Arc<Platform>) -> i32 {
             out(version());
             0
         }
-        Command::Status => not_implemented("status"),
-        Command::Start => not_implemented("start"),
+        Command::Status => status::status(&platform, &data_dir, args.port, args.json).await,
+        Command::Start => start::start(&platform, &data_dir, args.port).await,
         Command::Stop => not_implemented("stop"),
         Command::Restart => not_implemented("restart"),
         Command::Autostart(_) => not_implemented("autostart"),

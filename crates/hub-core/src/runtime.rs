@@ -98,7 +98,7 @@ fn canonical(p: &Path) -> PathBuf {
 
 /// Path::starts_with on the paths as given and on their canonical forms: OS process lists may
 /// differ from paths built here in case or symlinks.
-fn is_under(path: &Path, dir: &Path, canonical_dir: &Path) -> bool {
+pub fn is_under(path: &Path, dir: &Path, canonical_dir: &Path) -> bool {
     path.starts_with(dir) || canonical(path).starts_with(canonical_dir)
 }
 

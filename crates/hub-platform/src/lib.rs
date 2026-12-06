@@ -33,6 +33,10 @@ pub use windows::WindowsAutostart;
 
 pub const DEFAULT_PORT: u16 = 7800;
 
+/// What `status` prints when `Linger::lingering()` is `Some(false)`. It names a systemd tool, so
+/// it lives here rather than in `hub-cli`.
+pub const LINGER_HINT: &str = "Stops when you log out. To keep it running: loginctl enable-linger";
+
 #[derive(Debug)]
 pub enum PlatformError {
     Unsupported,

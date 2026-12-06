@@ -203,8 +203,25 @@ impl Drop for Hub {
         let platform = Platform::native();
         let tracked = std::mem::take(&mut *self.tracked.lock().unwrap_or_else(|e| e.into_inner()));
         for pid in tracked {
-            let _ = platform.processes.kill_force(pid);
+            if self.is_ours(&platform, pid) {
+                let _ = platform.processes.kill_force(pid);
+            }
         }
+    }
+}
+
+impl Hub {
+    /// A tracked pid may have exited and been reused by an unrelated process; only kill one that
+    /// still runs a built entry point or something under this hub's folder.
+    fn is_ours(&self, platform: &Platform, pid: u32) -> bool {
+        let Some(exe) = platform.processes.exe_path(pid) else {
+            return false;
+        };
+        let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let exe = canon(&exe);
+        exe == canon(Path::new(CLI))
+            || exe == canon(Path::new(BACKGROUND))
+            || exe.starts_with(canon(self.root.path()))
     }
 }
 
