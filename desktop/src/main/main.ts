@@ -343,6 +343,13 @@ function startUpdater(c: CoreApi) {
       tmpDir: tmpdir(),
       env: process.env,
       loginItemPort: () => c.desktopLoginItem.port(),
+      mac: {
+        appPath: appBundlePath(app.getPath('exe')),
+        home: app.getPath('home'),
+        pid: process.pid,
+        swapScript: join(process.resourcesPath, 'swap.sh'),
+        quit: () => void quit.quit(),
+      },
     },
   });
   updateChanged(updater.state());

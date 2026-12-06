@@ -41,6 +41,17 @@ describe('installerCommand', () => {
     expect([plain.command, ...plain.args].join(' ')).not.toContain('setsid');
   });
 
+  it('runs the copied swap.sh through /bin/sh on macOS with the app, the dmg, this pid and the port', () => {
+    const dir = '/tmp/alweice-hub-update-ab12';
+    const o = { file: `${dir}/alweice-hub-0.3.0-mac-arm64.dmg`, dir, logDir: '/d/logs', swapScript: `${dir}/swap.sh`, appPath: '/Applications/Alweice Hub.app', pid: 4321 };
+    expect(installerCommand('darwin', { ...o, port: 7801 })).toEqual({
+      command: '/bin/sh',
+      args: [`${dir}/swap.sh`, '/Applications/Alweice Hub.app', o.file, '4321', '--port', '7801'],
+    });
+    expect(installerCommand('darwin', { ...o, port: null }).args).toHaveLength(4);
+    expect(() => installerCommand('darwin', { file: o.file, dir, logDir: '/d/logs', port: null })).toThrow();
+  });
+
   it('names the top folder of the tar.gz after the file', () => {
     expect(tarFolder('/tmp/x/alweice-hub-0.3.0-linux-arm64.tar.gz')).toBe('alweice-hub-0.3.0-linux-arm64');
   });

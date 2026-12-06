@@ -1,8 +1,9 @@
 import { execFile, type ChildProcess } from 'node:child_process';
 import { closeSync, mkdirSync, openSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Manifest, PlatformKey, UpdateFile } from '../core-api.ts';
+import { inApplications } from './location.ts';
 import type { UpdateConfig } from './update-config.ts';
 import { download, installerCommand, installerEnv, launchInstaller, type SpawnLike } from './update-install.ts';
 
@@ -61,6 +62,8 @@ export type InstallDeps = {
   spawn?: SpawnLike;
   /** Unpacks the Linux tar.gz into dir */
   extract?: (file: string, dir: string) => Promise<void>;
+  /** macOS: the running .app, the home folder, this process, swap.sh in the app's resources, and how the app quits */
+  mac?: { appPath: string; home: string; pid: number; swapScript: string; quit: () => void };
 };
 
 export type Updater = {
@@ -260,6 +263,12 @@ export function createUpdater(d: UpdaterDeps): Updater {
     if (!core.isNewer(m.version, d.appVersion)) throw new Error(`${m.version} is not newer than ${d.appVersion}`);
     if (m.version !== version && !stopped) set({ phase: 'downloading', version: m.version });
     const f = m.files[core.platformKey(d.platform, d.arch)!];
+    const mac = d.platform === 'darwin' ? d.install.mac : undefined;
+    if (d.platform === 'darwin') {
+      if (!mac) throw new Error('macOS needs the app path');
+      // Only the copy in an Applications folder is replaced, never a copy run from somewhere else
+      if (!inApplications(mac.appPath, mac.home)) throw new Error(`${mac.appPath} is not in /Applications or ~/Applications`);
+    }
     j.dir = await mkdtemp(join(d.install.tmpDir, DOWNLOAD_PREFIX));
     if (stopped) return;
     const file = join(j.dir, f.name);
@@ -279,7 +288,13 @@ export function createUpdater(d: UpdaterDeps): Updater {
       log(`could not read the login item's port: ${message(e)}`);
     }
     if (d.platform === 'linux') await (d.install.extract ?? untar)(file, j.dir);
-    const cmd = installerCommand(d.platform, { file, dir: j.dir, port, logDir: core.logDir });
+    let swapScript: string | undefined;
+    if (mac) {
+      // A copy: swap.sh replaces the app it ships in
+      swapScript = join(j.dir, 'swap.sh');
+      await copyFile(mac.swapScript, swapScript);
+    }
+    const cmd = installerCommand(d.platform, { file, dir: j.dir, port, logDir: core.logDir, swapScript, appPath: mac?.appPath, pid: mac?.pid });
     if (stopped) return;
 
     mkdirSync(core.logDir, { recursive: true });
@@ -301,6 +316,8 @@ export function createUpdater(d: UpdaterDeps): Updater {
     child.on('error', (e) => ended(`could not start the installer: ${e.message}`));
     child.on('exit', (code, signal) => ended(code === 0 ? 'the installer ended without quitting the app' : `the installer ended with ${code ?? signal}`));
     after(() => ended(`the installer did not quit the app within ${INSTALLER_TIMEOUT_MS / 60000} minutes`), INSTALLER_TIMEOUT_MS);
+    // swap.sh waits for this process to end before it replaces the app
+    mac?.quit();
   }
 
   function start(): void {

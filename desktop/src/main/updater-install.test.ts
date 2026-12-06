@@ -1,6 +1,6 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installerName } from '../../../core/src/update-manifest.ts';
 import { BASE, fakeClock, FakeChild, fakeCore, MANIFEST_URL, manifestFor, PUB } from '../../test/updater-fixtures.ts';
@@ -37,7 +37,7 @@ function body(kind: Body): Response {
   );
 }
 
-function setup(o: { platform?: NodeJS.Platform; arch?: string; body?: Body; file?: UpdateFile; autoInstall?: boolean; manifest?: string } = {}) {
+function setup(o: { platform?: NodeJS.Platform; arch?: string; body?: Body; file?: UpdateFile; autoInstall?: boolean; manifest?: string; appPath?: string } = {}) {
   const platform = o.platform ?? 'win32';
   const arch = o.arch ?? 'x64';
   const clock = fakeClock();
@@ -64,6 +64,9 @@ function setup(o: { platform?: NodeJS.Platform; arch?: string; body?: Body; file
     return child as never;
   };
   const extracted: string[] = [];
+  const quits: number[] = [];
+  const swapScript = join(tempDir('resources'), 'swap.sh');
+  writeFileSync(swapScript, 'echo swap');
   const changes: { state: UpdaterState; event?: UpdateEvent }[] = [];
   const logs: string[] = [];
   const updater = createUpdater({
@@ -84,12 +87,13 @@ function setup(o: { platform?: NodeJS.Platform; arch?: string; body?: Body; file
       loginItemPort: async () => 7801,
       spawn,
       extract: async (file, dir) => void extracted.push(`${file} -> ${dir}`),
+      mac: { appPath: o.appPath ?? '/Users/a/Applications/Alweice Hub.app', home: '/Users/a', pid: 4321, swapScript, quit: () => void quits.push(1) },
     },
   });
   const notices = () => changes.filter((c) => c.event).map((c) => c.event);
   const downloads = () => urls.filter((u) => u.includes('/download/v'));
   const leftovers = () => readdirSync(tmp);
-  return { clock, core, order, urls, spawned, extracted, changes, logs, updater, notices, downloads, leftovers, tmp };
+  return { clock, core, order, urls, spawned, extracted, quits, changes, logs, updater, notices, downloads, leftovers, tmp };
 }
 
 type S = ReturnType<typeof setup>;
@@ -273,5 +277,31 @@ describe('autoInstall in a test build', () => {
     await s.updater.check();
     expect(s.updater.state()).toEqual({ phase: 'available', version: '0.3.0' });
     expect(s.downloads()).toEqual([]);
+  });
+});
+
+describe('an update on macOS', () => {
+  it('copies swap.sh next to the dmg, writes pending, starts it detached and quits', async () => {
+    const s = setup({ platform: 'darwin', arch: 'arm64' });
+    s.updater.start();
+    await started(s);
+    const dir = s.core.data.pending!.download;
+    const dmg = join(dir, installerName('0.3.0', 'mac-arm64'));
+    expect(s.spawned[0]!.command).toBe('/bin/sh');
+    expect(s.spawned[0]!.args).toEqual([join(dir, 'swap.sh'), '/Users/a/Applications/Alweice Hub.app', dmg, '4321', '--port', '7801']);
+    expect(s.spawned[0]!.files.sort()).toEqual([join(basename(dir), basename(dmg)), join(basename(dir), 'swap.sh')].sort());
+    expect(s.spawned[0]!.options).toMatchObject({ detached: true });
+    expect(s.order.slice(-2)).toEqual(['write pending', 'spawn']);
+    expect(s.quits).toEqual([1]);
+  });
+
+  it('replaces nothing when the app is not in an Applications folder', async () => {
+    const s = setup({ platform: 'darwin', arch: 'arm64', appPath: '/Users/a/Downloads/Alweice Hub.app' });
+    s.updater.start();
+    await settled(s);
+    expectFailed(s, /is not in .Applications/);
+    expect(s.downloads()).toEqual([]);
+    expect(s.spawned).toEqual([]);
+    expect(s.quits).toEqual([]);
   });
 });

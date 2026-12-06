@@ -33,6 +33,9 @@ jobs:
       - run: npm run build
       - run: npm run typecheck
       - run: npm test
+      - name: Check the macOS swap script
+        if: runner.os == 'Linux'
+        run: shellcheck desktop/packaging/mac/swap.sh
 
   core-install:
     needs: check
