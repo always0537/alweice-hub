@@ -4183,6 +4183,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "xtask"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "yoke"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
