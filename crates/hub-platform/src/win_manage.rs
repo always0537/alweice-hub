@@ -1,0 +1,536 @@
+//! Windows: processes (creation time, alive, terminate, detached start), the Run value that
+//! starts a program at login, and the console window. systemd and linger do not exist here.
+
+use std::ffi::{OsStr, OsString, c_void};
+use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, FILETIME, HANDLE,
+    WAIT_TIMEOUT, WIN32_ERROR,
+};
+use windows::Win32::Security::SECURITY_ATTRIBUTES;
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, OPEN_EXISTING,
+};
+use windows::Win32::System::Console::GetConsoleWindow;
+use windows::Win32::System::Registry::{
+    HKEY_CURRENT_USER, REG_BINARY, REG_SZ, REG_VALUE_TYPE, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
+    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+};
+use windows::Win32::System::Threading::{
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
+    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetProcessTimes, InitializeProcThreadAttributeList,
+    LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
+};
+use windows::core::{HSTRING, PCWSTR, PWSTR};
+
+pub(crate) const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+pub(crate) const STARTUP_APPROVED_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+struct OwnedHandle(HANDLE);
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from a successful Win32 call and is closed exactly once.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn win32_error(err: WIN32_ERROR) -> io::Error {
+    io::Error::from_raw_os_error(err.0 as i32)
+}
+
+fn wide(s: &OsStr) -> Vec<u16> {
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+/// A handle to a running process with the given rights; `None` when there is no such process
+/// (or it has exited and only its handle lingers).
+fn open_running(
+    pid: u32,
+    rights: windows::Win32::System::Threading::PROCESS_ACCESS_RIGHTS,
+) -> Option<OwnedHandle> {
+    // OpenProcess(0) would open the System Idle Process.
+    if pid == 0 {
+        return None;
+    }
+    // SAFETY: plain Win32 call; the handle is owned by the returned value.
+    let handle =
+        OwnedHandle(unsafe { OpenProcess(rights | PROCESS_SYNCHRONIZE, false, pid) }.ok()?);
+    // A process that has exited is signaled; one that runs is not.
+    // SAFETY: the handle is open with SYNCHRONIZE.
+    let running = unsafe { WaitForSingleObject(handle.0, 0) } == WAIT_TIMEOUT;
+    running.then_some(handle)
+}
+
+/// FILETIME (100 ns since 1601-01-01) → milliseconds since 1970-01-01.
+fn filetime_to_unix_ms(ft: FILETIME) -> Option<u64> {
+    const EPOCH_DIFF_100NS: u64 = 116_444_736_000_000_000;
+    let ticks = (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime);
+    ticks.checked_sub(EPOCH_DIFF_100NS).map(|t| t / 10_000)
+}
+
+pub(crate) fn process_started_at(pid: u32) -> Option<u64> {
+    let handle = open_running(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    let (mut created, mut exited, mut kernel, mut user) = Default::default();
+    // SAFETY: the handle is open with PROCESS_QUERY_LIMITED_INFORMATION; all four are out values.
+    unsafe { GetProcessTimes(handle.0, &mut created, &mut exited, &mut kernel, &mut user) }.ok()?;
+    filetime_to_unix_ms(created)
+}
+
+pub(crate) fn is_alive(pid: u32) -> bool {
+    open_running(pid, PROCESS_QUERY_LIMITED_INFORMATION).is_some()
+}
+
+pub(crate) fn terminate(pid: u32) -> io::Result<()> {
+    let Some(handle) = open_running(pid, PROCESS_TERMINATE) else {
+        // Gone already (or never there): nothing to end.
+        return Ok(());
+    };
+    // SAFETY: the handle is open with PROCESS_TERMINATE.
+    match unsafe { TerminateProcess(handle.0, 1) } {
+        Ok(()) => Ok(()),
+        // Terminating a process that is exiting right now fails with access denied.
+        Err(_) if unsafe { WaitForSingleObject(handle.0, 0) } != WAIT_TIMEOUT => Ok(()),
+        Err(e) => Err(io::Error::other(format!("cannot end process {pid}: {e}"))),
+    }
+}
+
+/// Appends `arg` in double quotes, escaped so that `CommandLineToArgvW` reads it back unchanged.
+fn push_quoted(out: &mut Vec<u16>, arg: &OsStr) {
+    const QUOTE: u16 = b'"' as u16;
+    const BACKSLASH: u16 = b'\\' as u16;
+    out.push(QUOTE);
+    let mut backslashes = 0;
+    for c in arg.encode_wide() {
+        if c == BACKSLASH {
+            backslashes += 1;
+            continue;
+        }
+        let repeat = if c == QUOTE {
+            backslashes * 2 + 1
+        } else {
+            backslashes
+        };
+        out.extend(std::iter::repeat_n(BACKSLASH, repeat));
+        out.push(c);
+        backslashes = 0;
+    }
+    out.extend(std::iter::repeat_n(BACKSLASH, backslashes * 2));
+    out.push(QUOTE);
+}
+
+/// The NUL-terminated command line for `CreateProcessW`.
+pub(crate) fn command_line(exe: &Path, args: &[OsString]) -> Vec<u16> {
+    let mut out = Vec::new();
+    push_quoted(&mut out, exe.as_os_str());
+    for arg in args {
+        out.push(b' ' as u16);
+        push_quoted(&mut out, arg);
+    }
+    out.push(0);
+    out
+}
+
+/// This process's environment without the `remove` names (compared ignoring case, as Windows
+/// does), as a Unicode environment block: `NAME=value\0...\0\0`, sorted by name.
+fn environment_block(remove: &[&str]) -> Vec<u16> {
+    let mut vars: Vec<(OsString, OsString)> = std::env::vars_os()
+        .filter(|(name, _)| {
+            !remove
+                .iter()
+                .any(|r| name.to_string_lossy().eq_ignore_ascii_case(r))
+        })
+        .collect();
+    vars.sort_by_key(|(name, _)| name.to_string_lossy().to_uppercase());
+    let mut block = Vec::new();
+    for (name, value) in vars {
+        block.extend(name.encode_wide());
+        block.push(b'=' as u16);
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+/// NUL, opened as an inheritable handle (only handles in the list below are inherited).
+fn open_nul(access: u32) -> io::Result<OwnedHandle> {
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: std::ptr::null_mut(),
+        bInheritHandle: true.into(),
+    };
+    // SAFETY: the name is a NUL-terminated string that outlives the call; `sa` is valid.
+    let handle = unsafe {
+        CreateFileW(
+            &HSTRING::from("NUL"),
+            access,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            Some(&sa),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    }
+    .map_err(|e| io::Error::other(format!("cannot open NUL: {e}")))?;
+    Ok(OwnedHandle(handle))
+}
+
+/// A process-thread attribute list whose only attribute is the list of handles to inherit.
+struct HandleList {
+    buf: Vec<usize>,
+    handles: Box<[HANDLE; 3]>,
+}
+
+impl HandleList {
+    fn new(handles: [HANDLE; 3]) -> io::Result<HandleList> {
+        let mut size = 0usize;
+        // SAFETY: a size query with no list; it fails with ERROR_INSUFFICIENT_BUFFER by design.
+        let _ = unsafe { InitializeProcThreadAttributeList(None, 1, None, &mut size) };
+        let mut this = HandleList {
+            buf: vec![0usize; size.div_ceil(size_of::<usize>())],
+            handles: Box::new(handles),
+        };
+        // SAFETY: `buf` has at least `size` bytes and is aligned for the list.
+        unsafe { InitializeProcThreadAttributeList(Some(this.list()), 1, None, &mut size) }
+            .map_err(|e| io::Error::other(format!("cannot create the attribute list: {e}")))?;
+        // SAFETY: the handle array lives in `this` as long as the list does.
+        unsafe {
+            UpdateProcThreadAttribute(
+                this.list(),
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                Some(this.handles.as_ptr().cast::<c_void>()),
+                size_of::<[HANDLE; 3]>(),
+                None,
+                None,
+            )
+        }
+        .map_err(|e| io::Error::other(format!("cannot set the handle list: {e}")))?;
+        Ok(this)
+    }
+
+    fn list(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        LPPROC_THREAD_ATTRIBUTE_LIST(self.buf.as_mut_ptr().cast())
+    }
+}
+
+impl Drop for HandleList {
+    fn drop(&mut self) {
+        // SAFETY: the list was initialised in `new`.
+        unsafe { DeleteProcThreadAttributeList(self.list()) }
+    }
+}
+
+/// Starts `exe` with no console, in a new process group, out of this process's job when the job
+/// allows it, with NUL as stdin, stdout and stderr and no other inherited handle. std's
+/// `Command` would let the child inherit every inheritable handle, so a caller whose stdout is
+/// a pipe would not see the pipe close until the child exits.
+pub(crate) fn spawn_detached(
+    exe: &Path,
+    args: &[OsString],
+    cwd: &Path,
+    env_remove: &[&str],
+) -> io::Result<u32> {
+    let stdin = open_nul(FILE_GENERIC_READ.0)?;
+    let stdout = open_nul(FILE_GENERIC_WRITE.0)?;
+    let stderr = open_nul(FILE_GENERIC_WRITE.0)?;
+    let mut handles = HandleList::new([stdin.0, stdout.0, stderr.0])?;
+
+    let mut si = STARTUPINFOEXW::default();
+    si.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = stdin.0;
+    si.StartupInfo.hStdOutput = stdout.0;
+    si.StartupInfo.hStdError = stderr.0;
+    si.lpAttributeList = handles.list();
+
+    let app = wide(exe.as_os_str());
+    let dir = wide(cwd.as_os_str());
+    let env = environment_block(env_remove);
+    let base: PROCESS_CREATION_FLAGS = CREATE_NO_WINDOW
+        | DETACHED_PROCESS
+        | CREATE_NEW_PROCESS_GROUP
+        | EXTENDED_STARTUPINFO_PRESENT
+        | CREATE_UNICODE_ENVIRONMENT;
+
+    let create = |flags: PROCESS_CREATION_FLAGS| -> windows::core::Result<PROCESS_INFORMATION> {
+        // CreateProcessW may write to the command line buffer, so each attempt gets a fresh one.
+        let mut cmd = command_line(exe, args);
+        let mut pi = PROCESS_INFORMATION::default();
+        // SAFETY: every pointer refers to a live, NUL-terminated buffer or initialised struct;
+        // the attribute list in `si` lives in `handles`.
+        unsafe {
+            CreateProcessW(
+                PCWSTR(app.as_ptr()),
+                Some(PWSTR(cmd.as_mut_ptr())),
+                None,
+                None,
+                true,
+                flags,
+                Some(env.as_ptr().cast()),
+                PCWSTR(dir.as_ptr()),
+                &si.StartupInfo,
+                &mut pi,
+            )
+        }?;
+        Ok(pi)
+    };
+
+    // A job that forbids breakaway makes the first attempt fail with access denied.
+    let pi = match create(base | CREATE_BREAKAWAY_FROM_JOB) {
+        Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => create(base),
+        other => other,
+    }
+    .map_err(|e| io::Error::other(format!("cannot start {}: {e}", exe.display())))?;
+    drop(OwnedHandle(pi.hThread));
+    drop(OwnedHandle(pi.hProcess));
+    Ok(pi.dwProcessId)
+}
+
+/// A REG_SZ or REG_BINARY value under HKCU\`key`; `None` when the key or value is missing.
+fn get_value(key: &str, name: &str, binary: bool) -> io::Result<Option<Vec<u8>>> {
+    let key = HSTRING::from(key);
+    let name = HSTRING::from(name);
+    let flags = if binary {
+        RRF_RT_REG_BINARY
+    } else {
+        RRF_RT_REG_SZ
+    };
+    let mut len = 0u32;
+    // SAFETY: a size query: no data pointer, `len` receives the size in bytes.
+    let err = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &key,
+            &name,
+            flags,
+            None,
+            None,
+            Some(&mut len),
+        )
+    };
+    if err == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    if err != ERROR_SUCCESS {
+        return Err(win32_error(err));
+    }
+    let mut buf = vec![0u8; len as usize];
+    let mut kind = REG_VALUE_TYPE::default();
+    // SAFETY: `buf` holds `len` bytes.
+    let err = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &key,
+            &name,
+            flags,
+            Some(&mut kind),
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut len),
+        )
+    };
+    if err == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    if err != ERROR_SUCCESS {
+        return Err(win32_error(err));
+    }
+    buf.truncate(len as usize);
+    Ok(Some(buf))
+}
+
+fn set_value(key: &str, name: &str, kind: REG_VALUE_TYPE, data: &[u8]) -> io::Result<()> {
+    // SAFETY: `data` is valid for its length; RegSetKeyValueW creates the key when missing.
+    let err = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(key),
+            &HSTRING::from(name),
+            kind.0,
+            Some(data.as_ptr().cast()),
+            data.len() as u32,
+        )
+    };
+    if err != ERROR_SUCCESS {
+        return Err(win32_error(err));
+    }
+    Ok(())
+}
+
+fn remove_value(key: &str, name: &str) -> io::Result<()> {
+    // SAFETY: plain Win32 call with NUL-terminated strings.
+    let err =
+        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(name)) };
+    if err == ERROR_SUCCESS || err == ERROR_FILE_NOT_FOUND {
+        Ok(())
+    } else {
+        Err(win32_error(err))
+    }
+}
+
+pub(crate) fn run_value_get(name: &str) -> io::Result<Option<String>> {
+    let Some(bytes) = get_value(RUN_KEY, name, false)? else {
+        return Ok(None);
+    };
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
+        .take_while(|&u| u != 0)
+        .collect();
+    Ok(Some(String::from_utf16_lossy(&units)))
+}
+
+pub(crate) fn run_value_set(name: &str, command: &str) -> io::Result<()> {
+    let bytes: Vec<u8> = command
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    set_value(RUN_KEY, name, REG_SZ, &bytes)
+}
+
+pub(crate) fn run_value_remove(name: &str) -> io::Result<()> {
+    remove_value(RUN_KEY, name)
+}
+
+/// Task Manager's Startup tab keeps a REG_BINARY of the same name under StartupApproved\Run;
+/// an odd first byte (0x03, ...) means the user disabled it there.
+pub(crate) fn run_value_disabled_in_task_manager(name: &str) -> bool {
+    matches!(get_value(STARTUP_APPROVED_KEY, name, true), Ok(Some(b)) if b.first().is_some_and(|x| x % 2 == 1))
+}
+
+pub(crate) fn has_console_window() -> bool {
+    // SAFETY: plain Win32 call without arguments.
+    !unsafe { GetConsoleWindow() }.is_invalid()
+}
+
+fn unsupported() -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, "not available on Windows")
+}
+
+pub(crate) fn user_services_available() -> bool {
+    false
+}
+
+pub(crate) fn write_user_unit(_home: &Path, _name: &str, _contents: &str) -> io::Result<()> {
+    Err(unsupported())
+}
+
+pub(crate) fn user_unit_exists(_home: &Path, _name: &str) -> bool {
+    false
+}
+
+pub(crate) fn enable_user_unit(_name: &str) -> io::Result<()> {
+    Err(unsupported())
+}
+
+pub(crate) fn disable_user_unit(_name: &str) -> io::Result<()> {
+    Err(unsupported())
+}
+
+pub(crate) fn user_unit_enabled(_name: &str) -> bool {
+    false
+}
+
+pub(crate) fn start_user_unit(_name: &str) -> io::Result<()> {
+    Err(unsupported())
+}
+
+pub(crate) fn stop_user_unit_no_block(_name: &str) -> io::Result<()> {
+    Err(unsupported())
+}
+
+pub(crate) fn linger_enabled(_user: &str) -> bool {
+    false
+}
+
+pub(crate) fn enable_linger_no_ask(_user: &str) -> io::Result<()> {
+    Err(unsupported())
+}
+
+pub(crate) fn current_user_name() -> io::Result<String> {
+    Err(unsupported())
+}
+
+/// For tests: what Task Manager writes when the user disables (or enables) the startup item.
+#[cfg(any(test, feature = "fake"))]
+pub(crate) fn set_startup_approved(name: &str, disabled: bool) -> io::Result<()> {
+    let mut data = [0u8; 12];
+    data[0] = if disabled { 0x03 } else { 0x02 };
+    set_value(STARTUP_APPROVED_KEY, name, REG_BINARY, &data)
+}
+
+#[cfg(any(test, feature = "fake"))]
+pub(crate) fn remove_startup_approved(name: &str) -> io::Result<()> {
+    remove_value(STARTUP_APPROVED_KEY, name)
+}
+
+#[cfg(any(test, feature = "fake"))]
+pub(crate) fn remove_user_unit(_home: &Path, _name: &str) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filetime_conversion() {
+        // 2026-12-07T00:00:00Z.
+        let unix_ms: u64 = 1_796_601_600_000;
+        let ticks = unix_ms * 10_000 + 116_444_736_000_000_000;
+        let ft = FILETIME {
+            dwLowDateTime: ticks as u32,
+            dwHighDateTime: (ticks >> 32) as u32,
+        };
+        assert_eq!(filetime_to_unix_ms(ft), Some(unix_ms));
+        assert_eq!(filetime_to_unix_ms(FILETIME::default()), None);
+    }
+
+    #[test]
+    fn command_line_quoting() {
+        let line = command_line(
+            Path::new(r"C:\a b\x.exe"),
+            &[OsString::from("serve"), OsString::from(r#"C:\d "q"\"#)],
+        );
+        let text = String::from_utf16(&line[..line.len() - 1]).unwrap();
+        assert_eq!(text, r#""C:\a b\x.exe" "serve" "C:\d \"q\"\\""#);
+    }
+
+    #[test]
+    fn environment_block_drops_names_ignoring_case() {
+        let block = environment_block(&["path"]);
+        let text = String::from_utf16_lossy(&block);
+        assert!(text.ends_with("\0\0"));
+        assert!(
+            !text
+                .split('\0')
+                .any(|v| v.to_ascii_uppercase().starts_with("PATH=")),
+            "PATH is still there"
+        );
+    }
+
+    #[test]
+    fn this_process_has_a_start_time_and_is_alive() {
+        let me = std::process::id();
+        assert!(is_alive(me));
+        assert!(process_started_at(me).is_some());
+        assert!(!is_alive(0));
+        assert_eq!(process_started_at(0), None);
+    }
+}

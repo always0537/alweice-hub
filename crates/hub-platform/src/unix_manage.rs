@@ -1,0 +1,361 @@
+//! Linux: processes (creation time, alive, terminate, detached start), systemd user services
+//! and linger. Run values do not exist here.
+
+use std::ffi::{CStr, OsString};
+use std::fs;
+use std::io::{self, Read};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+/// How long `systemctl` and `loginctl` may take.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+/// `close_range(2)` flag: mark the fds close-on-exec instead of closing them.
+const CLOSE_RANGE_CLOEXEC: libc::c_uint = 4;
+/// Where the fallback stops marking fds close-on-exec.
+const MAX_FD_FALLBACK: libc::c_int = 65_536;
+
+fn unsupported() -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, "not available on Linux")
+}
+
+/// Fields of `/proc/<pid>/stat` after the command name (which may hold spaces and parentheses):
+/// index 0 is field 3 (state), so field `n` is at `n - 3`.
+fn stat_fields(pid: u32) -> Option<Vec<String>> {
+    let text = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = &text[text.rfind(')')? + 1..];
+    Some(rest.split_whitespace().map(str::to_string).collect())
+}
+
+fn boot_time_secs() -> Option<u64> {
+    fs::read_to_string("/proc/stat")
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Field 22 of `/proc/<pid>/stat` (clock ticks after boot) plus the boot time, in
+/// milliseconds. `None` for a process that does not exist or is a zombie.
+pub(crate) fn process_started_at(pid: u32) -> Option<u64> {
+    if pid == 0 {
+        return None;
+    }
+    let fields = stat_fields(pid)?;
+    if fields.first().map(String::as_str) == Some("Z") {
+        return None;
+    }
+    let ticks: u64 = fields.get(22 - 3)?.parse().ok()?;
+    // SAFETY: plain sysconf call.
+    let per_sec = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    let per_sec = u64::try_from(per_sec).ok().filter(|&t| t > 0)?;
+    Some(boot_time_secs()? * 1000 + ticks * 1000 / per_sec)
+}
+
+pub(crate) fn is_alive(pid: u32) -> bool {
+    pid != 0
+        && stat_fields(pid)
+            .is_some_and(|f| f.first().is_some_and(|state| state != "Z" && state != "X"))
+}
+
+pub(crate) fn terminate(pid: u32) -> io::Result<()> {
+    let pid = libc::pid_t::try_from(pid)
+        .ok()
+        .filter(|&p| p > 0)
+        .ok_or_else(|| io::Error::other("not a process id"))?;
+    // SAFETY: plain kill(2).
+    if unsafe { libc::kill(pid, libc::SIGKILL) } == 0 {
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::ESRCH) {
+        Ok(())
+    } else {
+        Err(err)
+    }
+}
+
+/// Marks every fd from 3 up close-on-exec. Runs between fork and exec, so it only makes
+/// async-signal-safe calls.
+fn cloexec_from_3() {
+    // SAFETY: close_range(2) through syscall(2); fails with ENOSYS on kernels before 5.11.
+    let done = unsafe {
+        libc::syscall(
+            libc::SYS_close_range,
+            3 as libc::c_uint,
+            libc::c_uint::MAX,
+            CLOSE_RANGE_CLOEXEC,
+        )
+    } == 0;
+    if !done {
+        for fd in 3..MAX_FD_FALLBACK {
+            // SAFETY: fcntl on an fd that is not open fails with EBADF, which is fine.
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        }
+    }
+}
+
+/// Starts `exe` in a session of its own (`setsid`), with `/dev/null` as stdin, stdout and
+/// stderr and no other fd: every fd from 3 up is made close-on-exec first, so one this process
+/// inherited without that flag (a caller's pipe) is not passed on.
+pub(crate) fn spawn_detached(
+    exe: &Path,
+    args: &[OsString],
+    cwd: &Path,
+    env_remove: &[&str],
+) -> io::Result<u32> {
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for name in env_remove {
+        cmd.env_remove(name);
+    }
+    // SAFETY: the closure only calls setsid(2), syscall(2) and fcntl(2), which are
+    // async-signal-safe.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            cloexec_from_3();
+            Ok(())
+        });
+    }
+    let child = cmd
+        .spawn()
+        .map_err(|e| io::Error::other(format!("cannot start {}: {e}", exe.display())))?;
+    // Not waited for: when this process exits, init (or the closest subreaper) adopts it.
+    Ok(child.id())
+}
+
+/// Runs a program directly (no shell), with stdin, stdout and stderr on `/dev/null`, and waits
+/// up to 5 s; on timeout it is killed and an error returned.
+fn run(program: &str, args: &[&str]) -> io::Result<ExitStatus> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| io::Error::other(format!("cannot run {program}: {e}")))?;
+    let mut stderr = child.stderr.take();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(s) = stderr.as_mut() {
+            let _ = s.read_to_string(&mut text);
+        }
+        let _ = tx.send(text);
+    });
+    let deadline = Instant::now() + COMMAND_TIMEOUT;
+    loop {
+        match child.try_wait()? {
+            Some(status) => {
+                let _ = rx.recv_timeout(Duration::from_millis(200));
+                return Ok(status);
+            }
+            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("{program} {} took longer than 5 s", args.join(" ")),
+                ));
+            }
+        }
+    }
+}
+
+/// Runs the program and turns a non-zero exit into an error.
+fn run_ok(program: &str, args: &[&str]) -> io::Result<()> {
+    let status = run(program, args)?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "{program} {} failed: {status}",
+            args.join(" ")
+        )))
+    }
+}
+
+fn systemctl(args: &[&str]) -> io::Result<()> {
+    let mut full = vec!["--user"];
+    full.extend_from_slice(args);
+    run_ok("systemctl", &full)
+}
+
+fn unit_file(name: &str) -> String {
+    format!("{name}.service")
+}
+
+/// `$XDG_CONFIG_HOME/systemd/user`, otherwise `<home>/.config/systemd/user`.
+pub(crate) fn unit_dir(home: &Path) -> PathBuf {
+    match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        Some(base) if Path::new(&base).is_absolute() => PathBuf::from(base),
+        _ => home.join(".config"),
+    }
+    .join("systemd")
+    .join("user")
+}
+
+pub(crate) fn user_services_available() -> bool {
+    systemctl(&["show-environment"]).is_ok()
+}
+
+pub(crate) fn write_user_unit(home: &Path, name: &str, contents: &str) -> io::Result<()> {
+    let dir = unit_dir(home);
+    fs::create_dir_all(&dir)?;
+    crate::common::replace_file(&dir.join(unit_file(name)), contents.as_bytes(), |tmp| {
+        fs::File::create_new(tmp)
+    })?;
+    systemctl(&["daemon-reload"])
+}
+
+pub(crate) fn user_unit_exists(home: &Path, name: &str) -> bool {
+    unit_dir(home).join(unit_file(name)).is_file()
+}
+
+pub(crate) fn enable_user_unit(name: &str) -> io::Result<()> {
+    systemctl(&["enable", &unit_file(name)])
+}
+
+pub(crate) fn disable_user_unit(name: &str) -> io::Result<()> {
+    systemctl(&["disable", &unit_file(name)])
+}
+
+pub(crate) fn user_unit_enabled(name: &str) -> bool {
+    systemctl(&["is-enabled", "--quiet", &unit_file(name)]).is_ok()
+}
+
+pub(crate) fn start_user_unit(name: &str) -> io::Result<()> {
+    systemctl(&["start", &unit_file(name)])
+}
+
+pub(crate) fn stop_user_unit_no_block(name: &str) -> io::Result<()> {
+    systemctl(&["stop", "--no-block", &unit_file(name)])
+}
+
+pub(crate) fn linger_enabled(user: &str) -> bool {
+    Path::new("/var/lib/systemd/linger").join(user).exists()
+}
+
+/// `loginctl --no-ask-password enable-linger <user>`; succeeds only when linger is on
+/// afterwards. `--no-ask-password` makes polkit refuse rather than prompt.
+pub(crate) fn enable_linger_no_ask(user: &str) -> io::Result<()> {
+    if linger_enabled(user) {
+        return Ok(());
+    }
+    run_ok("loginctl", &["--no-ask-password", "enable-linger", user])?;
+    if linger_enabled(user) {
+        Ok(())
+    } else {
+        Err(io::Error::other("linger is still off"))
+    }
+}
+
+/// The name of the effective user, from the password database (not `$USER`).
+pub(crate) fn current_user_name() -> io::Result<String> {
+    // SAFETY: getpwuid_r writes into `pwd` and `buf`, whose sizes are passed; `result` points
+    // at `pwd` on success.
+    unsafe {
+        let uid = libc::geteuid();
+        let mut pwd: libc::passwd = std::mem::zeroed();
+        let mut buf = vec![0 as libc::c_char; 16 * 1024];
+        let mut result: *mut libc::passwd = std::ptr::null_mut();
+        let rc = libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result);
+        if rc != 0 {
+            return Err(io::Error::from_raw_os_error(rc));
+        }
+        if result.is_null() || pwd.pw_name.is_null() {
+            return Err(io::Error::other(format!("no user with id {uid}")));
+        }
+        Ok(CStr::from_ptr(pwd.pw_name).to_string_lossy().into_owned())
+    }
+}
+
+pub(crate) fn run_value_get(_name: &str) -> io::Result<Option<String>> {
+    Err(unsupported())
+}
+
+pub(crate) fn run_value_set(_name: &str, _command: &str) -> io::Result<()> {
+    Err(unsupported())
+}
+
+pub(crate) fn run_value_remove(_name: &str) -> io::Result<()> {
+    Err(unsupported())
+}
+
+pub(crate) fn run_value_disabled_in_task_manager(_name: &str) -> bool {
+    false
+}
+
+pub(crate) fn has_console_window() -> bool {
+    false
+}
+
+#[cfg(any(test, feature = "fake"))]
+pub(crate) fn set_startup_approved(_name: &str, _disabled: bool) -> io::Result<()> {
+    Err(unsupported())
+}
+
+#[cfg(any(test, feature = "fake"))]
+pub(crate) fn remove_startup_approved(_name: &str) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(any(test, feature = "fake"))]
+pub(crate) fn remove_user_unit(home: &Path, name: &str) -> io::Result<()> {
+    match fs::remove_file(unit_dir(home).join(unit_file(name))) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    systemctl(&["daemon-reload"])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn this_process_has_a_start_time_and_is_alive() {
+        let me = std::process::id();
+        assert!(is_alive(me));
+        assert!(process_started_at(me).is_some());
+        assert!(!is_alive(0));
+        assert_eq!(process_started_at(0), None);
+    }
+
+    #[test]
+    fn a_zombie_is_not_alive() {
+        let mut child = Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        // Not reaped yet: a zombie until wait().
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while is_alive(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!is_alive(pid));
+        assert_eq!(process_started_at(pid), None);
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn unit_dir_under_home() {
+        // XDG_CONFIG_HOME is whatever the test runner has; only check the tail.
+        assert!(unit_dir(Path::new("/h")).ends_with("systemd/user"));
+    }
+
+    #[test]
+    fn the_current_user_has_a_name() {
+        assert!(!current_user_name().unwrap().is_empty());
+    }
+}

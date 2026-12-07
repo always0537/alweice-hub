@@ -1,7 +1,7 @@
 //! Everything that differs between operating systems, behind the [`Platform`] trait.
 //! `hub-core` and `hub-cli` only talk to the OS through this crate.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,18 +16,26 @@ mod paths;
 mod process;
 #[cfg(unix)]
 mod unix;
+#[cfg(unix)]
+mod unix_manage;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+mod win_manage;
 
 #[cfg(unix)]
 use unix as os;
+#[cfg(unix)]
+use unix_manage as manage;
 #[cfg(windows)]
 use win as os;
+#[cfg(windows)]
+use win_manage as manage;
 #[cfg(not(any(windows, unix)))]
 compile_error!("hub-platform supports Windows and Linux");
 
 #[cfg(any(test, feature = "fake"))]
-pub use fake::FakePlatform;
+pub use fake::{FAKE_STARTED_AT, FakePlatform, FakeState, Spawned};
 pub use paths::NotAbsolute;
 
 /// How long an agent CLI's `--version` may take.
@@ -90,6 +98,133 @@ pub trait Platform: Send + Sync {
     /// Listening starts when this is called (inside a Tokio runtime), so call it before telling
     /// anyone the process is running.
     fn wait_for_shutdown(&self) -> ShutdownFuture;
+
+    // --- Processes ---
+
+    /// When process `pid` was created, in milliseconds since 1970-01-01 (Windows:
+    /// `GetProcessTimes`; Linux: field 22 of `/proc/<pid>/stat` plus the boot time). `None` when
+    /// there is no such running process. Two calls for the same process give the same value.
+    fn process_started_at(&self, pid: u32) -> Option<u64>;
+
+    /// Whether process `pid` exists and has not exited (a Linux zombie has exited).
+    fn is_alive(&self, pid: u32) -> bool;
+
+    /// Ends process `pid` at once (Windows `TerminateProcess`, Linux `SIGKILL`). Checks
+    /// nothing: the caller makes sure it is the right process. A process that is already gone
+    /// is not an error.
+    fn terminate(&self, pid: u32) -> io::Result<()>;
+
+    /// Starts `exe args` in the background and returns its pid: in folder `cwd`, with this
+    /// process's environment minus `env_remove`, stdin, stdout and stderr on the null device and
+    /// no other handle or fd inherited, so a caller's pipe closes when the caller exits.
+    /// Windows: no console, a new process group, out of this process's job when the job allows
+    /// it. Linux: a new session (`setsid`).
+    fn spawn_detached(
+        &self,
+        exe: &Path,
+        args: &[OsString],
+        cwd: &Path,
+        env_remove: &[&str],
+    ) -> io::Result<u32>;
+
+    // --- Windows login start: a value under the current user's Run key ---
+
+    /// The command of Run value `name`; `None` when there is none. Linux: unsupported.
+    fn run_value_get(&self, name: &str) -> io::Result<Option<String>>;
+
+    /// Creates or replaces Run value `name`. Linux: unsupported.
+    fn run_value_set(&self, name: &str, command: &str) -> io::Result<()>;
+
+    /// Removes Run value `name`; one that does not exist is not an error. Linux: unsupported.
+    fn run_value_remove(&self, name: &str) -> io::Result<()>;
+
+    /// Whether the user disabled Run value `name` in Task Manager's Startup tab. Linux: false.
+    fn run_value_disabled_in_task_manager(&self, name: &str) -> bool;
+
+    // --- Linux: systemd user services (`<name>.service`) ---
+
+    /// Whether this user has a systemd user manager (`systemctl --user show-environment`
+    /// succeeds). Windows: false.
+    fn user_services_available(&self) -> bool;
+
+    /// Writes the unit file (`$XDG_CONFIG_HOME/systemd/user/<name>.service`, otherwise under
+    /// `~/.config`) and reloads the user manager. Windows: unsupported.
+    fn write_user_unit(&self, name: &str, contents: &str) -> io::Result<()>;
+
+    /// Whether the unit file exists. Windows: false.
+    fn user_unit_exists(&self, name: &str) -> bool;
+
+    fn enable_user_unit(&self, name: &str) -> io::Result<()>;
+
+    fn disable_user_unit(&self, name: &str) -> io::Result<()>;
+
+    /// `systemctl --user is-enabled` succeeds. Windows: false.
+    fn user_unit_enabled(&self, name: &str) -> bool;
+
+    fn start_user_unit(&self, name: &str) -> io::Result<()>;
+
+    /// Asks the user manager to stop the unit and returns without waiting.
+    fn stop_user_unit_no_block(&self, name: &str) -> io::Result<()>;
+
+    // --- Linux: linger (the user manager runs without a login session) ---
+
+    /// `loginctl --no-ask-password enable-linger <user>` (never prompts for a password); `Ok`
+    /// only when linger is on afterwards. Windows: unsupported.
+    fn enable_linger_no_ask(&self, user: &str) -> io::Result<()>;
+
+    /// Whether `/var/lib/systemd/linger/<user>` exists. Windows: false.
+    fn linger_enabled(&self, user: &str) -> bool;
+
+    /// The effective user's name from the password database. Windows: unsupported.
+    fn current_user_name(&self) -> io::Result<String>;
+
+    // --- What to tell the user about the above (the CLI only prints these) ---
+
+    /// After `enable_linger_no_ask` failed.
+    fn linger_failed_message(&self, user: &str) -> String {
+        format!(
+            "Could not turn on linger: Alweice Hub starts when you log in and stops when you log \
+             out. To keep it running, run: sudo loginctl enable-linger {user}"
+        )
+    }
+
+    /// The `status` line when login start is on and linger is off.
+    fn linger_off_message(&self, user: &str) -> String {
+        format!(
+            "Linger is off: it starts when you log in and stops when you log out. Run: sudo \
+             loginctl enable-linger {user}"
+        )
+    }
+
+    /// Turning login start on where `user_services_available` is false.
+    fn no_user_services_message(&self) -> &'static str {
+        "This machine has no systemd user service; Alweice Hub will not start automatically."
+    }
+
+    /// Turning login start on when the data folder's path holds `$`.
+    fn dollar_in_path_message(&self) -> &'static str {
+        "The data folder path contains \"$\", which systemd cannot run reliably. Use a folder \
+         without \"$\"."
+    }
+}
+
+/// One argument of a systemd `ExecStart=` line: in double quotes, with `\` and `"` escaped by a
+/// backslash, and `%` (a specifier) and `$` (a variable) doubled. systemd does not document
+/// that `$$` is undone in the program path itself, so callers refuse a program path holding `$`
+/// instead of relying on this.
+pub fn systemd_quote_exec(arg: &str) -> String {
+    let escaped = arg
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%")
+        .replace('$', "$$");
+    format!("\"{escaped}\"")
+}
+
+/// Whether this process has a console window (Windows `GetConsoleWindow`); always false on
+/// Linux.
+pub fn has_console_window() -> bool {
+    manage::has_console_window()
 }
 
 /// The implementation for the OS this was compiled for.
@@ -110,6 +245,89 @@ impl Platform for NativePlatform {
 
     fn wait_for_shutdown(&self) -> ShutdownFuture {
         os::wait_for_shutdown()
+    }
+
+    fn process_started_at(&self, pid: u32) -> Option<u64> {
+        manage::process_started_at(pid)
+    }
+
+    fn is_alive(&self, pid: u32) -> bool {
+        manage::is_alive(pid)
+    }
+
+    fn terminate(&self, pid: u32) -> io::Result<()> {
+        manage::terminate(pid)
+    }
+
+    fn spawn_detached(
+        &self,
+        exe: &Path,
+        args: &[OsString],
+        cwd: &Path,
+        env_remove: &[&str],
+    ) -> io::Result<u32> {
+        manage::spawn_detached(exe, args, cwd, env_remove)
+    }
+
+    fn run_value_get(&self, name: &str) -> io::Result<Option<String>> {
+        manage::run_value_get(name)
+    }
+
+    fn run_value_set(&self, name: &str, command: &str) -> io::Result<()> {
+        manage::run_value_set(name, command)
+    }
+
+    fn run_value_remove(&self, name: &str) -> io::Result<()> {
+        manage::run_value_remove(name)
+    }
+
+    fn run_value_disabled_in_task_manager(&self, name: &str) -> bool {
+        manage::run_value_disabled_in_task_manager(name)
+    }
+
+    fn user_services_available(&self) -> bool {
+        manage::user_services_available()
+    }
+
+    fn write_user_unit(&self, name: &str, contents: &str) -> io::Result<()> {
+        manage::write_user_unit(&self.home_dir()?, name, contents)
+    }
+
+    fn user_unit_exists(&self, name: &str) -> bool {
+        self.home_dir()
+            .is_ok_and(|home| manage::user_unit_exists(&home, name))
+    }
+
+    fn enable_user_unit(&self, name: &str) -> io::Result<()> {
+        manage::enable_user_unit(name)
+    }
+
+    fn disable_user_unit(&self, name: &str) -> io::Result<()> {
+        manage::disable_user_unit(name)
+    }
+
+    fn user_unit_enabled(&self, name: &str) -> bool {
+        manage::user_unit_enabled(name)
+    }
+
+    fn start_user_unit(&self, name: &str) -> io::Result<()> {
+        manage::start_user_unit(name)
+    }
+
+    fn stop_user_unit_no_block(&self, name: &str) -> io::Result<()> {
+        manage::stop_user_unit_no_block(name)
+    }
+
+    fn enable_linger_no_ask(&self, user: &str) -> io::Result<()> {
+        manage::enable_linger_no_ask(user)
+    }
+
+    fn linger_enabled(&self, user: &str) -> bool {
+        manage::linger_enabled(user)
+    }
+
+    fn current_user_name(&self) -> io::Result<String> {
+        manage::current_user_name()
     }
 }
 
@@ -145,5 +363,23 @@ pub mod testing {
     /// spaces, dots and parentheses.
     pub fn write_fake_cli(dir: &Path, name: &str, output: &str) -> io::Result<std::path::PathBuf> {
         crate::os::check::write_fake_cli(dir, name, output)
+    }
+
+    /// Windows: marks Run value `name` as disabled (or enabled) in Task Manager's Startup tab.
+    /// Linux: unsupported.
+    pub fn set_startup_approved(name: &str, disabled: bool) -> io::Result<()> {
+        crate::manage::set_startup_approved(name, disabled)
+    }
+
+    /// Windows: removes what `set_startup_approved` wrote. Linux: nothing to do.
+    pub fn remove_startup_approved(name: &str) -> io::Result<()> {
+        crate::manage::remove_startup_approved(name)
+    }
+
+    /// Linux: deletes the user unit file `<name>.service` and reloads the user manager.
+    /// Windows: nothing to do.
+    pub fn remove_user_unit(name: &str) -> io::Result<()> {
+        use crate::Platform;
+        crate::manage::remove_user_unit(&crate::NativePlatform.home_dir()?, name)
     }
 }
