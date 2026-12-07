@@ -461,7 +461,8 @@ mod tests {
         fs::write(&fail, "@echo 1.0\r\n@exit /b 3\r\n").unwrap();
         assert_eq!(crate::run_version(&fail, Duration::from_secs(5)), None);
         let silent = dir.path().join("silent.cmd");
-        fs::write(&silent, "@echo off\r\necho   \r\n").unwrap();
+        // `echo.` prints an empty line (a bare `echo` with spaces may print "ECHO is off.").
+        fs::write(&silent, "@echo off\r\necho.\r\necho 2.0\r\n").unwrap();
         assert_eq!(crate::run_version(&silent, Duration::from_secs(5)), None);
         assert_eq!(
             crate::run_version(&dir.path().join("missing.exe"), Duration::from_secs(5)),
