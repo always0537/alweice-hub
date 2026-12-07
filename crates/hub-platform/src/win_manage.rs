@@ -17,7 +17,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::Console::GetConsoleWindow;
 use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_BINARY, REG_SZ, REG_VALUE_TYPE, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
+    HKEY_CURRENT_USER, REG_SZ, REG_VALUE_TYPE, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
     RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
 use windows::Win32::System::Threading::{
@@ -30,6 +30,8 @@ use windows::Win32::System::Threading::{
     UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
+
+pub(crate) const HAS_RUN_VALUES: bool = true;
 
 pub(crate) const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub(crate) const STARTUP_APPROVED_KEY: &str =
@@ -472,7 +474,12 @@ pub(crate) fn current_user_name() -> io::Result<String> {
 pub(crate) fn set_startup_approved(name: &str, disabled: bool) -> io::Result<()> {
     let mut data = [0u8; 12];
     data[0] = if disabled { 0x03 } else { 0x02 };
-    set_value(STARTUP_APPROVED_KEY, name, REG_BINARY, &data)
+    set_value(
+        STARTUP_APPROVED_KEY,
+        name,
+        windows::Win32::System::Registry::REG_BINARY,
+        &data,
+    )
 }
 
 #[cfg(any(test, feature = "fake"))]

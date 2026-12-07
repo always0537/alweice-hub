@@ -191,7 +191,7 @@ impl Client {
     /// client's API version.
     pub fn connect(data_dir: &Path, timeouts: Timeouts) -> Result<Client, ClientError> {
         let client = Self::connect_any_version(data_dir, timeouts)?;
-        let state = client.send(Method::Get, "/api/auth/state", None, timeouts.request)?;
+        let state = client.auth_state()?;
         if state.json["api"].as_u64() != Some(u64::from(API_VERSION)) {
             return Err(ClientError::VersionMismatch);
         }
@@ -219,6 +219,11 @@ impl Client {
             token,
             timeouts,
         })
+    }
+
+    /// `GET /api/auth/state`, whatever API version it reports.
+    pub fn auth_state(&self) -> Result<Answer, ClientError> {
+        self.send(Method::Get, "/api/auth/state", None, self.timeouts.request)
     }
 
     /// `GET /api/hub`.

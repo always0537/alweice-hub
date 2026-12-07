@@ -30,8 +30,11 @@ Run every check with `cargo xtask ci`, and the browser tests with `cargo xtask e
    implementations: Windows, Linux and a fake for tests. (`xtask` is a build tool, not part of
    the product, and may check the OS itself.) `cargo xtask check-platform` (part of
    `cargo xtask ci`) scans `hub-core`, `hub-agent`, `hub-client` and `hub-cli` for `cfg(windows)`,
-   `std::os::...`, OS crates and the like, and fails on any match. Unit test files named
-   `tests.rs` are skipped, so a test may pick cases per OS.
+   `std::os::...`, OS crates and the like, and fails on any match. What does not ship is
+   skipped: unit test files named `tests.rs`, integration tests in `crates/<crate>/tests/` (put
+   tests that differ per OS there) and `build.rs` (which reads the target from
+   `CARGO_CFG_TARGET_OS`, not `cfg!`). Texts that differ per OS (the linger and "no systemd"
+   messages) come from `hub-platform`; the CLI only prints them.
 3. **Test-only switches sit behind the `test-hooks` feature.** Their environment variables start
    with `HUB_TEST_`. Release builds do not include them.
 4. **Tests do not change their own process's environment variables.** Pass settings as arguments
@@ -44,7 +47,9 @@ Run every check with `cargo xtask ci`, and the browser tests with `cargo xtask e
    and in tests.** No other code branches on the kind of an agent. `cargo xtask check-kinds` (part of
    `cargo xtask ci`) fails on a string literal equal to a kind name elsewhere; Rust unit tests go in
    separate `tests.rs` files, which it skips.
-9. **`alweice-hub password set` is the only CLI command that opens the database directly**, because
-   a password must be settable while the core is not running. Every other command talks to the
-   core through its API (`hub-client`); `cargo xtask check-cli-core` checks that only `serve.rs`
-   and `password.rs` in `crates/hub-cli/src` use `hub_core`.
+9. **The CLI talks to the core only through its API (`hub-client`), with two exceptions**, both
+   for things that must work while the core is not running: `alweice-hub password set` opens the
+   database (`password.rs`), and `alweice-hub config` reads and writes `config.json`
+   (`config.rs`, with `hub_core::config` only). `serve.rs` is the core itself.
+   `cargo xtask check-cli-core` checks, file by file, that nothing else in `crates/hub-cli/src`
+   uses `hub_core`.

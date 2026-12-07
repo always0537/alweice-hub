@@ -10,6 +10,8 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 /// How long `systemctl` and `loginctl` may take.
+pub(crate) const HAS_RUN_VALUES: bool = false;
+
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 /// `close_range(2)` flag: mark the fds close-on-exec instead of closing them.
 const CLOSE_RANGE_CLOEXEC: libc::c_uint = 4;

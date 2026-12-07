@@ -1,0 +1,402 @@
+//! `start`, `stop`, `restart`, `status` and `config` as processes, on temporary data folders and
+//! ports the OS hands out (never 7800). Nothing here registers login start: the tests that do
+//! are in `real_os.rs`, behind `HUB_TEST_REAL_OS=1`.
+
+mod common;
+
+use std::fs;
+use std::net::TcpListener;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use common::{DataDir, free_port, hub, read_core_json, text};
+
+const HELPER_ENV: &str = "HUB_TEST_HELPER";
+
+/// With `HUB_TEST_HELPER=sleep` this test executable, run with this test's name, sleeps: an
+/// unrelated live process for `stop` to leave alone.
+#[test]
+fn helper_sleep() {
+    if std::env::var(HELPER_ENV).as_deref() != Ok("sleep") {
+        return;
+    }
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+fn status_json(d: &DataDir) -> serde_json::Value {
+    let out = d.run(&["status", "--json"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    serde_json::from_str(text(&out.stdout).trim()).unwrap()
+}
+
+fn set_port(d: &DataDir, port: u16) {
+    let out = d.run(&["config", "set", "port", &port.to_string()]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+}
+
+fn start(d: &DataDir) -> std::process::Output {
+    hub(&d.path(), &["start"]).output().unwrap()
+}
+
+#[test]
+fn config_get_set_list_and_mistakes() {
+    let d = DataDir::new();
+    let out = d.run(&["config", "list"]);
+    assert!(out.status.success());
+    assert_eq!(text(&out.stdout), "autostart=off\nport=7800\n");
+
+    let out = d.run(&["config", "set", "port", "7811"]);
+    assert!(out.status.success());
+    assert_eq!(
+        text(&out.stdout),
+        "Saved. Run alweice-hub restart to use it.\n"
+    );
+    assert_eq!(text(&d.run(&["config", "get", "port"]).stdout), "7811\n");
+    assert_eq!(
+        text(&d.run(&["config", "get", "autostart"]).stdout),
+        "off\n"
+    );
+    assert_eq!(
+        text(&d.run(&["config", "list"]).stdout),
+        "autostart=off\nport=7811\n"
+    );
+
+    for (args, message) in [
+        (
+            vec!["config", "get", "colour"],
+            "Unknown setting colour. Settings: autostart, port.",
+        ),
+        (
+            vec!["config", "set", "colour", "red"],
+            "Unknown setting colour. Settings: autostart, port.",
+        ),
+        (
+            vec!["config", "set", "autostart", "yes"],
+            "autostart must be on or off.",
+        ),
+        (vec!["config", "set", "port", "0"], "port must be 1-65535."),
+        (
+            vec!["config", "set", "port", "65536"],
+            "port must be 1-65535.",
+        ),
+    ] {
+        let out = d.run(&args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert_eq!(text(&out.stderr).trim(), message, "{args:?}");
+    }
+    assert_eq!(
+        text(&d.run(&["config", "list"]).stdout),
+        "autostart=off\nport=7811\n"
+    );
+}
+
+#[test]
+fn autostart_on_needs_the_installed_executable() {
+    let d = DataDir::new();
+    let out = d.run(&["config", "set", "autostart", "on"]);
+    assert_eq!(out.status.code(), Some(1));
+    let exe = d
+        .path()
+        .join("bin")
+        .join(format!("alweice-hub{}", std::env::consts::EXE_SUFFIX));
+    assert_eq!(
+        text(&out.stderr).trim(),
+        format!(
+            "Install Alweice Hub first: {} does not exist.",
+            exe.display()
+        )
+    );
+    assert_eq!(
+        text(&d.run(&["config", "get", "autostart"]).stdout),
+        "off\n"
+    );
+}
+
+#[test]
+fn a_broken_config_json_is_reported_by_every_reader() {
+    let d = DataDir::new();
+    fs::create_dir_all(d.path()).unwrap();
+    fs::write(d.path().join("config.json"), r#"{"autostart": 1}"#).unwrap();
+    for args in [
+        vec!["config", "list"],
+        vec!["config", "get", "port"],
+        vec!["config", "set", "port", "7811"],
+        vec!["status"],
+        vec!["start"],
+    ] {
+        let out = d.run(&args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert_eq!(
+            text(&out.stderr).trim(),
+            "config.json is not valid: \"autostart\" must be true or false",
+            "{args:?}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(d.path().join("config.json")).unwrap(),
+        r#"{"autostart": 1}"#
+    );
+}
+
+#[test]
+fn start_status_and_stop() {
+    let d = DataDir::new();
+    let port = free_port();
+    set_port(&d, port);
+    let other = free_port();
+
+    let s = status_json(&d);
+    assert_eq!(s["running"], false);
+    assert_eq!(s["pid"], serde_json::Value::Null);
+    assert_eq!(s["port"], port);
+
+    // HUB_PORT in start's environment changes nothing: the core uses the setting.
+    let started = Instant::now();
+    let out = hub(&d.path(), &["start"])
+        .env("HUB_PORT", other.to_string())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert_eq!(
+        text(&out.stdout),
+        format!("Alweice Hub is running at http://127.0.0.1:{port}/.\n")
+    );
+    let core = read_core_json(&d.path()).unwrap();
+    assert_eq!(core["port"], port);
+    let pid = core["pid"].as_u64().unwrap();
+
+    let s = status_json(&d);
+    assert_eq!(s["running"], true);
+    assert_eq!(s["pid"], pid);
+    assert_eq!(s["runningVersion"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(s["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(s["api"], 1);
+    assert_eq!(s["port"], port);
+    assert_eq!(s["autostart"], false);
+    assert_eq!(s["webInstalled"], false);
+    let out = d.run(&["status"]);
+    assert!(
+        text(&out.stdout).contains(&format!(
+            "Running: yes, pid {pid}, version {}\nPort: {port}\n",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{}",
+        text(&out.stdout)
+    );
+
+    // Again: nothing new.
+    let out = start(&d);
+    assert!(out.status.success());
+    assert_eq!(
+        text(&out.stdout),
+        format!("Alweice Hub is already running at http://127.0.0.1:{port}/.\n")
+    );
+    assert_eq!(read_core_json(&d.path()).unwrap()["pid"], pid);
+
+    // A new port is saved but the running core keeps its own.
+    set_port(&d, other);
+    assert_eq!(read_core_json(&d.path()).unwrap()["port"], port);
+    assert_eq!(
+        common::http(port, "GET", "/api/auth/state", &[], None).status,
+        200
+    );
+
+    let started = Instant::now();
+    let out = d.run(&["stop"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "Stopped.\n");
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(read_core_json(&d.path()).is_none());
+    assert!(!hub_platform::native().is_alive(pid as u32));
+
+    let out = d.run(&["stop"]);
+    assert!(out.status.success());
+    assert_eq!(text(&out.stdout), "Alweice Hub is not running.\n");
+    assert_eq!(status_json(&d)["running"], false);
+}
+
+#[test]
+fn start_on_a_used_port_says_how_to_pick_another() {
+    let d = DataDir::new();
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    set_port(&d, port);
+    let out = start(&d);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        text(&out.stderr).trim(),
+        format!("Port {port} is in use. Use alweice-hub config set port <port> to pick another.")
+    );
+    assert!(read_core_json(&d.path()).is_none());
+}
+
+#[test]
+fn restart_gives_a_new_process_on_the_set_port() {
+    let d = DataDir::new();
+    let port = free_port();
+    set_port(&d, port);
+    assert!(start(&d).status.success());
+    let first = read_core_json(&d.path()).unwrap()["pid"].clone();
+    let new_port = free_port();
+    set_port(&d, new_port);
+    let out = d.run(&["restart"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        format!("Stopped.\nAlweice Hub is running at http://127.0.0.1:{new_port}/.\n")
+    );
+    let core = read_core_json(&d.path()).unwrap();
+    assert_ne!(core["pid"], first);
+    assert_eq!(core["port"], new_port);
+}
+
+#[test]
+fn stop_when_nothing_runs() {
+    let d = DataDir::new();
+    let out = d.run(&["stop"]);
+    assert!(out.status.success());
+    assert_eq!(text(&out.stdout), "Alweice Hub is not running.\n");
+    // A core.json whose process is gone.
+    fs::create_dir_all(d.path()).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_alweice-hub"))
+        .arg("--version")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let gone = child.id();
+    child.wait().unwrap();
+    fs::write(
+        d.path().join("core.json"),
+        format!(r#"{{"pid":{gone},"port":1,"startedAt":1}}"#),
+    )
+    .unwrap();
+    let out = d.run(&["stop"]);
+    assert!(out.status.success());
+    assert_eq!(text(&out.stdout), "Alweice Hub is not running.\n");
+}
+
+#[test]
+fn stop_refuses_a_core_started_before_core_json_had_a_start_time() {
+    let d = DataDir::new();
+    fs::create_dir_all(d.path()).unwrap();
+    // A live process (this test) under an old-format core.json.
+    fs::write(
+        d.path().join("core.json"),
+        format!(r#"{{"pid":{},"port":1}}"#, std::process::id()),
+    )
+    .unwrap();
+    let out = d.run(&["stop"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        text(&out.stderr).trim(),
+        "This core was started with alweice-hub serve; stop it with Ctrl+C in its terminal."
+    );
+}
+
+#[test]
+fn stop_never_kills_a_process_that_only_has_the_recorded_pid() {
+    let d = DataDir::new();
+    fs::create_dir_all(d.path()).unwrap();
+    let mut sleeper = Command::new(std::env::current_exe().unwrap())
+        .args(["helper_sleep", "--exact"])
+        .env(HELPER_ENV, "sleep")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = sleeper.id();
+    // Its pid, but another creation time, and a port nothing answers on.
+    fs::write(
+        d.path().join("core.json"),
+        format!(r#"{{"pid":{pid},"port":{},"startedAt":1000}}"#, free_port()),
+    )
+    .unwrap();
+    fs::write(d.path().join("token"), "x").unwrap();
+    let out = d.run(&["stop"]);
+    let alive = sleeper.try_wait().unwrap().is_none();
+    let _ = sleeper.kill();
+    let _ = sleeper.wait();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
+    assert_eq!(
+        text(&out.stderr).trim(),
+        format!(
+            "Could not stop Alweice Hub (pid {pid}). Log: {}",
+            d.path().join("logs").join("core.log").display()
+        )
+    );
+    assert!(alive, "stop killed an unrelated process");
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_stuck_core_is_stopped_within_21_seconds() {
+    let d = DataDir::new();
+    let web = d.dir.path().join("web");
+    let mut cmd = hub(&d.path(), &["serve", "--port", "0", "--web-dir"]);
+    cmd.arg(&web).env("HUB_TEST_HANG", "1");
+    let mut core = common::Core::start(cmd);
+    // It accepts the connection and never answers.
+    let started = Instant::now();
+    let out = d.run(&["stop"]);
+    let took = started.elapsed();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "Stopped.\n");
+    assert!(took < Duration::from_secs(21), "{took:?}");
+    // Ended by force: no exit code on Linux.
+    let _ = core.wait_exit();
+    assert!(!hub_platform::native().is_alive(core.pid()));
+}
+
+#[test]
+fn status_shows_the_installed_web_app() {
+    let d = DataDir::new();
+    let line = |d: &DataDir| {
+        text(&d.run(&["status"]).stdout)
+            .lines()
+            .find(|l| l.starts_with("Web app: "))
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(line(&d), "Web app: not installed");
+    let web = d.path().join("bin").join("alweice-web");
+    fs::create_dir_all(&web).unwrap();
+    fs::write(web.join("index.html"), "x").unwrap();
+    assert_eq!(line(&d), "Web app: installed");
+    assert_eq!(status_json(&d)["webInstalled"], true);
+    fs::write(web.join("version.txt"), "0.3.0\n").unwrap();
+    assert_eq!(line(&d), "Web app: installed 0.3.0");
+}
+
+#[test]
+fn status_text_when_not_running() {
+    let d = DataDir::new();
+    let out = d.run(&["status"]);
+    assert!(out.status.success());
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.starts_with(&format!(
+            "Version: {}\nRunning: no\nPort: 7800\nStarts at login: ",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{stdout}"
+    );
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn without_systemd_login_start_is_not_available() {
+    // On Windows login start is a Run value, which HUB_TEST_NO_SYSTEMD does not change.
+    if cfg!(windows) {
+        return;
+    }
+    let d = DataDir::new();
+    let out = hub(&d.path(), &["status"])
+        .env("HUB_TEST_NO_SYSTEMD", "1")
+        .output()
+        .unwrap();
+    assert!(
+        text(&out.stdout).contains("Starts at login: not available on this machine\n"),
+        "{}",
+        text(&out.stdout)
+    );
+}

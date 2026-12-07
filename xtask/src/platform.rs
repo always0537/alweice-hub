@@ -1,7 +1,9 @@
 //! `check-platform`: OS-specific code must stay in `crates/hub-platform`.
 //! The rules are plain per-line text matches; a false positive is fixed by rewording the line.
-//! Unit test files named `tests.rs` are skipped: a test may pick cases per OS (for example the
-//! path spellings each OS accepts).
+//! Skipped, because they do not ship: unit test files named `tests.rs` (a test may pick cases
+//! per OS, for example the path spellings each OS accepts), integration tests in
+//! `crates/<crate>/tests/` (tests that differ per OS live there) and build scripts
+//! (`crates/<crate>/build.rs`, which read the target from `CARGO_CFG_TARGET_OS`).
 
 use std::path::{Path, PathBuf};
 
@@ -211,14 +213,25 @@ pub fn scan(path: &str, content: &str) -> Vec<Violation> {
     violations
 }
 
-fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+/// Whether `check-platform` reads this file (`path` relative to the repo, with `/`). Skipped,
+/// because they do not ship: unit test files named `tests.rs`, integration tests under
+/// `crates/<crate>/tests/`, and build scripts (`crates/<crate>/build.rs`, which look at the
+/// target through `CARGO_CFG_TARGET_OS`).
+pub fn platform_check_covers(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    let in_crate = parts.len() >= 3 && parts[0] == "crates";
+    path.ends_with(".rs")
+        && parts.last() != Some(&"tests.rs")
+        && !(in_crate && parts[2] == "tests")
+        && !(in_crate && parts.len() == 3 && parts[2] == "build.rs")
+}
+
+fn collect_rs(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
         if path.is_dir() {
-            collect_rs(&path, out)?;
-        } else if path.extension().is_some_and(|e| e == "rs")
-            && path.file_name().is_some_and(|n| n != "tests.rs")
-        {
+            collect_rs(root, &path, out)?;
+        } else if platform_check_covers(&relative(root, &path)) {
             out.push(path);
         }
     }
@@ -238,7 +251,7 @@ pub fn run() -> bool {
     for krate in SCANNED_CRATES {
         let dir = root.join(krate);
         files.push(dir.join("Cargo.toml"));
-        if let Err(e) = collect_rs(&dir, &mut files) {
+        if let Err(e) = collect_rs(&root, &dir, &mut files) {
             eprintln!("check-platform: cannot read {}: {e}", dir.display());
             return false;
         }
@@ -407,5 +420,26 @@ mod tests {
                 text: "#[cfg(windows)]".to_string(),
             }]
         );
+    }
+
+    #[test]
+    fn what_the_platform_check_reads() {
+        for path in [
+            "crates/hub-cli/src/main.rs",
+            "crates/hub-cli/src/manage.rs",
+            "crates/hub-core/src/startup.rs",
+            "crates/hub-core/src/web/tests/helpers.rs",
+        ] {
+            assert!(platform_check_covers(path), "{path}");
+        }
+        for path in [
+            "crates/hub-cli/src/manage/tests.rs",
+            "crates/hub-cli/tests/manage.rs",
+            "crates/hub-cli/tests/common/mod.rs",
+            "crates/hub-cli/build.rs",
+            "crates/hub-cli/windows/alweice-hub.manifest",
+        ] {
+            assert!(!platform_check_covers(path), "{path}");
+        }
     }
 }

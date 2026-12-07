@@ -129,6 +129,9 @@ pub trait Platform: Send + Sync {
 
     // --- Windows login start: a value under the current user's Run key ---
 
+    /// Whether login start is a Run value here (Windows: true; Linux: false).
+    fn has_run_values(&self) -> bool;
+
     /// The command of Run value `name`; `None` when there is none. Linux: unsupported.
     fn run_value_get(&self, name: &str) -> io::Result<Option<String>>;
 
@@ -267,6 +270,10 @@ impl Platform for NativePlatform {
         env_remove: &[&str],
     ) -> io::Result<u32> {
         manage::spawn_detached(exe, args, cwd, env_remove)
+    }
+
+    fn has_run_values(&self) -> bool {
+        manage::HAS_RUN_VALUES
     }
 
     fn run_value_get(&self, name: &str) -> io::Result<Option<String>> {

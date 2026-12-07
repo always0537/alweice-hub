@@ -12,9 +12,11 @@ const USAGE: &str = "Usage: cargo xtask <command>
 
   ci              Run every check: fmt, clippy, tests, check-platform, check-kinds,
                   check-cli-core, web build and tests
-  check-platform  Check that OS-specific code stays in hub-platform
+  check-platform  Check that OS-specific code stays in hub-platform (integration tests in
+                  crates/*/tests/, tests.rs files and build.rs are not checked)
   check-kinds     Check that only the agent adapters name an agent kind
-  check-cli-core  Check that only serve and password set in the CLI use hub-core
+  check-cli-core  Check that the CLI uses hub-core only in serve.rs and password.rs, and
+                  hub_core::config in config.rs
   dist [--debug]  Build the web app and the executable into target/release (or target/debug),
                   with the web app in alweice-web/ next to the executable
   e2e             dist --debug, then the Playwright tests against a core on a temporary

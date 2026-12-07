@@ -44,6 +44,8 @@ pub struct FakeState {
     pub terminated: Vec<u32>,
     pub spawned: Vec<Spawned>,
     pub next_pid: u32,
+    /// What `has_run_values` says (false, like Linux, unless a test sets it).
+    pub has_run_values: bool,
     pub run_values: BTreeMap<String, String>,
     pub disabled_in_task_manager: BTreeSet<String>,
     pub user_services: bool,
@@ -65,6 +67,7 @@ impl Default for FakeState {
             terminated: Vec::new(),
             spawned: Vec::new(),
             next_pid: 40_000,
+            has_run_values: false,
             run_values: BTreeMap::new(),
             disabled_in_task_manager: BTreeSet::new(),
             user_services: true,
@@ -191,6 +194,10 @@ impl Platform for FakePlatform {
             pid,
         });
         Ok(pid)
+    }
+
+    fn has_run_values(&self) -> bool {
+        self.state().has_run_values
     }
 
     fn run_value_get(&self, name: &str) -> io::Result<Option<String>> {

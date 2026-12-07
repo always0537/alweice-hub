@@ -1,17 +1,56 @@
-//! `alweice-hub serve`.
+//! `alweice-hub serve`: the core in the foreground. `start` and login start run it too, in the
+//! background, with `--data-dir`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use hub_core::clock::SystemClock;
-use hub_core::startup::{self, ServeOptions};
+use hub_core::server::TestHooks;
+use hub_core::startup::{self, ServeOptions, StartError};
 
 use crate::paths;
 
-pub fn run(port: u16, web_dir: Option<PathBuf>) -> ExitCode {
+/// The `HUB_TEST_*` switches the core reads (test builds only).
+#[cfg(feature = "test-hooks")]
+fn hooks() -> TestHooks {
+    TestHooks {
+        hang: std::env::var_os("HUB_TEST_HANG").is_some_and(|v| !v.is_empty()),
+    }
+}
+
+#[cfg(not(feature = "test-hooks"))]
+fn hooks() -> TestHooks {
+    TestHooks::default()
+}
+
+/// `HUB_TEST_REPORT_CONSOLE=<file>`: writes `console=<true|false>` there, so a test can see
+/// whether Windows gave the core a console window.
+#[cfg(feature = "test-hooks")]
+fn report_console() {
+    if let Some(file) = std::env::var_os("HUB_TEST_REPORT_CONSOLE").filter(|v| !v.is_empty()) {
+        let _ = std::fs::write(
+            file,
+            format!("console={}", hub_platform::has_console_window()),
+        );
+    }
+}
+
+#[cfg(not(feature = "test-hooks"))]
+fn report_console() {}
+
+/// Says why the start failed, on stderr and in `logs/core.log`, and picks the exit code (3:
+/// starting again would fail the same way).
+fn start_failed(data_dir: &Path, err: &StartError) -> ExitCode {
+    eprintln!("{err}");
+    startup::log_start_failure(data_dir, err);
+    ExitCode::from(err.exit_code())
+}
+
+pub fn run(port: Option<u16>, web_dir: Option<PathBuf>, data_dir: Option<PathBuf>) -> ExitCode {
+    report_console();
     let platform = hub_platform::native();
-    let data_dir = match paths::data_dir(&*platform) {
+    let data_dir = match paths::data_dir_or(&*platform, data_dir) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("{e}");
@@ -25,26 +64,24 @@ pub fn run(port: u16, web_dir: Option<PathBuf>) -> ExitCode {
         Ok(rt) => rt,
         Err(e) => {
             eprintln!("Cannot start: {e}");
+            hub_core::log::Log::new(&data_dir).error(&format!("Start failed: {e}"));
             return ExitCode::FAILURE;
         }
     };
     runtime.block_on(async {
         let opts = ServeOptions {
-            data_dir,
-            port: Some(port),
+            data_dir: data_dir.clone(),
+            port,
             web_dir,
             home,
             search_path: paths::search_path(),
-            hooks: Default::default(),
+            hooks: hooks(),
         };
         // Listen for Ctrl+C before core.json exists and the address is printed.
         let shutdown = platform.wait_for_shutdown();
         let running = match startup::start(opts, &*platform, Arc::new(SystemClock)).await {
             Ok(r) => r,
-            Err(e) => {
-                eprintln!("{e}");
-                return ExitCode::FAILURE;
-            }
+            Err(e) => return start_failed(&data_dir, &e),
         };
         println!("Alweice Hub is running at {}", running.url());
         if !running.web_found() {
