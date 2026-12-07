@@ -56,20 +56,42 @@ fn split_root(path: &str, style: Style) -> Option<(String, &str)> {
     match style {
         Style::Unix => path.strip_prefix('/').map(|rest| ("/".to_string(), rest)),
         Style::Windows => {
-            if let Some(unc) = path.strip_prefix("\\\\") {
-                let mut parts = unc.splitn(3, '\\');
-                let server = parts.next().filter(|s| !s.is_empty())?;
-                let share = parts.next().filter(|s| !s.is_empty())?;
-                let rest = parts.next().unwrap_or("");
-                return Some((format!("\\\\{server}\\{share}\\"), rest));
+            // `\\?\C:\…` and `\\?\UNC\server\share\…` are other spellings of `C:\…` and
+            // `\\server\share\…`; device paths (`\\.\…`, `\\?\` with anything else) are not
+            // folders a user picks.
+            if let Some(verbatim) = path.strip_prefix("\\\\?\\") {
+                return match verbatim.strip_prefix("UNC\\") {
+                    Some(unc) => unc_root(unc),
+                    None => drive_root(verbatim),
+                };
             }
-            let b = path.as_bytes();
-            if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' {
-                return Some((path[..3].to_string(), &path[3..]));
+            if path.starts_with("\\\\.\\") {
+                return None;
             }
-            None
+            match path.strip_prefix("\\\\") {
+                Some(unc) => unc_root(unc),
+                None => drive_root(path),
+            }
         }
     }
+}
+
+/// `server\share\rest` (after the leading `\\`) → (`\\server\share\`, `rest`).
+fn unc_root(unc: &str) -> Option<(String, &str)> {
+    let mut parts = unc.splitn(3, '\\');
+    let server = parts.next().filter(|s| !s.is_empty())?;
+    let share = parts.next().filter(|s| !s.is_empty())?;
+    let rest = parts.next().unwrap_or("");
+    Some((format!("\\\\{server}\\{share}\\"), rest))
+}
+
+/// `X:\rest` → (`X:\`, `rest`).
+fn drive_root(path: &str) -> Option<(String, &str)> {
+    let b = path.as_bytes();
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' {
+        return Some((path[..3].to_string(), &path[3..]));
+    }
+    None
 }
 
 /// The one spelling of `raw`: `~` expanded, Windows `/` turned into `\`, `.` and `..` resolved
@@ -151,6 +173,18 @@ mod tests {
         assert_eq!(win(r"C:\..\..\a").unwrap(), r"C:\a");
         assert_eq!(win(r"\\srv\share\..\..\a").unwrap(), r"\\srv\share\a");
         assert_eq!(win(r"C:\a\\b").unwrap(), r"C:\a\b");
+    }
+
+    #[test]
+    fn windows_verbatim_prefixes_are_the_plain_path() {
+        assert_eq!(
+            win(r"\\?\C:\Users\x\.claude").unwrap(),
+            r"C:\Users\x\.claude"
+        );
+        assert_eq!(win(r"\\?\UNC\srv\share\a").unwrap(), r"\\srv\share\a");
+        for raw in [r"\\.\C:\x", r"\\?\Volume{1}\x", r"\\?\", r"\\?\UNC\srv"] {
+            assert_eq!(win(raw), Err(NotAbsolute), "{raw:?}");
+        }
     }
 
     #[test]
