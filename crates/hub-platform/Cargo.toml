@@ -30,6 +30,8 @@ windows = { version = "0.101.0", features = [
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    # SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE) after changing the user's PATH.
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(unix)'.dependencies]
