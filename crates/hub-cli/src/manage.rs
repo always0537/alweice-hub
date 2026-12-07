@@ -37,7 +37,7 @@ const KILL_WAIT: Duration = Duration::from_secs(3);
 const SAME_START_MS: u64 = 1000;
 const POLL: Duration = Duration::from_millis(100);
 
-fn url(port: u16) -> String {
+pub fn url(port: u16) -> String {
     format!("http://127.0.0.1:{port}/")
 }
 
@@ -49,12 +49,44 @@ fn hub_info(ctx: &Ctx) -> Option<HubInfo> {
         .ok()
 }
 
-/// The core `core.json` names, when its process is alive and it answers `GET /api/hub`.
-fn running_core(ctx: &Ctx) -> Option<(CoreFile, HubInfo)> {
-    let core = read_core_file(&ctx.data_dir)?;
+/// Whether something accepts connections on `127.0.0.1:<port>` within 1 s.
+fn port_answers(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, TIMEOUTS.connect).is_ok()
+}
+
+/// What `core.json` tells about the core.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Recorded {
+    /// No `core.json`, or its process is gone.
+    NotRunning,
+    /// Its pid is alive but is another process: another creation time, and nothing listens on
+    /// its port. The core is not running; the file is left over (PRD-02 decision 26).
+    Stale,
+    Core(CoreFile),
+}
+
+pub fn recorded(ctx: &Ctx) -> Recorded {
+    let Some(core) = read_core_file(&ctx.data_dir) else {
+        return Recorded::NotRunning;
+    };
     if !ctx.platform.is_alive(core.pid) {
-        return None;
+        return Recorded::NotRunning;
     }
+    if let Some(started_at) = core.started_at
+        && !same_process(ctx, core.pid, started_at)
+        && !port_answers(core.port)
+    {
+        return Recorded::Stale;
+    }
+    Recorded::Core(core)
+}
+
+/// The core `core.json` names, when its process is alive and it answers `GET /api/hub`.
+pub fn running_core(ctx: &Ctx) -> Option<(CoreFile, HubInfo)> {
+    let Recorded::Core(core) = recorded(ctx) else {
+        return None;
+    };
     let info = hub_info(ctx)?;
     Some((core, info))
 }
@@ -99,31 +131,41 @@ fn core_exe(ctx: &Ctx) -> std::io::Result<PathBuf> {
     std::env::current_exe()
 }
 
-pub fn start(ctx: &Ctx) -> ExitCode {
-    let config = match load_config(ctx) {
-        Ok(c) => c,
-        Err(code) => return code,
-    };
+/// How `start_core` ended well: the port the core answers on.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Started {
+    Already(u16),
+    Now(u16),
+}
+
+/// Why `start_core` did not start the core.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StartError {
+    /// The message to print (`config.json` is not valid, the folder cannot be made).
+    Config(String),
+    PortInUse(u16),
+    /// It did not come up; the reason when there is one.
+    Failed(Option<String>),
+}
+
+/// Starts the core in the background unless it runs already; `start` and `install`.
+pub fn start_core(ctx: &Ctx) -> Result<Started, StartError> {
+    let config = config::load(&ctx.data_dir).map_err(StartError::Config)?;
     if let Some((core, _)) = running_core(ctx) {
-        println!("Alweice Hub is already running at {}.", url(core.port));
-        return ExitCode::SUCCESS;
+        return Ok(Started::Already(core.port));
     }
     // Free right now? Only tried and let go; the core binds it again.
     if TcpListener::bind(("127.0.0.1", config.port)).is_err() {
-        eprintln!(
-            "Port {} is in use. Use alweice-hub config set port <port> to pick another.",
-            config.port
-        );
-        return ExitCode::FAILURE;
+        return Err(StartError::PortInUse(config.port));
     }
-    if let Err(e) = ctx.platform.create_private_dir(&ctx.data_dir) {
-        eprintln!(
-            "Cannot create the data folder {}: {e}",
-            ctx.data_dir.display()
-        );
-        return ExitCode::FAILURE;
-    }
-    let log = paths::log_file(&ctx.data_dir);
+    ctx.platform
+        .create_private_dir(&ctx.data_dir)
+        .map_err(|e| {
+            StartError::Config(format!(
+                "Cannot create the data folder {}: {e}",
+                ctx.data_dir.display()
+            ))
+        })?;
     let spawned = if ctx.service_managed() {
         ctx.platform
             .start_user_unit(&ctx.names.service)
@@ -141,19 +183,38 @@ pub fn start(ctx: &Ctx) -> ExitCode {
                 .map(Some)
         })
     };
-    let spawned = match spawned {
-        Ok(pid) => pid,
-        Err(e) => {
-            eprintln!("Alweice Hub did not start: {e}. Log: {}", log.display());
-            return ExitCode::FAILURE;
+    let spawned = spawned.map_err(|e| StartError::Failed(Some(e.to_string())))?;
+    wait_for_start(ctx, spawned)
+        .map(Started::Now)
+        .ok_or(StartError::Failed(None))
+}
+
+pub fn start(ctx: &Ctx) -> ExitCode {
+    let log = paths::log_file(&ctx.data_dir);
+    match start_core(ctx) {
+        Ok(Started::Already(port)) => {
+            println!("Alweice Hub is already running at {}.", url(port));
+            ExitCode::SUCCESS
         }
-    };
-    match wait_for_start(ctx, spawned) {
-        Some(port) => {
+        Ok(Started::Now(port)) => {
             println!("Alweice Hub is running at {}.", url(port));
             ExitCode::SUCCESS
         }
-        None => {
+        Err(StartError::Config(message)) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+        Err(StartError::PortInUse(port)) => {
+            eprintln!(
+                "Port {port} is in use. Use alweice-hub config set port <port> to pick another."
+            );
+            ExitCode::FAILURE
+        }
+        Err(StartError::Failed(Some(e))) => {
+            eprintln!("Alweice Hub did not start: {e}. Log: {}", log.display());
+            ExitCode::FAILURE
+        }
+        Err(StartError::Failed(None)) => {
             eprintln!("Alweice Hub did not start. Log: {}", log.display());
             ExitCode::FAILURE
         }
@@ -189,6 +250,8 @@ fn wait_for_start(ctx: &Ctx, spawned: Option<u32>) -> Option<u16> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum StopResult {
     NotRunning,
+    /// Not running, and the left-over `core.json` was deleted.
+    Stale,
     Stopped,
     /// `core.json` has no creation time: a PRD-01 `serve` without the stop endpoint.
     OldCore,
@@ -196,12 +259,15 @@ pub enum StopResult {
 }
 
 pub fn stop_core(ctx: &Ctx) -> StopResult {
-    let Some(core) = read_core_file(&ctx.data_dir) else {
-        return StopResult::NotRunning;
+    let core = match recorded(ctx) {
+        Recorded::NotRunning => return StopResult::NotRunning,
+        // The process with that pid is not touched.
+        Recorded::Stale => {
+            let _ = std::fs::remove_file(ctx.data_dir.join(hub_client::CORE_FILE));
+            return StopResult::Stale;
+        }
+        Recorded::Core(core) => core,
     };
-    if !ctx.platform.is_alive(core.pid) {
-        return StopResult::NotRunning;
-    }
     let Some(started_at) = core.started_at else {
         return StopResult::OldCore;
     };
@@ -255,6 +321,10 @@ pub fn stop(ctx: &Ctx) -> ExitCode {
             println!("Alweice Hub is not running.");
             ExitCode::SUCCESS
         }
+        StopResult::Stale => {
+            println!("Alweice Hub is not running (removed a stale core.json).");
+            ExitCode::SUCCESS
+        }
         StopResult::Stopped => {
             println!("Stopped.");
             ExitCode::SUCCESS
@@ -296,7 +366,7 @@ pub struct Status {
 
 pub fn gather(ctx: &Ctx, config: &Config) -> Status {
     Status {
-        version: env!("CARGO_PKG_VERSION").to_string(),
+        version: crate::version::current(),
         running: running_core(ctx).map(|(_, info)| info),
         port: config.port,
         setting: config.autostart,

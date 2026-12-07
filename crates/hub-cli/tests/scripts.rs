@@ -1,0 +1,506 @@
+//! The real install scripts, run to the end: `cargo xtask render-scripts` fills them with this
+//! version and a fake Release server's `http://127.0.0.1:<port>` as `@BASE@`; the server hands
+//! out this test build's executable under the release asset's name, with a `SHA256SUMS` for it
+//! (and the web app archive). The script downloads, checks and runs `install` as it would from
+//! GitHub.
+//!
+//! PowerShell runs on Windows, POSIX sh on Linux. Every run passes a free port above 7800, a data
+//! folder, a fake home and test names; the ones that register login start or change the PATH
+//! value are `#[ignore]` and need `HUB_TEST_REAL_OS=1`. On Linux the others run without systemd
+//! (`HUB_TEST_NO_SYSTEMD`), so they touch nothing real.
+
+#![cfg(feature = "test-hooks")]
+
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::Mutex;
+use std::sync::mpsc::channel;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use common::{DataDir, VERSION, exe_at, free_port, text};
+use hub_client::testing::fake_release::FakeRelease;
+
+const ARCHIVE: &str = "alweice-web.tar.gz";
+
+fn real_os() -> bool {
+    std::env::var("HUB_TEST_REAL_OS").as_deref() == Ok("1")
+}
+
+/// Unique per test: tests in one process start within the same clock tick (100 ns on Windows),
+/// so a counter tells them apart.
+fn suffix() -> String {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos();
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-{nanos}-{n}", std::process::id())
+}
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap()
+        .to_path_buf()
+}
+
+/// One `cargo run -p xtask` at a time.
+static RENDER: Mutex<()> = Mutex::new(());
+
+/// `cargo xtask render-scripts --version <VERSION> --base <base> --out <out>`.
+fn render(base: &str, out: &Path) {
+    let _one = RENDER.lock().unwrap_or_else(|p| p.into_inner());
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let status = Command::new(cargo)
+        .args([
+            "run",
+            "--quiet",
+            "--package",
+            "xtask",
+            "--",
+            "render-scripts",
+        ])
+        .args(["--version", VERSION, "--base", base, "--out"])
+        .arg(out)
+        .current_dir(repo_root())
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "render-scripts failed");
+}
+
+/// Runs `cmd`; the test fails when it, or something it started, keeps stdout or stderr open
+/// longer than 120 s.
+fn run_timed(mut cmd: Command) -> Output {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = cmd.spawn().unwrap();
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    rx.recv_timeout(Duration::from_secs(120))
+        .expect("the script or something it started kept its output open")
+        .unwrap()
+}
+
+struct Names {
+    run_value: String,
+    service: String,
+    path_value: String,
+}
+
+/// A data folder, a fake home, a temporary folder for the script, test names, a fake Release
+/// server serving this build, and the rendered scripts.
+struct Setup {
+    d: DataDir,
+    names: Names,
+    server: FakeRelease,
+    scripts: PathBuf,
+    port: u16,
+}
+
+impl Setup {
+    fn new() -> Setup {
+        let d = DataDir::new();
+        let root = d.dir.path().to_path_buf();
+        for dir in ["home", "tmp", "scripts"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let server = FakeRelease::start();
+        let exe = fs::read(env!("CARGO_BIN_EXE_alweice-hub")).unwrap();
+        let tarball = common::web_tarball(VERSION);
+        let assets: Vec<(&str, &[u8])> = vec![
+            ("alweice-hub-x86_64-pc-windows-msvc.exe", &exe),
+            ("alweice-hub-x86_64-unknown-linux-musl", &exe),
+            ("alweice-hub-aarch64-unknown-linux-musl", &exe),
+            (ARCHIVE, &tarball),
+        ];
+        for (name, bytes) in &assets {
+            server.put(VERSION, name, bytes);
+        }
+        server.put(
+            VERSION,
+            "SHA256SUMS",
+            common::sha256sums(&assets).as_bytes(),
+        );
+        let scripts = root.join("scripts");
+        render(&server.base(), &scripts);
+        let s = suffix();
+        Setup {
+            names: Names {
+                run_value: format!("AlweiceHubTest-{s}"),
+                service: format!("alweice-hub-test-{s}"),
+                path_value: format!("AlweiceHubTestPath-{s}"),
+            },
+            server,
+            scripts,
+            port: free_port(),
+            d,
+        }
+    }
+
+    fn root(&self) -> PathBuf {
+        self.d.dir.path().to_path_buf()
+    }
+
+    fn home(&self) -> PathBuf {
+        self.root().join("home")
+    }
+
+    /// The script's temporary folder (`TEMP`, `TMPDIR`).
+    fn tmp(&self) -> PathBuf {
+        self.root().join("tmp")
+    }
+
+    fn bin(&self) -> PathBuf {
+        self.d.path().join("bin")
+    }
+
+    fn exe(&self) -> PathBuf {
+        common::installed_exe(&self.d.path())
+    }
+
+    /// Makes every download of `name` fail its checksum.
+    fn break_checksum(&self, name: &str) {
+        self.server.put(
+            VERSION,
+            "SHA256SUMS",
+            format!("{}  {name}\n", "0".repeat(64)).as_bytes(),
+        );
+    }
+
+    /// What the script's process gets on top of the test's environment.
+    fn envs(&self, cmd: &mut Command) {
+        for name in [
+            "HUB_PORT",
+            "HUB_WEB_DIR",
+            "HUB_TEST_HANG",
+            "HUB_TEST_HELPER",
+        ] {
+            cmd.env_remove(name);
+        }
+        cmd.env("HUB_DATA_DIR", self.d.path())
+            .env("HUB_TEST_HOME", self.home())
+            .env("HUB_TEST_RUN_VALUE", &self.names.run_value)
+            .env("HUB_TEST_SERVICE_NAME", &self.names.service)
+            .env("HUB_TEST_PATH_VALUE", &self.names.path_value)
+            .env("HUB_TEST_RELEASE_BASE", self.server.base())
+            .env("TEMP", self.tmp())
+            .env("TMP", self.tmp())
+            .env("TMPDIR", self.tmp());
+    }
+
+    /// `<installed exe> <args>` with this setup's names.
+    fn installed(&self, args: &[&str]) -> Output {
+        let mut cmd = exe_at(&self.exe());
+        cmd.args(args);
+        self.envs(&mut cmd);
+        if !real_os() {
+            cmd.env("HUB_TEST_NO_SYSTEMD", "1");
+        }
+        run_timed(cmd)
+    }
+
+    fn status(&self) -> serde_json::Value {
+        let out = self.installed(&["status", "--json"]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        serde_json::from_str(text(&out.stdout).trim()).unwrap()
+    }
+
+    /// After a successful script: installed, on PATH, running this version, temporary folder
+    /// gone.
+    fn check_installed(&self, out: &Output) {
+        assert!(
+            out.status.success(),
+            "stdout: {}\nstderr: {}",
+            text(&out.stdout),
+            text(&out.stderr)
+        );
+        let stdout = text(&out.stdout);
+        assert!(
+            stdout.contains(&format!(
+                "Alweice Hub {VERSION} is running at http://127.0.0.1:{}/.",
+                self.port
+            )),
+            "{stdout}"
+        );
+        assert!(self.exe().is_file());
+        assert_eq!(
+            fs::read_to_string(self.bin().join("VERSION"))
+                .unwrap()
+                .trim(),
+            VERSION
+        );
+        let s = self.status();
+        assert_eq!(s["running"], true);
+        assert_eq!(s["runningVersion"], VERSION);
+        assert_eq!(s["port"], self.port);
+        assert!(self.tmp_is_empty(), "the script left its temporary folder");
+    }
+
+    /// After a failed script: non-zero, nothing installed, temporary folder gone.
+    fn check_failed(&self, out: &Output, message: &str) {
+        assert_ne!(out.status.code(), Some(0), "{}", text(&out.stdout));
+        let all = format!("{}{}", text(&out.stdout), text(&out.stderr));
+        assert!(all.contains(message), "{all}");
+        assert!(!self.bin().exists());
+        assert!(self.tmp_is_empty(), "the script left its temporary folder");
+    }
+
+    fn tmp_is_empty(&self) -> bool {
+        fs::read_dir(self.tmp())
+            .unwrap()
+            .filter_map(Result::ok)
+            .all(|e| {
+                !e.file_name()
+                    .to_string_lossy()
+                    .starts_with("alweice-hub-install")
+            })
+    }
+}
+
+impl Drop for Setup {
+    fn drop(&mut self) {
+        if self.exe().is_file() {
+            let _ = self.installed(&["stop"]);
+        }
+        let p = hub_platform::native();
+        if cfg!(windows) {
+            let _ = p.run_value_remove(&self.names.run_value);
+            let _ = hub_platform::testing::remove_startup_approved(&self.names.run_value);
+            let _ = hub_platform::testing::remove_env_value(&self.names.path_value);
+        } else {
+            let unit = format!("{}.service", self.names.service);
+            for args in [["stop", unit.as_str()], ["disable", unit.as_str()]] {
+                let _ = Command::new("systemctl").arg("--user").args(args).output();
+            }
+            let _ = hub_platform::testing::remove_user_unit(&self.names.service);
+        }
+    }
+}
+
+#[cfg(windows)]
+mod powershell {
+    use super::*;
+
+    /// `powershell -Command "& { <settings>; iex (Get-Content <install.ps1> -Raw) }"`, as
+    /// `irm ... | iex` runs it.
+    fn script(s: &Setup, settings: &str) -> Output {
+        let ps1 = s.scripts.join("install.ps1");
+        let body = format!(
+            "& {{ $env:ALWEICE_HUB_PORT='{}'; {settings} iex (Get-Content -LiteralPath '{}' -Raw) }}",
+            s.port,
+            ps1.display().to_string().replace('\'', "''")
+        );
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &body]);
+        s.envs(&mut cmd);
+        cmd.env_remove("ALWEICE_HUB_WITH_WEB")
+            .env_remove("ALWEICE_HUB_PORT");
+        run_timed(cmd)
+    }
+
+    #[test]
+    #[ignore]
+    fn the_script_installs() {
+        if !real_os() {
+            return;
+        }
+        let s = Setup::new();
+        let out = script(&s, "");
+        s.check_installed(&out);
+        assert!(
+            text(&out.stdout).contains("Install the web app with: alweice-hub web install"),
+            "{}",
+            text(&out.stdout)
+        );
+        let (path, _) = hub_platform::testing::env_value(&s.names.path_value)
+            .unwrap()
+            .unwrap();
+        assert!(path.split(';').any(|e| Path::new(e) == s.bin()), "{path}");
+        assert_eq!(
+            hub_platform::native()
+                .run_value_get(&s.names.run_value)
+                .unwrap(),
+            Some(format!(
+                "\"{}\" serve --data-dir \"{}\"",
+                s.exe().display(),
+                s.d.path().display()
+            ))
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn the_script_installs_the_web_app_too() {
+        if !real_os() {
+            return;
+        }
+        let s = Setup::new();
+        let out = script(&s, "$env:ALWEICE_HUB_WITH_WEB='1';");
+        s.check_installed(&out);
+        assert!(
+            text(&out.stdout).contains("Set a web sign-in password with: alweice-hub password set")
+        );
+        let resp = common::http(s.port, "GET", "/", &[], None);
+        assert!(resp.body.contains(common::APP_DIV), "{}", resp.body);
+    }
+
+    #[test]
+    fn a_checksum_mismatch_installs_nothing() {
+        let s = Setup::new();
+        s.break_checksum("alweice-hub-x86_64-pc-windows-msvc.exe");
+        let out = script(&s, "");
+        s.check_failed(
+            &out,
+            "Checksum mismatch: alweice-hub-x86_64-pc-windows-msvc.exe",
+        );
+    }
+
+    /// `install` fails (here at its first step that reads anything, an invalid config.json):
+    /// the script throws, so `powershell -Command` exits non-zero.
+    #[test]
+    fn a_failed_install_fails_the_script() {
+        let s = Setup::new();
+        fs::create_dir_all(s.d.path()).unwrap();
+        fs::write(s.d.path().join("config.json"), "[]").unwrap();
+        let out = script(&s, "");
+        s.check_failed(&out, "Install failed at config: config.json is not valid");
+        assert!(text(&out.stderr).contains("alweice-hub install failed (code 1)."));
+    }
+}
+
+#[cfg(unix)]
+mod sh {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    /// `sh install.sh --port <p> <args>`; `path` replaces PATH when given.
+    fn script(s: &Setup, args: &[&str], path: Option<&Path>) -> Output {
+        let mut cmd = Command::new("sh");
+        cmd.arg(s.scripts.join("install.sh"))
+            .args(["--port", &s.port.to_string()])
+            .args(args);
+        s.envs(&mut cmd);
+        if !real_os() {
+            cmd.env("HUB_TEST_NO_SYSTEMD", "1");
+        }
+        if let Some(path) = path {
+            cmd.env("PATH", path);
+        }
+        run_timed(cmd)
+    }
+
+    /// A folder with links to the tools the script and `install` use, without curl: a machine
+    /// with only wget.
+    fn wget_only(s: &Setup) -> PathBuf {
+        let dir = s.root().join("wget-only");
+        fs::create_dir_all(&dir).unwrap();
+        for tool in [
+            "sh",
+            "dash",
+            "mktemp",
+            "rm",
+            "chmod",
+            "uname",
+            "id",
+            "sha256sum",
+            "wget",
+            "cat",
+        ] {
+            let out = Command::new("sh")
+                .args(["-c", &format!("command -v {tool}")])
+                .output()
+                .unwrap();
+            let found = text(&out.stdout).trim().to_string();
+            if !found.is_empty() {
+                symlink(found, dir.join(tool)).unwrap();
+            }
+        }
+        assert!(dir.join("wget").exists(), "wget is not installed");
+        dir
+    }
+
+    /// A new login shell with only the fake home finds the command.
+    fn check_login_shell(s: &Setup) {
+        let out = Command::new("env")
+            .arg("-i")
+            .arg(format!("HOME={}", s.home().display()))
+            .args(["bash", "-lc", "command -v alweice-hub"])
+            .output()
+            .unwrap();
+        assert_eq!(text(&out.stdout).trim(), s.exe().display().to_string());
+    }
+
+    #[test]
+    fn the_script_installs_with_curl() {
+        let s = Setup::new();
+        let out = script(&s, &[], None);
+        s.check_installed(&out);
+        check_login_shell(&s);
+    }
+
+    #[test]
+    fn the_script_installs_with_only_wget() {
+        let s = Setup::new();
+        let path = wget_only(&s);
+        let out = script(&s, &[], Some(&path));
+        s.check_installed(&out);
+    }
+
+    #[test]
+    fn the_script_installs_the_web_app_too() {
+        let s = Setup::new();
+        let out = script(&s, &["--with-web"], None);
+        s.check_installed(&out);
+        let resp = common::http(s.port, "GET", "/", &[], None);
+        assert!(resp.body.contains(common::APP_DIV), "{}", resp.body);
+    }
+
+    #[test]
+    fn a_checksum_mismatch_installs_nothing() {
+        let s = Setup::new();
+        let asset = if cfg!(target_arch = "aarch64") {
+            "alweice-hub-aarch64-unknown-linux-musl"
+        } else {
+            "alweice-hub-x86_64-unknown-linux-musl"
+        };
+        s.break_checksum(asset);
+        let out = script(&s, &[], None);
+        s.check_failed(&out, &format!("Checksum mismatch: {asset}"));
+    }
+
+    #[test]
+    fn a_missing_download_installs_nothing() {
+        let s = Setup::new();
+        s.server.not_found(VERSION, "SHA256SUMS");
+        let out = script(&s, &[], None);
+        s.check_failed(&out, "Download failed: SHA256SUMS");
+    }
+
+    /// With the runner's systemd: login start is the test service, enabled.
+    #[test]
+    #[ignore]
+    fn the_script_registers_the_user_service() {
+        if !real_os() {
+            return;
+        }
+        let s = Setup::new();
+        let out = script(&s, &[], None);
+        s.check_installed(&out);
+        let enabled = Command::new("systemctl")
+            .args(["--user", "is-enabled", "--quiet"])
+            .arg(format!("{}.service", s.names.service))
+            .status()
+            .unwrap();
+        assert!(enabled.success());
+        check_login_shell(&s);
+    }
+}

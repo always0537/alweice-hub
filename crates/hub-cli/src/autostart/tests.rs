@@ -26,6 +26,8 @@ fn test_builds_never_use_the_product_names() {
     assert_ne!(n.service, "alweice-hub");
     assert!(n.run_value.starts_with("AlweiceHubTest"), "{n:?}");
     assert!(n.service.starts_with("alweice-hub-test"), "{n:?}");
+    assert_ne!(n.path_value, "Path");
+    assert!(n.path_value.starts_with("AlweiceHubTestPath"), "{n:?}");
 }
 
 #[test]
@@ -116,6 +118,10 @@ fn run_value_on_off_and_task_manager() {
         .disabled_in_task_manager
         .insert(c.names.run_value.clone());
     assert_eq!(state(&c), LoginState::DisabledInTaskManager);
+    // Turning it on again also clears "disabled" in Task Manager.
+    register(&c).unwrap();
+    assert_eq!(state(&c), LoginState::On);
+    assert!(p.state().disabled_in_task_manager.is_empty());
     unregister(&c).unwrap();
     assert_eq!(state(&c), LoginState::Off);
     // Not there any more: still fine.

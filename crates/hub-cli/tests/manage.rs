@@ -294,28 +294,96 @@ fn stop_refuses_a_core_started_before_core_json_had_a_start_time() {
     );
 }
 
+/// An unrelated live process for `core.json` to name; ended when dropped.
+struct Sleeper(std::process::Child);
+
+impl Sleeper {
+    fn start() -> Sleeper {
+        Sleeper(
+            Command::new(std::env::current_exe().unwrap())
+                .args(["helper_sleep", "--exact"])
+                .env(HELPER_ENV, "sleep")
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
+    }
+
+    fn alive(&mut self) -> bool {
+        self.0.try_wait().unwrap().is_none()
+    }
+}
+
+impl Drop for Sleeper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// PRD-02 decision 26: `core.json` names a live process with another creation time, and nothing
+/// listens on its port (the pid was reused after the core died). Not running: the file goes,
+/// the process stays, and `restart` starts a core.
+#[test]
+fn a_stale_core_json_is_removed_and_its_process_left_alone() {
+    let d = DataDir::new();
+    fs::create_dir_all(d.path()).unwrap();
+    let mut sleeper = Sleeper::start();
+    let pid = sleeper.0.id();
+    let write_stale = || {
+        fs::write(
+            d.path().join("core.json"),
+            format!(r#"{{"pid":{pid},"port":{},"startedAt":1000}}"#, free_port()),
+        )
+        .unwrap();
+    };
+    write_stale();
+    fs::write(d.path().join("token"), "x").unwrap();
+    let out = d.run(&["stop"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "Alweice Hub is not running (removed a stale core.json).\n"
+    );
+    assert!(read_core_json(&d.path()).is_none());
+    assert!(sleeper.alive(), "stop killed an unrelated process");
+
+    // status and start see no core; restart starts one.
+    write_stale();
+    assert_eq!(status_json(&d)["running"], false);
+    let port = free_port();
+    set_port(&d, port);
+    let out = d.run(&["restart"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        format!(
+            "Alweice Hub is not running (removed a stale core.json).\n\
+             Alweice Hub is running at http://127.0.0.1:{port}/.\n"
+        )
+    );
+    assert_ne!(read_core_json(&d.path()).unwrap()["pid"], pid);
+    assert!(sleeper.alive());
+}
+
+/// The same, but something answers on the recorded port: it may be a core that cannot be
+/// identified, so nothing is decided and nothing is ended.
 #[test]
 fn stop_never_kills_a_process_that_only_has_the_recorded_pid() {
     let d = DataDir::new();
     fs::create_dir_all(d.path()).unwrap();
-    let mut sleeper = Command::new(std::env::current_exe().unwrap())
-        .args(["helper_sleep", "--exact"])
-        .env(HELPER_ENV, "sleep")
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    let pid = sleeper.id();
-    // Its pid, but another creation time, and a port nothing answers on.
+    let mut sleeper = Sleeper::start();
+    let pid = sleeper.0.id();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
     fs::write(
         d.path().join("core.json"),
-        format!(r#"{{"pid":{pid},"port":{},"startedAt":1000}}"#, free_port()),
+        format!(r#"{{"pid":{pid},"port":{port},"startedAt":1000}}"#),
     )
     .unwrap();
     fs::write(d.path().join("token"), "x").unwrap();
     let out = d.run(&["stop"]);
-    let alive = sleeper.try_wait().unwrap().is_none();
-    let _ = sleeper.kill();
-    let _ = sleeper.wait();
+    assert!(sleeper.alive(), "stop killed an unrelated process");
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
     assert_eq!(
         text(&out.stderr).trim(),
@@ -324,7 +392,8 @@ fn stop_never_kills_a_process_that_only_has_the_recorded_pid() {
             d.path().join("logs").join("core.log").display()
         )
     );
-    assert!(alive, "stop killed an unrelated process");
+    assert!(read_core_json(&d.path()).is_some());
+    drop(listener);
 }
 
 #[cfg(feature = "test-hooks")]

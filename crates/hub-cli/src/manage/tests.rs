@@ -181,10 +181,14 @@ fn a_reused_pid_is_not_ours_and_is_left_alone() {
     let dir = tempfile::tempdir().unwrap();
     let p = FakePlatform::new(dir.path());
     let c = ctx(&p, dir.path());
-    // The fake says every pid started at FAKE_STARTED_AT; core.json says 5 s later.
+    // The fake says every pid started at FAKE_STARTED_AT; core.json says 5 s later, and nothing
+    // listens on port 1: a left-over core.json, deleted; the process is not touched.
     write_core_json(dir.path(), 77, Some(hub_platform::FAKE_STARTED_AT + 5_000));
-    assert_eq!(stop_core(&c), StopResult::Failed(77));
+    assert_eq!(recorded(&c), Recorded::Stale);
+    assert_eq!(stop_core(&c), StopResult::Stale);
     assert!(p.state().terminated.is_empty());
+    assert!(!dir.path().join("core.json").exists());
+    assert_eq!(stop_core(&c), StopResult::NotRunning);
 }
 
 #[test]

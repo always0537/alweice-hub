@@ -10,6 +10,7 @@ use windows::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, FILETIME, HANDLE,
     WAIT_TIMEOUT, WIN32_ERROR,
 };
+use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ,
@@ -17,7 +18,8 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::Console::GetConsoleWindow;
 use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_SZ, REG_VALUE_TYPE, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_EXPAND_SZ, REG_ROUTINE_FLAGS, REG_SZ,
+    REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_BINARY, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
     RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
 use windows::Win32::System::Threading::{
@@ -28,6 +30,9 @@ use windows::Win32::System::Threading::{
     PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
     UpdateProcThreadAttribute, WaitForSingleObject,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
@@ -384,26 +389,11 @@ fn remove_value(key: &str, name: &str) -> io::Result<()> {
 }
 
 pub(crate) fn run_value_get(name: &str) -> io::Result<Option<String>> {
-    let Some(bytes) = get_value(RUN_KEY, name, false)? else {
-        return Ok(None);
-    };
-    let units: Vec<u16> = bytes
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|c| u16::from_le_bytes(*c))
-        .take_while(|&u| u != 0)
-        .collect();
-    Ok(Some(String::from_utf16_lossy(&units)))
+    Ok(get_value(RUN_KEY, name, false)?.map(|bytes| utf16_text(&bytes)))
 }
 
 pub(crate) fn run_value_set(name: &str, command: &str) -> io::Result<()> {
-    let bytes: Vec<u8> = command
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    set_value(RUN_KEY, name, REG_SZ, &bytes)
+    set_value(RUN_KEY, name, REG_SZ, &utf16_bytes(command))
 }
 
 pub(crate) fn run_value_remove(name: &str) -> io::Result<()> {
@@ -416,9 +406,190 @@ pub(crate) fn run_value_disabled_in_task_manager(name: &str) -> bool {
     matches!(get_value(STARTUP_APPROVED_KEY, name, true), Ok(Some(b)) if b.first().is_some_and(|x| x % 2 == 1))
 }
 
+/// Windows counts a Run value without a StartupApproved value as enabled.
+pub(crate) fn run_value_enable_in_task_manager(name: &str) -> io::Result<()> {
+    remove_value(STARTUP_APPROVED_KEY, name)
+}
+
 pub(crate) fn has_console_window() -> bool {
     // SAFETY: plain Win32 call without arguments.
     !unsafe { GetConsoleWindow() }.is_invalid()
+}
+
+/// UTF-16LE registry bytes up to the first NUL.
+fn utf16_text(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
+        .take_while(|&u| u != 0)
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// `text` as NUL-terminated UTF-16LE registry bytes.
+fn utf16_bytes(text: &str) -> Vec<u8> {
+    text.encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+/// A `REG_SZ` or `REG_EXPAND_SZ` value as stored (`%...%` not expanded), and whether it is
+/// `REG_EXPAND_SZ`; `None` when the key or value is missing.
+fn get_string_raw(root: HKEY, key: &str, name: &str) -> io::Result<Option<(String, bool)>> {
+    let key = HSTRING::from(key);
+    let name = HSTRING::from(name);
+    let flags = REG_ROUTINE_FLAGS(RRF_RT_REG_SZ.0 | RRF_RT_REG_EXPAND_SZ.0 | RRF_NOEXPAND.0);
+    let mut len = 0u32;
+    // SAFETY: a size query: no data pointer, `len` receives the size in bytes.
+    let err = unsafe { RegGetValueW(root, &key, &name, flags, None, None, Some(&mut len)) };
+    if err == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    if err != ERROR_SUCCESS {
+        return Err(win32_error(err));
+    }
+    let mut buf = vec![0u8; len as usize];
+    let mut kind = REG_VALUE_TYPE::default();
+    // SAFETY: `buf` holds `len` bytes.
+    let err = unsafe {
+        RegGetValueW(
+            root,
+            &key,
+            &name,
+            flags,
+            Some(&mut kind),
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut len),
+        )
+    };
+    if err == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    if err != ERROR_SUCCESS {
+        return Err(win32_error(err));
+    }
+    buf.truncate(len as usize);
+    Ok(Some((utf16_text(&buf), kind == REG_EXPAND_SZ)))
+}
+
+pub(crate) fn windows_build() -> Option<u32> {
+    let (text, _) = get_string_raw(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+        "CurrentBuildNumber",
+    )
+    .ok()??;
+    text.trim().parse().ok()
+}
+
+/// Where the user's environment variables live, under HKCU.
+const ENV_KEY: &str = "Environment";
+
+pub(crate) fn env_value(name: &str) -> io::Result<Option<(String, bool)>> {
+    get_string_raw(HKEY_CURRENT_USER, ENV_KEY, name)
+}
+
+pub(crate) fn set_env_value(name: &str, text: &str, expand: bool) -> io::Result<()> {
+    let kind = if expand { REG_EXPAND_SZ } else { REG_SZ };
+    set_value(ENV_KEY, name, kind, &utf16_bytes(text))
+}
+
+pub(crate) fn remove_env_value(name: &str) -> io::Result<()> {
+    remove_value(ENV_KEY, name)
+}
+
+/// Tells running programs (Explorer, and through it new terminals) that the user's environment
+/// changed; one that does not answer within 5 s is skipped.
+fn broadcast_environment_change() {
+    let what = wide(OsStr::new(ENV_KEY));
+    // SAFETY: `what` is a NUL-terminated string that outlives the call; the result is not
+    // needed.
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            WPARAM(0),
+            LPARAM(what.as_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            5000,
+            None,
+        )
+    };
+}
+
+/// A PATH entry naming `bin`: same text ignoring case, surrounding spaces and a trailing `\`.
+fn same_entry(entry: &str, bin: &str) -> bool {
+    let norm = |s: &str| s.trim().trim_end_matches('\\').to_lowercase();
+    !entry.trim().is_empty() && norm(entry) == norm(bin)
+}
+
+pub(crate) fn user_path_add(
+    bin: &Path,
+    _data_dir: &Path,
+    names: &crate::OsNames,
+) -> io::Result<bool> {
+    let bin = bin.to_string_lossy();
+    let (text, expand) = env_value(&names.path_value)?.unwrap_or((String::new(), true));
+    if text.split(';').any(|e| same_entry(e, &bin)) {
+        return Ok(false);
+    }
+    let new = if text.is_empty() || text.ends_with(';') {
+        format!("{text}{bin}")
+    } else {
+        format!("{text};{bin}")
+    };
+    set_env_value(&names.path_value, &new, expand)?;
+    broadcast_environment_change();
+    Ok(true)
+}
+
+pub(crate) fn user_path_remove(
+    bin: &Path,
+    _data_dir: &Path,
+    names: &crate::OsNames,
+) -> io::Result<()> {
+    let bin = bin.to_string_lossy();
+    let Some((text, expand)) = env_value(&names.path_value)? else {
+        return Ok(());
+    };
+    let entries: Vec<&str> = text.split(';').collect();
+    let kept: Vec<&str> = entries
+        .iter()
+        .copied()
+        .filter(|e| !same_entry(e, &bin))
+        .collect();
+    if kept.len() == entries.len() {
+        return Ok(());
+    }
+    let new = kept.join(";");
+    if new
+        .trim_matches(|c: char| c == ';' || c.is_whitespace())
+        .is_empty()
+    {
+        remove_env_value(&names.path_value)?;
+    } else {
+        set_env_value(&names.path_value, &new, expand)?;
+    }
+    broadcast_environment_change();
+    Ok(())
+}
+
+pub(crate) fn user_path_contains(bin: &Path, _data_dir: &Path, names: &crate::OsNames) -> bool {
+    let bin = bin.to_string_lossy();
+    matches!(env_value(&names.path_value), Ok(Some((text, _))) if text.split(';').any(|e| same_entry(e, &bin)))
+}
+
+/// Windows keeps a running executable's file open; it cannot be deleted until the process ends.
+pub(crate) const CAN_DELETE_RUNNING_EXE: bool = false;
+
+pub(crate) fn copy_self_to_temp() -> io::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    let to = std::env::temp_dir().join(format!("alweice-hub-cleanup-{}.exe", std::process::id()));
+    std::fs::copy(&exe, &to)?;
+    Ok(to)
 }
 
 fn unsupported() -> io::Error {
@@ -487,7 +658,6 @@ pub(crate) fn remove_startup_approved(name: &str) -> io::Result<()> {
     remove_value(STARTUP_APPROVED_KEY, name)
 }
 
-#[cfg(any(test, feature = "fake"))]
 pub(crate) fn remove_user_unit(_home: &Path, _name: &str) -> io::Result<()> {
     Ok(())
 }

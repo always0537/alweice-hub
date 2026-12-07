@@ -549,11 +549,14 @@ name = "hub-cli"
 version = "0.3.0"
 dependencies = [
  "clap",
+ "flate2",
  "hub-client",
  "hub-core",
  "hub-platform",
  "rpassword",
  "serde_json",
+ "sha2",
+ "tar",
  "tempfile",
  "tokio",
  "unicode-width",

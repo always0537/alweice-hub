@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::Notify;
 
 use crate::common::{home_from, replace_file};
-use crate::{Platform, ShutdownFuture};
+use crate::{OsNames, Platform, ShutdownFuture};
 
 #[derive(Default)]
 struct Shutdown {
@@ -57,6 +57,10 @@ pub struct FakeState {
     pub linger_allowed: bool,
     pub linger: BTreeSet<String>,
     pub user: String,
+    /// The folders `user_path_add` put on PATH.
+    pub user_path: Vec<PathBuf>,
+    /// What `can_delete_running_exe` says (true, like Linux, unless a test sets it).
+    pub can_delete_running_exe: bool,
 }
 
 impl Default for FakeState {
@@ -78,6 +82,8 @@ impl Default for FakeState {
             linger_allowed: true,
             linger: BTreeSet::new(),
             user: "tester".to_string(),
+            user_path: Vec::new(),
+            can_delete_running_exe: true,
         }
     }
 }
@@ -220,6 +226,11 @@ impl Platform for FakePlatform {
         self.state().disabled_in_task_manager.contains(name)
     }
 
+    fn run_value_enable_in_task_manager(&self, name: &str) -> io::Result<()> {
+        self.state().disabled_in_task_manager.remove(name);
+        Ok(())
+    }
+
     fn user_services_available(&self) -> bool {
         self.state().user_services
     }
@@ -278,6 +289,13 @@ impl Platform for FakePlatform {
         Ok(())
     }
 
+    fn remove_user_unit(&self, name: &str) -> io::Result<()> {
+        let mut state = self.state();
+        state.enabled_units.remove(name);
+        state.units.remove(name);
+        Ok(())
+    }
+
     fn enable_linger_no_ask(&self, user: &str) -> io::Result<()> {
         let mut state = self.state();
         if !state.linger_allowed {
@@ -293,6 +311,36 @@ impl Platform for FakePlatform {
 
     fn current_user_name(&self) -> io::Result<String> {
         Ok(self.state().user.clone())
+    }
+
+    fn user_path_add(&self, bin: &Path, _data_dir: &Path, _names: &OsNames) -> io::Result<bool> {
+        let mut state = self.state();
+        if state.user_path.iter().any(|p| p == bin) {
+            return Ok(false);
+        }
+        state.user_path.push(bin.to_path_buf());
+        Ok(true)
+    }
+
+    fn user_path_remove(&self, bin: &Path, _data_dir: &Path, _names: &OsNames) -> io::Result<()> {
+        self.state().user_path.retain(|p| p != bin);
+        Ok(())
+    }
+
+    fn user_path_contains(&self, bin: &Path, _data_dir: &Path, _names: &OsNames) -> bool {
+        self.state().user_path.iter().any(|p| p == bin)
+    }
+
+    fn can_delete_running_exe(&self) -> bool {
+        self.state().can_delete_running_exe
+    }
+
+    fn copy_self_to_temp(&self) -> io::Result<PathBuf> {
+        if self.state().can_delete_running_exe {
+            return Err(unsupported("copy_self_to_temp"));
+        }
+        let home = self.home_dir()?;
+        Ok(home.join(format!("alweice-hub-cleanup-{}.exe", std::process::id())))
     }
 }
 
@@ -394,6 +442,27 @@ mod tests {
         p.state().user_services = false;
         assert!(!p.user_services_available());
         assert!(p.write_user_unit("v", "x").is_err());
+    }
+
+    #[test]
+    fn user_path_and_deleting_the_running_exe() {
+        let p = FakePlatform::new("/h");
+        let names = OsNames {
+            path_value: "P".to_string(),
+            home: PathBuf::from("/h"),
+        };
+        let (bin, data) = (Path::new("/d/bin"), Path::new("/d"));
+        assert!(!p.user_path_contains(bin, data, &names));
+        assert!(p.user_path_add(bin, data, &names).unwrap());
+        assert!(!p.user_path_add(bin, data, &names).unwrap());
+        assert!(p.user_path_contains(bin, data, &names));
+        p.user_path_remove(bin, data, &names).unwrap();
+        assert!(!p.user_path_contains(bin, data, &names));
+
+        assert!(p.can_delete_running_exe());
+        assert!(p.copy_self_to_temp().is_err());
+        p.state().can_delete_running_exe = false;
+        assert!(p.copy_self_to_temp().unwrap().starts_with("/h"));
     }
 
     #[tokio::test]

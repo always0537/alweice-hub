@@ -11,7 +11,12 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 pub fn exe() -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_alweice-hub"));
+    exe_at(Path::new(env!("CARGO_BIN_EXE_alweice-hub")))
+}
+
+/// `exe` without any `HUB_*` variable of the test's own environment.
+pub fn exe_at(exe: &Path) -> Command {
+    let mut cmd = Command::new(exe);
     for name in [
         "HUB_DATA_DIR",
         "HUB_PORT",
@@ -24,6 +29,8 @@ pub fn exe() -> Command {
         "HUB_TEST_RUN_VALUE",
         "HUB_TEST_SERVICE_NAME",
         "HUB_TEST_HELPER",
+        "HUB_TEST_RELEASE_BASE",
+        "HUB_TEST_PATH_VALUE",
     ] {
         cmd.env_remove(name);
     }
@@ -289,4 +296,95 @@ impl Drop for DataDir {
             }
         }
     }
+}
+
+/// `<data>/bin/alweice-hub(.exe)`.
+pub fn installed_exe(data: &Path) -> PathBuf {
+    data.join("bin")
+        .join(format!("alweice-hub{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// Puts this build's executable where an install would (`<data>/bin/`), with `version` in its
+/// `.test-version` file when given; the path.
+pub fn put_installed(data: &Path, version: Option<&str>) -> PathBuf {
+    let exe = installed_exe(data);
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_alweice-hub"), &exe).unwrap();
+    set_test_version(&exe, version);
+    exe
+}
+
+/// `<exe>.<ending>`, the test build's sidecar files.
+pub fn sidecar(exe: &Path, ending: &str) -> PathBuf {
+    let mut name = exe.as_os_str().to_os_string();
+    name.push(".");
+    name.push(ending);
+    PathBuf::from(name)
+}
+
+/// Writes (or, with `None`, removes) `<exe>.test-version`.
+pub fn set_test_version(exe: &Path, version: Option<&str>) {
+    let file = sidecar(exe, "test-version");
+    match version {
+        Some(v) => std::fs::write(file, v).unwrap(),
+        None => {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
+/// `alweice-hub <args>` run as `exe`, on `data`.
+pub fn hub_at(exe: &Path, data: &Path, args: &[&str]) -> Command {
+    let mut cmd = exe_at(exe);
+    cmd.env("HUB_DATA_DIR", data).args(args);
+    cmd
+}
+
+/// What the package version is unless a `.test-version` says otherwise.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The body of the fake web app's `index.html`: "the sign-in page" for these tests.
+pub const APP_DIV: &str = r#"<div id="app"></div>"#;
+
+/// A fake `alweice-web.tar.gz`: `index.html`, `assets/x.js` and `version.txt`.
+pub fn web_tarball(version: &str) -> Vec<u8> {
+    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::default(),
+    ));
+    let files: [(&str, String); 3] = [
+        (
+            "index.html",
+            format!("<!doctype html><title>Alweice Hub</title>{APP_DIV}"),
+        ),
+        ("assets/x.js", "console.log(1)".to_string()),
+        ("version.txt", format!("{version}\n")),
+    ];
+    for (name, body) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(body.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, name, body.as_bytes())
+            .unwrap();
+    }
+    builder.into_inner().unwrap().finish().unwrap()
+}
+
+/// SHA-256 as 64 lowercase hex characters.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A `SHA256SUMS` for the files.
+pub fn sha256sums(files: &[(&str, &[u8])]) -> String {
+    files
+        .iter()
+        .map(|(name, bytes)| format!("{}  {name}\n", sha256_hex(bytes)))
+        .collect()
 }

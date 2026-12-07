@@ -538,3 +538,43 @@ mod sh {
         );
     }
 }
+
+// ---- README ----
+
+/// Where GitHub Pages serves the scripts (`release.yml`'s pages job publishes them there).
+const PAGES_URL: &str = "https://always0537.github.io/alweice-hub";
+
+/// The README's install commands are the Pages addresses the scripts are published to, and the
+/// Release location it names is the base `render-scripts` gets in `release.yml`.
+#[test]
+fn readme_matches_what_is_published() {
+    let readme = fs::read_to_string(repo_root().join("README.md")).unwrap();
+    let commands = [
+        format!("irm {PAGES_URL}/install.ps1 | iex"),
+        format!("curl -fsSL {PAGES_URL}/install.sh | sh"),
+    ];
+    for command in &commands {
+        assert!(readme.contains(command.as_str()), "README: {command}");
+    }
+    assert!(
+        readme.contains(&format!(
+            "{}/v<version>/",
+            hub_client::release::PRODUCTION_RELEASE_BASE
+        )),
+        "README does not name the Release location"
+    );
+    // The templates' own usage lines say the same.
+    assert!(template(Script::Ps1).contains(commands[0].as_str()));
+    assert!(template(Script::Sh).contains(commands[1].as_str()));
+    let workflow = fs::read_to_string(
+        repo_root()
+            .join(".github")
+            .join("workflows")
+            .join("release.yml"),
+    )
+    .unwrap();
+    assert!(workflow.contains(&format!(
+        "--base {}",
+        hub_client::release::PRODUCTION_RELEASE_BASE
+    )));
+}

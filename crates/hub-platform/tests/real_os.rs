@@ -87,3 +87,85 @@ fn linger_for_the_current_user() {
     p.enable_linger_no_ask(&user).unwrap();
     assert!(p.linger_enabled(&user));
 }
+
+/// The user's PATH under a test value name: added once, removed alone, the rest and the value's
+/// type kept.
+#[cfg(windows)]
+#[test]
+#[ignore]
+fn user_path_in_a_test_value() {
+    use hub_platform::testing::{env_value, remove_env_value, set_env_value};
+    use std::path::Path;
+
+    if !real_os() {
+        return;
+    }
+    struct Cleanup(String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = remove_env_value(&self.0);
+        }
+    }
+    let p = hub_platform::native();
+    let name = format!("AlweiceHubTestPath-{}", suffix());
+    let _cleanup = Cleanup(name.clone());
+    let names = hub_platform::OsNames {
+        path_value: name.clone(),
+        home: std::path::PathBuf::from(r"C:\nowhere"),
+    };
+    let data = Path::new(r"C:\Users\x\.alweice-test");
+    let bin = data.join("bin");
+
+    // A value that does not exist is created as REG_EXPAND_SZ.
+    assert!(!p.user_path_contains(&bin, data, &names));
+    assert!(p.user_path_add(&bin, data, &names).unwrap());
+    assert_eq!(
+        env_value(&name).unwrap(),
+        Some((bin.display().to_string(), true))
+    );
+    p.user_path_remove(&bin, data, &names).unwrap();
+    assert_eq!(env_value(&name).unwrap(), None, "an empty value is removed");
+
+    // An existing REG_EXPAND_SZ with other entries.
+    let before = r"%USERPROFILE%\tools;C:\Other";
+    set_env_value(&name, before, true).unwrap();
+    assert!(p.user_path_add(&bin, data, &names).unwrap());
+    assert!(!p.user_path_add(&bin, data, &names).unwrap());
+    let (text, expand) = env_value(&name).unwrap().unwrap();
+    assert_eq!(text, format!("{before};{}", bin.display()));
+    assert!(expand);
+    assert_eq!(text.matches(&*bin.display().to_string()).count(), 1);
+    assert!(p.user_path_contains(&bin, data, &names));
+    // The same folder spelled differently counts as there.
+    let upper = std::path::PathBuf::from(format!("{}\\", bin.display()).to_uppercase());
+    assert!(!p.user_path_add(&upper, data, &names).unwrap());
+
+    p.user_path_remove(&bin, data, &names).unwrap();
+    assert_eq!(env_value(&name).unwrap(), Some((before.to_string(), true)));
+    assert!(!p.user_path_contains(&bin, data, &names));
+
+    // A REG_SZ stays REG_SZ.
+    set_env_value(&name, r"C:\A", false).unwrap();
+    p.user_path_add(&bin, data, &names).unwrap();
+    assert_eq!(
+        env_value(&name).unwrap(),
+        Some((format!(r"C:\A;{}", bin.display()), false))
+    );
+    p.user_path_remove(&bin, data, &names).unwrap();
+    assert_eq!(
+        env_value(&name).unwrap(),
+        Some((r"C:\A".to_string(), false))
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn the_windows_build_is_known() {
+    assert!(hub_platform::windows_build().is_some_and(|b| b > 0));
+}
+
+#[cfg(unix)]
+#[test]
+fn there_is_no_windows_build() {
+    assert_eq!(hub_platform::windows_build(), None);
+}

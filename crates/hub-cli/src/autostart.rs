@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use hub_platform::{Platform, systemd_quote_exec};
+use hub_platform::{OsNames, Platform, systemd_quote_exec};
 
 use crate::paths;
 
@@ -14,6 +14,8 @@ use crate::paths;
 pub struct Names {
     pub run_value: String,
     pub service: String,
+    /// Windows: the value under `HKCUnvironment` that holds the user's PATH.
+    pub path_value: String,
 }
 
 #[cfg(not(feature = "test-hooks"))]
@@ -21,6 +23,7 @@ pub fn names() -> Names {
     Names {
         run_value: "AlweiceHub".to_string(),
         service: "alweice-hub".to_string(),
+        path_value: "Path".to_string(),
     }
 }
 
@@ -28,8 +31,10 @@ pub fn names() -> Names {
 pub const TEST_RUN_VALUE: &str = "AlweiceHubTest";
 #[cfg(feature = "test-hooks")]
 pub const TEST_SERVICE: &str = "alweice-hub-test";
+#[cfg(feature = "test-hooks")]
+pub const TEST_PATH_VALUE: &str = "AlweiceHubTestPath";
 
-/// `HUB_TEST_RUN_VALUE` and `HUB_TEST_SERVICE_NAME` when they start with the test names,
+/// `HUB_TEST_RUN_VALUE`, `HUB_TEST_SERVICE_NAME` and `HUB_TEST_PATH_VALUE` when they start with the test names,
 /// otherwise the test names themselves.
 #[cfg(feature = "test-hooks")]
 pub fn names() -> Names {
@@ -42,6 +47,7 @@ pub fn names() -> Names {
     Names {
         run_value: pick("HUB_TEST_RUN_VALUE", TEST_RUN_VALUE),
         service: pick("HUB_TEST_SERVICE_NAME", TEST_SERVICE),
+        path_value: pick("HUB_TEST_PATH_VALUE", TEST_PATH_VALUE),
     }
 }
 
@@ -62,6 +68,15 @@ impl<'a> Ctx<'a> {
             names: names(),
             no_systemd: no_systemd_hook(),
         }
+    }
+
+    /// Where the user's PATH lives: the PATH value name and the home folder (`HUB_TEST_HOME` in
+    /// test builds).
+    pub fn os_names(&self) -> std::io::Result<OsNames> {
+        Ok(OsNames {
+            path_value: self.names.path_value.clone(),
+            home: paths::home_dir(self.platform)?,
+        })
     }
 
     /// Whether a systemd user manager is there to use.
@@ -209,8 +224,11 @@ pub fn register(ctx: &Ctx) -> Result<Option<String>, String> {
         ));
     }
     match ctx.mechanism() {
+        // The user asked for it: also undo "disabled" in Task Manager's Startup tab, or the
+        // Run value would be there and still not run.
         Mechanism::RunValue => p
             .run_value_set(&ctx.names.run_value, &run_value_command(&ctx.data_dir))
+            .and_then(|()| p.run_value_enable_in_task_manager(&ctx.names.run_value))
             .map(|()| None)
             .map_err(|e| format!("Could not register login start: {e}")),
         Mechanism::UserService => {
@@ -231,7 +249,7 @@ pub fn register(ctx: &Ctx) -> Result<Option<String>, String> {
 }
 
 /// Tries to turn linger on; the note to print when that did not work.
-fn linger_note(p: &dyn Platform) -> Option<String> {
+pub fn linger_note(p: &dyn Platform) -> Option<String> {
     let user = p.current_user_name().ok()?;
     if p.linger_enabled(&user) || p.enable_linger_no_ask(&user).is_ok() {
         return None;

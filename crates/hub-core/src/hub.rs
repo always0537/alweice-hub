@@ -19,10 +19,10 @@ pub const HUB_PATH: &str = "/api/hub";
 pub const STOP_PATH: &str = "/api/hub/stop";
 
 /// `{"api":1,"version":"0.3.0","pid":1234}`, with a sign-in cookie or the token.
-pub(crate) async fn info() -> Json<serde_json::Value> {
+pub(crate) async fn info(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     Json(json!({
         "api": API_VERSION,
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": state.config.hooks.version(),
         "pid": std::process::id(),
     }))
 }

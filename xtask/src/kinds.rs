@@ -68,6 +68,14 @@ pub const CORE_ALLOWED: &[(&str, CoreUse)] = &[
         "crates/hub-cli/src/config.rs",
         CoreUse::Only(&["hub_core::config"]),
     ),
+    (
+        "crates/hub-cli/src/install.rs",
+        CoreUse::Only(&["hub_core::config"]),
+    ),
+    (
+        "crates/hub-cli/src/uninstall.rs",
+        CoreUse::Only(&["hub_core::config"]),
+    ),
 ];
 
 /// What `path` may use of `hub_core`; `Only(&[])` is nothing.
@@ -232,7 +240,7 @@ pub fn run_cli_core() -> bool {
         Ok(found) => report(
             "check-cli-core",
             &found,
-            "the CLI talks to the core through hub_client; only serve.rs and password.rs may use hub_core, and config.rs only hub_core::config",
+            "the CLI talks to the core through hub_client; only serve.rs and password.rs may use hub_core, and config.rs, install.rs and uninstall.rs only hub_core::config",
         ),
         Err(e) => {
             eprintln!("check-cli-core: cannot read {e}");

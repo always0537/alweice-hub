@@ -300,8 +300,58 @@ pub(crate) fn run_value_disabled_in_task_manager(_name: &str) -> bool {
     false
 }
 
+pub(crate) fn run_value_enable_in_task_manager(_name: &str) -> io::Result<()> {
+    Ok(())
+}
+
 pub(crate) fn has_console_window() -> bool {
     false
+}
+
+pub(crate) fn windows_build() -> Option<u32> {
+    None
+}
+
+pub(crate) fn user_path_add(
+    bin: &Path,
+    data_dir: &Path,
+    names: &crate::OsNames,
+) -> io::Result<bool> {
+    crate::profile::add(bin, data_dir, &names.home)
+}
+
+pub(crate) fn user_path_remove(
+    _bin: &Path,
+    data_dir: &Path,
+    names: &crate::OsNames,
+) -> io::Result<()> {
+    crate::profile::remove(data_dir, &names.home)
+}
+
+pub(crate) fn user_path_contains(bin: &Path, data_dir: &Path, names: &crate::OsNames) -> bool {
+    crate::profile::contains(bin, data_dir, &names.home)
+}
+
+/// Linux unlinks a running executable's file; the process keeps running.
+pub(crate) const CAN_DELETE_RUNNING_EXE: bool = true;
+
+pub(crate) fn copy_self_to_temp() -> io::Result<PathBuf> {
+    Err(unsupported())
+}
+
+#[cfg(any(test, feature = "fake"))]
+pub(crate) fn env_value(_name: &str) -> io::Result<Option<(String, bool)>> {
+    Err(unsupported())
+}
+
+#[cfg(any(test, feature = "fake"))]
+pub(crate) fn set_env_value(_name: &str, _text: &str, _expand: bool) -> io::Result<()> {
+    Err(unsupported())
+}
+
+#[cfg(any(test, feature = "fake"))]
+pub(crate) fn remove_env_value(_name: &str) -> io::Result<()> {
+    Ok(())
 }
 
 #[cfg(any(test, feature = "fake"))]
@@ -314,7 +364,6 @@ pub(crate) fn remove_startup_approved(_name: &str) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(any(test, feature = "fake"))]
 pub(crate) fn remove_user_unit(home: &Path, name: &str) -> io::Result<()> {
     match fs::remove_file(unit_dir(home).join(unit_file(name))) {
         Ok(()) => {}

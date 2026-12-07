@@ -14,6 +14,8 @@ mod common;
 mod fake;
 mod paths;
 mod process;
+#[cfg(any(unix, test))]
+mod profile;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
@@ -78,6 +80,36 @@ pub const NO_HOME_MESSAGE: &str = "Cannot find the home folder.";
 
 /// Completes when the user asks the process to stop.
 pub type ShutdownFuture = Pin<Box<dyn Future<Output = io::Result<()>> + Send + 'static>>;
+
+/// Where the user's PATH lives, as the CLI picked it (test builds pick test names).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OsNames {
+    /// Windows: the value under `HKCU\Environment` (`Path`; a test name in test builds).
+    pub path_value: String,
+    /// Linux: the home folder whose shell start files get the PATH line.
+    pub home: PathBuf,
+}
+
+/// The Windows build number (26100 is Windows 11 24H2); `None` on Linux or when it cannot be
+/// read.
+pub fn windows_build() -> Option<u32> {
+    manage::windows_build()
+}
+
+/// Windows 11 24H2, the oldest Windows Alweice Hub runs on (the background core's
+/// no-console manifest needs it).
+pub const MIN_WINDOWS_BUILD: u32 = 26100;
+
+/// Why this machine's OS is too old for Alweice Hub; `None` when it is not (Linux always).
+pub fn os_too_old_message() -> Option<String> {
+    let build = windows_build()?;
+    (build < MIN_WINDOWS_BUILD).then(|| {
+        format!(
+            "Alweice Hub needs Windows 11 24H2 (build {MIN_WINDOWS_BUILD}) or later; this machine \
+             is build {build}"
+        )
+    })
+}
 
 pub trait Platform: Send + Sync {
     /// Windows `USERPROFILE`, Linux `HOME`; an error when it is missing or empty.
@@ -144,6 +176,11 @@ pub trait Platform: Send + Sync {
     /// Whether the user disabled Run value `name` in Task Manager's Startup tab. Linux: false.
     fn run_value_disabled_in_task_manager(&self, name: &str) -> bool;
 
+    /// Clears what Task Manager's Startup tab keeps for Run value `name` (its
+    /// `StartupApprovedRun` value), so the Run value counts as enabled again. Nothing there is
+    /// not an error. Linux: nothing to do.
+    fn run_value_enable_in_task_manager(&self, name: &str) -> io::Result<()>;
+
     // --- Linux: systemd user services (`<name>.service`) ---
 
     /// Whether this user has a systemd user manager (`systemctl --user show-environment`
@@ -169,6 +206,10 @@ pub trait Platform: Send + Sync {
     /// Asks the user manager to stop the unit and returns without waiting.
     fn stop_user_unit_no_block(&self, name: &str) -> io::Result<()>;
 
+    /// Deletes the unit file and reloads the user manager; a missing file is fine. Windows:
+    /// nothing to do.
+    fn remove_user_unit(&self, name: &str) -> io::Result<()>;
+
     // --- Linux: linger (the user manager runs without a login session) ---
 
     /// `loginctl --no-ask-password enable-linger <user>` (never prompts for a password); `Ok`
@@ -180,6 +221,33 @@ pub trait Platform: Send + Sync {
 
     /// The effective user's name from the password database. Windows: unsupported.
     fn current_user_name(&self) -> io::Result<String>;
+
+    // --- The user's PATH, for terminals opened from now on ---
+
+    /// Adds `bin` to the user's PATH; `Ok(true)` when something was added now, `Ok(false)` when
+    /// it was all there. Windows: appended to `HKCU\Environment\<names.path_value>` when no
+    /// entry equals it (ignoring case and a trailing `\`), keeping the value's type
+    /// (`REG_EXPAND_SZ` when the value is new), then `WM_SETTINGCHANGE` is broadcast. Linux:
+    /// writes `<data_dir>/env` and a marked line in the shell start files under `names.home`.
+    fn user_path_add(&self, bin: &Path, data_dir: &Path, names: &OsNames) -> io::Result<bool>;
+
+    /// Undoes `user_path_add`: Windows removes only the entries equal to `bin` (and the value
+    /// when nothing is left); Linux deletes only the marked lines and `env`. Nothing to remove
+    /// is not an error.
+    fn user_path_remove(&self, bin: &Path, data_dir: &Path, names: &OsNames) -> io::Result<()>;
+
+    /// Whether `user_path_add` has nothing left to add.
+    fn user_path_contains(&self, bin: &Path, data_dir: &Path, names: &OsNames) -> bool;
+
+    // --- Deleting the running executable ---
+
+    /// Whether a running executable's file can be deleted (Linux: true; Windows: false).
+    fn can_delete_running_exe(&self) -> bool;
+
+    /// Windows: copies this executable to `%TEMP%\alweice-hub-cleanup-<pid>.exe` and returns
+    /// that path, for a process that deletes the installed one after this one exits. Linux:
+    /// unsupported.
+    fn copy_self_to_temp(&self) -> io::Result<PathBuf>;
 
     // --- What to tell the user about the above (the CLI only prints these) ---
 
@@ -197,6 +265,16 @@ pub trait Platform: Send + Sync {
             "Linger is off: it starts when you log in and stops when you log out. Run: sudo \
              loginctl enable-linger {user}"
         )
+    }
+
+    /// After `install`, where nothing can start the core at login.
+    fn no_autostart_message(&self) -> &'static str {
+        "This machine will not start Alweice Hub automatically."
+    }
+
+    /// After `uninstall`, where linger exists (Linux).
+    fn linger_left_message(&self, user: &str) -> String {
+        format!("Linger was left as it is. To turn it off: loginctl disable-linger {user}")
     }
 
     /// Turning login start on where `user_services_available` is false.
@@ -299,6 +377,10 @@ impl Platform for NativePlatform {
         manage::run_value_disabled_in_task_manager(name)
     }
 
+    fn run_value_enable_in_task_manager(&self, name: &str) -> io::Result<()> {
+        manage::run_value_enable_in_task_manager(name)
+    }
+
     fn user_services_available(&self) -> bool {
         manage::user_services_available()
     }
@@ -332,6 +414,10 @@ impl Platform for NativePlatform {
         manage::stop_user_unit_no_block(name)
     }
 
+    fn remove_user_unit(&self, name: &str) -> io::Result<()> {
+        manage::remove_user_unit(&self.home_dir()?, name)
+    }
+
     fn enable_linger_no_ask(&self, user: &str) -> io::Result<()> {
         manage::enable_linger_no_ask(user)
     }
@@ -342,6 +428,26 @@ impl Platform for NativePlatform {
 
     fn current_user_name(&self) -> io::Result<String> {
         manage::current_user_name()
+    }
+
+    fn user_path_add(&self, bin: &Path, data_dir: &Path, names: &OsNames) -> io::Result<bool> {
+        manage::user_path_add(bin, data_dir, names)
+    }
+
+    fn user_path_remove(&self, bin: &Path, data_dir: &Path, names: &OsNames) -> io::Result<()> {
+        manage::user_path_remove(bin, data_dir, names)
+    }
+
+    fn user_path_contains(&self, bin: &Path, data_dir: &Path, names: &OsNames) -> bool {
+        manage::user_path_contains(bin, data_dir, names)
+    }
+
+    fn can_delete_running_exe(&self) -> bool {
+        manage::CAN_DELETE_RUNNING_EXE
+    }
+
+    fn copy_self_to_temp(&self) -> io::Result<PathBuf> {
+        manage::copy_self_to_temp()
     }
 }
 
@@ -395,5 +501,22 @@ pub mod testing {
     pub fn remove_user_unit(name: &str) -> io::Result<()> {
         use crate::Platform;
         crate::manage::remove_user_unit(&crate::NativePlatform.home_dir()?, name)
+    }
+
+    /// Windows: the text and whether it is `REG_EXPAND_SZ` (else `REG_SZ`) of
+    /// `HKCU\Environment\<name>`, without expanding it; `None` when missing. Linux: unsupported.
+    pub fn env_value(name: &str) -> io::Result<Option<(String, bool)>> {
+        crate::manage::env_value(name)
+    }
+
+    /// Windows: writes `HKCU\Environment\<name>` (`REG_EXPAND_SZ` when `expand`, else
+    /// `REG_SZ`), without broadcasting. Linux: unsupported.
+    pub fn set_env_value(name: &str, text: &str, expand: bool) -> io::Result<()> {
+        crate::manage::set_env_value(name, text, expand)
+    }
+
+    /// Windows: removes `HKCU\Environment\<name>`; missing is fine. Linux: nothing to do.
+    pub fn remove_env_value(name: &str) -> io::Result<()> {
+        crate::manage::remove_env_value(name)
     }
 }
