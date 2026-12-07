@@ -789,12 +789,13 @@ mod windows_smoke {
             Ok(())
         }
 
-        /// Ends every app process this run saw that still runs from the install folder.
+        /// Ends every app process this run saw that is still running as `Alweice Hub.exe` (a pid
+        /// that exited may since belong to another program).
         fn clean_up(&self) {
             let _ = delete_run_value(SERVICE);
             let _ = delete_run_value(&desktop_name());
             for &pid in &self.pids {
-                if is_alive(pid) {
+                if is_app(pid) {
                     let _ = Command::new("taskkill")
                         .args(["/F", "/PID", &pid.to_string()])
                         .stdout(Stdio::null())
@@ -803,6 +804,22 @@ mod windows_smoke {
                 }
             }
         }
+    }
+
+    fn is_app(pid: u32) -> bool {
+        Command::new("tasklist")
+            .args([
+                "/FI",
+                &format!("PID eq {pid}"),
+                "/FI",
+                "IMAGENAME eq Alweice Hub.exe",
+                "/NH",
+                "/FO",
+                "CSV",
+            ])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains(&format!("\"{pid}\"")))
+            .unwrap_or(false)
     }
 
     fn is_alive(pid: u32) -> bool {

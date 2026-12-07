@@ -104,6 +104,8 @@ jobs:
   # Builds the Windows installer and installs, updates and uninstalls it on the runner
   # (xtask installer-smoke refuses to run anywhere but CI).
   installer-windows:
+    # release.yml builds and smoke-tests the installer itself (build-win); not twice per tag.
+    if: inputs.caller != 'release'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:

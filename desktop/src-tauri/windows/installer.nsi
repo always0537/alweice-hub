@@ -442,7 +442,8 @@ Function .onInit
   ; `/P` above is a prefix match, so /PORT= also makes the installer passive.
   ${GetOptions} $CMDLINE "/PORT=" $R0
   ${IfNot} ${Errors}
-    StrCpy $AlweicePortArg "--port $R0"
+    ; Quoted: whatever follows the number stays one argument, which _installer rejects
+    StrCpy $AlweicePortArg '--port "$R0"'
   ${EndIf}
   ${If} ${FileExists} "$INSTDIR\${ALWEICE_CLI}"
     StrCpy $AlweiceUpdate 1
