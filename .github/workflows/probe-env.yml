@@ -1,0 +1,13 @@
+name: probe-env
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  try-release-env:
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - run: echo "reached the release environment"
