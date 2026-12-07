@@ -1,0 +1,6 @@
+# Leftovers from the v2 code (branch v2-rust) that may still be on disk; not tracked.
+/core/
+/desktop/
+/node_modules/
+/notes/
+/target/
