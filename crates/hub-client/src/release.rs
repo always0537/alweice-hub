@@ -91,11 +91,17 @@ fn io_error(path: &Path) -> impl FnOnce(io::Error) -> ReleaseError + '_ {
 }
 
 /// The base to use: `env` (the test variable's value) when given, else the production base.
-/// `env` must be an `http://` or `https://` URL; a trailing `/` is dropped.
+/// An empty `env` counts as not given. `env` must be an `http://` or `https://` URL; a trailing
+/// `/` is dropped.
 pub fn base_url_from(env: Option<&str>) -> Result<String, ReleaseError> {
-    let Some(base) = env else {
-        return Ok(PRODUCTION_RELEASE_BASE.to_string());
-    };
+    match env.filter(|v| !v.trim().is_empty()) {
+        Some(base) => checked_base(base),
+        None => Ok(PRODUCTION_RELEASE_BASE.to_string()),
+    }
+}
+
+/// `base` without a trailing `/`, when it is an `http://` or `https://` URL.
+fn checked_base(base: &str) -> Result<String, ReleaseError> {
     let trimmed = base.trim().trim_end_matches('/');
     let host = trimmed
         .strip_prefix("https://")
@@ -161,7 +167,7 @@ pub fn download_from(
     name: &str,
     to_file: &Path,
 ) -> Result<(), ReleaseError> {
-    let base = base_url_from(Some(base))?;
+    let base = checked_base(base)?;
     let url = format!("{base}/v{version}/{name}");
     let mut response = agent().get(&url).call().map_err(|e| match e {
         ureq::Error::StatusCode(status) => ReleaseError::Status {
@@ -258,12 +264,13 @@ pub fn sha256_file(path: &Path) -> io::Result<String> {
         .collect())
 }
 
-/// Checks `file` against the line for `name` in `sums`. On a mismatch the file is deleted, so it
-/// cannot be installed by mistake.
+/// Checks `file` against the line for `name` in `sums`. When it does not match, or `name` is not
+/// listed, the file is deleted, so it cannot be installed by mistake.
 pub fn verify(file: &Path, name: &str, sums: &Sha256Sums) -> Result<(), ReleaseError> {
-    let expected = sums
-        .get(name)
-        .ok_or_else(|| ReleaseError::NotListed(name.to_string()))?;
+    let Some(expected) = sums.get(name) else {
+        let _ = fs::remove_file(file);
+        return Err(ReleaseError::NotListed(name.to_string()));
+    };
     let actual = sha256_file(file).map_err(io_error(file))?;
     if &actual != expected {
         let _ = fs::remove_file(file);
@@ -338,9 +345,12 @@ fn checked_entries(tar_gz: &Path) -> Result<Vec<(Vec<String>, Kind)>, ReleaseErr
 ///
 /// Every entry is checked before anything is written (`tar`'s own `unpack_in` silently skips a
 /// `..` path instead of failing): only plain files and folders, only relative paths without `..`,
-/// drive letters or `\`. One bad entry fails the whole archive and nothing is written.
+/// drive letters or `\`. One bad entry fails the whole archive and nothing is written. When
+/// writing itself fails (disk full, a file where a folder should be), what was written is removed
+/// again, so `to` is back to missing or empty.
 pub fn extract_web(tar_gz: &Path, to: &Path) -> Result<(), ReleaseError> {
-    if to.exists() {
+    let existed = to.exists();
+    if existed {
         let mut existing = fs::read_dir(to).map_err(io_error(to))?;
         if existing.next().is_some() {
             return Err(ReleaseError::Io {
@@ -351,6 +361,21 @@ pub fn extract_web(tar_gz: &Path, to: &Path) -> Result<(), ReleaseError> {
     }
     let checked = checked_entries(tar_gz)?;
     fs::create_dir_all(to).map_err(io_error(to))?;
+    let result = write_entries(tar_gz, to, checked);
+    if result.is_err() {
+        let _ = fs::remove_dir_all(to);
+        if existed {
+            let _ = fs::create_dir(to);
+        }
+    }
+    result
+}
+
+fn write_entries(
+    tar_gz: &Path,
+    to: &Path,
+    checked: Vec<(Vec<String>, Kind)>,
+) -> Result<(), ReleaseError> {
     let mut archive = open_archive(tar_gz)?;
     let entries = archive.entries().map_err(archive_error(tar_gz))?;
     for (entry, (parts, kind)) in entries.zip(checked) {

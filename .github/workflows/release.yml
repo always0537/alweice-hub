@@ -6,8 +6,12 @@
 #   build    the executable on each target's own runner, smoke-tested
 #   web      alweice-web.tar.gz
 #   publish  the GitHub Release: a draft until every file is on it, then published; latest only
-#            when larger than every published v* Release. The only job that may write.
-#   pages    the install scripts on GitHub Pages, only for the latest release
+#            when larger than every published v* Release. The only job that may write contents.
+#   pages    the install scripts on GitHub Pages, only for the latest release (checked again
+#            when it runs)
+#
+# GitHub side: the environment `release` allows only v* tags; `github-pages` allows master and
+# v* tags; Pages is deployed from GitHub Actions.
 #
 # Running it again: a failure while the Release is a draft -> re-run the whole workflow, which
 # completes the draft; a failure in pages after publishing -> re-run only the failed job. A
@@ -274,14 +278,33 @@ jobs:
           persist-credentials: false
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
+      # Asked again now, not when publish ran: re-running only this job later must not put an
+      # older release's scripts over a newer one's.
+      - name: Still the latest release
+        id: still
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName > "$RUNNER_TEMP/published.json"
+          latest=$(cargo xtask release is-latest --version "${GITHUB_REF_NAME#v}" --published-json "$RUNNER_TEMP/published.json")
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          if [ "$latest" != true ]; then
+            echo "::notice::A newer release is published; Pages keeps its scripts."
+          fi
       - uses: actions/download-artifact@v4
+        if: steps.still.outputs.latest == 'true'
         with:
           name: pages-scripts
           path: ${{ runner.temp }}/scripts
       # The whole site comes from here: the two scripts and an index.html.
-      - run: cargo xtask release pages-site --scripts "$RUNNER_TEMP/scripts" --out "$RUNNER_TEMP/site"
+      - if: steps.still.outputs.latest == 'true'
+        run: cargo xtask release pages-site --scripts "$RUNNER_TEMP/scripts" --out "$RUNNER_TEMP/site"
       - uses: actions/upload-pages-artifact@v5
+        if: steps.still.outputs.latest == 'true'
         with:
           path: ${{ runner.temp }}/site
       - id: deploy
+        if: steps.still.outputs.latest == 'true'
         uses: actions/deploy-pages@v5

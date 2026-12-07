@@ -100,6 +100,7 @@ fn verify_rejects_a_file_not_listed() {
         err.to_string()
             .contains("c.bin is not listed in SHA256SUMS")
     );
+    assert!(!file.exists(), "an unlisted file must not stay");
 }
 
 // ---- extract_web ----
@@ -347,7 +348,10 @@ fn base_is_production_unless_the_test_variable_is_set() {
         base_url_from(Some("https://example.test/r")).unwrap(),
         "https://example.test/r"
     );
-    for bad in ["", "ftp://x", "127.0.0.1:9", "http://"] {
+    for empty in ["", "  "] {
+        assert_eq!(base_url_from(Some(empty)).unwrap(), PRODUCTION_RELEASE_BASE);
+    }
+    for bad in ["ftp://x", "127.0.0.1:9", "http://"] {
         assert!(
             matches!(base_url_from(Some(bad)), Err(ReleaseError::BadBase(_))),
             "{bad:?}"
@@ -365,4 +369,38 @@ fn https_goes_through_tls() {
     let dir = tempfile::tempdir().unwrap();
     let err = download_from(&base, "0.3.0", "x", &dir.path().join("x")).unwrap_err();
     assert!(matches!(err, ReleaseError::Network { .. }), "{err:?}");
+}
+
+#[test]
+fn download_from_an_empty_base_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let err = download_from("", "0.3.0", "x", &dir.path().join("x")).unwrap_err();
+    assert!(matches!(err, ReleaseError::BadBase(_)), "{err:?}");
+}
+
+/// A write that fails halfway (here a file where a folder must go) leaves nothing behind, so a
+/// retry is not refused for a folder that is not empty.
+#[test]
+fn extract_failing_while_writing_removes_what_it_wrote() {
+    let src = tempfile::tempdir().unwrap();
+    let archive = src.path().join("w.tar.gz");
+    tar_gz(
+        &archive,
+        &[
+            Raw::File("index.html", b"x"),
+            Raw::File("a", b"file"),
+            Raw::File("a/b", b"y"),
+        ],
+    );
+    let out = tempfile::tempdir().unwrap();
+    let missing = out.path().join("missing");
+    let err = extract_web(&archive, &missing).unwrap_err();
+    assert!(matches!(err, ReleaseError::Io { .. }), "{err:?}");
+    assert!(!missing.exists());
+
+    let empty = out.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    extract_web(&archive, &empty).unwrap_err();
+    assert!(empty.is_dir());
+    assert_eq!(all_files(&empty), Vec::<String>::new());
 }
