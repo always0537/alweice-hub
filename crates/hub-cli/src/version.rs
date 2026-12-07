@@ -1,0 +1,52 @@
+//! This executable's version, and the sidecar files test builds read next to the executable.
+//!
+//! A test build reads `<executable>.test-version` (for example `alweice-hub.exe.test-version`
+//! holding `0.0.2`) and uses it everywhere a version counts: `--version`, `GET /api/hub`, what
+//! `install` takes as its own version and writes to `bin/VERSION`. `<executable>.test-fail-serve`
+//! makes `serve` exit with 1 at once. Files, not environment variables: a core started by systemd
+//! or a Run value does not get the test's environment. A release build reads neither.
+
+#[cfg(feature = "test-hooks")]
+use std::path::{Path, PathBuf};
+
+/// `<exe>.<ending>`.
+#[cfg(feature = "test-hooks")]
+pub fn sidecar(exe: &Path, ending: &str) -> PathBuf {
+    let mut name = exe.as_os_str().to_os_string();
+    name.push(".");
+    name.push(ending);
+    PathBuf::from(name)
+}
+
+/// The version `exe` would report: its `.test-version` in a test build, when there is one.
+#[cfg(feature = "test-hooks")]
+fn test_version(exe: &Path) -> Option<String> {
+    std::fs::read_to_string(sidecar(exe, "test-version"))
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// This executable's version.
+pub fn current() -> String {
+    #[cfg(feature = "test-hooks")]
+    if let Some(v) = std::env::current_exe().ok().and_then(|e| test_version(&e)) {
+        return v;
+    }
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// A test build with `<exe>.test-fail-serve` next to it: `serve` fails at once.
+pub fn fail_serve() -> bool {
+    #[cfg(feature = "test-hooks")]
+    return std::env::current_exe().is_ok_and(|e| sidecar(&e, "test-fail-serve").is_file());
+    #[cfg(not(feature = "test-hooks"))]
+    false
+}
+
+/// The version for `GET /api/hub` when it is not the package's.
+#[cfg(feature = "test-hooks")]
+pub fn reported() -> Option<String> {
+    let v = current();
+    (v != env!("CARGO_PKG_VERSION")).then_some(v)
+}

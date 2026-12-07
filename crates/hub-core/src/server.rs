@@ -63,6 +63,10 @@ pub struct TestHooks {
     /// is stuck.
     #[cfg(feature = "test-hooks")]
     pub hang: bool,
+    /// The version `GET /api/hub` reports instead of the package version (the executable's
+    /// `.test-version` file, read by `serve`).
+    #[cfg(feature = "test-hooks")]
+    pub version: Option<String>,
 }
 
 impl TestHooks {
@@ -71,6 +75,15 @@ impl TestHooks {
         return self.hang;
         #[cfg(not(feature = "test-hooks"))]
         false
+    }
+
+    /// The version this core reports.
+    pub(crate) fn version(&self) -> &str {
+        #[cfg(feature = "test-hooks")]
+        if let Some(v) = &self.version {
+            return v;
+        }
+        env!("CARGO_PKG_VERSION")
     }
 }
 

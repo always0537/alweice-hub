@@ -12,16 +12,17 @@ mod manage;
 mod password;
 mod paths;
 mod serve;
+mod version;
+mod web;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(
     name = "alweice-hub",
-    version,
     about = "Alweice Hub: the core and its command line"
 )]
 struct Cli {
@@ -30,9 +31,7 @@ struct Cli {
 }
 
 /// Written here so that nobody later reads their absence as an oversight: `install`, adding to
-/// PATH, replacing the installed version, `web install`, `web uninstall`, `uninstall` and the
-/// lock those four take (`install.lock`) come in a later stage (PRD-02 S2), not with
-/// `start`/`stop`/`status`/`config`.
+/// PATH, replacing the installed version and `uninstall` come in the next commit of PRD-02 S2b.
 #[derive(Subcommand)]
 enum Command {
     /// Run the core in this terminal; Ctrl+C stops it
@@ -74,6 +73,11 @@ enum Command {
         #[command(subcommand)]
         command: agent::AgentCommand,
     },
+    /// Install or remove the web app next to the installed core
+    Web {
+        #[command(subcommand)]
+        command: web::WebCommand,
+    },
 }
 
 #[derive(Subcommand)]
@@ -95,7 +99,13 @@ fn with_ctx(f: impl FnOnce(&autostart::Ctx) -> ExitCode) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    // The version is not a constant: a test build reads it from a file next to the executable.
+    let version: &'static str = Box::leak(version::current().into_boxed_str());
+    let matches = Cli::command().version(version).get_matches();
+    let cli = match Cli::from_arg_matches(&matches) {
+        Ok(cli) => cli,
+        Err(e) => e.exit(),
+    };
     match cli.command {
         Command::Serve {
             port,
@@ -111,5 +121,6 @@ fn main() -> ExitCode {
             command: PasswordCommand::Set,
         } => password::set(),
         Command::Agent { command } => agent::run(command),
+        Command::Web { command } => with_ctx(|ctx| web::run(ctx, command)),
     }
 }

@@ -16,6 +16,7 @@ use crate::paths;
 fn hooks() -> TestHooks {
     TestHooks {
         hang: std::env::var_os("HUB_TEST_HANG").is_some_and(|v| !v.is_empty()),
+        version: crate::version::reported(),
     }
 }
 
@@ -49,6 +50,10 @@ fn start_failed(data_dir: &Path, err: &StartError) -> ExitCode {
 
 pub fn run(port: Option<u16>, web_dir: Option<PathBuf>, data_dir: Option<PathBuf>) -> ExitCode {
     report_console();
+    if crate::version::fail_serve() {
+        eprintln!("serve fails on purpose (test-fail-serve next to the executable)");
+        return ExitCode::FAILURE;
+    }
     let platform = hub_platform::native();
     let data_dir = match paths::data_dir_or(&*platform, data_dir) {
         Ok(d) => d,

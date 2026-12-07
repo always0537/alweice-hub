@@ -37,7 +37,7 @@ const KILL_WAIT: Duration = Duration::from_secs(3);
 const SAME_START_MS: u64 = 1000;
 const POLL: Duration = Duration::from_millis(100);
 
-fn url(port: u16) -> String {
+pub fn url(port: u16) -> String {
     format!("http://127.0.0.1:{port}/")
 }
 
@@ -50,7 +50,7 @@ fn hub_info(ctx: &Ctx) -> Option<HubInfo> {
 }
 
 /// The core `core.json` names, when its process is alive and it answers `GET /api/hub`.
-fn running_core(ctx: &Ctx) -> Option<(CoreFile, HubInfo)> {
+pub fn running_core(ctx: &Ctx) -> Option<(CoreFile, HubInfo)> {
     let core = read_core_file(&ctx.data_dir)?;
     if !ctx.platform.is_alive(core.pid) {
         return None;
@@ -296,7 +296,7 @@ pub struct Status {
 
 pub fn gather(ctx: &Ctx, config: &Config) -> Status {
     Status {
-        version: env!("CARGO_PKG_VERSION").to_string(),
+        version: crate::version::current(),
         running: running_core(ctx).map(|(_, info)| info),
         port: config.port,
         setting: config.autostart,
