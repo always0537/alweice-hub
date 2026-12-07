@@ -138,4 +138,11 @@ pub mod testing {
     pub fn interrupt(pid: u32) -> io::Result<bool> {
         crate::os::check::interrupt(pid)
     }
+
+    /// Puts into `dir` an executable called `name` (Windows: `name.cmd`; Linux: a shell script)
+    /// whose first line of output is `output`. `output` must be plain text: letters, digits,
+    /// spaces, dots and parentheses.
+    pub fn write_fake_cli(dir: &Path, name: &str, output: &str) -> io::Result<std::path::PathBuf> {
+        crate::os::check::write_fake_cli(dir, name, output)
+    }
 }

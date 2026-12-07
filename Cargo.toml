@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/hub-core", "crates/hub-platform", "crates/hub-cli", "xtask"]
+members = ["crates/hub-core", "crates/hub-platform", "crates/hub-agent", "crates/hub-cli", "xtask"]
 
 [workspace.package]
 version = "0.3.0"

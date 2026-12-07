@@ -359,6 +359,12 @@ pub(crate) mod check {
     pub(crate) fn interrupt(_pid: u32) -> io::Result<bool> {
         Ok(false)
     }
+
+    pub(crate) fn write_fake_cli(dir: &Path, name: &str, output: &str) -> io::Result<PathBuf> {
+        let path = dir.join(format!("{name}.cmd"));
+        fs::write(&path, format!("@echo off\r\necho {output}\r\n"))?;
+        Ok(path)
+    }
 }
 
 #[cfg(test)]

@@ -118,6 +118,13 @@ pub(crate) mod check {
             Err(io::Error::other(format!("kill -INT {pid}: {status}")))
         }
     }
+
+    pub(crate) fn write_fake_cli(dir: &Path, name: &str, output: &str) -> io::Result<PathBuf> {
+        let path = dir.join(name);
+        fs::write(&path, format!("#!/bin/sh\necho '{output}'\n"))?;
+        fs::set_permissions(&path, Permissions::from_mode(0o755))?;
+        Ok(path)
+    }
 }
 
 #[cfg(test)]
