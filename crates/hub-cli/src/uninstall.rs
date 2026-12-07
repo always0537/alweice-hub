@@ -77,7 +77,7 @@ fn steps(ctx: &Ctx, purge: bool) -> Result<(), Failure> {
         Err(e) => return Err(Failure("lock", e.to_string())),
     };
     match manage::stop_core(ctx) {
-        StopResult::NotRunning | StopResult::Stopped => {}
+        StopResult::NotRunning | StopResult::Stale | StopResult::Stopped => {}
         StopResult::OldCore => {
             return Err(Failure(
                 "stop",

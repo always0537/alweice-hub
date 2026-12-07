@@ -161,6 +161,11 @@ pub trait Platform: Send + Sync {
     /// Whether the user disabled Run value `name` in Task Manager's Startup tab. Linux: false.
     fn run_value_disabled_in_task_manager(&self, name: &str) -> bool;
 
+    /// Clears what Task Manager's Startup tab keeps for Run value `name` (its
+    /// `StartupApprovedRun` value), so the Run value counts as enabled again. Nothing there is
+    /// not an error. Linux: nothing to do.
+    fn run_value_enable_in_task_manager(&self, name: &str) -> io::Result<()>;
+
     // --- Linux: systemd user services (`<name>.service`) ---
 
     /// Whether this user has a systemd user manager (`systemctl --user show-environment`
@@ -355,6 +360,10 @@ impl Platform for NativePlatform {
 
     fn run_value_disabled_in_task_manager(&self, name: &str) -> bool {
         manage::run_value_disabled_in_task_manager(name)
+    }
+
+    fn run_value_enable_in_task_manager(&self, name: &str) -> io::Result<()> {
+        manage::run_value_enable_in_task_manager(name)
     }
 
     fn user_services_available(&self) -> bool {

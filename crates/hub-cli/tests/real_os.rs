@@ -137,6 +137,56 @@ mod windows {
         assert!(out.status.success(), "{}", text(&out.stderr));
     }
 
+    /// Whether Task Manager's StartupApproved value for `name` exists.
+    fn startup_approved_exists(name: &str) -> bool {
+        Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
+                "/v",
+                name,
+            ])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    }
+
+    /// Disabled in Task Manager, then `config set autostart on` as `status` says: on again.
+    #[test]
+    #[ignore]
+    fn autostart_on_undoes_disabled_in_task_manager() {
+        if !real_os() {
+            return;
+        }
+        let d = DataDir::new();
+        let names = test_names();
+        let _cleanup = Cleanup(names.0.clone());
+        install(&d.path());
+        let out = run_named(&d, &names, &["config", "set", "autostart", "on"]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        hub_platform::testing::set_startup_approved(&names.0, true).unwrap();
+        assert!(startup_approved_exists(&names.0));
+        let out = run_named(&d, &names, &["status"]);
+        assert_eq!(
+            login_line(&out),
+            "Starts at login: off (disabled in Task Manager)"
+        );
+        assert!(
+            text(&out.stdout).contains("Run: alweice-hub config set autostart on"),
+            "{}",
+            text(&out.stdout)
+        );
+
+        let out = run_named(&d, &names, &["config", "set", "autostart", "on"]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert!(!startup_approved_exists(&names.0));
+        assert_eq!(
+            login_line(&run_named(&d, &names, &["status"])),
+            "Starts at login: on"
+        );
+    }
+
     /// Started through ShellExecute (`Start-Process`), as Explorer and the Run value start it,
     /// the core gets no console window; run from cmd, the same executable writes to the
     /// terminal as usual.

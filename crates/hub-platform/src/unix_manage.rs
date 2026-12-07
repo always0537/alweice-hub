@@ -300,6 +300,10 @@ pub(crate) fn run_value_disabled_in_task_manager(_name: &str) -> bool {
     false
 }
 
+pub(crate) fn run_value_enable_in_task_manager(_name: &str) -> io::Result<()> {
+    Ok(())
+}
+
 pub(crate) fn has_console_window() -> bool {
     false
 }

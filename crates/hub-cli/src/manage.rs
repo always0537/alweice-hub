@@ -49,12 +49,44 @@ fn hub_info(ctx: &Ctx) -> Option<HubInfo> {
         .ok()
 }
 
+/// Whether something accepts connections on `127.0.0.1:<port>` within 1 s.
+fn port_answers(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, TIMEOUTS.connect).is_ok()
+}
+
+/// What `core.json` tells about the core.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Recorded {
+    /// No `core.json`, or its process is gone.
+    NotRunning,
+    /// Its pid is alive but is another process: another creation time, and nothing listens on
+    /// its port. The core is not running; the file is left over (PRD-02 decision 26).
+    Stale,
+    Core(CoreFile),
+}
+
+pub fn recorded(ctx: &Ctx) -> Recorded {
+    let Some(core) = read_core_file(&ctx.data_dir) else {
+        return Recorded::NotRunning;
+    };
+    if !ctx.platform.is_alive(core.pid) {
+        return Recorded::NotRunning;
+    }
+    if let Some(started_at) = core.started_at
+        && !same_process(ctx, core.pid, started_at)
+        && !port_answers(core.port)
+    {
+        return Recorded::Stale;
+    }
+    Recorded::Core(core)
+}
+
 /// The core `core.json` names, when its process is alive and it answers `GET /api/hub`.
 pub fn running_core(ctx: &Ctx) -> Option<(CoreFile, HubInfo)> {
-    let core = read_core_file(&ctx.data_dir)?;
-    if !ctx.platform.is_alive(core.pid) {
+    let Recorded::Core(core) = recorded(ctx) else {
         return None;
-    }
+    };
     let info = hub_info(ctx)?;
     Some((core, info))
 }
@@ -218,6 +250,8 @@ fn wait_for_start(ctx: &Ctx, spawned: Option<u32>) -> Option<u16> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum StopResult {
     NotRunning,
+    /// Not running, and the left-over `core.json` was deleted.
+    Stale,
     Stopped,
     /// `core.json` has no creation time: a PRD-01 `serve` without the stop endpoint.
     OldCore,
@@ -225,12 +259,15 @@ pub enum StopResult {
 }
 
 pub fn stop_core(ctx: &Ctx) -> StopResult {
-    let Some(core) = read_core_file(&ctx.data_dir) else {
-        return StopResult::NotRunning;
+    let core = match recorded(ctx) {
+        Recorded::NotRunning => return StopResult::NotRunning,
+        // The process with that pid is not touched.
+        Recorded::Stale => {
+            let _ = std::fs::remove_file(ctx.data_dir.join(hub_client::CORE_FILE));
+            return StopResult::Stale;
+        }
+        Recorded::Core(core) => core,
     };
-    if !ctx.platform.is_alive(core.pid) {
-        return StopResult::NotRunning;
-    }
     let Some(started_at) = core.started_at else {
         return StopResult::OldCore;
     };
@@ -282,6 +319,10 @@ pub fn stop(ctx: &Ctx) -> ExitCode {
     match stop_core(ctx) {
         StopResult::NotRunning => {
             println!("Alweice Hub is not running.");
+            ExitCode::SUCCESS
+        }
+        StopResult::Stale => {
+            println!("Alweice Hub is not running (removed a stale core.json).");
             ExitCode::SUCCESS
         }
         StopResult::Stopped => {

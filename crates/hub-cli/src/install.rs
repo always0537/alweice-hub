@@ -93,7 +93,11 @@ fn olds(bin: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// What `<exe> --version` says, without the program name.
+/// What `<exe> --version` says, without the program name (its last word).
+///
+/// The one place the `--version` output is read: everywhere else the installed version is
+/// `bin/VERSION` (SPEC D7). Recovering an interrupted swap (step 3) needs what the executable
+/// itself is, to tell whether `bin/VERSION` belongs to it.
 fn exe_version(exe: &Path) -> Option<String> {
     let out = Command::new(exe)
         .arg("--version")
@@ -139,7 +143,7 @@ fn delete_olds(bin: &Path) {
 /// Stops the core; the failure when it does not stop.
 fn stop(ctx: &Ctx, step: &'static str) -> Result<bool, Failure> {
     match manage::stop_core(ctx) {
-        StopResult::NotRunning => Ok(false),
+        StopResult::NotRunning | StopResult::Stale => Ok(false),
         StopResult::Stopped => Ok(true),
         StopResult::OldCore => Err(failure(
             step,

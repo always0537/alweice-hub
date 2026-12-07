@@ -224,8 +224,11 @@ pub fn register(ctx: &Ctx) -> Result<Option<String>, String> {
         ));
     }
     match ctx.mechanism() {
+        // The user asked for it: also undo "disabled" in Task Manager's Startup tab, or the
+        // Run value would be there and still not run.
         Mechanism::RunValue => p
             .run_value_set(&ctx.names.run_value, &run_value_command(&ctx.data_dir))
+            .and_then(|()| p.run_value_enable_in_task_manager(&ctx.names.run_value))
             .map(|()| None)
             .map_err(|e| format!("Could not register login start: {e}")),
         Mechanism::UserService => {

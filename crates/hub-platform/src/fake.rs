@@ -226,6 +226,11 @@ impl Platform for FakePlatform {
         self.state().disabled_in_task_manager.contains(name)
     }
 
+    fn run_value_enable_in_task_manager(&self, name: &str) -> io::Result<()> {
+        self.state().disabled_in_task_manager.remove(name);
+        Ok(())
+    }
+
     fn user_services_available(&self) -> bool {
         self.state().user_services
     }

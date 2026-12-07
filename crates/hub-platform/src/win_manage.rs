@@ -406,6 +406,11 @@ pub(crate) fn run_value_disabled_in_task_manager(name: &str) -> bool {
     matches!(get_value(STARTUP_APPROVED_KEY, name, true), Ok(Some(b)) if b.first().is_some_and(|x| x % 2 == 1))
 }
 
+/// Windows counts a Run value without a StartupApproved value as enabled.
+pub(crate) fn run_value_enable_in_task_manager(name: &str) -> io::Result<()> {
+    remove_value(STARTUP_APPROVED_KEY, name)
+}
+
 pub(crate) fn has_console_window() -> bool {
     // SAFETY: plain Win32 call without arguments.
     !unsafe { GetConsoleWindow() }.is_invalid()
