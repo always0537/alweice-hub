@@ -1,0 +1,278 @@
+# Publishing a release: push a v<major>.<minor>.<patch> tag on master.
+#
+#   verify   the tag's form, that it is on master, and that it equals the Cargo workspace and
+#            web/package.json versions
+#   checks   everything a PR runs (ci.yml)
+#   build    the executable on each target's own runner, smoke-tested
+#   web      alweice-web.tar.gz
+#   publish  the GitHub Release: a draft until every file is on it, then published; latest only
+#            when larger than every published v* Release. The only job that may write.
+#   pages    the install scripts on GitHub Pages, only for the latest release
+#
+# Running it again: a failure while the Release is a draft -> re-run the whole workflow, which
+# completes the draft; a failure in pages after publishing -> re-run only the failed job. A
+# published Release is never changed: publish fails on it.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Tag form and versions
+        run: cargo xtask release verify --tag "$GITHUB_REF_NAME"
+      - name: Tag is on master
+        id: version
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")
+          if ! git merge-base --is-ancestor "$commit" origin/master; then
+            echo "::error::Tag $GITHUB_REF_NAME ($commit) is not on master"
+            exit 1
+          fi
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: verify
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: build-${{ matrix.target }}
+    needs: [verify, checks]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            exe: alweice-hub.exe
+            asset: alweice-hub-x86_64-pc-windows-msvc.exe
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            exe: alweice-hub
+            asset: alweice-hub-x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            exe: alweice-hub
+            asset: alweice-hub-aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      TARGET: ${{ matrix.target }}
+      EXE: ${{ matrix.exe }}
+      ASSET: ${{ matrix.asset }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: musl tools
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+      - run: rustup target add "$TARGET"
+      - run: cargo build --release --locked -p hub-cli --bin alweice-hub --target "$TARGET"
+      - name: Smoke test
+        run: cargo xtask release smoke "target/$TARGET/release/$EXE" --version "$VERSION"
+      - name: Stage
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          cp "target/$TARGET/release/$EXE" "$RUNNER_TEMP/out/$ASSET"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: ${{ runner.temp }}/out/${{ matrix.asset }}
+          if-no-files-found: error
+          overwrite: true
+
+  web:
+    needs: [verify, checks]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      - run: cargo xtask web-tarball --version "$VERSION" --out "$RUNNER_TEMP/out/alweice-web.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-web
+          path: ${{ runner.temp }}/out/alweice-web.tar.gz
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: [verify, checks, build, web]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    # The only job in this repository's workflows that may write (cargo xtask check-workflows).
+    permissions:
+      contents: write
+    outputs:
+      latest: ${{ steps.publish.outputs.latest }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.verify.outputs.version }}
+      COMMIT: ${{ needs.verify.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/built
+      - name: Draft for this commit
+        run: |
+          set -euo pipefail
+          if state=$(gh release view "$TAG" --json isDraft,targetCommitish --jq '[.isDraft, .targetCommitish] | @tsv' 2>/dev/null); then
+            draft=$(cut -f1 <<<"$state")
+            target=$(cut -f2 <<<"$state")
+            if [ "$draft" != true ]; then
+              echo "::error::v$VERSION is already published."
+              exit 1
+            fi
+            if [ "$target" != "$COMMIT" ]; then
+              echo "::error::The draft v$VERSION was built from $target, not $COMMIT (the commit of $TAG). Delete the draft, then run this workflow again."
+              exit 1
+            fi
+            echo "Completing the draft v$VERSION"
+          else
+            gh release create "$TAG" --draft --verify-tag --target "$COMMIT" --title "$TAG" --notes ""
+          fi
+      - name: Executables and web app the draft does not have yet
+        run: |
+          set -euo pipefail
+          have=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          for file in "$RUNNER_TEMP"/built/*; do
+            name=$(basename "$file")
+            if grep -qxF "$name" <<<"$have"; then
+              echo "$name is already on the draft"
+            else
+              gh release upload "$TAG" "$file"
+            fi
+          done
+      - name: Install scripts
+        run: |
+          set -euo pipefail
+          cargo xtask render-scripts --version "$VERSION" --base https://github.com/always0537/alweice-hub/releases/download --out "$RUNNER_TEMP/scripts"
+          gh release upload "$TAG" "$RUNNER_TEMP/scripts/install.ps1" "$RUNNER_TEMP/scripts/install.sh" --clobber
+      # The very scripts on the Release go to Pages; the pages job does not render them again.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pages-scripts
+          path: ${{ runner.temp }}/scripts/
+          if-no-files-found: error
+          overwrite: true
+      - name: SHA256SUMS of the files on the Release
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/release"
+          mkdir -p "$RUNNER_TEMP/release"
+          gh release download "$TAG" --dir "$RUNNER_TEMP/release"
+          rm -f "$RUNNER_TEMP/release/SHA256SUMS"
+          cargo xtask release sha256sums "$RUNNER_TEMP/release" > "$RUNNER_TEMP/SHA256SUMS"
+          cat "$RUNNER_TEMP/SHA256SUMS"
+          gh release upload "$TAG" "$RUNNER_TEMP/SHA256SUMS" --clobber
+      - name: Publish when every file is there
+        id: publish
+        run: |
+          set -euo pipefail
+          expected=$(printf '%s\n' \
+            SHA256SUMS \
+            alweice-hub-aarch64-unknown-linux-musl \
+            alweice-hub-x86_64-pc-windows-msvc.exe \
+            alweice-hub-x86_64-unknown-linux-musl \
+            alweice-web.tar.gz \
+            install.ps1 \
+            install.sh | LC_ALL=C sort)
+          have=$(gh release view "$TAG" --json assets --jq '.assets[].name' | LC_ALL=C sort)
+          if [ "$have" != "$expected" ]; then
+            echo "::error::The draft v$VERSION does not hold exactly the release files. Has:"
+            echo "$have"
+            exit 1
+          fi
+          gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName > "$RUNNER_TEMP/published.json"
+          latest=$(cargo xtask release is-latest --version "$VERSION" --published-json "$RUNNER_TEMP/published.json")
+          gh release edit "$TAG" --draft=false --latest="$latest"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+
+  pages:
+    needs: publish
+    if: needs.publish.outputs.latest == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: pages-scripts
+          path: ${{ runner.temp }}/scripts
+      # The whole site comes from here: the two scripts and an index.html.
+      - run: cargo xtask release pages-site --scripts "$RUNNER_TEMP/scripts" --out "$RUNNER_TEMP/site"
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ runner.temp }}/site
+      - id: deploy
+        uses: actions/deploy-pages@v5
