@@ -38,16 +38,27 @@ pub(crate) fn replace_file(
     bytes: &[u8],
     create_tmp: impl FnOnce(&Path) -> io::Result<File>,
 ) -> io::Result<()> {
-    let tmp = temp_path(path)?;
+    replace_file_via(&temp_path(path)?, path, bytes, create_tmp)
+}
+
+fn replace_file_via(
+    tmp: &Path,
+    path: &Path,
+    bytes: &[u8],
+    create_tmp: impl FnOnce(&Path) -> io::Result<File>,
+) -> io::Result<()> {
+    // The name holds this process's pid and an in-process counter, so an existing file was left
+    // by a crashed process that had the same pid.
+    let _ = fs::remove_file(tmp);
     let result = (|| {
-        let mut file = create_tmp(&tmp)?;
+        let mut file = create_tmp(tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&tmp, path)
+        fs::rename(tmp, path)
     })();
     if result.is_err() {
-        let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_file(tmp);
     }
     result
 }
@@ -79,6 +90,17 @@ mod tests {
             let err = home_from(value).unwrap_err();
             assert_eq!(err.to_string(), "Cannot find the home folder.");
         }
+    }
+
+    #[test]
+    fn a_leftover_tmp_with_the_same_name_does_not_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("f");
+        let tmp = temp_path(&target).unwrap();
+        fs::write(&tmp, b"left by a crash").unwrap();
+        replace_file_via(&tmp, &target, b"x", |tmp| File::create_new(tmp)).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"x");
+        assert!(tmp_leftovers(dir.path()).is_empty());
     }
 
     #[test]

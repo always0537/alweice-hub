@@ -28,10 +28,13 @@ pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 pub(crate) fn wait_for_shutdown() -> crate::ShutdownFuture {
-    Box::pin(async {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut int = signal(SignalKind::interrupt())?;
-        let mut term = signal(SignalKind::terminate())?;
+    use tokio::signal::unix::{SignalKind, signal};
+    // Listen now, not when the future is first polled: a signal in between would end the
+    // process without a clean stop.
+    let signals =
+        signal(SignalKind::interrupt()).and_then(|int| Ok((int, signal(SignalKind::terminate())?)));
+    Box::pin(async move {
+        let (mut int, mut term) = signals?;
         tokio::select! {
             _ = int.recv() => {}
             _ = term.recv() => {}

@@ -33,6 +33,8 @@ pub fn run(port: u16, web_dir: Option<PathBuf>) -> ExitCode {
             web_dir,
             search_path: paths::search_path(),
         };
+        // Listen for Ctrl+C before core.json exists and the address is printed.
+        let shutdown = platform.wait_for_shutdown();
         let running = match startup::start(opts, &*platform, Arc::new(SystemClock)).await {
             Ok(r) => r,
             Err(e) => {
@@ -47,7 +49,7 @@ pub fn run(port: u16, web_dir: Option<PathBuf>) -> ExitCode {
                 running.web_dir().display()
             );
         }
-        match running.run_until(platform.wait_for_shutdown()).await {
+        match running.run_until(shutdown).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");

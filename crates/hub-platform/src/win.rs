@@ -155,11 +155,12 @@ fn set_private_dacl(handle: HANDLE) -> io::Result<()> {
 }
 
 pub(crate) fn wait_for_shutdown() -> crate::ShutdownFuture {
-    Box::pin(async {
-        use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
-        let mut c = ctrl_c()?;
-        let mut brk = ctrl_break()?;
-        let mut close = ctrl_close()?;
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
+    // Listen now, not when the future is first polled: an event in between would end the
+    // process without a clean stop.
+    let events = ctrl_c().and_then(|c| Ok((c, ctrl_break()?, ctrl_close()?)));
+    Box::pin(async move {
+        let (mut c, mut brk, mut close) = events?;
         tokio::select! {
             _ = c.recv() => {}
             _ = brk.recv() => {}

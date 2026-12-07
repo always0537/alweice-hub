@@ -47,7 +47,8 @@ pub trait Platform: Send + Sync {
     fn write_private_file(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
 
     /// Linux: SIGINT or SIGTERM. Windows: Ctrl+C, Ctrl+Break or closing the console window.
-    /// Must be polled inside a Tokio runtime.
+    /// Listening starts when this is called (inside a Tokio runtime), so call it before telling
+    /// anyone the process is running.
     fn wait_for_shutdown(&self) -> ShutdownFuture;
 }
 
