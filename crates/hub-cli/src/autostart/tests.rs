@@ -234,3 +234,27 @@ fn disabling_without_a_unit_is_fine() {
     let c = ctx(&p, dir.path());
     unregister(&c).unwrap();
 }
+
+#[test]
+fn trailing_backslashes_are_doubled_before_the_closing_quote() {
+    assert_eq!(quoted(r"C:\data"), r#""C:\data""#);
+    assert_eq!(quoted(r"E:\"), r#""E:\\""#);
+    assert_eq!(quoted(r"E:\a\\"), r#""E:\a\\\\""#);
+}
+
+#[test]
+fn turning_off_without_reaching_an_existing_unit_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = FakePlatform::new(dir.path());
+    let c = ctx(&p, dir.path());
+    p.state()
+        .units
+        .insert(c.names.service.clone(), "x".to_string());
+    p.state().enabled_units.insert(c.names.service.clone());
+    // This session cannot reach the user manager.
+    p.state().user_services = false;
+    assert_eq!(
+        unregister(&c).unwrap_err(),
+        p.user_services_unreachable_message()
+    );
+}

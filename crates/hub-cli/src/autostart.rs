@@ -133,10 +133,18 @@ impl LoginState {
 /// it from `config.json`.
 pub fn run_value_command(data_dir: &Path) -> String {
     format!(
-        "\"{}\" serve --data-dir \"{}\"",
-        paths::installed_exe(data_dir).display(),
-        data_dir.display()
+        "{} serve --data-dir {}",
+        quoted(&paths::installed_exe(data_dir).to_string_lossy()),
+        quoted(&data_dir.to_string_lossy())
     )
+}
+
+/// `arg` in double quotes as Windows splits a command line: backslashes right before the
+/// closing quote are doubled, or `"E:\"` would end in a literal quote. (Paths there cannot
+/// contain `"`.)
+fn quoted(arg: &str) -> String {
+    let trailing = arg.len() - arg.trim_end_matches('\\').len();
+    format!("\"{arg}{}\"", "\\".repeat(trailing))
 }
 
 /// The user unit. Exit code 3 means "starting again would fail the same way".
@@ -245,6 +253,11 @@ pub fn unregister(ctx: &Ctx) -> Result<(), String> {
             }
             p.disable_user_unit(service)
                 .map_err(|e| format!("Could not disable the user service: {e}"))
+        }
+        // A unit file is only written where systemd was there: it is, but this session cannot
+        // reach it (no user bus over this SSH or sudo), so nothing could be turned off.
+        Mechanism::None if p.user_unit_exists(&ctx.names.service) => {
+            Err(p.user_services_unreachable_message().to_string())
         }
         Mechanism::None => Ok(()),
     }

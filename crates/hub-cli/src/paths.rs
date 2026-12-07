@@ -34,7 +34,8 @@ pub fn data_dir_or(platform: &dyn Platform, given: Option<PathBuf>) -> io::Resul
         Some(dir) => dir,
         None => home_dir(platform)?.join(DATA_DIR_NAME),
     };
-    std::path::absolute(dir)
+    // Rebuilt from its parts: no trailing separator (`D:\hub\` becomes `D:\hub`).
+    Ok(std::path::absolute(dir)?.components().collect())
 }
 
 /// `HUB_DATA_DIR`, otherwise `~/.alweice-hub`.

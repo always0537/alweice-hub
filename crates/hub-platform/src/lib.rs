@@ -204,6 +204,13 @@ pub trait Platform: Send + Sync {
         "This machine has no systemd user service; Alweice Hub will not start automatically."
     }
 
+    /// Turning login start off where the unit file exists but the user manager cannot be
+    /// reached from this session.
+    fn user_services_unreachable_message(&self) -> &'static str {
+        "Cannot reach the systemd user service from this session, so login start was not \
+         turned off. Run this again from a login session (or with XDG_RUNTIME_DIR set)."
+    }
+
     /// Turning login start on when the data folder's path holds `$`.
     fn dollar_in_path_message(&self) -> &'static str {
         "The data folder path contains \"$\", which systemd cannot run reliably. Use a folder \
