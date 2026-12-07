@@ -178,19 +178,28 @@ function askRemove(agent: Agent) {
   removing.value = agent
 }
 
+const addButton = ref<HTMLButtonElement>()
+
+/** Closes the dialog and lists again; focus goes to Add agent, since the row it came from is
+ * gone. */
+async function afterRemove() {
+  removing.value = null
+  await loadAgents()
+  await nextTick()
+  addButton.value?.focus()
+}
+
 async function confirmRemove() {
   const agent = removing.value
   if (!agent) return
   try {
     await removeAgent(agent.id)
-    removing.value = null
-    await loadAgents()
+    await afterRemove()
   } catch (e) {
     if (!isApiError(e)) return
     if (e.code === 'NOT_FOUND') {
       // Already gone: nothing left to remove.
-      removing.value = null
-      await loadAgents()
+      await afterRemove()
     } else {
       removeError.value = e.message
     }
@@ -233,7 +242,13 @@ const primary = 'rounded bg-slate-900 px-4 py-2 text-white disabled:opacity-60'
     <section class="flex flex-col gap-3">
       <div class="flex gap-2">
         <button type="button" :class="button" @click="loadAgents">{{ texts.refresh }}</button>
-        <button type="button" :class="button" data-test="add-agent" @click="openAdd">
+        <button
+          ref="addButton"
+          type="button"
+          :class="button"
+          data-test="add-agent"
+          @click="openAdd"
+        >
           {{ texts.addAgent }}
         </button>
       </div>

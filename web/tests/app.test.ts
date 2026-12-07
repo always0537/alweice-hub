@@ -624,3 +624,37 @@ describe('agent page, second look', () => {
     expect(wrapper.find('[data-test=empty]').exists()).toBe(true)
   })
 })
+
+describe('agent page, focus', () => {
+  it('after a remove, focus is on Add agent rather than lost', async () => {
+    answer('GET /api/auth/state', state(true, true))
+    answer(
+      'GET /api/agents',
+      {
+        status: 200,
+        body: {
+          agents: [
+            {
+              id: 'A1',
+              name: 'work',
+              kind: 'claude',
+              kindName: 'Claude Code',
+              isDefaultDir: true,
+              dirPath: '/h/.claude',
+              status: 'ok',
+              hint: null,
+            },
+          ],
+        },
+      },
+      { status: 200, body: { agents: [] } },
+    )
+    answer('DELETE /api/agents/A1', { status: 204 })
+    await open('/agents')
+    await wrapper.findAll('button').find((b) => b.text() === 'Remove')!.trigger('click')
+    await settle()
+    await wrapper.find('[data-test=confirm-remove]').trigger('click')
+    await settle()
+    expect(document.activeElement).toBe(wrapper.find('[data-test=add-agent]').element)
+  })
+})
