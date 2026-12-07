@@ -1,0 +1,15 @@
+//! The core: HTTP server, request checks, sign-in, the database and the web files.
+
+pub mod auth;
+pub mod clock;
+pub mod error;
+pub mod guard;
+pub mod log;
+pub mod server;
+pub mod startup;
+pub mod store;
+mod web;
+
+/// The API version `GET /api/auth/state` reports. Goes up by one when the API changes in a way
+/// older web apps cannot follow.
+pub const API_VERSION: u32 = 1;

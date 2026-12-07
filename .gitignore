@@ -4,3 +4,10 @@
 /node_modules/
 /notes/
 /target/
+
+# Build output
+/target/
+/web/node_modules/
+/web/dist/
+/web/test-results/
+/web/playwright-report/

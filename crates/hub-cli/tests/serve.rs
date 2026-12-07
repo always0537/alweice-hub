@@ -1,0 +1,161 @@
+//! `alweice-hub serve` as a process.
+
+mod common;
+
+use std::fs;
+use std::net::TcpListener;
+
+use common::{Core, http, hub};
+use hub_platform::testing::{interrupt, private_dir_problem, private_file_problem};
+
+fn core_json(data: &std::path::Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(data.join("core.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn serve_prints_the_address_and_writes_core_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let web = dir.path().join("web");
+    fs::create_dir(&web).unwrap();
+    let core = Core::serve(&data, &web);
+    assert_eq!(
+        core.first_lines,
+        vec![
+            format!("Alweice Hub is running at http://127.0.0.1:{}/", core.port),
+            format!(
+                "Web app not found at {}; only the API is available.",
+                web.display()
+            ),
+        ]
+    );
+    assert_eq!(
+        core_json(&data),
+        serde_json::json!({"pid": core.pid(), "port": core.port})
+    );
+    assert_eq!(private_dir_problem(&data).unwrap(), None);
+    let r = http(core.port, "GET", "/api/auth/state", &[], None);
+    assert_eq!(r.status, 200);
+    assert_eq!(
+        r.json(),
+        serde_json::json!({"api": 1, "passwordSet": false, "signedIn": false})
+    );
+    assert_eq!(http(core.port, "GET", "/agents", &[], None).status, 404);
+    let log = fs::read_to_string(data.join("logs").join("core.log")).unwrap();
+    assert!(log.contains(" INFO Started: pid "), "{log}");
+}
+
+#[test]
+fn serve_with_web_app_prints_one_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = dir.path().join("web");
+    fs::create_dir(&web).unwrap();
+    fs::write(web.join("index.html"), "<div id=\"app\"></div>").unwrap();
+    let core = Core::serve(&dir.path().join("data"), &web);
+    assert_eq!(core.first_lines.len(), 1, "{:?}", core.first_lines);
+    let r = http(core.port, "GET", "/agents", &[], None);
+    assert_eq!(r.status, 200);
+    assert_eq!(r.body, "<div id=\"app\"></div>");
+}
+
+#[test]
+fn a_second_core_on_the_same_folder_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let first = Core::serve(&data, dir.path());
+    let out = hub(&data, &["serve", "--port", "0"]).output().unwrap();
+    assert!(!out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim(),
+        format!(
+            "Another core is already running for this data folder (pid {}).",
+            first.pid()
+        )
+    );
+    // The first one still owns core.json.
+    assert_eq!(core_json(&data)["pid"], first.pid());
+}
+
+#[test]
+fn a_used_port_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port().to_string();
+    let out = hub(&dir.path().join("data"), &["serve", "--port", &port])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim(),
+        format!("Port {port} is in use.")
+    );
+}
+
+#[test]
+fn hub_port_environment_variable_sets_the_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port().to_string();
+    let out = hub(&dir.path().join("data"), &["serve"])
+        .env("HUB_PORT", &port)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim(),
+        format!("Port {port} is in use.")
+    );
+}
+
+#[test]
+fn the_token_is_new_on_every_start_and_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let token_file = data.join("token");
+    let mut tokens = Vec::new();
+    for _ in 0..2 {
+        let core = Core::serve(&data, dir.path());
+        let token = fs::read_to_string(&token_file).unwrap();
+        assert_eq!(token.len(), 43, "32 bytes in base64url");
+        assert_eq!(private_file_problem(&token_file).unwrap(), None);
+        tokens.push(token);
+        drop(core);
+    }
+    assert_ne!(tokens[0], tokens[1]);
+}
+
+#[test]
+fn ctrl_c_stops_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let mut core = Core::serve(&data, dir.path());
+    assert!(data.join("core.json").exists());
+    if !interrupt(core.pid()).unwrap() {
+        eprintln!("skipped: this OS cannot send Ctrl+C to the core from a test");
+        return;
+    }
+    assert_eq!(core.wait_exit(), Some(0));
+    assert!(!data.join("core.json").exists());
+    let log = fs::read_to_string(data.join("logs").join("core.log")).unwrap();
+    assert!(log.contains(" INFO Stopped."), "{log}");
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn hub_test_home_replaces_the_home_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let os_home = dir.path().join("os-home");
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&os_home).unwrap();
+    let mut cmd = common::exe();
+    cmd.env("HUB_TEST_HOME", &home)
+        // Even if the hook were missing, nothing lands in the real home folder.
+        .env("USERPROFILE", &os_home)
+        .env("HOME", &os_home)
+        .env("HUB_TEST_PATH", dir.path())
+        .args(["serve", "--port", "0", "--web-dir"])
+        .arg(dir.path());
+    let core = Core::start(cmd);
+    assert_eq!(core_json(&home.join(".alweice-hub"))["port"], core.port);
+    assert!(!os_home.join(".alweice-hub").exists());
+}
