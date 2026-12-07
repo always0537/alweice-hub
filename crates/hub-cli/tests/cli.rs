@@ -20,3 +20,8 @@ fn help_succeeds() {
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("Usage: alweice-hub"));
 }
+
+#[test]
+fn the_client_speaks_the_core_s_api_version() {
+    assert_eq!(hub_client::API_VERSION, hub_core::API_VERSION);
+}

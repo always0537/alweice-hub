@@ -15,6 +15,7 @@ test-hooks = []
 
 [dependencies]
 clap.workspace = true
+hub-client.workspace = true
 hub-core.workspace = true
 hub-platform.workspace = true
 rpassword = "7.5.5"

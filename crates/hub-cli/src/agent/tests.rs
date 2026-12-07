@@ -1,0 +1,123 @@
+//! The text the `agent` commands print, and how `--dir` is sent.
+
+use std::path::Path;
+
+use hub_client::{Candidate, FoundCli};
+
+use super::*;
+
+fn agent(name: &str, status: &str, hint: Option<&str>, default: bool) -> Agent {
+    Agent {
+        id: "01".into(),
+        name: name.into(),
+        kind: "claude".into(),
+        kind_name: "Claude Code".into(),
+        is_default_dir: default,
+        dir_path: "/h/.claude".into(),
+        status: status.into(),
+        hint: hint.map(Into::into),
+    }
+}
+
+#[test]
+fn empty_list() {
+    assert_eq!(list_text(&[]), "No agents yet.\n");
+}
+
+#[test]
+fn list_table_with_hints() {
+    let agents = [
+        agent("work", "ok", None, true),
+        agent(
+            "personal account",
+            "not_signed_in",
+            Some("Run claude in a terminal to sign in"),
+            false,
+        ),
+        agent(
+            "x",
+            "cli_not_found",
+            Some("claude not found on PATH."),
+            false,
+        ),
+        agent("y", "dir_missing", Some("gone"), false),
+    ];
+    assert_eq!(
+        list_text(&agents),
+        "NAME              TYPE    FOLDER                STATUS\n\
+         work              claude  /h/.claude (default)  Ready\n\
+         personal account  claude  /h/.claude            Not signed in\n\
+         \x20 → Run claude in a terminal to sign in\n\
+         x                 claude  /h/.claude            CLI not found\n\
+         \x20 → claude not found on PATH.\n\
+         y                 claude  /h/.claude            Folder missing\n\
+         \x20 → gone\n"
+    );
+}
+
+#[test]
+fn scan_text_lists_clis_and_folders() {
+    let scan = ScanResult {
+        clis: vec![
+            FoundCli {
+                kind: "claude".into(),
+                kind_name: "Claude Code".into(),
+                path: "/bin/claude".into(),
+                version: Some("2.1.337".into()),
+            },
+            FoundCli {
+                kind: "agy".into(),
+                kind_name: "Antigravity CLI".into(),
+                path: "/usr/local/bin/agy".into(),
+                version: None,
+            },
+        ],
+        candidates: vec![
+            Candidate {
+                kind: "claude".into(),
+                dir: None,
+                label: "~/.claude (default)".into(),
+            },
+            Candidate {
+                kind: "claude".into(),
+                dir: Some("/h/.claude-p".into()),
+                label: "~/.claude-p".into(),
+            },
+        ],
+    };
+    assert_eq!(
+        scan_text(&scan),
+        "Detected CLIs:\n\
+         \x20 Claude Code      /bin/claude         2.1.337\n\
+         \x20 Antigravity CLI  /usr/local/bin/agy  unknown version\n\
+         Folders:\n\
+         \x20 ~/.claude (default)\n\
+         \x20 ~/.claude-p\n"
+    );
+}
+
+#[test]
+fn scan_text_without_clis() {
+    let scan = ScanResult {
+        clis: vec![],
+        candidates: vec![],
+    };
+    assert_eq!(scan_text(&scan), "No supported CLI found.\nFolders:\n");
+}
+
+#[test]
+fn dir_arguments() {
+    let cwd = std::env::current_dir().unwrap();
+    assert_eq!(dir_argument(None, &cwd), None);
+    assert_eq!(dir_argument(Some(""), &cwd), None);
+    assert_eq!(
+        dir_argument(Some("~/.claude-x"), &cwd).as_deref(),
+        Some("~/.claude-x")
+    );
+    assert_eq!(dir_argument(Some("~"), &cwd).as_deref(), Some("~"));
+    let absolute = cwd.join("abs").display().to_string();
+    assert_eq!(dir_argument(Some(&absolute), &cwd), Some(absolute.clone()));
+    let relative = dir_argument(Some("./x"), &cwd).unwrap();
+    assert!(Path::new(&relative).is_absolute(), "{relative}");
+    assert!(Path::new(&relative).starts_with(&cwd), "{relative}");
+}
