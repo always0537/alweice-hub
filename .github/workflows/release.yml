@@ -175,7 +175,16 @@ jobs:
       - name: Draft for this commit
         run: |
           set -euo pipefail
-          if state=$(gh release view "$TAG" --json isDraft,targetCommitish --jq '[.isDraft, .targetCommitish] | @tsv' 2>/dev/null); then
+          # Only "release not found" means there is none yet; any other failure (network, rate
+          # limit) must not lead to a second draft for the same tag.
+          if ! state=$(gh release view "$TAG" --json isDraft,targetCommitish --jq '[.isDraft, .targetCommitish] | @tsv' 2>"$RUNNER_TEMP/view.err"); then
+            if ! grep -q 'release not found' "$RUNNER_TEMP/view.err"; then
+              echo "::error::gh release view $TAG failed: $(cat "$RUNNER_TEMP/view.err")"
+              exit 1
+            fi
+            state=
+          fi
+          if [ -n "$state" ]; then
             draft=$(cut -f1 <<<"$state")
             target=$(cut -f2 <<<"$state")
             if [ "$draft" != true ]; then

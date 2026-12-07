@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const URL_PREFIX: &str = "Alweice Hub is running at ";
@@ -125,9 +125,15 @@ fn check_serve(exe: &Path, data: &Path) -> Result<(), String> {
             }
         }
     });
+    // serve's stderr is not captured: its errors are in the log above this message.
     let first = rx
         .recv_timeout(Duration::from_secs(60))
-        .map_err(|_| "serve printed no address within 60 seconds".to_string())?;
+        .map_err(|e| match e {
+            RecvTimeoutError::Timeout => "serve printed no address within 60 seconds".to_string(),
+            RecvTimeoutError::Disconnected => {
+                "serve ended without printing its address (its errors are above)".to_string()
+            }
+        })?;
     let base = first
         .strip_prefix(URL_PREFIX)
         .ok_or_else(|| format!("Unexpected first line from serve: {first}"))?;

@@ -176,13 +176,23 @@ pub fn download_from(
     let part = part_path(to_file);
     let result = (|| {
         let mut out = File::create(&part).map_err(io_error(&part))?;
-        // Streamed: read_to_vec stops at 10 MiB.
-        io::copy(&mut response.body_mut().as_reader(), &mut out).map_err(|e| {
-            ReleaseError::Network {
-                url: url.clone(),
-                message: e.to_string(),
-            }
-        })?;
+        // Streamed (read_to_vec stops at 10 MiB); reading is the network, writing the disk.
+        let mut reader = response.body_mut().as_reader();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    return Err(ReleaseError::Network {
+                        url: url.clone(),
+                        message: e.to_string(),
+                    });
+                }
+            };
+            out.write_all(&buf[..n]).map_err(io_error(&part))?;
+        }
         out.sync_all().map_err(io_error(&part))?;
         drop(out);
         fs::rename(&part, to_file).map_err(io_error(to_file))

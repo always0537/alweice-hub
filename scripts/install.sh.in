@@ -178,6 +178,9 @@ main() {
     fi
     code=0
     "$ALWEICE_HUB_TMP/$ALWEICE_HUB_ASSET" "$@" </dev/null || code=$?
+    if [ "$code" -eq 126 ]; then
+        say "Can't run the downloaded file in ${TMPDIR:-/tmp} (mounted noexec?). Set TMPDIR to a folder that allows running programs and run this again."
+    fi
     cleanup
     return "$code"
 }

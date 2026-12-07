@@ -9,10 +9,12 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 | `crates/hub-core` | HTTP server, request checks, sign-in, database, web files, `core.json`, data folder lock |
 | `crates/hub-platform` | Everything that differs between operating systems |
 | `crates/hub-agent` | Agent kinds (one adapter each in `src/adapters/`), folder and name rules, status, scan, the agents registry |
-| `crates/hub-client` | The CLI's way to the core: `core.json`, the token, the API, connection messages |
+| `crates/hub-client` | The CLI's way to the core: `core.json`, the token, the API, connection messages; release downloads, `SHA256SUMS`, the web app archive, the install lock |
 | `crates/hub-cli` | The `alweice-hub` executable |
 | `web/` | Vue 3 web app; builds to `web/dist`, shipped as `alweice-web/` next to the executable |
-| `xtask/` | `cargo xtask ci`, `dist`, `e2e`, `smoke-scan` |
+| `scripts/` | Install script templates (`install.ps1.in`, `install.sh.in`); `cargo xtask render-scripts` fills them |
+| `.github/workflows/` | `ci.yml` (every PR check), `release.yml` (a `v*` tag publishes a release; only its `publish` and `pages` jobs may write) |
+| `xtask/` | `cargo xtask ci`, `dist`, `e2e`, `smoke-scan`, and the release steps (`render-scripts`, `web-tarball`, `release ...`) |
 
 Run every check with `cargo xtask ci`, and the browser tests with `cargo xtask e2e`.
 `cargo xtask dist` builds `target/release/alweice-hub` with the web app next to it.
