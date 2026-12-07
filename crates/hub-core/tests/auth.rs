@@ -418,3 +418,45 @@ fn the_password_is_nowhere_in_the_data_folder() {
         }
     }
 }
+
+#[test]
+fn a_dead_cookie_is_cleared() {
+    let c = TestCore::start(&[]);
+    c.set_password(PASSWORD);
+    let cookie = sign_in(&c);
+    with_cookie(&c, "POST", "/api/auth/logout", &cookie);
+    let r = with_cookie(&c, "GET", "/api/nonexistent", &cookie);
+    assert_eq!(r.status, 401);
+    assert!(r.header("set-cookie").unwrap().contains("Max-Age=0"));
+    // Without a cookie there is nothing to clear.
+    assert!(c.get("/api/nonexistent").header("set-cookie").is_none());
+}
+
+#[test]
+fn signing_in_again_replaces_the_browser_s_sign_in() {
+    let c = TestCore::start(&[]);
+    c.set_password(PASSWORD);
+    let old = sign_in(&c);
+    let r = c.req(
+        "POST",
+        "/api/auth/login",
+        &[JSON, ("Cookie", &old)],
+        Some(&login_body(PASSWORD)),
+    );
+    assert_eq!(r.status, 204);
+    let new = r
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    assert_ne!(new, old);
+    assert_eq!(with_cookie(&c, "GET", "/api/nonexistent", &old).status, 401);
+    assert_eq!(with_cookie(&c, "GET", "/api/nonexistent", &new).status, 404);
+    let rows: i64 = c
+        .db()
+        .query_row("SELECT COUNT(*) FROM login_sessions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 1);
+}

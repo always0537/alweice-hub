@@ -23,6 +23,7 @@ test('sign in, stay signed in across reloads and browser restarts, sign out', as
   const page = await context.newPage()
   await page.goto('/')
   await expect(page).toHaveURL(/\/login$/)
+  await expect(page).toHaveTitle('Alweice Hub')
   await signIn(page)
   await expect(page).toHaveURL(/\/agents$/)
 

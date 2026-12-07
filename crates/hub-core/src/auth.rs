@@ -263,7 +263,15 @@ pub(crate) async fn gate(
     }
     match state.session(req.headers()).await {
         Err(e) => e.into_response(),
-        Ok(None) => ApiError::unauthorized().into_response(),
+        Ok(None) => {
+            let mut resp = ApiError::unauthorized().into_response();
+            // A cookie that no longer signs in is of no use to the browser.
+            if cookie_value(req.headers(), state.port).is_some() {
+                resp.headers_mut()
+                    .insert(header::SET_COOKIE, set_cookie(state.port, "", 0));
+            }
+            resp
+        }
         Ok(Some(session)) => {
             req.extensions_mut().insert(Auth::Cookie {
                 id_hash: session.id_hash.clone(),
@@ -326,8 +334,11 @@ fn login_password(body: Result<Bytes, BytesRejection>) -> Result<String, ApiErro
 /// `POST /api/auth/login` with `{"password": "..."}`.
 pub(crate) async fn login(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
+    // Signing in again replaces the sign-in this browser already had.
+    let replaced = cookie_value(&headers, state.port).map(|v| sha256_hex(&v));
     let password = match login_password(body) {
         Ok(p) => p,
         Err(e) => return e.into_response(),
@@ -365,6 +376,9 @@ pub(crate) async fn login(
         .db
         .call(move |c| {
             c.execute("DELETE FROM login_sessions WHERE expires_at <= ?1", [now])?;
+            if let Some(old) = replaced {
+                c.execute("DELETE FROM login_sessions WHERE id_hash = ?1", [old])?;
+            }
             c.execute(
                 "INSERT INTO login_sessions (id_hash, expires_at, extended_at) VALUES (?1, ?2, ?3)",
                 params![id_hash, now + SESSION_SECS, now],
