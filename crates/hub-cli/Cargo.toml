@@ -10,8 +10,9 @@ name = "alweice-hub"
 path = "src/main.rs"
 
 [features]
-# Reads the HUB_TEST_* switches (HUB_TEST_HOME, HUB_TEST_PATH); never enabled in release builds.
-test-hooks = []
+# Reads the HUB_TEST_* switches (HUB_TEST_HOME, HUB_TEST_PATH, and through hub-client
+# HUB_TEST_RELEASE_BASE); never enabled in release builds.
+test-hooks = ["hub-client/test-hooks"]
 
 [dependencies]
 clap.workspace = true

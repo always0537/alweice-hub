@@ -14,6 +14,11 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub mod install_lock;
+pub mod release;
+#[cfg(feature = "test-hooks")]
+pub mod testing;
+
 /// The API version this client speaks; `GET /api/auth/state` must report the same.
 pub const API_VERSION: u32 = 1;
 
