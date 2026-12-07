@@ -31,10 +31,11 @@ pub fn run(port: u16, web_dir: Option<PathBuf>) -> ExitCode {
     runtime.block_on(async {
         let opts = ServeOptions {
             data_dir,
-            port,
+            port: Some(port),
             web_dir,
             home,
             search_path: paths::search_path(),
+            hooks: Default::default(),
         };
         // Listen for Ctrl+C before core.json exists and the address is printed.
         let shutdown = platform.wait_for_shutdown();

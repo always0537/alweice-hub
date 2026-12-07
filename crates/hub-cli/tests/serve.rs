@@ -29,10 +29,11 @@ fn serve_prints_the_address_and_writes_core_json() {
             ),
         ]
     );
-    assert_eq!(
-        core_json(&data),
-        serde_json::json!({"pid": core.pid(), "port": core.port})
-    );
+    let record = core_json(&data);
+    assert_eq!(record["pid"], core.pid());
+    assert_eq!(record["port"], core.port);
+    assert!(record["startedAt"].as_u64().is_some(), "{record}");
+    assert_eq!(record.as_object().unwrap().len(), 3, "{record}");
     assert_eq!(private_dir_problem(&data).unwrap(), None);
     let r = http(core.port, "GET", "/api/auth/state", &[], None);
     assert_eq!(r.status, 200);
