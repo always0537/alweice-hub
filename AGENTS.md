@@ -12,7 +12,8 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 | `web/` | Vue 3 web app; builds to `web/dist`, shipped as `alweice-web/` next to the executable |
 | `xtask/` | `cargo xtask ci`, `dist`, `e2e` |
 
-Run every check with `cargo xtask ci`.
+Run every check with `cargo xtask ci`, and the browser tests with `cargo xtask e2e`.
+`cargo xtask dist` builds `target/release/alweice-hub` with the web app next to it.
 
 ## Rules
 
