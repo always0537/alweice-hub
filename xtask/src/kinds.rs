@@ -1,7 +1,7 @@
 //! Two source checks `cargo xtask ci` runs:
 //!
 //! - `check-kinds`: outside the adapters, no code branches on an agent kind. Any string literal
-//!   that is exactly a kind name (`"claude"`, `'agy'`, `` `Claude` ``, ...) is reported. Scanned:
+//!   that is exactly a kind name (the names come from `hub_agent::adapters::ALL`) (`"claude"`, `'agy'`, `` `Claude` ``, ...) is reported. Scanned:
 //!   `crates/*/src/**/*.rs` except `crates/hub-agent/src/adapters/` and files named `tests.rs`,
 //!   and `web/src/**/*.{ts,vue}` except `*.test.ts`. A sentence that mentions a product
 //!   ("Install Claude Code ...") is not a literal equal to a kind name, so it passes.
@@ -12,8 +12,11 @@ use std::path::{Path, PathBuf};
 
 use crate::repo_root;
 
-/// Every kind name the adapters register.
-pub const KIND_NAMES: &[&str] = &["claude", "agy"];
+/// Every kind name the adapters register, from the adapters themselves.
+pub fn kind_names() -> Vec<&'static str> {
+    hub_agent::adapters::ALL.iter().map(|k| k.kind()).collect()
+}
+
 const QUOTES: &[char] = &['"', '\'', '`'];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -25,10 +28,11 @@ pub struct Found {
 
 /// Lines of `content` holding a string literal that is exactly a kind name, ignoring case.
 pub fn kind_literals(path: &str, content: &str) -> Vec<Found> {
+    let names = kind_names();
     let mut found = Vec::new();
     for (index, line) in content.lines().enumerate() {
         let lower = line.to_lowercase();
-        let hit = KIND_NAMES.iter().any(|name| {
+        let hit = names.iter().any(|name| {
             QUOTES
                 .iter()
                 .any(|q| lower.contains(&format!("{q}{name}{q}")))
@@ -199,6 +203,11 @@ pub fn run_cli_core() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kind_names_come_from_the_adapters() {
+        assert_eq!(kind_names(), ["claude", "agy"]);
+    }
 
     #[test]
     fn exact_kind_literals_are_found() {

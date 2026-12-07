@@ -29,8 +29,9 @@ Run every check with `cargo xtask ci`, and the browser tests with `cargo xtask e
 2. **OS-specific code lives only in `crates/hub-platform`.** Each difference has three
    implementations: Windows, Linux and a fake for tests. (`xtask` is a build tool, not part of
    the product, and may check the OS itself.) `cargo xtask check-platform` (part of
-   `cargo xtask ci`) scans `hub-core` and `hub-cli` for `cfg(windows)`, `std::os::...`, OS crates
-   and the like, and fails on any match.
+   `cargo xtask ci`) scans `hub-core`, `hub-agent`, `hub-client` and `hub-cli` for `cfg(windows)`,
+   `std::os::...`, OS crates and the like, and fails on any match. Unit test files named
+   `tests.rs` are skipped, so a test may pick cases per OS.
 3. **Test-only switches sit behind the `test-hooks` feature.** Their environment variables start
    with `HUB_TEST_`. Release builds do not include them.
 4. **Tests do not change their own process's environment variables.** Pass settings as arguments
