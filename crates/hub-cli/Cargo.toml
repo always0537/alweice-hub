@@ -20,6 +20,7 @@ hub-core.workspace = true
 hub-platform.workspace = true
 rpassword = "7.5.5"
 tokio.workspace = true
+unicode-width = "0.2.3"
 
 [dev-dependencies]
 hub-platform = { workspace = true, features = ["fake"] }

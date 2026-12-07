@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use clap::Subcommand;
 use hub_client::{Agent, Client, ClientError, ScanResult, Timeouts, name_key};
+use unicode_width::UnicodeWidthStr;
 
 use crate::paths;
 
@@ -65,11 +66,13 @@ fn folder_text(agent: &Agent) -> String {
     }
 }
 
-/// Rows padded into columns separated by two spaces; the last column is not padded.
+/// Rows padded into columns separated by two spaces; the last column is not padded. Widths are
+/// what the text takes on a terminal (a CJK character takes two columns).
 fn table(rows: &[Vec<String>]) -> Vec<String> {
+    let width = |s: &str| UnicodeWidthStr::width(s);
     let columns = rows.first().map_or(0, Vec::len);
     let widths: Vec<usize> = (0..columns)
-        .map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0))
+        .map(|i| rows.iter().map(|r| width(&r[i])).max().unwrap_or(0))
         .collect();
     rows.iter()
         .map(|row| {
@@ -77,7 +80,7 @@ fn table(rows: &[Vec<String>]) -> Vec<String> {
             for (i, cell) in row.iter().enumerate() {
                 line.push_str(cell);
                 if i + 1 < row.len() {
-                    let pad = widths[i] - cell.chars().count() + 2;
+                    let pad = widths[i] - width(cell) + 2;
                     line.push_str(&" ".repeat(pad));
                 }
             }

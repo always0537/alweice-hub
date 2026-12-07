@@ -29,6 +29,7 @@ use windows::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject, TerminateJobObject,
 };
+use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, GetCurrentProcess, OpenProcessToken, OpenThread,
     ResumeThread, THREAD_SUSPEND_RESUME,
@@ -69,6 +70,18 @@ fn is_batch_file(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
 }
 
+/// The system folder's `cmd.exe`. Named in full: a bare `cmd.exe` would be looked for in this
+/// program's own folder first.
+fn system_cmd() -> Option<PathBuf> {
+    let mut buf = [0u16; 260];
+    // SAFETY: the buffer and its length are passed together; the result is the length written.
+    let len = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
+    if len == 0 || len >= buf.len() {
+        return None;
+    }
+    Some(PathBuf::from(String::from_utf16_lossy(&buf[..len])).join("cmd.exe"))
+}
+
 /// `<path> --version`. A `.cmd` or `.bat` only runs through `cmd.exe`:
 /// `cmd.exe /d /c ""<path>" --version"` (cmd removes the outer pair of quotes). The path comes
 /// from searching PATH, never from what a user typed, and cannot contain `"`. cmd expands
@@ -80,7 +93,7 @@ pub(crate) fn version_command(path: &Path) -> Option<Command> {
         if text.contains('%') {
             return None;
         }
-        let mut cmd = Command::new("cmd.exe");
+        let mut cmd = Command::new(system_cmd()?);
         cmd.raw_arg(format!("/d /c \"\"{text}\" --version\""));
         Some(cmd)
     } else {

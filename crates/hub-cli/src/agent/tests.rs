@@ -25,6 +25,20 @@ fn empty_list() {
 }
 
 #[test]
+fn wide_names_keep_the_columns_lined_up() {
+    let agents = [
+        agent("工作帳號", "ok", None, true),
+        agent("work", "ok", None, true),
+    ];
+    assert_eq!(
+        list_text(&agents),
+        "NAME      TYPE    FOLDER                STATUS\n\
+         工作帳號  claude  /h/.claude (default)  Ready\n\
+         work      claude  /h/.claude (default)  Ready\n"
+    );
+}
+
+#[test]
 fn list_table_with_hints() {
     let agents = [
         agent("work", "ok", None, true),
