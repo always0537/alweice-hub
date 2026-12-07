@@ -197,6 +197,11 @@ fn install(ctx: &Ctx) -> ExitCode {
 }
 
 fn uninstall(ctx: &Ctx) -> ExitCode {
+    // Nothing installed: do not make the data folder just to take the lock.
+    if !ctx.data_dir.exists() {
+        println!("Web app is not installed.");
+        return ExitCode::SUCCESS;
+    }
     let _lock = match lock(ctx) {
         Ok(l) => l,
         Err(message) => {

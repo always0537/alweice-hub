@@ -30,12 +30,16 @@ fn real_os() -> bool {
     std::env::var("HUB_TEST_REAL_OS").as_deref() == Ok("1")
 }
 
+/// Unique per test: tests in one process start within the same clock tick (100 ns on Windows),
+/// so a counter tells them apart.
 fn suffix() -> String {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .subsec_nanos();
-    format!("{}-{nanos}", std::process::id())
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-{nanos}-{n}", std::process::id())
 }
 
 /// Runs `cmd` with piped output and fails the test when it has not ended, and closed its
@@ -746,4 +750,61 @@ fn a_swap_stopped_before_the_executable_keeps_the_web_app() {
             .count(),
         1
     );
+}
+
+/// A rollback that could not rename the web app back left only `alweice-web.old`: the next
+/// install renames it back instead of deleting the only copy.
+#[test]
+#[ignore]
+fn a_lone_old_web_app_is_put_back() {
+    if !real_os() {
+        return;
+    }
+    let e = Env::new();
+    let port = free_port();
+    e.publish_web(VERSION);
+    let downloaded = e.downloaded(VERSION, false);
+    e.install(&downloaded, &["--port", &port.to_string(), "--with-web"]);
+    let out = e.run(&e.exe(), &["stop"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let web = e.bin().join("alweice-web");
+    fs::rename(&web, e.bin().join("alweice-web.old")).unwrap();
+
+    e.install(&downloaded, &[]);
+    assert!(e.olds().is_empty(), "{:?}", e.olds());
+    assert!(web.join("index.html").is_file());
+}
+
+/// Linux: a PATH step that fails halfway (`.bashrc` cannot be written) leaves no PATH line and
+/// no `env` behind. No systemd, a fake home: nothing real is touched.
+#[cfg(unix)]
+#[test]
+fn a_path_step_that_fails_halfway_leaves_no_line() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = Env::new();
+    let bashrc = e.home().join(".bashrc");
+    fs::write(&bashrc, "# mine\n").unwrap();
+    fs::set_permissions(&bashrc, fs::Permissions::from_mode(0o444)).unwrap();
+    let downloaded = e.downloaded(VERSION, false);
+    let mut cmd = e.cmd(
+        &downloaded,
+        &["install", "--port", &free_port().to_string()],
+    );
+    cmd.env("HUB_TEST_NO_SYSTEMD", "1");
+    let out = run_timed(cmd);
+    fs::set_permissions(&bashrc, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).starts_with("Install failed at path: "),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!e.on_path());
+    assert!(
+        !fs::read_to_string(e.home().join(".profile"))
+            .unwrap_or_default()
+            .contains("added by Alweice Hub")
+    );
+    assert!(!e.data().join("env").exists());
+    assert!(!e.bin().exists());
 }

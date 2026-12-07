@@ -29,12 +29,16 @@ fn real_os() -> bool {
     std::env::var("HUB_TEST_REAL_OS").as_deref() == Ok("1")
 }
 
+/// Unique per test: tests in one process start within the same clock tick (100 ns on Windows),
+/// so a counter tells them apart.
 fn suffix() -> String {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .subsec_nanos();
-    format!("{}-{nanos}", std::process::id())
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-{nanos}-{n}", std::process::id())
 }
 
 fn repo_root() -> PathBuf {

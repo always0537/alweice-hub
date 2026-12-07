@@ -286,3 +286,13 @@ fn an_installed_core_of_another_version_is_refused() {
     assert!(server.requests().is_empty());
     assert!(!i.web().exists());
 }
+
+/// Nothing installed at all: `web uninstall` says so and makes no data folder.
+#[test]
+fn web_uninstall_without_a_data_folder_makes_none() {
+    let d = DataDir::new();
+    let out = d.run(&["web", "uninstall"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "Web app is not installed.\n");
+    assert!(!d.path().exists());
+}

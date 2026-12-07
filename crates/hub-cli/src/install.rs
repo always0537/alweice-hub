@@ -29,8 +29,6 @@ use crate::manage::{self, StartError, Started, StopResult};
 use crate::web::{self, remove_any, rename_retry};
 use crate::{config, paths, version};
 
-/// Windows 11 24H2.
-const MIN_WINDOWS_BUILD: u32 = 26100;
 /// How long the new core has to report this version.
 const VERIFY_WAIT: Duration = Duration::from_secs(30);
 const VERSION_FILE: &str = "VERSION";
@@ -137,10 +135,17 @@ fn restore_olds(data_dir: &Path) -> io::Result<()> {
     first_error.map_or(Ok(()), Err)
 }
 
-/// Deletes the set's `*.old` entries; one that cannot be deleted stays.
+/// Done with the set's `*.old` entries: deleted where the member is there, renamed back where it
+/// is missing (a rollback that could not finish), so no member's only copy is deleted. One that
+/// cannot be deleted or renamed stays.
 fn delete_olds(data_dir: &Path) {
     for member in olds(data_dir) {
-        let _ = remove_any(&old_of(&member));
+        let old = old_of(&member);
+        let _ = if fs::symlink_metadata(&member).is_ok() {
+            remove_any(&old)
+        } else {
+            rename_retry(&old, &member)
+        };
     }
 }
 
@@ -171,6 +176,8 @@ struct Install<'a, 'b> {
     /// core was running.
     swapped: Option<(Option<String>, bool)>,
     path_added: bool,
+    /// Whether PATH had `bin` before this run (`None` until the PATH step looked).
+    path_was_there: Option<bool>,
     /// The Run value or the enabled state before this run changed it (`Some` once changed).
     login_before: Option<Option<String>>,
     unit_written: bool,
@@ -276,6 +283,11 @@ impl<'a, 'b> Install<'a, 'b> {
             .ctx
             .os_names()
             .map_err(|e| failure("path", e.to_string()))?;
+        self.path_was_there = Some(self.ctx.platform.user_path_contains(
+            &self.bin(),
+            &self.ctx.data_dir,
+            &names,
+        ));
         self.path_added = self
             .ctx
             .platform
@@ -410,31 +422,34 @@ impl<'a, 'b> Install<'a, 'b> {
         Ok(port)
     }
 
-    /// Undoes what this run did, as far as it can; the failure to report.
+    /// Undoes what this run did, as far as it can; the failure to report. Login start and PATH
+    /// go back to how they were in every case; a fresh install then loses `bin/`, an update
+    /// gets its old set back.
     fn undo(&mut self, mut failed: Failure) -> Failure {
         let ctx = self.ctx;
         let p = ctx.platform;
+        // Only a core this run started; one that was running already is not this run's.
+        if self.fresh && self.started {
+            let _ = manage::stop_core(ctx);
+        }
+        if let Some(before) = self.login_before.take() {
+            let _ = match (ctx.mechanism(), before) {
+                (Mechanism::RunValue, Some(cmd)) => p.run_value_set(&ctx.names.run_value, &cmd),
+                (Mechanism::RunValue, None) => p.run_value_remove(&ctx.names.run_value),
+                _ => p.disable_user_unit(&ctx.names.service),
+            };
+        }
+        if self.unit_written {
+            let _ = p.disable_user_unit(&ctx.names.service);
+            let _ = p.remove_user_unit(&ctx.names.service);
+        }
+        // Also after a PATH step that failed halfway (one start file written, the next not).
+        if self.path_was_there == Some(false)
+            && let Ok(names) = ctx.os_names()
+        {
+            let _ = p.user_path_remove(&self.bin(), &ctx.data_dir, &names);
+        }
         if self.fresh {
-            // Only a core this run started; one that was running already is not this run's.
-            if self.started {
-                let _ = manage::stop_core(ctx);
-            }
-            if let Some(before) = self.login_before.take() {
-                let _ = match (ctx.mechanism(), before) {
-                    (Mechanism::RunValue, Some(cmd)) => p.run_value_set(&ctx.names.run_value, &cmd),
-                    (Mechanism::RunValue, None) => p.run_value_remove(&ctx.names.run_value),
-                    _ => p.disable_user_unit(&ctx.names.service),
-                };
-            }
-            if self.unit_written {
-                let _ = p.disable_user_unit(&ctx.names.service);
-                let _ = p.remove_user_unit(&ctx.names.service);
-            }
-            if self.path_added
-                && let Ok(names) = ctx.os_names()
-            {
-                let _ = p.user_path_remove(&self.bin(), &ctx.data_dir, &names);
-            }
             let _ = remove_any(&self.bin());
         } else if let Some((old_version, was_running)) = self.swapped.take() {
             let _ = manage::stop_core(ctx);
@@ -478,19 +493,8 @@ fn print_failure(ctx: &Ctx, f: &Failure) -> ExitCode {
 }
 
 pub fn run(ctx: &Ctx, port: Option<u16>, with_web: bool) -> ExitCode {
-    if let Some(build) = hub_platform::windows_build()
-        && build < MIN_WINDOWS_BUILD
-    {
-        return print_failure(
-            ctx,
-            &failure(
-                "platform",
-                format!(
-                    "Alweice Hub needs Windows 11 24H2 (build {MIN_WINDOWS_BUILD}) or later; this \
-                     machine is build {build}"
-                ),
-            ),
-        );
+    if let Some(message) = hub_platform::os_too_old_message() {
+        return print_failure(ctx, &failure("platform", message));
     }
     let _lock = match install_lock::acquire(&ctx.data_dir) {
         Ok(lock) => lock,
@@ -508,6 +512,7 @@ pub fn run(ctx: &Ctx, port: Option<u16>, with_web: bool) -> ExitCode {
         fresh: false,
         swapped: None,
         path_added: false,
+        path_was_there: None,
         login_before: None,
         unit_written: false,
         started: false,

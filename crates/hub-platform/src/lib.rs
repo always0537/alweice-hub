@@ -96,6 +96,21 @@ pub fn windows_build() -> Option<u32> {
     manage::windows_build()
 }
 
+/// Windows 11 24H2, the oldest Windows Alweice Hub runs on (the background core's
+/// no-console manifest needs it).
+pub const MIN_WINDOWS_BUILD: u32 = 26100;
+
+/// Why this machine's OS is too old for Alweice Hub; `None` when it is not (Linux always).
+pub fn os_too_old_message() -> Option<String> {
+    let build = windows_build()?;
+    (build < MIN_WINDOWS_BUILD).then(|| {
+        format!(
+            "Alweice Hub needs Windows 11 24H2 (build {MIN_WINDOWS_BUILD}) or later; this machine \
+             is build {build}"
+        )
+    })
+}
+
 pub trait Platform: Send + Sync {
     /// Windows `USERPROFILE`, Linux `HOME`; an error when it is missing or empty.
     fn home_dir(&self) -> io::Result<PathBuf>;
