@@ -31,8 +31,11 @@ cleanup() {
     userdel --remove "$user" 2>/dev/null
 }
 
+# A clean environment: the runner's own (XDG_CONFIG_HOME=/home/runner/.config, ...) would send
+# the unit file into the runner's home, which this user may not write.
 run() {
-    sudo -u "$user" env \
+    sudo -u "$user" env -i \
+        PATH=/usr/local/bin:/usr/bin:/bin \
         HOME="/home/$user" \
         XDG_RUNTIME_DIR="/run/user/$uid" \
         DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
@@ -71,7 +74,7 @@ cp "$exe" "$work/data/bin/alweice-hub"
 chown -R "$user:" "$work"
 
 echo "--- config set autostart on"
-out="$(run config set autostart on)" || fail "config set autostart on failed: $out"
+out="$(run config set autostart on 2>&1)" || fail "config set autostart on failed: $out"
 echo "$out"
 grep -qxF "Alweice Hub will start at login." <<<"$out" || fail "no success line"
 grep -qF "To keep it running, run: sudo loginctl enable-linger $user" <<<"$out" ||
@@ -79,7 +82,7 @@ grep -qF "To keep it running, run: sudo loginctl enable-linger $user" <<<"$out" 
 test ! -e "/var/lib/systemd/linger/$user" || fail "linger was turned on"
 
 echo "--- status"
-out="$(run status)" || fail "status failed: $out"
+out="$(run status 2>&1)" || fail "status failed: $out"
 echo "$out"
 grep -qxF "Starts at login: on" <<<"$out" || fail "login start is not on"
 grep -qxF "Linger is off: it starts when you log in and stops when you log out. Run: sudo loginctl enable-linger $user" <<<"$out" ||
