@@ -9,7 +9,7 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use hub_client::release::{
     self, PRODUCTION_RELEASE_BASE, ReleaseError, base_url_from, download_from, extract_web,
-    parse_sha256sums, sha256_file, verify,
+    parse_sha256sums, proxy_for, sha256_file, verify,
 };
 use hub_client::testing::fake_release::FakeRelease;
 use tar::{EntryType, Header};
@@ -393,14 +393,53 @@ fn extract_failing_while_writing_removes_what_it_wrote() {
         ],
     );
     let out = tempfile::tempdir().unwrap();
-    let missing = out.path().join("missing");
+    let missing = out.path().join("a").join("b").join("web");
     let err = extract_web(&archive, &missing).unwrap_err();
     assert!(matches!(err, ReleaseError::Io { .. }), "{err:?}");
-    assert!(!missing.exists());
+    assert!(
+        !out.path().join("a").exists(),
+        "the parents it created go too"
+    );
 
     let empty = out.path().join("empty");
     fs::create_dir(&empty).unwrap();
     extract_web(&archive, &empty).unwrap_err();
     assert!(empty.is_dir());
     assert_eq!(all_files(&empty), Vec::<String>::new());
+}
+
+#[test]
+fn proxy_is_https_proxy_except_loopback_and_no_proxy() {
+    let p = Some("http://proxy:3128");
+    assert_eq!(proxy_for("github.com", p, None).as_deref(), p);
+    assert_eq!(proxy_for("github.com", None, None), None);
+    assert_eq!(proxy_for("github.com", Some(" "), None), None);
+    for host in ["127.0.0.1", "localhost", "::1"] {
+        assert_eq!(proxy_for(host, p, None), None, "{host}");
+    }
+    assert_eq!(proxy_for("github.com", p, Some("*")), None);
+    assert_eq!(
+        proxy_for("github.com", p, Some("example.com, github.com")),
+        None
+    );
+    assert_eq!(
+        proxy_for(
+            "objects.githubusercontent.com",
+            p,
+            Some(".githubusercontent.com")
+        ),
+        None
+    );
+    assert_eq!(
+        proxy_for(
+            "objects.githubusercontent.com",
+            p,
+            Some("githubusercontent.com")
+        ),
+        None
+    );
+    assert_eq!(
+        proxy_for("notgithub.com", p, Some("github.com")).as_deref(),
+        p
+    );
 }

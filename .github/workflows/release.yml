@@ -263,6 +263,11 @@ jobs:
   pages:
     needs: publish
     if: needs.publish.outputs.latest == 'true'
+    # One deployment at a time across all tags, so the latest check below and the deployment
+    # cannot interleave with another tag's.
+    concurrency:
+      group: release-pages
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:

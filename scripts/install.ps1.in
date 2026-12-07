@@ -87,7 +87,7 @@ function Test-AlweiceHubChecksum {
 function Install-AlweiceHub {
     Test-AlweiceHubPlatform
     $tmp = Join-Path $env:TEMP ('alweice-hub-install-' + [Guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $tmp | Out-Null
+    New-Item -ItemType Directory -Path $tmp -ErrorAction Stop | Out-Null
     try {
         $sums = Join-Path $tmp 'SHA256SUMS'
         $exe = Join-Path $tmp $AlweiceHubAsset

@@ -136,20 +136,72 @@ fn ring_provider() -> rustls::crypto::CryptoProvider {
     rustls::crypto::ring::default_provider()
 }
 
-fn agent() -> ureq::Agent {
+/// The host of an `http(s)://[user@]host[:port]/...` URL, without the port or `[]`.
+fn url_host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split('/').next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    }
+}
+
+/// The proxy for a download from `host`: `https_proxy` (the `HTTPS_PROXY` / `https_proxy`
+/// value), except for loopback hosts and hosts `no_proxy` (`NO_PROXY` / `no_proxy`: `*`, or
+/// comma-separated names, each also matching its subdomains) lists. `ALL_PROXY` and
+/// `HTTP_PROXY` are not used: every real download is https.
+pub fn proxy_for(host: &str, https_proxy: Option<&str>, no_proxy: Option<&str>) -> Option<String> {
+    let proxy = https_proxy.map(str::trim).filter(|p| !p.is_empty())?;
+    let host = host.to_ascii_lowercase();
+    if host == "localhost" || host == "::1" || host.starts_with("127.") {
+        return None;
+    }
+    let listed = no_proxy
+        .unwrap_or("")
+        .split(',')
+        .map(|entry| entry.trim().to_ascii_lowercase())
+        .filter(|entry| !entry.is_empty())
+        .any(|entry| {
+            let name = entry.trim_start_matches("*.").trim_start_matches('.');
+            entry == "*" || host == name || host.ends_with(&format!(".{name}"))
+        });
+    (!listed).then(|| proxy.to_string())
+}
+
+fn env_value(upper: &str, lower: &str) -> Option<String> {
+    std::env::var(upper)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| std::env::var(lower).ok())
+}
+
+fn agent(url: &str) -> Result<ureq::Agent, ReleaseError> {
     let tls = TlsConfig::builder()
         .provider(TlsProvider::Rustls)
         .root_certs(RootCerts::WebPki)
         .unversioned_rustls_crypto_provider(Arc::new(ring_provider()))
         .build();
-    // The proxy comes from HTTPS_PROXY / https_proxy (ureq's default reads them).
-    ureq::Agent::config_builder()
+    let proxy = proxy_for(
+        url_host(url),
+        env_value("HTTPS_PROXY", "https_proxy").as_deref(),
+        env_value("NO_PROXY", "no_proxy").as_deref(),
+    )
+    .map(|p| {
+        ureq::Proxy::new(&p).map_err(|e| ReleaseError::Network {
+            url: url.to_string(),
+            message: format!("HTTPS_PROXY {p} is not usable: {e}"),
+        })
+    })
+    .transpose()?;
+    Ok(ureq::Agent::config_builder()
         .tls_config(tls)
         .https_only(HTTPS_ONLY)
+        .proxy(proxy)
         .timeout_connect(Some(CONNECT_TIMEOUT))
         .timeout_global(Some(TOTAL_TIMEOUT))
         .build()
-        .new_agent()
+        .new_agent())
 }
 
 /// `<to_file>.part`: where the download goes until it is complete.
@@ -169,7 +221,7 @@ pub fn download_from(
 ) -> Result<(), ReleaseError> {
     let base = checked_base(base)?;
     let url = format!("{base}/v{version}/{name}");
-    let mut response = agent().get(&url).call().map_err(|e| match e {
+    let mut response = agent(&url)?.get(&url).call().map_err(|e| match e {
         ureq::Error::StatusCode(status) => ReleaseError::Status {
             url: url.clone(),
             status,
@@ -347,7 +399,7 @@ fn checked_entries(tar_gz: &Path) -> Result<Vec<(Vec<String>, Kind)>, ReleaseErr
 /// `..` path instead of failing): only plain files and folders, only relative paths without `..`,
 /// drive letters or `\`. One bad entry fails the whole archive and nothing is written. When
 /// writing itself fails (disk full, a file where a folder should be), what was written is removed
-/// again, so `to` is back to missing or empty.
+/// again: the folders this call created go, and a `to` that was there empty is emptied again.
 pub fn extract_web(tar_gz: &Path, to: &Path) -> Result<(), ReleaseError> {
     let existed = to.exists();
     if existed {
@@ -360,12 +412,30 @@ pub fn extract_web(tar_gz: &Path, to: &Path) -> Result<(), ReleaseError> {
         }
     }
     let checked = checked_entries(tar_gz)?;
+    // The outermost folder this call creates, so a failure removes exactly what it made.
+    let created = to
+        .ancestors()
+        .take_while(|dir| !dir.as_os_str().is_empty() && !dir.exists())
+        .last()
+        .map(Path::to_path_buf);
     fs::create_dir_all(to).map_err(io_error(to))?;
     let result = write_entries(tar_gz, to, checked);
     if result.is_err() {
-        let _ = fs::remove_dir_all(to);
-        if existed {
-            let _ = fs::create_dir(to);
+        match &created {
+            Some(dir) => {
+                let _ = fs::remove_dir_all(dir);
+            }
+            // `to` was there and empty: empty it again, keeping the folder itself.
+            None => {
+                for entry in fs::read_dir(to).into_iter().flatten().flatten() {
+                    let path = entry.path();
+                    let _ = if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                        fs::remove_dir_all(&path)
+                    } else {
+                        fs::remove_file(&path)
+                    };
+                }
+            }
         }
     }
     result
