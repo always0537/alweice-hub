@@ -18,7 +18,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # Pinned: the linger tests depend on Ubuntu 24.04's polkit.
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -33,6 +34,23 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: cargo xtask ci
+      # Tests that change real OS settings (Run value, StartupApproved, a core started like
+      # Explorer starts it; systemd user service and linger), under test names only.
+      - name: Real OS tests (--ignored)
+        shell: bash
+        env:
+          HUB_TEST_REAL_OS: '1'
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+            export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          fi
+          cargo test --workspace --features hub-cli/test-hooks -- --ignored
+      - name: Linux user without linger
+        if: runner.os == 'Linux'
+        run: |
+          cargo build -p hub-cli --features test-hooks
+          sudo bash scripts/ci/linux-nolinger.sh target/debug/alweice-hub
 
   e2e:
     strategy:

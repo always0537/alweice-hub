@@ -29,10 +29,11 @@ fn serve_prints_the_address_and_writes_core_json() {
             ),
         ]
     );
-    assert_eq!(
-        core_json(&data),
-        serde_json::json!({"pid": core.pid(), "port": core.port})
-    );
+    let record = core_json(&data);
+    assert_eq!(record["pid"], core.pid());
+    assert_eq!(record["port"], core.port);
+    assert!(record["startedAt"].as_u64().is_some(), "{record}");
+    assert_eq!(record.as_object().unwrap().len(), 3, "{record}");
     assert_eq!(private_dir_problem(&data).unwrap(), None);
     let r = http(core.port, "GET", "/api/auth/state", &[], None);
     assert_eq!(r.status, 200);
@@ -81,14 +82,77 @@ fn a_used_port_is_reported() {
     let dir = tempfile::tempdir().unwrap();
     let taken = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = taken.local_addr().unwrap().port().to_string();
-    let out = hub(&dir.path().join("data"), &["serve", "--port", &port])
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
+    let data = dir.path().join("data");
+    let out = hub(&data, &["serve", "--port", &port]).output().unwrap();
+    // 3: starting again would fail the same way.
+    assert_eq!(out.status.code(), Some(3));
     assert_eq!(
         String::from_utf8_lossy(&out.stderr).trim(),
         format!("Port {port} is in use.")
     );
+    let log = fs::read_to_string(data.join("logs").join("core.log")).unwrap();
+    assert!(
+        log.trim_end()
+            .ends_with(&format!("Z ERROR Start failed: Port {port} is in use.")),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_broken_config_json_stops_serve_with_3_and_a_log_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("config.json"), "{not json").unwrap();
+    // Even with a port given.
+    let out = hub(&data, &["serve", "--port", "0"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.trim().starts_with("config.json is not valid: "),
+        "{stderr}"
+    );
+    let log = fs::read_to_string(data.join("logs").join("core.log")).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 1, "{log}");
+    assert!(
+        lines[0].contains("Z ERROR Start failed: config.json is not valid: "),
+        "{log}"
+    );
+    assert!(!data.join("core.json").exists());
+    assert_eq!(
+        fs::read_to_string(data.join("config.json")).unwrap(),
+        "{not json"
+    );
+}
+
+#[test]
+fn serve_takes_the_port_from_config_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("config.json"), format!(r#"{{"port": {port}}}"#)).unwrap();
+    // No --port and no HUB_PORT: the setting's port, which is taken here.
+    let out = hub(&data, &["serve"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim(),
+        format!("Port {port} is in use.")
+    );
+}
+
+#[test]
+fn data_dir_option_wins_over_hub_data_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let env_dir = dir.path().join("env");
+    let opt_dir = dir.path().join("opt");
+    let mut cmd = hub(&env_dir, &["serve", "--port", "0", "--data-dir"]);
+    cmd.arg(&opt_dir).arg("--web-dir").arg(dir.path());
+    let core = Core::start(cmd);
+    assert_eq!(core_json(&opt_dir)["port"], core.port);
+    assert!(!env_dir.exists());
 }
 
 #[test]

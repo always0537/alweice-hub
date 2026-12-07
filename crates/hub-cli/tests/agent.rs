@@ -138,7 +138,7 @@ fn without_a_core_every_agent_command_says_so() {
         assert!(!o.status.success(), "{args:?}");
         assert_eq!(
             stderr(&o).trim(),
-            "core is not running; start it with alweice-hub serve",
+            "core is not running; start it with alweice-hub start",
             "{args:?}"
         );
         assert_eq!(stdout(&o), "");
@@ -163,7 +163,7 @@ fn a_stopped_core_s_leftover_core_json_is_not_running() {
     assert!(!o.status.success());
     assert_eq!(
         stderr(&o).trim(),
-        "core is not running; start it with alweice-hub serve"
+        "core is not running; start it with alweice-hub start"
     );
 }
 

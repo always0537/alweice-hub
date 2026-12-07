@@ -184,6 +184,7 @@ impl TestCore {
             clock: self.clock.clone(),
             home: (!self.no_home).then(|| self.home()),
             search_path: Some(self.bin().into_os_string()),
+            hooks: Default::default(),
         };
         let server = self.rt.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

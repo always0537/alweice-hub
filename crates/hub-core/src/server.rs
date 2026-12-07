@@ -2,6 +2,7 @@
 //! limit → sign-in → routes), the routes, and the response headers every answer carries.
 
 use std::ffi::OsString;
+use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -9,14 +10,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
-use axum::middleware::{from_fn_with_state, map_response};
+use axum::middleware::{Next, from_fn_with_state, map_response};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use rusqlite::Connection;
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -26,6 +27,7 @@ use crate::auth::{self, LoginLimiter};
 use crate::clock::Clock;
 use crate::error::ApiError;
 use crate::guard;
+use crate::hub;
 use crate::log::Log;
 use crate::web::WebFiles;
 
@@ -50,6 +52,26 @@ pub struct ServerConfig {
     /// Replaces PATH when looking for agent CLIs (`HUB_TEST_PATH` with the `test-hooks`
     /// feature); `None` uses the real PATH.
     pub search_path: Option<OsString>,
+    pub hooks: TestHooks,
+}
+
+/// Switches for tests, set by `serve` from `HUB_TEST_*` variables. Without the `test-hooks`
+/// feature this is empty and changes nothing.
+#[derive(Debug, Clone, Default)]
+pub struct TestHooks {
+    /// `HUB_TEST_HANG`: every `/api/*` request is accepted and never answered, like a core that
+    /// is stuck.
+    #[cfg(feature = "test-hooks")]
+    pub hang: bool,
+}
+
+impl TestHooks {
+    fn hang(&self) -> bool {
+        #[cfg(feature = "test-hooks")]
+        return self.hang;
+        #[cfg(not(feature = "test-hooks"))]
+        false
+    }
 }
 
 /// The database connection, used from blocking tasks.
@@ -79,6 +101,8 @@ pub struct AppState {
     pub(crate) web: WebFiles,
     pub(crate) log: Log,
     pub(crate) login_limiter: tokio::sync::Mutex<LoginLimiter>,
+    /// Set to true by `POST /api/hub/stop`; the core then stops as on Ctrl+C.
+    pub(crate) stop_requested: watch::Sender<bool>,
 }
 
 impl AppState {
@@ -118,12 +142,22 @@ async fn json_413(resp: Response) -> Response {
     resp
 }
 
+/// `HUB_TEST_HANG`: API requests never get an answer.
+async fn hang_hook(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {
+    if state.config.hooks.hang() && guard::is_api_path(req.uri().path()) {
+        std::future::pending::<()>().await;
+    }
+    next.run(req).await
+}
+
 pub(crate) fn router(state: Arc<AppState>) -> Router {
     // The last layer added runs first.
     Router::new()
         .route(auth::STATE_PATH, get(auth::state))
         .route(auth::LOGIN_PATH, post(auth::login))
         .route(auth::LOGOUT_PATH, post(auth::logout))
+        .route(hub::HUB_PATH, get(hub::info))
+        .route(hub::STOP_PATH, post(hub::stop))
         .merge(agents::routes())
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
@@ -135,6 +169,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(CSP),
         ))
+        .layer(from_fn_with_state(state.clone(), hang_hook))
         .with_state(state)
 }
 
@@ -142,6 +177,7 @@ pub struct RunningServer {
     addr: SocketAddr,
     web_found: bool,
     stop: Option<oneshot::Sender<()>>,
+    stop_requested: watch::Receiver<bool>,
     task: JoinHandle<io::Result<()>>,
 }
 
@@ -150,8 +186,18 @@ impl RunningServer {
         self.addr
     }
 
+    /// Whether the web folder had an `index.html` when serving started (requests check again
+    /// each time).
     pub fn web_found(&self) -> bool {
         self.web_found
+    }
+
+    /// Completes once `POST /api/hub/stop` has been answered (or the server is gone).
+    pub fn stop_requested(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut rx = self.stop_requested.clone();
+        async move {
+            let _ = rx.wait_for(|requested| *requested).await;
+        }
     }
 
     /// Stops accepting, lets open requests finish (up to a few seconds) and returns.
@@ -179,6 +225,7 @@ pub async fn serve(
     let addr = listener.local_addr()?;
     let web = WebFiles::new(&config.web_dir);
     let web_found = web.found();
+    let (stop_tx, stop_requested) = watch::channel(false);
     let state = Arc::new(AppState {
         port: addr.port(),
         log: Log::new(&config.data_dir),
@@ -186,6 +233,7 @@ pub async fn serve(
         web,
         config,
         login_limiter: tokio::sync::Mutex::default(),
+        stop_requested: stop_tx,
     });
     let app = router(state);
     let (stop, stopped) = oneshot::channel::<()>();
@@ -200,6 +248,7 @@ pub async fn serve(
         addr,
         web_found,
         stop: Some(stop),
+        stop_requested,
         task,
     })
 }

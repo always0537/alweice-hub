@@ -1,8 +1,15 @@
 //! The web app's files, from the `alweice-web/` folder. A path that names no file gets
 //! `index.html`, so the app's own routes survive a reload. Paths are normalized first and must
 //! stay inside the folder.
+//!
+//! Whether the web app is there is checked on every request (one `stat` of `index.html`), so
+//! files put in or removed while the core runs count from the next request. The folder's
+//! canonical path is worked out the first time `index.html` is seen and kept from then on;
+//! before that nothing is kept (a folder that did not exist at start-up has no canonical path
+//! yet, and comparing against the plain one would fail on Windows' `\\?\` prefix).
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -11,10 +18,13 @@ use crate::error::ApiError;
 
 pub const INDEX: &str = "index.html";
 
+/// The body of every non-API answer while the web app is missing.
+pub const NOT_INSTALLED: &str = "Web app is not installed. Run alweice-hub web install.";
+
 pub struct WebFiles {
-    /// Canonical when the folder exists.
-    root: PathBuf,
-    found: bool,
+    dir: PathBuf,
+    /// The canonical folder, once `index.html` has been seen in it.
+    root: OnceLock<PathBuf>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -64,22 +74,47 @@ fn content_type(path: &Path) -> &'static str {
     }
 }
 
+/// 404 in plain text, so a browser shows the sentence as is.
+fn not_installed() -> Response {
+    let mut resp = (StatusCode::NOT_FOUND, NOT_INSTALLED).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    resp
+}
+
 impl WebFiles {
     pub fn new(dir: &Path) -> WebFiles {
-        let root = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-        let found = root.join(INDEX).is_file();
-        WebFiles { root, found }
+        WebFiles {
+            dir: dir.to_path_buf(),
+            root: OnceLock::new(),
+        }
     }
 
-    /// The folder has an `index.html`; without it every non-API path is 404.
+    /// The folder has an `index.html` right now; without it every non-API path is 404.
     pub fn found(&self) -> bool {
-        self.found
+        self.dir.join(INDEX).is_file()
+    }
+
+    /// The folder to serve from: canonical, worked out once `index.html` exists. `None` while
+    /// there is no `index.html`.
+    fn root(&self) -> Option<PathBuf> {
+        if !self.found() {
+            return None;
+        }
+        if let Some(root) = self.root.get() {
+            return Some(root.clone());
+        }
+        // Not kept when it fails, so the next request tries again.
+        let canonical = self.dir.canonicalize().ok()?;
+        Some(self.root.get_or_init(|| canonical).clone())
     }
 
     /// `None` → 404.
-    fn resolve(&self, uri_path: &str) -> Option<Target> {
+    fn resolve(root: &Path, uri_path: &str) -> Option<Target> {
         let decoded = percent_decode(uri_path)?;
-        let mut path = self.root.clone();
+        let mut path = root.to_path_buf();
         let mut depth = 0;
         for segment in decoded.split('/') {
             match segment {
@@ -100,19 +135,19 @@ impl WebFiles {
         }
         // Symbolic links must not lead out of the folder either.
         let real = path.canonicalize().ok()?;
-        real.starts_with(&self.root).then_some(Target::File(real))
+        real.starts_with(root).then_some(Target::File(real))
     }
 
     pub async fn respond(&self, method: &Method, uri_path: &str) -> Response {
         if method != Method::GET && method != Method::HEAD {
             return ApiError::method_not_allowed().into_response();
         }
-        if !self.found {
-            return ApiError::not_found().into_response();
-        }
-        let path = match self.resolve(uri_path) {
+        let Some(root) = self.root() else {
+            return not_installed();
+        };
+        let path = match Self::resolve(&root, uri_path) {
             None => return ApiError::not_found().into_response(),
-            Some(Target::Index) => self.root.join(INDEX),
+            Some(Target::Index) => root.join(INDEX),
             Some(Target::File(p)) => p,
         };
         match tokio::fs::read(&path).await {
@@ -160,17 +195,25 @@ mod tests {
     fn files_and_fallback() {
         let (_dir, web) = site();
         assert!(web.found());
-        let a = web.root.join("assets").join("a.js");
-        assert_eq!(web.resolve("/assets/a.js"), Some(Target::File(a.clone())));
-        assert_eq!(web.resolve("/./assets//a.js"), Some(Target::File(a)));
-        assert_eq!(web.resolve("/"), Some(Target::Index));
-        assert_eq!(web.resolve("/agents"), Some(Target::Index));
-        assert_eq!(web.resolve("/assets"), Some(Target::Index));
+        let root = web.root().unwrap();
+        let a = root.join("assets").join("a.js");
+        assert_eq!(
+            WebFiles::resolve(&root, "/assets/a.js"),
+            Some(Target::File(a.clone()))
+        );
+        assert_eq!(
+            WebFiles::resolve(&root, "/./assets//a.js"),
+            Some(Target::File(a))
+        );
+        assert_eq!(WebFiles::resolve(&root, "/"), Some(Target::Index));
+        assert_eq!(WebFiles::resolve(&root, "/agents"), Some(Target::Index));
+        assert_eq!(WebFiles::resolve(&root, "/assets"), Some(Target::Index));
     }
 
     #[test]
     fn leaving_the_folder_is_404() {
         let (_dir, web) = site();
+        let root = web.root().unwrap();
         for p in [
             "/../Cargo.toml",
             "/assets/../../x",
@@ -181,7 +224,7 @@ mod tests {
             "/a%00b",
             "/%ff",
         ] {
-            assert_eq!(web.resolve(p), None, "{p}");
+            assert_eq!(WebFiles::resolve(&root, p), None, "{p}");
         }
     }
 
@@ -190,6 +233,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(!WebFiles::new(dir.path()).found());
         assert!(!WebFiles::new(&dir.path().join("missing")).found());
+    }
+
+    #[test]
+    fn a_folder_made_later_is_canonicalized_when_index_appears() {
+        let dir = tempfile::tempdir().unwrap();
+        let later = dir.path().join("later");
+        let web = WebFiles::new(&later);
+        assert_eq!(web.root(), None);
+        assert!(web.root.get().is_none(), "nothing kept before index.html");
+        fs::create_dir(&later).unwrap();
+        assert_eq!(web.root(), None);
+        fs::write(later.join(INDEX), "x").unwrap();
+        let root = web.root().unwrap();
+        assert_eq!(root, later.canonicalize().unwrap());
+        fs::remove_file(later.join(INDEX)).unwrap();
+        assert!(!web.found());
+        assert_eq!(web.root(), None);
     }
 
     #[test]

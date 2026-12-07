@@ -3,8 +3,10 @@
 pub mod agents;
 pub mod auth;
 pub mod clock;
+pub mod config;
 pub mod error;
 pub mod guard;
+pub mod hub;
 pub mod log;
 pub mod server;
 pub mod startup;
