@@ -15,3 +15,10 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.156"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
+
+# Argon2 is unusably slow unoptimized; the tests sign in many times.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

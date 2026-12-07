@@ -1,5 +1,5 @@
 //! The HTTP server: the request checks in order (Host → method → Origin → Content-Type → body
-//! limit → routes), the routes, and the response headers every answer carries.
+//! limit → sign-in → routes), the routes, and the response headers every answer carries.
 
 use std::ffi::OsString;
 use std::io;
@@ -13,16 +13,15 @@ use axum::extract::State;
 use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{from_fn_with_state, map_response};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use rusqlite::Connection;
-use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use crate::API_VERSION;
+use crate::auth::{self, LoginLimiter};
 use crate::clock::Clock;
 use crate::error::ApiError;
 use crate::guard;
@@ -74,6 +73,7 @@ pub struct AppState {
     pub(crate) db: Db,
     pub(crate) web: WebFiles,
     pub(crate) log: Log,
+    pub(crate) login_limiter: tokio::sync::Mutex<LoginLimiter>,
 }
 
 impl AppState {
@@ -86,25 +86,6 @@ impl AppState {
 
     pub fn config(&self) -> &ServerConfig {
         &self.config
-    }
-}
-
-async fn auth_state(State(state): State<Arc<AppState>>) -> Response {
-    let password_set = state
-        .db
-        .call(|c| c.query_row("SELECT EXISTS (SELECT 1 FROM auth)", [], |r| r.get(0)))
-        .await;
-    match password_set {
-        Ok(password_set) => {
-            let password_set: bool = password_set;
-            axum::Json(json!({
-                "api": API_VERSION,
-                "passwordSet": password_set,
-                "signedIn": false,
-            }))
-            .into_response()
-        }
-        Err(e) => state.internal("auth/state", e).into_response(),
     }
 }
 
@@ -135,9 +116,12 @@ async fn json_413(resp: Response) -> Response {
 pub(crate) fn router(state: Arc<AppState>) -> Router {
     // The last layer added runs first.
     Router::new()
-        .route("/api/auth/state", get(auth_state))
+        .route(auth::STATE_PATH, get(auth::state))
+        .route(auth::LOGIN_PATH, post(auth::login))
+        .route(auth::LOGOUT_PATH, post(auth::logout))
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
+        .layer(from_fn_with_state(state.clone(), auth::gate))
         .layer(RequestBodyLimitLayer::new(BODY_LIMIT))
         .layer(from_fn_with_state(state.clone(), guard::middleware))
         .layer(map_response(json_413))
@@ -195,6 +179,7 @@ pub async fn serve(
         db: Db(Arc::new(Mutex::new(conn))),
         web,
         config,
+        login_limiter: tokio::sync::Mutex::default(),
     });
     let app = router(state);
     let (stop, stopped) = oneshot::channel::<()>();

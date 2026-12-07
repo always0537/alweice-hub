@@ -17,6 +17,7 @@ test-hooks = []
 clap.workspace = true
 hub-core.workspace = true
 hub-platform.workspace = true
+rpassword = "7.5.5"
 tokio.workspace = true
 
 [dev-dependencies]

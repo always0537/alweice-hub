@@ -124,6 +124,16 @@ impl Core {
         panic!("core did not exit");
     }
 
+    /// What the core printed after the first lines, once it has exited.
+    pub fn rest_of_stdout(&mut self) -> String {
+        let mut out = String::new();
+        while let Ok(line) = self.lines.recv_timeout(Duration::from_secs(5)) {
+            out.push_str(&line);
+            out.push('\n');
+        }
+        out
+    }
+
     pub fn stderr(&mut self) -> String {
         let mut err = String::new();
         if let Some(mut e) = self.child.stderr.take() {

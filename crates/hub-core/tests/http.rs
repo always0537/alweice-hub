@@ -113,8 +113,9 @@ fn json_with_charset_passes_the_checks() {
         ],
         Some("{}"),
     );
-    assert_eq!(r.status, 404);
-    assert_eq!(r.code(), "NOT_FOUND");
+    // Past every check; the sign-in gate answers.
+    assert_eq!(r.status, 403);
+    assert_eq!(r.code(), "NO_PASSWORD");
 }
 
 #[test]
@@ -175,7 +176,9 @@ fn every_response_has_the_csp() {
 #[test]
 fn unknown_api_path_is_404_json() {
     let c = core();
-    let r = c.get("/api/nope");
+    c.set_password("a test password");
+    let bearer = c.bearer();
+    let r = c.req("GET", "/api/nope", &[("Authorization", &bearer)], None);
     assert_eq!(r.status, 404);
     assert_eq!(r.code(), "NOT_FOUND");
     assert_eq!(r.json()["error"]["message"], "Not found.");

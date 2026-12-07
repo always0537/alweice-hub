@@ -1,5 +1,6 @@
 //! The `alweice-hub` executable.
 
+mod password;
 mod paths;
 mod serve;
 
@@ -30,11 +31,25 @@ enum Command {
         #[arg(long, env = "HUB_WEB_DIR")]
         web_dir: Option<PathBuf>,
     },
+    /// The web app password
+    Password {
+        #[command(subcommand)]
+        command: PasswordCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum PasswordCommand {
+    /// Set or change the web app password; signs out every browser
+    Set,
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Command::Serve { port, web_dir } => serve::run(port, web_dir),
+        Command::Password {
+            command: PasswordCommand::Set,
+        } => password::set(),
     }
 }

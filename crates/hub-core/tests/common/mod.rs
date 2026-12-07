@@ -209,6 +209,14 @@ impl TestCore {
         req(self.port, method, path, headers, body)
     }
 
+    pub fn set_password(&self, password: &str) {
+        hub_core::auth::set_password(&mut self.db(), password).unwrap();
+    }
+
+    pub fn bearer(&self) -> String {
+        format!("Bearer {}", self.token)
+    }
+
     pub fn get(&self, path: &str) -> Resp {
         self.req("GET", path, &[], None)
     }
