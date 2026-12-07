@@ -224,7 +224,7 @@ describe('the core cannot be reached', () => {
     answer('GET /api/auth/state', 'network-error', state(true, false))
     await open('/agents')
     expect(wrapper.text()).toContain(
-      "Can't reach Alweice Hub. Is alweice-hub serve still running?",
+      "Can't reach Alweice Hub. Is it running? Start it with alweice-hub start.",
     )
     const retry = wrapper.find('button')
     expect(retry.text()).toBe('Retry')
@@ -385,7 +385,7 @@ describe('agent page', () => {
     )
     await openAgents()
     const failed = wrapper.find('[data-test=list-failed]')
-    expect(failed.text()).toContain("Can't reach Alweice Hub. Is alweice-hub serve still running?")
+    expect(failed.text()).toContain("Can't reach Alweice Hub. Is it running? Start it with alweice-hub start.")
     await failed.find('button').trigger('click')
     await settle()
     expect(wrapper.findAll('[data-test=agent]')).toHaveLength(1)
@@ -395,7 +395,7 @@ describe('agent page', () => {
     answer('GET /api/agents', 'network-error')
     await openAgents()
     expect(wrapper.find('[data-test=unreachable]').text()).toContain(
-      "Can't reach Alweice Hub. Is alweice-hub serve still running?",
+      "Can't reach Alweice Hub. Is it running? Start it with alweice-hub start.",
     )
     expect(wrapper.find('[data-test=unreachable] button').text()).toBe('Retry')
   })

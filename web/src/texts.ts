@@ -8,7 +8,7 @@ export const texts = {
   signIn: 'Sign in',
   signOut: 'Sign out',
   signedOut: 'Signed out. Please sign in again.',
-  unreachable: "Can't reach Alweice Hub. Is alweice-hub serve still running?",
+  unreachable: "Can't reach Alweice Hub. Is it running? Start it with alweice-hub start.",
   retry: 'Retry',
   mismatch:
     "This web app doesn't match the running core. Rebuild or reinstall so they are the same version.",
