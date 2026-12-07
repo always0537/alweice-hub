@@ -1,14 +1,26 @@
 //! `install_lock`: one holder per folder; free again when the holder drops it or is killed.
+//!
+//! The tests run one at a time: on Linux a process spawned by one test holds copies of every open
+//! file until it starts its program, and a copy of another test's lock file keeps that lock
+//! taken for that moment.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard};
 
 use hub_client::install_lock::{self, BUSY, LOCK_FILE, LockError};
 
 const HELPER_ENV: &str = "HUB_TEST_HELPER";
 
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[test]
 fn second_acquire_is_busy_until_the_first_is_dropped() {
+    let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let first = install_lock::acquire(dir.path()).unwrap();
     let second = install_lock::acquire(dir.path()).unwrap_err();
@@ -24,6 +36,7 @@ fn second_acquire_is_busy_until_the_first_is_dropped() {
 
 #[test]
 fn creates_a_missing_folder() {
+    let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let nested = dir.path().join("a").join("b");
     let _guard = install_lock::acquire(&nested).unwrap();
@@ -32,6 +45,7 @@ fn creates_a_missing_folder() {
 
 #[test]
 fn other_folders_do_not_share_the_lock() {
+    let _serial = serial();
     let a = tempfile::tempdir().unwrap();
     let b = tempfile::tempdir().unwrap();
     let _a = install_lock::acquire(a.path()).unwrap();
@@ -57,6 +71,7 @@ fn helper_hold_lock() {
 
 #[test]
 fn lock_is_free_after_the_holder_is_killed() {
+    let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["helper_hold_lock", "--exact", "--nocapture"])
