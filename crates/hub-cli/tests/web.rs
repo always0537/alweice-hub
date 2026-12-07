@@ -266,3 +266,23 @@ fn the_test_version_file_sets_the_version() {
     assert_eq!(status["version"], "0.0.7");
     assert_eq!(status["runningVersion"], "0.0.7");
 }
+
+/// The installed version (`bin/VERSION`) is another than this CLI's: refused, nothing
+/// downloaded, also with the core stopped.
+#[test]
+fn an_installed_core_of_another_version_is_refused() {
+    let i = Installed::new(None);
+    let server = release(VERSION);
+    fs::write(i.d.path().join("bin").join("VERSION"), "0.0.1\n").unwrap();
+    let out = i.run(&server, &["web", "install"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        text(&out.stderr).trim(),
+        format!(
+            "This CLI is {VERSION} but the installed Alweice Hub is 0.0.1; use the installed \
+             alweice-hub, or run the install command again first."
+        )
+    );
+    assert!(server.requests().is_empty());
+    assert!(!i.web().exists());
+}

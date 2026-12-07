@@ -70,26 +70,27 @@ fn old_of(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// What one install consists of in `bin/`, the executable first: renamed to `*.old` as a set,
-/// and put back as one.
+/// What one install consists of in `bin/`, in the order a swap renames them to `*.old`: the
+/// web app, `VERSION`, the test sidecars, and the executable last. So `<executable>.old`
+/// existing means every member that was there has been renamed (and anything without a `.old`
+/// is the new version's).
 fn set_members(data_dir: &Path) -> Vec<PathBuf> {
     let exe = paths::installed_exe(data_dir);
-    let mut set = vec![exe.clone()];
+    let mut set = vec![
+        paths::installed_web_dir(data_dir),
+        paths::bin_dir(data_dir).join(VERSION_FILE),
+    ];
     set.extend(version::sidecar_names(&exe));
-    set.push(paths::bin_dir(data_dir).join(VERSION_FILE));
-    set.push(paths::installed_web_dir(data_dir));
+    set.push(exe);
     set
 }
 
-/// The `*.old` entries in `bin/`.
-fn olds(bin: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(bin) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.to_string_lossy().ends_with(OLD))
+/// The members of the set that have a `*.old` (other `*.old` names in `bin/` are not this
+/// set's).
+fn olds(data_dir: &Path) -> Vec<PathBuf> {
+    set_members(data_dir)
+        .into_iter()
+        .filter(|m| fs::symlink_metadata(old_of(m)).is_ok())
         .collect()
 }
 
@@ -110,33 +111,36 @@ fn exe_version(exe: &Path) -> Option<String> {
     (out.status.success() && !v.is_empty()).then_some(v)
 }
 
-/// Puts every `*.old` of the set back, after removing what the unfinished swap put in its
-/// place (when the executable itself has a `.old`, the whole set is the new one's).
+/// Puts the old set back. Once the executable had been renamed (the whole set was), members
+/// without a `.old` are the new version's and go; before that, nothing new was put in, and only
+/// the renamed members are renamed back. The executable first; every member is tried, and the
+/// first error is returned.
 fn restore_olds(data_dir: &Path) -> io::Result<()> {
-    let bin = paths::bin_dir(data_dir);
-    let swapping = old_of(&paths::installed_exe(data_dir)).exists();
-    if swapping {
-        for member in set_members(data_dir) {
-            remove_any(&member)?;
+    let exe = paths::installed_exe(data_dir);
+    let renamed_all = fs::symlink_metadata(old_of(&exe)).is_ok();
+    let mut members = set_members(data_dir);
+    members.reverse();
+    let mut first_error = None;
+    for member in members {
+        let old = old_of(&member);
+        let result = if fs::symlink_metadata(&old).is_ok() {
+            remove_any(&member).and_then(|()| rename_retry(&old, &member))
+        } else if renamed_all {
+            remove_any(&member)
+        } else {
+            Ok(())
+        };
+        if let Err(e) = result {
+            first_error.get_or_insert(e);
         }
     }
-    for old in olds(&bin) {
-        let target = PathBuf::from(
-            old.to_string_lossy()
-                .strip_suffix(OLD)
-                .unwrap_or_default()
-                .to_string(),
-        );
-        remove_any(&target)?;
-        rename_retry(&old, &target)?;
-    }
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
-/// Deletes the `*.old` entries; one that cannot be deleted stays.
-fn delete_olds(bin: &Path) {
-    for old in olds(bin) {
-        let _ = remove_any(&old);
+/// Deletes the set's `*.old` entries; one that cannot be deleted stays.
+fn delete_olds(data_dir: &Path) {
+    for member in olds(data_dir) {
+        let _ = remove_any(&old_of(&member));
     }
 }
 
@@ -182,8 +186,7 @@ impl<'a, 'b> Install<'a, 'b> {
     /// Step 3: a swap a previous run did not finish is put back first, or, when it did
     /// finish (`bin/VERSION` is what the executable says), its leftovers are deleted.
     fn recover(&self) -> Result<(), Failure> {
-        let bin = self.bin();
-        if olds(&bin).is_empty() {
+        if olds(&self.ctx.data_dir).is_empty() {
             return Ok(());
         }
         let data_dir = &self.ctx.data_dir;
@@ -193,7 +196,7 @@ impl<'a, 'b> Install<'a, 'b> {
             None => false,
         };
         if finished {
-            delete_olds(&bin);
+            delete_olds(data_dir);
             return Ok(());
         }
         stop(self.ctx, "recover")?;
@@ -239,8 +242,9 @@ impl<'a, 'b> Install<'a, 'b> {
         let old_version = installed_version(&data_dir);
         if same_file || (exe.is_file() && old_version.as_deref() == Some(self.version.as_str())) {
             if old_version.as_deref() != Some(self.version.as_str()) {
-                fs::write(self.bin().join(VERSION_FILE), format!("{}\n", self.version))
-                    .map_err(io_failure("copy", &exe))?;
+                let file = self.bin().join(VERSION_FILE);
+                fs::write(&file, format!("{}\n", self.version))
+                    .map_err(io_failure("copy", &file))?;
             }
             return Ok(());
         }
@@ -402,7 +406,7 @@ impl<'a, 'b> Install<'a, 'b> {
         self.autostart(&config)?;
         let port = self.start()?;
         self.web()?;
-        delete_olds(&self.bin());
+        delete_olds(&self.ctx.data_dir);
         Ok(port)
     }
 
@@ -411,7 +415,10 @@ impl<'a, 'b> Install<'a, 'b> {
         let ctx = self.ctx;
         let p = ctx.platform;
         if self.fresh {
-            let _ = manage::stop_core(ctx);
+            // Only a core this run started; one that was running already is not this run's.
+            if self.started {
+                let _ = manage::stop_core(ctx);
+            }
             if let Some(before) = self.login_before.take() {
                 let _ = match (ctx.mechanism(), before) {
                     (Mechanism::RunValue, Some(cmd)) => p.run_value_set(&ctx.names.run_value, &cmd),

@@ -120,6 +120,15 @@ pub fn install_locked(ctx: &Ctx) -> Result<Installed, String> {
                 .to_string(),
         );
     }
+    // A stopped core of another version would serve this web app at its next start.
+    if let Some(installed) = crate::install::installed_version(&ctx.data_dir)
+        && installed != version
+    {
+        return Err(format!(
+            "This CLI is {version} but the installed Alweice Hub is {installed}; use the installed \
+             alweice-hub, or run the install command again first."
+        ));
+    }
     if paths::installed_web(&ctx.data_dir).1.as_deref() == Some(version.as_str()) {
         return Ok(Installed::Already);
     }

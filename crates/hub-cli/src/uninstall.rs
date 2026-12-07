@@ -34,6 +34,11 @@ struct Failure(&'static str, String);
 fn remove_login_start(ctx: &Ctx) -> Result<(), String> {
     autostart::unregister(ctx)?;
     let p = ctx.platform;
+    // What Task Manager keeps for the Run value goes with it.
+    if p.has_run_values() {
+        p.run_value_enable_in_task_manager(&ctx.names.run_value)
+            .map_err(|e| format!("Could not remove login start: {e}"))?;
+    }
     if p.user_unit_exists(&ctx.names.service) {
         p.remove_user_unit(&ctx.names.service)
             .map_err(|e| format!("Could not remove the user service: {e}"))?;

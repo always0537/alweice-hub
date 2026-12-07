@@ -712,3 +712,38 @@ fn uninstall_without_a_data_folder_makes_none() {
     );
     assert!(!e.data().exists());
 }
+
+/// A swap that stopped before renaming the executable put nothing new in: only what was
+/// renamed comes back, and the web app (never renamed) is kept.
+#[test]
+#[ignore]
+fn a_swap_stopped_before_the_executable_keeps_the_web_app() {
+    if !real_os() {
+        return;
+    }
+    let e = Env::new();
+    let port = free_port();
+    e.publish_web("0.0.1");
+    let first = e.downloaded("0.0.1", false);
+    e.install(&first, &["--port", &port.to_string(), "--with-web"]);
+    let out = e.run(&e.exe(), &["stop"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    // Only VERSION was renamed when the run died.
+    let version = e.bin().join("VERSION");
+    fs::rename(&version, e.bin().join("VERSION.old")).unwrap();
+
+    e.install(&first, &[]);
+    assert!(e.olds().is_empty(), "{:?}", e.olds());
+    assert_eq!(e.installed_version(), "0.0.1");
+    assert!(e.bin().join("alweice-web").join("index.html").is_file());
+    assert_eq!(e.status()["runningVersion"], "0.0.1");
+    // Nothing was downloaded again.
+    assert_eq!(
+        e.server
+            .requests()
+            .iter()
+            .filter(|r| r.ends_with(ARCHIVE))
+            .count(),
+        1
+    );
+}
