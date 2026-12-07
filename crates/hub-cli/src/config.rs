@@ -125,6 +125,7 @@ pub fn set(ctx: &Ctx, name: &str, raw: &str) -> Result<Vec<String>, String> {
     let key = key(name)?;
     let wanted = parse_value(key, raw)?;
     let mut config = load(&ctx.data_dir)?;
+    let login_was_on = key == Key::Autostart && autostart::state(ctx).is_on();
     let mut lines = Vec::new();
     match key {
         Key::Port => {
@@ -144,15 +145,28 @@ pub fn set(ctx: &Ctx, name: &str, raw: &str) -> Result<Vec<String>, String> {
             lines.push("Alweice Hub will not start at login.".to_string());
         }
     }
-    ctx.platform
+    let saved = ctx
+        .platform
         .create_private_dir(&ctx.data_dir)
         .map_err(|e| {
             format!(
                 "Cannot create the data folder {}: {e}",
                 ctx.data_dir.display()
             )
-        })?;
-    core_config::set(&ctx.data_dir, key, &config).map_err(|e| e.to_string())?;
+        })
+        .and_then(|()| core_config::set(&ctx.data_dir, key, &config).map_err(|e| e.to_string()));
+    if let Err(message) = saved {
+        // Put login start back the way it was (best effort), so it does not disagree with the
+        // setting that could not be saved.
+        if key == Key::Autostart && config.autostart != login_was_on {
+            let _ = if login_was_on {
+                autostart::register(ctx).map(|_| ())
+            } else {
+                autostart::unregister(ctx)
+            };
+        }
+        return Err(message);
+    }
     Ok(lines)
 }
 

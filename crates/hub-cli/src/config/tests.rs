@@ -131,3 +131,28 @@ fn a_broken_file_is_reported_and_kept() {
         "{oops"
     );
 }
+
+#[test]
+fn login_start_is_put_back_when_the_setting_cannot_be_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = FakePlatform::new(dir.path());
+    let c = ctx(&p, dir.path());
+    let exe = crate::paths::installed_exe(dir.path());
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, b"").unwrap();
+    // A folder where config.json's temporary file goes: the write fails.
+    let blocker = dir
+        .path()
+        .join(format!("config.json.{}.tmp", std::process::id()));
+    fs::create_dir(&blocker).unwrap();
+    let err = set(&c, "autostart", "on").unwrap_err();
+    assert!(err.starts_with("Cannot write "), "{err}");
+    assert!(!p.user_unit_enabled(&c.names.service), "left on");
+
+    // And the other way round.
+    fs::remove_dir(&blocker).unwrap();
+    set(&c, "autostart", "on").unwrap();
+    fs::create_dir(&blocker).unwrap();
+    assert!(set(&c, "autostart", "off").is_err());
+    assert!(p.user_unit_enabled(&c.names.service), "left off");
+}
