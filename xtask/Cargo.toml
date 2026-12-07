@@ -8,3 +8,7 @@ publish = false
 [dependencies]
 hub-agent.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+hub-client = { workspace = true, features = ["test-hooks"] }
+tempfile.workspace = true

@@ -1669,7 +1669,9 @@ name = "xtask"
 version = "0.3.0"
 dependencies = [
  "hub-agent",
+ "hub-client",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

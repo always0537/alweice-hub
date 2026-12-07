@@ -3,7 +3,9 @@ mod dist;
 mod e2e;
 mod kinds;
 mod platform;
+mod scripts;
 mod smoke;
+mod version;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -19,6 +21,9 @@ const USAGE: &str = "Usage: cargo xtask <command>
                   with the web app in alweice-web/ next to the executable
   e2e             dist --debug, then the Playwright tests against a core on a temporary
                   data folder and a free port
+  render-scripts --version <x.y.z> --base <url> --out <folder> [--no-main]
+                  The install scripts of a release, from scripts/*.in (--no-main: only the
+                  functions, for tests)
   smoke-scan      dist --debug, then `agent scan --json` against a core on a temporary data
                   folder and port 7801, with this machine's real home folder and PATH
 ";
@@ -46,6 +51,7 @@ fn main() -> ExitCode {
         ["dist"] => dist::run(false, false),
         ["dist", "--debug"] => dist::run(true, false),
         ["e2e"] => e2e::run(),
+        ["render-scripts", ..] => scripts::run(&args[1..]),
         _ => {
             eprint!("{USAGE}");
             false
