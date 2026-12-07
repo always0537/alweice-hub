@@ -5,10 +5,25 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Reads HUB_TEST_RELEASE_BASE and builds `testing` (the fake Release server); never enabled in
+# release builds. hub-cli's own `test-hooks` turns it on.
+test-hooks = []
+
 [dependencies]
+flate2 = "1.1.11"
+# The crypto provider for TLS: ring, not ureq's default aws-lc-rs (that one needs cmake and nasm
+# to build).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde.workspace = true
 serde_json.workspace = true
-ureq = { version = "3.6.0", default-features = false }
+sha2 = "0.11.3"
+tar = { version = "0.4.46", default-features = false }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[[test]]
+name = "release"
+required-features = ["test-hooks"]

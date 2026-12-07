@@ -1,0 +1,113 @@
+# Alweice Hub @VERSION@ installer for Windows 11 24H2+ x64.
+#
+#   irm https://always0537.github.io/alweice-hub/install.ps1 | iex
+#
+# Settings, as environment variables set before running it:
+#   $env:ALWEICE_HUB_PORT = '<port>'    the port the core listens on
+#   $env:ALWEICE_HUB_WITH_WEB = '1'     also install the web app
+#
+# Downloads this version's executable and SHA256SUMS from the GitHub Release into a new temporary
+# folder, checks the SHA-256, and runs the executable's `install`, which does the rest.
+# It asks nothing and never reads the console.
+#
+# Every failure throws: this runs inside the user's own PowerShell session, and ending the
+# session would close their window.
+#
+# Written here so nobody reads it as an oversight: there is no signature check (only SHA-256),
+# no way to pick another version, and no check of anything beyond CPU and Windows build.
+
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+$AlweiceHubVersion = '@VERSION@'
+$AlweiceHubBase = '@BASE@'
+$AlweiceHubAsset = 'alweice-hub-x86_64-pc-windows-msvc.exe'
+$AlweiceHubPlatforms = 'Supported platforms: Windows 11 24H2+ x64, Linux x86_64, Linux aarch64.'
+
+function Test-AlweiceHubWindowsBuild {
+    param([Parameter(Mandatory = $true)][int]$Build)
+    if ($Build -lt 26100) {
+        throw "$AlweiceHubPlatforms`nAlweice Hub needs Windows 11 24H2 (build 26100) or later; this machine is build $Build."
+    }
+}
+
+function Test-AlweiceHubPlatform {
+    $arch = $env:PROCESSOR_ARCHITEW6432
+    if (-not $arch) {
+        $arch = $env:PROCESSOR_ARCHITECTURE
+    }
+    if ($arch -ne 'AMD64') {
+        throw $AlweiceHubPlatforms
+    }
+    Test-AlweiceHubWindowsBuild -Build ([Environment]::OSVersion.Version.Build)
+}
+
+function Get-AlweiceHubAsset {
+    param(
+        [Parameter(Mandatory = $true)][string]$Base,
+        [Parameter(Mandatory = $true)][string]$Version,
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$OutFile
+    )
+    try {
+        Invoke-WebRequest -UseBasicParsing -Uri "$Base/v$Version/$Name" -OutFile $OutFile -ErrorAction Stop
+    } catch {
+        Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+        throw "Download failed: $Name`n$($_.Exception.Message)"
+    }
+}
+
+function Test-AlweiceHubChecksum {
+    param(
+        [Parameter(Mandatory = $true)][string]$SumsFile,
+        [Parameter(Mandatory = $true)][string]$File,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+    $expected = @()
+    foreach ($line in [IO.File]::ReadAllLines($SumsFile)) {
+        if ($line -cmatch '^([0-9a-f]{64})  (.+)$' -and $Matches[2] -ceq $Name) {
+            $expected += $Matches[1]
+        }
+    }
+    # .NET rather than Get-FileHash: Windows PowerShell started from pwsh inherits pwsh's
+    # PSModulePath and then has no Get-FileHash.
+    $stream = [IO.File]::OpenRead($File)
+    try {
+        $sha256 = [Security.Cryptography.SHA256]::Create()
+        $actual = -join ($sha256.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') })
+    } finally {
+        $stream.Dispose()
+    }
+    if ($expected.Count -ne 1 -or $actual -cne $expected[0]) {
+        Remove-Item -LiteralPath $File -Force -ErrorAction SilentlyContinue
+        throw "Checksum mismatch: $Name"
+    }
+}
+
+function Install-AlweiceHub {
+    Test-AlweiceHubPlatform
+    $tmp = Join-Path $env:TEMP ('alweice-hub-install-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tmp -ErrorAction Stop | Out-Null
+    try {
+        $sums = Join-Path $tmp 'SHA256SUMS'
+        $exe = Join-Path $tmp $AlweiceHubAsset
+        Get-AlweiceHubAsset -Base $AlweiceHubBase -Version $AlweiceHubVersion -Name 'SHA256SUMS' -OutFile $sums
+        Get-AlweiceHubAsset -Base $AlweiceHubBase -Version $AlweiceHubVersion -Name $AlweiceHubAsset -OutFile $exe
+        Test-AlweiceHubChecksum -SumsFile $sums -File $exe -Name $AlweiceHubAsset
+        $installArgs = @('install')
+        if ($env:ALWEICE_HUB_PORT) {
+            $installArgs += @('--port', $env:ALWEICE_HUB_PORT)
+        }
+        if ($env:ALWEICE_HUB_WITH_WEB -eq '1') {
+            $installArgs += '--with-web'
+        }
+        & $exe @installArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "alweice-hub install failed (code $LASTEXITCODE)."
+        }
+    } finally {
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+@MAIN@

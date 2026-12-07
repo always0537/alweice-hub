@@ -11,9 +11,10 @@ path = "src/main.rs"
 
 [features]
 # Reads the HUB_TEST_* switches (HUB_TEST_HOME, HUB_TEST_PATH, HUB_TEST_HANG,
-# HUB_TEST_NO_SYSTEMD, HUB_TEST_REPORT_CONSOLE, HUB_TEST_RUN_VALUE, HUB_TEST_SERVICE_NAME) and
-# names the login start items AlweiceHubTest / alweice-hub-test; never enabled in release builds.
-test-hooks = ["hub-core/test-hooks"]
+# HUB_TEST_NO_SYSTEMD, HUB_TEST_REPORT_CONSOLE, HUB_TEST_RUN_VALUE, HUB_TEST_SERVICE_NAME, and
+# through hub-client HUB_TEST_RELEASE_BASE) and names the login start items AlweiceHubTest /
+# alweice-hub-test; never enabled in release builds.
+test-hooks = ["hub-core/test-hooks", "hub-client/test-hooks"]
 
 [dependencies]
 clap.workspace = true

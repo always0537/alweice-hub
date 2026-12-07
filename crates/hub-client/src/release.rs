@@ -1,0 +1,467 @@
+//! Files from a GitHub Release: download, check against the Release's `SHA256SUMS`, and unpack
+//! the web app archive. Nothing here is wired to a command yet; `install` and `web install` call
+//! it.
+//!
+//! Written here so nobody reads it as an oversight: there is no signature check (that comes with
+//! `update`), no `update`, and no way to install a chosen version. A Release replaced as a whole
+//! is not caught by `SHA256SUMS`; only a partial or damaged download is.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use flate2::read::GzDecoder;
+use sha2::{Digest, Sha256};
+use tar::{Archive, EntryType};
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+
+/// Where releases are downloaded from: `<base>/v<version>/<file>`. Fixed at build time; only a
+/// test build can point somewhere else.
+pub const PRODUCTION_RELEASE_BASE: &str =
+    "https://github.com/always0537/alweice-hub/releases/download";
+
+/// The checksum file on every Release.
+pub const SUMS_FILE: &str = "SHA256SUMS";
+
+/// A test build reads the base from this variable when it is set.
+#[cfg(feature = "test-hooks")]
+pub const TEST_RELEASE_BASE_ENV: &str = "HUB_TEST_RELEASE_BASE";
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const TOTAL_TIMEOUT: Duration = Duration::from_secs(300);
+
+#[derive(Debug)]
+pub enum ReleaseError {
+    /// A download base that is not an `http(s)://` URL.
+    BadBase(String),
+    /// The server answered with a status other than 2xx.
+    Status {
+        url: String,
+        status: u16,
+    },
+    /// No answer, a broken connection, or a refused redirect.
+    Network {
+        url: String,
+        message: String,
+    },
+    Io {
+        path: PathBuf,
+        error: io::Error,
+    },
+    /// A `SHA256SUMS` line that is not `<64 lowercase hex>  <name>`, or a name listed twice.
+    Sums(String),
+    /// The file is not listed in `SHA256SUMS`.
+    NotListed(String),
+    /// The file's SHA-256 differs from `SHA256SUMS`.
+    Mismatch(String),
+    /// An archive entry that would write outside the folder, or is not a file or a folder.
+    Archive(String),
+}
+
+impl fmt::Display for ReleaseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ReleaseError::BadBase(base) => write!(f, "Not a download address: {base}"),
+            ReleaseError::Status { url, status } => {
+                write!(f, "Download failed: {url} answered HTTP {status}")
+            }
+            ReleaseError::Network { url, message } => {
+                write!(f, "Download failed: {url}: {message}")
+            }
+            ReleaseError::Io { path, error } => write!(f, "{}: {error}", path.display()),
+            ReleaseError::Sums(what) => write!(f, "{SUMS_FILE} is not valid: {what}"),
+            ReleaseError::NotListed(name) => write!(f, "{name} is not listed in {SUMS_FILE}"),
+            ReleaseError::Mismatch(name) => write!(f, "Checksum mismatch: {name}"),
+            ReleaseError::Archive(what) => write!(f, "The web app archive is not valid: {what}"),
+        }
+    }
+}
+
+impl std::error::Error for ReleaseError {}
+
+fn io_error(path: &Path) -> impl FnOnce(io::Error) -> ReleaseError + '_ {
+    move |error| ReleaseError::Io {
+        path: path.to_path_buf(),
+        error,
+    }
+}
+
+/// The base to use: `env` (the test variable's value) when given, else the production base.
+/// An empty `env` counts as not given. `env` must be an `http://` or `https://` URL; a trailing
+/// `/` is dropped.
+pub fn base_url_from(env: Option<&str>) -> Result<String, ReleaseError> {
+    match env.filter(|v| !v.trim().is_empty()) {
+        Some(base) => checked_base(base),
+        None => Ok(PRODUCTION_RELEASE_BASE.to_string()),
+    }
+}
+
+/// `base` without a trailing `/`, when it is an `http://` or `https://` URL.
+fn checked_base(base: &str) -> Result<String, ReleaseError> {
+    let trimmed = base.trim().trim_end_matches('/');
+    let host = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"));
+    if host.is_none_or(str::is_empty) {
+        return Err(ReleaseError::BadBase(base.to_string()));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// The base this build downloads from.
+#[cfg(feature = "test-hooks")]
+pub fn base_url() -> Result<String, ReleaseError> {
+    base_url_from(std::env::var(TEST_RELEASE_BASE_ENV).ok().as_deref())
+}
+
+/// The base this build downloads from.
+#[cfg(not(feature = "test-hooks"))]
+pub fn base_url() -> Result<String, ReleaseError> {
+    Ok(PRODUCTION_RELEASE_BASE.to_string())
+}
+
+/// A production build refuses `http://`, also as the target of a redirect. A test build allows
+/// it, for the fake Release server.
+const HTTPS_ONLY: bool = !cfg!(feature = "test-hooks");
+
+/// rustls 0.23.48 marks ring's provider deprecated because it has no post-quantum key exchange.
+/// ring is kept anyway: aws-lc-rs (the provider that has it) needs cmake and nasm to build, and
+/// every file downloaded here is checked against `SHA256SUMS` before it is used.
+#[allow(deprecated)]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
+/// The host of an `http(s)://[user@]host[:port]/...` URL, without the port or `[]`.
+fn url_host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split('/').next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    }
+}
+
+/// The proxy for a download from `host`: `https_proxy` (the `HTTPS_PROXY` / `https_proxy`
+/// value), except for loopback hosts and hosts `no_proxy` (`NO_PROXY` / `no_proxy`: `*`, or
+/// comma-separated names, each also matching its subdomains) lists. `ALL_PROXY` and
+/// `HTTP_PROXY` are not used: every real download is https.
+pub fn proxy_for(host: &str, https_proxy: Option<&str>, no_proxy: Option<&str>) -> Option<String> {
+    let proxy = https_proxy.map(str::trim).filter(|p| !p.is_empty())?;
+    let host = host.to_ascii_lowercase();
+    if host == "localhost" || host == "::1" || host.starts_with("127.") {
+        return None;
+    }
+    let listed = no_proxy
+        .unwrap_or("")
+        .split(',')
+        .map(|entry| entry.trim().to_ascii_lowercase())
+        .filter(|entry| !entry.is_empty())
+        .any(|entry| {
+            let name = entry.trim_start_matches("*.").trim_start_matches('.');
+            entry == "*" || host == name || host.ends_with(&format!(".{name}"))
+        });
+    (!listed).then(|| proxy.to_string())
+}
+
+fn env_value(upper: &str, lower: &str) -> Option<String> {
+    std::env::var(upper)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| std::env::var(lower).ok())
+}
+
+fn agent(url: &str) -> Result<ureq::Agent, ReleaseError> {
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .root_certs(RootCerts::WebPki)
+        .unversioned_rustls_crypto_provider(Arc::new(ring_provider()))
+        .build();
+    let proxy = proxy_for(
+        url_host(url),
+        env_value("HTTPS_PROXY", "https_proxy").as_deref(),
+        env_value("NO_PROXY", "no_proxy").as_deref(),
+    )
+    .map(|p| {
+        ureq::Proxy::new(&p).map_err(|e| ReleaseError::Network {
+            url: url.to_string(),
+            message: format!("HTTPS_PROXY {p} is not usable: {e}"),
+        })
+    })
+    .transpose()?;
+    Ok(ureq::Agent::config_builder()
+        .tls_config(tls)
+        .https_only(HTTPS_ONLY)
+        .proxy(proxy)
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .timeout_global(Some(TOTAL_TIMEOUT))
+        .build()
+        .new_agent())
+}
+
+/// `<to_file>.part`: where the download goes until it is complete.
+fn part_path(to_file: &Path) -> PathBuf {
+    let mut name = to_file.file_name().unwrap_or_default().to_os_string();
+    name.push(".part");
+    to_file.with_file_name(name)
+}
+
+/// Downloads `<base>/v<version>/<name>` into the file `to_file`: written to `<to_file>.part`
+/// first, renamed when complete, so `to_file` is never a partial download.
+pub fn download_from(
+    base: &str,
+    version: &str,
+    name: &str,
+    to_file: &Path,
+) -> Result<(), ReleaseError> {
+    let base = checked_base(base)?;
+    let url = format!("{base}/v{version}/{name}");
+    let mut response = agent(&url)?.get(&url).call().map_err(|e| match e {
+        ureq::Error::StatusCode(status) => ReleaseError::Status {
+            url: url.clone(),
+            status,
+        },
+        other => ReleaseError::Network {
+            url: url.clone(),
+            message: other.to_string(),
+        },
+    })?;
+    let part = part_path(to_file);
+    let result = (|| {
+        let mut out = File::create(&part).map_err(io_error(&part))?;
+        // Streamed (read_to_vec stops at 10 MiB); reading is the network, writing the disk.
+        let mut reader = response.body_mut().as_reader();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    return Err(ReleaseError::Network {
+                        url: url.clone(),
+                        message: e.to_string(),
+                    });
+                }
+            };
+            out.write_all(&buf[..n]).map_err(io_error(&part))?;
+        }
+        out.sync_all().map_err(io_error(&part))?;
+        drop(out);
+        fs::rename(&part, to_file).map_err(io_error(to_file))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    result
+}
+
+/// [`download_from`] the base this build uses.
+pub fn download(version: &str, name: &str, to_file: &Path) -> Result<(), ReleaseError> {
+    download_from(&base_url()?, version, name, to_file)
+}
+
+/// File name → SHA-256 (64 lowercase hex characters), as listed in a `SHA256SUMS`.
+pub type Sha256Sums = BTreeMap<String, String>;
+
+fn is_sums_line(line: &str) -> Option<(&str, &str)> {
+    let hash = line.get(..64)?;
+    let name = line.get(64..)?.strip_prefix("  ")?;
+    let hash_ok = hash
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let name_ok = !name.is_empty() && !name.starts_with([' ', '*']) && !name.contains(['\r', '\n']);
+    (hash_ok && name_ok).then_some((hash, name))
+}
+
+/// Reads a `SHA256SUMS`: every line is exactly `<64 lowercase hex>  <name>` (two spaces, no `*`
+/// binary marker); empty lines are skipped; a name listed twice is an error.
+pub fn parse_sha256sums(text: &str) -> Result<Sha256Sums, ReleaseError> {
+    let mut sums = Sha256Sums::new();
+    for (index, line) in text.split('\n').enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let (hash, name) = is_sums_line(line).ok_or_else(|| {
+            ReleaseError::Sums(format!("line {} is not <sha256>  <name>", index + 1))
+        })?;
+        if sums.insert(name.to_string(), hash.to_string()).is_some() {
+            return Err(ReleaseError::Sums(format!("{name} is listed twice")));
+        }
+    }
+    Ok(sums)
+}
+
+/// The SHA-256 of a file, as 64 lowercase hex characters.
+pub fn sha256_file(path: &Path) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// Checks `file` against the line for `name` in `sums`. When it does not match, or `name` is not
+/// listed, the file is deleted, so it cannot be installed by mistake.
+pub fn verify(file: &Path, name: &str, sums: &Sha256Sums) -> Result<(), ReleaseError> {
+    let Some(expected) = sums.get(name) else {
+        let _ = fs::remove_file(file);
+        return Err(ReleaseError::NotListed(name.to_string()));
+    };
+    let actual = sha256_file(file).map_err(io_error(file))?;
+    if &actual != expected {
+        let _ = fs::remove_file(file);
+        return Err(ReleaseError::Mismatch(name.to_string()));
+    }
+    Ok(())
+}
+
+/// What an archive entry is allowed to be.
+enum Kind {
+    File,
+    Dir,
+}
+
+/// The parts of an entry's path, or why it may not be unpacked: no absolute path, no `..`, no
+/// drive letter or `:`, no `\`. `.` and empty parts are dropped.
+fn safe_parts(raw: &[u8]) -> Result<Vec<String>, String> {
+    let path = std::str::from_utf8(raw).map_err(|_| "a path that is not UTF-8".to_string())?;
+    if path.starts_with('/') {
+        return Err(format!("an absolute path: {path}"));
+    }
+    if path.contains('\\') || path.contains(':') {
+        return Err(format!("a path with \\ or a drive letter: {path}"));
+    }
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => return Err(format!("a path with ..: {path}")),
+            other => parts.push(other.to_string()),
+        }
+    }
+    Ok(parts)
+}
+
+fn open_archive(tar_gz: &Path) -> Result<Archive<GzDecoder<File>>, ReleaseError> {
+    let file = File::open(tar_gz).map_err(io_error(tar_gz))?;
+    Ok(Archive::new(GzDecoder::new(file)))
+}
+
+fn archive_error(tar_gz: &Path) -> impl Fn(io::Error) -> ReleaseError + '_ {
+    move |e| ReleaseError::Archive(format!("{}: {e}", tar_gz.display()))
+}
+
+/// Every entry of the archive, checked; nothing is written. Any entry that is not a plain file or
+/// folder, or whose path leaves the folder, fails the whole archive.
+fn checked_entries(tar_gz: &Path) -> Result<Vec<(Vec<String>, Kind)>, ReleaseError> {
+    let mut archive = open_archive(tar_gz)?;
+    let mut entries = Vec::new();
+    for entry in archive.entries().map_err(archive_error(tar_gz))? {
+        let entry = entry.map_err(archive_error(tar_gz))?;
+        let parts = safe_parts(&entry.path_bytes()).map_err(ReleaseError::Archive)?;
+        let kind = match entry.header().entry_type() {
+            EntryType::Regular => Kind::File,
+            EntryType::Directory => Kind::Dir,
+            other => {
+                return Err(ReleaseError::Archive(format!(
+                    "{} is a {other:?}, not a file or a folder",
+                    parts.join("/")
+                )));
+            }
+        };
+        if parts.is_empty() && matches!(kind, Kind::File) {
+            return Err(ReleaseError::Archive("a file without a name".to_string()));
+        }
+        entries.push((parts, kind));
+    }
+    Ok(entries)
+}
+
+/// Unpacks the web app archive (`alweice-web.tar.gz`) into `to`, which must be missing or empty.
+///
+/// Every entry is checked before anything is written (`tar`'s own `unpack_in` silently skips a
+/// `..` path instead of failing): only plain files and folders, only relative paths without `..`,
+/// drive letters or `\`. One bad entry fails the whole archive and nothing is written. When
+/// writing itself fails (disk full, a file where a folder should be), what was written is removed
+/// again: the folders this call created go, and a `to` that was there empty is emptied again.
+pub fn extract_web(tar_gz: &Path, to: &Path) -> Result<(), ReleaseError> {
+    let existed = to.exists();
+    if existed {
+        let mut existing = fs::read_dir(to).map_err(io_error(to))?;
+        if existing.next().is_some() {
+            return Err(ReleaseError::Io {
+                path: to.to_path_buf(),
+                error: io::Error::new(io::ErrorKind::AlreadyExists, "the folder is not empty"),
+            });
+        }
+    }
+    let checked = checked_entries(tar_gz)?;
+    // The outermost folder this call creates, so a failure removes exactly what it made.
+    let created = to
+        .ancestors()
+        .take_while(|dir| !dir.as_os_str().is_empty() && !dir.exists())
+        .last()
+        .map(Path::to_path_buf);
+    fs::create_dir_all(to).map_err(io_error(to))?;
+    let result = write_entries(tar_gz, to, checked);
+    if result.is_err() {
+        match &created {
+            Some(dir) => {
+                let _ = fs::remove_dir_all(dir);
+            }
+            // `to` was there and empty: empty it again, keeping the folder itself.
+            None => {
+                for entry in fs::read_dir(to).into_iter().flatten().flatten() {
+                    let path = entry.path();
+                    let _ = if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                        fs::remove_dir_all(&path)
+                    } else {
+                        fs::remove_file(&path)
+                    };
+                }
+            }
+        }
+    }
+    result
+}
+
+fn write_entries(
+    tar_gz: &Path,
+    to: &Path,
+    checked: Vec<(Vec<String>, Kind)>,
+) -> Result<(), ReleaseError> {
+    let mut archive = open_archive(tar_gz)?;
+    let entries = archive.entries().map_err(archive_error(tar_gz))?;
+    for (entry, (parts, kind)) in entries.zip(checked) {
+        let mut entry = entry.map_err(archive_error(tar_gz))?;
+        let target = parts.iter().fold(to.to_path_buf(), |p, part| p.join(part));
+        match kind {
+            Kind::Dir => fs::create_dir_all(&target).map_err(io_error(&target))?,
+            Kind::File => {
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent).map_err(io_error(parent))?;
+                }
+                let mut out = File::create(&target).map_err(io_error(&target))?;
+                io::copy(&mut entry, &mut out).map_err(archive_error(tar_gz))?;
+                out.flush().map_err(io_error(&target))?;
+            }
+        }
+    }
+    Ok(())
+}

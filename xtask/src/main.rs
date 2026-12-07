@@ -3,7 +3,12 @@ mod dist;
 mod e2e;
 mod kinds;
 mod platform;
+mod release;
+mod scripts;
 mod smoke;
+mod version;
+mod web_tarball;
+mod workflows;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -11,18 +16,40 @@ use std::process::ExitCode;
 const USAGE: &str = "Usage: cargo xtask <command>
 
   ci              Run every check: fmt, clippy, tests, check-platform, check-kinds,
-                  check-cli-core, web build and tests
+                  check-cli-core, check-versions, check-workflows, web build and tests
   check-platform  Check that OS-specific code stays in hub-platform (integration tests in
                   crates/*/tests/, tests.rs files and build.rs are not checked)
   check-kinds     Check that only the agent adapters name an agent kind
   check-cli-core  Check that the CLI uses hub-core only in serve.rs and password.rs, and
                   hub_core::config in config.rs
+  check-versions  Check that the Cargo workspace and web/package.json have the same version
+  check-workflows Check that only release.yml's publish and pages jobs may write with the
+                  GitHub token
   dist [--debug]  Build the web app and the executable into target/release (or target/debug),
                   with the web app in alweice-web/ next to the executable
   e2e             dist --debug, then the Playwright tests against a core on a temporary
                   data folder and a free port
   smoke-scan      dist --debug, then `agent scan --json` against a core on a temporary data
                   folder and port 7801, with this machine's real home folder and PATH
+
+Release (used by .github/workflows/release.yml; versions are x.y.z, without v):
+  render-scripts --version <x.y.z> --base <url> --out <folder> [--no-main]
+                  The install scripts of a release, from scripts/*.in (--no-main: only the
+                  functions, for tests)
+  web-tarball --version <x.y.z> --out <file>
+                  alweice-web.tar.gz from the built web/dist, with version.txt
+  release verify --tag <vX.Y.Z>
+                  The tag's form, and that it equals the workspace and web/package.json
+  release is-latest --version <x.y.z> --published-json <file>
+                  true when larger than every published vX.Y.Z Release (gh release list
+                  --json tagName), else false
+  release sha256sums <folder>
+                  SHA256SUMS of the files in the folder, on stdout
+  release pages-site --scripts <folder> --out <folder>
+                  The GitHub Pages site: the two scripts and an index.html
+  release smoke <executable> --version <x.y.z>
+                  --version, serve --port 0 and GET /api/auth/state on a temporary data
+                  folder; on Windows also the consoleAllocationPolicy manifest entry
 ";
 
 pub fn repo_root() -> PathBuf {
@@ -44,10 +71,15 @@ fn main() -> ExitCode {
         ["check-platform"] => platform::run(),
         ["check-kinds"] => kinds::run_kinds(),
         ["check-cli-core"] => kinds::run_cli_core(),
+        ["check-versions"] => version::run_check_versions(),
+        ["check-workflows"] => workflows::run(),
         ["smoke-scan"] => smoke::run(),
         ["dist"] => dist::run(false, false),
         ["dist", "--debug"] => dist::run(true, false),
         ["e2e"] => e2e::run(),
+        ["render-scripts", ..] => scripts::run(&args[1..]),
+        ["release", ..] => release::run(&args[1..]),
+        ["web-tarball", ..] => web_tarball::run(&args[1..]),
         _ => {
             eprint!("{USAGE}");
             false

@@ -1,0 +1,2 @@
+# The install script templates are rendered as they are; keep LF on every OS.
+scripts/*.in text eol=lf
