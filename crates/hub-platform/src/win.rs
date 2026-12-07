@@ -1,10 +1,13 @@
 //! Windows: permissions are ACLs, set with the `windows` crate (advapi32).
 
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 use std::ptr;
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, HLOCAL, LocalFree};
@@ -18,12 +21,104 @@ use windows::Win32::Security::{
     TOKEN_USER, TokenUser, WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows::Win32::Storage::FileSystem::{FILE_ALL_ACCESS, WRITE_DAC};
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-use windows::core::PWSTR;
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, TerminateJobObject,
+};
+use windows::Win32::System::Threading::{CREATE_NO_WINDOW, GetCurrentProcess, OpenProcessToken};
+use windows::core::{PCWSTR, PWSTR};
 
 use crate::common::replace_file;
+use crate::paths::Style;
 
 pub(crate) const HOME_VAR: &str = "USERPROFILE";
+
+pub(crate) const PATH_STYLE: Style = Style::Windows;
+
+/// What Windows uses when `PATHEXT` is not set.
+const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
+
+/// `<dir>\<name><ext>` for each folder of `path_env` and each `PATHEXT` extension: the first
+/// that is a file. Relative folders in PATH are skipped.
+pub(crate) fn find_executable(name: &str, path_env: &OsStr) -> Option<PathBuf> {
+    let pathext = std::env::var("PATHEXT")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_PATHEXT.to_string());
+    let exts: Vec<String> = pathext
+        .split(';')
+        .map(|e| e.trim().to_ascii_lowercase())
+        .filter(|e| e.starts_with('.') && e.len() > 1)
+        .collect();
+    std::env::split_paths(path_env)
+        .filter(|dir| dir.is_absolute())
+        .flat_map(|dir| exts.iter().map(move |ext| dir.join(format!("{name}{ext}"))))
+        .find(|p| p.is_file())
+}
+
+fn is_batch_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+}
+
+/// `<path> --version`. A `.cmd` or `.bat` only runs through `cmd.exe`:
+/// `cmd.exe /d /c ""<path>" --version"` (cmd removes the outer pair of quotes). The path comes
+/// from searching PATH, never from what a user typed, and cannot contain `"`.
+pub(crate) fn version_command(path: &Path) -> Command {
+    let mut cmd = if is_batch_file(path) {
+        let mut cmd = Command::new("cmd.exe");
+        cmd.raw_arg(format!("/d /c \"\"{}\" --version\"", path.display()));
+        cmd
+    } else {
+        let mut cmd = Command::new(path);
+        cmd.arg("--version");
+        cmd
+    };
+    cmd.creation_flags(CREATE_NO_WINDOW.0);
+    cmd
+}
+
+/// Nothing to do before spawning: the Job object is attached right after.
+pub(crate) fn prepare_group(_cmd: &mut Command) {}
+
+/// A Job object holding the child and everything it starts; killing it, or closing its last
+/// handle, ends them all.
+pub(crate) struct ProcessGroup(HANDLE);
+
+impl ProcessGroup {
+    pub(crate) fn attach(child: &Child) -> io::Result<ProcessGroup> {
+        // SAFETY: no attributes, no name; the handle is owned by the returned value.
+        let job = ProcessGroup(unsafe { CreateJobObjectW(None, PCWSTR::null())? });
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: `info` is the struct this information class expects, with its size.
+        unsafe {
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )?
+        };
+        // SAFETY: both handles are open; the child's lives as long as `child`.
+        unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle()))? };
+        Ok(job)
+    }
+
+    pub(crate) fn kill(&self) {
+        // SAFETY: the handle is open until drop.
+        let _ = unsafe { TerminateJobObject(self.0, 1) };
+    }
+}
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        // SAFETY: opened in `attach`, closed only here.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
 
 const GENERIC_WRITE: u32 = 0x4000_0000;
 
@@ -308,6 +403,110 @@ mod tests {
         write_private_file(&f, b"newer").unwrap();
         assert_private(&f);
         assert!(tmp_leftovers(dir.path()).is_empty());
+    }
+
+    use std::time::{Duration, Instant};
+
+    fn path_of(dirs: &[&Path]) -> std::ffi::OsString {
+        std::env::join_paths(dirs).unwrap()
+    }
+
+    #[test]
+    fn finds_exe_and_cmd_on_the_path() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        fs::write(a.path().join("foo.exe"), b"").unwrap();
+        fs::write(b.path().join("bar.cmd"), b"@echo 1").unwrap();
+        let path = path_of(&[a.path(), b.path()]);
+        assert_eq!(
+            crate::find_executable("foo", Some(&path)),
+            Some(a.path().join("foo.exe"))
+        );
+        assert_eq!(
+            crate::find_executable("bar", Some(&path)),
+            Some(b.path().join("bar.cmd"))
+        );
+        assert_eq!(crate::find_executable("baz", Some(&path)), None);
+        assert_eq!(crate::find_executable("foo", None), None);
+        // A folder, and a file without a PATHEXT extension, are not executables.
+        fs::create_dir(a.path().join("dir.exe")).unwrap();
+        fs::write(a.path().join("plain"), b"").unwrap();
+        assert_eq!(crate::find_executable("dir", Some(&path)), None);
+        assert_eq!(crate::find_executable("plain", Some(&path)), None);
+    }
+
+    #[test]
+    fn version_of_a_cmd_in_a_folder_with_spaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("with space & more");
+        fs::create_dir(&sub).unwrap();
+        let cmd = sub.join("foo.cmd");
+        fs::write(&cmd, "@echo off\r\necho  2.1.3 (Foo) \r\necho second\r\n").unwrap();
+        assert_eq!(
+            crate::run_version(&cmd, Duration::from_secs(5)).as_deref(),
+            Some("2.1.3 (Foo)")
+        );
+    }
+
+    #[test]
+    fn failing_or_silent_cmds_have_no_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let fail = dir.path().join("fail.cmd");
+        fs::write(&fail, "@echo 1.0\r\n@exit /b 3\r\n").unwrap();
+        assert_eq!(crate::run_version(&fail, Duration::from_secs(5)), None);
+        let silent = dir.path().join("silent.cmd");
+        fs::write(&silent, "@echo off\r\necho   \r\n").unwrap();
+        assert_eq!(crate::run_version(&silent, Duration::from_secs(5)), None);
+        assert_eq!(
+            crate::run_version(&dir.path().join("missing.exe"), Duration::from_secs(5)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_cmd_that_never_ends_is_killed_at_the_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let slow = dir.path().join("slow.cmd");
+        // `timeout /t` ends at once when stdin is not a console; ping waits.
+        fs::write(&slow, "@ping -n 30 127.0.0.1 >nul\r\n").unwrap();
+        let started = Instant::now();
+        assert_eq!(crate::run_version(&slow, Duration::from_secs(1)), None);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_child_left_holding_stdout_does_not_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let cmd = dir.path().join("bg.cmd");
+        fs::write(&cmd, "@echo 3.4.5\r\n@start /b ping -n 30 127.0.0.1\r\n").unwrap();
+        let started = Instant::now();
+        assert_eq!(
+            crate::run_version(&cmd, Duration::from_secs(20)).as_deref(),
+            Some("3.4.5")
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn normalizes_windows_paths() {
+        let home = Path::new(r"C:\Users\x");
+        assert_eq!(
+            crate::normalize_dir("~/.claude/", home).unwrap(),
+            PathBuf::from(r"C:\Users\x\.claude")
+        );
+        assert_eq!(crate::normalize_dir(r"\foo", home), Err(crate::NotAbsolute));
+        assert_eq!(
+            crate::dir_key(Path::new(r"C:\USERS\x")),
+            crate::dir_key(Path::new(r"c:\users\X"))
+        );
     }
 
     #[test]
