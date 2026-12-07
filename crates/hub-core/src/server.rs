@@ -44,8 +44,9 @@ pub struct ServerConfig {
     /// This run's CLI token (the content of the `token` file).
     pub token: String,
     pub clock: Arc<dyn Clock>,
-    /// The home folder agents' folders are under.
-    pub home: PathBuf,
+    /// The home folder agents' folders are under; `None` when it cannot be found (the agent
+    /// routes then answer 500, everything else works).
+    pub home: Option<PathBuf>,
     /// Replaces PATH when looking for agent CLIs (`HUB_TEST_PATH` with the `test-hooks`
     /// feature); `None` uses the real PATH.
     pub search_path: Option<OsString>,

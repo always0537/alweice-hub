@@ -2,7 +2,13 @@
 //! keeps the kind, the folder (`NULL` = the kind's default folder) and the name, plus the keys
 //! the unique indexes use to refuse duplicates. Status is never stored: it is checked each time
 //! an agent is shown.
+//!
+//! Database work and file-system work are separate steps, so the caller can keep the (single)
+//! database connection free while folders and PATH are looked at: [`prepare`] checks a new
+//! agent without the database, [`insert`] / [`rename`] / [`records`] only use the database, and
+//! [`show`] checks statuses without it.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, params};
@@ -10,7 +16,7 @@ use serde::Serialize;
 
 use crate::{
     AgentEnv, AgentError, Status, adapters, clean_name, cli_not_found_hint, dir_key, dir_path,
-    name_key, resolve_dir, status,
+    name_key, resolve_dir, status_with_cli,
 };
 
 /// An agent as the API shows it.
@@ -28,17 +34,20 @@ pub struct Agent {
     pub hint: Option<String>,
 }
 
-struct Row {
-    id: String,
-    kind: String,
-    dir: Option<String>,
-    name: String,
+/// A stored agent, without its status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    pub id: String,
+    pub kind: String,
+    /// `None`: the kind's default folder.
+    pub dir: Option<String>,
+    pub name: String,
 }
 
 const COLUMNS: &str = "id, kind, dir, name";
 
-fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
-    Ok(Row {
+fn record_of(r: &rusqlite::Row) -> rusqlite::Result<Record> {
+    Ok(Record {
         id: r.get(0)?,
         kind: r.get(1)?,
         dir: r.get(2)?,
@@ -50,65 +59,70 @@ fn db(e: rusqlite::Error) -> AgentError {
     AgentError::Db(e.to_string())
 }
 
-/// Checks the agent's status now.
-fn view(row: Row, env: &AgentEnv) -> Agent {
-    let dir = row.dir.as_deref().map(Path::new);
-    let Some(kind) = adapters::find(&row.kind) else {
-        // A kind this version no longer has: shown, never dropped.
-        return Agent {
-            hint: Some(cli_not_found_hint(&row.kind)),
-            kind_name: row.kind.clone(),
-            id: row.id,
-            name: row.name,
-            kind: row.kind,
-            is_default_dir: row.dir.is_none(),
-            dir_path: row.dir.unwrap_or_default(),
-            status: Status::CliNotFound,
-        };
-    };
-    let path = dir_path(kind, &env.home, dir);
-    let state = status(kind, env, dir);
-    Agent {
-        hint: kind.hint(state, &path, dir.is_none()),
-        id: row.id,
-        name: row.name,
-        kind: row.kind,
-        kind_name: kind.kind_name().to_string(),
-        is_default_dir: dir.is_none(),
-        dir_path: path.display().to_string(),
-        status: state,
-    }
+/// The agents with their statuses checked now. Each kind's CLI is looked for on PATH once.
+pub fn show(records: Vec<Record>, env: &AgentEnv) -> Vec<Agent> {
+    let mut cli_found: HashMap<String, bool> = HashMap::new();
+    records
+        .into_iter()
+        .map(|record| {
+            let Some(kind) = adapters::find(&record.kind) else {
+                // A kind this version does not have: shown, never dropped.
+                return Agent {
+                    hint: Some(cli_not_found_hint(&record.kind)),
+                    kind_name: record.kind.clone(),
+                    id: record.id,
+                    name: record.name,
+                    kind: record.kind,
+                    is_default_dir: record.dir.is_none(),
+                    dir_path: record.dir.unwrap_or_default(),
+                    status: Status::CliNotFound,
+                };
+            };
+            let found = *cli_found
+                .entry(record.kind.clone())
+                .or_insert_with(|| env.find_cli(kind).is_some());
+            let dir = record.dir.as_deref().map(Path::new);
+            let path = dir_path(kind, &env.home, dir);
+            let state = status_with_cli(kind, env, dir, found);
+            Agent {
+                hint: kind.hint(state, &path, dir.is_none()),
+                id: record.id,
+                name: record.name,
+                kind: record.kind,
+                kind_name: kind.kind_name().to_string(),
+                is_default_dir: dir.is_none(),
+                dir_path: path.display().to_string(),
+                status: state,
+            }
+        })
+        .collect()
 }
 
-/// Every agent, by name (case-folded), each with its status checked now.
-pub fn list(conn: &Connection, env: &AgentEnv) -> Result<Vec<Agent>, AgentError> {
+/// Every agent, by name (case-folded).
+pub fn records(conn: &Connection) -> Result<Vec<Record>, AgentError> {
     let mut stmt = conn
         .prepare(&format!(
             "SELECT {COLUMNS} FROM agents ORDER BY name_key, id"
         ))
         .map_err(db)?;
-    let rows = stmt
-        .query_map([], row)
+    stmt.query_map([], record_of)
         .map_err(db)?
-        .collect::<rusqlite::Result<Vec<Row>>>()
-        .map_err(db)?;
-    Ok(rows.into_iter().map(|r| view(r, env)).collect())
+        .collect::<rusqlite::Result<Vec<Record>>>()
+        .map_err(db)
 }
 
-fn find_row(conn: &Connection, id: &str) -> Result<Option<Row>, AgentError> {
+fn find_record(conn: &Connection, id: &str) -> Result<Option<Record>, AgentError> {
     conn.query_row(
         &format!("SELECT {COLUMNS} FROM agents WHERE id = ?1"),
         [id],
-        row,
+        record_of,
     )
     .optional()
     .map_err(db)
 }
 
-pub fn get(conn: &Connection, env: &AgentEnv, id: &str) -> Result<Agent, AgentError> {
-    find_row(conn, id)?
-        .map(|r| view(r, env))
-        .ok_or(AgentError::NotFound)
+pub fn record(conn: &Connection, id: &str) -> Result<Record, AgentError> {
+    find_record(conn, id)?.ok_or(AgentError::NotFound)
 }
 
 fn name_owner(conn: &Connection, key: &str) -> Result<Option<(String, String)>, AgentError> {
@@ -139,8 +153,9 @@ pub struct NewAgent<'a> {
     pub name: &'a str,
 }
 
-/// A row about to be written, already checked.
-struct Insert {
+/// A new agent that passed the checks that need no database.
+#[derive(Debug, Clone)]
+pub struct Prepared {
     id: String,
     kind: &'static str,
     dir: Option<PathBuf>,
@@ -151,9 +166,32 @@ struct Insert {
     name_key: String,
 }
 
-/// Turns a unique index refusing the row into the error it stands for (two requests adding the
-/// same folder or name at once both pass the checks; the index stops the second).
-fn insert(tx: &Transaction, new: &Insert) -> Result<(), AgentError> {
+/// Checks, in this order: kind, name, folder (absolute, allowed for the kind, exists). Looks at
+/// the file system, not the database.
+pub fn prepare(env: &AgentEnv, new: NewAgent) -> Result<Prepared, AgentError> {
+    let kind =
+        adapters::find(new.kind).ok_or_else(|| AgentError::UnknownKind(new.kind.to_string()))?;
+    let name = clean_name(new.name)?;
+    let dir = resolve_dir(kind, &env.home, new.dir)?;
+    let path = dir_path(kind, &env.home, dir.as_deref());
+    if !path.is_dir() {
+        return Err(AgentError::DirNotFound(path.display().to_string()));
+    }
+    Ok(Prepared {
+        id: ulid::Ulid::new().to_string(),
+        kind: kind.kind(),
+        dir_key: dir_key(dir.as_deref()),
+        dir,
+        dir_path: path,
+        name_key: name_key(&name),
+        name,
+    })
+}
+
+/// Writes the row, turning a unique index refusing it into the error it stands for (two
+/// requests adding the same folder or name at once both pass the checks; the index stops the
+/// second).
+fn write(tx: &Transaction, new: &Prepared) -> Result<(), AgentError> {
     let result = tx.execute(
         "INSERT INTO agents (id, kind, dir, dir_key, name, name_key)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -186,50 +224,28 @@ fn insert(tx: &Transaction, new: &Insert) -> Result<(), AgentError> {
     }
 }
 
-/// Checks, in this order: kind, name, folder (absolute, allowed for the kind, exists), folder
-/// already registered, name already used. Then writes the row.
-pub fn add(conn: &mut Connection, env: &AgentEnv, new: NewAgent) -> Result<Agent, AgentError> {
-    let kind =
-        adapters::find(new.kind).ok_or_else(|| AgentError::UnknownKind(new.kind.to_string()))?;
-    let name = clean_name(new.name)?;
-    let dir = resolve_dir(kind, &env.home, new.dir)?;
-    let path = dir_path(kind, &env.home, dir.as_deref());
-    if !path.is_dir() {
-        return Err(AgentError::DirNotFound(path.display().to_string()));
-    }
-    let row = Insert {
-        id: ulid::Ulid::new().to_string(),
-        kind: kind.kind(),
-        dir_key: dir_key(dir.as_deref()),
-        dir,
-        dir_path: path,
-        name_key: name_key(&name),
-        name,
-    };
+/// Checks, in this order, folder already registered and name already used, then stores the
+/// agent.
+pub fn insert(conn: &mut Connection, new: &Prepared) -> Result<Record, AgentError> {
     let tx = conn.transaction().map_err(db)?;
-    if let Some(owner) = dir_owner(&tx, row.kind, &row.dir_key)? {
+    if let Some(owner) = dir_owner(&tx, new.kind, &new.dir_key)? {
         return Err(AgentError::DuplicateDir(
-            row.dir_path.display().to_string(),
+            new.dir_path.display().to_string(),
             owner,
         ));
     }
-    if name_owner(&tx, &row.name_key)?.is_some() {
-        return Err(AgentError::DuplicateName(row.name));
+    if name_owner(&tx, &new.name_key)?.is_some() {
+        return Err(AgentError::DuplicateName(new.name.clone()));
     }
-    insert(&tx, &row)?;
+    write(&tx, new)?;
     tx.commit().map_err(db)?;
-    get(conn, env, &row.id)
+    record(conn, &new.id)
 }
 
 /// Gives an agent a new name; it may differ from its current name only in case.
-pub fn rename(
-    conn: &mut Connection,
-    env: &AgentEnv,
-    id: &str,
-    name: &str,
-) -> Result<Agent, AgentError> {
+pub fn rename(conn: &mut Connection, id: &str, name: &str) -> Result<Record, AgentError> {
     let tx = conn.transaction().map_err(db)?;
-    if find_row(&tx, id)?.is_none() {
+    if find_record(&tx, id)?.is_none() {
         return Err(AgentError::NotFound);
     }
     let name = clean_name(name)?;
@@ -249,7 +265,7 @@ pub fn rename(
         Err(e) => return Err(db(e)),
     }
     tx.commit().map_err(db)?;
-    get(conn, env, id)
+    record(conn, id)
 }
 
 /// Removes the agent's row; nothing in its folder is touched.

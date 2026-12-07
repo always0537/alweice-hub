@@ -32,8 +32,9 @@ pub struct ServeOptions {
     /// 0 picks a free port.
     pub port: u16,
     pub web_dir: PathBuf,
-    /// Where agents' folders are looked for (`HUB_TEST_HOME` replaces it in tests).
-    pub home: PathBuf,
+    /// Where agents' folders are looked for (`HUB_TEST_HOME` replaces it in tests); `None` when
+    /// the home folder cannot be found.
+    pub home: Option<PathBuf>,
     pub search_path: Option<OsString>,
 }
 
@@ -240,7 +241,7 @@ mod tests {
             data_dir: dir.join("data"),
             port: 0,
             web_dir: dir.join("web"),
-            home: dir.join("home"),
+            home: Some(dir.join("home")),
             search_path: None,
         }
     }

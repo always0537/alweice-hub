@@ -141,6 +141,8 @@ pub struct TestCore {
     pub token: String,
     pub port: u16,
     server: Option<RunningServer>,
+    /// Serve as if the home folder could not be found.
+    pub no_home: bool,
 }
 
 impl TestCore {
@@ -167,6 +169,7 @@ impl TestCore {
             token: "test-token-0123456789".to_string(),
             port: 0,
             server: None,
+            no_home: false,
         };
         core.serve();
         core
@@ -179,7 +182,7 @@ impl TestCore {
             web_dir: self.web_dir(),
             token: self.token.clone(),
             clock: self.clock.clone(),
-            home: self.home(),
+            home: (!self.no_home).then(|| self.home()),
             search_path: Some(self.bin().into_os_string()),
         };
         let server = self.rt.block_on(async {

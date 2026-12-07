@@ -88,7 +88,17 @@ pub fn dir_path(kind: &dyn AgentKind, home: &Path, dir: Option<&Path>) -> PathBu
 
 /// Checks in order: CLI on PATH, folder exists, signed in.
 pub fn status(kind: &dyn AgentKind, env: &AgentEnv, dir: Option<&Path>) -> Status {
-    if env.find_cli(kind).is_none() {
+    status_with_cli(kind, env, dir, env.find_cli(kind).is_some())
+}
+
+/// [`status`] when whether the CLI is on PATH is already known.
+pub fn status_with_cli(
+    kind: &dyn AgentKind,
+    env: &AgentEnv,
+    dir: Option<&Path>,
+    cli_found: bool,
+) -> Status {
+    if !cli_found {
         Status::CliNotFound
     } else if !dir_path(kind, &env.home, dir).is_dir() {
         Status::DirMissing

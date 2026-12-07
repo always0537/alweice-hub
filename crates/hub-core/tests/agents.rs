@@ -426,3 +426,20 @@ fn listing_writes_nothing_to_the_log_then_or_while_idle() {
     std::thread::sleep(Duration::from_secs(5));
     assert_eq!(fs::read_to_string(&log).unwrap_or_default(), before);
 }
+
+#[test]
+fn without_a_home_folder_only_the_agent_routes_fail() {
+    let mut c = core();
+    c.no_home = true;
+    c.restart();
+    for path in ["/api/agents", "/api/agents/scan"] {
+        let r = get(&c, path);
+        assert_eq!(r.status, 500, "{path}");
+        assert_eq!(r.code(), "INTERNAL");
+    }
+    assert_eq!(add(&c, "claude", None, "x").status, 500);
+    assert_eq!(get(&c, "/api/agent-kinds").status, 200);
+    assert_eq!(c.get("/api/auth/state").status, 200);
+    let log = fs::read_to_string(c.data_dir().join("logs").join("core.log")).unwrap();
+    assert!(log.contains("Cannot find the home folder."), "{log}");
+}

@@ -9,6 +9,24 @@ use super::*;
 
 const SCHEMA: &str = include_str!("../../../hub-core/migrations/0002_agents.sql");
 
+fn list(conn: &Connection, env: &AgentEnv) -> Result<Vec<Agent>, AgentError> {
+    Ok(show(records(conn)?, env))
+}
+
+fn get(conn: &Connection, env: &AgentEnv, id: &str) -> Result<Agent, AgentError> {
+    Ok(show(vec![record(conn, id)?], env).remove(0))
+}
+
+fn rename_shown(
+    conn: &mut Connection,
+    env: &AgentEnv,
+    id: &str,
+    name: &str,
+) -> Result<Agent, AgentError> {
+    let renamed = rename(conn, id, name)?;
+    Ok(show(vec![renamed], env).remove(0))
+}
+
 struct Setup {
     home: tempfile::TempDir,
     bin: tempfile::TempDir,
@@ -39,7 +57,9 @@ impl Setup {
 
     fn add(&mut self, kind: &str, dir: Option<&str>, name: &str) -> Result<Agent, AgentError> {
         let env = self.env();
-        add(&mut self.conn, &env, NewAgent { kind, dir, name })
+        let prepared = prepare(&env, NewAgent { kind, dir, name })?;
+        let record = insert(&mut self.conn, &prepared)?;
+        Ok(show(vec![record], &env).remove(0))
     }
 }
 
@@ -154,7 +174,7 @@ fn a_unique_index_stops_what_the_checks_missed() {
     let mut s = Setup::new();
     let a = s.add("claude", None, "work").unwrap();
     let path = s.home.path().join(".claude");
-    let row = |name: &str, dir_key: &str| Insert {
+    let row = |name: &str, dir_key: &str| Prepared {
         id: ulid::Ulid::new().to_string(),
         kind: "claude",
         dir: None,
@@ -165,14 +185,14 @@ fn a_unique_index_stops_what_the_checks_missed() {
     };
     let tx = s.conn.transaction().unwrap();
     assert_eq!(
-        insert(&tx, &row("other", "")),
+        write(&tx, &row("other", "")),
         Err(AgentError::DuplicateDir(
             path.display().to_string(),
             a.name.clone()
         ))
     );
     assert_eq!(
-        insert(&tx, &row("Work", "x")),
+        write(&tx, &row("Work", "x")),
         Err(AgentError::DuplicateName("Work".into()))
     );
 }
@@ -227,23 +247,25 @@ fn rename_rules() {
     s.add("claude", Some("~/.claude-person"), "person").unwrap();
     let env = s.env();
     assert_eq!(
-        rename(&mut s.conn, &env, "nope", "x"),
+        rename_shown(&mut s.conn, &env, "nope", "x"),
         Err(AgentError::NotFound)
     );
     assert_eq!(
-        rename(&mut s.conn, &env, &a.id, " "),
+        rename_shown(&mut s.conn, &env, &a.id, " "),
         Err(AgentError::InvalidName)
     );
     assert_eq!(
-        rename(&mut s.conn, &env, &a.id, "PERSON"),
+        rename_shown(&mut s.conn, &env, &a.id, "PERSON"),
         Err(AgentError::DuplicateName("PERSON".into()))
     );
     assert_eq!(
-        rename(&mut s.conn, &env, &a.id, "Work").unwrap().name,
+        rename_shown(&mut s.conn, &env, &a.id, "Work").unwrap().name,
         "Work"
     );
     assert_eq!(
-        rename(&mut s.conn, &env, &a.id, " job ").unwrap().name,
+        rename_shown(&mut s.conn, &env, &a.id, " job ")
+            .unwrap()
+            .name,
         "job"
     );
     // The old name is free again.
@@ -265,7 +287,7 @@ fn broken_agents_can_be_renamed_and_removed() {
         search_path: None,
         ..s.env()
     };
-    let renamed = rename(&mut s.conn, &env, &a.id, "q").unwrap();
+    let renamed = rename_shown(&mut s.conn, &env, &a.id, "q").unwrap();
     assert_eq!(renamed.status, Status::CliNotFound);
     remove(&s.conn, &a.id).unwrap();
     assert_eq!(remove(&s.conn, &a.id), Err(AgentError::NotFound));
@@ -285,4 +307,15 @@ fn a_kind_this_version_does_not_know_is_still_listed() {
     let agents = list(&s.conn, &s.env()).unwrap();
     assert_eq!(agents[0].status, Status::CliNotFound);
     assert_eq!(agents[0].kind_name, "gone");
+}
+
+#[test]
+fn show_looks_for_each_kind_s_cli_once_and_keeps_the_order() {
+    let mut s = Setup::new();
+    s.add("claude", None, "b").unwrap();
+    s.add("claude", Some("~/.claude-person"), "a").unwrap();
+    let shown = list(&s.conn, &s.env()).unwrap();
+    let names: Vec<&str> = shown.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["a", "b"]);
+    assert!(shown.iter().all(|a| a.status == Status::NotSignedIn));
 }
