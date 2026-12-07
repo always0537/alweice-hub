@@ -1,7 +1,9 @@
 //! `alweice-hub serve`: the start-up steps, in an order the messages depend on, and the stop.
 //!
-//! The steps: create the data folder; lock `core.lock`; open and upgrade `hub.db`; write a new
-//! `token`; listen on 127.0.0.1:<port>; write `core.json`. The caller then prints the address.
+//! The steps: create the data folder; read `config.json`; lock `core.lock`; open and upgrade
+//! `hub.db`; write a new `token`; listen on 127.0.0.1:<port>; write `core.json`. The caller then
+//! prints the address. The core stops on the platform's stop signal (Ctrl+C) or on
+//! `POST /api/hub/stop`, the same way.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -19,8 +21,9 @@ use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 
 use crate::clock::Clock;
+use crate::config::{self, ConfigError};
 use crate::log::Log;
-use crate::server::{self, RunningServer, ServerConfig};
+use crate::server::{self, RunningServer, ServerConfig, TestHooks};
 use crate::store::{self, StoreError};
 
 pub const LOCK_FILE: &str = "core.lock";
@@ -29,13 +32,15 @@ pub const TOKEN_FILE: &str = "token";
 
 pub struct ServeOptions {
     pub data_dir: PathBuf,
-    /// 0 picks a free port.
-    pub port: u16,
+    /// `serve --port` or `HUB_PORT`; `None` takes the port from `config.json`. 0 picks a free
+    /// port.
+    pub port: Option<u16>,
     pub web_dir: PathBuf,
     /// Where agents' folders are looked for (`HUB_TEST_HOME` replaces it in tests); `None` when
     /// the home folder cannot be found.
     pub home: Option<PathBuf>,
     pub search_path: Option<OsString>,
+    pub hooks: TestHooks,
 }
 
 #[derive(Debug)]
@@ -49,6 +54,31 @@ pub enum StartError {
     PortInUse(u16),
     Listen(u16, io::Error),
     CoreFile(io::Error),
+    Config(ConfigError),
+}
+
+/// The exit code `serve` ends with when another try would fail the same way (systemd's
+/// `RestartPreventExitStatus=3` does not restart it then).
+pub const EXIT_DO_NOT_RESTART: u8 = 3;
+
+impl StartError {
+    /// 3 for "another core holds the lock", "the port is in use", "config.json is not valid"
+    /// and "the database is newer than this program"; 1 for everything else.
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            StartError::Locked(_)
+            | StartError::PortInUse(_)
+            | StartError::Config(ConfigError::Invalid(_))
+            | StartError::Store(StoreError::Newer) => EXIT_DO_NOT_RESTART,
+            _ => 1,
+        }
+    }
+}
+
+/// Appends `Start failed: <error>` to `logs/core.log`: a core started in the background has no
+/// terminal to show it in.
+pub fn log_start_failure(data_dir: &Path, err: &StartError) {
+    Log::new(data_dir).error(&format!("Start failed: {err}"));
 }
 
 impl fmt::Display for StartError {
@@ -70,17 +100,23 @@ impl fmt::Display for StartError {
             StartError::PortInUse(port) => write!(f, "Port {port} is in use."),
             StartError::Listen(port, e) => write!(f, "Cannot listen on 127.0.0.1:{port}: {e}"),
             StartError::CoreFile(e) => write!(f, "Cannot write {CORE_FILE}: {e}"),
+            StartError::Config(e) => write!(f, "{e}"),
         }
     }
 }
 
 impl std::error::Error for StartError {}
 
-/// The content of `core.json`.
+/// The content of `core.json`: `{"pid":1234,"port":7800,"startedAt":1765090000123}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoreFile {
     pub pid: u32,
     pub port: u16,
+    /// When the core's process was created (ms since 1970, from the OS), so `stop` can tell it
+    /// from another process that got the same pid later. `None` in a `core.json` written
+    /// before this field existed.
+    #[serde(rename = "startedAt", default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
 }
 
 pub fn read_core_file(data_dir: &Path) -> Option<CoreFile> {
@@ -133,10 +169,17 @@ impl Running {
         &self.web_dir
     }
 
-    /// Serves until `shutdown` completes, then stops and removes `core.json`. Returns
-    /// `shutdown`'s error when it could not wait for the signal.
+    /// Serves until `shutdown` completes or `POST /api/hub/stop` asks to stop, then stops and
+    /// removes `core.json`. Returns `shutdown`'s error when it could not wait for the signal.
     pub async fn run_until(self, shutdown: impl Future<Output = io::Result<()>>) -> io::Result<()> {
-        let result = shutdown.await;
+        let stop_requested = self.server.stop_requested();
+        let result = tokio::select! {
+            r = shutdown => r,
+            () = stop_requested => {
+                self.log.info("Stop requested through the API.");
+                Ok(())
+            }
+        };
         if let Err(e) = &result {
             self.log
                 .error(&format!("Cannot wait for the stop signal: {e}"));
@@ -164,6 +207,10 @@ pub async fn start(
         .create_private_dir(&dir)
         .map_err(|e| StartError::DataDir(dir.clone(), e))?;
 
+    // Read even when the port was given: a core never runs with a config.json it cannot read.
+    let config = config::load(&dir).map_err(StartError::Config)?;
+    let wanted_port = opts.port.unwrap_or(config.port);
+
     // The lock file is only locked, never read: on Windows a locked range cannot be read by
     // another process, so the pid lives in core.json.
     let lock = File::options()
@@ -188,16 +235,23 @@ pub async fn start(
         .write_private_file(&dir.join(TOKEN_FILE), token.as_bytes())
         .map_err(StartError::Token)?;
 
-    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], opts.port)))
+    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], wanted_port)))
         .await
         .map_err(|e| match e.kind() {
-            io::ErrorKind::AddrInUse => StartError::PortInUse(opts.port),
-            _ => StartError::Listen(opts.port, e),
+            io::ErrorKind::AddrInUse => StartError::PortInUse(wanted_port),
+            _ => StartError::Listen(wanted_port, e),
         })?;
     let port = listener
         .local_addr()
-        .map_err(|e| StartError::Listen(opts.port, e))?
+        .map_err(|e| StartError::Listen(wanted_port, e))?
         .port();
+
+    let pid = std::process::id();
+    // Asked from the OS, not taken from the clock: `stop` compares it with what the OS says
+    // about the pid later.
+    let started_at = platform.process_started_at(pid).ok_or_else(|| {
+        StartError::CoreFile(io::Error::other("cannot read this process's creation time"))
+    })?;
 
     let log = Log::new(&dir);
     let server = server::serve(
@@ -210,13 +264,18 @@ pub async fn start(
             clock,
             home: opts.home,
             search_path: opts.search_path,
+            hooks: opts.hooks,
         },
     )
     .await
     .map_err(|e| StartError::Listen(port, e))?;
 
-    let pid = std::process::id();
-    if let Err(e) = write_core_file(&dir, &CoreFile { pid, port }) {
+    let record = CoreFile {
+        pid,
+        port,
+        started_at: Some(started_at),
+    };
+    if let Err(e) = write_core_file(&dir, &record) {
         let _ = server.stop().await;
         return Err(StartError::CoreFile(e));
     }
@@ -231,145 +290,4 @@ pub async fn start(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::clock::SystemClock;
-    use hub_platform::FakePlatform;
-
-    fn opts(dir: &Path) -> ServeOptions {
-        ServeOptions {
-            data_dir: dir.join("data"),
-            port: 0,
-            web_dir: dir.join("web"),
-            home: Some(dir.join("home")),
-            search_path: None,
-        }
-    }
-
-    #[test]
-    fn secrets_are_32_random_bytes() {
-        let a = random_secret();
-        assert_eq!(URL_SAFE_NO_PAD.decode(&a).unwrap().len(), 32);
-        assert_ne!(a, random_secret());
-    }
-
-    #[test]
-    fn core_file_reading() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(read_core_file(dir.path()), None);
-        fs::write(dir.path().join(CORE_FILE), "{not json").unwrap();
-        assert_eq!(read_core_file(dir.path()), None);
-        write_core_file(dir.path(), &CoreFile { pid: 7, port: 7801 }).unwrap();
-        assert_eq!(
-            read_core_file(dir.path()),
-            Some(CoreFile { pid: 7, port: 7801 })
-        );
-        assert_eq!(
-            fs::read_to_string(dir.path().join(CORE_FILE)).unwrap(),
-            r#"{"pid":7,"port":7801}"#
-        );
-    }
-
-    #[tokio::test]
-    async fn start_listens_on_loopback_and_writes_core_json() {
-        let dir = tempfile::tempdir().unwrap();
-        let platform = FakePlatform::new(dir.path());
-        let running = start(opts(dir.path()), &platform, Arc::new(SystemClock))
-            .await
-            .unwrap();
-        let data = dir.path().join("data");
-        assert_eq!(running.local_addr().ip().to_string(), "127.0.0.1");
-        assert_ne!(running.port(), 0);
-        assert_eq!(
-            running.url(),
-            format!("http://127.0.0.1:{}/", running.port())
-        );
-        assert!(!running.web_found());
-        assert_eq!(
-            read_core_file(&data),
-            Some(CoreFile {
-                pid: std::process::id(),
-                port: running.port()
-            })
-        );
-        assert_eq!(fs::read_to_string(data.join(TOKEN_FILE)).unwrap().len(), 43);
-        assert!(data.join(store::DB_FILE).is_file());
-
-        platform.trigger_shutdown();
-        running
-            .run_until(platform.wait_for_shutdown())
-            .await
-            .unwrap();
-        assert!(!data.join(CORE_FILE).exists());
-        let log = fs::read_to_string(data.join("logs").join("core.log")).unwrap();
-        assert!(log.contains(" INFO Started: pid "), "{log}");
-        assert!(log.contains(" INFO Stopped."), "{log}");
-    }
-
-    #[tokio::test]
-    async fn stop_keeps_core_json_of_another_process() {
-        let dir = tempfile::tempdir().unwrap();
-        let platform = FakePlatform::new(dir.path());
-        let running = start(opts(dir.path()), &platform, Arc::new(SystemClock))
-            .await
-            .unwrap();
-        let data = dir.path().join("data");
-        let other = CoreFile {
-            pid: std::process::id() + 1,
-            port: 1,
-        };
-        write_core_file(&data, &other).unwrap();
-        running.run_until(async { Ok(()) }).await.unwrap();
-        assert_eq!(read_core_file(&data), Some(other));
-    }
-
-    #[tokio::test]
-    async fn second_start_on_the_same_folder_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let platform = FakePlatform::new(dir.path());
-        let first = start(opts(dir.path()), &platform, Arc::new(SystemClock))
-            .await
-            .unwrap();
-        let err = start(opts(dir.path()), &platform, Arc::new(SystemClock))
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(
-            err.to_string(),
-            format!(
-                "Another core is already running for this data folder (pid {}).",
-                std::process::id()
-            )
-        );
-        first.run_until(async { Ok(()) }).await.unwrap();
-    }
-
-    #[test]
-    fn locked_without_core_json_omits_the_pid() {
-        assert_eq!(
-            StartError::Locked(None).to_string(),
-            "Another core is already running for this data folder."
-        );
-    }
-
-    #[tokio::test]
-    async fn newer_database_stops_the_start() {
-        let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().join("data");
-        fs::create_dir_all(&data).unwrap();
-        let conn = store::open(&data).unwrap();
-        conn.execute("UPDATE schema_version SET version = 99", [])
-            .unwrap();
-        drop(conn);
-        let platform = FakePlatform::new(dir.path());
-        let err = start(opts(dir.path()), &platform, Arc::new(SystemClock))
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(
-            err.to_string(),
-            "This data folder was created by a newer version."
-        );
-        assert!(!data.join(TOKEN_FILE).exists());
-    }
-}
+mod tests;

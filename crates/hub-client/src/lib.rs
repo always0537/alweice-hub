@@ -25,7 +25,7 @@ pub const API_VERSION: u32 = 1;
 pub const CORE_FILE: &str = "core.json";
 pub const TOKEN_FILE: &str = "token";
 
-pub const NOT_RUNNING: &str = "core is not running; start it with alweice-hub serve";
+pub const NOT_RUNNING: &str = "core is not running; start it with alweice-hub start";
 pub const NOT_RESPONDING: &str = "core is not responding";
 pub const VERSION_MISMATCH: &str =
     "This CLI and the running core are different versions; use the same version.";
@@ -85,9 +85,30 @@ impl fmt::Display for ClientError {
 
 impl std::error::Error for ClientError {}
 
-#[derive(Deserialize)]
-struct CoreFile {
-    port: u16,
+/// What `core.json` says about the running core.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct CoreFile {
+    pub pid: u32,
+    pub port: u16,
+    /// The core process's creation time (ms since 1970); `None` in a `core.json` written by a
+    /// core from before it was recorded.
+    #[serde(rename = "startedAt", default)]
+    pub started_at: Option<u64>,
+}
+
+/// `core.json` in `data_dir`; `None` when it is missing or unreadable.
+pub fn read_core_file(data_dir: &Path) -> Option<CoreFile> {
+    std::fs::read(data_dir.join(CORE_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+}
+
+/// `GET /api/hub`, which every core version answers the same way.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct HubInfo {
+    pub api: u32,
+    pub version: String,
+    pub pid: u32,
 }
 
 /// An answer: the body exactly as received, and parsed.
@@ -174,10 +195,19 @@ impl Client {
     /// Reads `core.json` and `token` from `data_dir` and checks that the core speaks this
     /// client's API version.
     pub fn connect(data_dir: &Path, timeouts: Timeouts) -> Result<Client, ClientError> {
-        let core: CoreFile = std::fs::read(data_dir.join(CORE_FILE))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .ok_or(ClientError::NotRunning)?;
+        let client = Self::connect_any_version(data_dir, timeouts)?;
+        let state = client.auth_state()?;
+        if state.json["api"].as_u64() != Some(u64::from(API_VERSION)) {
+            return Err(ClientError::VersionMismatch);
+        }
+        Ok(client)
+    }
+
+    /// Reads `core.json` and `token` and checks that something listens on the port, without
+    /// asking the core anything: for `GET /api/hub` and `POST /api/hub/stop`, which every core
+    /// version answers, so `start`, `stop` and `status` work with a core of another version.
+    pub fn connect_any_version(data_dir: &Path, timeouts: Timeouts) -> Result<Client, ClientError> {
+        let core = read_core_file(data_dir).ok_or(ClientError::NotRunning)?;
         let token_path = data_dir.join(TOKEN_FILE);
         let token = match std::fs::read_to_string(&token_path) {
             Ok(t) => t.trim().to_string(),
@@ -189,16 +219,35 @@ impl Client {
         // responding").
         let addr = SocketAddr::from(([127, 0, 0, 1], core.port));
         TcpStream::connect_timeout(&addr, timeouts.connect).map_err(|_| ClientError::NotRunning)?;
-        let client = Client {
+        Ok(Client {
             base: format!("http://127.0.0.1:{}", core.port),
             token,
             timeouts,
-        };
-        let state = client.send(Method::Get, "/api/auth/state", None, timeouts.request)?;
-        if state.json["api"].as_u64() != Some(u64::from(API_VERSION)) {
-            return Err(ClientError::VersionMismatch);
-        }
-        Ok(client)
+        })
+    }
+
+    /// `GET /api/auth/state`, whatever API version it reports.
+    pub fn auth_state(&self) -> Result<Answer, ClientError> {
+        self.send(Method::Get, "/api/auth/state", None, self.timeouts.request)
+    }
+
+    /// `GET /api/hub`.
+    pub fn hub(&self) -> Result<HubInfo, ClientError> {
+        let answer = self.send(Method::Get, "/api/hub", None, self.timeouts.request)?;
+        Self::parse(&answer.json)
+    }
+
+    /// `POST /api/hub/stop`: asks the core to stop and returns once it has said yes (202); the
+    /// core then exits on its own.
+    pub fn stop(&self) -> Result<(), ClientError> {
+        let body = json!({});
+        self.send(
+            Method::Post,
+            "/api/hub/stop",
+            Some(&body),
+            self.timeouts.request,
+        )
+        .map(|_| ())
     }
 
     fn agent(&self, total: Duration) -> ureq::Agent {

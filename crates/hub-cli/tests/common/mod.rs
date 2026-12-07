@@ -18,6 +18,12 @@ pub fn exe() -> Command {
         "HUB_WEB_DIR",
         "HUB_TEST_HOME",
         "HUB_TEST_PATH",
+        "HUB_TEST_HANG",
+        "HUB_TEST_NO_SYSTEMD",
+        "HUB_TEST_REPORT_CONSOLE",
+        "HUB_TEST_RUN_VALUE",
+        "HUB_TEST_SERVICE_NAME",
+        "HUB_TEST_HELPER",
     ] {
         cmd.env_remove(name);
     }
@@ -222,4 +228,65 @@ pub fn files_under(dir: &Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// A port nothing listens on right now (the OS picks it; always above 7800).
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+pub fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// `core.json` in `data`, parsed; `None` when missing.
+pub fn read_core_json(data: &Path) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(data.join("core.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// A data folder whose background core (if any) is stopped when the test ends, also when it
+/// fails: `stop`, then, if `core.json` still names a live process, that process is ended.
+pub struct DataDir {
+    pub dir: tempfile::TempDir,
+}
+
+impl DataDir {
+    pub fn new() -> DataDir {
+        DataDir {
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.dir.path().join("data")
+    }
+
+    /// `alweice-hub <args>` on this folder.
+    pub fn run(&self, args: &[&str]) -> Output {
+        hub(&self.path(), args).output().unwrap()
+    }
+}
+
+impl Drop for DataDir {
+    fn drop(&mut self) {
+        let _ = self.run(&["stop"]);
+        if let Some(core) = read_core_json(&self.path())
+            && let Some(pid) = core["pid"].as_u64()
+        {
+            let p = hub_platform::native();
+            let pid = pid as u32;
+            // Only a core this test started: same creation time as recorded.
+            if core["startedAt"].as_u64().is_some_and(|t| {
+                p.process_started_at(pid)
+                    .is_some_and(|now| now.abs_diff(t) <= 1000)
+            }) {
+                let _ = p.terminate(pid);
+            }
+        }
+    }
 }

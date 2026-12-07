@@ -107,7 +107,7 @@ fn no_core_json_is_not_running() {
     assert!(matches!(err, ClientError::NotRunning));
     assert_eq!(
         err.to_string(),
-        "core is not running; start it with alweice-hub serve"
+        "core is not running; start it with alweice-hub start"
     );
     assert_eq!(err.to_string(), NOT_RUNNING);
 }
@@ -254,4 +254,113 @@ fn the_core_s_error_message_is_passed_on() {
         other => panic!("{other:?}"),
     }
     assert_eq!(err.to_string(), "An agent named \"x\" already exists.");
+}
+
+#[test]
+fn connect_any_version_reaches_a_core_of_another_api_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let (port, seen) = fake_core(|line| {
+        if line.starts_with("GET /api/hub ") {
+            (200, r#"{"api":7,"version":"9.9.9","pid":4321}"#.to_string())
+        } else if line.starts_with("POST /api/hub/stop ") {
+            (202, "{}".to_string())
+        } else {
+            state(7)
+        }
+    });
+    write_core(dir.path(), port);
+    // The checked connection refuses it.
+    assert!(matches!(
+        connect(dir.path()).err().unwrap(),
+        ClientError::VersionMismatch
+    ));
+    seen.lock().unwrap().clear();
+
+    let client = Client::connect_any_version(dir.path(), short()).unwrap();
+    // Connecting asked nothing.
+    assert!(seen.lock().unwrap().is_empty());
+    let hub = client.hub().unwrap();
+    assert_eq!(
+        hub,
+        hub_client::HubInfo {
+            api: 7,
+            version: "9.9.9".to_string(),
+            pid: 4321
+        }
+    );
+    client.stop().unwrap();
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[0].head.starts_with("GET /api/hub HTTP/1.1"));
+    assert!(seen[1].head.starts_with("POST /api/hub/stop HTTP/1.1"));
+    let head = seen[1].head.to_ascii_lowercase();
+    assert!(head.contains("authorization: bearer tok"), "{head}");
+    assert!(head.contains("content-type: application/json"), "{head}");
+    assert_eq!(seen[1].body, "{}");
+}
+
+#[test]
+fn connect_any_version_without_a_core_is_not_running() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        Client::connect_any_version(dir.path(), short())
+            .err()
+            .unwrap(),
+        ClientError::NotRunning
+    ));
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    write_core(dir.path(), port);
+    assert!(matches!(
+        Client::connect_any_version(dir.path(), short())
+            .err()
+            .unwrap(),
+        ClientError::NotRunning
+    ));
+}
+
+#[test]
+fn a_refused_stop_passes_the_core_s_message_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (port, _) = fake_core(|_| {
+        (
+            403,
+            r#"{"error":{"code":"TOKEN_REQUIRED","message":"This action is only available from the command line."}}"#
+                .to_string(),
+        )
+    });
+    write_core(dir.path(), port);
+    let client = Client::connect_any_version(dir.path(), short()).unwrap();
+    let err = client.stop().unwrap_err();
+    assert!(
+        matches!(&err, ClientError::Api { status: 403, code, .. } if code == "TOKEN_REQUIRED"),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn core_json_with_and_without_the_start_time() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(hub_client::read_core_file(dir.path()), None);
+    std::fs::write(
+        dir.path().join("core.json"),
+        r#"{"pid":5,"port":7801,"startedAt":1765090000123}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        hub_client::read_core_file(dir.path()),
+        Some(hub_client::CoreFile {
+            pid: 5,
+            port: 7801,
+            started_at: Some(1_765_090_000_123)
+        })
+    );
+    std::fs::write(dir.path().join("core.json"), r#"{"pid":5,"port":7801}"#).unwrap();
+    assert_eq!(
+        hub_client::read_core_file(dir.path()).unwrap().started_at,
+        None
+    );
 }

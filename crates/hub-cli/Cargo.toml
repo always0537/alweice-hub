@@ -10,9 +10,11 @@ name = "alweice-hub"
 path = "src/main.rs"
 
 [features]
-# Reads the HUB_TEST_* switches (HUB_TEST_HOME, HUB_TEST_PATH, and through hub-client
-# HUB_TEST_RELEASE_BASE); never enabled in release builds.
-test-hooks = ["hub-client/test-hooks"]
+# Reads the HUB_TEST_* switches (HUB_TEST_HOME, HUB_TEST_PATH, HUB_TEST_HANG,
+# HUB_TEST_NO_SYSTEMD, HUB_TEST_REPORT_CONSOLE, HUB_TEST_RUN_VALUE, HUB_TEST_SERVICE_NAME, and
+# through hub-client HUB_TEST_RELEASE_BASE) and names the login start items AlweiceHubTest /
+# alweice-hub-test; never enabled in release builds.
+test-hooks = ["hub-core/test-hooks", "hub-client/test-hooks"]
 
 [dependencies]
 clap.workspace = true
@@ -20,10 +22,10 @@ hub-client.workspace = true
 hub-core.workspace = true
 hub-platform.workspace = true
 rpassword = "7.5.5"
+serde_json.workspace = true
 tokio.workspace = true
 unicode-width = "0.2.3"
 
 [dev-dependencies]
 hub-platform = { workspace = true, features = ["fake"] }
-serde_json.workspace = true
 tempfile.workspace = true

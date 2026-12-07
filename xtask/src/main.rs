@@ -17,9 +17,11 @@ const USAGE: &str = "Usage: cargo xtask <command>
 
   ci              Run every check: fmt, clippy, tests, check-platform, check-kinds,
                   check-cli-core, check-versions, check-workflows, web build and tests
-  check-platform  Check that OS-specific code stays in hub-platform
+  check-platform  Check that OS-specific code stays in hub-platform (integration tests in
+                  crates/*/tests/, tests.rs files and build.rs are not checked)
   check-kinds     Check that only the agent adapters name an agent kind
-  check-cli-core  Check that only serve and password set in the CLI use hub-core
+  check-cli-core  Check that the CLI uses hub-core only in serve.rs and password.rs, and
+                  hub_core::config in config.rs
   check-versions  Check that the Cargo workspace and web/package.json have the same version
   check-workflows Check that only release.yml's publish and pages jobs may write with the
                   GitHub token

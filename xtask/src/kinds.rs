@@ -5,8 +5,11 @@
 //!   `crates/*/src/**/*.rs` except `crates/hub-agent/src/adapters/` and files named `tests.rs`,
 //!   and `web/src/**/*.{ts,vue}` except `*.test.ts`. A sentence that mentions a product
 //!   ("Install Claude Code ...") is not a literal equal to a kind name, so it passes.
-//! - `check-cli-core`: in `crates/hub-cli/src`, only `serve.rs` and `password.rs` may use
-//!   `hub_core`; every other command goes through `hub_client`.
+//! - `check-cli-core`: in `crates/hub-cli/src`, each file may use only the `hub_core` paths
+//!   [`CORE_ALLOWED`] gives it: `serve.rs` (it is the core) and `password.rs` (a password must
+//!   be settable while the core is not running) anything, `config.rs` (settings must be
+//!   changeable while the core is not running) only `hub_core::config`; every other file none,
+//!   because every other command goes through `hub_client`.
 
 use std::path::{Path, PathBuf};
 
@@ -48,16 +51,64 @@ pub fn kind_literals(path: &str, content: &str) -> Vec<Found> {
     found
 }
 
-/// Lines of `content` that name `hub_core`.
+/// What a file may use of `hub_core`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreUse {
+    Any,
+    /// Only paths starting with one of these (`hub_core::config`, ...).
+    Only(&'static [&'static str]),
+}
+
+/// The `crates/hub-cli/src` files that may use `hub_core`, and how much; any other file may not
+/// use it at all.
+pub const CORE_ALLOWED: &[(&str, CoreUse)] = &[
+    ("crates/hub-cli/src/serve.rs", CoreUse::Any),
+    ("crates/hub-cli/src/password.rs", CoreUse::Any),
+    (
+        "crates/hub-cli/src/config.rs",
+        CoreUse::Only(&["hub_core::config"]),
+    ),
+];
+
+/// What `path` may use of `hub_core`; `Only(&[])` is nothing.
+pub fn core_use(path: &str) -> CoreUse {
+    CORE_ALLOWED
+        .iter()
+        .find(|(p, _)| *p == path)
+        .map_or(CoreUse::Only(&[]), |(_, allowed)| *allowed)
+}
+
+fn is_ident(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Every `hub_core` in `line` is one of `prefixes`, as a whole path segment.
+fn only_allowed_paths(line: &str, prefixes: &[&str]) -> bool {
+    line.match_indices("hub_core").all(|(i, _)| {
+        let rest = &line[i..];
+        prefixes.iter().any(|prefix| {
+            rest.starts_with(prefix) && !rest[prefix.len()..].chars().next().is_some_and(is_ident)
+        })
+    })
+}
+
+/// Lines of `content` that use more of `hub_core` than `path` may.
 pub fn core_uses(path: &str, content: &str) -> Vec<Found> {
+    let prefixes = match core_use(path) {
+        CoreUse::Any => return Vec::new(),
+        CoreUse::Only(prefixes) => prefixes,
+    };
     content
         .lines()
         .enumerate()
-        .filter(|(_, line)| line.contains("hub_core"))
+        .filter(|(_, line)| line.contains("hub_core") && !only_allowed_paths(line, prefixes))
         .map(|(index, line)| Found {
             path: path.to_string(),
             line: index + 1,
-            text: line.trim().to_string(),
+            text: match prefixes {
+                [] => format!("{} (no hub_core here)", line.trim()),
+                _ => format!("{} (allowed here: {})", line.trim(), prefixes.join(", ")),
+            },
         })
         .collect()
 }
@@ -103,14 +154,6 @@ pub fn kind_check_covers(path: &str) -> bool {
     } else {
         false
     }
-}
-
-/// Whether this `crates/hub-cli/src` file may use `hub_core`.
-pub fn may_use_core(path: &str) -> bool {
-    matches!(
-        path,
-        "crates/hub-cli/src/serve.rs" | "crates/hub-cli/src/password.rs"
-    )
 }
 
 fn files(root: &Path, dirs: &[PathBuf]) -> Result<Vec<String>, String> {
@@ -183,15 +226,13 @@ pub fn run_kinds() -> bool {
 
 pub fn run_cli_core() -> bool {
     let root = repo_root();
-    let result = files(&root, &[root.join("crates/hub-cli/src")]).and_then(|all| {
-        let checked: Vec<String> = all.into_iter().filter(|p| !may_use_core(p)).collect();
-        scan(&root, &checked, core_uses)
-    });
+    let result = files(&root, &[root.join("crates/hub-cli/src")])
+        .and_then(|all| scan(&root, &all, core_uses));
     match result {
         Ok(found) => report(
             "check-cli-core",
             &found,
-            "the CLI talks to the core through hub_client; only serve.rs and password.rs may use hub_core",
+            "the CLI talks to the core through hub_client; only serve.rs and password.rs may use hub_core, and config.rs only hub_core::config",
         ),
         Err(e) => {
             eprintln!("check-cli-core: cannot read {e}");
@@ -273,14 +314,39 @@ mod tests {
 
     #[test]
     fn core_uses_outside_serve_and_password_are_found() {
-        assert!(may_use_core("crates/hub-cli/src/serve.rs"));
-        assert!(may_use_core("crates/hub-cli/src/password.rs"));
-        assert!(!may_use_core("crates/hub-cli/src/agent.rs"));
+        assert_eq!(core_use("crates/hub-cli/src/serve.rs"), CoreUse::Any);
+        assert_eq!(core_use("crates/hub-cli/src/password.rs"), CoreUse::Any);
+        assert_eq!(core_use("crates/hub-cli/src/agent.rs"), CoreUse::Only(&[]));
         let found = core_uses(
             "crates/hub-cli/src/agent.rs",
             "use hub_client;\nuse hub_core::store;\n",
         );
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].line, 2);
+        assert!(core_uses("crates/hub-cli/src/serve.rs", "use hub_core::store;\n").is_empty());
+    }
+
+    #[test]
+    fn config_rs_may_use_only_hub_core_config() {
+        let path = "crates/hub-cli/src/config.rs";
+        let ok = "pub use hub_core::config::Config;\nuse hub_core::config::{self as c, Key};\n\
+                  // reads `hub_core::config`\n";
+        assert!(core_uses(path, ok).is_empty());
+        let bad = "use hub_core::store;\nuse hub_core::configure;\nuse hub_core::{config};\n\
+                   use hub_core::config; use hub_core::auth;\n";
+        let found = core_uses(path, bad);
+        assert_eq!(
+            found.iter().map(|f| f.line).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4]
+        );
+        assert_eq!(
+            found[0].text,
+            "use hub_core::store; (allowed here: hub_core::config)"
+        );
+        // The rule is per file: another file may not use even that.
+        assert_eq!(
+            core_uses("crates/hub-cli/src/manage.rs", "use hub_core::config;\n").len(),
+            1
+        );
     }
 }

@@ -57,6 +57,15 @@ impl ApiError {
         )
     }
 
+    /// A route only the CLI's token may use, called with a sign-in cookie.
+    pub fn token_required() -> ApiError {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "TOKEN_REQUIRED",
+            "This action is only available from the command line.",
+        )
+    }
+
     pub fn bad_host() -> ApiError {
         Self::new(StatusCode::MISDIRECTED_REQUEST, "BAD_HOST", "Unknown host.")
     }
