@@ -158,7 +158,14 @@ async function saveRename(agent: Agent) {
     renamingId.value = null
     await loadAgents()
   } catch (e) {
-    if (isApiError(e)) renameError.value = e.message
+    if (!isApiError(e)) return
+    if (e.code === 'NOT_FOUND') {
+      // Removed elsewhere (the CLI, another tab): show the list as it is now.
+      renamingId.value = null
+      await loadAgents()
+    } else {
+      renameError.value = e.message
+    }
   }
 }
 
@@ -179,7 +186,14 @@ async function confirmRemove() {
     removing.value = null
     await loadAgents()
   } catch (e) {
-    if (isApiError(e)) removeError.value = e.message
+    if (!isApiError(e)) return
+    if (e.code === 'NOT_FOUND') {
+      // Already gone: nothing left to remove.
+      removing.value = null
+      await loadAgents()
+    } else {
+      removeError.value = e.message
+    }
   }
 }
 

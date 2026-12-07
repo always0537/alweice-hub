@@ -93,6 +93,7 @@ function onListKey(e: KeyboardEvent) {
       :aria-expanded="open"
       :aria-labelledby="`${labelledby} ${id}`"
       class="flex w-full items-center justify-between rounded border border-slate-300 px-3 py-2 text-left"
+      @mousedown="open && $event.preventDefault()"
       @click="open ? hide() : show()"
       @keydown="onButtonKey"
     >

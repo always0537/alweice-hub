@@ -559,3 +559,68 @@ describe('agent page', () => {
     expect(wrapper.find('[role=dialog]').exists()).toBe(true)
   })
 })
+
+describe('agent page, second look', () => {
+  const one = {
+    id: 'A1',
+    name: 'work',
+    kind: 'claude',
+    kindName: 'Claude Code',
+    isDefaultDir: true,
+    dirPath: '/h/.claude',
+    status: 'ok',
+    hint: null,
+  }
+
+  it('clicking the Type button again closes its list', async () => {
+    answer('GET /api/auth/state', state(true, true))
+    await open('/agents')
+    await wrapper.find('[data-test=add-agent]').trigger('click')
+    await settle()
+    const type = wrapper.find('#add-type')
+    await type.trigger('mousedown')
+    await type.trigger('click')
+    await settle()
+    expect(wrapper.find('[role=listbox]').exists()).toBe(true)
+    // A browser would move focus off the list on this mousedown (closing it before the click)
+    // unless the mousedown is cancelled.
+    const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    type.element.dispatchEvent(press)
+    expect(press.defaultPrevented).toBe(true)
+    await type.trigger('click')
+    await settle()
+    expect(wrapper.find('[role=listbox]').exists()).toBe(false)
+  })
+
+  it('removing an agent that is already gone closes the dialog and lists again', async () => {
+    answer('GET /api/auth/state', state(true, true))
+    answer('GET /api/agents', { status: 200, body: { agents: [one] } }, {
+      status: 200,
+      body: { agents: [] },
+    })
+    answer('DELETE /api/agents/A1', error(404, 'NOT_FOUND', 'Agent not found.'))
+    await open('/agents')
+    await wrapper.findAll('button').find((b) => b.text() === 'Remove')!.trigger('click')
+    await settle()
+    await wrapper.find('[data-test=confirm-remove]').trigger('click')
+    await settle()
+    expect(wrapper.find('[role=dialog]').exists()).toBe(false)
+    expect(wrapper.find('[data-test=empty]').exists()).toBe(true)
+  })
+
+  it('renaming an agent that is already gone lists again', async () => {
+    answer('GET /api/auth/state', state(true, true))
+    answer('GET /api/agents', { status: 200, body: { agents: [one] } }, {
+      status: 200,
+      body: { agents: [] },
+    })
+    answer('PATCH /api/agents/A1', error(404, 'NOT_FOUND', 'Agent not found.'))
+    await open('/agents')
+    await wrapper.findAll('button').find((b) => b.text() === 'Rename')!.trigger('click')
+    await settle()
+    await wrapper.find('[data-test=rename-input]').trigger('submit')
+    await settle()
+    expect(wrapper.find('[data-test=rename-input]').exists()).toBe(false)
+    expect(wrapper.find('[data-test=empty]').exists()).toBe(true)
+  })
+})
