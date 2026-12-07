@@ -656,3 +656,59 @@ fn without_systemd_it_installs_and_says_it_will_not_start_by_itself() {
     assert!(!e.bin().exists());
     assert!(!e.on_path());
 }
+
+/// `cleanup` leaves the folder alone while an install holds its lock.
+#[test]
+fn cleanup_does_not_delete_under_a_running_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let bin = data.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("new"), "x").unwrap();
+    let held = hub_client::install_lock::acquire(&data).unwrap();
+    let mut gone = common::exe()
+        .arg("--version")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = gone.id();
+    gone.wait().unwrap();
+    let out = common::exe()
+        .args(["cleanup", "--wait", &pid.to_string()])
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(bin.join("new").exists());
+    drop(held);
+    // Let go: deleted.
+    let out = common::exe()
+        .args(["cleanup", "--wait", &pid.to_string()])
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(!bin.exists());
+    assert!(data.join("install.lock").exists());
+}
+
+/// Nothing installed, no data folder: `uninstall` says so and does not make the folder.
+#[test]
+#[ignore]
+fn uninstall_without_a_data_folder_makes_none() {
+    if !real_os() {
+        return;
+    }
+    let e = Env::new();
+    assert!(!e.data().exists());
+    let out = e.run(Path::new(env!("CARGO_BIN_EXE_alweice-hub")), &["uninstall"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        format!(
+            "Alweice Hub is not installed: {} does not exist.\n",
+            e.data().display()
+        )
+    );
+    assert!(!e.data().exists());
+}

@@ -238,7 +238,7 @@ impl<'a, 'b> Install<'a, 'b> {
         let same_file = fs::canonicalize(&me).ok() == fs::canonicalize(&exe).ok() && exe.is_file();
         let old_version = installed_version(&data_dir);
         if same_file || (exe.is_file() && old_version.as_deref() == Some(self.version.as_str())) {
-            if old_version.is_none() {
+            if old_version.as_deref() != Some(self.version.as_str()) {
                 fs::write(self.bin().join(VERSION_FILE), format!("{}\n", self.version))
                     .map_err(io_failure("copy", &exe))?;
             }

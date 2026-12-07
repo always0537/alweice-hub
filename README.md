@@ -44,7 +44,9 @@ irm https://always0537.github.io/alweice-hub/install.ps1 | iex
 Running the install command again installs the latest version over the installed one (stopping
 and starting the core) and puts back what is missing: the PATH entry, the core running, and
 starting at login when that setting is on. It never changes your settings: the port and
-whether it starts at login are set only by the first install. If the port is in use, the install
+whether it starts at login are set only by the first install. An install after `uninstall`
+counts as a first install (it turns starting at login on and sets the port again; the rest of
+your data is kept). If the port is in use, the install
 says so; run it again with another `--port`.
 
 The executables are not code-signed: Windows SmartScreen or your antivirus may warn about them.

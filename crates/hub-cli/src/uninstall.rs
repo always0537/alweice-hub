@@ -11,6 +11,7 @@
 //! it uses nothing.
 
 use std::ffi::OsString;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -46,13 +47,42 @@ fn inside(path: &Path, folder: &Path) -> bool {
     canon(path).starts_with(canon(folder))
 }
 
+/// The data folder of a `target` that is either the data folder itself (`--purge`, it holds
+/// `install.lock`) or its `bin/`.
+fn data_dir_of(target: &Path) -> &Path {
+    if target.join(install_lock::LOCK_FILE).exists() {
+        target
+    } else {
+        target.parent().unwrap_or(target)
+    }
+}
+
+/// Deletes `target` while `lock` (the data folder's `install.lock`) is held, so an install
+/// started meanwhile is refused instead of losing its new files. The data folder itself: every
+/// entry but the lock first, then, the lock let go, the rest.
+fn delete_holding(target: &Path, lock: install_lock::Guard) -> io::Result<()> {
+    if !target.join(install_lock::LOCK_FILE).exists() {
+        remove_any(target)?;
+        drop(lock);
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(target)? {
+        let entry = entry?;
+        if entry.file_name() != install_lock::LOCK_FILE {
+            remove_any(&entry.path())?;
+        }
+    }
+    drop(lock);
+    remove_any(target)
+}
+
 /// Deletes `target` now, or, where this running executable is in it and cannot be deleted,
-/// hands it to a cleanup process that deletes it after this one exits.
-fn delete(ctx: &Ctx, target: &Path) -> Result<(), String> {
+/// hands it to a cleanup process that deletes it after this one exits (and lets go of `lock`).
+fn delete(ctx: &Ctx, target: &Path, lock: install_lock::Guard) -> Result<(), String> {
     let p = ctx.platform;
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     if p.can_delete_running_exe() || !inside(&me, target) {
-        return remove_any(target).map_err(|e| format!("{}: {e}", target.display()));
+        return delete_holding(target, lock).map_err(|e| format!("{}: {e}", target.display()));
     }
     let copy = p.copy_self_to_temp().map_err(|e| e.to_string())?;
     let args: Vec<OsString> = vec![
@@ -93,17 +123,29 @@ fn steps(ctx: &Ctx, purge: bool) -> Result<(), Failure> {
     ctx.platform
         .user_path_remove(&bin, &ctx.data_dir, &names)
         .map_err(|e| Failure("path", e.to_string()))?;
-    if purge {
-        // The lock file is in the folder: let go of it first.
-        drop(lock);
-        delete(ctx, &ctx.data_dir).map_err(|m| Failure("files", m))
-    } else {
-        delete(ctx, &bin).map_err(|m| Failure("files", m))
-    }
+    let target = if purge { ctx.data_dir.clone() } else { bin };
+    delete(ctx, &target, lock).map_err(|m| Failure("files", m))
 }
 
 pub fn run(ctx: &Ctx, purge: bool) -> ExitCode {
     let log = paths::log_file(&ctx.data_dir);
+    // Nothing to take a lock in: do not make the folder just to say it is gone. Login start and
+    // PATH are cleared all the same, in case they were left behind.
+    if !ctx.data_dir.exists() {
+        let _ = remove_login_start(ctx);
+        if let Ok(names) = ctx.os_names() {
+            let _ = ctx.platform.user_path_remove(
+                &paths::bin_dir(&ctx.data_dir),
+                &ctx.data_dir,
+                &names,
+            );
+        }
+        println!(
+            "Alweice Hub is not installed: {} does not exist.",
+            ctx.data_dir.display()
+        );
+        return ExitCode::SUCCESS;
+    }
     match steps(ctx, purge) {
         Ok(()) => {
             if purge {
@@ -150,12 +192,21 @@ pub fn cleanup(ctx_platform: &dyn hub_platform::Platform, pid: u32, path: PathBu
     while ctx_platform.is_alive(pid) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
+    // Under the data folder's install.lock: an install that started meanwhile has it, and its
+    // files are left alone.
     let deadline = Instant::now() + DELETE_TRIES;
     loop {
-        match remove_any(&path) {
-            Ok(()) => return ExitCode::SUCCESS,
-            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(250)),
-            Err(_) => return ExitCode::FAILURE,
+        let done = match install_lock::acquire(data_dir_of(&path)) {
+            Ok(lock) => delete_holding(&path, lock).is_ok(),
+            Err(LockError::Busy) => return ExitCode::FAILURE,
+            Err(_) => false,
+        };
+        if done {
+            return ExitCode::SUCCESS;
         }
+        if Instant::now() >= deadline {
+            return ExitCode::FAILURE;
+        }
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
