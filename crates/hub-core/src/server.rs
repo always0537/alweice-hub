@@ -33,8 +33,9 @@ pub const BODY_LIMIT: usize = 64 * 1024;
 
 pub const CSP: &str = "default-src 'self'; frame-ancestors 'none'";
 
-/// How long a stop waits for open requests before dropping them.
-const STOP_GRACE: Duration = Duration::from_secs(5);
+/// How long a stop waits for open requests before dropping them; well under the ~5 s Windows
+/// allows after the console window is closed.
+const STOP_GRACE: Duration = Duration::from_secs(2);
 
 pub struct ServerConfig {
     pub data_dir: PathBuf,

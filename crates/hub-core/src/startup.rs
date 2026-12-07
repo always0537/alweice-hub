@@ -138,11 +138,13 @@ impl Running {
             self.log
                 .error(&format!("Cannot wait for the stop signal: {e}"));
         }
-        if let Err(e) = self.server.stop().await {
-            self.log.error(&format!("Server error: {e}"));
-        }
+        // First, so it is gone even if Windows ends the process while open requests finish
+        // (closing the console window leaves only a few seconds).
         if read_core_file(&self.data_dir).is_some_and(|c| c.pid == std::process::id()) {
             let _ = fs::remove_file(self.data_dir.join(CORE_FILE));
+        }
+        if let Err(e) = self.server.stop().await {
+            self.log.error(&format!("Server error: {e}"));
         }
         self.log.info("Stopped.");
         result

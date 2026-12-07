@@ -84,11 +84,13 @@ fn start_core(data: &std::path::Path) -> Option<(Core, String)> {
         .recv_timeout(Duration::from_secs(60))
         .map_err(|_| eprintln!("the core printed no address"))
         .ok()?;
-    let url = first
-        .strip_prefix(URL_PREFIX)?
-        .trim_end_matches('/')
-        .to_string();
-    Some((core, url))
+    match first.strip_prefix(URL_PREFIX) {
+        Some(url) => Some((core, url.trim_end_matches('/').to_string())),
+        None => {
+            eprintln!("unexpected first line from the core: {first}");
+            None
+        }
+    }
 }
 
 pub fn run() -> bool {
