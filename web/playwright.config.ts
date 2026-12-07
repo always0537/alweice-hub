@@ -11,6 +11,7 @@ export default defineConfig({
   fullyParallel: false,
   retries: 0,
   reporter: [['list']],
-  use: { baseURL, trace: 'retain-on-failure' },
+  // The app marks elements for tests with data-test.
+  use: { baseURL, trace: 'retain-on-failure', testIdAttribute: 'data-test' },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
 })

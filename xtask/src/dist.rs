@@ -43,7 +43,9 @@ fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub fn run(debug: bool) -> bool {
+/// `test_hooks` builds with the `test-hooks` feature (for `cargo xtask e2e`); `dist` itself never
+/// does.
+pub fn run(debug: bool, test_hooks: bool) -> bool {
     let root = repo_root();
     let web = root.join("web");
     println!("==> web: npm ci, npm run build");
@@ -55,6 +57,9 @@ pub fn run(debug: bool) -> bool {
     build.args(["build", "-p", "hub-cli"]).current_dir(&root);
     if !debug {
         build.arg("--release");
+    }
+    if test_hooks {
+        build.args(["--features", "test-hooks"]);
     }
     if !status_ok(&mut build) {
         return false;

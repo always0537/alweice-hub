@@ -33,8 +33,8 @@ fn main() -> ExitCode {
     {
         ["ci"] => ci::run(),
         ["check-platform"] => platform::run(),
-        ["dist"] => dist::run(false),
-        ["dist", "--debug"] => dist::run(true),
+        ["dist"] => dist::run(false, false),
+        ["dist", "--debug"] => dist::run(true, false),
         ["e2e"] => e2e::run(),
         _ => {
             eprint!("{USAGE}");

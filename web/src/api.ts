@@ -81,3 +81,71 @@ export async function login(password: string): Promise<void> {
 export async function logout(): Promise<void> {
   await request('POST', '/api/auth/logout')
 }
+
+export type AgentStatus = 'ok' | 'not_signed_in' | 'cli_not_found' | 'dir_missing'
+
+export interface Agent {
+  id: string
+  name: string
+  kind: string
+  kindName: string
+  isDefaultDir: boolean
+  dirPath: string
+  status: AgentStatus
+  hint: string | null
+}
+
+export interface AgentKind {
+  kind: string
+  kindName: string
+  /** Whether a folder other than the default one can be used. */
+  customDir: boolean
+}
+
+export interface FoundCli {
+  kind: string
+  kindName: string
+  path: string
+  version: string | null
+}
+
+export interface Candidate {
+  kind: string
+  /** `null` for the kind's default folder. */
+  dir: string | null
+  label: string
+}
+
+export interface ScanResult {
+  clis: FoundCli[]
+  candidates: Candidate[]
+}
+
+export async function listAgents(): Promise<Agent[]> {
+  const res = await request('GET', '/api/agents')
+  return ((await res.json()) as { agents: Agent[] }).agents
+}
+
+export async function listKinds(): Promise<AgentKind[]> {
+  const res = await request('GET', '/api/agent-kinds')
+  return ((await res.json()) as { kinds: AgentKind[] }).kinds
+}
+
+export async function scanAgents(): Promise<ScanResult> {
+  const res = await request('GET', '/api/agents/scan')
+  return (await res.json()) as ScanResult
+}
+
+export async function addAgent(kind: string, dir: string | null, name: string): Promise<Agent> {
+  const res = await request('POST', '/api/agents', { kind, dir, name })
+  return (await res.json()) as Agent
+}
+
+export async function renameAgent(id: string, name: string): Promise<Agent> {
+  const res = await request('PATCH', `/api/agents/${encodeURIComponent(id)}`, { name })
+  return (await res.json()) as Agent
+}
+
+export async function removeAgent(id: string): Promise<void> {
+  await request('DELETE', `/api/agents/${encodeURIComponent(id)}`)
+}
