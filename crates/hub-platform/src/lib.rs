@@ -186,6 +186,10 @@ pub trait Platform: Send + Sync {
     /// Asks the user manager to stop the unit and returns without waiting.
     fn stop_user_unit_no_block(&self, name: &str) -> io::Result<()>;
 
+    /// Deletes the unit file and reloads the user manager; a missing file is fine. Windows:
+    /// nothing to do.
+    fn remove_user_unit(&self, name: &str) -> io::Result<()>;
+
     // --- Linux: linger (the user manager runs without a login session) ---
 
     /// `loginctl --no-ask-password enable-linger <user>` (never prompts for a password); `Ok`
@@ -241,6 +245,16 @@ pub trait Platform: Send + Sync {
             "Linger is off: it starts when you log in and stops when you log out. Run: sudo \
              loginctl enable-linger {user}"
         )
+    }
+
+    /// After `install`, where nothing can start the core at login.
+    fn no_autostart_message(&self) -> &'static str {
+        "This machine will not start Alweice Hub automatically."
+    }
+
+    /// After `uninstall`, where linger exists (Linux).
+    fn linger_left_message(&self, user: &str) -> String {
+        format!("Linger was left as it is. To turn it off: loginctl disable-linger {user}")
     }
 
     /// Turning login start on where `user_services_available` is false.
@@ -374,6 +388,10 @@ impl Platform for NativePlatform {
 
     fn stop_user_unit_no_block(&self, name: &str) -> io::Result<()> {
         manage::stop_user_unit_no_block(name)
+    }
+
+    fn remove_user_unit(&self, name: &str) -> io::Result<()> {
+        manage::remove_user_unit(&self.home_dir()?, name)
     }
 
     fn enable_linger_no_ask(&self, user: &str) -> io::Result<()> {

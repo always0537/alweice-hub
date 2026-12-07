@@ -360,7 +360,6 @@ pub(crate) fn remove_startup_approved(_name: &str) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(any(test, feature = "fake"))]
 pub(crate) fn remove_user_unit(home: &Path, name: &str) -> io::Result<()> {
     match fs::remove_file(unit_dir(home).join(unit_file(name))) {
         Ok(()) => {}

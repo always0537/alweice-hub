@@ -99,31 +99,41 @@ fn core_exe(ctx: &Ctx) -> std::io::Result<PathBuf> {
     std::env::current_exe()
 }
 
-pub fn start(ctx: &Ctx) -> ExitCode {
-    let config = match load_config(ctx) {
-        Ok(c) => c,
-        Err(code) => return code,
-    };
+/// How `start_core` ended well: the port the core answers on.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Started {
+    Already(u16),
+    Now(u16),
+}
+
+/// Why `start_core` did not start the core.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StartError {
+    /// The message to print (`config.json` is not valid, the folder cannot be made).
+    Config(String),
+    PortInUse(u16),
+    /// It did not come up; the reason when there is one.
+    Failed(Option<String>),
+}
+
+/// Starts the core in the background unless it runs already; `start` and `install`.
+pub fn start_core(ctx: &Ctx) -> Result<Started, StartError> {
+    let config = config::load(&ctx.data_dir).map_err(StartError::Config)?;
     if let Some((core, _)) = running_core(ctx) {
-        println!("Alweice Hub is already running at {}.", url(core.port));
-        return ExitCode::SUCCESS;
+        return Ok(Started::Already(core.port));
     }
     // Free right now? Only tried and let go; the core binds it again.
     if TcpListener::bind(("127.0.0.1", config.port)).is_err() {
-        eprintln!(
-            "Port {} is in use. Use alweice-hub config set port <port> to pick another.",
-            config.port
-        );
-        return ExitCode::FAILURE;
+        return Err(StartError::PortInUse(config.port));
     }
-    if let Err(e) = ctx.platform.create_private_dir(&ctx.data_dir) {
-        eprintln!(
-            "Cannot create the data folder {}: {e}",
-            ctx.data_dir.display()
-        );
-        return ExitCode::FAILURE;
-    }
-    let log = paths::log_file(&ctx.data_dir);
+    ctx.platform
+        .create_private_dir(&ctx.data_dir)
+        .map_err(|e| {
+            StartError::Config(format!(
+                "Cannot create the data folder {}: {e}",
+                ctx.data_dir.display()
+            ))
+        })?;
     let spawned = if ctx.service_managed() {
         ctx.platform
             .start_user_unit(&ctx.names.service)
@@ -141,19 +151,38 @@ pub fn start(ctx: &Ctx) -> ExitCode {
                 .map(Some)
         })
     };
-    let spawned = match spawned {
-        Ok(pid) => pid,
-        Err(e) => {
-            eprintln!("Alweice Hub did not start: {e}. Log: {}", log.display());
-            return ExitCode::FAILURE;
+    let spawned = spawned.map_err(|e| StartError::Failed(Some(e.to_string())))?;
+    wait_for_start(ctx, spawned)
+        .map(Started::Now)
+        .ok_or(StartError::Failed(None))
+}
+
+pub fn start(ctx: &Ctx) -> ExitCode {
+    let log = paths::log_file(&ctx.data_dir);
+    match start_core(ctx) {
+        Ok(Started::Already(port)) => {
+            println!("Alweice Hub is already running at {}.", url(port));
+            ExitCode::SUCCESS
         }
-    };
-    match wait_for_start(ctx, spawned) {
-        Some(port) => {
+        Ok(Started::Now(port)) => {
             println!("Alweice Hub is running at {}.", url(port));
             ExitCode::SUCCESS
         }
-        None => {
+        Err(StartError::Config(message)) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+        Err(StartError::PortInUse(port)) => {
+            eprintln!(
+                "Port {port} is in use. Use alweice-hub config set port <port> to pick another."
+            );
+            ExitCode::FAILURE
+        }
+        Err(StartError::Failed(Some(e))) => {
+            eprintln!("Alweice Hub did not start: {e}. Log: {}", log.display());
+            ExitCode::FAILURE
+        }
+        Err(StartError::Failed(None)) => {
             eprintln!("Alweice Hub did not start. Log: {}", log.display());
             ExitCode::FAILURE
         }

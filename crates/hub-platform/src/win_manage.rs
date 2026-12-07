@@ -653,7 +653,6 @@ pub(crate) fn remove_startup_approved(name: &str) -> io::Result<()> {
     remove_value(STARTUP_APPROVED_KEY, name)
 }
 
-#[cfg(any(test, feature = "fake"))]
 pub(crate) fn remove_user_unit(_home: &Path, _name: &str) -> io::Result<()> {
     Ok(())
 }

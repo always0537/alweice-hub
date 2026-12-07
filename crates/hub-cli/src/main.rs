@@ -8,10 +8,12 @@
 mod agent;
 mod autostart;
 mod config;
+mod install;
 mod manage;
 mod password;
 mod paths;
 mod serve;
+mod uninstall;
 mod version;
 mod web;
 
@@ -30,8 +32,6 @@ struct Cli {
     command: Command,
 }
 
-/// Written here so that nobody later reads their absence as an oversight: `install`, adding to
-/// PATH, replacing the installed version and `uninstall` come in the next commit of PRD-02 S2b.
 #[derive(Subcommand)]
 enum Command {
     /// Run the core in this terminal; Ctrl+C stops it
@@ -78,6 +78,27 @@ enum Command {
         #[command(subcommand)]
         command: web::WebCommand,
     },
+    /// Stop the core and remove it, its login start and its PATH entry; the data stays
+    Uninstall {
+        /// Also delete the data folder (database, settings, logs)
+        #[arg(long)]
+        purge: bool,
+    },
+    /// Install this executable into the data folder (run by the install scripts)
+    #[command(hide = true)]
+    Install {
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
+        #[arg(long)]
+        with_web: bool,
+    },
+    /// Delete a folder once a process has exited (started by uninstall on Windows)
+    #[command(hide = true)]
+    Cleanup {
+        #[arg(long)]
+        wait: u32,
+        path: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -122,5 +143,8 @@ fn main() -> ExitCode {
         } => password::set(),
         Command::Agent { command } => agent::run(command),
         Command::Web { command } => with_ctx(|ctx| web::run(ctx, command)),
+        Command::Uninstall { purge } => with_ctx(|ctx| uninstall::run(ctx, purge)),
+        Command::Install { port, with_web } => with_ctx(|ctx| install::run(ctx, port, with_web)),
+        Command::Cleanup { wait, path } => uninstall::cleanup(&*hub_platform::native(), wait, path),
     }
 }

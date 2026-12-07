@@ -50,3 +50,29 @@ pub fn reported() -> Option<String> {
     let v = current();
     (v != env!("CARGO_PKG_VERSION")).then_some(v)
 }
+
+/// The sidecar files' endings (test builds).
+#[cfg(feature = "test-hooks")]
+const SIDECARS: [&str; 2] = ["test-version", "test-fail-serve"];
+
+/// Every sidecar file `exe` could have, present or not (none in a release build): `install`
+/// treats them as part of the executable.
+pub fn sidecar_names(exe: &std::path::Path) -> Vec<std::path::PathBuf> {
+    #[cfg(feature = "test-hooks")]
+    return SIDECARS.iter().map(|e| sidecar(exe, e)).collect();
+    #[cfg(not(feature = "test-hooks"))]
+    {
+        let _ = exe;
+        Vec::new()
+    }
+}
+
+/// Copies `from`'s sidecar files to `to`'s names (nothing in a release build).
+pub fn copy_sidecars(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    for (src, dst) in sidecar_names(from).into_iter().zip(sidecar_names(to)) {
+        if src.is_file() {
+            std::fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
+}

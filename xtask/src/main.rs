@@ -21,7 +21,7 @@ const USAGE: &str = "Usage: cargo xtask <command>
                   crates/*/tests/, tests.rs files and build.rs are not checked)
   check-kinds     Check that only the agent adapters name an agent kind
   check-cli-core  Check that the CLI uses hub-core only in serve.rs and password.rs, and
-                  hub_core::config in config.rs
+                  hub_core::config in config.rs, install.rs and uninstall.rs
   check-versions  Check that the Cargo workspace and web/package.json have the same version
   check-workflows Check that only release.yml's publish and pages jobs may write with the
                   GitHub token

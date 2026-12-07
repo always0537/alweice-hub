@@ -3,9 +3,9 @@
 #
 #   sudo scripts/ci/linux-nolinger.sh target/debug/alweice-hub
 #
-# Checks `config set autostart on` and `status` for a user who may not turn on linger. The
-# executable must be a test-hooks build, so its user service is called alweice-hub-test, never
-# alweice-hub.
+# Checks `config set autostart on`, `status` and `install` for a user who may not turn on linger.
+# The executable must be a test-hooks build, so its user service is called alweice-hub-test, never
+# alweice-hub. `DATA=<folder> run ...` runs the CLI on another data folder.
 #
 # The user `nolinger` (no sudo) gets a polkit rule that refuses
 # org.freedesktop.login1.set-self-linger: on Ubuntu 24.04 polkit otherwise lets any user turn on
@@ -24,6 +24,7 @@ cleanup() {
     set +e
     if [ -n "${uid:-}" ]; then
         run config set autostart off >/dev/null 2>&1
+        DATA="$work/installed" run uninstall --purge >/dev/null 2>&1
         systemctl stop "user@${uid}.service"
     fi
     rm -f "$rules"
@@ -39,7 +40,7 @@ run() {
         HOME="/home/$user" \
         XDG_RUNTIME_DIR="/run/user/$uid" \
         DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
-        HUB_DATA_DIR="$work/data" \
+        HUB_DATA_DIR="${DATA:-$work/data}" \
         "$work/alweice-hub" "$@"
 }
 
@@ -87,5 +88,19 @@ echo "$out"
 grep -qxF "Starts at login: on" <<<"$out" || fail "login start is not on"
 grep -qxF "Linger is off: it starts when you log in and stops when you log out. Run: sudo loginctl enable-linger $user" <<<"$out" ||
     fail "no linger line"
+
+echo "--- install"
+run config set autostart off >/dev/null
+out="$(DATA="$work/installed" run install --port 7851 2>&1)" || fail "install failed: $out"
+echo "$out"
+grep -qF "is running at http://127.0.0.1:7851/." <<<"$out" || fail "no running line"
+grep -qF "To keep it running, run: sudo loginctl enable-linger $user" <<<"$out" ||
+    fail "no sudo loginctl line after install"
+test ! -e "/var/lib/systemd/linger/$user" || fail "linger was turned on"
+out="$(DATA="$work/installed" run status 2>&1)" || fail "status failed: $out"
+grep -qxF "Starts at login: on" <<<"$out" || fail "login start is not on after install"
+out="$(DATA="$work/installed" run uninstall --purge 2>&1)" || fail "uninstall failed: $out"
+echo "$out"
+test ! -e "$work/installed" || fail "the data folder is still there"
 
 echo "linux-nolinger: ok"

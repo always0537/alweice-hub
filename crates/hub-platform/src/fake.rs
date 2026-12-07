@@ -284,6 +284,13 @@ impl Platform for FakePlatform {
         Ok(())
     }
 
+    fn remove_user_unit(&self, name: &str) -> io::Result<()> {
+        let mut state = self.state();
+        state.enabled_units.remove(name);
+        state.units.remove(name);
+        Ok(())
+    }
+
     fn enable_linger_no_ask(&self, user: &str) -> io::Result<()> {
         let mut state = self.state();
         if !state.linger_allowed {
