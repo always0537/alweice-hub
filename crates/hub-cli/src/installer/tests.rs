@@ -755,3 +755,43 @@ fn uninstall_without_a_data_folder_still_cleans_up() {
     assert_eq!(env.entry(), None);
     assert_eq!(env.state.user_path(), r"C:\x");
 }
+
+#[tokio::test]
+async fn post_install_with_a_bad_port_on_update_still_brings_the_app_back() {
+    let env = Env::new();
+    env.set_entry(&["--background", "--port", "7811"]);
+    env.write_record(Some(77), SystemTime::now(), Some(7811));
+    let server = core(&env).await;
+    env.app_starts_with_core_on(server.port);
+    let o = env.run(&["post-install", "--port", "abc"]).await;
+    assert_eq!(o.code, 1);
+    assert!(
+        o.stdout
+            .last()
+            .unwrap()
+            .starts_with("--port needs a number")
+    );
+    assert_eq!(
+        env.spawned_args(),
+        vec![strings(&["--resume", "--port", "7811"])]
+    );
+    server.shutdown.cancel();
+}
+
+#[tokio::test]
+async fn post_install_refuses_a_folder_path_cannot_hold() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("a;b").join("Alweice Hub");
+    std::fs::create_dir_all(folder.join("bin")).unwrap();
+    let app = folder.join("Alweice Hub.exe");
+    std::fs::write(&app, b"stand-in").unwrap();
+    let state = FakeState::new(root.path().join("home")).with_data_dir(root.path().join("data"));
+    let platform = Platform::fake(state.clone());
+    test_data_dir(&platform);
+    let argv = strings(&["post-install", "--fresh"]);
+    let o = run(&argv, &platform, Some(&app), &FAST).await;
+    assert_eq!(o.code, 1);
+    assert!(o.stdout.last().unwrap().starts_with("Cannot add "), "{o:?}");
+    assert_eq!(state.user_path(), "");
+    assert!(state.spawned().is_empty());
+}

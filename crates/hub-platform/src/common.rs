@@ -64,6 +64,12 @@ pub(crate) fn trimmed_dir(p: &Path) -> String {
     }
 }
 
+/// A PATH entry cannot hold `;` (the separator has no escape) and is not empty.
+#[cfg(any(windows, test, feature = "fake"))]
+pub(crate) fn fits_path_entry(dir: &str) -> bool {
+    !dir.is_empty() && !dir.contains(';')
+}
+
 /// Whether two entries of a Windows PATH value name the same directory: case-insensitive, ignoring
 /// trailing `\` or `/`. The text is compared as written; `%VAR%` is not expanded.
 #[cfg(any(windows, test, feature = "fake"))]
@@ -101,6 +107,13 @@ pub(crate) fn remove_entry(raw: &str, dir: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_separator_does_not_fit() {
+        assert!(fits_path_entry(r"C:\a\bin"));
+        assert!(!fits_path_entry(r"C:\a;b\bin"));
+        assert!(!fits_path_entry(""));
+    }
 
     #[test]
     fn add_to_empty_is_the_dir() {

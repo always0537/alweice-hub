@@ -789,9 +789,15 @@ mod windows_smoke {
             Ok(())
         }
 
-        /// Ends every app process this run saw that is still running as `Alweice Hub.exe` (a pid
-        /// that exited may since belong to another program).
+        /// Uninstalls what is left, then ends every app process this run saw that is still running
+        /// as `Alweice Hub.exe` (a pid that exited may since belong to another program).
         fn clean_up(&self) {
+            // A failed scenario can leave the app installed, with its bin folder on the PATH.
+            let uninstaller = self.dir.join("uninstall.exe");
+            if uninstaller.is_file() {
+                let args = vec!["/S".to_string(), format!("_?={}", self.dir_str())];
+                let _ = self.run_installer(&uninstaller, &args, None);
+            }
             let _ = delete_run_value(SERVICE);
             let _ = delete_run_value(&desktop_name());
             for &pid in &self.pids {

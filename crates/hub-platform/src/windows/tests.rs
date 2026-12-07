@@ -504,3 +504,12 @@ fn user_path_long_value() {
     add_user_path_in(&t.at(), Path::new(r"C:\a\bin")).unwrap();
     assert_eq!(t.read(), Some((format!(r"{long};C:\a\bin"), true)));
 }
+
+#[test]
+fn user_path_refuses_a_separator() {
+    let t = TestUserPath::new();
+    t.key().set_expand_string("Path", r"C:\x").unwrap();
+    assert!(add_user_path_in(&t.at(), Path::new(r"C:\a;b\bin")).is_err());
+    assert!(remove_user_path_in(&t.at(), Path::new(r"C:\a;b\bin")).is_err());
+    assert_eq!(t.read(), Some((r"C:\x".to_string(), true)));
+}

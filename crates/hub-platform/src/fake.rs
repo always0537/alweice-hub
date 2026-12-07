@@ -10,7 +10,9 @@ use std::time::{Duration, SystemTime};
 
 use tokio::sync::Notify;
 
-use crate::common::{add_entry, find_in_dirs, port_from_argv, remove_entry, trimmed_dir};
+use crate::common::{
+    add_entry, find_in_dirs, fits_path_entry, port_from_argv, remove_entry, trimmed_dir,
+};
 use crate::{
     Autostart, AutostartItem, AutostartState, Linger, Net, PathEnv, Paths, Platform, PlatformError,
     Processes, Result, Session, Signals,
@@ -290,6 +292,17 @@ impl Signals for Fake {
     }
 }
 
+fn path_entry(dir: &Path) -> Result<String> {
+    let dir = dir.to_string_lossy().into_owned();
+    if fits_path_entry(&dir) {
+        Ok(dir)
+    } else {
+        Err(PlatformError::Failed(format!(
+            "cannot store in PATH: {dir}"
+        )))
+    }
+}
+
 impl PathEnv for Fake {
     fn find_other_cli(&self, exclude_dirs: &[PathBuf]) -> Result<Option<PathBuf>> {
         let dirs = self.0.lock().path_dirs.clone();
@@ -300,16 +313,18 @@ impl PathEnv for Fake {
     }
 
     fn add_user_path(&self, dir: &Path) -> Result<()> {
+        let dir = path_entry(dir)?;
         let mut state = self.0.lock();
-        if let Some(changed) = add_entry(&state.user_path, &dir.to_string_lossy()) {
+        if let Some(changed) = add_entry(&state.user_path, &dir) {
             state.user_path = changed;
         }
         Ok(())
     }
 
     fn remove_user_path(&self, dir: &Path) -> Result<()> {
+        let dir = path_entry(dir)?;
         let mut state = self.0.lock();
-        if let Some(changed) = remove_entry(&state.user_path, &dir.to_string_lossy()) {
+        if let Some(changed) = remove_entry(&state.user_path, &dir) {
             state.user_path = changed;
         }
         Ok(())

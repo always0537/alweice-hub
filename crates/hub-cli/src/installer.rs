@@ -122,6 +122,12 @@ pub async fn run(argv: &[String], platform: &Platform, app: Option<&Path>, t: &T
         },
         "post-install" => match parse(rest, true) {
             Ok((fresh, port)) => installer.post_install(fresh, port).await,
+            // On an update the app is already stopped, and the installer will not resume it.
+            Err(message) if !rest.iter().any(|a| a == "--fresh") => {
+                let back = installer.resume(None).await;
+                installer.log(back.stdout.last().map_or("", String::as_str));
+                installer.fail(&message)
+            }
             Err(message) => installer.fail(&message),
         },
         "resume" => match parse(rest, false) {

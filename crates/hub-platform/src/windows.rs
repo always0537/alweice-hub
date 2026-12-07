@@ -41,8 +41,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, PWSTR};
 
 use crate::common::{
-    add_entry, find_in_dirs, loopback, normalize_connect_error, port_from_argv, remove_entry,
-    trimmed_dir,
+    add_entry, find_in_dirs, fits_path_entry, loopback, normalize_connect_error, port_from_argv,
+    remove_entry, trimmed_dir,
 };
 use crate::{
     Autostart, AutostartItem, AutostartState, Linger, Net, PathEnv, Paths, Platform, PlatformError,
@@ -577,6 +577,7 @@ fn broadcast_environment_change() {
 
 fn dir_text(dir: &Path) -> Result<&str> {
     dir.to_str()
+        .filter(|d| fits_path_entry(d))
         .ok_or_else(|| failed("cannot store in PATH", dir.display()))
 }
 
