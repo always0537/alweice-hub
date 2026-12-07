@@ -1,0 +1,41 @@
+# Working in this repo
+
+Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it serves, and a CLI.
+
+## Layout
+
+| Path | What |
+| :--- | :--- |
+| `crates/hub-core` | HTTP server, request checks, sign-in, database, web files, `core.json`, data folder lock |
+| `crates/hub-platform` | Everything that differs between operating systems |
+| `crates/hub-cli` | The `alweice-hub` executable |
+| `web/` | Vue 3 web app; builds to `web/dist`, shipped as `alweice-web/` next to the executable |
+| `xtask/` | `cargo xtask ci`, `dist`, `e2e` |
+
+Run every check with `cargo xtask ci`.
+
+## Rules
+
+1. **Never use the default data folder or port.** The defaults (`~/.alweice-hub`, port 7800) are
+   the same as the older Alweice Hub already running on this machine. Tests and manual runs set
+   `HUB_DATA_DIR` to a new folder under the system temp folder and use port 7801 or above (tests
+   pick a free port). Never start the core with the defaults, and never touch `~/.alweice-hub`
+   or port 7800. Run the executable you built by its full path (`target/debug/alweice-hub`);
+   `alweice-hub` on PATH may be the older version.
+2. **OS-specific code lives only in `crates/hub-platform`.** Each difference has three
+   implementations: Windows, Linux and a fake for tests. `cargo xtask check-platform` (part of
+   `cargo xtask ci`) scans `hub-core` and `hub-cli` for `cfg(windows)`, `std::os::...`, OS crates
+   and the like, and fails on any match.
+3. **Test-only switches sit behind the `test-hooks` feature.** Their environment variables start
+   with `HUB_TEST_`. Release builds do not include them.
+4. **Tests do not change their own process's environment variables.** Pass settings as arguments
+   or inject them; setting the environment of a child process a test starts is fine.
+5. **Comments and commit messages are in English.** Commit titles are imperative and at most 72
+   characters.
+6. **Do not use `git add -A` or `git add .`;** name the files. Never push `master`.
+7. **Every text the web app shows is in `web/src/texts.ts`.**
+8. **Agent kind names (for example `claude`, `agy`) appear only in `crates/hub-agent/src/adapters/`
+   and in tests.** No other code branches on the kind of an agent.
+9. **`alweice-hub password set` is the only CLI command that opens the database directly**, because
+   a password must be settable while the core is not running. Every other command talks to the
+   core through its API.

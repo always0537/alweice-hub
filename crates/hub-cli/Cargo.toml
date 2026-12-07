@@ -1,0 +1,15 @@
+[package]
+name = "hub-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "alweice-hub"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+hub-core.workspace = true
+hub-platform.workspace = true
