@@ -1,8 +1,10 @@
 //! Everything that differs between operating systems, behind the [`Platform`] trait.
 //! `hub-core` and `hub-cli` only talk to the OS through this crate.
 
+use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 
 mod common;
@@ -26,6 +28,9 @@ pub use fake::FakePlatform;
 /// What `home_dir` reports when the home folder variable is missing or empty.
 pub const NO_HOME_MESSAGE: &str = "Cannot find the home folder.";
 
+/// Completes when the user asks the process to stop.
+pub type ShutdownFuture = Pin<Box<dyn Future<Output = io::Result<()>> + Send + 'static>>;
+
 pub trait Platform: Send + Sync {
     /// Windows `USERPROFILE`, Linux `HOME`; an error when it is missing or empty.
     fn home_dir(&self) -> io::Result<PathBuf>;
@@ -40,6 +45,10 @@ pub trait Platform: Send + Sync {
     /// written, which is then renamed over `path`. Linux: mode `0600`. Windows: inheritance
     /// removed; only the current user, SYSTEM and Administrators, each with full control.
     fn write_private_file(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
+
+    /// Linux: SIGINT or SIGTERM. Windows: Ctrl+C, Ctrl+Break or closing the console window.
+    /// Must be polled inside a Tokio runtime.
+    fn wait_for_shutdown(&self) -> ShutdownFuture;
 }
 
 /// The implementation for the OS this was compiled for.
@@ -57,8 +66,36 @@ impl Platform for NativePlatform {
     fn write_private_file(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         os::write_private_file(path, bytes)
     }
+
+    fn wait_for_shutdown(&self) -> ShutdownFuture {
+        os::wait_for_shutdown()
+    }
 }
 
 pub fn native() -> Arc<dyn Platform> {
     Arc::new(NativePlatform)
+}
+
+/// OS checks for the tests of other crates, so they need no OS-specific code of their own.
+#[cfg(any(test, feature = "fake"))]
+pub mod testing {
+    use std::io;
+    use std::path::Path;
+
+    /// `None` when the file's permissions are what `write_private_file` sets, otherwise what
+    /// differs.
+    pub fn private_file_problem(path: &Path) -> io::Result<Option<String>> {
+        crate::os::check::private_file_problem(path)
+    }
+
+    /// `None` when the folder's permissions are what `create_private_dir` sets.
+    pub fn private_dir_problem(path: &Path) -> io::Result<Option<String>> {
+        crate::os::check::private_dir_problem(path)
+    }
+
+    /// Sends the process what Ctrl+C in its terminal would. `Ok(false)` where a test cannot do
+    /// that (Windows: the process does not share the test's console).
+    pub fn interrupt(pid: u32) -> io::Result<bool> {
+        crate::os::check::interrupt(pid)
+    }
 }

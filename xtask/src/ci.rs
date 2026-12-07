@@ -49,6 +49,9 @@ pub fn count_vitest_total(json: &str) -> Option<u64> {
     value["numTotalTests"].as_u64()
 }
 
+/// Tests and clippy also cover the code behind the test-only switches.
+const TEST_FEATURES: &[&str] = &["--features", "hub-cli/test-hooks"];
+
 pub fn npm(web: &Path, args: &[&str]) -> bool {
     status_ok(Command::new(npm_program("npm")).args(args).current_dir(web))
 }
@@ -56,6 +59,7 @@ pub fn npm(web: &Path, args: &[&str]) -> bool {
 fn cargo_test(root: &Path) -> bool {
     let mut child = match Command::new(cargo_program())
         .args(["test", "--workspace"])
+        .args(TEST_FEATURES)
         .current_dir(root)
         .stdout(Stdio::piped())
         .spawn()
@@ -130,6 +134,7 @@ fn run_step(name: &str, root: &Path, web: &Path) -> bool {
         "cargo clippy" => status_ok(
             Command::new(cargo_program())
                 .args(["clippy", "--workspace", "--all-targets"])
+                .args(TEST_FEATURES)
                 .args(["--", "-D", "warnings"])
                 .current_dir(root),
         ),

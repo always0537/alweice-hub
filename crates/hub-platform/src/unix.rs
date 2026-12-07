@@ -27,6 +27,50 @@ pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     })
 }
 
+pub(crate) fn wait_for_shutdown() -> crate::ShutdownFuture {
+    Box::pin(async {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut int = signal(SignalKind::interrupt())?;
+        let mut term = signal(SignalKind::terminate())?;
+        tokio::select! {
+            _ = int.recv() => {}
+            _ = term.recv() => {}
+        }
+        Ok(())
+    })
+}
+
+/// Checks for tests here and in other crates.
+#[cfg(any(test, feature = "fake"))]
+pub(crate) mod check {
+    use super::*;
+
+    fn mode_problem(path: &Path, want: u32) -> io::Result<Option<String>> {
+        let mode = fs::metadata(path)?.permissions().mode() & 0o777;
+        Ok((mode != want).then(|| format!("mode {mode:o}, want {want:o}")))
+    }
+
+    pub(crate) fn private_file_problem(path: &Path) -> io::Result<Option<String>> {
+        mode_problem(path, 0o600)
+    }
+
+    pub(crate) fn private_dir_problem(path: &Path) -> io::Result<Option<String>> {
+        mode_problem(path, 0o700)
+    }
+
+    /// Sends SIGINT, as Ctrl+C in a terminal does.
+    pub(crate) fn interrupt(pid: u32) -> io::Result<bool> {
+        let status = std::process::Command::new("kill")
+            .args(["-INT", &pid.to_string()])
+            .status()?;
+        if status.success() {
+            Ok(true)
+        } else {
+            Err(io::Error::other(format!("kill -INT {pid}: {status}")))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

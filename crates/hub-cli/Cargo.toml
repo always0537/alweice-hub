@@ -9,7 +9,17 @@ publish = false
 name = "alweice-hub"
 path = "src/main.rs"
 
+[features]
+# Reads the HUB_TEST_* switches (HUB_TEST_HOME, HUB_TEST_PATH); never enabled in release builds.
+test-hooks = []
+
 [dependencies]
 clap.workspace = true
 hub-core.workspace = true
 hub-platform.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+hub-platform = { workspace = true, features = ["fake"] }
+serde_json.workspace = true
+tempfile.workspace = true

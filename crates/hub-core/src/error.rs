@@ -1,0 +1,112 @@
+//! The error body every non-2xx response carries:
+//! `{"error": {"code": "NOT_FOUND", "message": "Not found."}}`. The web app shows `message` as is.
+
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde_json::json;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiError {
+    pub status: StatusCode,
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl ApiError {
+    pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> ApiError {
+        ApiError {
+            status,
+            code,
+            message: message.into(),
+        }
+    }
+
+    pub fn unauthorized() -> ApiError {
+        Self::new(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Sign in first.")
+    }
+
+    pub fn no_password() -> ApiError {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "NO_PASSWORD",
+            "Set a password first: run alweice-hub password set in a terminal.",
+        )
+    }
+
+    pub fn wrong_password() -> ApiError {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "WRONG_PASSWORD",
+            "Wrong password.",
+        )
+    }
+
+    pub fn too_many_attempts() -> ApiError {
+        Self::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "TOO_MANY_ATTEMPTS",
+            "Too many attempts. Try again in a minute.",
+        )
+    }
+
+    pub fn cross_site() -> ApiError {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "CROSS_SITE",
+            "Cross-site request refused.",
+        )
+    }
+
+    pub fn bad_host() -> ApiError {
+        Self::new(StatusCode::MISDIRECTED_REQUEST, "BAD_HOST", "Unknown host.")
+    }
+
+    pub fn bad_request(message: impl Into<String>) -> ApiError {
+        Self::new(StatusCode::BAD_REQUEST, "BAD_REQUEST", message)
+    }
+
+    pub fn not_found() -> ApiError {
+        Self::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found.")
+    }
+
+    /// Not in the API's list of common codes; `OPTIONS` (no CORS) and wrong methods get it.
+    pub fn method_not_allowed() -> ApiError {
+        Self::new(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "METHOD_NOT_ALLOWED",
+            "Method not allowed.",
+        )
+    }
+
+    pub fn payload_too_large() -> ApiError {
+        Self::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "PAYLOAD_TOO_LARGE",
+            "Request too large.",
+        )
+    }
+
+    pub fn unsupported_media_type() -> ApiError {
+        Self::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "UNSUPPORTED_MEDIA_TYPE",
+            "Send JSON.",
+        )
+    }
+
+    /// The caller writes the cause to the log.
+    pub fn internal() -> ApiError {
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL",
+            "Something went wrong; see logs/core.log.",
+        )
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let body = json!({ "error": { "code": self.code, "message": self.message } });
+        (self.status, axum::Json(body)).into_response()
+    }
+}

@@ -1,8 +1,12 @@
 //! The `alweice-hub` executable.
 
+mod paths;
+mod serve;
+
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(
@@ -10,9 +14,27 @@ use clap::Parser;
     version,
     about = "Alweice Hub: the core and its command line"
 )]
-struct Cli {}
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the core in this terminal; Ctrl+C stops it
+    Serve {
+        /// Port on 127.0.0.1
+        #[arg(long, env = "HUB_PORT", default_value_t = paths::DEFAULT_PORT)]
+        port: u16,
+        /// Folder with the web app [default: alweice-web next to this executable]
+        #[arg(long, env = "HUB_WEB_DIR")]
+        web_dir: Option<PathBuf>,
+    },
+}
 
 fn main() -> ExitCode {
-    let _cli = Cli::parse();
-    ExitCode::SUCCESS
+    let cli = Cli::parse();
+    match cli.command {
+        Command::Serve { port, web_dir } => serve::run(port, web_dir),
+    }
 }

@@ -10,9 +10,11 @@ publish = false
 fake = []
 
 [dependencies]
+tokio = { workspace = true, features = ["signal", "sync", "macros"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "time"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101.0", features = [

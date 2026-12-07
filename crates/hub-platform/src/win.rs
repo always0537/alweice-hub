@@ -154,11 +154,25 @@ fn set_private_dacl(handle: HANDLE) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
+pub(crate) fn wait_for_shutdown() -> crate::ShutdownFuture {
+    Box::pin(async {
+        use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
+        let mut c = ctrl_c()?;
+        let mut brk = ctrl_break()?;
+        let mut close = ctrl_close()?;
+        tokio::select! {
+            _ = c.recv() => {}
+            _ = brk.recv() => {}
+            _ = close.recv() => {}
+        }
+        Ok(())
+    })
+}
+
+/// Reading a file's ACL back, for tests here and in other crates.
+#[cfg(any(test, feature = "fake"))]
+pub(crate) mod check {
     use super::*;
-    use crate::common::tmp_leftovers;
-    use std::path::Path;
     use windows::Win32::Security::Authorization::GetNamedSecurityInfoW;
     use windows::Win32::Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, EqualSid, GetAce, GetSecurityDescriptorControl,
@@ -169,13 +183,14 @@ mod tests {
     const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
 
     /// One ACE: (allowed, inherited, mask, which of `private_sids`).
-    type Ace = (bool, bool, u32, Option<usize>);
+    pub(crate) type Ace = (bool, bool, u32, Option<usize>);
 
     /// Whether inheritance is off, and every ACE.
-    fn read_acl(path: &Path) -> (bool, Vec<Ace>) {
-        let expected = private_sids().unwrap();
+    pub(crate) fn read_acl(path: &Path) -> io::Result<(bool, Vec<Ace>)> {
+        let expected = private_sids()?;
         let mut dacl: *mut ACL = ptr::null_mut();
         let mut sd = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: on success `sd` is LocalAlloc'ed (freed below) and `dacl` points into it.
         let err = unsafe {
             GetNamedSecurityInfoW(
                 &HSTRING::from(path.as_os_str()),
@@ -188,47 +203,76 @@ mod tests {
                 &mut sd,
             )
         };
-        assert_eq!(err, ERROR_SUCCESS);
-        let mut control = 0u16;
-        let mut revision = 0u32;
-        unsafe { GetSecurityDescriptorControl(sd, &mut control, &mut revision).unwrap() };
-        let protected = control & SE_DACL_PROTECTED.0 != 0;
-        let mut aces = Vec::new();
-        let count = unsafe { (*dacl).AceCount };
-        for i in 0..count {
-            let mut ace: *mut core::ffi::c_void = ptr::null_mut();
-            unsafe { GetAce(dacl, i as u32, &mut ace).unwrap() };
-            let header = unsafe { &*(ace as *const ACE_HEADER) };
-            let allowed = header.AceType == ACCESS_ALLOWED_ACE_TYPE;
-            let inherited = header.AceFlags & INHERITED_ACE.0 as u8 != 0;
-            let (mask, which) = if allowed {
-                let a = unsafe { &*(ace as *const ACCESS_ALLOWED_ACE) };
-                let sid = PSID((&a.SidStart as *const u32) as *mut _);
-                let which = expected
-                    .iter()
-                    .position(|e| unsafe { EqualSid(e.psid(), sid) }.is_ok());
-                (a.Mask, which)
-            } else {
-                (0, None)
-            };
-            aces.push((allowed, inherited, mask, which));
+        if err != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(err.0 as i32));
         }
+        let result = (|| {
+            let mut control = 0u16;
+            let mut revision = 0u32;
+            unsafe { GetSecurityDescriptorControl(sd, &mut control, &mut revision)? };
+            let protected = control & SE_DACL_PROTECTED.0 != 0;
+            let mut aces = Vec::new();
+            let count = if dacl.is_null() {
+                0
+            } else {
+                unsafe { (*dacl).AceCount }
+            };
+            for i in 0..count {
+                let mut ace: *mut core::ffi::c_void = ptr::null_mut();
+                unsafe { GetAce(dacl, i as u32, &mut ace)? };
+                let header = unsafe { &*(ace as *const ACE_HEADER) };
+                let allowed = header.AceType == ACCESS_ALLOWED_ACE_TYPE;
+                let inherited = header.AceFlags & INHERITED_ACE.0 as u8 != 0;
+                let (mask, which) = if allowed {
+                    let a = unsafe { &*(ace as *const ACCESS_ALLOWED_ACE) };
+                    let sid = PSID((&a.SidStart as *const u32) as *mut _);
+                    let which = expected
+                        .iter()
+                        .position(|e| unsafe { EqualSid(e.psid(), sid) }.is_ok());
+                    (a.Mask, which)
+                } else {
+                    (0, None)
+                };
+                aces.push((allowed, inherited, mask, which));
+            }
+            Ok((protected, aces))
+        })();
         unsafe { LocalFree(Some(HLOCAL(sd.0))) };
-        (protected, aces)
+        result
     }
 
-    fn assert_private(path: &Path) {
-        let (protected, mut aces) = read_acl(path);
-        assert!(protected, "inheritance is still on");
+    /// `None` when the file is exactly as `write_private_file` leaves it, otherwise what differs.
+    pub(crate) fn private_file_problem(path: &Path) -> io::Result<Option<String>> {
+        let (protected, mut aces) = read_acl(path)?;
         aces.sort_by_key(|a| a.3);
-        assert_eq!(
-            aces,
-            vec![
-                (true, false, FILE_ALL_ACCESS.0, Some(0)),
-                (true, false, FILE_ALL_ACCESS.0, Some(1)),
-                (true, false, FILE_ALL_ACCESS.0, Some(2)),
-            ]
-        );
+        let want: Vec<Ace> = (0..3)
+            .map(|i| (true, false, FILE_ALL_ACCESS.0, Some(i)))
+            .collect();
+        Ok(if protected && aces == want {
+            None
+        } else {
+            Some(format!("protected: {protected}, ACEs: {aces:?}"))
+        })
+    }
+
+    pub(crate) fn private_dir_problem(_path: &Path) -> io::Result<Option<String>> {
+        // Folders keep their inherited ACL on Windows.
+        Ok(None)
+    }
+
+    pub(crate) fn interrupt(_pid: u32) -> io::Result<bool> {
+        Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check::{private_file_problem, read_acl};
+    use super::*;
+    use crate::common::tmp_leftovers;
+
+    fn assert_private(path: &Path) {
+        assert_eq!(private_file_problem(path).unwrap(), None);
     }
 
     #[test]
@@ -246,7 +290,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("plain");
         fs::write(&f, b"x").unwrap();
-        let (protected, aces) = read_acl(&f);
+        let (protected, aces) = read_acl(&f).unwrap();
+        assert!(private_file_problem(&f).unwrap().is_some());
         assert!(!protected);
         assert!(aces.iter().any(|a| a.1), "{aces:?}");
     }
