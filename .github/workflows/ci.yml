@@ -57,7 +57,8 @@ jobs:
           HUB_TEST_REAL_OS: '1'
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+            uid=$(id -u)
+            export XDG_RUNTIME_DIR="/run/user/$uid"
             export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           fi
           cargo test --workspace --features hub-cli/test-hooks -- --ignored
