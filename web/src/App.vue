@@ -1,6 +1,44 @@
+<script setup lang="ts">
+import { onMounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { session } from './session'
+import { loadState } from './state'
+import { texts } from './texts'
+
+const router = useRouter()
+const route = useRoute()
+
+/** Signed-in users belong on the app's pages, everyone else on /login. */
+function placeByState() {
+  if (session.phase !== 'ready') return
+  if (!session.signedIn && route.path !== '/login') router.replace('/login')
+  else if (session.signedIn && route.path === '/login') router.replace('/agents')
+}
+
+watch(() => [session.phase, session.signedIn, route.path], placeByState)
+onMounted(async () => {
+  await router.isReady()
+  await loadState()
+})
+</script>
+
 <template>
-  <main class="mx-auto max-w-xl p-8">
-    <h1 class="text-2xl font-semibold">Alweice Hub</h1>
-    <RouterView />
+  <main class="mx-auto max-w-xl px-6 py-10 text-slate-900">
+    <p class="mb-8 text-sm font-semibold tracking-wide text-slate-500 uppercase">
+      {{ texts.appName }}
+    </p>
+    <p v-if="session.phase === 'loading'" data-test="loading">{{ texts.loading }}</p>
+    <div v-else-if="session.phase === 'unreachable'" data-test="unreachable">
+      <p>{{ texts.unreachable }}</p>
+      <button
+        type="button"
+        class="mt-4 rounded border border-slate-300 px-3 py-1.5 hover:bg-slate-100"
+        @click="loadState()"
+      >
+        {{ texts.retry }}
+      </button>
+    </div>
+    <p v-else-if="session.phase === 'mismatch'" data-test="mismatch">{{ texts.mismatch }}</p>
+    <RouterView v-else />
   </main>
 </template>
