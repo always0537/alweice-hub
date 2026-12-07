@@ -8,6 +8,7 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+hub-agent = { path = "crates/hub-agent" }
 hub-core = { path = "crates/hub-core" }
 hub-platform = { path = "crates/hub-platform" }
 clap = { version = "4.6.10", features = ["derive", "env"] }

@@ -1,5 +1,6 @@
 //! The core: HTTP server, request checks, sign-in, the database and the web files.
 
+pub mod agents;
 pub mod auth;
 pub mod clock;
 pub mod error;

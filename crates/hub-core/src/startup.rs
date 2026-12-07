@@ -32,6 +32,8 @@ pub struct ServeOptions {
     /// 0 picks a free port.
     pub port: u16,
     pub web_dir: PathBuf,
+    /// Where agents' folders are looked for (`HUB_TEST_HOME` replaces it in tests).
+    pub home: PathBuf,
     pub search_path: Option<OsString>,
 }
 
@@ -205,6 +207,7 @@ pub async fn start(
             web_dir: opts.web_dir.clone(),
             token,
             clock,
+            home: opts.home,
             search_path: opts.search_path,
         },
     )
@@ -237,6 +240,7 @@ mod tests {
             data_dir: dir.join("data"),
             port: 0,
             web_dir: dir.join("web"),
+            home: dir.join("home"),
             search_path: None,
         }
     }

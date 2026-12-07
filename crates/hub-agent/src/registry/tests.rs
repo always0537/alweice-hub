@@ -1,0 +1,288 @@
+//! Registry operations on an in-memory database with hub-core's `agents` table.
+
+use std::fs;
+
+use hub_platform::testing::write_fake_cli;
+use rusqlite::Connection;
+
+use super::*;
+
+const SCHEMA: &str = include_str!("../../../hub-core/migrations/0002_agents.sql");
+
+struct Setup {
+    home: tempfile::TempDir,
+    bin: tempfile::TempDir,
+    conn: Connection,
+}
+
+impl Setup {
+    fn new() -> Setup {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let s = Setup {
+            home: tempfile::tempdir().unwrap(),
+            bin: tempfile::tempdir().unwrap(),
+            conn,
+        };
+        fs::create_dir(s.home.path().join(".claude")).unwrap();
+        fs::create_dir(s.home.path().join(".claude-person")).unwrap();
+        write_fake_cli(s.bin.path(), "claude", "1.0.0").unwrap();
+        s
+    }
+
+    fn env(&self) -> AgentEnv {
+        AgentEnv {
+            home: self.home.path().to_path_buf(),
+            search_path: Some(self.bin.path().as_os_str().to_owned()),
+        }
+    }
+
+    fn add(&mut self, kind: &str, dir: Option<&str>, name: &str) -> Result<Agent, AgentError> {
+        let env = self.env();
+        add(&mut self.conn, &env, NewAgent { kind, dir, name })
+    }
+}
+
+#[test]
+fn add_shows_the_agent() {
+    let mut s = Setup::new();
+    let a = s.add("claude", None, "  work ").unwrap();
+    assert_eq!(a.id.len(), 26);
+    assert_eq!(a.name, "work");
+    assert_eq!(a.kind, "claude");
+    assert_eq!(a.kind_name, "Claude Code");
+    assert!(a.is_default_dir);
+    assert_eq!(
+        a.dir_path,
+        s.home.path().join(".claude").display().to_string()
+    );
+    assert_eq!(a.status, Status::NotSignedIn);
+    assert_eq!(
+        a.hint.as_deref(),
+        Some("Run claude in a terminal to sign in")
+    );
+
+    let b = s
+        .add("claude", Some("~/.claude-person/"), "person")
+        .unwrap();
+    assert!(!b.is_default_dir);
+    let person = s.home.path().join(".claude-person");
+    assert_eq!(b.dir_path, person.display().to_string());
+    let stored: Option<String> = s
+        .conn
+        .query_row("SELECT dir FROM agents WHERE id = ?1", [&b.id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(stored, Some(person.display().to_string()));
+    let json = serde_json::to_value(&b).unwrap();
+    let mut keys: Vec<&str> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|k| k.as_str())
+        .collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        [
+            "dirPath",
+            "hint",
+            "id",
+            "isDefaultDir",
+            "kind",
+            "kindName",
+            "name",
+            "status"
+        ]
+    );
+}
+
+#[test]
+fn checks_come_in_order() {
+    let mut s = Setup::new();
+    // Every field wrong: the kind is reported.
+    assert_eq!(
+        s.add("codex", Some("rel"), ""),
+        Err(AgentError::UnknownKind("codex".into()))
+    );
+    assert_eq!(
+        s.add("claude", Some("rel"), ""),
+        Err(AgentError::InvalidName)
+    );
+    assert_eq!(
+        s.add("agy", Some("rel"), "x"),
+        Err(AgentError::DirNotAbsolute)
+    );
+    assert_eq!(
+        s.add("agy", Some("~/elsewhere"), "x"),
+        Err(AgentError::DirNotSupported("Antigravity CLI".into()))
+    );
+    // agy's default folder (~/.gemini) does not exist here.
+    let gemini = s.home.path().join(".gemini");
+    assert_eq!(
+        s.add("agy", None, "x"),
+        Err(AgentError::DirNotFound(gemini.display().to_string()))
+    );
+    let file = s.home.path().join(".claude-file");
+    fs::write(&file, "").unwrap();
+    assert_eq!(
+        s.add("claude", Some(&file.display().to_string()), "x"),
+        Err(AgentError::DirNotFound(file.display().to_string()))
+    );
+    s.add("claude", None, "work").unwrap();
+    // Same folder and same name: the folder is reported.
+    let default = s.home.path().join(".claude").display().to_string();
+    assert_eq!(
+        s.add("claude", Some("~/.claude"), "WORK"),
+        Err(AgentError::DuplicateDir(default, "work".into()))
+    );
+    assert_eq!(
+        s.add("claude", Some("~/.claude-person"), "WORK"),
+        Err(AgentError::DuplicateName("WORK".into()))
+    );
+    assert_eq!(
+        s.conn
+            .query_row("SELECT COUNT(*) FROM agents", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn a_unique_index_stops_what_the_checks_missed() {
+    let mut s = Setup::new();
+    let a = s.add("claude", None, "work").unwrap();
+    let path = s.home.path().join(".claude");
+    let row = |name: &str, dir_key: &str| Insert {
+        id: ulid::Ulid::new().to_string(),
+        kind: "claude",
+        dir: None,
+        dir_key: dir_key.to_string(),
+        dir_path: path.clone(),
+        name: name.to_string(),
+        name_key: name_key(name),
+    };
+    let tx = s.conn.transaction().unwrap();
+    assert_eq!(
+        insert(&tx, &row("other", "")),
+        Err(AgentError::DuplicateDir(
+            path.display().to_string(),
+            a.name.clone()
+        ))
+    );
+    assert_eq!(
+        insert(&tx, &row("Work", "x")),
+        Err(AgentError::DuplicateName("Work".into()))
+    );
+}
+
+#[test]
+fn list_is_sorted_by_name_ignoring_case() {
+    let mut s = Setup::new();
+    s.add("claude", None, "beta").unwrap();
+    s.add("claude", Some("~/.claude-person"), "Alpha").unwrap();
+    let names: Vec<String> = list(&s.conn, &s.env())
+        .unwrap()
+        .into_iter()
+        .map(|a| a.name)
+        .collect();
+    assert_eq!(names, ["Alpha", "beta"]);
+}
+
+#[test]
+fn status_is_checked_each_time() {
+    let mut s = Setup::new();
+    let a = s.add("claude", Some("~/.claude-person"), "p").unwrap();
+    assert_eq!(a.status, Status::NotSignedIn);
+    let person = s.home.path().join(".claude-person");
+    fs::write(person.join(".credentials.json"), "").unwrap();
+    assert_eq!(get(&s.conn, &s.env(), &a.id).unwrap().status, Status::Ok);
+    fs::rename(&person, s.home.path().join("moved")).unwrap();
+    let missing = get(&s.conn, &s.env(), &a.id).unwrap();
+    assert_eq!(missing.status, Status::DirMissing);
+    assert_eq!(
+        missing.hint.unwrap(),
+        format!(
+            "{} no longer exists. Restore it, or remove this agent.",
+            person.display()
+        )
+    );
+    let no_cli = AgentEnv {
+        search_path: None,
+        ..s.env()
+    };
+    assert_eq!(
+        get(&s.conn, &no_cli, &a.id).unwrap().status,
+        Status::CliNotFound
+    );
+    // Nothing was removed on the way.
+    assert_eq!(list(&s.conn, &s.env()).unwrap().len(), 1);
+}
+
+#[test]
+fn rename_rules() {
+    let mut s = Setup::new();
+    let a = s.add("claude", None, "work").unwrap();
+    s.add("claude", Some("~/.claude-person"), "person").unwrap();
+    let env = s.env();
+    assert_eq!(
+        rename(&mut s.conn, &env, "nope", "x"),
+        Err(AgentError::NotFound)
+    );
+    assert_eq!(
+        rename(&mut s.conn, &env, &a.id, " "),
+        Err(AgentError::InvalidName)
+    );
+    assert_eq!(
+        rename(&mut s.conn, &env, &a.id, "PERSON"),
+        Err(AgentError::DuplicateName("PERSON".into()))
+    );
+    assert_eq!(
+        rename(&mut s.conn, &env, &a.id, "Work").unwrap().name,
+        "Work"
+    );
+    assert_eq!(
+        rename(&mut s.conn, &env, &a.id, " job ").unwrap().name,
+        "job"
+    );
+    // The old name is free again.
+    fs::create_dir(s.home.path().join(".claude-other")).unwrap();
+    assert_eq!(
+        s.add("claude", Some("~/.claude-other"), "work")
+            .unwrap()
+            .name,
+        "work"
+    );
+}
+
+#[test]
+fn broken_agents_can_be_renamed_and_removed() {
+    let mut s = Setup::new();
+    let a = s.add("claude", Some("~/.claude-person"), "p").unwrap();
+    fs::remove_dir(s.home.path().join(".claude-person")).unwrap();
+    let env = AgentEnv {
+        search_path: None,
+        ..s.env()
+    };
+    let renamed = rename(&mut s.conn, &env, &a.id, "q").unwrap();
+    assert_eq!(renamed.status, Status::CliNotFound);
+    remove(&s.conn, &a.id).unwrap();
+    assert_eq!(remove(&s.conn, &a.id), Err(AgentError::NotFound));
+    assert!(list(&s.conn, &env).unwrap().is_empty());
+}
+
+#[test]
+fn a_kind_this_version_does_not_know_is_still_listed() {
+    let s = Setup::new();
+    s.conn
+        .execute(
+            "INSERT INTO agents (id, kind, dir, dir_key, name, name_key)
+             VALUES ('x', 'gone', NULL, '', 'old', 'old')",
+            [],
+        )
+        .unwrap();
+    let agents = list(&s.conn, &s.env()).unwrap();
+    assert_eq!(agents[0].status, Status::CliNotFound);
+    assert_eq!(agents[0].kind_name, "gone");
+}

@@ -12,6 +12,7 @@ use serde::Serialize;
 
 pub mod adapters;
 mod error;
+pub mod registry;
 mod scan;
 
 pub use error::{AgentError, ErrorClass};

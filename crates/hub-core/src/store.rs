@@ -10,7 +10,10 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 pub const DB_FILE: &str = "hub.db";
 
 /// Numbered upgrades; entry `n` brings the database from version `n` to `n + 1`.
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_init.sql"),
+    include_str!("../migrations/0002_agents.sql"),
+];
 
 pub const NEWER_MESSAGE: &str = "This data folder was created by a newer version.";
 
@@ -106,13 +109,13 @@ mod tests {
     }
 
     #[test]
-    fn store_new_folder_gets_version_1() {
+    fn store_new_folder_gets_the_latest_version() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 1);
+        assert_eq!(version(&conn).unwrap(), 2);
         assert_eq!(
             tables(&conn),
-            vec!["auth", "login_sessions", "schema_version"]
+            vec!["agents", "auth", "login_sessions", "schema_version"]
         );
         let mode: String = conn
             .query_row("PRAGMA journal_mode", [], |r| r.get(0))
@@ -122,15 +125,15 @@ mod tests {
     }
 
     #[test]
-    fn store_at_version_1_is_not_upgraded_again() {
+    fn store_at_the_latest_version_is_not_upgraded_again() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
         conn.execute("INSERT INTO auth (id, password_hash) VALUES (1, 'h')", [])
             .unwrap();
         drop(conn);
-        // 0001 uses plain CREATE TABLE: running it again would fail.
+        // The upgrades use plain CREATE TABLE: running them again would fail.
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 1);
+        assert_eq!(version(&conn).unwrap(), 2);
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM auth", [], |r| r.get(0))
             .unwrap();
@@ -155,7 +158,7 @@ mod tests {
     #[test]
     fn store_failed_upgrade_rolls_back() {
         let dir = tempfile::tempdir().unwrap();
-        drop(open(dir.path()).unwrap());
+        drop(open_with(dir.path(), &MIGRATIONS[..1]).unwrap());
         let broken = [
             MIGRATIONS[0],
             "CREATE TABLE half_done (a INTEGER); THIS IS NOT SQL;",
@@ -164,9 +167,43 @@ mod tests {
             open_with(dir.path(), &broken),
             Err(StoreError::Sqlite(_))
         ));
-        let conn = open(dir.path()).unwrap();
+        let conn = Connection::open(dir.path().join(DB_FILE)).unwrap();
         assert_eq!(version(&conn).unwrap(), 1);
         assert!(!tables(&conn).contains(&"half_done".to_string()));
+    }
+
+    #[test]
+    fn store_version_1_is_upgraded_keeping_its_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open_with(dir.path(), &MIGRATIONS[..1]).unwrap();
+        conn.execute("INSERT INTO auth (id, password_hash) VALUES (1, 'h')", [])
+            .unwrap();
+        drop(conn);
+        let conn = open(dir.path()).unwrap();
+        assert_eq!(version(&conn).unwrap(), 2);
+        assert!(tables(&conn).contains(&"agents".to_string()));
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM auth", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn store_agents_refuse_duplicate_folders_and_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open(dir.path()).unwrap();
+        let add = |id: &str, kind: &str, dir_key: &str, name_key: &str| {
+            conn.execute(
+                "INSERT INTO agents (id, kind, dir, dir_key, name, name_key)
+                 VALUES (?1, ?2, NULL, ?3, ?4, ?4)",
+                [id, kind, dir_key, name_key],
+            )
+        };
+        add("1", "a", "", "one").unwrap();
+        // Two default folders of one kind: '' is a value, unlike NULL.
+        assert!(add("2", "a", "", "two").is_err());
+        add("3", "b", "", "three").unwrap();
+        assert!(add("4", "c", "/x", "one").is_err());
     }
 
     #[test]

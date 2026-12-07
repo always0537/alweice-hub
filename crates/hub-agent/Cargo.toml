@@ -7,8 +7,10 @@ publish = false
 
 [dependencies]
 hub-platform.workspace = true
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
+ulid = "1.2.1"
 
 [dev-dependencies]
 tempfile.workspace = true
