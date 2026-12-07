@@ -1,0 +1,177 @@
+//! The adapters' own rules, on temporary home folders.
+
+use std::fs;
+use std::path::Path;
+
+use super::{ALL, find};
+use crate::{AgentKind, Status};
+
+fn claude() -> &'static dyn AgentKind {
+    find("claude").unwrap()
+}
+
+fn agy() -> &'static dyn AgentKind {
+    find("agy").unwrap()
+}
+
+fn write(path: &Path, content: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+#[test]
+fn kinds_are_listed_once_each() {
+    let kinds: Vec<&str> = ALL.iter().map(|k| k.kind()).collect();
+    assert_eq!(kinds, ["claude", "agy"]);
+    assert!(find("codex").is_none());
+    assert_eq!(claude().kind_name(), "Claude Code");
+    assert_eq!(agy().kind_name(), "Antigravity CLI");
+    assert_eq!(claude().custom_dir(), Some("CLAUDE_CONFIG_DIR"));
+    assert_eq!(agy().custom_dir(), None);
+}
+
+#[test]
+fn claude_credentials_file_means_signed_in() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    assert!(!claude().signed_in(h, None));
+    write(&h.join(".claude").join(".credentials.json"), "{}");
+    assert!(claude().signed_in(h, None));
+
+    let other = h.join(".claude-person");
+    fs::create_dir(&other).unwrap();
+    assert!(!claude().signed_in(h, Some(&other)));
+    write(&other.join(".credentials.json"), "");
+    assert!(claude().signed_in(h, Some(&other)));
+}
+
+#[test]
+fn claude_oauth_account_key_means_signed_in() {
+    let home = tempfile::tempdir().unwrap();
+    let other = home.path().join(".claude-person");
+    write(&other.join(".claude.json"), r#"{"numStartups": 3}"#);
+    assert!(!claude().signed_in(home.path(), Some(&other)));
+    write(
+        &other.join(".claude.json"),
+        r#"{"numStartups": 3, "oauthAccount": {"x": [1, 2]}, "z": null}"#,
+    );
+    assert!(claude().signed_in(home.path(), Some(&other)));
+}
+
+#[test]
+fn claude_broken_or_odd_state_file_means_not_signed_in() {
+    let home = tempfile::tempdir().unwrap();
+    let other = home.path().join(".claude-person");
+    for content in [
+        r#"{"oauthAccount": {"#,
+        r#"{"oauthAccount": 1} trailing"#,
+        r#"["oauthAccount"]"#,
+        r#"{"nested": {"oauthAccount": 1}}"#,
+        "",
+    ] {
+        write(&other.join(".claude.json"), content);
+        assert!(!claude().signed_in(home.path(), Some(&other)), "{content}");
+    }
+    // A folder where the file should be.
+    let third = home.path().join(".claude-third");
+    fs::create_dir_all(third.join(".claude.json")).unwrap();
+    assert!(!claude().signed_in(home.path(), Some(&third)));
+}
+
+#[test]
+fn claude_default_account_reads_the_home_folder_state_file() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    write(
+        &h.join(".claude").join(".claude.json"),
+        r#"{"oauthAccount": {}}"#,
+    );
+    assert!(!claude().signed_in(h, None));
+    write(&h.join(".claude.json"), r#"{"oauthAccount": {}}"#);
+    assert!(claude().signed_in(h, None));
+}
+
+#[test]
+fn agy_token_file_means_signed_in() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    assert!(!agy().signed_in(h, None));
+    write(
+        &h.join(".gemini")
+            .join("antigravity-cli")
+            .join("antigravity-oauth-token"),
+        "",
+    );
+    assert!(agy().signed_in(h, None));
+}
+
+#[test]
+fn agy_ignores_gemini_cli_credentials() {
+    let home = tempfile::tempdir().unwrap();
+    write(&home.path().join(".gemini").join("oauth_creds.json"), "{}");
+    assert!(!agy().signed_in(home.path(), None));
+}
+
+#[test]
+fn claude_candidates_are_folders_only() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    fs::create_dir(h.join(".claude")).unwrap();
+    fs::create_dir(h.join(".claude-person")).unwrap();
+    fs::write(h.join(".claude-foo"), "").unwrap();
+    fs::write(h.join(".claude.json"), "{}").unwrap();
+    fs::create_dir(h.join(".clauder")).unwrap();
+    let mut found = claude().candidate_dirs(h);
+    found.sort();
+    assert_eq!(found, [h.join(".claude"), h.join(".claude-person")]);
+}
+
+#[test]
+fn agy_candidate_is_the_default_folder_when_it_exists() {
+    let home = tempfile::tempdir().unwrap();
+    assert!(agy().candidate_dirs(home.path()).is_empty());
+    fs::create_dir(home.path().join(".gemini")).unwrap();
+    assert_eq!(
+        agy().candidate_dirs(home.path()),
+        [home.path().join(".gemini")]
+    );
+}
+
+#[test]
+fn hints() {
+    let d = Path::new("/x/.claude-person");
+    let c = claude();
+    assert_eq!(c.hint(Status::Ok, d, false), None);
+    assert_eq!(
+        c.hint(Status::NotSignedIn, d, true).as_deref(),
+        Some("Run claude in a terminal to sign in")
+    );
+    assert_eq!(
+        c.hint(Status::NotSignedIn, d, false).unwrap(),
+        format!(
+            "Run claude with CLAUDE_CONFIG_DIR={} to sign in",
+            d.display()
+        )
+    );
+    assert_eq!(
+        c.hint(Status::CliNotFound, d, false).as_deref(),
+        Some("claude not found on PATH. Install it, then refresh.")
+    );
+    assert_eq!(
+        c.hint(Status::DirMissing, d, false).unwrap(),
+        format!(
+            "{} no longer exists. Restore it, or remove this agent.",
+            d.display()
+        )
+    );
+    let a = agy();
+    assert_eq!(
+        a.hint(Status::NotSignedIn, d, true).as_deref(),
+        Some("Run agy in a terminal to sign in")
+    );
+    assert_eq!(
+        a.hint(Status::CliNotFound, d, true).as_deref(),
+        Some("agy not found on PATH. Install it, then refresh.")
+    );
+    assert_eq!(a.hint(Status::Ok, d, true), None);
+}

@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use crate::{platform, repo_root};
+use crate::{kinds, platform, repo_root};
 
 /// `Command::new("npm")` does not find `npm.cmd` on Windows.
 pub fn npm_program(name: &str) -> String {
@@ -119,6 +119,8 @@ const STEPS: &[&str] = &[
     "cargo clippy",
     "cargo test",
     "check-platform",
+    "check-kinds",
+    "check-cli-core",
     "npm ci",
     "npm run build",
     "vitest",
@@ -140,6 +142,8 @@ fn run_step(name: &str, root: &Path, web: &Path) -> bool {
         ),
         "cargo test" => cargo_test(root),
         "check-platform" => platform::run(),
+        "check-kinds" => kinds::run_kinds(),
+        "check-cli-core" => kinds::run_cli_core(),
         "npm ci" => npm(web, &["ci"]),
         "npm run build" => npm(web, &["run", "build"]),
         "vitest" => vitest(root, web),

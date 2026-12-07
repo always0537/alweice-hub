@@ -18,6 +18,8 @@ pub fn run(port: u16, web_dir: Option<PathBuf>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Only the agent routes need it; with HUB_DATA_DIR set the core runs without one.
+    let home = paths::home_dir(&*platform).ok();
     let web_dir = web_dir.unwrap_or_else(paths::default_web_dir);
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(rt) => rt,
@@ -31,6 +33,7 @@ pub fn run(port: u16, web_dir: Option<PathBuf>) -> ExitCode {
             data_dir,
             port,
             web_dir,
+            home,
             search_path: paths::search_path(),
         };
         // Listen for Ctrl+C before core.json exists and the address is printed.

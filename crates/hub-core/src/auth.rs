@@ -8,8 +8,10 @@
 //! - Wrong passwords: all sign-ins run one at a time; after 5 wrong ones in a row every sign-in
 //!   is refused for 60 s without checking the password. The count lives in memory.
 //! - The CLI sends `Authorization: Bearer <token>`, the token this run wrote to the `token` file.
-//! - Until a password is set every `/api/*` request except `auth/state` and `auth/login` gets
-//!   `NO_PASSWORD`, with or without the token.
+//! - Until a password is set, browsers get nothing: every `/api/*` request except `auth/state`
+//!   and `auth/login` gets `NO_PASSWORD`, unless it carries this run's token. The password is
+//!   only for signing in browsers; the token file is readable by its owner alone, so the CLI
+//!   works with or without a password.
 
 use std::sync::Arc;
 
@@ -241,8 +243,8 @@ fn with_refresh(mut resp: Response, port: u16, session: &Session) -> Response {
     resp
 }
 
-/// Runs after the body limit and before the routes: `/api/*` needs a password to exist and
-/// either this run's token or a valid sign-in cookie.
+/// Runs after the body limit and before the routes: `/api/*` needs either this run's token, or
+/// a password to exist and a valid sign-in cookie.
 pub(crate) async fn gate(
     State(state): State<Arc<AppState>>,
     mut req: Request,
@@ -252,14 +254,14 @@ pub(crate) async fn gate(
     if !is_api_path(path) || path == STATE_PATH || path == LOGIN_PATH {
         return next.run(req).await;
     }
+    if bearer(req.headers()).is_some_and(|t| same_secret(t, &state.config.token)) {
+        req.extensions_mut().insert(Auth::Bearer);
+        return next.run(req).await;
+    }
     match state.password_hash().await {
         Err(e) => return e.into_response(),
         Ok(None) => return ApiError::no_password().into_response(),
         Ok(Some(_)) => {}
-    }
-    if bearer(req.headers()).is_some_and(|t| same_secret(t, &state.config.token)) {
-        req.extensions_mut().insert(Auth::Bearer);
-        return next.run(req).await;
     }
     match state.session(req.headers()).await {
         Err(e) => e.into_response(),

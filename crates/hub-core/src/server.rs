@@ -21,6 +21,7 @@ use tokio::task::JoinHandle;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 
+use crate::agents;
 use crate::auth::{self, LoginLimiter};
 use crate::clock::Clock;
 use crate::error::ApiError;
@@ -43,6 +44,9 @@ pub struct ServerConfig {
     /// This run's CLI token (the content of the `token` file).
     pub token: String,
     pub clock: Arc<dyn Clock>,
+    /// The home folder agents' folders are under; `None` when it cannot be found (the agent
+    /// routes then answer 500, everything else works).
+    pub home: Option<PathBuf>,
     /// Replaces PATH when looking for agent CLIs (`HUB_TEST_PATH` with the `test-hooks`
     /// feature); `None` uses the real PATH.
     pub search_path: Option<OsString>,
@@ -120,6 +124,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .route(auth::STATE_PATH, get(auth::state))
         .route(auth::LOGIN_PATH, post(auth::login))
         .route(auth::LOGOUT_PATH, post(auth::logout))
+        .merge(agents::routes())
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(from_fn_with_state(state.clone(), auth::gate))

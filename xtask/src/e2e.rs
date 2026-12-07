@@ -1,9 +1,10 @@
-//! `cargo xtask e2e`: `dist --debug`, then a core on a temporary data folder and a free port with
-//! a password set, then the Playwright tests in `web/e2e/` against it. Never touches the default
-//! data folder or port.
+//! `cargo xtask e2e`: `dist --debug` with the test hooks, then a core on a temporary data folder
+//! and a free port with a password set, a temporary home folder and a PATH holding only a fake
+//! `claude`, then the Playwright tests in `web/e2e/` against it. Never touches the default data
+//! folder or port, or this machine's agent CLIs.
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::channel;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -31,7 +32,7 @@ impl Drop for Core {
     }
 }
 
-fn hub(data: &std::path::Path) -> Command {
+fn hub(data: &Path) -> Command {
     let mut cmd = Command::new(dist::exe_path(true));
     for name in ["HUB_PORT", "HUB_WEB_DIR", "HUB_TEST_HOME", "HUB_TEST_PATH"] {
         cmd.env_remove(name);
@@ -40,7 +41,7 @@ fn hub(data: &std::path::Path) -> Command {
     cmd
 }
 
-fn set_password(data: &std::path::Path, password: &str) -> bool {
+fn set_password(data: &Path, password: &str) -> bool {
     let child = hub(data)
         .args(["password", "set"])
         .stdin(Stdio::piped())
@@ -61,12 +62,46 @@ fn set_password(data: &std::path::Path, password: &str) -> bool {
     wrote && child.wait().is_ok_and(|s| s.success())
 }
 
-/// Starts the core on a free port and returns it with its address.
-fn start_core(data: &std::path::Path) -> Option<(Core, String)> {
+/// A home folder with an empty `.claude`, and a folder holding only a fake `claude` that prints
+/// a version: the core sees these instead of this machine's, so real CLIs never show up.
+fn fake_machine(root: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
+    let home = root.join("home");
+    let bin = root.join("bin");
+    std::fs::create_dir_all(home.join(".claude"))?;
+    std::fs::create_dir_all(&bin)?;
+    if cfg!(windows) {
+        std::fs::write(
+            bin.join("claude.cmd"),
+            "@echo off\r\necho 9.9.9 (Claude Code)\r\n",
+        )?;
+    } else {
+        let path = bin.join("claude");
+        std::fs::write(&path, "#!/bin/sh\necho '9.9.9 (Claude Code)'\n")?;
+        make_executable(&path)?;
+    }
+    Ok((home, bin))
+}
+
+#[cfg(unix)]
+fn make_executable(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+}
+
+#[cfg(not(unix))]
+fn make_executable(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Starts the core on a free port, with `home` and `bin` as its home folder and PATH (through
+/// the test hooks), and returns it with its address.
+fn start_core(data: &Path, home: &Path, bin: &Path) -> Option<(Core, String)> {
     let web_dir = dist::profile_dir(true).join(WEB_DIR_NAME);
     let mut child = hub(data)
         .args(["serve", "--port", "0", "--web-dir"])
         .arg(&web_dir)
+        .env("HUB_TEST_HOME", home)
+        .env("HUB_TEST_PATH", bin)
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| eprintln!("cannot start the core: {e}"))
@@ -94,7 +129,7 @@ fn start_core(data: &std::path::Path) -> Option<(Core, String)> {
 }
 
 pub fn run() -> bool {
-    if !dist::run(true) {
+    if !dist::run(true, true) {
         return false;
     }
     let web = repo_root().join("web");
@@ -121,8 +156,15 @@ pub fn run() -> bool {
         eprintln!("password set failed");
         return false;
     }
+    let (home, bin) = match fake_machine(&temp.0) {
+        Ok(dirs) => dirs,
+        Err(e) => {
+            eprintln!("cannot prepare the fake home and PATH: {e}");
+            return false;
+        }
+    };
     println!("==> serve");
-    let Some((core, url)) = start_core(&data) else {
+    let Some((core, url)) = start_core(&data, &home, &bin) else {
         return false;
     };
     println!("==> playwright test against {url}");

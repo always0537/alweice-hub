@@ -1,0 +1,157 @@
+//! Agents: the kinds Alweice Hub knows (one adapter each, in [`adapters`]), the rules for an
+//! agent's folder and name, and its status.
+//!
+//! Nothing outside `adapters/` looks at which kind an agent is: everything kind-specific (display
+//! name, executable, default folder, whether another folder can be used, sign-in check, hints)
+//! comes through [`AgentKind`].
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+pub mod adapters;
+mod error;
+pub mod registry;
+mod scan;
+
+pub use error::{AgentError, ErrorClass};
+pub use scan::{Candidate, FoundCli, ScanResult, candidates, scan, version_from_line};
+
+#[cfg(test)]
+mod tests;
+
+/// One kind of agent CLI. Adding a kind is one file implementing this and one line in
+/// `adapters::ALL`.
+pub trait AgentKind: Send + Sync {
+    /// The id used in the API and the CLI.
+    fn kind(&self) -> &'static str;
+    /// What people call it.
+    fn kind_name(&self) -> &'static str;
+    /// The executable looked for on PATH.
+    fn executable(&self) -> &'static str;
+    /// The environment variable that points the CLI at another folder; `None` when only the
+    /// default folder can be used.
+    fn custom_dir(&self) -> Option<&'static str>;
+    fn default_dir(&self, home: &Path) -> PathBuf;
+    /// Folders that look like this kind's; only folders that exist.
+    fn candidate_dirs(&self, home: &Path) -> Vec<PathBuf>;
+    /// Whether the account in `dir` (`None`: the default folder) is signed in. Only looks at
+    /// whether files or keys exist, never at credentials.
+    fn signed_in(&self, home: &Path, dir: Option<&Path>) -> bool;
+    /// How to fix `status`; `None` for [`Status::Ok`].
+    fn hint(&self, status: Status, dir_path: &Path, is_default: bool) -> Option<String>;
+}
+
+/// An agent's state, checked each time agents are listed, in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    /// The CLI is on PATH, the folder exists and the account is signed in.
+    Ok,
+    NotSignedIn,
+    CliNotFound,
+    DirMissing,
+}
+
+/// The hint for [`Status::CliNotFound`], shared by the adapters.
+pub fn cli_not_found_hint(executable: &str) -> String {
+    format!("{executable} not found on PATH. Install it, then refresh.")
+}
+
+/// The hint for [`Status::DirMissing`], shared by the adapters.
+pub fn dir_missing_hint(dir: &Path) -> String {
+    format!(
+        "{} no longer exists. Restore it, or remove this agent.",
+        dir.display()
+    )
+}
+
+/// Where agents are looked at: the home folder and the PATH value searched for CLIs.
+#[derive(Debug, Clone)]
+pub struct AgentEnv {
+    pub home: PathBuf,
+    /// `None` finds no CLI.
+    pub search_path: Option<OsString>,
+}
+
+impl AgentEnv {
+    pub fn find_cli(&self, kind: &dyn AgentKind) -> Option<PathBuf> {
+        hub_platform::find_executable(kind.executable(), self.search_path.as_deref())
+    }
+}
+
+/// The folder an agent uses: `dir`, or the kind's default folder when `None`.
+pub fn dir_path(kind: &dyn AgentKind, home: &Path, dir: Option<&Path>) -> PathBuf {
+    dir.map_or_else(|| kind.default_dir(home), Path::to_path_buf)
+}
+
+/// Checks in order: CLI on PATH, folder exists, signed in.
+pub fn status(kind: &dyn AgentKind, env: &AgentEnv, dir: Option<&Path>) -> Status {
+    status_with_cli(kind, env, dir, env.find_cli(kind).is_some())
+}
+
+/// [`status`] when whether the CLI is on PATH is already known.
+pub fn status_with_cli(
+    kind: &dyn AgentKind,
+    env: &AgentEnv,
+    dir: Option<&Path>,
+    cli_found: bool,
+) -> Status {
+    if !cli_found {
+        Status::CliNotFound
+    } else if !dir_path(kind, &env.home, dir).is_dir() {
+        Status::DirMissing
+    } else if !kind.signed_in(&env.home, dir) {
+        Status::NotSignedIn
+    } else {
+        Status::Ok
+    }
+}
+
+/// The folder a request asked for, as stored: `None` for the default folder. `raw` must be
+/// `None`, absolute, or start with `~`; it is normalized (`hub_platform::normalize_dir`), and a
+/// path equal to the default folder becomes `None`. A kind without [`AgentKind::custom_dir`]
+/// accepts only its default folder.
+pub fn resolve_dir(
+    kind: &dyn AgentKind,
+    home: &Path,
+    raw: Option<&str>,
+) -> Result<Option<PathBuf>, AgentError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let path = hub_platform::normalize_dir(raw, home).map_err(|_| AgentError::DirNotAbsolute)?;
+    let default = hub_platform::normalize_dir(&kind.default_dir(home).to_string_lossy(), home)
+        .unwrap_or_else(|_| kind.default_dir(home));
+    if hub_platform::dir_key(&path) == hub_platform::dir_key(&default) {
+        return Ok(None);
+    }
+    if kind.custom_dir().is_none() {
+        return Err(AgentError::DirNotSupported(kind.kind_name().to_string()));
+    }
+    Ok(Some(path))
+}
+
+/// What finds a duplicate folder: `""` for the default folder, otherwise
+/// `hub_platform::dir_key` of the normalized path.
+pub fn dir_key(dir: Option<&Path>) -> String {
+    dir.map(hub_platform::dir_key).unwrap_or_default()
+}
+
+pub const MAX_NAME_CHARS: usize = 40;
+
+/// The name without surrounding whitespace; 1 to 40 characters.
+pub fn clean_name(raw: &str) -> Result<String, AgentError> {
+    let name = raw.trim();
+    let chars = name.chars().count();
+    if chars == 0 || chars > MAX_NAME_CHARS {
+        return Err(AgentError::InvalidName);
+    }
+    Ok(name.to_string())
+}
+
+/// What finds a duplicate name: the name case-folded.
+pub fn name_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}

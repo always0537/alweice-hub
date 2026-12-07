@@ -1,5 +1,6 @@
 //! The `alweice-hub` executable.
 
+mod agent;
 mod password;
 mod paths;
 mod serve;
@@ -36,6 +37,11 @@ enum Command {
         #[command(subcommand)]
         command: PasswordCommand,
     },
+    /// Register and manage agents (through the running core)
+    Agent {
+        #[command(subcommand)]
+        command: agent::AgentCommand,
+    },
 }
 
 #[derive(Subcommand)]
@@ -51,5 +57,6 @@ fn main() -> ExitCode {
         Command::Password {
             command: PasswordCommand::Set,
         } => password::set(),
+        Command::Agent { command } => agent::run(command),
     }
 }

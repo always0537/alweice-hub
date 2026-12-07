@@ -1,11 +1,18 @@
 //! `check-platform`: OS-specific code must stay in `crates/hub-platform`.
 //! The rules are plain per-line text matches; a false positive is fixed by rewording the line.
+//! Unit test files named `tests.rs` are skipped: a test may pick cases per OS (for example the
+//! path spellings each OS accepts).
 
 use std::path::{Path, PathBuf};
 
 use crate::repo_root;
 
-const SCANNED_CRATES: &[&str] = &["crates/hub-core", "crates/hub-cli"];
+const SCANNED_CRATES: &[&str] = &[
+    "crates/hub-core",
+    "crates/hub-agent",
+    "crates/hub-client",
+    "crates/hub-cli",
+];
 
 const OS_CHECK: &str = "OS check";
 const OS_MODULE: &str = "OS module";
@@ -209,7 +216,9 @@ fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
         let path = entry?.path();
         if path.is_dir() {
             collect_rs(&path, out)?;
-        } else if path.extension().is_some_and(|e| e == "rs") {
+        } else if path.extension().is_some_and(|e| e == "rs")
+            && path.file_name().is_some_and(|n| n != "tests.rs")
+        {
             out.push(path);
         }
     }

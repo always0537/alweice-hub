@@ -55,22 +55,21 @@ fn signed_in(c: &TestCore, cookie: &str) -> bool {
 }
 
 #[test]
-fn without_a_password_everything_but_state_and_login_is_403() {
+fn without_a_password_only_the_token_passes() {
     let c = TestCore::start(&[]);
     let bearer = c.bearer();
+    let fake_cookie = format!("alweice_session_{}=abc", c.port);
     for (method, path, headers) in [
         ("GET", "/api/nonexistent", vec![]),
+        ("GET", "/api/agents", vec![]),
+        ("GET", "/api/agents", vec![("Cookie", fake_cookie.as_str())]),
         (
             "GET",
-            "/api/nonexistent",
-            vec![("Authorization", bearer.as_str())],
+            "/api/agents",
+            vec![("Authorization", "Bearer not-the-token")],
         ),
         ("POST", "/api/auth/logout", vec![JSON]),
-        (
-            "POST",
-            "/api/auth/logout",
-            vec![JSON, ("Authorization", bearer.as_str())],
-        ),
+        ("POST", "/api/agents", vec![JSON]),
     ] {
         let body = (method == "POST").then_some("{}");
         let r = c.req(method, path, &headers, body);
@@ -86,6 +85,16 @@ fn without_a_password_everything_but_state_and_login_is_403() {
     assert_eq!(r.code(), "NO_PASSWORD");
     let r = c.get("/api/auth/state");
     assert_eq!(r.json()["passwordSet"], false);
+
+    // The CLI's token works as usual.
+    let auth = [("Authorization", bearer.as_str())];
+    let r = c.req("GET", "/api/nonexistent", &auth, None);
+    assert_eq!(r.status, 404);
+    let r = c.req("GET", "/api/agents", &auth, None);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json(), serde_json::json!({ "agents": [] }));
+    let r = c.req("POST", "/api/auth/logout", &[auth[0], JSON], Some("{}"));
+    assert_eq!(r.status, 204);
 }
 
 #[test]

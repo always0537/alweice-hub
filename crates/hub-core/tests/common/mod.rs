@@ -141,16 +141,20 @@ pub struct TestCore {
     pub token: String,
     pub port: u16,
     server: Option<RunningServer>,
+    /// Serve as if the home folder could not be found.
+    pub no_home: bool,
 }
 
 impl TestCore {
-    /// `web`: files to put in the web folder, as (relative path, content).
+    /// `web`: files to put in the web folder, as (relative path, content). Agents live in a home
+    /// folder of their own (`home()`), and CLIs are looked for only in `bin()`, which starts
+    /// empty.
     pub fn start(web: &[(&str, &str)]) -> TestCore {
         let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().join("data");
+        for sub in ["data", "web", "home", "bin"] {
+            std::fs::create_dir_all(dir.path().join(sub)).unwrap();
+        }
         let web_dir = dir.path().join("web");
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::create_dir_all(&web_dir).unwrap();
         for (path, content) in web {
             let p = web_dir.join(path);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -158,33 +162,53 @@ impl TestCore {
         }
         let rt = tokio::runtime::Runtime::new().unwrap();
         let clock = Arc::new(ManualClock::new(START));
-        let token = "test-token-0123456789".to_string();
-        let server = rt.block_on(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let conn = store::open(&data).unwrap();
-            serve(
-                listener,
-                conn,
-                ServerConfig {
-                    data_dir: data.clone(),
-                    web_dir,
-                    token: token.clone(),
-                    clock: clock.clone(),
-                    search_path: None,
-                },
-            )
-            .await
-            .unwrap()
-        });
-        let port = server.local_addr().port();
-        TestCore {
+        let mut core = TestCore {
             rt,
             dir,
             clock,
-            token,
-            port,
-            server: Some(server),
+            token: "test-token-0123456789".to_string(),
+            port: 0,
+            server: None,
+            no_home: false,
+        };
+        core.serve();
+        core
+    }
+
+    fn serve(&mut self) {
+        let data = self.data_dir();
+        let config = ServerConfig {
+            data_dir: data.clone(),
+            web_dir: self.web_dir(),
+            token: self.token.clone(),
+            clock: self.clock.clone(),
+            home: (!self.no_home).then(|| self.home()),
+            search_path: Some(self.bin().into_os_string()),
+        };
+        let server = self.rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let conn = store::open(&data).unwrap();
+            serve(listener, conn, config).await.unwrap()
+        });
+        self.port = server.local_addr().port();
+        self.server = Some(server);
+    }
+
+    /// Stops the server and serves the same data folder again, on a new port.
+    pub fn restart(&mut self) {
+        if let Some(server) = self.server.take() {
+            self.rt.block_on(server.stop()).unwrap();
         }
+        self.serve();
+    }
+
+    pub fn home(&self) -> PathBuf {
+        self.dir.path().join("home")
+    }
+
+    /// The only folder searched for agent CLIs.
+    pub fn bin(&self) -> PathBuf {
+        self.dir.path().join("bin")
     }
 
     pub fn data_dir(&self) -> PathBuf {

@@ -1,0 +1,17 @@
+//! One adapter per kind of agent. The only place that knows kinds by name.
+
+use crate::AgentKind;
+
+mod agy;
+mod claude;
+
+#[cfg(test)]
+mod tests;
+
+/// Every kind, in the order they are offered. A new kind is one line here.
+pub static ALL: &[&dyn AgentKind] = &[&claude::Claude, &agy::Agy];
+
+/// The kind with this id.
+pub fn find(kind: &str) -> Option<&'static dyn AgentKind> {
+    ALL.iter().copied().find(|k| k.kind() == kind)
+}
