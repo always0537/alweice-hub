@@ -7,3 +7,7 @@ publish = false
 
 [dependencies]
 hub-platform.workspace = true
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile.workspace = true
