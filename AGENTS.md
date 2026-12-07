@@ -8,12 +8,15 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 | :--- | :--- |
 | `crates/hub-core` | HTTP server, request checks, sign-in, database, web files, `core.json`, data folder lock |
 | `crates/hub-platform` | Everything that differs between operating systems |
+| `crates/hub-agent` | Agent kinds (one adapter each in `src/adapters/`), folder and name rules, status, scan, the agents registry |
+| `crates/hub-client` | The CLI's way to the core: `core.json`, the token, the API, connection messages |
 | `crates/hub-cli` | The `alweice-hub` executable |
 | `web/` | Vue 3 web app; builds to `web/dist`, shipped as `alweice-web/` next to the executable |
-| `xtask/` | `cargo xtask ci`, `dist`, `e2e` |
+| `xtask/` | `cargo xtask ci`, `dist`, `e2e`, `smoke-scan` |
 
 Run every check with `cargo xtask ci`, and the browser tests with `cargo xtask e2e`.
 `cargo xtask dist` builds `target/release/alweice-hub` with the web app next to it.
+`cargo xtask smoke-scan` shows what `agent scan` finds on this machine (real CLIs, `--version` only).
 
 ## Rules
 
@@ -37,7 +40,10 @@ Run every check with `cargo xtask ci`, and the browser tests with `cargo xtask e
 6. **Do not use `git add -A` or `git add .`;** name the files. Never push `master`.
 7. **Every text the web app shows is in `web/src/texts.ts`.**
 8. **Agent kind names (for example `claude`, `agy`) appear only in `crates/hub-agent/src/adapters/`
-   and in tests.** No other code branches on the kind of an agent.
+   and in tests.** No other code branches on the kind of an agent. `cargo xtask check-kinds` (part of
+   `cargo xtask ci`) fails on a string literal equal to a kind name elsewhere; Rust unit tests go in
+   separate `tests.rs` files, which it skips.
 9. **`alweice-hub password set` is the only CLI command that opens the database directly**, because
    a password must be settable while the core is not running. Every other command talks to the
-   core through its API.
+   core through its API (`hub-client`); `cargo xtask check-cli-core` checks that only `serve.rs`
+   and `password.rs` in `crates/hub-cli/src` use `hub_core`.
