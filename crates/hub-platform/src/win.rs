@@ -21,12 +21,18 @@ use windows::Win32::Security::{
     TOKEN_USER, TokenUser, WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows::Win32::Storage::FileSystem::{FILE_ALL_ACCESS, WRITE_DAC};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject, TerminateJobObject,
 };
-use windows::Win32::System::Threading::{CREATE_NO_WINDOW, GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, GetCurrentProcess, OpenProcessToken, OpenThread,
+    ResumeThread, THREAD_SUSPEND_RESUME,
+};
 use windows::core::{PCWSTR, PWSTR};
 
 use crate::common::replace_file;
@@ -65,30 +71,70 @@ fn is_batch_file(path: &Path) -> bool {
 
 /// `<path> --version`. A `.cmd` or `.bat` only runs through `cmd.exe`:
 /// `cmd.exe /d /c ""<path>" --version"` (cmd removes the outer pair of quotes). The path comes
-/// from searching PATH, never from what a user typed, and cannot contain `"`.
-pub(crate) fn version_command(path: &Path) -> Command {
-    let mut cmd = if is_batch_file(path) {
+/// from searching PATH, never from what a user typed, and cannot contain `"`. cmd expands
+/// `%NAME%` even inside quotes and has no escape for it on its command line, so a batch file
+/// whose path holds `%` is not run (its version is unknown).
+pub(crate) fn version_command(path: &Path) -> Option<Command> {
+    if is_batch_file(path) {
+        let text = path.to_str()?;
+        if text.contains('%') {
+            return None;
+        }
         let mut cmd = Command::new("cmd.exe");
-        cmd.raw_arg(format!("/d /c \"\"{}\" --version\"", path.display()));
-        cmd
+        cmd.raw_arg(format!("/d /c \"\"{text}\" --version\""));
+        Some(cmd)
     } else {
         let mut cmd = Command::new(path);
         cmd.arg("--version");
-        cmd
-    };
-    cmd.creation_flags(CREATE_NO_WINDOW.0);
-    cmd
+        Some(cmd)
+    }
 }
 
-/// Nothing to do before spawning: the Job object is attached right after.
-pub(crate) fn prepare_group(_cmd: &mut Command) {}
+/// The child starts suspended, so it can be put in the Job object before it runs anything;
+/// [`ProcessGroup::attach`] then lets it run.
+pub(crate) fn prepare_group(cmd: &mut Command) {
+    cmd.creation_flags(CREATE_NO_WINDOW.0 | CREATE_SUSPENDED.0);
+}
+
+/// Resumes every thread of process `pid` (a process started suspended has one).
+fn resume(pid: u32) -> io::Result<()> {
+    // SAFETY: a snapshot of all threads; the handle is closed below.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)? };
+    let mut entry = THREADENTRY32 {
+        dwSize: size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    let mut resumed = 0;
+    // SAFETY: `entry` has its size set, as these calls require.
+    let mut more = unsafe { Thread32First(snapshot, &mut entry) }.is_ok();
+    while more {
+        if entry.th32OwnerProcessID == pid {
+            // SAFETY: the thread handle is closed right after resuming.
+            if let Ok(thread) =
+                unsafe { OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID) }
+            {
+                unsafe { ResumeThread(thread) };
+                let _ = unsafe { CloseHandle(thread) };
+                resumed += 1;
+            }
+        }
+        // SAFETY: as above.
+        more = unsafe { Thread32Next(snapshot, &mut entry) }.is_ok();
+    }
+    // SAFETY: opened above.
+    let _ = unsafe { CloseHandle(snapshot) };
+    if resumed == 0 {
+        return Err(io::Error::other("no thread to resume"));
+    }
+    Ok(())
+}
 
 /// A Job object holding the child and everything it starts; killing it, or closing its last
 /// handle, ends them all.
 pub(crate) struct ProcessGroup(HANDLE);
 
 impl ProcessGroup {
-    pub(crate) fn attach(child: &Child) -> io::Result<ProcessGroup> {
+    fn new(child: &Child) -> io::Result<ProcessGroup> {
         // SAFETY: no attributes, no name; the handle is owned by the returned value.
         let job = ProcessGroup(unsafe { CreateJobObjectW(None, PCWSTR::null())? });
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -107,10 +153,24 @@ impl ProcessGroup {
         Ok(job)
     }
 
+    /// Puts the (suspended) child in a new Job object, then lets it run, also when the job
+    /// could not be made (it then runs on its own and only it is killed at the timeout).
+    pub(crate) fn attach(child: &Child) -> io::Result<ProcessGroup> {
+        let job = ProcessGroup::new(child);
+        resume(child.id())?;
+        job
+    }
+
     pub(crate) fn kill(&self) {
         // SAFETY: the handle is open until drop.
         let _ = unsafe { TerminateJobObject(self.0, 1) };
     }
+}
+
+/// Whether the child has exited. Windows keeps its process handle (and so its id) until the
+/// `Child` is dropped, so asking does not free anything.
+pub(crate) fn has_exited(child: &mut Child) -> io::Result<bool> {
+    Ok(child.try_wait()?.is_some())
 }
 
 impl Drop for ProcessGroup {
@@ -451,6 +511,21 @@ mod tests {
         assert_eq!(
             crate::run_version(&cmd, Duration::from_secs(5)).as_deref(),
             Some("2.1.3 (Foo)")
+        );
+    }
+
+    #[test]
+    fn a_cmd_whose_path_holds_a_percent_sign_is_not_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("a%PATH%b");
+        fs::create_dir(&sub).unwrap();
+        let cmd = sub.join("foo.cmd");
+        fs::write(&cmd, "@echo 1.2.3\r\n").unwrap();
+        assert_eq!(crate::run_version(&cmd, Duration::from_secs(5)), None);
+        // An .exe there is run directly, without cmd: a missing one simply fails.
+        assert_eq!(
+            crate::run_version(&sub.join("missing.exe"), Duration::from_secs(5)),
+            None
         );
     }
 

@@ -29,10 +29,10 @@ pub(crate) fn find_executable(name: &str, path_env: &OsStr) -> Option<PathBuf> {
 }
 
 /// `<path> --version`, run directly (no shell).
-pub(crate) fn version_command(path: &Path) -> Command {
+pub(crate) fn version_command(path: &Path) -> Option<Command> {
     let mut cmd = Command::new(path);
     cmd.arg("--version");
-    cmd
+    Some(cmd)
 }
 
 /// The child leads a new process group, so it and everything it starts can be killed at once.
@@ -53,6 +53,22 @@ impl ProcessGroup {
         // SAFETY: plain kill(2) on the group the child leads; a group that is gone is ESRCH.
         unsafe { libc::kill(-self.0, libc::SIGKILL) };
     }
+}
+
+/// Whether the child has exited, without reaping it: while it is a zombie its pid (which is also
+/// its group's id) cannot be given to another process, so killing the group afterwards cannot
+/// hit someone else.
+pub(crate) fn has_exited(child: &mut Child) -> io::Result<bool> {
+    let pid = libc::id_t::from(child.id());
+    // SAFETY: a zeroed siginfo_t is valid; waitid fills it in, or leaves si_pid 0 with WNOHANG
+    // when the child is still running.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    if unsafe { libc::waitid(libc::P_PID, pid, &mut info, options) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: reading the pid field waitid filled in (or left 0).
+    Ok(unsafe { info.si_pid() } != 0)
 }
 
 pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {

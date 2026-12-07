@@ -82,6 +82,11 @@ pub(crate) fn normalize(raw: &str, home: &str, style: Style) -> Result<String, N
     let sep = style.sep();
     let mut parts: Vec<&str> = Vec::new();
     for part in rest.split(sep) {
+        let part = match (style, part) {
+            (_, "." | "..") | (Style::Unix, _) => part,
+            // Windows ignores trailing dots and spaces in a name: `.claude.` is `.claude`.
+            (Style::Windows, p) => p.trim_end_matches(['.', ' ']),
+        };
         match part {
             "" | "." => {}
             ".." => {
@@ -146,6 +151,16 @@ mod tests {
         assert_eq!(win(r"C:\..\..\a").unwrap(), r"C:\a");
         assert_eq!(win(r"\\srv\share\..\..\a").unwrap(), r"\\srv\share\a");
         assert_eq!(win(r"C:\a\\b").unwrap(), r"C:\a\b");
+    }
+
+    #[test]
+    fn windows_ignores_trailing_dots_and_spaces() {
+        assert_eq!(win(r"C:\Users\x\.claude.").unwrap(), r"C:\Users\x\.claude");
+        assert_eq!(win(r"C:\Users\x\.claude  ").unwrap(), r"C:\Users\x\.claude");
+        assert_eq!(win(r"C:\a. .\b").unwrap(), r"C:\a\b");
+        assert_eq!(win(r"C:\a\...\b").unwrap(), r"C:\a\b");
+        assert_eq!(win(r"C:\a\b\..").unwrap(), r"C:\a");
+        assert_eq!(unix("/a/b./c ").unwrap(), "/a/b./c ");
     }
 
     #[test]

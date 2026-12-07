@@ -44,9 +44,10 @@ pub fn find_executable(name: &str, path_env: Option<&OsStr>) -> Option<PathBuf> 
 /// Runs `<path> --version` without a shell (a Windows `.cmd`/`.bat` through `cmd.exe /d /c`)
 /// and returns the first line of its stdout, trimmed. `None` when it fails to start, exits
 /// non-zero, prints nothing, or runs longer than `timeout` (it and everything it started are
-/// killed then).
+/// killed then). Also `None`, without running it, for a Windows batch file whose path holds
+/// `%` (cmd would expand it).
 pub fn run_version(path: &Path, timeout: Duration) -> Option<String> {
-    process::first_line(os::version_command(path), timeout)
+    process::first_line(os::version_command(path)?, timeout)
 }
 
 /// The one spelling of a folder a user typed, without asking the file system: a leading `~`
