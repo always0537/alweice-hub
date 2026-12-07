@@ -150,7 +150,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo xtask installer-smoke \n            --setup "target/dist/alweice-hub-$VERSION-win-x64.exe" \n            --fail-after-stop-setup "target/dist/test-fail-after-stop/alweice-hub-$VERSION-win-x64.exe"
+          cargo xtask installer-smoke \
+            --setup "target/dist/alweice-hub-$VERSION-win-x64.exe" \
+            --fail-after-stop-setup "target/dist/test-fail-after-stop/alweice-hub-$VERSION-win-x64.exe"
       - uses: actions/upload-artifact@v4
         if: startsWith(github.ref, 'refs/tags/v')
         with:
@@ -273,17 +275,18 @@ jobs:
           ls -l "$TGZ"
           # npm refuses to publish a version it already has, so a dry run of that version always
           # fails without saying anything about the package.
+          # stdout is the version alone; warnings and errors go to stderr.
           set +e
-          found=$(npm view "@alweice0537/alweice-hub@$V" version 2>&1)
+          found=$(npm view "@alweice0537/alweice-hub@$V" version 2>"$RUNNER_TEMP/npm-view.err")
           code=$?
           set -e
-          if [ "$code" -eq 0 ] && [ -n "$found" ]; then
+          if [ "$code" -eq 0 ] && [ "$found" = "$V" ]; then
             echo "::notice::npm already has @alweice0537/alweice-hub@$V; skipping the publish dry run"
             exit 0
           fi
-          # A version npm does not have: empty output, or E404 when the package itself is new.
-          if [ "$code" -ne 0 ] && ! grep -q E404 <<<"$found"; then
-            echo "::error::npm view failed: $found"
+          # A version npm does not have: no output, or E404 when the package itself is new.
+          if [ "$code" -ne 0 ] && ! grep -q E404 "$RUNNER_TEMP/npm-view.err"; then
+            echo "::error::npm view failed: $(cat "$RUNNER_TEMP/npm-view.err")"
             exit 1
           fi
           npm publish "$TGZ" --dry-run

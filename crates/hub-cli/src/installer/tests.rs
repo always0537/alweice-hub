@@ -708,3 +708,50 @@ fn port_pair_in_argv() {
     assert_eq!(port_in_argv(&strings(&["app", "--port", "x"])), None);
     assert_eq!(port_in_argv(&strings(&["app", "--port"])), None);
 }
+
+#[tokio::test]
+async fn post_install_failing_on_update_still_brings_the_app_back() {
+    let env = Env::new();
+    env.write_record(Some(77), SystemTime::now(), Some(7801));
+    let server = core(&env).await;
+    env.app_starts_with_core_on(server.port);
+    env.state.set_autostart_available(false);
+    let o = env.run(&["post-install", "--port", "7811"]).await;
+    assert_eq!(o.code, 1);
+    let last = o.stdout.last().unwrap();
+    assert!(
+        last.starts_with("Cannot register the login item: "),
+        "{last}"
+    );
+    assert_eq!(
+        env.spawned_args(),
+        vec![strings(&["--resume", "--port", "7811"])]
+    );
+    server.shutdown.cancel();
+}
+
+#[tokio::test]
+async fn post_install_failing_on_a_fresh_install_starts_nothing() {
+    let env = Env::new();
+    env.write_record(Some(77), SystemTime::now(), Some(7801));
+    env.state.set_autostart_available(false);
+    assert_eq!(env.run(&["post-install", "--fresh"]).await.code, 1);
+    assert!(env.state.spawned().is_empty());
+}
+
+#[test]
+fn uninstall_without_a_data_folder_still_cleans_up() {
+    let env = Env::new();
+    env.set_entry(&["--background"]);
+    env.state
+        .set_user_path(&format!(r"C:\x;{}", env.bin().display()));
+    let o = uninstall_without_data(
+        &env.platform,
+        &env.app,
+        &hub_platform::PlatformError::Failed("no home".to_string()),
+    );
+    assert_eq!(o.code, 0);
+    assert_eq!(o.stdout.last().map(String::as_str), Some("Removed."));
+    assert_eq!(env.entry(), None);
+    assert_eq!(env.state.user_path(), r"C:\x");
+}

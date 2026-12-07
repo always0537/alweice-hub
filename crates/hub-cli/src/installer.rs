@@ -100,6 +100,7 @@ pub async fn run(argv: &[String], platform: &Platform, app: Option<&Path>, t: &T
     };
     let data_dir = match paths::data_dir(platform) {
         Ok(dir) => dir,
+        Err(e) if command == "uninstall" => return uninstall_without_data(platform, app, &e),
         Err(e) => return Outcome::out(1, format!("Cannot find the data folder: {e}")),
     };
     let installer = Installer {
@@ -134,6 +135,29 @@ pub async fn run(argv: &[String], platform: &Platform, app: Option<&Path>, t: &T
     };
     installer.log(&format!("{command} exit {}", outcome.code));
     outcome
+}
+
+/// `uninstall` when the data folder is unknown: what does not need it (no log, no desktop.json)
+/// still goes. Always 0.
+fn uninstall_without_data(
+    platform: &Platform,
+    app: &Path,
+    e: &hub_platform::PlatformError,
+) -> Outcome {
+    let mut lines = vec![format!("Cannot find the data folder: {e}")];
+    if let Err(e) = platform.autostart.unregister(AutostartItem::Desktop) {
+        lines.push(format!("Cannot remove the login item: {e}"));
+    }
+    let bin = app.parent().unwrap_or(Path::new("")).join("bin");
+    if let Err(e) = platform.path_env.remove_user_path(&bin) {
+        lines.push(format!("Cannot remove {} from PATH: {e}", bin.display()));
+    }
+    lines.push("Removed.".to_string());
+    Outcome {
+        code: 0,
+        stdout: lines,
+        stderr: Vec::new(),
+    }
 }
 
 /// Exit code 3 and the path when another `alweice-hub` is on PATH outside `--exclude`.
@@ -315,16 +339,27 @@ impl Installer<'_> {
         if let Some(port) = port {
             argv.extend(["--port".to_string(), port.to_string()]);
         }
-        if let Err(e) = self
+        let bin = self.install_bin();
+        let setup = match self
             .platform
             .autostart
             .register(AutostartItem::Desktop, &argv)
         {
-            return self.fail(&format!("Cannot register the login item: {e}."));
-        }
-        let bin = self.install_bin();
-        if let Err(e) = self.platform.path_env.add_user_path(&bin) {
-            return self.fail(&format!("Cannot add {} to PATH: {e}.", bin.display()));
+            Err(e) => Err(format!("Cannot register the login item: {e}.")),
+            Ok(()) => self
+                .platform
+                .path_env
+                .add_user_path(&bin)
+                .map_err(|e| format!("Cannot add {} to PATH: {e}.", bin.display())),
+        };
+        if let Err(reason) = setup {
+            // The installer reports the failure and will not resume; an app this update stopped
+            // still comes back.
+            if !fresh {
+                let back = self.bring_back(port).await;
+                self.log(back.stdout.last().map_or("", String::as_str));
+            }
+            return self.fail(&reason);
         }
         if fresh {
             // A leftover desktop.json does not matter: a fresh install always starts in the
