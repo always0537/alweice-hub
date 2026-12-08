@@ -92,6 +92,9 @@ pub enum ReleaseError {
     },
     /// A test build without `<executable>.test-latest-url`: there is no `latest.json` to read.
     NoLatestUrl,
+    /// `SHA256SUMS.sig` is missing or does not verify. Unlike a network error, not worth
+    /// retrying.
+    Signature(SignatureError),
 }
 
 impl fmt::Display for ReleaseError {
@@ -114,6 +117,7 @@ impl fmt::Display for ReleaseError {
                 f,
                 "This test build has no .test-latest-url next to the executable"
             ),
+            ReleaseError::Signature(e) => write!(f, "{e}"),
         }
     }
 }
@@ -539,6 +543,76 @@ pub fn verify(file: &Path, name: &str, sums: &Sha256Sums) -> Result<(), ReleaseE
     if &actual != expected {
         let _ = fs::remove_file(file);
         return Err(ReleaseError::Mismatch(name.to_string()));
+    }
+    Ok(())
+}
+
+/// [`download_verified_from`] the base and with the key this build uses.
+pub fn download_verified(
+    version: &Version,
+    required: &[&str],
+    optional: &[&str],
+    dir: &Path,
+) -> Result<(), ReleaseError> {
+    download_verified_from(
+        &base_url()?,
+        update_public_key(),
+        version,
+        required,
+        optional,
+        dir,
+    )
+}
+
+/// Downloads `SHA256SUMS` and `SHA256SUMS.sig` of `version` into `dir` (which must exist) and
+/// checks the signature with `key`; only then downloads `required` and `optional` (an
+/// `optional` file the Release does not have is skipped), each under its Release name, and
+/// checks each against `SHA256SUMS`. `Ok` only when everything passed.
+///
+/// No other file is downloaded when the signature does not verify. A missing `SHA256SUMS` is a
+/// `Status` error, a missing `SHA256SUMS.sig` is `Signature(Missing)`. On failure the files
+/// downloaded so far stay in `dir` (a file that fails its check is deleted); clearing `dir` is
+/// the caller's job.
+pub fn download_verified_from(
+    base: &str,
+    key: Option<[u8; 32]>,
+    version: &Version,
+    required: &[&str],
+    optional: &[&str],
+    dir: &Path,
+) -> Result<(), ReleaseError> {
+    let tag = version.to_string();
+    let get = |name: &str| download_from(base, &tag, name, &dir.join(name));
+
+    get(SUMS_FILE)?;
+    get(SIG_FILE).map_err(|e| match e {
+        ReleaseError::Status { status: 404, .. } => {
+            ReleaseError::Signature(SignatureError::Missing)
+        }
+        other => other,
+    })?;
+    let sums_path = dir.join(SUMS_FILE);
+    let sig_path = dir.join(SIG_FILE);
+    let sums_bytes = fs::read(&sums_path).map_err(io_error(&sums_path))?;
+    let sig_bytes = fs::read(&sig_path).map_err(io_error(&sig_path))?;
+    let sig_text = String::from_utf8(sig_bytes)
+        .map_err(|_| ReleaseError::Signature(SignatureError::Malformed))?;
+    verify_sums_signature_with(key, version, &sums_bytes, &sig_text)
+        .map_err(ReleaseError::Signature)?;
+
+    let sums_text =
+        String::from_utf8(sums_bytes).map_err(|_| ReleaseError::Sums("not UTF-8".to_string()))?;
+    let sums = parse_sha256sums(&sums_text)?;
+    for name in required {
+        get(name)?;
+        verify(&dir.join(name), name, &sums)?;
+    }
+    for name in optional {
+        match get(name) {
+            Ok(()) => verify(&dir.join(name), name, &sums)?,
+            Err(ReleaseError::Status { status: 404, .. }) => {}
+            Err(other) => return Err(other),
+        }
     }
     Ok(())
 }

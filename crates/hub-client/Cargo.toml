@@ -39,3 +39,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "latest"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "download"
+required-features = ["test-hooks"]
