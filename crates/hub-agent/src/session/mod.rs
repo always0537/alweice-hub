@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::AgentEnv;
 
+mod fold;
+
+pub use fold::{Folder, fold};
+
 #[cfg(test)]
 mod tests;
 

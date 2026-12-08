@@ -153,3 +153,126 @@ fn driver_errors_show_their_text() {
         assert!(err.to_string().contains(text), "{err}");
     }
 }
+
+fn text(message_id: &str, delta: &str) -> SessionEvent {
+    SessionEvent::Text {
+        message_id: message_id.into(),
+        delta: delta.into(),
+    }
+}
+
+fn tool_call(id: &str, title: &str) -> SessionEvent {
+    SessionEvent::ToolCall {
+        tool_call_id: id.into(),
+        title: title.into(),
+    }
+}
+
+fn tool_result(id: &str, ok: bool) -> SessionEvent {
+    SessionEvent::ToolResult {
+        tool_call_id: id.into(),
+        ok,
+    }
+}
+
+fn assistant(text: &str, message_id: &str) -> Item {
+    Item::Assistant {
+        text: text.into(),
+        message_id: Some(message_id.into()),
+    }
+}
+
+fn tool(title: &str, ok: Option<bool>, id: &str) -> Item {
+    Item::Tool {
+        title: title.into(),
+        ok,
+        tool_call_id: Some(id.into()),
+    }
+}
+
+fn user(text: &str) -> Item {
+    Item::User { text: text.into() }
+}
+
+#[test]
+fn folder_joins_text_of_one_message() {
+    assert_eq!(
+        fold(&[text("m1", "a"), text("m1", "b")]),
+        [assistant("ab", "m1")]
+    );
+}
+
+#[test]
+fn folder_starts_a_new_item_after_another_item() {
+    assert_eq!(
+        fold(&[text("m1", "a"), tool_call("t1", "Read a"), text("m1", "b")]),
+        [
+            assistant("a", "m1"),
+            tool("Read a", None, "t1"),
+            assistant("b", "m1")
+        ]
+    );
+}
+
+#[test]
+fn folder_splits_different_messages() {
+    assert_eq!(
+        fold(&[text("m1", "a"), text("m2", "b")]),
+        [assistant("a", "m1"), assistant("b", "m2")]
+    );
+}
+
+#[test]
+fn folder_fills_tool_results_by_id() {
+    let events = [
+        tool_call("t1", "Read a"),
+        tool_call("t2", "Run b"),
+        tool_result("t1", false),
+    ];
+    let want = [tool("Read a", Some(false), "t1"), tool("Run b", None, "t2")];
+    assert_eq!(fold(&events), want);
+    let mut with_unknown = events.to_vec();
+    with_unknown.push(tool_result("t9", true));
+    assert_eq!(fold(&with_unknown), want);
+}
+
+#[test]
+fn folder_push_user_adds_one_item_each_time() {
+    let mut folder = Folder::new();
+    folder.push_user("hi");
+    folder.push_event(&text("m1", "yo"));
+    folder.push_user("again");
+    assert_eq!(
+        folder.items(),
+        [user("hi"), assistant("yo", "m1"), user("again")]
+    );
+    folder.push_user("more");
+    assert_eq!(
+        folder.items(),
+        [
+            user("hi"),
+            assistant("yo", "m1"),
+            user("again"),
+            user("more")
+        ]
+    );
+}
+
+#[test]
+fn fold_equals_pushing_one_by_one() {
+    let events = [
+        text("m1", "a"),
+        text("m1", "b"),
+        tool_call("t1", "Read a"),
+        tool_result("t1", true),
+        text("m1", "c"),
+        text("m2", "d"),
+        tool_call("t2", "Run b"),
+    ];
+    let mut folder = Folder::new();
+    for event in &events {
+        folder.push_event(event);
+    }
+    assert_eq!(fold(&events), folder.items());
+    assert_eq!(fold(&[]), []);
+}
