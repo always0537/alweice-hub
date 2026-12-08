@@ -3,8 +3,14 @@
 //! A test build reads `<executable>.test-version` (for example `alweice-hub.exe.test-version`
 //! holding `0.0.2`) and uses it everywhere a version counts: `--version`, `GET /api/hub`, what
 //! `install` takes as its own version and writes to `bin/VERSION`. `<executable>.test-fail-serve`
-//! makes `serve` exit with 1 at once. Files, not environment variables: a core started by systemd
-//! or a Run value does not get the test's environment. A release build reads neither.
+//! makes `serve` exit with 1 at once; `<executable>.test-bump-db` makes `serve` upgrade `hub.db`,
+//! raise its version by one more and exit with 1 (3 when the database is already newer), so a
+//! test can see a failed update put the database back. The others are read elsewhere:
+//! `.test-latest-url` (the address the latest version is looked up at), `.test-update-key` (the
+//! key Releases are checked with, `hub_client::release`) and `.test-check-delay` (how long the
+//! core waits before its first update check). Files, not environment variables: a core started by
+//! systemd or a Run value does not get the test's environment. A release build reads none of
+//! them.
 
 #[cfg(feature = "test-hooks")]
 use std::path::{Path, PathBuf};
@@ -44,6 +50,15 @@ pub fn fail_serve() -> bool {
     false
 }
 
+/// A test build with `<exe>.test-bump-db` next to it: `serve` upgrades `hub.db`, raises its
+/// version by one and fails.
+pub fn bump_db() -> bool {
+    #[cfg(feature = "test-hooks")]
+    return std::env::current_exe().is_ok_and(|e| sidecar(&e, "test-bump-db").is_file());
+    #[cfg(not(feature = "test-hooks"))]
+    false
+}
+
 /// The version for `GET /api/hub` when it is not the package's.
 #[cfg(feature = "test-hooks")]
 pub fn reported() -> Option<String> {
@@ -53,7 +68,14 @@ pub fn reported() -> Option<String> {
 
 /// The sidecar files' endings (test builds).
 #[cfg(feature = "test-hooks")]
-const SIDECARS: [&str; 2] = ["test-version", "test-fail-serve"];
+const SIDECARS: [&str; 6] = [
+    "test-version",
+    "test-fail-serve",
+    "test-latest-url",
+    "test-update-key",
+    "test-check-delay",
+    "test-bump-db",
+];
 
 /// Every sidecar file `exe` could have, present or not (none in a release build): `install`
 /// treats them as part of the executable.
@@ -76,3 +98,6 @@ pub fn copy_sidecars(from: &std::path::Path, to: &std::path::Path) -> std::io::R
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

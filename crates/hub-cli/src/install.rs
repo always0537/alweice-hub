@@ -136,12 +136,18 @@ fn restore_olds(data_dir: &Path) -> io::Result<()> {
 }
 
 /// Done with the set's `*.old` entries: deleted where the member is there, renamed back where it
-/// is missing (a rollback that could not finish), so no member's only copy is deleted. One that
-/// cannot be deleted or renamed stays.
+/// is missing (a rollback that could not finish), so no member's only copy is deleted. A test
+/// sidecar goes with the executable: while the executable is there, a sidecar it lacks is one the
+/// new version does not have, and its `*.old` is deleted too. One that cannot be deleted or
+/// renamed stays.
 fn delete_olds(data_dir: &Path) {
+    let exe = paths::installed_exe(data_dir);
+    let exe_there = fs::symlink_metadata(&exe).is_ok();
+    let sidecars = version::sidecar_names(&exe);
     for member in olds(data_dir) {
         let old = old_of(&member);
-        let _ = if fs::symlink_metadata(&member).is_ok() {
+        let goes = exe_there && sidecars.contains(&member);
+        let _ = if goes || fs::symlink_metadata(&member).is_ok() {
             remove_any(&old)
         } else {
             rename_retry(&old, &member)
