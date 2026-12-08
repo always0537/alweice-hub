@@ -467,3 +467,73 @@ fn cleanup_of_a_file_in_bin_waits_for_the_folder_lock() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(!bin.join("install.lock").exists());
 }
+
+/// `0.0.1` installed with the core running, pointed at `e.server` and `signer`'s key.
+fn install_for_update(e: &common::install_env::Env, signer: &TestSigner) {
+    let port = common::free_port().to_string();
+    e.install(&e.downloaded("0.0.1", false), &["--port", &port]);
+    update_env::point_at(&e.exe(), &e.server, signer);
+}
+
+/// Step 7 after a real swap: no `bin/*.old` is left (on Windows the cleanup process deletes
+/// the old executable once `update` has exited), under the data folder's lock.
+#[test]
+#[ignore]
+fn update_leaves_no_old_files() {
+    use common::install_env::{self, Env};
+
+    if !install_env::real_os() {
+        return;
+    }
+    let e = Env::new();
+    let signer = TestSigner::from_seed([1; 32]);
+    install_for_update(&e, &signer);
+    let out = e.run(&e.exe(), &["stop"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    update_env::publish(&e.server, &signer, NEW, false, &[]);
+
+    let out = e.run(&e.exe(), &["update"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let mut old = e.exe().into_os_string();
+    old.push(".old");
+    assert!(e.wait_gone(Path::new(&old)), "{old:?} is still there");
+    assert_eq!(e.olds(), Vec::<String>::new());
+    assert!(!e.bin().join("install.lock").exists());
+}
+
+/// A new version whose `install --update` fails (its core does not start): `update` ends with
+/// the same exit code.
+#[test]
+#[ignore]
+fn update_returns_the_new_install_failure() {
+    use common::install_env::{self, Env};
+
+    if !install_env::real_os() {
+        return;
+    }
+    let e = Env::new();
+    let signer = TestSigner::from_seed([1; 32]);
+    install_for_update(&e, &signer);
+    update_env::publish(
+        &e.server,
+        &signer,
+        NEW,
+        false,
+        &[(&update_env::sidecar_asset("test-fail-serve"), b"")],
+    );
+
+    let out = e.run(&e.exe(), &["update"]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stdout: {}\nstderr: {}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+}
