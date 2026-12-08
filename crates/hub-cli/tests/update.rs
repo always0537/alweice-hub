@@ -18,6 +18,7 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Output;
@@ -103,6 +104,18 @@ impl Release {
         let out = self.env.run(&self.env.exe(), args);
         check_ok(&out);
         out
+    }
+
+    /// Every file under `bin/`: relative path → bytes.
+    fn bin_snapshot(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        let bin = self.env.bin();
+        common::files_under(&bin)
+            .into_iter()
+            .map(|p| {
+                let bytes = fs::read(&p).unwrap();
+                (p.strip_prefix(&bin).unwrap().to_path_buf(), bytes)
+            })
+            .collect()
     }
 
     fn db_bytes(&self) -> Vec<u8> {
@@ -293,4 +306,43 @@ fn a_new_version_that_bumps_the_database_is_rolled_back() {
         r.db_bytes() == before,
         "hub.db is not the one before\n{why}"
     );
+}
+
+/// A release signed with a key the installed version does not trust: refused before anything
+/// changes.
+#[test]
+#[ignore]
+fn a_release_signed_with_another_key_is_refused() {
+    if !real_os() {
+        return;
+    }
+    let r = Release::new();
+    let e = &r.env;
+    r.install_old(false);
+    r.run_ok(&["stop"]);
+    let bin = r.bin_snapshot();
+    let db = r.db_bytes();
+    // Signed with another key; the new version's `.test-update-key` is still the trusted one.
+    let other = TestSigner::from_seed([2; 32]);
+    r.publish_new("0.0.2", &other, &[]);
+
+    let out = r.update();
+    let why = shown(&out);
+    let all = all_output(&out);
+    assert_eq!(out.status.code(), Some(1), "{why}");
+    assert!(all.contains("Update failed at verify: "), "{why}");
+    assert!(
+        all.contains("The signature in SHA256SUMS.sig does not match SHA256SUMS"),
+        "{why}"
+    );
+    assert!(
+        all.lines().any(|l| l.trim()
+            == "If the signing key was changed recently, run the install command again."),
+        "{why}"
+    );
+    assert!(r.bin_snapshot() == bin, "bin/ changed\n{why}");
+    assert!(r.db_bytes() == db, "hub.db changed\n{why}");
+    assert!(!r.update_dir().exists(), "{why}");
+    assert_eq!(e.status()["running"], false, "{why}");
+    assert_eq!(e.installed_version(), "0.0.1", "{why}");
 }
