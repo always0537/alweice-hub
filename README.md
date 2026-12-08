@@ -47,7 +47,10 @@ starting at login when that setting is on. It never changes your settings: the p
 whether it starts at login are set only by the first install. An install after `uninstall`
 counts as a first install (it turns starting at login on and sets the port again; the rest of
 your data is kept). If the port is in use, the install
-says so; run it again with another `--port`.
+says so; run it again with another `--port`. Before it swaps the executable it backs up the
+database, and when the swap fails it puts back the installed version and its database. If the
+script's version is older than the installed one, it refuses and changes nothing; to install an
+older version, run `alweice-hub uninstall --purge` first.
 
 The executables are not code-signed: Windows SmartScreen or your antivirus may warn about them.
 
@@ -65,19 +68,51 @@ command restarts the core.
 ## Use
 
 ```sh
-alweice-hub status          # version, running or not, port, login start, web app
+alweice-hub status          # version, running or not, port, login start, web app, new version
 alweice-hub start
 alweice-hub stop
 alweice-hub restart
 alweice-hub config list
 alweice-hub config set autostart off   # do not start at login (on to start again)
 alweice-hub config set port 7900       # then: alweice-hub restart
+alweice-hub config set update-check off   # do not check for new versions (on to check again)
 ```
 
 Over SSH without a login shell (`ssh host 'alweice-hub status'`), PATH may not have been read:
 use the full path, `~/.alweice-hub/bin/alweice-hub`. The install adds the PATH line to
 `~/.profile` and `~/.bashrc` (and `~/.bash_profile`, `~/.bash_login`, `~/.zshenv` when they
 exist); for fish or another shell, add `~/.alweice-hub/bin` to its PATH yourself.
+
+## Update
+
+```sh
+alweice-hub update
+```
+
+When a newer release is out, `alweice-hub status` ends with
+`New version <version> is available. Run: alweice-hub update`. The core checks for the
+latest release within a minute of starting and every 6 hours after that; `status` shows
+what it found last, also while the core is not running. To stop checking (an offline
+machine, or one that should not reach the internet), run
+`alweice-hub config set update-check off`: `status` stops showing the line at once, and
+after `alweice-hub restart` the core stops checking.
+
+`update` downloads the latest release's executable for this machine (and the web app, when
+it is installed), checks the signature of the release's `SHA256SUMS` with the public key
+built into the installed version, then the SHA-256 of each file, and only then installs it.
+A core that was running is restarted on the new version and has to answer within 30
+seconds; a core that was not running is not started. Your settings stay as they are. If a
+step fails, the installed version and its database are put back, and a core that was
+running keeps running. Run it with the installed `alweice-hub` (the one on PATH); an
+executable built from source refuses.
+
+The install command checks the SHA-256 only, not the signature. If the signing key is ever
+lost or leaked, a release with a new key comes out; `update` refuses it and says to run the
+install command again. Do that once; `update` works again after it.
+
+Neither `update` nor the install command installs a version older than the installed one.
+To go back, run `alweice-hub uninstall --purge` (this deletes your data), then run the older
+version's install script, attached to its GitHub Release.
 
 ## Starting at login (Linux)
 
@@ -113,10 +148,10 @@ on.
 
 ## Not done on purpose
 
-Written here so nobody reads it as an oversight: the downloads are checked against
-`SHA256SUMS` only (no signature yet), there is no `update` command (run the install command
-again) and no way to install an older or chosen version, and the scripts do not check the Linux
-distribution.
+Written here so nobody reads it as an oversight: the install scripts check the downloads
+against `SHA256SUMS` only (`update` also checks the signature), Alweice Hub never updates
+itself (run `alweice-hub update`), there is no way to install an older or chosen version, and
+the scripts do not check the Linux distribution.
 
 ## Development
 
