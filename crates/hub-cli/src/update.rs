@@ -27,9 +27,6 @@ const NOT_INSTALLED: &str = "Alweice Hub is not installed. Install it with the c
 const VERSION_MISSING: &str = "bin/VERSION is missing; run the install command again.";
 const KEY_HINT: &str = "If the signing key was changed recently, run the install command again.";
 
-/// The executable's name in `update/` and `bin/`.
-const EXE_NAME: &str = "alweice-hub";
-
 /// Where the new version is downloaded to: `<data folder>/update`.
 fn update_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("update")
@@ -194,7 +191,7 @@ fn download_and_install(
 
     // Under the executable's own name: the new version reads only sidecars named after itself.
     let downloaded = dir.join(asset);
-    let exe = dir.join(format!("{EXE_NAME}{}", std::env::consts::EXE_SUFFIX));
+    let exe = paths::exe_in(dir);
     for (from, to) in version::sidecar_names(&downloaded)
         .into_iter()
         .zip(version::sidecar_names(&exe))
