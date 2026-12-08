@@ -665,6 +665,7 @@ name = "hub-core"
 version = "0.4.0"
 dependencies = [
  "argon2",
+ "async-trait",
  "axum",
  "base64 0.22.1",
  "hub-agent",
@@ -678,6 +679,7 @@ dependencies = [
  "time",
  "tokio",
  "tower-http",
+ "ulid",
 ]
 
 [[package]]

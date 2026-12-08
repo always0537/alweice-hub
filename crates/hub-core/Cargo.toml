@@ -24,7 +24,11 @@ sha2 = "0.11.3"
 time = { version = "0.3.55", features = ["formatting", "macros"] }
 tokio = { workspace = true, features = ["fs"] }
 tower-http = { version = "0.6.11", features = ["limit", "set-header"] }
+ulid = "1.2.1"
 
 [dev-dependencies]
+async-trait = "0.1.92"
+hub-agent = { workspace = true, features = ["fake"] }
 hub-platform = { workspace = true, features = ["fake"] }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
