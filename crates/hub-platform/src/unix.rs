@@ -65,6 +65,17 @@ impl ProcessGroup {
             .map_err(io::Error::other)
     }
 
+    /// The group the tokio child leads (it was started with `process_group(0)`).
+    #[cfg(feature = "process")]
+    pub(crate) fn attach_tokio(child: &tokio::process::Child) -> io::Result<ProcessGroup> {
+        let pid = child
+            .id()
+            .ok_or_else(|| io::Error::other("the child has already exited"))?;
+        libc::pid_t::try_from(pid)
+            .map(ProcessGroup)
+            .map_err(io::Error::other)
+    }
+
     pub(crate) fn kill(&self) {
         // SAFETY: plain kill(2) on the group the child leads; a group that is gone is ESRCH.
         unsafe { libc::kill(-self.0, libc::SIGKILL) };

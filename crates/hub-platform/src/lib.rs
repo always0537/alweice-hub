@@ -80,6 +80,45 @@ pub fn run_version(path: &Path, timeout: Duration) -> Option<String> {
     process::first_line(os::version_command(path)?, timeout)
 }
 
+/// Starts `cmd` in a process group of its own: everything it starts is in the group too, and
+/// [`ProcessGroup::kill`] ends them all. Windows: started suspended with no window, put in a
+/// new Job object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), then let run; when the Job cannot be
+/// made or the child cannot be put in it, the child is killed and the error returned, so it
+/// never runs outside a Job. Linux: `process_group(0)`. A `.cmd`/`.bat` is given to the
+/// standard library as it is (it runs it through `cmd.exe` and escapes the arguments).
+///
+/// This is a plain function rather than a [`Platform`] method, and has no fake, like
+/// [`find_executable`] and [`run_version`]: its input (the program to run) is what tests
+/// replace, with a fake CLI, and there is no OS state to fake.
+#[cfg(feature = "process")]
+pub fn spawn_grouped(
+    mut cmd: tokio::process::Command,
+) -> io::Result<(tokio::process::Child, ProcessGroup)> {
+    os::prepare_group(cmd.as_std_mut());
+    let mut child = cmd.spawn()?;
+    match os::ProcessGroup::attach_tokio(&child) {
+        Ok(group) => Ok((child, ProcessGroup(group))),
+        Err(e) => {
+            let _ = child.start_kill();
+            Err(e)
+        }
+    }
+}
+
+/// The process group of a child started with [`spawn_grouped`]. Dropping it does not end the
+/// processes on Linux; on Windows closing the Job does.
+#[cfg(feature = "process")]
+pub struct ProcessGroup(os::ProcessGroup);
+
+#[cfg(feature = "process")]
+impl ProcessGroup {
+    /// Ends the child and everything it started (Windows `TerminateJobObject`, Linux
+    /// `kill(-pgid, SIGKILL)`). Ending a group that is already gone is not an error.
+    pub fn kill(&self) {
+        self.0.kill();
+    }
+}
+
 /// The one spelling of a folder a user typed, without asking the file system: a leading `~`
 /// (alone or before a separator) becomes `home`, `.` and `..` are resolved (never above the
 /// root), and a trailing separator goes. Windows: only `X:\…` and `\\server\share\…` are

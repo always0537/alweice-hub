@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, RawHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -160,8 +160,20 @@ fn resume(pid: u32) -> io::Result<()> {
 /// handle, ends them all.
 pub(crate) struct ProcessGroup(HANDLE);
 
+// SAFETY: the Job handle is owned by this value and only used with TerminateJobObject and
+// CloseHandle, which may be called from any thread; nothing else reads or changes it.
+unsafe impl Send for ProcessGroup {}
+// SAFETY: as above; `kill` takes `&self` and TerminateJobObject is safe to call concurrently.
+unsafe impl Sync for ProcessGroup {}
+
 impl ProcessGroup {
     fn new(child: &Child) -> io::Result<ProcessGroup> {
+        ProcessGroup::for_handle(child.as_raw_handle())
+    }
+
+    /// A new Job object (killing everything in it when its last handle closes) with process
+    /// `process` in it.
+    fn for_handle(process: RawHandle) -> io::Result<ProcessGroup> {
         // SAFETY: no attributes, no name; the handle is owned by the returned value.
         let job = ProcessGroup(unsafe { CreateJobObjectW(None, PCWSTR::null())? });
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -175,8 +187,21 @@ impl ProcessGroup {
                 size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             )?
         };
-        // SAFETY: both handles are open; the child's lives as long as `child`.
-        unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle()))? };
+        // SAFETY: both handles are open; the caller keeps the process's open for this call.
+        unsafe { AssignProcessToJobObject(job.0, HANDLE(process))? };
+        Ok(job)
+    }
+
+    /// Puts the (suspended) tokio child in a new Job object, then lets it run. Unlike
+    /// [`ProcessGroup::attach`], a child that cannot be put in a job is not let run: the error
+    /// is returned and the caller kills it.
+    #[cfg(feature = "process")]
+    pub(crate) fn attach_tokio(child: &tokio::process::Child) -> io::Result<ProcessGroup> {
+        let gone = || io::Error::other("the child has already exited");
+        let handle = child.raw_handle().ok_or_else(gone)?;
+        let pid = child.id().ok_or_else(gone)?;
+        let job = ProcessGroup::for_handle(handle)?;
+        resume(pid)?;
         Ok(job)
     }
 

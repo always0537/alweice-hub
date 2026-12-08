@@ -8,13 +8,19 @@ publish = false
 [features]
 # FakePlatform, for the tests of hub-core and hub-cli.
 fake = []
+# spawn_grouped, for the agent CLIs hub-agent runs.
+process = ["tokio/process"]
 
 [dependencies]
 tokio = { workspace = true, features = ["signal", "sync", "macros"] }
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt", "macros", "time"] }
+tokio = { workspace = true, features = ["rt", "macros", "time", "io-util"] }
+
+[[test]]
+name = "spawn_grouped"
+required-features = ["process"]
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101.0", features = [
