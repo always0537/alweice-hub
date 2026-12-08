@@ -50,7 +50,12 @@ pub fn bin_dir(data_dir: &Path) -> PathBuf {
 
 /// `<data folder>/bin/alweice-hub` (`.exe` on Windows): what login start runs.
 pub fn installed_exe(data_dir: &Path) -> PathBuf {
-    bin_dir(data_dir).join(format!("{EXE_NAME}{}", std::env::consts::EXE_SUFFIX))
+    exe_in(&bin_dir(data_dir))
+}
+
+/// `<dir>/alweice-hub` (`.exe` on Windows): the executable's own name, also in `update/`.
+pub fn exe_in(dir: &Path) -> PathBuf {
+    dir.join(format!("{EXE_NAME}{}", std::env::consts::EXE_SUFFIX))
 }
 
 /// `<data folder>/bin/alweice-web`.

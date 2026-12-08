@@ -51,6 +51,26 @@ pub fn find_executable(name: &str, path_env: Option<&OsStr>) -> Option<PathBuf> 
     os::find_executable(name, path_env?)
 }
 
+/// The name of this platform's executable on a GitHub Release (`asset` in
+/// `.github/workflows/release.yml`; the two must stay the same): Windows x86_64
+/// `alweice-hub-x86_64-pc-windows-msvc.exe`, Linux x86_64 `alweice-hub-x86_64-unknown-linux-musl`,
+/// Linux aarch64 `alweice-hub-aarch64-unknown-linux-musl`; `None` where there is no release. Chosen
+/// by operating system and CPU, not by the target this was built for: a test build for
+/// `linux-gnu` gets the `musl` name too.
+///
+/// This and [`make_executable`] are plain functions rather than [`Platform`] methods: the asset
+/// name only names what this build is, and setting the mode of a file the caller made needs no
+/// OS state, so there is nothing to fake.
+pub fn release_asset_name() -> Option<&'static str> {
+    os::release_asset_name()
+}
+
+/// Makes `path` executable: mode `0o755` on Linux; nothing on Windows. See
+/// [`release_asset_name`] for why this is not a [`Platform`] method.
+pub fn make_executable(path: &Path) -> io::Result<()> {
+    os::make_executable(path)
+}
+
 /// Runs `<path> --version` without a shell (a Windows `.cmd`/`.bat` through `cmd.exe /d /c`)
 /// and returns the first line of its stdout, trimmed. `None` when it fails to start, exits
 /// non-zero, prints nothing, or runs longer than `timeout` (it and everything it started are

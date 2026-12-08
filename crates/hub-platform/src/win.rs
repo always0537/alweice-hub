@@ -43,6 +43,20 @@ pub(crate) const HOME_VAR: &str = "USERPROFILE";
 
 pub(crate) const PATH_STYLE: Style = Style::Windows;
 
+/// See `crate::release_asset_name`.
+pub(crate) fn release_asset_name() -> Option<&'static str> {
+    if cfg!(target_arch = "x86_64") {
+        Some("alweice-hub-x86_64-pc-windows-msvc.exe")
+    } else {
+        None
+    }
+}
+
+/// Windows has no execute bit: nothing to do.
+pub(crate) fn make_executable(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 /// What Windows uses when `PATHEXT` is not set.
 const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
 
@@ -488,6 +502,26 @@ mod tests {
 
     fn path_of(dirs: &[&Path]) -> std::ffi::OsString {
         std::env::join_paths(dirs).unwrap()
+    }
+
+    #[test]
+    fn release_asset_name_matches_the_release() {
+        let expected = if cfg!(target_arch = "x86_64") {
+            Some("alweice-hub-x86_64-pc-windows-msvc.exe")
+        } else {
+            None
+        };
+        assert_eq!(crate::release_asset_name(), expected);
+    }
+
+    #[test]
+    fn make_executable_sets_the_execute_bits() {
+        // Windows has no execute bit: Ok, and the file is as it was.
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("tool.exe");
+        fs::write(&f, b"contents").unwrap();
+        crate::make_executable(&f).unwrap();
+        assert_eq!(fs::read(&f).unwrap(), b"contents");
     }
 
     #[test]

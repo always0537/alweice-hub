@@ -5,6 +5,8 @@
 
 #[cfg(feature = "test-hooks")]
 pub mod install_env;
+#[cfg(feature = "test-hooks")]
+pub mod update_env;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
