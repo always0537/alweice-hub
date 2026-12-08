@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, RawHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -160,8 +160,20 @@ fn resume(pid: u32) -> io::Result<()> {
 /// handle, ends them all.
 pub(crate) struct ProcessGroup(HANDLE);
 
+// SAFETY: the Job handle is owned by this value and only used with TerminateJobObject and
+// CloseHandle, which may be called from any thread; nothing else reads or changes it.
+unsafe impl Send for ProcessGroup {}
+// SAFETY: as above; `kill` takes `&self` and TerminateJobObject is safe to call concurrently.
+unsafe impl Sync for ProcessGroup {}
+
 impl ProcessGroup {
     fn new(child: &Child) -> io::Result<ProcessGroup> {
+        ProcessGroup::for_handle(child.as_raw_handle())
+    }
+
+    /// A new Job object (killing everything in it when its last handle closes) with process
+    /// `process` in it.
+    fn for_handle(process: RawHandle) -> io::Result<ProcessGroup> {
         // SAFETY: no attributes, no name; the handle is owned by the returned value.
         let job = ProcessGroup(unsafe { CreateJobObjectW(None, PCWSTR::null())? });
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -175,8 +187,21 @@ impl ProcessGroup {
                 size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             )?
         };
-        // SAFETY: both handles are open; the child's lives as long as `child`.
-        unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle()))? };
+        // SAFETY: both handles are open; the caller keeps the process's open for this call.
+        unsafe { AssignProcessToJobObject(job.0, HANDLE(process))? };
+        Ok(job)
+    }
+
+    /// Puts the (suspended) tokio child in a new Job object, then lets it run. Unlike
+    /// [`ProcessGroup::attach`], a child that cannot be put in a job is not let run: the error
+    /// is returned and the caller kills it.
+    #[cfg(feature = "process")]
+    pub(crate) fn attach_tokio(child: &tokio::process::Child) -> io::Result<ProcessGroup> {
+        let gone = || io::Error::other("the child has already exited");
+        let handle = child.raw_handle().ok_or_else(gone)?;
+        let pid = child.id().ok_or_else(gone)?;
+        let job = ProcessGroup::for_handle(handle)?;
+        resume(pid)?;
         Ok(job)
     }
 
@@ -452,6 +477,129 @@ pub(crate) mod check {
         fs::write(&path, format!("@echo off\r\necho {output}\r\n"))?;
         Ok(path)
     }
+
+    /// `text` as a PowerShell single-quoted string. PowerShell also takes the typographic
+    /// single quotes as quotes, so those are doubled too.
+    fn ps_quote(text: &str) -> String {
+        let mut out = String::from("'");
+        for c in text.chars() {
+            if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+                out.push(c);
+            }
+            out.push(c);
+        }
+        out.push('\'');
+        out
+    }
+
+    /// A PowerShell expression for a reply line, its `{{key}}`s read from `$line`.
+    fn ps_reply(line: &str) -> String {
+        use crate::testing::Part;
+        let parts: Vec<String> = crate::testing::template(line)
+            .into_iter()
+            .map(|part| match part {
+                Part::Text(text) => ps_quote(text),
+                Part::Field(key) => format!("(Get-Field $line {})", ps_quote(key)),
+            })
+            .collect();
+        if parts.is_empty() {
+            "''".to_string()
+        } else {
+            parts.join(" + ")
+        }
+    }
+
+    /// See `crate::testing::write_recording_cli`: `name.cmd` runs `name.ps1`.
+    pub(crate) fn write_recording_cli(
+        dir: &Path,
+        name: &str,
+        script: &crate::testing::CliScript,
+    ) -> io::Result<PathBuf> {
+        let cli = dir.join(format!("{name}.cmd"));
+        let rec = crate::testing::recording_path(&cli);
+        let rec = rec
+            .to_str()
+            .ok_or_else(|| io::Error::other("the folder is not valid Unicode"))?;
+        let mut ps = String::from(PS_PRELUDE);
+        ps.push_str(&format!("$rec = {}\r\n", ps_quote(rec)));
+        ps.push_str(PS_RECORD);
+        for line in &script.stdout {
+            ps.push_str(&format!("$out.WriteLine({})\r\n", ps_quote(line)));
+        }
+        for line in &script.stderr {
+            ps.push_str(&format!("$err.WriteLine({})\r\n", ps_quote(line)));
+        }
+        ps.push_str("while ($null -ne ($line = $in.ReadLine())) {\r\n");
+        ps.push_str("  [IO.File]::AppendAllText($rec, \"stdin`0$line`0\", $utf8)\r\n");
+        for (i, (needle, lines)) in script.replies.iter().enumerate() {
+            let keyword = if i == 0 { "if" } else { "elseif" };
+            ps.push_str(&format!(
+                "  {keyword} ($line.Contains({})) {{\r\n",
+                ps_quote(needle)
+            ));
+            for line in lines {
+                ps.push_str(&format!("    $out.WriteLine({})\r\n", ps_reply(line)));
+            }
+            ps.push_str("  }\r\n");
+        }
+        ps.push_str("}\r\n");
+        ps.push_str(&format!("exit {}\r\n", script.exit_code));
+
+        // Windows PowerShell 5.1 reads a .ps1 without a BOM in the ANSI code page.
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(ps.as_bytes());
+        fs::write(dir.join(format!("{name}.ps1")), bytes)?;
+        fs::write(
+            &cli,
+            format!(
+                "@\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile \
+                 -NonInteractive -ExecutionPolicy Bypass -File \"%~dp0{name}.ps1\" %*\r\n\
+                 @exit /b %ERRORLEVEL%\r\n"
+            ),
+        )?;
+        Ok(cli)
+    }
+
+    /// UTF-8 in and out, whatever the console's code pages are; every line flushed.
+    const PS_PRELUDE: &str = r#"$ErrorActionPreference = 'Stop'
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+try { [Console]::InputEncoding = $utf8 } catch {}
+try { [Console]::OutputEncoding = $utf8 } catch {}
+$in = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), $utf8)
+$out = New-Object System.IO.StreamWriter([Console]::OpenStandardOutput(), $utf8)
+$out.NewLine = "`n"
+$out.AutoFlush = $true
+$err = New-Object System.IO.StreamWriter([Console]::OpenStandardError(), $utf8)
+$err.NewLine = "`n"
+$err.AutoFlush = $true
+function Get-Field([string]$text, [string]$key) {
+  try { $o = ConvertFrom-Json -InputObject $text } catch { return 'null' }
+  if ($o -isnot [System.Management.Automation.PSCustomObject]) { return 'null' }
+  $p = $o.PSObject.Properties | Where-Object { $_.Name -ceq $key } | Select-Object -First 1
+  if ($null -eq $p) { return 'null' }
+  $v = $p.Value
+  if ($v -is [int] -or $v -is [long]) { return [string]$v }
+  if ($v -is [string] -and $v -notmatch '[\\"\x00-\x1f]') { return '"' + $v + '"' }
+  return 'null'
+}
+"#;
+
+    /// Writes the recording's first part. The arguments are taken from the command line as
+    /// .NET split it, after `-File <script>`, so PowerShell does not read `--flag` as its own.
+    const PS_RECORD: &str = r#"$argv = [Environment]::GetCommandLineArgs()
+$first = 0
+for ($i = 0; $i -lt $argv.Length; $i++) { if ($argv[$i] -eq '-File') { $first = $i + 2; break } }
+$sb = New-Object System.Text.StringBuilder
+for ($i = $first; $i -lt $argv.Length; $i++) { [void]$sb.Append("arg`0$($argv[$i])`0") }
+[void]$sb.Append("cwd`0$([Environment]::CurrentDirectory)`0")
+[void]$sb.Append("pid`0$PID`0")
+[void]$sb.Append("env`0")
+foreach ($e in [Environment]::GetEnvironmentVariables().GetEnumerator()) {
+  [void]$sb.Append("$($e.Key)=$($e.Value)`0")
+}
+[void]$sb.Append("endenv`0")
+[IO.File]::WriteAllText($rec, $sb.ToString(), $utf8)
+"#;
 }
 
 #[cfg(test)]

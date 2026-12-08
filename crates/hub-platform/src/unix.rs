@@ -65,6 +65,17 @@ impl ProcessGroup {
             .map_err(io::Error::other)
     }
 
+    /// The group the tokio child leads (it was started with `process_group(0)`).
+    #[cfg(feature = "process")]
+    pub(crate) fn attach_tokio(child: &tokio::process::Child) -> io::Result<ProcessGroup> {
+        let pid = child
+            .id()
+            .ok_or_else(|| io::Error::other("the child has already exited"))?;
+        libc::pid_t::try_from(pid)
+            .map(ProcessGroup)
+            .map_err(io::Error::other)
+    }
+
     pub(crate) fn kill(&self) {
         // SAFETY: plain kill(2) on the group the child leads; a group that is gone is ESRCH.
         unsafe { libc::kill(-self.0, libc::SIGKILL) };
@@ -157,6 +168,134 @@ pub(crate) mod check {
         fs::set_permissions(&path, Permissions::from_mode(0o755))?;
         Ok(path)
     }
+
+    /// `text` as a shell single-quoted word.
+    fn sh_quote(text: &str) -> String {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+
+    /// A shell word for a reply line, its `{{key}}`s read from `$line`.
+    fn sh_reply(line: &str) -> String {
+        use crate::testing::Part;
+        let parts: String = crate::testing::template(line)
+            .into_iter()
+            .map(|part| match part {
+                Part::Text(text) => sh_quote(text),
+                Part::Field(key) => format!("\"$(field \"$line\" {})\"", sh_quote(key)),
+            })
+            .collect();
+        if parts.is_empty() {
+            "''".to_string()
+        } else {
+            parts
+        }
+    }
+
+    /// See `crate::testing::write_recording_cli`.
+    pub(crate) fn write_recording_cli(
+        dir: &Path,
+        name: &str,
+        script: &crate::testing::CliScript,
+    ) -> io::Result<PathBuf> {
+        let cli = dir.join(name);
+        let rec = crate::testing::recording_path(&cli);
+        let rec = rec
+            .to_str()
+            .ok_or_else(|| io::Error::other("the folder is not valid UTF-8"))?;
+        let mut sh = String::from("#!/bin/sh\n");
+        sh.push_str(&format!("rec={}\n", sh_quote(rec)));
+        sh.push_str(SH_FIELD);
+        sh.push_str(SH_RECORD);
+        for line in &script.stdout {
+            sh.push_str(&format!("printf '%s\\n' {}\n", sh_quote(line)));
+        }
+        for line in &script.stderr {
+            sh.push_str(&format!("printf '%s\\n' {} >&2\n", sh_quote(line)));
+        }
+        sh.push_str("while IFS= read -r line || [ -n \"$line\" ]; do\n");
+        sh.push_str("  printf 'stdin\\000%s\\000' \"$line\" >> \"$rec\"\n");
+        sh.push_str("  case \"$line\" in\n");
+        for (needle, lines) in &script.replies {
+            sh.push_str(&format!("    *{}*)\n", sh_quote(needle)));
+            for line in lines {
+                sh.push_str(&format!("      printf '%s\\n' {}\n", sh_reply(line)));
+            }
+            sh.push_str("      ;;\n");
+        }
+        sh.push_str("  esac\n");
+        sh.push_str("  line=\ndone\n");
+        sh.push_str(&format!("exit {}\n", script.exit_code));
+        fs::write(&cli, sh)?;
+        fs::set_permissions(&cli, Permissions::from_mode(0o755))?;
+        Ok(cli)
+    }
+
+    /// Writes the recording's first part (see `crate::testing::parse_recording`).
+    const SH_RECORD: &str = r#"{
+  for a in "$@"; do printf 'arg\000%s\000' "$a"; done
+  printf 'cwd\000%s\000' "$(pwd)"
+  printf 'pid\000%s\000' "$$"
+  printf 'env\000'
+  env -0
+  printf 'endenv\000'
+} > "$rec"
+"#;
+
+    /// `field <line> <key>`: the JSON text of `key` at the top level of the line (a JSON
+    /// object): an integer as it is, a string without backslashes in its quotes, else `null`.
+    const SH_FIELD: &str = r#"field() {
+  printf '%s\n' "$1" | awk -v key="$2" '
+function value(s, i, n,   j, c, tok) {
+  if (substr(s, i, 1) == "\"") {
+    j = i + 1
+    while (j <= n) {
+      c = substr(s, j, 1)
+      if (c == "\\") return "null"
+      if (c == "\"") return substr(s, i, j - i + 1)
+      j++
+    }
+    return "null"
+  }
+  tok = ""
+  while (i <= n && index("-0123456789", substr(s, i, 1)) > 0) { tok = tok substr(s, i, 1); i++ }
+  if (i <= n && index(", \t\r}", substr(s, i, 1)) == 0) return "null"
+  if (tok ~ /^-?[0-9]+$/) return tok
+  return "null"
+}
+{
+  s = $0; n = length(s); i = 1; depth = 0
+  while (i <= n && index(" \t", substr(s, i, 1)) > 0) i++
+  if (substr(s, i, 1) != "{") { print "null"; exit }
+  while (i <= n) {
+    c = substr(s, i, 1)
+    if (c == "\"") {
+      j = i + 1; plain = 1
+      while (j <= n) {
+        c = substr(s, j, 1)
+        if (c == "\\") { plain = 0; j += 2; continue }
+        if (c == "\"") break
+        j++
+      }
+      str = substr(s, i + 1, j - i - 1)
+      i = j + 1
+      if (depth == 1 && plain && str == key) {
+        while (i <= n && index(" \t", substr(s, i, 1)) > 0) i++
+        if (substr(s, i, 1) == ":") {
+          i++
+          while (i <= n && index(" \t", substr(s, i, 1)) > 0) i++
+          print value(s, i, n); exit
+        }
+      }
+      continue
+    }
+    if (c == "{" || c == "[") depth++
+    else if (c == "}" || c == "]") depth--
+    i++
+  }
+  print "null"
+}'
+}
+"#;
 }
 
 #[cfg(test)]

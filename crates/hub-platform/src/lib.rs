@@ -80,6 +80,45 @@ pub fn run_version(path: &Path, timeout: Duration) -> Option<String> {
     process::first_line(os::version_command(path)?, timeout)
 }
 
+/// Starts `cmd` in a process group of its own: everything it starts is in the group too, and
+/// [`ProcessGroup::kill`] ends them all. Windows: started suspended with no window, put in a
+/// new Job object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), then let run; when the Job cannot be
+/// made or the child cannot be put in it, the child is killed and the error returned, so it
+/// never runs outside a Job. Linux: `process_group(0)`. A `.cmd`/`.bat` is given to the
+/// standard library as it is (it runs it through `cmd.exe` and escapes the arguments).
+///
+/// This is a plain function rather than a [`Platform`] method, and has no fake, like
+/// [`find_executable`] and [`run_version`]: its input (the program to run) is what tests
+/// replace, with a fake CLI, and there is no OS state to fake.
+#[cfg(feature = "process")]
+pub fn spawn_grouped(
+    mut cmd: tokio::process::Command,
+) -> io::Result<(tokio::process::Child, ProcessGroup)> {
+    os::prepare_group(cmd.as_std_mut());
+    let mut child = cmd.spawn()?;
+    match os::ProcessGroup::attach_tokio(&child) {
+        Ok(group) => Ok((child, ProcessGroup(group))),
+        Err(e) => {
+            let _ = child.start_kill();
+            Err(e)
+        }
+    }
+}
+
+/// The process group of a child started with [`spawn_grouped`]. Dropping it does not end the
+/// processes on Linux; on Windows closing the Job does.
+#[cfg(feature = "process")]
+pub struct ProcessGroup(os::ProcessGroup);
+
+#[cfg(feature = "process")]
+impl ProcessGroup {
+    /// Ends the child and everything it started (Windows `TerminateJobObject`, Linux
+    /// `kill(-pgid, SIGKILL)`). Ending a group that is already gone is not an error.
+    pub fn kill(&self) {
+        self.0.kill();
+    }
+}
+
 /// The one spelling of a folder a user typed, without asking the file system: a leading `~`
 /// (alone or before a separator) becomes `home`, `.` and `..` are resolved (never above the
 /// root), and a trailing separator goes. Windows: only `X:\…` and `\\server\share\…` are
@@ -489,8 +528,9 @@ pub fn native() -> Arc<dyn Platform> {
 /// OS checks for the tests of other crates, so they need no OS-specific code of their own.
 #[cfg(any(test, feature = "fake"))]
 pub mod testing {
+    use std::collections::BTreeMap;
     use std::io;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     /// `None` when the file's permissions are what `write_private_file` sets, otherwise what
     /// differs.
@@ -514,6 +554,144 @@ pub mod testing {
     /// spaces, dots and parentheses.
     pub fn write_fake_cli(dir: &Path, name: &str, output: &str) -> io::Result<std::path::PathBuf> {
         crate::os::check::write_fake_cli(dir, name, output)
+    }
+
+    /// What a fake CLI made by [`write_recording_cli`] does.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct CliScript {
+        /// Printed to stdout, in order, as soon as it starts.
+        pub stdout: Vec<String>,
+        /// Printed to stderr, in order, as soon as it starts.
+        pub stderr: Vec<String>,
+        /// For each line read from stdin: the first rule whose `.0` the line contains prints
+        /// each line of its `.1`, with every `{{key}}` filled in from the line read (see
+        /// [`write_recording_cli`]). No rule matching prints nothing; a rule can match any
+        /// number of times.
+        pub replies: Vec<(String, Vec<String>)>,
+        /// The exit code once stdin reaches its end.
+        pub exit_code: i32,
+    }
+
+    /// What a fake CLI made by [`write_recording_cli`] was run with, and what it read.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Recording {
+        pub args: Vec<String>,
+        pub env: BTreeMap<String, String>,
+        /// Its working folder, as that OS spells it (compare by what is in it, not by text).
+        pub cwd: PathBuf,
+        pub pid: u32,
+        /// The lines read from stdin so far (without line ends), in order.
+        pub stdin: Vec<String>,
+    }
+
+    /// Puts into `dir` a fake agent CLI called `name` and returns the path to run (Windows:
+    /// `name.cmd`, which runs `name.ps1` with Windows PowerShell; Linux: a `/bin/sh` script).
+    /// For tests of code that talks to a CLI over stdin and stdout, one JSON line at a time.
+    ///
+    /// When run, it first records its arguments, environment, working folder and pid (read them
+    /// with [`read_recording`]), prints `script.stdout` and `script.stderr`, then reads stdin a
+    /// line at a time: each line is added to the recording and answered as `script.replies`
+    /// says. Every line printed is flushed at once. At the end of stdin it exits with
+    /// `script.exit_code`. Text is UTF-8 and printed as it is.
+    ///
+    /// `{{key}}` in a reply is replaced with the JSON text of the value of `key` at the top
+    /// level of the line read, taken as a JSON object: an integer as it is, a string that needs
+    /// no escaping in quotes. It becomes `null` when the line is not a JSON object, has no such
+    /// key, or the value is anything else. (The Linux script finds the key without checking the
+    /// rest of the line is valid JSON.)
+    pub fn write_recording_cli(dir: &Path, name: &str, script: &CliScript) -> io::Result<PathBuf> {
+        crate::os::check::write_recording_cli(dir, name, script)
+    }
+
+    /// The recording of the latest run of `cli` (a path [`write_recording_cli`] returned).
+    /// `NotFound` when it has never run. Can be read while it still runs.
+    pub fn read_recording(cli: &Path) -> io::Result<Recording> {
+        parse_recording(&std::fs::read(recording_path(cli))?)
+    }
+
+    /// Where the fake CLI at `cli` keeps its recording: next to it, its name plus `.rec`.
+    pub(crate) fn recording_path(cli: &Path) -> PathBuf {
+        let mut path = cli.as_os_str().to_owned();
+        path.push(".rec");
+        PathBuf::from(path)
+    }
+
+    /// A piece of a reply line: text as it is, or a `{{key}}` to fill in.
+    #[derive(Debug, PartialEq, Eq)]
+    pub(crate) enum Part<'a> {
+        Text(&'a str),
+        Field(&'a str),
+    }
+
+    /// `line` split into text and `{{key}}` pieces. A `{{` with no `}}` after it is text.
+    pub(crate) fn template(line: &str) -> Vec<Part<'_>> {
+        let mut parts = Vec::new();
+        let mut rest = line;
+        while let Some(start) = rest.find("{{") {
+            let Some(len) = rest[start + 2..].find("}}") else {
+                break;
+            };
+            if start > 0 {
+                parts.push(Part::Text(&rest[..start]));
+            }
+            parts.push(Part::Field(&rest[start + 2..start + 2 + len]));
+            rest = &rest[start + 2 + len + 2..];
+        }
+        if !rest.is_empty() {
+            parts.push(Part::Text(rest));
+        }
+        parts
+    }
+
+    /// The recording is a list of NUL-terminated fields: `arg`, `cwd`, `pid` and `stdin` each
+    /// followed by one value; `env` followed by `NAME=value` fields up to `endenv`. A field
+    /// without its NUL (still being written) is left out.
+    fn parse_recording(bytes: &[u8]) -> io::Result<Recording> {
+        let text = String::from_utf8_lossy(bytes);
+        let mut fields: Vec<&str> = text.split('\0').collect();
+        fields.pop();
+        let mut fields = fields.into_iter();
+        let mut rec = Recording {
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            cwd: PathBuf::new(),
+            pid: 0,
+            stdin: Vec::new(),
+        };
+        while let Some(tag) = fields.next() {
+            if tag == "env" {
+                for entry in fields.by_ref() {
+                    if entry == "endenv" {
+                        break;
+                    }
+                    // Windows has names such as `=C:`, so the `=` is looked for after the first
+                    // character.
+                    if let Some(i) = entry.get(1..).and_then(|s| s.find('=')) {
+                        rec.env
+                            .insert(entry[..i + 1].to_string(), entry[i + 2..].to_string());
+                    }
+                }
+                continue;
+            }
+            let Some(value) = fields.next() else { break };
+            match tag {
+                "arg" => rec.args.push(value.to_string()),
+                "cwd" => rec.cwd = PathBuf::from(value),
+                "pid" => {
+                    rec.pid = value.trim().parse().map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidData, format!("pid {value:?}"))
+                    })?
+                }
+                "stdin" => rec.stdin.push(value.to_string()),
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("unknown field {tag:?} in the recording"),
+                    ));
+                }
+            }
+        }
+        Ok(rec)
     }
 
     /// Windows: marks Run value `name` as disabled (or enabled) in Task Manager's Startup tab.
@@ -549,5 +727,40 @@ pub mod testing {
     /// Windows: removes `HKCU\Environment\<name>`; missing is fine. Linux: nothing to do.
     pub fn remove_env_value(name: &str) -> io::Result<()> {
         crate::manage::remove_env_value(name)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn template_splits_fields_out() {
+            assert_eq!(
+                template("{\"id\":{{id}},\"r\":{{request_id}}}"),
+                vec![
+                    Part::Text("{\"id\":"),
+                    Part::Field("id"),
+                    Part::Text(",\"r\":"),
+                    Part::Field("request_id"),
+                    Part::Text("}"),
+                ]
+            );
+            assert_eq!(template("no {{ end"), vec![Part::Text("no {{ end")]);
+            assert_eq!(template(""), vec![]);
+        }
+
+        #[test]
+        fn recording_is_parsed_and_a_partial_field_left_out() {
+            let bytes = b"arg\0a b\0arg\0--x\0cwd\0/tmp/w\0pid\x0042\0\
+                env\0A=1\0=C:=C:\\\0B=x=y\0endenv\0stdin\0hi\0stdin\0hal";
+            let rec = parse_recording(bytes).unwrap();
+            assert_eq!(rec.args, ["a b", "--x"]);
+            assert_eq!(rec.cwd, PathBuf::from("/tmp/w"));
+            assert_eq!(rec.pid, 42);
+            assert_eq!(rec.env["A"], "1");
+            assert_eq!(rec.env["=C:"], "C:\\");
+            assert_eq!(rec.env["B"], "x=y");
+            assert_eq!(rec.stdin, ["hi"]);
+        }
     }
 }
