@@ -17,6 +17,8 @@ use crate::{AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 // Used by the session driver, which a later commit adds.
 #[allow(dead_code)]
 mod paths;
+#[allow(dead_code)]
+mod tool_title;
 
 #[cfg(test)]
 mod tests;

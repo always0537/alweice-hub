@@ -3,9 +3,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde_json::json;
+
 use super::paths::{
     canonicalize_path, find_project_dir, read_session_file, sanitize_path, simple_hash,
 };
+use super::tool_title::tool_title;
 
 const ID: &str = "0b5c1e1a-2f3d-4c5b-9a8e-7f6d5c4b3a21";
 
@@ -196,4 +199,121 @@ fn a_differently_cased_path_finds_the_folder() {
     assert_ne!(upper.to_string_lossy(), on_disk);
     let found = read_session_file(&account, &upper, ID).unwrap();
     assert_eq!(found.path, file);
+}
+
+#[test]
+fn tool_titles_follow_the_table() {
+    let cases = [
+        (
+            "Bash",
+            json!({"command": "cargo test", "description": "x"}),
+            "Run cargo test",
+        ),
+        (
+            "PowerShell",
+            json!({"command": "Get-ChildItem"}),
+            "Run Get-ChildItem",
+        ),
+        (
+            "Read",
+            json!({"file_path": "src/main.rs", "limit": 5}),
+            "Read src/main.rs",
+        ),
+        (
+            "Write",
+            json!({"file_path": "a.txt", "content": "zzz"}),
+            "Write a.txt",
+        ),
+        (
+            "Edit",
+            json!({"file_path": "b.rs", "new_string": "n", "old_string": "o"}),
+            "Edit b.rs",
+        ),
+        (
+            "NotebookEdit",
+            json!({"notebook_path": "n.ipynb", "cell_id": "c1"}),
+            "NotebookEdit n.ipynb",
+        ),
+        (
+            "Grep",
+            json!({"pattern": "fn main", "path": "src"}),
+            "Search fn main",
+        ),
+        ("Glob", json!({"pattern": "**/*.rs"}), "Search **/*.rs"),
+        (
+            "WebFetch",
+            json!({"url": "https://example.com/", "prompt": "p"}),
+            "Fetch https://example.com/",
+        ),
+        (
+            "WebSearch",
+            json!({"query": "rust serde"}),
+            "Search web rust serde",
+        ),
+        (
+            "Task",
+            json!({"description": "Find the bug", "prompt": "long"}),
+            "Find the bug",
+        ),
+        (
+            "Agent",
+            json!({"description": "Review", "subagent_type": "x"}),
+            "Review",
+        ),
+        // Any other tool: the string value whose key comes first alphabetically. The keys are
+        // written out of order on purpose (`zeta` before `alpha`), and numbers are not strings.
+        (
+            "TodoWrite",
+            json!({"zeta": "last", "alpha": "first", "aaa": 3}),
+            "TodoWrite first",
+        ),
+        (
+            "mcp__x__y",
+            json!({"b": "two", "a": ["no"]}),
+            "mcp__x__y two",
+        ),
+        // No string value at all.
+        ("ExitPlanMode", json!({"n": 1, "list": []}), "ExitPlanMode"),
+        ("Odd", json!(null), "Odd"),
+        // The known field is missing: the rule for any other tool.
+        ("Read", json!({"offset": 1, "pages": "1-3"}), "Read 1-3"),
+        ("Task", json!({"prompt": "do it"}), "Task do it"),
+        ("Bash", json!({}), "Bash"),
+    ];
+    for (name, input, expected) in cases {
+        assert_eq!(tool_title(name, &input), expected, "{name} {input}");
+    }
+}
+
+#[test]
+fn tool_title_values_are_first_line_80_chars() {
+    // First line only, without a trailing `\r`.
+    assert_eq!(
+        tool_title("Bash", &json!({"command": "ls -la\r\necho hi"})),
+        "Run ls -la"
+    );
+    // At most 80 characters (not bytes), no ellipsis.
+    let long = "字".repeat(100);
+    assert_eq!(
+        tool_title("Grep", &json!({ "pattern": long })),
+        format!("Search {}", "字".repeat(80))
+    );
+    assert_eq!(
+        tool_title("Other", &json!({ "a": "x".repeat(81) })),
+        format!("Other {}", "x".repeat(80))
+    );
+    // Empty once cut: as if the field were not there.
+    assert_eq!(
+        tool_title(
+            "Bash",
+            &json!({"command": "\nls", "description": "List files"})
+        ),
+        "Bash List files"
+    );
+    assert_eq!(tool_title("Bash", &json!({"command": "\r\nls"})), "Bash");
+    assert_eq!(tool_title("Task", &json!({"description": ""})), "Task");
+    assert_eq!(
+        tool_title("Other", &json!({"a": "", "b": "\nx", "c": "kept\nnot"})),
+        "Other kept"
+    );
 }
