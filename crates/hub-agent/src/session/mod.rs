@@ -11,8 +11,10 @@ use serde::{Deserialize, Serialize};
 use crate::AgentEnv;
 
 mod fold;
+mod process;
 
 pub use fold::{Folder, fold};
+pub use process::{ExitInfo, StdioProcess};
 
 #[cfg(test)]
 mod tests;

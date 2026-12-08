@@ -299,3 +299,40 @@ async fn unsupported_driver_says_so() {
     );
     assert_eq!(driver.list_existing(ctx, home.path()).await, Err(want));
 }
+
+#[test]
+fn exit_reason_rules() {
+    let info = |code: Option<i32>, tail: &[&str]| ExitInfo {
+        code,
+        stderr_tail: tail.iter().map(|s| s.to_string()).collect(),
+    };
+    assert_eq!(info(Some(1), &[]).reason().as_deref(), Some("exit code 1"));
+    let long = "x".repeat(250);
+    assert_eq!(
+        info(Some(1), &[&long]).reason(),
+        Some(format!("exit code 1: {}", "x".repeat(200)))
+    );
+    let wide = "字".repeat(250);
+    assert_eq!(
+        info(Some(1), &[&wide]).reason(),
+        Some(format!("exit code 1: {}", "字".repeat(200)))
+    );
+    assert_eq!(
+        info(Some(1), &["first", "boom \r"]).reason().as_deref(),
+        Some("exit code 1: boom")
+    );
+    assert_eq!(info(None, &[]).reason().as_deref(), Some("terminated"));
+    assert_eq!(
+        info(None, &["killed it"]).reason().as_deref(),
+        Some("terminated: killed it")
+    );
+    assert_eq!(info(Some(0), &["anything"]).reason(), None);
+    assert_eq!(
+        info(Some(3), &["  ", "", " \r"]).reason().as_deref(),
+        Some("exit code 3")
+    );
+    assert_eq!(
+        info(Some(2), &["the cause", "", "\t"]).reason().as_deref(),
+        Some("exit code 2: the cause")
+    );
+}
