@@ -6,7 +6,7 @@ license.workspace = true
 publish = false
 
 [features]
-# FakePlatform, for the tests of hub-core and hub-cli.
+# FakePlatform and the `testing` helpers (fake CLIs), for tests of this and other crates.
 fake = []
 # spawn_grouped, for the agent CLIs hub-agent runs.
 process = ["tokio/process"]
@@ -15,12 +15,17 @@ process = ["tokio/process"]
 tokio = { workspace = true, features = ["signal", "sync", "macros"] }
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "time", "io-util"] }
 
 [[test]]
 name = "spawn_grouped"
 required-features = ["process"]
+
+[[test]]
+name = "recording_cli"
+required-features = ["fake"]
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101.0", features = [

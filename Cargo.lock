@@ -672,6 +672,7 @@ name = "hub-platform"
 version = "0.4.0"
 dependencies = [
  "libc",
+ "serde_json",
  "tempfile",
  "tokio",
  "windows",
