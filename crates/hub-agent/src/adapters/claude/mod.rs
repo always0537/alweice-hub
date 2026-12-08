@@ -18,6 +18,8 @@ use crate::{AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 #[allow(dead_code)]
 mod paths;
 #[allow(dead_code)]
+mod title;
+#[allow(dead_code)]
 mod tool_title;
 #[allow(dead_code)]
 mod transcript;

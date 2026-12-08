@@ -8,6 +8,7 @@ use serde_json::json;
 use super::paths::{
     canonicalize_path, find_project_dir, read_session_file, sanitize_path, simple_hash,
 };
+use super::title::{LITE_READ_BUF_SIZE, head_and_tail, title_of};
 use super::tool_title::tool_title;
 use super::transcript::transcript_items;
 use crate::session::Item;
@@ -517,4 +518,131 @@ fn user_text_blocks_are_skipped_one_by_one() {
             user("<ide_selection>x</ide_selection> and more"),
         ]
     );
+}
+
+/// One JSONL line.
+fn line(value: serde_json::Value) -> String {
+    format!("{value}\n")
+}
+
+#[test]
+fn title_follows_the_order() {
+    let custom = |t: &str| line(json!({"type": "custom-title", "customTitle": t}));
+    let ai = |t: &str| line(json!({"type": "ai-title", "aiTitle": t}));
+    let prompt = |t: &str| line(json!({"type": "user", "message": {"content": t}}));
+    let last_prompt = |t: &str| line(json!({"type": "last-prompt", "lastPrompt": t}));
+    let summary = |t: &str| line(json!({"type": "summary", "summary": t}));
+
+    // customTitle: the last one in the tail, before anything in the head.
+    let head = format!("{}{}{}", prompt("hi"), custom("head 1"), custom("head 2"));
+    let tail = format!("{}{}{}", custom("tail 1"), custom("tail 2"), ai("ai"));
+    assert_eq!(title_of(&head, &tail).as_deref(), Some("tail 2"));
+    // Not in the tail: the last one in the head.
+    assert_eq!(title_of(&head, &ai("ai")).as_deref(), Some("head 2"));
+    // An empty value counts as none (the tail's last is empty: the head's is used).
+    assert_eq!(title_of(&head, &custom("")).as_deref(), Some("head 2"));
+    // aiTitle next, the same way.
+    let head = format!("{}{}", prompt("hi"), ai("head ai"));
+    assert_eq!(title_of(&head, &ai("tail ai")).as_deref(), Some("tail ai"));
+    assert_eq!(
+        title_of(&head, &last_prompt("lp")).as_deref(),
+        Some("head ai")
+    );
+    // Then the first prompt, from the head only, before lastPrompt and summary.
+    let tail = format!("{}{}", last_prompt("lp"), summary("sum"));
+    assert_eq!(
+        title_of(&prompt("first words"), &tail).as_deref(),
+        Some("first words")
+    );
+    assert_eq!(title_of("", &prompt("only in the tail")), None);
+    // Then the last lastPrompt in the tail, then the last summary.
+    let tail = format!(
+        "{}{}{}",
+        last_prompt("lp 1"),
+        last_prompt("lp 2"),
+        summary("sum")
+    );
+    assert_eq!(title_of("", &tail).as_deref(), Some("lp 2"));
+    assert_eq!(
+        title_of(&last_prompt("lp in head"), &summary("sum")).as_deref(),
+        Some("sum")
+    );
+    assert_eq!(
+        title_of("", &format!("{}{}", summary("a"), summary("b"))).as_deref(),
+        Some("b")
+    );
+    // Nothing at all.
+    assert_eq!(title_of("", ""), None);
+    assert_eq!(title_of(&summary(""), &summary("")), None);
+
+    // Escapes are undone; both spellings of a key are searched, the second one last, as the
+    // SDK does:
+    // uv run --no-project --with claude-agent-sdk==0.2.190 python -I -c "from claude_agent_sdk._internal import sessions as s; print(s._extract_last_json_string_field('{\"customTitle\":\"a\"} {\"customTitle\": \"b\"} {\"customTitle\":\"c\\\\\"d\"}', 'customTitle'))"
+    // prints b.
+    let spaced = r#"{"customTitle":"a"} {"customTitle": "b"} {"customTitle":"c\"d"}"#;
+    assert_eq!(title_of(spaced, "").as_deref(), Some("b"));
+    assert_eq!(
+        title_of(r#"{"customTitle":"say \"hi\"\u00e9"}"#, "").as_deref(),
+        Some("say \"hi\"é")
+    );
+
+    // The first prompt as the SDK picks it: commands, `isMeta` rows, tool results and records
+    // written in the user's place are skipped, newlines become spaces, the ends are stripped.
+    // (Expected values from `_extract_first_prompt_from_head` of the same lines.)
+    let head = [
+        prompt("<command-name>/init</command-name>"),
+        line(json!({"type": "user", "isMeta": true, "message": {"content": "meta"}})),
+        line(json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": "x"}]}})),
+        line(json!({"type": "user", "message": {"content": [
+            {"type": "text", "text": "<ide_opened_file>a</ide_opened_file>"},
+            {"type": "text", "text": "  Fix the\nbug  "},
+        ]}})),
+    ]
+    .concat();
+    assert_eq!(title_of(&head, "").as_deref(), Some("Fix the bug"));
+    // Only a command: its name.
+    assert_eq!(
+        title_of(&prompt("<command-name>/init</command-name>"), "").as_deref(),
+        Some("/init")
+    );
+    // Longer than 200 characters: cut, trailing space stripped, `…` added.
+    let long = "word ".repeat(60);
+    let expected = format!("{}\u{2026}", "word ".repeat(40).trim_end());
+    assert_eq!(
+        title_of(&prompt(&long), "").as_deref(),
+        Some(expected.as_str())
+    );
+
+    // Only the first and last 64 KiB are searched: a customTitle in the middle of a file
+    // longer than 128 KiB is not found.
+    let filler = line(json!({"type": "progress", "data": "x".repeat(1000)}));
+    let mut content = prompt("the first prompt");
+    while content.len() < LITE_READ_BUF_SIZE + 1000 {
+        content.push_str(&filler);
+    }
+    content.push_str(&custom("hidden in the middle"));
+    while content.len() < 3 * LITE_READ_BUF_SIZE {
+        content.push_str(&filler);
+    }
+    let (head, tail) = head_and_tail(content.as_bytes());
+    assert!(!head.contains("hidden") && !tail.contains("hidden"));
+    assert_eq!(title_of(&head, &tail).as_deref(), Some("the first prompt"));
+    // Moved into the last 64 KiB, it is found.
+    content.push_str(&custom("near the end"));
+    let (head, tail) = head_and_tail(content.as_bytes());
+    assert_eq!(title_of(&head, &tail).as_deref(), Some("near the end"));
+}
+
+#[test]
+fn title_head_and_tail_are_cut_by_bytes() {
+    // A file of 64 KiB or less is its own tail.
+    let (head, tail) = head_and_tail(b"{}\n");
+    assert_eq!((head.as_str(), tail.as_str()), ("{}\n", "{}\n"));
+    // The cut falls inside a 3-byte character: lossy decoding, nothing read more or less.
+    let mut bytes = vec![b'a'; LITE_READ_BUF_SIZE - 1];
+    bytes.extend("é字".as_bytes());
+    bytes.extend(vec![b'b'; LITE_READ_BUF_SIZE]);
+    let (head, tail) = head_and_tail(&bytes);
+    assert!(head.ends_with('\u{FFFD}'), "{}", &head[head.len() - 8..]);
+    assert_eq!(tail, "b".repeat(LITE_READ_BUF_SIZE));
 }
