@@ -172,6 +172,7 @@ fn a_new_version_that_does_not_start_is_rolled_back() {
         stderr.starts_with("Install failed at start: Alweice Hub did not start. Kept 0.0.1. Log: "),
         "{stderr}"
     );
+    assert!(!stderr.contains("Could not go back"), "{stderr}");
     assert_eq!(e.installed_version(), "0.0.1");
     assert!(!sidecar(&e.exe(), "test-fail-serve").exists());
     assert!(e.olds().is_empty(), "{:?}", e.olds());

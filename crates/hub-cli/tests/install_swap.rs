@@ -1,9 +1,12 @@
 //! `install` over an install, as processes, in the environment of `tests/install.rs`
 //! (`common::install_env`): what moves with the executable, refusing an older version, and
-//! `hub.db` backed up before a swap and put back when the swap fails or was interrupted.
+//! `hub.db` backed up before a swap and put back when the swap fails or was interrupted, a
+//! rollback that cannot put the old version back, and the `--update` mode `alweice-hub update`
+//! runs.
 //!
-//! Every test here installs, which registers login start and changes PATH (Windows registry,
-//! Linux systemd), so they are `#[ignore]` and do nothing unless `HUB_TEST_REAL_OS=1`:
+//! Every test here that installs registers login start and changes PATH (Windows registry,
+//! Linux systemd), so those are `#[ignore]` and do nothing unless `HUB_TEST_REAL_OS=1` (the two
+//! `--update` tests that stop before installing anything run always):
 //!
 //! ```text
 //! HUB_TEST_REAL_OS=1 cargo test -p hub-cli --features test-hooks --test install_swap -- --ignored
@@ -164,6 +167,40 @@ fn the_old_core_runs_again_on_its_own_database() {
         db_backups(&e.data()).is_empty(),
         "{:?}",
         db_backups(&e.data())
+    );
+}
+
+/// The old core that is started again after a failed swap does not start either (it has a
+/// `.test-fail-serve` of its own, which the running core never read): no `Kept`, and a second
+/// line that asks for the install command to be run again.
+#[test]
+#[ignore]
+fn a_rollback_that_cannot_start_the_old_core_says_so() {
+    if !real_os() {
+        return;
+    }
+    let e = Env::new();
+    installed_0_0_1(&e);
+    fs::write(sidecar(&e.exe(), "test-fail-serve"), "").unwrap();
+
+    let out = e.run(&e.downloaded("0.0.2", true), &["install"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = text(&out.stderr);
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(lines.len(), 2, "{stderr}");
+    let log = e.data().join("logs").join("core.log");
+    assert!(
+        lines[0].starts_with("Install failed at start: "),
+        "{stderr}"
+    );
+    assert!(
+        lines[0].ends_with(&format!(". Log: {}", log.display())),
+        "{stderr}"
+    );
+    assert!(!lines[0].contains("Kept"), "{stderr}");
+    assert_eq!(
+        lines[1],
+        "Could not go back to 0.0.1; run the install command again to repair."
     );
 }
 
@@ -408,4 +445,197 @@ fn a_failed_fresh_install_removes_the_database_it_made() {
         "{:?}",
         db_backups(&e.data())
     );
+}
+
+/// `install --update` (run by `alweice-hub update`) needs an install to update: in a fresh data
+/// folder it says so and makes nothing. Nothing is registered, so it runs without
+/// `HUB_TEST_REAL_OS`.
+#[test]
+fn update_mode_needs_an_install() {
+    let e = Env::new();
+    let out = e.run(&e.downloaded("0.0.2", false), &["install", "--update"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        text(&out.stderr).trim(),
+        "install --update needs an installed Alweice Hub."
+    );
+    assert!(!e.bin().exists());
+    assert!(!e.data().join("config.json").exists());
+}
+
+/// `--web-archive` without `--update` is a usage error, before anything is done.
+#[test]
+fn web_archive_needs_update_mode() {
+    let e = Env::new();
+    let archive = e.tmp.join("web.tar.gz");
+    let out = e.run(
+        &e.downloaded("0.0.2", false),
+        &["install", "--web-archive", &archive.display().to_string()],
+    );
+    assert!(!out.status.success());
+    assert_ne!(out.status.code(), Some(0));
+    assert!(!e.bin().exists());
+}
+
+/// With the core running, while the caller holds the install lock (as `update` does): the
+/// update goes through, the new core runs, and only the update's lines are printed.
+#[test]
+#[ignore]
+fn update_mode_with_the_core_running() {
+    if !real_os() {
+        return;
+    }
+    let e = Env::new();
+    let port = free_port();
+    e.install(
+        &e.downloaded("0.0.1", false),
+        &["--port", &port.to_string()],
+    );
+    let _lock = hub_client::install_lock::acquire(&e.data()).unwrap();
+
+    let out = e.install(&e.downloaded("0.0.2", false), &["--update"]);
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.contains("Updated Alweice Hub from 0.0.1 to 0.0.2.\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "Alweice Hub 0.0.2 is running at http://127.0.0.1:{port}/.\n"
+        )),
+        "{stdout}"
+    );
+    for not in [
+        "Open a new terminal",
+        "Install the web app with",
+        "Web app:",
+    ] {
+        assert!(!stdout.contains(not), "{stdout}");
+    }
+    assert_eq!(e.status()["runningVersion"], "0.0.2");
+    assert!(
+        db_backups(&e.data()).is_empty(),
+        "{:?}",
+        db_backups(&e.data())
+    );
+    assert!(e.olds().is_empty(), "{:?}", e.olds());
+}
+
+/// With the core stopped, the update does not start it: the new executable's `--version` is
+/// the check, and the database is not touched.
+#[test]
+#[ignore]
+fn update_mode_does_not_start_a_stopped_core() {
+    if !real_os() {
+        return;
+    }
+    let e = Env::new();
+    installed_0_0_1(&e);
+    stop(&e);
+    let db_before = bytes(&db(&e));
+    assert!(db_before.is_some());
+
+    let out = e.install(&e.downloaded("0.0.2", false), &["--update"]);
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.contains("Updated Alweice Hub from 0.0.1 to 0.0.2.\n"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("is running at"), "{stdout}");
+    assert_eq!(e.status()["running"], false);
+    assert_eq!(e.installed_version(), "0.0.2");
+    assert_eq!(bytes(&db(&e)), db_before);
+    assert!(
+        db_backups(&e.data()).is_empty(),
+        "{:?}",
+        db_backups(&e.data())
+    );
+}
+
+/// Installs 0.0.1 with the web app (from the fake Release) on a free port; the core runs.
+fn installed_0_0_1_with_web(e: &Env) {
+    e.publish_web("0.0.1");
+    e.install(
+        &e.downloaded("0.0.1", false),
+        &["--port", &free_port().to_string(), "--with-web"],
+    );
+}
+
+fn web_version(e: &Env) -> String {
+    fs::read_to_string(e.bin().join("alweice-web").join("version.txt"))
+        .unwrap()
+        .trim()
+        .to_string()
+}
+
+/// The web app comes from `--web-archive`; nothing is downloaded (the Release does not even
+/// have it).
+#[test]
+#[ignore]
+fn update_mode_unpacks_the_given_web_archive() {
+    if !real_os() {
+        return;
+    }
+    let e = Env::new();
+    installed_0_0_1_with_web(&e);
+    let archive = e.tmp.join("web-0.0.2.tar.gz");
+    fs::write(&archive, common::web_tarball("0.0.2")).unwrap();
+
+    e.install(
+        &e.downloaded("0.0.2", false),
+        &["--update", "--web-archive", &archive.display().to_string()],
+    );
+    assert_eq!(web_version(&e), "0.0.2");
+    let requests = e.server.requests();
+    assert!(
+        !requests.iter().any(|r| r == "/v0.0.2/alweice-web.tar.gz"),
+        "{requests:?}"
+    );
+}
+
+/// With the web app installed, `--update` without `--web-archive` fails and puts 0.0.1 back.
+#[test]
+#[ignore]
+fn update_mode_without_the_web_archive_is_rolled_back() {
+    if !real_os() {
+        return;
+    }
+    let e = Env::new();
+    installed_0_0_1_with_web(&e);
+
+    let out = e.run(&e.downloaded("0.0.2", false), &["install", "--update"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        text(&out.stderr).trim(),
+        format!(
+            "Update failed at web: the web app is installed but --web-archive was not given. \
+             Kept 0.0.1. Log: {}",
+            e.data().join("logs").join("core.log").display()
+        )
+    );
+    assert_eq!(e.status()["runningVersion"], "0.0.1");
+    assert_eq!(web_version(&e), "0.0.1");
+}
+
+/// A failure in `--update` mode says `Update failed`, and the old core runs again.
+#[test]
+#[ignore]
+fn update_mode_failures_say_update_failed() {
+    if !real_os() {
+        return;
+    }
+    let e = Env::new();
+    installed_0_0_1(&e);
+
+    let out = e.run(
+        &e.downloaded_with("0.0.2", &["test-bump-db"]),
+        &["install", "--update"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = text(&out.stderr);
+    assert!(stderr.starts_with("Update failed at start: "), "{stderr}");
+    assert!(stderr.contains("Kept 0.0.1."), "{stderr}");
+    assert!(stderr.contains(". Log: "), "{stderr}");
+    assert!(!stderr.contains("Install failed"), "{stderr}");
+    assert_eq!(e.status()["runningVersion"], "0.0.1");
 }

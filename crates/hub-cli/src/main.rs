@@ -92,6 +92,13 @@ enum Command {
         port: Option<u16>,
         #[arg(long)]
         with_web: bool,
+        /// Run by `alweice-hub update`, which holds the install lock. Older versions' `update`
+        /// run this: never rename it or change its meaning.
+        #[arg(long)]
+        update: bool,
+        /// The web app archive `update` downloaded and checked (with `--update` only; same rule)
+        #[arg(long, requires = "update")]
+        web_archive: Option<PathBuf>,
     },
     /// Delete a folder once a process has exited (started by uninstall on Windows)
     #[command(hide = true)]
@@ -145,7 +152,12 @@ fn main() -> ExitCode {
         Command::Agent { command } => agent::run(command),
         Command::Web { command } => with_ctx(|ctx| web::run(ctx, command)),
         Command::Uninstall { purge } => with_ctx(|ctx| uninstall::run(ctx, purge)),
-        Command::Install { port, with_web } => with_ctx(|ctx| install::run(ctx, port, with_web)),
+        Command::Install {
+            port,
+            with_web,
+            update,
+            web_archive,
+        } => with_ctx(|ctx| install::run(ctx, port, with_web, update, web_archive)),
         Command::Cleanup { wait, path } => uninstall::cleanup(&*hub_platform::native(), wait, path),
     }
 }

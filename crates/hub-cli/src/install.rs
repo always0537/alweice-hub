@@ -1,14 +1,22 @@
-//! `alweice-hub install` (hidden; the install scripts run it): puts the running executable into
-//! `<data folder>/bin/`, adds `bin` to the user's PATH, registers login start, starts the core and
-//! checks that the core answering is this version.
+//! `alweice-hub install` (hidden): the install scripts run it to install or update, and
+//! `alweice-hub update` runs the new version's `install --update`. It puts the running
+//! executable into `<data folder>/bin/`, adds `bin` to the user's PATH, registers login start,
+//! then starts the core and checks that the core answering is this version (in `--update` mode
+//! only when the core was running before; otherwise it runs `bin/alweice-hub --version` once).
 //!
 //! Run again over an install, it brings it to this version when this version is newer (stop the
 //! core, back up `hub.db`, rename the installed set to `*.old`, put the new files in, write
 //! `bin/VERSION` last, start), refuses when the installed version is newer, and fills in what is
-//! missing (PATH, login start as the setting says, the core running). The settings are written
-//! only by a fresh install. A failure undoes what this run did: a fresh install leaves no `bin/`,
-//! PATH entry or login start item; an update puts the old set and `hub.db` back and starts it
-//! again.
+//! missing (PATH, login start as the setting says, and the core running, except in `--update`
+//! mode when it was not running before). The settings are written only by a fresh install. A
+//! failure undoes what this run did: a fresh install leaves no `bin/`, PATH entry or login start
+//! item; an update puts the old set and `hub.db` back and starts the old core again if it was
+//! running. When that fails too, it says so and asks for the install command to be run again.
+//!
+//! `--update` is for `alweice-hub update` only. It does not take the install lock: the `update`
+//! that runs it holds the lock from start to end. The web app comes from `--web-archive`, never
+//! downloaded. An older `update` runs a newer `install`, so these arguments may be added to but
+//! never renamed or given another meaning.
 //!
 //! One of the two places the CLI changes the data folder itself (with `uninstall.rs`): there is
 //! no core to ask while installing. Of the core it uses only `hub_core::config`; `hub.db` is
@@ -19,7 +27,7 @@
 //! or an older version.
 
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
@@ -35,6 +43,8 @@ use crate::{config, paths, version};
 
 /// How long the new core has to report this version.
 const VERIFY_WAIT: Duration = Duration::from_secs(30);
+/// How long `<exe> --version` has to answer.
+const VERSION_WAIT: Duration = Duration::from_secs(10);
 const VERSION_FILE: &str = "VERSION";
 const OLD: &str = ".old";
 
@@ -238,17 +248,51 @@ fn olds(data_dir: &Path) -> Vec<PathBuf> {
 ///
 /// The one place the `--version` output is read: everywhere else the installed version is
 /// `bin/VERSION` (SPEC D7). Recovering an interrupted swap (step 3) needs what the executable
-/// itself is, to tell whether `bin/VERSION` belongs to it.
+/// itself is, to tell whether `bin/VERSION` belongs to it; `--update` with the core stopped
+/// checks the new executable with it. `None` when it cannot run, fails, or has not ended within
+/// `VERSION_WAIT` (then it is killed).
 fn exe_version(exe: &Path) -> Option<String> {
-    let out = Command::new(exe)
+    let mut child = Command::new(exe)
         .arg("--version")
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
+        .spawn()
         .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
+    let deadline = Instant::now() + VERSION_WAIT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    // Read once it has ended: the output is one line, it cannot fill the pipe.
+    let mut out = Vec::new();
+    child.stdout.take()?.read_to_end(&mut out).ok()?;
+    let text = String::from_utf8_lossy(&out);
     let v = text.trim().rsplit(' ').next()?.to_string();
-    (out.status.success() && !v.is_empty()).then_some(v)
+    (status.success() && !v.is_empty()).then_some(v)
+}
+
+/// `--update` with the core stopped: whether `exe --version` (`reported`; `None` when it did not
+/// answer) is this version.
+fn check_reported(exe: &Path, reported: Option<&str>, mine: &str) -> Result<(), Failure> {
+    match reported {
+        Some(v) if v == mine => Ok(()),
+        Some(v) => Err(failure(
+            "verify",
+            format!("{} --version reports {v}, not {mine}", exe.display()),
+        )),
+        None => Err(failure(
+            "verify",
+            format!("{} --version did not answer", exe.display()),
+        )),
+    }
 }
 
 /// Puts the old set back. Once the executable had been renamed (the whole set was), members
@@ -319,7 +363,13 @@ struct Install<'a, 'b> {
     version: String,
     with_web: bool,
     port: Option<u16>,
+    /// `--update`: run by `alweice-hub update`.
+    update: bool,
+    /// `--web-archive`: the web app to put in instead of downloading it (`--update` only).
+    web_archive: Option<PathBuf>,
     fresh: bool,
+    /// `bin/VERSION` as the swap step found it, before changing anything.
+    old_version: Option<String>,
     /// Set when this run renamed the installed set to `*.old`: its version and whether its
     /// core was running.
     swapped: Option<(Option<String>, bool)>,
@@ -405,6 +455,7 @@ impl<'a, 'b> Install<'a, 'b> {
         let me = std::env::current_exe().map_err(|e| failure("copy", e.to_string()))?;
         let same_file = fs::canonicalize(&me).ok() == fs::canonicalize(&exe).ok() && exe.is_file();
         let old_version = installed_version(&data_dir);
+        self.old_version.clone_from(&old_version);
         if same_file || (exe.is_file() && old_version.as_deref() == Some(self.version.as_str())) {
             if old_version.as_deref() != Some(self.version.as_str()) {
                 let file = self.bin().join(VERSION_FILE);
@@ -430,9 +481,20 @@ impl<'a, 'b> Install<'a, 'b> {
         fs::copy(&me, &exe).map_err(io_failure("copy", &exe))?;
         version::copy_sidecars(&me, &exe).map_err(io_failure("copy", &exe))?;
         if had_web {
+            // Renamed to `*.old` above, so the folder is not there now.
             let web_dir = paths::installed_web_dir(&data_dir);
-            let work = bin.join("alweice-web.download");
-            web::fetch(&self.version, &work, &web_dir).map_err(|m| failure("web", m))?;
+            if !self.update {
+                let work = bin.join("alweice-web.download");
+                web::fetch(&self.version, &work, &web_dir).map_err(|m| failure("web", m))?;
+            } else if let Some(archive) = &self.web_archive {
+                hub_client::release::extract_web(archive, &web_dir)
+                    .map_err(|e| failure("web", e.to_string()))?;
+            } else {
+                return Err(failure(
+                    "web",
+                    "the web app is installed but --web-archive was not given",
+                ));
+            }
         }
         let file = bin.join(VERSION_FILE);
         fs::write(&file, format!("{}\n", self.version)).map_err(io_failure("copy", &file))
@@ -505,9 +567,23 @@ impl<'a, 'b> Install<'a, 'b> {
         Ok(())
     }
 
-    /// Steps 9 and 10: the core of this version running and answering.
-    fn start(&mut self) -> Result<u16, Failure> {
+    /// Steps 9 and 10: the core of this version running and answering, and its port. In
+    /// `--update` mode, when the core was not running before, it is not started: the installed
+    /// executable has to say it is this version instead (no port then).
+    fn start(&mut self) -> Result<Option<u16>, Failure> {
         let ctx = self.ctx;
+        if self.update {
+            let was_running = match &self.swapped {
+                Some((_, was_running)) => *was_running,
+                // Nothing was swapped (this version was there already): whether it runs now.
+                None => manage::running_core(ctx).is_some(),
+            };
+            if !was_running {
+                let exe = paths::installed_exe(&ctx.data_dir);
+                check_reported(&exe, exe_version(&exe).as_deref(), &self.version)?;
+                return Ok(None);
+            }
+        }
         if let Some((_, info)) = manage::running_core(ctx)
             && info.version != self.version
         {
@@ -543,7 +619,7 @@ impl<'a, 'b> Install<'a, 'b> {
         loop {
             let reported = manage::running_core(ctx).map(|(_, info)| info.version);
             if reported.as_deref() == Some(self.version.as_str()) {
-                return Ok(port);
+                return Ok(Some(port));
             }
             if Instant::now() >= deadline {
                 return Err(failure(
@@ -570,7 +646,7 @@ impl<'a, 'b> Install<'a, 'b> {
         Ok(())
     }
 
-    fn steps(&mut self) -> Result<u16, Stopped> {
+    fn steps(&mut self) -> Result<Option<u16>, Stopped> {
         self.recover()?;
         self.fresh = !paths::installed_exe(&self.ctx.data_dir).is_file();
         // Never over a newer version; nothing has been changed yet.
@@ -591,10 +667,11 @@ impl<'a, 'b> Install<'a, 'b> {
         Ok(port)
     }
 
-    /// Undoes what this run did, as far as it can; the failure to report. Login start and PATH
-    /// go back to how they were in every case; a fresh install then loses `bin/`, an update
-    /// gets its old set back.
-    fn undo(&mut self, mut failed: Failure) -> Failure {
+    /// Undoes what this run did, as far as it can; the failure to report, and the line to print
+    /// after it when the old version could not be put back. Login start and PATH go back to how
+    /// they were in every case; a fresh install then loses `bin/`, an update gets its old set
+    /// back.
+    fn undo(&mut self, mut failed: Failure) -> (Failure, Option<String>) {
         let ctx = self.ctx;
         let p = ctx.platform;
         // Only a core this run started; one that was running already is not this run's.
@@ -618,8 +695,9 @@ impl<'a, 'b> Install<'a, 'b> {
         {
             let _ = p.user_path_remove(&self.bin(), &ctx.data_dir, &names);
         }
+        let mut repair = None;
         // The database goes back with the set, once the core that may have changed it is
-        // stopped; the result is not part of the message yet.
+        // stopped. A fresh install has no old version to go back to, so nothing more is said.
         if self.fresh {
             if self.db_backed_up {
                 // Any core running now is this run's (the swap stopped the one before), also
@@ -630,21 +708,36 @@ impl<'a, 'b> Install<'a, 'b> {
             let _ = remove_any(&self.bin());
         } else if let Some((old_version, was_running)) = self.swapped.take() {
             let _ = manage::stop_core(ctx);
-            if self.db_backed_up {
-                let _ = restore_db(&ctx.data_dir);
-            }
-            let restored = restore_olds(&ctx.data_dir).is_ok();
-            if restored && (was_running || self.started) {
-                let _ = manage::start_core(ctx);
-            }
-            if restored && let Some(v) = old_version {
+            let db_restored = !self.db_backed_up || restore_db(&ctx.data_dir).is_ok();
+            let bin_restored = restore_olds(&ctx.data_dir).is_ok();
+            // The old core starts only on what is its own: not on a database the new version
+            // may have upgraded, nor with a set that is partly the new version's.
+            let restarted = (bin_restored && db_restored && (was_running || self.started))
+                .then(|| manage::start_core(ctx).is_ok());
+            let (kept, line) =
+                rollback_outcome(bin_restored, db_restored, restarted, old_version.as_deref());
+            if kept && let Some(v) = old_version {
                 failed.reason = format!("{}. Kept {v}.", failed.reason.trim_end_matches('.'));
             }
+            repair = line;
         }
-        failed
+        (failed, repair)
     }
 
-    fn report(&self, port: u16) {
+    fn report(&self, port: Option<u16>) {
+        if self.update {
+            match &self.old_version {
+                Some(old) => println!("Updated Alweice Hub from {old} to {}.", self.version),
+                None => println!("Updated Alweice Hub to {}.", self.version),
+            }
+            if let Some(port) = port {
+                let url = manage::url(port);
+                println!("Alweice Hub {} is running at {url}.", self.version);
+            }
+            return;
+        }
+        // Without `--update` the core is always started, so there is a port.
+        let Some(port) = port else { return };
         let url = manage::url(port);
         println!("Alweice Hub {} is running at {url}.", self.version);
         if paths::installed_web(&self.ctx.data_dir).0 {
@@ -662,9 +755,33 @@ impl<'a, 'b> Install<'a, 'b> {
     }
 }
 
-fn print_failure(ctx: &Ctx, f: &Failure) -> ExitCode {
+/// Whether a rollback kept the old version, and the line to print when it did not: the old set
+/// or `hub.db` could not be put back, or the old core, started again (`restarted` is `Some`),
+/// did not answer. `restarted` is `None` when the old core was not to be started, or was not
+/// because something could not be put back (which the other two already say).
+fn rollback_outcome(
+    bin_restored: bool,
+    db_restored: bool,
+    restarted: Option<bool>,
+    old: Option<&str>,
+) -> (bool, Option<String>) {
+    if bin_restored && db_restored && restarted != Some(false) {
+        return (true, None);
+    }
+    let old = old.unwrap_or("the previous version");
+    (
+        false,
+        Some(format!(
+            "Could not go back to {old}; run the install command again to repair."
+        )),
+    )
+}
+
+/// `Install failed at …`, or `Update failed at …` in `--update` mode.
+fn print_failure(ctx: &Ctx, f: &Failure, update: bool) -> ExitCode {
     eprintln!(
-        "Install failed at {}: {}. Log: {}",
+        "{} failed at {}: {}. Log: {}",
+        if update { "Update" } else { "Install" },
         f.step,
         f.reason.trim_end_matches('.'),
         paths::log_file(&ctx.data_dir).display()
@@ -672,24 +789,46 @@ fn print_failure(ctx: &Ctx, f: &Failure) -> ExitCode {
     ExitCode::FAILURE
 }
 
-pub fn run(ctx: &Ctx, port: Option<u16>, with_web: bool) -> ExitCode {
+/// `install`; with `update`, the `--update` mode `alweice-hub update` runs.
+pub fn run(
+    ctx: &Ctx,
+    port: Option<u16>,
+    with_web: bool,
+    update: bool,
+    web_archive: Option<PathBuf>,
+) -> ExitCode {
     if let Some(message) = hub_platform::os_too_old_message() {
-        return print_failure(ctx, &failure("platform", message));
+        return print_failure(ctx, &failure("platform", message), update);
     }
-    let _lock = match install_lock::acquire(&ctx.data_dir) {
-        Ok(lock) => lock,
-        Err(LockError::Busy) => {
-            eprintln!("{}", install_lock::BUSY);
-            return ExitCode::FAILURE;
+    // Before recovering on purpose: an interrupted swap is put back by the install command,
+    // which `update` asks the user to run; this mode does not do it for it.
+    if update && !paths::installed_exe(&ctx.data_dir).is_file() {
+        eprintln!("install --update needs an installed Alweice Hub.");
+        return ExitCode::FAILURE;
+    }
+    // `--update` never takes the lock: the `update` that runs it holds it (taking it here
+    // would be refused).
+    let _lock = if update {
+        None
+    } else {
+        match install_lock::acquire(&ctx.data_dir) {
+            Ok(lock) => Some(lock),
+            Err(LockError::Busy) => {
+                eprintln!("{}", install_lock::BUSY);
+                return ExitCode::FAILURE;
+            }
+            Err(e) => return print_failure(ctx, &failure("lock", e.to_string()), update),
         }
-        Err(e) => return print_failure(ctx, &failure("lock", e.to_string())),
     };
     let mut install = Install {
         ctx,
         version: version::current(),
-        with_web,
+        with_web: with_web && !update,
         port,
+        update,
+        web_archive,
         fresh: false,
+        old_version: None,
         swapped: None,
         db_backed_up: false,
         path_added: false,
@@ -709,8 +848,15 @@ pub fn run(ctx: &Ctx, port: Option<u16>, with_web: bool) -> ExitCode {
             ExitCode::FAILURE
         }
         Err(Stopped::Failed(f)) => {
-            let f = install.undo(f);
-            print_failure(ctx, &f)
+            let (f, repair) = install.undo(f);
+            let code = print_failure(ctx, &f, update);
+            if let Some(line) = repair {
+                eprintln!("{line}");
+            }
+            code
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
