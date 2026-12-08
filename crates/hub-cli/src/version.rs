@@ -6,8 +6,8 @@
 //! makes `serve` exit with 1 at once; `<executable>.test-bump-db` makes `serve` upgrade `hub.db`,
 //! raise its version by one more and exit with 1 (3 when the database is already newer), so a
 //! test can see a failed update put the database back. The others are read elsewhere:
-//! `.test-latest-url` (the address the latest version is looked up at), `.test-update-key` (the
-//! key Releases are checked with, `hub_client::release`) and `.test-check-delay` (how long the
+//! `.test-latest-url` (the address `latest.json` is read from) and `.test-update-key` (the key
+//! Releases are checked with), both in `hub_client::release`, and `.test-check-delay` (how long the
 //! core waits before its first update check). Files, not environment variables: a core started by
 //! systemd or a Run value does not get the test's environment. A release build reads none of
 //! them.
