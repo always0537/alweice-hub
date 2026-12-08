@@ -4,11 +4,20 @@
 //! opened.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use hub_agent::session::{DriverError, Item};
+use hub_agent::AgentEnv;
+use hub_agent::session::{DriverError, Item, SessionDriver};
+use rusqlite::Connection;
 use serde::Serialize;
+
+use crate::clock::Clock;
+use crate::log::Log;
+use crate::server::Db;
+
+mod db;
 
 #[cfg(test)]
 mod tests;
@@ -145,5 +154,66 @@ pub(crate) fn driver_reason(err: &DriverError) -> String {
         DriverError::Protocol(why) => format!("Unexpected reply from the CLI: {why}"),
         DriverError::HistoryMissing => "This session's history is no longer available.".to_string(),
         DriverError::Rejected(_) | DriverError::Exited => err.to_string(),
+    }
+}
+
+/// The session list and the reads behind it. Shared by the routes as `Arc<Sessions>`.
+pub struct Sessions {
+    db: Db,
+    log: Log,
+    clock: Arc<dyn Clock>,
+    /// `None` when the home folder cannot be found: only what needs no agent works then.
+    env: Option<AgentEnv>,
+    /// When set, every agent's sessions are read through it instead of its adapter's driver.
+    driver_override: Option<Arc<dyn SessionDriver>>,
+}
+
+impl Sessions {
+    pub(crate) fn new(
+        db: Db,
+        log: Log,
+        clock: Arc<dyn Clock>,
+        env: Option<AgentEnv>,
+        driver_override: Option<Arc<dyn SessionDriver>>,
+    ) -> Sessions {
+        Sessions {
+            db,
+            log,
+            clock,
+            env,
+            driver_override,
+        }
+    }
+
+    /// Runs `f` on the database; a database failure is [`SessionError::Internal`].
+    async fn with_db<T, F>(&self, f: F) -> Result<T, SessionError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<T, SessionError> + Send + 'static,
+    {
+        self.db
+            .call(move |conn| Ok(f(conn)))
+            .await
+            .map_err(SessionError::Internal)?
+    }
+
+    /// Every session in the list, newest change first.
+    pub async fn list(&self) -> Result<Vec<SessionView>, SessionError> {
+        let rows = self.with_db(|conn| db::list(conn)).await?;
+        Ok(rows.iter().map(db::Row::view).collect())
+    }
+
+    /// Takes a session off the list; the agent's own record of it is not touched.
+    pub async fn delete(&self, id: &str) -> Result<(), SessionError> {
+        let id = id.to_string();
+        self.with_db(move |conn| db::delete(conn, &id)).await
+    }
+
+    /// Removes an agent together with its sessions in the list. Nothing in the agent's folder
+    /// is touched.
+    pub async fn remove_agent(&self, agent_id: &str) -> Result<(), SessionError> {
+        let agent_id = agent_id.to_string();
+        self.with_db(move |conn| db::remove_agent(conn, &agent_id))
+            .await
     }
 }

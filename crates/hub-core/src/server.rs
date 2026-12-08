@@ -15,6 +15,7 @@ use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{Next, from_fn_with_state, map_response};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use hub_agent::AgentEnv;
 use rusqlite::Connection;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
@@ -29,6 +30,7 @@ use crate::error::ApiError;
 use crate::guard;
 use crate::hub;
 use crate::log::Log;
+use crate::sessions::Sessions;
 use crate::web::WebFiles;
 
 /// The largest request body accepted.
@@ -53,6 +55,21 @@ pub struct ServerConfig {
     /// feature); `None` uses the real PATH.
     pub search_path: Option<OsString>,
     pub hooks: TestHooks,
+}
+
+impl ServerConfig {
+    /// Where agents are looked at: the home folder, and PATH from `search_path` or the
+    /// environment. `None` when the home folder is unknown.
+    pub(crate) fn agent_env(&self) -> Option<AgentEnv> {
+        let home = self.home.clone()?;
+        Some(AgentEnv {
+            home,
+            search_path: self
+                .search_path
+                .clone()
+                .or_else(|| std::env::var_os("PATH")),
+        })
+    }
 }
 
 /// Switches for tests, set by `serve` from `HUB_TEST_*` variables. Without the `test-hooks`
@@ -92,6 +109,10 @@ impl TestHooks {
 pub(crate) struct Db(Arc<Mutex<Connection>>);
 
 impl Db {
+    pub(crate) fn new(conn: Connection) -> Db {
+        Db(Arc::new(Mutex::new(conn)))
+    }
+
     pub(crate) async fn call<T, F>(&self, f: F) -> Result<T, String>
     where
         T: Send + 'static,
@@ -116,6 +137,9 @@ pub struct AppState {
     pub(crate) login_limiter: tokio::sync::Mutex<LoginLimiter>,
     /// Set to true by `POST /api/hub/stop`; the core then stops as on Ctrl+C.
     pub(crate) stop_requested: watch::Sender<bool>,
+    /// The session list.
+    #[expect(dead_code, reason = "read by the session routes in PRD04-S5")]
+    pub(crate) sessions: Arc<Sessions>,
 }
 
 impl AppState {
@@ -239,10 +263,20 @@ pub async fn serve(
     let web = WebFiles::new(&config.web_dir);
     let web_found = web.found();
     let (stop_tx, stop_requested) = watch::channel(false);
+    let log = Log::new(&config.data_dir);
+    let db = Db::new(conn);
+    let sessions = Arc::new(Sessions::new(
+        db.clone(),
+        log.clone(),
+        config.clock.clone(),
+        config.agent_env(),
+        None,
+    ));
     let state = Arc::new(AppState {
         port: addr.port(),
-        log: Log::new(&config.data_dir),
-        db: Db(Arc::new(Mutex::new(conn))),
+        log,
+        db,
+        sessions,
         web,
         config,
         login_limiter: tokio::sync::Mutex::default(),

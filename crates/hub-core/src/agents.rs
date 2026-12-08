@@ -37,18 +37,9 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
 impl AppState {
     /// Where agents are looked at; a 500 when the home folder is unknown.
     fn agent_env(&self) -> Result<AgentEnv, Response> {
-        let Some(home) = self.config.home.clone() else {
-            return Err(self
-                .internal("agents", hub_platform::NO_HOME_MESSAGE)
-                .into_response());
-        };
-        Ok(AgentEnv {
-            home,
-            search_path: self
-                .config
-                .search_path
-                .clone()
-                .or_else(|| std::env::var_os("PATH")),
+        self.config.agent_env().ok_or_else(|| {
+            self.internal("agents", hub_platform::NO_HOME_MESSAGE)
+                .into_response()
         })
     }
 
