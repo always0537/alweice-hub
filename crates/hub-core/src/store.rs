@@ -55,6 +55,15 @@ pub(crate) fn open_with(data_dir: &Path, migrations: &[&str]) -> Result<Connecti
     Ok(conn)
 }
 
+/// Test builds only (`<exe>.test-bump-db`): opens and upgrades the database as [`open`] does,
+/// then records one version more than this program knows, as a newer version would have.
+#[cfg(feature = "test-hooks")]
+pub fn bump_version_for_test(data_dir: &Path) -> Result<(), StoreError> {
+    let conn = open(data_dir)?;
+    conn.execute("UPDATE schema_version SET version = version + 1", [])?;
+    Ok(())
+}
+
 /// The version recorded in `schema_version`; 0 for an empty database.
 pub fn version(conn: &Connection) -> Result<usize, rusqlite::Error> {
     let has_table: bool = conn.query_row(

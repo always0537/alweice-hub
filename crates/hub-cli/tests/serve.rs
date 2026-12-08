@@ -223,3 +223,52 @@ fn hub_test_home_replaces_the_home_folder() {
     assert_eq!(core_json(&home.join(".alweice-hub"))["port"], core.port);
     assert!(!os_home.join(".alweice-hub").exists());
 }
+
+/// `.test-bump-db`: the first run upgrades the database and bumps it past this version (1), a
+/// second run finds it newer (3, which systemd does not restart), and so does the build without
+/// the file.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn test_bump_db_upgrades_then_bumps_and_fails() {
+    use common::install_env::run_timed;
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir
+        .path()
+        .join(format!("alweice-hub{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(env!("CARGO_BIN_EXE_alweice-hub"), &exe).unwrap();
+    fs::write(common::sidecar(&exe, "test-bump-db"), "").unwrap();
+    let data = dir.path().join("data");
+    let serve = |exe: &std::path::Path| {
+        let mut cmd = common::exe_at(exe);
+        cmd.args(["serve", "--port", "0", "--data-dir"]).arg(&data);
+        run_timed(cmd)
+    };
+
+    let out = serve(&exe);
+    let stderr = common::text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("serve fails on purpose (test-bump-db next to the executable)"),
+        "{stderr}"
+    );
+    assert!(data.join("hub.db").is_file());
+
+    let out = serve(&exe);
+    let stderr = common::text(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{stderr}");
+    assert!(
+        stderr.contains(
+            "serve fails on purpose (test-bump-db): This data folder was created by a newer \
+             version."
+        ),
+        "{stderr}"
+    );
+
+    let out = serve(std::path::Path::new(env!("CARGO_BIN_EXE_alweice-hub")));
+    let stderr = common::text(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{stderr}");
+    assert!(
+        stderr.contains("This data folder was created by a newer version."),
+        "{stderr}"
+    );
+}

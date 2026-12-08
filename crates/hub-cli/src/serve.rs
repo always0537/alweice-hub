@@ -49,6 +49,33 @@ fn start_failed(data_dir: &Path, err: &StartError) -> ExitCode {
     ExitCode::from(err.exit_code())
 }
 
+/// `<exe>.test-bump-db` (test builds): upgrades `hub.db` as a new version would, records one
+/// version more and fails with 1, so the version before it cannot open the database any more.
+/// A database that is already newer (systemd starting it again) ends with 3, which systemd does
+/// not restart.
+#[cfg(feature = "test-hooks")]
+fn bump_db(platform: &dyn hub_platform::Platform, data_dir: &Path) -> ExitCode {
+    use hub_core::store::{self, StoreError};
+    if let Err(e) = platform.create_private_dir(data_dir) {
+        eprintln!("serve fails on purpose (test-bump-db): {e}");
+        return ExitCode::FAILURE;
+    }
+    match store::bump_version_for_test(data_dir) {
+        Ok(()) => {
+            eprintln!("serve fails on purpose (test-bump-db next to the executable)");
+            ExitCode::FAILURE
+        }
+        Err(e) => {
+            eprintln!("serve fails on purpose (test-bump-db): {e}");
+            if matches!(e, StoreError::Newer) {
+                ExitCode::from(startup::EXIT_DO_NOT_RESTART)
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+    }
+}
+
 pub fn run(port: Option<u16>, web_dir: Option<PathBuf>, data_dir: Option<PathBuf>) -> ExitCode {
     report_console();
     if crate::version::fail_serve() {
@@ -63,6 +90,10 @@ pub fn run(port: Option<u16>, web_dir: Option<PathBuf>, data_dir: Option<PathBuf
             return ExitCode::FAILURE;
         }
     };
+    #[cfg(feature = "test-hooks")]
+    if crate::version::bump_db() {
+        return bump_db(&*platform, &data_dir);
+    }
     // Only the agent routes need it; with HUB_DATA_DIR set the core runs without one.
     let home = paths::home_dir(&*platform).ok();
     let web_dir = web_dir.unwrap_or_else(paths::default_web_dir);

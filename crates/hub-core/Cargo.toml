@@ -6,8 +6,8 @@ license.workspace = true
 publish = false
 
 [features]
-# HUB_TEST_HANG through ServerConfig::hooks (hub-cli's test-hooks turns this on); never enabled in
-# release builds.
+# HUB_TEST_HANG through ServerConfig::hooks, and store::bump_version_for_test for hub-cli's
+# <executable>.test-bump-db (hub-cli's test-hooks turns this on); never enabled in release builds.
 test-hooks = []
 
 [dependencies]

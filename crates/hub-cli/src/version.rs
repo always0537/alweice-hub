@@ -3,10 +3,15 @@
 //! A test build reads `<executable>.test-version` (for example `alweice-hub.exe.test-version`
 //! holding `0.0.2`) and uses it everywhere a version counts: `--version`, `GET /api/hub`, what
 //! `install` takes as its own version and writes to `bin/VERSION`. `<executable>.test-fail-serve`
-//! makes `serve` exit with 1 at once. `<executable>.test-check-delay` holds how many seconds the
-//! core waits before its first update check instead of 30. Files, not environment variables: a
-//! core started by systemd or a Run value does not get the test's environment. A release build
-//! reads none of them.
+//! makes `serve` exit with 1 at once; `<executable>.test-bump-db` makes `serve` upgrade `hub.db`,
+//! raise its version by one more and exit with 1 (3 when the database is already newer), so a
+//! test can see a failed update put the database back. `<executable>.test-check-delay` holds how
+//! many seconds the core waits before its first update check instead of 30.
+//! `<executable>.test-latest-url` (the address `latest.json` is read from) and
+//! `<executable>.test-update-key` (the key Releases are checked with) are read in
+//! `hub_client::release`. `install` moves all of them with the executable. Files, not
+//! environment variables: a core started by systemd or a Run value does not get the test's
+//! environment. A release build reads none of them.
 
 #[cfg(feature = "test-hooks")]
 use std::path::{Path, PathBuf};
@@ -46,6 +51,13 @@ pub fn fail_serve() -> bool {
     false
 }
 
+/// `<exe>.test-bump-db` is next to this executable: `serve` upgrades `hub.db`, raises its version
+/// by one and fails. Only in test builds, as is the code that reads it.
+#[cfg(feature = "test-hooks")]
+pub fn bump_db() -> bool {
+    std::env::current_exe().is_ok_and(|e| sidecar(&e, "test-bump-db").is_file())
+}
+
 /// A test build with a valid `<exe>.test-check-delay` next to it: how long the core waits before
 /// its first update check. `None` otherwise (and always in a release build).
 pub fn check_delay() -> Option<std::time::Duration> {
@@ -67,7 +79,14 @@ pub fn reported() -> Option<String> {
 
 /// The sidecar files' endings (test builds).
 #[cfg(feature = "test-hooks")]
-const SIDECARS: [&str; 2] = ["test-version", "test-fail-serve"];
+const SIDECARS: [&str; 6] = [
+    "test-version",
+    "test-fail-serve",
+    "test-latest-url",
+    "test-update-key",
+    "test-check-delay",
+    "test-bump-db",
+];
 
 /// Every sidecar file `exe` could have, present or not (none in a release build): `install`
 /// treats them as part of the executable.
@@ -90,3 +109,6 @@ pub fn copy_sidecars(from: &std::path::Path, to: &std::path::Path) -> std::io::R
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
