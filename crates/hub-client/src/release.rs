@@ -5,9 +5,10 @@
 //!
 //! A release build reads `latest.json` only from its built-in address, downloads only from its
 //! built-in base, and accepts only its built-in public key; only a test build can point
-//! elsewhere. There is still no `update` command, and no way to install a chosen version.
-//! `install` and `web install` check `SHA256SUMS` only: a Release replaced as a whole is not
-//! caught there, only a partial or damaged download is.
+//! elsewhere. `alweice-hub update` downloads through `download_verified`, so it checks the
+//! signature and the SHA-256 of every file. `install` and `web install` check `SHA256SUMS`
+//! only: a Release replaced as a whole is not caught there, only a partial or damaged download
+//! is. There is no way to install a chosen version.
 
 use std::collections::BTreeMap;
 use std::fmt;

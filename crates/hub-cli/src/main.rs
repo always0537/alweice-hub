@@ -14,6 +14,7 @@ mod password;
 mod paths;
 mod serve;
 mod uninstall;
+mod update;
 mod update_check;
 mod version;
 mod web;
@@ -79,6 +80,8 @@ enum Command {
         #[command(subcommand)]
         command: web::WebCommand,
     },
+    /// Update to the latest release (downloads it and checks its signature first)
+    Update,
     /// Stop the core and remove it, its login start and its PATH entry; the data stays
     Uninstall {
         /// Also delete the data folder (database, settings, logs)
@@ -151,6 +154,7 @@ fn main() -> ExitCode {
         } => password::set(),
         Command::Agent { command } => agent::run(command),
         Command::Web { command } => with_ctx(|ctx| web::run(ctx, command)),
+        Command::Update => with_ctx(update::run),
         Command::Uninstall { purge } => with_ctx(|ctx| uninstall::run(ctx, purge)),
         Command::Install {
             port,
