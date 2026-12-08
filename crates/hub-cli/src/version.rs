@@ -8,9 +8,9 @@
 //! test can see a failed update put the database back. The others are for other code:
 //! `.test-latest-url` (the address `latest.json` is read from) and `.test-update-key` (the key
 //! Releases are checked with), both read in `hub_client::release`, and `.test-check-delay` (the
-//! core's delay before its first update check; nothing in this build reads it yet). Files, not
-//! environment variables: a core started by systemd or a Run value does not get the test's
-//! environment. A release build reads none of them.
+//! delay before the core's first update check). Files, not environment variables: a core started
+//! by systemd or a Run value does not get the test's environment. A release build reads none of
+//! them.
 
 #[cfg(feature = "test-hooks")]
 use std::path::{Path, PathBuf};
@@ -50,13 +50,11 @@ pub fn fail_serve() -> bool {
     false
 }
 
-/// A test build with `<exe>.test-bump-db` next to it: `serve` upgrades `hub.db`, raises its
-/// version by one and fails.
+/// `<exe>.test-bump-db` is next to this executable: `serve` upgrades `hub.db`, raises its version
+/// by one and fails. Only in test builds, as is the code that reads it.
+#[cfg(feature = "test-hooks")]
 pub fn bump_db() -> bool {
-    #[cfg(feature = "test-hooks")]
-    return std::env::current_exe().is_ok_and(|e| sidecar(&e, "test-bump-db").is_file());
-    #[cfg(not(feature = "test-hooks"))]
-    false
+    std::env::current_exe().is_ok_and(|e| sidecar(&e, "test-bump-db").is_file())
 }
 
 /// The version for `GET /api/hub` when it is not the package's.

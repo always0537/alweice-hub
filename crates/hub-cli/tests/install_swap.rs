@@ -355,3 +355,57 @@ fn left_over_backups_are_deleted() {
     stop(&e);
     assert_eq!(bytes(&db(&e)), Some(db_before));
 }
+
+/// A fresh install over a data folder that kept its `hub.db` (`uninstall` without `--purge`),
+/// whose new version upgrades the database and fails: the kept database is put back.
+#[test]
+#[ignore]
+fn a_failed_fresh_install_puts_the_kept_database_back() {
+    if !real_os() {
+        return;
+    }
+    let e = Env::new();
+    installed_0_0_1(&e);
+    let out = e.run(&e.exe(), &["uninstall"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(e.wait_gone(&e.bin()), "bin/ is still there");
+    let db_before = bytes(&db(&e)).unwrap();
+
+    let out = e.run(
+        &e.downloaded_with("0.0.2", &["test-bump-db"]),
+        &["install", "--port", &free_port().to_string()],
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(!e.bin().exists());
+    assert_eq!(bytes(&db(&e)), Some(db_before));
+    assert!(
+        db_backups(&e.data()).is_empty(),
+        "{:?}",
+        db_backups(&e.data())
+    );
+}
+
+/// A fresh install into a folder without a database, whose new version makes one and fails:
+/// that database goes with the rest.
+#[test]
+#[ignore]
+fn a_failed_fresh_install_removes_the_database_it_made() {
+    if !real_os() {
+        return;
+    }
+    let e = Env::new();
+    let out = e.run(
+        &e.downloaded_with("0.0.2", &["test-bump-db"]),
+        &["install", "--port", &free_port().to_string()],
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(!e.bin().exists());
+    for file in db_files(&e) {
+        assert!(!file.exists(), "{}", file.display());
+    }
+    assert!(
+        db_backups(&e.data()).is_empty(),
+        "{:?}",
+        db_backups(&e.data())
+    );
+}
