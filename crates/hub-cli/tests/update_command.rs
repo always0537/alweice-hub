@@ -418,3 +418,52 @@ fn update_hands_off_to_the_new_install() {
     assert!(!e.data().join("update").exists());
     assert_eq!(e.olds(), Vec::<String>::new());
 }
+
+/// `cleanup --wait <pid> <bin/<file>>`, as `update` starts it on Windows: deleted under the data
+/// folder's `install.lock`, never one made in `bin/`; refused while an install holds the lock;
+/// done when the file is already gone.
+#[test]
+fn cleanup_of_a_file_in_bin_waits_for_the_folder_lock() {
+    use std::process::Stdio;
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let bin = data.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let old = bin.join("alweice-hub.exe.old");
+    fs::write(&old, "x").unwrap();
+    let held = hub_client::install_lock::acquire(&data).unwrap();
+    let mut gone = common::exe()
+        .arg("--version")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = gone.id().to_string();
+    gone.wait().unwrap();
+    let cleanup = || {
+        common::exe()
+            .args(["cleanup", "--wait", &pid])
+            .arg(&old)
+            .output()
+            .unwrap()
+    };
+
+    // Held by an install: left alone.
+    let out = cleanup();
+    assert!(!out.status.success());
+    assert!(old.exists());
+    assert!(!bin.join("install.lock").exists());
+
+    // Let go: deleted, and only the file.
+    drop(held);
+    let out = cleanup();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(!old.exists());
+    assert!(bin.is_dir());
+    assert!(!bin.join("install.lock").exists());
+
+    // Already gone: nothing to do.
+    let out = cleanup();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(!bin.join("install.lock").exists());
+}
