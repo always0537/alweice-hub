@@ -21,7 +21,7 @@ pub enum ConfigCommand {
     List,
     /// Show one setting's value
     Get { name: String },
-    /// Change a setting: autostart on|off, port 1-65535
+    /// Change a setting: autostart on|off, port 1-65535, update-check on|off
     Set { name: String, value: String },
 }
 

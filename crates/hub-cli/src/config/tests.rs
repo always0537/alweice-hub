@@ -45,6 +45,12 @@ fn values_are_checked() {
             "{bad}"
         );
     }
+    assert!(parse_value(Key::UpdateCheck, "on").unwrap().update_check);
+    assert!(!parse_value(Key::UpdateCheck, "off").unwrap().update_check);
+    assert_eq!(
+        parse_value(Key::UpdateCheck, "yes").unwrap_err(),
+        "update-check must be on or off."
+    );
 }
 
 #[test]
