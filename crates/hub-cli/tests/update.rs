@@ -177,3 +177,64 @@ fn update_without_a_running_core() {
     assert!(e.wait_gone(&r.old_exe()), "{why}");
     assert_eq!(e.olds(), Vec::<String>::new(), "{why}");
 }
+
+/// Success while the core runs with the web app: the new version runs in its place, the web app
+/// is the new one, and only one core is left.
+#[test]
+#[ignore]
+fn update_replaces_a_running_core_and_the_web_app() {
+    if !real_os() {
+        return;
+    }
+    let r = Release::new();
+    let e = &r.env;
+    r.install_old(true);
+    let web_version = || {
+        fs::read_to_string(e.bin().join("alweice-web").join("version.txt"))
+            .unwrap()
+            .trim()
+            .to_string()
+    };
+    assert_eq!(web_version(), "0.0.1");
+    assert_eq!(e.status()["runningVersion"], "0.0.1");
+    let config = fs::read(e.data().join("config.json")).unwrap();
+    let old_core = common::read_core_json(&e.data()).expect("core.json");
+    let old_pid = old_core["pid"].as_u64().unwrap() as u32;
+    let old_started = old_core["startedAt"].as_u64().unwrap();
+    r.publish_new("0.0.2", &r.key, &[]);
+
+    let out = r.update();
+    let why = shown(&out);
+    assert_eq!(out.status.code(), Some(0), "{why}");
+    assert!(
+        text(&out.stdout).contains("Updated Alweice Hub from 0.0.1 to 0.0.2."),
+        "{why}"
+    );
+    let status = e.status();
+    assert_eq!(status["runningVersion"], "0.0.2", "{status}\n{why}");
+    assert_eq!(status["version"], "0.0.2", "{status}\n{why}");
+    assert_eq!(e.installed_version(), "0.0.2", "{why}");
+    assert_eq!(web_version(), "0.0.2", "{why}");
+    assert!(
+        fs::read(e.data().join("config.json")).unwrap() == config,
+        "config.json changed\n{why}"
+    );
+    assert!(e.login_start(), "{why}");
+    assert!(!r.update_dir().exists(), "{why}");
+    assert_eq!(
+        install_env::db_backups(&e.data()),
+        Vec::<String>::new(),
+        "{why}"
+    );
+    assert!(e.wait_gone(&r.old_exe()), "{why}");
+    assert_eq!(e.olds(), Vec::<String>::new(), "{why}");
+
+    // One core: core.json names a new process, and the old one is gone (a reused pid has
+    // another creation time).
+    let new_core = common::read_core_json(&e.data()).expect("core.json");
+    assert_ne!(new_core["pid"].as_u64(), Some(old_pid as u64), "{why}");
+    let old_alive = hub_platform::native()
+        .process_started_at(old_pid)
+        .is_some_and(|t| t.abs_diff(old_started) <= 1000);
+    assert!(!old_alive, "the old core still runs\n{why}");
+}
