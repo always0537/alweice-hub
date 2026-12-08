@@ -14,6 +14,7 @@ pub mod adapters;
 mod error;
 pub mod registry;
 mod scan;
+pub mod session;
 
 pub use error::{AgentError, ErrorClass};
 pub use scan::{Candidate, FoundCli, ScanResult, candidates, scan, version_from_line};
