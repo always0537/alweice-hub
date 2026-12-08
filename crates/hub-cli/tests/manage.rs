@@ -43,7 +43,10 @@ fn config_get_set_list_and_mistakes() {
     let d = DataDir::new();
     let out = d.run(&["config", "list"]);
     assert!(out.status.success());
-    assert_eq!(text(&out.stdout), "autostart=off\nport=7800\n");
+    assert_eq!(
+        text(&out.stdout),
+        "autostart=off\nport=7800\nupdate-check=on\n"
+    );
 
     let out = d.run(&["config", "set", "port", "7811"]);
     assert!(out.status.success());
@@ -58,17 +61,17 @@ fn config_get_set_list_and_mistakes() {
     );
     assert_eq!(
         text(&d.run(&["config", "list"]).stdout),
-        "autostart=off\nport=7811\n"
+        "autostart=off\nport=7811\nupdate-check=on\n"
     );
 
     for (args, message) in [
         (
             vec!["config", "get", "colour"],
-            "Unknown setting colour. Settings: autostart, port.",
+            "Unknown setting colour. Settings: autostart, port, update-check.",
         ),
         (
             vec!["config", "set", "colour", "red"],
-            "Unknown setting colour. Settings: autostart, port.",
+            "Unknown setting colour. Settings: autostart, port, update-check.",
         ),
         (
             vec!["config", "set", "autostart", "yes"],
@@ -86,8 +89,45 @@ fn config_get_set_list_and_mistakes() {
     }
     assert_eq!(
         text(&d.run(&["config", "list"]).stdout),
-        "autostart=off\nport=7811\n"
+        "autostart=off\nport=7811\nupdate-check=on\n"
     );
+}
+
+#[test]
+fn config_update_check_on_and_off() {
+    let d = DataDir::new();
+    let file = d.path().join("config.json");
+    let read_file = || -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap()
+    };
+
+    let out = d.run(&["config", "set", "update-check", "off"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "Saved. Run alweice-hub restart to use it.\n"
+    );
+    assert_eq!(
+        text(&d.run(&["config", "get", "update-check"]).stdout),
+        "off\n"
+    );
+    let saved = read_file();
+    assert_eq!(saved["updateCheck"], false);
+    assert!(saved.get("update-check").is_none(), "{saved}");
+
+    let before = fs::read(&file).unwrap();
+    let out = d.run(&["config", "set", "update-check", "yes"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(text(&out.stderr).trim(), "update-check must be on or off.");
+    assert_eq!(fs::read(&file).unwrap(), before);
+
+    let out = d.run(&["config", "set", "update-check", "on"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&d.run(&["config", "get", "update-check"]).stdout),
+        "on\n"
+    );
+    assert_eq!(read_file()["updateCheck"], true);
 }
 
 #[test]
