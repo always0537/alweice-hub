@@ -25,7 +25,7 @@ use std::process::Command;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use common::install_env::{ARCHIVE, Env, real_os};
+use common::install_env::{ARCHIVE, Env, db_backups, real_os};
 use common::{VERSION, free_port, sidecar, text};
 
 fn http_root(port: u16) -> common::Resp {
@@ -145,6 +145,11 @@ fn a_newer_version_replaces_the_running_one() {
         "0.0.2"
     );
     assert!(http_root(port).body.contains(common::APP_DIV));
+    assert!(
+        db_backups(&e.data()).is_empty(),
+        "{:?}",
+        db_backups(&e.data())
+    );
 }
 
 /// The new version's core does not start: the old one is back, running.

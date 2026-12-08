@@ -38,8 +38,8 @@ const VERIFY_WAIT: Duration = Duration::from_secs(30);
 const VERSION_FILE: &str = "VERSION";
 const OLD: &str = ".old";
 
-/// A step that failed: its name (`platform`, `lock`, `recover`, `config`, `stop`, `copy`, `web`,
-/// `path`, `autostart`, `start`, `verify`) and why.
+/// A step that failed: its name (`platform`, `lock`, `recover`, `config`, `stop`, `backup`, `copy`,
+/// `web`, `path`, `autostart`, `start`, `verify`) and why.
 #[derive(Debug)]
 pub struct Failure {
     pub step: &'static str,
@@ -89,6 +89,118 @@ pub fn installed_version(data_dir: &Path) -> Option<String> {
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
+}
+
+// The database files, in the data folder. Written out here rather than taken from the core's
+// store module: of the core this file uses only `hub_core::config`.
+const DB: &str = "hub.db";
+const DB_WAL: &str = "hub.db-wal";
+const DB_SHM: &str = "hub.db-shm";
+/// The backups a swap makes, and the marker for "there was no database before this swap".
+const DB_BAK: &str = "hub.db.bak";
+const DB_WAL_BAK: &str = "hub.db-wal.bak";
+const DB_NONE: &str = "hub.db.bak-none";
+/// What a backup is called while it is being written.
+const PART: &str = ".part";
+
+/// `<path>.part`.
+fn part_of(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(PART);
+    PathBuf::from(name)
+}
+
+/// Whether anything (a file, a folder, a link) is at `path`. Not `is_file`: something there that
+/// is not a plain file has to make the backup fail, not be skipped.
+fn there(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+/// Every backup file a swap can leave: the three and each with `.part`.
+fn db_backups(data_dir: &Path) -> Vec<PathBuf> {
+    [DB_BAK, DB_WAL_BAK, DB_NONE]
+        .iter()
+        .flat_map(|name| {
+            let file = data_dir.join(name);
+            [part_of(&file), file]
+        })
+        .collect()
+}
+
+/// Deletes every backup file; the first that cannot be deleted, with its error.
+fn delete_db_backups(data_dir: &Path) -> Result<(), (PathBuf, io::Error)> {
+    let mut first_error = None;
+    for file in db_backups(data_dir) {
+        if let Err(e) = remove_any(&file) {
+            first_error.get_or_insert((file, e));
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+/// Backs up `hub.db` (and `hub.db-wal` when there is one) as `hub.db.bak` (`hub.db-wal.bak`),
+/// or, without a database, writes the empty marker `hub.db.bak-none`; each written as `.part`
+/// first and renamed when all are written. The core is stopped, so the files do not change
+/// meanwhile. On failure no backup file is left; the error names the file copied from, or,
+/// where there is none, the file written, renamed or deleted.
+fn backup_db(data_dir: &Path) -> Result<(), (PathBuf, io::Error)> {
+    let result = (|| {
+        delete_db_backups(data_dir)?;
+        let db = data_dir.join(DB);
+        let mut done = Vec::new();
+        if there(&db) {
+            let wal = data_dir.join(DB_WAL);
+            let mut copies = vec![(db, data_dir.join(DB_BAK))];
+            if there(&wal) {
+                copies.push((wal, data_dir.join(DB_WAL_BAK)));
+            }
+            for (from, to) in copies {
+                fs::copy(&from, part_of(&to)).map_err(|e| (from, e))?;
+                done.push(to);
+            }
+        } else {
+            let marker = data_dir.join(DB_NONE);
+            let part = part_of(&marker);
+            fs::write(&part, "").map_err(|e| (part, e))?;
+            done.push(marker);
+        }
+        for file in done {
+            let part = part_of(&file);
+            rename_retry(&part, &file).map_err(|e| (part, e))?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = delete_db_backups(data_dir);
+    }
+    result
+}
+
+/// Puts the database back as it was before the swap the backups are from: from `hub.db.bak`
+/// (and `hub.db-wal.bak`), or, with the marker `hub.db.bak-none`, by deleting the database the
+/// new version made. Without either, the database is left alone (an install from before
+/// backups existed may have been interrupted; its database is the user's).
+fn restore_db(data_dir: &Path) -> io::Result<()> {
+    let db = data_dir.join(DB);
+    let wal = data_dir.join(DB_WAL);
+    let bak = data_dir.join(DB_BAK);
+    let wal_bak = data_dir.join(DB_WAL_BAK);
+    let none = data_dir.join(DB_NONE);
+    if !there(&bak) && !there(&none) {
+        return Ok(());
+    }
+    for file in [&db, &wal, &data_dir.join(DB_SHM)] {
+        remove_any(file)?;
+    }
+    if there(&bak) {
+        rename_retry(&bak, &db)?;
+        if there(&wal_bak) {
+            rename_retry(&wal_bak, &wal)?;
+        }
+        Ok(())
+    } else {
+        remove_any(&none)
+    }
 }
 
 /// `<path>.old`.
@@ -211,6 +323,9 @@ struct Install<'a, 'b> {
     /// Set when this run renamed the installed set to `*.old`: its version and whether its
     /// core was running.
     swapped: Option<(Option<String>, bool)>,
+    /// Set once this run's backup of `hub.db` (or its "no database" marker) is complete: from
+    /// then on a failure puts the database back.
+    db_backed_up: bool,
     path_added: bool,
     /// Whether PATH had `bin` before this run (`None` until the PATH step looked).
     path_was_there: Option<bool>,
@@ -226,13 +341,15 @@ impl<'a, 'b> Install<'a, 'b> {
         paths::bin_dir(&self.ctx.data_dir)
     }
 
-    /// Step 3: a swap a previous run did not finish is put back first, or, when it did
-    /// finish (`bin/VERSION` is what the executable says), its leftovers are deleted.
+    /// Step 3: a swap a previous run did not finish is put back first, `hub.db` included as far
+    /// as its backup says, or, when it did finish (`bin/VERSION` is what the executable says),
+    /// its leftovers are deleted. Backups left without a swap to put back are deleted too.
     fn recover(&self) -> Result<(), Failure> {
-        if olds(&self.ctx.data_dir).is_empty() {
+        let data_dir = &self.ctx.data_dir;
+        if olds(data_dir).is_empty() {
+            let _ = delete_db_backups(data_dir);
             return Ok(());
         }
-        let data_dir = &self.ctx.data_dir;
         let exe = paths::installed_exe(data_dir);
         let finished = match installed_version(data_dir) {
             Some(v) => exe.is_file() && exe_version(&exe).as_deref() == Some(v.as_str()),
@@ -240,9 +357,13 @@ impl<'a, 'b> Install<'a, 'b> {
         };
         if finished {
             delete_olds(data_dir);
+            let _ = delete_db_backups(data_dir);
             return Ok(());
         }
         stop(self.ctx, "recover")?;
+        // Without a backup or the marker the database stays as it is: the interrupted swap may
+        // be from a version that made no backups.
+        restore_db(data_dir).map_err(|e| failure("recover", e.to_string()))?;
         restore_olds(data_dir).map_err(|e| failure("recover", e.to_string()))
     }
 
@@ -296,8 +417,11 @@ impl<'a, 'b> Install<'a, 'b> {
         let bin = self.bin();
         fs::create_dir_all(&bin).map_err(io_failure("copy", &bin))?;
         let had_web = paths::installed_web_dir(&data_dir).exists();
-        // From here on a failure puts the old set back.
+        // From here on a failure puts the old set back (and starts it again when it ran).
         self.swapped = Some((old_version, was_running));
+        backup_db(&data_dir)
+            .map_err(|(path, e)| failure("backup", format!("{}: {e}", path.display())))?;
+        self.db_backed_up = true;
         for member in set_members(&data_dir) {
             if fs::symlink_metadata(&member).is_ok() {
                 rename_retry(&member, &old_of(&member)).map_err(io_failure("copy", &member))?;
@@ -463,6 +587,7 @@ impl<'a, 'b> Install<'a, 'b> {
         let port = self.start()?;
         self.web()?;
         delete_olds(&self.ctx.data_dir);
+        let _ = delete_db_backups(&self.ctx.data_dir);
         Ok(port)
     }
 
@@ -493,10 +618,18 @@ impl<'a, 'b> Install<'a, 'b> {
         {
             let _ = p.user_path_remove(&self.bin(), &ctx.data_dir, &names);
         }
+        // The database goes back with the set, once the core that may have changed it is
+        // stopped; the result is not part of the message yet.
         if self.fresh {
+            if self.db_backed_up {
+                let _ = restore_db(&ctx.data_dir);
+            }
             let _ = remove_any(&self.bin());
         } else if let Some((old_version, was_running)) = self.swapped.take() {
             let _ = manage::stop_core(ctx);
+            if self.db_backed_up {
+                let _ = restore_db(&ctx.data_dir);
+            }
             let restored = restore_olds(&ctx.data_dir).is_ok();
             if restored && (was_running || self.started) {
                 let _ = manage::start_core(ctx);
@@ -555,6 +688,7 @@ pub fn run(ctx: &Ctx, port: Option<u16>, with_web: bool) -> ExitCode {
         port,
         fresh: false,
         swapped: None,
+        db_backed_up: false,
         path_added: false,
         path_was_there: None,
         login_before: None,
