@@ -9,6 +9,8 @@ use super::paths::{
     canonicalize_path, find_project_dir, read_session_file, sanitize_path, simple_hash,
 };
 use super::tool_title::tool_title;
+use super::transcript::transcript_items;
+use crate::session::Item;
 
 const ID: &str = "0b5c1e1a-2f3d-4c5b-9a8e-7f6d5c4b3a21";
 
@@ -315,5 +317,204 @@ fn tool_title_values_are_first_line_80_chars() {
     assert_eq!(
         tool_title("Other", &json!({"a": "", "b": "\nx", "c": "kept\nnot"})),
         "Other kept"
+    );
+}
+
+fn fixture(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/claude")
+        .join(name);
+    fs::read_to_string(path).unwrap()
+}
+
+fn user(text: &str) -> Item {
+    Item::User {
+        text: text.to_string(),
+    }
+}
+
+fn assistant(text: &str, message_id: &str) -> Item {
+    Item::Assistant {
+        text: text.to_string(),
+        message_id: Some(message_id.to_string()),
+    }
+}
+
+fn tool(title: &str, ok: Option<bool>, id: &str) -> Item {
+    Item::Tool {
+        title: title.to_string(),
+        ok,
+        tool_call_id: Some(id.to_string()),
+    }
+}
+
+#[test]
+fn history_maps_records_to_items() {
+    // Cut from a real session (claude 2.1.328) and de-identified: a slash command with its
+    // caveat (`isMeta`) and its output (a `system` row), attachments, thinking, one
+    // `message.id` split over several rows, rows holding only `tool_result`, skill text sent
+    // as `isMeta` rows, a failed tool (`is_error: true`), `[Request interrupted by user for
+    // tool use]`, `last-prompt` and `ai-title` rows.
+    assert_eq!(
+        transcript_items(&fixture("mapping.jsonl")),
+        [
+            user("User says 1"),
+            tool("Skill args value", Some(true), "toolu_fx01"),
+            tool("Run echo fixture", Some(true), "toolu_fx02"),
+            tool("Run echo fixture", Some(true), "toolu_fx03"),
+            assistant("Assistant says 1", "msg_fx04"),
+            tool("Skill args value", Some(true), "toolu_fx04"),
+            tool("Run echo fixture", Some(false), "toolu_fx05"),
+            user("User says 4"),
+            tool("Run echo fixture", Some(true), "toolu_fx06"),
+            tool("Run echo fixture", Some(true), "toolu_fx07"),
+            tool("Run echo fixture", Some(true), "toolu_fx08"),
+            assistant("Assistant says 2", "msg_fx09"),
+        ]
+    );
+
+    // Real (claude 2.1.325), de-identified: a prompt with an image (the text is kept), then
+    // an `isMeta` row.
+    assert_eq!(
+        transcript_items(&fixture("image.jsonl")),
+        [
+            user("User says 1"),
+            tool("Run echo fixture", Some(true), "toolu_fx01"),
+            tool("Run echo fixture", Some(true), "toolu_fx02"),
+            assistant("Assistant says 1", "msg_fx03"),
+        ]
+    );
+
+    // Real, de-identified: a slash command whose output is a user row
+    // (`<local-command-stdout>`); nothing of it is the user's words.
+    assert_eq!(transcript_items(&fixture("local_command.jsonl")), []);
+
+    // Real, de-identified: the session ended before the tool answered.
+    assert_eq!(
+        transcript_items(&fixture("unanswered.jsonl")),
+        [
+            user("User says 1"),
+            tool("Run echo fixture", None, "toolu_fx01"),
+        ]
+    );
+
+    // Handwritten (no real sample): `redacted_thinking`, sub-agent rows (`isSidechain`) on the
+    // chain and as a later chain of their own, a `teamName` row, the text of one `message.id`
+    // over two rows, and a line that is not JSON.
+    assert_eq!(
+        transcript_items(&fixture("handwritten.jsonl")),
+        [
+            user("Hello"),
+            assistant("Hi", "msg_hw1"),
+            user("Bye"),
+            assistant("Done for now", "msg_hw3"),
+        ]
+    );
+
+    // A compaction summary (`isCompactSummary`) is not shown (more in
+    // `history_keeps_everything_before_a_compaction`).
+    let compact = fixture("compact.jsonl");
+    assert!(compact.contains("\"isCompactSummary\":true"));
+    assert!(!format!("{:?}", transcript_items(&compact)).contains("compact summary"));
+}
+
+#[test]
+fn history_keeps_everything_before_a_compaction() {
+    // Cut from a real session (the first prompt and answers before a compaction, the
+    // `compact_boundary`, the summary, the next prompt and answer) and de-identified.
+    let items = transcript_items(&fixture("compact.jsonl"));
+    assert_eq!(
+        items,
+        [
+            user("User says 1"),
+            assistant("Assistant says 1", "msg_fx01"),
+            assistant("Assistant says 2", "msg_fx02"),
+            user("User says 2"),
+            assistant("Assistant says 3", "msg_fx03"),
+        ]
+    );
+    let text = format!("{items:?}");
+    assert!(!text.contains("compact summary"), "{text}");
+}
+
+#[test]
+fn history_follows_the_chain_sdk_picks() {
+    // Real (claude 2.1.328), de-identified: the user rewound and replaced their first prompt
+    // ("User says 1") with another ("User says 2"); both hang from the same parent.
+    let items = transcript_items(&fixture("branch.jsonl"));
+    assert_eq!(
+        items,
+        [
+            user("User says 2"),
+            assistant("Assistant says 1", "msg_fx01"),
+            tool("Run echo fixture", Some(true), "toolu_fx01"),
+            tool("Run echo fixture", Some(true), "toolu_fx02"),
+            assistant("Assistant says 2", "msg_fx03"),
+        ]
+    );
+    assert!(!items.contains(&user("User says 1")));
+}
+
+#[test]
+fn history_recovers_parallel_tool_results() {
+    // Real (claude 2.1.32x), de-identified: two parallel `Read` calls of one response
+    // (`msg_fx01`); the next turn continues from the first call's result, so the second call
+    // and its result are off the `parentUuid` walk and only the SDK's recovery puts them back.
+    assert_eq!(
+        transcript_items(&fixture("parallel.jsonl")),
+        [
+            user("User says 1"),
+            tool("Read src/fixture.rs", Some(true), "toolu_fx01"),
+            tool("Read src/fixture.rs", Some(true), "toolu_fx02"),
+            tool("Run echo fixture", Some(true), "toolu_fx03"),
+            assistant("Assistant says 1", "msg_fx03"),
+        ]
+    );
+}
+
+#[test]
+fn user_text_blocks_are_skipped_one_by_one() {
+    let row = |uuid: &str, parent: Option<&str>, content: serde_json::Value| {
+        json!({"type": "user", "uuid": uuid, "parentUuid": parent, "message": {"role": "user", "content": content}})
+            .to_string()
+    };
+    let content = [
+        row(
+            "00000000-0000-4000-8000-000000000001",
+            None,
+            json!([
+                {"type": "text", "text": "first"},
+                {"type": "text", "text": "<local-command-stdout>x</local-command-stdout>"},
+                {"type": "text", "text": "second"},
+            ]),
+        ),
+        row(
+            "00000000-0000-4000-8000-000000000002",
+            Some("00000000-0000-4000-8000-000000000001"),
+            json!([
+                {"type": "text", "text": "<command-name>/clear</command-name>"},
+                {"type": "text", "text": "\n[Request interrupted by user]"},
+            ]),
+        ),
+        row(
+            "00000000-0000-4000-8000-000000000003",
+            Some("00000000-0000-4000-8000-000000000002"),
+            json!([
+                {"type": "text", "text": "  <ide_opened_file>\na.rs\n</ide_opened_file>\n"},
+                {"type": "text", "text": "<ide_selection>x</ide_selection> and more"},
+                {"type": "text", "text": "<session-start-hook>"},
+                {"type": "text", "text": "  "},
+            ]),
+        ),
+    ]
+    .join("\n");
+    assert_eq!(
+        transcript_items(&content),
+        [
+            user("first\nsecond"),
+            // The `ide_*` alternatives are anchored at the end too: text after the closing
+            // tag makes it the user's words.
+            user("<ide_selection>x</ide_selection> and more"),
+        ]
     );
 }
