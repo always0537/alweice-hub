@@ -11,7 +11,8 @@ use super::paths::{
 use super::title::{LITE_READ_BUF_SIZE, head_and_tail, title_of};
 use super::tool_title::tool_title;
 use super::transcript::transcript_items;
-use crate::session::Item;
+use crate::AgentEnv;
+use crate::session::{AgentCtx, DriverError, ExistingSession, Item, SessionDriver};
 
 const ID: &str = "0b5c1e1a-2f3d-4c5b-9a8e-7f6d5c4b3a21";
 
@@ -174,8 +175,8 @@ fn reads_the_session_file_with_fallback() {
     }
 }
 
-#[test]
-fn a_differently_cased_path_finds_the_folder() {
+#[tokio::test]
+async fn a_differently_cased_path_finds_the_folder() {
     if !cfg!(windows) {
         // Linux paths are case-sensitive: a differently cased path is another folder.
         return;
@@ -202,6 +203,24 @@ fn a_differently_cased_path_finds_the_folder() {
     assert_ne!(upper.to_string_lossy(), on_disk);
     let found = read_session_file(&account, &upper, ID).unwrap();
     assert_eq!(found.path, file);
+
+    // `list_existing` finds the folder too (the file's cwd is the on-disk spelling).
+    let home = account.parent().unwrap();
+    write(
+        &file,
+        &line(
+            json!({"type": "user", "uuid": "00000000-0000-4000-8000-000000000001",
+            "parentUuid": null, "cwd": on_disk, "message": {"role": "user", "content": "long"}}),
+        ),
+    );
+    let env = env(home);
+    let ctx = AgentCtx {
+        env: &env,
+        dir: Some(&account),
+    };
+    let listed = driver().list_existing(ctx, &upper).await.unwrap();
+    let ids: Vec<&str> = listed.iter().map(|s| s.agent_session_id.as_str()).collect();
+    assert_eq!(ids, [ID]);
 }
 
 #[test]
@@ -645,4 +664,422 @@ fn title_head_and_tail_are_cut_by_bytes() {
     let (head, tail) = head_and_tail(&bytes);
     assert!(head.ends_with('\u{FFFD}'), "{}", &head[head.len() - 8..]);
     assert_eq!(tail, "b".repeat(LITE_READ_BUF_SIZE));
+}
+
+fn env(home: &Path) -> AgentEnv {
+    AgentEnv {
+        home: home.to_path_buf(),
+        search_path: None,
+    }
+}
+
+fn driver() -> &'static dyn SessionDriver {
+    crate::adapters::find("claude").unwrap().sessions()
+}
+
+/// A fixture with `__CWD__` replaced by `cwd` (as a JSON string's content) and `__SESSION__`
+/// by `id`.
+fn fixture_in(name: &str, cwd: &str, id: &str) -> String {
+    let quoted = serde_json::to_string(cwd).unwrap();
+    fixture(name)
+        .replace("__CWD__", &quoted[1..quoted.len() - 1])
+        .replace("__SESSION__", id)
+}
+
+fn set_mtime(path: &Path, secs: u64) {
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+}
+
+/// Writes `<account>/projects/<encoded cwd>/<id>.jsonl`.
+fn session_file(account: &Path, cwd: &Path, id: &str, content: &str) -> PathBuf {
+    let path = project_dir(account, cwd).join(format!("{id}.jsonl"));
+    write(&path, content);
+    path
+}
+
+const ID2: &str = "1c6d2f2b-3e4f-4d6c-8b9f-8e7d6c5b4a32";
+const ID3: &str = "2d7e3a3c-4f5a-4e7d-9cab-9f8e7d6c5b43";
+
+fn sorted(mut list: Vec<ExistingSession>) -> Vec<ExistingSession> {
+    list.sort_by(|a, b| a.agent_session_id.cmp(&b.agent_session_id));
+    list
+}
+
+#[tokio::test]
+async fn history_returns_title_and_mtime() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let account = home.join(".claude");
+    let content = format!(
+        "{}{}",
+        fixture_in("compact.jsonl", &work.to_string_lossy(), ID),
+        line(json!({"type": "custom-title", "customTitle": "Renamed", "sessionId": ID}))
+    );
+    let path = session_file(&account, &work, ID, &content);
+    set_mtime(&path, 1_765_180_800);
+
+    let ctx = AgentCtx {
+        env: &env(&home),
+        dir: None,
+    };
+    let transcript = driver().history(ctx, ID, &work).await.unwrap();
+    let (head, tail) = head_and_tail(content.as_bytes());
+    assert_eq!(transcript.title, title_of(&head, &tail));
+    assert_eq!(transcript.title.as_deref(), Some("Renamed"));
+    assert_eq!(transcript.updated_at, Some(1_765_180_800));
+    assert_eq!(transcript.items, transcript_items(&content));
+    assert_eq!(transcript.items.first(), Some(&user("User says 1")));
+}
+
+#[tokio::test]
+async fn missing_history_is_history_missing() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let ctx = AgentCtx {
+        env: &env(&home),
+        dir: None,
+    };
+    assert_eq!(
+        driver().history(ctx, ID, &work).await,
+        Err(DriverError::HistoryMissing)
+    );
+    // Even with such a file next to where `../x` would point.
+    session_file(&home.join(".claude"), &work, "x", "{}\n");
+    for bad in ["../x", "x", "not-a-uuid"] {
+        assert_eq!(
+            driver().history(ctx, bad, &work).await,
+            Err(DriverError::HistoryMissing),
+            "{bad}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn history_sees_lines_added_later() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let account = home.join(".claude");
+    let content = fixture_in("unanswered.jsonl", &work.to_string_lossy(), ID);
+    let path = session_file(&account, &work, ID, &content);
+    set_mtime(&path, 1_765_180_800);
+    let ctx = AgentCtx {
+        env: &env(&home),
+        dir: None,
+    };
+    let first = driver().history(ctx, ID, &work).await.unwrap();
+    assert_eq!(first.updated_at, Some(1_765_180_800));
+
+    // The last entry of the conversation, which the added lines continue from.
+    let last_uuid = content
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|v| v["type"] == "assistant")
+        .unwrap()["uuid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let added = format!(
+        "{}{}",
+        line(
+            json!({"type": "user", "uuid": "00000000-0000-4000-8000-0000000000b1",
+            "parentUuid": last_uuid, "message": {"role": "user", "content": "One more thing"}})
+        ),
+        line(
+            json!({"type": "assistant", "uuid": "00000000-0000-4000-8000-0000000000b2",
+            "parentUuid": "00000000-0000-4000-8000-0000000000b1",
+            "message": {"id": "msg_added", "role": "assistant",
+                "content": [{"type": "text", "text": "Sure"}]}})
+        ),
+    );
+    let mut file = fs::File::options().append(true).open(&path).unwrap();
+    std::io::Write::write_all(&mut file, added.as_bytes()).unwrap();
+    drop(file);
+    set_mtime(&path, 1_765_180_860);
+
+    let second = driver().history(ctx, ID, &work).await.unwrap();
+    assert_eq!(second.updated_at, Some(1_765_180_860));
+    assert_eq!(second.items[..first.items.len()], first.items[..]);
+    assert_eq!(
+        second.items[first.items.len()..],
+        [user("One more thing"), assistant("Sure", "msg_added")]
+    );
+}
+
+#[tokio::test]
+async fn history_needs_no_cli_or_sign_in() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let account = home.join(".claude");
+    session_file(
+        &account,
+        &work,
+        ID,
+        &fixture_in("handwritten.jsonl", &work.to_string_lossy(), ID),
+    );
+    // No CLI on PATH, no sign-in file anywhere.
+    assert!(!account.join(".credentials.json").exists());
+    assert!(!home.join(".claude.json").exists());
+    let env = env(&home);
+    assert!(env.search_path.is_none());
+    let ctx = AgentCtx {
+        env: &env,
+        dir: None,
+    };
+    let transcript = driver().history(ctx, ID, &work).await.unwrap();
+    assert_eq!(transcript.items.len(), 4);
+    assert_eq!(transcript.title.as_deref(), Some("Hello"));
+}
+
+#[tokio::test]
+async fn uses_the_account_folder() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let other = home.join("account");
+    let text = |t: &str| {
+        line(
+            json!({"type": "user", "uuid": "00000000-0000-4000-8000-000000000001",
+            "parentUuid": null, "cwd": work, "message": {"role": "user", "content": t}}),
+        )
+    };
+    session_file(&other, &work, ID, &text("in the other account"));
+    session_file(
+        &home.join(".claude"),
+        &work,
+        ID,
+        &text("in the default account"),
+    );
+    let env = env(&home);
+
+    let ctx = AgentCtx {
+        env: &env,
+        dir: Some(&other),
+    };
+    let items = driver().history(ctx, ID, &work).await.unwrap().items;
+    assert_eq!(items, [user("in the other account")]);
+    let listed = driver().list_existing(ctx, &work).await.unwrap();
+    assert_eq!(listed[0].title, "in the other account");
+
+    let ctx = AgentCtx {
+        env: &env,
+        dir: None,
+    };
+    let items = driver().history(ctx, ID, &work).await.unwrap().items;
+    assert_eq!(items, [user("in the default account")]);
+    let listed = driver().list_existing(ctx, &work).await.unwrap();
+    assert_eq!(listed[0].title, "in the default account");
+}
+
+#[tokio::test]
+async fn lists_only_sessions_of_that_folder() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let account = home.join(".claude");
+    // `a-b` and `a/b` under the same folder encode to the same name.
+    let same = work.join("a-b");
+    let collides = work.join("a").join("b");
+    fs::create_dir_all(&same).unwrap();
+    fs::create_dir_all(&collides).unwrap();
+    assert_eq!(
+        sanitize_path(&canonicalize_path(&same)),
+        sanitize_path(&canonicalize_path(&collides))
+    );
+    let same = PathBuf::from(canonicalize_path(&same));
+    let collides = canonicalize_path(&collides);
+    // Only the letter case and a trailing separator differ.
+    let sep = std::path::MAIN_SEPARATOR;
+    let recased = format!("{}{sep}", same.to_string_lossy().to_uppercase());
+
+    let prompt = |cwd: &str, t: &str| {
+        line(
+            json!({"type": "user", "uuid": "00000000-0000-4000-8000-000000000001",
+            "parentUuid": null, "cwd": cwd, "message": {"role": "user", "content": t}}),
+        )
+    };
+    let same_str = same.to_string_lossy().into_owned();
+    session_file(&account, &same, ID, &prompt(&same_str, "same folder"));
+    session_file(&account, &same, ID2, &prompt(&collides, "colliding folder"));
+    session_file(&account, &same, ID3, &prompt(&recased, "recased folder"));
+    // A sub-agent's file and a file that is not `.jsonl` are not sessions.
+    let project = project_dir(&account, &same);
+    write(
+        &project.join(ID).join("subagents").join("agent-1.jsonl"),
+        &prompt(&same_str, "sub-agent"),
+    );
+    write(
+        &project.join(format!("{ID2}.json")),
+        &prompt(&same_str, "not jsonl"),
+    );
+    write(
+        &project.join(format!("{ID2}.jsonl.bak")),
+        &prompt(&same_str, "not jsonl"),
+    );
+
+    let ctx = AgentCtx {
+        env: &env(&home),
+        dir: None,
+    };
+    let listed = sorted(driver().list_existing(ctx, &same).await.unwrap());
+    let titles: Vec<&str> = listed.iter().map(|s| s.title.as_str()).collect();
+    if cfg!(windows) {
+        // Windows paths ignore case: the recased folder is the same folder.
+        assert_eq!(titles, ["same folder", "recased folder"]);
+    } else {
+        assert_eq!(titles, ["same folder"]);
+    }
+}
+
+#[tokio::test]
+async fn listed_sessions_have_title_and_mtime() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let account = home.join(".claude");
+    let content = fixture_in("mapping.jsonl", &work.to_string_lossy(), ID);
+    let path = session_file(&account, &work, ID, &content);
+    set_mtime(&path, 1_765_180_800);
+    // No title at all: skipped, as the SDK skips sessions with no summary.
+    session_file(
+        &account,
+        &work,
+        ID2,
+        &line(
+            json!({"type": "assistant", "uuid": "00000000-0000-4000-8000-000000000001",
+            "cwd": work, "message": {"id": "m", "content": [{"type": "text", "text": "x"}]}}),
+        ),
+    );
+    // An empty file: skipped.
+    session_file(&account, &work, ID3, "");
+
+    let ctx = AgentCtx {
+        env: &env(&home),
+        dir: None,
+    };
+    let listed = driver().list_existing(ctx, &work).await.unwrap();
+    let (head, tail) = head_and_tail(content.as_bytes());
+    assert_eq!(
+        listed,
+        [ExistingSession {
+            agent_session_id: ID.to_string(),
+            title: title_of(&head, &tail).unwrap(),
+            updated_at: Some(1_765_180_800),
+        }]
+    );
+    // The fixture's last `ai-title` row is in the tail.
+    assert_eq!(listed[0].title, "Fixture aiTitle");
+}
+
+#[tokio::test]
+async fn unreadable_folders_list_nothing() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let env = env(&home);
+    // No account folder.
+    let missing = home.join("no-such-account");
+    let ctx = AgentCtx {
+        env: &env,
+        dir: Some(&missing),
+    };
+    assert_eq!(driver().list_existing(ctx, &work).await, Ok(vec![]));
+    // An account folder without this project folder.
+    fs::create_dir_all(home.join(".claude").join("projects").join("-other")).unwrap();
+    let ctx = AgentCtx {
+        env: &env,
+        dir: None,
+    };
+    assert_eq!(driver().list_existing(ctx, &work).await, Ok(vec![]));
+}
+
+#[tokio::test]
+async fn cwd_comes_from_the_first_64_kib() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let (_o, other) = real_tempdir();
+    let account = home.join(".claude");
+    let prompt = |cwd: &Path| {
+        line(
+            json!({"type": "user", "uuid": "00000000-0000-4000-8000-000000000002",
+            "parentUuid": null, "cwd": cwd, "message": {"role": "user", "content": "hi"}}),
+        )
+    };
+    let filler = line(json!({"type": "progress", "data": "x".repeat(LITE_READ_BUF_SIZE)}));
+    // The cwd is only after the first 64 KiB: not listed.
+    session_file(&account, &work, ID, &format!("{filler}{}", prompt(&work)));
+    // The first cwd is another folder: not listed, even with the right one after it.
+    session_file(
+        &account,
+        &work,
+        ID2,
+        &format!("{}{}", prompt(&other), prompt(&work)),
+    );
+    // The first cwd is this folder.
+    session_file(
+        &account,
+        &work,
+        ID3,
+        &format!("{}{}", prompt(&work), prompt(&other)),
+    );
+    let ctx = AgentCtx {
+        env: &env(&home),
+        dir: None,
+    };
+    let listed = driver().list_existing(ctx, &work).await.unwrap();
+    let ids: Vec<&str> = listed.iter().map(|s| s.agent_session_id.as_str()).collect();
+    assert_eq!(ids, [ID3]);
+}
+
+#[tokio::test]
+async fn claude_has_its_own_session_driver() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let ctx = AgentCtx {
+        env: &env(&home),
+        dir: None,
+    };
+    let listed = driver().list_existing(ctx, &work).await;
+    assert_ne!(listed, Err(crate::session::not_supported()));
+    assert_eq!(listed, Ok(vec![]));
+}
+
+#[tokio::test]
+async fn a_linked_folder_lists_sessions_written_with_the_realpath() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let real = work.join("real");
+    fs::create_dir_all(&real).unwrap();
+    let link = work.join("link");
+    // A symbolic link needs no privilege on Linux; on Windows it may (developer mode or an
+    // administrator), and without one there is nothing to check.
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&real, &link).is_ok();
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_dir(&real, &link).is_ok();
+    if !made {
+        return;
+    }
+    // Claude Code ran in the real folder (or `getcwd` resolved the link): the file holds the
+    // realpath, and its project folder is named after it.
+    let account = home.join(".claude");
+    let real_str = canonicalize_path(&real);
+    session_file(
+        &account,
+        &real,
+        ID,
+        &line(
+            json!({"type": "user", "uuid": "00000000-0000-4000-8000-000000000001",
+            "parentUuid": null, "cwd": real_str, "message": {"role": "user", "content": "hi"}}),
+        ),
+    );
+    let ctx = AgentCtx {
+        env: &env(&home),
+        dir: None,
+    };
+    let listed = driver().list_existing(ctx, &link).await.unwrap();
+    let ids: Vec<&str> = listed.iter().map(|s| s.agent_session_id.as_str()).collect();
+    assert_eq!(ids, [ID]);
 }

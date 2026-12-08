@@ -14,14 +14,10 @@ use serde::de::{IgnoredAny, MapAccess, Visitor};
 use crate::session::SessionDriver;
 use crate::{AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 
-// Used by the session driver, which a later commit adds.
-#[allow(dead_code)]
 mod paths;
-#[allow(dead_code)]
+mod sessions;
 mod title;
-#[allow(dead_code)]
 mod tool_title;
-#[allow(dead_code)]
 mod transcript;
 
 #[cfg(test)]
@@ -128,6 +124,6 @@ impl AgentKind for Claude {
     }
 
     fn sessions(&self) -> &dyn SessionDriver {
-        &crate::session::UNSUPPORTED
+        &sessions::CLAUDE_SESSIONS
     }
 }
