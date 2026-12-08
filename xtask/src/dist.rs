@@ -4,9 +4,8 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use crate::ci::{cargo_program, npm, status_ok};
+use crate::ci::{cargo_command, npm, status_ok};
 use crate::repo_root;
 
 pub const WEB_DIR_NAME: &str = "alweice-web";
@@ -53,7 +52,7 @@ pub fn run(debug: bool, test_hooks: bool) -> bool {
         return false;
     }
     println!("==> cargo build");
-    let mut build = Command::new(cargo_program());
+    let mut build = cargo_command();
     build.args(["build", "-p", "hub-cli"]).current_dir(&root);
     if !debug {
         build.arg("--release");

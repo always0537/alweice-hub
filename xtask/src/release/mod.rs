@@ -15,6 +15,7 @@ mod smoke;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use hub_client::version::Version;
 use sha2::{Digest, Sha256};
 
 use crate::{repo_root, version};
@@ -46,7 +47,7 @@ pub fn verify_tag(tag: &str, root: &Path) -> Result<String, String> {
 /// `v<x>.<y>.<z>` tag other than its own. Other tags (`desktop-v*`, pre-releases) do not count.
 /// `published_json` is `gh release list --json tagName`.
 pub fn is_latest(version: &str, published_json: &str) -> Result<bool, String> {
-    let mine = version::parse(version)
+    let mine = Version::parse(version)
         .ok_or_else(|| format!("--version {version} is not <major>.<minor>.<patch>"))?;
     let list: serde_json::Value = serde_json::from_str(published_json)
         .map_err(|e| format!("The published list is not JSON: {e}"))?;
@@ -58,7 +59,7 @@ pub fn is_latest(version: &str, published_json: &str) -> Result<bool, String> {
         .iter()
         .filter_map(|r| r["tagName"].as_str())
         .filter(|tag| *tag != own)
-        .filter_map(version::from_tag);
+        .filter_map(|tag| tag.strip_prefix('v').and_then(Version::parse));
     Ok(others.all(|other| mine > other))
 }
 

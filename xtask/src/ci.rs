@@ -15,8 +15,33 @@ pub fn npm_program(name: &str) -> String {
     }
 }
 
-pub fn cargo_program() -> String {
-    std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string())
+/// Variables `cargo run` sets for the package it runs (`CARGO_PKG_NAME`, `CARGO_MANIFEST_DIR`,
+/// ...). ring, which xtask uses through hub-client, is fingerprinted with some of them, so a
+/// nested cargo that sees them rebuilds ring and everything above it, xtask included; on Windows
+/// that fails while `cargo xtask` is running the executable. `crates/hub-cli/tests/scripts.rs`
+/// keeps the same list for the cargo it runs.
+fn is_package_variable(name: &str) -> bool {
+    const PREFIXES: &[&str] = &["CARGO_PKG_", "CARGO_MANIFEST_", "CARGO_BIN_"];
+    const NAMES: &[&str] = &[
+        "CARGO_CRATE_NAME",
+        "CARGO_PRIMARY_PACKAGE",
+        "CARGO_TARGET_TMPDIR",
+        "CARGO_RUSTC_CURRENT_DIR",
+        "OUT_DIR",
+    ];
+    PREFIXES.iter().any(|p| name.starts_with(p)) || NAMES.contains(&name)
+}
+
+/// A cargo command without the package variables xtask was started with (see
+/// `is_package_variable`), so it builds as `cargo xtask` itself did.
+pub fn cargo_command() -> Command {
+    let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string()));
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(is_package_variable) {
+            cmd.env_remove(name);
+        }
+    }
+    cmd
 }
 
 pub fn status_ok(cmd: &mut Command) -> bool {
@@ -57,7 +82,7 @@ pub fn npm(web: &Path, args: &[&str]) -> bool {
 }
 
 fn cargo_test(root: &Path) -> bool {
-    let mut child = match Command::new(cargo_program())
+    let mut child = match cargo_command()
         .args(["test", "--workspace"])
         .args(TEST_FEATURES)
         .current_dir(root)
@@ -131,12 +156,12 @@ const STEPS: &[&str] = &[
 fn run_step(name: &str, root: &Path, web: &Path) -> bool {
     match name {
         "cargo fmt" => status_ok(
-            Command::new(cargo_program())
+            cargo_command()
                 .args(["fmt", "--all", "--check"])
                 .current_dir(root),
         ),
         "cargo clippy" => status_ok(
-            Command::new(cargo_program())
+            cargo_command()
                 .args(["clippy", "--workspace", "--all-targets"])
                 .args(TEST_FEATURES)
                 .args(["--", "-D", "warnings"])
