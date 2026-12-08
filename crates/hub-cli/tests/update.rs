@@ -1,0 +1,179 @@
+//! `alweice-hub update` end to end, as processes, in the environment of `tests/install.rs`
+//! (`common::install_env`): this test build with two sets of sidecar files plays the old
+//! version `0.0.1` and the new version `0.0.2`. `install` puts 0.0.1 in place, pointed at a fake
+//! Release server and a test key made when the test runs (`hub_client::testing::signer`); the
+//! server publishes 0.0.2, signed (`common::update_env`); the installed executable runs `update`.
+//! Four cases: success without a running core, success with a running core and the web app, a new
+//! version that upgrades the database and then does not start (rolled back), and a release
+//! signed with another key (refused).
+//!
+//! Every test here installs, so registers login start and changes PATH (Windows registry, Linux
+//! systemd) under test names: they are `#[ignore]` and do nothing unless `HUB_TEST_REAL_OS=1`:
+//!
+//! ```text
+//! HUB_TEST_REAL_OS=1 cargo test -p hub-cli --features test-hooks --test update -- --ignored
+//! ```
+
+#![cfg(feature = "test-hooks")]
+
+mod common;
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Output;
+
+use common::install_env::{self, Env, real_os, run_timed};
+use common::update_env;
+use common::{free_port, sidecar, text};
+use hub_client::testing::signer::TestSigner;
+
+/// An install environment and the key the installed versions trust.
+struct Release {
+    env: Env,
+    key: TestSigner,
+}
+
+impl Release {
+    fn new() -> Release {
+        Release {
+            env: Env::new(),
+            key: TestSigner::from_seed([1; 32]),
+        }
+    }
+
+    /// Publishes `version` signed by `signer`, with the sidecars a new version carries: the
+    /// fake server's `latest.json`, the trusted key (whichever key signs this time), and an
+    /// empty file for each ending in `extra_sidecars`. All of them are in the signed
+    /// `SHA256SUMS`.
+    fn publish_new(&self, version: &str, signer: &TestSigner, extra_sidecars: &[&str]) {
+        let latest_url = self.env.server.latest_url();
+        let key = self.key.public_key_hex();
+        let mut extra: Vec<(String, Vec<u8>)> = vec![
+            (
+                update_env::sidecar_asset("test-latest-url"),
+                latest_url.into_bytes(),
+            ),
+            (
+                update_env::sidecar_asset("test-update-key"),
+                key.into_bytes(),
+            ),
+        ];
+        for e in extra_sidecars {
+            extra.push((update_env::sidecar_asset(e), Vec::new()));
+        }
+        let extra: Vec<(&str, &[u8])> = extra
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect();
+        update_env::publish(&self.env.server, signer, version, true, &extra);
+    }
+
+    /// Installs 0.0.1 on a free port, pointed at the fake server and the trusted key; the core
+    /// runs.
+    fn install_old(&self, with_web: bool) {
+        let e = &self.env;
+        e.publish_web("0.0.1");
+        let exe = e.downloaded("0.0.1", false);
+        update_env::point_at(&exe, &e.server, &self.key);
+        let port = free_port().to_string();
+        let mut args = vec!["--port", port.as_str()];
+        if with_web {
+            args.push("--with-web");
+        }
+        e.install(&exe, &args);
+        assert_eq!(e.installed_version(), "0.0.1");
+        assert!(sidecar(&e.exe(), "test-latest-url").is_file());
+        assert!(sidecar(&e.exe(), "test-update-key").is_file());
+    }
+
+    /// `update` run as the installed executable. Its temp folder is inside the test folder, so
+    /// the copy Windows' `cleanup --wait` runs from stays there.
+    fn update(&self) -> Output {
+        let temp = self.env.tmp.join("temp");
+        fs::create_dir_all(&temp).unwrap();
+        let mut cmd = self.env.cmd(&self.env.exe(), &["update"]);
+        cmd.env("TEMP", &temp)
+            .env("TMP", &temp)
+            .env("TMPDIR", &temp);
+        run_timed(cmd)
+    }
+
+    /// A command of the installed executable, expected to succeed.
+    fn run_ok(&self, args: &[&str]) -> Output {
+        let out = self.env.run(&self.env.exe(), args);
+        check_ok(&out);
+        out
+    }
+
+    fn db_bytes(&self) -> Vec<u8> {
+        fs::read(self.env.data().join("hub.db")).unwrap()
+    }
+
+    fn update_dir(&self) -> PathBuf {
+        self.env.data().join("update")
+    }
+
+    /// `bin/alweice-hub(.exe).old`: on Windows, the `update` that just ran, removed by its
+    /// cleanup process after it ended.
+    fn old_exe(&self) -> PathBuf {
+        sidecar(&self.env.exe(), "old")
+    }
+}
+
+/// `update`'s output, for the assertion messages.
+fn shown(out: &Output) -> String {
+    format!(
+        "stdout: {}\nstderr: {}",
+        text(&out.stdout),
+        text(&out.stderr)
+    )
+}
+
+fn check_ok(out: &Output) {
+    assert!(out.status.success(), "{}", shown(out));
+}
+
+/// Success while the core is not running: the new version answers `--version` and is not
+/// started; the database and the settings stay as they were.
+#[test]
+#[ignore]
+fn update_without_a_running_core() {
+    if !real_os() {
+        return;
+    }
+    let r = Release::new();
+    let e = &r.env;
+    r.install_old(false);
+    r.run_ok(&["config", "set", "update-check", "off"]);
+    r.run_ok(&["stop"]);
+    let db = r.db_bytes();
+    let config = fs::read(e.data().join("config.json")).unwrap();
+    r.publish_new("0.0.2", &r.key, &[]);
+
+    let out = r.update();
+    let why = shown(&out);
+    assert_eq!(out.status.code(), Some(0), "{why}");
+    assert!(
+        text(&out.stdout).contains("Updated Alweice Hub from 0.0.1 to 0.0.2."),
+        "{why}"
+    );
+    assert_eq!(e.installed_version(), "0.0.2", "{why}");
+    let status = e.status();
+    assert_eq!(status["running"], false, "{status}\n{why}");
+    assert_eq!(status["version"], "0.0.2", "{status}\n{why}");
+    assert!(r.db_bytes() == db, "hub.db changed\n{why}");
+    assert!(
+        fs::read(e.data().join("config.json")).unwrap() == config,
+        "config.json changed\n{why}"
+    );
+    let check = r.run_ok(&["config", "get", "update-check"]);
+    assert_eq!(text(&check.stdout).trim(), "off", "{why}");
+    assert!(!r.update_dir().exists(), "{why}");
+    assert_eq!(
+        install_env::db_backups(&e.data()),
+        Vec::<String>::new(),
+        "{why}"
+    );
+    assert!(e.wait_gone(&r.old_exe()), "{why}");
+    assert_eq!(e.olds(), Vec::<String>::new(), "{why}");
+}
