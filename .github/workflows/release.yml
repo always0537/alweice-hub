@@ -7,15 +7,19 @@
 #   web      alweice-web.tar.gz
 #   publish  the GitHub Release: a draft until every file is on it, then published; latest only
 #            when larger than every published v* Release. The only job that may write contents.
-#   pages    the install scripts on GitHub Pages, only for the latest release (checked again
-#            when it runs)
+#            Signs SHA256SUMS with the UPDATE_SIGNING_KEY secret of the release environment
+#            (SHA256SUMS.sig); fails when the secret is not set or is not the key whose public
+#            half is built into hub-client.
+#   pages    the install scripts and latest.json ({"version":"<x.y.z>"}: the latest version)
+#            on GitHub Pages, only for the latest release (checked again when it runs)
 #
 # GitHub side: the environment `release` allows only v* tags; `github-pages` allows master and
 # v* tags; Pages is deployed from GitHub Actions.
 #
 # Running it again: a failure while the Release is a draft -> re-run the whole workflow, which
 # completes the draft; a failure in pages after publishing -> re-run only the failed job. A
-# published Release is never changed: publish fails on it.
+# published Release is never changed: publish fails on it. SHA256SUMS and SHA256SUMS.sig are
+# computed and signed again on every run.
 name: Release
 
 on:
@@ -171,6 +175,9 @@ jobs:
           persist-credentials: false
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
+      # Built here, before the signing key is in reach: the step that holds the key only runs it.
+      - name: Build xtask
+        run: cargo build --locked -p xtask
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
@@ -236,13 +243,22 @@ jobs:
           rm -f "$RUNNER_TEMP/release/SHA256SUMS"
           cargo xtask release sha256sums "$RUNNER_TEMP/release" > "$RUNNER_TEMP/SHA256SUMS"
           cat "$RUNNER_TEMP/SHA256SUMS"
-          gh release upload "$TAG" "$RUNNER_TEMP/SHA256SUMS" --clobber
+      # The only step that holds the signing key. It runs the xtask built above; no action, no build.
+      - name: Sign SHA256SUMS
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          target/debug/xtask release sign --version "$VERSION" "$RUNNER_TEMP/SHA256SUMS" > "$RUNNER_TEMP/SHA256SUMS.sig"
+      - name: Upload SHA256SUMS and its signature
+        run: gh release upload "$TAG" "$RUNNER_TEMP/SHA256SUMS" "$RUNNER_TEMP/SHA256SUMS.sig" --clobber
       - name: Publish when every file is there
         id: publish
         run: |
           set -euo pipefail
           expected=$(printf '%s\n' \
             SHA256SUMS \
+            SHA256SUMS.sig \
             alweice-hub-aarch64-unknown-linux-musl \
             alweice-hub-x86_64-pc-windows-msvc.exe \
             alweice-hub-x86_64-unknown-linux-musl \
@@ -303,9 +319,9 @@ jobs:
         with:
           name: pages-scripts
           path: ${{ runner.temp }}/scripts
-      # The whole site comes from here: the two scripts and an index.html.
+      # The whole site comes from here: the two scripts, an index.html and latest.json.
       - if: steps.still.outputs.latest == 'true'
-        run: cargo xtask release pages-site --scripts "$RUNNER_TEMP/scripts" --out "$RUNNER_TEMP/site"
+        run: cargo xtask release pages-site --scripts "$RUNNER_TEMP/scripts" --out "$RUNNER_TEMP/site" --version "${GITHUB_REF_NAME#v}"
       - uses: actions/upload-pages-artifact@v5
         if: steps.still.outputs.latest == 'true'
         with:
