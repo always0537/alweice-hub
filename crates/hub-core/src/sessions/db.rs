@@ -168,3 +168,24 @@ pub(super) fn insert(conn: &mut Connection, new: &NewSession) -> Result<Row, Ses
     tx.commit().map_err(internal)?;
     Ok(row)
 }
+
+/// Writes the title and time a session's record holds (`None`: leave that column) and returns
+/// the row as it is now; `SessionNotFound` when it is gone.
+pub(super) fn update(
+    conn: &Connection,
+    id: &str,
+    title: Option<&str>,
+    updated_at: Option<i64>,
+) -> Result<Row, SessionError> {
+    let changed = conn
+        .execute(
+            "UPDATE sessions SET title = COALESCE(?2, title), updated_at = COALESCE(?3, updated_at)
+             WHERE id = ?1",
+            params![id, title, updated_at],
+        )
+        .map_err(internal)?;
+    if changed == 0 {
+        return Err(SessionError::SessionNotFound);
+    }
+    find(conn, id)?.ok_or(SessionError::SessionNotFound)
+}

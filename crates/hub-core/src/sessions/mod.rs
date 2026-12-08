@@ -352,6 +352,66 @@ impl Sessions {
         let row = self.with_db(move |conn| db::insert(conn, &new)).await?;
         Ok(row.view())
     }
+
+    /// Opens a session: its conversation, read now from the agent's own history. The agent's
+    /// status is not checked first; when the history cannot be read the session is
+    /// `unavailable`. The title and time the history holds replace the stored ones.
+    pub async fn items(&self, id: &str) -> Result<ItemsView, SessionError> {
+        let env = self.env()?;
+        let key = id.to_string();
+        let row = self
+            .with_db(move |conn| db::find(conn, &key))
+            .await?
+            .ok_or(SessionError::SessionNotFound)?;
+        let unavailable = |row: &db::Row| ItemsView {
+            items: Vec::new(),
+            unavailable: true,
+            session: row.view(),
+        };
+        // A kind this version does not have: as if its history were gone.
+        let Some(driver) = self.driver(&row.kind) else {
+            return Ok(unavailable(&row));
+        };
+        let ctx = AgentCtx {
+            env,
+            dir: row.dir.as_deref().map(Path::new),
+        };
+        let read = driver.history(ctx, &row.agent_session_id, Path::new(&row.cwd));
+        let transcript = match tokio::time::timeout(DRIVER_TIMEOUT, read).await {
+            Ok(Ok(transcript)) => transcript,
+            Ok(Err(DriverError::HistoryMissing)) => return Ok(unavailable(&row)),
+            Ok(Err(e)) => {
+                self.log.error(&format!(
+                    "Couldn't read session {}: {}",
+                    row.id,
+                    driver_reason(&e)
+                ));
+                return Ok(unavailable(&row));
+            }
+            Err(_) => {
+                self.log.error(&format!(
+                    "Couldn't read session {}: {TIMEOUT_REASON}",
+                    row.id
+                ));
+                return Ok(unavailable(&row));
+            }
+        };
+        let title = transcript.title.filter(|t| *t != row.title);
+        let updated_at = transcript.updated_at.filter(|t| *t != row.updated_at);
+        let session = if title.is_none() && updated_at.is_none() {
+            row.view()
+        } else {
+            let key = row.id.clone();
+            self.with_db(move |conn| db::update(conn, &key, title.as_deref(), updated_at))
+                .await?
+                .view()
+        };
+        Ok(ItemsView {
+            items: transcript.items,
+            unavailable: false,
+            session,
+        })
+    }
 }
 
 /// Runs `f` on a blocking thread, away from the database connection.

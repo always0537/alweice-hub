@@ -700,3 +700,214 @@ async fn import_after_agent_removed_leaves_no_orphan() {
     );
     assert!(fx.rows().is_empty());
 }
+
+fn history_items() -> Value {
+    json!([
+        {"type": "user", "text": "hi"},
+        {"type": "assistant", "text": "hello", "messageId": "m1"},
+        {"type": "tool", "title": "Read src/main.rs", "ok": null},
+    ])
+}
+
+fn parsed_items() -> Vec<Item> {
+    serde_json::from_value(history_items()).unwrap()
+}
+
+#[tokio::test]
+async fn items_returns_the_history() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "T", START);
+    fx.write_script(json!({"history": {
+        S1: {"items": history_items(), "title": "T", "updatedAt": START},
+    }}));
+    let sessions = fx.open();
+    let before = sessions.list().await.unwrap().remove(0);
+    let view = sessions.items("01A").await.unwrap();
+    assert_eq!(
+        view,
+        ItemsView {
+            items: parsed_items(),
+            unavailable: false,
+            session: before,
+        }
+    );
+    assert_eq!(fx.log_text(), "");
+}
+
+#[tokio::test]
+async fn items_updates_title_and_time() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "Old", 100);
+    fx.add_row("01B", &fx.ok, S2, "B", 200);
+    fx.write_script(json!({"history": {
+        S1: {"items": history_items(), "title": "New", "updatedAt": 999},
+        S2: {"items": [], "title": null, "updatedAt": null},
+    }}));
+    let sessions = fx.open();
+    assert_eq!(ids(&sessions.list().await.unwrap()), ["01B", "01A"]);
+    let view = sessions.items("01A").await.unwrap();
+    assert!(!view.unavailable);
+    assert_eq!(view.session.title, "New");
+    assert_eq!(view.session.updated_at, 999);
+    let list = sessions.list().await.unwrap();
+    assert_eq!(ids(&list), ["01A", "01B"]);
+    assert_eq!(list[0], view.session);
+
+    // No title or time in the record: the stored ones stay.
+    let view = sessions.items("01B").await.unwrap();
+    assert_eq!(
+        (view.session.title.as_str(), view.session.updated_at),
+        ("B", 200)
+    );
+
+    // The same values as stored: nothing changes, no error.
+    let view = sessions.items("01A").await.unwrap();
+    assert_eq!(
+        (view.session.title.as_str(), view.session.updated_at),
+        ("New", 999)
+    );
+
+    // Only a time: the title stays.
+    fx.write_script(json!({"history": {
+        S2: {"items": [], "title": null, "updatedAt": 300},
+    }}));
+    let view = sessions.items("01B").await.unwrap();
+    assert_eq!(
+        (view.session.title.as_str(), view.session.updated_at),
+        ("B", 300)
+    );
+    let rows = fx.rows();
+    assert_eq!((rows[0].3.as_str(), rows[0].4), ("New", 999));
+    assert_eq!((rows[1].3.as_str(), rows[1].4), ("B", 300));
+}
+
+#[tokio::test]
+async fn items_unavailable_when_history_is_missing() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "T", START);
+    fx.add_row("01B", &fx.ok, S2, "T2", START);
+    fx.write_script(json!({"history": {
+        S2: {"error": {"kind": "history_missing"}},
+    }}));
+    let sessions = fx.open();
+    for id in ["01A", "01B"] {
+        let before = sessions
+            .list()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == id)
+            .unwrap();
+        let view = sessions.items(id).await.unwrap();
+        assert_eq!(
+            view,
+            ItemsView {
+                items: Vec::new(),
+                unavailable: true,
+                session: before,
+            }
+        );
+    }
+    assert_eq!(fx.log_text(), "");
+}
+
+#[tokio::test(start_paused = true)]
+async fn items_unavailable_on_other_errors_and_logs_why() {
+    let fx = Fixture::new();
+    let s4 = "44444444-4444-4444-4444-444444444444";
+    fx.add_row("01A", &fx.ok, S1, "T", START);
+    fx.add_row("01B", &fx.ok, S2, "T", START);
+    fx.add_row("01C", &fx.ok, S3, "T", START);
+    fx.add_row("01D", &fx.ok, s4, "T", START);
+    fx.write_script(json!({"history": {
+        S1: {"error": {"kind": "cli_not_found"}},
+        S2: {"error": {"kind": "spawn", "message": "access denied"}},
+        S3: {"error": {"kind": "protocol", "message": "x"}},
+        s4: {"hang": true},
+    }}));
+    let sessions = fx.open();
+    let cases = [
+        ("01A", "The CLI wasn't found on PATH."),
+        ("01B", "Couldn't start the CLI: access denied"),
+        ("01C", "Unexpected reply from the CLI: x"),
+        ("01D", "No reply within 30 seconds."),
+    ];
+    for (n, (id, reason)) in cases.into_iter().enumerate() {
+        let view = sessions.items(id).await.unwrap();
+        assert!(view.unavailable, "{id}");
+        assert!(view.items.is_empty(), "{id}");
+        assert_eq!(view.session.title, "T");
+        let log = fx.log_text();
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), n + 1, "{log}");
+        assert!(
+            lines[n].ends_with(&format!("ERROR Couldn't read session {id}: {reason}")),
+            "{log}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn items_ignores_agent_status() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.off, S1, "T", START);
+    fx.write_script(json!({"history": {
+        S1: {"items": history_items(), "title": "T", "updatedAt": START},
+    }}));
+    let empty = fx.work.join("no-cli");
+    std::fs::create_dir_all(&empty).unwrap();
+    let env = AgentEnv {
+        home: fx.home.clone(),
+        search_path: Some(empty.into_os_string()),
+    };
+    let sessions = fx.open_with(Some(env), fx.driver.clone());
+    let view = sessions.items("01A").await.unwrap();
+    assert!(!view.unavailable);
+    assert_eq!(view.items, parsed_items());
+    assert_eq!(
+        fx.driver.calls(),
+        vec![ScriptCall::History {
+            agent_session_id: S1.into(),
+            cwd: fx.work.clone(),
+            dir: Some(fx.home.join(".claude-off")),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn items_of_missing_session_is_not_found() {
+    let fx = Fixture::new();
+    assert_eq!(
+        fx.open().items("nope").await,
+        Err(SessionError::SessionNotFound)
+    );
+    assert!(fx.driver.calls().is_empty());
+}
+
+#[tokio::test]
+async fn without_home_only_driver_calls_fail() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "T", START);
+    fx.add_row("01B", &fx.off, S2, "T", START);
+    fx.write_script(json!({
+        "existing": [{"agentSessionId": S3, "title": "T", "updatedAt": 1}],
+        "history": {S1: {"items": [], "title": "T", "updatedAt": START}},
+    }));
+    let sessions = fx.open_with(None, fx.driver.clone());
+    let no_home = SessionError::Internal(hub_platform::NO_HOME_MESSAGE.to_string());
+    let work = fx.work_str();
+    assert_eq!(
+        sessions.existing(&fx.ok.id, &work).await.unwrap_err(),
+        no_home
+    );
+    assert_eq!(
+        sessions.import(&fx.ok.id, S3, &work).await.unwrap_err(),
+        no_home
+    );
+    assert_eq!(sessions.items("01A").await.unwrap_err(), no_home);
+    assert!(fx.driver.calls().is_empty());
+    assert_eq!(sessions.list().await.unwrap().len(), 2);
+    sessions.delete("01A").await.unwrap();
+    sessions.remove_agent(&fx.off.id).await.unwrap();
+    assert!(sessions.list().await.unwrap().is_empty());
+}
