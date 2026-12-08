@@ -6,9 +6,10 @@ license.workspace = true
 publish = false
 
 [features]
-# Reads HUB_TEST_RELEASE_BASE and the <executable>.test-update-key file next to the executable,
-# and builds `testing` (the fake Release server); never enabled in release builds. hub-cli's
-# own `test-hooks` turns it on.
+# Reads HUB_TEST_RELEASE_BASE and the <executable>.test-update-key and
+# <executable>.test-latest-url files next to the executable, and builds `testing` (the fake
+# Release server, the test signer); never enabled in release builds. hub-cli's own
+# `test-hooks` turns it on.
 test-hooks = []
 
 [dependencies]
@@ -33,4 +34,8 @@ required-features = ["test-hooks"]
 
 [[test]]
 name = "signature"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "latest"
 required-features = ["test-hooks"]

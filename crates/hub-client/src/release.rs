@@ -39,8 +39,25 @@ pub const SIG_FILE: &str = "SHA256SUMS.sig";
 #[cfg(feature = "test-hooks")]
 pub const TEST_RELEASE_BASE_ENV: &str = "HUB_TEST_RELEASE_BASE";
 
+/// Where the version of the latest release is read from: `{"version":"<x.y.z>"}` on GitHub Pages.
+/// Fixed at build time; only a test build can point somewhere else (see `latest_url`).
+pub const PRODUCTION_LATEST_URL: &str = "https://always0537.github.io/alweice-hub/latest.json";
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// How long `latest_version_from` waits: to connect, and for the whole request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LatestTimeouts {
+    pub connect: Duration,
+    pub total: Duration,
+}
+
+/// The timeouts `latest_version` uses.
+pub const LATEST_TIMEOUTS: LatestTimeouts = LatestTimeouts {
+    connect: Duration::from_secs(10),
+    total: Duration::from_secs(20),
+};
 
 #[derive(Debug)]
 pub enum ReleaseError {
@@ -68,6 +85,13 @@ pub enum ReleaseError {
     Mismatch(String),
     /// An archive entry that would write outside the folder, or is not a file or a folder.
     Archive(String),
+    /// A `latest.json` that is not `{"version":"<major>.<minor>.<patch>"}`; `what` says why.
+    BadLatest {
+        url: String,
+        what: String,
+    },
+    /// A test build without `<executable>.test-latest-url`: there is no `latest.json` to read.
+    NoLatestUrl,
 }
 
 impl fmt::Display for ReleaseError {
@@ -85,6 +109,11 @@ impl fmt::Display for ReleaseError {
             ReleaseError::NotListed(name) => write!(f, "{name} is not listed in {SUMS_FILE}"),
             ReleaseError::Mismatch(name) => write!(f, "Checksum mismatch: {name}"),
             ReleaseError::Archive(what) => write!(f, "The web app archive is not valid: {what}"),
+            ReleaseError::BadLatest { url, what } => write!(f, "{url} is not valid: {what}"),
+            ReleaseError::NoLatestUrl => write!(
+                f,
+                "This test build has no .test-latest-url next to the executable"
+            ),
         }
     }
 }
@@ -292,7 +321,7 @@ fn env_value(upper: &str, lower: &str) -> Option<String> {
         .or_else(|| std::env::var(lower).ok())
 }
 
-fn agent(url: &str) -> Result<ureq::Agent, ReleaseError> {
+fn agent(url: &str, connect: Duration, total: Duration) -> Result<ureq::Agent, ReleaseError> {
     let tls = TlsConfig::builder()
         .provider(TlsProvider::Rustls)
         .root_certs(RootCerts::WebPki)
@@ -314,10 +343,83 @@ fn agent(url: &str) -> Result<ureq::Agent, ReleaseError> {
         .tls_config(tls)
         .https_only(HTTPS_ONLY)
         .proxy(proxy)
-        .timeout_connect(Some(CONNECT_TIMEOUT))
-        .timeout_global(Some(TOTAL_TIMEOUT))
+        .timeout_connect(Some(connect))
+        .timeout_global(Some(total))
         .build()
         .new_agent())
+}
+
+/// The error for a failed request: `Status` for an HTTP status ureq refuses (not 2xx),
+/// `Network` for everything else.
+fn request_error(url: &str) -> impl Fn(ureq::Error) -> ReleaseError + '_ {
+    move |e| match e {
+        ureq::Error::StatusCode(status) => ReleaseError::Status {
+            url: url.to_string(),
+            status,
+        },
+        other => ReleaseError::Network {
+            url: url.to_string(),
+            message: other.to_string(),
+        },
+    }
+}
+
+/// Where this build reads `latest.json` from: always `PRODUCTION_LATEST_URL`.
+#[cfg(not(feature = "test-hooks"))]
+pub fn latest_url() -> Option<String> {
+    Some(PRODUCTION_LATEST_URL.to_string())
+}
+
+/// Where this build reads `latest.json` from. A test build uses the address in
+/// `<executable>.test-latest-url` (it may be `http://`) and has none without that file, so it
+/// never asks the real GitHub Pages.
+#[cfg(feature = "test-hooks")]
+pub fn latest_url() -> Option<String> {
+    test_sidecar_text("test-latest-url")
+}
+
+/// The version of the latest release, from `latest_url()` with `LATEST_TIMEOUTS`. Without an
+/// address (a test build without `.test-latest-url`) it fails with `NoLatestUrl` and sends no
+/// request.
+pub fn latest_version() -> Result<Version, ReleaseError> {
+    let url = latest_url().ok_or(ReleaseError::NoLatestUrl)?;
+    latest_version_from(&url, LATEST_TIMEOUTS)
+}
+
+/// Reads `{"version":"<major>.<minor>.<patch>"}` from `url` (one GET, no retry; other keys are
+/// ignored). Only a hint of which version to fetch: nothing here trusts it beyond its format.
+pub fn latest_version_from(url: &str, timeouts: LatestTimeouts) -> Result<Version, ReleaseError> {
+    let mut response = agent(url, timeouts.connect, timeouts.total)?
+        .get(url)
+        .call()
+        .map_err(request_error(url))?;
+    let status = response.status().as_u16();
+    if status != 200 {
+        return Err(ReleaseError::Status {
+            url: url.to_string(),
+            status,
+        });
+    }
+    let bytes = response
+        .body_mut()
+        .read_to_vec()
+        .map_err(request_error(url))?;
+    let bad = |what: String| ReleaseError::BadLatest {
+        url: url.to_string(),
+        what,
+    };
+    let text = String::from_utf8(bytes).map_err(|_| bad("not JSON".to_string()))?;
+    let json: serde_json::Value =
+        serde_json::from_str(&text).map_err(|_| bad("not JSON".to_string()))?;
+    let value = json
+        .as_object()
+        .and_then(|object| object.get("version"))
+        .ok_or_else(|| bad("no \"version\"".to_string()))?;
+    let text = value
+        .as_str()
+        .ok_or_else(|| bad("\"version\" is not a string".to_string()))?;
+    Version::parse(text)
+        .ok_or_else(|| bad(format!("version {text} is not <major>.<minor>.<patch>")))
 }
 
 /// `<to_file>.part`: where the download goes until it is complete.
@@ -337,16 +439,10 @@ pub fn download_from(
 ) -> Result<(), ReleaseError> {
     let base = checked_base(base)?;
     let url = format!("{base}/v{version}/{name}");
-    let mut response = agent(&url)?.get(&url).call().map_err(|e| match e {
-        ureq::Error::StatusCode(status) => ReleaseError::Status {
-            url: url.clone(),
-            status,
-        },
-        other => ReleaseError::Network {
-            url: url.clone(),
-            message: other.to_string(),
-        },
-    })?;
+    let mut response = agent(&url, CONNECT_TIMEOUT, TOTAL_TIMEOUT)?
+        .get(&url)
+        .call()
+        .map_err(request_error(&url))?;
     let part = part_path(to_file);
     let result = (|| {
         let mut out = File::create(&part).map_err(io_error(&part))?;

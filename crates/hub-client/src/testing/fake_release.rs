@@ -1,12 +1,15 @@
 //! A fake GitHub Release server for tests: a small HTTP/1.1 server on `127.0.0.1:0` serving
-//! `/v<version>/<name>` from memory, like `<base>/v<version>/<name>` on GitHub.
+//! `/v<version>/<name>` from memory, like `<base>/v<version>/<name>` on GitHub, and
+//! `/latest.json`, like the one on GitHub Pages.
 //!
 //! ```text
 //! let server = FakeRelease::start();
 //! server.put("0.3.0", "SHA256SUMS", b"...");
 //! server.not_found("0.3.0", "alweice-web.tar.gz");
+//! server.put_latest("0.3.0");
 //! download_from(&server.base(), "0.3.0", "SHA256SUMS", &to)?;
-//! assert_eq!(server.requests(), ["/v0.3.0/SHA256SUMS"]);
+//! latest_version_from(&server.latest_url(), LATEST_TIMEOUTS)?;
+//! assert_eq!(server.requests(), ["/v0.3.0/SHA256SUMS", "/latest.json"]);
 //! ```
 //!
 //! Paths nothing was `put` for answer 404 too. Each connection serves one request and closes.
@@ -37,6 +40,8 @@ pub struct FakeRelease {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
+
+const LATEST_PATH: &str = "/latest.json";
 
 fn path_of(version: &str, name: &str) -> String {
     format!("/v{version}/{name}")
@@ -148,12 +153,27 @@ impl FakeRelease {
         self.set(version, name, Answer::Redirect(location.to_string()));
     }
 
+    /// Serves `{"version":"<version>"}` at `/latest.json`.
+    pub fn put_latest(&self, version: &str) {
+        let body = format!("{{\"version\":\"{version}\"}}");
+        self.set_path(LATEST_PATH, Answer::Bytes(body.into_bytes()));
+    }
+
+    /// `<base>/latest.json`: the address `put_latest` serves.
+    pub fn latest_url(&self) -> String {
+        format!("{}{LATEST_PATH}", self.base())
+    }
+
     fn set(&self, version: &str, name: &str, answer: Answer) {
+        self.set_path(&path_of(version, name), answer);
+    }
+
+    fn set_path(&self, path: &str, answer: Answer) {
         self.state
             .lock()
             .expect("fake release state")
             .answers
-            .insert(path_of(version, name), answer);
+            .insert(path.to_string(), answer);
     }
 
     /// The path of every request so far, in order.
