@@ -6,8 +6,13 @@
 //!   `git merge-base --is-ancestor`.)
 //! - `is-latest --version <v> --published-json <file>`: prints `true` when `<v>` is larger than
 //!   every published `v<x>.<y>.<z>` Release, else `false`.
-//! - `sha256sums <folder>`: prints the `SHA256SUMS` of the files in the folder.
-//! - `pages-site --scripts <folder> --out <folder>`: the whole GitHub Pages site.
+//! - `sha256sums <folder>`: prints the `SHA256SUMS` of the files in the folder, leaving out
+//!   `SHA256SUMS` and `SHA256SUMS.sig`.
+//! - `sign --version <v> <SHA256SUMS>`: prints `SHA256SUMS.sig`, signed with the Ed25519 key in
+//!   the environment variable `UPDATE_SIGNING_KEY` (PKCS#8 PEM), after checking the signature
+//!   with the public key built into hub-client.
+//! - `pages-site --scripts <folder> --out <folder> --version <v>`: the whole GitHub Pages site:
+//!   the two install scripts, an `index.html` and `latest.json` (`{"version":"<v>"}`).
 //! - `smoke <executable> --version <v>`: the build's smoke test.
 
 mod smoke;
@@ -15,6 +20,11 @@ mod smoke;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use ed25519_dalek::pkcs8::DecodePrivateKey;
+use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
+use hub_client::release::signing_message;
 use hub_client::version::Version;
 use sha2::{Digest, Sha256};
 
@@ -70,13 +80,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// `<sha256>  <name>` for every file in `dir` except `SHA256SUMS`, sorted by name, LF endings.
+/// `<sha256>  <name>` for every file in `dir` except `SHA256SUMS` and `SHA256SUMS.sig` (the
+/// signature of `SHA256SUMS`), sorted by name, LF endings.
 pub fn sha256sums(dir: &Path) -> Result<String, String> {
     let mut lines = Vec::new();
     for entry in fs::read_dir(dir).map_err(|e| format!("Cannot read {}: {e}", dir.display()))? {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name == SUMS_FILE {
+        if name == SUMS_FILE || name == hub_client::release::SIG_FILE {
             continue;
         }
         let path = entry.path();
@@ -96,6 +107,56 @@ pub fn sha256sums(dir: &Path) -> Result<String, String> {
         .collect())
 }
 
+/// The environment variable `sign` reads the release signing key from.
+pub const SIGNING_KEY_VAR: &str = "UPDATE_SIGNING_KEY";
+
+/// The value of `UPDATE_SIGNING_KEY`, trimmed (a pasted secret often ends in an extra line,
+/// which the PEM parser rejects). Missing, empty and blank are all "not set".
+fn signing_key_text(value: Option<&str>) -> Result<&str, String> {
+    match value.map(str::trim) {
+        Some(text) if !text.is_empty() => Ok(text),
+        _ => Err(format!(
+            "{SIGNING_KEY_VAR} is not set; put the release signing key (Ed25519, PKCS#8 PEM) in \
+             the release environment's secret"
+        )),
+    }
+}
+
+/// The content of `SHA256SUMS.sig` for `sums` (the bytes of `SHA256SUMS`) of `version`: the
+/// standard base64 of the Ed25519 signature of `signing_message`, then `\n`. Signed with
+/// `key_pem` (PKCS#8 PEM), then checked with `public_key`; a signature that does not verify
+/// with it is an error, so a wrong key never yields a signature. No error holds any of
+/// `key_pem`.
+pub fn sign(
+    version: &str,
+    sums: &[u8],
+    key_pem: &str,
+    public_key: &[u8; 32],
+) -> Result<String, String> {
+    version::check_arg(version)?;
+    let version = Version::parse(version)
+        .ok_or_else(|| format!("--version {version} is not <major>.<minor>.<patch>"))?;
+    let key = SigningKey::from_pkcs8_pem(key_pem.trim()).map_err(|e| {
+        format!("{SIGNING_KEY_VAR} is not an Ed25519 private key in PKCS#8 PEM: {e}")
+    })?;
+    let message = signing_message(&version, sums);
+    let signature = key.sign(&message);
+    let verifies = VerifyingKey::from_bytes(public_key)
+        .is_ok_and(|public| public.verify_strict(&message, &signature).is_ok());
+    if !verifies {
+        return Err(format!(
+            "The signature does not verify with the public key built into hub-client \
+             (release::PUBLIC_KEY); {SIGNING_KEY_VAR} holds another key"
+        ));
+    }
+    Ok(format!("{}\n", BASE64.encode(signature.to_bytes())))
+}
+
+/// `sign`, checked with the public key every build of hub-client verifies Releases with.
+pub fn sign_release(version: &str, sums: &[u8], key_pem: &str) -> Result<String, String> {
+    sign(version, sums, key_pem, &hub_client::release::PUBLIC_KEY)
+}
+
 pub const SCRIPT_NAMES: [&str; 2] = ["install.ps1", "install.sh"];
 
 fn index_html() -> String {
@@ -105,9 +166,19 @@ fn index_html() -> String {
     )
 }
 
-/// The Pages site in `out` (missing or empty): the two install scripts from `scripts`, as they
-/// are, and an `index.html` pointing to the README. Nothing else.
-pub fn pages_site(scripts: &Path, out: &Path) -> Result<(), String> {
+/// The file of the Pages site that names the latest release.
+pub const LATEST_FILE: &str = "latest.json";
+
+/// `{"version":"<version>"}`, no line ending: what `latest.json` holds.
+fn latest_json(version: &str) -> String {
+    serde_json::json!({ "version": version }).to_string()
+}
+
+/// The Pages site in `out` (missing or empty), for the release `version` (`<x>.<y>.<z>`). Four
+/// files: the two install scripts from `scripts`, as they are; an `index.html` pointing to the
+/// README; and `latest.json` naming `version`. The version is checked before `out` is created.
+pub fn pages_site(scripts: &Path, out: &Path, version: &str) -> Result<(), String> {
+    version::check_arg(version)?;
     if out.exists()
         && fs::read_dir(out)
             .map_err(|e| format!("Cannot read {}: {e}", out.display()))?
@@ -124,6 +195,8 @@ pub fn pages_site(scripts: &Path, out: &Path) -> Result<(), String> {
     }
     fs::write(out.join("index.html"), index_html())
         .map_err(|e| format!("Cannot write index.html: {e}"))?;
+    fs::write(out.join(LATEST_FILE), latest_json(version))
+        .map_err(|e| format!("Cannot write {LATEST_FILE}: {e}"))?;
     Ok(())
 }
 
@@ -155,7 +228,8 @@ pub const USAGE: &str = "Usage:
   cargo xtask release verify --tag <vX.Y.Z>
   cargo xtask release is-latest --version <x.y.z> --published-json <file>
   cargo xtask release sha256sums <folder>
-  cargo xtask release pages-site --scripts <folder> --out <folder>
+  cargo xtask release sign --version <x.y.z> <SHA256SUMS>
+  cargo xtask release pages-site --scripts <folder> --out <folder> --version <x.y.z>
   cargo xtask release smoke <executable> --version <x.y.z>";
 
 fn dispatch(args: &[String]) -> Result<(), String> {
@@ -188,12 +262,26 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             print!("{}", sha256sums(Path::new(dir))?);
             Ok(())
         }
-        "pages-site" => {
-            let (v, extra) = options(rest, &["--scripts", "--out"])?;
-            let (Some(scripts), Some(out), []) = (v[0], v[1], extra.as_slice()) else {
+        "sign" => {
+            let (v, extra) = options(rest, &["--version"])?;
+            let (Some(version), [file]) = (v[0], extra.as_slice()) else {
                 return Err(USAGE.to_string());
             };
-            pages_site(Path::new(scripts), Path::new(out))
+            let sums = fs::read(file).map_err(|e| format!("Cannot read {file}: {e}"))?;
+            let value = std::env::var(SIGNING_KEY_VAR).ok();
+            let key_pem = signing_key_text(value.as_deref())?;
+            // Nothing on stdout unless signing worked: it becomes SHA256SUMS.sig.
+            print!("{}", sign_release(version, &sums, key_pem)?);
+            Ok(())
+        }
+        "pages-site" => {
+            let (v, extra) = options(rest, &["--scripts", "--out", "--version"])?;
+            let (Some(scripts), Some(out), Some(version), []) =
+                (v[0], v[1], v[2], extra.as_slice())
+            else {
+                return Err(USAGE.to_string());
+            };
+            pages_site(Path::new(scripts), Path::new(out), version)
         }
         "smoke" => {
             let (v, extra) = options(rest, &["--version"])?;
