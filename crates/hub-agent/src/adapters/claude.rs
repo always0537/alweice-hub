@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserializer;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 
+use crate::session::SessionDriver;
 use crate::{AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 
 pub struct Claude;
@@ -111,5 +112,9 @@ impl AgentKind for Claude {
             Status::CliNotFound => Some(cli_not_found_hint(self.executable())),
             Status::DirMissing => Some(dir_missing_hint(dir_path)),
         }
+    }
+
+    fn sessions(&self) -> &dyn SessionDriver {
+        &crate::session::UNSUPPORTED
     }
 }

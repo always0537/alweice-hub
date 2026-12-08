@@ -276,3 +276,26 @@ fn fold_equals_pushing_one_by_one() {
     assert_eq!(fold(&events), folder.items());
     assert_eq!(fold(&[]), []);
 }
+
+#[tokio::test]
+async fn unsupported_driver_says_so() {
+    let home = tempfile::tempdir().unwrap();
+    let env = crate::AgentEnv {
+        home: home.path().to_path_buf(),
+        search_path: None,
+    };
+    let ctx = AgentCtx {
+        env: &env,
+        dir: None,
+    };
+    let want = DriverError::Protocol("sessions are not supported for this agent yet".into());
+    assert_eq!(not_supported(), want);
+    let driver: &dyn SessionDriver = &UNSUPPORTED;
+    assert_eq!(
+        driver
+            .history(ctx, "8f1c2a4e-0000-4000-8000-000000000001", home.path())
+            .await,
+        Err(want.clone())
+    );
+    assert_eq!(driver.list_existing(ctx, home.path()).await, Err(want));
+}

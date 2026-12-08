@@ -136,3 +136,63 @@ pub fn valid_session_id(id: &str) -> bool {
             _ => b.is_ascii_hexdigit(),
         })
 }
+
+/// How an adapter reads its agent's sessions. Each [`crate::AgentKind`] returns one.
+///
+/// Callers bound each call with a timeout and drop the future when it runs out, so a driver
+/// keeps no timer of its own and must leave nothing running when dropped (a CLI it started is
+/// killed with everything it started). A request from the agent that
+/// the adapter does not know is answered with an error at once, never ignored; notifications
+/// and fields it does not know are skipped.
+#[async_trait::async_trait]
+pub trait SessionDriver: Send + Sync {
+    /// A finished session's content, with the title and last change its record holds.
+    /// `Err(DriverError::HistoryMissing)` when there is no record of it.
+    async fn history(
+        &self,
+        ctx: AgentCtx<'_>,
+        agent_session_id: &str,
+        cwd: &Path,
+    ) -> Result<Transcript, DriverError>;
+
+    /// The account's sessions in `cwd` (exactly that folder, once normalized), without
+    /// sub-agents' or sub-conversations'. In no particular order.
+    async fn list_existing(
+        &self,
+        ctx: AgentCtx<'_>,
+        cwd: &Path,
+    ) -> Result<Vec<ExistingSession>, DriverError>;
+}
+
+/// The error of an agent whose adapter cannot read sessions yet.
+pub fn not_supported() -> DriverError {
+    DriverError::Protocol("sessions are not supported for this agent yet".to_string())
+}
+
+/// The driver of an agent whose adapter cannot read sessions yet: every call is
+/// [`not_supported`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Unsupported;
+
+/// The one [`Unsupported`] driver adapters return.
+pub static UNSUPPORTED: Unsupported = Unsupported;
+
+#[async_trait::async_trait]
+impl SessionDriver for Unsupported {
+    async fn history(
+        &self,
+        _ctx: AgentCtx<'_>,
+        _agent_session_id: &str,
+        _cwd: &Path,
+    ) -> Result<Transcript, DriverError> {
+        Err(not_supported())
+    }
+
+    async fn list_existing(
+        &self,
+        _ctx: AgentCtx<'_>,
+        _cwd: &Path,
+    ) -> Result<Vec<ExistingSession>, DriverError> {
+        Err(not_supported())
+    }
+}

@@ -42,6 +42,9 @@ pub trait AgentKind: Send + Sync {
     fn signed_in(&self, home: &Path, dir: Option<&Path>) -> bool;
     /// How to fix `status`; `None` for [`Status::Ok`].
     fn hint(&self, status: Status, dir_path: &Path, is_default: bool) -> Option<String>;
+    /// How this kind's sessions are read. An adapter that cannot read them yet returns
+    /// [`session::UNSUPPORTED`].
+    fn sessions(&self) -> &dyn session::SessionDriver;
 }
 
 /// An agent's state, checked each time agents are listed, in this order.

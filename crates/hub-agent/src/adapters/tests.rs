@@ -175,3 +175,24 @@ fn hints() {
     );
     assert_eq!(a.hint(Status::Ok, d, true), None);
 }
+
+#[tokio::test]
+async fn every_kind_has_a_session_driver() {
+    let home = tempfile::tempdir().unwrap();
+    let env = crate::AgentEnv {
+        home: home.path().to_path_buf(),
+        search_path: None,
+    };
+    let ctx = crate::session::AgentCtx {
+        env: &env,
+        dir: None,
+    };
+    for kind in ALL {
+        // Each answers (what it answers is the adapter's own business) without panicking.
+        let _ = kind.sessions().list_existing(ctx, home.path()).await;
+        let _ = kind
+            .sessions()
+            .history(ctx, "8f1c2a4e-0000-4000-8000-000000000001", home.path())
+            .await;
+    }
+}
