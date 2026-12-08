@@ -3,13 +3,18 @@
 //! from the agent's own history (through its adapter's `SessionDriver`) each time a session is
 //! opened.
 
+use std::cmp::Ordering;
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use hub_agent::AgentEnv;
-use hub_agent::session::{DriverError, Item, SessionDriver};
+use hub_agent::registry::{self, Record};
+use hub_agent::session::{
+    AgentCtx, DriverError, ExistingSession, Item, SessionDriver, UNSUPPORTED, valid_session_id,
+};
+use hub_agent::{AgentEnv, AgentError, Status, adapters};
 use rusqlite::Connection;
 use serde::Serialize;
 
@@ -215,5 +220,155 @@ impl Sessions {
         let agent_id = agent_id.to_string();
         self.with_db(move |conn| db::remove_agent(conn, &agent_id))
             .await
+    }
+
+    /// The home folder and PATH agents run with; [`SessionError::Internal`] without a home.
+    fn env(&self) -> Result<&AgentEnv, SessionError> {
+        self.env
+            .as_ref()
+            .ok_or_else(|| SessionError::Internal(hub_platform::NO_HOME_MESSAGE.to_string()))
+    }
+
+    /// The driver that reads `kind`'s sessions; `None` for a kind this version does not have.
+    fn driver(&self, kind: &str) -> Option<&dyn SessionDriver> {
+        match &self.driver_override {
+            Some(driver) => Some(driver.as_ref()),
+            None => adapters::find(kind).map(|k| k.sessions()),
+        }
+    }
+
+    /// The agent's record, when it exists and its status (checked now) is OK.
+    async fn usable_agent(&self, env: &AgentEnv, agent_id: &str) -> Result<Record, SessionError> {
+        let id = agent_id.to_string();
+        let record = self
+            .with_db(move |conn| {
+                registry::record(conn, &id).map_err(|e| match e {
+                    AgentError::NotFound => SessionError::AgentNotFound,
+                    other => db::internal(other),
+                })
+            })
+            .await?;
+        let (env, shown) = (env.clone(), record.clone());
+        let agent = off_db(move || registry::show(vec![shown], &env).remove(0)).await?;
+        if agent.status != Status::Ok {
+            return Err(SessionError::AgentUnavailable(
+                agent.hint.unwrap_or_default(),
+            ));
+        }
+        Ok(record)
+    }
+
+    /// The working folder asked for, normalized; it must be an existing folder.
+    async fn working_folder(&self, env: &AgentEnv, cwd: &str) -> Result<PathBuf, SessionError> {
+        if cwd.is_empty() {
+            return Err(SessionError::CwdNotAbsolute(String::new()));
+        }
+        let (raw, home) = (cwd.to_string(), env.home.clone());
+        off_db(move || {
+            let path = hub_platform::normalize_dir(&raw, &home)
+                .map_err(|_| SessionError::CwdNotAbsolute(raw.clone()))?;
+            if path.is_dir() {
+                Ok(path)
+            } else {
+                Err(SessionError::CwdNotFound(raw))
+            }
+        })
+        .await?
+    }
+
+    /// The agent's sessions in `cwd`, as its driver lists them (in no particular order).
+    async fn list_existing(
+        &self,
+        env: &AgentEnv,
+        agent: &Record,
+        cwd: &Path,
+    ) -> Result<Vec<ExistingSession>, SessionError> {
+        let driver = self.driver(&agent.kind).unwrap_or(&UNSUPPORTED);
+        let ctx = AgentCtx {
+            env,
+            dir: agent.dir.as_deref().map(Path::new),
+        };
+        match tokio::time::timeout(DRIVER_TIMEOUT, driver.list_existing(ctx, cwd)).await {
+            Err(_) => Err(SessionError::ListFailed(TIMEOUT_REASON.to_string())),
+            Ok(Err(e)) => Err(SessionError::ListFailed(driver_reason(&e))),
+            Ok(Ok(sessions)) => Ok(sessions),
+        }
+    }
+
+    /// The sessions an agent has in a working folder, newest change first (unknown times last),
+    /// each marked with whether it is already in the list.
+    pub async fn existing(
+        &self,
+        agent_id: &str,
+        cwd: &str,
+    ) -> Result<Vec<ExistingView>, SessionError> {
+        let env = self.env()?;
+        let agent = self.usable_agent(env, agent_id).await?;
+        let folder = self.working_folder(env, cwd).await?;
+        let mut found = self.list_existing(env, &agent, &folder).await?;
+        let id = agent.id.clone();
+        let added = self.with_db(move |conn| db::added(conn, &id)).await?;
+        // Stable: sessions with the same time keep the driver's order.
+        found.sort_by(|a, b| newest_first(a.updated_at, b.updated_at));
+        Ok(found
+            .into_iter()
+            .map(|s| ExistingView {
+                added: added.contains(&s.agent_session_id),
+                agent_session_id: s.agent_session_id,
+                title: s.title,
+                updated_at: s.updated_at,
+            })
+            .collect())
+    }
+
+    /// Puts one of the agent's existing sessions in `cwd` in the list, with the title and time
+    /// the agent gives it.
+    pub async fn import(
+        &self,
+        agent_id: &str,
+        agent_session_id: &str,
+        cwd: &str,
+    ) -> Result<SessionView, SessionError> {
+        let env = self.env()?;
+        let agent = self.usable_agent(env, agent_id).await?;
+        let folder = self.working_folder(env, cwd).await?;
+        if !valid_session_id(agent_session_id) {
+            return Err(SessionError::BadSessionId);
+        }
+        let found = self
+            .list_existing(env, &agent, &folder)
+            .await?
+            .into_iter()
+            .find(|s| s.agent_session_id == agent_session_id)
+            .ok_or(SessionError::SessionNotInFolder)?;
+        let new = db::NewSession {
+            id: ulid::Ulid::new().to_string(),
+            agent_id: agent.id,
+            agent_session_id: found.agent_session_id,
+            cwd: folder.to_string_lossy().into_owned(),
+            title: found.title,
+            updated_at: found.updated_at.unwrap_or_else(|| self.clock.now()),
+        };
+        let row = self.with_db(move |conn| db::insert(conn, &new)).await?;
+        Ok(row.view())
+    }
+}
+
+/// Runs `f` on a blocking thread, away from the database connection.
+async fn off_db<T, F>(f: F) -> Result<T, SessionError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    tokio::task::spawn_blocking(f).await.map_err(db::internal)
+}
+
+/// Newest first, unknown times last.
+fn newest_first(a: Option<i64>, b: Option<i64>) -> Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) => b.cmp(&a),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
     }
 }

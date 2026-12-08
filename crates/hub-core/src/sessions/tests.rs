@@ -381,3 +381,322 @@ async fn remove_missing_agent_is_not_found() {
     assert_eq!(err.code(), "NOT_FOUND");
     assert_eq!(err.to_string(), "Agent not found.");
 }
+
+impl Fixture {
+    /// Registers another agent with its own folder under home, signed in or not.
+    fn add_agent(&self, folder: &str, name: &str, signed_in: bool) -> Record {
+        let dir = self.home.join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        if signed_in {
+            std::fs::write(dir.join(".credentials.json"), "").unwrap();
+        }
+        let dir = dir.to_string_lossy().into_owned();
+        let new = NewAgent {
+            kind: "claude",
+            dir: Some(&dir),
+            name,
+        };
+        let prepared = registry::prepare(&self.env(), new).unwrap();
+        registry::insert(&mut self.conn(), &prepared).unwrap()
+    }
+
+    /// The hint `registry::show` gives for an agent now.
+    fn hint(&self, agent: &Record) -> String {
+        registry::show(vec![agent.clone()], &self.env())
+            .remove(0)
+            .hint
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn existing_sorts_and_marks_added() {
+    let fx = Fixture::new();
+    let alt = fx.add_agent(".claude-alt", "alt", true);
+    fx.write_script(json!({"existing": [
+        {"agentSessionId": S1, "title": "hundred", "updatedAt": 100},
+        {"agentSessionId": S2, "title": "unknown", "updatedAt": null},
+        {"agentSessionId": S3, "title": "three hundred", "updatedAt": 300},
+    ]}));
+    let sessions = fx.open();
+    // Asked with a trailing separator: normalized before use.
+    let asked = format!("{}/", fx.work_str());
+    sessions.import(&alt.id, S3, &asked).await.unwrap();
+    let found = sessions.existing(&alt.id, &asked).await.unwrap();
+    assert_eq!(
+        found,
+        vec![
+            ExistingView {
+                agent_session_id: S3.into(),
+                title: "three hundred".into(),
+                updated_at: Some(300),
+                added: true,
+            },
+            ExistingView {
+                agent_session_id: S1.into(),
+                title: "hundred".into(),
+                updated_at: Some(100),
+                added: false,
+            },
+            ExistingView {
+                agent_session_id: S2.into(),
+                title: "unknown".into(),
+                updated_at: None,
+                added: false,
+            },
+        ]
+    );
+    let expected = ScriptCall::ListExisting {
+        cwd: fx.work.clone(),
+        dir: Some(fx.home.join(".claude-alt")),
+    };
+    assert_eq!(fx.driver.calls(), vec![expected.clone(), expected]);
+    // The same session for another agent is not "added".
+    let other = sessions.existing(&fx.ok.id, &asked).await.unwrap();
+    assert!(other.iter().all(|s| !s.added));
+    assert_eq!(
+        fx.driver.calls().last(),
+        Some(&ScriptCall::ListExisting {
+            cwd: fx.work.clone(),
+            dir: None,
+        })
+    );
+}
+
+#[tokio::test]
+async fn existing_errors() {
+    let fx = Fixture::new();
+    fx.write_script(json!({"existing": [{"agentSessionId": S1, "title": "t", "updatedAt": 1}]}));
+    let sessions = fx.open();
+    let work = fx.work_str();
+    assert_eq!(
+        sessions.existing("nope", &work).await,
+        Err(SessionError::AgentNotFound)
+    );
+    assert_eq!(
+        sessions.existing(&fx.off.id, &work).await,
+        Err(SessionError::AgentUnavailable(fx.hint(&fx.off)))
+    );
+    assert!(fx.driver.calls().is_empty());
+    assert_eq!(
+        sessions.existing(&fx.ok.id, "relative/x").await,
+        Err(SessionError::CwdNotAbsolute("relative/x".into()))
+    );
+    let err = sessions.existing(&fx.ok.id, "").await.unwrap_err();
+    assert_eq!(err, SessionError::CwdNotAbsolute(String::new()));
+    assert_eq!(err.to_string(), "\"\" isn't an absolute path.");
+    let missing = fx.work.join("missing").to_string_lossy().into_owned();
+    assert_eq!(
+        sessions.existing(&fx.ok.id, &missing).await,
+        Err(SessionError::CwdNotFound(missing.clone()))
+    );
+    let file = fx.work.join("file.txt");
+    std::fs::write(&file, "x").unwrap();
+    let file = file.to_string_lossy().into_owned();
+    assert_eq!(
+        sessions.existing(&fx.ok.id, &file).await,
+        Err(SessionError::CwdNotFound(file.clone()))
+    );
+    assert!(fx.driver.calls().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn existing_driver_failures() {
+    let fx = Fixture::new();
+    let sessions = fx.open();
+    let work = fx.work_str();
+    fx.write_script(json!({"listError": {"kind": "protocol", "message": "x"}}));
+    assert_eq!(
+        sessions.existing(&fx.ok.id, &work).await,
+        Err(SessionError::ListFailed(
+            "Unexpected reply from the CLI: x".into()
+        ))
+    );
+    fx.write_script(json!({"listHang": true}));
+    assert_eq!(
+        sessions.existing(&fx.ok.id, &work).await,
+        Err(SessionError::ListFailed(
+            "No reply within 30 seconds.".into()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn import_adds_a_row() {
+    let fx = Fixture::new();
+    fx.write_script(json!({"existing": [
+        {"agentSessionId": S1, "title": "T", "updatedAt": 123},
+        {"agentSessionId": S2, "title": "other", "updatedAt": 5},
+    ]}));
+    let sessions = fx.open();
+    let view = sessions
+        .import(&fx.ok.id, S1, &format!("{}/", fx.work_str()))
+        .await
+        .unwrap();
+    assert!(ulid::Ulid::from_string(&view.id).is_ok(), "{}", view.id);
+    assert_eq!(
+        view,
+        SessionView {
+            id: view.id.clone(),
+            agent_id: fx.ok.id.clone(),
+            agent_name: "work".into(),
+            kind_name: "Claude Code".into(),
+            agent_session_id: S1.into(),
+            cwd: fx.work_str(),
+            title: "T".into(),
+            updated_at: 123,
+        }
+    );
+    assert_eq!(
+        fx.rows(),
+        vec![(
+            view.id.clone(),
+            fx.ok.id.clone(),
+            S1.into(),
+            "T".into(),
+            123
+        )]
+    );
+    assert_eq!(sessions.list().await.unwrap(), vec![view]);
+}
+
+#[tokio::test]
+async fn import_without_time_uses_now() {
+    let fx = Fixture::new();
+    fx.write_script(json!({"existing": [{"agentSessionId": S1, "title": "T", "updatedAt": null}]}));
+    fx.clock.advance(42);
+    let view = fx
+        .open()
+        .import(&fx.ok.id, S1, &fx.work_str())
+        .await
+        .unwrap();
+    assert_eq!(view.updated_at, START + 42);
+    assert_eq!(fx.rows()[0].4, START + 42);
+}
+
+#[tokio::test]
+async fn import_errors() {
+    let fx = Fixture::new();
+    fx.write_script(json!({"existing": [{"agentSessionId": S1, "title": "T", "updatedAt": 1}]}));
+    let sessions = fx.open();
+    let work = fx.work_str();
+    assert_eq!(
+        sessions.import("nope", S1, &work).await,
+        Err(SessionError::AgentNotFound)
+    );
+    assert_eq!(
+        sessions.import(&fx.off.id, S1, &work).await,
+        Err(SessionError::AgentUnavailable(fx.hint(&fx.off)))
+    );
+    assert_eq!(
+        sessions.import(&fx.ok.id, S1, "relative/x").await,
+        Err(SessionError::CwdNotAbsolute("relative/x".into()))
+    );
+    assert_eq!(
+        sessions.import(&fx.ok.id, S1, "").await,
+        Err(SessionError::CwdNotAbsolute(String::new()))
+    );
+    let missing = fx.work.join("missing").to_string_lossy().into_owned();
+    assert_eq!(
+        sessions.import(&fx.ok.id, S1, &missing).await,
+        Err(SessionError::CwdNotFound(missing.clone()))
+    );
+    assert_eq!(
+        sessions.import(&fx.ok.id, "../x", &work).await,
+        Err(SessionError::BadSessionId)
+    );
+    assert!(fx.driver.calls().is_empty());
+    assert_eq!(
+        sessions.import(&fx.ok.id, S2, &work).await,
+        Err(SessionError::SessionNotInFolder)
+    );
+    fx.write_script(json!({"listError": {"kind": "cli_not_found"}}));
+    assert_eq!(
+        sessions.import(&fx.ok.id, S1, &work).await,
+        Err(SessionError::ListFailed(
+            "The CLI wasn't found on PATH.".into()
+        ))
+    );
+    fx.write_script(json!({"existing": [{"agentSessionId": S1, "title": "T", "updatedAt": 1}]}));
+    sessions.import(&fx.ok.id, S1, &work).await.unwrap();
+    assert_eq!(
+        sessions.import(&fx.ok.id, S1, &work).await,
+        Err(SessionError::AlreadyAdded)
+    );
+    assert_eq!(fx.rows().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_imports_keep_one() {
+    let fx = Fixture::new();
+    fx.write_script(json!({"existing": [{"agentSessionId": S1, "title": "T", "updatedAt": 1}]}));
+    let sessions = fx.open();
+    let work = fx.work_str();
+    let (a, b) = tokio::join!(
+        sessions.import(&fx.ok.id, S1, &work),
+        sessions.import(&fx.ok.id, S1, &work)
+    );
+    let results = [a, b];
+    assert_eq!(
+        results.iter().filter(|r| r.is_ok()).count(),
+        1,
+        "{results:?}"
+    );
+    assert_eq!(
+        results
+            .iter()
+            .filter(|r| **r == Err(SessionError::AlreadyAdded))
+            .count(),
+        1,
+        "{results:?}"
+    );
+    assert_eq!(fx.rows().len(), 1);
+}
+
+/// Lists one session, after removing the agent through another connection: the agent goes
+/// away between the listing and the write.
+struct RemovingDriver {
+    data: PathBuf,
+    agent_id: String,
+}
+
+#[async_trait::async_trait]
+impl SessionDriver for RemovingDriver {
+    async fn history(
+        &self,
+        _ctx: hub_agent::session::AgentCtx<'_>,
+        _agent_session_id: &str,
+        _cwd: &Path,
+    ) -> Result<hub_agent::session::Transcript, DriverError> {
+        Err(DriverError::HistoryMissing)
+    }
+
+    async fn list_existing(
+        &self,
+        _ctx: hub_agent::session::AgentCtx<'_>,
+        _cwd: &Path,
+    ) -> Result<Vec<hub_agent::session::ExistingSession>, DriverError> {
+        let conn = store::open(&self.data).unwrap();
+        registry::remove(&conn, &self.agent_id).unwrap();
+        Ok(vec![hub_agent::session::ExistingSession {
+            agent_session_id: S1.into(),
+            title: "T".into(),
+            updated_at: Some(1),
+        }])
+    }
+}
+
+#[tokio::test]
+async fn import_after_agent_removed_leaves_no_orphan() {
+    let fx = Fixture::new();
+    let driver = Arc::new(RemovingDriver {
+        data: fx.data.clone(),
+        agent_id: fx.ok.id.clone(),
+    });
+    let sessions = fx.open_with(Some(fx.env()), driver);
+    assert_eq!(
+        sessions.import(&fx.ok.id, S1, &fx.work_str()).await,
+        Err(SessionError::AgentNotFound)
+    );
+    assert!(fx.rows().is_empty());
+}

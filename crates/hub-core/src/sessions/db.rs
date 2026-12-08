@@ -1,9 +1,11 @@
 //! The SQL of the session list. Synchronous; run through `Db::call`.
 
+use std::collections::HashSet;
+
 use hub_agent::AgentError;
 use hub_agent::adapters;
 use hub_agent::registry;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
 use super::{SessionError, SessionView};
 
@@ -104,4 +106,65 @@ pub(super) fn remove_agent(conn: &mut Connection, agent_id: &str) -> Result<(), 
         other => internal(other),
     })?;
     tx.commit().map_err(internal)
+}
+
+/// The agent session ids of this agent already in the list.
+pub(super) fn added(conn: &Connection, agent_id: &str) -> Result<HashSet<String>, SessionError> {
+    let mut stmt = conn
+        .prepare("SELECT agent_session_id FROM sessions WHERE agent_id = ?1")
+        .map_err(internal)?;
+    stmt.query_map([agent_id], |r| r.get(0))
+        .map_err(internal)?
+        .collect::<rusqlite::Result<HashSet<String>>>()
+        .map_err(internal)
+}
+
+/// A session to put in the list.
+pub(super) struct NewSession {
+    pub id: String,
+    pub agent_id: String,
+    pub agent_session_id: String,
+    pub cwd: String,
+    pub title: String,
+    pub updated_at: i64,
+}
+
+/// Adds a session, checking in the same transaction that its agent still exists (so an agent
+/// removed meanwhile leaves no orphan) and that it is not in the list yet.
+pub(super) fn insert(conn: &mut Connection, new: &NewSession) -> Result<Row, SessionError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(internal)?;
+    let agent_exists: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM agents WHERE id = ?1)",
+            [&new.agent_id],
+            |r| r.get(0),
+        )
+        .map_err(internal)?;
+    if !agent_exists {
+        return Err(SessionError::AgentNotFound);
+    }
+    let result = tx.execute(
+        "INSERT INTO sessions (id, agent_id, agent_session_id, cwd, title, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            new.id,
+            new.agent_id,
+            new.agent_session_id,
+            new.cwd,
+            new.title,
+            new.updated_at
+        ],
+    );
+    match result {
+        Ok(_) => {}
+        Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == ErrorCode::ConstraintViolation => {
+            return Err(SessionError::AlreadyAdded);
+        }
+        Err(e) => return Err(internal(e)),
+    }
+    let row = find(&tx, &new.id)?.ok_or_else(|| internal("the new session was not stored"))?;
+    tx.commit().map_err(internal)?;
+    Ok(row)
 }
