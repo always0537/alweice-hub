@@ -10,7 +10,7 @@ fn version_prints_name_and_version() {
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        "alweice-hub 0.3.0"
+        concat!("alweice-hub ", env!("CARGO_PKG_VERSION"))
     );
 }
 
