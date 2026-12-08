@@ -52,11 +52,35 @@ fn repo_root() -> PathBuf {
 /// One `cargo run -p xtask` at a time.
 static RENDER: Mutex<()> = Mutex::new(());
 
-/// `cargo xtask render-scripts --version <VERSION> --base <base> --out <out>`.
+/// Variables cargo sets for the package under test (`CARGO_PKG_NAME`, `CARGO_MANIFEST_DIR`,
+/// ...), which must not reach a nested cargo: ring, which xtask uses through hub-client, is
+/// fingerprinted with some of them, so cargo would rebuild xtask, and on Windows that fails while
+/// `cargo xtask ci` is running the executable. Same list as `is_package_variable` in
+/// `xtask/src/ci.rs`, which strips them from the cargo commands xtask runs.
+fn is_package_variable(name: &str) -> bool {
+    const PREFIXES: &[&str] = &["CARGO_PKG_", "CARGO_MANIFEST_", "CARGO_BIN_"];
+    const NAMES: &[&str] = &[
+        "CARGO_CRATE_NAME",
+        "CARGO_PRIMARY_PACKAGE",
+        "CARGO_TARGET_TMPDIR",
+        "CARGO_RUSTC_CURRENT_DIR",
+        "OUT_DIR",
+    ];
+    PREFIXES.iter().any(|p| name.starts_with(p)) || NAMES.contains(&name)
+}
+
+/// `cargo xtask render-scripts --version <VERSION> --base <base> --out <out>`, without the
+/// package variables of this test (see `is_package_variable`).
 fn render(base: &str, out: &Path) {
     let _one = RENDER.lock().unwrap_or_else(|p| p.into_inner());
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-    let status = Command::new(cargo)
+    let mut cmd = Command::new(cargo);
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(is_package_variable) {
+            cmd.env_remove(name);
+        }
+    }
+    let status = cmd
         .args([
             "run",
             "--quiet",

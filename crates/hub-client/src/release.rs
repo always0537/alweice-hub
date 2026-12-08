@@ -14,10 +14,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use ed25519_dalek::{Signature, VerifyingKey};
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
 use tar::{Archive, EntryType};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+
+use crate::version::Version;
 
 /// Where releases are downloaded from: `<base>/v<version>/<file>`. Fixed at build time; only a
 /// test build can point somewhere else.
@@ -26,6 +31,9 @@ pub const PRODUCTION_RELEASE_BASE: &str =
 
 /// The checksum file on every Release.
 pub const SUMS_FILE: &str = "SHA256SUMS";
+
+/// The signature of `SHA256SUMS` (see `signing_message`).
+pub const SIG_FILE: &str = "SHA256SUMS.sig";
 
 /// A test build reads the base from this variable when it is set.
 #[cfg(feature = "test-hooks")]
@@ -122,6 +130,114 @@ pub fn base_url() -> Result<String, ReleaseError> {
 #[cfg(not(feature = "test-hooks"))]
 pub fn base_url() -> Result<String, ReleaseError> {
     Ok(PRODUCTION_RELEASE_BASE.to_string())
+}
+
+/// The Ed25519 public key Releases are signed with. Fixed at build time; only a test build can
+/// use another key (see `update_public_key`).
+pub const PUBLIC_KEY: [u8; 32] = [
+    0xd0, 0xd1, 0x85, 0xe8, 0x9b, 0xe6, 0x9d, 0xbf, 0x24, 0x99, 0x5e, 0xd6, 0x35, 0x7f, 0x2c, 0x15,
+    0x3b, 0x65, 0xc1, 0x9e, 0x80, 0xe1, 0xc3, 0xa3, 0xbb, 0xec, 0x1a, 0xff, 0xa0, 0x4b, 0x53, 0x2b,
+];
+
+/// Why `SHA256SUMS.sig` was not accepted. None of these is worth retrying.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignatureError {
+    /// Not base64, or not 64 bytes once decoded.
+    Malformed,
+    /// The signature does not verify: signed with another key or for other bytes, or there is no
+    /// valid key to check it with.
+    Mismatch,
+    /// The Release has no `SHA256SUMS.sig`.
+    Missing,
+}
+
+impl fmt::Display for SignatureError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SignatureError::Malformed => write!(f, "{SIG_FILE} is not a valid signature"),
+            SignatureError::Mismatch => {
+                write!(f, "The signature in {SIG_FILE} does not match {SUMS_FILE}")
+            }
+            SignatureError::Missing => write!(f, "The release has no {SIG_FILE}"),
+        }
+    }
+}
+
+impl std::error::Error for SignatureError {}
+
+/// What a Release signs: `alweice-hub release v<version>\n`, then `SHA256SUMS` byte for byte.
+/// The version is part of it, so an older Release's `SHA256SUMS` does not pass for a newer
+/// version. Never change this: older builds could no longer verify newer Releases.
+pub fn signing_message(version: &Version, sums: &[u8]) -> Vec<u8> {
+    let mut message = format!("alweice-hub release v{version}\n").into_bytes();
+    message.extend_from_slice(sums);
+    message
+}
+
+/// Checks `sig_file_text` (the content of `SHA256SUMS.sig`: standard base64 of a 64-byte
+/// signature, surrounding whitespace ignored) against `SHA256SUMS` of `version`, with `key`.
+/// `key: None` or a key that is not a valid Ed25519 point never verifies.
+pub fn verify_sums_signature_with(
+    key: Option<[u8; 32]>,
+    version: &Version,
+    sums: &[u8],
+    sig_file_text: &str,
+) -> Result<(), SignatureError> {
+    let bytes = BASE64
+        .decode(sig_file_text.trim())
+        .map_err(|_| SignatureError::Malformed)?;
+    let bytes: [u8; 64] = bytes.try_into().map_err(|_| SignatureError::Malformed)?;
+    let signature = Signature::from_bytes(&bytes);
+    let key = key
+        .and_then(|k| VerifyingKey::from_bytes(&k).ok())
+        .ok_or(SignatureError::Mismatch)?;
+    key.verify_strict(&signing_message(version, sums), &signature)
+        .map_err(|_| SignatureError::Mismatch)
+}
+
+/// `verify_sums_signature_with` with the key this build uses.
+pub fn verify_sums_signature(
+    version: &Version,
+    sums: &[u8],
+    sig_file_text: &str,
+) -> Result<(), SignatureError> {
+    verify_sums_signature_with(update_public_key(), version, sums, sig_file_text)
+}
+
+/// The key this build checks Releases with. A test build uses the key in
+/// `<executable>.test-update-key` (64 hex characters) and has none without that file, so nothing
+/// verifies.
+#[cfg(feature = "test-hooks")]
+pub fn update_public_key() -> Option<[u8; 32]> {
+    let text = test_sidecar_text("test-update-key")?;
+    if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut key = [0u8; 32];
+    for (i, byte) in key.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(key)
+}
+
+/// The key this build checks Releases with: always `PUBLIC_KEY`.
+#[cfg(not(feature = "test-hooks"))]
+pub fn update_public_key() -> Option<[u8; 32]> {
+    Some(PUBLIC_KEY)
+}
+
+/// The trimmed content of `<executable>.<ending>` next to this executable (for example
+/// `alweice-hub.exe.test-update-key`); `None` when it is missing, unreadable, not UTF-8 or only
+/// whitespace. Files, not environment variables: a core started in the background does not get
+/// the test's environment.
+#[cfg(feature = "test-hooks")]
+fn test_sidecar_text(ending: &str) -> Option<String> {
+    let mut name = std::env::current_exe().ok()?.into_os_string();
+    name.push(".");
+    name.push(ending);
+    let text = fs::read_to_string(PathBuf::from(name)).ok()?;
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 /// A production build refuses `http://`, also as the target of a redirect. A test build allows

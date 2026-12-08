@@ -3,25 +3,14 @@
 
 use std::path::Path;
 
+use hub_client::version::Version;
+
 use crate::repo_root;
 
 /// `(major, minor, patch)` of `<x>.<y>.<z>`; `None` for anything else (`v0.3.1`, `0.3`,
-/// `0.3.1-rc1`, `01.2.3`).
+/// `0.3.1-rc1`, `01.2.3`). The rule is hub-client's `Version::parse`.
 pub fn parse(s: &str) -> Option<(u64, u64, u64)> {
-    let parts: Vec<&str> = s.split('.').collect();
-    let [a, b, c] = parts.as_slice() else {
-        return None;
-    };
-    let num = |p: &str| -> Option<u64> {
-        let digits = !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
-        let no_leading_zero = p == "0" || !p.starts_with('0');
-        if digits && no_leading_zero {
-            p.parse().ok()
-        } else {
-            None
-        }
-    };
-    Some((num(a)?, num(b)?, num(c)?))
+    Version::parse(s).map(|v| (v.major, v.minor, v.patch))
 }
 
 /// The version of a `v<x>.<y>.<z>` tag.
