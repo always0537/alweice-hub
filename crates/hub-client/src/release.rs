@@ -1,10 +1,13 @@
 //! Files from a GitHub Release: download, check against the Release's `SHA256SUMS`, and unpack
-//! the web app archive. Nothing here is wired to a command yet; `install` and `web install` call
-//! it.
+//! the web app archive; the version of the latest release (`latest.json` on GitHub Pages); and
+//! the release signature: `SHA256SUMS.sig` signs the version together with `SHA256SUMS`, and
+//! `download_verified` checks it before it downloads any other file.
 //!
-//! Written here so nobody reads it as an oversight: there is no signature check (that comes with
-//! `update`), no `update`, and no way to install a chosen version. A Release replaced as a whole
-//! is not caught by `SHA256SUMS`; only a partial or damaged download is.
+//! A release build reads `latest.json` only from its built-in address, downloads only from its
+//! built-in base, and accepts only its built-in public key; only a test build can point
+//! elsewhere. There is still no `update` command, and no way to install a chosen version.
+//! `install` and `web install` check `SHA256SUMS` only: a Release replaced as a whole is not
+//! caught there, only a partial or damaged download is.
 
 use std::collections::BTreeMap;
 use std::fmt;

@@ -81,10 +81,25 @@ pub fn npm(web: &Path, args: &[&str]) -> bool {
     status_ok(Command::new(npm_program("npm")).args(args).current_dir(web))
 }
 
-fn cargo_test(root: &Path) -> bool {
+/// The release build of `hub-client`, without `test-hooks`: the code behind
+/// `#[cfg(not(feature = "test-hooks"))]` and `tests/production.rs`, which the steps above (with
+/// `test-hooks` on for the whole workspace) never build.
+const RELEASE_CLIPPY: &[&str] = &[
+    "clippy",
+    "-p",
+    "hub-client",
+    "--all-targets",
+    "--",
+    "-D",
+    "warnings",
+];
+const RELEASE_TEST: &[&str] = &["-p", "hub-client", "--test", "production"];
+
+/// `cargo test <args>`, its output shown; fails when cargo fails or no test ran.
+fn cargo_test(root: &Path, args: &[&str]) -> bool {
     let mut child = match cargo_command()
-        .args(["test", "--workspace"])
-        .args(TEST_FEATURES)
+        .arg("test")
+        .args(args)
         .current_dir(root)
         .stdout(Stdio::piped())
         .spawn()
@@ -143,6 +158,7 @@ const STEPS: &[&str] = &[
     "cargo fmt",
     "cargo clippy",
     "cargo test",
+    "cargo test (release build)",
     "check-platform",
     "check-kinds",
     "check-cli-core",
@@ -167,7 +183,11 @@ fn run_step(name: &str, root: &Path, web: &Path) -> bool {
                 .args(["--", "-D", "warnings"])
                 .current_dir(root),
         ),
-        "cargo test" => cargo_test(root),
+        "cargo test" => cargo_test(root, &[&["--workspace"], TEST_FEATURES].concat()),
+        "cargo test (release build)" => {
+            status_ok(cargo_command().args(RELEASE_CLIPPY).current_dir(root))
+                && cargo_test(root, RELEASE_TEST)
+        }
         "check-platform" => platform::run(),
         "check-kinds" => kinds::run_kinds(),
         "check-cli-core" => kinds::run_cli_core(),
