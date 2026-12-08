@@ -144,6 +144,8 @@ pub struct Running {
     data_dir: PathBuf,
     web_dir: PathBuf,
     log: Log,
+    /// The settings read at start.
+    config: config::Config,
     /// Held until the core stops.
     _lock: File,
 }
@@ -159,6 +161,11 @@ impl Running {
 
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}/", self.port())
+    }
+
+    /// Whether the `update-check` setting was on when the core started.
+    pub fn update_check(&self) -> bool {
+        self.config.update_check
     }
 
     pub fn web_found(&self) -> bool {
@@ -285,6 +292,7 @@ pub async fn start(
         data_dir: dir,
         web_dir: opts.web_dir,
         log,
+        config,
         _lock: lock,
     })
 }

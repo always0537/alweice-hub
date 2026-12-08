@@ -3,8 +3,10 @@
 //! A test build reads `<executable>.test-version` (for example `alweice-hub.exe.test-version`
 //! holding `0.0.2`) and uses it everywhere a version counts: `--version`, `GET /api/hub`, what
 //! `install` takes as its own version and writes to `bin/VERSION`. `<executable>.test-fail-serve`
-//! makes `serve` exit with 1 at once. Files, not environment variables: a core started by systemd
-//! or a Run value does not get the test's environment. A release build reads neither.
+//! makes `serve` exit with 1 at once. `<executable>.test-check-delay` holds how many seconds the
+//! core waits before its first update check instead of 30. Files, not environment variables: a
+//! core started by systemd or a Run value does not get the test's environment. A release build
+//! reads none of them.
 
 #[cfg(feature = "test-hooks")]
 use std::path::{Path, PathBuf};
@@ -42,6 +44,18 @@ pub fn fail_serve() -> bool {
     return std::env::current_exe().is_ok_and(|e| sidecar(&e, "test-fail-serve").is_file());
     #[cfg(not(feature = "test-hooks"))]
     false
+}
+
+/// A test build with a valid `<exe>.test-check-delay` next to it: how long the core waits before
+/// its first update check. `None` otherwise (and always in a release build).
+pub fn check_delay() -> Option<std::time::Duration> {
+    #[cfg(feature = "test-hooks")]
+    return std::env::current_exe()
+        .ok()
+        .and_then(|e| std::fs::read_to_string(sidecar(&e, "test-check-delay")).ok())
+        .and_then(|text| crate::update_check::check_delay_text(&text));
+    #[cfg(not(feature = "test-hooks"))]
+    None
 }
 
 /// The version for `GET /api/hub` when it is not the package's.

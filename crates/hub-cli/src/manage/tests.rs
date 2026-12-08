@@ -22,7 +22,22 @@ fn status(login: LoginState, setting: bool, linger: Option<bool>) -> Status {
         login,
         linger,
         web: (false, None),
+        new_version: None,
     }
+}
+
+#[test]
+fn status_text_with_a_new_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = FakePlatform::new(dir.path());
+    let c = ctx(&p, dir.path());
+    let mut s = status(LoginState::Off, false, Some(true));
+    s.new_version = Some("0.4.0".to_string());
+    assert_eq!(
+        status_text(&c, &s),
+        "Version: 0.3.0\nRunning: no\nPort: 7800\nStarts at login: off\nWeb app: not installed\n\
+         New version 0.4.0 is available. Run: alweice-hub update\n"
+    );
 }
 
 #[test]
@@ -145,6 +160,28 @@ fn json_fields() {
     assert_eq!(v["runningVersion"], "0.3.0");
     assert_eq!(v["linger"], false);
     assert_eq!(v["autostart"], false);
+    // `update.json` stays out of the JSON (PRD-03 decision 7).
+    s.new_version = Some("0.4.0".to_string());
+    let mut keys: Vec<String> = status_json(&s)
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    keys.sort();
+    let mut want = [
+        "version",
+        "api",
+        "running",
+        "pid",
+        "runningVersion",
+        "port",
+        "autostart",
+        "linger",
+        "webInstalled",
+    ];
+    want.sort();
+    assert_eq!(keys, want);
 }
 
 fn write_core_json(dir: &Path, pid: u32, started_at: Option<u64>) {

@@ -477,6 +477,48 @@ fn status_shows_the_installed_web_app() {
 }
 
 #[test]
+fn status_says_when_a_new_version_is_out() {
+    const LINE: &str = "New version 0.4.0 is available. Run: alweice-hub update";
+    let d = DataDir::new();
+    let bin = d.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let update = d.path().join("update.json");
+    let status = |d: &DataDir| {
+        let out = d.run(&["status"]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        text(&out.stdout)
+    };
+    let set = |d: &DataDir, value: &str| {
+        let out = d.run(&["config", "set", "update-check", value]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    };
+
+    fs::write(bin.join("VERSION"), "0.3.0\n").unwrap();
+    fs::write(&update, r#"{"latest":"0.4.0"}"#).unwrap();
+    let with = status(&d);
+    let lines: Vec<&str> = with.lines().collect();
+    assert_eq!(lines.last(), Some(&LINE), "{with}");
+    assert!(lines[lines.len() - 2].starts_with("Web app: "), "{with}");
+    // Without the reminder, the rest stays the same.
+    let without = with.replace(&format!("{LINE}\n"), "");
+
+    fs::write(&update, r#"{"latest":"0.3.0"}"#).unwrap();
+    assert_eq!(status(&d), without);
+
+    fs::write(&update, r#"{"latest":"0.4.0"}"#).unwrap();
+    set(&d, "off");
+    assert_eq!(status(&d), without, "off takes effect at once");
+
+    set(&d, "on");
+    fs::write(&update, "not json").unwrap();
+    assert_eq!(status(&d), without);
+
+    fs::write(&update, r#"{"latest":"0.4.0"}"#).unwrap();
+    fs::remove_file(bin.join("VERSION")).unwrap();
+    assert_eq!(status(&d), without);
+}
+
+#[test]
 fn status_text_when_not_running() {
     let d = DataDir::new();
     let out = d.run(&["status"]);
