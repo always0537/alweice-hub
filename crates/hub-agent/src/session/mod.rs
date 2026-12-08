@@ -16,6 +16,9 @@ mod process;
 pub use fold::{Folder, fold};
 pub use process::{ExitInfo, StdioProcess};
 
+#[cfg(any(test, feature = "fake"))]
+pub mod script;
+
 #[cfg(test)]
 mod tests;
 
