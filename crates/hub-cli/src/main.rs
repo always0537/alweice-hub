@@ -14,6 +14,7 @@ mod password;
 mod paths;
 mod serve;
 mod uninstall;
+mod update_check;
 mod version;
 mod web;
 

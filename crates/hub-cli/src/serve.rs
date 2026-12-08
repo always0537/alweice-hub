@@ -10,6 +10,7 @@ use hub_core::server::TestHooks;
 use hub_core::startup::{self, ServeOptions, StartError};
 
 use crate::paths;
+use crate::update_check;
 
 /// The `HUB_TEST_*` switches the core reads (test builds only).
 #[cfg(feature = "test-hooks")]
@@ -124,6 +125,15 @@ pub fn run(port: Option<u16>, web_dir: Option<PathBuf>, data_dir: Option<PathBuf
             println!(
                 "Web app not found at {}; only the API is available.",
                 running.web_dir().display()
+            );
+        }
+        // A test build without `.test-latest-url` has nowhere to ask, so it does not check.
+        if running.update_check() && hub_client::release::latest_url().is_some() {
+            let log_dir = data_dir.clone();
+            update_check::spawn(
+                data_dir.clone(),
+                crate::version::check_delay().unwrap_or(update_check::DEFAULT_FIRST_DELAY),
+                move |msg| hub_core::log::Log::new(&log_dir).error(msg),
             );
         }
         match running.run_until(shutdown).await {

@@ -5,12 +5,13 @@
 //! `install` takes as its own version and writes to `bin/VERSION`. `<executable>.test-fail-serve`
 //! makes `serve` exit with 1 at once; `<executable>.test-bump-db` makes `serve` upgrade `hub.db`,
 //! raise its version by one more and exit with 1 (3 when the database is already newer), so a
-//! test can see a failed update put the database back. The others are for other code:
-//! `.test-latest-url` (the address `latest.json` is read from) and `.test-update-key` (the key
-//! Releases are checked with), both read in `hub_client::release`, and `.test-check-delay` (the
-//! delay before the core's first update check). Files, not environment variables: a core started
-//! by systemd or a Run value does not get the test's environment. A release build reads none of
-//! them.
+//! test can see a failed update put the database back. `<executable>.test-check-delay` holds how
+//! many seconds the core waits before its first update check instead of 30.
+//! `<executable>.test-latest-url` (the address `latest.json` is read from) and
+//! `<executable>.test-update-key` (the key Releases are checked with) are read in
+//! `hub_client::release`. `install` moves all of them with the executable. Files, not
+//! environment variables: a core started by systemd or a Run value does not get the test's
+//! environment. A release build reads none of them.
 
 #[cfg(feature = "test-hooks")]
 use std::path::{Path, PathBuf};
@@ -55,6 +56,18 @@ pub fn fail_serve() -> bool {
 #[cfg(feature = "test-hooks")]
 pub fn bump_db() -> bool {
     std::env::current_exe().is_ok_and(|e| sidecar(&e, "test-bump-db").is_file())
+}
+
+/// A test build with a valid `<exe>.test-check-delay` next to it: how long the core waits before
+/// its first update check. `None` otherwise (and always in a release build).
+pub fn check_delay() -> Option<std::time::Duration> {
+    #[cfg(feature = "test-hooks")]
+    return std::env::current_exe()
+        .ok()
+        .and_then(|e| std::fs::read_to_string(sidecar(&e, "test-check-delay")).ok())
+        .and_then(|text| crate::update_check::check_delay_text(&text));
+    #[cfg(not(feature = "test-hooks"))]
+    None
 }
 
 /// The version for `GET /api/hub` when it is not the package's.

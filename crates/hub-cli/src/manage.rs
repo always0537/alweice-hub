@@ -18,6 +18,7 @@ use serde_json::json;
 use crate::autostart::{self, Ctx, LoginState};
 use crate::config::{self, Config};
 use crate::paths;
+use crate::update_check;
 
 /// Connect within 1 s, answer within 3 s.
 pub const TIMEOUTS: Timeouts = Timeouts {
@@ -362,6 +363,8 @@ pub struct Status {
     pub login: LoginState,
     pub linger: Option<bool>,
     pub web: (bool, Option<String>),
+    /// A newer release named by `update.json`, when the update check is on (text only).
+    pub new_version: Option<String>,
 }
 
 pub fn gather(ctx: &Ctx, config: &Config) -> Status {
@@ -373,6 +376,12 @@ pub fn gather(ctx: &Ctx, config: &Config) -> Status {
         login: autostart::state(ctx),
         linger: autostart::linger(ctx),
         web: paths::installed_web(&ctx.data_dir),
+        new_version: update_check::new_version(
+            config.update_check,
+            update_check::read_latest(&ctx.data_dir),
+            crate::install::installed_version(&ctx.data_dir).as_deref(),
+        )
+        .map(|v| v.to_string()),
     }
 }
 
@@ -410,6 +419,11 @@ pub fn status_text(ctx: &Ctx, s: &Status) -> String {
         (true, Some(version)) => out.push_str(&format!("Web app: installed {version}\n")),
         (true, None) => out.push_str("Web app: installed\n"),
         (false, _) => out.push_str("Web app: not installed\n"),
+    }
+    if let Some(v) = &s.new_version {
+        out.push_str(&format!(
+            "New version {v} is available. Run: alweice-hub update\n"
+        ));
     }
     out
 }
