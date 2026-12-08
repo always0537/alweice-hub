@@ -6,11 +6,14 @@ license.workspace = true
 publish = false
 
 [features]
-# Reads HUB_TEST_RELEASE_BASE and builds `testing` (the fake Release server); never enabled in
-# release builds. hub-cli's own `test-hooks` turns it on.
+# Reads HUB_TEST_RELEASE_BASE and the <executable>.test-update-key file next to the executable,
+# and builds `testing` (the fake Release server); never enabled in release builds. hub-cli's
+# own `test-hooks` turns it on.
 test-hooks = []
 
 [dependencies]
+base64 = "0.22.1"
+ed25519-dalek = { version = "3.0.0", default-features = false }
 flate2 = "1.1.11"
 # The crypto provider for TLS: ring, not ureq's default aws-lc-rs (that one needs cmake and nasm
 # to build).
@@ -26,4 +29,8 @@ tempfile.workspace = true
 
 [[test]]
 name = "release"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "signature"
 required-features = ["test-hooks"]
