@@ -6,7 +6,8 @@
 //!   `git merge-base --is-ancestor`.)
 //! - `is-latest --version <v> --published-json <file>`: prints `true` when `<v>` is larger than
 //!   every published `v<x>.<y>.<z>` Release, else `false`.
-//! - `sha256sums <folder>`: prints the `SHA256SUMS` of the files in the folder.
+//! - `sha256sums <folder>`: prints the `SHA256SUMS` of the files in the folder, leaving out
+//!   `SHA256SUMS` and `SHA256SUMS.sig`.
 //! - `pages-site --scripts <folder> --out <folder>`: the whole GitHub Pages site.
 //! - `smoke <executable> --version <v>`: the build's smoke test.
 
@@ -70,13 +71,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// `<sha256>  <name>` for every file in `dir` except `SHA256SUMS`, sorted by name, LF endings.
+/// `<sha256>  <name>` for every file in `dir` except `SHA256SUMS` and `SHA256SUMS.sig` (the
+/// signature of `SHA256SUMS`), sorted by name, LF endings.
 pub fn sha256sums(dir: &Path) -> Result<String, String> {
     let mut lines = Vec::new();
     for entry in fs::read_dir(dir).map_err(|e| format!("Cannot read {}: {e}", dir.display()))? {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name == SUMS_FILE {
+        if name == SUMS_FILE || name == hub_client::release::SIG_FILE {
             continue;
         }
         let path = entry.path();

@@ -103,10 +103,11 @@ fn latest_ignores_its_own_tag_and_other_tags() {
 }
 
 #[test]
-fn sha256sums_are_sorted_and_leave_out_their_own_file() {
+fn sha256sums_leave_out_the_sums_and_its_signature() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("install.sh"), b"b").unwrap();
     fs::write(dir.path().join("SHA256SUMS"), b"old").unwrap();
+    fs::write(dir.path().join("SHA256SUMS.sig"), b"old signature").unwrap();
     fs::write(dir.path().join("alweice-web.tar.gz"), b"a").unwrap();
     fs::write(dir.path().join("Zeta"), b"a").unwrap();
     let text = sha256sums(dir.path()).unwrap();
