@@ -45,3 +45,58 @@ fn new_version_cases() {
         );
     }
 }
+
+#[test]
+fn the_check_loop_waits_then_every_six_hours() {
+    assert_eq!(DEFAULT_FIRST_DELAY, Duration::from_secs(30));
+    assert_eq!(CHECK_EVERY, Duration::from_secs(6 * 60 * 60));
+    let first = Duration::from_secs(7);
+    let mut waits = Vec::new();
+    let mut checks = 0;
+    check_loop(
+        first,
+        CHECK_EVERY,
+        |d| {
+            waits.push(d);
+            waits.len() < 4
+        },
+        || checks += 1,
+    );
+    assert_eq!(waits, [first, CHECK_EVERY, CHECK_EVERY, CHECK_EVERY]);
+    assert_eq!(checks, 3);
+}
+
+#[test]
+fn check_delay_text_cases() {
+    for (text, want) in [
+        ("1", Some(1)),
+        (" 1\n", Some(1)),
+        ("0", Some(0)),
+        ("", None),
+        ("x", None),
+        ("-1", None),
+        ("1.5", None),
+    ] {
+        assert_eq!(
+            check_delay_text(text),
+            want.map(Duration::from_secs),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn write_then_read() {
+    let dir = tempfile::tempdir().unwrap();
+    write_latest(dir.path(), &v("0.3.5")).unwrap();
+    write_latest(dir.path(), &v("0.4.0")).unwrap();
+    let text = std::fs::read_to_string(dir.path().join(UPDATE_FILE)).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value, serde_json::json!({ "latest": "0.4.0" }));
+    assert_eq!(read_latest(dir.path()), Some(v("0.4.0")));
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, [UPDATE_FILE]);
+}

@@ -13,8 +13,9 @@ path = "src/main.rs"
 # Reads the HUB_TEST_* switches (HUB_TEST_HOME, HUB_TEST_PATH, HUB_TEST_HANG,
 # HUB_TEST_NO_SYSTEMD, HUB_TEST_REPORT_CONSOLE, HUB_TEST_RUN_VALUE, HUB_TEST_SERVICE_NAME,
 # HUB_TEST_PATH_VALUE, and
-# through hub-client HUB_TEST_RELEASE_BASE) and the <executable>.test-version and
-# <executable>.test-fail-serve files next to the executable (and through hub-client
+# through hub-client HUB_TEST_RELEASE_BASE) and the <executable>.test-version,
+# <executable>.test-fail-serve and <executable>.test-check-delay files next to the
+# executable (and through hub-client
 # <executable>.test-update-key and <executable>.test-latest-url), and names the login start
 # items AlweiceHubTest / alweice-hub-test; never enabled in release builds.
 test-hooks = ["hub-core/test-hooks", "hub-client/test-hooks"]
