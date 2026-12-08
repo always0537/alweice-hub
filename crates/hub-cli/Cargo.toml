@@ -14,9 +14,10 @@ path = "src/main.rs"
 # HUB_TEST_NO_SYSTEMD, HUB_TEST_REPORT_CONSOLE, HUB_TEST_RUN_VALUE, HUB_TEST_SERVICE_NAME,
 # HUB_TEST_PATH_VALUE, and
 # through hub-client HUB_TEST_RELEASE_BASE) and the <executable>.test-version,
-# .test-fail-serve and .test-bump-db files next to the executable (and lists .test-latest-url,
-# .test-update-key and .test-check-delay among the files that move with it), and names the login
-# start items AlweiceHubTest / alweice-hub-test; never enabled in release builds.
+# .test-fail-serve and .test-bump-db files next to the executable (and through hub-client
+# <executable>.test-update-key and <executable>.test-latest-url; all of them and
+# .test-check-delay move with the executable), and names the login start items
+# AlweiceHubTest / alweice-hub-test; never enabled in release builds.
 test-hooks = ["hub-core/test-hooks", "hub-client/test-hooks"]
 
 [dependencies]
