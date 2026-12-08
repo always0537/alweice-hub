@@ -120,6 +120,11 @@ impl Release {
     }
 }
 
+/// stdout and stderr together.
+fn all_output(out: &Output) -> String {
+    format!("{}{}", text(&out.stdout), text(&out.stderr))
+}
+
 /// `update`'s output, for the assertion messages.
 fn shown(out: &Output) -> String {
     format!(
@@ -237,4 +242,55 @@ fn update_replaces_a_running_core_and_the_web_app() {
         .process_started_at(old_pid)
         .is_some_and(|t| t.abs_diff(old_started) <= 1000);
     assert!(!old_alive, "the old core still runs\n{why}");
+}
+
+/// A new version that upgrades the database and then does not start: the old version and its
+/// database are put back, and the old core runs again.
+#[test]
+#[ignore]
+fn a_new_version_that_bumps_the_database_is_rolled_back() {
+    if !real_os() {
+        return;
+    }
+    let r = Release::new();
+    let e = &r.env;
+    r.install_old(false);
+    r.run_ok(&["stop"]);
+    let before = r.db_bytes();
+    // The byte comparison holds only if starting and stopping the same version leaves hub.db
+    // as it was.
+    r.run_ok(&["start"]);
+    assert_eq!(e.status()["running"], true);
+    r.run_ok(&["stop"]);
+    assert!(r.db_bytes() == before, "a start and stop changed hub.db");
+    // `.test-bump-db` acts only in a new core that starts, so the old one must run.
+    r.run_ok(&["start"]);
+    assert_eq!(e.status()["runningVersion"], "0.0.1");
+    r.publish_new("0.0.2", &r.key, &["test-bump-db"]);
+
+    let out = r.update();
+    let why = shown(&out);
+    let all = all_output(&out);
+    assert_eq!(out.status.code(), Some(1), "{why}");
+    assert!(all.contains("Update failed at start: "), "{why}");
+    assert!(all.contains("Kept 0.0.1."), "{why}");
+    assert!(!all.contains("Could not go back"), "{why}");
+    // The old core starts only after hub.db was put back.
+    let status = e.status();
+    assert_eq!(status["running"], true, "{status}\n{why}");
+    assert_eq!(status["runningVersion"], "0.0.1", "{status}\n{why}");
+    assert_eq!(e.installed_version(), "0.0.1", "{why}");
+    assert!(!sidecar(&e.exe(), "test-bump-db").exists(), "{why}");
+    assert_eq!(
+        install_env::db_backups(&e.data()),
+        Vec::<String>::new(),
+        "{why}"
+    );
+    assert!(!r.update_dir().exists(), "{why}");
+    assert_eq!(e.olds(), Vec::<String>::new(), "{why}");
+    r.run_ok(&["stop"]);
+    assert!(
+        r.db_bytes() == before,
+        "hub.db is not the one before\n{why}"
+    );
 }
