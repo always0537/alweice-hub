@@ -31,3 +31,23 @@ fn rollback_outcome_messages() {
         }
     }
 }
+
+#[test]
+fn a_version_that_does_not_match_fails_verify() {
+    let exe = Path::new("bin").join("alweice-hub");
+    assert!(check_reported(&exe, Some("0.0.2"), "0.0.2").is_ok());
+
+    let wrong = check_reported(&exe, Some("0.0.9"), "0.0.2").unwrap_err();
+    assert_eq!(wrong.step, "verify");
+    assert_eq!(
+        wrong.reason,
+        format!("{} --version reports 0.0.9, not 0.0.2", exe.display())
+    );
+
+    let silent = check_reported(&exe, None, "0.0.2").unwrap_err();
+    assert_eq!(silent.step, "verify");
+    assert_eq!(
+        silent.reason,
+        format!("{} --version did not answer", exe.display())
+    );
+}
