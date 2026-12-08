@@ -1,0 +1,1085 @@
+//! The Claude adapter's session reading, on temporary account and working folders.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+
+use super::paths::{
+    canonicalize_path, find_project_dir, read_session_file, sanitize_path, simple_hash,
+};
+use super::title::{LITE_READ_BUF_SIZE, head_and_tail, title_of};
+use super::tool_title::tool_title;
+use super::transcript::transcript_items;
+use crate::AgentEnv;
+use crate::session::{AgentCtx, DriverError, ExistingSession, Item, SessionDriver};
+
+const ID: &str = "0b5c1e1a-2f3d-4c5b-9a8e-7f6d5c4b3a21";
+
+fn write(path: &Path, content: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+/// A new temporary folder, spelled as the driver will see it after realpath (CI's temporary
+/// folder is an 8.3 short name, which realpath expands).
+fn real_tempdir() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let real = PathBuf::from(canonicalize_path(dir.path()));
+    (dir, real)
+}
+
+/// `projects/<encoded cwd>` of `account`, encoded from the realpath of `cwd`.
+fn project_dir(account: &Path, cwd: &Path) -> PathBuf {
+    account
+        .join("projects")
+        .join(sanitize_path(&canonicalize_path(cwd)))
+}
+
+#[test]
+fn encodes_like_claude() {
+    assert_eq!(
+        sanitize_path(r"D:\wc-cheng\Desktop\alweice\alweice-hub"),
+        "D--wc-cheng-Desktop-alweice-alweice-hub"
+    );
+    assert_eq!(sanitize_path(r"C:\Users\alway"), "C--Users-alway");
+    assert_eq!(sanitize_path("/home/u/my repo"), "-home-u-my-repo");
+}
+
+#[test]
+fn encodes_non_ascii_per_character() {
+    // uv run --no-project --with claude-agent-sdk==0.2.190 python -I -c "from claude_agent_sdk._internal import sessions as s; print(s._sanitize_path('/home/u/專案/café 🚀'))"
+    assert_eq!(sanitize_path("/home/u/專案/café 🚀"), "-home-u----caf---");
+}
+
+#[test]
+fn long_paths_are_cut_and_hashed() {
+    // uv run --no-project --with claude-agent-sdk==0.2.190 python -I -c "from claude_agent_sdk._internal import sessions as s; print(s._sanitize_path('/home/u/' + 'a' * 100 + '/' + 'b' * 100 + '/繁體'))"
+    let long = format!("/home/u/{}/{}/繁體", "a".repeat(100), "b".repeat(100));
+    let expected = format!(
+        "-home-u-{}-{}-rg7z8y",
+        "a".repeat(100),
+        "b".repeat(200 - 8 - 100 - 1)
+    );
+    assert_eq!(sanitize_path(&long), expected);
+
+    // uv run --no-project --with claude-agent-sdk==0.2.190 python -I -c "from claude_agent_sdk._internal import sessions as s; print(s._sanitize_path('/srv/' + 'z' * 300))"
+    let long = format!("/srv/{}", "z".repeat(300));
+    assert_eq!(
+        sanitize_path(&long),
+        format!("-srv-{}-o5kvrb", "z".repeat(195))
+    );
+
+    // Exactly 200 is not cut.
+    let edge = "q".repeat(200);
+    assert_eq!(sanitize_path(&edge), edge);
+
+    // uv run --no-project --with claude-agent-sdk==0.2.190 python -I -c "from claude_agent_sdk._internal import sessions as s; print([s._simple_hash(x) for x in ['', 'a', 'hello world', '繁體🚀', 'zzzzzzzzzzzzzzzz']])"
+    // (the last one is negative as a 32-bit int, so it checks `abs`)
+    let hashes: Vec<String> = ["", "a", "hello world", "繁體🚀", "zzzzzzzzzzzzzzzz"]
+        .iter()
+        .map(|s| simple_hash(s))
+        .collect();
+    assert_eq!(hashes, ["0", "2p", "to5x38", "jatrh", "8fc8ow"]);
+}
+
+#[test]
+fn finds_the_project_folder() {
+    let (_a, account) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let cwd = canonicalize_path(&work);
+
+    // A missing folder keeps its missing part as written, after the realpath of the part that
+    // exists (Python's non-strict `os.path.realpath`).
+    let missing = work.join("missing").join("sub");
+    assert_eq!(canonicalize_path(&missing), missing.to_string_lossy());
+
+    // Short path, no folder.
+    assert_eq!(find_project_dir(&account, &cwd), None);
+
+    // Short path, exact folder.
+    let exact = account.join("projects").join(sanitize_path(&cwd));
+    fs::create_dir_all(&exact).unwrap();
+    assert_eq!(find_project_dir(&account, &cwd), Some(exact.clone()));
+
+    // A short path whose folder is missing does not use the prefix search.
+    let other = format!("{cwd}x");
+    fs::create_dir_all(
+        account
+            .join("projects")
+            .join(format!("{}-zz", sanitize_path(&other))),
+    )
+    .unwrap();
+    assert_eq!(find_project_dir(&account, &other), None);
+
+    // Long path: the exact name (with this hash) is missing, a folder with the same first 200
+    // characters and another hash is found.
+    let long = format!("/srv/{}", "y".repeat(300));
+    let sanitized = sanitize_path(&long);
+    assert_eq!(find_project_dir(&account, &long), None);
+    let written = account
+        .join("projects")
+        .join(format!("{}-otherhash", &sanitized[..200]));
+    fs::create_dir_all(&written).unwrap();
+    assert_eq!(find_project_dir(&account, &long), Some(written));
+
+    // Long path whose exact name exists: that one.
+    let exact_long = account.join("projects").join(&sanitized);
+    fs::create_dir_all(&exact_long).unwrap();
+    assert_eq!(find_project_dir(&account, &long), Some(exact_long));
+}
+
+#[test]
+fn reads_the_session_file_with_fallback() {
+    let (_a, account) = real_tempdir();
+    let (_w, work) = real_tempdir();
+
+    // Nothing at all, not even `projects/`.
+    assert_eq!(read_session_file(&account, &work, ID), None);
+
+    // In the project folder of the working folder.
+    let exact = project_dir(&account, &work).join(format!("{ID}.jsonl"));
+    write(&exact, "{\"a\":1}\n");
+    let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_765_180_800);
+    fs::File::options()
+        .write(true)
+        .open(&exact)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let found = read_session_file(&account, &work, ID).unwrap();
+    assert_eq!(found.path, exact);
+    assert_eq!(found.content, "{\"a\":1}\n");
+    assert_eq!(found.modified, Some(1_765_180_800));
+
+    // Not there, but in another project folder.
+    fs::remove_file(&exact).unwrap();
+    let elsewhere = account
+        .join("projects")
+        .join("-somewhere-else")
+        .join(format!("{ID}.jsonl"));
+    write(&elsewhere, "{\"b\":2}\n");
+    let found = read_session_file(&account, &work, ID).unwrap();
+    assert_eq!(found.path, elsewhere);
+    assert_eq!(found.content, "{\"b\":2}\n");
+
+    // An empty file counts as missing, like the SDK.
+    fs::write(&elsewhere, "").unwrap();
+    assert_eq!(read_session_file(&account, &work, ID), None);
+
+    // Not a UUID: nothing is looked up, even when such a file exists.
+    write(&account.join("projects").join("x.jsonl"), "{}\n");
+    write(&account.join("x.jsonl"), "{}\n");
+    for bad in ["../x", "x", "", "../../x", &format!("{ID}/../x")] {
+        assert_eq!(read_session_file(&account, &work, bad), None, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn a_differently_cased_path_finds_the_folder() {
+    if !cfg!(windows) {
+        // Linux paths are case-sensitive: a differently cased path is another folder.
+        return;
+    }
+    let (_a, account) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    // A working folder whose encoded name is longer than 200 characters (so it is cut and
+    // hashed), while the path itself stays under 240.
+    let base_len = work.to_string_lossy().chars().count();
+    assert!(base_len < 200, "temporary folder too long: {base_len}");
+    let long = work.join("Deep".repeat((225 - base_len) / 4));
+    fs::create_dir_all(&long).unwrap();
+    let on_disk = canonicalize_path(&long);
+    assert!(sanitize_path(&on_disk).len() > 200);
+    assert!(on_disk.chars().count() <= 240);
+
+    let file = account
+        .join("projects")
+        .join(sanitize_path(&on_disk))
+        .join(format!("{ID}.jsonl"));
+    write(&file, "{}\n");
+
+    let upper = PathBuf::from(on_disk.to_uppercase());
+    assert_ne!(upper.to_string_lossy(), on_disk);
+    let found = read_session_file(&account, &upper, ID).unwrap();
+    assert_eq!(found.path, file);
+
+    // `list_existing` finds the folder too (the file's cwd is the on-disk spelling).
+    let home = account.parent().unwrap();
+    write(
+        &file,
+        &line(
+            json!({"type": "user", "uuid": "00000000-0000-4000-8000-000000000001",
+            "parentUuid": null, "cwd": on_disk, "message": {"role": "user", "content": "long"}}),
+        ),
+    );
+    let env = env(home);
+    let ctx = AgentCtx {
+        env: &env,
+        dir: Some(&account),
+    };
+    let listed = driver().list_existing(ctx, &upper).await.unwrap();
+    let ids: Vec<&str> = listed.iter().map(|s| s.agent_session_id.as_str()).collect();
+    assert_eq!(ids, [ID]);
+}
+
+#[test]
+fn tool_titles_follow_the_table() {
+    let cases = [
+        (
+            "Bash",
+            json!({"command": "cargo test", "description": "x"}),
+            "Run cargo test",
+        ),
+        (
+            "PowerShell",
+            json!({"command": "Get-ChildItem"}),
+            "Run Get-ChildItem",
+        ),
+        (
+            "Read",
+            json!({"file_path": "src/main.rs", "limit": 5}),
+            "Read src/main.rs",
+        ),
+        (
+            "Write",
+            json!({"file_path": "a.txt", "content": "zzz"}),
+            "Write a.txt",
+        ),
+        (
+            "Edit",
+            json!({"file_path": "b.rs", "new_string": "n", "old_string": "o"}),
+            "Edit b.rs",
+        ),
+        (
+            "NotebookEdit",
+            json!({"notebook_path": "n.ipynb", "cell_id": "c1"}),
+            "NotebookEdit n.ipynb",
+        ),
+        (
+            "Grep",
+            json!({"pattern": "fn main", "path": "src"}),
+            "Search fn main",
+        ),
+        ("Glob", json!({"pattern": "**/*.rs"}), "Search **/*.rs"),
+        (
+            "WebFetch",
+            json!({"url": "https://example.com/", "prompt": "p"}),
+            "Fetch https://example.com/",
+        ),
+        (
+            "WebSearch",
+            json!({"query": "rust serde"}),
+            "Search web rust serde",
+        ),
+        (
+            "Task",
+            json!({"description": "Find the bug", "prompt": "long"}),
+            "Find the bug",
+        ),
+        (
+            "Agent",
+            json!({"description": "Review", "subagent_type": "x"}),
+            "Review",
+        ),
+        // Any other tool: the string value whose key comes first alphabetically. The keys are
+        // written out of order on purpose (`zeta` before `alpha`), and numbers are not strings.
+        (
+            "TodoWrite",
+            json!({"zeta": "last", "alpha": "first", "aaa": 3}),
+            "TodoWrite first",
+        ),
+        (
+            "mcp__x__y",
+            json!({"b": "two", "a": ["no"]}),
+            "mcp__x__y two",
+        ),
+        // No string value at all.
+        ("ExitPlanMode", json!({"n": 1, "list": []}), "ExitPlanMode"),
+        ("Odd", json!(null), "Odd"),
+        // The known field is missing: the rule for any other tool.
+        ("Read", json!({"offset": 1, "pages": "1-3"}), "Read 1-3"),
+        ("Task", json!({"prompt": "do it"}), "Task do it"),
+        ("Bash", json!({}), "Bash"),
+    ];
+    for (name, input, expected) in cases {
+        assert_eq!(tool_title(name, &input), expected, "{name} {input}");
+    }
+}
+
+#[test]
+fn tool_title_values_are_first_line_80_chars() {
+    // First line only, without a trailing `\r`.
+    assert_eq!(
+        tool_title("Bash", &json!({"command": "ls -la\r\necho hi"})),
+        "Run ls -la"
+    );
+    // At most 80 characters (not bytes), no ellipsis.
+    let long = "字".repeat(100);
+    assert_eq!(
+        tool_title("Grep", &json!({ "pattern": long })),
+        format!("Search {}", "字".repeat(80))
+    );
+    assert_eq!(
+        tool_title("Other", &json!({ "a": "x".repeat(81) })),
+        format!("Other {}", "x".repeat(80))
+    );
+    // Empty once cut: as if the field were not there.
+    assert_eq!(
+        tool_title(
+            "Bash",
+            &json!({"command": "\nls", "description": "List files"})
+        ),
+        "Bash List files"
+    );
+    assert_eq!(tool_title("Bash", &json!({"command": "\r\nls"})), "Bash");
+    assert_eq!(tool_title("Task", &json!({"description": ""})), "Task");
+    assert_eq!(
+        tool_title("Other", &json!({"a": "", "b": "\nx", "c": "kept\nnot"})),
+        "Other kept"
+    );
+}
+
+fn fixture(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/claude")
+        .join(name);
+    fs::read_to_string(path).unwrap()
+}
+
+fn user(text: &str) -> Item {
+    Item::User {
+        text: text.to_string(),
+    }
+}
+
+fn assistant(text: &str, message_id: &str) -> Item {
+    Item::Assistant {
+        text: text.to_string(),
+        message_id: Some(message_id.to_string()),
+    }
+}
+
+fn tool(title: &str, ok: Option<bool>, id: &str) -> Item {
+    Item::Tool {
+        title: title.to_string(),
+        ok,
+        tool_call_id: Some(id.to_string()),
+    }
+}
+
+#[test]
+fn history_maps_records_to_items() {
+    // Cut from a real session (claude 2.1.328) and de-identified: a slash command with its
+    // caveat (`isMeta`) and its output (a `system` row), attachments, thinking, one
+    // `message.id` split over several rows, rows holding only `tool_result`, skill text sent
+    // as `isMeta` rows, a failed tool (`is_error: true`), `[Request interrupted by user for
+    // tool use]`, `last-prompt` and `ai-title` rows.
+    assert_eq!(
+        transcript_items(&fixture("mapping.jsonl")),
+        [
+            user("User says 1"),
+            tool("Skill args value", Some(true), "toolu_fx01"),
+            tool("Run echo fixture", Some(true), "toolu_fx02"),
+            tool("Run echo fixture", Some(true), "toolu_fx03"),
+            assistant("Assistant says 1", "msg_fx04"),
+            tool("Skill args value", Some(true), "toolu_fx04"),
+            tool("Run echo fixture", Some(false), "toolu_fx05"),
+            user("User says 4"),
+            tool("Run echo fixture", Some(true), "toolu_fx06"),
+            tool("Run echo fixture", Some(true), "toolu_fx07"),
+            tool("Run echo fixture", Some(true), "toolu_fx08"),
+            assistant("Assistant says 2", "msg_fx09"),
+        ]
+    );
+
+    // Real (claude 2.1.325), de-identified: a prompt with an image (the text is kept), then
+    // an `isMeta` row.
+    assert_eq!(
+        transcript_items(&fixture("image.jsonl")),
+        [
+            user("User says 1"),
+            tool("Run echo fixture", Some(true), "toolu_fx01"),
+            tool("Run echo fixture", Some(true), "toolu_fx02"),
+            assistant("Assistant says 1", "msg_fx03"),
+        ]
+    );
+
+    // Real, de-identified: a slash command whose output is a user row
+    // (`<local-command-stdout>`); nothing of it is the user's words.
+    assert_eq!(transcript_items(&fixture("local_command.jsonl")), []);
+
+    // Real, de-identified: the session ended before the tool answered.
+    assert_eq!(
+        transcript_items(&fixture("unanswered.jsonl")),
+        [
+            user("User says 1"),
+            tool("Run echo fixture", None, "toolu_fx01"),
+        ]
+    );
+
+    // Handwritten (no real sample): `redacted_thinking`, sub-agent rows (`isSidechain`) on the
+    // chain and as a later chain of their own, a `teamName` row, the text of one `message.id`
+    // over two rows, and a line that is not JSON.
+    assert_eq!(
+        transcript_items(&fixture("handwritten.jsonl")),
+        [
+            user("Hello"),
+            assistant("Hi", "msg_hw1"),
+            user("Bye"),
+            assistant("Done for now", "msg_hw3"),
+        ]
+    );
+
+    // A compaction summary (`isCompactSummary`) is not shown (more in
+    // `history_keeps_everything_before_a_compaction`).
+    let compact = fixture("compact.jsonl");
+    assert!(compact.contains("\"isCompactSummary\":true"));
+    assert!(!format!("{:?}", transcript_items(&compact)).contains("compact summary"));
+}
+
+#[test]
+fn history_keeps_everything_before_a_compaction() {
+    // Cut from a real session (the first prompt and answers before a compaction, the
+    // `compact_boundary`, the summary, the next prompt and answer) and de-identified.
+    let items = transcript_items(&fixture("compact.jsonl"));
+    assert_eq!(
+        items,
+        [
+            user("User says 1"),
+            assistant("Assistant says 1", "msg_fx01"),
+            assistant("Assistant says 2", "msg_fx02"),
+            user("User says 2"),
+            assistant("Assistant says 3", "msg_fx03"),
+        ]
+    );
+    let text = format!("{items:?}");
+    assert!(!text.contains("compact summary"), "{text}");
+}
+
+#[test]
+fn history_follows_the_chain_sdk_picks() {
+    // Real (claude 2.1.328), de-identified: the user rewound and replaced their first prompt
+    // ("User says 1") with another ("User says 2"); both hang from the same parent.
+    let items = transcript_items(&fixture("branch.jsonl"));
+    assert_eq!(
+        items,
+        [
+            user("User says 2"),
+            assistant("Assistant says 1", "msg_fx01"),
+            tool("Run echo fixture", Some(true), "toolu_fx01"),
+            tool("Run echo fixture", Some(true), "toolu_fx02"),
+            assistant("Assistant says 2", "msg_fx03"),
+        ]
+    );
+    assert!(!items.contains(&user("User says 1")));
+}
+
+#[test]
+fn history_recovers_parallel_tool_results() {
+    // Real (claude 2.1.32x), de-identified: two parallel `Read` calls of one response
+    // (`msg_fx01`); the next turn continues from the first call's result, so the second call
+    // and its result are off the `parentUuid` walk and only the SDK's recovery puts them back.
+    assert_eq!(
+        transcript_items(&fixture("parallel.jsonl")),
+        [
+            user("User says 1"),
+            tool("Read src/fixture.rs", Some(true), "toolu_fx01"),
+            tool("Read src/fixture.rs", Some(true), "toolu_fx02"),
+            tool("Run echo fixture", Some(true), "toolu_fx03"),
+            assistant("Assistant says 1", "msg_fx03"),
+        ]
+    );
+}
+
+#[test]
+fn user_text_blocks_are_skipped_one_by_one() {
+    let row = |uuid: &str, parent: Option<&str>, content: serde_json::Value| {
+        json!({"type": "user", "uuid": uuid, "parentUuid": parent, "message": {"role": "user", "content": content}})
+            .to_string()
+    };
+    let content = [
+        row(
+            "00000000-0000-4000-8000-000000000001",
+            None,
+            json!([
+                {"type": "text", "text": "first"},
+                {"type": "text", "text": "<local-command-stdout>x</local-command-stdout>"},
+                {"type": "text", "text": "second"},
+            ]),
+        ),
+        row(
+            "00000000-0000-4000-8000-000000000002",
+            Some("00000000-0000-4000-8000-000000000001"),
+            json!([
+                {"type": "text", "text": "<command-name>/clear</command-name>"},
+                {"type": "text", "text": "\n[Request interrupted by user]"},
+            ]),
+        ),
+        row(
+            "00000000-0000-4000-8000-000000000003",
+            Some("00000000-0000-4000-8000-000000000002"),
+            json!([
+                {"type": "text", "text": "  <ide_opened_file>\na.rs\n</ide_opened_file>\n"},
+                {"type": "text", "text": "<ide_selection>x</ide_selection> and more"},
+                {"type": "text", "text": "<session-start-hook>"},
+                {"type": "text", "text": "  "},
+            ]),
+        ),
+    ]
+    .join("\n");
+    assert_eq!(
+        transcript_items(&content),
+        [
+            user("first\nsecond"),
+            // The `ide_*` alternatives are anchored at the end too: text after the closing
+            // tag makes it the user's words.
+            user("<ide_selection>x</ide_selection> and more"),
+        ]
+    );
+}
+
+/// One JSONL line.
+fn line(value: serde_json::Value) -> String {
+    format!("{value}\n")
+}
+
+#[test]
+fn title_follows_the_order() {
+    let custom = |t: &str| line(json!({"type": "custom-title", "customTitle": t}));
+    let ai = |t: &str| line(json!({"type": "ai-title", "aiTitle": t}));
+    let prompt = |t: &str| line(json!({"type": "user", "message": {"content": t}}));
+    let last_prompt = |t: &str| line(json!({"type": "last-prompt", "lastPrompt": t}));
+    let summary = |t: &str| line(json!({"type": "summary", "summary": t}));
+
+    // customTitle: the last one in the tail, before anything in the head.
+    let head = format!("{}{}{}", prompt("hi"), custom("head 1"), custom("head 2"));
+    let tail = format!("{}{}{}", custom("tail 1"), custom("tail 2"), ai("ai"));
+    assert_eq!(title_of(&head, &tail).as_deref(), Some("tail 2"));
+    // Not in the tail: the last one in the head.
+    assert_eq!(title_of(&head, &ai("ai")).as_deref(), Some("head 2"));
+    // An empty value counts as none (the tail's last is empty: the head's is used).
+    assert_eq!(title_of(&head, &custom("")).as_deref(), Some("head 2"));
+    // aiTitle next, the same way.
+    let head = format!("{}{}", prompt("hi"), ai("head ai"));
+    assert_eq!(title_of(&head, &ai("tail ai")).as_deref(), Some("tail ai"));
+    assert_eq!(
+        title_of(&head, &last_prompt("lp")).as_deref(),
+        Some("head ai")
+    );
+    // Then the first prompt, from the head only, before lastPrompt and summary.
+    let tail = format!("{}{}", last_prompt("lp"), summary("sum"));
+    assert_eq!(
+        title_of(&prompt("first words"), &tail).as_deref(),
+        Some("first words")
+    );
+    assert_eq!(title_of("", &prompt("only in the tail")), None);
+    // Then the last lastPrompt in the tail, then the last summary.
+    let tail = format!(
+        "{}{}{}",
+        last_prompt("lp 1"),
+        last_prompt("lp 2"),
+        summary("sum")
+    );
+    assert_eq!(title_of("", &tail).as_deref(), Some("lp 2"));
+    assert_eq!(
+        title_of(&last_prompt("lp in head"), &summary("sum")).as_deref(),
+        Some("sum")
+    );
+    assert_eq!(
+        title_of("", &format!("{}{}", summary("a"), summary("b"))).as_deref(),
+        Some("b")
+    );
+    // Nothing at all.
+    assert_eq!(title_of("", ""), None);
+    assert_eq!(title_of(&summary(""), &summary("")), None);
+
+    // Escapes are undone; both spellings of a key are searched, the second one last, as the
+    // SDK does:
+    // uv run --no-project --with claude-agent-sdk==0.2.190 python -I -c "from claude_agent_sdk._internal import sessions as s; print(s._extract_last_json_string_field('{\"customTitle\":\"a\"} {\"customTitle\": \"b\"} {\"customTitle\":\"c\\\\\"d\"}', 'customTitle'))"
+    // prints b.
+    let spaced = r#"{"customTitle":"a"} {"customTitle": "b"} {"customTitle":"c\"d"}"#;
+    assert_eq!(title_of(spaced, "").as_deref(), Some("b"));
+    assert_eq!(
+        title_of(r#"{"customTitle":"say \"hi\"\u00e9"}"#, "").as_deref(),
+        Some("say \"hi\"é")
+    );
+
+    // The first prompt as the SDK picks it: commands, `isMeta` rows, tool results and records
+    // written in the user's place are skipped, newlines become spaces, the ends are stripped.
+    // (Expected values from `_extract_first_prompt_from_head` of the same lines.)
+    let head = [
+        prompt("<command-name>/init</command-name>"),
+        line(json!({"type": "user", "isMeta": true, "message": {"content": "meta"}})),
+        line(json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": "x"}]}})),
+        line(json!({"type": "user", "message": {"content": [
+            {"type": "text", "text": "<ide_opened_file>a</ide_opened_file>"},
+            {"type": "text", "text": "  Fix the\nbug  "},
+        ]}})),
+    ]
+    .concat();
+    assert_eq!(title_of(&head, "").as_deref(), Some("Fix the bug"));
+    // Only a command: its name.
+    assert_eq!(
+        title_of(&prompt("<command-name>/init</command-name>"), "").as_deref(),
+        Some("/init")
+    );
+    // Longer than 200 characters: cut, trailing space stripped, `…` added.
+    let long = "word ".repeat(60);
+    let expected = format!("{}\u{2026}", "word ".repeat(40).trim_end());
+    assert_eq!(
+        title_of(&prompt(&long), "").as_deref(),
+        Some(expected.as_str())
+    );
+
+    // Only the first and last 64 KiB are searched: a customTitle in the middle of a file
+    // longer than 128 KiB is not found.
+    let filler = line(json!({"type": "progress", "data": "x".repeat(1000)}));
+    let mut content = prompt("the first prompt");
+    while content.len() < LITE_READ_BUF_SIZE + 1000 {
+        content.push_str(&filler);
+    }
+    content.push_str(&custom("hidden in the middle"));
+    while content.len() < 3 * LITE_READ_BUF_SIZE {
+        content.push_str(&filler);
+    }
+    let (head, tail) = head_and_tail(content.as_bytes());
+    assert!(!head.contains("hidden") && !tail.contains("hidden"));
+    assert_eq!(title_of(&head, &tail).as_deref(), Some("the first prompt"));
+    // Moved into the last 64 KiB, it is found.
+    content.push_str(&custom("near the end"));
+    let (head, tail) = head_and_tail(content.as_bytes());
+    assert_eq!(title_of(&head, &tail).as_deref(), Some("near the end"));
+}
+
+#[test]
+fn title_head_and_tail_are_cut_by_bytes() {
+    // A file of 64 KiB or less is its own tail.
+    let (head, tail) = head_and_tail(b"{}\n");
+    assert_eq!((head.as_str(), tail.as_str()), ("{}\n", "{}\n"));
+    // The cut falls inside a 3-byte character: lossy decoding, nothing read more or less.
+    let mut bytes = vec![b'a'; LITE_READ_BUF_SIZE - 1];
+    bytes.extend("é字".as_bytes());
+    bytes.extend(vec![b'b'; LITE_READ_BUF_SIZE]);
+    let (head, tail) = head_and_tail(&bytes);
+    assert!(head.ends_with('\u{FFFD}'), "{}", &head[head.len() - 8..]);
+    assert_eq!(tail, "b".repeat(LITE_READ_BUF_SIZE));
+}
+
+fn env(home: &Path) -> AgentEnv {
+    AgentEnv {
+        home: home.to_path_buf(),
+        search_path: None,
+    }
+}
+
+fn driver() -> &'static dyn SessionDriver {
+    crate::adapters::find("claude").unwrap().sessions()
+}
+
+/// A fixture with `__CWD__` replaced by `cwd` (as a JSON string's content) and `__SESSION__`
+/// by `id`.
+fn fixture_in(name: &str, cwd: &str, id: &str) -> String {
+    let quoted = serde_json::to_string(cwd).unwrap();
+    fixture(name)
+        .replace("__CWD__", &quoted[1..quoted.len() - 1])
+        .replace("__SESSION__", id)
+}
+
+fn set_mtime(path: &Path, secs: u64) {
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+}
+
+/// Writes `<account>/projects/<encoded cwd>/<id>.jsonl`.
+fn session_file(account: &Path, cwd: &Path, id: &str, content: &str) -> PathBuf {
+    let path = project_dir(account, cwd).join(format!("{id}.jsonl"));
+    write(&path, content);
+    path
+}
+
+const ID2: &str = "1c6d2f2b-3e4f-4d6c-8b9f-8e7d6c5b4a32";
+const ID3: &str = "2d7e3a3c-4f5a-4e7d-9cab-9f8e7d6c5b43";
+
+fn sorted(mut list: Vec<ExistingSession>) -> Vec<ExistingSession> {
+    list.sort_by(|a, b| a.agent_session_id.cmp(&b.agent_session_id));
+    list
+}
+
+#[tokio::test]
+async fn history_returns_title_and_mtime() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let account = home.join(".claude");
+    let content = format!(
+        "{}{}",
+        fixture_in("compact.jsonl", &work.to_string_lossy(), ID),
+        line(json!({"type": "custom-title", "customTitle": "Renamed", "sessionId": ID}))
+    );
+    let path = session_file(&account, &work, ID, &content);
+    set_mtime(&path, 1_765_180_800);
+
+    let ctx = AgentCtx {
+        env: &env(&home),
+        dir: None,
+    };
+    let transcript = driver().history(ctx, ID, &work).await.unwrap();
+    let (head, tail) = head_and_tail(content.as_bytes());
+    assert_eq!(transcript.title, title_of(&head, &tail));
+    assert_eq!(transcript.title.as_deref(), Some("Renamed"));
+    assert_eq!(transcript.updated_at, Some(1_765_180_800));
+    assert_eq!(transcript.items, transcript_items(&content));
+    assert_eq!(transcript.items.first(), Some(&user("User says 1")));
+}
+
+#[tokio::test]
+async fn missing_history_is_history_missing() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let ctx = AgentCtx {
+        env: &env(&home),
+        dir: None,
+    };
+    assert_eq!(
+        driver().history(ctx, ID, &work).await,
+        Err(DriverError::HistoryMissing)
+    );
+    // Even with such a file next to where `../x` would point.
+    session_file(&home.join(".claude"), &work, "x", "{}\n");
+    for bad in ["../x", "x", "not-a-uuid"] {
+        assert_eq!(
+            driver().history(ctx, bad, &work).await,
+            Err(DriverError::HistoryMissing),
+            "{bad}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn history_sees_lines_added_later() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let account = home.join(".claude");
+    let content = fixture_in("unanswered.jsonl", &work.to_string_lossy(), ID);
+    let path = session_file(&account, &work, ID, &content);
+    set_mtime(&path, 1_765_180_800);
+    let ctx = AgentCtx {
+        env: &env(&home),
+        dir: None,
+    };
+    let first = driver().history(ctx, ID, &work).await.unwrap();
+    assert_eq!(first.updated_at, Some(1_765_180_800));
+
+    // The last entry of the conversation, which the added lines continue from.
+    let last_uuid = content
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|v| v["type"] == "assistant")
+        .unwrap()["uuid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let added = format!(
+        "{}{}",
+        line(
+            json!({"type": "user", "uuid": "00000000-0000-4000-8000-0000000000b1",
+            "parentUuid": last_uuid, "message": {"role": "user", "content": "One more thing"}})
+        ),
+        line(
+            json!({"type": "assistant", "uuid": "00000000-0000-4000-8000-0000000000b2",
+            "parentUuid": "00000000-0000-4000-8000-0000000000b1",
+            "message": {"id": "msg_added", "role": "assistant",
+                "content": [{"type": "text", "text": "Sure"}]}})
+        ),
+    );
+    let mut file = fs::File::options().append(true).open(&path).unwrap();
+    std::io::Write::write_all(&mut file, added.as_bytes()).unwrap();
+    drop(file);
+    set_mtime(&path, 1_765_180_860);
+
+    let second = driver().history(ctx, ID, &work).await.unwrap();
+    assert_eq!(second.updated_at, Some(1_765_180_860));
+    assert_eq!(second.items[..first.items.len()], first.items[..]);
+    assert_eq!(
+        second.items[first.items.len()..],
+        [user("One more thing"), assistant("Sure", "msg_added")]
+    );
+}
+
+#[tokio::test]
+async fn history_needs_no_cli_or_sign_in() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let account = home.join(".claude");
+    session_file(
+        &account,
+        &work,
+        ID,
+        &fixture_in("handwritten.jsonl", &work.to_string_lossy(), ID),
+    );
+    // No CLI on PATH, no sign-in file anywhere.
+    assert!(!account.join(".credentials.json").exists());
+    assert!(!home.join(".claude.json").exists());
+    let env = env(&home);
+    assert!(env.search_path.is_none());
+    let ctx = AgentCtx {
+        env: &env,
+        dir: None,
+    };
+    let transcript = driver().history(ctx, ID, &work).await.unwrap();
+    assert_eq!(transcript.items.len(), 4);
+    assert_eq!(transcript.title.as_deref(), Some("Hello"));
+}
+
+#[tokio::test]
+async fn uses_the_account_folder() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let other = home.join("account");
+    let text = |t: &str| {
+        line(
+            json!({"type": "user", "uuid": "00000000-0000-4000-8000-000000000001",
+            "parentUuid": null, "cwd": work, "message": {"role": "user", "content": t}}),
+        )
+    };
+    session_file(&other, &work, ID, &text("in the other account"));
+    session_file(
+        &home.join(".claude"),
+        &work,
+        ID,
+        &text("in the default account"),
+    );
+    let env = env(&home);
+
+    let ctx = AgentCtx {
+        env: &env,
+        dir: Some(&other),
+    };
+    let items = driver().history(ctx, ID, &work).await.unwrap().items;
+    assert_eq!(items, [user("in the other account")]);
+    let listed = driver().list_existing(ctx, &work).await.unwrap();
+    assert_eq!(listed[0].title, "in the other account");
+
+    let ctx = AgentCtx {
+        env: &env,
+        dir: None,
+    };
+    let items = driver().history(ctx, ID, &work).await.unwrap().items;
+    assert_eq!(items, [user("in the default account")]);
+    let listed = driver().list_existing(ctx, &work).await.unwrap();
+    assert_eq!(listed[0].title, "in the default account");
+}
+
+#[tokio::test]
+async fn lists_only_sessions_of_that_folder() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let account = home.join(".claude");
+    // `a-b` and `a/b` under the same folder encode to the same name.
+    let same = work.join("a-b");
+    let collides = work.join("a").join("b");
+    fs::create_dir_all(&same).unwrap();
+    fs::create_dir_all(&collides).unwrap();
+    assert_eq!(
+        sanitize_path(&canonicalize_path(&same)),
+        sanitize_path(&canonicalize_path(&collides))
+    );
+    let same = PathBuf::from(canonicalize_path(&same));
+    let collides = canonicalize_path(&collides);
+    // Only the letter case and a trailing separator differ.
+    let sep = std::path::MAIN_SEPARATOR;
+    let recased = format!("{}{sep}", same.to_string_lossy().to_uppercase());
+
+    let prompt = |cwd: &str, t: &str| {
+        line(
+            json!({"type": "user", "uuid": "00000000-0000-4000-8000-000000000001",
+            "parentUuid": null, "cwd": cwd, "message": {"role": "user", "content": t}}),
+        )
+    };
+    let same_str = same.to_string_lossy().into_owned();
+    session_file(&account, &same, ID, &prompt(&same_str, "same folder"));
+    session_file(&account, &same, ID2, &prompt(&collides, "colliding folder"));
+    session_file(&account, &same, ID3, &prompt(&recased, "recased folder"));
+    // A sub-agent's file and a file that is not `.jsonl` are not sessions.
+    let project = project_dir(&account, &same);
+    write(
+        &project.join(ID).join("subagents").join("agent-1.jsonl"),
+        &prompt(&same_str, "sub-agent"),
+    );
+    write(
+        &project.join(format!("{ID2}.json")),
+        &prompt(&same_str, "not jsonl"),
+    );
+    write(
+        &project.join(format!("{ID2}.jsonl.bak")),
+        &prompt(&same_str, "not jsonl"),
+    );
+
+    let ctx = AgentCtx {
+        env: &env(&home),
+        dir: None,
+    };
+    let listed = sorted(driver().list_existing(ctx, &same).await.unwrap());
+    let titles: Vec<&str> = listed.iter().map(|s| s.title.as_str()).collect();
+    if cfg!(windows) {
+        // Windows paths ignore case: the recased folder is the same folder.
+        assert_eq!(titles, ["same folder", "recased folder"]);
+    } else {
+        assert_eq!(titles, ["same folder"]);
+    }
+}
+
+#[tokio::test]
+async fn listed_sessions_have_title_and_mtime() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let account = home.join(".claude");
+    let content = fixture_in("mapping.jsonl", &work.to_string_lossy(), ID);
+    let path = session_file(&account, &work, ID, &content);
+    set_mtime(&path, 1_765_180_800);
+    // No title at all: skipped, as the SDK skips sessions with no summary.
+    session_file(
+        &account,
+        &work,
+        ID2,
+        &line(
+            json!({"type": "assistant", "uuid": "00000000-0000-4000-8000-000000000001",
+            "cwd": work, "message": {"id": "m", "content": [{"type": "text", "text": "x"}]}}),
+        ),
+    );
+    // An empty file: skipped.
+    session_file(&account, &work, ID3, "");
+
+    let ctx = AgentCtx {
+        env: &env(&home),
+        dir: None,
+    };
+    let listed = driver().list_existing(ctx, &work).await.unwrap();
+    let (head, tail) = head_and_tail(content.as_bytes());
+    assert_eq!(
+        listed,
+        [ExistingSession {
+            agent_session_id: ID.to_string(),
+            title: title_of(&head, &tail).unwrap(),
+            updated_at: Some(1_765_180_800),
+        }]
+    );
+    // The fixture's last `ai-title` row is in the tail.
+    assert_eq!(listed[0].title, "Fixture aiTitle");
+}
+
+#[tokio::test]
+async fn unreadable_folders_list_nothing() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let env = env(&home);
+    // No account folder.
+    let missing = home.join("no-such-account");
+    let ctx = AgentCtx {
+        env: &env,
+        dir: Some(&missing),
+    };
+    assert_eq!(driver().list_existing(ctx, &work).await, Ok(vec![]));
+    // An account folder without this project folder.
+    fs::create_dir_all(home.join(".claude").join("projects").join("-other")).unwrap();
+    let ctx = AgentCtx {
+        env: &env,
+        dir: None,
+    };
+    assert_eq!(driver().list_existing(ctx, &work).await, Ok(vec![]));
+}
+
+#[tokio::test]
+async fn cwd_comes_from_the_first_64_kib() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let (_o, other) = real_tempdir();
+    let account = home.join(".claude");
+    let prompt = |cwd: &Path| {
+        line(
+            json!({"type": "user", "uuid": "00000000-0000-4000-8000-000000000002",
+            "parentUuid": null, "cwd": cwd, "message": {"role": "user", "content": "hi"}}),
+        )
+    };
+    let filler = line(json!({"type": "progress", "data": "x".repeat(LITE_READ_BUF_SIZE)}));
+    // The cwd is only after the first 64 KiB: not listed.
+    session_file(&account, &work, ID, &format!("{filler}{}", prompt(&work)));
+    // The first cwd is another folder: not listed, even with the right one after it.
+    session_file(
+        &account,
+        &work,
+        ID2,
+        &format!("{}{}", prompt(&other), prompt(&work)),
+    );
+    // The first cwd is this folder.
+    session_file(
+        &account,
+        &work,
+        ID3,
+        &format!("{}{}", prompt(&work), prompt(&other)),
+    );
+    let ctx = AgentCtx {
+        env: &env(&home),
+        dir: None,
+    };
+    let listed = driver().list_existing(ctx, &work).await.unwrap();
+    let ids: Vec<&str> = listed.iter().map(|s| s.agent_session_id.as_str()).collect();
+    assert_eq!(ids, [ID3]);
+}
+
+#[tokio::test]
+async fn claude_has_its_own_session_driver() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let ctx = AgentCtx {
+        env: &env(&home),
+        dir: None,
+    };
+    let listed = driver().list_existing(ctx, &work).await;
+    assert_ne!(listed, Err(crate::session::not_supported()));
+    assert_eq!(listed, Ok(vec![]));
+}
+
+#[tokio::test]
+async fn a_linked_folder_lists_sessions_written_with_the_realpath() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let real = work.join("real");
+    fs::create_dir_all(&real).unwrap();
+    let link = work.join("link");
+    // A symbolic link needs no privilege on Linux; on Windows it may (developer mode or an
+    // administrator), and without one there is nothing to check.
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&real, &link).is_ok();
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_dir(&real, &link).is_ok();
+    if !made {
+        return;
+    }
+    // Claude Code ran in the real folder (or `getcwd` resolved the link): the file holds the
+    // realpath, and its project folder is named after it.
+    let account = home.join(".claude");
+    let real_str = canonicalize_path(&real);
+    session_file(
+        &account,
+        &real,
+        ID,
+        &line(
+            json!({"type": "user", "uuid": "00000000-0000-4000-8000-000000000001",
+            "parentUuid": null, "cwd": real_str, "message": {"role": "user", "content": "hi"}}),
+        ),
+    );
+    let ctx = AgentCtx {
+        env: &env(&home),
+        dir: None,
+    };
+    let listed = driver().list_existing(ctx, &link).await.unwrap();
+    let ids: Vec<&str> = listed.iter().map(|s| s.agent_session_id.as_str()).collect();
+    assert_eq!(ids, [ID]);
+}

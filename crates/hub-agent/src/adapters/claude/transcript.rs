@@ -1,0 +1,648 @@
+//! A Claude session file turned into the items of a conversation. The record format has no
+//! documentation; this follows the official Claude Agent SDK (Python), which reads the same
+//! files.
+
+use std::collections::{HashMap, HashSet};
+
+use serde_json::Value;
+
+use super::tool_title::tool_title;
+use crate::session::{Folder, Item, SessionEvent};
+
+/// Whether `c` is whitespace to Python's `str.strip()` and `\s`: Unicode `White_Space` plus the
+/// four separators `\x1c`..`\x1f`, which Python counts and Rust does not.
+pub(super) fn is_py_space(c: char) -> bool {
+    c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
+}
+
+/// `s.strip()` as Python does it.
+pub(super) fn py_strip(s: &str) -> &str {
+    s.trim_matches(is_py_space)
+}
+
+/// Python truthiness of an optional JSON value: missing, `null`, `false`, `0`, `""`, `[]` and
+/// `{}` are false.
+fn truthy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::Object(o)) => !o.is_empty(),
+    }
+}
+
+/// A non-empty string field (the SDK's `if parent:` on a string).
+fn non_empty_str<'a>(entry: &'a Value, key: &str) -> Option<&'a str> {
+    entry
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+/// What the first group of `<command-name>(.*?)</command-name>` matches (`.` does not match
+/// `\n`), searching like `re.search`.
+///
+/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _COMMAND_NAME_RE
+pub(super) fn command_name(text: &str) -> Option<&str> {
+    const OPEN: &str = "<command-name>";
+    const CLOSE: &str = "</command-name>";
+    let mut from = 0;
+    while let Some(found) = text[from..].find(OPEN) {
+        let start = from + found + OPEN.len();
+        let rest = &text[start..];
+        if let Some(close) = rest.find(CLOSE)
+            && !rest[..close].contains('\n')
+        {
+            return Some(&rest[..close]);
+        }
+        from = from + found + 1;
+    }
+    None
+}
+
+/// Whether `text` is one of the records Claude Code writes in the user's place, which are not
+/// the user's words. `re.match` semantics: anchored at the start only; only the two IDE
+/// alternatives are anchored at the end.
+///
+/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _SKIP_FIRST_PROMPT_PATTERN
+pub(super) fn is_skipped_prompt(text: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "<local-command-stdout>",
+        "<session-start-hook>",
+        "<tick>",
+        "<goal>",
+    ];
+    if PREFIXES.iter().any(|p| text.starts_with(p)) {
+        return true;
+    }
+    // \[Request interrupted by user[^\]]*\]
+    if let Some(rest) = text.strip_prefix("[Request interrupted by user")
+        && rest.contains(']')
+    {
+        return true;
+    }
+    // \s*<tag>[\s\S]*</tag>\s*$
+    let wrapped = |tag: &str| {
+        let open = format!("<{tag}>");
+        let close = format!("</{tag}>");
+        let inner = text.trim_start_matches(is_py_space);
+        let inner = inner.trim_end_matches(is_py_space);
+        inner.len() >= open.len() + close.len()
+            && inner.starts_with(&open)
+            && inner.ends_with(&close)
+    };
+    wrapped("ide_opened_file") || wrapped("ide_selection")
+}
+
+/// Whether one user text block is left out of the conversation: blank, a slash or local
+/// command (`<command-name>`), or a record matching [`is_skipped_prompt`]. Compared like
+/// `_extract_first_prompt_from_head` does, with `\n` made a space and the ends stripped.
+///
+/// Difference from the SDK, on purpose: the SDK skips these only when it picks a session's
+/// first prompt, and returns them as messages; they are not what the user said, so the Hub's
+/// conversation leaves them out too.
+fn is_skipped_user_text(text: &str) -> bool {
+    let flat = text.replace('\n', " ");
+    let flat = py_strip(&flat);
+    flat.is_empty() || command_name(flat).is_some() || is_skipped_prompt(flat)
+}
+
+/// Record types that carry `uuid` and `parentUuid` links.
+///
+/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _TRANSCRIPT_ENTRY_TYPES
+const TRANSCRIPT_ENTRY_TYPES: &[&str] = &["user", "assistant", "progress", "system", "attachment"];
+
+/// The lines of a session file that are conversation records with a `uuid`; lines that are
+/// blank, not JSON or not an object are skipped.
+///
+/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _parse_transcript_entries
+/// (Python's `json.loads` also accepts `NaN` and `Infinity`, which `serde_json` refuses; Claude
+/// Code writes JSON with JavaScript's `JSON.stringify`, which never writes them)
+fn parse_transcript_entries(content: &str) -> Vec<Value> {
+    content
+        .split('\n')
+        .map(py_strip)
+        .filter(|line| !line.is_empty())
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| {
+            entry.is_object()
+                && entry
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| TRANSCRIPT_ENTRY_TYPES.contains(&t))
+                && entry.get("uuid").is_some_and(Value::is_string)
+        })
+        .collect()
+}
+
+fn uuid_of(entry: &Value) -> &str {
+    entry["uuid"].as_str().unwrap_or_default()
+}
+
+fn type_of(entry: &Value) -> Option<&str> {
+    entry.get("type").and_then(Value::as_str)
+}
+
+/// The entries by uuid as a Python dict holds them: the last entry with a uuid wins, in the
+/// order each uuid was first seen.
+struct ByUuid {
+    order: Vec<String>,
+    index: HashMap<String, usize>,
+}
+
+impl ByUuid {
+    fn new(entries: &[Value]) -> ByUuid {
+        let mut order = Vec::new();
+        let mut index = HashMap::new();
+        for (i, entry) in entries.iter().enumerate() {
+            let uuid = uuid_of(entry).to_string();
+            if index.insert(uuid.clone(), i).is_none() {
+                order.push(uuid);
+            }
+        }
+        ByUuid { order, index }
+    }
+
+    fn get(&self, uuid: &str) -> Option<usize> {
+        self.index.get(uuid).copied()
+    }
+
+    /// The entries, one per uuid, in dict order (`by_uuid.values()`).
+    fn values(&self) -> impl Iterator<Item = usize> + '_ {
+        self.order.iter().map(|u| self.index[u])
+    }
+}
+
+fn is_compact_boundary(entry: &Value) -> bool {
+    type_of(entry) == Some("system")
+        && entry.get("subtype").and_then(Value::as_str) == Some("compact_boundary")
+}
+
+/// The entries of the conversation, oldest first: the latest leaf on the main chain, walked
+/// back to the root through `parentUuid`, with the parallel tool calls and results the walk
+/// missed put back. Returns indexes into `entries`.
+///
+/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _build_conversation_chain
+///
+/// Difference, on purpose: at a `compact_boundary` (which has no `parentUuid`) the walk goes on
+/// through its `logicalParentUuid`, back into the conversation before the compaction. The SDK
+/// stops there and keeps only the compaction summary; the Hub shows the whole conversation,
+/// from the first prompt to the last (and leaves the summary out, see [`transcript_items`]).
+fn build_conversation_chain(entries: &[Value]) -> Vec<usize> {
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    let by_uuid = ByUuid::new(entries);
+    // The SDK's `entry_index` is also last-wins, which is what `by_uuid` holds.
+    let position = |uuid: &str| by_uuid.get(uuid).map_or(-1, |i| i as i64);
+
+    let parent_uuids: HashSet<&str> = entries
+        .iter()
+        .filter_map(|e| non_empty_str(e, "parentUuid"))
+        .collect();
+
+    let mut leaves: Vec<usize> = Vec::new();
+    for (terminal, _) in entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| !parent_uuids.contains(uuid_of(e)))
+    {
+        let mut cur = Some(terminal);
+        let mut seen: HashSet<&str> = HashSet::new();
+        while let Some(i) = cur {
+            let entry = &entries[i];
+            if !seen.insert(uuid_of(entry)) {
+                break;
+            }
+            if matches!(type_of(entry), Some("user" | "assistant")) {
+                leaves.push(i);
+                break;
+            }
+            cur = non_empty_str(entry, "parentUuid").and_then(|p| by_uuid.get(p));
+        }
+    }
+    if leaves.is_empty() {
+        return Vec::new();
+    }
+
+    let main_leaves: Vec<usize> = leaves
+        .iter()
+        .copied()
+        .filter(|&i| {
+            let e = &entries[i];
+            !truthy(e.get("isSidechain")) && !truthy(e.get("teamName")) && !truthy(e.get("isMeta"))
+        })
+        .collect();
+    let pick_best = |candidates: &[usize]| {
+        let mut best = candidates[0];
+        let mut best_idx = position(uuid_of(&entries[best]));
+        for &cur in &candidates[1..] {
+            let cur_idx = position(uuid_of(&entries[cur]));
+            if cur_idx > best_idx {
+                best = cur;
+                best_idx = cur_idx;
+            }
+        }
+        best
+    };
+    let leaf = if main_leaves.is_empty() {
+        pick_best(&leaves)
+    } else {
+        pick_best(&main_leaves)
+    };
+
+    let mut chain = Vec::new();
+    let mut chain_seen: HashSet<String> = HashSet::new();
+    let mut cur = Some(leaf);
+    while let Some(i) = cur {
+        let entry = &entries[i];
+        if !chain_seen.insert(uuid_of(entry).to_string()) {
+            break;
+        }
+        chain.push(i);
+        let mut parent = non_empty_str(entry, "parentUuid");
+        if parent.is_none() && is_compact_boundary(entry) {
+            parent = non_empty_str(entry, "logicalParentUuid");
+        }
+        cur = parent.and_then(|p| by_uuid.get(p));
+    }
+    chain.reverse();
+    recover_orphaned_parallel_tool_results(entries, &by_uuid, chain, &mut chain_seen)
+}
+
+/// The API `message.id` of an assistant entry.
+///
+/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _assistant_message_id
+fn assistant_message_id(entry: &Value) -> Option<&str> {
+    if type_of(entry) != Some("assistant") {
+        return None;
+    }
+    entry
+        .get("message")
+        .filter(|m| m.is_object())
+        .and_then(|m| m.get("id"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+}
+
+fn content_blocks(entry: &Value) -> &[Value] {
+    entry
+        .get("message")
+        .filter(|m| m.is_object())
+        .and_then(|m| m.get("content"))
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+fn block_type(block: &Value) -> Option<&str> {
+    block.get("type").and_then(Value::as_str)
+}
+
+/// `id_field` of each `block_type` block of an entry.
+///
+/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _content_block_ids
+fn content_block_ids<'a>(entry: &'a Value, kind: &str, id_field: &str) -> Vec<&'a str> {
+    content_blocks(entry)
+        .iter()
+        .filter(|b| block_type(b) == Some(kind))
+        .filter_map(|b| b.get(id_field).and_then(Value::as_str))
+        .collect()
+}
+
+/// A user entry with a parent that carries a `tool_result`.
+///
+/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _is_tool_result_entry
+fn is_tool_result_entry(entry: &Value) -> bool {
+    type_of(entry) == Some("user")
+        && non_empty_str(entry, "parentUuid").is_some()
+        && content_blocks(entry)
+            .iter()
+            .any(|b| block_type(b) == Some("tool_result"))
+}
+
+/// Whether two entries were written by the same (sub)agent. A missing `agentId` and `null`
+/// are the same, as `dict.get` sees them.
+///
+/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _same_writer
+fn same_writer(a: &Value, b: &Value) -> bool {
+    let agent = |e: &Value| e.get("agentId").filter(|v| !v.is_null()).cloned();
+    truthy(a.get("isSidechain")) == truthy(b.get("isSidechain")) && agent(a) == agent(b)
+}
+
+/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _timestamp_sort_key
+fn timestamp_sort_key(entry: &Value) -> &str {
+    entry
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+/// Puts back the tool calls and results that a turn running its tools in parallel left off
+/// the chain: Claude Code writes one assistant entry per content block, and each result's
+/// parent is its own call, so the walk keeps only the branch the next turn continued from.
+/// The missed entries of each response go right after its last entry on the chain.
+///
+/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py
+/// _recover_orphaned_parallel_tool_results
+fn recover_orphaned_parallel_tool_results(
+    entries: &[Value],
+    by_uuid: &ByUuid,
+    chain: Vec<usize>,
+    seen: &mut HashSet<String>,
+) -> Vec<usize> {
+    let chain_assistants: Vec<usize> = chain
+        .iter()
+        .copied()
+        .filter(|&i| type_of(&entries[i]) == Some("assistant"))
+        .collect();
+    if chain_assistants.is_empty() {
+        return chain;
+    }
+
+    let mut anchor_by_message_id: HashMap<&str, usize> = HashMap::new();
+    for &i in &chain_assistants {
+        if let Some(id) = assistant_message_id(&entries[i]) {
+            anchor_by_message_id.insert(id, i);
+        }
+    }
+    if anchor_by_message_id.is_empty() {
+        return chain;
+    }
+
+    let mut siblings_by_message_id: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut call_owner: HashMap<&str, Option<usize>> = HashMap::new();
+    let mut tool_result_entries: Vec<usize> = Vec::new();
+    for i in by_uuid.values() {
+        let entry = &entries[i];
+        if let Some(message_id) = assistant_message_id(entry) {
+            siblings_by_message_id
+                .entry(message_id)
+                .or_default()
+                .push(i);
+            for call_id in content_block_ids(entry, "tool_use", "id") {
+                match call_owner.get(call_id) {
+                    None => {
+                        call_owner.insert(call_id, Some(i));
+                    }
+                    Some(owner) => {
+                        let same_response = owner
+                            .is_some_and(|o| assistant_message_id(&entries[o]) == Some(message_id));
+                        call_owner.insert(call_id, same_response.then_some(i));
+                    }
+                }
+            }
+        } else if is_tool_result_entry(entry) {
+            tool_result_entries.push(i);
+        }
+    }
+
+    let mut results_by_assistant: HashMap<&str, Vec<usize>> = HashMap::new();
+    for &r in &tool_result_entries {
+        let result = &entries[r];
+        let parent = non_empty_str(result, "parentUuid").unwrap_or_default();
+        results_by_assistant.entry(parent).or_default().push(r);
+        if let Some(source) = result
+            .get("sourceToolAssistantUUID")
+            .and_then(Value::as_str)
+            && let Some(s) = by_uuid.get(source)
+            && same_writer(result, &entries[s])
+        {
+            results_by_assistant.entry(source).or_default().push(r);
+        }
+        for call_id in content_block_ids(result, "tool_result", "tool_use_id") {
+            if let Some(Some(owner)) = call_owner.get(call_id)
+                && same_writer(result, &entries[*owner])
+            {
+                results_by_assistant
+                    .entry(uuid_of(&entries[*owner]))
+                    .or_default()
+                    .push(r);
+            }
+        }
+    }
+
+    // Built on first use, from the chain as the walk left it.
+    let mut answered_on_chain: Option<HashSet<&str>> = None;
+    let file_position: HashMap<&str, usize> = by_uuid
+        .order
+        .iter()
+        .enumerate()
+        .map(|(i, u)| (u.as_str(), i))
+        .collect();
+
+    let mut processed: HashSet<&str> = HashSet::new();
+    let mut inserts: HashMap<&str, Vec<usize>> = HashMap::new();
+    for &assistant in &chain_assistants {
+        let Some(message_id) = assistant_message_id(&entries[assistant]) else {
+            continue;
+        };
+        if !processed.insert(message_id) {
+            continue;
+        }
+
+        let group: Vec<usize> = siblings_by_message_id
+            .get(message_id)
+            .cloned()
+            .unwrap_or_else(|| vec![assistant]);
+        let member_uuids: HashSet<&str> = group.iter().map(|&m| uuid_of(&entries[m])).collect();
+        let mut orphaned_siblings: Vec<usize> = group
+            .iter()
+            .copied()
+            .filter(|&m| !seen.contains(uuid_of(&entries[m])))
+            .collect();
+        let mut orphaned_results: Vec<usize> = Vec::new();
+        let mut strays: Vec<usize> = Vec::new();
+        let mut collected: HashSet<&str> = HashSet::new();
+        for &member in &group {
+            let Some(results) = results_by_assistant.get(uuid_of(&entries[member])) else {
+                continue;
+            };
+            for &r in results {
+                let uuid = uuid_of(&entries[r]);
+                if seen.contains(uuid) || !collected.insert(uuid) {
+                    continue;
+                }
+                let parent = non_empty_str(&entries[r], "parentUuid").unwrap_or_default();
+                if member_uuids.contains(parent) {
+                    orphaned_results.push(r);
+                } else {
+                    strays.push(r);
+                }
+            }
+        }
+
+        if !strays.is_empty() {
+            let on_chain = answered_on_chain.get_or_insert_with(|| {
+                chain
+                    .iter()
+                    .flat_map(|&i| content_block_ids(&entries[i], "tool_result", "tool_use_id"))
+                    .collect()
+            });
+            let mut answered: HashSet<&str> = on_chain.clone();
+            for &r in &orphaned_results {
+                answered.extend(content_block_ids(&entries[r], "tool_result", "tool_use_id"));
+            }
+            strays.sort_by_key(|&r| file_position[uuid_of(&entries[r])]);
+            for r in strays {
+                let call_ids = content_block_ids(&entries[r], "tool_result", "tool_use_id");
+                let answers_open_call = call_ids.iter().any(|call_id| {
+                    !answered.contains(call_id)
+                        && matches!(call_owner.get(call_id), Some(Some(owner))
+                            if member_uuids.contains(uuid_of(&entries[*owner])))
+                });
+                if !answers_open_call {
+                    continue;
+                }
+                answered.extend(call_ids);
+                orphaned_results.push(r);
+            }
+        }
+
+        if orphaned_siblings.is_empty() && orphaned_results.is_empty() {
+            continue;
+        }
+        // Stable sorts, like Python's `list.sort`.
+        orphaned_siblings
+            .sort_by(|&a, &b| timestamp_sort_key(&entries[a]).cmp(timestamp_sort_key(&entries[b])));
+        orphaned_results
+            .sort_by(|&a, &b| timestamp_sort_key(&entries[a]).cmp(timestamp_sort_key(&entries[b])));
+        let mut recovered = orphaned_siblings;
+        recovered.extend(orphaned_results);
+        for &r in &recovered {
+            seen.insert(uuid_of(&entries[r]).to_string());
+        }
+        inserts.insert(
+            uuid_of(&entries[anchor_by_message_id[message_id]]),
+            recovered,
+        );
+    }
+
+    if inserts.is_empty() {
+        return chain;
+    }
+    let mut result_chain = Vec::with_capacity(chain.len());
+    for i in chain {
+        result_chain.push(i);
+        if let Some(recovered) = inserts.get(uuid_of(&entries[i])) {
+            result_chain.extend(recovered);
+        }
+    }
+    result_chain
+}
+
+/// Whether an entry is one of the conversation's messages.
+///
+/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _is_visible_message
+fn is_visible_message(entry: &Value) -> bool {
+    matches!(type_of(entry), Some("user" | "assistant"))
+        && !truthy(entry.get("isMeta"))
+        && !truthy(entry.get("isSidechain"))
+        && !truthy(entry.get("teamName"))
+}
+
+/// Adds the items of one user entry: each `tool_result` sets the result of its tool card
+/// (`is_error` true: failed); the text blocks that are the user's words are one user item,
+/// joined with `\n`. Images and other blocks are not shown.
+fn push_user_entry(folder: &mut Folder, entry: &Value) {
+    let content = entry.get("message").and_then(|m| m.get("content"));
+    let mut texts: Vec<&str> = Vec::new();
+    match content {
+        Some(Value::String(text)) => texts.push(text),
+        Some(Value::Array(blocks)) => {
+            for block in blocks {
+                match block_type(block) {
+                    Some("text") => {
+                        if let Some(text) = block.get("text").and_then(Value::as_str) {
+                            texts.push(text);
+                        }
+                    }
+                    Some("tool_result") => {
+                        if let Some(id) = block.get("tool_use_id").and_then(Value::as_str) {
+                            folder.push_event(&SessionEvent::ToolResult {
+                                tool_call_id: id.to_string(),
+                                ok: !truthy(block.get("is_error")),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    let kept: Vec<&str> = texts
+        .into_iter()
+        .filter(|t| !is_skipped_user_text(t))
+        .collect();
+    if !kept.is_empty() {
+        folder.push_user(&kept.join("\n"));
+    }
+}
+
+/// Adds the items of one assistant entry: text joins the assistant item of the same
+/// `message.id`; each `tool_use` is a tool card with no result yet. Thinking is not shown.
+fn push_assistant_entry(folder: &mut Folder, entry: &Value) {
+    // Every assistant record Claude Code writes has `message.id`; without one, the entry's own
+    // uuid keeps its text from joining another message's.
+    let message_id = assistant_message_id(entry).unwrap_or_else(|| uuid_of(entry));
+    let text = |delta: &str| SessionEvent::Text {
+        message_id: message_id.to_string(),
+        delta: delta.to_string(),
+    };
+    match entry.get("message").and_then(|m| m.get("content")) {
+        Some(Value::String(delta)) => folder.push_event(&text(delta)),
+        Some(Value::Array(blocks)) => {
+            for block in blocks {
+                match block_type(block) {
+                    Some("text") => {
+                        if let Some(delta) = block.get("text").and_then(Value::as_str) {
+                            folder.push_event(&text(delta));
+                        }
+                    }
+                    Some("tool_use") => {
+                        let Some(id) = block.get("id").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let name = block
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        let input = block.get("input").unwrap_or(&Value::Null);
+                        folder.push_event(&SessionEvent::ToolCall {
+                            tool_call_id: id.to_string(),
+                            title: tool_title(name, input),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The items of a session file's conversation: the chain the SDK picks
+/// ([`build_conversation_chain`]), its visible messages ([`is_visible_message`]), each turned
+/// into items through a [`Folder`].
+///
+/// Difference from the SDK, on purpose: compaction summaries (`isCompactSummary`) are left out.
+/// The SDK keeps them because it drops what came before a compaction; the Hub shows that part
+/// itself (see [`build_conversation_chain`]), so the summary would repeat it.
+pub(super) fn transcript_items(content: &str) -> Vec<Item> {
+    let entries = parse_transcript_entries(content);
+    let mut folder = Folder::new();
+    for i in build_conversation_chain(&entries) {
+        let entry = &entries[i];
+        if !is_visible_message(entry) || truthy(entry.get("isCompactSummary")) {
+            continue;
+        }
+        match type_of(entry) {
+            Some("user") => push_user_entry(&mut folder, entry),
+            Some("assistant") => push_assistant_entry(&mut folder, entry),
+            _ => {}
+        }
+    }
+    folder.items()
+}

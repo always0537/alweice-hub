@@ -14,6 +14,15 @@ use serde::de::{IgnoredAny, MapAccess, Visitor};
 use crate::session::SessionDriver;
 use crate::{AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 
+mod paths;
+mod sessions;
+mod title;
+mod tool_title;
+mod transcript;
+
+#[cfg(test)]
+mod tests;
+
 pub struct Claude;
 
 const DIR_NAME: &str = ".claude";
@@ -115,6 +124,6 @@ impl AgentKind for Claude {
     }
 
     fn sessions(&self) -> &dyn SessionDriver {
-        &crate::session::UNSUPPORTED
+        &sessions::CLAUDE_SESSIONS
     }
 }
