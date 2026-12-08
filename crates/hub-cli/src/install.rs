@@ -622,6 +622,9 @@ impl<'a, 'b> Install<'a, 'b> {
         // stopped; the result is not part of the message yet.
         if self.fresh {
             if self.db_backed_up {
+                // Any core running now is this run's (the swap stopped the one before), also
+                // one whose start timed out or that systemd restarts: stop it first.
+                let _ = manage::stop_core(ctx);
                 let _ = restore_db(&ctx.data_dir);
             }
             let _ = remove_any(&self.bin());

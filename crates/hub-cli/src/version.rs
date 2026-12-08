@@ -5,12 +5,12 @@
 //! `install` takes as its own version and writes to `bin/VERSION`. `<executable>.test-fail-serve`
 //! makes `serve` exit with 1 at once; `<executable>.test-bump-db` makes `serve` upgrade `hub.db`,
 //! raise its version by one more and exit with 1 (3 when the database is already newer), so a
-//! test can see a failed update put the database back. The others are read elsewhere:
+//! test can see a failed update put the database back. The others are for other code:
 //! `.test-latest-url` (the address `latest.json` is read from) and `.test-update-key` (the key
-//! Releases are checked with), both in `hub_client::release`, and `.test-check-delay` (how long the
-//! core waits before its first update check). Files, not environment variables: a core started by
-//! systemd or a Run value does not get the test's environment. A release build reads none of
-//! them.
+//! Releases are checked with), both read in `hub_client::release`, and `.test-check-delay` (the
+//! core's delay before its first update check; nothing in this build reads it yet). Files, not
+//! environment variables: a core started by systemd or a Run value does not get the test's
+//! environment. A release build reads none of them.
 
 #[cfg(feature = "test-hooks")]
 use std::path::{Path, PathBuf};
