@@ -270,9 +270,10 @@ pub trait Platform: Send + Sync {
     /// (`remove_old_cleanup_copies`). Linux: unsupported.
     fn copy_self_to_temp(&self) -> io::Result<PathBuf>;
 
-    /// Windows: deletes the earlier cleanup copies in `%TEMP%` (every
-    /// `alweice-hub-cleanup-<digits>.exe` but this process's own); one still running is left.
-    /// Never fails. Linux: does nothing.
+    /// Windows: deletes the earlier cleanup copies in `%TEMP%`: every
+    /// `alweice-hub-cleanup-<pid>.exe` whose `<pid>`, the process that made it, has exited
+    /// (one made but not started yet is left), except the name this process's own copy would
+    /// have. One still running cannot be deleted and is left. Never fails. Linux: does nothing.
     fn remove_old_cleanup_copies(&self);
 
     // --- What to tell the user about the above (the CLI only prints these) ---

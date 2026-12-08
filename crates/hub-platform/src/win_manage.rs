@@ -604,12 +604,15 @@ pub(crate) fn remove_old_cleanup_copies() {
     remove_cleanup_copies_in(
         &std::env::temp_dir(),
         &cleanup_copy_name(std::process::id()),
+        is_alive,
     );
 }
 
-/// Deletes every file in `dir` named `alweice-hub-cleanup-<digits>.exe` except `keep`. One that
+/// Deletes every file in `dir` named `alweice-hub-cleanup-<pid>.exe` except `keep` and those
+/// whose `<pid>` (the process that made the copy) is `alive`: a copy is made just before it is
+/// started, so another data folder's `update` or `uninstall` may be between the two. One that
 /// cannot be deleted (its cleanup is still running) is left for a later run.
-fn remove_cleanup_copies_in(dir: &Path, keep: &str) {
+fn remove_cleanup_copies_in(dir: &Path, keep: &str, alive: impl Fn(u32) -> bool) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -618,11 +621,15 @@ fn remove_cleanup_copies_in(dir: &Path, keep: &str) {
         let Some(name) = name.to_str() else {
             continue;
         };
-        let is_copy = name
+        let maker = name
             .strip_prefix(CLEANUP_COPY_PREFIX)
             .and_then(|rest| rest.strip_suffix(".exe"))
-            .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()));
-        if is_copy && name != keep && entry.file_type().is_ok_and(|t| t.is_file()) {
+            .filter(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|pid| pid.parse::<u32>().ok());
+        let Some(maker) = maker else {
+            continue;
+        };
+        if name != keep && !alive(maker) && entry.file_type().is_ok_and(|t| t.is_file()) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -712,6 +719,8 @@ mod tests {
         put("alweice-hub-cleanup-111.exe");
         put("alweice-hub-cleanup-222.exe");
         put("alweice-hub-cleanup-333.exe");
+        // Made by a process that is still running, maybe not started yet: left.
+        put("alweice-hub-cleanup-888.exe");
         let untouched = [
             "alweice-hub-cleanup-.exe",
             "alweice-hub-cleanup-12a.exe",
@@ -731,11 +740,12 @@ mod tests {
             .open(d.join("alweice-hub-cleanup-333.exe"))
             .unwrap();
 
-        remove_cleanup_copies_in(d, &cleanup_copy_name(222));
+        remove_cleanup_copies_in(d, &cleanup_copy_name(222), |pid| pid == 888);
 
         assert!(!d.join("alweice-hub-cleanup-111.exe").exists());
         assert!(d.join("alweice-hub-cleanup-222.exe").exists());
         assert!(d.join("alweice-hub-cleanup-333.exe").exists());
+        assert!(d.join("alweice-hub-cleanup-888.exe").exists());
         for name in untouched {
             assert!(d.join(name).is_file(), "{name}");
         }
