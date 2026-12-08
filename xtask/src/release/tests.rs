@@ -281,20 +281,30 @@ fn sign_needs_a_plain_version() {
 }
 
 #[test]
-fn pages_site_holds_the_two_scripts_and_an_index() {
+fn pages_site_holds_the_two_scripts_an_index_and_latest_json() {
     let scripts = tempfile::tempdir().unwrap();
     fs::write(scripts.path().join("install.ps1"), "ps1").unwrap();
     fs::write(scripts.path().join("install.sh"), "sh").unwrap();
     fs::write(scripts.path().join("other.txt"), "no").unwrap();
     let out = tempfile::tempdir().unwrap();
     let site = out.path().join("site");
-    pages_site(scripts.path(), &site).unwrap();
+    pages_site(scripts.path(), &site, "0.4.0").unwrap();
     let mut names: Vec<_> = fs::read_dir(&site)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
-    assert_eq!(names, ["index.html", "install.ps1", "install.sh"]);
+    assert_eq!(
+        names,
+        ["index.html", "install.ps1", "install.sh", "latest.json"]
+    );
+    let latest = fs::read(site.join("latest.json")).unwrap();
+    assert_eq!(latest, br#"{"version":"0.4.0"}"#);
+    let json: serde_json::Value = serde_json::from_slice(&latest).unwrap();
+    assert_eq!(
+        Version::parse(json["version"].as_str().unwrap()),
+        Some(v("0.4.0"))
+    );
     assert_eq!(fs::read_to_string(site.join("install.ps1")).unwrap(), "ps1");
     assert_eq!(fs::read_to_string(site.join("install.sh")).unwrap(), "sh");
     assert!(
@@ -303,7 +313,7 @@ fn pages_site_holds_the_two_scripts_and_an_index() {
             .contains(README_URL)
     );
     // Not into a folder that already holds something.
-    assert!(pages_site(scripts.path(), &site).is_err());
+    assert!(pages_site(scripts.path(), &site, "0.4.0").is_err());
 }
 
 #[test]
@@ -311,7 +321,53 @@ fn pages_site_needs_both_scripts() {
     let scripts = tempfile::tempdir().unwrap();
     fs::write(scripts.path().join("install.ps1"), "ps1").unwrap();
     let out = tempfile::tempdir().unwrap();
-    assert!(pages_site(scripts.path(), &out.path().join("site")).is_err());
+    assert!(pages_site(scripts.path(), &out.path().join("site"), "0.4.0").is_err());
+}
+
+#[test]
+fn pages_site_needs_a_plain_version() {
+    let scripts = tempfile::tempdir().unwrap();
+    fs::write(scripts.path().join("install.ps1"), "ps1").unwrap();
+    fs::write(scripts.path().join("install.sh"), "sh").unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let site = out.path().join("site");
+    let err = pages_site(scripts.path(), &site, "v0.4.0").unwrap_err();
+    assert_eq!(err, version::check_arg("v0.4.0").unwrap_err());
+    assert!(
+        !site.exists(),
+        "--out must not be created for a bad version"
+    );
+
+    let args: Vec<String> = [
+        "pages-site",
+        "--scripts",
+        scripts.path().to_str().unwrap(),
+        "--out",
+        site.to_str().unwrap(),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    assert_eq!(dispatch(&args).unwrap_err(), USAGE);
+    assert!(!site.exists());
+}
+
+fn workflow_text(name: &str) -> String {
+    fs::read_to_string(repo_root().join(".github").join("workflows").join(name)).unwrap()
+}
+
+/// The pages job gives pages-site the tag's version, without the v.
+#[test]
+fn release_yml_gives_pages_site_the_version() {
+    let text = workflow_text("release.yml");
+    let lines: Vec<_> = text.lines().filter(|l| l.contains("pages-site")).collect();
+    assert!(!lines.is_empty(), "release.yml must call pages-site");
+    for line in lines {
+        assert!(
+            line.contains(r#"--version "${GITHUB_REF_NAME#v}""#),
+            "{line}"
+        );
+    }
 }
 
 #[test]

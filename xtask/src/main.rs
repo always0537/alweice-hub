@@ -50,8 +50,9 @@ Release (used by .github/workflows/release.yml; versions are x.y.z, without v):
                   SHA256SUMS.sig on stdout: signs with the Ed25519 key in UPDATE_SIGNING_KEY
                   (PKCS#8 PEM), then checks the signature with hub-client's built-in public
                   key
-  release pages-site --scripts <folder> --out <folder>
-                  The GitHub Pages site: the two scripts and an index.html
+  release pages-site --scripts <folder> --out <folder> --version <x.y.z>
+                  The GitHub Pages site: the two scripts, an index.html and latest.json
+                  (the version, for the update check)
   release smoke <executable> --version <x.y.z>
                   --version, serve --port 0 and GET /api/auth/state on a temporary data
                   folder; on Windows also the consoleAllocationPolicy manifest entry

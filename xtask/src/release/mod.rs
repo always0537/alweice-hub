@@ -11,7 +11,8 @@
 //! - `sign --version <v> <SHA256SUMS>`: prints `SHA256SUMS.sig`, signed with the Ed25519 key in
 //!   the environment variable `UPDATE_SIGNING_KEY` (PKCS#8 PEM), after checking the signature
 //!   with the public key built into hub-client.
-//! - `pages-site --scripts <folder> --out <folder>`: the whole GitHub Pages site.
+//! - `pages-site --scripts <folder> --out <folder> --version <v>`: the whole GitHub Pages site:
+//!   the two install scripts, an `index.html` and `latest.json` (`{"version":"<v>"}`).
 //! - `smoke <executable> --version <v>`: the build's smoke test.
 
 mod smoke;
@@ -165,9 +166,19 @@ fn index_html() -> String {
     )
 }
 
-/// The Pages site in `out` (missing or empty): the two install scripts from `scripts`, as they
-/// are, and an `index.html` pointing to the README. Nothing else.
-pub fn pages_site(scripts: &Path, out: &Path) -> Result<(), String> {
+/// The file of the Pages site that names the latest release.
+pub const LATEST_FILE: &str = "latest.json";
+
+/// `{"version":"<version>"}`, no line ending: what `latest.json` holds.
+fn latest_json(version: &str) -> String {
+    serde_json::json!({ "version": version }).to_string()
+}
+
+/// The Pages site in `out` (missing or empty), for the release `version` (`<x>.<y>.<z>`). Four
+/// files: the two install scripts from `scripts`, as they are; an `index.html` pointing to the
+/// README; and `latest.json` naming `version`. The version is checked before `out` is created.
+pub fn pages_site(scripts: &Path, out: &Path, version: &str) -> Result<(), String> {
+    version::check_arg(version)?;
     if out.exists()
         && fs::read_dir(out)
             .map_err(|e| format!("Cannot read {}: {e}", out.display()))?
@@ -184,6 +195,8 @@ pub fn pages_site(scripts: &Path, out: &Path) -> Result<(), String> {
     }
     fs::write(out.join("index.html"), index_html())
         .map_err(|e| format!("Cannot write index.html: {e}"))?;
+    fs::write(out.join(LATEST_FILE), latest_json(version))
+        .map_err(|e| format!("Cannot write {LATEST_FILE}: {e}"))?;
     Ok(())
 }
 
@@ -216,7 +229,7 @@ pub const USAGE: &str = "Usage:
   cargo xtask release is-latest --version <x.y.z> --published-json <file>
   cargo xtask release sha256sums <folder>
   cargo xtask release sign --version <x.y.z> <SHA256SUMS>
-  cargo xtask release pages-site --scripts <folder> --out <folder>
+  cargo xtask release pages-site --scripts <folder> --out <folder> --version <x.y.z>
   cargo xtask release smoke <executable> --version <x.y.z>";
 
 fn dispatch(args: &[String]) -> Result<(), String> {
@@ -262,11 +275,13 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "pages-site" => {
-            let (v, extra) = options(rest, &["--scripts", "--out"])?;
-            let (Some(scripts), Some(out), []) = (v[0], v[1], extra.as_slice()) else {
+            let (v, extra) = options(rest, &["--scripts", "--out", "--version"])?;
+            let (Some(scripts), Some(out), Some(version), []) =
+                (v[0], v[1], v[2], extra.as_slice())
+            else {
                 return Err(USAGE.to_string());
             };
-            pages_site(Path::new(scripts), Path::new(out))
+            pages_site(Path::new(scripts), Path::new(out), version)
         }
         "smoke" => {
             let (v, extra) = options(rest, &["--version"])?;

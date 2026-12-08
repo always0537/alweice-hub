@@ -7,8 +7,8 @@
 #   web      alweice-web.tar.gz
 #   publish  the GitHub Release: a draft until every file is on it, then published; latest only
 #            when larger than every published v* Release. The only job that may write contents.
-#   pages    the install scripts on GitHub Pages, only for the latest release (checked again
-#            when it runs)
+#   pages    the install scripts and latest.json ({"version":"<x.y.z>"}: the latest version)
+#            on GitHub Pages, only for the latest release (checked again when it runs)
 #
 # GitHub side: the environment `release` allows only v* tags; `github-pages` allows master and
 # v* tags; Pages is deployed from GitHub Actions.
@@ -303,9 +303,9 @@ jobs:
         with:
           name: pages-scripts
           path: ${{ runner.temp }}/scripts
-      # The whole site comes from here: the two scripts and an index.html.
+      # The whole site comes from here: the two scripts, an index.html and latest.json.
       - if: steps.still.outputs.latest == 'true'
-        run: cargo xtask release pages-site --scripts "$RUNNER_TEMP/scripts" --out "$RUNNER_TEMP/site"
+        run: cargo xtask release pages-site --scripts "$RUNNER_TEMP/scripts" --out "$RUNNER_TEMP/site" --version "${GITHUB_REF_NAME#v}"
       - uses: actions/upload-pages-artifact@v5
         if: steps.still.outputs.latest == 'true'
         with:
