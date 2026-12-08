@@ -15,6 +15,22 @@ pub(crate) const HOME_VAR: &str = "HOME";
 
 pub(crate) const PATH_STYLE: Style = Style::Unix;
 
+/// See `crate::release_asset_name`.
+pub(crate) fn release_asset_name() -> Option<&'static str> {
+    if cfg!(target_arch = "x86_64") {
+        Some("alweice-hub-x86_64-unknown-linux-musl")
+    } else if cfg!(target_arch = "aarch64") {
+        Some("alweice-hub-aarch64-unknown-linux-musl")
+    } else {
+        None
+    }
+}
+
+/// Mode `0o755`.
+pub(crate) fn make_executable(path: &Path) -> io::Result<()> {
+    fs::set_permissions(path, Permissions::from_mode(0o755))
+}
+
 fn is_executable_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
@@ -177,6 +193,29 @@ mod tests {
         fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
         fs::set_permissions(&p, Permissions::from_mode(0o755)).unwrap();
         p
+    }
+
+    #[test]
+    fn release_asset_name_matches_the_release() {
+        let expected = if cfg!(target_arch = "x86_64") {
+            Some("alweice-hub-x86_64-unknown-linux-musl")
+        } else if cfg!(target_arch = "aarch64") {
+            Some("alweice-hub-aarch64-unknown-linux-musl")
+        } else {
+            None
+        };
+        assert_eq!(crate::release_asset_name(), expected);
+    }
+
+    #[test]
+    fn make_executable_sets_the_execute_bits() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("tool");
+        fs::write(&f, b"contents").unwrap();
+        fs::set_permissions(&f, Permissions::from_mode(0o600)).unwrap();
+        crate::make_executable(&f).unwrap();
+        assert_eq!(mode(&f), 0o755);
+        assert_eq!(fs::read(&f).unwrap(), b"contents");
     }
 
     #[test]
