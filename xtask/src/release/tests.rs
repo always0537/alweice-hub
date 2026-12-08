@@ -404,3 +404,74 @@ fn release_yml_uses_the_production_base() {
         "release.yml must render the scripts with PRODUCTION_RELEASE_BASE"
     );
 }
+
+fn workflow_yaml(name: &str) -> yaml_rust2::Yaml {
+    yaml_rust2::YamlLoader::load_from_str(&workflow_text(name))
+        .unwrap()
+        .remove(0)
+}
+
+fn has_signing_key(env: &yaml_rust2::Yaml) -> bool {
+    !env["UPDATE_SIGNING_KEY"].is_badvalue()
+}
+
+fn run_text(step: &yaml_rust2::Yaml) -> &str {
+    step["run"].as_str().unwrap_or("")
+}
+
+/// The signing key reaches one step only: the publish step that runs the xtask built before it,
+/// with no action and no cargo.
+#[test]
+fn only_the_sign_step_gets_the_signing_key() {
+    let text = workflow_text("release.yml");
+    assert_eq!(text.matches("secrets.UPDATE_SIGNING_KEY").count(), 1);
+    let doc = workflow_yaml("release.yml");
+    assert!(!has_signing_key(&doc["env"]), "top-level env");
+
+    let mut holders = Vec::new();
+    for (job_name, job) in doc["jobs"].as_hash().unwrap() {
+        let job_name = job_name.as_str().unwrap();
+        assert!(!has_signing_key(&job["env"]), "env of job {job_name}");
+        let steps = job["steps"].as_vec().map(Vec::as_slice).unwrap_or(&[]);
+        for (i, step) in steps.iter().enumerate() {
+            if has_signing_key(&step["env"]) {
+                holders.push((job_name, i, step, steps));
+            }
+        }
+    }
+    let [(job_name, i, step, steps)] = holders.as_slice() else {
+        panic!("{} steps hold UPDATE_SIGNING_KEY, not 1", holders.len());
+    };
+    assert_eq!(*job_name, "publish");
+    assert!(step["uses"].is_badvalue(), "the sign step runs no action");
+    let run = run_text(step);
+    assert!(run.contains("target/debug/xtask release sign"), "{run}");
+    assert!(!run.contains("cargo"), "{run}");
+    assert!(
+        steps[..*i]
+            .iter()
+            .any(|s| run_text(s).contains("cargo build --locked -p xtask")),
+        "xtask is built in publish before the sign step"
+    );
+
+    assert!(!workflow_text("ci.yml").contains("UPDATE_SIGNING_KEY"));
+}
+
+/// SHA256SUMS.sig is one of the files a published Release must hold, and every run uploads it
+/// again.
+#[test]
+fn release_yml_publishes_the_signature() {
+    let doc = workflow_yaml("release.yml");
+    let steps = doc["jobs"]["publish"]["steps"].as_vec().unwrap();
+    let check = steps
+        .iter()
+        .find(|s| s["name"].as_str() == Some("Publish when every file is there"))
+        .expect("the publish step");
+    assert!(run_text(check).contains("SHA256SUMS.sig"));
+    assert!(steps.iter().any(|s| {
+        let run = run_text(s);
+        run.contains("gh release upload")
+            && run.contains("SHA256SUMS.sig")
+            && run.contains("--clobber")
+    }));
+}
