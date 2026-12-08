@@ -14,12 +14,16 @@ fn ctx(p: &FakePlatform, dir: &Path) -> Ctx<'static> {
 
 #[test]
 fn list_is_sorted_name_equals_value() {
-    assert_eq!(list_text(&Config::default()), "autostart=off\nport=7800\n");
+    assert_eq!(
+        list_text(&Config::default()),
+        "autostart=off\nport=7800\nupdate-check=on\n"
+    );
     let c = Config {
         autostart: true,
         port: 7811,
+        update_check: false,
     };
-    assert_eq!(list_text(&c), "autostart=on\nport=7811\n");
+    assert_eq!(list_text(&c), "autostart=on\nport=7811\nupdate-check=off\n");
 }
 
 #[test]
@@ -41,6 +45,12 @@ fn values_are_checked() {
             "{bad}"
         );
     }
+    assert!(parse_value(Key::UpdateCheck, "on").unwrap().update_check);
+    assert!(!parse_value(Key::UpdateCheck, "off").unwrap().update_check);
+    assert_eq!(
+        parse_value(Key::UpdateCheck, "yes").unwrap_err(),
+        "update-check must be on or off."
+    );
 }
 
 #[test]
@@ -50,7 +60,7 @@ fn unknown_names_list_the_settings() {
     let c = ctx(&p, dir.path());
     assert_eq!(
         set(&c, "colour", "red").unwrap_err(),
-        "Unknown setting colour. Settings: autostart, port."
+        "Unknown setting colour. Settings: autostart, port, update-check."
     );
     assert!(!dir.path().join("config.json").exists());
 }

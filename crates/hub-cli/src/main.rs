@@ -58,7 +58,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Show or change settings (autostart, port)
+    /// Show or change settings (autostart, port, update-check)
     Config {
         #[command(subcommand)]
         command: config::ConfigCommand,

@@ -18,7 +18,8 @@ fn no_file_is_the_defaults() {
         load(dir.path()).unwrap(),
         Config {
             autostart: false,
-            port: 7800
+            port: 7800,
+            update_check: true
         }
     );
     write(dir.path(), "{}");
@@ -36,9 +37,46 @@ fn reads_both_keys() {
         load(dir.path()).unwrap(),
         Config {
             autostart: true,
-            port: 7811
+            port: 7811,
+            update_check: true
         }
     );
+}
+
+#[test]
+fn a_missing_update_check_is_on() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(load(dir.path()).unwrap().update_check);
+    write(dir.path(), r#"{"autostart": true, "port": 7811}"#);
+    assert!(load(dir.path()).unwrap().update_check);
+}
+
+#[test]
+fn reads_update_check() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), r#"{"updateCheck": false}"#);
+    assert_eq!(
+        load(dir.path()).unwrap(),
+        Config {
+            autostart: false,
+            port: 7800,
+            update_check: false
+        }
+    );
+    write(
+        dir.path(),
+        r#"{"autostart": true, "port": 7811, "updateCheck": false}"#,
+    );
+    assert_eq!(
+        load(dir.path()).unwrap(),
+        Config {
+            autostart: true,
+            port: 7811,
+            update_check: false
+        }
+    );
+    write(dir.path(), r#"{"updateCheck": true}"#);
+    assert!(load(dir.path()).unwrap().update_check);
 }
 
 #[test]
@@ -52,6 +90,11 @@ fn broken_files_are_invalid() {
     assert_eq!(
         invalid_reason(dir.path()),
         "\"autostart\" must be true or false"
+    );
+    write(dir.path(), r#"{"updateCheck": "off"}"#);
+    assert_eq!(
+        invalid_reason(dir.path()),
+        "\"updateCheck\" must be true or false"
     );
     for port in ["0", "65536", "-1", "\"7800\"", "78.5"] {
         write(dir.path(), &format!(r#"{{"port": {port}}}"#));
@@ -100,12 +143,40 @@ fn set_keeps_other_keys() {
 }
 
 #[test]
+fn set_update_check_uses_its_json_key() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        r#"{"autostart": true, "port": 7811, "theme": {"dark": true}}"#,
+    );
+    let mut config = load(dir.path()).unwrap();
+    config.update_check = false;
+    set(dir.path(), Key::UpdateCheck, &config).unwrap();
+    let value: Value =
+        serde_json::from_str(&fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap()).unwrap();
+    let object = value.as_object().unwrap();
+    assert_eq!(object.get("updateCheck"), Some(&Value::Bool(false)));
+    assert!(!object.contains_key("update-check"), "{value}");
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "autostart": true,
+            "port": 7811,
+            "theme": {"dark": true},
+            "updateCheck": false
+        })
+    );
+    assert!(!load(dir.path()).unwrap().update_check);
+}
+
+#[test]
 fn set_writes_only_its_key_into_a_new_file() {
     let dir = tempfile::tempdir().unwrap();
     let sub = dir.path().join("data");
     let config = Config {
         autostart: true,
         port: 9,
+        update_check: false,
     };
     set(&sub, Key::Autostart, &config).unwrap();
     let value: Value =
@@ -130,5 +201,14 @@ fn key_names() {
     assert_eq!(Key::from_name("autostart"), Some(Key::Autostart));
     assert_eq!(Key::from_name("port"), Some(Key::Port));
     assert_eq!(Key::from_name("Port"), None);
-    assert_eq!(Key::ALL.map(Key::name), ["autostart", "port"]);
+    assert_eq!(Key::from_name("update-check"), Some(Key::UpdateCheck));
+    assert_eq!(Key::from_name("updateCheck"), None);
+    assert_eq!(
+        Key::ALL.map(Key::name),
+        ["autostart", "port", "update-check"]
+    );
+    assert_eq!(Key::UpdateCheck.json_key(), "updateCheck");
+    for key in [Key::Autostart, Key::Port] {
+        assert_eq!(key.json_key(), key.name());
+    }
 }

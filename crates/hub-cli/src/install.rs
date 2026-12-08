@@ -228,6 +228,7 @@ impl<'a, 'b> Install<'a, 'b> {
         let wanted = Config {
             autostart: true,
             port: self.port.unwrap_or(core_config::DEFAULT_PORT),
+            ..Config::default()
         };
         self.ctx
             .platform

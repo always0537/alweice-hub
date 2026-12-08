@@ -317,11 +317,13 @@ fn install_rerun_and_user_settings() {
         assert_eq!(value.matches(&*e.bin().display().to_string()).count(), 1);
     }
 
-    // The user turns login start off and picks another port; installing again keeps both.
+    // The user turns login start and the update check off and picks another port; installing
+    // again keeps all three.
     let other = free_port();
     for args in [
         ["config", "set", "autostart", "off"],
         ["config", "set", "port", &other.to_string()],
+        ["config", "set", "update-check", "off"],
     ] {
         let out = e.run(&e.exe(), &args);
         assert!(out.status.success(), "{}", text(&out.stderr));
@@ -337,6 +339,7 @@ fn install_rerun_and_user_settings() {
     );
     assert_eq!(e.config()["autostart"], false);
     assert_eq!(e.config()["port"], other);
+    assert_eq!(e.config()["updateCheck"], false);
     assert!(!e.login_start());
     assert_eq!(e.status()["running"], true);
 }
