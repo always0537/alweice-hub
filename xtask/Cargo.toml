@@ -6,6 +6,10 @@ license.workspace = true
 publish = false
 
 [dependencies]
+base64 = "0.22.1"
+# The same version as hub-client, plus reading the signing key (PKCS#8 PEM). Only xtask has
+# these features; the release build (cargo build -p hub-cli) does not resolve them.
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["pkcs8", "pem"] }
 flate2 = "1.1.11"
 hub-agent.workspace = true
 hub-client.workspace = true

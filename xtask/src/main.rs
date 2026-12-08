@@ -46,6 +46,10 @@ Release (used by .github/workflows/release.yml; versions are x.y.z, without v):
   release sha256sums <folder>
                   SHA256SUMS of the files in the folder (not SHA256SUMS or
                   SHA256SUMS.sig), on stdout
+  release sign --version <x.y.z> <SHA256SUMS>
+                  SHA256SUMS.sig on stdout: signs with the Ed25519 key in UPDATE_SIGNING_KEY
+                  (PKCS#8 PEM), then checks the signature with hub-client's built-in public
+                  key
   release pages-site --scripts <folder> --out <folder>
                   The GitHub Pages site: the two scripts and an index.html
   release smoke <executable> --version <x.y.z>
