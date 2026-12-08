@@ -47,6 +47,7 @@ fn value_text(config: &Config, key: Key) -> String {
     match key {
         Key::Autostart => on_off(config.autostart).to_string(),
         Key::Port => config.port.to_string(),
+        Key::UpdateCheck => on_off(config.update_check).to_string(),
     }
 }
 
@@ -76,6 +77,13 @@ pub fn parse_value(key: Key, raw: &str) -> Result<Config, String> {
                 .ok()
                 .filter(|&p| p != 0)
                 .ok_or_else(|| "port must be 1-65535.".to_string())?;
+        }
+        Key::UpdateCheck => {
+            changed.update_check = match raw {
+                "on" => true,
+                "off" => false,
+                _ => return Err("update-check must be on or off.".to_string()),
+            }
         }
     }
     Ok(changed)
@@ -130,6 +138,10 @@ pub fn set(ctx: &Ctx, name: &str, raw: &str) -> Result<Vec<String>, String> {
     match key {
         Key::Port => {
             config.port = wanted.port;
+            lines.push("Saved. Run alweice-hub restart to use it.".to_string());
+        }
+        Key::UpdateCheck => {
+            config.update_check = wanted.update_check;
             lines.push("Saved. Run alweice-hub restart to use it.".to_string());
         }
         // Login start first, the setting only once that worked.

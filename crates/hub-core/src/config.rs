@@ -1,7 +1,7 @@
 //! `<data folder>/config.json`: the settings the core and the CLI share.
 //!
-//! `{"autostart": true, "port": 7800}`. A missing file, or a missing key, is the default
-//! (`autostart: false`, `port: 7800`). A file that is not a JSON object, a key of the wrong type
+//! `{"autostart": true, "port": 7800, "updateCheck": true}`. A missing file, or a missing key, is
+//! the default (`autostart: false`, `port: 7800`, `updateCheck: true`). A file that is not a JSON object, a key of the wrong type
 //! or a port outside 1-65535 makes the whole file invalid: the CLI says so and the core refuses
 //! to start; neither rewrites it. Writing changes one key and keeps every other key, including
 //! ones this version does not know, through a temporary file and a rename.
@@ -20,6 +20,7 @@ pub const DEFAULT_PORT: u16 = 7800;
 pub struct Config {
     pub autostart: bool,
     pub port: u16,
+    pub update_check: bool,
 }
 
 impl Default for Config {
@@ -27,25 +28,37 @@ impl Default for Config {
         Config {
             autostart: false,
             port: DEFAULT_PORT,
+            update_check: true,
         }
     }
 }
 
-/// A setting's name in the file and on the command line.
+/// A setting. Its name (`name`) is what the command line uses; its key in config.json is `json_key`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Autostart,
     Port,
+    UpdateCheck,
 }
 
 impl Key {
     /// Every key, by name.
-    pub const ALL: [Key; 2] = [Key::Autostart, Key::Port];
+    pub const ALL: [Key; 3] = [Key::Autostart, Key::Port, Key::UpdateCheck];
 
     pub fn name(self) -> &'static str {
         match self {
             Key::Autostart => "autostart",
             Key::Port => "port",
+            Key::UpdateCheck => "update-check",
+        }
+    }
+
+    /// The key in config.json.
+    pub fn json_key(self) -> &'static str {
+        match self {
+            Key::Autostart => "autostart",
+            Key::Port => "port",
+            Key::UpdateCheck => "updateCheck",
         }
     }
 
@@ -95,12 +108,12 @@ fn read_object(dir: &Path) -> Result<Map<String, Value>, ConfigError> {
 
 fn parse(map: &Map<String, Value>) -> Result<Config, ConfigError> {
     let mut config = Config::default();
-    if let Some(v) = map.get(Key::Autostart.name()) {
+    if let Some(v) = map.get(Key::Autostart.json_key()) {
         config.autostart = v
             .as_bool()
             .ok_or_else(|| ConfigError::Invalid("\"autostart\" must be true or false".into()))?;
     }
-    if let Some(v) = map.get(Key::Port.name()) {
+    if let Some(v) = map.get(Key::Port.json_key()) {
         config.port = v
             .as_u64()
             .and_then(|p| u16::try_from(p).ok())
@@ -108,6 +121,11 @@ fn parse(map: &Map<String, Value>) -> Result<Config, ConfigError> {
             .ok_or_else(|| {
                 ConfigError::Invalid("\"port\" must be a number from 1 to 65535".into())
             })?;
+    }
+    if let Some(v) = map.get(Key::UpdateCheck.json_key()) {
+        config.update_check = v
+            .as_bool()
+            .ok_or_else(|| ConfigError::Invalid("\"updateCheck\" must be true or false".into()))?;
     }
     Ok(config)
 }
@@ -122,6 +140,7 @@ fn value_of(config: &Config, key: Key) -> Value {
     match key {
         Key::Autostart => Value::Bool(config.autostart),
         Key::Port => Value::from(config.port),
+        Key::UpdateCheck => Value::Bool(config.update_check),
     }
 }
 
@@ -130,7 +149,7 @@ fn value_of(config: &Config, key: Key) -> Value {
 pub fn set(dir: &Path, key: Key, config: &Config) -> Result<(), ConfigError> {
     let mut map = read_object(dir)?;
     parse(&map)?;
-    map.insert(key.name().to_string(), value_of(config, key));
+    map.insert(key.json_key().to_string(), value_of(config, key));
     let file = path(dir);
     let mut bytes = serde_json::to_vec_pretty(&Value::Object(map))
         .map_err(|e| ConfigError::Write(file.clone(), io::Error::other(e)))?;
