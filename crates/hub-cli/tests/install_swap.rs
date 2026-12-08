@@ -167,6 +167,40 @@ fn the_old_core_runs_again_on_its_own_database() {
     );
 }
 
+/// The old core that is started again after a failed swap does not start either (it has a
+/// `.test-fail-serve` of its own, which the running core never read): no `Kept`, and a second
+/// line that asks for the install command to be run again.
+#[test]
+#[ignore]
+fn a_rollback_that_cannot_start_the_old_core_says_so() {
+    if !real_os() {
+        return;
+    }
+    let e = Env::new();
+    installed_0_0_1(&e);
+    fs::write(sidecar(&e.exe(), "test-fail-serve"), "").unwrap();
+
+    let out = e.run(&e.downloaded("0.0.2", true), &["install"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = text(&out.stderr);
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(lines.len(), 2, "{stderr}");
+    let log = e.data().join("logs").join("core.log");
+    assert!(
+        lines[0].starts_with("Install failed at start: "),
+        "{stderr}"
+    );
+    assert!(
+        lines[0].ends_with(&format!(". Log: {}", log.display())),
+        "{stderr}"
+    );
+    assert!(!lines[0].contains("Kept"), "{stderr}");
+    assert_eq!(
+        lines[1],
+        "Could not go back to 0.0.1; run the install command again to repair."
+    );
+}
+
 /// A backup that fails halfway (`hub.db-wal` is a folder, so it cannot be copied): no backup
 /// is left, nothing was swapped, the database is as it was.
 #[test]

@@ -591,10 +591,11 @@ impl<'a, 'b> Install<'a, 'b> {
         Ok(port)
     }
 
-    /// Undoes what this run did, as far as it can; the failure to report. Login start and PATH
-    /// go back to how they were in every case; a fresh install then loses `bin/`, an update
-    /// gets its old set back.
-    fn undo(&mut self, mut failed: Failure) -> Failure {
+    /// Undoes what this run did, as far as it can; the failure to report, and the line to print
+    /// after it when the old version could not be put back. Login start and PATH go back to how
+    /// they were in every case; a fresh install then loses `bin/`, an update gets its old set
+    /// back.
+    fn undo(&mut self, mut failed: Failure) -> (Failure, Option<String>) {
         let ctx = self.ctx;
         let p = ctx.platform;
         // Only a core this run started; one that was running already is not this run's.
@@ -618,8 +619,9 @@ impl<'a, 'b> Install<'a, 'b> {
         {
             let _ = p.user_path_remove(&self.bin(), &ctx.data_dir, &names);
         }
+        let mut repair = None;
         // The database goes back with the set, once the core that may have changed it is
-        // stopped; the result is not part of the message yet.
+        // stopped. A fresh install has no old version to go back to, so nothing more is said.
         if self.fresh {
             if self.db_backed_up {
                 // Any core running now is this run's (the swap stopped the one before), also
@@ -630,18 +632,20 @@ impl<'a, 'b> Install<'a, 'b> {
             let _ = remove_any(&self.bin());
         } else if let Some((old_version, was_running)) = self.swapped.take() {
             let _ = manage::stop_core(ctx);
-            if self.db_backed_up {
-                let _ = restore_db(&ctx.data_dir);
-            }
-            let restored = restore_olds(&ctx.data_dir).is_ok();
-            if restored && (was_running || self.started) {
-                let _ = manage::start_core(ctx);
-            }
-            if restored && let Some(v) = old_version {
+            let db_restored = !self.db_backed_up || restore_db(&ctx.data_dir).is_ok();
+            let bin_restored = restore_olds(&ctx.data_dir).is_ok();
+            // The old core starts only on what is its own: not on a database the new version
+            // may have upgraded, nor with a set that is partly the new version's.
+            let restarted = (bin_restored && db_restored && (was_running || self.started))
+                .then(|| manage::start_core(ctx).is_ok());
+            let (kept, line) =
+                rollback_outcome(bin_restored, db_restored, restarted, old_version.as_deref());
+            if kept && let Some(v) = old_version {
                 failed.reason = format!("{}. Kept {v}.", failed.reason.trim_end_matches('.'));
             }
+            repair = line;
         }
-        failed
+        (failed, repair)
     }
 
     fn report(&self, port: u16) {
@@ -660,6 +664,28 @@ impl<'a, 'b> Install<'a, 'b> {
             println!("Open a new terminal to use the alweice-hub command.");
         }
     }
+}
+
+/// Whether a rollback kept the old version, and the line to print when it did not: the old set
+/// or `hub.db` could not be put back, or the old core, started again (`restarted` is `Some`),
+/// did not answer. `restarted` is `None` when the old core was not to be started, or was not
+/// because something could not be put back (which the other two already say).
+fn rollback_outcome(
+    bin_restored: bool,
+    db_restored: bool,
+    restarted: Option<bool>,
+    old: Option<&str>,
+) -> (bool, Option<String>) {
+    if bin_restored && db_restored && restarted != Some(false) {
+        return (true, None);
+    }
+    let old = old.unwrap_or("the previous version");
+    (
+        false,
+        Some(format!(
+            "Could not go back to {old}; run the install command again to repair."
+        )),
+    )
 }
 
 fn print_failure(ctx: &Ctx, f: &Failure) -> ExitCode {
@@ -709,8 +735,15 @@ pub fn run(ctx: &Ctx, port: Option<u16>, with_web: bool) -> ExitCode {
             ExitCode::FAILURE
         }
         Err(Stopped::Failed(f)) => {
-            let f = install.undo(f);
-            print_failure(ctx, &f)
+            let (f, repair) = install.undo(f);
+            let code = print_failure(ctx, &f);
+            if let Some(line) = repair {
+                eprintln!("{line}");
+            }
+            code
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
