@@ -2,18 +2,21 @@
 //! `<data folder>/bin/`, adds `bin` to the user's PATH, registers login start, starts the core and
 //! checks that the core answering is this version.
 //!
-//! Run again over an install, it brings it to this version when that differs (stop the core,
-//! rename the installed set to `*.old`, put the new files in, write `bin/VERSION` last, start)
-//! and fills in what is missing (PATH, login start as the setting says, the core running). The
-//! settings are written only by a fresh install. A failure undoes what this run did: a fresh
-//! install leaves no `bin/`, PATH entry or login start item; an update puts the old set back and
-//! starts it again.
+//! Run again over an install, it brings it to this version when this version is newer (stop the
+//! core, back up `hub.db`, rename the installed set to `*.old`, put the new files in, write
+//! `bin/VERSION` last, start), refuses when the installed version is newer, and fills in what is
+//! missing (PATH, login start as the setting says, the core running). The settings are written
+//! only by a fresh install. A failure undoes what this run did: a fresh install leaves no `bin/`,
+//! PATH entry or login start item; an update puts the old set and `hub.db` back and starts it
+//! again.
 //!
 //! One of the two places the CLI changes the data folder itself (with `uninstall.rs`): there is
-//! no core to ask while installing. Of the core it uses only `hub_core::config`.
+//! no core to ask while installing. Of the core it uses only `hub_core::config`; `hub.db` is
+//! copied and renamed as files, never opened.
 //!
-//! Written here so nobody reads it as an oversight: no signature check (only `SHA256SUMS`), no
-//! `update` and no way to install a chosen version.
+//! Written here so nobody reads it as an oversight: no signature check here (only `SHA256SUMS`;
+//! `alweice-hub update` checks the signature before it runs this) and no way to install a chosen
+//! or an older version.
 
 use std::fs;
 use std::io;
@@ -22,6 +25,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use hub_client::install_lock::{self, LockError};
+use hub_client::version::Version;
 use hub_core::config::{self as core_config, Config, Key};
 
 use crate::autostart::{self, Ctx, Mechanism};
@@ -40,6 +44,32 @@ const OLD: &str = ".old";
 pub struct Failure {
     pub step: &'static str,
     pub reason: String,
+}
+
+/// Why the steps ended early: a step failed (and what this run did is undone), or the install
+/// was refused before anything was changed (the message is all there is to say).
+#[derive(Debug)]
+enum Stopped {
+    Failed(Failure),
+    Refused(String),
+}
+
+impl From<Failure> for Stopped {
+    fn from(f: Failure) -> Self {
+        Stopped::Failed(f)
+    }
+}
+
+/// The refusal when `installed` is newer than `mine`; `None` when it is not, or when either
+/// does not read as a version (then the install goes on as before).
+fn newer_installed(installed: &str, mine: &str) -> Option<String> {
+    let newer = Version::parse(installed)? > Version::parse(mine)?;
+    newer.then(|| {
+        format!(
+            "Alweice Hub {installed} is installed, which is newer than {mine}. To install an \
+             older version, run alweice-hub uninstall --purge first."
+        )
+    })
 }
 
 fn failure(step: &'static str, reason: impl Into<String>) -> Failure {
@@ -416,9 +446,16 @@ impl<'a, 'b> Install<'a, 'b> {
         Ok(())
     }
 
-    fn steps(&mut self) -> Result<u16, Failure> {
+    fn steps(&mut self) -> Result<u16, Stopped> {
         self.recover()?;
         self.fresh = !paths::installed_exe(&self.ctx.data_dir).is_file();
+        // Never over a newer version; nothing has been changed yet.
+        if !self.fresh
+            && let Some(installed) = installed_version(&self.ctx.data_dir)
+            && let Some(message) = newer_installed(&installed, &self.version)
+        {
+            return Err(Stopped::Refused(message));
+        }
         let config = self.config()?;
         self.swap()?;
         self.path()?;
@@ -530,7 +567,11 @@ pub fn run(ctx: &Ctx, port: Option<u16>, with_web: bool) -> ExitCode {
             install.report(port);
             ExitCode::SUCCESS
         }
-        Err(f) => {
+        Err(Stopped::Refused(message)) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+        Err(Stopped::Failed(f)) => {
             let f = install.undo(f);
             print_failure(ctx, &f)
         }
