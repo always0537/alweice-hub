@@ -5,7 +5,8 @@
 //!
 //! A running executable cannot be deleted on Windows, and `uninstall` usually is the installed
 //! one: it copies itself to `%TEMP%` and starts that copy as `cleanup --wait <its pid> <folder>`,
-//! which deletes the folder once this process has exited (and stays in `%TEMP%`).
+//! which deletes the folder once this process has exited. The copy cannot delete itself; the
+//! next `cleanup` (after an `update` or another uninstall) removes it.
 //!
 //! One of the two places the CLI changes the data folder itself (with `install.rs`); of the core
 //! it uses nothing.
@@ -203,8 +204,10 @@ pub fn run(ctx: &Ctx, purge: bool) -> ExitCode {
 /// `cleanup --wait <pid> <path>` (hidden): waits up to a minute for process `pid` to exit, then
 /// deletes `path`, trying again for a while when a file is still held. `path` is the data
 /// folder, its `bin/` (both from `uninstall`) or a file in `bin/` (from `update`); each is
-/// deleted under the data folder's `install.lock`.
+/// deleted under the data folder's `install.lock`. First it removes the copies earlier cleanups
+/// ran from (Windows), which could not delete themselves; that never changes the exit code.
 pub fn cleanup(ctx_platform: &dyn hub_platform::Platform, pid: u32, path: PathBuf) -> ExitCode {
+    ctx_platform.remove_old_cleanup_copies();
     let deadline = Instant::now() + CLEANUP_WAIT;
     while ctx_platform.is_alive(pid) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
@@ -227,3 +230,6 @@ pub fn cleanup(ctx_platform: &dyn hub_platform::Platform, pid: u32, path: PathBu
         std::thread::sleep(Duration::from_millis(250));
     }
 }
+
+#[cfg(test)]
+mod tests;
