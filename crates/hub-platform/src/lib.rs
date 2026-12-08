@@ -265,9 +265,16 @@ pub trait Platform: Send + Sync {
     fn can_delete_running_exe(&self) -> bool;
 
     /// Windows: copies this executable to `%TEMP%\alweice-hub-cleanup-<pid>.exe` and returns
-    /// that path, for a process that deletes the installed one after this one exits. Linux:
-    /// unsupported.
+    /// that path, for a process that deletes the installed one after this one exits. The copy
+    /// cannot delete itself while it runs; the next cleanup removes it
+    /// (`remove_old_cleanup_copies`). Linux: unsupported.
     fn copy_self_to_temp(&self) -> io::Result<PathBuf>;
+
+    /// Windows: deletes the earlier cleanup copies in `%TEMP%`: every
+    /// `alweice-hub-cleanup-<pid>.exe` whose `<pid>`, the process that made it, has exited
+    /// (one made but not started yet is left), except the name this process's own copy would
+    /// have. One still running cannot be deleted and is left. Never fails. Linux: does nothing.
+    fn remove_old_cleanup_copies(&self);
 
     // --- What to tell the user about the above (the CLI only prints these) ---
 
@@ -468,6 +475,10 @@ impl Platform for NativePlatform {
 
     fn copy_self_to_temp(&self) -> io::Result<PathBuf> {
         manage::copy_self_to_temp()
+    }
+
+    fn remove_old_cleanup_copies(&self) {
+        manage::remove_old_cleanup_copies()
     }
 }
 

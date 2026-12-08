@@ -5,7 +5,8 @@
 //!
 //! A running executable cannot be deleted on Windows, and `uninstall` usually is the installed
 //! one: it copies itself to `%TEMP%` and starts that copy as `cleanup --wait <its pid> <folder>`,
-//! which deletes the folder once this process has exited (and stays in `%TEMP%`).
+//! which deletes the folder once this process has exited. The copy cannot delete itself; the
+//! next `cleanup` (after an `update` or another uninstall) removes it.
 //!
 //! One of the two places the CLI changes the data folder itself (with `install.rs`); of the core
 //! it uses nothing.
@@ -52,14 +53,24 @@ fn inside(path: &Path, folder: &Path) -> bool {
     canon(path).starts_with(canon(folder))
 }
 
-/// The data folder of a `target` that is either the data folder itself (`--purge`, it holds
-/// `install.lock`) or its `bin/`.
+/// The data folder of a `target` that is one of three: the data folder itself (`--purge`, it
+/// holds `install.lock`), a file in its `bin/` (`update` on Windows: `bin/<executable>.old`,
+/// which may already be gone), or its `bin/`. Told apart by where `install.lock` is, not by
+/// whether `target` is a file, so a file someone else deleted still maps to the data folder.
 fn data_dir_of(target: &Path) -> &Path {
     if target.join(install_lock::LOCK_FILE).exists() {
-        target
-    } else {
-        target.parent().unwrap_or(target)
+        return target;
     }
+    let Some(parent) = target.parent() else {
+        return target;
+    };
+    if parent.file_name().is_some_and(|n| n == "bin")
+        && let Some(data) = parent.parent()
+        && data.join(install_lock::LOCK_FILE).exists()
+    {
+        return data;
+    }
+    parent
 }
 
 /// Deletes `target` while `lock` (the data folder's `install.lock`) is held, so an install
@@ -191,8 +202,12 @@ pub fn run(ctx: &Ctx, purge: bool) -> ExitCode {
 }
 
 /// `cleanup --wait <pid> <path>` (hidden): waits up to a minute for process `pid` to exit, then
-/// deletes `path`, trying again for a while when a file is still held.
+/// deletes `path`, trying again for a while when a file is still held. `path` is the data
+/// folder, its `bin/` (both from `uninstall`) or a file in `bin/` (from `update`); each is
+/// deleted under the data folder's `install.lock`. First it removes the copies earlier cleanups
+/// ran from (Windows), which could not delete themselves; that never changes the exit code.
 pub fn cleanup(ctx_platform: &dyn hub_platform::Platform, pid: u32, path: PathBuf) -> ExitCode {
+    ctx_platform.remove_old_cleanup_copies();
     let deadline = Instant::now() + CLEANUP_WAIT;
     while ctx_platform.is_alive(pid) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
@@ -215,3 +230,6 @@ pub fn cleanup(ctx_platform: &dyn hub_platform::Platform, pid: u32, path: PathBu
         std::thread::sleep(Duration::from_millis(250));
     }
 }
+
+#[cfg(test)]
+mod tests;

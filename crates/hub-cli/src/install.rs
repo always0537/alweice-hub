@@ -214,7 +214,7 @@ fn restore_db(data_dir: &Path) -> io::Result<()> {
 }
 
 /// `<path>.old`.
-fn old_of(path: &Path) -> PathBuf {
+pub(crate) fn old_of(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(OLD);
     PathBuf::from(name)

@@ -61,6 +61,8 @@ pub struct FakeState {
     pub user_path: Vec<PathBuf>,
     /// What `can_delete_running_exe` says (true, like Linux, unless a test sets it).
     pub can_delete_running_exe: bool,
+    /// How many times `remove_old_cleanup_copies` was called.
+    pub cleanup_copies_removed: u32,
 }
 
 impl Default for FakeState {
@@ -84,6 +86,7 @@ impl Default for FakeState {
             user: "tester".to_string(),
             user_path: Vec::new(),
             can_delete_running_exe: true,
+            cleanup_copies_removed: 0,
         }
     }
 }
@@ -341,6 +344,10 @@ impl Platform for FakePlatform {
         }
         let home = self.home_dir()?;
         Ok(home.join(format!("alweice-hub-cleanup-{}.exe", std::process::id())))
+    }
+
+    fn remove_old_cleanup_copies(&self) {
+        self.state().cleanup_copies_removed += 1;
     }
 }
 

@@ -10,7 +10,12 @@
 //! (ADR-03-6). Only the installed executable runs it, so the key releases are checked with is
 //! always the installed version's. It does not use the core's crate (AGENTS.md rule 9): what it
 //! needs is in `hub_client` and this crate.
+//!
+//! On Windows a running executable cannot be deleted, and after a swap `bin/<executable>.old`
+//! is this process's own: before it lets go of the lock it starts `cleanup --wait`, which
+//! deletes that file once this process has exited (ADR-03-3), as `uninstall` does with `bin/`.
 
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -158,10 +163,42 @@ pub fn run(ctx: &Ctx) -> ExitCode {
     let result = download_and_install(ctx, &latest, asset, &dir);
     // 7. One that cannot be removed now is removed by the next update's step 5.
     let _ = remove_any(&dir);
+    if matches!(&result, Ok(code) if *code == ExitCode::SUCCESS) {
+        delete_old_after_exit(ctx);
+    }
+    // The lock goes when this function returns, after the cleanup process has started: it
+    // waits for this process, then for the lock (ADR-03-6).
     match result {
         Ok(code) => code,
         Err(f) => print_failure(ctx, &f),
     }
+}
+
+/// Step 7 where a running executable cannot be deleted (Windows): the swap renamed this very
+/// process's executable to `bin/<executable>.old`, so a copy of it in the temporary folder runs
+/// `cleanup --wait <this pid> <that file>`, which deletes it once this process has exited and
+/// let go of the lock (as `uninstall` does). If that copy cannot start, the file stays until the
+/// next install's `recover` removes it; the update has succeeded all the same.
+fn delete_old_after_exit(ctx: &Ctx) {
+    let p = ctx.platform;
+    let old = install::old_of(&paths::installed_exe(&ctx.data_dir));
+    if p.can_delete_running_exe() || !old.exists() {
+        return;
+    }
+    let Ok(copy) = p.copy_self_to_temp() else {
+        return;
+    };
+    let args: Vec<OsString> = vec![
+        "cleanup".into(),
+        "--wait".into(),
+        std::process::id().to_string().into(),
+        old.into_os_string(),
+    ];
+    let cwd = copy
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir);
+    let _ = p.spawn_detached(&copy, &args, &cwd, &[]);
 }
 
 /// Steps 5 and 6: downloads and checks `version` into `dir` (made anew), then runs the new

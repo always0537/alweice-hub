@@ -15,6 +15,9 @@ This page lists every way in and what guards it, then the risks that are accepte
 | The token file and the data folder | The `token` file is written to a temporary file whose permissions are set before anything is written, then renamed into place: mode `0600` on Linux; on Windows an ACL without inheritance granting only the current user, SYSTEM and Administrators. On Linux the data folder is `0700`; on Windows it keeps the ACL of the user's profile folder, which other users cannot read. A new token is written every time the core starts. | `hub-platform` |
 | The password | Stored as an Argon2id hash. `password set` does not echo it, and it is never written to the log, the terminal or any file. Length 8 to 1024 characters. | `hub-cli/src/password.rs`, `hub-core/src/auth.rs` |
 | Web files | The request path is decoded and normalized; `..`, `\`, `:` and NUL segments get `404`, and the resolved file must lie inside the web folder (symbolic links included). | `hub-core/src/web.rs` |
+| Updates (`alweice-hub update`) | Only a `SHA256SUMS` whose Ed25519 signature checks out with the public key built into the installed version is trusted. What is signed is `alweice-hub release v<version>\n` followed by `SHA256SUMS`, so the files of an older release cannot pass for a newer version number. Every downloaded file must then match its SHA-256 in it. Nothing downloaded runs until all of that passes; until then it stays in `<data folder>/update/`. Downloads go over HTTPS only, and in a release build the download address and the public key are compile-time constants: no environment variable or setting changes them. | `hub-client/src/release.rs`, `hub-cli/src/update.rs` |
+| The latest version (`latest.json` on GitHub Pages) | It only decides which version to fetch. A version number in the wrong format is an error; a version not newer than the installed one is not downloaded (no downgrades); files of another version than the one it names fail the signature check. | `hub-client/src/release.rs`, `hub-cli/src/update.rs` |
+| The signing key | The private key is only in the secret `UPDATE_SIGNING_KEY` of the GitHub environment `release`. Only the signing step of the `publish` job, which runs for a pushed `v*` tag, gets it: that step only runs the xtask built in an earlier step without the secret, and no third-party action; pull request jobs never get it. Right after signing, the signature is checked with the built-in public key, and the release is not published when that fails. | `.github/workflows/release.yml`, `xtask/src/release/` |
 
 The log (`logs/core.log`) records start, stop and internal errors; it never holds a password,
 token or cookie value.
@@ -36,3 +39,16 @@ token or cookie value.
   starts. A browser would send that program its cookie, and a fake sign-in page could collect
   the password typed into it; nothing on a single machine can tell the real core from an
   impostor on the same port.
+- **The install scripts check SHA-256 only.** The scripts and the files come from the same
+  Release; if the whole Release is replaced, a first install or running the install command
+  again does not notice. Only `update` checks the signature.
+- **No key rotation.** If the private key is lost or leaked, a release with a new public key
+  comes out. The older versions' `update` refuses it and says to run the install command again;
+  that one time, only SHA-256 protects the download.
+- **A new release can be hidden.** Someone who can change GitHub Pages or intercept the
+  connection can make `latest.json` name the installed or an older version, and `update` then finds
+  nothing to do. They cannot get an older version or an unsigned file installed, but the
+  new version stays out of sight.
+- **Checking for new versions contacts GitHub Pages.** The core connects to
+  `always0537.github.io` after it starts and every 6 hours. To keep it from connecting, run
+  `alweice-hub config set update-check off`.

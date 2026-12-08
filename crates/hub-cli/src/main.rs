@@ -103,7 +103,7 @@ enum Command {
         #[arg(long, requires = "update")]
         web_archive: Option<PathBuf>,
     },
-    /// Delete a folder once a process has exited (started by uninstall on Windows)
+    /// Delete a folder or a file in bin once a process has exited (started by uninstall and update on Windows)
     #[command(hide = true)]
     Cleanup {
         #[arg(long)]

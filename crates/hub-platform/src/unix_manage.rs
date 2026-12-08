@@ -339,6 +339,9 @@ pub(crate) fn copy_self_to_temp() -> io::Result<PathBuf> {
     Err(unsupported())
 }
 
+/// No cleanup copies on Linux: nothing to remove.
+pub(crate) fn remove_old_cleanup_copies() {}
+
 #[cfg(any(test, feature = "fake"))]
 pub(crate) fn env_value(_name: &str) -> io::Result<Option<(String, bool)>> {
     Err(unsupported())
