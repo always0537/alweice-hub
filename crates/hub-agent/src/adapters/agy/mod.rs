@@ -10,6 +10,13 @@ use std::path::{Path, PathBuf};
 use crate::session::SessionDriver;
 use crate::{AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 
+mod acp;
+mod rfc3339;
+mod sessions;
+
+#[cfg(test)]
+mod tests;
+
 pub struct Agy;
 
 const DIR_NAME: &str = ".gemini";
@@ -58,6 +65,6 @@ impl AgentKind for Agy {
     }
 
     fn sessions(&self) -> &dyn SessionDriver {
-        &crate::session::UNSUPPORTED
+        &sessions::AGY_SESSIONS
     }
 }
