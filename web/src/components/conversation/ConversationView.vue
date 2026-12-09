@@ -5,8 +5,9 @@
 // snapshot with the session's events applied on top (events that arrive before the snapshot wait,
 // and only those after it count). Whether it runs and can be resumed is read from the list, which
 // the events keep current; whether a turn runs is read from the conversation. Requests the agent
-// waits on are cards at the end.
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+// waits on are cards at the end. A reader scrolled up stays where they are when content arrives,
+// with Jump to latest to go down.
+import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   ApiError,
@@ -40,6 +41,7 @@ import EndedBar from './EndedBar.vue'
 import MoreMenu from './MoreMenu.vue'
 import QueuedItem from './QueuedItem.vue'
 import RequestCard from './RequestCard.vue'
+import { isScrolledUp } from './scroll'
 
 const route = useRoute()
 const id = computed(() => String(route.params.id))
@@ -267,6 +269,33 @@ async function resume() {
   }
 }
 
+// Where the reader is. Content that arrives scrolls along only for a reader at the bottom.
+const scroller = useTemplateRef<HTMLDivElement>('scroller')
+const scrolledUp = ref(false)
+
+function onScroll() {
+  if (scroller.value) scrolledUp.value = isScrolledUp(scroller.value)
+}
+
+function toBottom(smooth = false) {
+  const el = scroller.value
+  if (!el) return
+  const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  el.scrollTo({ top: el.scrollHeight, behavior: smooth && !still ? 'smooth' : 'auto' })
+  scrolledUp.value = false
+}
+
+// A conversation that was just read starts at the bottom; afterwards new content follows only
+// when the reader is there.
+watch(
+  view,
+  (now, before) => {
+    if (now === null) return
+    if (before === null || !scrolledUp.value) toBottom()
+  },
+  { deep: true, flush: 'post' },
+)
+
 onBeforeUnmount(() => {
   clearTimeout(stopTimer)
   stopEvents()
@@ -313,8 +342,10 @@ const notice = 'self-center text-center text-[13px] text-faint'
 
     <div class="relative flex min-h-0 flex-1">
       <div
+        ref="scroller"
         class="scroll-thin min-w-0 flex-1 overflow-y-auto"
         data-test="scroller"
+        @scroll="onScroll"
       >
         <div
           class="mx-auto flex max-w-[780px] flex-col gap-3 px-6 pt-6 pb-4 transition-opacity duration-200 max-md:px-3.5 max-md:pt-4 motion-reduce:transition-none"
@@ -362,6 +393,17 @@ const notice = 'self-center text-center text-[13px] text-faint'
         </div>
       </div>
 
+      <button
+        v-if="scrolledUp"
+        type="button"
+        class="absolute bottom-3 left-1/2 z-[5] inline-grid size-8 -translate-x-1/2 place-items-center rounded-full border border-line-strong bg-surface text-fg shadow-md transition-colors duration-150 hover:bg-surface-hover motion-reduce:transition-none"
+        :aria-label="texts.jumpToLatest"
+        :data-tip="texts.jumpToLatest"
+        data-test="jump-latest"
+        @click="toBottom(true)"
+      >
+        <Icon name="arrowDown" :size="15" />
+      </button>
     </div>
 
     <div

@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Session } from '../src/api'
 import { sessionsState } from '../src/sessions'
+import { isScrolledUp } from '../src/components/conversation/scroll'
 import { ui } from '../src/ui'
 import {
   answer,
@@ -502,4 +503,51 @@ describe('details, the ended bar and resuming', () => {
 
 afterEach(() => {
   vi.useRealTimers()
+})
+
+describe('the reader’s place', () => {
+  const at = (scrollHeight: number, scrollTop: number, clientHeight: number) => ({
+    scrollHeight,
+    scrollTop,
+    clientHeight,
+  })
+
+  it('jump to latest after 120px', async () => {
+    // The pure rule: more than 120px above the bottom is scrolled up.
+    expect(isScrolledUp(at(1000, 379, 500))).toBe(true) // 121
+    expect(isScrolledUp(at(1000, 380, 500))).toBe(false) // 120
+    expect(isScrolledUp(at(500, 0, 500))).toBe(false)
+
+    // In the view: scrolled up, new content does not scroll and Jump to latest shows; at the
+    // bottom it follows. jsdom has no layout, so the sizes are set by hand.
+    await openS1(viewOf({ items: [{ type: 'user', text: 'hi' }] }))
+    const scroller = byTest('scroller').element as HTMLElement
+    const scrollTo = vi.fn()
+    scroller.scrollTo = scrollTo as never
+    const size = (scrollTop: number) => {
+      Object.defineProperty(scroller, 'scrollHeight', { value: 1000, configurable: true })
+      Object.defineProperty(scroller, 'clientHeight', { value: 500, configurable: true })
+      scroller.scrollTop = scrollTop
+    }
+    size(379)
+    await byTest('scroller').trigger('scroll')
+    const jump = () => byTest('jump-latest')
+    expect(jump().attributes('aria-label')).toBe('Jump to latest')
+    expect(jump().attributes('data-tip')).toBe('Jump to latest')
+    await send(ev(6, 'text', { messageId: 'm1', delta: 'more' }))
+    expect(scrollTo).not.toHaveBeenCalled()
+    expect(jump().exists()).toBe(true)
+
+    // Jump to latest goes down (smoothly, unless motion is to be reduced).
+    await jump().trigger('click')
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 1000, behavior: 'smooth' })
+    expect(jump().exists()).toBe(false)
+
+    size(380)
+    await byTest('scroller').trigger('scroll')
+    scrollTo.mockClear()
+    await send(ev(7, 'text', { messageId: 'm1', delta: ' and more' }))
+    expect(scrollTo).toHaveBeenCalledWith({ top: 1000, behavior: 'auto' })
+    expect(jump().exists()).toBe(false)
+  })
 })
