@@ -3,7 +3,7 @@
 //! here only finds the actor, or starts one, and hands it commands. What runs is known only in
 //! memory: after a restart every session is ended.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 use std::time::Duration;
@@ -43,9 +43,9 @@ pub(super) struct Live {
     /// The numbers each session keeps across its starts in this run.
     pub counters: HashMap<String, Counters>,
     /// The agents being removed: their sessions are ended and no new one starts (K36).
-    pub removing: HashSet<String>,
+    pub removing: HashMap<String, usize>,
     /// The sessions being deleted: they are not resumed (K36).
-    pub deleting: HashSet<String>,
+    pub deleting: HashMap<String, usize>,
     /// The core is stopping: nothing starts any more.
     pub shutting_down: bool,
 }
@@ -174,10 +174,10 @@ impl Sessions {
         if live.shutting_down {
             return Err(SessionError::ShuttingDown);
         }
-        if live.removing.contains(agent_id) {
+        if live.removing.contains_key(agent_id) {
             return Err(removing);
         }
-        if live.deleting.contains(id) {
+        if live.deleting.contains_key(id) {
             return Err(SessionError::SessionNotFound);
         }
         if live.entries.contains_key(id) {
@@ -345,8 +345,13 @@ impl Sessions {
             text: text.to_string(),
             reply,
         };
-        if commands.send(prompt).is_ok() {
-            let _ = answer.await;
+        // A refused prompt is dropped by the actor (`session.prompt_dropped`); the session itself
+        // was created all the same.
+        if commands.send(prompt).is_ok()
+            && let Ok(Err(e)) = answer.await
+        {
+            self.log
+                .error(&format!("Session {}: first prompt not sent: {e}", view.id));
         }
         Ok(view)
     }
@@ -544,7 +549,7 @@ impl Sessions {
                 .ok_or(SessionError::SessionNotFound)?;
             {
                 let live = self.live();
-                if live.deleting.contains(id) || live.removing.contains(&row.agent_id) {
+                if live.deleting.contains_key(id) || live.removing.contains_key(&row.agent_id) {
                     return Err(SessionError::SessionNotFound);
                 }
             }
@@ -571,6 +576,16 @@ impl Sessions {
                 // Another start or a run got there first: answer that one.
                 continue;
             };
+            // A delete or an agent removal may have finished since the row was read; one that
+            // starts from now on waits for this start (K36).
+            let key = id.to_string();
+            if self
+                .with_db(move |conn| db::find(conn, &key))
+                .await?
+                .is_none()
+            {
+                return Err(SessionError::SessionNotFound);
+            }
             let spec = StartSpec {
                 cwd: PathBuf::from(&row.cwd),
                 resume: Some(row.agent_session_id.clone()),
@@ -594,7 +609,7 @@ impl Sessions {
         let live = self.live();
         if live.shutting_down {
             Err(SessionError::ShuttingDown)
-        } else if live.removing.contains(agent_id) {
+        } else if live.removing.contains_key(agent_id) {
             Err(removing)
         } else {
             Ok(())
@@ -636,16 +651,23 @@ async fn wait_ended(handle: Handle) {
     let _ = ended.changed().await;
 }
 
-/// An id in one of the sets of [`Live`] for as long as it is held.
+/// An id counted in one of the marks of [`Live`] for as long as it is held (several deletes of
+/// one session may run at once).
 struct Mark<'a> {
     sessions: &'a Sessions,
     key: String,
-    set: fn(&mut Live) -> &mut HashSet<String>,
+    set: fn(&mut Live) -> &mut HashMap<String, usize>,
 }
 
 impl<'a> Mark<'a> {
-    fn new(sessions: &'a Sessions, key: &str, set: fn(&mut Live) -> &mut HashSet<String>) -> Self {
-        set(&mut sessions.live()).insert(key.to_string());
+    fn new(
+        sessions: &'a Sessions,
+        key: &str,
+        set: fn(&mut Live) -> &mut HashMap<String, usize>,
+    ) -> Self {
+        *set(&mut sessions.live())
+            .entry(key.to_string())
+            .or_default() += 1;
         Mark {
             sessions,
             key: key.to_string(),
@@ -656,6 +678,13 @@ impl<'a> Mark<'a> {
 
 impl Drop for Mark<'_> {
     fn drop(&mut self) {
-        (self.set)(&mut self.sessions.live()).remove(&self.key);
+        let mut live = self.sessions.live();
+        let marks = (self.set)(&mut live);
+        if let Some(count) = marks.get_mut(&self.key) {
+            *count -= 1;
+            if *count == 0 {
+                marks.remove(&self.key);
+            }
+        }
     }
 }

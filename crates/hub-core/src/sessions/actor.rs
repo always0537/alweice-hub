@@ -693,9 +693,20 @@ impl Actor {
         let view = match row {
             Ok(Some(row)) => match self.sessions.facts_of(&row).await {
                 Ok(facts) => Some(row.view(SessionState::Ended, exit_reason.clone(), &facts)),
-                Err(_) => None,
+                Err(e) => {
+                    self.sessions
+                        .log
+                        .error(&format!("Couldn't describe ended session {}: {e}", self.id));
+                    None
+                }
             },
-            _ => None,
+            Ok(None) => None,
+            Err(e) => {
+                self.sessions
+                    .log
+                    .error(&format!("Couldn't read ended session {}: {e}", self.id));
+                None
+            }
         };
         let mut live = self.sessions.live();
         live.entries.remove(&self.id);
