@@ -202,7 +202,8 @@ describe('a session', () => {
     expect(header.text()).toContain('Session ID')
     expect(header.find('[data-test=session-id]').text()).toBe('abc-123')
     expect(header.find('[data-test=copy-id]').text()).toBe('Copy')
-    expect(header.find('[data-test=remove-session]').text()).toBe('Remove')
+    // Removing is on the sidebar's card, not here (PRD-07 decision 14).
+    expect(wrapper.find('[data-test=remove-session]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('.claude-secret')
   })
 
@@ -265,7 +266,7 @@ describe('a session', () => {
     // Not running: no field; below the conversation only Resume, which cannot be pressed.
     expect(shown.find('input').exists()).toBe(false)
     expect(shown.find('textarea').exists()).toBe(false)
-    expect(shown.findAll('button').map((b) => b.text())).toEqual(['Remove', 'Copy', 'Resume'])
+    expect(shown.findAll('button').map((b) => b.text())).toEqual(['Copy', 'Resume'])
     expect(shown.find('[data-test=resume]').attributes('disabled')).toBeDefined()
   })
 
@@ -351,25 +352,32 @@ describe('a session', () => {
     answer('DELETE /api/sessions/S2', error(404, 'SESSION_NOT_FOUND', 'Session not found.'))
     await open('/sessions/S1')
     const deletes = () => calls.filter((c) => c.method === 'DELETE')
+    // The sidebar card's × (the conversation area has none, PRD-07 decision 14).
+    const removeOf = (id: string) =>
+      sidebar()
+        .findAll('li')
+        .find((li) => li.find(`[href="/sessions/${id}"]`).exists())!
+        .get('[data-test=delete-session]')
 
     // Cancel, then Escape: nothing is removed.
-    await wrapper.find('[data-test=remove-session]').trigger('click')
+    await removeOf('S1').trigger('click')
     await settle()
     expect(wrapper.find('[data-test=remove-session-text]').text()).toBe(
-      'Remove "Untitled" from Alweice Hub? The conversation stays in work\'s own history; you can add it back later.',
+      'Remove "New conversation" from Alweice Hub? The conversation stays in work\'s own history; you can add it back later.',
     )
     await button('Cancel').trigger('click')
     await settle()
     expect(wrapper.find('[role=dialog]').exists()).toBe(false)
-    await wrapper.find('[data-test=remove-session]').trigger('click')
+    await removeOf('S1').trigger('click')
     await settle()
-    await wrapper.find('[role=dialog]').trigger('keydown', { key: 'Escape' })
+    // Escape: the browser fires cancel on the dialog.
+    document.querySelector('dialog')!.dispatchEvent(new Event('cancel', { cancelable: true }))
     await settle()
     expect(wrapper.find('[role=dialog]').exists()).toBe(false)
     expect(deletes()).toHaveLength(0)
 
     // Remove.
-    await wrapper.find('[data-test=remove-session]').trigger('click')
+    await removeOf('S1').trigger('click')
     await settle()
     await wrapper.find('[data-test=confirm-remove-session]').trigger('click')
     await settle()
@@ -382,7 +390,7 @@ describe('a session', () => {
     // Already gone elsewhere (404): taken off all the same.
     await sidebar().find('[data-test=session]').trigger('click')
     await settle()
-    await wrapper.find('[data-test=remove-session]').trigger('click')
+    await removeOf('S2').trigger('click')
     await settle()
     await wrapper.find('[data-test=confirm-remove-session]').trigger('click')
     await settle()

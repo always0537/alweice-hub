@@ -1,18 +1,16 @@
 <script setup lang="ts">
-// One session: what it is, a way to copy its id for the agent's own CLI, End (while it runs),
-// Remove, and its conversation. A running session's conversation is the core's snapshot with the
-// session's events applied on top (events that arrive before the snapshot wait, and only those
-// after it count); below it are the model and mode menus, the field to write in, and Stop while
-// the agent answers. Requests the agent waits on are shown as cards. Below a session that does
-// not run there is only Resume (with why the agent exited, or why it cannot be resumed). Whether
-// it runs and can be resumed is read from the list, which the events keep current. The agent's
-// answers (and a plan it asks about) are Markdown through the Markdown component; everything else
-// is text.
+// One conversation: what it is, a way to copy its id for the agent's own CLI, End (while it
+// runs), and the conversation itself (removing it is on the sidebar's card). A running
+// session's conversation is the core's snapshot with the session's events applied on top
+// (events that arrive before the snapshot wait, and only those after it count); below it are the
+// model and mode menus, the field to write in, and Stop while the agent answers. Requests the
+// agent waits on are shown as cards. Below a session that does not run there is only Resume (with
+// why the agent exited, or why it cannot be resumed). Whether it runs and can be resumed is read
+// from the list, which the events keep current.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   ApiError,
-  deleteSession,
   endSession,
   getItems,
   interruptSession,
@@ -22,22 +20,21 @@ import {
   setModel,
   type Choice,
   type ItemsView,
-} from '../api'
-import { applyEvent } from '../conversation'
-import { onResync, onSessionEvent, type SessionEvent } from '../events'
-import ModalDialog from '../components/ModalDialog.vue'
-import ConversationItem from '../components/conversation/ConversationItem.vue'
-import QueuedItem from '../components/conversation/QueuedItem.vue'
-import RequestCard from '../components/conversation/RequestCard.vue'
-import SelectMenu from '../components/SelectMenu.vue'
+} from '../../api'
+import { applyEvent } from '../../conversation'
+import { onResync, onSessionEvent, type SessionEvent } from '../../events'
+import ConversationItem from './ConversationItem.vue'
+import QueuedItem from './QueuedItem.vue'
+import RequestCard from './RequestCard.vue'
+import SelectMenu from '../SelectMenu.vue'
 import {
   registerTabSeq,
   removeSessions,
   replaceSession,
   replaceSessionFrom,
   sessionsState,
-} from '../sessions'
-import { texts } from '../texts'
+} from '../../sessions'
+import { texts } from '../../texts'
 
 const route = useRoute()
 const id = computed(() => String(route.params.id))
@@ -297,31 +294,6 @@ watch(
   { immediate: true },
 )
 
-// Removing, after asking.
-const removing = ref(false)
-const removeError = ref('')
-
-function askRemove() {
-  removeError.value = ''
-  removing.value = true
-}
-
-async function confirmRemove() {
-  const sessionId = id.value
-  try {
-    await deleteSession(sessionId)
-  } catch (e) {
-    if (!(e instanceof ApiError)) return
-    if (e.status !== 404) {
-      removeError.value = e.message
-      return
-    }
-    // Already gone: nothing left to remove.
-  }
-  removing.value = false
-  removeSessions([sessionId])
-}
-
 const button = 'rounded border border-slate-300 px-3 py-1.5 hover:bg-slate-100 disabled:opacity-60'
 const smallButton = 'rounded border border-slate-300 px-2 py-1 text-sm hover:bg-slate-100'
 const primary = 'rounded bg-slate-900 px-4 py-2 text-white disabled:opacity-60'
@@ -344,9 +316,6 @@ const primary = 'rounded bg-slate-900 px-4 py-2 text-white disabled:opacity-60'
             @click="end"
           >
             {{ texts.end }}
-          </button>
-          <button type="button" :class="button" data-test="remove-session" @click="askRemove">
-            {{ texts.remove }}
           </button>
         </div>
       </div>
@@ -490,30 +459,6 @@ const primary = 'rounded bg-slate-900 px-4 py-2 text-white disabled:opacity-60'
       </p>
     </div>
 
-    <ModalDialog v-if="removing" labelledby="remove-session-text" @close="removing = false">
-      <p id="remove-session-text" data-test="remove-session-text">
-        {{
-          (live ? texts.removeLiveSessionConfirm : texts.removeSessionConfirm)(
-            current.title || texts.untitled,
-            current.agentName,
-          )
-        }}
-      </p>
-      <p v-if="removeError" class="mt-2 text-red-700" role="alert">{{ removeError }}</p>
-      <div class="mt-4 flex justify-end gap-2">
-        <button type="button" :class="button" @click="removing = false">
-          {{ texts.cancel }}
-        </button>
-        <button
-          type="button"
-          :class="primary"
-          data-test="confirm-remove-session"
-          @click="confirmRemove"
-        >
-          {{ texts.remove }}
-        </button>
-      </div>
-    </ModalDialog>
   </section>
   <p v-else data-test="session-loading">{{ texts.loading }}</p>
 </template>

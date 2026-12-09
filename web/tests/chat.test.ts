@@ -845,9 +845,11 @@ describe('ending and resuming', () => {
     expect(calls.filter((c) => c.path === '/api/sessions/S1/items')).toHaveLength(reads)
   })
 
+  // The conversation area has no Remove (PRD-07 decision 14): the sidebar card's × asks.
   it('remove confirmation for live sessions', async () => {
     await openLive()
-    await wrapper.find('[data-test=remove-session]').trigger('click')
+    const removeS1 = () => wrapper.findAll('[data-test=delete-session]')[1]!
+    await removeS1().trigger('click')
     await settle()
     expect(wrapper.find('[data-test=remove-session-text]').text()).toBe(
       'End and remove "Title S1" from Alweice Hub? The agent will be stopped. The conversation stays in work\'s own history; you can add it back later.',
@@ -857,7 +859,7 @@ describe('ending and resuming', () => {
 
     // Once ended, PRD-04's question.
     await send(ev(6, 'updated', ended()))
-    await wrapper.find('[data-test=remove-session]').trigger('click')
+    await removeS1().trigger('click')
     await settle()
     expect(wrapper.find('[data-test=remove-session-text]').text()).toBe(
       'Remove "Title S1" from Alweice Hub? The conversation stays in work\'s own history; you can add it back later.',
