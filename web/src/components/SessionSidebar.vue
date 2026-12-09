@@ -1,15 +1,18 @@
 <script setup lang="ts">
 // The sidebar: every session on Hub's list, newest change first. Clicking one opens it in a tab
 // (the tab bar follows the address).
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { sessionsState } from '../sessions'
+import AddExistingDialog from './AddExistingDialog.vue'
 import { texts } from '../texts'
 
 const route = useRoute()
 const currentId = computed(() =>
   route.path.startsWith('/sessions/') ? String(route.params.id) : null,
 )
+
+const adding = ref(false)
 
 const smallButton = 'rounded border border-slate-300 px-2 py-1 text-sm hover:bg-slate-100'
 </script>
@@ -23,7 +26,7 @@ const smallButton = 'rounded border border-slate-300 px-2 py-1 text-sm hover:bg-
     <p class="text-sm font-semibold tracking-wide text-slate-500 uppercase">
       {{ texts.appName }}
     </p>
-    <button type="button" :class="smallButton" data-test="add-existing">
+    <button type="button" :class="smallButton" data-test="add-existing" @click="adding = true">
       {{ texts.addExisting }}
     </button>
 
@@ -40,7 +43,9 @@ const smallButton = 'rounded border border-slate-300 px-2 py-1 text-sm hover:bg-
     </p>
     <div v-else-if="sessionsState.sessions.length === 0" data-test="no-sessions" class="text-sm">
       <p>{{ texts.noSessions }}</p>
-      <button type="button" :class="[smallButton, 'mt-2']">{{ texts.addExisting }}</button>
+      <button type="button" :class="[smallButton, 'mt-2']" @click="adding = true">
+        {{ texts.addExisting }}
+      </button>
     </div>
     <ul v-else class="flex flex-col gap-1">
       <li v-for="s in sessionsState.sessions" :key="s.id">
@@ -65,5 +70,6 @@ const smallButton = 'rounded border border-slate-300 px-2 py-1 text-sm hover:bg-
         </RouterLink>
       </li>
     </ul>
+    <AddExistingDialog v-if="adding" @close="adding = false" />
   </aside>
 </template>

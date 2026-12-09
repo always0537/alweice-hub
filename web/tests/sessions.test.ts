@@ -441,3 +441,203 @@ describe('a session', () => {
     expect(tabTitles()).toEqual([])
   })
 })
+
+describe('add existing', () => {
+  const agentsReply = {
+    status: 200,
+    body: {
+      agents: [
+        agentOf('A1'),
+        agentOf('A2', { name: 'off', status: 'not_signed_in' }),
+        agentOf('A3', { name: 'gone', status: 'cli_not_found' }),
+        agentOf('A4', { name: 'moved', status: 'dir_missing' }),
+      ],
+    },
+  }
+  const LIST = 'GET /api/agents/A1/existing-sessions?cwd=%2Fw'
+  const found = (agentSessionId: string, title: string, updatedAt: number | null, added = false) => ({
+    agentSessionId,
+    title,
+    updatedAt,
+    added,
+  })
+
+  async function openDialog(...sessions: Session[]) {
+    signedInWith(...sessions)
+    answer('GET /api/agents', agentsReply)
+    await open('/agents')
+    await sidebar().find('[data-test=add-existing]').trigger('click')
+    await settle()
+    return wrapper.find('[role=dialog]')
+  }
+
+  async function listIn(folder: string) {
+    await wrapper.find('#add-existing-folder').setValue(folder)
+    await wrapper.find('[data-test=add-existing-form]').trigger('submit')
+    await settle()
+  }
+
+  const dialogError = () => wrapper.find('[data-test=existing-error]').text()
+
+  it('add existing: fields', async () => {
+    const dialog = await openDialog()
+    expect(dialog.find('h2').text()).toBe('Add existing session')
+    expect(dialog.text()).toContain('Agent')
+    expect(dialog.find('label[for=add-existing-folder]').text()).toBe('Working folder')
+    expect(dialog.find('#add-existing-folder').attributes('placeholder')).toBe('Absolute path')
+    expect(dialog.find('[data-test=list-existing]').text()).toBe('List sessions')
+    expect(button('Close').exists()).toBe(true)
+
+    const menu = wrapper.find('#add-existing-agent')
+    expect(menu.text()).toContain('work')
+    await menu.trigger('keydown', { key: 'ArrowDown' })
+    await settle()
+    const options = wrapper.findAll('[role=option]')
+    expect(options.map((o) => o.text())).toEqual([
+      'work',
+      'off (Not signed in)',
+      'gone (CLI not found)',
+      'moved (Folder missing)',
+    ])
+    expect(options.map((o) => o.attributes('aria-disabled'))).toEqual([
+      undefined,
+      'true',
+      'true',
+      'true',
+    ])
+    // Neither the keys nor the mouse pick a disabled agent.
+    const list = wrapper.find('[role=listbox]')
+    await list.trigger('keydown', { key: 'ArrowDown' })
+    await list.trigger('keydown', { key: 'Enter' })
+    await settle()
+    expect(wrapper.find('#add-existing-agent').text()).toContain('work')
+    await wrapper.find('#add-existing-agent').trigger('keydown', { key: 'ArrowDown' })
+    await settle()
+    await wrapper.findAll('[role=option]')[1]!.trigger('mousedown')
+    await settle()
+    expect(wrapper.find('[role=listbox]').exists()).toBe(true)
+    expect(wrapper.find('#add-existing-agent').text()).toContain('work')
+    expect(wrapper.find('#add-existing-agent').text()).not.toContain('off')
+
+    await button('Close').trigger('click')
+    await settle()
+    expect(wrapper.find('[role=dialog]').exists()).toBe(false)
+  })
+
+  it('add existing: listing', async () => {
+    answer(LIST, 'pending')
+    await openDialog()
+    await listIn('/w')
+    const list = wrapper.find('[data-test=list-existing]')
+    expect(list.text()).toBe('Listing…')
+    expect(list.attributes('disabled')).toBeDefined()
+    reload()
+
+    answer(LIST, {
+      status: 200,
+      body: {
+        sessions: [
+          found('X1', 'First', 1765000000),
+          found('X2', '', null),
+          found('X3', 'Third', 1764000000, true),
+        ],
+      },
+    })
+    await openDialog()
+    await listIn('/w')
+    expect(wrapper.find('[data-test=list-existing]').text()).toBe('List sessions')
+    const rows = wrapper.findAll('[data-test=existing-session]')
+    expect(rows.map((r) => r.find('[data-test=existing-title]').text())).toEqual([
+      'First',
+      'Untitled',
+      'Third',
+    ])
+    expect(rows[0]!.find('[data-test=existing-time]').text()).toBe(
+      new Date(1765000000 * 1000).toLocaleString(),
+    )
+    expect(rows[1]!.find('[data-test=existing-time]').text()).toBe('')
+    expect(rows[0]!.find('[data-test=existing-added]').exists()).toBe(false)
+    expect(rows[2]!.find('[data-test=existing-added]').text()).toBe('Added')
+    expect(rows[2]!.attributes('disabled')).toBeDefined()
+    await rows[2]!.trigger('click')
+    await settle()
+    expect(calls.some((c) => c.path === '/api/sessions/import')).toBe(false)
+  })
+
+  it('add existing: empty and errors', async () => {
+    answer(
+      'GET /api/agents/A1/existing-sessions?cwd=D%3A%5Cw%20x',
+      { status: 200, body: { sessions: [] } },
+    )
+    answer(
+      'GET /api/agents/A1/existing-sessions?cwd=relative',
+      error(400, 'CWD_NOT_ABSOLUTE', "relative isn't an absolute path."),
+    )
+    answer(
+      'GET /api/agents/A1/existing-sessions?cwd=%2Fnope',
+      error(400, 'CWD_NOT_FOUND', "/nope doesn't exist or isn't a folder."),
+    )
+    answer(
+      'GET /api/agents/A1/existing-sessions?cwd=%2Foff',
+      error(409, 'AGENT_UNAVAILABLE', 'Run claude in a terminal to sign in'),
+    )
+    answer(
+      'GET /api/agents/A1/existing-sessions?cwd=%2Fgone',
+      error(404, 'AGENT_NOT_FOUND', 'Agent not found.'),
+    )
+    answer(LIST, error(502, 'LIST_FAILED', 'No reply within 30 seconds.'))
+    await openDialog()
+
+    await listIn('D:\\w x')
+    expect(wrapper.find('[data-test=no-existing]').text()).toBe(
+      'No sessions found for work in D:\\w x.',
+    )
+    await listIn('relative')
+    expect(dialogError()).toBe("relative isn't an absolute path.")
+    expect(wrapper.find('[data-test=no-existing]').exists()).toBe(false)
+    await listIn('/nope')
+    expect(dialogError()).toBe("/nope doesn't exist or isn't a folder.")
+    await listIn('/off')
+    expect(dialogError()).toBe('Run claude in a terminal to sign in')
+    await listIn('/gone')
+    expect(dialogError()).toBe('Agent not found.')
+    await listIn('/w')
+    expect(dialogError()).toBe("Couldn't list sessions for work: No reply within 30 seconds.")
+    expect(session.phase).toBe('ready')
+  })
+
+  it('add existing: import', async () => {
+    answer(LIST, {
+      status: 200,
+      body: { sessions: [found('X1', 'First', 1765000000), found('X2', 'Second', 1764000000)] },
+    })
+    answer(
+      'POST /api/sessions/import',
+      error(409, 'ALREADY_ADDED', 'This session is already on the list.'),
+      { status: 201, body: sessionOf('S9', { agentSessionId: 'X2', title: 'Second', updatedAt: 1766000000 }) },
+    )
+    answer('GET /api/sessions/S9/items', 'pending')
+    await openDialog(sessionOf('S1'))
+    await listIn('/w')
+
+    // Refused: the message, and the dialog stays.
+    await wrapper.findAll('[data-test=existing-session]')[0]!.trigger('click')
+    await settle()
+    expect(dialogError()).toBe('This session is already on the list.')
+    expect(wrapper.find('[role=dialog]').exists()).toBe(true)
+
+    await wrapper.findAll('[data-test=existing-session]')[1]!.trigger('click')
+    await settle()
+    const post = calls.filter((c) => c.path === '/api/sessions/import').at(-1)!
+    expect(post.method).toBe('POST')
+    expect(JSON.parse(post.body!)).toEqual({ agentId: 'A1', agentSessionId: 'X2', cwd: '/w' })
+    expect(wrapper.find('[role=dialog]').exists()).toBe(false)
+    expect(
+      sidebar()
+        .findAll('[data-test=session-title]')
+        .map((t) => t.text()),
+    ).toEqual(['Second', 'Title S1'])
+    expect(router.currentRoute.value.path).toBe('/sessions/S9')
+    expect(tabTitles()).toEqual(['Second'])
+  })
+})
