@@ -213,19 +213,26 @@ async fn create_starts_and_sends_the_first_prompt() {
             "session.state",
             "session.prompt_queued",
             "session.user_message",
+            "session.state",
             "session.turn_started"
         ]
     );
     assert!(events.iter().all(|e| e["session"] == view.id.as_str()));
     assert_eq!(events[0]["data"], serde_json::to_value(&view).unwrap());
+    assert_eq!(events[0]["data"]["turnRunning"], false);
     assert_eq!(
         events[1]["data"],
-        json!({"state": "running", "models": models(), "modes": modes(),
+        json!({"state": "running", "turnRunning": false, "models": models(), "modes": modes(),
                "model": "default", "mode": "default"})
     );
     assert_eq!(events[2]["data"], json!({"queueId": "p1", "text": text}));
     assert_eq!(events[3]["data"], json!({"queueId": "p1", "text": text}));
-    assert_eq!(events[4]["data"], json!({}));
+    assert_eq!(
+        events[4]["data"],
+        json!({"state": "running", "turnRunning": true, "models": models(), "modes": modes(),
+               "model": "default", "mode": "default"})
+    );
+    assert_eq!(events[5]["data"], json!({}));
 
     let calls = fx.driver.calls();
     assert_eq!(
@@ -363,6 +370,7 @@ async fn live_events_fold_into_items() {
             "session.state",
             "session.prompt_queued",
             "session.user_message",
+            "session.state",
             "session.turn_started",
             "session.text",
             "session.text",
@@ -373,18 +381,18 @@ async fn live_events_fold_into_items() {
     );
     assert!(events.iter().all(|e| e["session"] == id.as_str()));
     assert_eq!(
-        events[5]["data"],
+        events[6]["data"],
         json!({"messageId": "m1", "delta": "Hel"})
     );
     assert_eq!(
-        events[7]["data"],
+        events[8]["data"],
         json!({"toolCallId": "t1", "title": "Read a.rs", "kind": null, "target": null, "input": null, "diff": null, "truncated": false})
     );
     assert_eq!(
-        events[8]["data"],
+        events[9]["data"],
         json!({"toolCallId": "t1", "ok": true, "output": null, "diff": null, "title": null, "kind": null, "target": null, "truncated": false})
     );
-    assert_eq!(events[9]["data"], json!({"reason": "done"}));
+    assert_eq!(events[10]["data"], json!({"reason": "done"}));
 
     let view = sessions.items(&id).await.unwrap();
     assert_eq!(
@@ -502,8 +510,12 @@ async fn title_and_time_follow_the_session() {
     assert_eq!(fx.rows()[0].3, "Better");
     fx.clock.advance(50);
     let events = until_kind(&mut sub, "session.updated").await;
-    assert_eq!(kinds(&events), ["session.turn_ended", "session.updated"]);
-    assert_eq!(events[1]["data"]["updatedAt"], START + 50);
+    assert_eq!(
+        kinds(&events),
+        ["session.turn_ended", "session.state", "session.updated"]
+    );
+    assert_eq!(events[2]["data"]["updatedAt"], START + 50);
+    assert_eq!(events[2]["data"]["turnRunning"], false);
     assert_eq!(fx.rows()[0].4, START + 50);
     until_ended(&mut sub, &id).await;
     let (views, _) = sessions.list().await.unwrap();
@@ -573,14 +585,19 @@ async fn prompts_queue_behind_the_running_turn() {
         kinds(&events),
         [
             "session.turn_ended",
+            "session.state",
             "session.updated",
             "session.user_message"
         ]
     );
     assert_eq!(
-        events[2]["data"],
+        events[3]["data"],
         json!({"queueId": "p2", "text": "  two  "})
     );
+    // The next turn starts at once.
+    let events = until_kind(&mut sub, "session.state").await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["data"]["turnRunning"], true);
     // Sent as typed.
     assert_eq!(prompts_sent(&fx), ["one", "  two  "]);
 
@@ -759,16 +776,22 @@ async fn turn_end_closes_leftover_requests() {
             "session.request_closed",
             "session.turn_ended",
             "session.state",
+            "session.state",
             "session.updated"
         ]
     );
     assert_eq!(tail[0]["data"]["requestId"], "g1-q1");
     assert_eq!(tail[1]["data"]["state"], "waiting");
+    assert_eq!(tail[1]["data"]["turnRunning"], true);
     assert_eq!(
         tail[2]["data"],
         json!({"requestId": "g1-q1", "outcome": "cancelled", "label": null})
     );
-    assert_eq!(tail[4]["data"]["state"], "running");
+    // No turn runs (still waiting), then running.
+    assert_eq!(tail[4]["data"]["state"], "waiting");
+    assert_eq!(tail[4]["data"]["turnRunning"], false);
+    assert_eq!(tail[5]["data"]["state"], "running");
+    assert_eq!(tail[5]["data"]["turnRunning"], false);
     let view = sessions.items(&id).await.unwrap();
     assert!(view.pending.is_empty());
     assert_eq!(view.session.state, SessionState::Running);
@@ -1568,4 +1591,221 @@ async fn after_a_restart_everything_is_ended() {
         let resumed = sessions.resume(&view.id).await.unwrap();
         assert_eq!(resumed.state, SessionState::Running);
     }
+}
+
+/// The keys every `session.state` carries.
+fn check_state_keys(events: &[Value]) {
+    for e in events.iter().filter(|e| e["type"] == "session.state") {
+        let mut keys: Vec<&str> = e["data"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["mode", "model", "models", "modes", "state", "turnRunning"],
+            "{e}"
+        );
+    }
+}
+
+/// The `session.state` that says no turn runs any more.
+async fn until_turn_over(sub: &mut Subscription) -> Vec<Value> {
+    until(sub, "session.state", |e| e["data"]["turnRunning"] == false).await
+}
+
+#[tokio::test]
+async fn turn_running_goes_out_as_session_state() {
+    let fx = Fixture::new();
+    fx.write_script(live(json!({}), on_prompt(json!([delay(500), turn_done()]))));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    // The first `session.state` (ready) says no turn runs.
+    let mut events = until_kind(&mut sub, "session.state").await;
+    assert_eq!(events.last().unwrap()["data"]["turnRunning"], false);
+    events.extend(until_turn_over(&mut sub).await);
+    assert_eq!(
+        kinds(&events),
+        [
+            "session.added",
+            "session.state",
+            "session.prompt_queued",
+            "session.user_message",
+            "session.state",
+            "session.turn_started",
+            "session.turn_ended",
+            "session.state"
+        ]
+    );
+    assert!(events.iter().all(|e| e["session"] == id.as_str()));
+    assert_eq!(events[4]["data"]["turnRunning"], true);
+    assert_eq!(events[4]["data"]["state"], "running");
+    assert_eq!(events[7]["data"]["state"], "running");
+    assert_eq!(
+        events[7]["data"],
+        json!({"state": "running", "turnRunning": false, "models": models(), "modes": modes(),
+               "model": "default", "mode": "default"})
+    );
+    check_state_keys(&events);
+}
+
+#[tokio::test]
+async fn turn_running_ends_on_interrupt_and_error() {
+    // Stopped: the agent ends the turn as interrupted.
+    let fx = Fixture::new();
+    fx.write_script(live(json!({}), on_prompt(json!([delay(100_000_000)]))));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    until_kind(&mut sub, "session.turn_started").await;
+    assert!(sessions.list().await.unwrap().0[0].turn_running);
+    assert_eq!(sessions.interrupt(&id).await, Ok(()));
+    let events = until_turn_over(&mut sub).await;
+    let n = events.len();
+    assert!(n >= 2, "{events:?}");
+    assert_eq!(events[n - 2]["type"], "session.turn_ended");
+    assert_eq!(events[n - 2]["data"], json!({"reason": "interrupted"}));
+    assert!(
+        events[..n - 2].iter().all(|e| e["type"] != "session.state"),
+        "{events:?}"
+    );
+    check_state_keys(&events);
+    assert!(!sessions.list().await.unwrap().0[0].turn_running);
+
+    // Failed: the same order.
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({}),
+        on_prompt(json!([ev(
+            "turn_ended",
+            json!({"reason": "error", "message": "boom"})
+        )])),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    fx.create(&sessions, "go").await;
+    until_kind(&mut sub, "session.turn_started").await;
+    let events = until_turn_over(&mut sub).await;
+    assert_eq!(
+        kinds(&events),
+        ["session.turn_ended", "session.state"],
+        "{events:?}"
+    );
+    assert_eq!(events[0]["data"]["reason"], "error");
+    check_state_keys(&events);
+    assert!(!sessions.list().await.unwrap().0[0].turn_running);
+}
+
+#[tokio::test]
+async fn list_shows_turn_running() {
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({}),
+        on_prompt(json!([delay(500), request("q1"), delay(500), turn_done()])),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    let shown = |views: Vec<crate::sessions::SessionView>| {
+        let view = views.into_iter().find(|v| v.id == id).unwrap();
+        (view.state, view.turn_running)
+    };
+    until(&mut sub, "session.state", |e| {
+        e["data"]["turnRunning"] == true
+    })
+    .await;
+    assert_eq!(
+        shown(sessions.list().await.unwrap().0),
+        (SessionState::Running, true)
+    );
+    until(&mut sub, "session.state", |e| {
+        e["data"]["state"] == "waiting"
+    })
+    .await;
+    assert_eq!(
+        shown(sessions.list().await.unwrap().0),
+        (SessionState::Waiting, true)
+    );
+    until_kind(&mut sub, "session.updated").await;
+    assert_eq!(
+        shown(sessions.list().await.unwrap().0),
+        (SessionState::Running, false)
+    );
+    let json = serde_json::to_value(&sessions.list().await.unwrap().0[0]).unwrap();
+    assert_eq!(json["turnRunning"], false);
+}
+
+#[tokio::test]
+async fn turn_running_is_told_once_per_change() {
+    let fx = Fixture::new();
+    // The agent says again that the turn started: nothing changed, nothing is told.
+    fx.write_script(live(
+        json!({}),
+        on_prompt(json!([
+            ev("turn_started", json!({})),
+            delay(200),
+            turn_done()
+        ])),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    fx.create(&sessions, "go").await;
+    let events = until_kind(&mut sub, "session.updated").await;
+    let told: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "session.state")
+        .map(|e| &e["data"]["turnRunning"])
+        .collect();
+    assert_eq!(told, [&json!(false), &json!(true), &json!(false)]);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["type"] == "session.turn_started")
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn ended_is_not_turn_running() {
+    // Ended by the user during a turn.
+    let fx = Fixture::new();
+    fx.write_script(live(json!({}), on_prompt(json!([delay(100_000_000)]))));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    until_kind(&mut sub, "session.turn_started").await;
+    sessions.end(&id).await.unwrap();
+    let events = until_ended(&mut sub, &id).await;
+    let ended = events.last().unwrap();
+    assert_eq!(ended["data"]["turnRunning"], false);
+    let (views, _) = sessions.list().await.unwrap();
+    assert_eq!(views[0].state, SessionState::Ended);
+    assert!(!views[0].turn_running);
+
+    // The agent's CLI ends during a turn.
+    fx.write_script(live(
+        json!({"agentSessionId": S3}),
+        on_prompt(json!([delay(200), exited(json!("exit code 1: boom"))])),
+    ));
+    let other = fx.create(&sessions, "go").await;
+    until(&mut sub, "session.state", |e| {
+        e["session"] == other.as_str() && e["data"]["turnRunning"] == true
+    })
+    .await;
+    let events = until_ended(&mut sub, &other).await;
+    assert_eq!(events.last().unwrap()["data"]["turnRunning"], false);
+    assert!(
+        events
+            .iter()
+            .all(|e| !(e["type"] == "session.state" && e["data"]["turnRunning"] == false)),
+        "{events:?}"
+    );
+    let (views, _) = sessions.list().await.unwrap();
+    let view = views.iter().find(|v| v.id == other).unwrap();
+    assert_eq!(view.state, SessionState::Ended);
+    assert!(!view.turn_running);
 }

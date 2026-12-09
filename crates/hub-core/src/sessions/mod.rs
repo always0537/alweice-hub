@@ -46,7 +46,7 @@ pub const TIMEOUT_REASON: &str = "No reply within 30 seconds.";
 /// A session in the list. JSON:
 /// `{"id":"01JF9Q…","agentId":"01JF7K…","agentName":"claude code work","kindName":"Claude Code",
 /// "agentSessionId":"8f1c2a4e-…","cwd":"D:\\work\\repo","title":"Refactor main.rs","updatedAt":1765180800,
-/// "state":"running","exitReason":null,"resumable":{"ok":true,"reason":null},"agentStatus":"ok","agentHint":null}`.
+/// "state":"running","turnRunning":true,"exitReason":null,"resumable":{"ok":true,"reason":null},"agentStatus":"ok","agentHint":null}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionView {
@@ -63,6 +63,8 @@ pub struct SessionView {
     /// Unix seconds.
     pub updated_at: i64,
     pub state: SessionState,
+    /// Whether a turn runs (the agent is answering); always `false` when `state` is `ended`.
+    pub turn_running: bool,
     /// Why the agent's CLI ended by itself in this run of the core; `None` otherwise (ended by
     /// the user, exited with 0, imported, loaded from the database; K35).
     pub exit_reason: Option<String>,

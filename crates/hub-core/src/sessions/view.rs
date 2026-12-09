@@ -94,8 +94,8 @@ impl Sessions {
             .iter()
             .zip(&facts)
             .map(|(row, facts)| {
-                let (state, exit_reason) = self.state_of(&row.id);
-                row.view(state, exit_reason, facts)
+                let (state, turn_running, exit_reason) = self.state_of(&row.id);
+                row.view(state, turn_running, exit_reason, facts)
             })
             .collect())
     }
@@ -118,6 +118,7 @@ impl Row {
     pub fn view(
         &self,
         state: SessionState,
+        turn_running: bool,
         exit_reason: Option<String>,
         facts: &Facts,
     ) -> SessionView {
@@ -132,6 +133,7 @@ impl Row {
             title: self.title.clone(),
             updated_at: self.updated_at,
             state,
+            turn_running,
             exit_reason,
             resumable: facts.resumable(&self.cwd),
             agent_status: facts.status,

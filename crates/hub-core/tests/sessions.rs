@@ -215,6 +215,7 @@ fn list_sessions() {
                 "resumable",
                 "state",
                 "title",
+                "turnRunning",
                 "updatedAt"
             ]
         );
