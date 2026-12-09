@@ -151,6 +151,9 @@ pub struct TestCore {
     /// `TestHooks::events_capacity` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub events_capacity: Option<usize>,
+    /// `TestHooks::events_ping` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub events_ping: Option<Duration>,
 }
 
 impl TestCore {
@@ -180,6 +183,7 @@ impl TestCore {
             no_home: false,
             session_script: None,
             events_capacity: None,
+            events_ping: None,
         };
         core.serve();
         core
@@ -210,6 +214,7 @@ impl TestCore {
         TestHooks {
             session_script: self.session_script.clone(),
             events_capacity: self.events_capacity,
+            events_ping: self.events_ping,
             ..TestHooks::default()
         }
     }

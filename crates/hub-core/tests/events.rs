@@ -148,7 +148,7 @@ fn events_parameters() {
 }
 
 #[test]
-fn events_need_sign_in_and_the_right_host() {
+fn events_need_sign_in_and_same_origin() {
     let c = core();
     let (status, body) = try_connect(&c, "since=0", &[]).unwrap_err();
     assert_eq!(status, 401, "{body}");
@@ -164,8 +164,19 @@ fn events_need_sign_in_and_the_right_host() {
     assert_eq!(status, 421, "{body}");
     assert!(body.contains("BAD_HOST"), "{body}");
 
-    // A browser: the cookie and the core's own origin.
+    // A page on another site, with the browser's cookie.
     let cookie = sign_in(&c);
+    let (status, body) = try_connect(
+        &c,
+        "since=0",
+        &[("Cookie", &cookie), ("Origin", "http://evil.example")],
+    )
+    .unwrap_err();
+    assert_eq!(status, 403, "{body}");
+    let error: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(error["error"]["code"], "CROSS_SITE", "{body}");
+
+    // A browser: the cookie and the core's own origin.
     let origin = origin(&c);
     let mut socket = try_connect(&c, "since=0", &[("Cookie", &cookie), ("Origin", &origin)])
         .unwrap_or_else(|e| panic!("{e:?}"));
@@ -274,4 +285,95 @@ fn lagging_sockets_are_closed() {
         std::thread::sleep(Duration::from_millis(500));
     }
     assert_eq!(close_code(&mut socket), 1001);
+}
+
+/// A core whose event sockets are pinged every 200 ms.
+fn quick_core() -> TestCore {
+    core_with(|c| c.events_ping = Some(Duration::from_millis(200)))
+}
+
+/// Connects as the browser with `cookie`.
+fn connect_with_cookie(c: &TestCore, cookie: &str) -> Socket {
+    let origin = origin(c);
+    let mut socket = try_connect(c, "since=0", &[("Cookie", cookie), ("Origin", &origin)])
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(next(&mut socket)["type"], "hello");
+    socket
+}
+
+/// Waits for the next ping; fails after `within`.
+fn ping_within(socket: &mut Socket, within: Duration) {
+    let deadline = Instant::now() + within;
+    loop {
+        assert!(Instant::now() < deadline, "no ping");
+        match socket.read().unwrap() {
+            Message::Ping(_) => return,
+            Message::Close(frame) => panic!("closed: {frame:?}"),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn logout_closes_the_socket_at_the_next_ping() {
+    let c = quick_core();
+    let cookie = sign_in(&c);
+    let mut socket = connect_with_cookie(&c, &cookie);
+    ping_within(&mut socket, Duration::from_secs(1));
+    let mut cli = connect(&c, "since=0");
+    assert_eq!(next(&mut cli)["type"], "hello");
+
+    let r = c.req(
+        "POST",
+        "/api/auth/logout",
+        &[("Cookie", &cookie), JSON],
+        Some("{}"),
+    );
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_eq!(close_code(&mut socket), 4401);
+
+    // The token is not checked again: the CLI's socket stays.
+    for _ in 0..3 {
+        ping_within(&mut cli, Duration::from_secs(1));
+    }
+
+    // Setting the password again ends every sign-in.
+    let cookie = sign_in(&c);
+    let mut socket = connect_with_cookie(&c, &cookie);
+    ping_within(&mut socket, Duration::from_secs(1));
+    hub_core::auth::set_password(&mut c.db(), "another-Pw-9!").unwrap();
+    assert_eq!(close_code(&mut socket), 4401);
+    ping_within(&mut cli, Duration::from_secs(1));
+}
+
+/// `expires_at` and `extended_at` of every sign-in.
+fn sign_ins(c: &TestCore) -> Vec<(i64, i64)> {
+    let db = c.db();
+    let mut stmt = db
+        .prepare("SELECT expires_at, extended_at FROM login_sessions ORDER BY expires_at")
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn rechecks_do_not_extend_the_sign_in() {
+    let c = quick_core();
+    let cookie = sign_in(&c);
+    let before = sign_ins(&c);
+    assert_eq!(before.len(), 1);
+    let mut socket = connect_with_cookie(&c, &cookie);
+    // Long past the time a request would extend it.
+    c.clock.advance(hub_core::auth::EXTEND_EVERY_SECS * 3);
+    for _ in 0..3 {
+        ping_within(&mut socket, Duration::from_secs(1));
+    }
+    assert_eq!(sign_ins(&c), before);
+
+    // Expired: the socket is closed, the sign-in is left for the next request to remove.
+    c.clock.advance(hub_core::auth::SESSION_SECS);
+    assert_eq!(close_code(&mut socket), 4401);
+    assert_eq!(sign_ins(&c), before);
 }

@@ -22,6 +22,11 @@ fn hooks() -> TestHooks {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from),
         events_capacity: None,
+        events_ping: std::env::var("HUB_TEST_EVENTS_PING_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|ms| *ms > 0)
+            .map(std::time::Duration::from_millis),
     }
 }
 

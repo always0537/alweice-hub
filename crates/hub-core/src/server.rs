@@ -98,6 +98,10 @@ pub struct TestHooks {
     /// `Sessions` (DESIGN-05 K127). Only for tests that run the core in-process.
     #[cfg(feature = "test-hooks")]
     pub events_capacity: Option<usize>,
+    /// `HUB_TEST_EVENTS_PING_MS`: how often an event socket is pinged and its sign-in checked
+    /// again; `None` is every 20 seconds.
+    #[cfg(feature = "test-hooks")]
+    pub events_ping: Option<Duration>,
 }
 
 impl TestHooks {
@@ -123,6 +127,15 @@ impl TestHooks {
         return self.events_capacity;
         #[cfg(not(feature = "test-hooks"))]
         None
+    }
+
+    /// How often an event socket is pinged and its sign-in checked again.
+    pub(crate) fn events_ping(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(every) = self.events_ping {
+            return every;
+        }
+        crate::events::PING_EVERY
     }
 
     /// The version this core reports.
