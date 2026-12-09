@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 use crate::session::SessionDriver;
 use crate::{AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 
-// Session reading starts using it in the next step.
-#[allow(dead_code)]
 mod acp;
+// The session driver is put together in a later step.
+#[cfg_attr(not(test), allow(dead_code))]
+mod sessions;
 
 #[cfg(test)]
 mod tests;
