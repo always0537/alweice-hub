@@ -641,3 +641,100 @@ describe('add existing', () => {
     expect(tabTitles()).toEqual(['Second'])
   })
 })
+
+describe('agent page', () => {
+  it('agent page: removing an agent says how many sessions go', async () => {
+    const two = [
+      sessionOf('S1', { agentId: 'A1' }),
+      sessionOf('S2', { agentId: 'A1' }),
+      sessionOf('S3', { agentId: 'A2', agentName: 'job' }),
+    ]
+    signedInWith(...two)
+    const both = {
+      status: 200,
+      body: { agents: [agentOf('A1'), agentOf('A2', { name: 'job', dirPath: '/h/.job' })] },
+    }
+    answer('GET /api/agents', both)
+    answer('DELETE /api/agents/A1', { status: 204 })
+    await open('/sessions/S1')
+    await sidebar().findAll('[data-test=session]')[1]!.trigger('click')
+    await settle()
+    expect(tabTitles()).toEqual(['Title S1', 'Title S2'])
+    await sidebar().findAll('[data-test=session]')[2]!.trigger('click')
+    await settle()
+    await router.push('/agents')
+    await settle()
+
+    const rows = () => wrapper.findAll('[data-test=agent]')
+    // Each agent counts only its own sessions.
+    await rows()[1]!.findAll('button').find((b) => b.text() === 'Remove')!.trigger('click')
+    await settle()
+    expect(wrapper.find('[data-test=remove-text]').text()).toBe(
+      'Remove "job"? This only removes it from Alweice Hub; files in /h/.job are not touched. Its 1 session(s) will also be removed from the list.',
+    )
+    await button('Cancel').trigger('click')
+    await settle()
+
+    await rows()[0]!.findAll('button').find((b) => b.text() === 'Remove')!.trigger('click')
+    await settle()
+    expect(wrapper.find('[data-test=remove-text]').text()).toBe(
+      'Remove "work"? This only removes it from Alweice Hub; files in /h/.claude are not touched. Its 2 session(s) will also be removed from the list.',
+    )
+    // After the core removed it, the lists say so too.
+    answer('GET /api/agents', {
+      status: 200,
+      body: { agents: [agentOf('A2', { name: 'job', dirPath: '/h/.job' })] },
+    })
+    answer('GET /api/sessions', { status: 200, body: { sessions: [two[2]] } })
+    await wrapper.find('[data-test=confirm-remove]').trigger('click')
+    await settle()
+    expect(calls.some((c) => c.method === 'DELETE' && c.path === '/api/agents/A1')).toBe(true)
+    expect(
+      sidebar()
+        .findAll('[data-test=session-title]')
+        .map((t) => t.text()),
+    ).toEqual(['Title S3'])
+    expect(tabTitles()).toEqual(['Title S3'])
+  })
+
+  it('agent page: no sessions, no extra sentence', async () => {
+    signedInWith()
+    await open('/agents')
+    await button('Remove').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-test=remove-text]').text()).toBe(
+      'Remove "work"? This only removes it from Alweice Hub; files in /h/.claude are not touched.',
+    )
+  })
+
+  it('agent page: removing an agent that is already gone takes its sessions off', async () => {
+    signedInWith(sessionOf('S1'))
+    answer('DELETE /api/agents/A1', error(404, 'NOT_FOUND', 'Agent not found.'))
+    await open('/sessions/S1')
+    await router.push('/agents')
+    await settle()
+    answer('GET /api/agents', { status: 200, body: { agents: [] } })
+    answer('GET /api/sessions', { status: 200, body: { sessions: [] } })
+    await button('Remove').trigger('click')
+    await settle()
+    await wrapper.find('[data-test=confirm-remove]').trigger('click')
+    await settle()
+    expect(tabTitles()).toEqual([])
+    expect(sidebar().text()).toContain('Register an agent first.')
+  })
+
+  it('agent page: adding an agent refreshes the sidebar', async () => {
+    answer('GET /api/auth/state', state(true, true))
+    await open('/agents')
+    expect(sidebar().text()).toContain('Register an agent first.')
+    answer('POST /api/agents', { status: 201, body: agentOf() })
+    answer('GET /api/agents', { status: 200, body: { agents: [agentOf()] } })
+    await wrapper.find('[data-test=add-agent]').trigger('click')
+    await settle()
+    await wrapper.find('#add-name').setValue('work')
+    await wrapper.find('[data-test=add-form]').trigger('submit')
+    await settle()
+    expect(sidebar().text()).not.toContain('Register an agent first.')
+    expect(sidebar().find('[data-test=no-sessions]').text()).toContain('No sessions yet.')
+  })
+})

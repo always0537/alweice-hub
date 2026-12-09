@@ -19,6 +19,7 @@ import {
 import ModalDialog from '../components/ModalDialog.vue'
 import SelectMenu from '../components/SelectMenu.vue'
 import { session } from '../session'
+import { reloadSessions, removeSessions, sessionsState } from '../sessions'
 import { texts } from '../texts'
 
 const router = useRouter()
@@ -126,7 +127,8 @@ async function submitAdd() {
   try {
     await addAgent(addKind.value, folder === '' ? null : folder, addName.value)
     adding.value = false
-    await loadAgents()
+    // The sidebar too: "Register an agent first." no longer applies.
+    await Promise.all([loadAgents(), reloadSessions()])
   } catch (e) {
     if (isApiError(e)) placeAddError(e)
   } finally {
@@ -173,6 +175,18 @@ async function saveRename(agent: Agent) {
 const removing = ref<Agent | null>(null)
 const removeError = ref('')
 
+/** The sessions on the list that go with the agent. */
+function sessionIdsOf(agent: Agent): string[] {
+  return (sessionsState.sessions ?? []).filter((s) => s.agentId === agent.id).map((s) => s.id)
+}
+
+/** The question before removing; it says how many sessions go too, when any do. */
+function removeText(agent: Agent): string {
+  const text = texts.removeConfirm(agent.name, agent.dirPath)
+  const count = sessionIdsOf(agent).length
+  return count > 0 ? `${text} ${texts.removeAgentSessions(count)}` : text
+}
+
 function askRemove(agent: Agent) {
   removeError.value = ''
   removing.value = agent
@@ -180,11 +194,12 @@ function askRemove(agent: Agent) {
 
 const addButton = ref<HTMLButtonElement>()
 
-/** Closes the dialog and lists again; focus goes to Add agent, since the row it came from is
- * gone. */
-async function afterRemove() {
+/** Closes the dialog, takes the agent's sessions off the sidebar (with their tabs) and lists
+ * again; focus goes to Add agent, since the row it came from is gone. */
+async function afterRemove(agent: Agent) {
   removing.value = null
-  await loadAgents()
+  removeSessions(sessionIdsOf(agent))
+  await Promise.all([loadAgents(), reloadSessions()])
   await nextTick()
   addButton.value?.focus()
 }
@@ -194,12 +209,12 @@ async function confirmRemove() {
   if (!agent) return
   try {
     await removeAgent(agent.id)
-    await afterRemove()
+    await afterRemove(agent)
   } catch (e) {
     if (!isApiError(e)) return
     if (e.code === 'NOT_FOUND') {
-      // Already gone: nothing left to remove.
-      await afterRemove()
+      // Already gone, and its sessions with it: nothing left to remove.
+      await afterRemove(agent)
     } else {
       removeError.value = e.message
     }
@@ -403,7 +418,7 @@ const primary = 'rounded bg-slate-900 px-4 py-2 text-white disabled:opacity-60'
 
     <ModalDialog v-if="removing" labelledby="remove-text" @close="removing = null">
       <p id="remove-text" data-test="remove-text">
-        {{ texts.removeConfirm(removing.name, removing.dirPath) }}
+        {{ removeText(removing) }}
       </p>
       <p v-if="removeError" class="mt-2 text-red-700" role="alert">{{ removeError }}</p>
       <div class="mt-4 flex justify-end gap-2">
