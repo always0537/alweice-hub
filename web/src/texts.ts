@@ -44,7 +44,6 @@ export const texts = {
   copy: 'Copy',
   copied: 'Copied',
   copyFailed: "Couldn't copy",
-  toolDone: 'Done',
   toolFailed: 'Failed',
   // A running session: writing, stopping, what waits, and the agent's requests.
   send: 'Send',
@@ -54,7 +53,6 @@ export const texts = {
   queued: 'Queued',
   notSent: 'Not sent',
   cancelled: 'Cancelled',
-  submit: 'Submit',
   modelLabel: 'Model',
   modeLabel: 'Mode',
   couldntSwitch: (why: string) => `Couldn't switch: ${why}`,

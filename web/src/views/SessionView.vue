@@ -5,8 +5,9 @@
 // after it count); below it are the model and mode menus, the field to write in, and Stop while
 // the agent answers. Requests the agent waits on are shown as cards. Below a session that does
 // not run there is only Resume (with why the agent exited, or why it cannot be resumed). Whether
-// it runs and can be resumed is read from the list, which the events keep current. Everything
-// from the agent is shown as text, never as HTML.
+// it runs and can be resumed is read from the list, which the events keep current. The agent's
+// answers (and a plan it asks about) are Markdown through the Markdown component; everything else
+// is text.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
@@ -25,7 +26,9 @@ import {
 import { applyEvent } from '../conversation'
 import { onResync, onSessionEvent, type SessionEvent } from '../events'
 import ModalDialog from '../components/ModalDialog.vue'
-import RequestCard from '../components/RequestCard.vue'
+import ConversationItem from '../components/conversation/ConversationItem.vue'
+import QueuedItem from '../components/conversation/QueuedItem.vue'
+import RequestCard from '../components/conversation/RequestCard.vue'
 import SelectMenu from '../components/SelectMenu.vue'
 import {
   registerTabSeq,
@@ -322,7 +325,6 @@ async function confirmRemove() {
 const button = 'rounded border border-slate-300 px-3 py-1.5 hover:bg-slate-100 disabled:opacity-60'
 const smallButton = 'rounded border border-slate-300 px-2 py-1 text-sm hover:bg-slate-100'
 const primary = 'rounded bg-slate-900 px-4 py-2 text-white disabled:opacity-60'
-const mark = 'text-xs text-slate-500'
 </script>
 
 <template>
@@ -371,68 +373,14 @@ const mark = 'text-xs text-slate-500'
       {{ texts.historyUnavailable }}
     </p>
     <ol v-else class="flex flex-col gap-3" data-test="items">
-      <li v-for="(item, i) in view.items" :key="i" :data-item="item.type" data-test="item">
-        <div v-if="item.type === 'user'" class="ml-auto flex max-w-[85%] flex-col items-end gap-1">
-          <p
-            class="rounded-lg bg-slate-900 px-3 py-2 whitespace-pre-wrap text-white"
-            data-test="item-text"
-          >
-            {{ item.text }}
-          </p>
-          <span v-if="item.sent === false" :class="mark" data-test="not-sent">
-            {{ texts.notSent }}
-          </span>
-        </div>
-        <p
-          v-else-if="item.type === 'assistant'"
-          class="max-w-[85%] rounded-lg bg-slate-100 px-3 py-2 whitespace-pre-wrap"
-          data-test="item-text"
-        >
-          {{ item.text }}
-        </p>
-        <div
-          v-else-if="item.type === 'tool'"
-          class="flex items-center justify-between gap-3 rounded border border-slate-200 px-3 py-2 text-sm"
-          data-test="tool"
-        >
-          <span class="break-all" data-test="tool-title">{{ item.title }}</span>
-          <span
-            v-if="item.ok !== null"
-            :class="item.ok ? 'text-emerald-700' : 'text-red-700'"
-            data-test="tool-status"
-          >
-            {{ item.ok ? texts.toolDone : texts.toolFailed }}
-          </span>
-        </div>
-        <div
-          v-else-if="item.type === 'request'"
-          class="flex items-center justify-between gap-3 rounded border border-slate-200 px-3 py-2 text-sm"
-          :data-kind="item.kind"
-          data-test="answered-request"
-        >
-          <span class="break-words whitespace-pre-wrap" data-test="request-title">{{ item.title }}</span>
-          <span v-if="item.label !== null" class="font-medium" data-test="request-label">
-            {{ item.label }}
-          </span>
-          <span v-else :class="mark" data-test="request-cancelled">{{ texts.cancelled }}</span>
-        </div>
-        <p v-else class="text-center text-sm text-slate-500" data-test="notice">{{ item.text }}</p>
-      </li>
-      <li
-        v-for="q in view.queued"
-        :key="q.queueId"
-        data-item="queued"
-        data-test="item"
-        class="ml-auto flex max-w-[85%] flex-col items-end gap-1"
-      >
-        <p
-          class="rounded-lg bg-slate-700 px-3 py-2 whitespace-pre-wrap text-white"
-          data-test="item-text"
-        >
-          {{ q.text }}
-        </p>
-        <span :class="mark" data-test="queued">{{ texts.queued }}</span>
-      </li>
+      <ConversationItem
+        v-for="(item, i) in view.items"
+        :key="i"
+        :item="item"
+        :live="live"
+        :streaming="live && view.turnRunning && i === view.items.length - 1"
+      />
+      <QueuedItem v-for="q in view.queued" :key="q.queueId" :text="q.text" />
     </ol>
 
     <template v-if="view !== null && live">

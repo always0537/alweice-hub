@@ -270,8 +270,10 @@ const shown = () =>
   wrapper.findAll('[data-test=item]').map((i) => {
     const kind = i.attributes('data-item')
     if (kind === 'tool') {
+      // The card's state (running, done, failed), and the word it shows (only Failed).
       const status = i.find('[data-test=tool-status]')
-      return `tool:${i.find('[data-test=tool-title]').text()}:${status.exists() ? status.text() : ''}`
+      const state = i.find('[data-test=tool]').attributes('data-state')
+      return `tool:${i.find('[data-test=tool-title]').text()}:${state}${status.exists() ? `:${status.text()}` : ''}`
     }
     if (kind === 'request') {
       return `request:${i.find('[data-test=request-title]').text()}:${i.findAll('span').at(-1)!.text()}`
@@ -309,13 +311,13 @@ describe('a live session', () => {
     )
     items.give({ status: 200, body: liveView({ items: [{ type: 'user', text: 'hi' }] }) })
     await settle()
-    expect(shown()).toEqual(['user:hi', 'assistant:Hello', 'tool:Read <b>a</b>:', 'assistant:More'])
+    expect(shown()).toEqual(['user:hi', 'assistant:Hello', 'tool:Read <b>a</b>:running', 'assistant:More'])
     expect(wrapper.find('[data-test=items] b').exists()).toBe(false)
     expect(wrapper.find('[data-test=stop]').exists()).toBe(false)
 
     // After: applied as they come; again an old one changes nothing.
     await send(ev(11, 'tool_result', { toolCallId: 't1', ok: true }))
-    expect(shown()[2]).toBe('tool:Read <b>a</b>:Done')
+    expect(shown()[2]).toBe('tool:Read <b>a</b>:done')
     await send(
       ev(9, 'text', { messageId: 'm1', delta: 'dup' }),
       ev(12, 'text', { messageId: 'm1', delta: '!' }),
@@ -326,10 +328,26 @@ describe('a live session', () => {
     expect(shown()).toEqual([
       'user:hi',
       'assistant:Hello',
-      'tool:Read <b>a</b>:Done',
+      'tool:Read <b>a</b>:done',
       'assistant:More!',
-      'tool:Run:Failed',
+      'tool:Run:failed:Failed',
     ])
+  })
+
+  it('the answer being written shows a cursor', async () => {
+    await openLive()
+    const streaming = () => wrapper.findAll('[data-test=items] .is-streaming')
+    await send(ev(6, 'turn_started'), ev(7, 'text', { messageId: 'm1', delta: '**Hel**' }))
+    expect(streaming()).toHaveLength(1)
+    expect(streaming()[0]!.find('strong').text()).toBe('Hel')
+    // Only the last entry is still being written.
+    await send(ev(8, 'tool_call', { toolCallId: 't1', title: 'Run', kind: 'execute' }))
+    expect(streaming()).toHaveLength(0)
+    await send(ev(9, 'text', { messageId: 'm2', delta: 'lo' }))
+    expect(streaming()).toHaveLength(1)
+    await send(ev(10, 'turn_ended', { reason: 'done' }))
+    expect(streaming()).toHaveLength(0)
+    expect(wrapper.findAll('[data-item=assistant]')).toHaveLength(2)
   })
 
   it('input sends on enter', async () => {
@@ -506,7 +524,7 @@ describe('a live session', () => {
     expect(cards()).toHaveLength(0)
     expect(shown()).toEqual(['request:Run <b>ls</b>:Allow'])
 
-    // A plan: its text as text; another error is shown; cancelled.
+    // A plan: its text as Markdown, HTML in it as text; another error is shown; cancelled.
     await send(
       ev(8, 'request', {
         requestId: 'g1-r2',
@@ -516,7 +534,7 @@ describe('a live session', () => {
         options: [{ id: 'go', label: 'Go' }],
       }),
     )
-    expect(wrapper.find('[data-test=request-body]').text()).toBe('Step <b>one</b>\nStep two')
+    expect(wrapper.find('[data-test=request-body] .md p').text()).toBe('Step <b>one</b>\nStep two')
     expect(wrapper.find('[data-test=request-body] b').exists()).toBe(false)
     await cards()[0]!.find('[data-test=request-option]').trigger('click')
     await settle()
@@ -573,7 +591,7 @@ describe('a live session', () => {
     expect(first.map((o) => o.attributes('type'))).toEqual(['radio', 'radio'])
     expect(second.map((o) => o.attributes('type'))).toEqual(['checkbox', 'checkbox', 'checkbox'])
     const submit = () => wrapper.find('[data-test=submit-answer]')
-    expect(submit().text()).toBe('Submit')
+    expect(submit().text()).toBe('Send answers')
     expect(submit().attributes('disabled')).toBeDefined()
 
     await first[0]!.setValue(true)
