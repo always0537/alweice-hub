@@ -1,12 +1,12 @@
 <script setup lang="ts">
 // One conversation, as in V1: nothing on top (on a narrow screen a bar with the button that opens
 // the conversation list, the status mark and the title), the conversation, and below it the
-// composer while it runs or Resume while it doesn't. The conversation is the core's
+// composer while it runs or the ended bar while it doesn't. The conversation is the core's
 // snapshot with the session's events applied on top (events that arrive before the snapshot wait,
 // and only those after it count). Whether it runs and can be resumed is read from the list, which
 // the events keep current; whether a turn runs is read from the conversation. Requests the agent
 // waits on are cards at the end.
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   ApiError,
@@ -36,6 +36,8 @@ import Icon from '../ui/Icon.vue'
 import StatusMark from '../ui/StatusMark.vue'
 import Composer from './Composer.vue'
 import ConversationItem from './ConversationItem.vue'
+import EndedBar from './EndedBar.vue'
+import MoreMenu from './MoreMenu.vue'
 import QueuedItem from './QueuedItem.vue'
 import RequestCard from './RequestCard.vue'
 
@@ -248,7 +250,14 @@ async function resume() {
   try {
     const resumed = await resumeSession(sessionId)
     replaceSession(resumed)
-    if (sessionId === id.value) read(sessionId)
+    if (sessionId !== id.value) return
+    await read(sessionId)
+    // On a wide screen the field to write in takes the focus (on a phone the keyboard would
+    // cover the conversation).
+    await nextTick()
+    if (sessionId === id.value && window.matchMedia('(min-width: 761px)').matches) {
+      document.getElementById('chat-input')?.focus()
+    }
   } catch (e) {
     if (!(e instanceof ApiError) || sessionId !== id.value) return
     if (e.status === 404) removeSessions([sessionId])
@@ -258,30 +267,7 @@ async function resume() {
   }
 }
 
-// Copying the id.
-const copyLabel = ref<string>(texts.copy)
-let copyTimer: ReturnType<typeof setTimeout> | undefined
-
-async function copyId() {
-  const s = current.value
-  if (!s) return
-  let label: string
-  try {
-    await navigator.clipboard.writeText(s.agentSessionId)
-    label = texts.copied
-  } catch {
-    label = texts.copyFailed
-  }
-  copyLabel.value = label
-  clearTimeout(copyTimer)
-  copyTimer = setTimeout(() => (copyLabel.value = texts.copy), 2000)
-}
-
-const smallButton = 'rounded border border-slate-300 px-2 py-1 text-sm hover:bg-slate-100'
-const primary = 'rounded bg-slate-900 px-4 py-2 text-white disabled:opacity-60'
-
 onBeforeUnmount(() => {
-  clearTimeout(copyTimer)
   clearTimeout(stopTimer)
   stopEvents()
   stopResync()
@@ -401,60 +387,18 @@ const notice = 'self-center text-center text-[13px] text-faint'
         @pick-mode="pickMode"
       >
         <template #more>
-          <button
-            type="button"
-            class="inline-grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-surface-hover hover:text-fg"
-            :aria-label="texts.conversationDetails"
-            :data-tip="texts.conversationDetails"
-            data-test="more"
-          >
-            <Icon name="more" />
-          </button>
+          <MoreMenu :session="current" can-end :ending="ending" :end-error="endError" @end="end" />
         </template>
       </Composer>
-      <!-- Temporary: moves into the details menu (Commit 3). -->
-      <div class="mt-2 flex flex-col gap-1 text-[13px] text-muted">
-        <span data-test="session-agent">{{ current.agentName }}</span>
-        <span class="break-all" data-test="session-cwd">{{ current.cwd }}</span>
-        <span class="flex flex-wrap items-center gap-2">
-          {{ texts.sessionId }}
-          <code data-test="session-id">{{ current.agentSessionId }}</code>
-          <button type="button" data-test="copy-id" @click="copyId">{{ copyLabel }}</button>
-          <button v-if="live" type="button" :disabled="ending" data-test="end-session" @click="end">
-            {{ texts.end }}
-          </button>
-        </span>
-        <p v-if="endError" class="text-error" role="alert" data-test="end-error">{{ endError }}</p>
-      </div>
-      <div
-        v-if="!live"
-        class="flex flex-col items-start gap-2 border-t border-slate-200 pt-4"
-        data-test="ended"
-      >
-        <p v-if="current.exitReason !== null" class="break-words" data-test="exited">
-          {{ texts.exited(current.agentName, current.exitReason) }}
-        </p>
-        <div class="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            :class="primary"
-            :disabled="resuming || !resumable"
-            data-test="resume"
-            @click="resume"
-          >
-            {{ resuming ? texts.resuming : texts.resume }}
-          </button>
-          <span v-if="notResumable" class="text-sm text-slate-600" data-test="not-resumable">
-            {{ notResumable }}
-          </span>
-        </div>
-        <p v-if="resumeError" class="flex flex-wrap items-center gap-3" data-test="resume-error">
-          <span class="text-red-700" role="alert">{{ resumeError }}</span>
-          <button type="button" :class="smallButton" data-test="resume-retry" @click="resume">
-            {{ texts.retry }}
-          </button>
-        </p>
-      </div>
+      <EndedBar
+        v-else
+        :session="current"
+        :resumable="resumable"
+        :not-resumable="view.unavailable ? null : notResumable"
+        :resuming="resuming"
+        :resume-error="resumeError"
+        @resume="resume"
+      />
     </div>
   </section>
   <p v-else class="p-6 text-[13.5px] text-muted" data-test="session-loading">{{ texts.loading }}</p>

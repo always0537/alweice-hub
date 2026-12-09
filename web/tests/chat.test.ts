@@ -710,13 +710,14 @@ describe('ending and resuming', () => {
     expect(posted[0]!.method).toBe('POST')
     expect(JSON.parse(posted[0]!.body!)).toEqual({})
 
-    // Ended: no field, Stop, menus or End; below the conversation only Resume.
+    // Ended: no field, Stop, menus or End; below the conversation the ended bar with Resume.
     await send(ev(6, 'updated', ended()))
     for (const gone of ['chat-input', 'send', 'stop', 'model-menu', 'end-session', 'exited']) {
       expect(wrapper.find(`[data-test=${gone}]`).exists()).toBe(false)
     }
-    expect(resume().text()).toBe('Resume')
+    expect(resume().attributes('aria-label')).toBe('Resume conversation')
     expect(resume().attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[data-test=ended-text]').text()).toBe('This conversation has ended.')
     expect(wrapper.text()).not.toContain('Session ended.')
 
     // Ended by itself: why, above Resume.
@@ -739,7 +740,9 @@ describe('ending and resuming', () => {
     const readsBefore = reads()
     await resume().trigger('click')
     await settle()
-    expect(resume().text()).toBe('Resuming…')
+    expect(wrapper.find('[data-test=resuming]').text()).toBe(
+      'Resuming… reading the conversation and starting work',
+    )
     expect(resume().attributes('disabled')).toBeDefined()
     const posts = () => calls.filter((c) => c.path === '/api/sessions/S1/resume')
     expect(posts()[0]!.method).toBe('POST')

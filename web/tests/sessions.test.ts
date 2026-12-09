@@ -267,11 +267,12 @@ describe('a session', () => {
     expect(shown.find('[data-test=items-unavailable]').text()).toBe(
       "This conversation's history is no longer available.",
     )
-    // Not running: no field; below the conversation only Resume, which cannot be pressed.
+    // Not running: no field; below the conversation the ended bar, whose Resume cannot be
+    // pressed.
     expect(shown.find('input').exists()).toBe(false)
     expect(shown.find('textarea').exists()).toBe(false)
-    const below = shown.findAll('button').filter((b) => !b.element.closest('[data-test=narrow-bar]'))
-    expect(below.map((b) => b.text())).toEqual(['Copy', 'Resume'])
+    const below = shown.findAll('[data-test=ended] button')
+    expect(below.map((b) => b.attributes('data-test'))).toEqual(['more', 'copy-id', 'resume'])
     expect(shown.find('[data-test=resume]').attributes('disabled')).toBeDefined()
   })
 

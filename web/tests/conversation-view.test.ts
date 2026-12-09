@@ -12,6 +12,7 @@ import {
   later,
   open,
   sessionOf,
+  setScreenWidth,
   settle,
   state,
   useFakeCore,
@@ -266,6 +267,236 @@ describe('the conversation area', () => {
     expect(working.find('.mark-working').exists()).toBe(true)
     await send(ev(8, 'turn_ended', { reason: 'done' }))
     expect(byTest('working').exists()).toBe(false)
+  })
+})
+
+describe('details, the ended bar and resuming', () => {
+  let writeText: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    writeText = vi.fn()
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+  })
+
+  afterEach(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })
+  })
+
+  const menu = () => byTest('more-menu')
+  const isOpen = () => (menu().element as HTMLElement).dataset.shownPopover !== undefined
+
+  it('more menu shows details and End', async () => {
+    answer(
+      'POST /api/sessions/S1/end',
+      error(409, 'BUSY', 'Try again in a moment.'),
+      { status: 202, body: {} },
+    )
+    await openS1(viewOf({}, { agentSessionId: 'abc-123', cwd: 'D:\\work\\x' }), {
+      state: 'running',
+      agentSessionId: 'abc-123',
+      cwd: 'D:\\work\\x',
+    })
+    const more = byTest('more')
+    expect(more.attributes('aria-label')).toBe('Conversation details')
+    expect(more.attributes('data-tip')).toBe('Conversation details')
+    expect(more.attributes('aria-haspopup')).toBe('dialog')
+    expect(more.attributes('aria-expanded')).toBe('false')
+    // On the composer's toolbar.
+    expect(more.element.closest('[data-test=chat]')).not.toBeNull()
+
+    await more.trigger('click')
+    await settle()
+    expect(isOpen()).toBe(true)
+    expect(more.attributes('aria-expanded')).toBe('true')
+    expect(menu().find('[data-test=session-agent]').text()).toBe('work')
+    expect(menu().text()).toContain('Session ID')
+    expect(menu().find('[data-test=session-id]').text()).toBe('abc-123')
+    expect(menu().find('[data-test=session-cwd]').text()).toBe('D:\\work\\x')
+
+    // Copy: Copied or Couldn't copy, then Copy after 2 seconds.
+    vi.useFakeTimers()
+    const copy = () => menu().find('[data-test=copy-id]')
+    expect(copy().text()).toBe('Copy')
+    writeText.mockResolvedValue(undefined)
+    await copy().trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(writeText).toHaveBeenCalledWith('abc-123')
+    expect(copy().text()).toBe('Copied')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(copy().text()).toBe('Copy')
+    writeText.mockRejectedValue(new Error('denied'))
+    await copy().trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(copy().text()).toBe("Couldn't copy")
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(copy().text()).toBe('Copy')
+    vi.useRealTimers()
+
+    // End: the core's message when refused; asked again, it is posted.
+    const end = () => menu().find('[data-test=end-session]')
+    expect(end().text()).toBe('End')
+    await end().trigger('click')
+    await settle()
+    expect(menu().find('[data-test=end-error]').text()).toBe('Try again in a moment.')
+    await end().trigger('click')
+    await settle()
+    const posted = calls.filter((c) => c.path === '/api/sessions/S1/end')
+    expect(posted).toHaveLength(2)
+    expect(posted[1]!.method).toBe('POST')
+
+    // Escape closes it and gives the focus back to the button.
+    ;(menu().element as HTMLElement).focus()
+    await menu().trigger('keydown', { key: 'Escape' })
+    await settle()
+    expect(isOpen()).toBe(false)
+    expect(document.activeElement).toBe(byTest('more').element)
+    // The conversation scrolling as an answer arrives leaves it open; the page scrolling does not.
+    await byTest('more').trigger('click')
+    await settle()
+    expect(isOpen()).toBe(true)
+    byTest('scroller').element.dispatchEvent(new Event('scroll'))
+    await send(ev(6, 'turn_started'), ev(7, 'text', { messageId: 'm1', delta: 'more' }))
+    expect(isOpen()).toBe(true)
+    document.dispatchEvent(new Event('scroll'))
+    await settle()
+    expect(isOpen()).toBe(false)
+    // A click elsewhere closes it too.
+    await byTest('more').trigger('click')
+    await settle()
+    expect(isOpen()).toBe(true)
+    byTest('chat-input').element.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await settle()
+    expect(isOpen()).toBe(false)
+  })
+
+  it('ended bar', async () => {
+    const ended = { state: 'ended' as const, agentSessionId: 'abc-123', cwd: '/w/x' }
+    await openS1(viewOf({}, ended), ended)
+    const bar = byTest('ended')
+    expect(bar.find('[data-test=ended-text]').text()).toBe('This conversation has ended.')
+    expect(bar.find('[data-test=exited]').exists()).toBe(false)
+    const resume = bar.find('[data-test=resume]')
+    expect(resume.attributes('aria-label')).toBe('Resume conversation')
+    expect(resume.attributes('data-tip')).toBe('Resume conversation')
+    expect(resume.attributes('disabled')).toBeUndefined()
+    expect(byTest('chat-input').exists()).toBe(false)
+    expect(byTest('chat').exists()).toBe(false)
+
+    // The same details button, without End.
+    await bar.find('[data-test=more]').trigger('click')
+    await settle()
+    expect(isOpen()).toBe(true)
+    expect(menu().find('[data-test=session-agent]').text()).toBe('work')
+    expect(menu().find('[data-test=session-id]').text()).toBe('abc-123')
+    expect(menu().find('[data-test=copy-id]').exists()).toBe(true)
+    expect(menu().find('[data-test=session-cwd]').text()).toBe('/w/x')
+    expect(menu().find('[data-test=end-session]').exists()).toBe(false)
+
+    // The agent exited by itself: why, in place of the sentence.
+    await send(ev(6, 'updated', sessionOf('S1', { ...ended, exitReason: 'exit code 1: boom' })))
+    expect(byTest('exited').text()).toBe('work exited: exit code 1: boom')
+    expect(byTest('ended-text').exists()).toBe(false)
+  })
+
+  it('resume disabled says why and opens agent settings', async () => {
+    const off = {
+      state: 'ended' as const,
+      resumable: { ok: false, reason: 'Not signed in' },
+      agentStatus: 'not_signed_in' as const,
+      agentHint: 'Run claude in a terminal to sign in',
+    }
+    await openS1(viewOf({ models: null, modes: null }, off), off)
+    expect(byTest('resume').attributes('disabled')).toBeDefined()
+    expect(byTest('not-resumable').text()).toBe('Not signed in. Run claude in a terminal to sign in')
+    const settings = byTest('open-agent-settings')
+    expect(settings.text()).toBe('Agent settings')
+    await settings.trigger('click')
+    await settle()
+    expect(ui.dialog).toBe('agentSettings')
+    wrapper.unmount()
+
+    // The agent is fine, the folder is not: the core's reason, no way to Agent settings.
+    const why = "/w doesn't exist or isn't a folder."
+    const moved = { state: 'ended' as const, resumable: { ok: false, reason: why } }
+    sessionsState.sessions = null
+    await openS1(viewOf({}, moved), moved)
+    expect(byTest('resume').attributes('disabled')).toBeDefined()
+    expect(byTest('not-resumable').text()).toBe(why)
+    expect(byTest('open-agent-settings').exists()).toBe(false)
+    wrapper.unmount()
+
+    // The history can't be read.
+    sessionsState.sessions = null
+    await openS1(viewOf({ unavailable: true }, { state: 'ended' }), { state: 'ended' })
+    expect(byTest('items-unavailable').text()).toBe(
+      "This conversation's history is no longer available.",
+    )
+    expect(byTest('resume').attributes('disabled')).toBeDefined()
+  })
+
+  it('resuming fades and shows progress on the bar', async () => {
+    const resumed = later()
+    answer(
+      'POST /api/sessions/S1/resume',
+      resumed.reply,
+      error(502, 'AGENT_START_FAILED', 'boom'),
+    )
+    await openS1(viewOf({ items: [{ type: 'user', text: 'before' }] }, { state: 'ended' }), {
+      state: 'ended',
+    })
+    const body = () => byTest('conversation-body')
+    expect(body().attributes('data-resuming')).toBe('false')
+    expect(byTest('resume-progress').exists()).toBe(false)
+
+    answer('GET /api/sessions/S1/items', {
+      status: 200,
+      body: viewOf({ items: [{ type: 'user', text: 'before' }], seq: 20 }),
+    })
+    await byTest('resume').trigger('click')
+    await settle()
+    expect(body().attributes('data-resuming')).toBe('true')
+    expect(body().classes()).toContain('opacity-50')
+    // The progress line is on the bar itself, not on top of the conversation.
+    const progress = byTest('resume-progress')
+    expect(progress.element.closest('[data-test=ended]')).not.toBeNull()
+    expect(progress.classes()).toEqual(
+      expect.arrayContaining(['animate-indeterminate', 'motion-reduce:hidden']),
+    )
+    expect(byTest('resuming').text()).toBe('Resuming… reading the conversation and starting work')
+    expect(byTest('resume').attributes('disabled')).toBeDefined()
+
+    // Resumed: read again, the composer back, and (on a wide screen) focused.
+    const reads = () => calls.filter((c) => c.path === '/api/sessions/S1/items').length
+    const before = reads()
+    resumed.give({ status: 200, body: sessionOf('S1', { state: 'running' }) })
+    await settle()
+    expect(reads()).toBe(before + 1)
+    expect(byTest('ended').exists()).toBe(false)
+    expect(body().attributes('data-resuming')).toBe('false')
+    expect(document.activeElement).toBe(byTest('chat-input').element)
+
+    // Refused: the transition ends; why, and Retry.
+    await send(ev(21, 'updated', sessionOf('S1', { state: 'ended' })))
+    await byTest('resume').trigger('click')
+    await settle()
+    expect(body().attributes('data-resuming')).toBe('false')
+    expect(byTest('resume-progress').exists()).toBe(false)
+    expect(byTest('resume-error').text()).toContain("Couldn't resume: boom")
+    expect(byTest('resume-retry').text()).toBe('Retry')
+  })
+
+  it('a narrow screen does not focus the field after resuming', async () => {
+    setScreenWidth(375)
+    answer('POST /api/sessions/S1/resume', {
+      status: 200,
+      body: sessionOf('S1', { state: 'running' }),
+    })
+    await openS1(viewOf({}, { state: 'ended' }), { state: 'ended' })
+    answer('GET /api/sessions/S1/items', { status: 200, body: viewOf({ seq: 20 }) })
+    await byTest('resume').trigger('click')
+    await settle()
+    expect(byTest('chat-input').exists()).toBe(true)
+    expect(document.activeElement).not.toBe(byTest('chat-input').element)
   })
 })
 
