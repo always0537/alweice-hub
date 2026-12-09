@@ -50,7 +50,7 @@ your data is kept). If the port is in use, the install
 says so; run it again with another `--port`. Before it swaps the executable it backs up the
 database, and when the swap fails it puts back the installed version and its database. If the
 script's version is older than the installed one, it refuses and changes nothing; to install an
-older version, run `alweice-hub uninstall --purge` first.
+older version, run `alweice-hub uninstall --purge` first (this deletes your data).
 
 The executables are not code-signed: Windows SmartScreen or your antivirus may warn about them.
 
