@@ -303,7 +303,7 @@ test('stopping a turn', async ({ page }) => {
   await stop.click()
   await expect(stop).toHaveText('Stopping…')
   await expect(stop).toBeDisabled()
-  await expect(contentOf(page).getByTestId('notice')).toHaveText('Interrupted')
+  await expect(contentOf(page).getByTestId('notice')).toHaveText('Interrupted.')
   await expect(stop).toHaveCount(0)
   const notSent = itemsOf(page).filter({ has: page.getByTestId('not-sent') })
   await expect(notSent.getByTestId('item-text')).toHaveText('Next, please')

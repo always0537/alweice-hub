@@ -194,7 +194,7 @@ test('Stop, the menus and End show in both windows', async ({ browser }) => {
   await soon(b.getByTestId('stop')).toHaveText('Stop')
   await a.getByTestId('stop').click()
   await soon(b.getByTestId('stop')).toHaveCount(0)
-  await soon(b.getByTestId('notice')).toHaveText('Interrupted')
+  await soon(b.getByTestId('notice')).toHaveText('Interrupted.')
 
   await a.locator('#session-model').click()
   await a.getByRole('option', { name: 'Big' }).click()

@@ -39,6 +39,8 @@
 //!         {"type": "tool_call", "data": {"toolCallId": "t1", "title": "Read a.rs"}},
 //!         {"delayMs": 200},
 //!         {"type": "tool_result", "data": {"toolCallId": "t1", "ok": true}},
+//!         {"type": "tool_call", "data": {"toolCallId": "t2", "title": "Run ls", "kind": "execute", "target": "ls", "input": "{\n  \"command\": \"ls\"\n}"}},
+//!         {"type": "tool_result", "data": {"toolCallId": "t2", "ok": true, "output": "a.rs"}},
 //!         {"type": "turn_ended", "data": {"reason": "done"}}
 //!       ]},
 //!       {"steps": [{"type": "turn_ended", "data": {"reason": "done"}}]}

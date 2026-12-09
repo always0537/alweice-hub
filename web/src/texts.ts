@@ -86,8 +86,8 @@ export const texts = {
   couldntResume: (why: string) => `Couldn't resume: ${why}`,
   exited: (agentName: string, why: string) => `${agentName} exited: ${why}`,
   // Entries in the conversation when a turn ends early.
-  interrupted: 'Interrupted',
-  turnError: (message: string) => `Error: ${message}`,
+  interrupted: 'Interrupted.',
+  turnError: (message: string) => `This turn failed: ${message}`,
   removeLiveSessionConfirm: (title: string, agentName: string) =>
     `End and remove "${title}" from Alweice Hub? The agent will be stopped. The conversation stays in ${agentName}'s own history; you can add it back later.`,
   removeSessionConfirm: (title: string, agentName: string) =>

@@ -20,6 +20,19 @@ fn field(input: &Value, key: &str) -> Option<String> {
     input.get(key).and_then(Value::as_str).and_then(shown)
 }
 
+/// The first string field of `input` as `show` shows it: of the fields whose key comes first
+/// in alphabetical order (serde_json's `Map` is sorted, `preserve_order` is not on), the first
+/// that is a string `show` makes something of. `None` when there is none, or `input` is not an
+/// object.
+pub(super) fn first_string_field(
+    input: &Value,
+    show: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    input
+        .as_object()
+        .and_then(|map| map.values().find_map(|v| v.as_str().and_then(&show)))
+}
+
 /// The tool card title of a call to the tool `name` with `input`:
 ///
 /// | Tool | Title |
@@ -50,10 +63,7 @@ pub(super) fn tool_title(name: &str, input: &Value) -> String {
     if let Some(title) = known {
         return title;
     }
-    let first = input
-        .as_object()
-        .and_then(|map| map.values().find_map(|v| v.as_str().and_then(shown)));
-    match first {
+    match first_string_field(input, shown) {
         Some(v) => format!("{name} {v}"),
         None => name.to_string(),
     }

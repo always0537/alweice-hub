@@ -74,11 +74,7 @@ async fn script_answers_listing_and_history() {
                     text: "hi".into(),
                     sent: true,
                 },
-                Item::Tool {
-                    title: "Read a.rs".into(),
-                    ok: Some(true),
-                    tool_call_id: None,
-                },
+                Item::plain_tool("Read a.rs", Some(true), None),
             ],
             title: Some("Refactor main".into()),
             updated_at: Some(1765181000),
@@ -618,18 +614,12 @@ async fn script_prompt_follows_the_first_matching_rule() {
     assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
     assert_eq!(
         next(&mut live).await,
-        SessionEvent::ToolCall {
-            tool_call_id: "t1".into(),
-            title: "Read a.rs".into(),
-        }
+        SessionEvent::plain_tool_call("t1", "Read a.rs")
     );
     let before = tokio::time::Instant::now();
     assert_eq!(
         next(&mut live).await,
-        SessionEvent::ToolResult {
-            tool_call_id: "t1".into(),
-            ok: true,
-        }
+        SessionEvent::plain_tool_result("t1", true)
     );
     assert!(before.elapsed() >= Duration::from_millis(50));
     assert_eq!(next(&mut live).await, done());
@@ -1197,4 +1187,47 @@ async fn script_appends_calls_to_the_log() {
     live.kill();
     assert!(matches!(next(&mut live).await, SessionEvent::Exited { .. }));
     assert_eq!(driver.calls().len(), before + 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_tool_events_carry_details() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    write(
+        &path,
+        &json!({"live": {"prompts": [{"steps": [
+            {"type": "tool_call", "data": {"toolCallId": "t1", "title": "Read a.rs"}},
+            {"type": "tool_call", "data": {
+                "toolCallId": "t2", "title": "Edit a.rs", "kind": "edit", "target": "a.rs",
+                "diff": {"path": "a.rs", "oldText": "a", "newText": "b"}
+            }},
+            {"type": "turn_ended", "data": {"reason": "done"}}
+        ]}]}}),
+    );
+    let driver = ScriptDriver::new(path);
+    let env = env(dir.path());
+    let mut live = ready(&driver, &env, dir.path()).await;
+    live.prompt("go").await.unwrap();
+    assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::plain_tool_call("t1", "Read a.rs")
+    );
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::ToolCall {
+            tool_call_id: "t2".into(),
+            title: "Edit a.rs".into(),
+            kind: Some(crate::session::ToolKind::Edit),
+            target: Some("a.rs".into()),
+            input: None,
+            diff: Some(crate::session::ToolDiff {
+                path: "a.rs".into(),
+                old_text: Some("a".into()),
+                new_text: "b".into(),
+            }),
+            truncated: false,
+        }
+    );
+    assert_eq!(next(&mut live).await, done());
 }

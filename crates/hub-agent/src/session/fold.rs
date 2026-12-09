@@ -7,12 +7,14 @@ use super::{Item, RequestKind, SessionEvent, TurnEnd};
 /// The items of a conversation, built one event at a time:
 /// - `text` is added to the last item when that is the assistant's with the same message id,
 ///   else starts a new assistant item (so one message split by another item is two items);
-/// - `tool_call` adds a tool item with no result yet;
-/// - `tool_result` sets the result of the latest tool item with its id (none: nothing changes);
+/// - `tool_call` adds a tool item with no result yet, with the call's details;
+/// - `tool_result` goes into the latest tool item with its id (none: nothing changes): `ok` and
+///   `output` are written as they are, `diff`, `title`, `kind` and `target` replace the item's
+///   when they are not `null`, and the item is `truncated` when either was;
 /// - `request` adds nothing yet; its `request_closed` adds a request item with the answer's
 ///   label (`None` when cancelled). A `request_closed` for a request never seen adds nothing;
-/// - `turn_ended` adds a notice when the turn was interrupted (`Interrupted`) or failed
-///   (`Error: <message>`), nothing when it was done;
+/// - `turn_ended` adds a notice when the turn was interrupted (`Interrupted.`) or failed
+///   (`This turn failed: <message>`), nothing when it was done;
 /// - the other events (`ready`, `history`, `turn_started`, `model_changed`, `mode_changed`,
 ///   `title`, `exited`) add nothing;
 /// - [`Folder::push_user`] adds a user item.
@@ -48,22 +50,61 @@ impl Folder {
             SessionEvent::ToolCall {
                 tool_call_id,
                 title,
+                kind,
+                target,
+                input,
+                diff,
+                truncated,
             } => self.items.push(Item::Tool {
                 title: title.clone(),
                 ok: None,
                 tool_call_id: Some(tool_call_id.clone()),
+                kind: *kind,
+                target: target.clone(),
+                input: input.clone(),
+                output: None,
+                diff: diff.clone(),
+                truncated: *truncated,
             }),
-            SessionEvent::ToolResult { tool_call_id, ok } => {
-                let tool = self.items.iter_mut().rev().find_map(|item| match item {
-                    Item::Tool {
-                        ok,
-                        tool_call_id: Some(id),
-                        ..
-                    } if id == tool_call_id => Some(ok),
-                    _ => None,
+            SessionEvent::ToolResult {
+                tool_call_id,
+                ok,
+                output,
+                diff,
+                title,
+                kind,
+                target,
+                truncated,
+            } => {
+                let tool = self.items.iter_mut().rev().find(|item| {
+                    matches!(item, Item::Tool { tool_call_id: Some(id), .. } if id == tool_call_id)
                 });
-                if let Some(result) = tool {
-                    *result = Some(*ok);
+                if let Some(Item::Tool {
+                    title: tool_title,
+                    ok: tool_ok,
+                    kind: tool_kind,
+                    target: tool_target,
+                    output: tool_output,
+                    diff: tool_diff,
+                    truncated: tool_truncated,
+                    ..
+                }) = tool
+                {
+                    *tool_ok = Some(*ok);
+                    tool_output.clone_from(output);
+                    if let Some(diff) = diff {
+                        *tool_diff = Some(diff.clone());
+                    }
+                    if let Some(title) = title {
+                        tool_title.clone_from(title);
+                    }
+                    if let Some(kind) = kind {
+                        *tool_kind = Some(*kind);
+                    }
+                    if let Some(target) = target {
+                        *tool_target = Some(target.clone());
+                    }
+                    *tool_truncated |= *truncated;
                 }
             }
             SessionEvent::Request(request) => {
@@ -86,8 +127,8 @@ impl Folder {
             SessionEvent::TurnEnded(end) => {
                 let text = match end {
                     TurnEnd::Done => return,
-                    TurnEnd::Interrupted => "Interrupted".to_string(),
-                    TurnEnd::Error { message } => format!("Error: {message}"),
+                    TurnEnd::Interrupted => "Interrupted.".to_string(),
+                    TurnEnd::Error { message } => format!("This turn failed: {message}"),
                 };
                 self.items.push(Item::Notice { text });
             }

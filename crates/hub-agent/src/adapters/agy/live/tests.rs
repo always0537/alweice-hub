@@ -9,10 +9,12 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::super::Agy;
-use super::super::tests::{INIT_RESULT, early_exit_agy, init_rule, recorded};
+use super::super::sessions::Updates;
+use super::super::tests::{INIT_RESULT, early_exit_agy, init_rule, plain_items, recorded};
+use super::super::tools::relative_to;
 use crate::session::{
     AgentCtx, Answer, Choice, DriverError, Item, LiveSession, Request, RequestKind, RequestOption,
-    RequestOutcome, SessionDriver, SessionEvent, StartSpec, TurnEnd,
+    RequestOutcome, SessionDriver, SessionEvent, StartSpec, ToolDiff, ToolKind, TurnEnd,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -265,26 +267,27 @@ async fn live_resume_replays_history_first() {
         request(&sent, "session/load")["params"],
         json!({"sessionId": ID, "cwd": fake.cwd(), "mcpServers": []})
     );
+    let Some(SessionEvent::History { items }) = live.next_event().await else {
+        panic!("no history first");
+    };
     assert_eq!(
-        live.next_event().await,
-        Some(SessionEvent::History {
-            items: vec![
-                Item::User {
-                    text: "Read the file list of this folder and reply with one short sentence."
-                        .to_string(),
-                    sent: true,
-                },
-                Item::Tool {
-                    title: "Get-ChildItem -Force | Select-Object Name, Mode, Length".to_string(),
-                    ok: Some(true),
-                    tool_call_id: Some("call_18229806172836025430".to_string()),
-                },
-                Item::Assistant {
-                    text: "The folder is empty: no files or folders.".to_string(),
-                    message_id: Some("m1".to_string()),
-                },
-            ]
-        })
+        plain_items(items),
+        vec![
+            Item::User {
+                text: "Read the file list of this folder and reply with one short sentence."
+                    .to_string(),
+                sent: true,
+            },
+            Item::plain_tool(
+                "Get-ChildItem -Force | Select-Object Name, Mode, Length",
+                Some(true),
+                Some("call_18229806172836025430".to_string())
+            ),
+            Item::Assistant {
+                text: "The folder is empty: no files or folders.".to_string(),
+                message_id: Some("m1".to_string()),
+            },
+        ]
     );
     assert_eq!(live.next_event().await, Some(fixture_ready()));
     assert_eq!(live.agent_session_id(), ID);
@@ -443,17 +446,11 @@ fn text(message_id: &str, delta: &str) -> SessionEvent {
 }
 
 fn tool_call(id: &str, title: &str) -> SessionEvent {
-    SessionEvent::ToolCall {
-        tool_call_id: id.to_string(),
-        title: title.to_string(),
-    }
+    SessionEvent::plain_tool_call(id, title)
 }
 
 fn tool_result(id: &str, ok: bool) -> SessionEvent {
-    SessionEvent::ToolResult {
-        tool_call_id: id.to_string(),
-        ok,
-    }
+    SessionEvent::plain_tool_result(id, ok)
 }
 
 #[tokio::test]
@@ -541,7 +538,7 @@ async fn live_updates_map_to_events() {
 
     live.prompt("hi").await.unwrap();
     assert_eq!(
-        turn(&mut live).await,
+        plain_events(turn(&mut live).await),
         vec![
             SessionEvent::TurnStarted {},
             tool_call("call_13665328545151538398", "File perm-fixture0.txt"),
@@ -978,7 +975,7 @@ async fn live_agent_mode_and_title_updates() {
     live.prompt("hi").await.unwrap();
     let tool = "call_18229806172836025430";
     assert_eq!(
-        turn(&mut live).await,
+        plain_events(turn(&mut live).await),
         vec![
             SessionEvent::TurnStarted {},
             SessionEvent::Title {
@@ -1027,4 +1024,330 @@ async fn live_close_and_kill() {
         Some(SessionEvent::Exited { .. })
     ));
     assert_eq!(live.next_event().await, None);
+}
+
+/// `events` with every tool event's details left out (a tool result keeps only `ok`), for the
+/// tests of what events the updates make; the details have tests of their own.
+fn plain_events(events: Vec<SessionEvent>) -> Vec<SessionEvent> {
+    events
+        .into_iter()
+        .map(|event| match event {
+            SessionEvent::ToolCall {
+                tool_call_id,
+                title,
+                ..
+            } => SessionEvent::plain_tool_call(tool_call_id, title),
+            SessionEvent::ToolResult {
+                tool_call_id, ok, ..
+            } => SessionEvent::plain_tool_result(tool_call_id, ok),
+            other => other,
+        })
+        .collect()
+}
+
+/// The tool events of a recorded turn (`fixture` without its response, then a response),
+/// played in a live session.
+async fn tool_events_of(fake: &Fake, fixture: &str) -> Vec<SessionEvent> {
+    fake.agy(vec![on("session/prompt", fake.jsonl(fixture))]);
+    let mut live = started(fake).await;
+    live.prompt("hi").await.unwrap();
+    turn(&mut live)
+        .await
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                SessionEvent::ToolCall { .. } | SessionEvent::ToolResult { .. }
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn live_tool_details() {
+    // What agy 1.5.27 printed for a command.
+    let fake = Fake::new();
+    let raw: Value = serde_json::from_str(&fake.jsonl("turn_list.jsonl")[4]).unwrap();
+    let raw_input = &raw["params"]["update"]["rawInput"];
+    let command = "Get-ChildItem -Force | Select-Object Name, Mode, Length";
+    let id = "call_18229806172836025430";
+    assert_eq!(
+        tool_events_of(&fake, "turn_list.jsonl").await,
+        [
+            SessionEvent::ToolCall {
+                tool_call_id: id.into(),
+                title: command.into(),
+                kind: Some(ToolKind::Execute),
+                target: Some(command.into()),
+                input: Some(serde_json::to_string_pretty(raw_input).unwrap()),
+                diff: None,
+                truncated: false,
+            },
+            SessionEvent::ToolResult {
+                tool_call_id: id.into(),
+                ok: true,
+                output: Some("Command exited with code 0.\n\nNo output from the command.".into()),
+                diff: None,
+                title: Some(command.into()),
+                kind: Some(ToolKind::Execute),
+                target: Some(command.into()),
+                truncated: false,
+            },
+        ]
+    );
+
+    // A new file: the diff (no text before) comes with the final update; the path in the
+    // target is relative, the diff's is as agy gives it.
+    let fake = Fake::new();
+    let raw: Value = serde_json::from_str(&fake.jsonl("turn_edit.jsonl")[2]).unwrap();
+    let raw_input = &raw["params"]["update"]["rawInput"];
+    let id = "call_13665328545151538398";
+    let events = tool_events_of(&fake, "turn_edit.jsonl").await;
+    assert_eq!(
+        events[..2],
+        [
+            SessionEvent::ToolCall {
+                tool_call_id: id.into(),
+                title: "File perm-fixture0.txt".into(),
+                kind: Some(ToolKind::Edit),
+                target: Some("perm-fixture0.txt".into()),
+                input: Some(serde_json::to_string_pretty(raw_input).unwrap()),
+                diff: None,
+                truncated: false,
+            },
+            SessionEvent::ToolResult {
+                tool_call_id: id.into(),
+                ok: true,
+                output: None,
+                diff: Some(ToolDiff {
+                    path: format!("{}/perm-fixture0.txt", fake.cwd()),
+                    old_text: None,
+                    new_text: "hi".into(),
+                }),
+                title: Some(format!("File {}/perm-fixture0.txt", fake.cwd())),
+                kind: Some(ToolKind::Edit),
+                target: Some("perm-fixture0.txt".into()),
+                truncated: false,
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_edit_existing_has_old_text() {
+    // Handwritten from `turn_edit.jsonl` (no real sample): a change to a file that was there.
+    let fake = Fake::new();
+    let events = tool_events_of(&fake, "turn_edit_existing.jsonl").await;
+    let SessionEvent::ToolResult {
+        diff: Some(diff),
+        target,
+        ok: true,
+        ..
+    } = &events[1]
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!(
+        diff,
+        &ToolDiff {
+            path: format!("{}/notes.txt", fake.cwd()),
+            old_text: Some("first\nold line\n".into()),
+            new_text: "first\nnew line\n".into(),
+        }
+    );
+    assert_eq!(target.as_deref(), Some("notes.txt"));
+}
+
+fn updates() -> Updates {
+    Updates::new(Path::new("/w/proj"))
+}
+
+#[test]
+fn updates_hold_until_final() {
+    let mut u = updates();
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "status": "in_progress",
+        "title": "A", "kind": "read", "locations": [{"path": "/w/proj/a.txt"}]});
+    assert_eq!(
+        u.events(&call),
+        [SessionEvent::ToolCall {
+            tool_call_id: "c1".into(),
+            title: "A".into(),
+            kind: Some(ToolKind::Read),
+            target: Some("a.txt".into()),
+            input: None,
+            diff: None,
+            truncated: false,
+        }]
+    );
+    let moved = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+        "status": "in_progress", "title": "B", "kind": "edit",
+        "locations": [{"path": "/w/proj/b.txt"}],
+        "content": [{"type": "content", "content": {"type": "text", "text": "half"}}]});
+    assert_eq!(u.events(&moved), []);
+    let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "one"}},
+                    {"type": "content", "content": {"type": "text", "text": "two"}}]});
+    assert_eq!(
+        u.events(&done),
+        [SessionEvent::ToolResult {
+            tool_call_id: "c1".into(),
+            ok: true,
+            output: Some("one\ntwo".into()),
+            diff: None,
+            title: Some("B".into()),
+            kind: Some(ToolKind::Edit),
+            target: Some("b.txt".into()),
+            truncated: false,
+        }]
+    );
+
+    // No update before the end: the result still carries the call's title, kind and target.
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "c2", "status": "pending",
+        "title": "Run ls", "kind": "execute", "rawInput": {"command": "ls"}});
+    assert_eq!(u.events(&call).len(), 1);
+    let failed = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c2", "status": "failed",
+        "rawOutput": {"output": "denied"}});
+    assert_eq!(
+        u.events(&failed),
+        [SessionEvent::ToolResult {
+            tool_call_id: "c2".into(),
+            ok: false,
+            output: Some("denied".into()),
+            diff: None,
+            title: Some("Run ls".into()),
+            kind: Some(ToolKind::Execute),
+            target: Some("ls".into()),
+            truncated: false,
+        }]
+    );
+    // The call is forgotten once it ended: a late update makes nothing of it.
+    assert_eq!(
+        u.events(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "c2", "status": "in_progress"})),
+        []
+    );
+
+    // A kind not in the set, and no kind at all, are `other`.
+    for (id, call) in [
+        (
+            "c3",
+            json!({"sessionUpdate": "tool_call", "toolCallId": "c3", "title": "X", "kind": "unknown_x"}),
+        ),
+        (
+            "c4",
+            json!({"sessionUpdate": "tool_call", "toolCallId": "c4", "title": "X"}),
+        ),
+    ] {
+        let events = u.events(&call);
+        assert!(
+            matches!(&events[..], [SessionEvent::ToolCall { tool_call_id, kind: Some(ToolKind::Other), .. }] if tool_call_id == id),
+            "{events:?}"
+        );
+    }
+
+    // A diff that comes with the call is not sent again with the result.
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "c5", "kind": "edit", "title": "E",
+        "rawInput": {"path": "x"},
+        "content": [{"type": "diff", "path": "/w/proj/x", "oldText": "a", "newText": "b"}]});
+    let events = u.events(&call);
+    assert!(
+        matches!(
+            &events[..],
+            [SessionEvent::ToolCall {
+                diff: Some(_),
+                input: None,
+                ..
+            }]
+        ),
+        "{events:?}"
+    );
+    let events = u.events(
+        &json!({"sessionUpdate": "tool_call_update", "toolCallId": "c5", "status": "completed"}),
+    );
+    assert!(
+        matches!(&events[..], [SessionEvent::ToolResult { diff: None, .. }]),
+        "{events:?}"
+    );
+}
+
+fn target_of(call: Value) -> Option<String> {
+    match &updates().events(&call)[..] {
+        [SessionEvent::ToolCall { target, .. }] => target.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn agy_target_order() {
+    let base = json!({"sessionUpdate": "tool_call", "toolCallId": "c", "title": "The title"});
+    let with = |extra: Value| {
+        let mut call = base.clone();
+        call.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        call
+    };
+    let input = json!({"CommandLine": "a", "command": "b", "Path": "c", "path": "d"});
+    // Locations first; under the working folder (either separator) it is relative.
+    assert_eq!(
+        target_of(with(
+            json!({"locations": [{"path": "/w/proj\\src/m.rs"}], "rawInput": input})
+        )),
+        Some("src/m.rs".into())
+    );
+    assert_eq!(
+        target_of(with(
+            json!({"locations": [{"path": "\\w\\proj\\src\\m.rs"}]})
+        )),
+        Some("src/m.rs".into())
+    );
+    // Not under it (a folder whose name only starts the same, another folder): as it is.
+    assert_eq!(
+        target_of(with(json!({"locations": [{"path": "/w/project/m.rs"}]}))),
+        Some("/w/project/m.rs".into())
+    );
+    assert_eq!(
+        target_of(with(json!({"locations": [{"path": "/other/m.rs"}]}))),
+        Some("/other/m.rs".into())
+    );
+    // Then rawInput's CommandLine, command, Path, path; then the title.
+    assert_eq!(
+        target_of(with(json!({"rawInput": input}))),
+        Some("a".into())
+    );
+    assert_eq!(
+        target_of(with(
+            json!({"rawInput": {"command": "b", "Path": "c", "path": "d"}})
+        )),
+        Some("b".into())
+    );
+    assert_eq!(
+        target_of(with(json!({"rawInput": {"Path": "c", "path": "d"}}))),
+        Some("c".into())
+    );
+    assert_eq!(
+        target_of(with(json!({"rawInput": {"path": "d"}}))),
+        Some("d".into())
+    );
+    assert_eq!(
+        target_of(with(json!({"rawInput": {"other": "e"}}))),
+        Some("The title".into())
+    );
+    assert_eq!(target_of(base.clone()), Some("The title".into()));
+    // The first line, at most 200 characters.
+    assert_eq!(
+        target_of(with(
+            json!({"rawInput": {"command": format!("{}\nmore", "x".repeat(300))}})
+        )),
+        Some("x".repeat(200))
+    );
+
+    // A Windows working folder, the drive in another case.
+    assert_eq!(
+        relative_to("c:/Users/u/proj/a.txt", "C:\\Users\\u\\proj"),
+        Some("a.txt".into())
+    );
+    assert_eq!(
+        relative_to("C:\\Users\\u\\proj", "C:\\Users\\u\\proj"),
+        None
+    );
 }
