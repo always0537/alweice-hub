@@ -12,7 +12,8 @@ use super::acp::{AcpClient, AcpMessage, METHOD_NOT_FOUND, MessageOrExit, RpcErro
 use super::sessions::{Replay, Updates, check_initialized, initialize_params, spawn_acp};
 use crate::AgentEnv;
 use crate::session::{
-    Answer, Choice, DriverError, LiveSession, Reply, SessionEvent, StartSpec, valid_session_id,
+    Answer, Choice, DriverError, LiveSession, Reply, SessionEvent, StartSpec, TurnEnd,
+    valid_session_id,
 };
 
 #[cfg(test)]
@@ -29,8 +30,29 @@ pub(super) struct AgyLive {
     outbox: VecDeque<Value>,
     /// The mapping of updates to events, carried on from the replay when resumed.
     updates: Updates,
+    /// The JSON-RPC id of the `session/prompt` whose response has not come yet.
+    prompt_id: Option<u64>,
     /// `Exited` has been handed out.
     exited: bool,
+}
+
+/// How a turn ended, from the response to `session/prompt` (DESIGN-05 I6, K118; DESIGN-04
+/// K19): `end_turn` is done, `cancelled` interrupted, any other `stopReason` an error
+/// `stopped: <stopReason>`, and a JSON-RPC error an error with its message.
+fn turn_end(result: Result<Value, RpcError>) -> TurnEnd {
+    match result {
+        Err(e) => TurnEnd::Error { message: e.message },
+        Ok(result) => match result.get("stopReason").and_then(Value::as_str) {
+            Some("end_turn") => TurnEnd::Done,
+            Some("cancelled") => TurnEnd::Interrupted,
+            Some(reason) => TurnEnd::Error {
+                message: format!("stopped: {reason}"),
+            },
+            None => TurnEnd::Error {
+                message: "session/prompt response has no stopReason".to_string(),
+            },
+        },
+    }
 }
 
 /// The `Ready` lists of a `session/new` or `session/load` result.
@@ -106,6 +128,7 @@ impl AgyLive {
             queue: VecDeque::new(),
             outbox: VecDeque::new(),
             updates: Updates::default(),
+            prompt_id: None,
             exited: false,
         }
     }
@@ -174,10 +197,32 @@ impl AgyLive {
     /// Takes in one message read while the session runs.
     fn take(&mut self, message: AcpMessage) {
         match message {
-            AcpMessage::Response { .. } => {}
+            AcpMessage::Response { id, result } => {
+                if self.prompt_id == Some(id) {
+                    self.prompt_id = None;
+                    self.queue
+                        .push_back(SessionEvent::TurnEnded(turn_end(result)));
+                }
+                // Any other response (`session/close`) is not waited for.
+            }
             AcpMessage::Request { id, .. } => self.refuse(id),
-            AcpMessage::Notification { .. } => {}
+            AcpMessage::Notification { method, params } => {
+                if method == "session/update"
+                    && params.get("sessionId").and_then(Value::as_str)
+                        == Some(self.session_id.as_str())
+                    && let Some(update) = params.get("update")
+                {
+                    self.take_update(update);
+                }
+            }
         }
+    }
+
+    /// Queues the events of one of this session's updates. `user_message_chunk` makes none (the
+    /// caller already has the prompt, K19), nor do thoughts, plans, commands and usage.
+    fn take_update(&mut self, update: &Value) {
+        let events = self.updates.events(update);
+        self.queue.extend(events);
     }
 }
 
@@ -289,8 +334,19 @@ impl LiveSession for AgyLive {
         }
     }
 
-    async fn prompt(&mut self, _text: &str) -> Result<(), DriverError> {
-        Err(not_yet())
+    /// Sends `session/prompt` and does not wait: its response, which comes after the turn's
+    /// updates, ends the turn. `turn_started` follows the write (DESIGN-05 K118).
+    async fn prompt(&mut self, text: &str) -> Result<(), DriverError> {
+        let params = json!({
+            "sessionId": self.session_id,
+            "prompt": [{"type": "text", "text": text}],
+        });
+        let id = self.client.send_request("session/prompt", params).await?;
+        self.prompt_id = Some(id);
+        // The turn's text is a new message, also when it follows the last one's at once.
+        self.updates.end_message();
+        self.queue.push_back(SessionEvent::TurnStarted {});
+        Ok(())
     }
 
     async fn interrupt(&mut self) -> Result<Reply, DriverError> {
@@ -309,7 +365,13 @@ impl LiveSession for AgyLive {
         Err(not_yet())
     }
 
-    async fn close(&mut self) {}
+    /// Sends `session/close` (its response is not waited for), then closes stdin.
+    async fn close(&mut self) {
+        let params = json!({"sessionId": self.session_id});
+        // Not sent means agy has ended or is ending: its exit is read next either way.
+        let _ = self.client.send_request("session/close", params).await;
+        self.client.process().close_stdin();
+    }
 
     fn kill(&mut self) {
         self.client.process().kill();

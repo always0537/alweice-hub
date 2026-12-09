@@ -12,6 +12,7 @@ use super::super::Agy;
 use super::super::tests::{INIT_RESULT, early_exit_agy, init_rule, recorded};
 use crate::session::{
     AgentCtx, Choice, DriverError, Item, LiveSession, SessionDriver, SessionEvent, StartSpec,
+    TurnEnd,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -386,4 +387,277 @@ async fn live_unknown_requests_get_method_not_found() {
     let mut live = fake.start(None).await.unwrap();
     assert_eq!(live.next_event().await, Some(fixture_ready()));
     wait_sent(&cli, |line| *line == refusal(json!("r1"))).await;
+}
+
+/// A `session/update` of the session `session` with `update`, as one line.
+fn update_of(session: &str, update: Value) -> String {
+    json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": update}})
+        .to_string()
+}
+
+/// A `session/update` of the fixtures' session.
+fn update(update: Value) -> String {
+    update_of(ID, update)
+}
+
+/// An agent message chunk with `text`, and `messageId` when given.
+fn chunk(text: &str, message_id: Option<&str>) -> Value {
+    let mut chunk =
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}});
+    if let Some(id) = message_id {
+        chunk["messageId"] = json!(id);
+    }
+    chunk
+}
+
+/// The response to the first prompt (whose id is 3: `initialize` 1, `session/new` 2).
+fn prompt_response(result: Value) -> String {
+    json!({"jsonrpc": "2.0", "id": 3, "result": result}).to_string()
+}
+
+/// A session started from the fixtures, its `Ready` read.
+async fn started(fake: &Fake) -> Box<dyn LiveSession> {
+    let mut live = fake.start(None).await.unwrap();
+    assert_eq!(live.next_event().await, Some(fixture_ready()));
+    live
+}
+
+/// The events up to and with the next `TurnEnded`.
+async fn turn(live: &mut Box<dyn LiveSession>) -> Vec<SessionEvent> {
+    let mut events = Vec::new();
+    loop {
+        let event = live.next_event().await.unwrap();
+        let end = matches!(event, SessionEvent::TurnEnded(_));
+        events.push(event);
+        if end {
+            return events;
+        }
+    }
+}
+
+fn text(message_id: &str, delta: &str) -> SessionEvent {
+    SessionEvent::Text {
+        message_id: message_id.to_string(),
+        delta: delta.to_string(),
+    }
+}
+
+fn tool_call(id: &str, title: &str) -> SessionEvent {
+    SessionEvent::ToolCall {
+        tool_call_id: id.to_string(),
+        title: title.to_string(),
+    }
+}
+
+fn tool_result(id: &str, ok: bool) -> SessionEvent {
+    SessionEvent::ToolResult {
+        tool_call_id: id.to_string(),
+        ok,
+    }
+}
+
+#[tokio::test]
+async fn live_unknown_requests_get_method_not_found_in_a_turn() {
+    let fake = Fake::new();
+    let turn_lines = vec![
+        read_file_request("r2"),
+        update(chunk("done", None)),
+        prompt_response(json!({"stopReason": "end_turn"})),
+    ];
+    let cli = fake.agy(vec![on("session/prompt", turn_lines)]);
+    let mut live = started(&fake).await;
+
+    live.prompt("hi").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            text("m1", "done"),
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+    wait_sent(&cli, |line| *line == refusal(json!("r2"))).await;
+}
+
+#[tokio::test]
+async fn live_prompt_sends_session_prompt() {
+    let fake = Fake::new();
+    let cli = fake.agy(vec![]);
+    let mut live = started(&fake).await;
+
+    live.prompt("hi").await.unwrap();
+    let sent = wait_sent(&cli, |line| line["method"] == "session/prompt").await;
+    assert_eq!(sent["id"], json!(3));
+    assert_eq!(
+        sent["params"],
+        json!({"sessionId": ID, "prompt": [{"type": "text", "text": "hi"}]})
+    );
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+
+    live.kill();
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Exited { .. })
+    ));
+    assert_eq!(live.prompt("again").await, Err(DriverError::Exited));
+}
+
+#[tokio::test]
+async fn live_updates_map_to_events() {
+    let fake = Fake::new();
+    let mut turn_lines = vec![update(
+        json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "hi"}}),
+    )];
+    // What agy 1.5.27 printed for a turn that wrote a file and ran a command, but its response.
+    let mut recorded_turn = fake.jsonl("turn_edit.jsonl");
+    let response = recorded_turn.pop().unwrap();
+    turn_lines.extend(recorded_turn);
+    turn_lines.extend([
+        update(chunk("A", Some("msg-7"))),
+        update(chunk("B", None)),
+        update(json!({"sessionUpdate": "plan", "entries": []})),
+        update(chunk("C", None)),
+        update(json!({"sessionUpdate": "tool_call", "toolCallId": "t9", "title": "Run x", "status": "pending"})),
+        update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "t9", "status": "in_progress"})),
+        update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "t9"})),
+        update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "t9", "status": "failed"})),
+        update(json!({"sessionUpdate": "tool_call", "toolCallId": "t10", "status": "completed"})),
+        update(json!({"sessionUpdate": "available_commands_update", "availableCommands": []})),
+        update(json!({"sessionUpdate": "usage_update", "used": 1, "size": 2})),
+        update(json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hmm"}})),
+        update(json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "again"}})),
+        update_of(
+            "00000000-0000-0000-0000-000000000000",
+            chunk("not this session", None),
+        ),
+        update_of(
+            "00000000-0000-0000-0000-000000000000",
+            json!({"sessionUpdate": "tool_call", "toolCallId": "t11", "title": "Other"}),
+        ),
+        response,
+    ]);
+    fake.agy(vec![on("session/prompt", turn_lines)]);
+    let mut live = started(&fake).await;
+
+    live.prompt("hi").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            tool_call("call_13665328545151538398", "File perm-fixture0.txt"),
+            tool_result("call_13665328545151538398", true),
+            tool_call("call_9418100075863436129", "echo hi"),
+            tool_result("call_9418100075863436129", true),
+            text("m1", "Created perm-fixture0.txt "),
+            text("m1", "(it holds hi) "),
+            text("m1", "and ran echo hi."),
+            text("msg-7", "A"),
+            text("m2", "B"),
+            text("m3", "C"),
+            tool_call("t9", "Run x"),
+            tool_result("t9", false),
+            tool_call("t10", ""),
+            tool_result("t10", true),
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_stop_reasons() {
+    let cases = [
+        (result_of(&json!({"stopReason": "end_turn"})), TurnEnd::Done),
+        (
+            result_of(&json!({"stopReason": "cancelled"})),
+            TurnEnd::Interrupted,
+        ),
+        (
+            result_of(&json!({"stopReason": "max_tokens"})),
+            TurnEnd::Error {
+                message: "stopped: max_tokens".to_string(),
+            },
+        ),
+        (
+            error_of("bad"),
+            TurnEnd::Error {
+                message: "bad".to_string(),
+            },
+        ),
+    ];
+    for (response, end) in cases {
+        let fake = Fake::new();
+        fake.agy(vec![on("session/prompt", vec![response])]);
+        let mut live = started(&fake).await;
+        live.prompt("hi").await.unwrap();
+        assert_eq!(
+            turn(&mut live).await,
+            vec![SessionEvent::TurnStarted {}, SessionEvent::TurnEnded(end)]
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_exit_is_the_last_event() {
+    for (code, reason) in [(1, Some("exit code 1: bad".to_string())), (0, None)] {
+        let fake = Fake::new();
+        fake.agy_with(CliScript {
+            stderr: vec!["bad".to_string()],
+            replies: fake.rules(vec![on("session/prompt", fake.jsonl("turn_edit.jsonl"))]),
+            exit_code: code,
+            ..CliScript::default()
+        });
+        let mut live = started(&fake).await;
+        live.prompt("hi").await.unwrap();
+        let events = turn(&mut live).await;
+        assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
+
+        // agy does not answer `session/close`; it ends at the end of stdin.
+        live.close().await;
+        assert_eq!(
+            live.next_event().await,
+            Some(SessionEvent::Exited { reason })
+        );
+        assert_eq!(live.next_event().await, None);
+        assert_eq!(live.next_event().await, None);
+    }
+}
+
+#[tokio::test]
+async fn live_next_event_survives_being_cancelled() {
+    let fake = Fake::new();
+    let pieces: Vec<String> = (0..200).map(|i| format!("d{i},")).collect();
+    let mut turn_lines: Vec<String> = pieces.iter().map(|p| update(chunk(p, None))).collect();
+    turn_lines.push(prompt_response(json!({"stopReason": "end_turn"})));
+    fake.agy(vec![on("session/prompt", turn_lines)]);
+    let mut live = started(&fake).await;
+    live.prompt("go").await.unwrap();
+
+    let mut events = Vec::new();
+    for _ in 0..20 {
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_millis(1)) => {}
+            event = live.next_event() => events.push(event.unwrap()),
+        }
+    }
+    loop {
+        let event = live.next_event().await.unwrap();
+        let end = matches!(event, SessionEvent::TurnEnded(_));
+        events.push(event);
+        if end {
+            break;
+        }
+    }
+    assert_eq!(events.first(), Some(&SessionEvent::TurnStarted {}));
+    assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
+    let texts: Vec<&str> = events[1..events.len() - 1]
+        .iter()
+        .map(|e| match e {
+            SessionEvent::Text { delta, message_id } => {
+                assert_eq!(message_id, "m1");
+                delta.as_str()
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(texts, pieces);
 }
