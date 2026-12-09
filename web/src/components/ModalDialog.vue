@@ -10,7 +10,8 @@ const emit = defineEmits<{ close: [] }>()
 const panel = ref<HTMLElement>()
 let returnTo: HTMLElement | null = null
 
-const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+const FOCUSABLE =
+  'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
 function focusables(): HTMLElement[] {
   return Array.from(panel.value?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])

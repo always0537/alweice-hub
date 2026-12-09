@@ -70,6 +70,17 @@ export const texts = {
   removeSessionConfirm: (title: string, agentName: string) =>
     `Remove "${title}" from Alweice Hub? The conversation stays in ${agentName}'s own history; you can add it back later.`,
 
+  // On a session in the sidebar while it waits for an answer.
+  waiting: 'Waiting',
+
+  // Starting a new session.
+  newSession: 'New session',
+  firstMessage: 'First message',
+  start: 'Start',
+  starting: 'Starting…',
+  couldntStart: (why: string) => `Couldn't start: ${why}`,
+  noAvailableAgents: 'No available agents.',
+
   // Adding an existing session.
   fieldAgent: 'Agent',
   fieldWorkingFolder: 'Working folder',
