@@ -38,6 +38,16 @@ pub(super) enum Command {
         answer: Answer,
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
+    /// Switches the model; answers it once the agent did (K104).
+    SetModel {
+        model: String,
+        reply: oneshot::Sender<Result<String, SessionError>>,
+    },
+    /// Switches the mode; answers it once the agent did (K104).
+    SetMode {
+        mode: String,
+        reply: oneshot::Sender<Result<String, SessionError>>,
+    },
     /// The content as it is now.
     Items { reply: oneshot::Sender<Snapshot> },
 }
@@ -55,6 +65,12 @@ struct Wait {
 /// What a [`Wait`] answers once it is over.
 enum Then {
     Interrupt(oneshot::Sender<Result<(), SessionError>>),
+    /// What was asked for, and the switch it was (`set_model`, `set_mode`).
+    Switch(
+        String,
+        &'static str,
+        oneshot::Sender<Result<String, SessionError>>,
+    ),
 }
 
 /// The first wait that is over: its index, and the reply (`None` when its deadline passed; a
@@ -352,8 +368,57 @@ impl Actor {
             } => {
                 let _ = reply.send(self.answer(&request_id, answer).await);
             }
+            Command::SetModel { model, reply } => self.set_model(model, reply).await,
+            Command::SetMode { mode, reply } => self.set_mode(mode, reply).await,
             Command::Items { reply } => {
                 let _ = reply.send(self.snapshot());
+            }
+        }
+    }
+
+    async fn set_model(
+        &mut self,
+        model: String,
+        reply: oneshot::Sender<Result<String, SessionError>>,
+    ) {
+        if !self.models.iter().any(|m| m.id == model) {
+            let _ = reply.send(Err(SessionError::UnknownModel));
+            return;
+        }
+        let sent = self.live.set_model(&model).await;
+        self.wait_switch(sent, model, "set_model", reply);
+    }
+
+    async fn set_mode(
+        &mut self,
+        mode: String,
+        reply: oneshot::Sender<Result<String, SessionError>>,
+    ) {
+        if !self.modes.iter().any(|m| m.id == mode) {
+            let _ = reply.send(Err(SessionError::UnknownMode));
+            return;
+        }
+        let sent = self.live.set_mode(&mode).await;
+        self.wait_switch(sent, mode, "set_mode", reply);
+    }
+
+    /// Waits for the agent's answer to a switch, in the `select!`; the `model_changed` or
+    /// `mode_changed` the agent sends is forwarded as any event.
+    fn wait_switch(
+        &mut self,
+        sent: Result<Reply, DriverError>,
+        value: String,
+        what: &'static str,
+        reply: oneshot::Sender<Result<String, SessionError>>,
+    ) {
+        match sent {
+            Ok(answer) => self.waits.push(Wait {
+                reply: answer,
+                deadline: Box::pin(tokio::time::sleep(REPLY_TIMEOUT)),
+                then: Then::Switch(value, what, reply),
+            }),
+            Err(e) => {
+                let _ = reply.send(Err(self.command_error(e)));
             }
         }
     }
@@ -428,6 +493,16 @@ impl Actor {
                     )),
                     Some(Ok(())) => Ok(()),
                     Some(Err(e)) => Err(interrupt_error(e)),
+                };
+                let _ = reply.send(result);
+            }
+            Then::Switch(value, what, reply) => {
+                let result = match result {
+                    None => Err(SessionError::AgentRejected(format!(
+                        "no reply to {what} within 8s"
+                    ))),
+                    Some(Ok(())) => Ok(value),
+                    Some(Err(e)) => Err(self.command_error(e)),
                 };
                 let _ = reply.send(result);
             }

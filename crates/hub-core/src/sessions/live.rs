@@ -369,4 +369,17 @@ impl Sessions {
         })
         .await
     }
+
+    /// Switches the model; answers it once the agent did, within 8 seconds (K104).
+    pub async fn set_model(&self, id: &str, model: &str) -> Result<String, SessionError> {
+        let model = model.to_string();
+        self.ask(id, |reply| Command::SetModel { model, reply })
+            .await
+    }
+
+    /// Switches the mode; answers it once the agent did, within 8 seconds (K104).
+    pub async fn set_mode(&self, id: &str, mode: &str) -> Result<String, SessionError> {
+        let mode = mode.to_string();
+        self.ask(id, |reply| Command::SetMode { mode, reply }).await
+    }
 }

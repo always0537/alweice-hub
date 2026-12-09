@@ -859,3 +859,120 @@ async fn answers_check_and_strip_the_generation() {
         Err(SessionError::SessionNotFound)
     );
 }
+
+/// `set_model` or `set_mode`, by the script key of its switch.
+async fn switch(
+    sessions: &Sessions,
+    id: &str,
+    key: &str,
+    value: &str,
+) -> Result<String, SessionError> {
+    match key {
+        "setModel" => sessions.set_model(id, value).await,
+        _ => sessions.set_mode(id, value).await,
+    }
+}
+
+async fn check_switch(key: &str, unknown: SessionError, name: &str, event: &str, field: &str) {
+    let fx = Fixture::new();
+    let script = |reply: Value, steps: Value| {
+        let mut rest = on_prompt(steps);
+        rest[key] = reply;
+        live(json!({"agentSessionId": null}), rest)
+    };
+    let is_switch =
+        |c: &ScriptCall| matches!(c, ScriptCall::SetModel { .. } | ScriptCall::SetMode { .. });
+    fx.write_script(script(json!({"reply": "ok"}), json!([])));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "one").await;
+
+    assert_eq!(
+        switch(&sessions, &id, key, "turbo").await,
+        Err(unknown.clone())
+    );
+    assert_eq!(count_calls(&fx, is_switch), 0);
+    let value = if key == "setModel" { "fast" } else { "auto" };
+    assert_eq!(
+        switch(&sessions, &id, key, value).await,
+        Ok(value.to_string())
+    );
+    let events = until_kind(&mut sub, event).await;
+    assert_eq!(events.last().unwrap()["data"], json!({ field: value }));
+    let view = sessions.items(&id).await.unwrap();
+    let current = if key == "setModel" {
+        view.model
+    } else {
+        view.mode
+    };
+    assert_eq!(current.as_deref(), Some(value));
+
+    fx.write_script(script(
+        json!({"reply": "reject", "message": "no"}),
+        json!([]),
+    ));
+    assert_eq!(
+        switch(&sessions, &id, key, "default").await,
+        Err(SessionError::AgentRejected("no".into()))
+    );
+
+    // No reply: 8 seconds, while events and other commands go on.
+    fx.write_script(script(json!({"reply": "hang"}), json!([])));
+    let before = tokio::time::Instant::now();
+    let waiting = {
+        let (sessions, id, key) = (sessions.clone(), id.clone(), key.to_string());
+        tokio::spawn(async move { switch(&sessions, &id, &key, "default").await })
+    };
+    tokio::task::yield_now().await;
+    let prompting = {
+        let (sessions, id) = (sessions.clone(), id.clone());
+        tokio::spawn(async move { sessions.prompt(&id, "two").await })
+    };
+    assert_eq!(prompting.await.unwrap(), Ok("p2".to_string()));
+    let events = until_kind(&mut sub, "session.prompt_queued").await;
+    assert_eq!(events.last().unwrap()["data"]["queueId"], "p2");
+    assert!(!waiting.is_finished());
+    assert_eq!(
+        waiting.await.unwrap(),
+        Err(SessionError::AgentRejected(format!(
+            "no reply to {name} within 8s"
+        )))
+    );
+    assert!(before.elapsed() >= Duration::from_secs(8));
+    assert!(before.elapsed() < Duration::from_secs(9));
+
+    // The CLI ends while the switch waits.
+    fx.write_script(script(
+        json!({"reply": "hang"}),
+        json!([delay(3000), exited(json!("boom"))]),
+    ));
+    let other = fx.create(&sessions, "go").await;
+    assert_eq!(
+        switch(&sessions, &other, key, "default").await,
+        Err(SessionError::SessionEnded)
+    );
+    assert_eq!(
+        switch(&sessions, &other, key, "default").await,
+        Err(SessionError::SessionEnded)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn switching_waits_for_the_agent_while_events_flow() {
+    check_switch(
+        "setModel",
+        SessionError::UnknownModel,
+        "set_model",
+        "session.model_changed",
+        "model",
+    )
+    .await;
+    check_switch(
+        "setMode",
+        SessionError::UnknownMode,
+        "set_mode",
+        "session.mode_changed",
+        "mode",
+    )
+    .await;
+}
