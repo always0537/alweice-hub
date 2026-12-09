@@ -15,6 +15,7 @@ use tokio::process::Command;
 
 use super::Claude;
 use super::sessions::{account_dir, read_history};
+use crate::AgentKind;
 use crate::session::{
     AgentCtx, Answer, Choice, DriverError, LineOrExit, LiveSession, Reply, RequestOutcome,
     SessionEvent, StartSpec, StdioProcess, valid_session_id,
@@ -131,6 +132,19 @@ pub(super) fn child_env(
     ChildEnv { set, remove }
 }
 
+/// A control request of the Hub's waiting for the CLI's answer.
+enum Pending {
+    Interrupt(tokio::sync::oneshot::Sender<Result<(), DriverError>>),
+    Model(
+        tokio::sync::oneshot::Sender<Result<(), DriverError>>,
+        String,
+    ),
+    Mode(
+        tokio::sync::oneshot::Sender<Result<(), DriverError>>,
+        String,
+    ),
+}
+
 /// One model `initialize` offered.
 #[derive(Debug, Clone)]
 struct Model {
@@ -151,11 +165,15 @@ pub(super) struct ClaudeLive {
     outbox: VecDeque<Value>,
     /// The CLI's `can_use_tool` requests waiting for an answer, by request id.
     requests: HashMap<String, control::Asked>,
+    /// The Hub's control requests waiting for the CLI's answer, by request id.
+    pending: HashMap<String, Pending>,
     /// How many control requests the Hub has sent.
     sent: u64,
     models: Vec<Model>,
     /// The model in use, as one of `models` when known.
     model: Option<String>,
+    /// The permission mode in use.
+    mode: Option<String>,
     /// The id of the message whose text is streaming.
     message_id: Option<String>,
     /// How many messages got an id of the Hub's (`m<n>`), for text before any `message_start`.
@@ -178,9 +196,11 @@ impl ClaudeLive {
             queue: VecDeque::new(),
             outbox: VecDeque::new(),
             requests: HashMap::new(),
+            pending: HashMap::new(),
             sent: 0,
             models: Vec::new(),
             model: Some("default".to_string()),
+            mode: None,
             message_id: None,
             unnamed: 0,
             tool_calls: HashSet::new(),
@@ -229,6 +249,7 @@ impl ClaudeLive {
             return;
         };
         match kind {
+            "control_response" => self.take_response(&line),
             "control_request" => match control::incoming(&line) {
                 control::Incoming::Answer(reply) => self.outbox.push_back(reply),
                 control::Incoming::Ask(asked) => {
@@ -254,6 +275,63 @@ impl ClaudeLive {
             }
             kind => self.take_message(kind, &line),
         }
+    }
+
+    /// The CLI's answer to an interrupt or a switch: hands it to the waiting [`Reply`], and a
+    /// switch that took effect becomes an event. An answer nothing waits for is skipped.
+    ///
+    /// ported from claude-agent-sdk 0.2.190 _internal/query.py _read_messages (an `error`
+    /// answer is the error, its text `error` or `Unknown error`) and _send_control_request
+    fn take_response(&mut self, line: &Value) {
+        let response = line.get("response").unwrap_or(&Value::Null);
+        let Some(id) = response.get("request_id").map(control::id_text) else {
+            return;
+        };
+        let Some(pending) = self.pending.remove(&id) else {
+            return;
+        };
+        let result = if response.get("subtype").and_then(Value::as_str) == Some("error") {
+            let text = response
+                .get("error")
+                .map_or_else(|| "Unknown error".to_string(), control::py_str);
+            Err(DriverError::Rejected(text))
+        } else {
+            Ok(())
+        };
+        let ok = result.is_ok();
+        // The caller may have stopped waiting: then nobody reads the result.
+        match pending {
+            Pending::Interrupt(reply) => {
+                let _ = reply.send(result);
+            }
+            Pending::Model(reply, model) => {
+                let _ = reply.send(result);
+                if ok {
+                    self.model = Some(model.clone());
+                    self.queue.push_back(SessionEvent::ModelChanged { model });
+                }
+            }
+            Pending::Mode(reply, mode) => {
+                let _ = reply.send(result);
+                if ok {
+                    self.mode = Some(mode.clone());
+                    self.queue.push_back(SessionEvent::ModeChanged { mode });
+                }
+            }
+        }
+    }
+
+    /// Sends a control request whose answer comes back through `next_event`; returns its
+    /// [`Reply`].
+    async fn send_pending(
+        &mut self,
+        request: Value,
+        pending: impl FnOnce(tokio::sync::oneshot::Sender<Result<(), DriverError>>) -> Pending,
+    ) -> Result<Reply, DriverError> {
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        let id = self.send_request(request).await?;
+        self.pending.insert(id, pending(reply));
+        Ok(receiver)
     }
 
     /// Sends `initialize` and waits for its answer, answering the CLI's own control requests
@@ -323,11 +401,11 @@ impl ClaudeLive {
                 })
                 .collect();
             self.flush().await;
-            let mode = data
+            self.mode = data
                 .get("current_permission_mode")
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            return Ok(mode);
+            return Ok(self.mode.clone());
         }
     }
 }
@@ -427,6 +505,8 @@ impl LiveSession for ClaudeLive {
                 LineOrExit::Line(line) => self.take_line(line),
                 LineOrExit::Exited(info) => {
                     self.exited = true;
+                    // The waiting `Reply`s see their sender dropped: exited.
+                    self.pending.clear();
                     return Some(SessionEvent::Exited {
                         reason: info.reason(),
                     });
@@ -450,8 +530,19 @@ impl LiveSession for ClaudeLive {
         Ok(())
     }
 
+    /// The requests still waiting are not refused by the Hub: the CLI cancels them
+    /// (`control_cancel_request`), which closes them (K128).
+    ///
+    /// ported from claude-agent-sdk 0.2.190 _internal/query.py Query.interrupt (the request;
+    /// the wait for its answer is the caller's)
     async fn interrupt(&mut self) -> Result<Reply, DriverError> {
-        Err(DriverError::Protocol("not yet".to_string()))
+        let reply = self
+            .send_pending(json!({"subtype": "interrupt"}), Pending::Interrupt)
+            .await?;
+        if self.in_turn {
+            self.interrupted = true;
+        }
+        Ok(reply)
     }
 
     async fn answer(&mut self, request_id: &str, answer: Answer) -> Result<(), DriverError> {
@@ -473,12 +564,29 @@ impl LiveSession for ClaudeLive {
         Ok(())
     }
 
-    async fn set_model(&mut self, _model: &str) -> Result<Reply, DriverError> {
-        Err(DriverError::Protocol("not yet".to_string()))
+    /// ported from claude-agent-sdk 0.2.190 _internal/query.py Query.set_model (the request;
+    /// the wait for its answer is the caller's)
+    async fn set_model(&mut self, model: &str) -> Result<Reply, DriverError> {
+        if self.models.is_empty() {
+            return Err(DriverError::Rejected(format!(
+                "{} doesn't support switching models",
+                Claude.kind_name()
+            )));
+        }
+        let owned = model.to_string();
+        self.send_pending(json!({"subtype": "set_model", "model": model}), |reply| {
+            Pending::Model(reply, owned)
+        })
+        .await
     }
 
-    async fn set_mode(&mut self, _mode: &str) -> Result<Reply, DriverError> {
-        Err(DriverError::Protocol("not yet".to_string()))
+    /// ported from claude-agent-sdk 0.2.190 _internal/query.py Query.set_permission_mode (the
+    /// request; the wait for its answer is the caller's)
+    async fn set_mode(&mut self, mode: &str) -> Result<Reply, DriverError> {
+        let owned = mode.to_string();
+        let request = json!({"subtype": "set_permission_mode", "mode": mode});
+        self.send_pending(request, |reply| Pending::Mode(reply, owned))
+            .await
     }
 
     async fn close(&mut self) {

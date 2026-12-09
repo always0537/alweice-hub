@@ -1259,3 +1259,302 @@ async fn live_cancelled_requests() {
         Vec::<Value>::new()
     );
 }
+
+/// The lines of a fixture with the control response's id made the fake's `{{request_id}}`.
+fn answering(lines: &[String], recorded_id: &str) -> Vec<String> {
+    lines
+        .iter()
+        .map(|l| l.replace(&format!("\"{recorded_id}\""), "{{request_id}}"))
+        .collect()
+}
+
+/// The request id of the first control response in `lines`.
+fn response_id(lines: &[String]) -> String {
+    lines
+        .iter()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find(|l| l["type"] == "control_response")
+        .unwrap()["response"]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+const ON_INTERRUPT: &str = "\"subtype\":\"interrupt\"";
+
+#[tokio::test]
+async fn live_interrupt_replies_like_the_sdk() {
+    // A permission request waits; the CLI cancels it itself (Claude Code 2.1.340).
+    let fake = Fake::new();
+    let lines = live_lines("interrupt_pending.jsonl");
+    let waiting: Value = serde_json::from_str(&lines[0]).unwrap();
+    let waiting_id = waiting["request_id"].as_str().unwrap().to_string();
+    let after = answering(&lines[1..], &response_id(&lines));
+    let cli = claude_on(
+        &fake,
+        vec![
+            ("go.".to_string(), vec![lines[0].clone()]),
+            (ON_INTERRUPT.to_string(), after),
+        ],
+    );
+    let mut live = started(&fake).await;
+
+    let request = prompt_until_request(&mut live, "go.").await;
+    assert_eq!(request.request_id, waiting_id);
+    let mut reply = live.interrupt().await.unwrap();
+    let sent_interrupt = wait_sent(&cli, |l| l["request"]["subtype"] == "interrupt").await;
+    assert_eq!(sent_interrupt["type"], "control_request");
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::RequestClosed {
+            request_id: waiting_id.clone(),
+            outcome: crate::session::RequestOutcome::Cancelled,
+            label: None,
+        })
+    );
+    assert!(reply.try_recv().is_err(), "answered before it was read");
+    let rest = turn(&mut live).await;
+    assert_eq!(reply.try_recv(), Ok(Ok(())));
+    assert_eq!(
+        rest.last(),
+        Some(&SessionEvent::TurnEnded(TurnEnd::Interrupted))
+    );
+    // No answer to the request that was waiting.
+    assert_eq!(
+        responses_after_close(&mut live, &cli).await,
+        Vec::<Value>::new()
+    );
+    let requests: Vec<Value> = sent(&cli)
+        .into_iter()
+        .filter(|l| l["type"] == "control_request")
+        .map(|l| l["request"].clone())
+        .collect();
+    assert_eq!(
+        requests,
+        [
+            json!({"subtype": "initialize", "hooks": null}),
+            json!({"subtype": "interrupt"})
+        ]
+    );
+
+    // Interrupted while text streams: the error `result` is an interrupted turn.
+    let fake = Fake::new();
+    let lines = live_lines("interrupted.jsonl");
+    let delta = json!({"type": "stream_event", "parent_tool_use_id": null, "event": {
+        "type": "content_block_delta", "delta": {"type": "text_delta", "text": "1\n"}}});
+    claude_on(
+        &fake,
+        vec![
+            ("count.".to_string(), vec![delta.to_string()]),
+            (
+                ON_INTERRUPT.to_string(),
+                answering(&lines, &response_id(&lines)),
+            ),
+        ],
+    );
+    let mut live = started(&fake).await;
+    live.prompt("count.").await.unwrap();
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Text { .. })
+    ));
+    let mut reply = live.interrupt().await.unwrap();
+    assert_eq!(
+        turn(&mut live).await.last(),
+        Some(&SessionEvent::TurnEnded(TurnEnd::Interrupted))
+    );
+    assert_eq!(reply.try_recv(), Ok(Ok(())));
+
+    // Refused: the error is the reply.
+    let fake = Fake::new();
+    let refused = json!({"type": "control_response", "response": {
+        "subtype": "error", "request_id": "__REQUEST__", "error": "cannot"}});
+    let result = json!({"type": "result", "subtype": "success", "is_error": false});
+    claude_on(
+        &fake,
+        vec![
+            ("count.".to_string(), vec![delta.to_string()]),
+            (
+                ON_INTERRUPT.to_string(),
+                vec![templated(&refused), result.to_string()],
+            ),
+        ],
+    );
+    let mut live = started(&fake).await;
+    live.prompt("count.").await.unwrap();
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Text { .. })
+    ));
+    let mut reply = live.interrupt().await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        [SessionEvent::TurnEnded(TurnEnd::Interrupted)]
+    );
+    assert_eq!(
+        reply.try_recv(),
+        Ok(Err(DriverError::Rejected("cannot".to_string())))
+    );
+
+    // The CLI ends first: the sender is dropped.
+    let fake = Fake::new();
+    fake.claude(&[]);
+    let mut live = started(&fake).await;
+    let reply = live.interrupt().await.unwrap();
+    live.close().await;
+    until_exited(&mut live).await;
+    assert!(reply.await.is_err());
+}
+
+#[tokio::test]
+async fn live_switches_reply_through_next_event() {
+    for (subtype, key, event) in [
+        (
+            "set_model",
+            "model",
+            (|v: &str| SessionEvent::ModelChanged {
+                model: v.to_string(),
+            }) as fn(&str) -> SessionEvent,
+        ),
+        ("set_permission_mode", "mode", |v: &str| {
+            SessionEvent::ModeChanged {
+                mode: v.to_string(),
+            }
+        }),
+    ] {
+        let fake = Fake::new();
+        let ok = json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": "__REQUEST__", "response": {}}});
+        let refused = json!({"type": "control_response", "response": {
+            "subtype": "error", "request_id": "__REQUEST__", "error": "nope"}});
+        let cli = claude_on(
+            &fake,
+            vec![
+                ("\"sonnet\"".to_string(), vec![templated(&ok)]),
+                ("\"plan\"".to_string(), vec![templated(&ok)]),
+                ("\"bad\"".to_string(), vec![templated(&refused)]),
+            ],
+        );
+        let mut live = started(&fake).await;
+        let switch = async |live: &mut Box<dyn LiveSession>, value: &str| {
+            if subtype == "set_model" {
+                live.set_model(value).await
+            } else {
+                live.set_mode(value).await
+            }
+        };
+        let good = if subtype == "set_model" {
+            "sonnet"
+        } else {
+            "plan"
+        };
+
+        let mut reply = switch(&mut live, good).await.unwrap();
+        let line = wait_sent(&cli, |l| l["request"]["subtype"] == subtype).await;
+        assert_eq!(line["request"], json!({"subtype": subtype, key: good}));
+        assert_eq!(live.next_event().await, Some(event(good)));
+        assert_eq!(reply.try_recv(), Ok(Ok(())), "{subtype}");
+
+        let reply = switch(&mut live, "bad").await.unwrap();
+        let gone = switch(&mut live, "unanswered").await.unwrap();
+        live.close().await;
+        assert_eq!(
+            until_exited(&mut live).await,
+            [SessionEvent::Exited { reason: None }],
+            "{subtype}"
+        );
+        assert_eq!(
+            reply.await,
+            Ok(Err(DriverError::Rejected("nope".to_string())))
+        );
+        assert!(gone.await.is_err(), "{subtype}");
+    }
+}
+
+#[tokio::test]
+async fn live_set_model_without_models() {
+    let fake = Fake::new();
+    let mut answer = live_json("initialize.json");
+    answer["response"]["response"]["models"] = json!([]);
+    let cli = fake.claude_with(CliScript {
+        replies: vec![("\"initialize\"".to_string(), vec![templated(&answer)])],
+        ..CliScript::default()
+    });
+    let mut live = fake.start(None).await.unwrap();
+    match live.next_event().await {
+        Some(SessionEvent::Ready { models, .. }) => assert_eq!(models, []),
+        other => panic!("{other:?}"),
+    }
+
+    assert_eq!(
+        live.set_model("x").await.err(),
+        Some(DriverError::Rejected(
+            "Claude Code doesn't support switching models".to_string()
+        ))
+    );
+    live.close().await;
+    until_exited(&mut live).await;
+    assert_eq!(sent(&cli).len(), 1);
+}
+
+#[tokio::test]
+async fn live_agent_mode_changes() {
+    // Claude Code 2.1.340 says so itself: a `system` `status` with `permissionMode`, also
+    // when approving the plan leaves plan mode.
+    let fake = Fake::new();
+    let lines = live_lines("plan_mode.jsonl");
+    let at = lines
+        .iter()
+        .position(|l| l.contains("\"can_use_tool\""))
+        .unwrap();
+    let result = json!({"type": "result", "subtype": "success", "is_error": false});
+    let mut after = lines[at + 1..].to_vec();
+    after.push(result.to_string());
+    claude_on(
+        &fake,
+        vec![
+            ("plan.".to_string(), lines[..=at].to_vec()),
+            ("\"behavior\":\"allow\"".to_string(), after),
+        ],
+    );
+    let mut live = started(&fake).await;
+
+    live.prompt("plan.").await.unwrap();
+    let mut events = Vec::new();
+    let request_id = loop {
+        let event = live.next_event().await.unwrap();
+        if let SessionEvent::Request(request) = &event {
+            break request.request_id.clone();
+        }
+        events.push(event);
+    };
+    assert_eq!(
+        events,
+        [
+            SessionEvent::TurnStarted {},
+            SessionEvent::ModeChanged {
+                mode: "plan".to_string()
+            }
+        ]
+    );
+    live.answer(
+        &request_id,
+        crate::session::Answer::Option {
+            option_id: "allow".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    let rest = turn(&mut live).await;
+    assert_eq!(
+        rest[1..],
+        [
+            SessionEvent::ModeChanged {
+                mode: "default".to_string()
+            },
+            SessionEvent::TurnEnded(TurnEnd::Done)
+        ]
+    );
+}

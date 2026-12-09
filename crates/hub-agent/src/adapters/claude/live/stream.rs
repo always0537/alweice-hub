@@ -166,8 +166,18 @@ impl ClaudeLive {
         }
     }
 
-    /// A `system` message: `init` names the model in use (K14).
+    /// A `system` message: one with `permissionMode` names the mode in use (Claude Code
+    /// 2.1.340 sends a `status` one whenever the mode changes, also when the agent leaves
+    /// plan mode by itself), and `init` names the model in use (K14).
     fn take_system(&mut self, message: &Value) {
+        if let Some(mode) = message.get("permissionMode").and_then(Value::as_str)
+            && self.mode.as_deref() != Some(mode)
+        {
+            self.mode = Some(mode.to_string());
+            self.queue.push_back(SessionEvent::ModeChanged {
+                mode: mode.to_string(),
+            });
+        }
         if message.get("subtype").and_then(Value::as_str) != Some("init") {
             return;
         }
