@@ -107,6 +107,39 @@ fn respond(mut stream: TcpStream, state: &Mutex<State>) {
         eprintln!("TMP_SERVER {path}: body write failed ({} bytes): {e:?}", body.len());
     }
     let _ = stream.flush();
+
+    // TEMPORARY (do not merge): what is still unread when the server closes, then a graceful
+    // close: send FIN, read until the client closes, only then drop the socket.
+    let buffered = reader.buffer().len();
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let drain_started = std::time::Instant::now();
+    let mut drained = 0usize;
+    let mut first: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        match std::io::Read::read(&mut reader, &mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if first.len() < 64 {
+                    first.extend_from_slice(&buf[..n.min(64)]);
+                }
+                drained += n;
+            }
+            Err(_) => break,
+        }
+    }
+    if let Some(log) = std::env::var_os("TMP_FLAKE_LOG") {
+        use std::io::Write as _;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+            let _ = writeln!(
+                f,
+                "{path} buffered={buffered} drained={drained} wait_ms={} first={:?}",
+                drain_started.elapsed().as_millis(),
+                String::from_utf8_lossy(&first)
+            );
+        }
+    }
 }
 
 impl FakeRelease {

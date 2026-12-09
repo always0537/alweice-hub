@@ -18,22 +18,24 @@ jobs:
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p hub-cli --features test-hooks --test update_command --no-run
-      - name: Run update_command 40 times
+      - name: Run update_command 80 times
         shell: bash
         run: |
+          export TMP_FLAKE_LOG="$RUNNER_TEMP/flake.log"
           fail=0
-          for i in $(seq 1 40); do
+          for i in $(seq 1 80); do
             if ! cargo test -q -p hub-cli --features test-hooks --test update_command > "out-$i.txt" 2>&1; then
               fail=$((fail+1))
               echo "::group::run $i failed"
-              grep -E "TMP_SERVER" "out-$i.txt" || true
               grep -E -A4 "panicked at|stderr:" "out-$i.txt" || cat "out-$i.txt"
               echo "::endgroup::"
             fi
           done
-          echo "FAILURES: $fail/40"
-          echo "--- distinct stderr lines of failures:"
-          cat out-*.txt | grep -E "^stderr: " | sed -E 's/[0-9]{4,}/N/g; s/\.tmp[A-Za-z0-9]+/.tmpX/g' | sort | uniq -c || true
-      - name: Same bytes under different names (hub-client)
-        if: always()
-        run: cargo test -p hub-client --features test-hooks --test tmp_flake -- --ignored --nocapture
+          echo "FAILURES: $fail/80"
+          echo "--- connections: $(wc -l < "$TMP_FLAKE_LOG")"
+          echo "--- connections with bytes left unread when the server closed, by path:"
+          grep -v "buffered=0 drained=0 " "$TMP_FLAKE_LOG" | sed -E "s/ wait_ms=.*//" | sort | uniq -c || true
+          echo "--- samples:"
+          grep -v "buffered=0 drained=0 " "$TMP_FLAKE_LOG" | head -5 || true
+          echo "--- slowest closes:"
+          sed -E 's/ first=.*//' "$TMP_FLAKE_LOG" | sort -t= -k4 -n -r | head -5 || true
