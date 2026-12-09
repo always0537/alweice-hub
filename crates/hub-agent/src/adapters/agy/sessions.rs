@@ -302,10 +302,7 @@ impl Updates {
                         .get("title")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-                    events.push(SessionEvent::ToolCall {
-                        tool_call_id: tool_call_id.to_string(),
-                        title: title.to_string(),
-                    });
+                    events.push(SessionEvent::plain_tool_call(tool_call_id, title));
                     // A replayed call carries its final status itself.
                     events.extend(result_of(tool_call_id, update));
                 }
@@ -344,10 +341,7 @@ fn result_of(tool_call_id: &str, update: &Value) -> Option<SessionEvent> {
         Some("failed") => false,
         _ => return None,
     };
-    Some(SessionEvent::ToolResult {
-        tool_call_id: tool_call_id.to_string(),
-        ok,
-    })
+    Some(SessionEvent::plain_tool_result(tool_call_id, ok))
 }
 
 /// The text of an update's `content`, when that is a text block.

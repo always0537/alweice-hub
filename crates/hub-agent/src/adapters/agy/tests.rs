@@ -662,11 +662,7 @@ fn assistant(text: &str, id: &str) -> Item {
 }
 
 fn tool(id: &str, ok: Option<bool>) -> Item {
-    Item::Tool {
-        title: format!("File /work/{id}.txt"),
-        ok,
-        tool_call_id: Some(id.to_string()),
-    }
+    Item::plain_tool(format!("File /work/{id}.txt"), ok, Some(id.to_string()))
 }
 
 #[tokio::test]

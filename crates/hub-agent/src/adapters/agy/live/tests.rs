@@ -274,11 +274,11 @@ async fn live_resume_replays_history_first() {
                         .to_string(),
                     sent: true,
                 },
-                Item::Tool {
-                    title: "Get-ChildItem -Force | Select-Object Name, Mode, Length".to_string(),
-                    ok: Some(true),
-                    tool_call_id: Some("call_18229806172836025430".to_string()),
-                },
+                Item::plain_tool(
+                    "Get-ChildItem -Force | Select-Object Name, Mode, Length",
+                    Some(true),
+                    Some("call_18229806172836025430".to_string())
+                ),
                 Item::Assistant {
                     text: "The folder is empty: no files or folders.".to_string(),
                     message_id: Some("m1".to_string()),
@@ -443,17 +443,11 @@ fn text(message_id: &str, delta: &str) -> SessionEvent {
 }
 
 fn tool_call(id: &str, title: &str) -> SessionEvent {
-    SessionEvent::ToolCall {
-        tool_call_id: id.to_string(),
-        title: title.to_string(),
-    }
+    SessionEvent::plain_tool_call(id, title)
 }
 
 fn tool_result(id: &str, ok: bool) -> SessionEvent {
-    SessionEvent::ToolResult {
-        tool_call_id: id.to_string(),
-        ok,
-    }
+    SessionEvent::plain_tool_result(id, ok)
 }
 
 #[tokio::test]

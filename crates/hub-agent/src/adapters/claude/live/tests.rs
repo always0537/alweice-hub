@@ -668,17 +668,17 @@ async fn live_turn_maps_stream_to_events() {
     assert_eq!(it.next(), Some(&SessionEvent::TurnStarted {}));
     assert_eq!(
         it.next(),
-        Some(&SessionEvent::ToolCall {
-            tool_call_id: tool["id"].as_str().unwrap().to_string(),
-            title: "Run git init hub-fixture-repo".to_string(),
-        })
+        Some(&SessionEvent::plain_tool_call(
+            tool["id"].as_str().unwrap(),
+            "Run git init hub-fixture-repo"
+        ))
     );
     assert_eq!(
         it.next(),
-        Some(&SessionEvent::ToolResult {
-            tool_call_id: tool["id"].as_str().unwrap().to_string(),
-            ok: true,
-        })
+        Some(&SessionEvent::plain_tool_result(
+            tool["id"].as_str().unwrap(),
+            true
+        ))
     );
     let mut joined = String::new();
     let mut rest = Vec::new();

@@ -560,10 +560,10 @@ fn push_user_entry(folder: &mut Folder, entry: &Value) {
                     }
                     Some("tool_result") => {
                         if let Some(id) = block.get("tool_use_id").and_then(Value::as_str) {
-                            folder.push_event(&SessionEvent::ToolResult {
-                                tool_call_id: id.to_string(),
-                                ok: !truthy(block.get("is_error")),
-                            });
+                            folder.push_event(&SessionEvent::plain_tool_result(
+                                id,
+                                !truthy(block.get("is_error")),
+                            ));
                         }
                     }
                     _ => {}
@@ -610,10 +610,10 @@ fn push_assistant_entry(folder: &mut Folder, entry: &Value) {
                             .and_then(Value::as_str)
                             .unwrap_or_default();
                         let input = block.get("input").unwrap_or(&Value::Null);
-                        folder.push_event(&SessionEvent::ToolCall {
-                            tool_call_id: id.to_string(),
-                            title: tool_title(name, input),
-                        });
+                        folder.push_event(&SessionEvent::plain_tool_call(
+                            id,
+                            tool_title(name, input),
+                        ));
                     }
                     _ => {}
                 }

@@ -1,0 +1,131 @@
+//! The details of a tool card (DESIGN-07 I1) that every adapter fills the same way: the fixed
+//! set of tool kinds, the diff of a file a tool changes, what a card says the tool acts on, and
+//! the size limits that inputs, outputs and diffs are cut to.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// What a tool does, from a fixed set the web app picks its icon and verb by (never by the kind
+/// of agent). JSON: `"read"`, `"web_search"`, ...
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolKind {
+    Read,
+    Edit,
+    Write,
+    Delete,
+    Move,
+    Search,
+    Execute,
+    Think,
+    Fetch,
+    SwitchMode,
+    WebSearch,
+    Skill,
+    Agent,
+    Todos,
+    Other,
+}
+
+impl ToolKind {
+    /// The kind whose JSON name is `name` (`"switch_mode"`); [`ToolKind::Other`] for a name not
+    /// in the set.
+    pub fn from_name(name: &str) -> ToolKind {
+        serde_json::from_value(Value::String(name.to_string())).unwrap_or(ToolKind::Other)
+    }
+}
+
+/// A file a tool changes, before and after. JSON:
+/// `{"path":"src/main.rs","oldText":"fn a() {}\n","newText":"fn b() {}\n"}`; `oldText` is
+/// `null` for a new file. The line-by-line diff is the web app's to work out (ADR-07-1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolDiff {
+    pub path: String,
+    pub old_text: Option<String>,
+    pub new_text: String,
+}
+
+/// The most bytes (UTF-8) of a tool's input the Hub keeps.
+pub const MAX_INPUT_BYTES: usize = 8192;
+/// The most bytes of a tool's output the Hub keeps.
+pub const MAX_OUTPUT_BYTES: usize = 32768;
+/// The most bytes of a diff's text before the change the Hub keeps.
+pub const MAX_OLD_TEXT_BYTES: usize = 32768;
+/// The most bytes of a diff's text after the change the Hub keeps.
+pub const MAX_NEW_TEXT_BYTES: usize = 32768;
+
+/// The most characters of what a tool card says the tool acts on.
+const MAX_TARGET_CHARS: usize = 200;
+
+/// `text` cut to at most `max` bytes, at the start of the character that would cross the
+/// limit (so it stays valid UTF-8), and whether anything was cut.
+pub fn truncate(text: &str, max: usize) -> (String, bool) {
+    if text.len() <= max {
+        return (text.to_string(), false);
+    }
+    (text[..text.floor_char_boundary(max)].to_string(), true)
+}
+
+/// Cuts the details of one event to the limits, and remembers whether anything was cut: the
+/// event's `truncated`.
+#[derive(Debug, Default)]
+pub struct Cutter {
+    truncated: bool,
+}
+
+impl Cutter {
+    pub fn new() -> Cutter {
+        Cutter::default()
+    }
+
+    fn cut(&mut self, text: &str, max: usize) -> String {
+        let (kept, cut) = truncate(text, max);
+        self.truncated |= cut;
+        kept
+    }
+
+    /// A tool's input, cut to [`MAX_INPUT_BYTES`].
+    pub fn input(&mut self, input: Option<String>) -> Option<String> {
+        input.map(|text| self.cut(&text, MAX_INPUT_BYTES))
+    }
+
+    /// A tool's output, cut to [`MAX_OUTPUT_BYTES`].
+    pub fn output(&mut self, output: Option<String>) -> Option<String> {
+        output.map(|text| self.cut(&text, MAX_OUTPUT_BYTES))
+    }
+
+    /// A diff, each side cut to its limit.
+    pub fn diff(&mut self, diff: Option<ToolDiff>) -> Option<ToolDiff> {
+        diff.map(|diff| ToolDiff {
+            old_text: diff
+                .old_text
+                .map(|text| self.cut(&text, MAX_OLD_TEXT_BYTES)),
+            new_text: self.cut(&diff.new_text, MAX_NEW_TEXT_BYTES),
+            path: diff.path,
+        })
+    }
+
+    /// Whether anything was cut.
+    pub fn truncated(&self) -> bool {
+        self.truncated
+    }
+}
+
+/// What a tool card says the tool acts on, from one value: up to the first `\n` (without a
+/// trailing `\r`), at most 200 characters, no ellipsis. `None` when nothing is left.
+pub fn target_text(value: &str) -> Option<String> {
+    let line = value.split('\n').next().unwrap_or_default();
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let cut: String = line.chars().take(MAX_TARGET_CHARS).collect();
+    (!cut.is_empty()).then_some(cut)
+}
+
+/// A tool's input as the card shows it: its JSON, indented by 2 (keys in alphabetical order).
+/// `None` when there is none (`null`).
+pub fn input_json(input: &Value) -> Option<String> {
+    if input.is_null() {
+        return None;
+    }
+    serde_json::to_string_pretty(input).ok()
+}

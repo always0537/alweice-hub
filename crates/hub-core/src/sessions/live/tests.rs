@@ -378,9 +378,12 @@ async fn live_events_fold_into_items() {
     );
     assert_eq!(
         events[7]["data"],
-        json!({"toolCallId": "t1", "title": "Read a.rs"})
+        json!({"toolCallId": "t1", "title": "Read a.rs", "kind": null, "target": null, "input": null, "diff": null, "truncated": false})
     );
-    assert_eq!(events[8]["data"], json!({"toolCallId": "t1", "ok": true}));
+    assert_eq!(
+        events[8]["data"],
+        json!({"toolCallId": "t1", "ok": true, "output": null, "diff": null, "title": null, "kind": null, "target": null, "truncated": false})
+    );
     assert_eq!(events[9]["data"], json!({"reason": "done"}));
 
     let view = sessions.items(&id).await.unwrap();
@@ -395,11 +398,7 @@ async fn live_events_fold_into_items() {
                 text: "Hello".into(),
                 message_id: Some("m1".into())
             },
-            Item::Tool {
-                title: "Read a.rs".into(),
-                ok: Some(true),
-                tool_call_id: Some("t1".into())
-            },
+            Item::plain_tool("Read a.rs", Some(true), Some("t1".into())),
         ]
     );
     assert!(!view.unavailable);

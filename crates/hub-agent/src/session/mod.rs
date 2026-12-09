@@ -15,6 +15,7 @@ mod fold;
 mod live;
 mod process;
 mod request;
+mod tool;
 
 pub use fold::{Folder, fold};
 pub use live::{LiveSession, Reply, StartSpec};
@@ -22,6 +23,10 @@ pub use process::{ExitInfo, LineOrExit, StdioProcess};
 pub use request::{
     Answer, BadAnswer, Choice, Question, Request, RequestKind, RequestOption, RequestOutcome,
     TurnEnd,
+};
+pub use tool::{
+    Cutter, MAX_INPUT_BYTES, MAX_NEW_TEXT_BYTES, MAX_OLD_TEXT_BYTES, MAX_OUTPUT_BYTES, ToolDiff,
+    ToolKind, input_json, target_text, truncate,
 };
 
 #[cfg(any(test, feature = "fake"))]
@@ -47,15 +52,43 @@ pub enum SessionEvent {
         delta: String,
     },
     /// A tool card appears. `title` is a verb and what it acts on (`Read src/main.rs`), made by
-    /// the adapter.
+    /// the adapter. The details (DESIGN-07 I1) are always written, `null` when unknown (an
+    /// older script without them reads as `null` and `false`):
+    /// `{"type":"tool_call","data":{"toolCallId":"t1","title":"Edit src/main.rs","kind":"edit","target":"src/main.rs","input":null,"diff":{"path":"src/main.rs","oldText":"fn a() {}\n","newText":"fn b() {}\n"},"truncated":false}}`.
+    /// `input` is the tool's input as JSON, `null` when there is a diff (it shows the same
+    /// text); `truncated` is whether a detail was cut to its limit.
     ToolCall {
         tool_call_id: String,
         title: String,
+        #[serde(default)]
+        kind: Option<ToolKind>,
+        #[serde(default)]
+        target: Option<String>,
+        #[serde(default)]
+        input: Option<String>,
+        #[serde(default)]
+        diff: Option<ToolDiff>,
+        #[serde(default)]
+        truncated: bool,
     },
-    /// The tool card's call succeeded or failed.
+    /// The tool card's call succeeded or failed, with its output:
+    /// `{"type":"tool_result","data":{"toolCallId":"t2","ok":true,"output":"test result: ok. 12 passed","diff":null,"title":null,"kind":null,"target":null,"truncated":false}}`.
+    /// `diff`, `title`, `kind` and `target` are not `null` only when they replace the call's.
     ToolResult {
         tool_call_id: String,
         ok: bool,
+        #[serde(default)]
+        output: Option<String>,
+        #[serde(default)]
+        diff: Option<ToolDiff>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        kind: Option<ToolKind>,
+        #[serde(default)]
+        target: Option<String>,
+        #[serde(default)]
+        truncated: bool,
     },
     /// A live session has started (after [`SessionEvent::History`] when it was resumed). The
     /// lists are empty when the agent cannot switch; `model` and `mode` are `null` when unknown.
@@ -100,6 +133,56 @@ pub enum SessionEvent {
     },
 }
 
+impl SessionEvent {
+    /// A tool call with its title alone: every detail `null`.
+    pub fn plain_tool_call(tool_call_id: impl Into<String>, title: impl Into<String>) -> Self {
+        SessionEvent::ToolCall {
+            tool_call_id: tool_call_id.into(),
+            title: title.into(),
+            kind: None,
+            target: None,
+            input: None,
+            diff: None,
+            truncated: false,
+        }
+    }
+
+    /// A tool result with `ok` alone: every detail `null`.
+    pub fn plain_tool_result(tool_call_id: impl Into<String>, ok: bool) -> Self {
+        SessionEvent::ToolResult {
+            tool_call_id: tool_call_id.into(),
+            ok,
+            output: None,
+            diff: None,
+            title: None,
+            kind: None,
+            target: None,
+            truncated: false,
+        }
+    }
+}
+
+impl Item {
+    /// A tool item with its title, result and id alone: every detail `null`.
+    pub fn plain_tool(
+        title: impl Into<String>,
+        ok: Option<bool>,
+        tool_call_id: Option<String>,
+    ) -> Self {
+        Item::Tool {
+            title: title.into(),
+            ok,
+            tool_call_id,
+            kind: None,
+            target: None,
+            input: None,
+            output: None,
+            diff: None,
+            truncated: false,
+        }
+    }
+}
+
 fn yes() -> bool {
     true
 }
@@ -129,6 +212,9 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message_id: Option<String>,
     },
+    /// A tool card: its call and its result folded together (see [`Folder`]). The details are
+    /// always written, `null` or `false` when unknown:
+    /// `{"type":"tool","title":"Run cargo test","ok":true,"toolCallId":"t2","kind":"execute","target":"cargo test","input":"{\n  \"command\": \"cargo test\"\n}","output":"test result: ok. 12 passed","diff":null,"truncated":false}`.
     Tool {
         title: String,
         /// `None` when the call never got a result (the session was cut off); written as
@@ -136,6 +222,18 @@ pub enum Item {
         ok: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tool_call_id: Option<String>,
+        #[serde(default)]
+        kind: Option<ToolKind>,
+        #[serde(default)]
+        target: Option<String>,
+        #[serde(default)]
+        input: Option<String>,
+        #[serde(default)]
+        output: Option<String>,
+        #[serde(default)]
+        diff: Option<ToolDiff>,
+        #[serde(default)]
+        truncated: bool,
     },
     /// A request that ended. `label` is the answer's label; `null` (written, not left out) when
     /// it was cancelled.

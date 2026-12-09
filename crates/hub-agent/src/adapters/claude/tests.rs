@@ -362,11 +362,7 @@ fn assistant(text: &str, message_id: &str) -> Item {
 }
 
 fn tool(title: &str, ok: Option<bool>, id: &str) -> Item {
-    Item::Tool {
-        title: title.to_string(),
-        ok,
-        tool_call_id: Some(id.to_string()),
-    }
+    Item::plain_tool(title, ok, Some(id.to_string()))
 }
 
 #[test]

@@ -84,10 +84,8 @@ impl ClaudeLive {
                         .and_then(Value::as_str)
                         .unwrap_or_default();
                     let input = block.get("input").unwrap_or(&Value::Null);
-                    self.queue.push_back(SessionEvent::ToolCall {
-                        tool_call_id: id.to_string(),
-                        title: tool_title(name, input),
-                    });
+                    self.queue
+                        .push_back(SessionEvent::plain_tool_call(id, tool_title(name, input)));
                 }
             }
             "user" if !from_subagent(message) => {
@@ -99,10 +97,8 @@ impl ClaudeLive {
                         continue;
                     };
                     let failed = block.get("is_error").is_some_and(py_truthy);
-                    self.queue.push_back(SessionEvent::ToolResult {
-                        tool_call_id: id.to_string(),
-                        ok: !failed,
-                    });
+                    self.queue
+                        .push_back(SessionEvent::plain_tool_result(id, !failed));
                 }
             }
             "system" => self.take_system(message),

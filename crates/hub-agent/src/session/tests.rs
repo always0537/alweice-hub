@@ -8,29 +8,13 @@ fn to_json<T: Serialize>(value: &T) -> serde_json::Value {
 
 #[test]
 fn events_serialize_as_designed() {
-    let cases = [
-        (
-            SessionEvent::Text {
-                message_id: "m3".into(),
-                delta: "我先讀".into(),
-            },
-            json!({"type": "text", "data": {"messageId": "m3", "delta": "我先讀"}}),
-        ),
-        (
-            SessionEvent::ToolCall {
-                tool_call_id: "t1".into(),
-                title: "Read src/main.rs".into(),
-            },
-            json!({"type": "tool_call", "data": {"toolCallId": "t1", "title": "Read src/main.rs"}}),
-        ),
-        (
-            SessionEvent::ToolResult {
-                tool_call_id: "t1".into(),
-                ok: true,
-            },
-            json!({"type": "tool_result", "data": {"toolCallId": "t1", "ok": true}}),
-        ),
-    ];
+    let cases = [(
+        SessionEvent::Text {
+            message_id: "m3".into(),
+            delta: "我先讀".into(),
+        },
+        json!({"type": "text", "data": {"messageId": "m3", "delta": "我先讀"}}),
+    )];
     for (event, want) in cases {
         assert_eq!(to_json(&event), want);
         assert_eq!(serde_json::from_value::<SessionEvent>(want).unwrap(), event);
@@ -55,12 +39,8 @@ fn items_serialize_as_designed() {
             json!({"type": "assistant", "text": "…", "messageId": "m3"}),
         ),
         (
-            Item::Tool {
-                title: "Read src/main.rs".into(),
-                ok: Some(true),
-                tool_call_id: Some("t1".into()),
-            },
-            json!({"type": "tool", "title": "Read src/main.rs", "ok": true, "toolCallId": "t1"}),
+            Item::plain_tool("Read src/main.rs", Some(true), Some("t1".into())),
+            json!({"type": "tool", "title": "Read src/main.rs", "ok": true, "toolCallId": "t1", "kind": null, "target": null, "input": null, "output": null, "diff": null, "truncated": false}),
         ),
     ];
     for (item, want) in cases {
@@ -109,13 +89,12 @@ fn optional_fields_are_left_out_but_ok_null_stays() {
         to_json(&assistant),
         json!({"type": "assistant", "text": "a"})
     );
-    let tool = Item::Tool {
-        title: "Run b".into(),
-        ok: None,
-        tool_call_id: None,
-    };
+    let tool = Item::plain_tool("Run b", None, None);
     let value = to_json(&tool);
-    assert_eq!(value, json!({"type": "tool", "title": "Run b", "ok": null}));
+    assert_eq!(
+        value,
+        json!({"type": "tool", "title": "Run b", "ok": null, "kind": null, "target": null, "input": null, "output": null, "diff": null, "truncated": false})
+    );
     assert!(value.as_object().unwrap().contains_key("ok"));
     assert!(!value.as_object().unwrap().contains_key("toolCallId"));
 }
@@ -165,17 +144,11 @@ fn text(message_id: &str, delta: &str) -> SessionEvent {
 }
 
 fn tool_call(id: &str, title: &str) -> SessionEvent {
-    SessionEvent::ToolCall {
-        tool_call_id: id.into(),
-        title: title.into(),
-    }
+    SessionEvent::plain_tool_call(id, title)
 }
 
 fn tool_result(id: &str, ok: bool) -> SessionEvent {
-    SessionEvent::ToolResult {
-        tool_call_id: id.into(),
-        ok,
-    }
+    SessionEvent::plain_tool_result(id, ok)
 }
 
 fn assistant(text: &str, message_id: &str) -> Item {
@@ -186,11 +159,7 @@ fn assistant(text: &str, message_id: &str) -> Item {
 }
 
 fn tool(title: &str, ok: Option<bool>, id: &str) -> Item {
-    Item::Tool {
-        title: title.into(),
-        ok,
-        tool_call_id: Some(id.into()),
-    }
+    Item::plain_tool(title, ok, Some(id.into()))
 }
 
 fn user(text: &str) -> Item {
@@ -870,4 +839,249 @@ fn live_session_is_send() {
     let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), DriverError>>();
     let _: Reply = rx;
     drop(tx);
+}
+
+fn edit_diff() -> ToolDiff {
+    ToolDiff {
+        path: "src/main.rs".into(),
+        old_text: Some("fn a() {}\n".into()),
+        new_text: "fn b() {}\n".into(),
+    }
+}
+
+#[test]
+fn tool_events_serialize_with_details() {
+    let cases = [
+        (
+            SessionEvent::ToolCall {
+                tool_call_id: "t1".into(),
+                title: "Edit src/main.rs".into(),
+                kind: Some(ToolKind::Edit),
+                target: Some("src/main.rs".into()),
+                input: None,
+                diff: Some(edit_diff()),
+                truncated: false,
+            },
+            json!({"type":"tool_call","data":{"toolCallId":"t1","title":"Edit src/main.rs","kind":"edit","target":"src/main.rs","input":null,"diff":{"path":"src/main.rs","oldText":"fn a() {}\n","newText":"fn b() {}\n"},"truncated":false}}),
+        ),
+        (
+            SessionEvent::plain_tool_result("t1", true),
+            json!({"type":"tool_result","data":{"toolCallId":"t1","ok":true,"output":null,"diff":null,"title":null,"kind":null,"target":null,"truncated":false}}),
+        ),
+        (
+            SessionEvent::ToolCall {
+                tool_call_id: "t2".into(),
+                title: "Run cargo test".into(),
+                kind: Some(ToolKind::Execute),
+                target: Some("cargo test".into()),
+                input: Some("{\n  \"command\": \"cargo test\"\n}".into()),
+                diff: None,
+                truncated: false,
+            },
+            json!({"type":"tool_call","data":{"toolCallId":"t2","title":"Run cargo test","kind":"execute","target":"cargo test","input":"{\n  \"command\": \"cargo test\"\n}","diff":null,"truncated":false}}),
+        ),
+        (
+            SessionEvent::ToolResult {
+                tool_call_id: "t2".into(),
+                ok: true,
+                output: Some("test result: ok. 12 passed".into()),
+                diff: None,
+                title: None,
+                kind: None,
+                target: None,
+                truncated: false,
+            },
+            json!({"type":"tool_result","data":{"toolCallId":"t2","ok":true,"output":"test result: ok. 12 passed","diff":null,"title":null,"kind":null,"target":null,"truncated":false}}),
+        ),
+    ];
+    for (event, want) in cases {
+        assert_eq!(to_json(&event), want);
+        assert_eq!(serde_json::from_value::<SessionEvent>(want).unwrap(), event);
+    }
+    // Every kind's JSON name, and back.
+    let names = [
+        (ToolKind::Read, "read"),
+        (ToolKind::Edit, "edit"),
+        (ToolKind::Write, "write"),
+        (ToolKind::Delete, "delete"),
+        (ToolKind::Move, "move"),
+        (ToolKind::Search, "search"),
+        (ToolKind::Execute, "execute"),
+        (ToolKind::Think, "think"),
+        (ToolKind::Fetch, "fetch"),
+        (ToolKind::SwitchMode, "switch_mode"),
+        (ToolKind::WebSearch, "web_search"),
+        (ToolKind::Skill, "skill"),
+        (ToolKind::Agent, "agent"),
+        (ToolKind::Todos, "todos"),
+        (ToolKind::Other, "other"),
+    ];
+    for (kind, name) in names {
+        assert_eq!(to_json(&kind), json!(name));
+        assert_eq!(ToolKind::from_name(name), kind);
+    }
+    assert_eq!(ToolKind::from_name("unknown_x"), ToolKind::Other);
+    assert_eq!(ToolKind::from_name(""), ToolKind::Other);
+}
+
+#[test]
+fn old_tool_json_still_reads() {
+    assert_eq!(
+        serde_json::from_value::<SessionEvent>(
+            json!({"type": "tool_call", "data": {"toolCallId": "t1", "title": "Read a.rs"}})
+        )
+        .unwrap(),
+        SessionEvent::plain_tool_call("t1", "Read a.rs")
+    );
+    assert_eq!(
+        serde_json::from_value::<SessionEvent>(
+            json!({"type": "tool_result", "data": {"toolCallId": "t1", "ok": false}})
+        )
+        .unwrap(),
+        SessionEvent::plain_tool_result("t1", false)
+    );
+    assert_eq!(
+        serde_json::from_value::<Item>(
+            json!({"type": "tool", "title": "Read a.rs", "ok": true, "toolCallId": "t1"})
+        )
+        .unwrap(),
+        Item::plain_tool("Read a.rs", Some(true), Some("t1".into()))
+    );
+}
+
+#[test]
+fn fold_merges_tool_details() {
+    let call = SessionEvent::ToolCall {
+        tool_call_id: "t1".into(),
+        title: "Edit src/main.rs".into(),
+        kind: Some(ToolKind::Edit),
+        target: Some("src/main.rs".into()),
+        input: None,
+        diff: Some(edit_diff()),
+        truncated: true,
+    };
+    let merged = Item::Tool {
+        title: "Edit src/main.rs".into(),
+        ok: Some(true),
+        tool_call_id: Some("t1".into()),
+        kind: Some(ToolKind::Edit),
+        target: Some("src/main.rs".into()),
+        input: None,
+        output: None,
+        diff: Some(edit_diff()),
+        truncated: true,
+    };
+    // A result with no details keeps the call's; `truncated` stays true (OR).
+    assert_eq!(
+        fold(&[call.clone(), SessionEvent::plain_tool_result("t1", true)]),
+        vec![merged.clone()]
+    );
+
+    // A result's details replace the call's when they are not null; `output` is the result's.
+    let new_diff = ToolDiff {
+        path: "src/lib.rs".into(),
+        old_text: None,
+        new_text: "x".into(),
+    };
+    let result = SessionEvent::ToolResult {
+        tool_call_id: "t1".into(),
+        ok: false,
+        output: Some("denied".into()),
+        diff: Some(new_diff.clone()),
+        title: Some("Write src/lib.rs".into()),
+        kind: Some(ToolKind::Write),
+        target: Some("src/lib.rs".into()),
+        truncated: false,
+    };
+    assert_eq!(
+        fold(&[call.clone(), result]),
+        vec![Item::Tool {
+            title: "Write src/lib.rs".into(),
+            ok: Some(false),
+            tool_call_id: Some("t1".into()),
+            kind: Some(ToolKind::Write),
+            target: Some("src/lib.rs".into()),
+            input: None,
+            output: Some("denied".into()),
+            diff: Some(new_diff),
+            truncated: true,
+        }]
+    );
+
+    // A truncated result marks a call that was not.
+    let plain_call = SessionEvent::plain_tool_call("t2", "Run x");
+    let cut_result = SessionEvent::ToolResult {
+        tool_call_id: "t2".into(),
+        ok: true,
+        output: Some("out".into()),
+        diff: None,
+        title: None,
+        kind: None,
+        target: None,
+        truncated: true,
+    };
+    let items = fold(&[plain_call, cut_result]);
+    assert!(matches!(
+        &items[0],
+        Item::Tool { truncated: true, output: Some(out), title, .. } if out == "out" && title == "Run x"
+    ));
+}
+
+#[test]
+fn truncation_keeps_char_boundaries() {
+    let exact = "a".repeat(MAX_INPUT_BYTES);
+    assert_eq!(truncate(&exact, MAX_INPUT_BYTES), (exact.clone(), false));
+    let over = "a".repeat(MAX_INPUT_BYTES + 1);
+    assert_eq!(truncate(&over, MAX_INPUT_BYTES), (exact.clone(), true));
+    // A three-byte character across the limit is left out whole.
+    let mut wide = "a".repeat(MAX_INPUT_BYTES - 1);
+    wide.push('繁');
+    let (kept, cut) = truncate(&wide, MAX_INPUT_BYTES);
+    assert!(cut);
+    assert_eq!(kept, "a".repeat(MAX_INPUT_BYTES - 1));
+
+    assert_eq!(MAX_INPUT_BYTES, 8192);
+    assert_eq!(MAX_OUTPUT_BYTES, 32768);
+    assert_eq!(MAX_OLD_TEXT_BYTES, 32768);
+    assert_eq!(MAX_NEW_TEXT_BYTES, 32768);
+
+    // The cutter applies each limit and remembers any cut.
+    let mut cutter = Cutter::new();
+    assert_eq!(cutter.input(Some(exact.clone())), Some(exact));
+    assert_eq!(
+        cutter
+            .output(Some("o".repeat(MAX_OUTPUT_BYTES)))
+            .unwrap()
+            .len(),
+        MAX_OUTPUT_BYTES
+    );
+    assert!(!cutter.truncated());
+    let diff = cutter
+        .diff(Some(ToolDiff {
+            path: "p".into(),
+            old_text: Some("é".repeat(MAX_OLD_TEXT_BYTES)),
+            new_text: "n".into(),
+        }))
+        .unwrap();
+    assert!(cutter.truncated());
+    assert_eq!(diff.old_text.unwrap().len(), MAX_OLD_TEXT_BYTES);
+    assert_eq!(diff.new_text, "n");
+
+    let mut cutter = Cutter::new();
+    let output = cutter
+        .output(Some("x".repeat(MAX_OUTPUT_BYTES + 1)))
+        .unwrap();
+    assert_eq!(output.len(), MAX_OUTPUT_BYTES);
+    assert!(cutter.truncated());
+
+    let mut cutter = Cutter::new();
+    let diff = cutter
+        .diff(Some(ToolDiff {
+            path: "p".into(),
+            old_text: None,
+            new_text: "y".repeat(MAX_NEW_TEXT_BYTES + 1),
+        }))
+        .unwrap();
+    assert_eq!(diff.new_text.len(), MAX_NEW_TEXT_BYTES);
+    assert!(cutter.truncated());
 }
