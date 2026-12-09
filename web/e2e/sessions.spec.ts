@@ -1,15 +1,20 @@
-import { writeFileSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
+import {
+  addAgent,
+  removeAgentsVia,
+  rowsOf,
+  scriptPath,
+  sidebarOf,
+  signIn,
+  tabsOf,
+  work,
+  writeScript as writeAnyScript,
+} from './helpers'
 
-// `cargo xtask e2e` gives the core a session script (HUB_E2E_SESSION_SCRIPT) that it reads again
-// on every call, so rewriting the file changes what the agents' histories hold; a home folder
-// with a signed-in `.claude-e2e` next to the default `.claude`, which is not signed in; and an
-// empty working folder (HUB_E2E_WORK_DIR). The tests share one core with the other specs, so
-// each leaves no agent behind.
-const password = process.env.HUB_E2E_PASSWORD ?? ''
-const scriptPath = process.env.HUB_E2E_SESSION_SCRIPT ?? ''
-const work = process.env.HUB_E2E_WORK_DIR ?? ''
+// Reading existing sessions through the session script (see helpers.ts). The tests share one core
+// with the other specs, so each leaves no agent behind.
 
 const S_A = '11111111-1111-4111-8111-111111111111'
 const S_B = '22222222-2222-4222-8222-222222222222'
@@ -35,28 +40,7 @@ type Script = {
 }
 
 function writeScript(script: Script) {
-  writeFileSync(scriptPath, JSON.stringify(script))
-}
-
-async function signIn(page: Page) {
-  await page.goto('/login')
-  await page.getByLabel('Password').fill(password)
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Agents' })).toBeVisible()
-}
-
-const sidebarOf = (page: Page) => page.getByRole('complementary', { name: 'Sessions' })
-const rowsOf = (page: Page) => sidebarOf(page).getByTestId('session')
-const tabsOf = (page: Page) => page.getByTestId('tab')
-
-/** Registers a Claude agent through the agent page; an empty folder is the default one. */
-async function addAgent(page: Page, folder: string, name: string) {
-  await page.getByTestId('add-agent').click()
-  const dialog = page.getByRole('dialog')
-  await dialog.getByLabel('Folder').fill(folder)
-  await dialog.getByLabel('Name').fill(name)
-  await dialog.getByRole('button', { name: 'Add', exact: true }).click()
-  await expect(dialog).toBeHidden()
+  writeAnyScript(script)
 }
 
 async function openAddExisting(page: Page) {
@@ -94,17 +78,7 @@ test.afterEach(async ({ page }) => {
   // Whatever happened, leave the shared core without this spec's agents and the script empty.
   writeScript({})
   await page.unrouteAll()
-  await page.request.post('/api/auth/login', {
-    data: { password },
-    headers: { 'Content-Type': 'application/json' },
-  })
-  const res = await page.request.get('/api/agents')
-  const { agents } = (await res.json()) as { agents: { id: string; name: string }[] }
-  for (const agent of agents.filter((a) => a.name === AGENT || a.name === OFF)) {
-    await page.request.delete(`/api/agents/${agent.id}`, {
-      headers: { 'Content-Type': 'application/json' },
-    })
-  }
+  await removeAgentsVia(page.request, (name) => name === AGENT || name === OFF)
 })
 
 test('add, open, copy and reorder sessions', async ({ page, context, browser }) => {

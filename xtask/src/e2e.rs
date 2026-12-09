@@ -7,8 +7,9 @@
 //! signed in (its `.credentials.json` holds `{}`, not a real credential), there is an empty
 //! working folder `work/`, and the core reads every agent's sessions from the script file
 //! `session-script.json` (`HUB_TEST_SESSION_SCRIPT`, starting as `{}`). Playwright gets the
-//! script's path in `HUB_E2E_SESSION_SCRIPT` (the tests rewrite it) and the working folder's in
-//! `HUB_E2E_WORK_DIR`.
+//! script's path in `HUB_E2E_SESSION_SCRIPT` (the tests rewrite it), the working folder's in
+//! `HUB_E2E_WORK_DIR` and the fake home's in `HUB_E2E_HOME` (a test takes the signed-in account's
+//! `.credentials.json` away to see the agent as not signed in, then puts it back).
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -211,6 +212,7 @@ pub fn run() -> bool {
             .env("HUB_E2E_PASSWORD", &password)
             .env("HUB_E2E_SESSION_SCRIPT", &machine.script)
             .env("HUB_E2E_WORK_DIR", &machine.work)
+            .env("HUB_E2E_HOME", &machine.home)
             .current_dir(&web),
     );
     drop(core);
