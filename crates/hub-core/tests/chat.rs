@@ -37,6 +37,7 @@ fn list_has_seq_and_run() {
     let session = &second["sessions"][0];
     for key in [
         "state",
+        "turnRunning",
         "exitReason",
         "resumable",
         "agentStatus",

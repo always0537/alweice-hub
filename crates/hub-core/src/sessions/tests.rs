@@ -308,6 +308,7 @@ async fn list_is_newest_first() {
             title: "new".into(),
             updated_at: START + 100,
             state: SessionState::Ended,
+            turn_running: false,
             exit_reason: None,
             resumable: Resumable {
                 ok: true,
@@ -389,6 +390,88 @@ async fn remove_agent_takes_its_sessions() {
     assert_eq!(rows[0].0, "01C");
     assert_eq!(rows[0].1, fx.off.id);
     assert!(fx.driver.calls().is_empty());
+}
+
+impl Fixture {
+    /// Notes a resume of session `id` at `position` directly.
+    pub(super) fn add_resume(&self, id: &str, position: usize) {
+        db::add_resume(&self.conn(), id, position).unwrap();
+    }
+
+    /// `(session_id, position)` of every resume, in the order they were written.
+    pub(super) fn resume_rows(&self) -> Vec<(String, i64)> {
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare("SELECT session_id, position FROM session_resumes ORDER BY rowid")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn delete_removes_resume_rows() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "one", START);
+    fx.add_row("01B", &fx.ok, S2, "two", START);
+    fx.add_resume("01A", 2);
+    fx.add_resume("01B", 1);
+    fx.add_resume("01A", 5);
+    assert_eq!(
+        db::resumes(&fx.conn(), "01A").unwrap(),
+        [2, 5],
+        "read back, smallest first"
+    );
+    let sessions = fx.open();
+    sessions.delete("01A").await.unwrap();
+    assert_eq!(fx.resume_rows(), [("01B".to_string(), 1)]);
+    assert!(db::resumes(&fx.conn(), "01A").unwrap().is_empty());
+
+    // Not found: nothing is removed, the resumes of a missing row included.
+    fx.add_resume("01Z", 3);
+    assert_eq!(
+        db::delete(&mut fx.conn(), "01Z"),
+        Err(SessionError::SessionNotFound)
+    );
+    assert_eq!(
+        fx.resume_rows(),
+        [("01B".to_string(), 1), ("01Z".to_string(), 3)]
+    );
+    assert_eq!(
+        sessions.delete("01Z").await,
+        Err(SessionError::SessionNotFound)
+    );
+}
+
+#[tokio::test]
+async fn remove_agent_removes_resume_rows() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "one", START);
+    fx.add_row("01B", &fx.ok, S2, "two", START);
+    fx.add_row("01C", &fx.off, S1, "three", START);
+    fx.add_resume("01A", 2);
+    fx.add_resume("01B", 1);
+    fx.add_resume("01C", 4);
+    let sessions = fx.open();
+    sessions.remove_agent(&fx.ok.id).await.unwrap();
+    assert_eq!(fx.resume_rows(), [("01C".to_string(), 4)]);
+
+    // The agent is missing: the transaction is rolled back, the resumes stay.
+    fx.add_row("01D", &fx.off, S2, "four", START);
+    fx.add_resume("01D", 1);
+    fx.conn()
+        .execute("UPDATE sessions SET agent_id = 'gone' WHERE id = '01D'", [])
+        .unwrap();
+    assert_eq!(
+        sessions.remove_agent("gone").await,
+        Err(SessionError::RemoveAgentNotFound)
+    );
+    assert_eq!(
+        fx.resume_rows(),
+        [("01C".to_string(), 4), ("01D".to_string(), 1)]
+    );
 }
 
 #[tokio::test]
@@ -565,6 +648,7 @@ async fn import_adds_a_row() {
             title: "T".into(),
             updated_at: 123,
             state: SessionState::Ended,
+            turn_running: false,
             exit_reason: None,
             resumable: Resumable {
                 ok: true,

@@ -68,6 +68,8 @@ pub(super) struct Handle {
     pub commands: mpsc::UnboundedSender<Command>,
     /// `Running` or `Waiting`; set by the actor.
     pub state: SessionState,
+    /// Whether a turn runs; set by the actor.
+    pub turn_running: bool,
     /// Asked to end (End, delete, removing its agent, shutdown).
     pub ending: bool,
     /// The actor holds the sender; it is dropped once the actor is done.
@@ -130,14 +132,16 @@ impl Sessions {
         self.live.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Whether the session runs, and why it ended when its CLI ended by itself.
-    pub(super) fn state_of(&self, id: &str) -> (SessionState, Option<String>) {
+    /// Whether the session runs, whether a turn of it runs, and why it ended when its CLI ended
+    /// by itself.
+    pub(super) fn state_of(&self, id: &str) -> (SessionState, bool, Option<String>) {
         let live = self.live();
         match live.entries.get(id) {
-            Some(Entry::Running(handle)) => (handle.state, None),
-            Some(Entry::Starting { .. }) => (SessionState::Running, None),
+            Some(Entry::Running(handle)) => (handle.state, handle.turn_running, None),
+            Some(Entry::Starting { .. }) => (SessionState::Running, false, None),
             None => (
                 SessionState::Ended,
+                false,
                 live.ended
                     .get(id)
                     .filter(|e| e.by == EndedBy::Agent)
@@ -246,6 +250,7 @@ impl Sessions {
                     agent_id: agent_id.to_string(),
                     commands: commands.clone(),
                     state: SessionState::Running,
+                    turn_running: false,
                     ending: false,
                     ended: ended_rx,
                 }),
@@ -337,7 +342,7 @@ impl Sessions {
             }
         };
         let facts = self.facts_of(&row).await?;
-        let view = row.view(SessionState::Running, None, &facts);
+        let view = row.view(SessionState::Running, false, None, &facts);
         let commands = self.run_actor(guard, &agent.id, live, "session.added", &view);
         // The first prompt goes through the queue as any other; its result is the actor's.
         let (reply, answer) = oneshot::channel();
@@ -598,7 +603,7 @@ impl Sessions {
                 live.kill();
                 return Err(e);
             }
-            let view = row.view(SessionState::Running, None, &facts);
+            let view = row.view(SessionState::Running, false, None, &facts);
             self.run_actor(guard, &row.agent_id, live, "session.updated", &view);
             return Ok(view);
         }

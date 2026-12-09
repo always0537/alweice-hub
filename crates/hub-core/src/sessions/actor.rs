@@ -233,12 +233,26 @@ impl Actor {
             "session.state",
             json!({
                 "state": self.state,
+                "turnRunning": self.turn_running,
                 "models": self.models,
                 "modes": self.modes,
                 "model": self.model,
                 "mode": self.mode,
             }),
         );
+    }
+
+    /// Sets whether a turn runs; when it changed, writes it to the handle (for the list) and
+    /// sends `session.state`.
+    fn set_turn_running(&mut self, running: bool) {
+        if running == self.turn_running {
+            return;
+        }
+        self.turn_running = running;
+        if let Some(Entry::Running(handle)) = self.sessions.live().entries.get_mut(&self.id) {
+            handle.turn_running = running;
+        }
+        self.publish_state();
     }
 
     /// Sets running or waiting from the open requests; sends `session.state` when it changed.
@@ -276,6 +290,19 @@ impl Actor {
         match &event {
             SessionEvent::History { items } => {
                 self.history = items.clone();
+                // Only a resume brings a history. Written before `ready` is taken, so every
+                // command (`Items` included) comes after it.
+                let (id, position) = (self.id.clone(), items.len());
+                let written = self
+                    .sessions
+                    .with_db(move |conn| db::add_resume(conn, &id, position))
+                    .await;
+                if let Err(e) = written {
+                    self.sessions.log.error(&format!(
+                        "Couldn't note where session {} was resumed: {e}",
+                        self.id
+                    ));
+                }
                 return;
             }
             SessionEvent::Ready {
@@ -314,8 +341,8 @@ impl Actor {
                 self.update_state();
             }
             SessionEvent::TurnStarted {} => {
-                self.turn_running = true;
                 self.forward(&event);
+                self.set_turn_running(true);
             }
             SessionEvent::TurnEnded(_) => {
                 // A turn that ends leaves no request open (K128(2)): cancel what the agent did
@@ -324,8 +351,9 @@ impl Actor {
                 for open in left {
                     self.cancel(&open.request.request_id);
                 }
-                self.turn_running = false;
+                // `session.turn_ended` goes out before the `session.state` that says no turn runs.
                 self.forward(&event);
+                self.set_turn_running(false);
                 self.update_state();
                 self.touch(None).await;
                 self.send_next().await;
@@ -604,7 +632,7 @@ impl Actor {
                     json!({"queueId": queued.queue_id, "text": queued.text}),
                 );
                 self.folder.push_user(&queued.text, true);
-                self.turn_running = true;
+                self.set_turn_running(true);
                 Ok(())
             }
             Err(DriverError::Exited) => {
@@ -692,7 +720,9 @@ impl Actor {
             .await;
         let view = match row {
             Ok(Some(row)) => match self.sessions.facts_of(&row).await {
-                Ok(facts) => Some(row.view(SessionState::Ended, exit_reason.clone(), &facts)),
+                Ok(facts) => {
+                    Some(row.view(SessionState::Ended, false, exit_reason.clone(), &facts))
+                }
                 Err(e) => {
                     self.sessions
                         .log

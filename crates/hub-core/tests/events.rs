@@ -207,6 +207,7 @@ fn events_stream_and_replay() {
             "session.state",
             "session.prompt_queued",
             "session.user_message",
+            "session.state",
             "session.turn_started"
         ]
     );

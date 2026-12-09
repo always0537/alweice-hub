@@ -63,15 +63,48 @@ pub(super) fn find(conn: &Connection, id: &str) -> Result<Option<Row>, SessionEr
         .map_err(internal)
 }
 
-/// Removes one session from the list.
-pub(super) fn delete(conn: &Connection, id: &str) -> Result<(), SessionError> {
-    match conn
+/// Removes one session from the list, with where it was resumed, in one transaction.
+pub(super) fn delete(conn: &mut Connection, id: &str) -> Result<(), SessionError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(internal)?;
+    tx.execute("DELETE FROM session_resumes WHERE session_id = ?1", [id])
+        .map_err(internal)?;
+    match tx
         .execute("DELETE FROM sessions WHERE id = ?1", [id])
         .map_err(internal)?
     {
+        // Dropping the transaction rolls it back.
         0 => Err(SessionError::SessionNotFound),
-        _ => Ok(()),
+        _ => tx.commit().map_err(internal),
     }
+}
+
+/// Notes that a session was resumed when its history had `position` items.
+pub(super) fn add_resume(conn: &Connection, id: &str, position: usize) -> Result<(), SessionError> {
+    let position = i64::try_from(position).map_err(internal)?;
+    conn.execute(
+        "INSERT INTO session_resumes (session_id, position) VALUES (?1, ?2)",
+        params![id, position],
+    )
+    .map_err(internal)?;
+    Ok(())
+}
+
+/// Where a session was resumed: the positions, smallest first (the same one: oldest first).
+pub(super) fn resumes(conn: &Connection, id: &str) -> Result<Vec<usize>, SessionError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT position FROM session_resumes WHERE session_id = ?1 ORDER BY position, rowid",
+        )
+        .map_err(internal)?;
+    stmt.query_map([id], |r| r.get::<_, i64>(0))
+        .map_err(internal)?
+        .map(|position| {
+            let position = position.map_err(internal)?;
+            usize::try_from(position.max(0)).map_err(internal)
+        })
+        .collect()
 }
 
 /// Removes an agent and its sessions together; returns the ids of the sessions removed.
@@ -91,6 +124,12 @@ pub(super) fn remove_agent(
             .collect::<rusqlite::Result<Vec<String>>>()
             .map_err(internal)?
     };
+    tx.execute(
+        "DELETE FROM session_resumes WHERE session_id IN
+             (SELECT id FROM sessions WHERE agent_id = ?1)",
+        params![agent_id],
+    )
+    .map_err(internal)?;
     tx.execute(
         "DELETE FROM sessions WHERE agent_id = ?1",
         params![agent_id],

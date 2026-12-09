@@ -168,3 +168,62 @@ async fn list_orders_ended_sessions_newest_first() {
     assert_eq!(ids, ["01B", "01C", "01A"]);
     assert!(views.iter().all(|v| v.state == SessionState::Ended));
 }
+
+#[tokio::test]
+async fn view_has_turn_running() {
+    use crate::sessions::live::tests::{delay, live, on_prompt};
+
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "ended", START);
+    fx.add_row("01B", &fx.ok, S2, "starting", START);
+    let sessions = fx.open();
+    // Ended: false.
+    let (views, _) = sessions.list().await.unwrap();
+    for view in &views {
+        let v = serde_json::to_value(view).unwrap();
+        assert_eq!(v["turnRunning"], false, "{v}");
+    }
+
+    // Still starting: running, and no turn yet.
+    let mut script = live(
+        json!({"agentSessionId": null, "delayMs": 100_000_000}),
+        on_prompt(json!([])),
+    );
+    script["history"] = json!({ S2: {"items": []} });
+    fx.write_script(script);
+    let _resuming = {
+        let sessions = sessions.clone();
+        tokio::spawn(async move { sessions.resume("01B").await })
+    };
+    while !fx
+        .driver
+        .calls()
+        .iter()
+        .any(|c| matches!(c, hub_agent::session::script::ScriptCall::Start { .. }))
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let (views, _) = sessions.list().await.unwrap();
+    let starting = serde_json::to_value(find(&views, "01B")).unwrap();
+    assert_eq!(starting["state"], "running");
+    assert_eq!(starting["turnRunning"], false);
+    let ended = serde_json::to_value(find(&views, "01A")).unwrap();
+    assert_eq!(ended["turnRunning"], false);
+
+    // A turn runs: true.
+    fx.write_script(live(json!({}), on_prompt(json!([delay(100_000_000)]))));
+    let mut sub = crate::sessions::live::tests::subscribe(&sessions).await;
+    let id = sessions
+        .create(&fx.ok.id, &fx.work_str(), "go")
+        .await
+        .unwrap()
+        .id;
+    crate::sessions::live::tests::until(&mut sub, "session.state", |e| {
+        e["data"]["turnRunning"] == true
+    })
+    .await;
+    let (views, _) = sessions.list().await.unwrap();
+    let running = serde_json::to_value(find(&views, &id)).unwrap();
+    assert_eq!(running["state"], "running");
+    assert_eq!(running["turnRunning"], true);
+}
