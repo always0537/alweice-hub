@@ -24,8 +24,8 @@ export async function startSessions(): Promise<void> {
   // Each is shown as soon as it arrives: "Register an agent first." need not wait for the list.
   await Promise.all([
     listSessions().then(
-      (sessions) => {
-        if (mine === generation) sessionsState.sessions = sessions
+      (list) => {
+        if (mine === generation) sessionsState.sessions = list.sessions
       },
       () => {},
     ),

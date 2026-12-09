@@ -1,12 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  answerRequest,
   ApiError,
+  createSession,
   deleteSession,
+  endSession,
+  interruptSession,
   getItems,
   importSession,
   listAgents,
   listExisting,
   listSessions,
+  removeAgent,
+  resumeSession,
+  sendPrompt,
+  setMode,
+  setModel,
   Unreachable,
 } from '../src/api'
 import { session } from '../src/session'
@@ -101,8 +110,8 @@ describe('request', () => {
 
 describe('session calls', () => {
   it('session calls', async () => {
-    answer('GET /api/sessions', { status: 200, body: { sessions: [S1] } })
-    expect(await listSessions()).toEqual([S1])
+    answer('GET /api/sessions', { status: 200, body: { sessions: [S1], seq: 3, run: 'R' } })
+    expect(await listSessions()).toEqual({ sessions: [S1], seq: 3, run: 'R' })
     expect(calls.at(-1)).toMatchObject({ method: 'GET', path: '/api/sessions' })
 
     const view = { items: [{ type: 'user', text: 'hi' }], unavailable: false, session: S1 }
@@ -133,5 +142,105 @@ describe('session calls', () => {
     expect(post).toMatchObject({ method: 'POST', path: '/api/sessions/import' })
     expect(post.headers['Content-Type']).toBe('application/json')
     expect(JSON.parse(post.body!)).toEqual({ agentId: 'A1', agentSessionId: 'abc', cwd: '/w' })
+  })
+})
+
+describe('chat calls', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('chat calls use the right paths and timeouts', async () => {
+    const S = { ...S1, id: 'S/1' }
+    const P = '/api/sessions/S%2F1'
+    const last = () => {
+      const c = calls.at(-1)!
+      expect(c.headers['Content-Type']).toBe(c.method === 'GET' ? undefined : 'application/json')
+      return { method: c.method, path: c.path, body: c.body && JSON.parse(c.body) }
+    }
+
+    answer('GET /api/sessions', { status: 200, body: { sessions: [S], seq: 12, run: 'R1' } })
+    expect(await listSessions()).toEqual({ sessions: [S], seq: 12, run: 'R1' })
+
+    answer('POST /api/sessions', { status: 201, body: S })
+    expect(await createSession('A/1', 'D:\\w', ' hi ')).toEqual(S)
+    expect(last()).toEqual({
+      method: 'POST',
+      path: '/api/sessions',
+      body: { agentId: 'A/1', cwd: 'D:\\w', text: ' hi ' },
+    })
+
+    answer(`POST ${P}/prompts`, { status: 202, body: { queueId: 'p2' } })
+    expect(await sendPrompt('S/1', 'more\n')).toBe('p2')
+    expect(last()).toEqual({ method: 'POST', path: `${P}/prompts`, body: { text: 'more\n' } })
+
+    answer(`POST ${P}/interrupt`, { status: 202, body: {} })
+    await interruptSession('S/1')
+    expect(last()).toEqual({ method: 'POST', path: `${P}/interrupt`, body: {} })
+
+    answer(`POST ${P}/requests/g1-q%2F1`, { status: 204 })
+    await answerRequest('S/1', 'g1-q/1', { optionId: 'o1' })
+    expect(last()).toEqual({
+      method: 'POST',
+      path: `${P}/requests/g1-q%2F1`,
+      body: { optionId: 'o1' },
+    })
+    await answerRequest('S/1', 'g1-q/1', { answers: { '0': ['1'] } })
+    expect(last().body).toEqual({ answers: { '0': ['1'] } })
+
+    answer(`PUT ${P}/model`, { status: 200, body: { model: 'big' } })
+    expect(await setModel('S/1', 'big')).toBe('big')
+    expect(last()).toEqual({ method: 'PUT', path: `${P}/model`, body: { model: 'big' } })
+
+    answer(`PUT ${P}/mode`, { status: 200, body: { mode: 'plan' } })
+    expect(await setMode('S/1', 'plan')).toBe('plan')
+    expect(last()).toEqual({ method: 'PUT', path: `${P}/mode`, body: { mode: 'plan' } })
+
+    answer(`POST ${P}/end`, { status: 202, body: {} })
+    await endSession('S/1')
+    expect(last()).toEqual({ method: 'POST', path: `${P}/end`, body: {} })
+
+    answer(`POST ${P}/resume`, { status: 200, body: S })
+    expect(await resumeSession('S/1')).toEqual(S)
+    expect(last()).toEqual({ method: 'POST', path: `${P}/resume`, body: {} })
+
+    // How long each may take before the core counts as unreachable.
+    vi.useFakeTimers()
+    async function timesOutAfter(call: () => Promise<unknown>, ms: number) {
+      session.phase = 'ready'
+      let settled = false
+      const p = call()
+      p.then(
+        () => (settled = true),
+        () => (settled = true),
+      )
+      await vi.advanceTimersByTimeAsync(ms - 100)
+      expect(settled).toBe(false)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(settled).toBe(true)
+      await expect(p).rejects.toBeInstanceOf(Unreachable)
+    }
+    for (const key of [
+      'POST /api/sessions',
+      `POST ${P}/prompts`,
+      `POST ${P}/interrupt`,
+      `PUT ${P}/model`,
+      `PUT ${P}/mode`,
+      `POST ${P}/end`,
+      `POST ${P}/resume`,
+      `DELETE ${P}`,
+      'DELETE /api/agents/A%2F1',
+    ]) {
+      answer(key, 'pending')
+    }
+    await timesOutAfter(() => createSession('A/1', '/w', 'x'), 40_000)
+    await timesOutAfter(() => resumeSession('S/1'), 40_000)
+    await timesOutAfter(() => deleteSession('S/1'), 60_000)
+    await timesOutAfter(() => removeAgent('A/1'), 60_000)
+    await timesOutAfter(() => sendPrompt('S/1', 'x'), 10_000)
+    await timesOutAfter(() => interruptSession('S/1'), 10_000)
+    await timesOutAfter(() => setModel('S/1', 'x'), 10_000)
+    await timesOutAfter(() => setMode('S/1', 'x'), 10_000)
+    await timesOutAfter(() => endSession('S/1'), 10_000)
   })
 })

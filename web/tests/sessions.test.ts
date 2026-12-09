@@ -37,7 +37,7 @@ const ids = () => sessionsState.sessions?.map((s) => s.id)
 
 describe('sessions.ts', () => {
   it('sessions load after signing in and clear after signing out', async () => {
-    answer('GET /api/sessions', { status: 200, body: { sessions: [sessionOf('S1')] } })
+    answer('GET /api/sessions', { status: 200, body: { sessions: [sessionOf('S1')], seq: 0, run: 'R' } })
     const scope = effectScope()
     scope.run(() => watchSignIn())
     try {
@@ -114,7 +114,7 @@ const agentOf = (id = 'A1', over: Record<string, unknown> = {}) => ({
 function signedInWith(...sessions: Session[]) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/agents', { status: 200, body: { agents: [agentOf()] } })
-  answer('GET /api/sessions', { status: 200, body: { sessions } })
+  answer('GET /api/sessions', { status: 200, body: { sessions, seq: 0, run: 'R' } })
   for (const s of sessions) answer(`GET /api/sessions/${s.id}/items`, 'pending')
 }
 
@@ -701,7 +701,7 @@ describe('agent page', () => {
       status: 200,
       body: { agents: [agentOf('A2', { name: 'job', dirPath: '/h/.job' })] },
     })
-    answer('GET /api/sessions', { status: 200, body: { sessions: [two[2]] } })
+    answer('GET /api/sessions', { status: 200, body: { sessions: [two[2]], seq: 0, run: 'R' } })
     await wrapper.find('[data-test=confirm-remove]').trigger('click')
     await settle()
     expect(calls.some((c) => c.method === 'DELETE' && c.path === '/api/agents/A1')).toBe(true)
@@ -730,7 +730,7 @@ describe('agent page', () => {
     await router.push('/agents')
     await settle()
     answer('GET /api/agents', { status: 200, body: { agents: [] } })
-    answer('GET /api/sessions', { status: 200, body: { sessions: [] } })
+    answer('GET /api/sessions', { status: 200, body: { sessions: [], seq: 0, run: 'R' } })
     await button('Remove').trigger('click')
     await settle()
     await wrapper.find('[data-test=confirm-remove]').trigger('click')

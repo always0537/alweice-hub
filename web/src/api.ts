@@ -46,6 +46,11 @@ async function errorBody(res: Response): Promise<ApiError | null> {
 export const TIMEOUT_MS = 10_000
 /** For calls that wait for an agent CLI, which the core gives up on after 30 seconds. */
 export const SLOW_TIMEOUT_MS = 40_000
+/**
+ * For removing a session or an agent: the core waits for a session that is starting (up to 30
+ * seconds), then ends it (up to 10 more), before taking it off.
+ */
+export const LONG_TIMEOUT_MS = 60_000
 
 function unreachable(): Unreachable {
   session.phase = 'unreachable'
@@ -184,7 +189,7 @@ export async function renameAgent(id: string, name: string): Promise<Agent> {
 }
 
 export async function removeAgent(id: string): Promise<void> {
-  await request('DELETE', `/api/agents/${encodeURIComponent(id)}`)
+  await request('DELETE', `/api/agents/${encodeURIComponent(id)}`, undefined, LONG_TIMEOUT_MS)
 }
 
 /** A session on Hub's list. `title` may be empty; `updatedAt` is in unix seconds. */
@@ -197,19 +202,94 @@ export interface Session {
   cwd: string
   title: string
   updatedAt: number
+  /** Whether its agent's CLI runs (`waiting`: and waits for an answer). */
+  state: SessionState
+  /** Why the CLI ended by itself in this run of the core; `null` otherwise. */
+  exitReason: string | null
+  /** Whether it could be resumed now, and why not. */
+  resumable: { ok: boolean; reason: string | null }
+  agentStatus: AgentStatus
+  /** What to do about `agentStatus`; `null` when it is `ok`. */
+  agentHint: string | null
 }
+
+export type SessionState = 'running' | 'waiting' | 'ended'
+
+export type RequestKind = 'permission' | 'question' | 'plan'
 
 /** One entry of a conversation. */
 export type Item =
-  | { type: 'user'; text: string }
+  /** `sent: false` when the prompt never reached the agent. */
+  | { type: 'user'; text: string; sent?: boolean }
   | { type: 'assistant'; text: string; messageId?: string }
   | { type: 'tool'; title: string; ok: boolean | null; toolCallId?: string }
+  /** A request that ended: `label` is the answer picked, `null` when it was cancelled. */
+  | { type: 'request'; kind: RequestKind; title: string; label: string | null }
+  | { type: 'notice'; text: string }
 
-/** An opened session: its conversation (empty and `unavailable` when it cannot be read). */
+/** A model or a mode an agent offers. */
+export interface Choice {
+  id: string
+  name: string
+}
+
+export interface RequestOption {
+  id: string
+  label: string
+}
+
+/** One question of a `question` request; `multi` allows more than one option. */
+export interface Question {
+  id: string
+  text: string
+  options: RequestOption[]
+  multi: boolean
+}
+
+/** What the agent waits for an answer to. `questions` only for `question` (then `options` is empty). */
+export interface Request {
+  requestId: string
+  kind: RequestKind
+  title: string
+  /** The plan, as plain text; `null` for other kinds. */
+  body: string | null
+  options: RequestOption[]
+  questions?: Question[]
+}
+
+/** The answer to a request: one option, or the options picked per question id. */
+export type Answer = { optionId: string } | { answers: Record<string, string[]> }
+
+/** A prompt waiting for the turn before it to end. */
+export interface QueuedPrompt {
+  queueId: string
+  text: string
+}
+
+/**
+ * An opened session: its conversation (empty and `unavailable` when it cannot be read), and for
+ * a live one what waits and what can be switched. `seq` is the last event the view includes.
+ * An ended session has no `pending` or `queued`, and `null` models and modes.
+ */
 export interface ItemsView {
   items: Item[]
   unavailable: boolean
   session: Session
+  pending: Request[]
+  queued: QueuedPrompt[]
+  turnRunning: boolean
+  seq: number
+  model: string | null
+  mode: string | null
+  models: Choice[] | null
+  modes: Choice[] | null
+}
+
+/** Hub's list, with the `seq` of the last event it includes and the id of the core's run. */
+export interface SessionList {
+  sessions: Session[]
+  seq: number
+  run: string
 }
 
 /** A session found in an agent's own history for a folder. */
@@ -221,13 +301,16 @@ export interface ExistingSession {
   added: boolean
 }
 
-/** Hub's sessions, newest change first. */
-export async function listSessions(): Promise<Session[]> {
+/** Hub's sessions: running ones first, then newest change first. */
+export async function listSessions(): Promise<SessionList> {
   const res = await request('GET', '/api/sessions')
-  return ((await res.json()) as { sessions: Session[] }).sessions
+  return (await res.json()) as SessionList
 }
 
-/** Reads a session's conversation from the agent's history. */
+/**
+ * Reads a session's conversation: a live session's from the core, an ended one's from the
+ * agent's history.
+ */
 export async function getItems(id: string): Promise<ItemsView> {
   const res = await request(
     'GET',
@@ -238,9 +321,61 @@ export async function getItems(id: string): Promise<ItemsView> {
   return (await res.json()) as ItemsView
 }
 
-/** Takes a session off Hub's list; the agent's history is not touched. */
+/**
+ * Takes a session off Hub's list (ending it first when it runs); the agent's history is not
+ * touched.
+ */
 export async function deleteSession(id: string): Promise<void> {
-  await request('DELETE', `/api/sessions/${encodeURIComponent(id)}`)
+  await request('DELETE', `/api/sessions/${encodeURIComponent(id)}`, undefined, LONG_TIMEOUT_MS)
+}
+
+const sessionPath = (id: string, rest: string) => `/api/sessions/${encodeURIComponent(id)}/${rest}`
+
+/**
+ * Starts the agent's CLI in `cwd` and sends it `text`. Not sent twice: a second call would start
+ * a second session.
+ */
+export async function createSession(agentId: string, cwd: string, text: string): Promise<Session> {
+  const res = await request('POST', '/api/sessions', { agentId, cwd, text }, SLOW_TIMEOUT_MS)
+  return (await res.json()) as Session
+}
+
+/** Sends a prompt (queued while a turn runs); answers its queue id. */
+export async function sendPrompt(id: string, text: string): Promise<string> {
+  const res = await request('POST', sessionPath(id, 'prompts'), { text })
+  return ((await res.json()) as { queueId: string }).queueId
+}
+
+/** Asks the agent to stop the turn; answered once it did. */
+export async function interruptSession(id: string): Promise<void> {
+  await request('POST', sessionPath(id, 'interrupt'), {})
+}
+
+export async function answerRequest(id: string, requestId: string, answer: Answer): Promise<void> {
+  await request('POST', sessionPath(id, `requests/${encodeURIComponent(requestId)}`), answer)
+}
+
+/** Switches the model; answered with the model once the agent switched. */
+export async function setModel(id: string, model: string): Promise<string> {
+  const res = await request('PUT', sessionPath(id, 'model'), { model })
+  return ((await res.json()) as { model: string }).model
+}
+
+/** Switches the mode; answered with the mode once the agent switched. */
+export async function setMode(id: string, mode: string): Promise<string> {
+  const res = await request('PUT', sessionPath(id, 'mode'), { mode })
+  return ((await res.json()) as { mode: string }).mode
+}
+
+/** Asks the agent's CLI to end; answered without waiting for it. */
+export async function endSession(id: string): Promise<void> {
+  await request('POST', sessionPath(id, 'end'), {})
+}
+
+/** Starts the agent's CLI on the session again. */
+export async function resumeSession(id: string): Promise<Session> {
+  const res = await request('POST', sessionPath(id, 'resume'), {}, SLOW_TIMEOUT_MS)
+  return (await res.json()) as Session
 }
 
 /** The sessions an agent has in its own history for the folder `cwd`. */

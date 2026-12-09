@@ -142,7 +142,7 @@ const primary = 'rounded bg-slate-900 px-4 py-2 text-white disabled:opacity-60'
           {{ item.text }}
         </p>
         <div
-          v-else
+          v-else-if="item.type === 'tool'"
           class="flex items-center justify-between gap-3 rounded border border-slate-200 px-3 py-2 text-sm"
           data-test="tool"
         >
