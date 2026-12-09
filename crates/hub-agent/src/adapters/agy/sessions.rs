@@ -1,6 +1,7 @@
 //! Reading agy's sessions through short-lived `agy acp` processes: each call starts one, asks
 //! what it needs and ends it.
 
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -8,8 +9,9 @@ use tokio::process::Command;
 
 use super::Agy;
 use super::acp::{AcpClient, AcpMessage, METHOD_NOT_FOUND, RpcError};
+use super::rfc3339;
 use crate::AgentEnv;
-use crate::session::{DriverError, StdioProcess};
+use crate::session::{DriverError, ExistingSession, StdioProcess};
 
 /// How long a process may take to end once its stdin is closed before it is killed.
 const END_WAIT: Duration = Duration::from_secs(3);
@@ -95,4 +97,90 @@ impl ShortLived {
             process.kill();
         }
     }
+}
+
+/// What agy writes as `updatedAt` when it has no time: `0001-01-01T00:00:00Z`.
+const NO_TIME: i64 = -62_135_596_800;
+
+/// The entries of `session/list`, as agy gives them.
+async fn list(agy: &mut ShortLived) -> Result<Vec<Value>, DriverError> {
+    let result = agy
+        .request("session/list", json!({}), |_, _| {})
+        .await?
+        .map_err(|e| DriverError::Protocol(e.message))?;
+    match result {
+        Value::Object(mut result) => match result.remove("sessions") {
+            Some(Value::Array(sessions)) => Ok(sessions),
+            _ => Err(DriverError::Protocol(
+                "session/list result has no sessions list".to_string(),
+            )),
+        },
+        _ => Err(DriverError::Protocol(
+            "session/list result is not an object".to_string(),
+        )),
+    }
+}
+
+/// What a folder is compared by: its normalized spelling's key. agy writes some folders as
+/// `/C:/Users/...`; the `/` before the drive letter is dropped first. `None` when it is not an
+/// absolute path.
+fn dir_key_of(raw: &str, home: &Path) -> Option<String> {
+    let b = raw.as_bytes();
+    let raw = if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+        &raw[1..]
+    } else {
+        raw
+    };
+    hub_platform::normalize_dir(raw, home)
+        .ok()
+        .map(|normalized| hub_platform::dir_key(&normalized))
+}
+
+/// An entry's title: empty when it has none.
+fn title_of(entry: &Value) -> String {
+    entry
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// An entry's last change in unix seconds: `None` when missing, not RFC 3339, or agy's
+/// "no time".
+fn updated_at_of(entry: &Value) -> Option<i64> {
+    entry
+        .get("updatedAt")
+        .and_then(Value::as_str)
+        .and_then(rfc3339::parse)
+        .filter(|&secs| secs != NO_TIME)
+}
+
+/// The sessions agy lists for exactly `cwd` (normalized; sub-folders are other folders), in
+/// the order agy gives them. agy leaves sub-conversations out of the list itself.
+pub(super) async fn list_existing(
+    env: &AgentEnv,
+    cwd: &Path,
+) -> Result<Vec<ExistingSession>, DriverError> {
+    let mut agy = ShortLived::start(env).await?;
+    let listed = list(&mut agy).await;
+    agy.end().await;
+    let wanted =
+        dir_key_of(&cwd.to_string_lossy(), &env.home).unwrap_or_else(|| hub_platform::dir_key(cwd));
+    Ok(listed?
+        .iter()
+        .filter(|entry| {
+            entry
+                .get("cwd")
+                .and_then(Value::as_str)
+                .and_then(|raw| dir_key_of(raw, &env.home))
+                .is_some_and(|key| key == wanted)
+        })
+        .filter_map(|entry| {
+            Some(ExistingSession {
+                agent_session_id: entry.get("sessionId")?.as_str()?.to_string(),
+                title: title_of(entry),
+                updated_at: updated_at_of(entry),
+            })
+        })
+        .collect())
 }

@@ -10,8 +10,9 @@ use tokio::process::Command;
 
 use super::Agy;
 use super::acp::{AcpClient, AcpMessage, RpcError};
-use super::sessions::ShortLived;
-use crate::session::{DriverError, StdioProcess};
+use super::rfc3339;
+use super::sessions::{self, ShortLived};
+use crate::session::{DriverError, ExistingSession, StdioProcess};
 use crate::{AgentEnv, AgentKind};
 
 /// Strings for `CliScript`.
@@ -374,4 +375,179 @@ async fn closes_stdin_after_the_result() {
     let pid = read_recording(&cli).unwrap().pid;
     assert!(!hub_platform::native().is_alive(pid));
     assert_eq!(methods(&recorded(&cli)), vec!["initialize", "session/list"]);
+}
+
+const S1: &str = "11111111-1111-4111-8111-111111111111";
+const S2: &str = "22222222-2222-4222-8222-222222222222";
+const S3: &str = "33333333-3333-4333-8333-333333333333";
+const S4: &str = "44444444-4444-4444-8444-444444444444";
+const S5: &str = "55555555-5555-4555-8555-555555555555";
+const S6: &str = "66666666-6666-4666-8666-666666666666";
+
+/// A working folder in the fake's temporary folder.
+fn work_dir(fake: &Fake) -> PathBuf {
+    let work = fake.home.parent().unwrap().join("work");
+    std::fs::create_dir_all(work.join("sub")).unwrap();
+    work
+}
+
+/// A `session/list` rule answering with these sessions.
+fn list_rule(sessions: Value) -> (&'static str, Vec<String>) {
+    (
+        "\"session/list\"",
+        vec![reply(&json!({ "sessions": sessions }).to_string())],
+    )
+}
+
+/// `list_existing` against a fake `agy` whose `session/list` gives `sessions`.
+async fn listed(fake: &Fake, cwd: &Path, sessions: Value) -> Vec<ExistingSession> {
+    let (on, out) = list_rule(sessions);
+    let out: Vec<&str> = out.iter().map(String::as_str).collect();
+    fake.agy(&[(on, &out)]);
+    sessions::list_existing(&fake.env(), cwd).await.unwrap()
+}
+
+fn ids(sessions: &[ExistingSession]) -> Vec<&str> {
+    sessions
+        .iter()
+        .map(|s| s.agent_session_id.as_str())
+        .collect()
+}
+
+/// `path` as agy writes some folders on Windows: `/C:/Users/...`.
+fn slash_drive(path: &Path) -> String {
+    format!("/{}", path.to_string_lossy().replace('\\', "/"))
+}
+
+#[tokio::test]
+async fn lists_only_that_folder() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let other = fake.home.clone();
+    let mut sessions = vec![
+        json!({"sessionId": S1, "cwd": work.to_string_lossy(), "title": "a", "updatedAt": "2026-12-08T03:04:05Z"}),
+        json!({"sessionId": S2, "cwd": work.join("sub").to_string_lossy(), "title": "b"}),
+        json!({"sessionId": S3, "cwd": other.to_string_lossy(), "title": "c"}),
+    ];
+    if cfg!(windows) {
+        sessions.push(json!({"sessionId": S4, "cwd": slash_drive(&work), "title": "d"}));
+    }
+
+    let found = listed(&fake, &work, Value::Array(sessions)).await;
+
+    if cfg!(windows) {
+        assert_eq!(ids(&found), vec![S1, S4]);
+    } else {
+        assert_eq!(ids(&found), vec![S1]);
+    }
+}
+
+#[tokio::test]
+async fn same_folder_in_other_spellings() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let raw = work.to_string_lossy().to_string();
+    let mut sessions = vec![json!({"sessionId": S1, "cwd": format!("{raw}/")})];
+    let mut expected = vec![S1];
+    if cfg!(windows) {
+        sessions.push(json!({"sessionId": S2, "cwd": format!("{raw}\\")}));
+        sessions.push(json!({"sessionId": S3, "cwd": raw.replace('\\', "/")}));
+        sessions.push(json!({"sessionId": S4, "cwd": raw.to_uppercase()}));
+        sessions.push(json!({"sessionId": S5, "cwd": raw.to_lowercase()}));
+        expected.extend([S2, S3, S4, S5]);
+    }
+
+    let found = listed(&fake, &work, Value::Array(sessions.clone())).await;
+    assert_eq!(ids(&found), expected);
+
+    // The folder asked about spelled otherwise too.
+    let asked = PathBuf::from(format!("{raw}/"));
+    let found = listed(&fake, &asked, Value::Array(sessions)).await;
+    assert_eq!(ids(&found), expected);
+}
+
+#[tokio::test]
+async fn listed_fields() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let cwd = work.to_string_lossy().to_string();
+    let sessions = json!([
+        {"sessionId": S1, "cwd": cwd, "title": "Zulu", "updatedAt": "2026-12-08T03:04:05Z"},
+        {"sessionId": S2, "cwd": cwd, "title": null, "updatedAt": "2026-12-08T11:04:05+08:00"},
+        {"sessionId": S3, "cwd": cwd, "updatedAt": "2026-12-08T03:04:05.123Z"},
+        {"sessionId": S4, "cwd": cwd, "title": "x", "updatedAt": "0001-01-01T00:00:00Z"},
+        {"sessionId": S5, "cwd": cwd, "title": "y"},
+        {"sessionId": S6, "cwd": cwd, "title": "z", "updatedAt": "yesterday"},
+    ]);
+
+    let found = listed(&fake, &work, sessions).await;
+
+    let session = |id: &str, title: &str, updated_at: Option<i64>| ExistingSession {
+        agent_session_id: id.to_string(),
+        title: title.to_string(),
+        updated_at,
+    };
+    assert_eq!(
+        found,
+        vec![
+            session(S1, "Zulu", Some(1_796_699_045)),
+            session(S2, "", Some(1_796_699_045)),
+            session(S3, "", Some(1_796_699_045)),
+            session(S4, "x", None),
+            session(S5, "y", None),
+            session(S6, "z", None),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn list_errors() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    fake.agy(&[(
+        "\"session/list\"",
+        &[r#"{"jsonrpc":"2.0","id":{{id}},"error":{"code":-32603,"message":"list failed"}}"#],
+    )]);
+    assert_eq!(
+        sessions::list_existing(&fake.env(), &work).await,
+        Err(DriverError::Protocol("list failed".to_string()))
+    );
+
+    for result in [r#"{"items":[]}"#, r#"{"sessions":{}}"#, r#"[]"#] {
+        fake.agy(&[("\"session/list\"", &[&reply(result)])]);
+        assert!(
+            matches!(
+                sessions::list_existing(&fake.env(), &work).await,
+                Err(DriverError::Protocol(_))
+            ),
+            "{result}"
+        );
+    }
+}
+
+#[test]
+fn rfc3339_parsing() {
+    let cases = [
+        ("2024-02-29T00:00:00Z", Some(1_709_164_800)),
+        ("2026-01-01T00:30:00+01:00", Some(1_767_223_800)),
+        ("2026-03-15T10:20:30-05:30", Some(1_773_589_830)),
+        ("2026-03-15T10:20:30.999Z", Some(1_773_570_030)),
+        ("2026-03-15T10:20:30z", Some(1_773_570_030)),
+        ("2026-03-15 10:20:30Z", Some(1_773_570_030)),
+        ("2026-03-15t10:20:30Z", Some(1_773_570_030)),
+        ("1999-12-31T23:59:59Z", Some(946_684_799)),
+        ("0001-01-01T00:00:00Z", Some(-62_135_596_800)),
+        ("2023-02-29T00:00:00Z", None),
+        ("2026-13-01T00:00:00Z", None),
+        ("2026-03-15T24:00:00Z", None),
+        ("2026-03-15T10:20:30", None),
+        ("2026-03-15T10:20:30.Z", None),
+        ("2026-03-15T10:20:30+0100", None),
+        ("2026-03-15X10:20:30Z", None),
+        ("2026-03-15T10:20:30Z ", None),
+        ("", None),
+    ];
+    for (text, expected) in cases {
+        assert_eq!(rfc3339::parse(text), expected, "{text}");
+    }
 }
