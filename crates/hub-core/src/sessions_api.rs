@@ -53,10 +53,10 @@ struct CwdQuery {
     cwd: Option<String>,
 }
 
-/// `GET /api/sessions`: newest change first.
+/// `GET /api/sessions`: running sessions first, then newest change first.
 async fn list(State(state): State<Arc<AppState>>) -> Response {
     match state.sessions.list().await {
-        Ok(sessions) => Json(json!({ "sessions": sessions })).into_response(),
+        Ok((sessions, _seq)) => Json(json!({ "sessions": sessions })).into_response(),
         Err(e) => state.session_error("list sessions", e),
     }
 }

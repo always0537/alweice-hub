@@ -70,9 +70,7 @@ async fn subscribe_resyncs_when_it_cannot_replay() {
         sessions.publish("session.x", None, json!({}));
     }
     let run = sessions.run().to_string();
-    let resync = |seq: u64| {
-        json!({"machine": "local", "seq": seq, "type": "resync", "session": null, "data": {}})
-    };
+    let resync = |seq: u64| json!({"machine": "local", "seq": seq, "type": "resync", "session": null, "data": {}});
 
     // Another run: hello, resync, then only new messages.
     let mut sub = sessions.subscribe(1, Some("01JF9Q0000000000000000000"));

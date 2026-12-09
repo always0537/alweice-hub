@@ -3,11 +3,10 @@
 use std::collections::HashSet;
 
 use hub_agent::AgentError;
-use hub_agent::adapters;
 use hub_agent::registry;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
-use super::{SessionError, SessionView};
+use super::SessionError;
 
 /// A `sessions` row joined with its agent.
 #[derive(Debug, Clone)]
@@ -22,22 +21,6 @@ pub(super) struct Row {
     pub cwd: String,
     pub title: String,
     pub updated_at: i64,
-}
-
-impl Row {
-    pub fn view(&self) -> SessionView {
-        SessionView {
-            id: self.id.clone(),
-            agent_id: self.agent_id.clone(),
-            agent_name: self.agent_name.clone(),
-            kind_name: adapters::find(&self.kind)
-                .map_or_else(|| self.kind.clone(), |k| k.kind_name().to_string()),
-            agent_session_id: self.agent_session_id.clone(),
-            cwd: self.cwd.clone(),
-            title: self.title.clone(),
-            updated_at: self.updated_at,
-        }
-    }
 }
 
 const SELECT: &str = "SELECT s.id, s.agent_id, a.name, a.kind, a.dir, s.agent_session_id, s.cwd,

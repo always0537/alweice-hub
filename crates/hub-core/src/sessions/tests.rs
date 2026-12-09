@@ -104,7 +104,11 @@ impl Fixture {
         self.open_with(Some(self.env()), self.driver.clone())
     }
 
-    pub(super) fn open_with(&self, env: Option<AgentEnv>, driver: Arc<dyn SessionDriver>) -> Sessions {
+    pub(super) fn open_with(
+        &self,
+        env: Option<AgentEnv>,
+        driver: Arc<dyn SessionDriver>,
+    ) -> Sessions {
         Sessions::new(
             Db::new(self.conn()),
             Log::new(&self.data),
@@ -123,7 +127,14 @@ impl Fixture {
     }
 
     /// Puts a row in the list directly.
-    pub(super) fn add_row(&self, id: &str, agent: &Record, agent_session_id: &str, title: &str, at: i64) {
+    pub(super) fn add_row(
+        &self,
+        id: &str,
+        agent: &Record,
+        agent_session_id: &str,
+        title: &str,
+        at: i64,
+    ) {
         self.conn()
             .execute(
                 "INSERT INTO sessions (id, agent_id, agent_session_id, cwd, title, updated_at)
@@ -283,7 +294,7 @@ async fn list_is_newest_first() {
     fx.add_row("01A", &fx.ok, S1, "old", START - 100);
     fx.add_row("01B", &fx.ok, S2, "new", START + 100);
     fx.add_row("01C", &fx.off, S3, "mid", START);
-    let list = fx.open().list().await.unwrap();
+    let list = fx.open().list().await.unwrap().0;
     assert_eq!(ids(&list), ["01B", "01C", "01A"]);
     assert_eq!(
         list[0],
@@ -296,6 +307,14 @@ async fn list_is_newest_first() {
             cwd: fx.work_str(),
             title: "new".into(),
             updated_at: START + 100,
+            state: SessionState::Ended,
+            exit_reason: None,
+            resumable: Resumable {
+                ok: true,
+                reason: None
+            },
+            agent_status: Status::Ok,
+            agent_hint: None,
         }
     );
     assert_eq!(list[1].agent_name, "off");
@@ -307,7 +326,7 @@ async fn list_is_newest_first() {
     fx.add_row("01A", &fx.ok, S1, "a", START);
     fx.add_row("01C", &fx.ok, S3, "c", START);
     fx.add_row("01B", &fx.ok, S2, "b", START);
-    let list = fx.open().list().await.unwrap();
+    let list = fx.open().list().await.unwrap().0;
     assert_eq!(ids(&list), ["01C", "01B", "01A"]);
 }
 
@@ -316,9 +335,9 @@ async fn list_shows_the_agent_s_current_name() {
     let fx = Fixture::new();
     fx.add_row("01A", &fx.ok, S1, "t", START);
     let sessions = fx.open();
-    assert_eq!(sessions.list().await.unwrap()[0].agent_name, "work");
+    assert_eq!(sessions.list().await.unwrap().0[0].agent_name, "work");
     registry::rename(&mut fx.conn(), &fx.ok.id, "renamed").unwrap();
-    assert_eq!(sessions.list().await.unwrap()[0].agent_name, "renamed");
+    assert_eq!(sessions.list().await.unwrap().0[0].agent_name, "renamed");
 }
 
 #[tokio::test]
@@ -327,10 +346,10 @@ async fn list_survives_reopening() {
     fx.add_row("01A", &fx.ok, S1, "one", START);
     fx.add_row("01B", &fx.off, S2, "two", START + 1);
     let sessions = fx.open();
-    let before = sessions.list().await.unwrap();
+    let before = sessions.list().await.unwrap().0;
     assert_eq!(before.len(), 2);
     drop(sessions);
-    let after = fx.open().list().await.unwrap();
+    let after = fx.open().list().await.unwrap().0;
     assert_eq!(before, after);
 }
 
@@ -341,7 +360,7 @@ async fn delete_removes_only_the_row() {
     fx.add_row("01B", &fx.ok, S2, "two", START + 1);
     let sessions = fx.open();
     sessions.delete("01A").await.unwrap();
-    assert_eq!(ids(&sessions.list().await.unwrap()), ["01B"]);
+    assert_eq!(ids(&sessions.list().await.unwrap().0), ["01B"]);
     assert!(fx.rows().iter().all(|r| r.0 != "01A"));
     assert_eq!(fx.rows().len(), 1);
     // The agent is untouched.
@@ -545,6 +564,14 @@ async fn import_adds_a_row() {
             cwd: fx.work_str(),
             title: "T".into(),
             updated_at: 123,
+            state: SessionState::Ended,
+            exit_reason: None,
+            resumable: Resumable {
+                ok: true,
+                reason: None
+            },
+            agent_status: Status::Ok,
+            agent_hint: None,
         }
     );
     assert_eq!(
@@ -557,7 +584,7 @@ async fn import_adds_a_row() {
             123
         )]
     );
-    assert_eq!(sessions.list().await.unwrap(), vec![view]);
+    assert_eq!(sessions.list().await.unwrap().0, vec![view]);
 }
 
 #[tokio::test]
@@ -721,16 +748,9 @@ async fn items_returns_the_history() {
         S1: {"items": history_items(), "title": "T", "updatedAt": START},
     }}));
     let sessions = fx.open();
-    let before = sessions.list().await.unwrap().remove(0);
+    let before = sessions.list().await.unwrap().0.remove(0);
     let view = sessions.items("01A").await.unwrap();
-    assert_eq!(
-        view,
-        ItemsView {
-            items: parsed_items(),
-            unavailable: false,
-            session: before,
-        }
-    );
+    assert_eq!(view, ended_items(parsed_items(), false, before));
     assert_eq!(fx.log_text(), "");
 }
 
@@ -744,12 +764,12 @@ async fn items_updates_title_and_time() {
         S2: {"items": [], "title": null, "updatedAt": null},
     }}));
     let sessions = fx.open();
-    assert_eq!(ids(&sessions.list().await.unwrap()), ["01B", "01A"]);
+    assert_eq!(ids(&sessions.list().await.unwrap().0), ["01B", "01A"]);
     let view = sessions.items("01A").await.unwrap();
     assert!(!view.unavailable);
     assert_eq!(view.session.title, "New");
     assert_eq!(view.session.updated_at, 999);
-    let list = sessions.list().await.unwrap();
+    let list = sessions.list().await.unwrap().0;
     assert_eq!(ids(&list), ["01A", "01B"]);
     assert_eq!(list[0], view.session);
 
@@ -795,18 +815,12 @@ async fn items_unavailable_when_history_is_missing() {
             .list()
             .await
             .unwrap()
+            .0
             .into_iter()
             .find(|s| s.id == id)
             .unwrap();
         let view = sessions.items(id).await.unwrap();
-        assert_eq!(
-            view,
-            ItemsView {
-                items: Vec::new(),
-                unavailable: true,
-                session: before,
-            }
-        );
+        assert_eq!(view, ended_items(Vec::new(), true, before));
     }
     assert_eq!(fx.log_text(), "");
 }
@@ -906,8 +920,25 @@ async fn without_home_only_driver_calls_fail() {
     );
     assert_eq!(sessions.items("01A").await.unwrap_err(), no_home);
     assert!(fx.driver.calls().is_empty());
-    assert_eq!(sessions.list().await.unwrap().len(), 2);
+    assert_eq!(sessions.list().await.unwrap().0.len(), 2);
     sessions.delete("01A").await.unwrap();
     sessions.remove_agent(&fx.off.id).await.unwrap();
-    assert!(sessions.list().await.unwrap().is_empty());
+    assert!(sessions.list().await.unwrap().0.is_empty());
+}
+
+/// The items view of an ended session.
+pub(super) fn ended_items(items: Vec<Item>, unavailable: bool, session: SessionView) -> ItemsView {
+    ItemsView {
+        items,
+        unavailable,
+        session,
+        pending: Vec::new(),
+        queued: Vec::new(),
+        turn_running: false,
+        seq: 0,
+        model: None,
+        mode: None,
+        models: None,
+        modes: None,
+    }
 }

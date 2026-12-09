@@ -203,12 +203,17 @@ fn list_sessions() {
         assert_eq!(
             keys(s),
             [
+                "agentHint",
                 "agentId",
                 "agentName",
                 "agentSessionId",
+                "agentStatus",
                 "cwd",
+                "exitReason",
                 "id",
                 "kindName",
+                "resumable",
+                "state",
                 "title",
                 "updatedAt"
             ]
@@ -262,10 +267,10 @@ fn items_of_a_session() {
     write_script(&c, &gone);
     let r = get(&c, &path);
     assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(
-        r.json(),
-        json!({"items": [], "unavailable": true, "session": updated})
-    );
+    let v2 = r.json();
+    assert_eq!(v2["items"], json!([]));
+    assert_eq!(v2["unavailable"], true);
+    assert_eq!(v2["session"], updated);
 
     write_script(&c, &script());
     let r = get(&c, &path);
@@ -499,7 +504,9 @@ fn without_a_home_folder_session_reads_fail() {
     let log = fs::read_to_string(c.data_dir().join("logs").join("core.log")).unwrap();
     assert!(log.contains("Cannot find the home folder."), "{log}");
 
-    assert_eq!(list(&c), [session]);
+    // Without a home the agent's status differs: compare the session by id.
+    let ids: Vec<Value> = list(&c).iter().map(|s| s["id"].clone()).collect();
+    assert_eq!(ids, [session["id"].clone()]);
     let r = send(&c, "DELETE", &format!("/api/sessions/{id}"), None);
     assert_eq!(r.status, 204, "{}", r.body);
     assert!(list(&c).is_empty());
