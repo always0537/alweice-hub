@@ -11,7 +11,8 @@ import type { Session } from '../src/api'
 import { resetSession } from '../src/session'
 import { resetSessions } from '../src/sessions'
 
-export type Reply = { status: number; body?: unknown } | 'network-error' | 'pending'
+type Answered = { status: number; body?: unknown }
+export type Reply = Answered | 'network-error' | 'pending' | { later: Promise<Answered> }
 export type Call = { method: string; path: string; headers: Record<string, string>; body?: string }
 
 export let calls: Call[] = []
@@ -45,8 +46,20 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   if (reply === 'network-error') return Promise.reject(new TypeError('Failed to fetch'))
   // Never settles, also not when the request is aborted.
   if (reply === 'pending') return new Promise(() => {})
+  if ('later' in reply) return reply.later.then(respond)
+  return Promise.resolve(respond(reply))
+}
+
+function respond(reply: Answered): Response {
   const body = reply.body === undefined ? null : JSON.stringify(reply.body)
-  return Promise.resolve(new Response(body, { status: reply.status }))
+  return new Response(body, { status: reply.status })
+}
+
+/** An answer the test gives when it chooses: `reply` to queue, `give` to answer. */
+export function later(): { reply: Reply; give: (r: Answered) => void } {
+  let give!: (r: Answered) => void
+  const promise = new Promise<Answered>((resolve) => (give = resolve))
+  return { reply: { later: promise }, give }
 }
 
 /**

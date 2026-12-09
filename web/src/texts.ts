@@ -67,6 +67,21 @@ export const texts = {
   copyFailed: "Couldn't copy",
   toolDone: 'Done',
   toolFailed: 'Failed',
+  // A running session: writing, stopping, what waits, and the agent's requests.
+  send: 'Send',
+  stop: 'Stop',
+  stopping: 'Stopping…',
+  couldntStop: (why: string) => `Couldn't stop: ${why}`,
+  queued: 'Queued',
+  notSent: 'Not sent',
+  cancelled: 'Cancelled',
+  submit: 'Submit',
+  modelLabel: 'Model',
+  modeLabel: 'Mode',
+  couldntSwitch: (why: string) => `Couldn't switch: ${why}`,
+  // Entries in the conversation when a turn ends early.
+  interrupted: 'Interrupted',
+  turnError: (message: string) => `Error: ${message}`,
   removeSessionConfirm: (title: string, agentName: string) =>
     `Remove "${title}" from Alweice Hub? The conversation stays in ${agentName}'s own history; you can add it back later.`,
 

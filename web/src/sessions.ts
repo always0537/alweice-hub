@@ -25,10 +25,19 @@ let listSeq = 0
 let eventsStarted = false
 // The `seq` of tabs' contents read before the first connection (`registerTabSeq`).
 const tabSeqs = new Map<string, number>()
+// The `seq` of the last event that changed each session on the list.
+const changedAt = new Map<string, number>()
+// The list events received while the list is read again: those newer than the new list are
+// applied to it once it arrives, so none is lost.
+let whileLoading: SessionEvent[] | null = null
 
 function applyList(list: SessionList) {
   listSeq = list.seq
+  changedAt.clear()
   sessionsState.sessions = sorted(list.sessions)
+  const missed = whileLoading ?? []
+  whileLoading = null
+  for (const e of missed) onListEvent(e)
   if (eventsStarted) return
   eventsStarted = true
   // The first connection starts early enough for every tab already read.
@@ -43,13 +52,16 @@ function applyList(list: SessionList) {
  */
 export async function startSessions(): Promise<void> {
   const mine = ++generation
+  if (eventsStarted) whileLoading = []
   // Each is shown as soon as it arrives: "Register an agent first." need not wait for the list.
   await Promise.all([
     listSessions().then(
       (list) => {
         if (mine === generation) applyList(list)
       },
-      () => {},
+      () => {
+        if (mine === generation) whileLoading = null
+      },
     ),
     listAgents().then(
       (agents) => {
@@ -82,7 +94,9 @@ export function resetSessions(): void {
   stopEvents()
   eventsStarted = false
   listSeq = 0
+  whileLoading = null
   tabSeqs.clear()
+  changedAt.clear()
   sessionsState.sessions = null
   sessionsState.hasAgents = null
   sessionsState.tabs = []
@@ -90,6 +104,10 @@ export function resetSessions(): void {
 
 function onListEvent(e: SessionEvent) {
   if (sessionsState.sessions === null || e.seq <= listSeq) return
+  whileLoading?.push(e)
+  if (['session.added', 'session.updated', 'session.state'].includes(e.type)) {
+    changedAt.set(e.session, e.seq)
+  }
   switch (e.type) {
     case 'session.added':
       addSession(e.data as Session)
@@ -163,6 +181,15 @@ export function replaceSession(s: Session): void {
   const list = sessionsState.sessions
   if (!list || !list.some((o) => o.id === s.id)) return
   sessionsState.sessions = sorted(list.map((o) => (o.id === s.id ? s : o)))
+}
+
+/**
+ * Puts a copy of a session that was current at event `seq` in place of the old one, unless an
+ * event after that changed it already: the newest copy wins.
+ */
+export function replaceSessionFrom(s: Session, seq: number): void {
+  if ((changedAt.get(s.id) ?? listSeq) > seq) return
+  replaceSession(s)
 }
 
 /** Adds a session that was just put on Hub's list (or replaces it, if already there). */

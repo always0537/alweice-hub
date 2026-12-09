@@ -5,6 +5,7 @@ import { resetSession, session } from '../src/session'
 import {
   closeTab,
   openTab,
+  reloadSessions,
   removeSessions,
   replaceSession,
   resetSessions,
@@ -18,6 +19,7 @@ import {
   calls,
   error,
   lastSocket,
+  later,
   open,
   router,
   sessionOf,
@@ -838,6 +840,32 @@ describe('live list', () => {
     expect(ids()).toEqual(['S7'])
     await send(ev(31, 'session.removed', 'S7'))
     expect(ids()).toEqual([])
+  })
+
+  it('events that come while the list is read again are kept', async () => {
+    await connected(sessionOf('S1', { state: 'running' }), sessionOf('S2'))
+    const reply = later()
+    answer('GET /api/sessions', reply.reply)
+    const reloading = reloadSessions()
+    // Sent by the core after it took the new list, but here before the list.
+    lastSocket().serverSend(
+      ev(12, 'session.updated', 'S1', sessionOf('S1', { state: 'ended', title: 'Done' })),
+    )
+    lastSocket().serverSend(ev(11, 'session.added', 'S3', sessionOf('S3')))
+    await settle()
+    reply.give({
+      status: 200,
+      body: {
+        sessions: [sessionOf('S1', { state: 'running' }), sessionOf('S2'), sessionOf('S3')],
+        seq: 11,
+        run: 'R',
+      },
+    })
+    await reloading
+    await settle()
+    const s1 = sessionsState.sessions!.find((s) => s.id === 'S1')!
+    expect(s1).toMatchObject({ state: 'ended', title: 'Done' })
+    expect(ids()).toHaveLength(3)
   })
 
   it('live sessions come first', async () => {
