@@ -12,7 +12,7 @@ use super::Agy;
 use super::acp::{AcpClient, AcpMessage, RpcError};
 use super::rfc3339;
 use super::sessions::{self, ShortLived};
-use crate::session::{DriverError, ExistingSession, StdioProcess};
+use crate::session::{AgentCtx, DriverError, ExistingSession, Item, StdioProcess};
 use crate::{AgentEnv, AgentKind};
 
 /// Strings for `CliScript`.
@@ -277,6 +277,20 @@ async fn no_cli_is_cli_not_found() {
         ShortLived::start(&fake.env()).await.err(),
         Some(DriverError::CliNotFound)
     );
+    let env = fake.env();
+    let ctx = AgentCtx {
+        env: &env,
+        dir: None,
+    };
+    let driver = Agy.sessions();
+    assert_eq!(
+        driver.list_existing(ctx, &fake.home).await,
+        Err(DriverError::CliNotFound)
+    );
+    assert_eq!(
+        driver.history(ctx, S1, &fake.home).await,
+        Err(DriverError::CliNotFound)
+    );
 }
 
 #[tokio::test]
@@ -392,18 +406,16 @@ fn work_dir(fake: &Fake) -> PathBuf {
 }
 
 /// A `session/list` rule answering with these sessions.
-fn list_rule(sessions: Value) -> (&'static str, Vec<String>) {
+fn list_rule(sessions: Value) -> (String, Vec<String>) {
     (
-        "\"session/list\"",
+        "\"session/list\"".to_string(),
         vec![reply(&json!({ "sessions": sessions }).to_string())],
     )
 }
 
 /// `list_existing` against a fake `agy` whose `session/list` gives `sessions`.
 async fn listed(fake: &Fake, cwd: &Path, sessions: Value) -> Vec<ExistingSession> {
-    let (on, out) = list_rule(sessions);
-    let out: Vec<&str> = out.iter().map(String::as_str).collect();
-    fake.agy(&[(on, &out)]);
+    fake.agy_with(vec![init_rule(INIT_RESULT), list_rule(sessions)]);
     sessions::list_existing(&fake.env(), cwd).await.unwrap()
 }
 
@@ -550,4 +562,347 @@ fn rfc3339_parsing() {
     for (text, expected) in cases {
         assert_eq!(rfc3339::parse(text), expected, "{text}");
     }
+}
+
+/// A `session/update` of session `S1`, as `session/load` replays it.
+fn update(update: Value) -> String {
+    json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": S1, "update": update}})
+        .to_string()
+}
+
+fn chunk(kind: &str, text: &str) -> Value {
+    json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}})
+}
+
+/// A replayed tool call, in the shape agy 1.5.22 replays it (paths and output replaced).
+fn tool_call(id: &str, status: Option<&str>) -> Value {
+    let mut call = json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": id,
+        "name": "read_file",
+        "args": {"Path": "/work/note.txt"},
+        "kind": "read",
+        "title": format!("File /work/{id}.txt"),
+        "locations": [{"path": "/work/note.txt"}],
+        "rawInput": {"Path": "/work/note.txt"},
+        "rawOutput": "Showing lines 1-1 of 1\n1: hello",
+        "content": [{"type": "content", "content": {"type": "text", "text": "1: hello"}}],
+    });
+    if let Some(status) = status {
+        call["status"] = json!(status);
+    }
+    call
+}
+
+fn tool_update(id: &str, status: &str) -> Value {
+    json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": status})
+}
+
+/// The `result` of agy 1.5.22's `session/load` response, shortened.
+const LOAD_RESULT: &str = r#"{"sessionId":"11111111-1111-4111-8111-111111111111","modes":{"currentModeId":"default","availableModes":[]},"configOptions":[]}"#;
+
+/// The `session/list` entry of `S1` in `cwd`.
+fn s1_entry(cwd: &Path) -> Value {
+    json!({"sessionId": S1, "cwd": slash_drive(cwd), "title": "Read the file", "updatedAt": "2026-12-08T03:04:05Z"})
+}
+
+/// A fake `agy` whose `session/list` gives `entries` and whose `session/load` prints
+/// `replay` and then `load_reply`.
+fn history_agy(fake: &Fake, entries: Value, replay: &[String], load_reply: &str) -> PathBuf {
+    let mut load: Vec<String> = replay.to_vec();
+    load.push(load_reply.to_string());
+    fake.agy_with(vec![
+        init_rule(INIT_RESULT),
+        list_rule(entries),
+        ("\"session/load\"".to_string(), load),
+    ])
+}
+
+fn user(text: &str) -> Item {
+    Item::User {
+        text: text.to_string(),
+    }
+}
+
+fn assistant(text: &str, id: &str) -> Item {
+    Item::Assistant {
+        text: text.to_string(),
+        message_id: Some(id.to_string()),
+    }
+}
+
+fn tool(id: &str, ok: Option<bool>) -> Item {
+    Item::Tool {
+        title: format!("File /work/{id}.txt"),
+        ok,
+        tool_call_id: Some(id.to_string()),
+    }
+}
+
+#[tokio::test]
+async fn history_folds_the_replay() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let replay = [
+        chunk("user_message_chunk", "Read the "),
+        chunk("user_message_chunk", "file."),
+        chunk("agent_thought_chunk", "Thinking it over."),
+        chunk("agent_message_chunk", "Sure, "),
+        chunk("agent_message_chunk", "reading."),
+        tool_call("t1", None),
+        tool_update("t1", "completed"),
+        tool_call("t2", None),
+        tool_update("t2", "failed"),
+        tool_call("t3", None),
+        tool_update("t3", "in_progress"),
+        tool_call("t4", Some("completed")),
+        tool_call("t5", Some("failed")),
+        json!({"sessionUpdate": "plan", "entries": []}),
+        json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
+        json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"}),
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "data": "AAAA", "mimeType": "image/png"}}),
+    ]
+    .map(update);
+    history_agy(
+        &fake,
+        json!([s1_entry(&work)]),
+        &replay,
+        &reply(LOAD_RESULT),
+    );
+
+    let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
+
+    assert_eq!(
+        transcript.items,
+        vec![
+            user("Read the file."),
+            assistant("Sure, reading.", "m1"),
+            tool("t1", Some(true)),
+            tool("t2", Some(false)),
+            tool("t3", None),
+            tool("t4", Some(true)),
+            tool("t5", Some(false)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn history_message_ids() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let mut with_id = chunk("agent_message_chunk", "Given.");
+    with_id["messageId"] = json!("given-7");
+    let replay = [
+        chunk("agent_message_chunk", "First."),
+        tool_call("t1", Some("completed")),
+        chunk("agent_message_chunk", "Second."),
+        with_id,
+    ]
+    .map(update);
+    history_agy(&fake, json!([]), &replay, &reply(LOAD_RESULT));
+
+    let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
+
+    assert_eq!(
+        transcript.items,
+        vec![
+            assistant("First.", "m1"),
+            tool("t1", Some(true)),
+            assistant("Second.", "m2"),
+            assistant("Given.", "given-7"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn history_takes_title_from_the_list() {
+    let replay = [chunk("user_message_chunk", "Hi.")].map(update);
+    let items = vec![user("Hi.")];
+
+    // Listed before the load.
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let other = json!({"sessionId": S2, "cwd": slash_drive(&work), "title": "Other", "updatedAt": "2026-01-01T00:00:00Z"});
+    let cli = history_agy(
+        &fake,
+        json!([other, s1_entry(&work)]),
+        &replay,
+        &reply(LOAD_RESULT),
+    );
+    let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
+    assert_eq!(transcript.items, items);
+    assert_eq!(transcript.title.as_deref(), Some("Read the file"));
+    assert_eq!(transcript.updated_at, Some(1_796_699_045));
+    let sent = methods_of(&cli);
+    let list_at = sent.iter().position(|m| m == "session/list").unwrap();
+    let load_at = sent.iter().position(|m| m == "session/load").unwrap();
+    assert!(list_at < load_at);
+
+    // Listed without a title or time.
+    let fake = Fake::new();
+    history_agy(
+        &fake,
+        json!([{"sessionId": S1, "cwd": slash_drive(&work)}]),
+        &replay,
+        &reply(LOAD_RESULT),
+    );
+    let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
+    assert_eq!(transcript.title.as_deref(), Some(""));
+    assert_eq!(transcript.updated_at, None);
+
+    // Not listed.
+    let fake = Fake::new();
+    history_agy(&fake, json!([other]), &replay, &reply(LOAD_RESULT));
+    let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
+    assert_eq!((transcript.title, transcript.updated_at), (None, None));
+    assert_eq!(transcript.items, items);
+
+    // The list fails.
+    let fake = Fake::new();
+    let mut load = replay.to_vec();
+    load.push(reply(LOAD_RESULT));
+    fake.agy_with(vec![
+        init_rule(INIT_RESULT),
+        (
+            "\"session/list\"".to_string(),
+            lines(&[r#"{"jsonrpc":"2.0","id":{{id}},"error":{"code":-32603,"message":"no"}}"#]),
+        ),
+        ("\"session/load\"".to_string(), load),
+    ]);
+    let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
+    assert_eq!((transcript.title, transcript.updated_at), (None, None));
+    assert_eq!(transcript.items, items);
+}
+
+/// The methods of the requests the fake CLI at `cli` read, in order.
+fn methods_of(cli: &Path) -> Vec<String> {
+    methods(&recorded(cli))
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
+#[tokio::test]
+async fn history_requests_in_order() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let cli = history_agy(&fake, json!([s1_entry(&work)]), &[], &reply(LOAD_RESULT));
+
+    sessions::history(&fake.env(), S1, &work).await.unwrap();
+
+    let sent = recorded(&cli);
+    assert_eq!(
+        methods(&sent),
+        vec![
+            "initialize",
+            "session/list",
+            "session/load",
+            "session/close"
+        ]
+    );
+    assert_eq!(sent[1]["params"], json!({}));
+    assert_eq!(
+        sent[2]["params"],
+        json!({"sessionId": S1, "cwd": work.to_string_lossy(), "mcpServers": []})
+    );
+    assert_eq!(sent[3]["params"], json!({"sessionId": S1}));
+}
+
+#[tokio::test]
+async fn missing_session_is_history_missing() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    history_agy(
+        &fake,
+        json!([]),
+        &[],
+        r#"{"jsonrpc":"2.0","id":{{id}},"error":{"code":-32603,"message":"conversation not found"}}"#,
+    );
+    assert_eq!(
+        sessions::history(&fake.env(), S1, &work).await,
+        Err(DriverError::HistoryMissing)
+    );
+}
+
+#[tokio::test]
+async fn bad_id_starts_nothing() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let cli = fake.agy(&[]);
+    assert_eq!(
+        sessions::history(&fake.env(), "../x", &work).await,
+        Err(DriverError::HistoryMissing)
+    );
+    assert!(read_recording(&cli).is_err());
+}
+
+#[tokio::test]
+async fn history_refuses_agent_requests() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let request = r#"{"jsonrpc":"2.0","id":"x1","method":"fs/read_text_file","params":{"sessionId":"11111111-1111-4111-8111-111111111111","path":"/work/note.txt"}}"#;
+    let replay = [
+        request.to_string(),
+        update(chunk("agent_message_chunk", "Done.")),
+    ];
+    let cli = history_agy(&fake, json!([]), &replay, &reply(LOAD_RESULT));
+
+    let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
+
+    assert_eq!(transcript.items, vec![assistant("Done.", "m1")]);
+    let refusal = recorded(&cli)
+        .into_iter()
+        .find(|line| line["id"] == json!("x1"))
+        .expect("the request was answered");
+    assert_eq!(refusal["error"]["code"], json!(-32601));
+    assert!(refusal.get("result").is_none());
+}
+
+#[tokio::test]
+async fn dropping_history_leaves_no_process() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    // `session/load` is never answered.
+    let cli = fake.agy_with(vec![init_rule(INIT_RESULT), list_rule(json!([]))]);
+    let env = fake.env();
+    let mut history = Box::pin(sessions::history(&env, S1, &work));
+
+    // Driven until the load is sent (PowerShell may take a while to start), then for 500 ms.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let polled = tokio::time::timeout(Duration::from_millis(50), &mut history).await;
+        assert!(polled.is_err(), "history returned: {polled:?}");
+        if read_recording(&cli).is_ok_and(|r| r.stdin.iter().any(|l| l.contains("session/load"))) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "session/load was never sent");
+    }
+    let polled = tokio::time::timeout(Duration::from_millis(500), &mut history).await;
+    assert!(polled.is_err(), "history returned: {polled:?}");
+    let pid = read_recording(&cli).unwrap().pid;
+    drop(history);
+
+    let platform = hub_platform::native();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while platform.is_alive(pid) {
+        assert!(Instant::now() < deadline, "pid {pid} is still alive");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[tokio::test]
+async fn agy_has_its_own_session_driver() {
+    let fake = Fake::new();
+    let env = AgentEnv {
+        home: fake.home.clone(),
+        search_path: None,
+    };
+    let ctx = AgentCtx {
+        env: &env,
+        dir: None,
+    };
+    let driver = crate::adapters::find("agy").unwrap().sessions();
+    let listed = driver.list_existing(ctx, &fake.home).await;
+    assert_ne!(listed, Err(crate::session::not_supported()));
+    assert_eq!(listed, Err(DriverError::CliNotFound));
 }
