@@ -1,0 +1,116 @@
+// A live conversation on screen: the snapshot `GET /api/sessions/{id}/items` gave, with the
+// session's events applied on top, folded the way the core folds them (pieces of one message
+// joined, a tool card's result on its card, a closed request kept as an entry).
+
+import type { Item, ItemsView, Request, Session } from './api'
+import type { SessionEvent } from './events'
+import { texts } from './texts'
+
+/** What applying an event asks of the page. */
+export type Applied = 'done' | 'read-again'
+
+/**
+ * Applies one event of the view's session to it, in place (`seq` included). Answers
+ * `read-again` when the session runs again after it had ended (resumed elsewhere): its content
+ * is then to be read again.
+ */
+export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
+  view.seq = Math.max(view.seq, e.seq)
+  const d = e.data
+  const items = view.items
+  switch (e.type) {
+    case 'session.text': {
+      const last = items.at(-1)
+      if (last?.type === 'assistant' && last.messageId === d.messageId) last.text += d.delta
+      else items.push({ type: 'assistant', text: d.delta, messageId: d.messageId })
+      break
+    }
+    case 'session.tool_call':
+      items.push({ type: 'tool', title: d.title, ok: null, toolCallId: d.toolCallId })
+      break
+    case 'session.tool_result': {
+      const card = findLast(items, (i) => i.type === 'tool' && i.toolCallId === d.toolCallId)
+      if (card?.type === 'tool') card.ok = d.ok
+      break
+    }
+    case 'session.request': {
+      const request = d as Request
+      view.pending = [...view.pending.filter((r) => r.requestId !== request.requestId), request]
+      break
+    }
+    case 'session.request_closed': {
+      const request = view.pending.find((r) => r.requestId === d.requestId)
+      if (!request) break
+      view.pending = view.pending.filter((r) => r !== request)
+      items.push({
+        type: 'request',
+        kind: request.kind,
+        title: request.title,
+        label: d.outcome === 'answered' ? (d.label ?? null) : null,
+      })
+      break
+    }
+    case 'session.turn_started':
+      view.turnRunning = true
+      break
+    case 'session.turn_ended':
+      view.turnRunning = false
+      if (d.reason === 'interrupted') items.push({ type: 'notice', text: texts.interrupted })
+      else if (d.reason === 'error') {
+        items.push({ type: 'notice', text: texts.turnError(String(d.message ?? '')) })
+      }
+      break
+    case 'session.prompt_queued':
+      if (!view.queued.some((q) => q.queueId === d.queueId)) {
+        view.queued.push({ queueId: d.queueId, text: d.text })
+      }
+      break
+    case 'session.user_message':
+      view.queued = view.queued.filter((q) => q.queueId !== d.queueId)
+      items.push({ type: 'user', text: d.text })
+      break
+    case 'session.prompt_dropped': {
+      const queued = view.queued.find((q) => q.queueId === d.queueId)
+      if (!queued) break
+      view.queued = view.queued.filter((q) => q !== queued)
+      items.push({ type: 'user', text: queued.text, sent: false })
+      break
+    }
+    case 'session.model_changed':
+      view.model = d.model
+      break
+    case 'session.mode_changed':
+      view.mode = d.mode
+      break
+    case 'session.state':
+      view.models = d.models ?? null
+      view.modes = d.modes ?? null
+      view.model = d.model ?? null
+      view.mode = d.mode ?? null
+      break
+    case 'session.updated': {
+      const was = view.session.state
+      const now = d as Session
+      view.session = now
+      if (now.state === 'ended') {
+        // What was on screen stays, marks included ("Not sent", "Cancelled"): not read again.
+        view.turnRunning = false
+        view.pending = []
+        view.queued = []
+        view.models = null
+        view.modes = null
+        view.model = null
+        view.mode = null
+      } else if (was === 'ended') {
+        return 'read-again'
+      }
+      break
+    }
+  }
+  return 'done'
+}
+
+function findLast(items: Item[], test: (i: Item) => boolean): Item | undefined {
+  for (let i = items.length - 1; i >= 0; i--) if (test(items[i]!)) return items[i]
+  return undefined
+}

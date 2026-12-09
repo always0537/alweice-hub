@@ -180,11 +180,19 @@ function sessionIdsOf(agent: Agent): string[] {
   return (sessionsState.sessions ?? []).filter((s) => s.agentId === agent.id).map((s) => s.id)
 }
 
-/** The question before removing; it says how many sessions go too, when any do. */
+/**
+ * The question before removing; it says how many sessions go too, when any do, and how many of
+ * them run and will be ended.
+ */
 function removeText(agent: Agent): string {
-  const text = texts.removeConfirm(agent.name, agent.dirPath)
-  const count = sessionIdsOf(agent).length
-  return count > 0 ? `${text} ${texts.removeAgentSessions(count)}` : text
+  const parts = [texts.removeConfirm(agent.name, agent.dirPath)]
+  const ids = new Set(sessionIdsOf(agent))
+  if (ids.size > 0) parts.push(texts.removeAgentSessions(ids.size))
+  const running = (sessionsState.sessions ?? []).filter(
+    (s) => ids.has(s.id) && s.state !== 'ended',
+  ).length
+  if (running > 0) parts.push(texts.removeAgentRunning(running))
+  return parts.join(' ')
 }
 
 function askRemove(agent: Agent) {

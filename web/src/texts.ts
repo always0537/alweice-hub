@@ -13,6 +13,8 @@ export const texts = {
   mismatch:
     "This web app doesn't match the running core. Rebuild or reinstall so they are the same version.",
   agentsTitle: 'Agents',
+  // Shown at the top while the live connection to the core is opened again.
+  reconnecting: 'Reconnecting…',
 
   // The agent page.
   detectedClis: 'Detected CLIs',
@@ -48,6 +50,7 @@ export const texts = {
     `Remove "${name}"? This only removes it from Alweice Hub; files in ${folder} are not touched.`,
   removeAgentSessions: (count: number) =>
     `Its ${count} session(s) will also be removed from the list.`,
+  removeAgentRunning: (count: number) => `${count} of them are running and will be ended.`,
 
   // Sessions: the sidebar, the tabs and a conversation.
   sessions: 'Sessions',
@@ -65,8 +68,41 @@ export const texts = {
   copyFailed: "Couldn't copy",
   toolDone: 'Done',
   toolFailed: 'Failed',
+  // A running session: writing, stopping, what waits, and the agent's requests.
+  send: 'Send',
+  stop: 'Stop',
+  stopping: 'Stopping…',
+  couldntStop: (why: string) => `Couldn't stop: ${why}`,
+  queued: 'Queued',
+  notSent: 'Not sent',
+  cancelled: 'Cancelled',
+  submit: 'Submit',
+  modelLabel: 'Model',
+  modeLabel: 'Mode',
+  couldntSwitch: (why: string) => `Couldn't switch: ${why}`,
+  end: 'End',
+  resume: 'Resume',
+  resuming: 'Resuming…',
+  couldntResume: (why: string) => `Couldn't resume: ${why}`,
+  exited: (agentName: string, why: string) => `${agentName} exited: ${why}`,
+  // Entries in the conversation when a turn ends early.
+  interrupted: 'Interrupted',
+  turnError: (message: string) => `Error: ${message}`,
+  removeLiveSessionConfirm: (title: string, agentName: string) =>
+    `End and remove "${title}" from Alweice Hub? The agent will be stopped. The conversation stays in ${agentName}'s own history; you can add it back later.`,
   removeSessionConfirm: (title: string, agentName: string) =>
     `Remove "${title}" from Alweice Hub? The conversation stays in ${agentName}'s own history; you can add it back later.`,
+
+  // On a session in the sidebar while it waits for an answer.
+  waiting: 'Waiting',
+
+  // Starting a new session.
+  newSession: 'New session',
+  firstMessage: 'First message',
+  start: 'Start',
+  starting: 'Starting…',
+  couldntStart: (why: string) => `Couldn't start: ${why}`,
+  noAvailableAgents: 'No available agents.',
 
   // Adding an existing session.
   fieldAgent: 'Agent',

@@ -1,6 +1,7 @@
 // What every web test shares: a fake `fetch` that answers from a queue per `METHOD /path` and
-// records each call, and mounting the app on a memory router. `calls`, `wrapper` and `router`
-// are live bindings: importers always see the current ones.
+// records each call, a fake `WebSocket` the test drives, and mounting the app on a memory router.
+// `calls`, `sockets`, `wrapper` and `router` are live bindings: importers always see the
+// current ones.
 import { afterEach, beforeEach, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, type Router } from 'vue-router'
@@ -8,8 +9,10 @@ import App from '../src/App.vue'
 import { makeRouter } from '../src/router'
 import type { Session } from '../src/api'
 import { resetSession } from '../src/session'
+import { resetSessions } from '../src/sessions'
 
-export type Reply = { status: number; body?: unknown } | 'network-error' | 'pending'
+type Answered = { status: number; body?: unknown }
+export type Reply = Answered | 'network-error' | 'pending' | { later: Promise<Answered> }
 export type Call = { method: string; path: string; headers: Record<string, string>; body?: string }
 
 export let calls: Call[] = []
@@ -43,8 +46,76 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   if (reply === 'network-error') return Promise.reject(new TypeError('Failed to fetch'))
   // Never settles, also not when the request is aborted.
   if (reply === 'pending') return new Promise(() => {})
+  if ('later' in reply) return reply.later.then(respond)
+  return Promise.resolve(respond(reply))
+}
+
+function respond(reply: Answered): Response {
   const body = reply.body === undefined ? null : JSON.stringify(reply.body)
-  return Promise.resolve(new Response(body, { status: reply.status }))
+  return new Response(body, { status: reply.status })
+}
+
+/** An answer the test gives when it chooses: `reply` to queue, `give` to answer. */
+export function later(): { reply: Reply; give: (r: Answered) => void } {
+  let give!: (r: Answered) => void
+  const promise = new Promise<Answered>((resolve) => (give = resolve))
+  return { reply: { later: promise }, give }
+}
+
+/**
+ * A WebSocket the test plays the server of: `serverOpen`, `serverSend` and `serverClose` make
+ * the app see the connection open, a message arrive and the connection close.
+ */
+export class FakeWebSocket {
+  static readonly CONNECTING = 0
+  static readonly OPEN = 1
+  static readonly CLOSING = 2
+  static readonly CLOSED = 3
+
+  readyState = FakeWebSocket.CONNECTING
+  /** The code the app closed it with, once it did. */
+  closedWith: number | null = null
+  onopen: ((e: Event) => void) | null = null
+  onmessage: ((e: { data: string }) => void) | null = null
+  onclose: ((e: { code: number }) => void) | null = null
+  onerror: ((e: Event) => void) | null = null
+
+  constructor(readonly url: string) {
+    sockets.push(this)
+  }
+
+  /** The app closing it: no `close` event, as the app does not wait for one. */
+  close(code = 1000) {
+    this.closedWith = code
+    this.readyState = FakeWebSocket.CLOSED
+  }
+
+  send() {
+    throw new Error('the app sends nothing over /api/events')
+  }
+
+  serverOpen() {
+    this.readyState = FakeWebSocket.OPEN
+    this.onopen?.(new Event('open'))
+  }
+
+  serverSend(message: unknown) {
+    this.onmessage?.({ data: JSON.stringify(message) })
+  }
+
+  serverClose(code = 1006) {
+    this.readyState = FakeWebSocket.CLOSED
+    this.onclose?.({ code })
+  }
+}
+
+/** Every socket the app opened, oldest first. */
+export let sockets: FakeWebSocket[] = []
+/** The socket the app opened last. */
+export const lastSocket = () => {
+  const s = sockets.at(-1)
+  if (!s) throw new Error('no WebSocket was opened')
+  return s
 }
 
 export let wrapper: VueWrapper
@@ -95,6 +166,11 @@ export const sessionOf = (id: string, over: Partial<Session> = {}): Session => (
   cwd: '/w',
   title: `Title ${id}`,
   updatedAt: 1765000000,
+  state: 'ended',
+  exitReason: null,
+  resumable: { ok: true, reason: null },
+  agentStatus: 'ok',
+  agentHint: null,
   ...over,
 })
 
@@ -102,18 +178,22 @@ export const sessionOf = (id: string, over: Partial<Session> = {}): Session => (
 export function useFakeCore() {
   beforeEach(() => {
     calls = []
+    sockets = []
     replies = {}
     resetSession()
+    resetSessions()
     vi.stubGlobal('fetch', vi.fn(fakeFetch))
+    vi.stubGlobal('WebSocket', FakeWebSocket)
     // What the agent page and the sidebar ask for, unless a test says otherwise.
     answer('GET /api/agents', { status: 200, body: { agents: [] } })
     answer('GET /api/agent-kinds', { status: 200, body: KINDS })
     answer('GET /api/agents/scan', { status: 200, body: { clis: [], candidates: [] } })
-    answer('GET /api/sessions', { status: 200, body: { sessions: [] } })
+    answer('GET /api/sessions', { status: 200, body: { sessions: [], seq: 0, run: 'R' } })
   })
 
   afterEach(() => {
     wrapper?.unmount()
+    resetSessions()
     vi.unstubAllGlobals()
   })
 }

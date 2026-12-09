@@ -5,8 +5,10 @@ import { resetSession, session } from '../src/session'
 import {
   closeTab,
   openTab,
+  reloadSessions,
   removeSessions,
   replaceSession,
+  resetSessions,
   sessionsState,
   watchSignIn,
 } from '../src/sessions'
@@ -16,6 +18,8 @@ import {
   button,
   calls,
   error,
+  lastSocket,
+  later,
   open,
   router,
   sessionOf,
@@ -37,7 +41,10 @@ const ids = () => sessionsState.sessions?.map((s) => s.id)
 
 describe('sessions.ts', () => {
   it('sessions load after signing in and clear after signing out', async () => {
-    answer('GET /api/sessions', { status: 200, body: { sessions: [sessionOf('S1')] } })
+    answer('GET /api/sessions', {
+      status: 200,
+      body: { sessions: [sessionOf('S1')], seq: 0, run: 'R' },
+    })
     const scope = effectScope()
     scope.run(() => watchSignIn())
     try {
@@ -114,7 +121,7 @@ const agentOf = (id = 'A1', over: Record<string, unknown> = {}) => ({
 function signedInWith(...sessions: Session[]) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/agents', { status: 200, body: { agents: [agentOf()] } })
-  answer('GET /api/sessions', { status: 200, body: { sessions } })
+  answer('GET /api/sessions', { status: 200, body: { sessions, seq: 0, run: 'R' } })
   for (const s of sessions) answer(`GET /api/sessions/${s.id}/items`, 'pending')
 }
 
@@ -122,6 +129,7 @@ function signedInWith(...sessions: Session[]) {
 function reload() {
   wrapper.unmount()
   resetSession()
+  resetSessions()
   sessionsState.sessions = null
   sessionsState.hasAgents = null
   sessionsState.tabs = []
@@ -316,10 +324,11 @@ describe('a session', () => {
     expect(shown.find('[data-test=items-unavailable]').text()).toBe(
       "This session's history is no longer available.",
     )
-    // Nothing below the conversation: no field, and the only buttons are Copy and Remove up top.
+    // Not running: no field; below the conversation only Resume, which cannot be pressed.
     expect(shown.find('input').exists()).toBe(false)
     expect(shown.find('textarea').exists()).toBe(false)
-    expect(shown.findAll('button').map((b) => b.text())).toEqual(['Remove', 'Copy'])
+    expect(shown.findAll('button').map((b) => b.text())).toEqual(['Remove', 'Copy', 'Resume'])
+    expect(shown.find('[data-test=resume]').attributes('disabled')).toBeDefined()
   })
 
   it('opening a session refreshes its title and place', async () => {
@@ -701,7 +710,7 @@ describe('agent page', () => {
       status: 200,
       body: { agents: [agentOf('A2', { name: 'job', dirPath: '/h/.job' })] },
     })
-    answer('GET /api/sessions', { status: 200, body: { sessions: [two[2]] } })
+    answer('GET /api/sessions', { status: 200, body: { sessions: [two[2]], seq: 0, run: 'R' } })
     await wrapper.find('[data-test=confirm-remove]').trigger('click')
     await settle()
     expect(calls.some((c) => c.method === 'DELETE' && c.path === '/api/agents/A1')).toBe(true)
@@ -730,7 +739,7 @@ describe('agent page', () => {
     await router.push('/agents')
     await settle()
     answer('GET /api/agents', { status: 200, body: { agents: [] } })
-    answer('GET /api/sessions', { status: 200, body: { sessions: [] } })
+    answer('GET /api/sessions', { status: 200, body: { sessions: [], seq: 0, run: 'R' } })
     await button('Remove').trigger('click')
     await settle()
     await wrapper.find('[data-test=confirm-remove]').trigger('click')
@@ -752,5 +761,135 @@ describe('agent page', () => {
     await settle()
     expect(sidebar().text()).not.toContain('Register an agent first.')
     expect(sidebar().find('[data-test=no-sessions]').text()).toContain('No sessions yet.')
+  })
+})
+
+describe('live list', () => {
+  const ev = (seq: number, type: string, session: string, data: unknown = {}) => ({
+    machine: 'local',
+    seq,
+    type,
+    session,
+    data,
+  })
+
+  async function connected(...sessions: Session[]) {
+    signedInWith(...sessions)
+    answer('GET /api/sessions', { status: 200, body: { sessions, seq: 10, run: 'R' } })
+    await open('/agents')
+    lastSocket().serverOpen()
+    lastSocket().serverSend({
+      machine: 'local',
+      seq: 0,
+      type: 'hello',
+      session: null,
+      data: { run: 'R' },
+    })
+    await settle()
+  }
+
+  it('list follows session events', async () => {
+    await connected(
+      sessionOf('S1', { updatedAt: 300 }),
+      sessionOf('S2', { updatedAt: 200 }),
+      sessionOf('S3', { updatedAt: 100 }),
+    )
+    await sidebar().findAll('[data-test=session]')[2]!.trigger('click')
+    await settle()
+    expect(tabTitles()).toEqual(['Title S3'])
+    const send = async (m: unknown) => {
+      lastSocket().serverSend(m)
+      await settle()
+    }
+
+    // Already in the list's snapshot: dropped.
+    await send(ev(10, 'session.added', 'S9', sessionOf('S9', { updatedAt: 900 })))
+    expect(ids()).toEqual(['S1', 'S2', 'S3'])
+
+    await send(ev(11, 'session.added', 'S4', sessionOf('S4', { state: 'running', updatedAt: 50 })))
+    expect(ids()).toEqual(['S4', 'S1', 'S2', 'S3'])
+
+    await send(ev(12, 'session.updated', 'S2', sessionOf('S2', { title: 'Better', updatedAt: 400 })))
+    expect(ids()).toEqual(['S4', 'S2', 'S1', 'S3'])
+    expect(sidebar().findAll('[data-test=session-title]')[1]!.text()).toBe('Better')
+
+    await send(ev(13, 'session.state', 'S4', { state: 'waiting', models: [], modes: [] }))
+    expect(sessionsState.sessions!.find((s) => s.id === 'S4')!.state).toBe('waiting')
+
+    // Removed in another window: off the list here too, and its tab closes.
+    await send(ev(14, 'session.removed', 'S3'))
+    expect(ids()).toEqual(['S4', 'S2', 'S1'])
+    expect(tabTitles()).toEqual([])
+    expect(router.currentRoute.value.path).toBe('/agents')
+
+    // Events of other kinds leave the list alone.
+    await send(ev(15, 'session.text', 'S1', { messageId: 'm', delta: 'x' }))
+    expect(ids()).toEqual(['S4', 'S2', 'S1'])
+
+    // Missed too much: the list is read again.
+    const lists = () => calls.filter((c) => c.method === 'GET' && c.path === '/api/sessions')
+    expect(lists()).toHaveLength(1)
+    answer('GET /api/sessions', {
+      status: 200,
+      body: { sessions: [sessionOf('S7')], seq: 30, run: 'R' },
+    })
+    await send({ machine: 'local', seq: 30, type: 'resync', session: null, data: {} })
+    expect(lists()).toHaveLength(2)
+    expect(ids()).toEqual(['S7'])
+    // The new snapshot counts from now on.
+    await send(ev(30, 'session.removed', 'S7'))
+    expect(ids()).toEqual(['S7'])
+    await send(ev(31, 'session.removed', 'S7'))
+    expect(ids()).toEqual([])
+  })
+
+  it('events that come while the list is read again are kept', async () => {
+    await connected(sessionOf('S1', { state: 'running' }), sessionOf('S2'))
+    const reply = later()
+    answer('GET /api/sessions', reply.reply)
+    const reloading = reloadSessions()
+    // Sent by the core after it took the new list, but here before the list.
+    lastSocket().serverSend(
+      ev(12, 'session.updated', 'S1', sessionOf('S1', { state: 'ended', title: 'Done' })),
+    )
+    lastSocket().serverSend(ev(11, 'session.added', 'S3', sessionOf('S3')))
+    await settle()
+    reply.give({
+      status: 200,
+      body: {
+        sessions: [sessionOf('S1', { state: 'running' }), sessionOf('S2'), sessionOf('S3')],
+        seq: 11,
+        run: 'R',
+      },
+    })
+    await reloading
+    await settle()
+    const s1 = sessionsState.sessions!.find((s) => s.id === 'S1')!
+    expect(s1).toMatchObject({ state: 'ended', title: 'Done' })
+    expect(ids()).toHaveLength(3)
+  })
+
+  it('live sessions come first', async () => {
+    await connected(
+      sessionOf('S1', { updatedAt: 300 }),
+      sessionOf('S2', { state: 'running', updatedAt: 100 }),
+      sessionOf('S3', { state: 'waiting', updatedAt: 200 }),
+      sessionOf('S4', { updatedAt: 400 }),
+    )
+    expect(ids()).toEqual(['S3', 'S2', 'S4', 'S1'])
+
+    // Ended: down to the ended ones, by its time.
+    lastSocket().serverSend(
+      ev(11, 'session.updated', 'S3', sessionOf('S3', { state: 'ended', updatedAt: 350 })),
+    )
+    await settle()
+    expect(ids()).toEqual(['S2', 'S4', 'S3', 'S1'])
+
+    // Resumed: back up.
+    lastSocket().serverSend(
+      ev(12, 'session.updated', 'S1', sessionOf('S1', { state: 'running', updatedAt: 360 })),
+    )
+    await settle()
+    expect(ids()).toEqual(['S1', 'S2', 'S4', 'S3'])
   })
 })
