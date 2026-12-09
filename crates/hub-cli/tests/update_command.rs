@@ -350,8 +350,9 @@ fn update_with_the_web_app_needs_its_archive() {
     assert_failed_untouched(&s, &out, &before);
     assert!(
         s.server.requests().contains(&format!("/v{NEW}/{ARCHIVE}")),
-        "{:?}",
-        s.server.requests()
+        "{:?}\nstderr: {}",
+        s.server.requests(),
+        text(&out.stderr)
     );
 }
 

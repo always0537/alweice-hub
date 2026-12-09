@@ -12,14 +12,16 @@
 //! assert_eq!(server.requests(), ["/v0.3.0/SHA256SUMS", "/latest.json"]);
 //! ```
 //!
-//! Paths nothing was `put` for answer 404 too. Each connection serves one request and closes.
+//! Paths nothing was `put` for answer 404 too. Each connection serves one request and closes
+//! once the client has closed its side.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 #[derive(Clone)]
 enum Answer {
@@ -42,6 +44,9 @@ pub struct FakeRelease {
 }
 
 const LATEST_PATH: &str = "/latest.json";
+
+/// How long a connection waits for the client to close after the answer is sent.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
 fn path_of(version: &str, name: &str) -> String {
     format!("/v{version}/{name}")
@@ -102,6 +107,22 @@ fn respond(mut stream: TcpStream, state: &Mutex<State>) {
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(&body);
     let _ = stream.flush();
+    close_gracefully(&stream, &mut reader);
+}
+
+/// Ends the connection only after the client has read the answer: sends FIN, then reads until
+/// the client closes (at most `CLOSE_WAIT`). Dropping the socket right after the last write
+/// made about one download in ten on Windows CI end with "Peer disconnected" before the body
+/// was complete.
+fn close_gracefully(stream: &TcpStream, reader: &mut impl Read) {
+    let _ = stream.shutdown(Shutdown::Write);
+    let _ = stream.set_read_timeout(Some(CLOSE_WAIT));
+    let mut buf = [0u8; 4096];
+    while let Ok(n) = reader.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+    }
 }
 
 impl FakeRelease {
