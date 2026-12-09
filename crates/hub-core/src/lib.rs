@@ -6,6 +6,7 @@ mod body;
 pub mod clock;
 pub mod config;
 pub mod error;
+pub mod events;
 pub mod guard;
 pub mod hub;
 pub mod log;

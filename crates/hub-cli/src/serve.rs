@@ -21,6 +21,7 @@ fn hooks() -> TestHooks {
         session_script: std::env::var_os("HUB_TEST_SESSION_SCRIPT")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from),
+        events_capacity: None,
     }
 }
 

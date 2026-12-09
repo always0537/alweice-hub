@@ -13,7 +13,7 @@ test-hooks = ["hub-agent/fake"]
 
 [dependencies]
 argon2 = "0.6.0"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "ws"] }
 base64 = "0.22.1"
 hub-agent.workspace = true
 hub-platform.workspace = true
@@ -33,3 +33,5 @@ hub-agent = { workspace = true, features = ["fake"] }
 hub-platform = { workspace = true, features = ["fake"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+# The WebSocket client of the event tests; the version axum uses.
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }

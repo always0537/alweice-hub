@@ -30,6 +30,7 @@ use crate::agents;
 use crate::auth::{self, LoginLimiter};
 use crate::clock::Clock;
 use crate::error::ApiError;
+use crate::events;
 use crate::guard;
 use crate::hub;
 use crate::log::Log;
@@ -93,6 +94,10 @@ pub struct TestHooks {
     /// driver call.
     #[cfg(feature = "test-hooks")]
     pub session_script: Option<PathBuf>,
+    /// How far an event socket may fall behind before it is closed; `None` is the default of
+    /// `Sessions` (DESIGN-05 K127). Only for tests that run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub events_capacity: Option<usize>,
 }
 
 impl TestHooks {
@@ -109,6 +114,14 @@ impl TestHooks {
         if let Some(script) = &self.session_script {
             return Some(Arc::new(ScriptDriver::new(script.clone())));
         }
+        None
+    }
+
+    /// The broadcast capacity of the event bus, when a test set one.
+    fn events_capacity(&self) -> Option<usize> {
+        #[cfg(feature = "test-hooks")]
+        return self.events_capacity;
+        #[cfg(not(feature = "test-hooks"))]
         None
     }
 
@@ -214,6 +227,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .route(hub::STOP_PATH, post(hub::stop))
         .merge(agents::routes())
         .merge(sessions_api::routes())
+        .merge(events::routes())
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(from_fn_with_state(state.clone(), auth::gate))
@@ -283,13 +297,17 @@ pub async fn serve(
     let (stop_tx, stop_requested) = watch::channel(false);
     let log = Log::new(&config.data_dir);
     let db = Db::new(conn);
-    let sessions = Arc::new(Sessions::new(
+    let mut sessions = Sessions::new(
         db.clone(),
         log.clone(),
         config.clock.clone(),
         config.agent_env(),
         config.hooks.session_driver(),
-    ));
+    );
+    if let Some(capacity) = config.hooks.events_capacity() {
+        sessions = sessions.with_bus_capacity(capacity);
+    }
+    let sessions = Arc::new(sessions);
     let state = Arc::new(AppState {
         port: addr.port(),
         log,
