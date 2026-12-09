@@ -14,6 +14,7 @@ mod acp;
 mod live;
 mod rfc3339;
 mod sessions;
+mod tools;
 
 #[cfg(test)]
 mod tests;

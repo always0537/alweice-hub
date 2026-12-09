@@ -10,6 +10,7 @@ use tokio::process::Command;
 use super::Agy;
 use super::acp::{AcpClient, AcpMessage, METHOD_NOT_FOUND, RpcError};
 use super::rfc3339;
+use super::tools::Tools;
 use crate::AgentEnv;
 use crate::session::{
     AgentCtx, DriverError, ExistingSession, Folder, Item, LiveSession, SessionDriver, SessionEvent,
@@ -212,7 +213,6 @@ pub(super) async fn list_existing(
 /// A conversation as `session/load` replays it, folded into items. Of the updates, user and
 /// agent message text and tool calls with their results are kept; the rest (thoughts, plans,
 /// commands, modes, content other than text) is skipped.
-#[derive(Default)]
 pub(super) struct Replay {
     folder: Folder,
     /// The user message being joined from consecutive `user_message_chunk`s.
@@ -221,6 +221,14 @@ pub(super) struct Replay {
 }
 
 impl Replay {
+    pub(super) fn new(cwd: &Path) -> Replay {
+        Replay {
+            folder: Folder::new(),
+            user: None,
+            updates: Updates::new(cwd),
+        }
+    }
+
     pub(super) fn push(&mut self, update: &Value) {
         let kind = update
             .get("sessionUpdate")
@@ -259,8 +267,9 @@ impl Replay {
 /// The events of agy's `session/update`s that a replay and a live session share (DESIGN-04
 /// K19, K53): agent message text, and tool calls with their results. Every other kind of update
 /// makes none here; the caller handles what it needs of them.
-#[derive(Default)]
 pub(super) struct Updates {
+    /// The tool calls that have not ended.
+    tools: Tools,
     /// The id of agent message chunks that come without one, until another kind of update.
     message_id: Option<String>,
     /// How many such ids have been made (`m1`, `m2`, ...).
@@ -268,12 +277,22 @@ pub(super) struct Updates {
 }
 
 impl Updates {
+    /// The mapping of a session in the working folder `cwd`.
+    pub(super) fn new(cwd: &Path) -> Updates {
+        Updates {
+            tools: Tools::new(cwd),
+            message_id: None,
+            made: 0,
+        }
+    }
+
     /// The events `update` makes:
     /// - `agent_message_chunk` with text: `text`, with the chunk's `messageId`, or else `m<n>`,
     ///   the same for consecutive chunks and a new one after any other kind of update;
-    /// - `tool_call`: `tool_call` (its `title`, empty when it has none), then `tool_result`
-    ///   when it carries a final `status` itself;
-    /// - `tool_call_update` with a final `status` (`completed` or `failed`): `tool_result`.
+    /// - `tool_call`: `tool_call` (its `title`, empty when it has none, and its details), then
+    ///   `tool_result` when it carries a final `status` itself;
+    /// - `tool_call_update`: nothing until it carries a final `status` (`completed` or
+    ///   `failed`), then `tool_result` with what the updates brought (see [`Tools`]).
     pub(super) fn events(&mut self, update: &Value) -> Vec<SessionEvent> {
         let kind = update
             .get("sessionUpdate")
@@ -298,18 +317,12 @@ impl Updates {
             }
             "tool_call" => {
                 if let Some(tool_call_id) = tool_call_id_of(update) {
-                    let title = update
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    events.push(SessionEvent::plain_tool_call(tool_call_id, title));
-                    // A replayed call carries its final status itself.
-                    events.extend(result_of(tool_call_id, update));
+                    events.extend(self.tools.call(tool_call_id, update));
                 }
             }
             "tool_call_update" => {
                 if let Some(tool_call_id) = tool_call_id_of(update) {
-                    events.extend(result_of(tool_call_id, update));
+                    events.extend(self.tools.update(tool_call_id, update));
                 }
             }
             _ => {}
@@ -332,16 +345,6 @@ impl Updates {
         self.message_id = Some(id.clone());
         id
     }
-}
-
-/// The tool call's result, when `update` has a final `status`.
-fn result_of(tool_call_id: &str, update: &Value) -> Option<SessionEvent> {
-    let ok = match update.get("status").and_then(Value::as_str) {
-        Some("completed") => true,
-        Some("failed") => false,
-        _ => return None,
-    };
-    Some(SessionEvent::plain_tool_result(tool_call_id, ok))
 }
 
 /// The text of an update's `content`, when that is a text block.
@@ -387,7 +390,7 @@ async fn read_history(
         Err(DriverError::Protocol(_)) => None,
         Err(e) => return Err(e),
     };
-    let mut replay = Replay::default();
+    let mut replay = Replay::new(cwd);
     let params = json!({"sessionId": id, "cwd": cwd.to_string_lossy(), "mcpServers": []});
     let loaded = agy
         .request("session/load", params, |method, params| {

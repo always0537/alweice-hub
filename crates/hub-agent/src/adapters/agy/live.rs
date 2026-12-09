@@ -159,13 +159,13 @@ impl Lists {
 }
 
 impl AgyLive {
-    fn new(client: AcpClient) -> AgyLive {
+    fn new(client: AcpClient, cwd: &Path) -> AgyLive {
         AgyLive {
             client,
             session_id: String::new(),
             queue: VecDeque::new(),
             outbox: VecDeque::new(),
-            updates: Updates::default(),
+            updates: Updates::new(cwd),
             prompt_id: None,
             requests: Vec::new(),
             asked: 0,
@@ -395,7 +395,7 @@ pub(super) async fn start(
         return Err(DriverError::HistoryMissing);
     }
     // The working folder, unlike the short-lived processes: agy works in it.
-    let mut live = AgyLive::new(spawn_acp(env, &spec.cwd)?);
+    let mut live = AgyLive::new(spawn_acp(env, &spec.cwd)?, &spec.cwd);
     let result = live
         .call("initialize", initialize_params(), &mut |_| {})
         .await?
@@ -444,7 +444,7 @@ async fn load_session(
     id: &str,
     cwd: &Path,
 ) -> Result<(Value, Vec<crate::session::Item>), DriverError> {
-    let mut replay = Replay::default();
+    let mut replay = Replay::new(cwd);
     let params = json!({"sessionId": id, "cwd": cwd.to_string_lossy(), "mcpServers": []});
     let result = live
         .call("session/load", params, &mut |params| {

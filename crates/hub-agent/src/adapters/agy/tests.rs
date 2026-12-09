@@ -12,7 +12,9 @@ use super::Agy;
 use super::acp::{AcpClient, AcpMessage, MessageOrExit, RpcError};
 use super::rfc3339;
 use super::sessions::{self, ShortLived};
-use crate::session::{AgentCtx, DriverError, ExistingSession, Item, StdioProcess};
+use crate::session::{
+    AgentCtx, DriverError, ExistingSession, Item, SessionEvent, StdioProcess, ToolKind,
+};
 use crate::{AgentEnv, AgentKind};
 
 /// Strings for `CliScript`.
@@ -699,7 +701,7 @@ async fn history_folds_the_replay() {
     let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
 
     assert_eq!(
-        transcript.items,
+        plain_items(transcript.items),
         vec![
             user("Read the file."),
             assistant("Sure, reading.", "m1"),
@@ -730,7 +732,7 @@ async fn history_message_ids() {
     let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
 
     assert_eq!(
-        transcript.items,
+        plain_items(transcript.items),
         vec![
             assistant("First.", "m1"),
             tool("t1", Some(true)),
@@ -931,4 +933,85 @@ async fn agy_has_its_own_session_driver() {
     let listed = driver.list_existing(ctx, &fake.home).await;
     assert_ne!(listed, Err(crate::session::not_supported()));
     assert_eq!(listed, Err(DriverError::CliNotFound));
+}
+
+/// `items` with every tool item's details (kind, target, input, output, diff) left out, for
+/// the tests of what items the updates make; the details have tests of their own.
+pub(super) fn plain_items(items: Vec<Item>) -> Vec<Item> {
+    items
+        .into_iter()
+        .map(|item| match item {
+            Item::Tool {
+                title,
+                ok,
+                tool_call_id,
+                ..
+            } => Item::plain_tool(title, ok, tool_call_id),
+            other => other,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn replay_tool_details() {
+    // agy 1.5.27's replay of a finished `run_command` (`load_replay.jsonl`, line 2).
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy/live/load_replay.jsonl");
+    let quoted = serde_json::to_string(&work.to_string_lossy()).unwrap();
+    let text = std::fs::read_to_string(path)
+        .unwrap()
+        .replace("__CWD__", &quoted[1..quoted.len() - 1]);
+    let line: Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
+    let call = line["params"]["update"].clone();
+    assert_eq!(call["status"], "completed");
+    let command = "Get-ChildItem -Force | Select-Object Name, Mode, Length";
+    let input = serde_json::to_string_pretty(&call["rawInput"]).unwrap();
+    let output = "Command exited with code 0.\n\nNo output from the command.";
+
+    // One replayed call makes both events.
+    let events = sessions::Updates::new(&work).events(&call);
+    assert_eq!(
+        events,
+        [
+            SessionEvent::ToolCall {
+                tool_call_id: "call_18229806172836025430".into(),
+                title: command.into(),
+                kind: Some(ToolKind::Execute),
+                target: Some(command.into()),
+                input: Some(input.clone()),
+                diff: None,
+                truncated: false,
+            },
+            SessionEvent::ToolResult {
+                tool_call_id: "call_18229806172836025430".into(),
+                ok: true,
+                output: Some(output.into()),
+                diff: None,
+                title: Some(command.into()),
+                kind: Some(ToolKind::Execute),
+                target: Some(command.into()),
+                truncated: false,
+            },
+        ]
+    );
+
+    // Folded by the history: one whole tool item.
+    history_agy(&fake, json!([]), &[update(call)], &reply(LOAD_RESULT));
+    let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
+    assert_eq!(
+        transcript.items,
+        [Item::Tool {
+            title: command.into(),
+            ok: Some(true),
+            tool_call_id: Some("call_18229806172836025430".into()),
+            kind: Some(ToolKind::Execute),
+            target: Some(command.into()),
+            input: Some(input),
+            output: Some(output.into()),
+            diff: None,
+            truncated: false,
+        }]
+    );
 }
