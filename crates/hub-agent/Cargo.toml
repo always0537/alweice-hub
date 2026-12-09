@@ -22,3 +22,5 @@ ulid = "1.2.1"
 [dev-dependencies]
 tempfile.workspace = true
 hub-platform = { workspace = true, features = ["fake"] }
+# The paused clock of the script driver tests.
+tokio = { workspace = true, features = ["test-util"] }
