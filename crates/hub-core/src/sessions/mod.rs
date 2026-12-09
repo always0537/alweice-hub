@@ -1,12 +1,14 @@
 //! The session list: which agent's session, in which working folder, with its title and last
-//! change, kept in the `sessions` table. The conversation itself is never stored; it is read
-//! from the agent's own history (through its adapter's `SessionDriver`) each time a session is
-//! opened.
+//! change, kept in the `sessions` table. The conversation itself is never stored in the
+//! database. An ended session's is read from the agent's own history (through its adapter's
+//! `SessionDriver`) each time it is opened; a running session's is what its actor folded from
+//! the CLI's events, kept in memory for this run of the core only (`live.rs`, `actor.rs`).
+//! Everything that happens to sessions goes out as numbered messages on the bus (`bus.rs`).
 
 use std::cmp::Ordering;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -23,8 +25,10 @@ use crate::clock::Clock;
 use crate::log::Log;
 use crate::server::Db;
 
+mod actor;
 mod bus;
 mod db;
+mod live;
 mod view;
 
 use bus::Bus;
@@ -278,7 +282,9 @@ pub(crate) fn driver_reason(err: &DriverError) -> String {
     }
 }
 
-/// The session list and the reads behind it. Shared by the routes as `Arc<Sessions>`.
+/// The session list, the reads behind it and the live sessions. Shared by the routes as
+/// `Arc<Sessions>`; a clone shares everything (the actors hold one).
+#[derive(Clone)]
 pub struct Sessions {
     db: Db,
     log: Log,
@@ -289,6 +295,8 @@ pub struct Sessions {
     driver_override: Option<Arc<dyn SessionDriver>>,
     /// The numbered messages of every session, for this run of the core.
     bus: Arc<Bus>,
+    /// The sessions starting or running, and what this run knows of the others.
+    live: Arc<Mutex<live::Live>>,
 }
 
 impl Sessions {
@@ -306,6 +314,7 @@ impl Sessions {
             env,
             driver_override,
             bus: Arc::new(Bus::new()),
+            live: Arc::default(),
         }
     }
 
@@ -362,11 +371,6 @@ impl Sessions {
             .partition(|v| v.state != SessionState::Ended);
         live.extend(ended);
         Ok((live, seq))
-    }
-
-    /// Whether the session runs, and why it ended when its CLI ended by itself.
-    fn state_of(&self, _id: &str) -> (SessionState, Option<String>) {
-        (SessionState::Ended, None)
     }
 
     /// Takes a session off the list; the agent's own record of it is not touched.
@@ -514,10 +518,31 @@ impl Sessions {
         self.view(row).await
     }
 
-    /// Opens a session: its conversation, read now from the agent's own history. The agent's
-    /// status is not checked first; when the history cannot be read the session is
-    /// `unavailable`. The title and time the history holds replace the stored ones.
+    /// Opens a session. A running one: what its actor holds (once its start is over, K23); the
+    /// history is not read. An ended one: its conversation, read now from the agent's own
+    /// history; the agent's status is not checked first; when the history cannot be read the
+    /// session is `unavailable`. The title and time the history holds replace the stored ones.
     pub async fn items(&self, id: &str) -> Result<ItemsView, SessionError> {
+        if let Some(snapshot) = self.live_items(id).await {
+            let key = id.to_string();
+            let row = self
+                .with_db(move |conn| db::find(conn, &key))
+                .await?
+                .ok_or(SessionError::SessionNotFound)?;
+            return Ok(ItemsView {
+                items: snapshot.items,
+                unavailable: false,
+                session: self.view(row).await?,
+                pending: snapshot.pending,
+                queued: snapshot.queued,
+                turn_running: snapshot.turn_running,
+                seq: snapshot.seq,
+                model: snapshot.model,
+                mode: snapshot.mode,
+                models: Some(snapshot.models),
+                modes: Some(snapshot.modes),
+            });
+        }
         let env = self.env()?;
         let seq = self.seq();
         let key = id.to_string();

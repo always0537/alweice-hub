@@ -155,7 +155,7 @@ async fn views_of_ended_sessions() {
 }
 
 #[tokio::test]
-async fn list_puts_live_sessions_first() {
+async fn list_orders_ended_sessions_newest_first() {
     let fx = Fixture::new();
     fx.add_row("01A", &fx.ok, S1, "a", START);
     fx.add_row("01C", &fx.ok, S3, "c", START);

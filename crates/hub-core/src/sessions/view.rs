@@ -100,6 +100,14 @@ impl Sessions {
             .collect())
     }
 
+    /// The facts of one row, checked now.
+    pub(super) async fn facts_of(&self, row: &Row) -> Result<Facts, SessionError> {
+        let env = self.env.clone();
+        let rows = vec![row.clone()];
+        let mut facts = off_db(move || facts(&rows, env.as_ref())).await?;
+        Ok(facts.remove(0))
+    }
+
     pub(super) async fn view(&self, row: Row) -> Result<SessionView, SessionError> {
         let mut views = self.views(vec![row]).await?;
         Ok(views.remove(0))
