@@ -2,6 +2,7 @@
 import { computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AddExistingDialog from './components/AddExistingDialog.vue'
+import AgentSettings from './components/dialogs/AgentSettings.vue'
 import EmptyState from './components/EmptyState.vue'
 import NewSessionDialog from './components/NewSessionDialog.vue'
 import Sidebar from './components/sidebar/Sidebar.vue'
@@ -131,8 +132,12 @@ onMounted(async () => {
       </div>
     </main>
 
+    <AgentSettings v-if="ui.dialog === 'agentSettings'" @close="closeDialog()" />
     <!-- Temporary: the old dialogs keep their own colors too, until PRD07-S5 replaces them. -->
-    <div v-if="ui.dialog !== 'none'" class="contents text-slate-900 [color-scheme:light]">
+    <div
+      v-else-if="ui.dialog !== 'none'"
+      class="contents text-slate-900 [color-scheme:light]"
+    >
       <NewSessionDialog
         v-if="ui.dialog === 'newConversation'"
         :preset-cwd="ui.preset?.cwd"
