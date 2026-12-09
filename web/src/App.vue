@@ -3,6 +3,7 @@ import { computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SessionSidebar from './components/SessionSidebar.vue'
 import SessionTabs from './components/SessionTabs.vue'
+import { eventsState } from './events'
 import { session } from './session'
 import { watchSignIn } from './sessions'
 import { loadState } from './state'
@@ -32,15 +33,25 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div v-if="workspace" class="flex h-screen text-slate-900">
-    <SessionSidebar />
-    <div class="flex min-w-0 flex-1 flex-col">
-      <SessionTabs />
-      <main class="flex-1 overflow-y-auto px-6 py-8" data-test="content">
-        <div class="mx-auto max-w-3xl">
-          <RouterView />
-        </div>
-      </main>
+  <div v-if="workspace" class="flex h-screen flex-col text-slate-900">
+    <p
+      v-if="eventsState.reconnecting"
+      role="status"
+      class="shrink-0 bg-amber-100 px-4 py-1.5 text-center text-sm text-amber-900"
+      data-test="reconnecting"
+    >
+      {{ texts.reconnecting }}
+    </p>
+    <div class="flex min-h-0 flex-1">
+      <SessionSidebar />
+      <div class="flex min-w-0 flex-1 flex-col">
+        <SessionTabs />
+        <main class="flex-1 overflow-y-auto px-6 py-8" data-test="content">
+          <div class="mx-auto max-w-3xl">
+            <RouterView />
+          </div>
+        </main>
+      </div>
     </div>
   </div>
   <main v-else class="mx-auto max-w-xl px-6 py-10 text-slate-900">

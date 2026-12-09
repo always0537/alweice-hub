@@ -7,6 +7,7 @@ import {
   openTab,
   removeSessions,
   replaceSession,
+  resetSessions,
   sessionsState,
   watchSignIn,
 } from '../src/sessions'
@@ -16,6 +17,7 @@ import {
   button,
   calls,
   error,
+  lastSocket,
   open,
   router,
   sessionOf,
@@ -37,7 +39,10 @@ const ids = () => sessionsState.sessions?.map((s) => s.id)
 
 describe('sessions.ts', () => {
   it('sessions load after signing in and clear after signing out', async () => {
-    answer('GET /api/sessions', { status: 200, body: { sessions: [sessionOf('S1')], seq: 0, run: 'R' } })
+    answer('GET /api/sessions', {
+      status: 200,
+      body: { sessions: [sessionOf('S1')], seq: 0, run: 'R' },
+    })
     const scope = effectScope()
     scope.run(() => watchSignIn())
     try {
@@ -122,6 +127,7 @@ function signedInWith(...sessions: Session[]) {
 function reload() {
   wrapper.unmount()
   resetSession()
+  resetSessions()
   sessionsState.sessions = null
   sessionsState.hasAgents = null
   sessionsState.tabs = []
@@ -752,5 +758,109 @@ describe('agent page', () => {
     await settle()
     expect(sidebar().text()).not.toContain('Register an agent first.')
     expect(sidebar().find('[data-test=no-sessions]').text()).toContain('No sessions yet.')
+  })
+})
+
+describe('live list', () => {
+  const ev = (seq: number, type: string, session: string, data: unknown = {}) => ({
+    machine: 'local',
+    seq,
+    type,
+    session,
+    data,
+  })
+
+  async function connected(...sessions: Session[]) {
+    signedInWith(...sessions)
+    answer('GET /api/sessions', { status: 200, body: { sessions, seq: 10, run: 'R' } })
+    await open('/agents')
+    lastSocket().serverOpen()
+    lastSocket().serverSend({
+      machine: 'local',
+      seq: 0,
+      type: 'hello',
+      session: null,
+      data: { run: 'R' },
+    })
+    await settle()
+  }
+
+  it('list follows session events', async () => {
+    await connected(
+      sessionOf('S1', { updatedAt: 300 }),
+      sessionOf('S2', { updatedAt: 200 }),
+      sessionOf('S3', { updatedAt: 100 }),
+    )
+    await sidebar().findAll('[data-test=session]')[2]!.trigger('click')
+    await settle()
+    expect(tabTitles()).toEqual(['Title S3'])
+    const send = async (m: unknown) => {
+      lastSocket().serverSend(m)
+      await settle()
+    }
+
+    // Already in the list's snapshot: dropped.
+    await send(ev(10, 'session.added', 'S9', sessionOf('S9', { updatedAt: 900 })))
+    expect(ids()).toEqual(['S1', 'S2', 'S3'])
+
+    await send(ev(11, 'session.added', 'S4', sessionOf('S4', { state: 'running', updatedAt: 50 })))
+    expect(ids()).toEqual(['S4', 'S1', 'S2', 'S3'])
+
+    await send(ev(12, 'session.updated', 'S2', sessionOf('S2', { title: 'Better', updatedAt: 400 })))
+    expect(ids()).toEqual(['S4', 'S2', 'S1', 'S3'])
+    expect(sidebar().findAll('[data-test=session-title]')[1]!.text()).toBe('Better')
+
+    await send(ev(13, 'session.state', 'S4', { state: 'waiting', models: [], modes: [] }))
+    expect(sessionsState.sessions!.find((s) => s.id === 'S4')!.state).toBe('waiting')
+
+    // Removed in another window: off the list here too, and its tab closes.
+    await send(ev(14, 'session.removed', 'S3'))
+    expect(ids()).toEqual(['S4', 'S2', 'S1'])
+    expect(tabTitles()).toEqual([])
+    expect(router.currentRoute.value.path).toBe('/agents')
+
+    // Events of other kinds leave the list alone.
+    await send(ev(15, 'session.text', 'S1', { messageId: 'm', delta: 'x' }))
+    expect(ids()).toEqual(['S4', 'S2', 'S1'])
+
+    // Missed too much: the list is read again.
+    const lists = () => calls.filter((c) => c.method === 'GET' && c.path === '/api/sessions')
+    expect(lists()).toHaveLength(1)
+    answer('GET /api/sessions', {
+      status: 200,
+      body: { sessions: [sessionOf('S7')], seq: 30, run: 'R' },
+    })
+    await send({ machine: 'local', seq: 30, type: 'resync', session: null, data: {} })
+    expect(lists()).toHaveLength(2)
+    expect(ids()).toEqual(['S7'])
+    // The new snapshot counts from now on.
+    await send(ev(30, 'session.removed', 'S7'))
+    expect(ids()).toEqual(['S7'])
+    await send(ev(31, 'session.removed', 'S7'))
+    expect(ids()).toEqual([])
+  })
+
+  it('live sessions come first', async () => {
+    await connected(
+      sessionOf('S1', { updatedAt: 300 }),
+      sessionOf('S2', { state: 'running', updatedAt: 100 }),
+      sessionOf('S3', { state: 'waiting', updatedAt: 200 }),
+      sessionOf('S4', { updatedAt: 400 }),
+    )
+    expect(ids()).toEqual(['S3', 'S2', 'S4', 'S1'])
+
+    // Ended: down to the ended ones, by its time.
+    lastSocket().serverSend(
+      ev(11, 'session.updated', 'S3', sessionOf('S3', { state: 'ended', updatedAt: 350 })),
+    )
+    await settle()
+    expect(ids()).toEqual(['S2', 'S4', 'S3', 'S1'])
+
+    // Resumed: back up.
+    lastSocket().serverSend(
+      ev(12, 'session.updated', 'S1', sessionOf('S1', { state: 'running', updatedAt: 360 })),
+    )
+    await settle()
+    expect(ids()).toEqual(['S1', 'S2', 'S4', 'S3'])
   })
 })

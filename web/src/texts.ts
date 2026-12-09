@@ -13,6 +13,8 @@ export const texts = {
   mismatch:
     "This web app doesn't match the running core. Rebuild or reinstall so they are the same version.",
   agentsTitle: 'Agents',
+  // Shown at the top while the live connection to the core is opened again.
+  reconnecting: 'Reconnecting…',
 
   // The agent page.
   detectedClis: 'Detected CLIs',

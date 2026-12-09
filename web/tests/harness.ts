@@ -9,6 +9,7 @@ import App from '../src/App.vue'
 import { makeRouter } from '../src/router'
 import type { Session } from '../src/api'
 import { resetSession } from '../src/session'
+import { resetSessions } from '../src/sessions'
 
 export type Reply = { status: number; body?: unknown } | 'network-error' | 'pending'
 export type Call = { method: string; path: string; headers: Record<string, string>; body?: string }
@@ -167,6 +168,7 @@ export function useFakeCore() {
     sockets = []
     replies = {}
     resetSession()
+    resetSessions()
     vi.stubGlobal('fetch', vi.fn(fakeFetch))
     vi.stubGlobal('WebSocket', FakeWebSocket)
     // What the agent page and the sidebar ask for, unless a test says otherwise.
@@ -178,6 +180,7 @@ export function useFakeCore() {
 
   afterEach(() => {
     wrapper?.unmount()
+    resetSessions()
     vi.unstubAllGlobals()
   })
 }
