@@ -1623,3 +1623,91 @@ async fn live_title_after_each_turn() {
         })
     );
 }
+
+#[tokio::test]
+async fn live_close_then_kill_takes_the_whole_group() {
+    let fake = Fake::new();
+    let cli = fake.claude_with(CliScript {
+        replies: vec![init_rule(&[])],
+        grandchild: true,
+        stay_after_eof: true,
+        ..CliScript::default()
+    });
+    let mut live = started(&fake).await;
+    let recording = read_recording(&cli).unwrap();
+    let pids = [
+        recording.pid,
+        recording.grandchild_pid.expect("a grandchild"),
+    ];
+    let platform = hub_platform::native();
+
+    // Closing asks; this CLI does not go.
+    live.close().await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    for pid in pids {
+        assert!(platform.is_alive(pid), "{pid} ended after close");
+    }
+
+    // Killing takes it and its grandchild within 2 seconds.
+    let killed = Instant::now();
+    live.kill();
+    while pids.iter().any(|&pid| platform.is_alive(pid)) {
+        assert!(
+            killed.elapsed() < Duration::from_secs(2),
+            "still alive: {:?}",
+            pids.iter()
+                .filter(|&&p| platform.is_alive(p))
+                .collect::<Vec<_>>()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Exited { .. })
+    ));
+    assert_eq!(live.next_event().await, None);
+}
+
+#[tokio::test]
+async fn live_next_event_survives_being_cancelled() {
+    let fake = Fake::new();
+    let pieces: Vec<String> = (0..200).map(|i| format!("d{i},")).collect();
+    let mut lines: Vec<String> = pieces
+        .iter()
+        .map(|text| {
+            json!({"type": "stream_event", "parent_tool_use_id": null, "event": {
+                "type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}})
+            .to_string()
+        })
+        .collect();
+    lines.push(json!({"type": "result", "subtype": "success", "is_error": false}).to_string());
+    claude_on(&fake, vec![("go.".to_string(), lines)]);
+    let mut live = started(&fake).await;
+    live.prompt("go.").await.unwrap();
+
+    let mut events = Vec::new();
+    for _ in 0..20 {
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_millis(1)) => {}
+            event = live.next_event() => events.push(event.unwrap()),
+        }
+    }
+    loop {
+        let event = live.next_event().await.unwrap();
+        let end = matches!(event, SessionEvent::TurnEnded(_));
+        events.push(event);
+        if end {
+            break;
+        }
+    }
+    assert_eq!(events.first(), Some(&SessionEvent::TurnStarted {}));
+    assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
+    let texts: Vec<&str> = events[1..events.len() - 1]
+        .iter()
+        .map(|e| match e {
+            SessionEvent::Text { delta, .. } => delta.as_str(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(texts, pieces);
+}
