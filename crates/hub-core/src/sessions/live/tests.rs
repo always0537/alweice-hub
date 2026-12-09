@@ -305,6 +305,19 @@ async fn create_errors() {
     assert!(fx.rows().is_empty());
     assert!(ready_now(&mut sub).await.is_empty());
     assert!(sessions.list().await.unwrap().0.is_empty());
+
+    // Once the core stops: refused before anything else.
+    sessions.shutdown().await;
+    fx.write_script(live(json!({}), json!({})));
+    assert_eq!(
+        sessions.create(ok, &work, "  ").await,
+        Err(SessionError::ShuttingDown)
+    );
+    assert_eq!(
+        sessions.create(ok, &work, "hi").await,
+        Err(SessionError::ShuttingDown)
+    );
+    assert_eq!(starts(&fx), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1300,6 +1313,13 @@ async fn resume_errors() {
         Err(SessionError::SessionNotFound)
     );
     assert_eq!(deleting.await.unwrap(), Ok(()));
+
+    sessions.shutdown().await;
+    fx.write_script(resumable(0, &[S1, S2, S3]));
+    assert_eq!(
+        sessions.resume("01C").await,
+        Err(SessionError::ShuttingDown)
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1399,4 +1419,154 @@ async fn delete_and_remove_agent_end_live_sessions_first() {
     assert_eq!(added["data"]["state"], "ended");
     assert_eq!(added["data"]["exitReason"], Value::Null);
     assert_eq!(added["data"], serde_json::to_value(&view).unwrap());
+}
+
+/// Starts the sessions in `other` with its own script driver, every other call with `main`: two
+/// scripts at once (each driver reads its script again on every command).
+struct ByFolder {
+    main: std::sync::Arc<hub_agent::session::script::ScriptDriver>,
+    other: std::sync::Arc<hub_agent::session::script::ScriptDriver>,
+    other_cwd: std::path::PathBuf,
+}
+
+#[async_trait::async_trait]
+impl hub_agent::session::SessionDriver for ByFolder {
+    async fn history(
+        &self,
+        ctx: hub_agent::session::AgentCtx<'_>,
+        agent_session_id: &str,
+        cwd: &std::path::Path,
+    ) -> Result<hub_agent::session::Transcript, hub_agent::session::DriverError> {
+        self.main.history(ctx, agent_session_id, cwd).await
+    }
+
+    async fn list_existing(
+        &self,
+        ctx: hub_agent::session::AgentCtx<'_>,
+        cwd: &std::path::Path,
+    ) -> Result<Vec<hub_agent::session::ExistingSession>, hub_agent::session::DriverError> {
+        self.main.list_existing(ctx, cwd).await
+    }
+
+    async fn start(
+        &self,
+        ctx: hub_agent::session::AgentCtx<'_>,
+        spec: hub_agent::session::StartSpec,
+    ) -> Result<Box<dyn hub_agent::session::LiveSession>, hub_agent::session::DriverError> {
+        if spec.cwd == self.other_cwd {
+            self.other.start(ctx, spec).await
+        } else {
+            self.main.start(ctx, spec).await
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_ends_everything_within_four_seconds() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "ended", START);
+    let other_cwd = fx.work.join("other");
+    std::fs::create_dir_all(&other_cwd).unwrap();
+    let other_script = fx.script.with_file_name("other.json");
+    let mut script = live(json!({"agentSessionId": S3}), on_prompt(json!([])));
+    script["live"]["close"] = json!({"exit": false});
+    std::fs::write(&other_script, script.to_string()).unwrap();
+    let other = std::sync::Arc::new(hub_agent::session::script::ScriptDriver::new(other_script));
+    let driver = std::sync::Arc::new(ByFolder {
+        main: fx.driver.clone(),
+        other: other.clone(),
+        other_cwd: other_cwd.clone(),
+    });
+    let sessions = fx.open_with(Some(fx.env()), driver);
+    let mut sub = subscribe(&sessions).await;
+
+    // One that ends when asked, one that does not, one still starting.
+    fx.write_script(live(json!({"agentSessionId": S2}), on_prompt(json!([]))));
+    let ends = fx.create(&sessions, "ends").await;
+    let stays = sessions
+        .create(&fx.ok.id, &other_cwd.to_string_lossy(), "stays")
+        .await
+        .unwrap()
+        .id;
+    fx.write_script(live(
+        json!({"agentSessionId": null, "delayMs": 60_000}),
+        on_prompt(json!([])),
+    ));
+    let starting = {
+        let (sessions, agent, work) = (sessions.clone(), fx.ok.id.clone(), fx.work_str());
+        tokio::spawn(async move { sessions.create(&agent, &work, "late").await })
+    };
+    while starts(&fx) < 2 {
+        tokio::task::yield_now().await;
+    }
+
+    let before = tokio::time::Instant::now();
+    sessions.shutdown().await;
+    let took = before.elapsed();
+    assert!(took >= Duration::from_secs(3), "{took:?}");
+    assert!(took < Duration::from_secs(4), "{took:?}");
+    let count = |driver: &hub_agent::session::script::ScriptDriver,
+                 pick: fn(&ScriptCall) -> bool| {
+        driver.calls().iter().filter(|c| pick(c)).count()
+    };
+    let close: fn(&ScriptCall) -> bool = |c| matches!(c, ScriptCall::Close { .. });
+    let kill: fn(&ScriptCall) -> bool = |c| matches!(c, ScriptCall::Kill { .. });
+    assert_eq!(count(&fx.driver, close), 1);
+    assert_eq!(count(&fx.driver, kill), 0);
+    assert_eq!(count(&other, close), 1);
+    assert_eq!(count(&other, kill), 1);
+    assert_eq!(starting.await.unwrap(), Err(SessionError::ShuttingDown));
+    let rows: Vec<String> = fx.rows().into_iter().map(|r| r.0).collect();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.contains(&ends) && rows.contains(&stays));
+    let events = ready_now(&mut sub).await;
+    let added = events
+        .iter()
+        .filter(|e| e["type"] == "session.added")
+        .count();
+    assert_eq!(added, 2);
+    let (views, _) = sessions.list().await.unwrap();
+    assert!(views.iter().all(|v| v.state == SessionState::Ended));
+    assert!(views.iter().all(|v| v.exit_reason.is_none()));
+
+    assert_eq!(
+        sessions.create(&fx.ok.id, &fx.work_str(), "hi").await,
+        Err(SessionError::ShuttingDown)
+    );
+    assert_eq!(
+        sessions.resume("01A").await,
+        Err(SessionError::ShuttingDown)
+    );
+}
+
+#[tokio::test]
+async fn after_a_restart_everything_is_ended() {
+    let fx = Fixture::new();
+    let sessions = fx.open();
+    fx.write_script(live(json!({"agentSessionId": S2}), on_prompt(json!([]))));
+    fx.create(&sessions, "one").await;
+    let mut script = live(
+        json!({"agentSessionId": S3}),
+        on_prompt(json!([exited(json!("exit code 1: boom"))])),
+    );
+    script["history"] = json!({ S2: {"items": []}, S3: {"items": []} });
+    fx.write_script(script);
+    let crashed = fx.create(&sessions, "two").await;
+    let mut sub = subscribe(&sessions).await;
+    let _ = until_ended(&mut sub, &crashed).await;
+    sessions.shutdown().await;
+    drop(sessions);
+
+    let sessions = fx.open();
+    let (views, _) = sessions.list().await.unwrap();
+    assert_eq!(views.len(), 2);
+    for view in &views {
+        assert_eq!(view.state, SessionState::Ended);
+        assert_eq!(view.exit_reason, None);
+        assert!(view.resumable.ok);
+    }
+    for view in &views {
+        let resumed = sessions.resume(&view.id).await.unwrap();
+        assert_eq!(resumed.state, SessionState::Running);
+    }
 }

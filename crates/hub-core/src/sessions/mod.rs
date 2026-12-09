@@ -297,6 +297,8 @@ pub struct Sessions {
     bus: Arc<Bus>,
     /// The sessions starting or running, and what this run knows of the others.
     live: Arc<Mutex<live::Live>>,
+    /// Set once the core stops; the starts in progress watch it.
+    stopping: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
 impl Sessions {
@@ -315,6 +317,7 @@ impl Sessions {
             driver_override,
             bus: Arc::new(Bus::new()),
             live: Arc::default(),
+            stopping: Arc::new(tokio::sync::watch::Sender::new(false)),
         }
     }
 

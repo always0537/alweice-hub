@@ -27,6 +27,12 @@ const TITLE_CHARS: usize = 80;
 /// How long an ended session's CLI has to end by itself before it is killed (decision 15, K110).
 pub(super) const END_GRACE: Duration = Duration::from_secs(10);
 
+/// How long the CLIs have to end by themselves when the core stops (decision 14).
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
+
+/// How long stopping the sessions may take in all (below systemd's 5 seconds, DESIGN-05 D7).
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(4);
+
 /// What only this run of the core knows about the sessions.
 #[derive(Default)]
 pub(super) struct Live {
@@ -40,6 +46,8 @@ pub(super) struct Live {
     pub removing: HashSet<String>,
     /// The sessions being deleted: they are not resumed (K36).
     pub deleting: HashSet<String>,
+    /// The core is stopping: nothing starts any more.
+    pub shutting_down: bool,
 }
 
 /// A session that starts or runs.
@@ -163,6 +171,9 @@ impl Sessions {
     ) -> Result<Option<StartGuard<'_>>, SessionError> {
         let (sender, receiver) = watch::channel(());
         let mut live = self.live();
+        if live.shutting_down {
+            return Err(SessionError::ShuttingDown);
+        }
         if live.removing.contains(agent_id) {
             return Err(removing);
         }
@@ -188,8 +199,8 @@ impl Sessions {
         }))
     }
 
-    /// Starts the agent's CLI, given up after [`DRIVER_TIMEOUT`] (the future is dropped, and
-    /// with it the CLI, K112).
+    /// Starts the agent's CLI, given up after [`DRIVER_TIMEOUT`] or when the core stops (the
+    /// future is dropped, and with it the CLI, K112).
     pub(super) async fn start_live(
         &self,
         env: &AgentEnv,
@@ -202,10 +213,15 @@ impl Sessions {
             env,
             dir: dir.map(Path::new),
         };
-        match tokio::time::timeout(DRIVER_TIMEOUT, driver.start(ctx, spec)).await {
-            Err(_) => Err(SessionError::AgentStartFailed(TIMEOUT_REASON.to_string())),
-            Ok(Err(e)) => Err(SessionError::AgentStartFailed(driver_reason(&e))),
-            Ok(Ok(live)) => Ok(live),
+        let mut stopping = self.stopping.subscribe();
+        tokio::select! {
+            started = tokio::time::timeout(DRIVER_TIMEOUT, driver.start(ctx, spec)) => match started {
+                Err(_) => Err(SessionError::AgentStartFailed(TIMEOUT_REASON.to_string())),
+                Ok(Err(e)) => Err(SessionError::AgentStartFailed(driver_reason(&e))),
+                Ok(Ok(live)) => Ok(live),
+            },
+            // The core stops: the start is dropped, and with it the CLI (K24).
+            _ = stopping.wait_for(|stopping| *stopping) => Err(SessionError::ShuttingDown),
         }
     }
 
@@ -276,6 +292,9 @@ impl Sessions {
         cwd: &str,
         text: &str,
     ) -> Result<SessionView, SessionError> {
+        if self.live().shutting_down {
+            return Err(SessionError::ShuttingDown);
+        }
         if text.trim().is_empty() {
             return Err(SessionError::EmptyPrompt);
         }
@@ -293,10 +312,10 @@ impl Sessions {
         let mut live = self
             .start_live(env, &agent.kind, agent.dir.as_deref(), spec)
             .await?;
-        // Its agent may have started being removed meanwhile (K126).
-        if self.live().removing.contains(&agent.id) {
+        // Its agent may have started being removed meanwhile (K126), or the core stopping.
+        if let Err(e) = self.still_wanted(&agent.id, SessionError::AgentNotFound) {
             live.kill();
-            return Err(SessionError::AgentNotFound);
+            return Err(e);
         }
         let new = db::NewSession {
             id: id.clone(),
@@ -515,6 +534,9 @@ impl Sessions {
 
     async fn resume_now(&self, id: &str) -> Result<SessionView, SessionError> {
         loop {
+            if self.live().shutting_down {
+                return Err(SessionError::ShuttingDown);
+            }
             let key = id.to_string();
             let row = self
                 .with_db(move |conn| db::find(conn, &key))
@@ -556,15 +578,54 @@ impl Sessions {
             let mut live = self
                 .start_live(env, &row.kind, row.dir.as_deref(), spec)
                 .await?;
-            // Its agent may have started being removed meanwhile (K126).
-            if self.live().removing.contains(&row.agent_id) {
+            // Its agent may have started being removed meanwhile (K126), or the core stopping.
+            if let Err(e) = self.still_wanted(&row.agent_id, SessionError::AgentNotFound) {
                 live.kill();
-                return Err(SessionError::AgentNotFound);
+                return Err(e);
             }
             let view = row.view(SessionState::Running, None, &facts);
             self.run_actor(guard, &row.agent_id, live, "session.updated", &view);
             return Ok(view);
         }
+    }
+
+    /// After a start: an error when its agent is being removed (`removing`) or the core stops.
+    fn still_wanted(&self, agent_id: &str, removing: SessionError) -> Result<(), SessionError> {
+        let live = self.live();
+        if live.shutting_down {
+            Err(SessionError::ShuttingDown)
+        } else if live.removing.contains(agent_id) {
+            Err(removing)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Ends every session when the core stops (decisions 2, 14, 15; K24): nothing starts any
+    /// more, the starts in progress are dropped, and every running CLI is asked to end and
+    /// killed after 3 seconds. Returns within 4 seconds.
+    pub async fn shutdown(&self) {
+        self.live().shutting_down = true;
+        self.stopping.send_replace(true);
+        let all_ended = async {
+            loop {
+                let ids: Vec<String> = self.live().entries.keys().cloned().collect();
+                if ids.is_empty() {
+                    return;
+                }
+                let ending: Vec<Handle> = ids
+                    .iter()
+                    .filter_map(|id| self.begin_end(id, SHUTDOWN_GRACE))
+                    .collect();
+                for handle in ending {
+                    wait_ended(handle).await;
+                }
+                for id in &ids {
+                    self.settle(id).await;
+                }
+            }
+        };
+        let _ = tokio::time::timeout(SHUTDOWN_LIMIT, all_ended).await;
     }
 }
 
