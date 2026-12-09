@@ -23,9 +23,14 @@ const smallButton = 'rounded border border-slate-300 px-2 py-1 text-sm hover:bg-
     class="flex w-72 shrink-0 flex-col gap-3 overflow-y-auto border-r border-slate-200 bg-slate-50 p-4"
     data-test="sidebar"
   >
-    <p class="text-sm font-semibold tracking-wide text-slate-500 uppercase">
-      {{ texts.appName }}
-    </p>
+    <div class="flex items-baseline justify-between">
+      <p class="text-sm font-semibold tracking-wide text-slate-500 uppercase">
+        {{ texts.appName }}
+      </p>
+      <RouterLink to="/agents" class="text-sm underline" data-test="agents-link">
+        {{ texts.agentsTitle }}
+      </RouterLink>
+    </div>
     <button type="button" :class="smallButton" data-test="add-existing" @click="adding = true">
       {{ texts.addExisting }}
     </button>

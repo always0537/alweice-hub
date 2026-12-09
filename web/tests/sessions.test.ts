@@ -137,6 +137,8 @@ describe('layout', () => {
     expect(sidebar().attributes('aria-label')).toBe('Sessions')
     expect(wrapper.find('[data-test=tabs]').exists()).toBe(true)
     expect(wrapper.find('[data-test=content] h1').text()).toBe('Agents')
+    // The agent page stays one click away while sessions are open.
+    expect(sidebar().find('[data-test=agents-link]').attributes('href')).toBe('/agents')
     reload()
 
     answer('GET /api/auth/state', state(true, false))
@@ -406,7 +408,7 @@ describe('a session', () => {
     await wrapper.find('[data-test=remove-session]').trigger('click')
     await settle()
     expect(wrapper.find('[data-test=remove-session-text]').text()).toBe(
-      "Remove \"Untitled\" from Alweice Hub? The conversation stays in work's own history; you can add it back later.",
+      'Remove "Untitled" from Alweice Hub? The conversation stays in work\'s own history; you can add it back later.',
     )
     await button('Cancel').trigger('click')
     await settle()
@@ -455,7 +457,12 @@ describe('add existing', () => {
     },
   }
   const LIST = 'GET /api/agents/A1/existing-sessions?cwd=%2Fw'
-  const found = (agentSessionId: string, title: string, updatedAt: number | null, added = false) => ({
+  const found = (
+    agentSessionId: string,
+    title: string,
+    updatedAt: number | null,
+    added = false,
+  ) => ({
     agentSessionId,
     title,
     updatedAt,
@@ -565,10 +572,10 @@ describe('add existing', () => {
   })
 
   it('add existing: empty and errors', async () => {
-    answer(
-      'GET /api/agents/A1/existing-sessions?cwd=D%3A%5Cw%20x',
-      { status: 200, body: { sessions: [] } },
-    )
+    answer('GET /api/agents/A1/existing-sessions?cwd=D%3A%5Cw%20x', {
+      status: 200,
+      body: { sessions: [] },
+    })
     answer(
       'GET /api/agents/A1/existing-sessions?cwd=relative',
       error(400, 'CWD_NOT_ABSOLUTE', "relative isn't an absolute path."),
@@ -614,7 +621,10 @@ describe('add existing', () => {
     answer(
       'POST /api/sessions/import',
       error(409, 'ALREADY_ADDED', 'This session is already on the list.'),
-      { status: 201, body: sessionOf('S9', { agentSessionId: 'X2', title: 'Second', updatedAt: 1766000000 }) },
+      {
+        status: 201,
+        body: sessionOf('S9', { agentSessionId: 'X2', title: 'Second', updatedAt: 1766000000 }),
+      },
     )
     answer('GET /api/sessions/S9/items', 'pending')
     await openDialog(sessionOf('S1'))
@@ -667,7 +677,10 @@ describe('agent page', () => {
 
     const rows = () => wrapper.findAll('[data-test=agent]')
     // Each agent counts only its own sessions.
-    await rows()[1]!.findAll('button').find((b) => b.text() === 'Remove')!.trigger('click')
+    await rows()[1]!
+      .findAll('button')
+      .find((b) => b.text() === 'Remove')!
+      .trigger('click')
     await settle()
     expect(wrapper.find('[data-test=remove-text]').text()).toBe(
       'Remove "job"? This only removes it from Alweice Hub; files in /h/.job are not touched. Its 1 session(s) will also be removed from the list.',
@@ -675,7 +688,10 @@ describe('agent page', () => {
     await button('Cancel').trigger('click')
     await settle()
 
-    await rows()[0]!.findAll('button').find((b) => b.text() === 'Remove')!.trigger('click')
+    await rows()[0]!
+      .findAll('button')
+      .find((b) => b.text() === 'Remove')!
+      .trigger('click')
     await settle()
     expect(wrapper.find('[data-test=remove-text]').text()).toBe(
       'Remove "work"? This only removes it from Alweice Hub; files in /h/.claude are not touched. Its 2 session(s) will also be removed from the list.',

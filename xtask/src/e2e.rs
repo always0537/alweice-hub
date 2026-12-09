@@ -2,6 +2,13 @@
 //! and a free port with a password set, a temporary home folder and a PATH holding only a fake
 //! `claude`, then the Playwright tests in `web/e2e/` against it. Never touches the default data
 //! folder or port, or this machine's agent CLIs.
+//!
+//! For the session tests the fake home also has `.claude-e2e`, an account folder that counts as
+//! signed in (its `.credentials.json` holds `{}`, not a real credential), there is an empty
+//! working folder `work/`, and the core reads every agent's sessions from the script file
+//! `session-script.json` (`HUB_TEST_SESSION_SCRIPT`, starting as `{}`). Playwright gets the
+//! script's path in `HUB_E2E_SESSION_SCRIPT` (the tests rewrite it) and the working folder's in
+//! `HUB_E2E_WORK_DIR`.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -34,7 +41,13 @@ impl Drop for Core {
 
 fn hub(data: &Path) -> Command {
     let mut cmd = Command::new(dist::exe_path(true));
-    for name in ["HUB_PORT", "HUB_WEB_DIR", "HUB_TEST_HOME", "HUB_TEST_PATH"] {
+    for name in [
+        "HUB_PORT",
+        "HUB_WEB_DIR",
+        "HUB_TEST_HOME",
+        "HUB_TEST_PATH",
+        "HUB_TEST_SESSION_SCRIPT",
+    ] {
         cmd.env_remove(name);
     }
     cmd.env("HUB_DATA_DIR", data);
@@ -62,12 +75,29 @@ fn set_password(data: &Path, password: &str) -> bool {
     wrote && child.wait().is_ok_and(|s| s.success())
 }
 
-/// A home folder with an empty `.claude`, and a folder holding only a fake `claude` that prints
-/// a version: the core sees these instead of this machine's, so real CLIs never show up.
-fn fake_machine(root: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
+/// The folders and files `fake_machine` prepares.
+struct FakeMachine {
+    home: PathBuf,
+    bin: PathBuf,
+    /// The session script the core reads (`HUB_TEST_SESSION_SCRIPT`).
+    script: PathBuf,
+    /// An empty folder the session tests use as their working folder.
+    work: PathBuf,
+}
+
+/// A home folder with an empty `.claude` and a signed-in `.claude-e2e`, a folder holding only
+/// a fake `claude` that prints a version, an empty working folder and an empty session script:
+/// the core sees these instead of this machine's, so real CLIs and histories never show up.
+fn fake_machine(root: &Path) -> std::io::Result<FakeMachine> {
     let home = root.join("home");
     let bin = root.join("bin");
+    let work = root.join("work");
+    let script = root.join("session-script.json");
     std::fs::create_dir_all(home.join(".claude"))?;
+    std::fs::create_dir_all(home.join(".claude-e2e"))?;
+    std::fs::write(home.join(".claude-e2e").join(".credentials.json"), "{}")?;
+    std::fs::create_dir_all(&work)?;
+    std::fs::write(&script, "{}")?;
     std::fs::create_dir_all(&bin)?;
     if cfg!(windows) {
         std::fs::write(
@@ -79,7 +109,12 @@ fn fake_machine(root: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
         std::fs::write(&path, "#!/bin/sh\necho '9.9.9 (Claude Code)'\n")?;
         make_executable(&path)?;
     }
-    Ok((home, bin))
+    Ok(FakeMachine {
+        home,
+        bin,
+        script,
+        work,
+    })
 }
 
 #[cfg(unix)]
@@ -93,15 +128,16 @@ fn make_executable(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Starts the core on a free port, with `home` and `bin` as its home folder and PATH (through
-/// the test hooks), and returns it with its address.
-fn start_core(data: &Path, home: &Path, bin: &Path) -> Option<(Core, String)> {
+/// Starts the core on a free port, with the fake machine's home folder, PATH and session script
+/// (through the test hooks), and returns it with its address.
+fn start_core(data: &Path, machine: &FakeMachine) -> Option<(Core, String)> {
     let web_dir = dist::profile_dir(true).join(WEB_DIR_NAME);
     let mut child = hub(data)
         .args(["serve", "--port", "0", "--web-dir"])
         .arg(&web_dir)
-        .env("HUB_TEST_HOME", home)
-        .env("HUB_TEST_PATH", bin)
+        .env("HUB_TEST_HOME", &machine.home)
+        .env("HUB_TEST_PATH", &machine.bin)
+        .env("HUB_TEST_SESSION_SCRIPT", &machine.script)
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| eprintln!("cannot start the core: {e}"))
@@ -156,15 +192,15 @@ pub fn run() -> bool {
         eprintln!("password set failed");
         return false;
     }
-    let (home, bin) = match fake_machine(&temp.0) {
-        Ok(dirs) => dirs,
+    let machine = match fake_machine(&temp.0) {
+        Ok(machine) => machine,
         Err(e) => {
             eprintln!("cannot prepare the fake home and PATH: {e}");
             return false;
         }
     };
     println!("==> serve");
-    let Some((core, url)) = start_core(&data, &home, &bin) else {
+    let Some((core, url)) = start_core(&data, &machine) else {
         return false;
     };
     println!("==> playwright test against {url}");
@@ -173,6 +209,8 @@ pub fn run() -> bool {
             .args(["playwright", "test"])
             .env("HUB_E2E_URL", &url)
             .env("HUB_E2E_PASSWORD", &password)
+            .env("HUB_E2E_SESSION_SCRIPT", &machine.script)
+            .env("HUB_E2E_WORK_DIR", &machine.work)
             .current_dir(&web),
     );
     drop(core);

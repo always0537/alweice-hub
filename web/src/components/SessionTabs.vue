@@ -55,7 +55,9 @@ function close(id: string) {
       :key="s.id"
       :class="[
         'flex max-w-56 items-center gap-1 rounded-t border border-b-0 px-2 py-1 text-sm',
-        s.id === currentId ? 'border-slate-300 bg-white font-medium' : 'border-transparent bg-slate-100',
+        s.id === currentId
+          ? 'border-slate-300 bg-white font-medium'
+          : 'border-transparent bg-slate-100',
       ]"
       data-test="tab"
     >

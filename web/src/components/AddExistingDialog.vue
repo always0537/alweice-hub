@@ -51,7 +51,9 @@ const message = ref('')
 function show(e: unknown, agent: Agent) {
   if (!(e instanceof ApiError)) return
   message.value =
-    e.status === 502 && e.code === 'LIST_FAILED' ? texts.listFailed(agent.name, e.message) : e.message
+    e.status === 502 && e.code === 'LIST_FAILED'
+      ? texts.listFailed(agent.name, e.message)
+      : e.message
 }
 
 async function list() {
