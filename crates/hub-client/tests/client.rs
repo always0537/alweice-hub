@@ -364,3 +364,86 @@ fn core_json_with_and_without_the_start_time() {
         None
     );
 }
+
+#[test]
+fn list_sessions_reads_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let (port, seen) = fake_core(|line| {
+        if line.starts_with("GET /api/auth/state") {
+            state(1)
+        } else {
+            (
+                200,
+                r#"{"sessions":[{"id":"S","agentId":"A","agentName":"Work","kindName":"K",
+                   "agentSessionId":"8f1c","cwd":"/w","title":"T","updatedAt":1765180800}]}"#
+                    .to_string(),
+            )
+        }
+    });
+    write_core(dir.path(), port);
+    let client = connect(dir.path()).unwrap();
+    let sessions = client.list_sessions().unwrap();
+    assert_eq!(sessions.len(), 1);
+    let s = &sessions[0];
+    assert_eq!(
+        (
+            s.id.as_str(),
+            s.agent_id.as_str(),
+            s.agent_name.as_str(),
+            s.kind_name.as_str(),
+            s.agent_session_id.as_str(),
+            s.cwd.as_str(),
+            s.title.as_str(),
+            s.updated_at,
+        ),
+        ("S", "A", "Work", "K", "8f1c", "/w", "T", 1_765_180_800)
+    );
+    let seen = seen.lock().unwrap().clone();
+    let get = &seen[1];
+    assert!(get.head.starts_with("GET /api/sessions "), "{}", get.head);
+    assert!(
+        get.head
+            .to_lowercase()
+            .contains("authorization: bearer tok\r\n"),
+        "{}",
+        get.head
+    );
+}
+
+#[test]
+fn list_sessions_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let (port, _) = fake_core(|line| {
+        if line.starts_with("GET /api/auth/state") {
+            state(1)
+        } else {
+            (
+                404,
+                r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#.to_string(),
+            )
+        }
+    });
+    write_core(dir.path(), port);
+    let client = connect(dir.path()).unwrap();
+    let err = client.list_sessions().err().unwrap();
+    assert!(
+        matches!(&err, ClientError::Api { status: 404, code, .. } if code == "NOT_FOUND"),
+        "{err:?}"
+    );
+
+    // A core that accepts the request and never answers.
+    let silent = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let keep = held.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            keep.lock().unwrap().push(stream);
+        }
+    });
+    write_core(silent.path(), port);
+    let client = Client::connect_any_version(silent.path(), short()).unwrap();
+    let err = client.list_sessions().err().unwrap();
+    assert!(matches!(err, ClientError::NotResponding), "{err:?}");
+}

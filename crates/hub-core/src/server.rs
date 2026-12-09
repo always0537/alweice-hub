@@ -16,6 +16,9 @@ use axum::middleware::{Next, from_fn_with_state, map_response};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use hub_agent::AgentEnv;
+use hub_agent::session::SessionDriver;
+#[cfg(feature = "test-hooks")]
+use hub_agent::session::script::ScriptDriver;
 use rusqlite::Connection;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
@@ -31,6 +34,7 @@ use crate::guard;
 use crate::hub;
 use crate::log::Log;
 use crate::sessions::Sessions;
+use crate::sessions_api;
 use crate::web::WebFiles;
 
 /// The largest request body accepted.
@@ -84,6 +88,11 @@ pub struct TestHooks {
     /// `.test-version` file, read by `serve`).
     #[cfg(feature = "test-hooks")]
     pub version: Option<String>,
+    /// `HUB_TEST_SESSION_SCRIPT`: every agent's sessions are read through a
+    /// `hub_agent::session::script::ScriptDriver` on this file, which it reads again on every
+    /// driver call.
+    #[cfg(feature = "test-hooks")]
+    pub session_script: Option<PathBuf>,
 }
 
 impl TestHooks {
@@ -92,6 +101,15 @@ impl TestHooks {
         return self.hang;
         #[cfg(not(feature = "test-hooks"))]
         false
+    }
+
+    /// The driver that replaces every adapter's session driver (`HUB_TEST_SESSION_SCRIPT`).
+    fn session_driver(&self) -> Option<Arc<dyn SessionDriver>> {
+        #[cfg(feature = "test-hooks")]
+        if let Some(script) = &self.session_script {
+            return Some(Arc::new(ScriptDriver::new(script.clone())));
+        }
+        None
     }
 
     /// The version this core reports.
@@ -138,7 +156,6 @@ pub struct AppState {
     /// Set to true by `POST /api/hub/stop`; the core then stops as on Ctrl+C.
     pub(crate) stop_requested: watch::Sender<bool>,
     /// The session list.
-    #[expect(dead_code, reason = "read by the session routes in PRD04-S5")]
     pub(crate) sessions: Arc<Sessions>,
 }
 
@@ -196,6 +213,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .route(hub::HUB_PATH, get(hub::info))
         .route(hub::STOP_PATH, post(hub::stop))
         .merge(agents::routes())
+        .merge(sessions_api::routes())
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(from_fn_with_state(state.clone(), auth::gate))
@@ -270,7 +288,7 @@ pub async fn serve(
         log.clone(),
         config.clock.clone(),
         config.agent_env(),
-        None,
+        config.hooks.session_driver(),
     ));
     let state = Arc::new(AppState {
         port: addr.port(),

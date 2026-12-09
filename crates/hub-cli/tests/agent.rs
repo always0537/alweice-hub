@@ -89,6 +89,11 @@ fn assert_ok(o: &Output) {
 
 /// A core with a password, `~/.claude`, `~/.claude-person` and a fake `claude` on its PATH.
 fn setup() -> Setup {
+    setup_with(|_, _| {})
+}
+
+/// [`setup`], with `more` called on the test folder and the core's command before it starts.
+fn setup_with(more: impl FnOnce(&Path, &mut Command)) -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let bin = dir.path().join("bin");
@@ -112,6 +117,7 @@ fn setup() -> Setup {
         .env("USERPROFILE", &home)
         .env("HOME", &home)
         .env("PATH", &bin);
+    more(dir.path(), &mut cmd);
     Setup {
         core: Some(Core::start(cmd)),
         dir,
@@ -334,4 +340,48 @@ fn a_relative_dir_is_made_absolute_by_the_cli() {
     assert_ok(&o);
     let r = s.api("GET", "/api/agents", None);
     assert_eq!(r.json()["agents"][0]["isDefaultDir"], json!(true));
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn remove_takes_the_agent_s_sessions() {
+    const SESSION: &str = "8f1c2a4e-0000-4000-8000-000000000001";
+    let s = setup_with(|dir, cmd| {
+        let script = dir.join("script.json");
+        let existing = json!({"existing": [
+            {"agentSessionId": SESSION, "title": "First", "updatedAt": 1_800_000_000},
+        ]});
+        fs::write(&script, existing.to_string()).unwrap();
+        fs::write(dir.join("home/.claude/.credentials.json"), "").unwrap();
+        fs::create_dir(dir.join("work")).unwrap();
+        cmd.env("HUB_TEST_SESSION_SCRIPT", &script);
+    });
+    let work = s.dir.path().join("work").display().to_string();
+    // Once with --yes, once without a terminal: neither asks.
+    for args in [&["remove", "work", "--yes"][..], &["remove", "work"][..]] {
+        assert_ok(&s.agent(&["add", "claude", "--name", "Work"]));
+        let id = agents(&s.agent(&["list", "--json"]))[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let body = json!({"agentId": id, "agentSessionId": SESSION, "cwd": work}).to_string();
+        let r = s.api("POST", "/api/sessions/import", Some(&body));
+        assert_eq!(r.status, 201, "{}", r.body);
+        assert_eq!(
+            s.api("GET", "/api/sessions", None).json()["sessions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let o = s.agent(args);
+        assert_ok(&o);
+        assert_eq!(stdout(&o), "Removed \"Work\".\n");
+        assert_eq!(stderr(&o), "");
+        assert_eq!(
+            s.api("GET", "/api/sessions", None).json(),
+            json!({"sessions": []})
+        );
+    }
 }

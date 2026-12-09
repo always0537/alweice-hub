@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hub_core::clock::ManualClock;
-use hub_core::server::{RunningServer, ServerConfig, serve};
+use hub_core::server::{RunningServer, ServerConfig, TestHooks, serve};
 use hub_core::store;
 
 pub const START: i64 = 1_800_000_000;
@@ -143,6 +143,9 @@ pub struct TestCore {
     server: Option<RunningServer>,
     /// Serve as if the home folder could not be found.
     pub no_home: bool,
+    /// `HUB_TEST_SESSION_SCRIPT`: read every agent's sessions through the script driver on
+    /// this file (with the `test-hooks` feature only). Takes effect on `restart()`.
+    pub session_script: Option<PathBuf>,
 }
 
 impl TestCore {
@@ -170,6 +173,7 @@ impl TestCore {
             port: 0,
             server: None,
             no_home: false,
+            session_script: None,
         };
         core.serve();
         core
@@ -184,7 +188,7 @@ impl TestCore {
             clock: self.clock.clone(),
             home: (!self.no_home).then(|| self.home()),
             search_path: Some(self.bin().into_os_string()),
-            hooks: Default::default(),
+            hooks: self.hooks(),
         };
         let server = self.rt.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -193,6 +197,19 @@ impl TestCore {
         });
         self.port = server.local_addr().port();
         self.server = Some(server);
+    }
+
+    #[cfg(feature = "test-hooks")]
+    fn hooks(&self) -> TestHooks {
+        TestHooks {
+            session_script: self.session_script.clone(),
+            ..TestHooks::default()
+        }
+    }
+
+    #[cfg(not(feature = "test-hooks"))]
+    fn hooks(&self) -> TestHooks {
+        TestHooks::default()
     }
 
     /// Stops the server and serves the same data folder again, on a new port.

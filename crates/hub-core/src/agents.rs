@@ -16,8 +16,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch};
 use hub_agent::registry::{self, Agent, NewAgent, Record};
 use hub_agent::{AgentEnv, AgentError, ErrorClass, adapters};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
+use crate::body::{object, string_field};
 use crate::error::ApiError;
 use crate::server::AppState;
 
@@ -87,27 +88,6 @@ impl AppState {
         let mut shown = self.show(env, vec![record]).await?;
         Ok(shown.remove(0))
     }
-}
-
-/// The body as a JSON object, or the 4xx to send.
-fn object(body: Result<Bytes, BytesRejection>) -> Result<Map<String, Value>, ApiError> {
-    let body = body.map_err(|e| {
-        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            ApiError::payload_too_large()
-        } else {
-            ApiError::bad_request("Could not read the request body.")
-        }
-    })?;
-    match serde_json::from_slice(&body) {
-        Ok(Value::Object(map)) => Ok(map),
-        _ => Err(ApiError::bad_request("The body must be a JSON object.")),
-    }
-}
-
-fn string_field<'a>(body: &'a Map<String, Value>, key: &str) -> Result<&'a str, ApiError> {
-    body.get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| ApiError::bad_request(format!("\"{key}\" must be a string.")))
 }
 
 fn either(result: Result<Response, Response>) -> Response {
@@ -226,12 +206,11 @@ async fn rename(
     )
 }
 
-/// `DELETE /api/agents/{id}`: only the row; the agent's folder is not touched.
+/// `DELETE /api/agents/{id}`: the agent and its sessions in the list; the agent's folder and
+/// history are not touched.
 async fn remove(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
-    either(
-        state
-            .with_db("remove agent", move |c| registry::remove(c, &id))
-            .await
-            .map(|()| StatusCode::NO_CONTENT.into_response()),
-    )
+    match state.sessions.remove_agent(&id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => state.session_error("remove agent", e),
+    }
 }
