@@ -9,6 +9,12 @@ use hub_platform::testing::{CliScript, write_recording_cli};
 use serde_json::json;
 use tokio::process::Command;
 
+/// How long a test waits for a process to start, end or be gone before it fails. Generous: on a
+/// slow CI machine (Windows runners in particular) PowerShell can take several seconds just to
+/// start. The processes these tests expect to be killed sleep 60 seconds, so being gone within
+/// this limit still means they were killed.
+const WAIT: Duration = Duration::from_secs(30);
+
 fn fake_cli(dir: &Path, script: CliScript) -> PathBuf {
     write_recording_cli(dir, "agent", &script).unwrap()
 }
@@ -28,9 +34,9 @@ fn gone_within(pid: u32, limit: Duration) -> bool {
     }
 }
 
-/// The pid written to `file`, waiting up to 10 seconds for it.
+/// The pid written to `file`, waiting up to `WAIT` for it.
 fn read_pid(file: &Path) -> u32 {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + WAIT;
     loop {
         if let Ok(text) = std::fs::read_to_string(file)
             && let Ok(pid) = text.trim().parse()
@@ -194,9 +200,9 @@ async fn dropping_kills_the_whole_group() {
     let grandchild = read_pid(&grandchild);
     assert!(hub_platform::native().is_alive(grandchild));
     drop(proc);
-    assert!(gone_within(own, Duration::from_secs(5)), "{own} still runs");
+    assert!(gone_within(own, WAIT), "{own} still runs");
     assert!(
-        gone_within(grandchild, Duration::from_secs(5)),
+        gone_within(grandchild, WAIT),
         "grandchild {grandchild} still runs"
     );
 }
@@ -207,21 +213,19 @@ async fn exit_kills_grandchildren_holding_stdout() {
     let own = dir.path().join("own.pid");
     let grandchild_file = dir.path().join("grandchild.pid");
     let mut proc = StdioProcess::spawn(with_grandchild(&own, &grandchild_file, true)).unwrap();
-    let exit = tokio::time::timeout(Duration::from_secs(5), proc.wait_exit())
+    let exit = tokio::time::timeout(WAIT, proc.wait_exit())
         .await
-        .expect("wait_exit within 5 seconds");
+        .expect("wait_exit within WAIT");
     assert_eq!(exit.code, Some(0));
     let grandchild = read_pid(&grandchild_file);
     // The group was killed before wait_exit returned; the OS may take a moment to end it.
     assert!(
-        gone_within(grandchild, Duration::from_secs(1)),
+        gone_within(grandchild, WAIT),
         "grandchild {grandchild} still runs"
     );
     // The grandchild no longer holds stdout, so it ends.
-    let rest = tokio::time::timeout(Duration::from_secs(5), async {
-        while proc.next_line().await.is_some() {}
-    })
-    .await;
+    let rest =
+        tokio::time::timeout(WAIT, async { while proc.next_line().await.is_some() {} }).await;
     assert!(rest.is_ok(), "stdout did not end");
 }
 
@@ -244,11 +248,11 @@ async fn send_to_an_exited_process_is_exited() {
 
     // (b) It exits by itself; stdin was never closed.
     let mut proc = StdioProcess::spawn(exits_at_once()).unwrap();
-    let exit = tokio::time::timeout(Duration::from_secs(5), proc.wait_exit())
+    let exit = tokio::time::timeout(WAIT, proc.wait_exit())
         .await
-        .expect("wait_exit within 5 seconds");
+        .expect("wait_exit within WAIT");
     assert_eq!(exit.code, Some(0));
-    let send = tokio::time::timeout(Duration::from_secs(10), proc.send_line(&json!({"id": 3})))
+    let send = tokio::time::timeout(WAIT, proc.send_line(&json!({"id": 3})))
         .await
         .expect("send_line does not hang");
     assert_eq!(send, Err(DriverError::Exited));

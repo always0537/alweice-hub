@@ -164,9 +164,39 @@ pub(crate) mod check {
 
     pub(crate) fn write_fake_cli(dir: &Path, name: &str, output: &str) -> io::Result<PathBuf> {
         let path = dir.join(name);
-        fs::write(&path, format!("#!/bin/sh\necho '{output}'\n"))?;
-        fs::set_permissions(&path, Permissions::from_mode(0o755))?;
+        write_script(&path, &format!("#!/bin/sh\necho '{output}'\n"))?;
         Ok(path)
+    }
+
+    /// Writes `text` to `path` with mode 0o755, through a `sh` of its own.
+    ///
+    /// Linux refuses to run a file some process has open for writing (ETXTBSY, "Text file
+    /// busy"). Tests run in parallel threads of one process: when this process wrote the file
+    /// itself and another thread started a child while the file was open, that child would get
+    /// its own handle to it and keep it until it replaced itself with the program it runs, and
+    /// running the script in that moment would fail, however it was written and closed. Written
+    /// by a separate process, which starts nothing else, the file is never open in this one.
+    fn write_script(path: &Path, text: &str) -> io::Result<()> {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let written = stdin.write_all(text.as_bytes());
+        drop(stdin);
+        let status = child.wait()?;
+        written?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "writing {}: {status}",
+                path.display()
+            )))
+        }
     }
 
     /// `text` as a shell single-quoted word.
@@ -225,8 +255,7 @@ pub(crate) mod check {
         sh.push_str("  esac\n");
         sh.push_str("  line=\ndone\n");
         sh.push_str(&format!("exit {}\n", script.exit_code));
-        fs::write(&cli, sh)?;
-        fs::set_permissions(&cli, Permissions::from_mode(0o755))?;
+        write_script(&cli, &sh)?;
         Ok(cli)
     }
 

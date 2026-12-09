@@ -42,6 +42,28 @@ pub fn exe_at(exe: &Path) -> Command {
     cmd
 }
 
+/// `cmd.spawn()`, tried again for up to a second while the OS says the executable is busy.
+///
+/// Linux refuses to run a file some process has open for writing (ETXTBSY, "Text file busy").
+/// The tests of one file run in parallel threads of one process, and many copy this build's
+/// executable before running it. `fs::copy` closes the copy before it returns, but when another
+/// thread starts a child while the copy is open, that child gets its own handle to the open
+/// file and keeps it until it replaces itself with the program it runs (the handle is
+/// close-on-exec). Running the copy in that moment fails, however the copy was written and
+/// closed. The handle is gone within milliseconds, so waiting a little is enough.
+pub fn spawn_busy_retried(cmd: &mut Command) -> Child {
+    let mut tries = 0;
+    loop {
+        match cmd.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result.unwrap(),
+        }
+    }
+}
+
 /// `alweice-hub <args>` with `HUB_DATA_DIR=<data>`.
 pub fn hub(data: &Path, args: &[&str]) -> Command {
     let mut cmd = exe();
