@@ -868,7 +868,7 @@ describe('ending and resuming', () => {
       return wrapper.find('[data-test=remove-text]').text()
     }
     expect(await removeOf(0)).toBe(
-      'Remove "work"? This only removes it from Alweice Hub; files in /h/.claude are not touched. Its 3 session(s) will also be removed from the list. 2 of them are running and will be ended.',
+      'Remove "work"? Removes only this entry from the Hub; the folder /h/.claude is left alone. Its 3 conversation(s) will also be removed from the list. 2 of them are running and will be ended.',
     )
     await button('Cancel').trigger('click')
     await settle()
@@ -876,7 +876,7 @@ describe('ending and resuming', () => {
     lastSocket().serverOpen()
     await send(ev(1, 'updated', sessionOf('S4', { agentId: 'A2' }), 'S4'))
     expect(await removeOf(1)).toBe(
-      'Remove "job"? This only removes it from Alweice Hub; files in /h/.job are not touched. Its 1 session(s) will also be removed from the list.',
+      'Remove "job"? Removes only this entry from the Hub; the folder /h/.job is left alone. Its 1 conversation(s) will also be removed from the list.',
     )
   })
 })

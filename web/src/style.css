@@ -229,8 +229,8 @@
 }
 
 /* ---------- Global ---------- */
-/* The old screens (agent page, conversation, old dialogs) sit in a light frame with their own
-   colors until PRD07-S5 and PRD07-S7 replace them (App.vue). */
+/* The old conversation (with its own dialogs) sits in a light frame with its own colors until
+   PRD07-S7 replaces it (App.vue). */
 @layer base {
   html,
   body,

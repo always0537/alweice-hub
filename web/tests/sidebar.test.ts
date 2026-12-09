@@ -3,13 +3,12 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, type Router } from 'vue-router'
 import type { Agent, Session } from '../src/api'
 import Sidebar from '../src/components/sidebar/Sidebar.vue'
-import NewSessionDialog from '../src/components/NewSessionDialog.vue'
 import { agentLogos } from '../src/components/ui/agentLogos'
 import { makeRouter } from '../src/router'
 import { session } from '../src/session'
 import { addSession, sessionsState } from '../src/sessions'
 import { useTheme } from '../src/theme'
-import { closeDialog, setUiRouter, ui } from '../src/ui'
+import { closeDialog, ui } from '../src/ui'
 import { answer, calls, error, sessionOf, useFakeCore } from './harness'
 
 useFakeCore()
@@ -57,7 +56,6 @@ async function mountSidebar(path: string, sessions: Session[] | null, agents: Ag
   sessionsState.hasAgents = agents.length > 0
   router = makeRouter(createMemoryHistory())
   await router.push(path)
-  setUiRouter(router)
   w = mount(Sidebar, {
     props: { width: 280, 'onUpdate:width': (v: number) => w.setProps({ width: v }) },
     global: { plugins: [router] },
@@ -424,7 +422,9 @@ describe('sidebar', () => {
     expect(settings.attributes('data-tip')).toBe('Agent settings')
     await settings.trigger('click')
     await settle()
-    expect(router.currentRoute.value.path).toBe('/agents')
+    expect(ui.dialog).toBe('agentSettings')
+    expect(router.currentRoute.value.path).toBe('/')
+    closeDialog()
 
     const theme = byTest('theme')
     expect(theme.attributes('aria-label')).toBe('Color theme')
@@ -448,7 +448,7 @@ describe('sidebar', () => {
     expect(router.currentRoute.value.path).toBe('/login')
   })
 
-  it('ui opens the old dialogs', async () => {
+  it('ui opens the new dialogs', async () => {
     await mountSidebar('/', [sessionOf('S2', { cwd: 'D:\\work\\repo' }), sessionOf('S1')])
     const top = byTest('new-session')
     expect(top.attributes('aria-label')).toBe('New conversation')
@@ -466,25 +466,16 @@ describe('sidebar', () => {
     expect(ui.preset).toEqual({ cwd: 'D:\\work\\repo' })
     closeDialog()
 
-    const existing = byTest('add-existing')
-    expect(existing.text()).toBe('Add existing session')
-    await existing.trigger('click')
-    expect(ui.dialog).toBe('addExisting')
-    closeDialog()
+    // No more Add existing session: New conversation adds earlier ones.
+    expect(w.find('[data-test=add-existing]').exists()).toBe(false)
+    expect(w.text()).not.toContain('Add existing session')
 
-    // The old New session dialog with the folder filled in, still to be changed.
-    answer('GET /api/agents', { status: 200, body: { agents: AGENTS } })
-    const dialog = mount(NewSessionDialog, {
-      props: { presetCwd: 'D:\\work\\repo' },
-      global: { plugins: [router] },
-      attachTo: document.body,
-    })
+    // Agent settings is a dialog, not a page.
+    await byTest('agent-settings').trigger('click')
     await settle()
-    const folder = dialog.get<HTMLInputElement>('#new-session-folder')
-    expect(folder.element.value).toBe('D:\\work\\repo')
-    await folder.setValue('/elsewhere')
-    expect(folder.element.value).toBe('/elsewhere')
-    dialog.unmount()
+    expect(ui.dialog).toBe('agentSettings')
+    expect(router.currentRoute.value.path).toBe('/')
+    closeDialog()
   })
 
   it('the sidebar says when there is nothing to show', async () => {

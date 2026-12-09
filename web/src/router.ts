@@ -1,11 +1,30 @@
-import { createRouter, createWebHistory, type RouterHistory } from 'vue-router'
+import { defineComponent, onMounted } from 'vue'
+import { createRouter, createWebHistory, useRouter, type RouterHistory } from 'vue-router'
+import { session } from './session'
+import { openAgentSettings } from './ui'
 import LoginView from './views/LoginView.vue'
-import AgentsView from './views/AgentsView.vue'
 import SessionView from './views/SessionView.vue'
 
 // `/` draws nothing itself: App.vue shows the empty state there (and for an address whose
 // conversation is not on the list).
 const Nothing = { render: () => null }
+
+/**
+ * The old agent page's address: once signed in, it opens Agent settings over `/`. It stays a
+ * route of its own; the catch-all would send it to `/` before anything could open the dialog.
+ * Signed out, it does nothing: App.vue sends the address to /login.
+ */
+const AgentsAddress = defineComponent({
+  setup() {
+    const router = useRouter()
+    onMounted(() => {
+      if (!session.signedIn) return
+      openAgentSettings()
+      void router.replace('/')
+    })
+    return () => null
+  },
+})
 
 export function makeRouter(history: RouterHistory = createWebHistory()) {
   return createRouter({
@@ -13,7 +32,7 @@ export function makeRouter(history: RouterHistory = createWebHistory()) {
     routes: [
       { path: '/', component: Nothing },
       { path: '/login', component: LoginView },
-      { path: '/agents', component: AgentsView },
+      { path: '/agents', component: AgentsAddress },
       { path: '/sessions/:id', component: SessionView },
       { path: '/:rest(.*)*', redirect: '/' },
     ],

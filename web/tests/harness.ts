@@ -11,6 +11,7 @@ import { makeRouter } from '../src/router'
 import type { Session } from '../src/api'
 import { resetSession } from '../src/session'
 import { resetSessions } from '../src/sessions'
+import { closeDialog, setDrawer } from '../src/ui'
 
 // jsdom 31 has no <dialog>.showModal/close, no Popover API, no scrollIntoView, and never matches
 // :focus-visible. Minimal stand-ins, installed only where missing; components keep their own
@@ -232,9 +233,12 @@ export function useFakeCore() {
     replies = {}
     resetSession()
     resetSessions()
+    // A dialog left open by the last test would open again with the app.
+    closeDialog()
+    setDrawer(false)
     vi.stubGlobal('fetch', vi.fn(fakeFetch))
     vi.stubGlobal('WebSocket', FakeWebSocket)
-    // What the agent page and the sidebar ask for, unless a test says otherwise.
+    // What Agent settings and the sidebar ask for, unless a test says otherwise.
     answer('GET /api/agents', { status: 200, body: { agents: [] } })
     answer('GET /api/agent-kinds', { status: 200, body: KINDS })
     answer('GET /api/agents/scan', { status: 200, body: { clis: [], candidates: [] } })

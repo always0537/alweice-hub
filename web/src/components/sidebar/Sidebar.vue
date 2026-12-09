@@ -11,7 +11,7 @@ import { sessionsState, statusOf, titleOf, type SessionStatus } from '../../sess
 import { signOut } from '../../signOut'
 import { texts } from '../../texts'
 import { useTheme } from '../../theme'
-import { openAddExisting, openAgentSettings, openNewConversation } from '../../ui'
+import { openAgentSettings, openNewConversation } from '../../ui'
 import { clampWidth, SIDEBAR_WIDTH } from '../../useSidebarLayout'
 import Btn from '../ui/Btn.vue'
 import Icon from '../ui/Icon.vue'
@@ -203,18 +203,6 @@ const footBtn =
         @click="emit('collapse')"
       >
         <Icon name="sidebar" />
-      </button>
-    </div>
-    <!-- Temporary: the only way to the old Add existing dialog until PRD07-S5 merges it into
-         New conversation and removes this button. -->
-    <div class="-mt-1 px-4 pb-2">
-      <button
-        type="button"
-        class="rounded-md px-1.5 py-0.5 text-xs text-rail-muted hover:bg-rail-raise hover:text-rail-fg"
-        data-test="add-existing"
-        @click="openAddExisting()"
-      >
-        {{ texts.addExisting }}
       </button>
     </div>
 

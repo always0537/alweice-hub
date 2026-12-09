@@ -129,18 +129,12 @@ describe('texts', () => {
       unreachable: "Can't reach Alweice Hub. Is it running? Start it with alweice-hub start.",
       retry: 'Retry',
       mismatch: "This web app doesn't match the running core. Rebuild or reinstall so they are the same version.",
-      agentsTitle: 'Agents',
       detectedClis: 'Detected CLIs',
-      unknownVersion: 'unknown version',
-      noCliFound: 'No supported CLI found. Install Claude Code or Antigravity CLI, then scan again.',
-      noAgents: 'No agents yet. Add one to start.',
       columnName: 'Name',
       columnType: 'Type',
-      columnFolder: 'Folder',
       columnStatus: 'Status',
       defaultSuffix: ' (default)',
       refresh: 'Refresh',
-      addAgent: 'Add agent',
       rename: 'Rename',
       remove: 'Remove',
       save: 'Save',
@@ -148,11 +142,8 @@ describe('texts', () => {
       add: 'Add',
       scanAgain: 'Scan again',
       fieldType: 'Type',
-      fieldFolder: 'Folder',
       fieldName: 'Name',
-      folderPlaceholder: 'Default folder',
       suggestions: 'Suggestions',
-      addExisting: 'Add existing session',
       untitled: 'Untitled',
       historyUnavailable: "This session's history is no longer available.",
       sessionId: 'Session ID',
@@ -174,16 +165,12 @@ describe('texts', () => {
       resume: 'Resume',
       resuming: 'Resuming…',
       interrupted: 'Interrupted.',
-      newSession: 'New session',
       firstMessage: 'First message',
-      start: 'Start',
       starting: 'Starting…',
       noAvailableAgents: 'No available agents.',
       fieldAgent: 'Agent',
       fieldWorkingFolder: 'Working folder',
       workingFolderPlaceholder: 'Absolute path',
-      listSessions: 'List sessions',
-      listing: 'Listing…',
       added: 'Added',
       close: 'Close',
     }
@@ -196,10 +183,6 @@ describe('texts', () => {
       cli_not_found: 'CLI not found',
       dir_missing: 'Folder missing',
     })
-    expect(texts.removeConfirm('work', '/c')).toBe(
-      'Remove "work"? This only removes it from Alweice Hub; files in /c are not touched.',
-    )
-    expect(texts.removeAgentSessions(2)).toBe('Its 2 session(s) will also be removed from the list.')
     expect(texts.removeAgentRunning(1)).toBe('1 of them are running and will be ended.')
     expect(texts.couldntStop('x')).toBe("Couldn't stop: x")
     expect(texts.couldntSwitch('x')).toBe("Couldn't switch: x")
@@ -212,8 +195,30 @@ describe('texts', () => {
     expect(texts.removeSessionConfirm('T', 'work')).toBe(
       'Remove "T" from Alweice Hub? The conversation stays in work\'s own history; you can add it back later.',
     )
-    expect(texts.couldntStart('x')).toBe("Couldn't start: x")
-    expect(texts.noExisting('work', '/w')).toBe('No sessions found for work in /w.')
-    expect(texts.listFailed('work', 'x')).toBe("Couldn't list sessions for work: x")
+  })
+
+  it('drops the texts of the old agent page and dialogs', () => {
+    for (const key of [
+      'agentsTitle',
+      'unknownVersion',
+      'noCliFound',
+      'noAgents',
+      'columnFolder',
+      'addAgent',
+      'fieldFolder',
+      'folderPlaceholder',
+      'removeConfirm',
+      'removeAgentSessions',
+      'addExisting',
+      'newSession',
+      'start',
+      'couldntStart',
+      'listSessions',
+      'listing',
+      'noExisting',
+      'listFailed',
+    ]) {
+      expect(Object.hasOwn(texts, key), key).toBe(false)
+    }
   })
 })

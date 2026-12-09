@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import AddExistingDialog from './components/AddExistingDialog.vue'
 import AgentSettings from './components/dialogs/AgentSettings.vue'
 import NewConversation from './components/dialogs/NewConversation.vue'
 import EmptyState from './components/EmptyState.vue'
@@ -14,12 +13,11 @@ import { session } from './session'
 import { sessionsState, watchSignIn } from './sessions'
 import { loadState } from './state'
 import { texts } from './texts'
-import { closeDialog, setDrawer, setUiRouter, ui } from './ui'
+import { closeDialog, setDrawer, ui } from './ui'
 import { useSidebarLayout } from './useSidebarLayout'
 
 const router = useRouter()
 const route = useRoute()
-setUiRouter(router)
 
 const { width, collapsed } = useSidebarLayout()
 
@@ -42,11 +40,11 @@ const sessionId = computed(() =>
 /**
  * What the conversation area shows: the empty state on / and for an address whose conversation
  * is not on the list (the address stays as it is), Loading… until the list is there, otherwise
- * the page of the address.
+ * the conversation. /agents draws nothing: it opens Agent settings and goes to /.
  */
 const content = computed(() => {
   if (route.path === '/') return 'empty'
-  if (sessionId.value === null) return 'page'
+  if (sessionId.value === null) return 'address'
   const list = sessionsState.sessions
   if (list === null) return 'loading'
   return list.some((s) => s.id === sessionId.value) ? 'page' : 'empty'
@@ -122,8 +120,9 @@ onMounted(async () => {
         <p v-else-if="content === 'loading'" class="p-6 text-[13.5px] text-muted" data-test="content-loading">
           {{ texts.loading }}
         </p>
-        <!-- Temporary: the old agent page and conversation keep their own (slate) colors on a
-             light background until PRD07-S5 (agent page) and PRD07-S7 (conversation) replace them. -->
+        <RouterView v-else-if="content === 'address'" />
+        <!-- Temporary: the old conversation keeps its own (slate) colors on a light background
+             until PRD07-S7 replaces it. -->
         <div v-else class="min-h-full bg-white text-slate-900 [color-scheme:light]" data-test="legacy-page">
           <div class="mx-auto max-w-3xl px-6 py-8">
             <RouterView />
@@ -138,10 +137,6 @@ onMounted(async () => {
       :preset="ui.preset"
       @close="closeDialog()"
     />
-    <!-- Temporary: the old dialog keeps its own colors too, until PRD07-S5 removes it. -->
-    <div v-else-if="ui.dialog === 'addExisting'" class="contents text-slate-900 [color-scheme:light]">
-      <AddExistingDialog @close="closeDialog()" />
-    </div>
     <Tooltip />
   </div>
   <main v-else class="mx-auto max-w-xl px-6 py-10">
