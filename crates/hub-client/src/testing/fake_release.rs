@@ -99,8 +99,13 @@ fn respond(mut stream: TcpStream, state: &Mutex<State>) {
             Vec::new(),
         ),
     };
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(&body);
+    // TEMPORARY (do not merge): say when the server side fails to send.
+    if let Err(e) = stream.write_all(head.as_bytes()) {
+        eprintln!("TMP_SERVER {path}: head write failed: {e:?}");
+    }
+    if let Err(e) = stream.write_all(&body) {
+        eprintln!("TMP_SERVER {path}: body write failed ({} bytes): {e:?}", body.len());
+    }
     let _ = stream.flush();
 }
 

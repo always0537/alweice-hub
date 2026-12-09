@@ -18,18 +18,22 @@ jobs:
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p hub-cli --features test-hooks --test update_command --no-run
-      - name: Run update_command 80 times
+      - name: Run update_command 40 times
         shell: bash
         run: |
           fail=0
-          for i in $(seq 1 80); do
+          for i in $(seq 1 40); do
             if ! cargo test -q -p hub-cli --features test-hooks --test update_command > "out-$i.txt" 2>&1; then
               fail=$((fail+1))
               echo "::group::run $i failed"
+              grep -E "TMP_SERVER" "out-$i.txt" || true
               grep -E -A4 "panicked at|stderr:" "out-$i.txt" || cat "out-$i.txt"
               echo "::endgroup::"
             fi
           done
-          echo "FAILURES: $fail/80"
+          echo "FAILURES: $fail/40"
           echo "--- distinct stderr lines of failures:"
           cat out-*.txt | grep -E "^stderr: " | sed -E 's/[0-9]{4,}/N/g; s/\.tmp[A-Za-z0-9]+/.tmpX/g' | sort | uniq -c || true
+      - name: Same bytes under different names (hub-client)
+        if: always()
+        run: cargo test -p hub-client --features test-hooks --test tmp_flake -- --ignored --nocapture
