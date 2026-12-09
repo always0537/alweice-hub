@@ -220,7 +220,7 @@ describe('sidebar', () => {
       false,
     ])
     expect(rows[1]!.find('[data-test=session-waiting]').text()).toBe('Waiting')
-    expect(rows.map((r) => r.attributes('data-state') === 'ended')).toEqual([false, false, true])
+    expect(rows.map((r) => r.attributes('data-state') === 'ended')).toEqual([true, false, false])
   })
 })
 

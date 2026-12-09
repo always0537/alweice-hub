@@ -4,12 +4,15 @@ import { effectScope, nextTick } from 'vue'
 import { resetSession, session } from '../src/session'
 import {
   closeTab,
+  kindOf,
   openTab,
   reloadSessions,
   removeSessions,
   replaceSession,
   resetSessions,
   sessionsState,
+  statusOf,
+  titleOf,
   watchSignIn,
 } from '../src/sessions'
 import type { Session } from '../src/api'
@@ -93,15 +96,15 @@ describe('sessions.ts', () => {
     expect(sessionsState.tabs).toEqual(['S2'])
   })
 
-  it('a newer copy of a session replaces it and resorts', () => {
+  it('a newer copy of a session replaces it in place', () => {
     sessionsState.sessions = [
-      sessionOf('S1', { updatedAt: 300 }),
-      sessionOf('S2', { updatedAt: 200 }),
       sessionOf('S3', { updatedAt: 100 }),
+      sessionOf('S2', { updatedAt: 200 }),
+      sessionOf('S1', { updatedAt: 300 }),
     ]
-    replaceSession(sessionOf('S3', { title: 'Newer', updatedAt: 400 }))
-    expect(ids()).toEqual(['S3', 'S1', 'S2'])
-    expect(sessionsState.sessions![0]!.title).toBe('Newer')
+    replaceSession(sessionOf('S1', { title: 'Newer', updatedAt: 400 }))
+    expect(ids()).toEqual(['S3', 'S2', 'S1'])
+    expect(sessionsState.sessions![2]!.title).toBe('Newer')
   })
 })
 
@@ -185,12 +188,12 @@ describe('layout', () => {
     reload()
 
     // Sessions.
-    signedInWith(sessionOf('S1', { title: '' }), sessionOf('S2', { agentName: 'job', cwd: '/x' }))
+    signedInWith(sessionOf('S2', { title: '' }), sessionOf('S1', { agentName: 'job', cwd: '/x' }))
     await open('/agents')
     const rows = sidebar().findAll('[data-test=session]')
     expect(rows.map((r) => r.find('[data-test=session-title]').text())).toEqual([
       'Untitled',
-      'Title S2',
+      'Title S1',
     ])
     expect(rows[1]!.find('[data-test=session-agent]').text()).toBe('job')
     expect(rows[1]!.find('[data-test=session-cwd]').text()).toBe('/x')
@@ -198,28 +201,28 @@ describe('layout', () => {
   })
 
   it('clicking the sidebar opens or switches tabs', async () => {
-    signedInWith(sessionOf('S1'), sessionOf('S2'))
+    signedInWith(sessionOf('S2'), sessionOf('S1'))
     await open('/agents')
     const rows = () => sidebar().findAll('[data-test=session]')
     await rows()[0]!.trigger('click')
     await settle()
-    expect(router.currentRoute.value.path).toBe('/sessions/S1')
-    expect(tabTitles()).toEqual(['Title S1'])
+    expect(router.currentRoute.value.path).toBe('/sessions/S2')
+    expect(tabTitles()).toEqual(['Title S2'])
     await rows()[0]!.trigger('click')
     await settle()
-    expect(tabTitles()).toEqual(['Title S1'])
+    expect(tabTitles()).toEqual(['Title S2'])
     await rows()[1]!.trigger('click')
     await settle()
-    expect(router.currentRoute.value.path).toBe('/sessions/S2')
-    expect(tabTitles()).toEqual(['Title S1', 'Title S2'])
+    expect(router.currentRoute.value.path).toBe('/sessions/S1')
+    expect(tabTitles()).toEqual(['Title S2', 'Title S1'])
 
     // Closing the current tab goes to the last one left; the session stays in the sidebar.
-    const closeS2 = wrapper.findAll('[data-test=tab]')[1]!.find('button')
-    expect(closeS2.attributes('aria-label')).toBe('Close tab')
-    await closeS2.trigger('click')
+    const closeS1 = wrapper.findAll('[data-test=tab]')[1]!.find('button')
+    expect(closeS1.attributes('aria-label')).toBe('Close tab')
+    await closeS1.trigger('click')
     await settle()
-    expect(tabTitles()).toEqual(['Title S1'])
-    expect(router.currentRoute.value.path).toBe('/sessions/S1')
+    expect(tabTitles()).toEqual(['Title S2'])
+    expect(router.currentRoute.value.path).toBe('/sessions/S2')
     expect(rows()).toHaveLength(2)
 
     // With no tab left, to the agent page.
@@ -331,38 +334,38 @@ describe('a session', () => {
     expect(shown.find('[data-test=resume]').attributes('disabled')).toBeDefined()
   })
 
-  it('opening a session refreshes its title and place', async () => {
+  it('opening a session refreshes its title in place', async () => {
     signedInWith(
       sessionOf('S1', { updatedAt: 300 }),
       sessionOf('S2', { updatedAt: 200 }),
       sessionOf('S3', { updatedAt: 100 }),
     )
-    answer('GET /api/sessions/S3/items', {
+    answer('GET /api/sessions/S2/items', {
       status: 200,
       body: {
         items: [],
         unavailable: false,
-        session: sessionOf('S3', { title: 'Renamed', updatedAt: 400 }),
+        session: sessionOf('S2', { title: 'Renamed', updatedAt: 400 }),
       },
     })
-    await open('/sessions/S3')
+    await open('/sessions/S2')
     const titles = sidebar()
       .findAll('[data-test=session-title]')
       .map((t) => t.text())
-    expect(titles).toEqual(['Renamed', 'Title S1', 'Title S2'])
+    expect(titles).toEqual(['Title S3', 'Renamed', 'Title S1'])
     expect(tabTitles()).toEqual(['Renamed'])
   })
 
   it('a session removed elsewhere disappears when opened', async () => {
-    signedInWith(sessionOf('S1'), sessionOf('S2'))
-    answer('GET /api/sessions/S2/items', error(404, 'SESSION_NOT_FOUND', 'Session not found.'))
-    await open('/sessions/S1')
+    signedInWith(sessionOf('S2'), sessionOf('S1'))
+    answer('GET /api/sessions/S1/items', error(404, 'SESSION_NOT_FOUND', 'Session not found.'))
+    await open('/sessions/S2')
     await sidebar().findAll('[data-test=session]')[1]!.trigger('click')
     await settle()
     expect(sidebar().findAll('[data-test=session]')).toHaveLength(1)
-    expect(sidebar().text()).not.toContain('Title S2')
-    expect(tabTitles()).toEqual(['Title S1'])
-    expect(router.currentRoute.value.path).toBe('/sessions/S1')
+    expect(sidebar().text()).not.toContain('Title S1')
+    expect(tabTitles()).toEqual(['Title S2'])
+    expect(router.currentRoute.value.path).toBe('/sessions/S2')
   })
 
   describe('copying', () => {
@@ -679,7 +682,7 @@ describe('agent page', () => {
     await sidebar().findAll('[data-test=session]')[1]!.trigger('click')
     await settle()
     expect(tabTitles()).toEqual(['Title S1', 'Title S2'])
-    await sidebar().findAll('[data-test=session]')[2]!.trigger('click')
+    await sidebar().findAll('[data-test=session]')[0]!.trigger('click')
     await settle()
     await router.push('/agents')
     await settle()
@@ -794,7 +797,7 @@ describe('live list', () => {
       sessionOf('S2', { updatedAt: 200 }),
       sessionOf('S3', { updatedAt: 100 }),
     )
-    await sidebar().findAll('[data-test=session]')[2]!.trigger('click')
+    await sidebar().findAll('[data-test=session]')[0]!.trigger('click')
     await settle()
     expect(tabTitles()).toEqual(['Title S3'])
     const send = async (m: unknown) => {
@@ -804,14 +807,14 @@ describe('live list', () => {
 
     // Already in the list's snapshot: dropped.
     await send(ev(10, 'session.added', 'S9', sessionOf('S9', { updatedAt: 900 })))
-    expect(ids()).toEqual(['S1', 'S2', 'S3'])
+    expect(ids()).toEqual(['S3', 'S2', 'S1'])
 
     await send(ev(11, 'session.added', 'S4', sessionOf('S4', { state: 'running', updatedAt: 50 })))
-    expect(ids()).toEqual(['S4', 'S1', 'S2', 'S3'])
+    expect(ids()).toEqual(['S4', 'S3', 'S2', 'S1'])
 
     await send(ev(12, 'session.updated', 'S2', sessionOf('S2', { title: 'Better', updatedAt: 400 })))
-    expect(ids()).toEqual(['S4', 'S2', 'S1', 'S3'])
-    expect(sidebar().findAll('[data-test=session-title]')[1]!.text()).toBe('Better')
+    expect(ids()).toEqual(['S4', 'S3', 'S2', 'S1'])
+    expect(sidebar().findAll('[data-test=session-title]')[2]!.text()).toBe('Better')
 
     await send(ev(13, 'session.state', 'S4', { state: 'waiting', models: [], modes: [] }))
     expect(sessionsState.sessions!.find((s) => s.id === 'S4')!.state).toBe('waiting')
@@ -869,27 +872,98 @@ describe('live list', () => {
     expect(ids()).toHaveLength(3)
   })
 
-  it('live sessions come first', async () => {
+  it('list is ordered by when it was added', async () => {
+    // Ids are ULIDs: the larger one was added later. Neither state nor updatedAt counts.
     await connected(
-      sessionOf('S1', { updatedAt: 300 }),
-      sessionOf('S2', { state: 'running', updatedAt: 100 }),
-      sessionOf('S3', { state: 'waiting', updatedAt: 200 }),
-      sessionOf('S4', { updatedAt: 400 }),
+      sessionOf('01A', { state: 'running', updatedAt: 900 }),
+      sessionOf('01C', { updatedAt: 100 }),
+      sessionOf('01B', { state: 'waiting', updatedAt: 500 }),
     )
-    expect(ids()).toEqual(['S3', 'S2', 'S4', 'S1'])
+    expect(ids()).toEqual(['01C', '01B', '01A'])
 
-    // Ended: down to the ended ones, by its time.
+    // A change keeps its place, also when it ends or starts running.
     lastSocket().serverSend(
-      ev(11, 'session.updated', 'S3', sessionOf('S3', { state: 'ended', updatedAt: 350 })),
+      ev(11, 'session.updated', '01A', sessionOf('01A', { state: 'ended', updatedAt: 950 })),
+    )
+    lastSocket().serverSend(
+      ev(12, 'session.updated', '01C', sessionOf('01C', { state: 'running', updatedAt: 960 })),
     )
     await settle()
-    expect(ids()).toEqual(['S2', 'S4', 'S3', 'S1'])
+    expect(ids()).toEqual(['01C', '01B', '01A'])
 
-    // Resumed: back up.
+    // An added one goes where its id puts it.
+    lastSocket().serverSend(ev(13, 'session.added', '01BB', sessionOf('01BB', { updatedAt: 1 })))
+    await settle()
+    expect(ids()).toEqual(['01C', '01BB', '01B', '01A'])
+    lastSocket().serverSend(ev(14, 'session.added', '01D', sessionOf('01D', { updatedAt: 1 })))
+    await settle()
+    expect(ids()).toEqual(['01D', '01C', '01BB', '01B', '01A'])
+  })
+
+  it('turn running follows session.state', async () => {
+    // From an older core without the field: taken as false.
+    const { turnRunning: _, ...old } = sessionOf('S2', { state: 'running' })
+    await connected(sessionOf('S1', { state: 'running' }), old as Session)
+    const of = (id: string) => sessionsState.sessions!.find((s) => s.id === id)!
+    expect(of('S2').turnRunning).toBe(false)
+
     lastSocket().serverSend(
-      ev(12, 'session.updated', 'S1', sessionOf('S1', { state: 'running', updatedAt: 360 })),
+      ev(11, 'session.state', 'S1', { state: 'running', turnRunning: true, models: [], modes: [] }),
     )
     await settle()
-    expect(ids()).toEqual(['S1', 'S2', 'S4', 'S3'])
+    expect(of('S1')).toMatchObject({ state: 'running', turnRunning: true })
+    expect(statusOf(of('S1'))).toBe('working')
+
+    lastSocket().serverSend(
+      ev(12, 'session.state', 'S1', { state: 'waiting', turnRunning: true, models: [], modes: [] }),
+    )
+    await settle()
+    expect(statusOf(of('S1'))).toBe('waiting')
+
+    // An event without the field: false.
+    lastSocket().serverSend(ev(13, 'session.state', 'S1', { state: 'running', models: [], modes: [] }))
+    await settle()
+    expect(of('S1').turnRunning).toBe(false)
+    expect(statusOf(of('S1'))).toBe('idle')
+
+    // Added or updated by an older core: false as well.
+    const { turnRunning: __, ...added } = sessionOf('S3', { state: 'running' })
+    lastSocket().serverSend(ev(14, 'session.added', 'S3', added))
+    await settle()
+    expect(of('S3').turnRunning).toBe(false)
+    expect(ids()).toEqual(['S3', 'S2', 'S1'])
+  })
+
+  it('statusOf and titleOf', () => {
+    expect(statusOf(sessionOf('S1', { state: 'ended' }))).toBe('ended')
+    expect(statusOf(sessionOf('S1', { state: 'waiting', turnRunning: true }))).toBe('waiting')
+    expect(statusOf(sessionOf('S1', { state: 'waiting', turnRunning: false }))).toBe('waiting')
+    expect(statusOf(sessionOf('S1', { state: 'running', turnRunning: true }))).toBe('working')
+    expect(statusOf(sessionOf('S1', { state: 'running', turnRunning: false }))).toBe('idle')
+    expect(titleOf(sessionOf('S1', { title: '' }))).toBe('New conversation')
+    expect(titleOf(sessionOf('S1', { title: 'Fix the build' }))).toBe('Fix the build')
+  })
+
+  it('kindOf maps agents to kinds', async () => {
+    answer('GET /api/agents', {
+      status: 200,
+      body: { agents: [agentOf('A1'), agentOf('A2', { kind: 'agy', name: 'job' })] },
+    })
+    await reloadSessions()
+    expect(kindOf('A1')).toBe('claude')
+    expect(kindOf('A2')).toBe('agy')
+    expect(kindOf('A9')).toBe('')
+
+    answer('GET /api/agents', {
+      status: 200,
+      body: { agents: [agentOf('A2', { kind: 'other' }), agentOf('A3', { kind: 'claude' })] },
+    })
+    await reloadSessions()
+    expect(kindOf('A1')).toBe('')
+    expect(kindOf('A2')).toBe('other')
+    expect(kindOf('A3')).toBe('claude')
+
+    resetSessions()
+    expect(kindOf('A3')).toBe('')
   })
 })
