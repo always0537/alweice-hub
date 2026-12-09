@@ -222,12 +222,55 @@ export type SessionState = 'running' | 'waiting' | 'ended'
 
 export type RequestKind = 'permission' | 'question' | 'plan'
 
+/** What a tool call does; the web app picks a tool card's icon and verb by it. */
+export type ToolKind =
+  | 'read'
+  | 'edit'
+  | 'write'
+  | 'delete'
+  | 'move'
+  | 'search'
+  | 'execute'
+  | 'think'
+  | 'fetch'
+  | 'switch_mode'
+  | 'web_search'
+  | 'skill'
+  | 'agent'
+  | 'todos'
+  | 'other'
+
+/** A file edit: the text before (`null` for a new file) and after. */
+export interface ToolDiff {
+  path: string
+  oldText: string | null
+  newText: string
+}
+
+/**
+ * A tool call and its result (`ok` is `null` until there is one). The other fields come from a
+ * newer core and may be missing (taken as `null` and `false`): `input` is the call's input as
+ * indented JSON (`null` when there is a `diff`); `truncated` says something was cut short.
+ */
+export interface ToolItem {
+  type: 'tool'
+  title: string
+  ok: boolean | null
+  toolCallId?: string
+  kind?: ToolKind | null
+  target?: string | null
+  input?: string | null
+  output?: string | null
+  diff?: ToolDiff | null
+  truncated?: boolean
+}
+
 /** One entry of a conversation. */
 export type Item =
   /** `sent: false` when the prompt never reached the agent. */
   | { type: 'user'; text: string; sent?: boolean }
   | { type: 'assistant'; text: string; messageId?: string }
-  | { type: 'tool'; title: string; ok: boolean | null; toolCallId?: string }
+  | ToolItem
   /** A request that ended: `label` is the answer picked, `null` when it was cancelled. */
   | { type: 'request'; kind: RequestKind; title: string; label: string | null }
   | { type: 'notice'; text: string }
