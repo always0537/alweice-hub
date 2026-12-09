@@ -1,0 +1,16 @@
+{
+ "type": "control_request",
+ "request_id": "1fb87860-91e2-49fc-8e5e-d9928115e4f1",
+ "request": {
+  "subtype": "can_use_tool",
+  "tool_name": "ExitPlanMode",
+  "display_name": "ExitPlanMode",
+  "input": {
+   "plan": "# 建立 plan-fixture.txt\n\n## Context\n使用者要求在工作目錄建立一個名為 `plan-fixture.txt` 的檔案，用來驗證規劃與核准流程。\n\n## 步驟\n1. 在 `__CWD__\\` 建立 `plan-fixture.txt`。\n2. 內容寫入單行文字 `plan-fixture`。\n\n## 驗證\n讀取該檔案，確認檔案存在且內容為 `plan-fixture`。\n",
+   "planFilePath": "__HOME__\\.claude\\plans\\encapsulated-hugging-globe.md"
+  },
+  "tool_use_id": "toolu_01KY3Dd1b8U1SEQA4ZcgdsQU",
+  "auto_mode_offered": true,
+  "requires_user_interaction": true
+ }
+}

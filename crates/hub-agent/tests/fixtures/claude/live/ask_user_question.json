@@ -1,0 +1,30 @@
+{
+ "type": "control_request",
+ "request_id": "e3c7d8ea-964b-4196-bad3-1390169609fb",
+ "request": {
+  "subtype": "can_use_tool",
+  "tool_name": "AskUserQuestion",
+  "display_name": "AskUserQuestion",
+  "input": {
+   "questions": [
+    {
+     "question": "你偏好紅色還是藍色？",
+     "header": "顏色",
+     "options": [
+      {
+       "label": "紅色",
+       "description": "選擇紅色"
+      },
+      {
+       "label": "藍色",
+       "description": "選擇藍色"
+      }
+     ],
+     "multiSelect": false
+    }
+   ]
+  },
+  "tool_use_id": "toolu_01CYWpBokF8zQg2KL2xDBsYU",
+  "requires_user_interaction": true
+ }
+}

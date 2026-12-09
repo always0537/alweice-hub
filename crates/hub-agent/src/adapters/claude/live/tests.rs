@@ -885,3 +885,377 @@ async fn live_exit_is_the_last_event() {
         );
     }
 }
+
+/// A `can_use_tool` fixture with its `request_id` set to `id`.
+fn can_use_tool(name: &str, id: &str) -> Value {
+    let mut line = live_json(name);
+    line["request_id"] = json!(id);
+    line
+}
+
+/// The Bash `can_use_tool` of the fixture with one more suggestion, written by hand (Claude
+/// Code 2.1.340 offered one for that command).
+fn bash_request(id: &str, extra: &[Value]) -> Value {
+    let mut line = can_use_tool("can_use_tool_bash.json", id);
+    let list = line["request"]["permission_suggestions"]
+        .as_array_mut()
+        .unwrap();
+    list.extend(extra.iter().cloned());
+    line
+}
+
+/// A fake `claude` that prints `lines[i].1` on reading a prompt with `lines[i].0`.
+fn claude_on(fake: &Fake, rules: Vec<(String, Vec<String>)>) -> PathBuf {
+    let mut all = vec![init_rule(&[])];
+    all.extend(rules);
+    fake.claude_with(CliScript {
+        replies: all,
+        ..CliScript::default()
+    })
+}
+
+/// Sends `prompt` and returns the events up to and with the first request.
+async fn prompt_until_request(
+    live: &mut Box<dyn LiveSession>,
+    prompt: &str,
+) -> crate::session::Request {
+    live.prompt(prompt).await.unwrap();
+    loop {
+        match live.next_event().await.expect("an event") {
+            SessionEvent::Request(request) => return request,
+            SessionEvent::TurnStarted {} => {}
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// Closes the session, reads to its end, and returns the control responses it wrote.
+async fn responses_after_close(live: &mut Box<dyn LiveSession>, cli: &Path) -> Vec<Value> {
+    live.close().await;
+    until_exited(live).await;
+    sent(cli)
+        .into_iter()
+        .filter(|l| l["type"] == "control_response")
+        .map(|l| l["response"].clone())
+        .collect()
+}
+
+fn opt(id: &str, label: &str) -> crate::session::RequestOption {
+    crate::session::RequestOption {
+        id: id.to_string(),
+        label: label.to_string(),
+    }
+}
+
+const OTHER_DIR: &str = "/srv/other";
+
+#[tokio::test]
+async fn live_permission_request_options() {
+    let fake = Fake::new();
+    let extra = json!({"type": "addDirectories", "directories": [OTHER_DIR]});
+    let line = bash_request("p1", &[extra]);
+    claude_on(&fake, vec![("go.".to_string(), vec![line.to_string()])]);
+    let mut live = started(&fake).await;
+
+    let request = prompt_until_request(&mut live, "go.").await;
+    assert_eq!(
+        request,
+        crate::session::Request {
+            request_id: "p1".to_string(),
+            kind: crate::session::RequestKind::Permission,
+            title: "Run git init hub-fixture-repo".to_string(),
+            body: None,
+            options: vec![
+                opt("allow", "Allow once"),
+                opt("s0", "Always allow Bash(git init *)"),
+                opt("s1", &format!("Always allow {OTHER_DIR}")),
+                opt("deny", "Deny"),
+            ],
+            questions: vec![],
+        }
+    );
+}
+
+#[tokio::test]
+async fn live_answers_permission_requests() {
+    let fake = Fake::new();
+    let extra = [
+        json!({"type": "addDirectories", "directories": [OTHER_DIR]}),
+        // No mode: the SDK cannot send it, so the answer has no `updatedPermissions`.
+        json!({"type": "setMode", "destination": "session"}),
+    ];
+    let rules = ["allow", "s0", "s1", "s2", "deny"]
+        .iter()
+        .map(|case| {
+            let line = bash_request(&format!("p-{case}"), &extra);
+            (format!("{case}."), vec![line.to_string()])
+        })
+        .collect();
+    let cli = claude_on(&fake, rules);
+    let mut live = started(&fake).await;
+    let input = live_json("can_use_tool_bash.json")["request"]["input"].clone();
+
+    let mut expected = Vec::new();
+    for (case, label, response) in [
+        (
+            "allow",
+            "Allow once",
+            json!({"behavior": "allow", "updatedInput": input}),
+        ),
+        (
+            "s0",
+            "Always allow Bash(git init *)",
+            json!({"behavior": "allow", "updatedInput": input, "updatedPermissions": [
+                {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "git init *"}],
+                 "behavior": "allow", "destination": "localSettings"}]}),
+        ),
+        (
+            "s1",
+            "Always allow /srv/other",
+            json!({"behavior": "allow", "updatedInput": input, "updatedPermissions": [
+                {"type": "addDirectories", "directories": [OTHER_DIR],
+                 "destination": "session"}]}),
+        ),
+        (
+            "s2",
+            "Always allow mode ",
+            json!({"behavior": "allow", "updatedInput": input}),
+        ),
+        (
+            "deny",
+            "Deny",
+            json!({"behavior": "deny", "message": "The user denied this."}),
+        ),
+    ] {
+        let id = format!("p-{case}");
+        let request = prompt_until_request(&mut live, &format!("{case}.")).await;
+        assert_eq!(request.request_id, id);
+        live.answer(
+            &id,
+            crate::session::Answer::Option {
+                option_id: case.to_string(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            live.next_event().await,
+            Some(SessionEvent::RequestClosed {
+                request_id: id.clone(),
+                outcome: crate::session::RequestOutcome::Answered,
+                label: Some(label.to_string()),
+            })
+        );
+        assert_eq!(response_to(&cli, &id).await["response"], response, "{case}");
+        expected.push(json!({"subtype": "success", "request_id": id, "response": response}));
+    }
+
+    // An id that is not waiting: refused, nothing written.
+    assert!(matches!(
+        live.answer(
+            "p-allow",
+            crate::session::Answer::Option {
+                option_id: "allow".to_string()
+            }
+        )
+        .await,
+        Err(DriverError::Protocol(_))
+    ));
+    assert_eq!(responses_after_close(&mut live, &cli).await, expected);
+}
+
+/// An answer to a question request.
+fn answers(pairs: &[(&str, &[&str])]) -> crate::session::Answer {
+    crate::session::Answer::Answers {
+        answers: pairs
+            .iter()
+            .map(|(q, ids)| (q.to_string(), ids.iter().map(|i| i.to_string()).collect()))
+            .collect(),
+    }
+}
+
+#[tokio::test]
+async fn live_answers_questions() {
+    let fake = Fake::new();
+    let one = can_use_tool("ask_user_question.json", "q1");
+    let mut two = can_use_tool("ask_user_question.json", "q2");
+    two["request"]["input"]["questions"] = json!([
+        {"question": "Which?", "header": "H", "multiSelect": true,
+         "options": [{"label": "A", "description": ""}, {"label": "B", "description": ""}]},
+        {"question": "Size?", "header": "S",
+         "options": [{"label": "S", "description": ""}, {"label": "L", "description": ""}]},
+    ]);
+    let cli = claude_on(
+        &fake,
+        vec![
+            ("one.".to_string(), vec![one.to_string()]),
+            ("two.".to_string(), vec![two.to_string()]),
+        ],
+    );
+    let mut live = started(&fake).await;
+
+    let input = &one["request"]["input"];
+    let question = &input["questions"][0];
+    let text = question["question"].as_str().unwrap();
+    let labels: Vec<&str> = question["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap())
+        .collect();
+    let request = prompt_until_request(&mut live, "one.").await;
+    assert_eq!(
+        request,
+        crate::session::Request {
+            request_id: "q1".to_string(),
+            kind: crate::session::RequestKind::Question,
+            title: super::super::tool_title::tool_title("AskUserQuestion", input),
+            body: None,
+            options: vec![],
+            questions: vec![crate::session::Question {
+                id: "0".to_string(),
+                text: text.to_string(),
+                options: labels
+                    .iter()
+                    .enumerate()
+                    .map(|(j, l)| opt(&j.to_string(), l))
+                    .collect(),
+                multi: false,
+            }],
+        }
+    );
+    live.answer("q1", answers(&[("0", &["1"])])).await.unwrap();
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::RequestClosed {
+            request_id: "q1".to_string(),
+            outcome: crate::session::RequestOutcome::Answered,
+            label: Some(labels[1].to_string()),
+        })
+    );
+    assert_eq!(
+        response_to(&cli, "q1").await["response"],
+        json!({"behavior": "allow", "updatedInput": {
+            "questions": input["questions"], "answers": {text: labels[1]}}})
+    );
+
+    let request = prompt_until_request(&mut live, "two.").await;
+    assert!(request.questions[0].multi);
+    assert!(!request.questions[1].multi);
+    live.answer("q2", answers(&[("0", &["0", "1"]), ("1", &["1"])]))
+        .await
+        .unwrap();
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::RequestClosed {
+            request_id: "q2".to_string(),
+            outcome: crate::session::RequestOutcome::Answered,
+            label: Some("A, B; L".to_string()),
+        })
+    );
+    assert_eq!(
+        response_to(&cli, "q2").await["response"],
+        json!({"behavior": "allow", "updatedInput": {
+            "questions": two["request"]["input"]["questions"],
+            "answers": {"Which?": "A, B", "Size?": "L"}}})
+    );
+}
+
+#[tokio::test]
+async fn live_plan_requests() {
+    let fake = Fake::new();
+    let rules = ["allow", "deny"]
+        .iter()
+        .map(|case| {
+            let line = can_use_tool("exit_plan_mode.json", &format!("plan-{case}"));
+            (format!("{case}."), vec![line.to_string()])
+        })
+        .collect();
+    let cli = claude_on(&fake, rules);
+    let mut live = started(&fake).await;
+    let input = live_json("exit_plan_mode.json")["request"]["input"].clone();
+
+    for (case, label, response) in [
+        (
+            "allow",
+            "Approve",
+            json!({"behavior": "allow", "updatedInput": input}),
+        ),
+        (
+            "deny",
+            "Keep planning",
+            json!({"behavior": "deny", "message": "The user wants to keep planning."}),
+        ),
+    ] {
+        let id = format!("plan-{case}");
+        let request = prompt_until_request(&mut live, &format!("{case}.")).await;
+        assert_eq!(
+            request,
+            crate::session::Request {
+                request_id: id.clone(),
+                kind: crate::session::RequestKind::Plan,
+                title: super::super::tool_title::tool_title("ExitPlanMode", &input),
+                body: Some(input["plan"].as_str().unwrap().to_string()),
+                options: vec![opt("allow", "Approve"), opt("deny", "Keep planning")],
+                questions: vec![],
+            }
+        );
+        live.answer(
+            &id,
+            crate::session::Answer::Option {
+                option_id: case.to_string(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            live.next_event().await,
+            Some(SessionEvent::RequestClosed {
+                request_id: id.clone(),
+                outcome: crate::session::RequestOutcome::Answered,
+                label: Some(label.to_string()),
+            })
+        );
+        assert_eq!(response_to(&cli, &id).await["response"], response, "{case}");
+    }
+}
+
+#[tokio::test]
+async fn live_cancelled_requests() {
+    let fake = Fake::new();
+    let line = bash_request("c1", &[]);
+    let cancel = json!({"type": "control_cancel_request", "request_id": "c1"});
+    let cli = claude_on(
+        &fake,
+        vec![(
+            "go.".to_string(),
+            vec![line.to_string(), cancel.to_string()],
+        )],
+    );
+    let mut live = started(&fake).await;
+
+    let request = prompt_until_request(&mut live, "go.").await;
+    assert_eq!(request.request_id, "c1");
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::RequestClosed {
+            request_id: "c1".to_string(),
+            outcome: crate::session::RequestOutcome::Cancelled,
+            label: None,
+        })
+    );
+    assert!(matches!(
+        live.answer(
+            "c1",
+            crate::session::Answer::Option {
+                option_id: "allow".to_string()
+            }
+        )
+        .await,
+        Err(DriverError::Protocol(_))
+    ));
+    assert_eq!(
+        responses_after_close(&mut live, &cli).await,
+        Vec::<Value>::new()
+    );
+}

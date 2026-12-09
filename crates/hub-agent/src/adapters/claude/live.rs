@@ -6,7 +6,7 @@
 //! does is ported from it; each ported function names its source and the SDK version, and
 //! says why where it differs.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -16,8 +16,8 @@ use tokio::process::Command;
 use super::Claude;
 use super::sessions::{account_dir, read_history};
 use crate::session::{
-    AgentCtx, Answer, Choice, DriverError, LineOrExit, LiveSession, Reply, SessionEvent, StartSpec,
-    StdioProcess, valid_session_id,
+    AgentCtx, Answer, Choice, DriverError, LineOrExit, LiveSession, Reply, RequestOutcome,
+    SessionEvent, StartSpec, StdioProcess, valid_session_id,
 };
 
 mod control;
@@ -149,6 +149,8 @@ pub(super) struct ClaudeLive {
     /// Lines to write on stdin before reading on (answers to the CLI's control requests).
     /// Kept here so a `next_event` cancelled part way still writes them.
     outbox: VecDeque<Value>,
+    /// The CLI's `can_use_tool` requests waiting for an answer, by request id.
+    requests: HashMap<String, control::Asked>,
     /// How many control requests the Hub has sent.
     sent: u64,
     models: Vec<Model>,
@@ -175,6 +177,7 @@ impl ClaudeLive {
             session_id,
             queue: VecDeque::new(),
             outbox: VecDeque::new(),
+            requests: HashMap::new(),
             sent: 0,
             models: Vec::new(),
             model: Some("default".to_string()),
@@ -226,9 +229,27 @@ impl ClaudeLive {
             return;
         };
         match kind {
-            "control_request" => {
-                if let Some(reply) = control::answer_at_once(&line) {
-                    self.outbox.push_back(reply);
+            "control_request" => match control::incoming(&line) {
+                control::Incoming::Answer(reply) => self.outbox.push_back(reply),
+                control::Incoming::Ask(asked) => {
+                    let (request, asked) = *asked;
+                    self.requests.insert(request.request_id.clone(), asked);
+                    self.queue.push_back(SessionEvent::Request(request));
+                }
+                control::Incoming::Nothing => {}
+            },
+            // ported from claude-agent-sdk 0.2.190 _internal/query.py _read_messages (the CLI
+            // gave up on the request: nothing is written back)
+            "control_cancel_request" => {
+                let Some(id) = line.get("request_id").map(control::id_text) else {
+                    return;
+                };
+                if self.requests.remove(&id).is_some() {
+                    self.queue.push_back(SessionEvent::RequestClosed {
+                        request_id: id,
+                        outcome: RequestOutcome::Cancelled,
+                        label: None,
+                    });
                 }
             }
             kind => self.take_message(kind, &line),
@@ -433,8 +454,23 @@ impl LiveSession for ClaudeLive {
         Err(DriverError::Protocol("not yet".to_string()))
     }
 
-    async fn answer(&mut self, _request_id: &str, _answer: Answer) -> Result<(), DriverError> {
-        Err(DriverError::Protocol("not yet".to_string()))
+    async fn answer(&mut self, request_id: &str, answer: Answer) -> Result<(), DriverError> {
+        let Some(asked) = self.requests.get(request_id) else {
+            return Err(DriverError::Protocol(format!(
+                "no pending request {request_id}"
+            )));
+        };
+        let (response, label) =
+            control::answer_response(asked, &answer).map_err(DriverError::Protocol)?;
+        let line = control::success(&asked.request_id, response);
+        self.process.send_line(&line).await?;
+        self.requests.remove(request_id);
+        self.queue.push_back(SessionEvent::RequestClosed {
+            request_id: request_id.to_string(),
+            outcome: RequestOutcome::Answered,
+            label: Some(label),
+        });
+        Ok(())
     }
 
     async fn set_model(&mut self, _model: &str) -> Result<Reply, DriverError> {
