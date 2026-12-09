@@ -56,6 +56,16 @@ impl Folder {
                     *result = Some(*ok);
                 }
             }
+            SessionEvent::Ready { .. }
+            | SessionEvent::History { .. }
+            | SessionEvent::TurnStarted {}
+            | SessionEvent::Request(_)
+            | SessionEvent::RequestClosed { .. }
+            | SessionEvent::TurnEnded(_)
+            | SessionEvent::ModelChanged { .. }
+            | SessionEvent::ModeChanged { .. }
+            | SessionEvent::Title { .. }
+            | SessionEvent::Exited { .. } => {}
         }
     }
 
@@ -64,6 +74,7 @@ impl Folder {
     pub fn push_user(&mut self, text: &str) {
         self.items.push(Item::User {
             text: text.to_string(),
+            sent: true,
         });
     }
 

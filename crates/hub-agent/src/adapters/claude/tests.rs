@@ -350,6 +350,7 @@ fn fixture(name: &str) -> String {
 fn user(text: &str) -> Item {
     Item::User {
         text: text.to_string(),
+        sent: true,
     }
 }
 

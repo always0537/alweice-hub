@@ -41,7 +41,10 @@ fn events_serialize_as_designed() {
 fn items_serialize_as_designed() {
     let cases = [
         (
-            Item::User { text: "hi".into() },
+            Item::User {
+                text: "hi".into(),
+                sent: true,
+            },
             json!({"type": "user", "text": "hi"}),
         ),
         (
@@ -191,7 +194,10 @@ fn tool(title: &str, ok: Option<bool>, id: &str) -> Item {
 }
 
 fn user(text: &str) -> Item {
-    Item::User { text: text.into() }
+    Item::User {
+        text: text.into(),
+        sent: true,
+    }
 }
 
 #[test]
@@ -335,4 +341,291 @@ fn exit_reason_rules() {
         info(Some(2), &["the cause", "", "\t"]).reason().as_deref(),
         Some("exit code 2: the cause")
     );
+}
+
+fn choice(id: &str, name: &str) -> Choice {
+    Choice {
+        id: id.into(),
+        name: name.into(),
+    }
+}
+
+fn option(id: &str, label: &str) -> RequestOption {
+    RequestOption {
+        id: id.into(),
+        label: label.into(),
+    }
+}
+
+fn permission_request() -> Request {
+    Request {
+        request_id: "q1".into(),
+        kind: RequestKind::Permission,
+        title: "Run cargo test".into(),
+        body: None,
+        options: vec![
+            option("allow", "Allow once"),
+            option("s0", "Always allow Bash(cargo test:*)"),
+            option("deny", "Deny"),
+        ],
+        questions: vec![],
+    }
+}
+
+fn permission_json() -> serde_json::Value {
+    json!({
+        "requestId": "q1", "kind": "permission", "title": "Run cargo test", "body": null,
+        "options": [
+            {"id": "allow", "label": "Allow once"},
+            {"id": "s0", "label": "Always allow Bash(cargo test:*)"},
+            {"id": "deny", "label": "Deny"}
+        ]
+    })
+}
+
+#[test]
+fn live_events_serialize_as_designed() {
+    let cases = [
+        (
+            SessionEvent::Ready {
+                agent_session_id: "8f1c".into(),
+                models: vec![choice("default", "Default (recommended)")],
+                model: Some("default".into()),
+                modes: vec![choice("default", "Ask before edits")],
+                mode: Some("default".into()),
+            },
+            json!({"type": "ready", "data": {
+                "agentSessionId": "8f1c",
+                "models": [{"id": "default", "name": "Default (recommended)"}],
+                "model": "default",
+                "modes": [{"id": "default", "name": "Ask before edits"}],
+                "mode": "default"
+            }}),
+        ),
+        (
+            SessionEvent::Ready {
+                agent_session_id: "8f1c".into(),
+                models: vec![],
+                model: None,
+                modes: vec![],
+                mode: None,
+            },
+            json!({"type": "ready", "data": {
+                "agentSessionId": "8f1c", "models": [], "model": null, "modes": [], "mode": null
+            }}),
+        ),
+        (
+            SessionEvent::History {
+                items: vec![user("hi")],
+            },
+            json!({"type": "history", "data": {"items": [{"type": "user", "text": "hi"}]}}),
+        ),
+        (
+            SessionEvent::TurnStarted {},
+            json!({"type": "turn_started", "data": {}}),
+        ),
+        (
+            SessionEvent::Request(permission_request()),
+            json!({"type": "request", "data": permission_json()}),
+        ),
+        (
+            SessionEvent::RequestClosed {
+                request_id: "q1".into(),
+                outcome: RequestOutcome::Answered,
+                label: Some("Allow once".into()),
+            },
+            json!({"type": "request_closed", "data": {
+                "requestId": "q1", "outcome": "answered", "label": "Allow once"
+            }}),
+        ),
+        (
+            SessionEvent::RequestClosed {
+                request_id: "q1".into(),
+                outcome: RequestOutcome::Cancelled,
+                label: None,
+            },
+            json!({"type": "request_closed", "data": {
+                "requestId": "q1", "outcome": "cancelled", "label": null
+            }}),
+        ),
+        (
+            SessionEvent::TurnEnded(TurnEnd::Done),
+            json!({"type": "turn_ended", "data": {"reason": "done"}}),
+        ),
+        (
+            SessionEvent::TurnEnded(TurnEnd::Interrupted),
+            json!({"type": "turn_ended", "data": {"reason": "interrupted"}}),
+        ),
+        (
+            SessionEvent::TurnEnded(TurnEnd::Error {
+                message: "boom".into(),
+            }),
+            json!({"type": "turn_ended", "data": {"reason": "error", "message": "boom"}}),
+        ),
+        (
+            SessionEvent::ModelChanged {
+                model: "sonnet".into(),
+            },
+            json!({"type": "model_changed", "data": {"model": "sonnet"}}),
+        ),
+        (
+            SessionEvent::ModeChanged {
+                mode: "plan".into(),
+            },
+            json!({"type": "mode_changed", "data": {"mode": "plan"}}),
+        ),
+        (
+            SessionEvent::Title {
+                title: "重構 main.rs 的錯誤處理".into(),
+            },
+            json!({"type": "title", "data": {"title": "重構 main.rs 的錯誤處理"}}),
+        ),
+        (
+            SessionEvent::Exited {
+                reason: Some("exit code 1: boom".into()),
+            },
+            json!({"type": "exited", "data": {"reason": "exit code 1: boom"}}),
+        ),
+        (
+            SessionEvent::Exited { reason: None },
+            json!({"type": "exited", "data": {"reason": null}}),
+        ),
+    ];
+    for (event, want) in cases {
+        assert_eq!(to_json(&event), want);
+        assert_eq!(serde_json::from_value::<SessionEvent>(want).unwrap(), event);
+    }
+}
+
+#[test]
+fn requests_serialize_as_designed() {
+    let permission = permission_request();
+    let value = to_json(&permission);
+    assert_eq!(value, permission_json());
+    assert!(value.as_object().unwrap().contains_key("body"));
+    assert!(!value.as_object().unwrap().contains_key("questions"));
+    assert_eq!(
+        serde_json::from_value::<Request>(value).unwrap(),
+        permission
+    );
+
+    let question = Request {
+        request_id: "q2".into(),
+        kind: RequestKind::Question,
+        title: "Pick".into(),
+        body: None,
+        options: vec![],
+        questions: vec![Question {
+            id: "0".into(),
+            text: "Which file?".into(),
+            options: vec![option("0", "a.rs")],
+            multi: false,
+        }],
+    };
+    let want = json!({
+        "requestId": "q2", "kind": "question", "title": "Pick", "body": null, "options": [],
+        "questions": [{"id": "0", "text": "Which file?", "options": [{"id": "0", "label": "a.rs"}], "multi": false}]
+    });
+    assert_eq!(to_json(&question), want);
+    assert_eq!(serde_json::from_value::<Request>(want).unwrap(), question);
+
+    let plan = Request {
+        request_id: "q3".into(),
+        kind: RequestKind::Plan,
+        title: "Plan".into(),
+        body: Some("1. Do it".into()),
+        options: vec![option("yes", "Approve")],
+        questions: vec![],
+    };
+    let want = json!({
+        "requestId": "q3", "kind": "plan", "title": "Plan", "body": "1. Do it",
+        "options": [{"id": "yes", "label": "Approve"}]
+    });
+    assert_eq!(to_json(&plan), want);
+    assert_eq!(serde_json::from_value::<Request>(want).unwrap(), plan);
+}
+
+#[test]
+fn live_items_serialize_as_designed() {
+    let cases = [
+        (
+            Item::Request {
+                kind: RequestKind::Permission,
+                title: "Run cargo test".into(),
+                label: None,
+            },
+            json!({"type": "request", "kind": "permission", "title": "Run cargo test", "label": null}),
+        ),
+        (
+            Item::Request {
+                kind: RequestKind::Question,
+                title: "Pick".into(),
+                label: Some("a.rs".into()),
+            },
+            json!({"type": "request", "kind": "question", "title": "Pick", "label": "a.rs"}),
+        ),
+        (
+            Item::Notice {
+                text: "Interrupted".into(),
+            },
+            json!({"type": "notice", "text": "Interrupted"}),
+        ),
+        (user("hi"), json!({"type": "user", "text": "hi"})),
+        (
+            Item::User {
+                text: "hi".into(),
+                sent: false,
+            },
+            json!({"type": "user", "text": "hi", "sent": false}),
+        ),
+    ];
+    for (item, want) in cases {
+        let value = to_json(&item);
+        assert_eq!(value, want);
+        assert_eq!(serde_json::from_value::<Item>(want).unwrap(), item);
+    }
+    let cancelled = to_json(&Item::Request {
+        kind: RequestKind::Plan,
+        title: "t".into(),
+        label: None,
+    });
+    assert!(cancelled.as_object().unwrap().contains_key("label"));
+    assert!(
+        !to_json(&user("hi"))
+            .as_object()
+            .unwrap()
+            .contains_key("sent")
+    );
+    assert_eq!(
+        serde_json::from_value::<Item>(json!({"type": "user", "text": "hi"})).unwrap(),
+        Item::User {
+            text: "hi".into(),
+            sent: true,
+        }
+    );
+}
+
+#[test]
+fn answers_read_both_shapes() {
+    let option = json!({"optionId": "allow"});
+    let want = Answer::Option {
+        option_id: "allow".into(),
+    };
+    assert_eq!(
+        serde_json::from_value::<Answer>(option.clone()).unwrap(),
+        want
+    );
+    assert_eq!(to_json(&want), option);
+
+    let answers = json!({"answers": {"0": ["0", "1"]}});
+    let want = Answer::Answers {
+        answers: [("0".to_string(), vec!["0".to_string(), "1".to_string()])]
+            .into_iter()
+            .collect(),
+    };
+    assert_eq!(
+        serde_json::from_value::<Answer>(answers.clone()).unwrap(),
+        want
+    );
+    assert_eq!(to_json(&want), answers);
 }

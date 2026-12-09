@@ -70,7 +70,10 @@ async fn script_answers_listing_and_history() {
         driver.history(ctx(&env), ID1, dir.path()).await.unwrap(),
         Transcript {
             items: vec![
-                Item::User { text: "hi".into() },
+                Item::User {
+                    text: "hi".into(),
+                    sent: true,
+                },
                 Item::Tool {
                     title: "Read a.rs".into(),
                     ok: Some(true),
