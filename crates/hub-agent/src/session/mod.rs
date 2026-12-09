@@ -18,7 +18,7 @@ mod request;
 
 pub use fold::{Folder, fold};
 pub use live::{LiveSession, Reply, StartSpec};
-pub use process::{ExitInfo, StdioProcess};
+pub use process::{ExitInfo, LineOrExit, StdioProcess};
 pub use request::{
     Answer, BadAnswer, Choice, Question, Request, RequestKind, RequestOption, RequestOutcome,
     TurnEnd,

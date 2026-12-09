@@ -10,6 +10,11 @@
 //! the group. When the group is already empty, its id could in principle have been reused by
 //! then and the kill reach another group; that window is the moment between the reaping and
 //! the kill, and is accepted. Once the exit is recorded, `kill` and drop send nothing.
+//!
+//! A short-lived process is read with [`StdioProcess::next_line`] until stdout ends, then
+//! [`StdioProcess::wait_exit`]. A long-lived one (a live session) is read with
+//! [`StdioProcess::next_line_or_exit`], which waits for both at once (K111): a process whose
+//! child still holds stdout is seen to exit all the same.
 
 use std::collections::VecDeque;
 use std::io;
@@ -47,6 +52,24 @@ pub struct StdioProcess {
     stderr_task: Option<JoinHandle<()>>,
     /// The exit code once the process has exited (`Some(None)`: ended by a signal, Linux).
     exited: Option<Option<i32>>,
+    /// How it ended, once that is fully known (stderr read): returned again by every later
+    /// [`StdioProcess::wait_exit`] and [`StdioProcess::next_line_or_exit`].
+    exit_info: Option<ExitInfo>,
+}
+
+/// What [`StdioProcess::next_line_or_exit`] got.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LineOrExit {
+    /// A line of stdout that is JSON.
+    Line(serde_json::Value),
+    /// The process has exited, and every line it printed was handed out before.
+    Exited(ExitInfo),
+}
+
+/// What the race in [`StdioProcess::next_line_or_exit`] ended with.
+enum LineOrCode {
+    Line(Option<serde_json::Value>),
+    Exit(Option<i32>),
 }
 
 /// How a process ended.
@@ -110,6 +133,7 @@ impl StdioProcess {
             stderr_tail,
             stderr_task: Some(stderr_task),
             exited: None,
+            exit_info: None,
         })
     }
 
@@ -140,24 +164,37 @@ impl StdioProcess {
     /// stdout. Cancel-safe: when the future is dropped part way, the part of the line read so
     /// far is kept for the next call.
     pub async fn next_line(&mut self) -> Option<serde_json::Value> {
+        read_json_line(&mut self.stdout, &mut self.line_buf, &mut self.stdout_done).await
+    }
+
+    /// The next line of stdout that is JSON (other lines are skipped), or how the process
+    /// ended once it has exited and every line it printed was handed out. Waits for both at
+    /// once, so the exit is seen also while something the process started still holds stdout
+    /// open: the group is killed as soon as the process exits, which closes the pipe. After
+    /// `Exited`, every call returns the same `Exited`. Cancel-safe: the part of a line read so
+    /// far stays in the process, and waiting for the exit loses nothing.
+    pub async fn next_line_or_exit(&mut self) -> LineOrExit {
         loop {
             if self.stdout_done {
-                return None;
+                return LineOrExit::Exited(self.finish_exit().await);
             }
-            let read = self.stdout.read_until(b'\n', &mut self.line_buf).await;
-            if !matches!(read, Ok(n) if n > 0) {
-                self.stdout_done = true;
-            }
-            if self.line_buf.is_empty() {
-                continue;
-            }
-            if !self.line_buf.ends_with(b"\n") && !self.stdout_done {
-                // The last line has no line end: stdout ended with it.
-                self.stdout_done = true;
-            }
-            let line = std::mem::take(&mut self.line_buf);
-            if let Ok(value) = serde_json::from_slice(&line) {
-                return Some(value);
+            let got = if self.exited.is_some() {
+                // The group is killed: what is left in the pipe comes, then its end.
+                LineOrCode::Line(self.next_line().await)
+            } else {
+                let read =
+                    read_json_line(&mut self.stdout, &mut self.line_buf, &mut self.stdout_done);
+                let wait = self.child.wait();
+                tokio::select! {
+                    line = read => LineOrCode::Line(line),
+                    status = wait => LineOrCode::Exit(status.ok().and_then(|s| s.code())),
+                }
+            };
+            match got {
+                LineOrCode::Line(Some(line)) => return LineOrExit::Line(line),
+                // stdout ended: the loop waits for the exit.
+                LineOrCode::Line(None) => {}
+                LineOrCode::Exit(code) => self.exited_with(code),
             }
         }
     }
@@ -165,26 +202,46 @@ impl StdioProcess {
     /// Waits for the process to exit, kills its group at once (so whatever it started ends
     /// too, also when that still holds stdout or stderr), and returns how it ended.
     pub async fn wait_exit(&mut self) -> ExitInfo {
+        self.finish_exit().await
+    }
+
+    /// Records that the process exited with `code`, and kills its group at once (K8).
+    fn exited_with(&mut self, code: Option<i32>) {
+        self.group.kill();
+        self.exited = Some(code);
+        self.stdin = None;
+    }
+
+    /// How the process ended: waits for its exit when not known yet, then for the rest of its
+    /// stderr (up to `STDERR_GRACE`). Cancel-safe; the result is kept and returned again.
+    async fn finish_exit(&mut self) -> ExitInfo {
+        if let Some(info) = &self.exit_info {
+            return info.clone();
+        }
         let code = match self.exited {
             Some(code) => code,
             None => {
                 let code = self.child.wait().await.ok().and_then(|s| s.code());
-                self.group.kill();
-                self.exited = Some(code);
-                self.stdin = None;
+                self.exited_with(code);
                 code
             }
         };
-        if let Some(mut task) = self.stderr_task.take()
-            && tokio::time::timeout(STDERR_GRACE, &mut task).await.is_err()
-        {
-            task.abort();
+        if let Some(task) = self.stderr_task.as_mut() {
+            if tokio::time::timeout(STDERR_GRACE, &mut *task)
+                .await
+                .is_err()
+            {
+                task.abort();
+            }
+            self.stderr_task = None;
         }
         let stderr_tail = self.stderr_tail.lock().map_or_else(
             |poisoned| poisoned.into_inner().iter().cloned().collect(),
             |tail| tail.iter().cloned().collect(),
         );
-        ExitInfo { code, stderr_tail }
+        let info = ExitInfo { code, stderr_tail };
+        self.exit_info = Some(info.clone());
+        info
     }
 
     /// Closes stdin; [`send_line`](Self::send_line) then fails with `Exited`.
@@ -205,6 +262,36 @@ impl Drop for StdioProcess {
         self.kill();
         if let Some(task) = self.stderr_task.take() {
             task.abort();
+        }
+    }
+}
+
+/// The next line of `stdout` that is JSON; other lines are skipped. `None` once stdout has
+/// ended (`done` is then set). The part of a line read so far is kept in `line_buf`, so a
+/// future dropped part way loses nothing.
+async fn read_json_line(
+    stdout: &mut BufReader<ChildStdout>,
+    line_buf: &mut Vec<u8>,
+    done: &mut bool,
+) -> Option<serde_json::Value> {
+    loop {
+        if *done {
+            return None;
+        }
+        let read = stdout.read_until(b'\n', line_buf).await;
+        if !matches!(read, Ok(n) if n > 0) {
+            *done = true;
+        }
+        if line_buf.is_empty() {
+            continue;
+        }
+        if !line_buf.ends_with(b"\n") && !*done {
+            // The last line has no line end: stdout ended with it.
+            *done = true;
+        }
+        let line = std::mem::take(line_buf);
+        if let Ok(value) = serde_json::from_slice(&line) {
+            return Some(value);
         }
     }
 }

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use hub_agent::session::{DriverError, StdioProcess};
+use hub_agent::session::{DriverError, ExitInfo, LineOrExit, StdioProcess};
 use hub_platform::testing::{CliScript, write_recording_cli};
 use serde_json::json;
 use tokio::process::Command;
@@ -256,4 +256,94 @@ async fn send_to_an_exited_process_is_exited() {
         .await
         .expect("send_line does not hang");
     assert_eq!(send, Err(DriverError::Exited));
+}
+
+/// The line in `got`; fails on an exit.
+fn line(got: LineOrExit) -> serde_json::Value {
+    match got {
+        LineOrExit::Line(value) => value,
+        LineOrExit::Exited(info) => panic!("exited: {info:?}"),
+    }
+}
+
+/// The exit in `got`; fails on a line.
+fn exited(got: LineOrExit) -> ExitInfo {
+    match got {
+        LineOrExit::Exited(info) => info,
+        LineOrExit::Line(value) => panic!("a line: {value}"),
+    }
+}
+
+#[tokio::test]
+async fn next_line_or_exit_survives_being_cancelled() {
+    const LINES: usize = 200;
+    let dir = tempfile::tempdir().unwrap();
+    // Long lines, so the pipe fills and lines arrive in pieces while reads are cancelled.
+    let pad = "p".repeat(4000);
+    let cli = fake_cli(
+        dir.path(),
+        CliScript {
+            stdout: (0..LINES)
+                .map(|n| json!({"n": n, "pad": pad}).to_string())
+                .collect(),
+            ..CliScript::default()
+        },
+    );
+    let mut proc = StdioProcess::spawn(Command::new(&cli)).unwrap();
+    let mut got = Vec::new();
+    // Wait for the first line, so the cancelled reads below happen while lines are coming.
+    got.push(line(proc.next_line_or_exit().await));
+    let mut cancelled = 0;
+    while cancelled < 20 {
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep(Duration::from_millis(1)) => cancelled += 1,
+            next = proc.next_line_or_exit() => got.push(line(next)),
+        }
+    }
+    while got.len() < LINES {
+        let next = tokio::time::timeout(WAIT, proc.next_line_or_exit())
+            .await
+            .expect("a line within WAIT");
+        got.push(line(next));
+    }
+    for (n, value) in got.iter().enumerate() {
+        assert_eq!(value, &json!({"n": n, "pad": pad}), "line {n}");
+    }
+    proc.close_stdin();
+    let exit = tokio::time::timeout(WAIT, proc.next_line_or_exit())
+        .await
+        .expect("the exit within WAIT");
+    let info = exited(exit);
+    assert_eq!(info.code, Some(0));
+    assert_eq!(
+        proc.next_line_or_exit().await,
+        LineOrExit::Exited(info.clone())
+    );
+    assert_eq!(proc.wait_exit().await, info);
+}
+
+#[tokio::test]
+async fn next_line_or_exit_sees_the_exit_past_a_grandchild() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = dir.path().join("own.pid");
+    let grandchild_file = dir.path().join("grandchild.pid");
+    let mut proc = StdioProcess::spawn(with_grandchild(&own, &grandchild_file, true)).unwrap();
+    // The grandchild holds stdout for 60 seconds; the exit must be seen long before.
+    let info = tokio::time::timeout(WAIT, async {
+        loop {
+            if let LineOrExit::Exited(info) = proc.next_line_or_exit().await {
+                break info;
+            }
+        }
+    })
+    .await
+    .expect("next_line_or_exit sees the exit within WAIT");
+    assert_eq!(info.code, Some(0));
+    let grandchild = read_pid(&grandchild_file);
+    // The group was killed when the exit was seen; the OS may take a moment to end it.
+    assert!(
+        gone_within(grandchild, WAIT),
+        "grandchild {grandchild} still runs"
+    );
 }
