@@ -1,0 +1,407 @@
+//! A live Claude Code session: `claude` kept running, driven over stream-json on stdin and
+//! stdout and the control protocol (`initialize`, `can_use_tool`, `interrupt`, `set_model`,
+//! `set_permission_mode`).
+//!
+//! The official Claude Agent SDK (Python) is the only description of that protocol, so what it
+//! does is ported from it; each ported function names its source and the SDK version, and
+//! says why where it differs.
+
+use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::path::Path;
+
+use serde_json::{Value, json};
+use tokio::process::Command;
+
+use super::Claude;
+use super::sessions::{account_dir, read_history};
+use crate::session::{
+    AgentCtx, Answer, Choice, DriverError, LineOrExit, LiveSession, Reply, SessionEvent, StartSpec,
+    StdioProcess, valid_session_id,
+};
+
+mod control;
+
+#[cfg(test)]
+mod tests;
+
+/// The SDK version the protocol code here was ported from; sent as `CLAUDE_AGENT_SDK_VERSION`.
+pub(super) const SDK_VERSION: &str = "0.2.190";
+
+const READS_SESSION_STATE: &str = "CLAUDE_CODE_SDK_READS_SESSION_STATE";
+
+/// The modes a session can be switched to, with the adapter's names for them (K119). Only the
+/// modes Claude Code 2.1.340 accepted in `set_permission_mode` when started as below:
+/// `bypassPermissions` is refused without `--dangerously-skip-permissions`, and `manual` is
+/// left out (it was taken as `default`, and the SDK's list of modes has no such mode).
+const MODES: [(&str, &str); 5] = [
+    ("default", "Ask before edits"),
+    ("acceptEdits", "Accept edits"),
+    ("plan", "Plan"),
+    ("dontAsk", "Don't ask"),
+    ("auto", "Auto"),
+];
+
+/// How a session is started: a new one with the id the Hub made, or going on with one.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Launch<'a> {
+    New(&'a str),
+    Resume(&'a str),
+}
+
+/// The arguments `claude` is run with.
+///
+/// ported from claude-agent-sdk 0.2.190 _internal/transport/subprocess_cli.py _build_command
+/// (the order it writes them in; a value flag is one `--flag=value` argument, the fixed
+/// `stream-json` values are separate). The options the Hub uses, as SDK options:
+/// - `system_prompt={"type": "preset", "preset": "claude_code"}`: no `--system-prompt`;
+/// - `permission_prompt_tool_name="stdio"` (what the SDK sets when `can_use_tool` is given);
+/// - `resume` or `session_id`;
+/// - `include_partial_messages=True`;
+/// - `setting_sources`, `model` and `permission_mode` not set: no `--setting-sources`,
+///   `--model` or `--permission-mode`, so the CLI follows its own settings.
+pub(super) fn args(launch: Launch<'_>) -> Vec<String> {
+    let session = match launch {
+        Launch::New(id) => format!("--session-id={id}"),
+        Launch::Resume(id) => format!("--resume={id}"),
+    };
+    [
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-prompt-tool=stdio",
+        &session,
+        "--include-partial-messages",
+        "--input-format",
+        "stream-json",
+    ]
+    .iter()
+    .map(|arg| arg.to_string())
+    .collect()
+}
+
+/// What is changed in the inherited environment for `claude`: set, then removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ChildEnv {
+    pub set: Vec<(OsString, OsString)>,
+    pub remove: Vec<OsString>,
+}
+
+/// The environment changes for `claude`, from the environment the Hub inherited.
+///
+/// ported from claude-agent-sdk 0.2.190 _internal/transport/subprocess_cli.py connect (the
+/// environment it builds), with these SDK options: `env={"CLAUDE_CODE_ENTRYPOINT":
+/// "local-agent"}` (so the session shows up in Claude Code's own `/resume` list), plus
+/// `CLAUDE_CONFIG_DIR` for an account that is not the default one; no `client_app` (and no
+/// derived one: the SDK derives it only for the CLI it bundles, never for a `claude` found on
+/// PATH); no `enable_file_checkpointing`; `cwd` the working folder. No OpenTelemetry trace is
+/// passed on, as the SDK does when `opentelemetry` is not installed.
+///
+/// Difference, on purpose: the default account (`dir` is `None`) removes an inherited
+/// `CLAUDE_CONFIG_DIR`. `options.env` can only set variables, so the SDK leaves it; but the
+/// account is the one `CLAUDE_CONFIG_DIR` names, and a value from the shell that started the
+/// core would run the default account's session in another account (DESIGN-05 K18).
+pub(super) fn child_env(
+    inherited: &[(OsString, OsString)],
+    dir: Option<&Path>,
+    cwd: &Path,
+) -> ChildEnv {
+    let mut set: Vec<(OsString, OsString)> =
+        vec![("CLAUDE_CODE_ENTRYPOINT".into(), "local-agent".into())];
+    let mut remove: Vec<OsString> = vec![
+        // So the CLI does not take itself to run inside another Claude Code.
+        "CLAUDECODE".into(),
+        // A label from an outer SDK session names that session's app.
+        "CLAUDE_AGENT_SDK_DERIVED_CLIENT_APP".into(),
+    ];
+    match dir {
+        Some(d) => set.push(("CLAUDE_CONFIG_DIR".into(), d.as_os_str().to_owned())),
+        None => remove.push("CLAUDE_CONFIG_DIR".into()),
+    }
+    set.push(("CLAUDE_AGENT_SDK_VERSION".into(), SDK_VERSION.into()));
+    let has_reads = inherited.iter().any(|(key, _)| {
+        key.to_str()
+            .is_some_and(|k| k.eq_ignore_ascii_case(READS_SESSION_STATE))
+    });
+    if !has_reads {
+        set.push((READS_SESSION_STATE.into(), "1".into()));
+    }
+    set.push(("PWD".into(), cwd.as_os_str().to_owned()));
+    ChildEnv { set, remove }
+}
+
+/// One model `initialize` offered.
+#[derive(Debug, Clone)]
+struct Model {
+    value: String,
+    name: String,
+}
+
+/// A running `claude`. See the module documentation.
+pub(super) struct ClaudeLive {
+    process: StdioProcess,
+    session_id: String,
+    /// Events read but not handed out yet.
+    queue: VecDeque<SessionEvent>,
+    /// Lines to write on stdin before reading on (answers to the CLI's control requests).
+    /// Kept here so a `next_event` cancelled part way still writes them.
+    outbox: VecDeque<Value>,
+    /// How many control requests the Hub has sent.
+    sent: u64,
+    models: Vec<Model>,
+    /// `Exited` has been handed out.
+    exited: bool,
+}
+
+impl ClaudeLive {
+    fn new(process: StdioProcess, session_id: String) -> ClaudeLive {
+        ClaudeLive {
+            process,
+            session_id,
+            queue: VecDeque::new(),
+            outbox: VecDeque::new(),
+            sent: 0,
+            models: Vec::new(),
+            exited: false,
+        }
+    }
+
+    /// A new control request id.
+    ///
+    /// ported from claude-agent-sdk 0.2.190 _internal/query.py _send_control_request (the id:
+    /// a counter and 4 random bytes in hex)
+    fn next_request_id(&mut self) -> String {
+        self.sent += 1;
+        let random = uuid::Uuid::new_v4().simple().to_string();
+        format!("req_{}_{}", self.sent, &random[..8])
+    }
+
+    /// Writes a control request; returns its id.
+    async fn send_request(&mut self, request: Value) -> Result<String, DriverError> {
+        let request_id = self.next_request_id();
+        let line = json!({"type": "control_request", "request_id": request_id, "request": request});
+        self.process.send_line(&line).await?;
+        Ok(request_id)
+    }
+
+    /// Writes what is waiting in the outbox. A line leaves the outbox only once written, so a
+    /// cancelled call writes it again next time rather than never. When stdin is gone the
+    /// rest is dropped: the exit is read next.
+    async fn flush(&mut self) {
+        while let Some(line) = self.outbox.front() {
+            if self.process.send_line(line).await.is_err() {
+                self.outbox.clear();
+                return;
+            }
+            self.outbox.pop_front();
+        }
+    }
+
+    /// Takes in one line of stdout: queues its events and the answers to write.
+    fn take_line(&mut self, line: Value) {
+        if line.get("type").and_then(Value::as_str) == Some("control_request")
+            && let Some(reply) = control::answer_at_once(&line)
+        {
+            self.outbox.push_back(reply);
+        }
+    }
+
+    /// Sends `initialize` and waits for its answer, answering the CLI's own control requests
+    /// meanwhile. Returns the current mode.
+    ///
+    /// ported from claude-agent-sdk 0.2.190 _internal/query.py initialize (the request: the
+    /// Hub has no hooks, agents or other options, so only `subtype` and `hooks`) and
+    /// _read_messages (an `error` answer becomes the error)
+    async fn initialize(&mut self) -> Result<Option<String>, DriverError> {
+        // When the CLI cannot be written to, it has exited or is about to: its exit is read
+        // below.
+        let request_id = self
+            .send_request(json!({"subtype": "initialize", "hooks": null}))
+            .await
+            .ok();
+        loop {
+            self.flush().await;
+            let line = match self.process.next_line_or_exit().await {
+                LineOrExit::Line(line) => line,
+                LineOrExit::Exited(info) => {
+                    return Err(DriverError::Spawn(
+                        info.reason().unwrap_or_else(|| "exit code 0".to_string()),
+                    ));
+                }
+            };
+            let response = line.get("response");
+            let is_answer = line.get("type").and_then(Value::as_str) == Some("control_response")
+                && response
+                    .and_then(|r| r.get("request_id"))
+                    .and_then(Value::as_str)
+                    == request_id.as_deref();
+            if !is_answer {
+                self.take_line(line);
+                continue;
+            }
+            let response = response.unwrap_or(&Value::Null);
+            if response.get("subtype").and_then(Value::as_str) == Some("error") {
+                let text = response
+                    .get("error")
+                    .map_or_else(|| "Unknown error".to_string(), control::py_str);
+                return Err(DriverError::Protocol(text));
+            }
+            let data = response.get("response").unwrap_or(&Value::Null);
+            let Some(models) = data.get("models").and_then(Value::as_array) else {
+                return Err(DriverError::Protocol(
+                    "initialize response has no models".to_string(),
+                ));
+            };
+            self.models = models
+                .iter()
+                .filter_map(|model| {
+                    let value = model.get("value")?.as_str()?.to_string();
+                    let name = model
+                        .get("displayName")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&value)
+                        .to_string();
+                    Some(Model { value, name })
+                })
+                .collect();
+            self.flush().await;
+            let mode = data
+                .get("current_permission_mode")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            return Ok(mode);
+        }
+    }
+}
+
+/// Starts `claude` for a new session or to go on with `spec.resume`: see
+/// [`crate::session::SessionDriver::start`].
+///
+/// ported from claude-agent-sdk 0.2.190 _internal/transport/subprocess_cli.py connect and
+/// _internal/query.py initialize, as the SDK client's `connect()` runs them.
+///
+/// The SDK refuses a `.cmd` CLI (`_reject_windows_batch_cli`); the Hub runs it, with Rust's
+/// standard library escaping the arguments (DESIGN-04 K11, K13).
+pub(super) async fn start(
+    ctx: AgentCtx<'_>,
+    spec: StartSpec,
+) -> Result<Box<dyn LiveSession>, DriverError> {
+    let account = account_dir(ctx);
+    let (session_id, history) = match &spec.resume {
+        Some(id) => {
+            if !valid_session_id(id) {
+                return Err(DriverError::HistoryMissing);
+            }
+            let (account, cwd, id_owned) = (account.clone(), spec.cwd.clone(), id.clone());
+            // The file may be several MB.
+            let transcript =
+                tokio::task::spawn_blocking(move || read_history(&account, &cwd, &id_owned))
+                    .await
+                    .map_err(|e| {
+                        DriverError::Protocol(format!("reading the session file failed: {e}"))
+                    })??;
+            (id.clone(), Some(transcript.items))
+        }
+        None => (uuid::Uuid::new_v4().to_string(), None),
+    };
+    let exe = ctx.env.find_cli(&Claude).ok_or(DriverError::CliNotFound)?;
+    let launch = match spec.resume {
+        Some(_) => Launch::Resume(&session_id),
+        None => Launch::New(&session_id),
+    };
+    let mut cmd = Command::new(exe);
+    cmd.args(args(launch)).current_dir(&spec.cwd);
+    let inherited: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let env = child_env(&inherited, ctx.dir, &spec.cwd);
+    for key in &env.remove {
+        cmd.env_remove(key);
+    }
+    for (key, value) in &env.set {
+        cmd.env(key, value);
+    }
+    let process = StdioProcess::spawn(cmd).map_err(|e| DriverError::Spawn(e.to_string()))?;
+    let mut live = ClaudeLive::new(process, session_id.clone());
+    let mode = live.initialize().await?;
+    let ready = SessionEvent::Ready {
+        agent_session_id: session_id,
+        models: live
+            .models
+            .iter()
+            .map(|m| Choice {
+                id: m.value.clone(),
+                name: m.name.clone(),
+            })
+            .collect(),
+        // `initialize` does not say which model is in use (K14).
+        model: Some("default".to_string()),
+        modes: MODES
+            .iter()
+            .map(|(id, name)| Choice {
+                id: id.to_string(),
+                name: name.to_string(),
+            })
+            .collect(),
+        mode,
+    };
+    live.queue.push_front(ready);
+    if let Some(items) = history {
+        live.queue.push_front(SessionEvent::History { items });
+    }
+    Ok(Box::new(live))
+}
+
+#[async_trait::async_trait]
+impl LiveSession for ClaudeLive {
+    fn agent_session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    async fn next_event(&mut self) -> Option<SessionEvent> {
+        loop {
+            self.flush().await;
+            if let Some(event) = self.queue.pop_front() {
+                return Some(event);
+            }
+            if self.exited {
+                return None;
+            }
+            match self.process.next_line_or_exit().await {
+                LineOrExit::Line(line) => self.take_line(line),
+                LineOrExit::Exited(info) => {
+                    self.exited = true;
+                    return Some(SessionEvent::Exited {
+                        reason: info.reason(),
+                    });
+                }
+            }
+        }
+    }
+
+    async fn prompt(&mut self, _text: &str) -> Result<(), DriverError> {
+        Err(DriverError::Protocol("not yet".to_string()))
+    }
+
+    async fn interrupt(&mut self) -> Result<Reply, DriverError> {
+        Err(DriverError::Protocol("not yet".to_string()))
+    }
+
+    async fn answer(&mut self, _request_id: &str, _answer: Answer) -> Result<(), DriverError> {
+        Err(DriverError::Protocol("not yet".to_string()))
+    }
+
+    async fn set_model(&mut self, _model: &str) -> Result<Reply, DriverError> {
+        Err(DriverError::Protocol("not yet".to_string()))
+    }
+
+    async fn set_mode(&mut self, _mode: &str) -> Result<Reply, DriverError> {
+        Err(DriverError::Protocol("not yet".to_string()))
+    }
+
+    async fn close(&mut self) {
+        self.process.close_stdin();
+    }
+
+    fn kill(&mut self) {
+        self.process.kill();
+    }
+}

@@ -1,6 +1,6 @@
 //! Claude's session driver: the sessions Claude Code already has in a folder, and their
-//! content, read from its own files (`<account folder>/projects/<encoded cwd>/<id>.jsonl`).
-//! No `claude` run, no sign-in needed.
+//! content, read from its own files (`<account folder>/projects/<encoded cwd>/<id>.jsonl`)
+//! with no `claude` run and no sign-in needed; and live sessions (see `live.rs`).
 
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -11,7 +11,8 @@ use super::paths::{canonicalize_path, find_project_dir, modified_secs, read_sess
 use super::title::{LITE_READ_BUF_SIZE, extract_json_string_field, head_and_tail, title_of};
 use super::transcript::transcript_items;
 use crate::session::{
-    AgentCtx, DriverError, ExistingSession, SessionDriver, Transcript, valid_session_id,
+    AgentCtx, DriverError, ExistingSession, LiveSession, SessionDriver, StartSpec, Transcript,
+    valid_session_id,
 };
 
 /// Reads Claude Code's sessions. Keeps no timer: callers bound each call.
@@ -27,7 +28,7 @@ const SESSION_EXT: &str = ".jsonl";
 ///
 /// Difference from the SDK, on purpose: the SDK reads `CLAUDE_CONFIG_DIR`; the Hub picks the
 /// account itself and passes its folder.
-fn account_dir(ctx: AgentCtx<'_>) -> PathBuf {
+pub(super) fn account_dir(ctx: AgentCtx<'_>) -> PathBuf {
     crate::dir_path(&Claude, &ctx.env.home, ctx.dir)
 }
 
@@ -160,7 +161,11 @@ fn list_sessions(account: &Path, cwd: &Path, home: &Path) -> Vec<ExistingSession
 }
 
 /// A session's content, title and last change, all from one read of its file.
-fn read_history(account: &Path, cwd: &Path, id: &str) -> Result<Transcript, DriverError> {
+pub(super) fn read_history(
+    account: &Path,
+    cwd: &Path,
+    id: &str,
+) -> Result<Transcript, DriverError> {
     let file = read_session_file(account, cwd, id).ok_or(DriverError::HistoryMissing)?;
     let (head, tail) = head_and_tail(file.content.as_bytes());
     Ok(Transcript {
@@ -201,5 +206,13 @@ impl SessionDriver for ClaudeSessions {
         tokio::task::spawn_blocking(move || list_sessions(&account, &cwd, &home))
             .await
             .map_err(|e| DriverError::Protocol(format!("reading the session files failed: {e}")))
+    }
+
+    async fn start(
+        &self,
+        ctx: AgentCtx<'_>,
+        spec: StartSpec,
+    ) -> Result<Box<dyn LiveSession>, DriverError> {
+        super::live::start(ctx, spec).await
     }
 }

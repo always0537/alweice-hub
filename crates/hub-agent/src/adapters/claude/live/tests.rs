@@ -1,0 +1,560 @@
+//! The live Claude session against a fake `claude` (`write_recording_cli`), its answers taken
+//! from what Claude Code 2.1.340 printed (`tests/fixtures/claude/live/`).
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::super::Claude;
+use super::super::tests::{fixture_in, real_tempdir, session_file};
+use super::super::transcript::transcript_items;
+use super::{ChildEnv, child_env};
+use crate::session::{
+    AgentCtx, Choice, DriverError, LiveSession, SessionDriver, SessionEvent, StartSpec,
+    valid_session_id,
+};
+use crate::{AgentEnv, AgentKind};
+
+/// A temporary home folder, an empty `bin/` that is the whole PATH, and a working folder.
+struct Fake {
+    _dir: TempDir,
+    home: PathBuf,
+    bin: PathBuf,
+    work: PathBuf,
+}
+
+impl Fake {
+    fn new() -> Fake {
+        let (dir, real) = real_tempdir();
+        let home = real.join("home");
+        let bin = real.join("bin");
+        let work = real.join("work");
+        for d in [&home, &bin, &work] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        Fake {
+            _dir: dir,
+            home,
+            bin,
+            work,
+        }
+    }
+
+    fn env(&self) -> AgentEnv {
+        AgentEnv {
+            home: self.home.clone(),
+            search_path: Some(self.bin.clone().into_os_string()),
+        }
+    }
+
+    /// The default account's folder.
+    fn account(&self) -> PathBuf {
+        self.home.join(".claude")
+    }
+
+    /// Puts a fake `claude` in `bin/` that answers `initialize` with the fixture, then by
+    /// `replies`.
+    fn claude(&self, replies: &[(&str, Vec<String>)]) -> PathBuf {
+        let mut rules = vec![init_rule(&[])];
+        rules.extend(
+            replies
+                .iter()
+                .map(|(on, out)| (on.to_string(), out.clone())),
+        );
+        self.claude_with(CliScript {
+            replies: rules,
+            ..CliScript::default()
+        })
+    }
+
+    fn claude_with(&self, script: CliScript) -> PathBuf {
+        write_recording_cli(&self.bin, Claude.executable(), &script).unwrap()
+    }
+
+    /// `start` with the default account.
+    async fn start(&self, resume: Option<&str>) -> Result<Box<dyn LiveSession>, DriverError> {
+        self.start_in(None, resume).await
+    }
+
+    async fn start_in(
+        &self,
+        dir: Option<&Path>,
+        resume: Option<&str>,
+    ) -> Result<Box<dyn LiveSession>, DriverError> {
+        let env = self.env();
+        let ctx = AgentCtx { env: &env, dir };
+        let spec = StartSpec {
+            cwd: self.work.clone(),
+            resume: resume.map(str::to_string),
+        };
+        driver().start(ctx, spec).await
+    }
+}
+
+fn driver() -> &'static dyn SessionDriver {
+    Claude.sessions()
+}
+
+/// A fixture of `tests/fixtures/claude/live/`.
+fn live_fixture(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/claude/live")
+        .join(name);
+    std::fs::read_to_string(path).unwrap()
+}
+
+/// A fixture holding one JSON value.
+fn live_json(name: &str) -> Value {
+    serde_json::from_str(&live_fixture(name)).unwrap()
+}
+
+/// `value` on one line, with the string `"__REQUEST__"` made the fake's `{{request_id}}`.
+fn templated(value: &Value) -> String {
+    value
+        .to_string()
+        .replace("\"__REQUEST__\"", "{{request_id}}")
+}
+
+/// The fixture's `initialize` answer, as one line the fake fills in.
+fn init_answer() -> String {
+    templated(&live_json("initialize.json"))
+}
+
+/// A rule answering `initialize`: `before`, then the fixture's answer.
+fn init_rule(before: &[String]) -> (String, Vec<String>) {
+    let mut out = before.to_vec();
+    out.push(init_answer());
+    ("\"initialize\"".to_string(), out)
+}
+
+/// A rule answering `initialize` with `response` as the answer.
+fn init_rule_with(response: Value) -> (String, Vec<String>) {
+    (
+        "\"initialize\"".to_string(),
+        vec![templated(
+            &json!({"type": "control_response", "response": response}),
+        )],
+    )
+}
+
+/// The lines the fake read so far, as JSON.
+fn sent(cli: &Path) -> Vec<Value> {
+    read_recording(cli)
+        .unwrap()
+        .stdin
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// Waits (up to 5 seconds) until the fake has read a line that `found` accepts; returns it.
+async fn wait_sent(cli: &Path, found: impl Fn(&Value) -> bool) -> Value {
+    let started = Instant::now();
+    loop {
+        if let Some(line) = sent(cli).into_iter().find(|l| found(l)) {
+            return line;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "not sent: {:?}",
+            sent(cli)
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The control response the Hub wrote to the request `id`.
+async fn response_to(cli: &Path, id: &str) -> Value {
+    let line = wait_sent(cli, |l| {
+        l["type"] == "control_response" && l["response"]["request_id"] == id
+    })
+    .await;
+    line["response"].clone()
+}
+
+/// A control request line from the CLI.
+fn cli_request(id: &str, request: Value) -> String {
+    json!({"type": "control_request", "request_id": id, "request": request}).to_string()
+}
+
+const ID: &str = "0b5c1e1a-2f3d-4c5b-9a8e-7f6d5c4b3a21";
+
+#[tokio::test]
+async fn live_start_args_and_cwd() {
+    let fake = Fake::new();
+    std::fs::write(fake.work.join("work-marker"), "").unwrap();
+    let cli = fake.claude(&[]);
+
+    let live = fake.start(None).await.unwrap();
+    let id = live.agent_session_id().to_string();
+    assert!(valid_session_id(&id), "{id}");
+    let recording = read_recording(&cli).unwrap();
+    assert_eq!(
+        recording.args,
+        [
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--permission-prompt-tool=stdio",
+            &format!("--session-id={id}"),
+            "--include-partial-messages",
+            "--input-format",
+            "stream-json",
+        ]
+    );
+    assert!(
+        recording.cwd.join("work-marker").is_file(),
+        "{:?}",
+        recording.cwd
+    );
+    drop(live);
+
+    // Going on with a session.
+    session_file(
+        &fake.account(),
+        &fake.work,
+        ID,
+        &fixture_in("compact.jsonl", &fake.work.to_string_lossy(), ID),
+    );
+    let live = fake.start(Some(ID)).await.unwrap();
+    assert_eq!(live.agent_session_id(), ID);
+    let args = read_recording(&cli).unwrap().args;
+    assert!(args.contains(&format!("--resume={ID}")), "{args:?}");
+    assert!(
+        !args.iter().any(|a| a.starts_with("--session-id")),
+        "{args:?}"
+    );
+}
+
+#[tokio::test]
+async fn live_start_env() {
+    let fake = Fake::new();
+    let cli = fake.claude(&[]);
+
+    let live = fake.start(None).await.unwrap();
+    let env = read_recording(&cli).unwrap().env;
+    let get = |key: &str| env.get(key).map(String::as_str);
+    assert_eq!(get("CLAUDE_CODE_ENTRYPOINT"), Some("local-agent"));
+    assert_eq!(get("CLAUDE_AGENT_SDK_VERSION"), Some("0.2.190"));
+    assert_eq!(get("CLAUDE_CODE_SDK_READS_SESSION_STATE"), Some("1"));
+    assert_eq!(get("PWD").map(PathBuf::from), Some(fake.work.clone()));
+    assert_eq!(get("CLAUDECODE"), None);
+    assert_eq!(get("CLAUDE_AGENT_SDK_DERIVED_CLIENT_APP"), None);
+    assert_eq!(get("CLAUDE_CONFIG_DIR"), None);
+    drop(live);
+
+    let other = fake.home.join(".claude-work");
+    std::fs::create_dir_all(&other).unwrap();
+    let live = fake.start_in(Some(&other), None).await.unwrap();
+    let env = read_recording(&cli).unwrap().env;
+    assert_eq!(
+        env.get("CLAUDE_CONFIG_DIR").map(PathBuf::from),
+        Some(other.clone())
+    );
+    drop(live);
+}
+
+#[test]
+fn child_env_follows_the_sdk() {
+    let os = |pairs: &[(&str, &str)]| -> Vec<(OsString, OsString)> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect()
+    };
+    let inherited = os(&[
+        ("CLAUDECODE", "1"),
+        ("CLAUDE_CODE_SDK_READS_SESSION_STATE", "0"),
+        ("CLAUDE_AGENT_SDK_DERIVED_CLIENT_APP", "x"),
+        ("PATH", "/bin"),
+    ]);
+    let cwd = Path::new("/w");
+    let ChildEnv { set, remove } = child_env(&inherited, None, cwd);
+    assert_eq!(
+        set,
+        os(&[
+            ("CLAUDE_CODE_ENTRYPOINT", "local-agent"),
+            ("CLAUDE_AGENT_SDK_VERSION", "0.2.190"),
+            ("PWD", "/w"),
+        ])
+    );
+    let removed: Vec<&str> = remove.iter().map(|k| k.to_str().unwrap()).collect();
+    assert_eq!(
+        removed,
+        [
+            "CLAUDECODE",
+            "CLAUDE_AGENT_SDK_DERIVED_CLIENT_APP",
+            "CLAUDE_CONFIG_DIR"
+        ]
+    );
+
+    // Already set in another case: kept. Not set: `1`. Another account: its folder.
+    let inherited = os(&[("claude_code_sdk_reads_session_state", "0")]);
+    let env = child_env(&inherited, Some(Path::new("/acc")), cwd);
+    assert!(
+        !env.set
+            .iter()
+            .any(|(k, _)| k == "CLAUDE_CODE_SDK_READS_SESSION_STATE")
+    );
+    assert!(
+        env.set
+            .contains(&("CLAUDE_CONFIG_DIR".into(), "/acc".into()))
+    );
+    assert!(!env.remove.iter().any(|k| k == "CLAUDE_CONFIG_DIR"));
+    let env = child_env(&[], None, cwd);
+    assert!(
+        env.set
+            .contains(&("CLAUDE_CODE_SDK_READS_SESSION_STATE".into(), "1".into()))
+    );
+}
+
+/// The `Ready` the fixture's `initialize` answer gives.
+fn fixture_models() -> Vec<Choice> {
+    live_json("initialize.json")["response"]["response"]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| Choice {
+            id: m["value"].as_str().unwrap().to_string(),
+            name: m["displayName"].as_str().unwrap().to_string(),
+        })
+        .collect()
+}
+
+fn modes() -> Vec<Choice> {
+    [
+        ("default", "Ask before edits"),
+        ("acceptEdits", "Accept edits"),
+        ("plan", "Plan"),
+        ("dontAsk", "Don't ask"),
+        ("auto", "Auto"),
+    ]
+    .iter()
+    .map(|(id, name)| Choice {
+        id: id.to_string(),
+        name: name.to_string(),
+    })
+    .collect()
+}
+
+#[tokio::test]
+async fn live_start_reads_initialize() {
+    let fake = Fake::new();
+    let cli = fake.claude(&[]);
+
+    let mut live = fake.start(None).await.unwrap();
+    let id = live.agent_session_id().to_string();
+    let models = fixture_models();
+    assert!(models.len() > 1);
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Ready {
+            agent_session_id: id,
+            models,
+            model: Some("default".to_string()),
+            modes: modes(),
+            mode: Some("default".to_string()),
+        })
+    );
+    let init = &sent(&cli)[0];
+    assert_eq!(init["type"], "control_request");
+    assert_eq!(
+        init["request"],
+        json!({"subtype": "initialize", "hooks": null})
+    );
+    let request_id = init["request_id"].as_str().unwrap();
+    let (n, hex) = request_id
+        .strip_prefix("req_")
+        .and_then(|r| r.split_once('_'))
+        .unwrap();
+    assert_eq!(n, "1");
+    assert!(
+        hex.len() == 8 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{request_id}"
+    );
+}
+
+#[cfg(windows)]
+fn early_exit_claude(bin: &Path, boom: bool, code: i32) {
+    // `>&2 echo boom`, not `echo boom 1>&2`: cmd prints the space before the redirection too.
+    let say = if boom { ">&2 echo boom\r\n" } else { "" };
+    let text = format!("@echo off\r\n{say}exit /b {code}\r\n");
+    std::fs::write(bin.join(format!("{}.cmd", Claude.executable())), text).unwrap();
+}
+
+#[cfg(unix)]
+fn early_exit_claude(bin: &Path, boom: bool, code: i32) {
+    use std::io::Write;
+    use std::process::Stdio;
+    let say = if boom { "echo boom >&2\n" } else { "" };
+    let text = format!("#!/bin/sh\n{say}exit {code}\n");
+    // Written by a `sh` of its own, never opened for writing in this process: a child another
+    // test thread starts meanwhile would hold it open, and running it would fail (ETXTBSY).
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(bin.join(Claude.executable()))
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(text.as_bytes()).unwrap();
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
+#[tokio::test]
+async fn live_start_errors() {
+    let fake = Fake::new();
+    assert_eq!(fake.start(None).await.err(), Some(DriverError::CliNotFound));
+
+    fake.claude_with(CliScript {
+        replies: vec![init_rule_with(
+            json!({"subtype": "error", "request_id": "__REQUEST__", "error": "x"}),
+        )],
+        ..CliScript::default()
+    });
+    assert_eq!(
+        fake.start(None).await.err(),
+        Some(DriverError::Protocol("x".to_string()))
+    );
+
+    fake.claude_with(CliScript {
+        replies: vec![init_rule_with(
+            json!({"subtype": "success", "request_id": "__REQUEST__", "response": {}}),
+        )],
+        ..CliScript::default()
+    });
+    assert_eq!(
+        fake.start(None).await.err(),
+        Some(DriverError::Protocol(
+            "initialize response has no models".to_string()
+        ))
+    );
+
+    let fake = Fake::new();
+    early_exit_claude(&fake.bin, true, 3);
+    assert_eq!(
+        fake.start(None).await.err(),
+        Some(DriverError::Spawn("exit code 3: boom".to_string()))
+    );
+
+    let fake = Fake::new();
+    early_exit_claude(&fake.bin, false, 0);
+    assert_eq!(
+        fake.start(None).await.err(),
+        Some(DriverError::Spawn("exit code 0".to_string()))
+    );
+}
+
+#[tokio::test]
+async fn live_unknown_control_requests_get_an_error() {
+    let fake = Fake::new();
+    let unknown = cli_request("u1", json!({"subtype": "x_future_subtype"}));
+    let cli = fake.claude_with(CliScript {
+        replies: vec![init_rule(&[unknown])],
+        ..CliScript::default()
+    });
+
+    let _live = fake.start(None).await.unwrap();
+    assert_eq!(
+        response_to(&cli, "u1").await,
+        json!({
+            "subtype": "error",
+            "request_id": "u1",
+            "error": "Unsupported control request subtype: x_future_subtype",
+        })
+    );
+}
+
+#[tokio::test]
+async fn live_known_control_requests_answer_like_the_sdk() {
+    let fake = Fake::new();
+    let before = [
+        cli_request(
+            "h1",
+            json!({"subtype": "hook_callback", "callback_id": "hook_0", "input": {}}),
+        ),
+        cli_request(
+            "m1",
+            json!({"subtype": "mcp_message", "server_name": "s",
+                   "message": {"jsonrpc": "2.0", "id": 5, "method": "tools/list"}}),
+        ),
+        cli_request(
+            "m2",
+            json!({"subtype": "mcp_message", "message": {"jsonrpc": "2.0", "id": 6}}),
+        ),
+        cli_request("m3", json!({"subtype": "mcp_message", "server_name": "s"})),
+    ];
+    let cli = fake.claude_with(CliScript {
+        replies: vec![init_rule(&before)],
+        ..CliScript::default()
+    });
+
+    let _live = fake.start(None).await.unwrap();
+    assert_eq!(
+        response_to(&cli, "h1").await,
+        json!({"subtype": "error", "request_id": "h1",
+               "error": "No hook callback found for ID: hook_0"})
+    );
+    assert_eq!(
+        response_to(&cli, "m1").await,
+        json!({"subtype": "success", "request_id": "m1", "response": {"mcp_response": {
+            "jsonrpc": "2.0", "id": 5,
+            "error": {"code": -32601, "message": "Server 's' not found"},
+        }}})
+    );
+    for id in ["m2", "m3"] {
+        assert_eq!(
+            response_to(&cli, id).await,
+            json!({"subtype": "error", "request_id": id,
+                   "error": "Missing server_name or message for MCP request"})
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_resume_sends_history_first() {
+    let fake = Fake::new();
+    let cli = fake.claude(&[]);
+    let content = fixture_in("compact.jsonl", &fake.work.to_string_lossy(), ID);
+    session_file(&fake.account(), &fake.work, ID, &content);
+
+    let mut live = fake.start(Some(ID)).await.unwrap();
+    let items = transcript_items(&content);
+    assert!(!items.is_empty());
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::History { items })
+    );
+    match live.next_event().await {
+        Some(SessionEvent::Ready {
+            agent_session_id, ..
+        }) => assert_eq!(agent_session_id, ID),
+        other => panic!("{other:?}"),
+    }
+    drop(live);
+    drop(cli);
+
+    // No record, or an id that is not one: the CLI is not run.
+    for (id, why) in [
+        ("1c6d2f2b-3e4f-4d6c-8b9f-8e7d6c5b4a32", "no record"),
+        ("../x", "bad id"),
+    ] {
+        let fake = Fake::new();
+        let cli = fake.claude(&[]);
+        assert_eq!(
+            fake.start(Some(id)).await.err(),
+            Some(DriverError::HistoryMissing),
+            "{why}"
+        );
+        assert_eq!(
+            read_recording(&cli).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound,
+            "{why}"
+        );
+    }
+}
