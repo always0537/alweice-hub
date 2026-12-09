@@ -577,7 +577,7 @@ fn push_user_entry(folder: &mut Folder, entry: &Value) {
         .filter(|t| !is_skipped_user_text(t))
         .collect();
     if !kept.is_empty() {
-        folder.push_user(&kept.join("\n"));
+        folder.push_user(&kept.join("\n"), true);
     }
 }
 

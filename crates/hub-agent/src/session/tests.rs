@@ -245,14 +245,14 @@ fn folder_fills_tool_results_by_id() {
 #[test]
 fn folder_push_user_adds_one_item_each_time() {
     let mut folder = Folder::new();
-    folder.push_user("hi");
+    folder.push_user("hi", true);
     folder.push_event(&text("m1", "yo"));
-    folder.push_user("again");
+    folder.push_user("again", true);
     assert_eq!(
         folder.items(),
         [user("hi"), assistant("yo", "m1"), user("again")]
     );
-    folder.push_user("more");
+    folder.push_user("more", true);
     assert_eq!(
         folder.items(),
         [
@@ -725,4 +725,114 @@ fn check_question_answers() {
     for (why, answer) in bad {
         assert_eq!(request.check(&answer), Err(BadAnswer), "{why}");
     }
+}
+
+fn request_event(id: &str, kind: RequestKind, title: &str) -> SessionEvent {
+    SessionEvent::Request(Request {
+        request_id: id.into(),
+        kind,
+        title: title.into(),
+        body: None,
+        options: vec![option("allow", "Allow once")],
+        questions: vec![],
+    })
+}
+
+fn closed(id: &str, outcome: RequestOutcome, label: Option<&str>) -> SessionEvent {
+    SessionEvent::RequestClosed {
+        request_id: id.into(),
+        outcome,
+        label: label.map(str::to_string),
+    }
+}
+
+#[test]
+fn folder_turns_closed_requests_into_items() {
+    let mut folder = Folder::new();
+    folder.push_event(&request_event("q1", RequestKind::Permission, "Run x"));
+    assert_eq!(folder.items(), []);
+    folder.push_event(&closed("q1", RequestOutcome::Answered, Some("Allow once")));
+    let answered = Item::Request {
+        kind: RequestKind::Permission,
+        title: "Run x".into(),
+        label: Some("Allow once".into()),
+    };
+    assert_eq!(folder.items(), std::slice::from_ref(&answered));
+
+    folder.push_event(&request_event("q2", RequestKind::Question, "Pick"));
+    folder.push_event(&closed("q2", RequestOutcome::Cancelled, None));
+    let cancelled = Item::Request {
+        kind: RequestKind::Question,
+        title: "Pick".into(),
+        label: None,
+    };
+    assert_eq!(folder.items(), [answered.clone(), cancelled.clone()]);
+
+    // Never requested, or already closed: nothing.
+    folder.push_event(&closed("q9", RequestOutcome::Answered, Some("Allow once")));
+    folder.push_event(&closed("q1", RequestOutcome::Cancelled, None));
+    assert_eq!(folder.items(), [answered, cancelled]);
+}
+
+#[test]
+fn folder_turns_turn_ends_into_notices() {
+    let items = fold(&[
+        SessionEvent::TurnEnded(TurnEnd::Done),
+        SessionEvent::TurnEnded(TurnEnd::Interrupted),
+        SessionEvent::TurnEnded(TurnEnd::Error {
+            message: "boom".into(),
+        }),
+    ]);
+    assert_eq!(
+        items,
+        [
+            Item::Notice {
+                text: "Interrupted".into()
+            },
+            Item::Notice {
+                text: "Error: boom".into()
+            },
+        ]
+    );
+}
+
+#[test]
+fn folder_push_user_keeps_sent() {
+    let mut folder = Folder::new();
+    folder.push_user("a", true);
+    folder.push_user("b", false);
+    for event in [
+        SessionEvent::Ready {
+            agent_session_id: "8f1c".into(),
+            models: vec![choice("default", "Default")],
+            model: Some("default".into()),
+            modes: vec![],
+            mode: None,
+        },
+        SessionEvent::History {
+            items: vec![user("old")],
+        },
+        SessionEvent::TurnStarted {},
+        SessionEvent::ModelChanged { model: "m2".into() },
+        SessionEvent::ModeChanged {
+            mode: "plan".into(),
+        },
+        SessionEvent::Title { title: "T".into() },
+        SessionEvent::Exited { reason: None },
+    ] {
+        folder.push_event(&event);
+    }
+    assert_eq!(
+        folder.items(),
+        [
+            Item::User {
+                text: "a".into(),
+                sent: true,
+            },
+            Item::User {
+                text: "b".into(),
+                sent: false,
+            },
+        ]
+    );
 }
