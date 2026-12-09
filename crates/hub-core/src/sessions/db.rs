@@ -74,11 +74,23 @@ pub(super) fn delete(conn: &Connection, id: &str) -> Result<(), SessionError> {
     }
 }
 
-/// Removes an agent and its sessions together.
-pub(super) fn remove_agent(conn: &mut Connection, agent_id: &str) -> Result<(), SessionError> {
+/// Removes an agent and its sessions together; returns the ids of the sessions removed.
+pub(super) fn remove_agent(
+    conn: &mut Connection,
+    agent_id: &str,
+) -> Result<Vec<String>, SessionError> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(internal)?;
+    let ids = {
+        let mut stmt = tx
+            .prepare("SELECT id FROM sessions WHERE agent_id = ?1 ORDER BY id")
+            .map_err(internal)?;
+        stmt.query_map([agent_id], |r| r.get(0))
+            .map_err(internal)?
+            .collect::<rusqlite::Result<Vec<String>>>()
+            .map_err(internal)?
+    };
     tx.execute(
         "DELETE FROM sessions WHERE agent_id = ?1",
         params![agent_id],
@@ -88,7 +100,8 @@ pub(super) fn remove_agent(conn: &mut Connection, agent_id: &str) -> Result<(), 
         AgentError::NotFound => SessionError::RemoveAgentNotFound,
         other => internal(other),
     })?;
-    tx.commit().map_err(internal)
+    tx.commit().map_err(internal)?;
+    Ok(ids)
 }
 
 /// The agent session ids of this agent already in the list.

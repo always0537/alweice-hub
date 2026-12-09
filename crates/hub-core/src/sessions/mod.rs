@@ -373,20 +373,6 @@ impl Sessions {
         Ok((live, seq))
     }
 
-    /// Takes a session off the list; the agent's own record of it is not touched.
-    pub async fn delete(&self, id: &str) -> Result<(), SessionError> {
-        let id = id.to_string();
-        self.with_db(move |conn| db::delete(conn, &id)).await
-    }
-
-    /// Removes an agent together with its sessions in the list. Nothing in the agent's folder
-    /// is touched.
-    pub async fn remove_agent(&self, agent_id: &str) -> Result<(), SessionError> {
-        let agent_id = agent_id.to_string();
-        self.with_db(move |conn| db::remove_agent(conn, &agent_id))
-            .await
-    }
-
     /// The home folder and PATH agents run with; [`SessionError::Internal`] without a home.
     fn env(&self) -> Result<&AgentEnv, SessionError> {
         self.env
@@ -487,7 +473,7 @@ impl Sessions {
     }
 
     /// Puts one of the agent's existing sessions in `cwd` in the list, with the title and time
-    /// the agent gives it.
+    /// the agent gives it. Sends `session.added`.
     pub async fn import(
         &self,
         agent_id: &str,
@@ -515,7 +501,10 @@ impl Sessions {
             updated_at: found.updated_at.unwrap_or_else(|| self.clock.now()),
         };
         let row = self.with_db(move |conn| db::insert(conn, &new)).await?;
-        self.view(row).await
+        let view = self.view(row).await?;
+        let data = serde_json::to_value(&view).unwrap_or_default();
+        self.publish("session.added", Some(&view.id), data);
+        Ok(view)
     }
 
     /// Opens a session. A running one: what its actor holds (once its start is over, K23); the

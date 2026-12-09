@@ -16,7 +16,7 @@ use hub_agent::session::{
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::Sleep;
+use tokio::time::{Instant, Sleep};
 
 use super::live::{Counters, EndedBy, EndedInfo, Entry};
 use super::{Queued, SessionError, SessionState, Sessions, db};
@@ -48,6 +48,8 @@ pub(super) enum Command {
         mode: String,
         reply: oneshot::Sender<Result<String, SessionError>>,
     },
+    /// Ends the session: asks the CLI to end, and kills it after `grace` (decision 15).
+    End { grace: Duration },
     /// The content as it is now.
     Items { reply: oneshot::Sender<Snapshot> },
 }
@@ -139,6 +141,10 @@ pub(super) struct Actor {
     ended_by: EndedBy,
     /// Commands waiting for the agent's answer.
     waits: Vec<Wait>,
+    /// Asked to end: commands other than `Items` are refused.
+    ending: bool,
+    /// When the CLI is killed if it has not ended by then.
+    kill_at: Option<Instant>,
 }
 
 impl Actor {
@@ -172,6 +178,8 @@ impl Actor {
             state: SessionState::Running,
             ended_by: EndedBy::Agent,
             waits: Vec::new(),
+            ending: false,
+            kill_at: None,
         }
     }
 
@@ -199,6 +207,12 @@ impl Actor {
                 Some(command) = self.commands.recv() => self.on_command(command).await,
                 (index, result) = wait_any(&mut self.waits), if !self.waits.is_empty() => {
                     self.on_reply(index, result);
+                }
+                () = tokio::time::sleep_until(self.kill_at.unwrap_or_else(Instant::now)),
+                    if self.kill_at.is_some() =>
+                {
+                    self.kill_at = None;
+                    self.live.kill();
                 }
             }
         }
@@ -356,7 +370,18 @@ impl Actor {
     }
 
     async fn on_command(&mut self, command: Command) {
+        if self.ending {
+            return match command {
+                Command::End { grace } => self.end(grace).await,
+                Command::Items { reply } => {
+                    let _ = reply.send(self.snapshot());
+                }
+                // Dropping the reply answers `SessionEnded`.
+                _ => {}
+            };
+        }
         match command {
+            Command::End { grace } => self.end(grace).await,
             Command::Prompt { text, reply } => {
                 let _ = reply.send(self.prompt(text).await);
             }
@@ -421,6 +446,23 @@ impl Actor {
                 let _ = reply.send(Err(self.command_error(e)));
             }
         }
+    }
+
+    /// Ends the session by the user (K35: no exit reason): asks the CLI to end at once, and kills
+    /// it once `grace` is over (sooner when asked again with a shorter one). The end itself comes
+    /// with `exited`.
+    async fn end(&mut self, grace: Duration) {
+        let at = Instant::now() + grace;
+        if self.ending {
+            if let Some(kill_at) = self.kill_at {
+                self.kill_at = Some(kill_at.min(at));
+            }
+            return;
+        }
+        self.ending = true;
+        self.ended_by = EndedBy::User;
+        self.live.close().await;
+        self.kill_at = Some(at);
     }
 
     /// Stops the turn (decision 17, K105, K128): nothing to stop answers at once; otherwise the

@@ -3,9 +3,10 @@
 //! here only finds the actor, or starts one, and hands it commands. What runs is known only in
 //! memory: after a restart every session is ended.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
+use std::time::Duration;
 
 use hub_agent::AgentEnv;
 use hub_agent::session::{AgentCtx, Answer, LiveSession, StartSpec, UNSUPPORTED};
@@ -23,6 +24,9 @@ pub(super) mod tests;
 /// How many characters of the first line make a new session's title (DESIGN-04 K42).
 const TITLE_CHARS: usize = 80;
 
+/// How long an ended session's CLI has to end by itself before it is killed (decision 15, K110).
+pub(super) const END_GRACE: Duration = Duration::from_secs(10);
+
 /// What only this run of the core knows about the sessions.
 #[derive(Default)]
 pub(super) struct Live {
@@ -32,6 +36,10 @@ pub(super) struct Live {
     pub ended: HashMap<String, EndedInfo>,
     /// The numbers each session keeps across its starts in this run.
     pub counters: HashMap<String, Counters>,
+    /// The agents being removed: their sessions are ended and no new one starts (K36).
+    pub removing: HashSet<String>,
+    /// The sessions being deleted: they are not resumed (K36).
+    pub deleting: HashSet<String>,
 }
 
 /// A session that starts or runs.
@@ -39,7 +47,6 @@ pub(super) enum Entry {
     /// Its CLI is being started. The starter holds the sender and drops it once the entry is
     /// replaced or removed; waiters wait for that.
     Starting {
-        #[allow(dead_code)] // Read once agents can be removed with their live sessions.
         agent_id: String,
         done: watch::Receiver<()>,
     },
@@ -48,7 +55,6 @@ pub(super) enum Entry {
 
 /// How to reach a running session's actor.
 #[derive(Clone)]
-#[allow(dead_code)] // `agent_id`, `ending` and `ended` are read once sessions can be ended.
 pub(super) struct Handle {
     pub agent_id: String,
     pub commands: mpsc::UnboundedSender<Command>,
@@ -63,7 +69,6 @@ pub(super) struct Handle {
 /// Who ended a session (K106; never shown).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EndedBy {
-    #[allow(dead_code)] // Set once sessions can be ended.
     User,
     Agent,
 }
@@ -147,14 +152,26 @@ impl Sessions {
         }
     }
 
-    /// Registers a session as starting; one more start for its generation.
+    /// Registers a session as starting (one more start for its generation); `None` when it
+    /// already starts or runs. While its agent is being removed it is `removing` (K36); while it
+    /// is being deleted, `SessionNotFound`.
     pub(super) fn register_start(
         &self,
         id: &str,
         agent_id: &str,
-    ) -> Result<StartGuard<'_>, SessionError> {
+        removing: SessionError,
+    ) -> Result<Option<StartGuard<'_>>, SessionError> {
         let (sender, receiver) = watch::channel(());
         let mut live = self.live();
+        if live.removing.contains(agent_id) {
+            return Err(removing);
+        }
+        if live.deleting.contains(id) {
+            return Err(SessionError::SessionNotFound);
+        }
+        if live.entries.contains_key(id) {
+            return Ok(None);
+        }
         live.entries.insert(
             id.to_string(),
             Entry::Starting {
@@ -163,12 +180,12 @@ impl Sessions {
             },
         );
         live.counters.entry(id.to_string()).or_default().generation += 1;
-        Ok(StartGuard {
+        Ok(Some(StartGuard {
             sessions: self,
             id: id.to_string(),
             armed: true,
             _done: sender,
-        })
+        }))
     }
 
     /// Starts the agent's CLI, given up after [`DRIVER_TIMEOUT`] (the future is dropped, and
@@ -266,7 +283,9 @@ impl Sessions {
         let agent = self.usable_agent(env, agent_id).await?;
         let folder: PathBuf = self.working_folder(env, cwd).await?;
         let id = ulid::Ulid::new().to_string();
-        let guard = self.register_start(&id, &agent.id)?;
+        let guard = self
+            .register_start(&id, &agent.id, SessionError::AgentNotFound)?
+            .ok_or_else(|| SessionError::Internal("a new session id is taken".to_string()))?;
         let spec = StartSpec {
             cwd: folder.clone(),
             resume: None,
@@ -274,6 +293,11 @@ impl Sessions {
         let mut live = self
             .start_live(env, &agent.kind, agent.dir.as_deref(), spec)
             .await?;
+        // Its agent may have started being removed meanwhile (K126).
+        if self.live().removing.contains(&agent.id) {
+            live.kill();
+            return Err(SessionError::AgentNotFound);
+        }
         let new = db::NewSession {
             id: id.clone(),
             agent_id: agent.id.clone(),
@@ -381,5 +405,196 @@ impl Sessions {
     pub async fn set_mode(&self, id: &str, mode: &str) -> Result<String, SessionError> {
         let mode = mode.to_string();
         self.ask(id, |reply| Command::SetMode { mode, reply }).await
+    }
+
+    /// Ends a running session (decision 15): its CLI is asked to end and killed after
+    /// [`END_GRACE`]; answers at once, without waiting for that. A session that does not run
+    /// is `Ok` too.
+    pub async fn end(&self, id: &str) -> Result<(), SessionError> {
+        if self.settle(id).await.is_some() && self.begin_end(id, END_GRACE).is_some() {
+            return Ok(());
+        }
+        let key = id.to_string();
+        match self.with_db(move |conn| db::find(conn, &key)).await? {
+            Some(_) => Ok(()),
+            None => Err(SessionError::SessionNotFound),
+        }
+    }
+
+    /// Marks a running session as ending and asks its actor to end it; `None` when it does not
+    /// run (or starts).
+    pub(super) fn begin_end(&self, id: &str, grace: Duration) -> Option<Handle> {
+        let mut live = self.live();
+        let Some(Entry::Running(handle)) = live.entries.get_mut(id) else {
+            return None;
+        };
+        handle.ending = true;
+        let _ = handle.commands.send(Command::End { grace });
+        Some(handle.clone())
+    }
+
+    /// Ends the session when it runs (once its start is over) and waits until it has ended.
+    async fn end_and_wait(&self, id: &str) {
+        while self.settle(id).await.is_some() {
+            if let Some(handle) = self.begin_end(id, END_GRACE) {
+                wait_ended(handle).await;
+            }
+        }
+    }
+
+    /// Takes a session off the list (decision 12): a running (or starting) one is ended first;
+    /// the agent's own record is not touched. Sends `session.removed`.
+    pub async fn delete(&self, id: &str) -> Result<(), SessionError> {
+        let _deleting = Mark::new(self, id, |live| &mut live.deleting);
+        self.end_and_wait(id).await;
+        let key = id.to_string();
+        self.with_db(move |conn| db::delete(conn, &key)).await?;
+        self.forget(id);
+        Ok(())
+    }
+
+    /// Removes an agent with its sessions in the list (decision 8): its running (and starting)
+    /// sessions are ended first, and none starts meanwhile (K36). Nothing in the agent's
+    /// folder is touched. Sends `session.removed` for each session.
+    pub async fn remove_agent(&self, agent_id: &str) -> Result<(), SessionError> {
+        let _removing = Mark::new(self, agent_id, |live| &mut live.removing);
+        loop {
+            let ids: Vec<String> = self
+                .live()
+                .entries
+                .iter()
+                .filter(|(_, entry)| match entry {
+                    Entry::Starting { agent_id: a, .. } => a == agent_id,
+                    Entry::Running(handle) => handle.agent_id == agent_id,
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            if ids.is_empty() {
+                break;
+            }
+            let ending: Vec<Handle> = ids
+                .iter()
+                .filter_map(|id| self.begin_end(id, END_GRACE))
+                .collect();
+            for handle in ending {
+                wait_ended(handle).await;
+            }
+            // The starting ones: they end up running (ended in the next round) or gone.
+            for id in &ids {
+                self.settle(id).await;
+            }
+        }
+        let key = agent_id.to_string();
+        let removed = self
+            .with_db(move |conn| db::remove_agent(conn, &key))
+            .await?;
+        for id in &removed {
+            self.forget(id);
+        }
+        Ok(())
+    }
+
+    /// Forgets a session taken off the list, and says so.
+    fn forget(&self, id: &str) {
+        let mut live = self.live();
+        live.ended.remove(id);
+        live.counters.remove(id);
+        self.publish("session.removed", Some(id), serde_json::json!({}));
+    }
+
+    /// Goes on with an ended session (acceptance 8): its CLI is started again with the agent's
+    /// id, and its history comes first. A session that runs (or starts) is answered as it is,
+    /// without a second CLI; one that is ending is resumed once it has ended (K36).
+    pub async fn resume(&self, id: &str) -> Result<SessionView, SessionError> {
+        let this = self.clone();
+        let id = id.to_string();
+        tokio::spawn(async move { this.resume_now(&id).await })
+            .await
+            .map_err(db::internal)?
+    }
+
+    async fn resume_now(&self, id: &str) -> Result<SessionView, SessionError> {
+        loop {
+            let key = id.to_string();
+            let row = self
+                .with_db(move |conn| db::find(conn, &key))
+                .await?
+                .ok_or(SessionError::SessionNotFound)?;
+            {
+                let live = self.live();
+                if live.deleting.contains(id) || live.removing.contains(&row.agent_id) {
+                    return Err(SessionError::SessionNotFound);
+                }
+            }
+            if let Some(handle) = self.settle(id).await {
+                if handle.ending {
+                    wait_ended(handle).await;
+                    continue;
+                }
+                return self.view(row).await;
+            }
+            let env = self.env()?;
+            let facts = self.facts_of(&row).await?;
+            if facts.status != hub_agent::Status::Ok {
+                return Err(SessionError::AgentUnavailable(
+                    facts.hint.clone().unwrap_or_default(),
+                ));
+            }
+            if !facts.cwd_ok {
+                return Err(SessionError::ResumeCwdNotFound(row.cwd.clone()));
+            }
+            let Some(guard) =
+                self.register_start(id, &row.agent_id, SessionError::SessionNotFound)?
+            else {
+                // Another start or a run got there first: answer that one.
+                continue;
+            };
+            let spec = StartSpec {
+                cwd: PathBuf::from(&row.cwd),
+                resume: Some(row.agent_session_id.clone()),
+            };
+            let mut live = self
+                .start_live(env, &row.kind, row.dir.as_deref(), spec)
+                .await?;
+            // Its agent may have started being removed meanwhile (K126).
+            if self.live().removing.contains(&row.agent_id) {
+                live.kill();
+                return Err(SessionError::AgentNotFound);
+            }
+            let view = row.view(SessionState::Running, None, &facts);
+            self.run_actor(guard, &row.agent_id, live, "session.updated", &view);
+            return Ok(view);
+        }
+    }
+}
+
+/// Waits until the actor behind `handle` is done.
+async fn wait_ended(handle: Handle) {
+    let mut ended = handle.ended;
+    // Only ever ends by the sender being dropped.
+    let _ = ended.changed().await;
+}
+
+/// An id in one of the sets of [`Live`] for as long as it is held.
+struct Mark<'a> {
+    sessions: &'a Sessions,
+    key: String,
+    set: fn(&mut Live) -> &mut HashSet<String>,
+}
+
+impl<'a> Mark<'a> {
+    fn new(sessions: &'a Sessions, key: &str, set: fn(&mut Live) -> &mut HashSet<String>) -> Self {
+        set(&mut sessions.live()).insert(key.to_string());
+        Mark {
+            sessions,
+            key: key.to_string(),
+            set,
+        }
+    }
+}
+
+impl Drop for Mark<'_> {
+    fn drop(&mut self) {
+        (self.set)(&mut self.sessions.live()).remove(&self.key);
     }
 }
