@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { answer, calls, error, open, router, settle, signIn, state, useFakeCore, wrapper } from './harness'
+import {
+  answer,
+  button,
+  calls,
+  error,
+  open,
+  router,
+  settle,
+  signIn,
+  state,
+  useFakeCore,
+  wrapper,
+} from './harness'
 import { texts } from '../src/texts'
 
 useFakeCore()
@@ -90,7 +102,7 @@ describe('signed in', () => {
     await open('/')
     expect(router.currentRoute.value.path).toBe('/agents')
     expect(wrapper.find('h1').text()).toBe('Agents')
-    expect(wrapper.find('button').text()).toBe('Sign out')
+    expect(button('Sign out').exists()).toBe(true)
   })
 
   it('/login goes to /agents', async () => {
@@ -103,7 +115,7 @@ describe('signed in', () => {
     answer('GET /api/auth/state', state(true, true))
     answer('POST /api/auth/logout', { status: 204 })
     await open('/agents')
-    await wrapper.find('button').trigger('click')
+    await button('Sign out').trigger('click')
     await settle()
     const post = calls.find((c) => c.method === 'POST')!
     expect(post.path).toBe('/api/auth/logout')
@@ -119,7 +131,7 @@ describe('signed out by the core', () => {
     answer('GET /api/auth/state', state(true, true))
     answer('POST /api/auth/logout', error(401, 'UNAUTHORIZED', 'Sign in first.'))
     await open('/agents')
-    await wrapper.find('button').trigger('click')
+    await button('Sign out').trigger('click')
     await settle()
     expect(router.currentRoute.value.path).toBe('/login')
     expect(wrapper.find('[data-test=signed-out]').text()).toBe('Signed out. Please sign in again.')
@@ -162,7 +174,7 @@ describe('the core cannot be reached', () => {
     answer('GET /api/auth/state', state(true, true))
     answer('POST /api/auth/logout', 'network-error')
     await open('/agents')
-    await wrapper.find('button').trigger('click')
+    await button('Sign out').trigger('click')
     await settle()
     expect(wrapper.find('[data-test=unreachable]').exists()).toBe(true)
   })
@@ -293,8 +305,10 @@ describe('agent page', () => {
   })
 
   it('an API error shows the message with Retry', async () => {
+    // The first answer goes to the sidebar.
     answer(
       'GET /api/agents',
+      agentsReply(agent()),
       error(404, 'NOT_FOUND', 'Not found.'),
       agentsReply(agent()),
     )
@@ -316,7 +330,7 @@ describe('agent page', () => {
   })
 
   it('Refresh lists again', async () => {
-    answer('GET /api/agents', agentsReply(), agentsReply(agent()))
+    answer('GET /api/agents', agentsReply(), agentsReply(), agentsReply(agent()))
     await openAgents()
     const refresh = wrapper.findAll('button').find((b) => b.text() === 'Refresh')!
     await refresh.trigger('click')
@@ -325,7 +339,7 @@ describe('agent page', () => {
   })
 
   it('remove asks first with the folder, then removes', async () => {
-    answer('GET /api/agents', agentsReply(agent()), agentsReply())
+    answer('GET /api/agents', agentsReply(agent()), agentsReply(agent()), agentsReply())
     answer('DELETE /api/agents/A1', { status: 204 })
     await openAgents()
     const remove = wrapper.findAll('button').find((b) => b.text() === 'Remove')!
@@ -357,7 +371,12 @@ describe('agent page', () => {
   })
 
   it('renames in the row and shows the core message on failure', async () => {
-    answer('GET /api/agents', agentsReply(agent()), agentsReply(agent({ name: 'job' })))
+    answer(
+      'GET /api/agents',
+      agentsReply(agent()),
+      agentsReply(agent()),
+      agentsReply(agent({ name: 'job' })),
+    )
     answer(
       'PATCH /api/agents/A1',
       error(409, 'DUPLICATE_NAME', 'An agent named "x" already exists.'),
@@ -509,7 +528,8 @@ describe('agent page, second look', () => {
 
   it('removing an agent that is already gone closes the dialog and lists again', async () => {
     answer('GET /api/auth/state', state(true, true))
-    answer('GET /api/agents', { status: 200, body: { agents: [one] } }, {
+    // The first answer goes to the sidebar.
+    answer('GET /api/agents', { status: 200, body: { agents: [one] } }, { status: 200, body: { agents: [one] } }, {
       status: 200,
       body: { agents: [] },
     })
@@ -525,7 +545,8 @@ describe('agent page, second look', () => {
 
   it('renaming an agent that is already gone lists again', async () => {
     answer('GET /api/auth/state', state(true, true))
-    answer('GET /api/agents', { status: 200, body: { agents: [one] } }, {
+    // The first answer goes to the sidebar.
+    answer('GET /api/agents', { status: 200, body: { agents: [one] } }, { status: 200, body: { agents: [one] } }, {
       status: 200,
       body: { agents: [] },
     })
@@ -543,27 +564,25 @@ describe('agent page, second look', () => {
 describe('agent page, focus', () => {
   it('after a remove, focus is on Add agent rather than lost', async () => {
     answer('GET /api/auth/state', state(true, true))
-    answer(
-      'GET /api/agents',
-      {
-        status: 200,
-        body: {
-          agents: [
-            {
-              id: 'A1',
-              name: 'work',
-              kind: 'claude',
-              kindName: 'Claude Code',
-              isDefaultDir: true,
-              dirPath: '/h/.claude',
-              status: 'ok',
-              hint: null,
-            },
-          ],
-        },
+    const listed = {
+      status: 200,
+      body: {
+        agents: [
+          {
+            id: 'A1',
+            name: 'work',
+            kind: 'claude',
+            kindName: 'Claude Code',
+            isDefaultDir: true,
+            dirPath: '/h/.claude',
+            status: 'ok',
+            hint: null,
+          },
+        ],
       },
-      { status: 200, body: { agents: [] } },
-    )
+    }
+    // The first answer goes to the sidebar.
+    answer('GET /api/agents', listed, listed, { status: 200, body: { agents: [] } })
     answer('DELETE /api/agents/A1', { status: 204 })
     await open('/agents')
     await wrapper.findAll('button').find((b) => b.text() === 'Remove')!.trigger('click')

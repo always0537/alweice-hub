@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { onMounted, watch } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import SessionSidebar from './components/SessionSidebar.vue'
+import SessionTabs from './components/SessionTabs.vue'
 import { session } from './session'
+import { watchSignIn } from './sessions'
 import { loadState } from './state'
 import { texts } from './texts'
 
@@ -15,7 +18,13 @@ function placeByState() {
   else if (session.signedIn && route.path === '/login') router.replace('/agents')
 }
 
+/** Signed in and the core answering: the sidebar, the tabs and the page beside them. */
+const workspace = computed(
+  () => session.phase === 'ready' && session.signedIn && route.path !== '/login',
+)
+
 watch(() => [session.phase, session.signedIn, route.path], placeByState)
+watchSignIn()
 onMounted(async () => {
   await router.isReady()
   await loadState()
@@ -23,7 +32,18 @@ onMounted(async () => {
 </script>
 
 <template>
-  <main class="mx-auto max-w-xl px-6 py-10 text-slate-900">
+  <div v-if="workspace" class="flex h-screen text-slate-900">
+    <SessionSidebar />
+    <div class="flex min-w-0 flex-1 flex-col">
+      <SessionTabs />
+      <main class="flex-1 overflow-y-auto px-6 py-8" data-test="content">
+        <div class="mx-auto max-w-3xl">
+          <RouterView />
+        </div>
+      </main>
+    </div>
+  </div>
+  <main v-else class="mx-auto max-w-xl px-6 py-10 text-slate-900">
     <p class="mb-8 text-sm font-semibold tracking-wide text-slate-500 uppercase">
       {{ texts.appName }}
     </p>

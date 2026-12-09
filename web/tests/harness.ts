@@ -52,7 +52,8 @@ export let router: Router
 
 export async function open(path: string) {
   router = makeRouter(createMemoryHistory())
-  router.push(path)
+  // Done before mounting: otherwise the router's own first navigation (to /) can win.
+  await router.push(path)
   wrapper = mount(App, { global: { plugins: [router] }, attachTo: document.body })
   await settle()
 }

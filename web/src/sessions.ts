@@ -21,10 +21,21 @@ let generation = 0
 /** Loads the list and whether there are agents. Failures are shown by the API layer. */
 export async function startSessions(): Promise<void> {
   const mine = ++generation
-  const [sessions, agents] = await Promise.allSettled([listSessions(), listAgents()])
-  if (mine !== generation) return
-  if (sessions.status === 'fulfilled') sessionsState.sessions = sessions.value
-  if (agents.status === 'fulfilled') sessionsState.hasAgents = agents.value.length > 0
+  // Each is shown as soon as it arrives: "Register an agent first." need not wait for the list.
+  await Promise.all([
+    listSessions().then(
+      (sessions) => {
+        if (mine === generation) sessionsState.sessions = sessions
+      },
+      () => {},
+    ),
+    listAgents().then(
+      (agents) => {
+        if (mine === generation) sessionsState.hasAgents = agents.length > 0
+      },
+      () => {},
+    ),
+  ])
 }
 
 /** Loads the list and whether there are agents again, e.g. after adding or removing an agent. */

@@ -52,6 +52,8 @@ export const texts = {
   // Sessions: the sidebar, the tabs and a conversation.
   sessions: 'Sessions',
   closeTab: 'Close tab',
+  // The mark on a tab's Close tab button.
+  closeMark: '×',
   addExisting: 'Add existing session',
   registerFirst: 'Register an agent first.',
   noSessions: 'No sessions yet.',
