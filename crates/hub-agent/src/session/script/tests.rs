@@ -968,6 +968,21 @@ async fn script_sessions_end_by_close_kill_or_themselves() {
     assert_eq!(live.next_event().await, None);
     assert_eq!(live.next_event().await, None);
 
+    // An interrupt after close or kill, before the end was handed out, still ends the session.
+    for kill in [false, true] {
+        let mut live = ready(&driver, &env, dir.path()).await;
+        if kill {
+            live.kill();
+        } else {
+            live.close().await;
+        }
+        let rx = live.interrupt().await.unwrap();
+        assert!(matches!(next(&mut live).await, SessionEvent::Exited { .. }));
+        // The session ended first: the reply is dropped with it.
+        assert!(rx.await.is_err());
+        assert_eq!(live.next_event().await, None);
+    }
+
     write(&path, &json!({"live": {"close": {"exit": false}}}));
     let mut live = ready(&driver, &env, dir.path()).await;
     live.close().await;

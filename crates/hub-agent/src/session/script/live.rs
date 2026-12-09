@@ -284,8 +284,14 @@ impl LiveSession for ScriptLive {
         let (sender, receiver) = oneshot::channel();
         if script.reply == ReplyKind::Ok {
             // The steps not handed out yet are dropped; replies still due to other commands
-            // are kept (without their delays), so those commands still get their answer.
-            self.steps.retain(|step| matches!(step, Step::Reply { .. }));
+            // are kept (without their delays), so those commands still get their answer, and so
+            // is an `exited` that `close` or `kill` put, so the session still ends.
+            self.steps.retain(|step| {
+                matches!(
+                    step,
+                    Step::Reply { .. } | Step::Event(SessionEvent::Exited { .. })
+                )
+            });
             self.delay_until = None;
         }
         self.queue_reply(script.reply, &script.message, script.delay_ms, sender, None);
