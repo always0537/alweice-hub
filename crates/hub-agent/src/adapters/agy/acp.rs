@@ -53,9 +53,6 @@ pub(crate) struct RpcError {
     pub message: String,
 }
 
-// Live agy sessions (the next step) send notifications and answer agent requests with results;
-// reading sessions does neither yet.
-#[allow(dead_code)]
 impl AcpClient {
     pub fn new(process: StdioProcess) -> AcpClient {
         AcpClient {

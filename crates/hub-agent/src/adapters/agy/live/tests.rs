@@ -852,3 +852,179 @@ async fn live_interrupt_cancels_requests() {
         ]
     );
 }
+
+/// Waits for the `Reply` while `next_event` runs; any event meanwhile fails the test.
+async fn reply_without_events(
+    live: &mut Box<dyn LiveSession>,
+    mut reply: crate::session::Reply,
+) -> Result<Result<(), DriverError>, tokio::sync::oneshot::error::RecvError> {
+    tokio::select! {
+        biased;
+        result = &mut reply => result,
+        event = live.next_event() => panic!("unexpected event {event:?}"),
+    }
+}
+
+#[tokio::test]
+async fn live_switches_reply_through_next_event() {
+    let cases = [
+        ("session/set_mode", "modeId", "plan"),
+        ("session/set_model", "modelId", "gemini-4-neon-xhigh"),
+    ];
+    for (method, key, value) in cases {
+        let switch = async |live: &mut Box<dyn LiveSession>| {
+            if method == "session/set_mode" {
+                live.set_mode(value).await
+            } else {
+                live.set_model(value).await
+            }
+        };
+        let changed = if method == "session/set_mode" {
+            SessionEvent::ModeChanged {
+                mode: value.to_string(),
+            }
+        } else {
+            SessionEvent::ModelChanged {
+                model: value.to_string(),
+            }
+        };
+
+        // Taken.
+        let fake = Fake::new();
+        let cli = fake.agy(vec![on(method, vec![result_of(&json!({}))])]);
+        let mut live = started(&fake).await;
+        let mut reply = switch(&mut live).await.unwrap();
+        let sent = wait_sent(&cli, |line| line["method"] == method).await;
+        assert_eq!(sent["params"], json!({"sessionId": ID, key: value}));
+        assert_eq!(live.next_event().await, Some(changed.clone()));
+        assert_eq!(reply.try_recv(), Ok(Ok(())));
+
+        // Refused: no event.
+        let fake = Fake::new();
+        fake.agy(vec![on(method, vec![error_of("nope")])]);
+        let mut live = started(&fake).await;
+        let reply = switch(&mut live).await.unwrap();
+        assert_eq!(
+            reply_without_events(&mut live, reply).await,
+            Ok(Err(DriverError::Rejected("nope".to_string())))
+        );
+
+        // agy ends first: the sender is dropped.
+        let fake = Fake::new();
+        fake.agy(vec![]);
+        let mut live = started(&fake).await;
+        let reply = switch(&mut live).await.unwrap();
+        live.close().await;
+        assert!(matches!(
+            live.next_event().await,
+            Some(SessionEvent::Exited { .. })
+        ));
+        assert!(reply.await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn live_set_model_without_models() {
+    let fake = Fake::new();
+    let cli = fake.agy_with(CliScript {
+        replies: vec![
+            init_rule(INIT_RESULT),
+            on("session/new", vec![result_of(&json!({"sessionId": ID}))]),
+        ],
+        ..CliScript::default()
+    });
+    let mut live = fake.start(None).await.unwrap();
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Ready { .. })
+    ));
+
+    assert_eq!(
+        live.set_model("x").await.err(),
+        Some(DriverError::Rejected(
+            "Antigravity CLI doesn't support switching models".to_string()
+        ))
+    );
+    let sent = closed(&mut live, &cli).await;
+    assert!(
+        sent.iter().all(|l| l["method"] != "session/set_model"),
+        "{sent:?}"
+    );
+}
+
+#[tokio::test]
+async fn live_agent_mode_and_title_updates() {
+    let fake = Fake::new();
+    // What agy 1.5.27 printed for a first turn (its title among it), but its response.
+    let mut turn_lines = fake.jsonl("turn_list.jsonl");
+    let response = turn_lines.pop().unwrap();
+    let mode =
+        |id: &str| update(json!({"sessionUpdate": "current_mode_update", "currentModeId": id}));
+    let title = |t: &str| update(json!({"sessionUpdate": "session_info_update", "title": t}));
+    turn_lines.extend([
+        mode("default"),
+        mode("plan"),
+        mode("plan"),
+        title("Read Folder File List"),
+        title("T"),
+        title("T"),
+        title(""),
+        update(json!({"sessionUpdate": "session_info_update"})),
+        response,
+    ]);
+    fake.agy(vec![on("session/prompt", turn_lines)]);
+    let mut live = started(&fake).await;
+
+    live.prompt("hi").await.unwrap();
+    let tool = "call_18229806172836025430";
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            SessionEvent::Title {
+                title: "Read Folder File List".to_string()
+            },
+            tool_call(
+                tool,
+                "Get-ChildItem -Force | Select-Object Name, Mode, Length"
+            ),
+            tool_result(tool, true),
+            text("m1", "The folder is empty: "),
+            text("m1", "no files or folders."),
+            SessionEvent::ModeChanged {
+                mode: "plan".to_string()
+            },
+            SessionEvent::Title {
+                title: "T".to_string()
+            },
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_close_and_kill() {
+    let fake = Fake::new();
+    let cli = fake.agy(vec![]);
+    let mut live = started(&fake).await;
+    live.close().await;
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Exited { reason: None })
+    );
+    assert_eq!(live.next_event().await, None);
+    let sent = recorded(&cli);
+    let last = sent.last().unwrap();
+    assert_eq!(last["method"], "session/close");
+    assert_eq!(last["params"], json!({"sessionId": ID}));
+
+    let fake = Fake::new();
+    fake.agy(vec![]);
+    let mut live = started(&fake).await;
+    live.kill();
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Exited { .. })
+    ));
+    assert_eq!(live.next_event().await, None);
+}

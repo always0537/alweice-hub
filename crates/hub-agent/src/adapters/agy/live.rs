@@ -3,18 +3,19 @@
 //! `session/request_permission`, `session/cancel`, `session/set_mode`, `session/set_model` and
 //! `session/close` drive it.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 
 use serde_json::{Value, json};
 
+use super::Agy;
 use super::acp::{AcpClient, AcpMessage, METHOD_NOT_FOUND, MessageOrExit, RpcError};
 use super::sessions::{Replay, Updates, check_initialized, initialize_params, spawn_acp};
-use crate::AgentEnv;
 use crate::session::{
     Answer, Choice, DriverError, LiveSession, Reply, Request, RequestKind, RequestOption,
     RequestOutcome, SessionEvent, StartSpec, TurnEnd, valid_session_id,
 };
+use crate::{AgentEnv, AgentKind};
 
 #[cfg(test)]
 mod tests;
@@ -36,8 +37,26 @@ pub(super) struct AgyLive {
     requests: Vec<Asked>,
     /// How many requests have been handed out (`q1`, `q2`, ...).
     asked: u64,
+    /// The Hub's `session/set_mode` and `session/set_model` waiting for agy's answer, by
+    /// JSON-RPC id.
+    pending: HashMap<u64, (ReplySender, Switch)>,
+    /// Whether `session/new` or `session/load` listed models to switch to.
+    has_models: bool,
+    /// The mode in use, as last known.
+    mode: Option<String>,
+    /// The last title handed out.
+    title: Option<String>,
     /// `Exited` has been handed out.
     exited: bool,
+}
+
+/// What a [`Reply`] is answered through.
+type ReplySender = tokio::sync::oneshot::Sender<Result<(), DriverError>>;
+
+/// A switch the Hub asked for.
+enum Switch {
+    Mode(String),
+    Model(String),
 }
 
 /// A permission request of agy's waiting for an answer.
@@ -150,6 +169,10 @@ impl AgyLive {
             prompt_id: None,
             requests: Vec::new(),
             asked: 0,
+            pending: HashMap::new(),
+            has_models: false,
+            mode: None,
+            title: None,
             exited: false,
         }
     }
@@ -223,6 +246,8 @@ impl AgyLive {
                     self.prompt_id = None;
                     self.queue
                         .push_back(SessionEvent::TurnEnded(turn_end(result)));
+                } else if let Some((reply, switch)) = self.pending.remove(&id) {
+                    self.switched(reply, switch, result);
                 }
                 // Any other response (`session/close`) is not waited for.
             }
@@ -290,8 +315,71 @@ impl AgyLive {
     /// Queues the events of one of this session's updates. `user_message_chunk` makes none (the
     /// caller already has the prompt, K19), nor do thoughts, plans, commands and usage.
     fn take_update(&mut self, update: &Value) {
+        let field = |key: &str| update.get(key).and_then(Value::as_str);
+        match field("sessionUpdate") {
+            // agy switched modes by itself (or confirms a switch): only a change is reported.
+            Some("current_mode_update") => {
+                if let Some(mode) = field("currentModeId")
+                    && self.mode.as_deref() != Some(mode)
+                {
+                    self.mode = Some(mode.to_string());
+                    self.queue.push_back(SessionEvent::ModeChanged {
+                        mode: mode.to_string(),
+                    });
+                }
+            }
+            // agy 1.5.27 sends its title in the first turn; only a new, non-empty one is told.
+            Some("session_info_update") => {
+                if let Some(title) = field("title")
+                    && !title.is_empty()
+                    && self.title.as_deref() != Some(title)
+                {
+                    self.title = Some(title.to_string());
+                    self.queue.push_back(SessionEvent::Title {
+                        title: title.to_string(),
+                    });
+                }
+            }
+            _ => {}
+        }
         let events = self.updates.events(update);
         self.queue.extend(events);
+    }
+
+    /// Hands agy's answer to a switch to its [`Reply`]; a switch that took effect becomes the
+    /// current mode or model and an event, after the reply (K104).
+    fn switched(&mut self, reply: ReplySender, switch: Switch, result: Result<Value, RpcError>) {
+        match result {
+            Err(e) => {
+                // The caller may have stopped waiting: then nobody reads it.
+                let _ = reply.send(Err(DriverError::Rejected(e.message)));
+            }
+            Ok(_) => {
+                let _ = reply.send(Ok(()));
+                let event = match switch {
+                    Switch::Mode(mode) => {
+                        self.mode = Some(mode.clone());
+                        SessionEvent::ModeChanged { mode }
+                    }
+                    Switch::Model(model) => SessionEvent::ModelChanged { model },
+                };
+                self.queue.push_back(event);
+            }
+        }
+    }
+
+    /// Sends a `session/set_*` request whose answer comes back through `next_event`; returns
+    /// its [`Reply`] at once.
+    async fn send_switch(
+        &mut self,
+        method: &str,
+        params: Value,
+        switch: Switch,
+    ) -> Result<Reply, DriverError> {
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        let id = self.client.send_request(method, params).await?;
+        self.pending.insert(id, (reply, switch));
+        Ok(receiver)
     }
 }
 
@@ -323,6 +411,8 @@ pub(super) async fn start(
     };
     let lists = Lists::of(&result);
     live.session_id = session_id.clone();
+    live.has_models = !lists.models.is_empty();
+    live.mode = lists.mode.clone();
     live.queue.push_back(SessionEvent::Ready {
         agent_session_id: session_id,
         models: lists.models,
@@ -371,11 +461,6 @@ async fn load_session(
     Ok((result, items))
 }
 
-/// What a method not written yet returns.
-fn not_yet() -> DriverError {
-    DriverError::Protocol("not yet".to_string())
-}
-
 #[async_trait::async_trait]
 impl LiveSession for AgyLive {
     fn agent_session_id(&self) -> &str {
@@ -395,6 +480,8 @@ impl LiveSession for AgyLive {
                 MessageOrExit::Message(message) => self.take(message),
                 MessageOrExit::Exited(info) => {
                     self.exited = true;
+                    // The waiting `Reply`s see their sender dropped: exited.
+                    self.pending.clear();
                     return Some(SessionEvent::Exited {
                         reason: info.reason(),
                     });
@@ -481,12 +568,29 @@ impl LiveSession for AgyLive {
         Ok(())
     }
 
-    async fn set_model(&mut self, _model: &str) -> Result<Reply, DriverError> {
-        Err(not_yet())
+    /// Sends `session/set_model` (agy 1.5.27 takes it); refused without sending when agy
+    /// listed no models (K33).
+    async fn set_model(&mut self, model: &str) -> Result<Reply, DriverError> {
+        if !self.has_models {
+            return Err(DriverError::Rejected(format!(
+                "{} doesn't support switching models",
+                Agy.kind_name()
+            )));
+        }
+        let params = json!({"sessionId": self.session_id, "modelId": model});
+        self.send_switch(
+            "session/set_model",
+            params,
+            Switch::Model(model.to_string()),
+        )
+        .await
     }
 
-    async fn set_mode(&mut self, _mode: &str) -> Result<Reply, DriverError> {
-        Err(not_yet())
+    /// Sends `session/set_mode`.
+    async fn set_mode(&mut self, mode: &str) -> Result<Reply, DriverError> {
+        let params = json!({"sessionId": self.session_id, "modeId": mode});
+        self.send_switch("session/set_mode", params, Switch::Mode(mode.to_string()))
+            .await
     }
 
     /// Sends `session/close` (its response is not waited for), then closes stdin.
