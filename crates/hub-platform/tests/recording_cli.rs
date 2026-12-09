@@ -3,6 +3,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
 
@@ -64,6 +65,7 @@ fn recording_cli_follows_script() {
         stderr: vec![],
         replies: vec![("\"ping\"".into(), vec!["{\"pong\":true}".into()])],
         exit_code: 3,
+        ..CliScript::default()
     };
     let cli = write_recording_cli(dir.path(), "agent", &script).unwrap();
     let sent = ["{\"m\":\"ping\"}", "{\"m\":\"other\"}"];
@@ -124,4 +126,48 @@ fn recording_cli_keeps_text_as_is() {
     assert_eq!(first, line.as_bytes());
     let value: serde_json::Value = serde_json::from_slice(first).unwrap();
     assert_eq!(value["t"], "中文 'q' $x %p%");
+}
+
+#[test]
+fn recording_cli_can_start_a_grandchild_and_outlive_stdin() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = CliScript {
+        grandchild: true,
+        stay_after_eof: true,
+        ..CliScript::default()
+    };
+    let cli = write_recording_cli(dir.path(), "agent", &script).unwrap();
+    let mut child = Command::new(&cli)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let platform = hub_platform::native();
+
+    // The grandchild's pid is recorded once it has started.
+    let started = Instant::now();
+    let rec = loop {
+        if let Ok(rec) = read_recording(&cli)
+            && rec.grandchild_pid.is_some()
+        {
+            break rec;
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "no grandchild");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let grandchild = rec.grandchild_pid.unwrap();
+    assert_ne!(grandchild, rec.pid);
+    assert!(platform.is_alive(grandchild));
+
+    // The end of stdin does not end it.
+    drop(child.stdin.take());
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(platform.is_alive(rec.pid));
+    assert!(platform.is_alive(grandchild));
+
+    for pid in [grandchild, rec.pid] {
+        platform.terminate(pid).unwrap();
+    }
+    child.wait().unwrap();
 }

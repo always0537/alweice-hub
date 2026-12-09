@@ -523,6 +523,15 @@ pub(crate) mod check {
         let mut ps = String::from(PS_PRELUDE);
         ps.push_str(&format!("$rec = {}\r\n", ps_quote(rec)));
         ps.push_str(PS_RECORD);
+        if script.grandchild {
+            // Started by this process, so it is in the same Job (which allows no breakaway);
+            // its output goes to a file, not to this process's stdout.
+            ps.push_str(
+                "$gc = Start-Process -FilePath ping -ArgumentList '-n','61','127.0.0.1' \
+                 -NoNewWindow -PassThru -RedirectStandardOutput \"$rec.gc\"\r\n",
+            );
+            ps.push_str("[IO.File]::AppendAllText($rec, \"grandchild`0$($gc.Id)`0\", $utf8)\r\n");
+        }
         for line in &script.stdout {
             ps.push_str(&format!("$out.WriteLine({})\r\n", ps_quote(line)));
         }
@@ -543,6 +552,9 @@ pub(crate) mod check {
             ps.push_str("  }\r\n");
         }
         ps.push_str("}\r\n");
+        if script.stay_after_eof {
+            ps.push_str("Start-Sleep -Seconds 60\r\n");
+        }
         ps.push_str(&format!("exit {}\r\n", script.exit_code));
 
         // Windows PowerShell 5.1 reads a .ps1 without a BOM in the ANSI code page.

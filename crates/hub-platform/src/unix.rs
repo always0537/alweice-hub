@@ -236,6 +236,11 @@ pub(crate) mod check {
         sh.push_str(&format!("rec={}\n", sh_quote(rec)));
         sh.push_str(SH_FIELD);
         sh.push_str(SH_RECORD);
+        if script.grandchild {
+            // A background job of a shell without job control stays in its process group.
+            sh.push_str("sleep 60 </dev/null >/dev/null 2>&1 &\n");
+            sh.push_str("printf 'grandchild\\000%s\\000' \"$!\" >> \"$rec\"\n");
+        }
         for line in &script.stdout {
             sh.push_str(&format!("printf '%s\\n' {}\n", sh_quote(line)));
         }
@@ -254,6 +259,9 @@ pub(crate) mod check {
         }
         sh.push_str("  esac\n");
         sh.push_str("  line=\ndone\n");
+        if script.stay_after_eof {
+            sh.push_str("sleep 60\n");
+        }
         sh.push_str(&format!("exit {}\n", script.exit_code));
         write_script(&cli, &sh)?;
         Ok(cli)

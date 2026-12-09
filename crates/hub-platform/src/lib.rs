@@ -570,6 +570,12 @@ pub mod testing {
         pub replies: Vec<(String, Vec<String>)>,
         /// The exit code once stdin reaches its end.
         pub exit_code: i32,
+        /// Starts, before anything else is printed, a grandchild that sleeps 60 seconds, in
+        /// its own process group (Windows: its Job), with its output going elsewhere; its pid
+        /// is recorded ([`Recording::grandchild_pid`]).
+        pub grandchild: bool,
+        /// At the end of stdin, sleeps 60 seconds before exiting with `exit_code`.
+        pub stay_after_eof: bool,
     }
 
     /// What a fake CLI made by [`write_recording_cli`] was run with, and what it read.
@@ -582,6 +588,8 @@ pub mod testing {
         pub pid: u32,
         /// The lines read from stdin so far (without line ends), in order.
         pub stdin: Vec<String>,
+        /// The grandchild [`CliScript::grandchild`] started; `None` without one.
+        pub grandchild_pid: Option<u32>,
     }
 
     /// Puts into `dir` a fake agent CLI called `name` and returns the path to run (Windows:
@@ -592,7 +600,9 @@ pub mod testing {
     /// with [`read_recording`]), prints `script.stdout` and `script.stderr`, then reads stdin a
     /// line at a time: each line is added to the recording and answered as `script.replies`
     /// says. Every line printed is flushed at once. At the end of stdin it exits with
-    /// `script.exit_code`. Text is UTF-8 and printed as it is.
+    /// `script.exit_code` (60 seconds later with `script.stay_after_eof`). With
+    /// `script.grandchild` it first starts a grandchild and records its pid. Text is UTF-8 and
+    /// printed as it is.
     ///
     /// `{{key}}` in a reply is replaced with the JSON text of the value of `key` at the top
     /// level of the line read, taken as a JSON object: an integer as it is, a string that needs
@@ -646,6 +656,13 @@ pub mod testing {
     /// The recording is a list of NUL-terminated fields: `arg`, `cwd`, `pid` and `stdin` each
     /// followed by one value; `env` followed by `NAME=value` fields up to `endenv`. A field
     /// without its NUL (still being written) is left out.
+    fn parse_pid(value: &str) -> io::Result<u32> {
+        value
+            .trim()
+            .parse()
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, format!("pid {value:?}")))
+    }
+
     fn parse_recording(bytes: &[u8]) -> io::Result<Recording> {
         let text = String::from_utf8_lossy(bytes);
         let mut fields: Vec<&str> = text.split('\0').collect();
@@ -657,6 +674,7 @@ pub mod testing {
             cwd: PathBuf::new(),
             pid: 0,
             stdin: Vec::new(),
+            grandchild_pid: None,
         };
         while let Some(tag) = fields.next() {
             if tag == "env" {
@@ -677,11 +695,8 @@ pub mod testing {
             match tag {
                 "arg" => rec.args.push(value.to_string()),
                 "cwd" => rec.cwd = PathBuf::from(value),
-                "pid" => {
-                    rec.pid = value.trim().parse().map_err(|_| {
-                        io::Error::new(io::ErrorKind::InvalidData, format!("pid {value:?}"))
-                    })?
-                }
+                "pid" => rec.pid = parse_pid(value)?,
+                "grandchild" => rec.grandchild_pid = Some(parse_pid(value)?),
                 "stdin" => rec.stdin.push(value.to_string()),
                 _ => {
                     return Err(io::Error::new(
