@@ -1,7 +1,8 @@
 // What every web test shares: a fake `fetch` that answers from a queue per `METHOD /path` and
 // records each call, a fake `WebSocket` the test drives, and mounting the app on a memory router.
 // `calls`, `sockets`, `wrapper` and `router` are live bindings: importers always see the
-// current ones.
+// current ones. Importing it also installs stand-ins for the browser APIs jsdom lacks (below),
+// which tests that mount a single component need too.
 import { afterEach, beforeEach, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, type Router } from 'vue-router'
@@ -10,6 +11,54 @@ import { makeRouter } from '../src/router'
 import type { Session } from '../src/api'
 import { resetSession } from '../src/session'
 import { resetSessions } from '../src/sessions'
+
+// jsdom 31 has no <dialog>.showModal/close, no Popover API, no scrollIntoView, and never matches
+// :focus-visible. Minimal stand-ins, installed only where missing; components keep their own
+// open state instead of reading :popover-open (always false here).
+const dialogProto = HTMLDialogElement.prototype as Partial<HTMLDialogElement>
+if (typeof dialogProto.showModal !== 'function') {
+  dialogProto.showModal = function (this: HTMLDialogElement) {
+    this.setAttribute('open', '')
+  }
+}
+if (typeof dialogProto.close !== 'function') {
+  dialogProto.close = function (this: HTMLDialogElement) {
+    if (!this.hasAttribute('open')) return
+    this.removeAttribute('open')
+    this.dispatchEvent(new Event('close'))
+  }
+}
+const elementProto = HTMLElement.prototype as Partial<HTMLElement>
+// jsdom treats every element with a popover attribute as a closed popover (it can't be
+// focused), so a shown one sets the attribute aside until it is hidden again.
+if (typeof elementProto.showPopover !== 'function') {
+  elementProto.showPopover = function (this: HTMLElement) {
+    if (!this.hasAttribute('popover')) return
+    this.dataset.shownPopover = this.getAttribute('popover')!
+    this.removeAttribute('popover')
+  }
+  elementProto.hidePopover = function (this: HTMLElement) {
+    const kind = this.dataset.shownPopover
+    if (kind === undefined) return
+    delete this.dataset.shownPopover
+    this.setAttribute('popover', kind)
+  }
+  elementProto.togglePopover = function (this: HTMLElement) {
+    const shown = this.dataset.shownPopover !== undefined
+    if (shown) this.hidePopover()
+    else this.showPopover()
+    return !shown
+  }
+}
+if (typeof Element.prototype.scrollIntoView !== 'function') {
+  Element.prototype.scrollIntoView = function () {}
+}
+// Every focus here comes from a test, which plays the keyboard: the focused element matches.
+const matches = Element.prototype.matches
+Element.prototype.matches = function (this: Element, selector: string) {
+  if (selector === ':focus-visible') return this === document.activeElement
+  return matches.call(this, selector)
+} as typeof matches
 
 type Answered = { status: number; body?: unknown }
 export type Reply = Answered | 'network-error' | 'pending' | { later: Promise<Answered> }

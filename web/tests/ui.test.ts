@@ -1,0 +1,293 @@
+// The base components, mounted on their own.
+import './harness'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import AgentLogo from '../src/components/ui/AgentLogo.vue'
+import Btn from '../src/components/ui/Btn.vue'
+import CopyBtn from '../src/components/ui/CopyBtn.vue'
+import Icon from '../src/components/ui/Icon.vue'
+import Modal from '../src/components/ui/Modal.vue'
+import Select from '../src/components/ui/Select.vue'
+import StatusMark from '../src/components/ui/StatusMark.vue'
+import Tooltip from '../src/components/ui/Tooltip.vue'
+import { agentLogos } from '../src/components/ui/agentLogos'
+import { iconPaths } from '../src/components/ui/icons'
+
+/** `paths` as the DOM serializes it (`<path/>` comes back as `<path></path>`). */
+function svgHtml(paths: string) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.innerHTML = paths
+  return svg.innerHTML
+}
+
+const mounted: VueWrapper[] = []
+function track<T extends VueWrapper>(w: T): T {
+  mounted.push(w)
+  return w
+}
+
+/** Gives the page a clipboard whose writeText does what `write` does; none when undefined. */
+function clipboard(write?: (text: string) => Promise<void>) {
+  Object.defineProperty(navigator, 'clipboard', {
+    value: write && { writeText: vi.fn(write) },
+    configurable: true,
+  })
+  return navigator.clipboard as unknown as { writeText: ReturnType<typeof vi.fn> } | undefined
+}
+
+afterEach(() => {
+  for (const w of mounted.splice(0)) w.unmount()
+  document.body.innerHTML = ''
+  vi.useRealTimers()
+  clipboard(undefined)
+})
+
+describe('Modal', () => {
+  it('modal opens, closes and gives focus back', async () => {
+    const opener = document.createElement('button')
+    document.body.append(opener)
+    opener.focus()
+
+    const w = mount(Modal, {
+      props: { title: 'Hello' },
+      slots: { default: '<p class="inside">Body</p>' },
+      attachTo: document.body,
+    })
+    const dialog = w.find('dialog')
+    const el = dialog.element as HTMLDialogElement
+    expect(el.open).toBe(true)
+    expect(dialog.attributes('role')).toBe('dialog')
+    const title = document.getElementById(dialog.attributes('aria-labelledby')!)
+    expect(title?.tagName).toBe('H2')
+    expect(title?.textContent).toBe('Hello')
+
+    // Escape: the browser sends cancel; the dialog stays for the parent to remove.
+    const cancel = new Event('cancel', { cancelable: true })
+    el.dispatchEvent(cancel)
+    expect(cancel.defaultPrevented).toBe(true)
+    expect(w.emitted('close')).toHaveLength(1)
+
+    // The backdrop is the dialog itself; its content is not.
+    await dialog.trigger('click')
+    expect(w.emitted('close')).toHaveLength(2)
+    await w.find('.inside').trigger('click')
+    expect(w.emitted('close')).toHaveLength(2)
+
+    const close = w.find('button[aria-label="Close"]')
+    await close.trigger('click')
+    expect(w.emitted('close')).toHaveLength(3)
+
+    expect(dialog.attributes('style')).toContain('--w: 480px')
+    await w.setProps({ wide: true })
+    expect(dialog.attributes('style')).toContain('--w: 760px')
+
+    ;(close.element as HTMLElement).focus()
+    w.unmount()
+    expect(document.activeElement).toBe(opener)
+  })
+})
+
+describe('Select', () => {
+  const options = [
+    { id: 'a', label: 'Alpha' },
+    { id: 'b', label: 'Beta', disabled: true },
+    { id: 'c', label: 'Gamma', description: 'The third one' },
+  ]
+
+  function mountSelect(extra: Record<string, unknown> = {}) {
+    const w = track(
+      mount(Select, {
+        props: {
+          modelValue: 'a',
+          'onUpdate:modelValue': (v: string) => w.setProps({ modelValue: v }),
+          options,
+          id: 'mode',
+          labelledby: 'mode-label',
+          ...extra,
+        },
+        attachTo: document.body,
+      }),
+    )
+    return w
+  }
+
+  it('select keys skip disabled options', async () => {
+    const w = mountSelect()
+    const button = w.get('button#mode')
+    const list = w.get('[role=listbox]')
+    expect(button.attributes('aria-labelledby')).toBe('mode-label mode')
+    expect(button.attributes('aria-haspopup')).toBe('listbox')
+    expect(button.text()).toContain('Alpha')
+
+    const items = w.findAll('[role=option]')
+    expect(items.map((o) => o.attributes('id'))).toEqual([
+      'mode-option-0',
+      'mode-option-1',
+      'mode-option-2',
+    ])
+    expect(items[1]!.attributes('aria-disabled')).toBe('true')
+    expect(items[0]!.attributes('aria-disabled')).toBeUndefined()
+    expect(items[2]!.text()).toContain('The third one')
+
+    await button.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(button.attributes('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(list.element)
+    expect(list.attributes('aria-activedescendant')).toBe('mode-option-0')
+
+    await list.trigger('keydown', { key: 'ArrowDown' })
+    expect(list.attributes('aria-activedescendant')).toBe('mode-option-2')
+    await list.trigger('keydown', { key: 'Enter' })
+    expect(w.props('modelValue')).toBe('c')
+    expect(button.attributes('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(button.element)
+
+    // A disabled option can't be picked with the mouse either.
+    await button.trigger('click')
+    await flushPromises()
+    await items[1]!.trigger('mousedown')
+    expect(w.props('modelValue')).toBe('c')
+    expect(button.attributes('aria-expanded')).toBe('true')
+
+    // Escape closes without changing the value.
+    await list.trigger('keydown', { key: 'ArrowUp' })
+    await list.trigger('keydown', { key: 'Escape' })
+    expect(button.attributes('aria-expanded')).toBe('false')
+    expect(w.props('modelValue')).toBe('c')
+    expect(document.activeElement).toBe(button.element)
+  })
+
+  it('closes when the page scrolls or resizes, not when the list scrolls', async () => {
+    const w = mountSelect()
+    const button = w.get('button#mode')
+    const list = w.get('[role=listbox]')
+    const open = async () => {
+      await button.trigger('click')
+      await flushPromises()
+      expect(button.attributes('aria-expanded')).toBe('true')
+    }
+
+    await open()
+    list.element.dispatchEvent(new Event('scroll'))
+    await nextTick()
+    expect(button.attributes('aria-expanded')).toBe('true')
+    document.body.dispatchEvent(new Event('scroll'))
+    await nextTick()
+    expect(button.attributes('aria-expanded')).toBe('false')
+
+    await open()
+    window.dispatchEvent(new Event('resize'))
+    await nextTick()
+    expect(button.attributes('aria-expanded')).toBe('false')
+  })
+
+  it('shows its icon as a chip', () => {
+    const w = mountSelect({ variant: 'chip', icon: 'shield' })
+    const svgs = w.get('button#mode').findAll('svg')
+    expect(svgs.some((s) => s.element.innerHTML === svgHtml(iconPaths.shield))).toBe(true)
+  })
+})
+
+describe('CopyBtn', () => {
+  async function clickAndSee(w: VueWrapper) {
+    await w.get('button').trigger('click')
+    await flushPromises()
+    return w.get('button').text()
+  }
+
+  it('copy button says when copying failed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const w = track(mount(CopyBtn, { props: { text: 'abc', label: 'Copy the id' } }))
+    expect(w.get('button').attributes('aria-label')).toBe('Copy the id')
+    expect(w.text()).toBe('Copy')
+
+    const board = clipboard(() => Promise.resolve())
+    expect(await clickAndSee(w)).toBe('Copied')
+    expect(board!.writeText).toHaveBeenCalledWith('abc')
+    vi.advanceTimersByTime(1999)
+    await nextTick()
+    expect(w.text()).toBe('Copied')
+    vi.advanceTimersByTime(1)
+    await nextTick()
+    expect(w.text()).toBe('Copy')
+
+    clipboard(() => Promise.reject(new Error('denied')))
+    expect(await clickAndSee(w)).toBe("Couldn't copy")
+    vi.advanceTimersByTime(2000)
+    await nextTick()
+    expect(w.text()).toBe('Copy')
+
+    clipboard(undefined)
+    expect(await clickAndSee(w)).toBe("Couldn't copy")
+    vi.advanceTimersByTime(2000)
+    await nextTick()
+    expect(w.text()).toBe('Copy')
+  })
+})
+
+describe('StatusMark', () => {
+  it('status marks are labelled', () => {
+    const words = { working: 'Working', idle: 'Idle', waiting: 'Needs you', ended: 'Ended' }
+    for (const [status, word] of Object.entries(words)) {
+      const w = track(mount(StatusMark, { props: { status: status as keyof typeof words } }))
+      const mark = w.get('span')
+      expect(mark.attributes('role')).toBe('img')
+      expect(mark.attributes('aria-label')).toBe(word)
+      expect(mark.attributes('data-tip')).toBe(word)
+      expect(mark.classes()).toContain(`mark-${status}`)
+    }
+  })
+})
+
+describe('AgentLogo', () => {
+  it('agent logos fall back to a terminal', () => {
+    for (const kind of ['claude', 'agy']) {
+      const w = track(mount(AgentLogo, { props: { kind } }))
+      expect(w.get('path').attributes('d')).toBe(agentLogos[kind]!.path)
+    }
+    for (const kind of ['other-kind', 'constructor']) {
+      const w = track(mount(AgentLogo, { props: { kind } }))
+      expect(w.get('svg').element.innerHTML).toBe(svgHtml(iconPaths.terminal))
+    }
+  })
+})
+
+describe('basics', () => {
+  it('basics render', async () => {
+    const icon = track(mount(Icon, { props: { name: 'copy' } }))
+    expect(icon.get('svg').element.innerHTML).toBe(svgHtml(iconPaths.copy))
+    expect(icon.get('svg').attributes('width')).toBe('16')
+
+    const plain = track(mount(Btn, { slots: { default: 'Go' } }))
+    expect(plain.get('button').attributes('type')).toBe('button')
+    expect(plain.text()).toBe('Go')
+    const marks = { default: 'bg-surface', primary: 'bg-accent', quiet: 'bg-transparent', waiting: 'bg-waiting-btn' }
+    for (const [variant, cls] of Object.entries(marks)) {
+      const b = track(mount(Btn, { props: { variant: variant as keyof typeof marks } }))
+      expect(b.classes()).toContain(cls)
+    }
+    expect(track(mount(Btn, { props: { size: 'sm' } })).classes()).toContain('h-[30px]')
+    expect(track(mount(Btn, { props: { size: 'md' } })).classes()).toContain('h-8')
+    expect(track(mount(Btn, { props: { type: 'submit' } })).attributes('type')).toBe('submit')
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const tooltip = track(mount(Tooltip, { attachTo: document.body }))
+    const tip = tooltip.get('[role=tooltip]')
+    const target = document.createElement('button')
+    target.dataset.tip = 'Rename'
+    document.body.append(target)
+
+    target.focus()
+    vi.advanceTimersByTime(449)
+    await nextTick()
+    expect(tip.text()).toBe('')
+    vi.advanceTimersByTime(1)
+    await nextTick()
+    expect(tip.text()).toBe('Rename')
+
+    target.blur()
+    await nextTick()
+    expect(tip.text()).toBe('')
+  })
+})
