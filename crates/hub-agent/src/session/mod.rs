@@ -242,7 +242,7 @@ pub enum Item {
         title: String,
         label: Option<String>,
     },
-    /// Something that happened to the conversation, such as `Interrupted`.
+    /// Something that happened to the conversation, such as `Interrupted.`
     Notice { text: String },
 }
 

@@ -662,7 +662,7 @@ async fn interrupt_drops_the_queue_and_keeps_the_session() {
         ]
     );
     assert!(view.items.contains(&Item::Notice {
-        text: "Interrupted".into()
+        text: "Interrupted.".into()
     }));
     // The session goes on.
     assert_eq!(sessions.prompt(&id, "again").await, Ok("p5".to_string()));

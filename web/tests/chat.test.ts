@@ -464,7 +464,7 @@ describe('a live session', () => {
       lastSocket().serverSend(ev(9, 'turn_started'))
       lastSocket().serverSend(ev(10, 'turn_ended', { reason: 'error', message: 'boom' }))
       await tick(0)
-      expect(shown()).toEqual(['notice:Interrupted', 'notice:Error: boom'])
+      expect(shown()).toEqual(['notice:Interrupted.', 'notice:This turn failed: boom'])
     })
   })
 
@@ -820,7 +820,7 @@ describe('ending and resuming', () => {
       'user:first',
       'user:later:Not sent',
       'request:Edit a.txt:Cancelled',
-      'notice:Interrupted',
+      'notice:Interrupted.',
     ])
     expect(wrapper.find('[data-test=request]').exists()).toBe(false)
     expect(wrapper.find('[data-test=exited]').text()).toBe('work exited: exit code 1: boom')

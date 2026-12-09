@@ -13,8 +13,8 @@ use super::{Item, RequestKind, SessionEvent, TurnEnd};
 ///   when they are not `null`, and the item is `truncated` when either was;
 /// - `request` adds nothing yet; its `request_closed` adds a request item with the answer's
 ///   label (`None` when cancelled). A `request_closed` for a request never seen adds nothing;
-/// - `turn_ended` adds a notice when the turn was interrupted (`Interrupted`) or failed
-///   (`Error: <message>`), nothing when it was done;
+/// - `turn_ended` adds a notice when the turn was interrupted (`Interrupted.`) or failed
+///   (`This turn failed: <message>`), nothing when it was done;
 /// - the other events (`ready`, `history`, `turn_started`, `model_changed`, `mode_changed`,
 ///   `title`, `exited`) add nothing;
 /// - [`Folder::push_user`] adds a user item.
@@ -127,8 +127,8 @@ impl Folder {
             SessionEvent::TurnEnded(end) => {
                 let text = match end {
                     TurnEnd::Done => return,
-                    TurnEnd::Interrupted => "Interrupted".to_string(),
-                    TurnEnd::Error { message } => format!("Error: {message}"),
+                    TurnEnd::Interrupted => "Interrupted.".to_string(),
+                    TurnEnd::Error { message } => format!("This turn failed: {message}"),
                 };
                 self.items.push(Item::Notice { text });
             }

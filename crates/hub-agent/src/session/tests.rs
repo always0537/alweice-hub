@@ -535,9 +535,9 @@ fn live_items_serialize_as_designed() {
         ),
         (
             Item::Notice {
-                text: "Interrupted".into(),
+                text: "Interrupted.".into(),
             },
-            json!({"type": "notice", "text": "Interrupted"}),
+            json!({"type": "notice", "text": "Interrupted."}),
         ),
         (user("hi"), json!({"type": "user", "text": "hi"})),
         (
@@ -756,10 +756,10 @@ fn folder_turns_turn_ends_into_notices() {
         items,
         [
             Item::Notice {
-                text: "Interrupted".into()
+                text: "Interrupted.".into()
             },
             Item::Notice {
-                text: "Error: boom".into()
+                text: "This turn failed: boom".into()
             },
         ]
     );
