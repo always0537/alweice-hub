@@ -159,11 +159,12 @@ test('a new session answers piece by piece', async ({ page }) => {
   const assistant = contentOf(page).locator('[data-item=assistant]')
   await expect(assistant).toHaveText(['First part.'])
   await expect(itemsOf(page).first()).toHaveText('Hello there')
-  // 3. The tool card shows at once, without a status, then Done.
+  // 3. The tool card shows at once, running, then done (PRD-07 decision 12: no Done shown).
   const tool = contentOf(page).getByTestId('tool')
   await expect(tool.getByTestId('tool-title')).toHaveText('Read a.txt')
+  await expect(tool).toHaveAttribute('data-state', 'running')
+  await expect(tool).toHaveAttribute('data-state', 'done')
   await expect(tool.getByTestId('tool-status')).toHaveCount(0)
-  await expect(tool.getByTestId('tool-status')).toHaveText('Done')
   await expect(assistant).toHaveText(['First part.', 'Second part.'])
   expect(callsIn(log).filter((c) => c.call === 'start')).toEqual([
     expect.objectContaining({ call: 'start', cwd: work, resume: null }),
@@ -252,9 +253,10 @@ test('requests wait for an answer', async ({ page }) => {
   const answered = contentOf(page).getByTestId('answered-request')
   await expect(answered.first().getByTestId('request-label')).toHaveText('Allow once')
 
-  // Questions: Submit once each has an answer.
+  // Questions: Send answers once each has an answer.
   await expect(card.getByTestId('request-title')).toHaveText('Two questions')
   const submit = card.getByTestId('submit-answer')
+  await expect(submit).toHaveText('Send answers')
   await expect(submit).toBeDisabled()
   await card.getByLabel('Red').check()
   await expect(submit).toBeDisabled()

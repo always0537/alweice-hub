@@ -121,7 +121,7 @@ test('what is said shows in both windows', async ({ browser }) => {
   }
   for (const p of [a, b]) {
     await soon(p.getByTestId('tool-title')).toHaveText('Read b.txt')
-    await soon(p.getByTestId('tool-status')).toHaveText('Done')
+    await soon(p.getByTestId('tool')).toHaveAttribute('data-state', 'done')
     await soon(p.locator('[data-item=assistant]').last()).toHaveText('Done thinking.')
   }
 })
