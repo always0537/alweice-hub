@@ -5,12 +5,18 @@
 //! stops the events.
 
 use std::collections::{HashSet, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
+use std::task::Poll;
+use std::time::Duration;
 
 use hub_agent::session::{
-    Choice, DriverError, Folder, Item, LiveSession, Request, RequestOutcome, SessionEvent,
+    Answer, Choice, DriverError, Folder, Item, LiveSession, Reply, Request, RequestOutcome,
+    SessionEvent,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Sleep;
 
 use super::live::{Counters, EndedBy, EndedInfo, Entry};
 use super::{Queued, SessionError, SessionState, Sessions, db};
@@ -22,8 +28,51 @@ pub(super) enum Command {
         text: String,
         reply: oneshot::Sender<Result<String, SessionError>>,
     },
+    /// Stops the turn and drops the queue; answers once the agent did (K128).
+    Interrupt {
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    /// Answers a request, by the id the API shows (`g<n>-<agent's id>`).
+    Answer {
+        request_id: String,
+        answer: Answer,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
     /// The content as it is now.
     Items { reply: oneshot::Sender<Snapshot> },
+}
+
+/// How long the agent has to answer an interrupt or a switch (K32).
+const REPLY_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// A command waiting for the agent's [`Reply`], with its deadline.
+struct Wait {
+    reply: Reply,
+    deadline: Pin<Box<Sleep>>,
+    then: Then,
+}
+
+/// What a [`Wait`] answers once it is over.
+enum Then {
+    Interrupt(oneshot::Sender<Result<(), SessionError>>),
+}
+
+/// The first wait that is over: its index, and the reply (`None` when its deadline passed; a
+/// reply whose sender was dropped is `Exited`).
+fn wait_any(
+    waits: &mut [Wait],
+) -> impl Future<Output = (usize, Option<Result<(), DriverError>>)> + '_ {
+    std::future::poll_fn(move |cx| {
+        for (index, wait) in waits.iter_mut().enumerate() {
+            if let Poll::Ready(result) = Pin::new(&mut wait.reply).poll(cx) {
+                return Poll::Ready((index, Some(result.unwrap_or(Err(DriverError::Exited)))));
+            }
+            if wait.deadline.as_mut().poll(cx).is_ready() {
+                return Poll::Ready((index, None));
+            }
+        }
+        Poll::Pending
+    })
 }
 
 /// A running session's content, taken at once with the `seq` of the last message it sent.
@@ -43,7 +92,7 @@ pub(super) struct Snapshot {
 struct Open {
     /// As the agent sent it (its own id).
     request: Request,
-    #[allow(dead_code)] // Read once requests can be answered.
+    /// Answered through the Hub; closed once the agent says so.
     answered: bool,
 }
 
@@ -72,6 +121,8 @@ pub(super) struct Actor {
     mode: Option<String>,
     state: SessionState,
     ended_by: EndedBy,
+    /// Commands waiting for the agent's answer.
+    waits: Vec<Wait>,
 }
 
 impl Actor {
@@ -104,6 +155,7 @@ impl Actor {
             mode: None,
             state: SessionState::Running,
             ended_by: EndedBy::Agent,
+            waits: Vec::new(),
         }
     }
 
@@ -129,6 +181,9 @@ impl Actor {
                     Some(event) => self.on_event(event).await,
                 },
                 Some(command) = self.commands.recv() => self.on_command(command).await,
+                (index, result) = wait_any(&mut self.waits), if !self.waits.is_empty() => {
+                    self.on_reply(index, result);
+                }
             }
         }
     }
@@ -233,8 +288,15 @@ impl Actor {
                 self.forward(&event);
             }
             SessionEvent::TurnEnded(_) => {
+                // A turn that ends leaves no request open (K128(2)): cancel what the agent did
+                // not close, here only; nothing is sent to the agent.
+                let left = std::mem::take(&mut self.open);
+                for open in left {
+                    self.cancel(&open.request.request_id);
+                }
                 self.turn_running = false;
                 self.forward(&event);
+                self.update_state();
                 self.touch(None).await;
                 self.send_next().await;
             }
@@ -282,10 +344,106 @@ impl Actor {
             Command::Prompt { text, reply } => {
                 let _ = reply.send(self.prompt(text).await);
             }
+            Command::Interrupt { reply } => self.interrupt(reply).await,
+            Command::Answer {
+                request_id,
+                answer,
+                reply,
+            } => {
+                let _ = reply.send(self.answer(&request_id, answer).await);
+            }
             Command::Items { reply } => {
                 let _ = reply.send(self.snapshot());
             }
         }
+    }
+
+    /// Stops the turn (decision 17, K105, K128): nothing to stop answers at once; otherwise the
+    /// agent is asked, the queue is dropped, and the answer comes once the agent replied (or
+    /// did not within [`REPLY_TIMEOUT`]). Never kills the CLI.
+    async fn interrupt(&mut self, reply: oneshot::Sender<Result<(), SessionError>>) {
+        if !self.turn_running && self.queue.is_empty() {
+            let _ = reply.send(Ok(()));
+            return;
+        }
+        let sent = self.live.interrupt().await;
+        while let Some(queued) = self.queue.pop_front() {
+            self.drop_prompt(queued);
+        }
+        match sent {
+            Ok(answer) => self.waits.push(Wait {
+                reply: answer,
+                deadline: Box::pin(tokio::time::sleep(REPLY_TIMEOUT)),
+                then: Then::Interrupt(reply),
+            }),
+            Err(e) => {
+                let _ = reply.send(Err(interrupt_error(e)));
+            }
+        }
+    }
+
+    /// Answers a request (K21, K105): the id must be of this generation and open; the answer
+    /// is checked against the request the agent sent before the agent gets it.
+    async fn answer(&mut self, request_id: &str, answer: Answer) -> Result<(), SessionError> {
+        let (generation, agent_id) =
+            parse_request_id(request_id).ok_or(SessionError::RequestNotFound)?;
+        if generation != self.generation {
+            return Err(SessionError::AlreadyAnswered);
+        }
+        let Some(index) = self
+            .open
+            .iter()
+            .position(|open| open.request.request_id == agent_id)
+        else {
+            return Err(if self.closed.contains(agent_id) {
+                SessionError::AlreadyAnswered
+            } else {
+                SessionError::RequestNotFound
+            });
+        };
+        if self.open[index].answered {
+            return Err(SessionError::AlreadyAnswered);
+        }
+        self.open[index]
+            .request
+            .check(&answer)
+            .map_err(|_| SessionError::BadAnswer)?;
+        match self.live.answer(agent_id, answer).await {
+            Ok(()) => {
+                self.open[index].answered = true;
+                Ok(())
+            }
+            Err(e) => Err(self.command_error(e)),
+        }
+    }
+
+    /// A wait is over: answers its command.
+    fn on_reply(&mut self, index: usize, result: Option<Result<(), DriverError>>) {
+        let wait = self.waits.remove(index);
+        match wait.then {
+            Then::Interrupt(reply) => {
+                let result = match result {
+                    None => Err(SessionError::AgentError(
+                        "no reply to interrupt within 8s".to_string(),
+                    )),
+                    Some(Ok(())) => Ok(()),
+                    Some(Err(e)) => Err(interrupt_error(e)),
+                };
+                let _ = reply.send(result);
+            }
+        }
+    }
+
+    /// Cancels an open request of the agent (by its id): closed here, as if the agent said so.
+    fn cancel(&mut self, agent_id: &str) {
+        let event = SessionEvent::RequestClosed {
+            request_id: agent_id.to_string(),
+            outcome: RequestOutcome::Cancelled,
+            label: None,
+        };
+        self.closed.insert(agent_id.to_string());
+        self.folder.push_event(&event);
+        self.forward(&event);
     }
 
     /// Queues a prompt, and sends it at once when no turn runs (decision 3, K22).
@@ -400,14 +558,11 @@ impl Actor {
             self.drop_prompt(queued);
         }
         for open in std::mem::take(&mut self.open) {
-            let event = SessionEvent::RequestClosed {
-                request_id: open.request.request_id.clone(),
-                outcome: RequestOutcome::Cancelled,
-                label: None,
-            };
-            self.folder.push_event(&event);
-            self.forward(&event);
+            self.cancel(&open.request.request_id);
         }
+        // Whatever still waits gets `SessionEnded`: these by their dropped senders, the commands
+        // not taken yet with the receiver.
+        self.waits.clear();
         self.commands.close();
         let exit_reason = match self.ended_by {
             EndedBy::Agent => reason,
@@ -441,4 +596,29 @@ impl Actor {
                 .publish("session.updated", Some(&self.id), data);
         }
     }
+}
+
+/// The error of an interrupt the agent did not take (K128): `SessionEnded` once its CLI ended,
+/// else `AgentError` with the agent's reason.
+fn interrupt_error(err: DriverError) -> SessionError {
+    match err {
+        DriverError::Exited => SessionError::SessionEnded,
+        DriverError::Rejected(reason) | DriverError::Protocol(reason) => {
+            SessionError::AgentError(reason)
+        }
+        other => SessionError::AgentError(super::driver_reason(&other)),
+    }
+}
+
+/// `g<n>-<the agent's id>` split into its generation and the agent's id; `None` when it is
+/// not of that shape.
+fn parse_request_id(id: &str) -> Option<(u32, &str)> {
+    let (generation, agent_id) = id.strip_prefix('g')?.split_once('-')?;
+    if generation.is_empty() || !generation.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if agent_id.is_empty() {
+        return None;
+    }
+    Some((generation.parse().ok()?, agent_id))
 }

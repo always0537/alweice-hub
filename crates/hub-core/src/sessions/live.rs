@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 
 use hub_agent::AgentEnv;
-use hub_agent::session::{AgentCtx, LiveSession, StartSpec, UNSUPPORTED};
+use hub_agent::session::{AgentCtx, Answer, LiveSession, StartSpec, UNSUPPORTED};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::actor::{self, Command, Snapshot};
@@ -346,5 +346,27 @@ impl Sessions {
         }
         let text = text.to_string();
         self.ask(id, |reply| Command::Prompt { text, reply }).await
+    }
+
+    /// Stops the running turn and drops the queued prompts; answers once the agent did
+    /// (decision 17, K128). Nothing to stop is `Ok` at once.
+    pub async fn interrupt(&self, id: &str) -> Result<(), SessionError> {
+        self.ask(id, |reply| Command::Interrupt { reply }).await
+    }
+
+    /// Answers a request of the agent; `request_id` is the one the API shows (K21, K105).
+    pub async fn answer(
+        &self,
+        id: &str,
+        request_id: &str,
+        answer: Answer,
+    ) -> Result<(), SessionError> {
+        let request_id = request_id.to_string();
+        self.ask(id, |reply| Command::Answer {
+            request_id,
+            answer,
+            reply,
+        })
+        .await
     }
 }

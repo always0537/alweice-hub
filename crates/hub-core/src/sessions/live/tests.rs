@@ -509,3 +509,353 @@ fn titles() {
     // Only a final `\r` goes.
     assert_eq!(title_of("a\rb\nc"), "a\rb");
 }
+
+fn allow(option: &str) -> hub_agent::session::Answer {
+    hub_agent::session::Answer::Option {
+        option_id: option.into(),
+    }
+}
+
+fn prompts_sent(fx: &Fixture) -> Vec<String> {
+    fx.driver
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            ScriptCall::Prompt { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+fn count_calls(fx: &Fixture, pick: impl Fn(&ScriptCall) -> bool) -> usize {
+    fx.driver.calls().iter().filter(|c| pick(c)).count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn prompts_queue_behind_the_running_turn() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "ended", START);
+    fx.write_script(live(
+        json!({}),
+        on_prompt(json!([delay(1000), turn_done()])),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "one").await;
+    until_kind(&mut sub, "session.turn_started").await;
+
+    assert_eq!(sessions.prompt(&id, "  two  ").await, Ok("p2".to_string()));
+    let now = ready_now(&mut sub).await;
+    assert_eq!(kinds(&now), ["session.prompt_queued"]);
+    assert_eq!(now[0]["data"], json!({"queueId": "p2", "text": "  two  "}));
+    let view = sessions.items(&id).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&view.queued).unwrap(),
+        json!([{"queueId": "p2", "text": "  two  "}])
+    );
+    assert!(view.turn_running);
+    assert_eq!(prompts_sent(&fx), ["one"]);
+
+    let events = until_kind(&mut sub, "session.user_message").await;
+    assert_eq!(
+        kinds(&events),
+        [
+            "session.turn_ended",
+            "session.updated",
+            "session.user_message"
+        ]
+    );
+    assert_eq!(
+        events[2]["data"],
+        json!({"queueId": "p2", "text": "  two  "})
+    );
+    // Sent as typed.
+    assert_eq!(prompts_sent(&fx), ["one", "  two  "]);
+
+    assert_eq!(
+        sessions.prompt(&id, "   ").await,
+        Err(SessionError::EmptyPrompt)
+    );
+    assert_eq!(
+        sessions.prompt("nope", "hi").await,
+        Err(SessionError::SessionNotFound)
+    );
+    assert_eq!(
+        sessions.prompt("01A", "hi").await,
+        Err(SessionError::SessionEnded)
+    );
+}
+
+#[tokio::test]
+async fn interrupt_drops_the_queue_and_keeps_the_session() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "ended", START);
+    let rules = json!({"prompts": [
+        {"match": "quick", "steps": [turn_done()]},
+        {"steps": [delay(100_000_000)]},
+    ]});
+    fx.write_script(live(json!({}), rules));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "quick").await;
+    until_kind(&mut sub, "session.turn_ended").await;
+
+    // Nothing to stop: not sent to the agent.
+    assert_eq!(sessions.interrupt(&id).await, Ok(()));
+    let interrupts = |fx: &Fixture| count_calls(fx, |c| matches!(c, ScriptCall::Interrupt { .. }));
+    assert_eq!(interrupts(&fx), 0);
+
+    sessions.prompt(&id, "long").await.unwrap();
+    assert_eq!(sessions.prompt(&id, "three").await, Ok("p3".to_string()));
+    assert_eq!(sessions.prompt(&id, "four").await, Ok("p4".to_string()));
+    until(&mut sub, "session.prompt_queued", |e| {
+        e["data"]["queueId"] == "p4"
+    })
+    .await;
+    assert_eq!(sessions.interrupt(&id).await, Ok(()));
+    assert_eq!(interrupts(&fx), 1);
+    let events = until_kind(&mut sub, "session.turn_ended").await;
+    let dropped: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "session.prompt_dropped")
+        .collect();
+    assert_eq!(dropped.len(), 2);
+    assert_eq!(dropped[0]["data"], json!({"queueId": "p3"}));
+    assert_eq!(dropped[1]["data"], json!({"queueId": "p4"}));
+    assert_eq!(
+        events.last().unwrap()["data"],
+        json!({"reason": "interrupted"})
+    );
+
+    let view = sessions.items(&id).await.unwrap();
+    assert!(view.queued.is_empty());
+    assert!(!view.turn_running);
+    assert_eq!(view.session.state, SessionState::Running);
+    let not_sent: Vec<&Item> = view
+        .items
+        .iter()
+        .filter(|i| matches!(i, Item::User { sent: false, .. }))
+        .collect();
+    assert_eq!(
+        not_sent,
+        [
+            &Item::User {
+                text: "three".into(),
+                sent: false
+            },
+            &Item::User {
+                text: "four".into(),
+                sent: false
+            }
+        ]
+    );
+    assert!(view.items.contains(&Item::Notice {
+        text: "Interrupted".into()
+    }));
+    // The session goes on.
+    assert_eq!(sessions.prompt(&id, "again").await, Ok("p5".to_string()));
+    until_kind(&mut sub, "session.user_message").await;
+
+    assert_eq!(
+        sessions.interrupt("01A").await,
+        Err(SessionError::SessionEnded)
+    );
+    assert_eq!(
+        sessions.interrupt("nope").await,
+        Err(SessionError::SessionNotFound)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupt_reports_agent_errors() {
+    let fx = Fixture::new();
+    // A turn that never ends, with nothing left to hand out.
+    let turn = json!({"prompts": [{"steps": []}]});
+    let with_interrupt = |interrupt: Value| {
+        let mut rest = turn.clone();
+        rest["interrupt"] = interrupt;
+        live(json!({"agentSessionId": null}), rest)
+    };
+    fx.write_script(with_interrupt(
+        json!({"reply": "reject", "message": "busy"}),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "one").await;
+    sessions.prompt(&id, "two").await.unwrap();
+    assert_eq!(
+        sessions.interrupt(&id).await,
+        Err(SessionError::AgentError("busy".into()))
+    );
+    let events = until_kind(&mut sub, "session.prompt_dropped").await;
+    assert_eq!(events.last().unwrap()["data"], json!({"queueId": "p2"}));
+    assert!(sessions.items(&id).await.unwrap().queued.is_empty());
+
+    // No reply: 8 seconds, while events and other commands go on.
+    fx.write_script(with_interrupt(json!({"reply": "hang"})));
+    let before = tokio::time::Instant::now();
+    let waiting = {
+        let (sessions, id) = (sessions.clone(), id.clone());
+        tokio::spawn(async move { sessions.interrupt(&id).await })
+    };
+    tokio::task::yield_now().await;
+    assert_eq!(sessions.prompt(&id, "three").await, Ok("p3".to_string()));
+    until_kind(&mut sub, "session.prompt_queued").await;
+    let view = sessions.items(&id).await.unwrap();
+    assert_eq!(view.queued.len(), 1);
+    assert!(!waiting.is_finished());
+    assert_eq!(
+        waiting.await.unwrap(),
+        Err(SessionError::AgentError(
+            "no reply to interrupt within 8s".into()
+        ))
+    );
+    assert!(before.elapsed() >= Duration::from_secs(8));
+    assert!(before.elapsed() < Duration::from_secs(9));
+
+    // The CLI ends while the interrupt waits.
+    let mut rest = json!({"prompts": [{"steps": [delay(3000), exited(json!("boom"))]}]});
+    rest["interrupt"] = json!({"reply": "hang"});
+    fx.write_script(live(json!({"agentSessionId": null}), rest));
+    let other = fx.create(&sessions, "go").await;
+    assert_eq!(
+        sessions.interrupt(&other).await,
+        Err(SessionError::SessionEnded)
+    );
+}
+
+#[tokio::test]
+async fn turn_end_closes_leftover_requests() {
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({}),
+        on_prompt(json!([request("q1"), turn_done()])),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    let events = until_kind(&mut sub, "session.updated").await;
+    let tail: Vec<&Value> = events
+        .iter()
+        .skip_while(|e| e["type"] != "session.request")
+        .collect();
+    assert_eq!(
+        kinds(&tail.iter().map(|e| (*e).clone()).collect::<Vec<_>>()),
+        [
+            "session.request",
+            "session.state",
+            "session.request_closed",
+            "session.turn_ended",
+            "session.state",
+            "session.updated"
+        ]
+    );
+    assert_eq!(tail[0]["data"]["requestId"], "g1-q1");
+    assert_eq!(tail[1]["data"]["state"], "waiting");
+    assert_eq!(
+        tail[2]["data"],
+        json!({"requestId": "g1-q1", "outcome": "cancelled", "label": null})
+    );
+    assert_eq!(tail[4]["data"]["state"], "running");
+    let view = sessions.items(&id).await.unwrap();
+    assert!(view.pending.is_empty());
+    assert_eq!(view.session.state, SessionState::Running);
+    assert!(view.items.contains(&Item::Request {
+        kind: hub_agent::session::RequestKind::Permission,
+        title: "Run cargo test".into(),
+        label: None
+    }));
+    // Only the Hub's own state changed: nothing was written to the agent.
+    let calls = fx.driver.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(matches!(calls[0], ScriptCall::Start { .. }));
+    assert!(matches!(calls[1], ScriptCall::Prompt { .. }));
+}
+
+#[tokio::test]
+async fn answers_check_and_strip_the_generation() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "ended", START);
+    let mut rest = on_prompt(json!([request("q1")]));
+    rest["answers"] = json!([{"steps": [request("q2")]}]);
+    fx.write_script(live(json!({}), rest));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    let events = until_kind(&mut sub, "session.state").await;
+    assert_eq!(events.last().unwrap()["data"]["state"], "running");
+    let events = until(&mut sub, "session.state", |e| {
+        e["data"]["state"] == "waiting"
+    })
+    .await;
+    let request = events
+        .iter()
+        .find(|e| e["type"] == "session.request")
+        .unwrap();
+    assert_eq!(request["data"]["requestId"], "g1-q1");
+    assert_eq!(request["data"]["title"], "Run cargo test");
+    let view = sessions.items(&id).await.unwrap();
+    assert_eq!(view.pending.len(), 1);
+    assert_eq!(view.pending[0].request_id, "g1-q1");
+    assert_eq!(view.session.state, SessionState::Waiting);
+    let (list, _) = sessions.list().await.unwrap();
+    assert_eq!(list[0].id, id);
+    assert_eq!(list[0].state, SessionState::Waiting);
+
+    assert_eq!(sessions.answer(&id, "g1-q1", allow("allow")).await, Ok(()));
+    let answer = fx
+        .driver
+        .calls()
+        .into_iter()
+        .find_map(|c| match c {
+            ScriptCall::Answer { request_id, .. } => Some(request_id),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(answer, "q1");
+    let events = until(&mut sub, "session.state", |e| {
+        e["data"]["state"] == "running"
+    })
+    .await;
+    assert_eq!(kinds(&events), ["session.request_closed", "session.state"]);
+    assert_eq!(
+        events[0]["data"],
+        json!({"requestId": "g1-q1", "outcome": "answered", "label": "Allow"})
+    );
+    assert_eq!(
+        sessions.answer(&id, "g1-q1", allow("allow")).await,
+        Err(SessionError::AlreadyAnswered)
+    );
+
+    // The answer's rule asks again.
+    until_kind(&mut sub, "session.request").await;
+    let answers = |fx: &Fixture| count_calls(fx, |c| matches!(c, ScriptCall::Answer { .. }));
+    assert_eq!(
+        sessions.answer(&id, "g1-q2", allow("nope")).await,
+        Err(SessionError::BadAnswer)
+    );
+    assert_eq!(answers(&fx), 1);
+    for missing in ["g1-q9", "q2", "g-q2", "gx-q2", "g1-", "g1q2", ""] {
+        assert_eq!(
+            sessions.answer(&id, missing, allow("allow")).await,
+            Err(SessionError::RequestNotFound),
+            "{missing}"
+        );
+    }
+    assert_eq!(
+        sessions.answer(&id, "g2-q2", allow("allow")).await,
+        Err(SessionError::AlreadyAnswered)
+    );
+    assert_eq!(answers(&fx), 1);
+    assert_eq!(sessions.answer(&id, "g1-q2", allow("deny")).await, Ok(()));
+    assert_eq!(answers(&fx), 2);
+
+    assert_eq!(
+        sessions.answer("01A", "g1-q1", allow("allow")).await,
+        Err(SessionError::SessionEnded)
+    );
+    assert_eq!(
+        sessions.answer("nope", "g1-q1", allow("allow")).await,
+        Err(SessionError::SessionNotFound)
+    );
+}
