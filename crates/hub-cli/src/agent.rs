@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use clap::Subcommand;
-use hub_client::{Agent, Client, ClientError, ScanResult, Timeouts, name_key};
+use hub_client::{Agent, Client, ClientError, ScanResult, Session, Timeouts, name_key};
 use unicode_width::UnicodeWidthStr;
 
 use crate::paths;
@@ -185,6 +185,24 @@ fn confirm(question: &str) -> bool {
     matches!(line.trim().to_lowercase().as_str(), "y" | "yes")
 }
 
+/// How many of `sessions` belong to `agent_id`; None when they could not be listed.
+fn session_count(sessions: Result<Vec<Session>, ClientError>, agent_id: &str) -> Option<usize> {
+    sessions
+        .ok()
+        .map(|all| all.iter().filter(|s| s.agent_id == agent_id).count())
+}
+
+/// The question `agent remove` asks.
+fn remove_question(name: &str, sessions: Option<usize>) -> String {
+    let mut question = format!("Remove \"{name}\"? This only removes it from Alweice Hub.");
+    if let Some(n) = sessions.filter(|n| *n > 0) {
+        question.push_str(&format!(
+            " Its {n} session(s) will also be removed from the list."
+        ));
+    }
+    question
+}
+
 fn run_command(command: AgentCommand) -> Result<(), String> {
     let client = connect()?;
     let err = |e: ClientError| e.to_string();
@@ -221,12 +239,12 @@ fn run_command(command: AgentCommand) -> Result<(), String> {
         }
         AgentCommand::Remove { name, yes } => {
             let agent = find(&client, &name)?;
-            let question = format!(
-                "Remove \"{}\"? This only removes it from Alweice Hub.",
-                agent.name
-            );
-            if !yes && io::stdin().is_terminal() && !confirm(&question) {
-                return Err("Cancelled.".to_string());
+            // Counting the sessions only matters when there is a question to ask.
+            if !yes && io::stdin().is_terminal() {
+                let sessions = session_count(client.list_sessions(), &agent.id);
+                if !confirm(&remove_question(&agent.name, sessions)) {
+                    return Err("Cancelled.".to_string());
+                }
             }
             client.remove_agent(&agent.id).map_err(err)?;
             println!("Removed \"{}\".", agent.name);

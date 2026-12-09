@@ -135,3 +135,46 @@ fn dir_arguments() {
     assert!(Path::new(&relative).is_absolute(), "{relative}");
     assert!(Path::new(&relative).starts_with(&cwd), "{relative}");
 }
+
+fn session(agent_id: &str) -> Session {
+    Session {
+        id: "S".into(),
+        agent_id: agent_id.into(),
+        agent_name: "Work".into(),
+        kind_name: "Claude Code".into(),
+        agent_session_id: "8f1c".into(),
+        cwd: "/w".into(),
+        title: "T".into(),
+        updated_at: 0,
+    }
+}
+
+#[test]
+fn remove_question_counts_sessions() {
+    assert_eq!(
+        remove_question("Work", Some(2)),
+        "Remove \"Work\"? This only removes it from Alweice Hub. Its 2 session(s) will also be \
+         removed from the list."
+    );
+}
+
+#[test]
+fn remove_question_without_sessions() {
+    let plain = "Remove \"Work\"? This only removes it from Alweice Hub.";
+    assert_eq!(remove_question("Work", Some(0)), plain);
+    assert_eq!(remove_question("Work", None), plain);
+}
+
+#[test]
+fn session_count_rules() {
+    let sessions = vec![session("A"), session("B"), session("A")];
+    assert_eq!(session_count(Ok(sessions), "A"), Some(2));
+    assert_eq!(session_count(Ok(Vec::new()), "A"), Some(0));
+    assert_eq!(session_count(Err(ClientError::NotResponding), "A"), None);
+    let not_found = ClientError::Api {
+        status: 404,
+        code: "NOT_FOUND".into(),
+        message: "Not found.".into(),
+    };
+    assert_eq!(session_count(Err(not_found), "A"), None);
+}

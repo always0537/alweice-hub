@@ -133,6 +133,20 @@ pub struct Agent {
     pub hint: Option<String>,
 }
 
+/// A session as `GET /api/sessions` lists it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Session {
+    pub id: String,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub kind_name: String,
+    pub agent_session_id: String,
+    pub cwd: String,
+    pub title: String,
+    pub updated_at: i64,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FoundCli {
@@ -358,6 +372,12 @@ impl Client {
         let path = format!("/api/agents/{id}");
         let answer = self.send(Method::Patch, &path, Some(&body), self.timeouts.request)?;
         Self::parse(&answer.json)
+    }
+
+    /// `GET /api/sessions`.
+    pub fn list_sessions(&self) -> Result<Vec<Session>, ClientError> {
+        let answer = self.send(Method::Get, "/api/sessions", None, self.timeouts.request)?;
+        Self::parse(&answer.json["sessions"])
     }
 
     pub fn remove_agent(&self, id: &str) -> Result<(), ClientError> {
