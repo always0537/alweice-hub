@@ -1,1 +1,507 @@
-@import "tailwindcss";
+@import 'tailwindcss';
+
+/* The V1 themes. New components use only the semantic colors below; waiting (amber) is
+   reserved for "needs you". Themes only swap the raw variables. Tailwind's built-in palette
+   stays on until the old screens are gone (see @theme). */
+
+/* ---------- Raw values, one set per theme ---------- */
+/* color-scheme (dark for monokai, light for light) comes with @layer base in PRD07-S4: set now,
+   it would turn the page behind the old screens dark. */
+:root,
+[data-theme='monokai'] {
+
+  --rail-bg: #1e1f1c;
+  --rail-raise: #272822;
+  --rail-active: #35362e;
+  --rail-fg: #f8f8f2;
+  --rail-muted: #a6a496;
+  --rail-faint: #75715e;
+  --rail-line: #3e3d32;
+  --rail-waiting-fg: #ffffff;
+  --sh-rail: 0 0 #0000;
+
+  --bg: #272822;
+  --surface: #2e2f29;
+  --surface-hover: #35362e;
+  --sunken: #1e1f1c;
+  --code-bg: #1b1c18;
+  --code-head-bg: #23241f;
+  --line: #3e3d32;
+  --line-strong: #525043;
+  --text: #f8f8f2;
+  --text-secondary: #d8d8cf;
+  --muted: #a6a496;
+  --faint: #75715e;
+
+  --accent: #66d9ef;
+  --accent-hover: #82e3f6;
+  --accent-ink: #181915;
+  --accent-tint: rgba(102, 217, 239, 0.14);
+
+  --working: #66d9ef;
+  --waiting: #fd971f;
+  --waiting-tint: rgba(253, 151, 31, 0.12);
+  --waiting-border: rgba(253, 151, 31, 0.45);
+  --waiting-ink: #ffd178;
+  --waiting-btn-bg: #fd971f;
+  --waiting-btn-hover: #ffa840;
+  --waiting-btn-ink: #1e1f1c;
+
+  --idle: #a6e22e;
+  --error: #f92672;
+  --error-tint: rgba(249, 38, 114, 0.14);
+  --error-border: rgba(249, 38, 114, 0.42);
+  --ended: #75715e;
+
+  --add: rgba(166, 226, 46, 0.14);
+  --add-ink: #b9ee52;
+  --del: rgba(249, 38, 114, 0.14);
+  --del-ink: #ff70a2;
+
+  --hljs-keyword: #f92672;
+  --hljs-string: #e6db74;
+  --hljs-number: #ae81ff;
+  --hljs-comment: #75715e;
+  --hljs-title: #a6e22e;
+  --hljs-type: #66d9ef;
+  --hljs-var: #fd971f;
+
+  --sh-sm: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --sh-md: 0 4px 18px rgba(0, 0, 0, 0.34);
+  --sh-drawer: -8px 0 28px rgba(0, 0, 0, 0.45);
+  --scrim: rgba(12, 13, 10, 0.62);
+  --scrollbar-thumb: rgba(166, 164, 150, 0.25);
+  --scrollbar-thumb-hover: rgba(166, 164, 150, 0.42);
+}
+
+[data-theme='light'] {
+
+  --rail-bg: #f0f2f6;
+  --rail-raise: #e6eaf1;
+  --rail-active: #ffffff;
+  --rail-fg: #171e2b;
+  --rail-muted: #5b6577;
+  --rail-faint: #8792a3;
+  --rail-line: #dfe4ec;
+  --rail-waiting-fg: #171e2b;
+  --sh-rail: 0 1px 3px rgba(23, 30, 43, 0.08), 0 0 0 1px rgba(23, 30, 43, 0.06);
+
+  --bg: #f7f8fa;
+  --surface: #ffffff;
+  --surface-hover: #f3f5f8;
+  --sunken: #eef1f6;
+  --code-bg: #f3f5f8;
+  --code-head-bg: #e9edf4;
+  --line: #e1e5ed;
+  --line-strong: #c5ccd8;
+  --text: #171e2b;
+  --text-secondary: #374151;
+  --muted: #5b6577;
+  --faint: #8792a3;
+
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-ink: #ffffff;
+  --accent-tint: rgba(37, 99, 235, 0.1);
+
+  --working: #2563eb;
+  --waiting: #d97706;
+  --waiting-tint: #fffbeb;
+  --waiting-border: #fcd34d;
+  --waiting-ink: #92400e;
+  --waiting-btn-bg: #b45309;
+  --waiting-btn-hover: #92400e;
+  --waiting-btn-ink: #ffffff;
+
+  --idle: #16a34a;
+  --error: #dc2626;
+  --error-tint: #fef2f2;
+  --error-border: #fca5a5;
+  --ended: #8792a3;
+
+  --add: #e6f7ec;
+  --add-ink: #15803d;
+  --del: #fdecec;
+  --del-ink: #b91c1c;
+
+  --hljs-keyword: #9333ea;
+  --hljs-string: #15803d;
+  --hljs-number: #c2410c;
+  --hljs-comment: #64748b;
+  --hljs-title: #1d4ed8;
+  --hljs-type: #0e7490;
+  --hljs-var: #b45309;
+
+  --sh-sm: 0 1px 2px rgba(23, 30, 43, 0.05);
+  --sh-md: 0 4px 16px rgba(23, 30, 43, 0.07);
+  --sh-drawer: -8px 0 24px rgba(23, 30, 43, 0.14);
+  --scrim: rgba(23, 30, 43, 0.36);
+  --scrollbar-thumb: rgba(91, 101, 119, 0.24);
+  --scrollbar-thumb-hover: rgba(91, 101, 119, 0.42);
+}
+
+/* ---------- Tailwind tokens ---------- */
+@theme {
+  /* --color-*: initial and --shadow-*: initial (turning off Tailwind's built-in palette and
+     shadows) come with PRD07-S7, once no screen uses slate-*, shadow-lg and the like. */
+  --breakpoint-*: initial;
+
+  /* md: sidebar stays visible; lg: room for a right panel */
+  --breakpoint-md: 761px;
+  --breakpoint-lg: 1101px;
+
+  --font-sans: 'IBM Plex Sans', 'Noto Sans TC', 'Microsoft JhengHei', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', 'Noto Sans TC', ui-monospace, Consolas, monospace;
+
+  --animate-blink: blink 1s steps(2) infinite;
+  --animate-indeterminate: indeterminate 1.2s ease-in-out infinite;
+  @keyframes indeterminate {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(250%);
+    }
+  }
+  @keyframes blink {
+    50% {
+      opacity: 0;
+    }
+  }
+}
+
+@theme inline {
+  --color-transparent: transparent;
+  --color-current: currentColor;
+
+  --color-rail: var(--rail-bg);
+  --color-rail-raise: var(--rail-raise);
+  --color-rail-active: var(--rail-active);
+  --color-rail-fg: var(--rail-fg);
+  --color-rail-muted: var(--rail-muted);
+  --color-rail-faint: var(--rail-faint);
+  --color-rail-line: var(--rail-line);
+  --color-rail-waiting-fg: var(--rail-waiting-fg);
+
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-hover: var(--surface-hover);
+  --color-sunken: var(--sunken);
+  --color-code: var(--code-bg);
+  --color-code-head: var(--code-head-bg);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-fg: var(--text);
+  --color-fg-2: var(--text-secondary);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-tint: var(--accent-tint);
+
+  --color-working: var(--working);
+  --color-waiting: var(--waiting);
+  --color-waiting-tint: var(--waiting-tint);
+  --color-waiting-border: var(--waiting-border);
+  --color-waiting-ink: var(--waiting-ink);
+  --color-waiting-btn: var(--waiting-btn-bg);
+  --color-waiting-btn-hover: var(--waiting-btn-hover);
+  --color-waiting-btn-ink: var(--waiting-btn-ink);
+  --color-idle: var(--idle);
+  --color-error: var(--error);
+  --color-error-tint: var(--error-tint);
+  --color-error-border: var(--error-border);
+  --color-ended: var(--ended);
+
+  --color-add: var(--add);
+  --color-add-ink: var(--add-ink);
+  --color-del: var(--del);
+  --color-del-ink: var(--del-ink);
+
+  --color-scrim: var(--scrim);
+
+  --shadow-sm: var(--sh-sm);
+  --shadow-md: var(--sh-md);
+  --shadow-drawer: var(--sh-drawer);
+  --shadow-rail: var(--sh-rail);
+}
+
+/* ---------- Global ---------- */
+/* @layer base (body colors and font, :focus-visible, button cursor) comes with PRD07-S4: the old
+   screens still use the built-in slate colors and would be unreadable on the dark body. */
+
+/* ---------- Styles utilities can't express ---------- */
+@layer components {
+  .scroll-thin::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+  .scroll-thin::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .scroll-thin::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: var(--scrollbar-thumb);
+  }
+  .scroll-thin::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thumb-hover);
+  }
+
+  /* Status marks: shape and color, so they read without color vision */
+  .mark {
+    display: inline-block;
+    flex-shrink: 0;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+  }
+  .mark-working {
+    border: 2px solid var(--working);
+    border-right-color: transparent;
+    animation: spin 0.9s linear infinite;
+  }
+  .mark-waiting {
+    background: var(--waiting);
+    border-radius: 2px;
+    transform: rotate(45deg);
+  }
+  .mark-idle {
+    border: 2px solid var(--idle);
+  }
+  .mark-error {
+    background: var(--error);
+    border-radius: 2px;
+  }
+  .mark-ended {
+    height: 2px;
+    margin-block: 3.5px;
+    border-radius: 1px;
+    background: var(--ended);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .mark-working {
+      animation: none;
+      border-right-color: var(--working);
+    }
+  }
+
+  /* Cursor after streaming text */
+  .is-streaming .md > :last-child::after {
+    content: '';
+    display: inline-block;
+    width: 7px;
+    height: 1.05em;
+    margin-left: 3px;
+    vertical-align: text-bottom;
+    background: var(--working);
+    animation: var(--animate-blink);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .is-streaming .md > :last-child::after {
+      animation: none;
+    }
+  }
+
+  /* Markdown: generated HTML, so only descendant selectors work */
+  .md > :first-child {
+    margin-top: 0;
+  }
+  .md > :last-child {
+    margin-bottom: 0;
+  }
+  .md p,
+  .md ul,
+  .md ol,
+  .md table,
+  .md .code-block {
+    margin: 0 0 12px;
+  }
+  .md h1,
+  .md h2,
+  .md h3 {
+    margin: 18px 0 8px;
+    line-height: 1.35;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .md h1 {
+    font-size: 19px;
+  }
+  .md h2 {
+    font-size: 17px;
+  }
+  .md h3 {
+    font-size: 15px;
+  }
+  .md ul {
+    list-style: disc;
+    padding-left: 1.4em;
+  }
+  .md ol {
+    list-style: decimal;
+    padding-left: 1.9em;
+  }
+  .md li + li,
+  .md li > ul,
+  .md li > ol {
+    margin-top: 0.3em;
+  }
+  .md li::marker {
+    color: var(--muted);
+  }
+  .md ol > li::marker {
+    font-variant-numeric: tabular-nums;
+  }
+  .md a {
+    color: var(--accent);
+    text-decoration: underline;
+  }
+  .md img {
+    max-width: 100%;
+    height: auto;
+    display: inline-block;
+  }
+  .md blockquote {
+    margin: 0 0 12px;
+    padding-left: 12px;
+    border-left: 3px solid var(--line-strong);
+    color: var(--muted);
+  }
+  .md hr {
+    margin: 18px 0;
+    border: 0;
+    border-top: 1px solid var(--line);
+  }
+  .md h4,
+  .md h5,
+  .md h6 {
+    margin: 14px 0 6px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .md strong {
+    font-weight: 600;
+  }
+  .md :not(pre) > code {
+    font-family: var(--font-mono);
+    font-size: 0.86em;
+    padding: 1px 5px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--sunken);
+    color: var(--text);
+    /* Wrapped lines each get a full box; otherwise a break looks like two unclosed spans */
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+    overflow-wrap: anywhere;
+  }
+  .md table {
+    border-collapse: collapse;
+    font-size: 14px;
+    display: block;
+    overflow-x: auto;
+  }
+  .md th,
+  .md td {
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+    vertical-align: top;
+  }
+  .md th {
+    font-weight: 600;
+    color: var(--muted);
+    font-size: 13px;
+    border-bottom-color: var(--line-strong);
+  }
+  .md .code-block {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--code-bg);
+  }
+  .md .code-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 5px 10px 5px 12px;
+    background: var(--code-head-bg);
+    border-bottom: 1px solid var(--line);
+  }
+  .md .code-lang {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--muted);
+    text-transform: lowercase;
+  }
+  .md pre {
+    margin: 0;
+    padding: 12px 14px;
+    background: var(--code-bg);
+    color: var(--text);
+    overflow-x: auto;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 1.55;
+  }
+
+  /* Copy button inside markdown (built as a string) */
+  .md .copy-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    color: var(--muted);
+    font-size: 11.5px;
+  }
+  .md .copy-btn:hover {
+    background: var(--surface-hover);
+    border-color: var(--line);
+    color: var(--text);
+  }
+  .md .copy-btn.is-copied {
+    color: var(--idle);
+  }
+  .md .copy-btn svg {
+    width: 12px;
+    height: 12px;
+  }
+
+  /* Syntax highlighting */
+  .hljs-keyword,
+  .hljs-built_in,
+  .hljs-selector-tag {
+    color: var(--hljs-keyword);
+  }
+  .hljs-string,
+  .hljs-attr {
+    color: var(--hljs-string);
+  }
+  .hljs-number,
+  .hljs-literal {
+    color: var(--hljs-number);
+  }
+  .hljs-comment {
+    color: var(--hljs-comment);
+    font-style: italic;
+  }
+  .hljs-title,
+  .hljs-function,
+  .hljs-section {
+    color: var(--hljs-title);
+  }
+  .hljs-type,
+  .hljs-class .hljs-title {
+    color: var(--hljs-type);
+  }
+  .hljs-variable,
+  .hljs-params,
+  .hljs-property {
+    color: var(--hljs-var);
+  }
+}
