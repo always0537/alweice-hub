@@ -61,7 +61,7 @@ fn interrupt_a_swap(e: &Env) {
     fs::rename(&exe, old(&exe)).unwrap();
     let version_file = sidecar(&exe, "test-version");
     fs::rename(&version_file, old(&version_file)).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_alweice-hub"), &exe).unwrap();
+    common::copy_this_build(&exe);
     fs::write(&version_file, "0.0.2").unwrap();
 }
 
