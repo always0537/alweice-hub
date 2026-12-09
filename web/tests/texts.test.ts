@@ -150,7 +150,6 @@ describe('texts', () => {
       copy: 'Copy',
       copied: 'Copied',
       copyFailed: "Couldn't copy",
-      toolDone: 'Done',
       toolFailed: 'Failed',
       send: 'Send',
       stop: 'Stop',
@@ -158,7 +157,6 @@ describe('texts', () => {
       queued: 'Queued',
       notSent: 'Not sent',
       cancelled: 'Cancelled',
-      submit: 'Submit',
       modelLabel: 'Model',
       modeLabel: 'Mode',
       end: 'End',
@@ -217,6 +215,9 @@ describe('texts', () => {
       'listing',
       'noExisting',
       'listFailed',
+      // The tool card shows no Done; questions are sent with Send answers.
+      'toolDone',
+      'submit',
     ]) {
       expect(Object.hasOwn(texts, key), key).toBe(false)
     }

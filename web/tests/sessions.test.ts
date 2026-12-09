@@ -237,7 +237,10 @@ describe('a session', () => {
       'Run <i>it</i>',
       'Search',
     ])
-    expect(tools[0]!.find('[data-test=tool-status]').text()).toBe('Done')
+    // Done shows no word; a call without a result in an ended session is not running.
+    const states = tools.map((t) => t.find('[data-test=tool]').attributes('data-state'))
+    expect(states).toEqual(['done', 'failed', 'done'])
+    expect(tools[0]!.find('[data-test=tool-status]').exists()).toBe(false)
     expect(tools[1]!.find('[data-test=tool-status]').text()).toBe('Failed')
     expect(tools[2]!.find('[data-test=tool-status]').exists()).toBe(false)
   })

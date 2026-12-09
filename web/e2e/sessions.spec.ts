@@ -171,9 +171,12 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
     'Run cargo test',
     'Search the docs',
   ])
-  await expect(items.nth(2).getByTestId('tool-status')).toHaveText('Done')
+  await expect(items.nth(2).getByTestId('tool')).toHaveAttribute('data-state', 'done')
+  await expect(items.nth(3).getByTestId('tool')).toHaveAttribute('data-state', 'failed')
   await expect(items.nth(3).getByTestId('tool-status')).toHaveText('Failed')
-  await expect(items.nth(4).getByTestId('tool-status')).toHaveCount(0)
+  // Ended without a result: not running.
+  await expect(items.nth(4).getByTestId('tool')).toHaveAttribute('data-state', 'done')
+  await expect(content.getByTestId('tool-status')).toHaveCount(1)
   // 8. The id shown is the agent's own.
   await expect(content.getByTestId('session-id')).toHaveText(S_A)
   await expect(page.locator('body')).not.toContainText('.claude-e2e')

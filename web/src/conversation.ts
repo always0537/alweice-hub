@@ -1,6 +1,9 @@
 // A live conversation on screen: the snapshot `GET /api/sessions/{id}/items` gave, with the
 // session's events applied on top, folded the way the core folds them (pieces of one message
-// joined, a tool card's result on its card, a closed request kept as an entry).
+// joined, a tool card's result on its card, a closed request kept as an entry). A tool result
+// writes its `ok` and `output`, replaces the card's diff, title, kind and target only where it
+// has one, and keeps `truncated` once either side set it; older events without these fields
+// leave them `null` and `false`.
 
 import type { Item, ItemsView, Request, Session } from './api'
 import type { SessionEvent } from './events'
@@ -26,11 +29,29 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
       break
     }
     case 'session.tool_call':
-      items.push({ type: 'tool', title: d.title, ok: null, toolCallId: d.toolCallId })
+      items.push({
+        type: 'tool',
+        title: d.title,
+        ok: null,
+        toolCallId: d.toolCallId,
+        kind: d.kind ?? null,
+        target: d.target ?? null,
+        input: d.input ?? null,
+        output: null,
+        diff: d.diff ?? null,
+        truncated: d.truncated ?? false,
+      })
       break
     case 'session.tool_result': {
       const card = findLast(items, (i) => i.type === 'tool' && i.toolCallId === d.toolCallId)
-      if (card?.type === 'tool') card.ok = d.ok
+      if (card?.type !== 'tool') break
+      card.ok = d.ok
+      card.output = d.output ?? null
+      if (d.diff != null) card.diff = d.diff
+      if (d.title != null) card.title = d.title
+      if (d.kind != null) card.kind = d.kind
+      if (d.target != null) card.target = d.target
+      card.truncated = (card.truncated ?? false) || (d.truncated ?? false)
       break
     }
     case 'session.request': {
