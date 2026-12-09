@@ -537,3 +537,65 @@ fn removing_a_missing_agent_is_not_found() {
     let r = send(&c, "DELETE", "/api/agents/01JF9Q0000000000000000000", None);
     assert_error(&r, 404, "NOT_FOUND", "Agent not found.");
 }
+
+#[test]
+fn session_writes_need_sign_in_and_same_origin() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    let session = imported(&c, &agent, S1);
+    let body = import_body(&agent, S2, &work_text(&c));
+    let writes = [
+        ("POST", "/api/sessions/import".to_string()),
+        (
+            "DELETE",
+            format!("/api/sessions/{}", session["id"].as_str().unwrap()),
+        ),
+        ("DELETE", format!("/api/agents/{agent}")),
+    ];
+    for (method, path) in &writes {
+        let body = (*method == "POST").then_some(body.as_str());
+        let r = c.req(method, path, &[JSON], body);
+        assert_eq!(r.status, 401, "{method} {path}: {}", r.body);
+        assert_eq!(r.code(), "UNAUTHORIZED");
+
+        let r = c.req(
+            method,
+            path,
+            &[JSON, ("Origin", "http://evil.example")],
+            body,
+        );
+        assert_eq!(r.status, 403, "{method} {path}: {}", r.body);
+        assert_eq!(r.code(), "CROSS_SITE");
+
+        let r = c.req(method, path, &[("Authorization", &c.bearer())], body);
+        assert_eq!(r.status, 415, "{method} {path}: {}", r.body);
+    }
+    // Nothing got through.
+    assert_eq!(list(&c), [session]);
+}
+
+#[test]
+fn session_reads_need_sign_in_and_the_right_host() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    let session = imported(&c, &agent, S1);
+    let reads = [
+        "/api/sessions".to_string(),
+        format!("/api/sessions/{}/items", session["id"].as_str().unwrap()),
+        existing_path(&agent, &work_text(&c)),
+    ];
+    for path in &reads {
+        let r = c.req("GET", path, &[], None);
+        assert_eq!(r.status, 401, "{path}: {}", r.body);
+        assert_eq!(r.code(), "UNAUTHORIZED");
+
+        let r = c.req(
+            "GET",
+            path,
+            &[("Host", "evil.example"), ("Authorization", &c.bearer())],
+            None,
+        );
+        assert_eq!(r.status, 421, "{path}: {}", r.body);
+        assert_eq!(r.code(), "BAD_HOST");
+    }
+}
