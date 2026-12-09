@@ -140,11 +140,12 @@ function onListKey(e: KeyboardEvent) {
   e.preventDefault()
 }
 
-// The list is placed where the button was; once the page scrolls or resizes it would float away.
-// Scrolling inside the list itself is fine. A resize's target is the window, not a node.
+// The list is placed where the button was; once the page, or a box the button is in, scrolls or
+// resizes it would float away. Other scrolling is fine: the list itself, or a text field whose
+// long value scrolls back as it loses focus. A resize's target is the window, not a node.
 function onScroll(e: Event) {
   if (!open.value) return
-  if (e.target instanceof Node && listEl.value?.contains(e.target)) return
+  if (e.target instanceof Node && buttonEl.value && !e.target.contains(buttonEl.value)) return
   hide(false)
 }
 window.addEventListener('scroll', onScroll, true)
