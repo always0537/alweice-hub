@@ -11,8 +11,8 @@ use tempfile::TempDir;
 use super::super::Agy;
 use super::super::tests::{INIT_RESULT, early_exit_agy, init_rule, recorded};
 use crate::session::{
-    AgentCtx, Choice, DriverError, Item, LiveSession, SessionDriver, SessionEvent, StartSpec,
-    TurnEnd,
+    AgentCtx, Answer, Choice, DriverError, Item, LiveSession, Request, RequestKind, RequestOption,
+    RequestOutcome, SessionDriver, SessionEvent, StartSpec, TurnEnd,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -660,4 +660,195 @@ async fn live_next_event_survives_being_cancelled() {
         })
         .collect();
     assert_eq!(texts, pieces);
+}
+
+/// The fixture's `session/request_permission` (hand-written: agy 1.5.27 asked for none), with
+/// agy's JSON-RPC id `id`, as one line.
+fn permission_request(fake: &Fake, id: Value) -> String {
+    let mut request = fake.json("request_permission.json");
+    request["id"] = id;
+    request.to_string()
+}
+
+fn option(id: &str, label: &str) -> RequestOption {
+    RequestOption {
+        id: id.to_string(),
+        label: label.to_string(),
+    }
+}
+
+/// The request the fixture's `session/request_permission` becomes.
+fn fixture_request(request_id: &str) -> SessionEvent {
+    SessionEvent::Request(Request {
+        request_id: request_id.to_string(),
+        kind: RequestKind::Permission,
+        title: "echo hi".to_string(),
+        body: None,
+        options: vec![
+            option("allow-once", "Allow"),
+            option("allow-always", "Always allow"),
+            option("reject-once", "Reject"),
+        ],
+        questions: vec![],
+    })
+}
+
+/// Closes the session, reads its events to the end and returns the lines the fake read.
+async fn closed(live: &mut Box<dyn LiveSession>, cli: &Path) -> Vec<Value> {
+    live.close().await;
+    while live.next_event().await.is_some() {}
+    recorded(cli)
+}
+
+#[tokio::test]
+async fn live_permission_requests() {
+    let fake = Fake::new();
+    let bare = json!({
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "session/request_permission",
+        "params": {"sessionId": ID, "toolCall": {"toolCallId": "c"}, "options": [{"optionId": "ok"}]},
+    })
+    .to_string();
+    let asks = vec![
+        permission_request(&fake, json!(0)),
+        permission_request(&fake, json!("p2")),
+        bare,
+    ];
+    fake.agy(vec![on("session/prompt", asks)]);
+    let mut live = started(&fake).await;
+
+    live.prompt("hi").await.unwrap();
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+    assert_eq!(live.next_event().await, Some(fixture_request("q1")));
+    assert_eq!(live.next_event().await, Some(fixture_request("q2")));
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Request(Request {
+            request_id: "q3".to_string(),
+            kind: RequestKind::Permission,
+            title: String::new(),
+            body: None,
+            options: vec![option("ok", "ok")],
+            questions: vec![],
+        }))
+    );
+}
+
+#[tokio::test]
+async fn live_answers_permission_requests() {
+    let fake = Fake::new();
+    let cli = fake.agy(vec![on(
+        "session/prompt",
+        vec![permission_request(&fake, json!(0))],
+    )]);
+    let mut live = started(&fake).await;
+    live.prompt("hi").await.unwrap();
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+    assert_eq!(live.next_event().await, Some(fixture_request("q1")));
+
+    let allow = Answer::Option {
+        option_id: "allow-once".to_string(),
+    };
+    live.answer("q1", allow.clone()).await.unwrap();
+    let answer = json!({"jsonrpc": "2.0", "id": 0, "result": {"outcome": {"outcome": "selected", "optionId": "allow-once"}}});
+    wait_sent(&cli, |line| *line == answer).await;
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::RequestClosed {
+            request_id: "q1".to_string(),
+            outcome: RequestOutcome::Answered,
+            label: Some("Allow".to_string()),
+        })
+    );
+
+    // Answered already, or never asked: nothing is written.
+    assert!(matches!(
+        live.answer("q1", allow.clone()).await,
+        Err(DriverError::Protocol(_))
+    ));
+    assert!(matches!(
+        live.answer("q9", allow).await,
+        Err(DriverError::Protocol(_))
+    ));
+    let sent = closed(&mut live, &cli).await;
+    let answers: Vec<&Value> = sent.iter().filter(|l| l.get("result").is_some()).collect();
+    assert_eq!(answers, vec![&answer]);
+}
+
+#[tokio::test]
+async fn live_answers_take_an_offered_option() {
+    let fake = Fake::new();
+    let cli = fake.agy(vec![on(
+        "session/prompt",
+        vec![permission_request(&fake, json!(0))],
+    )]);
+    let mut live = started(&fake).await;
+    live.prompt("hi").await.unwrap();
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+    assert_eq!(live.next_event().await, Some(fixture_request("q1")));
+
+    let answers = Answer::Answers {
+        answers: [("0".to_string(), vec!["0".to_string()])].into(),
+    };
+    assert_eq!(
+        live.answer("q1", answers).await,
+        Err(DriverError::Protocol(
+            "agy requests take one option".to_string()
+        ))
+    );
+    let unknown = Answer::Option {
+        option_id: "nope".to_string(),
+    };
+    assert!(matches!(
+        live.answer("q1", unknown).await,
+        Err(DriverError::Protocol(_))
+    ));
+    let sent = closed(&mut live, &cli).await;
+    assert!(sent.iter().all(|l| l.get("result").is_none()), "{sent:?}");
+}
+
+#[tokio::test]
+async fn live_interrupt_cancels_requests() {
+    let fake = Fake::new();
+    let cli = fake.agy(vec![
+        on(
+            "session/prompt",
+            vec![permission_request(&fake, json!("p1"))],
+        ),
+        on("session/cancel", fake.jsonl("turn_cancelled.jsonl")),
+    ]);
+    let mut live = started(&fake).await;
+    live.prompt("hi").await.unwrap();
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+    assert_eq!(live.next_event().await, Some(fixture_request("q1")));
+
+    let reply = live.interrupt().await.unwrap();
+    assert_eq!(reply.await, Ok(Ok(())));
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::RequestClosed {
+                request_id: "q1".to_string(),
+                outcome: RequestOutcome::Cancelled,
+                label: None,
+            },
+            text("m1", "1\n2"),
+            SessionEvent::TurnEnded(TurnEnd::Interrupted),
+        ]
+    );
+
+    let sent = closed(&mut live, &cli).await;
+    let after_prompt: Vec<&Value> = sent
+        .iter()
+        .skip_while(|l| l["method"] != "session/prompt")
+        .skip(1)
+        .collect();
+    assert_eq!(
+        after_prompt[..2],
+        [
+            &json!({"jsonrpc": "2.0", "id": "p1", "result": {"outcome": {"outcome": "cancelled"}}}),
+            &json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": ID}}),
+        ]
+    );
 }

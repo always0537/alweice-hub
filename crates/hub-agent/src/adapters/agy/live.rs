@@ -12,8 +12,8 @@ use super::acp::{AcpClient, AcpMessage, METHOD_NOT_FOUND, MessageOrExit, RpcErro
 use super::sessions::{Replay, Updates, check_initialized, initialize_params, spawn_acp};
 use crate::AgentEnv;
 use crate::session::{
-    Answer, Choice, DriverError, LiveSession, Reply, SessionEvent, StartSpec, TurnEnd,
-    valid_session_id,
+    Answer, Choice, DriverError, LiveSession, Reply, Request, RequestKind, RequestOption,
+    RequestOutcome, SessionEvent, StartSpec, TurnEnd, valid_session_id,
 };
 
 #[cfg(test)]
@@ -32,8 +32,27 @@ pub(super) struct AgyLive {
     updates: Updates,
     /// The JSON-RPC id of the `session/prompt` whose response has not come yet.
     prompt_id: Option<u64>,
+    /// agy's `session/request_permission` requests waiting for an answer, oldest first.
+    requests: Vec<Asked>,
+    /// How many requests have been handed out (`q1`, `q2`, ...).
+    asked: u64,
     /// `Exited` has been handed out.
     exited: bool,
+}
+
+/// A permission request of agy's waiting for an answer.
+struct Asked {
+    /// The Hub's id for it, `q<n>`.
+    request_id: String,
+    /// agy's JSON-RPC id for it, a number or a string, sent back as it is.
+    rpc_id: Value,
+    /// Its options, as handed out.
+    options: Vec<RequestOption>,
+}
+
+/// The JSON-RPC result that answers a permission request with `outcome`.
+fn permission_outcome(outcome: Value) -> Value {
+    json!({"outcome": outcome})
 }
 
 /// How a turn ended, from the response to `session/prompt` (DESIGN-05 I6, K118; DESIGN-04
@@ -129,6 +148,8 @@ impl AgyLive {
             outbox: VecDeque::new(),
             updates: Updates::default(),
             prompt_id: None,
+            requests: Vec::new(),
+            asked: 0,
             exited: false,
         }
     }
@@ -205,7 +226,13 @@ impl AgyLive {
                 }
                 // Any other response (`session/close`) is not waited for.
             }
-            AcpMessage::Request { id, .. } => self.refuse(id),
+            AcpMessage::Request { id, method, params } => {
+                if method == "session/request_permission" {
+                    self.ask(id, &params);
+                } else {
+                    self.refuse(id);
+                }
+            }
             AcpMessage::Notification { method, params } => {
                 if method == "session/update"
                     && params.get("sessionId").and_then(Value::as_str)
@@ -216,6 +243,48 @@ impl AgyLive {
                 }
             }
         }
+    }
+
+    /// Hands out a `session/request_permission` as a permission request `q<n>` (K19): its
+    /// title is the tool call's, its options agy's own, in agy's order (DESIGN-05 I1).
+    fn ask(&mut self, rpc_id: Value, params: &Value) {
+        let title = params
+            .get("toolCall")
+            .and_then(|call| call.get("title"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let options: Vec<RequestOption> = params
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|options| {
+                options
+                    .iter()
+                    .filter_map(|option| {
+                        let id = option.get("optionId")?.as_str()?;
+                        let label = option.get("name").and_then(Value::as_str).unwrap_or(id);
+                        Some(RequestOption {
+                            id: id.to_string(),
+                            label: label.to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.asked += 1;
+        let request_id = format!("q{}", self.asked);
+        self.requests.push(Asked {
+            request_id: request_id.clone(),
+            rpc_id,
+            options: options.clone(),
+        });
+        self.queue.push_back(SessionEvent::Request(Request {
+            request_id,
+            kind: RequestKind::Permission,
+            title: title.to_string(),
+            body: None,
+            options,
+            questions: Vec::new(),
+        }));
     }
 
     /// Queues the events of one of this session's updates. `user_message_chunk` makes none (the
@@ -349,12 +418,67 @@ impl LiveSession for AgyLive {
         Ok(())
     }
 
+    /// As ACP has it: each permission request still waiting is answered `cancelled` (and
+    /// closed), then the notification `session/cancel` is sent. It has no response, so the
+    /// [`Reply`] is `Ok` at once (K128); agy then ends the turn with `stopReason: cancelled`.
     async fn interrupt(&mut self) -> Result<Reply, DriverError> {
-        Err(not_yet())
+        // Answers to agy's other requests go first, as they were read first.
+        self.flush().await;
+        while let Some(asked) = self.requests.first() {
+            let outcome = permission_outcome(json!({"outcome": "cancelled"}));
+            self.client.respond_result(&asked.rpc_id, outcome).await?;
+            let asked = self.requests.remove(0);
+            self.queue.push_back(SessionEvent::RequestClosed {
+                request_id: asked.request_id,
+                outcome: RequestOutcome::Cancelled,
+                label: None,
+            });
+        }
+        let params = json!({"sessionId": self.session_id});
+        self.client
+            .send_notification("session/cancel", params)
+            .await?;
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        // The receiver is held here, so the send cannot fail.
+        let _ = reply.send(Ok(()));
+        Ok(receiver)
     }
 
-    async fn answer(&mut self, _request_id: &str, _answer: Answer) -> Result<(), DriverError> {
-        Err(not_yet())
+    /// Answers a permission request with the option picked. Only an option the request
+    /// offered is sent: anything else would be an answer agy never gave.
+    async fn answer(&mut self, request_id: &str, answer: Answer) -> Result<(), DriverError> {
+        let Some(at) = self
+            .requests
+            .iter()
+            .position(|asked| asked.request_id == request_id)
+        else {
+            return Err(DriverError::Protocol(format!(
+                "no pending request {request_id}"
+            )));
+        };
+        let Answer::Option { option_id } = answer else {
+            return Err(DriverError::Protocol(
+                "agy requests take one option".to_string(),
+            ));
+        };
+        let asked = &self.requests[at];
+        let Some(option) = asked.options.iter().find(|o| o.id == option_id) else {
+            return Err(DriverError::Protocol(format!(
+                "request {request_id} has no option {option_id}"
+            )));
+        };
+        let label = option.label.clone();
+        let rpc_id = asked.rpc_id.clone();
+        self.flush().await;
+        let outcome = permission_outcome(json!({"outcome": "selected", "optionId": option_id}));
+        self.client.respond_result(&rpc_id, outcome).await?;
+        self.requests.remove(at);
+        self.queue.push_back(SessionEvent::RequestClosed {
+            request_id: request_id.to_string(),
+            outcome: RequestOutcome::Answered,
+            label: Some(label),
+        });
+        Ok(())
     }
 
     async fn set_model(&mut self, _model: &str) -> Result<Reply, DriverError> {
