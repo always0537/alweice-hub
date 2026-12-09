@@ -1,93 +1,20 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { createMemoryHistory, type Router } from 'vue-router'
-import App from '../src/App.vue'
-import { makeRouter } from '../src/router'
-import { resetSession } from '../src/session'
+import { describe, expect, it } from 'vitest'
+import {
+  answer,
+  button,
+  calls,
+  error,
+  open,
+  router,
+  settle,
+  signIn,
+  state,
+  useFakeCore,
+  wrapper,
+} from './harness'
 import { texts } from '../src/texts'
 
-type Reply = { status: number; body?: unknown } | 'network-error' | 'pending'
-type Call = { method: string; path: string; headers: Record<string, string>; body?: string }
-
-let calls: Call[] = []
-let replies: Record<string, Reply[]> = {}
-
-/** Queues answers for `METHOD /path`; the last one repeats. */
-function answer(key: string, ...r: Reply[]) {
-  replies[key] = r
-}
-
-const state = (passwordSet: boolean, signedIn: boolean, api = 1) => ({
-  status: 200,
-  body: { api, passwordSet, signedIn },
-})
-const error = (status: number, code: string, message: string) => ({
-  status,
-  body: { error: { code, message } },
-})
-
-function fakeFetch(path: string, init: RequestInit = {}): Promise<Response> {
-  const method = init.method ?? 'GET'
-  calls.push({
-    method,
-    path,
-    headers: (init.headers ?? {}) as Record<string, string>,
-    body: init.body as string | undefined,
-  })
-  const queue = replies[`${method} ${path}`] ?? []
-  const reply = queue.length > 1 ? queue.shift()! : queue[0]
-  if (reply === undefined) throw new Error(`no answer for ${method} ${path}`)
-  if (reply === 'network-error') return Promise.reject(new TypeError('Failed to fetch'))
-  if (reply === 'pending') return new Promise(() => {})
-  const body = reply.body === undefined ? null : JSON.stringify(reply.body)
-  return Promise.resolve(new Response(body, { status: reply.status }))
-}
-
-let wrapper: VueWrapper
-let router: Router
-
-async function open(path: string) {
-  router = makeRouter(createMemoryHistory())
-  router.push(path)
-  wrapper = mount(App, { global: { plugins: [router] }, attachTo: document.body })
-  await settle()
-}
-
-async function settle() {
-  for (let i = 0; i < 5; i++) {
-    await flushPromises()
-    await router.isReady()
-  }
-}
-
-async function signIn(password: string) {
-  await wrapper.find('input[type=password]').setValue(password)
-  await wrapper.find('form').trigger('submit')
-  await settle()
-}
-
-const KINDS = {
-  kinds: [
-    { kind: 'claude', kindName: 'Claude Code', customDir: true },
-    { kind: 'agy', kindName: 'Antigravity CLI', customDir: false },
-  ],
-}
-
-beforeEach(() => {
-  calls = []
-  replies = {}
-  resetSession()
-  vi.stubGlobal('fetch', vi.fn(fakeFetch))
-  // What the agent page asks for, unless a test says otherwise.
-  answer('GET /api/agents', { status: 200, body: { agents: [] } })
-  answer('GET /api/agent-kinds', { status: 200, body: KINDS })
-  answer('GET /api/agents/scan', { status: 200, body: { clis: [], candidates: [] } })
-})
-
-afterEach(() => {
-  wrapper?.unmount()
-  vi.unstubAllGlobals()
-})
+useFakeCore()
 
 describe('loading', () => {
   it('shows Loading… while the state is on its way', async () => {
@@ -175,7 +102,7 @@ describe('signed in', () => {
     await open('/')
     expect(router.currentRoute.value.path).toBe('/agents')
     expect(wrapper.find('h1').text()).toBe('Agents')
-    expect(wrapper.find('button').text()).toBe('Sign out')
+    expect(button('Sign out').exists()).toBe(true)
   })
 
   it('/login goes to /agents', async () => {
@@ -188,7 +115,7 @@ describe('signed in', () => {
     answer('GET /api/auth/state', state(true, true))
     answer('POST /api/auth/logout', { status: 204 })
     await open('/agents')
-    await wrapper.find('button').trigger('click')
+    await button('Sign out').trigger('click')
     await settle()
     const post = calls.find((c) => c.method === 'POST')!
     expect(post.path).toBe('/api/auth/logout')
@@ -204,7 +131,7 @@ describe('signed out by the core', () => {
     answer('GET /api/auth/state', state(true, true))
     answer('POST /api/auth/logout', error(401, 'UNAUTHORIZED', 'Sign in first.'))
     await open('/agents')
-    await wrapper.find('button').trigger('click')
+    await button('Sign out').trigger('click')
     await settle()
     expect(router.currentRoute.value.path).toBe('/login')
     expect(wrapper.find('[data-test=signed-out]').text()).toBe('Signed out. Please sign in again.')
@@ -247,7 +174,7 @@ describe('the core cannot be reached', () => {
     answer('GET /api/auth/state', state(true, true))
     answer('POST /api/auth/logout', 'network-error')
     await open('/agents')
-    await wrapper.find('button').trigger('click')
+    await button('Sign out').trigger('click')
     await settle()
     expect(wrapper.find('[data-test=unreachable]').exists()).toBe(true)
   })
@@ -378,8 +305,10 @@ describe('agent page', () => {
   })
 
   it('an API error shows the message with Retry', async () => {
+    // The first answer goes to the sidebar.
     answer(
       'GET /api/agents',
+      agentsReply(agent()),
       error(404, 'NOT_FOUND', 'Not found.'),
       agentsReply(agent()),
     )
@@ -401,7 +330,7 @@ describe('agent page', () => {
   })
 
   it('Refresh lists again', async () => {
-    answer('GET /api/agents', agentsReply(), agentsReply(agent()))
+    answer('GET /api/agents', agentsReply(), agentsReply(), agentsReply(agent()))
     await openAgents()
     const refresh = wrapper.findAll('button').find((b) => b.text() === 'Refresh')!
     await refresh.trigger('click')
@@ -410,7 +339,7 @@ describe('agent page', () => {
   })
 
   it('remove asks first with the folder, then removes', async () => {
-    answer('GET /api/agents', agentsReply(agent()), agentsReply())
+    answer('GET /api/agents', agentsReply(agent()), agentsReply(agent()), agentsReply())
     answer('DELETE /api/agents/A1', { status: 204 })
     await openAgents()
     const remove = wrapper.findAll('button').find((b) => b.text() === 'Remove')!
@@ -442,7 +371,12 @@ describe('agent page', () => {
   })
 
   it('renames in the row and shows the core message on failure', async () => {
-    answer('GET /api/agents', agentsReply(agent()), agentsReply(agent({ name: 'job' })))
+    answer(
+      'GET /api/agents',
+      agentsReply(agent()),
+      agentsReply(agent()),
+      agentsReply(agent({ name: 'job' })),
+    )
     answer(
       'PATCH /api/agents/A1',
       error(409, 'DUPLICATE_NAME', 'An agent named "x" already exists.'),
@@ -594,7 +528,8 @@ describe('agent page, second look', () => {
 
   it('removing an agent that is already gone closes the dialog and lists again', async () => {
     answer('GET /api/auth/state', state(true, true))
-    answer('GET /api/agents', { status: 200, body: { agents: [one] } }, {
+    // The first answer goes to the sidebar.
+    answer('GET /api/agents', { status: 200, body: { agents: [one] } }, { status: 200, body: { agents: [one] } }, {
       status: 200,
       body: { agents: [] },
     })
@@ -610,7 +545,8 @@ describe('agent page, second look', () => {
 
   it('renaming an agent that is already gone lists again', async () => {
     answer('GET /api/auth/state', state(true, true))
-    answer('GET /api/agents', { status: 200, body: { agents: [one] } }, {
+    // The first answer goes to the sidebar.
+    answer('GET /api/agents', { status: 200, body: { agents: [one] } }, { status: 200, body: { agents: [one] } }, {
       status: 200,
       body: { agents: [] },
     })
@@ -628,27 +564,25 @@ describe('agent page, second look', () => {
 describe('agent page, focus', () => {
   it('after a remove, focus is on Add agent rather than lost', async () => {
     answer('GET /api/auth/state', state(true, true))
-    answer(
-      'GET /api/agents',
-      {
-        status: 200,
-        body: {
-          agents: [
-            {
-              id: 'A1',
-              name: 'work',
-              kind: 'claude',
-              kindName: 'Claude Code',
-              isDefaultDir: true,
-              dirPath: '/h/.claude',
-              status: 'ok',
-              hint: null,
-            },
-          ],
-        },
+    const listed = {
+      status: 200,
+      body: {
+        agents: [
+          {
+            id: 'A1',
+            name: 'work',
+            kind: 'claude',
+            kindName: 'Claude Code',
+            isDefaultDir: true,
+            dirPath: '/h/.claude',
+            status: 'ok',
+            hint: null,
+          },
+        ],
       },
-      { status: 200, body: { agents: [] } },
-    )
+    }
+    // The first answer goes to the sidebar.
+    answer('GET /api/agents', listed, listed, { status: 200, body: { agents: [] } })
     answer('DELETE /api/agents/A1', { status: 204 })
     await open('/agents')
     await wrapper.findAll('button').find((b) => b.text() === 'Remove')!.trigger('click')

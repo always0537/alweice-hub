@@ -1,5 +1,8 @@
 // Calls to the core's API. Every failure ends up in one of three places:
-// - the core cannot be reached or answers 5xx → the whole app shows "Can't reach" with Retry;
+// - the core cannot be reached, does not answer in time, or answers 5xx → the whole app shows
+//   "Can't reach" with Retry;
+// - a 502 or 503 with an error body (the core is up; the agent CLI behind it failed) → an
+//   ApiError, like the next case;
 // - 401 other than a wrong password → signed out, back to /login with a notice;
 // - anything else → an ApiError whose message (written by the core) the caller shows.
 
@@ -27,38 +30,72 @@ export interface AuthState {
   signedIn: boolean
 }
 
-async function errorOf(res: Response): Promise<ApiError> {
+/** The core's error body `{"error":{"code","message"}}`, or `null` when there is none. */
+async function errorBody(res: Response): Promise<ApiError | null> {
   try {
     const body = await res.json()
-    return new ApiError(res.status, String(body.error.code), String(body.error.message))
+    const { code, message } = body.error
+    if (typeof code !== 'string' || typeof message !== 'string') return null
+    return new ApiError(res.status, code, message)
   } catch {
-    return new ApiError(res.status, '', res.statusText)
+    return null
   }
+}
+
+/** How long a request may take before the core counts as unreachable. */
+export const TIMEOUT_MS = 10_000
+/** For calls that wait for an agent CLI, which the core gives up on after 30 seconds. */
+export const SLOW_TIMEOUT_MS = 40_000
+
+function unreachable(): Unreachable {
+  session.phase = 'unreachable'
+  return new Unreachable()
 }
 
 /**
  * One API call. Non-GET requests always carry `Content-Type: application/json`, also without a
- * body: the core refuses anything else.
+ * body: the core refuses anything else. No answer within `timeoutMs` counts as unreachable.
  */
-export async function request(method: string, path: string, body?: unknown): Promise<Response> {
-  const init: RequestInit = { method, credentials: 'same-origin', headers: {} }
+export async function request(
+  method: string,
+  path: string,
+  body?: unknown,
+  timeoutMs = TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController()
+  const init: RequestInit = {
+    method,
+    credentials: 'same-origin',
+    headers: {},
+    signal: controller.signal,
+  }
   if (method !== 'GET') {
     init.headers = { 'Content-Type': 'application/json' }
     if (body !== undefined) init.body = JSON.stringify(body)
   }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort()
+      reject(new Error('timed out'))
+    }, timeoutMs)
+  })
   let res: Response
+  let err: ApiError | null
   try {
-    res = await fetch(path, init)
+    res = await Promise.race([fetch(path, init), timeout])
+    // The body is read under the same deadline: a core can stall after the headers.
+    err = res.ok ? null : await Promise.race([errorBody(res), timeout])
   } catch {
-    session.phase = 'unreachable'
-    throw new Unreachable()
-  }
-  if (res.status >= 500) {
-    session.phase = 'unreachable'
-    throw new Unreachable()
+    throw unreachable()
+  } finally {
+    clearTimeout(timer)
   }
   if (res.ok) return res
-  const err = await errorOf(res)
+  if (res.status >= 500 && !(err && (res.status === 502 || res.status === 503))) {
+    throw unreachable()
+  }
+  if (!err) err = new ApiError(res.status, '', res.statusText)
   if (err.status === 401 && err.code !== 'WRONG_PASSWORD') {
     session.signedIn = false
     session.signedOutNotice = true
@@ -148,4 +185,86 @@ export async function renameAgent(id: string, name: string): Promise<Agent> {
 
 export async function removeAgent(id: string): Promise<void> {
   await request('DELETE', `/api/agents/${encodeURIComponent(id)}`)
+}
+
+/** A session on Hub's list. `title` may be empty; `updatedAt` is in unix seconds. */
+export interface Session {
+  id: string
+  agentId: string
+  agentName: string
+  kindName: string
+  agentSessionId: string
+  cwd: string
+  title: string
+  updatedAt: number
+}
+
+/** One entry of a conversation. */
+export type Item =
+  | { type: 'user'; text: string }
+  | { type: 'assistant'; text: string; messageId?: string }
+  | { type: 'tool'; title: string; ok: boolean | null; toolCallId?: string }
+
+/** An opened session: its conversation (empty and `unavailable` when it cannot be read). */
+export interface ItemsView {
+  items: Item[]
+  unavailable: boolean
+  session: Session
+}
+
+/** A session found in an agent's own history for a folder. */
+export interface ExistingSession {
+  agentSessionId: string
+  title: string
+  updatedAt: number | null
+  /** Already on Hub's list. */
+  added: boolean
+}
+
+/** Hub's sessions, newest change first. */
+export async function listSessions(): Promise<Session[]> {
+  const res = await request('GET', '/api/sessions')
+  return ((await res.json()) as { sessions: Session[] }).sessions
+}
+
+/** Reads a session's conversation from the agent's history. */
+export async function getItems(id: string): Promise<ItemsView> {
+  const res = await request(
+    'GET',
+    `/api/sessions/${encodeURIComponent(id)}/items`,
+    undefined,
+    SLOW_TIMEOUT_MS,
+  )
+  return (await res.json()) as ItemsView
+}
+
+/** Takes a session off Hub's list; the agent's history is not touched. */
+export async function deleteSession(id: string): Promise<void> {
+  await request('DELETE', `/api/sessions/${encodeURIComponent(id)}`)
+}
+
+/** The sessions an agent has in its own history for the folder `cwd`. */
+export async function listExisting(agentId: string, cwd: string): Promise<ExistingSession[]> {
+  const res = await request(
+    'GET',
+    `/api/agents/${encodeURIComponent(agentId)}/existing-sessions?cwd=${encodeURIComponent(cwd)}`,
+    undefined,
+    SLOW_TIMEOUT_MS,
+  )
+  return ((await res.json()) as { sessions: ExistingSession[] }).sessions
+}
+
+/** Puts one of an agent's existing sessions on Hub's list. */
+export async function importSession(
+  agentId: string,
+  agentSessionId: string,
+  cwd: string,
+): Promise<Session> {
+  const res = await request(
+    'POST',
+    '/api/sessions/import',
+    { agentId, agentSessionId, cwd },
+    SLOW_TIMEOUT_MS,
+  )
+  return (await res.json()) as Session
 }

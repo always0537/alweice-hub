@@ -1,11 +1,13 @@
 <script setup lang="ts">
 // A drop-down list: a button that opens a listbox. Keys: Enter, Space or the arrows open it;
-// inside, the arrows, Home and End move, Enter or Space picks, Escape or Tab closes.
+// inside, the arrows, Home and End move, Enter or Space picks, Escape or Tab closes. A disabled
+// option is shown but skipped by the keys and cannot be picked.
 import { computed, nextTick, ref } from 'vue'
 
 export interface Option {
   value: string
   label: string
+  disabled?: boolean
 }
 
 const props = defineProps<{ id: string; options: Option[]; labelledby: string }>()
@@ -24,10 +26,8 @@ const optionId = (i: number) => `${props.id}-option-${i}`
 async function show() {
   if (props.options.length === 0) return
   open.value = true
-  active.value = Math.max(
-    0,
-    props.options.findIndex((o) => o.value === model.value),
-  )
+  const selected = props.options.findIndex((o) => o.value === model.value && !o.disabled)
+  active.value = selected >= 0 ? selected : Math.max(0, nextEnabled(-1, 1))
   await nextTick()
   list.value?.focus()
 }
@@ -37,9 +37,24 @@ function hide(refocus = true) {
   if (refocus) button.value?.focus()
 }
 
+/** The first option from `from` (not included) in direction `step` that can be picked, or -1. */
+function nextEnabled(from: number, step: 1 | -1): number {
+  for (let i = from + step; i >= 0 && i < props.options.length; i += step) {
+    if (!props.options[i]!.disabled) return i
+  }
+  return -1
+}
+
+/** Moves to the next option that can be picked, or stays. */
+function move(from: number, step: 1 | -1) {
+  const i = nextEnabled(from, step)
+  if (i >= 0) active.value = i
+}
+
 function pick(i: number) {
   const option = props.options[i]
-  if (option) model.value = option.value
+  if (!option || option.disabled) return
+  model.value = option.value
   hide()
 }
 
@@ -51,19 +66,18 @@ function onButtonKey(e: KeyboardEvent) {
 }
 
 function onListKey(e: KeyboardEvent) {
-  const last = props.options.length - 1
   switch (e.key) {
     case 'ArrowDown':
-      active.value = Math.min(last, active.value + 1)
+      move(active.value, 1)
       break
     case 'ArrowUp':
-      active.value = Math.max(0, active.value - 1)
+      move(active.value, -1)
       break
     case 'Home':
-      active.value = 0
+      move(-1, 1)
       break
     case 'End':
-      active.value = last
+      move(props.options.length, -1)
       break
     case 'Enter':
     case ' ':
@@ -117,13 +131,15 @@ function onListKey(e: KeyboardEvent) {
         :key="option.value"
         role="option"
         :aria-selected="option.value === model"
+        :aria-disabled="option.disabled ? 'true' : undefined"
         :class="[
-          'cursor-pointer px-3 py-1.5',
+          'px-3 py-1.5',
+          option.disabled ? 'cursor-default text-slate-400' : 'cursor-pointer',
           i === active ? 'bg-slate-100' : '',
           option.value === model ? 'font-medium' : '',
         ]"
         @mousedown.prevent="pick(i)"
-        @mousemove="active = i"
+        @mousemove="option.disabled || (active = i)"
       >
         {{ option.label }}
       </li>
