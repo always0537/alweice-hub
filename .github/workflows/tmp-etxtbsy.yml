@@ -25,11 +25,12 @@ jobs:
         with:
           key: ${{ matrix.variant }}
       - run: cargo test -p hub-cli --features test-hooks --test update_check --test update_command --test serve --no-run
-      - name: Run update_check, update_command and serve 80 times
+      - name: Run update_check, update_command and serve 80 times, page cache dropped before each
         shell: bash
         run: |
           fail=0; busy=0
           for i in $(seq 1 80); do
+            sync; sudo sh -c "echo 3 > /proc/sys/vm/drop_caches"
             if ! cargo test -q -p hub-cli --features test-hooks --test update_check --test update_command --test serve > out.txt 2>&1; then
               fail=$((fail+1))
               if grep -q "Text file busy" out.txt; then busy=$((busy+1)); fi
