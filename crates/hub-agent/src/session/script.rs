@@ -71,13 +71,20 @@
 //!   running. A switch that is `ok` hands out `model_changed`/`mode_changed`.
 //! - `close` ends the session with `exited` (`reason` null), unless `exit` is `false`; `kill`
 //!   ends it with `exited` (`terminated`).
+//!
+//! A top-level `"log": "<path>"` appends each call, once the script is read, as one line of
+//! JSON to that file: `{"call":"prompt","agentSessionId":"8f1c...","text":"hi"}` (the
+//! [`ScriptCall`], its fields in camelCase). `kill` reads no script: it uses the path the
+//! session read last. It lets a test in another process (the core run by the browser tests)
+//! see which calls were made.
 
 use std::collections::{HashMap, VecDeque};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
     AgentCtx, Answer, Choice, DriverError, ExistingSession, Item, LiveSession, SessionDriver,
@@ -91,8 +98,14 @@ mod tests;
 
 use live::{ScriptLive, Step};
 
-/// A call made to a [`ScriptDriver`], with what it was given.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A call made to a [`ScriptDriver`] or a live session it started, with what it was given.
+/// JSON (a line of the log): `{"call":"start","cwd":"D:\\w","resume":null,"dir":null}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "call",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum ScriptCall {
     History {
         agent_session_id: String,
@@ -143,11 +156,20 @@ struct Recorder {
 }
 
 impl Recorder {
+    /// Records `call` in memory, so it is seen even when the script cannot be read.
     fn record(&self, call: ScriptCall) {
         self.calls
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push(call);
+    }
+
+    /// Records `call`, reads the script at `path`, and appends `call` to the script's log.
+    fn read(&self, path: &Path, call: ScriptCall) -> Result<Script, DriverError> {
+        self.record(call.clone());
+        let script = read_script(path)?;
+        append_to_log(script.log.as_deref(), &call);
+        Ok(script)
     }
 
     fn calls(&self) -> Vec<ScriptCall> {
@@ -179,12 +201,26 @@ impl ScriptDriver {
         self.recorder.calls()
     }
 
-    fn record(&self, call: ScriptCall) {
-        self.recorder.record(call);
+    fn read(&self, call: ScriptCall) -> Result<Script, DriverError> {
+        self.recorder.read(&self.script, call)
     }
+}
 
-    fn read(&self) -> Result<Script, DriverError> {
-        read_script(&self.script)
+/// Appends `call` as one line of JSON to `log`, when there is one. A write that fails is
+/// skipped on purpose (DESIGN-05 K124): the log only lets tests watch the calls, the calls are
+/// still in memory, and the answer to the call must not change because of it.
+fn append_to_log(log: Option<&Path>, call: &ScriptCall) {
+    let Some(log) = log else { return };
+    let Ok(mut line) = serde_json::to_string(call) else {
+        return;
+    };
+    line.push('\n');
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+    {
+        let _ = file.write_all(line.as_bytes());
     }
 }
 
@@ -205,6 +241,7 @@ struct Script {
     list_hang: bool,
     history: HashMap<String, serde_json::Value>,
     live: LiveScript,
+    log: Option<PathBuf>,
 }
 
 /// The `live` part of a script.
@@ -405,12 +442,11 @@ impl SessionDriver for ScriptDriver {
         agent_session_id: &str,
         cwd: &Path,
     ) -> Result<Transcript, DriverError> {
-        self.record(ScriptCall::History {
+        let mut script = self.read(ScriptCall::History {
             agent_session_id: agent_session_id.to_string(),
             cwd: cwd.to_path_buf(),
             dir: ctx.dir.map(Path::to_path_buf),
-        });
-        let mut script = self.read()?;
+        })?;
         let Some(value) = script.history.remove(agent_session_id) else {
             return Err(DriverError::HistoryMissing);
         };
@@ -426,11 +462,10 @@ impl SessionDriver for ScriptDriver {
         ctx: AgentCtx<'_>,
         cwd: &Path,
     ) -> Result<Vec<ExistingSession>, DriverError> {
-        self.record(ScriptCall::ListExisting {
+        let script = self.read(ScriptCall::ListExisting {
             cwd: cwd.to_path_buf(),
             dir: ctx.dir.map(Path::to_path_buf),
-        });
-        let script = self.read()?;
+        })?;
         if script.list_hang {
             return std::future::pending().await;
         }
@@ -445,12 +480,11 @@ impl SessionDriver for ScriptDriver {
         ctx: AgentCtx<'_>,
         spec: StartSpec,
     ) -> Result<Box<dyn LiveSession>, DriverError> {
-        self.record(ScriptCall::Start {
+        let mut script = self.read(ScriptCall::Start {
             cwd: spec.cwd.clone(),
             resume: spec.resume.clone(),
             dir: ctx.dir.map(Path::to_path_buf),
-        });
-        let mut script = self.read()?;
+        })?;
         let start = std::mem::take(&mut script.live.start);
         if let Some(error) = &start.error {
             return Err(error.to_driver_error());
@@ -491,6 +525,7 @@ impl SessionDriver for ScriptDriver {
         Ok(Box::new(ScriptLive::new(
             self.script.clone(),
             self.recorder.clone(),
+            script.log,
             agent_session_id,
             steps,
         )))

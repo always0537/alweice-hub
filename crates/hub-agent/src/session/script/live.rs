@@ -9,7 +9,8 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::{
-    LiveScript, Recorder, ReplyKind, ScriptCall, ScriptStep, SwitchScript, first_match, read_script,
+    LiveScript, Recorder, ReplyKind, ScriptCall, ScriptStep, SwitchScript, append_to_log,
+    first_match,
 };
 use crate::session::{
     Answer, DriverError, LiveSession, Reply, Request, RequestOutcome, SessionEvent, TurnEnd,
@@ -35,6 +36,8 @@ pub(super) enum Step {
 pub(super) struct ScriptLive {
     script: PathBuf,
     recorder: Recorder,
+    /// The `log` of the script as last read, for `kill`, which reads no script.
+    log: Option<PathBuf>,
     agent_session_id: String,
     steps: VecDeque<Step>,
     /// When the delay at the front of `steps` is over, once `next_event` has reached it.
@@ -53,12 +56,14 @@ impl ScriptLive {
     pub(super) fn new(
         script: PathBuf,
         recorder: Recorder,
+        log: Option<PathBuf>,
         agent_session_id: String,
         steps: VecDeque<Step>,
     ) -> ScriptLive {
         ScriptLive {
             script,
             recorder,
+            log,
             agent_session_id,
             steps,
             delay_until: None,
@@ -69,8 +74,11 @@ impl ScriptLive {
         }
     }
 
-    fn live_script(&self) -> Result<LiveScript, DriverError> {
-        Ok(read_script(&self.script)?.live)
+    /// Records `call`, reads the script again, and appends `call` to its log.
+    fn command(&mut self, call: ScriptCall) -> Result<LiveScript, DriverError> {
+        let script = self.recorder.read(&self.script, call)?;
+        self.log = script.log;
+        Ok(script.live)
     }
 
     fn id(&self) -> String {
@@ -134,8 +142,7 @@ impl ScriptLive {
         if self.ended {
             return Err(DriverError::Exited);
         }
-        self.recorder.record(call);
-        let script = pick(self.live_script()?);
+        let script = pick(self.command(call)?);
         let (sender, receiver) = oneshot::channel();
         self.queue_reply(
             script.reply,
@@ -250,11 +257,10 @@ impl LiveSession for ScriptLive {
         if self.ended {
             return Err(DriverError::Exited);
         }
-        self.recorder.record(ScriptCall::Prompt {
+        let script = self.command(ScriptCall::Prompt {
             agent_session_id: self.id(),
             text: text.to_string(),
-        });
-        let script = self.live_script()?;
+        })?;
         self.steps
             .push_back(Step::Event(SessionEvent::TurnStarted {}));
         match first_match(script.prompts, text) {
@@ -270,10 +276,11 @@ impl LiveSession for ScriptLive {
         if self.ended {
             return Err(DriverError::Exited);
         }
-        self.recorder.record(ScriptCall::Interrupt {
-            agent_session_id: self.id(),
-        });
-        let script = self.live_script()?.interrupt;
+        let script = self
+            .command(ScriptCall::Interrupt {
+                agent_session_id: self.id(),
+            })?
+            .interrupt;
         let (sender, receiver) = oneshot::channel();
         if script.reply == ReplyKind::Ok {
             // The steps not handed out yet are dropped; replies still due to other commands
@@ -304,12 +311,11 @@ impl LiveSession for ScriptLive {
         if self.ended {
             return Err(DriverError::Exited);
         }
-        self.recorder.record(ScriptCall::Answer {
+        let script = self.command(ScriptCall::Answer {
             agent_session_id: self.id(),
             request_id: request_id.to_string(),
             answer: answer.clone(),
-        });
-        let script = self.live_script()?;
+        })?;
         let Some(request) = self
             .open_requests
             .iter()
@@ -354,20 +360,23 @@ impl LiveSession for ScriptLive {
     }
 
     async fn close(&mut self) {
-        self.recorder.record(ScriptCall::Close {
-            agent_session_id: self.id(),
-        });
         // A script that cannot be read ends the session, as by default.
-        let exit = self.live_script().map_or(true, |script| script.close.exit);
+        let exit = self
+            .command(ScriptCall::Close {
+                agent_session_id: self.id(),
+            })
+            .map_or(true, |script| script.close.exit);
         if exit && !self.ended {
             self.end_with(None);
         }
     }
 
     fn kill(&mut self) {
-        self.recorder.record(ScriptCall::Kill {
+        let call = ScriptCall::Kill {
             agent_session_id: self.id(),
-        });
+        };
+        self.recorder.record(call.clone());
+        append_to_log(self.log.as_deref(), &call);
         if !self.ended {
             self.end_with(Some("terminated".to_string()));
         }

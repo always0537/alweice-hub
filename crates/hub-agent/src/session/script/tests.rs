@@ -1098,3 +1098,88 @@ async fn script_is_read_again_on_each_command() {
         3
     );
 }
+
+fn log_lines(path: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn script_appends_calls_to_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    let log = dir.path().join("calls.jsonl");
+    write(&path, &json!({"log": log}));
+    let driver = ScriptDriver::new(path.clone());
+    let env = env(dir.path());
+    let cwd = dir.path().join("work");
+    let mut live = start(&driver, &env, spec(&cwd, None)).await;
+    let id = live.agent_session_id().to_string();
+    live.prompt("hi").await.unwrap();
+    // kill reads no script: it logs to the path read before, even once the script is gone.
+    std::fs::remove_file(&path).unwrap();
+    live.kill();
+    assert_eq!(
+        log_lines(&log),
+        [
+            json!({"call": "start", "cwd": cwd, "resume": null, "dir": null}),
+            json!({"call": "prompt", "agentSessionId": id, "text": "hi"}),
+            json!({"call": "kill", "agentSessionId": id}),
+        ]
+    );
+
+    // Every call, with its fields in camelCase.
+    write(
+        &path,
+        &json!({"log": log, "live": {"prompts": [{"steps": [request_step(&permission("q1"))]}]}}),
+    );
+    std::fs::remove_file(&log).unwrap();
+    let mut live = ready(&driver, &env, dir.path()).await;
+    let id = live.agent_session_id().to_string();
+    live.prompt("ask").await.unwrap();
+    next(&mut live).await;
+    next(&mut live).await;
+    live.answer("q1", pick("allow")).await.unwrap();
+    drop(live.interrupt().await.unwrap());
+    drop(live.set_model("m2").await.unwrap());
+    drop(live.set_mode("plan").await.unwrap());
+    live.close().await;
+    let _ = driver.list_existing(ctx(&env), &cwd).await;
+    let _ = driver.history(ctx(&env), ID1, &cwd).await;
+    let lines = log_lines(&log);
+    assert_eq!(
+        lines[2..],
+        [
+            json!({"call": "answer", "agentSessionId": id, "requestId": "q1", "answer": {"optionId": "allow"}}),
+            json!({"call": "interrupt", "agentSessionId": id}),
+            json!({"call": "set_model", "agentSessionId": id, "model": "m2"}),
+            json!({"call": "set_mode", "agentSessionId": id, "mode": "plan"}),
+            json!({"call": "close", "agentSessionId": id}),
+            json!({"call": "list_existing", "cwd": cwd, "dir": null}),
+            json!({"call": "history", "agentSessionId": ID1, "cwd": cwd, "dir": null}),
+        ]
+    );
+
+    // No log: no file is written.
+    let quiet_dir = tempfile::tempdir().unwrap();
+    let quiet_script = quiet_dir.path().join("script.json");
+    write(&quiet_script, &json!({}));
+    let quiet_driver = ScriptDriver::new(quiet_script);
+    let mut live = start(&quiet_driver, &env, spec(&cwd, None)).await;
+    live.prompt("hi").await.unwrap();
+    live.kill();
+    let files: Vec<_> = std::fs::read_dir(quiet_dir.path()).unwrap().collect();
+    assert_eq!(files.len(), 1);
+
+    // A log that cannot be written changes nothing else.
+    write(&path, &json!({"log": dir.path()}));
+    let before = driver.calls().len();
+    let mut live = start(&driver, &env, spec(&cwd, None)).await;
+    live.prompt("hi").await.unwrap();
+    live.kill();
+    assert!(matches!(next(&mut live).await, SessionEvent::Exited { .. }));
+    assert_eq!(driver.calls().len(), before + 3);
+}
