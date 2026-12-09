@@ -32,7 +32,8 @@ export const iconPaths = {
   arrowUp: '<path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/>',
   info: '<circle cx="8" cy="8" r="6"/><path d="M8 7.5v3.5M8 5.2h.01"/>',
   settings: '<path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6"/><circle cx="10" cy="4.5" r="1.5"/><circle cx="6" cy="11.5" r="1.5"/>',
-  brand: '<rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2.8"/><path d="M5.2 6l2 2-2 2M8.8 10h2"/>',
+  signOut: '<path d="M6.5 2.5H4A1.5 1.5 0 0 0 2.5 4v8A1.5 1.5 0 0 0 4 13.5h2.5"/><path d="M10.5 5l3 3-3 3M13.5 8H6.5"/>',
+  brand:'<rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2.8"/><path d="M5.2 6l2 2-2 2M8.8 10h2"/>',
 } as const
 
 export type IconName = keyof typeof iconPaths
