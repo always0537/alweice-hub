@@ -1558,3 +1558,68 @@ async fn live_agent_mode_changes() {
         ]
     );
 }
+
+/// Asserts no event comes within a second (the title read after a turn has had its time).
+async fn no_event(live: &mut Box<dyn LiveSession>) {
+    let got = tokio::time::timeout(Duration::from_secs(1), live.next_event()).await;
+    assert!(got.is_err(), "{got:?}");
+}
+
+/// One prompt and its turn: `TurnStarted`, then `TurnEnded(Done)`.
+async fn one_turn(live: &mut Box<dyn LiveSession>) {
+    live.prompt("go.").await.unwrap();
+    assert_eq!(
+        turn(live).await,
+        [
+            SessionEvent::TurnStarted {},
+            SessionEvent::TurnEnded(TurnEnd::Done)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_title_after_each_turn() {
+    let result = json!({"type": "result", "subtype": "success", "is_error": false});
+    let fake = Fake::new();
+    claude_on(&fake, vec![("go.".to_string(), vec![result.to_string()])]);
+    let mut live = started(&fake).await;
+    let id = live.agent_session_id().to_string();
+    let row = |value: Value| super::super::tests::line(value);
+    let user = row(json!({"type": "user", "sessionId": id, "cwd": fake.work,
+                          "message": {"role": "user", "content": "First prompt"}}));
+
+    // No file yet: no title, no error.
+    one_turn(&mut live).await;
+    no_event(&mut live).await;
+
+    // Only the first prompt: not a title of the agent's.
+    let path = session_file(&fake.account(), &fake.work, &id, &user);
+    one_turn(&mut live).await;
+    no_event(&mut live).await;
+
+    // Claude's own title.
+    let ai = row(json!({"type": "ai-title", "aiTitle": "A", "sessionId": id}));
+    std::fs::write(&path, format!("{user}{ai}")).unwrap();
+    one_turn(&mut live).await;
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Title {
+            title: "A".to_string()
+        })
+    );
+
+    // The same title again: nothing.
+    one_turn(&mut live).await;
+    no_event(&mut live).await;
+
+    // The user's `/rename` comes first.
+    let custom = row(json!({"type": "custom-title", "customTitle": "C", "sessionId": id}));
+    std::fs::write(&path, format!("{user}{ai}{custom}")).unwrap();
+    one_turn(&mut live).await;
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Title {
+            title: "C".to_string()
+        })
+    );
+}

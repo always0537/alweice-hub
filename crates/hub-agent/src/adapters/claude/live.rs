@@ -8,13 +8,16 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use tokio::process::Command;
+use tokio::task::JoinHandle;
 
 use super::Claude;
+use super::paths::read_session_file;
 use super::sessions::{account_dir, read_history};
+use super::title::{agent_title_of, head_and_tail};
 use crate::AgentKind;
 use crate::session::{
     AgentCtx, Answer, Choice, DriverError, LineOrExit, LiveSession, Reply, RequestOutcome,
@@ -158,6 +161,14 @@ struct Model {
 pub(super) struct ClaudeLive {
     process: StdioProcess,
     session_id: String,
+    /// The account's folder and the working folder: where the session's file is.
+    account: PathBuf,
+    cwd: PathBuf,
+    /// The title read after the last turn, while it is being read. Kept here so a cancelled
+    /// `next_event` goes on waiting for it (K44).
+    title_task: Option<JoinHandle<Option<String>>>,
+    /// The last title handed out.
+    title: Option<String>,
     /// Events read but not handed out yet.
     queue: VecDeque<SessionEvent>,
     /// Lines to write on stdin before reading on (answers to the CLI's control requests).
@@ -189,10 +200,19 @@ pub(super) struct ClaudeLive {
 }
 
 impl ClaudeLive {
-    fn new(process: StdioProcess, session_id: String) -> ClaudeLive {
+    fn new(
+        process: StdioProcess,
+        session_id: String,
+        account: PathBuf,
+        cwd: PathBuf,
+    ) -> ClaudeLive {
         ClaudeLive {
             process,
             session_id,
+            account,
+            cwd,
+            title_task: None,
+            title: None,
             queue: VecDeque::new(),
             outbox: VecDeque::new(),
             requests: HashMap::new(),
@@ -319,6 +339,32 @@ impl ClaudeLive {
                 }
             }
         }
+    }
+
+    /// Starts reading the session's title from its file, as it is after a turn (K109).
+    fn read_title(&mut self) {
+        let (account, cwd, id) = (
+            self.account.clone(),
+            self.cwd.clone(),
+            self.session_id.clone(),
+        );
+        self.title_task = Some(tokio::task::spawn_blocking(move || {
+            let file = read_session_file(&account, &cwd, &id)?;
+            let (head, tail) = head_and_tail(file.content.as_bytes());
+            agent_title_of(&head, &tail)
+        }));
+    }
+
+    /// The title read after the last turn, when there is one and it is not the last one
+    /// handed out. Only the user's or Claude's own title: the first prompt, which the caller
+    /// already shows, is not a title here.
+    async fn new_title(&mut self) -> Option<String> {
+        let task = self.title_task.as_mut()?;
+        let title = task.await.ok().flatten();
+        self.title_task = None;
+        let title = title.filter(|t| self.title.as_ref() != Some(t))?;
+        self.title = Some(title.clone());
+        Some(title)
     }
 
     /// Sends a control request whose answer comes back through `next_event`; returns its
@@ -456,7 +502,7 @@ pub(super) async fn start(
         cmd.env(key, value);
     }
     let process = StdioProcess::spawn(cmd).map_err(|e| DriverError::Spawn(e.to_string()))?;
-    let mut live = ClaudeLive::new(process, session_id.clone());
+    let mut live = ClaudeLive::new(process, session_id.clone(), account, spec.cwd.clone());
     let mode = live.initialize().await?;
     let ready = SessionEvent::Ready {
         agent_session_id: session_id,
@@ -495,7 +541,13 @@ impl LiveSession for ClaudeLive {
     async fn next_event(&mut self) -> Option<SessionEvent> {
         loop {
             self.flush().await;
+            if let Some(title) = self.new_title().await {
+                return Some(SessionEvent::Title { title });
+            }
             if let Some(event) = self.queue.pop_front() {
+                if matches!(event, SessionEvent::TurnEnded(_)) {
+                    self.read_title();
+                }
                 return Some(event);
             }
             if self.exited {
