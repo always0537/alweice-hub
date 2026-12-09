@@ -18,6 +18,9 @@ fn hooks() -> TestHooks {
     TestHooks {
         hang: std::env::var_os("HUB_TEST_HANG").is_some_and(|v| !v.is_empty()),
         version: crate::version::reported(),
+        session_script: std::env::var_os("HUB_TEST_SESSION_SCRIPT")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
     }
 }
 

@@ -6,9 +6,10 @@ license.workspace = true
 publish = false
 
 [features]
-# HUB_TEST_HANG through ServerConfig::hooks, and store::bump_version_for_test for hub-cli's
+# HUB_TEST_HANG and HUB_TEST_SESSION_SCRIPT (the script session driver of hub-agent's fake
+# feature) through ServerConfig::hooks, and store::bump_version_for_test for hub-cli's
 # <executable>.test-bump-db (hub-cli's test-hooks turns this on); never enabled in release builds.
-test-hooks = []
+test-hooks = ["hub-agent/fake"]
 
 [dependencies]
 argon2 = "0.6.0"
