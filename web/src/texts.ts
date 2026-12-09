@@ -50,6 +50,7 @@ export const texts = {
     `Remove "${name}"? This only removes it from Alweice Hub; files in ${folder} are not touched.`,
   removeAgentSessions: (count: number) =>
     `Its ${count} session(s) will also be removed from the list.`,
+  removeAgentRunning: (count: number) => `${count} of them are running and will be ended.`,
 
   // Sessions: the sidebar, the tabs and a conversation.
   sessions: 'Sessions',
@@ -79,9 +80,16 @@ export const texts = {
   modelLabel: 'Model',
   modeLabel: 'Mode',
   couldntSwitch: (why: string) => `Couldn't switch: ${why}`,
+  end: 'End',
+  resume: 'Resume',
+  resuming: 'Resuming…',
+  couldntResume: (why: string) => `Couldn't resume: ${why}`,
+  exited: (agentName: string, why: string) => `${agentName} exited: ${why}`,
   // Entries in the conversation when a turn ends early.
   interrupted: 'Interrupted',
   turnError: (message: string) => `Error: ${message}`,
+  removeLiveSessionConfirm: (title: string, agentName: string) =>
+    `End and remove "${title}" from Alweice Hub? The agent will be stopped. The conversation stays in ${agentName}'s own history; you can add it back later.`,
   removeSessionConfirm: (title: string, agentName: string) =>
     `Remove "${title}" from Alweice Hub? The conversation stays in ${agentName}'s own history; you can add it back later.`,
 

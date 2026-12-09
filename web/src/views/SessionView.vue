@@ -1,17 +1,21 @@
 <script setup lang="ts">
-// One session: what it is, a way to copy its id for the agent's own CLI, Remove, and its
-// conversation. A running session's conversation is the core's snapshot with the session's
-// events applied on top (events that arrive before the snapshot wait, and only those after it
-// count); below it are the model and mode menus, the field to write in, and Stop while the agent
-// answers. Requests the agent waits on are shown as cards. Everything from the agent is shown as
-// text, never as HTML.
+// One session: what it is, a way to copy its id for the agent's own CLI, End (while it runs),
+// Remove, and its conversation. A running session's conversation is the core's snapshot with the
+// session's events applied on top (events that arrive before the snapshot wait, and only those
+// after it count); below it are the model and mode menus, the field to write in, and Stop while
+// the agent answers. Requests the agent waits on are shown as cards. Below a session that does
+// not run there is only Resume (with why the agent exited, or why it cannot be resumed). Whether
+// it runs and can be resumed is read from the list, which the events keep current. Everything
+// from the agent is shown as text, never as HTML.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   ApiError,
   deleteSession,
+  endSession,
   getItems,
   interruptSession,
+  resumeSession,
   sendPrompt,
   setMode,
   setModel,
@@ -23,7 +27,13 @@ import { onResync, onSessionEvent, type SessionEvent } from '../events'
 import ModalDialog from '../components/ModalDialog.vue'
 import RequestCard from '../components/RequestCard.vue'
 import SelectMenu from '../components/SelectMenu.vue'
-import { registerTabSeq, removeSessions, replaceSessionFrom, sessionsState } from '../sessions'
+import {
+  registerTabSeq,
+  removeSessions,
+  replaceSession,
+  replaceSessionFrom,
+  sessionsState,
+} from '../sessions'
 import { texts } from '../texts'
 
 const route = useRoute()
@@ -88,6 +98,8 @@ function resetPage() {
   sendError.value = ''
   modelError.value = ''
   modeError.value = ''
+  endError.value = ''
+  resumeError.value = ''
   stopDone()
 }
 
@@ -186,6 +198,63 @@ async function pickMode(mode: string) {
   }
 }
 
+// Ending: answered at once; the session shows as ended once the core says so (an event).
+const ending = ref(false)
+const endError = ref('')
+
+async function end() {
+  const sessionId = id.value
+  ending.value = true
+  endError.value = ''
+  try {
+    await endSession(sessionId)
+  } catch (e) {
+    if (!(e instanceof ApiError) || sessionId !== id.value) return
+    if (e.status === 404) removeSessions([sessionId])
+    else endError.value = e.message
+  } finally {
+    ending.value = false
+  }
+}
+
+// Resuming.
+const resuming = ref(false)
+const resumeError = ref('')
+const resumable = computed(
+  () =>
+    current.value !== null &&
+    current.value.resumable.ok &&
+    view.value !== null &&
+    !view.value.unavailable,
+)
+/** Why Resume cannot be pressed: the agent's status and what to do, or the core's reason. */
+const notResumable = computed(() => {
+  const s = current.value
+  if (!s || s.resumable.ok) return null
+  if (s.agentStatus !== 'ok') {
+    return [texts.status[s.agentStatus], s.agentHint].filter((t) => t).join('. ')
+  }
+  return s.resumable.reason
+})
+
+async function resume() {
+  if (resuming.value || !resumable.value) return
+  const sessionId = id.value
+  resuming.value = true
+  resumeError.value = ''
+  try {
+    const resumed = await resumeSession(sessionId)
+    replaceSession(resumed)
+    if (sessionId === id.value) read(sessionId)
+  } catch (e) {
+    if (!(e instanceof ApiError) || sessionId !== id.value) return
+    if (e.status === 404) removeSessions([sessionId])
+    else resumeError.value = texts.couldntResume(e.message)
+  } finally {
+    resuming.value = false
+  }
+}
+
 // Copying the id.
 const copyLabel = ref<string>(texts.copy)
 let copyTimer: ReturnType<typeof setTimeout> | undefined
@@ -264,11 +333,24 @@ const mark = 'text-xs text-slate-500'
           {{ current.title || texts.untitled }}
         </h1>
         <div class="flex shrink-0 gap-2">
+          <button
+            v-if="live"
+            type="button"
+            :class="button"
+            :disabled="ending"
+            data-test="end-session"
+            @click="end"
+          >
+            {{ texts.end }}
+          </button>
           <button type="button" :class="button" data-test="remove-session" @click="askRemove">
             {{ texts.remove }}
           </button>
         </div>
       </div>
+      <p v-if="endError" class="text-red-700" role="alert" data-test="end-error">
+        {{ endError }}
+      </p>
       <p class="flex flex-wrap gap-x-4 text-sm text-slate-600">
         <span data-test="session-agent">{{ current.agentName }}</span>
         <span class="break-all" data-test="session-cwd">{{ current.cwd }}</span>
@@ -430,9 +512,44 @@ const mark = 'text-xs text-slate-500'
       </div>
     </template>
 
+    <div
+      v-if="view !== null && !live"
+      class="flex flex-col items-start gap-2 border-t border-slate-200 pt-4"
+      data-test="ended"
+    >
+      <p v-if="current.exitReason !== null" class="break-words" data-test="exited">
+        {{ texts.exited(current.agentName, current.exitReason) }}
+      </p>
+      <div class="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          :class="primary"
+          :disabled="resuming || !resumable"
+          data-test="resume"
+          @click="resume"
+        >
+          {{ resuming ? texts.resuming : texts.resume }}
+        </button>
+        <span v-if="notResumable" class="text-sm text-slate-600" data-test="not-resumable">
+          {{ notResumable }}
+        </span>
+      </div>
+      <p v-if="resumeError" class="flex flex-wrap items-center gap-3" data-test="resume-error">
+        <span class="text-red-700" role="alert">{{ resumeError }}</span>
+        <button type="button" :class="smallButton" data-test="resume-retry" @click="resume">
+          {{ texts.retry }}
+        </button>
+      </p>
+    </div>
+
     <ModalDialog v-if="removing" labelledby="remove-session-text" @close="removing = false">
       <p id="remove-session-text" data-test="remove-session-text">
-        {{ texts.removeSessionConfirm(current.title || texts.untitled, current.agentName) }}
+        {{
+          (live ? texts.removeLiveSessionConfirm : texts.removeSessionConfirm)(
+            current.title || texts.untitled,
+            current.agentName,
+          )
+        }}
       </p>
       <p v-if="removeError" class="mt-2 text-red-700" role="alert">{{ removeError }}</p>
       <div class="mt-4 flex justify-end gap-2">

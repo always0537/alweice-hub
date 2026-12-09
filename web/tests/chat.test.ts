@@ -664,3 +664,219 @@ describe('a live session', () => {
     expect(wrapper.find('[data-test=mode-menu]').exists()).toBe(false)
   })
 })
+
+describe('ending and resuming', () => {
+  const ended = (over: Partial<Session> = {}) => sessionOf('S1', { state: 'ended', ...over })
+
+  it('end, resume and ended notice', async () => {
+    answer('POST /api/sessions/S1/end', { status: 202, body: {} })
+    await openLive(
+      liveView({
+        turnRunning: true,
+        models: [{ id: 'm1', name: 'Small' }],
+        model: 'm1',
+      }),
+    )
+    const end = () => wrapper.find('[data-test=end-session]')
+    const resume = () => wrapper.find('[data-test=resume]')
+    expect(end().text()).toBe('End')
+    expect(resume().exists()).toBe(false)
+    await end().trigger('click')
+    await settle()
+    const posted = calls.filter((c) => c.path === '/api/sessions/S1/end')
+    expect(posted).toHaveLength(1)
+    expect(posted[0]!.method).toBe('POST')
+    expect(JSON.parse(posted[0]!.body!)).toEqual({})
+
+    // Ended: no field, Stop, menus or End; below the conversation only Resume.
+    await send(ev(6, 'updated', ended()))
+    for (const gone of ['chat-input', 'send', 'stop', 'model-menu', 'end-session', 'exited']) {
+      expect(wrapper.find(`[data-test=${gone}]`).exists()).toBe(false)
+    }
+    expect(resume().text()).toBe('Resume')
+    expect(resume().attributes('disabled')).toBeUndefined()
+    expect(wrapper.text()).not.toContain('Session ended.')
+
+    // Ended by itself: why, above Resume.
+    await send(ev(7, 'updated', ended({ exitReason: 'exit code 1: boom' })))
+    expect(wrapper.find('[data-test=exited]').text()).toBe('work exited: exit code 1: boom')
+
+    // Resuming, then running again: its content is read again.
+    const resumed = later()
+    answer(
+      'POST /api/sessions/S1/resume',
+      resumed.reply,
+      error(409, 'CWD_NOT_FOUND', "/w doesn't exist or isn't a folder."),
+      { status: 200, body: sessionOf('S1', { state: 'running' }) },
+    )
+    answer('GET /api/sessions/S1/items', {
+      status: 200,
+      body: liveView({ items: [{ type: 'user', text: 'before' }], seq: 20 }),
+    })
+    const reads = () => calls.filter((c) => c.path === '/api/sessions/S1/items').length
+    const readsBefore = reads()
+    await resume().trigger('click')
+    await settle()
+    expect(resume().text()).toBe('Resuming…')
+    expect(resume().attributes('disabled')).toBeDefined()
+    const posts = () => calls.filter((c) => c.path === '/api/sessions/S1/resume')
+    expect(posts()[0]!.method).toBe('POST')
+    expect(JSON.parse(posts()[0]!.body!)).toEqual({})
+    resumed.give({ status: 200, body: sessionOf('S1', { state: 'running' }) })
+    await settle()
+    expect(reads()).toBe(readsBefore + 1)
+    expect(wrapper.find('[data-test=chat-input]').exists()).toBe(true)
+    expect(wrapper.find('[data-test=end-session]').exists()).toBe(true)
+    expect(shown()).toEqual(['user:before'])
+
+    // Refused: why, and Retry asks again.
+    await send(ev(21, 'updated', ended()))
+    await resume().trigger('click')
+    await settle()
+    expect(wrapper.find('[data-test=resume-error]').text()).toContain(
+      "Couldn't resume: /w doesn't exist or isn't a folder.",
+    )
+    await wrapper.find('[data-test=resume-retry]').trigger('click')
+    await settle()
+    expect(posts()).toHaveLength(3)
+    expect(wrapper.find('[data-test=chat-input]').exists()).toBe(true)
+  })
+
+  it('resume cannot be pressed when it would not work', async () => {
+    // The agent is not signed in: its status and what to do.
+    const off = ended({
+      resumable: { ok: false, reason: 'Not signed in' },
+      agentStatus: 'not_signed_in',
+      agentHint: 'Sign in with the CLI',
+    })
+    signedInWith(off)
+    answer('GET /api/sessions/S1/items', {
+      status: 200,
+      body: { ...liveView({ models: null, modes: null }), session: off },
+    })
+    await open('/sessions/S1')
+    const resume = () => wrapper.find('[data-test=resume]')
+    expect(resume().attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-test=not-resumable]').text()).toBe(
+      'Not signed in. Sign in with the CLI',
+    )
+    reload()
+
+    // The folder is gone: the core's reason.
+    const why = "/w doesn't exist or isn't a folder."
+    const moved = ended({ resumable: { ok: false, reason: why } })
+    signedInWith(moved)
+    answer('GET /api/sessions/S1/items', {
+      status: 200,
+      body: { ...liveView({ models: null, modes: null }), session: moved },
+    })
+    await open('/sessions/S1')
+    expect(resume().attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-test=not-resumable]').text()).toBe(why)
+    reload()
+
+    // The history cannot be read.
+    signedInWith(ended())
+    answer('GET /api/sessions/S1/items', {
+      status: 200,
+      body: { ...liveView({ unavailable: true, models: null, modes: null }), session: ended() },
+    })
+    await open('/sessions/S1')
+    expect(wrapper.find('[data-test=items-unavailable]').text()).toBe(
+      "This session's history is no longer available.",
+    )
+    expect(resume().attributes('disabled')).toBeDefined()
+    await resume().trigger('click')
+    await settle()
+    expect(calls.some((c) => c.path === '/api/sessions/S1/resume')).toBe(false)
+  })
+
+  it('marks stay when the session ends', async () => {
+    await openLive(
+      liveView({
+        turnRunning: true,
+        items: [{ type: 'user', text: 'first' }],
+        queued: [{ queueId: 'p2', text: 'later' }],
+        pending: [
+          {
+            requestId: 'g1-r1',
+            kind: 'permission',
+            title: 'Edit a.txt',
+            body: null,
+            options: [{ id: 'ok', label: 'Allow' }],
+          },
+        ],
+      }),
+    )
+    const reads = calls.filter((c) => c.path === '/api/sessions/S1/items').length
+    expect(shown()).toEqual(['user:first', 'queued:later:Queued'])
+    await send(
+      ev(6, 'prompt_dropped', { queueId: 'p2' }),
+      ev(7, 'request_closed', { requestId: 'g1-r1', outcome: 'cancelled', label: null }),
+      ev(8, 'turn_ended', { reason: 'interrupted' }),
+      ev(9, 'updated', ended({ exitReason: 'exit code 1: boom' })),
+    )
+    expect(shown()).toEqual([
+      'user:first',
+      'user:later:Not sent',
+      'request:Edit a.txt:Cancelled',
+      'notice:Interrupted',
+    ])
+    expect(wrapper.find('[data-test=request]').exists()).toBe(false)
+    expect(wrapper.find('[data-test=exited]').text()).toBe('work exited: exit code 1: boom')
+    expect(calls.filter((c) => c.path === '/api/sessions/S1/items')).toHaveLength(reads)
+  })
+
+  it('remove confirmation for live sessions', async () => {
+    await openLive()
+    await wrapper.find('[data-test=remove-session]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-test=remove-session-text]').text()).toBe(
+      'End and remove "Title S1" from Alweice Hub? The agent will be stopped. The conversation stays in work\'s own history; you can add it back later.',
+    )
+    await button('Cancel').trigger('click')
+    await settle()
+
+    // Once ended, PRD-04's question.
+    await send(ev(6, 'updated', ended()))
+    await wrapper.find('[data-test=remove-session]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-test=remove-session-text]').text()).toBe(
+      'Remove "Title S1" from Alweice Hub? The conversation stays in work\'s own history; you can add it back later.',
+    )
+  })
+
+  it('agent removal counts running sessions', async () => {
+    signedInWith(
+      sessionOf('S1', { state: 'running' }),
+      sessionOf('S2', { state: 'waiting' }),
+      sessionOf('S3'),
+      sessionOf('S4', { agentId: 'A2', state: 'running' }),
+    )
+    answer('GET /api/agents', {
+      status: 200,
+      body: { agents: [agentOf('A1'), agentOf('A2', { name: 'job', dirPath: '/h/.job' })] },
+    })
+    await open('/agents')
+    const removeOf = async (row: number) => {
+      await wrapper
+        .findAll('[data-test=agent]')
+        [row]!.findAll('button')
+        .find((b) => b.text() === 'Remove')!
+        .trigger('click')
+      await settle()
+      return wrapper.find('[data-test=remove-text]').text()
+    }
+    expect(await removeOf(0)).toBe(
+      'Remove "work"? This only removes it from Alweice Hub; files in /h/.claude are not touched. Its 3 session(s) will also be removed from the list. 2 of them are running and will be ended.',
+    )
+    await button('Cancel').trigger('click')
+    await settle()
+    // None running: no such sentence.
+    lastSocket().serverOpen()
+    await send(ev(1, 'updated', sessionOf('S4', { agentId: 'A2' }), 'S4'))
+    expect(await removeOf(1)).toBe(
+      'Remove "job"? This only removes it from Alweice Hub; files in /h/.job are not touched. Its 1 session(s) will also be removed from the list.',
+    )
+  })
+})

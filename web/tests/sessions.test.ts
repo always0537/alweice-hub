@@ -324,10 +324,11 @@ describe('a session', () => {
     expect(shown.find('[data-test=items-unavailable]').text()).toBe(
       "This session's history is no longer available.",
     )
-    // Nothing below the conversation: no field, and the only buttons are Copy and Remove up top.
+    // Not running: no field; below the conversation only Resume, which cannot be pressed.
     expect(shown.find('input').exists()).toBe(false)
     expect(shown.find('textarea').exists()).toBe(false)
-    expect(shown.findAll('button').map((b) => b.text())).toEqual(['Remove', 'Copy'])
+    expect(shown.findAll('button').map((b) => b.text())).toEqual(['Remove', 'Copy', 'Resume'])
+    expect(shown.find('[data-test=resume]').attributes('disabled')).toBeDefined()
   })
 
   it('opening a session refreshes its title and place', async () => {
