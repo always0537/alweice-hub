@@ -83,6 +83,10 @@ pub fn check_request(
         if !is_json_content_type(header_str(headers, header::CONTENT_TYPE)) {
             return Err(ApiError::unsupported_media_type());
         }
+    } else if is_api_path(path) && headers.contains_key(header::UPGRADE) {
+        // A WebSocket upgrade is a GET, but a page on another site may open one and read what
+        // it sends: browsers always send `Origin` with it.
+        check_origin(headers, port)?;
     }
     Ok(())
 }
@@ -250,6 +254,45 @@ mod tests {
             code(check_request(&Method::POST, "/agents", &h, PORT)),
             None
         );
+    }
+
+    #[test]
+    fn upgrades_check_origin() {
+        let h = headers(&[
+            ("host", "127.0.0.1:7801"),
+            ("upgrade", "websocket"),
+            ("origin", "http://evil.example"),
+        ]);
+        assert_eq!(
+            code(check_request(&Method::GET, "/api/events", &h, PORT)),
+            Some("CROSS_SITE")
+        );
+        let h = headers(&[
+            ("host", "127.0.0.1:7801"),
+            ("upgrade", "websocket"),
+            ("origin", "http://127.0.0.1:7801"),
+        ]);
+        assert_eq!(
+            code(check_request(&Method::GET, "/api/events", &h, PORT)),
+            None
+        );
+        // Without `Upgrade`, a cross-site GET passes here (`SameSite=Strict` keeps the cookie
+        // off it).
+        let h = headers(&[
+            ("host", "127.0.0.1:7801"),
+            ("origin", "http://evil.example"),
+        ]);
+        assert_eq!(
+            code(check_request(&Method::GET, "/api/events", &h, PORT)),
+            None
+        );
+        // Not the API: the web files are not upgraded.
+        let h = headers(&[
+            ("host", "127.0.0.1:7801"),
+            ("upgrade", "websocket"),
+            ("origin", "http://evil.example"),
+        ]);
+        assert_eq!(code(check_request(&Method::GET, "/agents", &h, PORT)), None);
     }
 
     #[test]

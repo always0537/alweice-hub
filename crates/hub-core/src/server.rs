@@ -30,6 +30,7 @@ use crate::agents;
 use crate::auth::{self, LoginLimiter};
 use crate::clock::Clock;
 use crate::error::ApiError;
+use crate::events;
 use crate::guard;
 use crate::hub;
 use crate::log::Log;
@@ -93,6 +94,14 @@ pub struct TestHooks {
     /// driver call.
     #[cfg(feature = "test-hooks")]
     pub session_script: Option<PathBuf>,
+    /// How far an event socket may fall behind before it is closed; `None` is the default of
+    /// `Sessions` (DESIGN-05 K127). Only for tests that run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub events_capacity: Option<usize>,
+    /// `HUB_TEST_EVENTS_PING_MS`: how often an event socket is pinged and its sign-in checked
+    /// again; `None` is every 20 seconds.
+    #[cfg(feature = "test-hooks")]
+    pub events_ping: Option<Duration>,
 }
 
 impl TestHooks {
@@ -110,6 +119,23 @@ impl TestHooks {
             return Some(Arc::new(ScriptDriver::new(script.clone())));
         }
         None
+    }
+
+    /// The broadcast capacity of the event bus, when a test set one.
+    fn events_capacity(&self) -> Option<usize> {
+        #[cfg(feature = "test-hooks")]
+        return self.events_capacity;
+        #[cfg(not(feature = "test-hooks"))]
+        None
+    }
+
+    /// How often an event socket is pinged and its sign-in checked again.
+    pub(crate) fn events_ping(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(every) = self.events_ping {
+            return every;
+        }
+        crate::events::PING_EVERY
     }
 
     /// The version this core reports.
@@ -157,6 +183,11 @@ pub struct AppState {
     pub(crate) stop_requested: watch::Sender<bool>,
     /// The session list.
     pub(crate) sessions: Arc<Sessions>,
+    /// Turns true when the server stops; the event sockets then close (they outlive the HTTP
+    /// connection they came from, so the graceful shutdown does not end them).
+    pub(crate) closing: watch::Receiver<bool>,
+    /// How many event sockets are open (or being opened); `stop` waits for none.
+    pub(crate) sockets: watch::Sender<usize>,
 }
 
 impl AppState {
@@ -214,6 +245,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .route(hub::STOP_PATH, post(hub::stop))
         .merge(agents::routes())
         .merge(sessions_api::routes())
+        .merge(events::routes())
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(from_fn_with_state(state.clone(), auth::gate))
@@ -233,6 +265,11 @@ pub struct RunningServer {
     web_found: bool,
     stop: Option<oneshot::Sender<()>>,
     stop_requested: watch::Receiver<bool>,
+    /// Set by `stop`: closes the event sockets.
+    closing: watch::Sender<bool>,
+    /// How many event sockets are open.
+    sockets: watch::Receiver<usize>,
+    sessions: Arc<Sessions>,
     task: JoinHandle<io::Result<()>>,
 }
 
@@ -255,12 +292,31 @@ impl RunningServer {
         }
     }
 
-    /// Stops accepting, lets open requests finish (up to a few seconds) and returns.
+    /// The sessions the routes use, so they can be ended together with the server (K24).
+    pub fn sessions(&self) -> Arc<Sessions> {
+        self.sessions.clone()
+    }
+
+    /// Stops accepting, closes the event sockets, lets open requests finish and the sockets
+    /// close (up to a few seconds) and returns. The live sessions are not ended here: see
+    /// [`Sessions::shutdown`].
     pub async fn stop(mut self) -> io::Result<()> {
+        self.closing.send_replace(true);
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
-        match tokio::time::timeout(STOP_GRACE, &mut self.task).await {
+        // The caller may drop the runtime next, which would cut a socket off before its close
+        // frame went out.
+        let mut sockets = self.sockets.clone();
+        let sockets_closed = tokio::time::timeout(STOP_GRACE, async move {
+            // Err: every socket and the server are gone already.
+            let _ = sockets.wait_for(|open| *open == 0).await;
+        });
+        let (served, _) = tokio::join!(
+            tokio::time::timeout(STOP_GRACE, &mut self.task),
+            sockets_closed
+        );
+        match served {
             Ok(Ok(result)) => result,
             Ok(Err(e)) => Err(io::Error::other(e)),
             Err(_) => {
@@ -283,22 +339,30 @@ pub async fn serve(
     let (stop_tx, stop_requested) = watch::channel(false);
     let log = Log::new(&config.data_dir);
     let db = Db::new(conn);
-    let sessions = Arc::new(Sessions::new(
+    let mut sessions = Sessions::new(
         db.clone(),
         log.clone(),
         config.clock.clone(),
         config.agent_env(),
         config.hooks.session_driver(),
-    ));
+    );
+    if let Some(capacity) = config.hooks.events_capacity() {
+        sessions = sessions.with_bus_capacity(capacity);
+    }
+    let sessions = Arc::new(sessions);
+    let (closing, closing_rx) = watch::channel(false);
+    let (sockets_tx, sockets) = watch::channel(0);
     let state = Arc::new(AppState {
         port: addr.port(),
         log,
         db,
-        sessions,
+        sessions: sessions.clone(),
         web,
         config,
         login_limiter: tokio::sync::Mutex::default(),
         stop_requested: stop_tx,
+        closing: closing_rx,
+        sockets: sockets_tx,
     });
     let app = router(state);
     let (stop, stopped) = oneshot::channel::<()>();
@@ -314,6 +378,9 @@ pub async fn serve(
         web_found,
         stop: Some(stop),
         stop_requested,
+        closing,
+        sockets,
+        sessions,
         task,
     })
 }

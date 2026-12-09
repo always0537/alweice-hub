@@ -253,3 +253,150 @@ async fn newer_database_stops_the_start() {
     assert_eq!(err.exit_code(), 3);
     assert!(!data.join(TOKEN_FILE).exists());
 }
+
+/// Opens `/api/events` with the token on another thread, reads until the server closes and
+/// answers the close code (0 for a close without a code). The returned receiver says when
+/// `hello` has come.
+#[cfg(feature = "test-hooks")]
+fn watch_events(
+    port: u16,
+    token: String,
+) -> (std::sync::mpsc::Receiver<()>, std::thread::JoinHandle<u16>) {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::HeaderValue;
+    use tokio_tungstenite::tungstenite::{self, Message};
+
+    let (hello, got_hello) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut request = format!("ws://127.0.0.1:{port}/api/events?since=0")
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+        );
+        let stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(20)))
+            .unwrap();
+        let (mut socket, _) = tungstenite::client::client(request, stream).unwrap();
+        loop {
+            match socket.read().unwrap() {
+                Message::Text(text) if text.contains("\"hello\"") => hello.send(()).unwrap(),
+                Message::Close(frame) => return frame.map_or(0, |f| f.code.into()),
+                _ => {}
+            }
+        }
+    });
+    (got_hello, reader)
+}
+
+#[cfg(feature = "test-hooks")]
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_ends_live_sessions_within_four_seconds() {
+    use hub_agent::AgentEnv;
+    use hub_agent::registry::{self, NewAgent};
+    use hub_platform::testing::write_fake_cli;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (data, home, bin, work) = (
+        dir.path().join("data"),
+        dir.path().join("home"),
+        dir.path().join("bin"),
+        dir.path().join("work"),
+    );
+    for d in [&data, &home, &bin, &work] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::write(home.join(".claude").join(".credentials.json"), "").unwrap();
+    write_fake_cli(&bin, "claude", "1.0 (Claude Code)").unwrap();
+    let env = AgentEnv {
+        home: home.clone(),
+        search_path: Some(bin.clone().into_os_string()),
+    };
+    let agent = {
+        let mut conn = store::open(&data).unwrap();
+        let new = NewAgent {
+            kind: "claude",
+            dir: None,
+            name: "work",
+        };
+        let prepared = registry::prepare(&env, new).unwrap();
+        registry::insert(&mut conn, &prepared).unwrap()
+    };
+    // A CLI that does not end when asked: it is killed after 3 seconds.
+    let script = dir.path().join("script.json");
+    let log = dir.path().join("script.log");
+    fs::write(
+        &script,
+        serde_json::json!({"live": {"close": {"exit": false}}, "log": log}).to_string(),
+    )
+    .unwrap();
+
+    let mut options = opts(dir.path());
+    options.home = Some(home);
+    options.search_path = Some(bin.into_os_string());
+    options.hooks.session_script = Some(script);
+    let platform = FakePlatform::new(dir.path());
+    let running = start(options, &platform, Arc::new(SystemClock))
+        .await
+        .unwrap();
+    let session = running
+        .server
+        .sessions()
+        .create(&agent.id, &work.to_string_lossy(), "hi")
+        .await
+        .unwrap();
+    let token = fs::read_to_string(data.join(TOKEN_FILE)).unwrap();
+    let (got_hello, reader) = watch_events(running.port(), token);
+    tokio::task::spawn_blocking(move || got_hello.recv().unwrap())
+        .await
+        .unwrap();
+
+    let began = std::time::Instant::now();
+    platform.trigger_shutdown();
+    running
+        .run_until(platform.wait_for_shutdown())
+        .await
+        .unwrap();
+    let took = began.elapsed();
+    assert!(took < std::time::Duration::from_secs(4), "{took:?}");
+
+    let calls: Vec<serde_json::Value> = fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    for call in ["close", "kill"] {
+        assert!(
+            calls
+                .iter()
+                .any(|c| c["call"] == call && c["agentSessionId"] == session.agent_session_id),
+            "{call}: {calls:?}"
+        );
+    }
+    let code = tokio::task::spawn_blocking(move || reader.join().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(code, 1001);
+}
+
+/// `serve` drops its runtime as soon as `run_until` returns: the event sockets must have
+/// been closed by then, even when no session runs to keep the stop busy.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn stop_closes_event_sockets_before_returning() {
+    let dir = tempfile::tempdir().unwrap();
+    let platform = FakePlatform::new(dir.path());
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let running = rt
+        .block_on(start(opts(dir.path()), &platform, Arc::new(SystemClock)))
+        .unwrap();
+    let token = fs::read_to_string(dir.path().join("data").join(TOKEN_FILE)).unwrap();
+    let (got_hello, reader) = watch_events(running.port(), token);
+    got_hello.recv().unwrap();
+    rt.block_on(running.run_until(async { Ok(()) })).unwrap();
+    drop(rt);
+    assert_eq!(reader.join().unwrap(), 1001);
+}

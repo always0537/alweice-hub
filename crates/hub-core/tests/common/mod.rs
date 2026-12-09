@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod live;
+
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -146,6 +148,12 @@ pub struct TestCore {
     /// `HUB_TEST_SESSION_SCRIPT`: read every agent's sessions through the script driver on
     /// this file (with the `test-hooks` feature only). Takes effect on `restart()`.
     pub session_script: Option<PathBuf>,
+    /// `TestHooks::events_capacity` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub events_capacity: Option<usize>,
+    /// `TestHooks::events_ping` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub events_ping: Option<Duration>,
 }
 
 impl TestCore {
@@ -174,6 +182,8 @@ impl TestCore {
             server: None,
             no_home: false,
             session_script: None,
+            events_capacity: None,
+            events_ping: None,
         };
         core.serve();
         core
@@ -203,6 +213,8 @@ impl TestCore {
     fn hooks(&self) -> TestHooks {
         TestHooks {
             session_script: self.session_script.clone(),
+            events_capacity: self.events_capacity,
+            events_ping: self.events_ping,
             ..TestHooks::default()
         }
     }

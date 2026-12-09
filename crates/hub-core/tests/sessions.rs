@@ -192,7 +192,7 @@ fn list_sessions() {
     let c = core();
     let r = get(&c, "/api/sessions");
     assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json(), json!({"sessions": []}));
+    assert_eq!(r.json()["sessions"], json!([]));
 
     let agent = add_agent(&c, None, "Work");
     let first = imported(&c, &agent, S1);

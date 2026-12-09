@@ -40,6 +40,9 @@ pub struct Timeouts {
     pub request: Duration,
     /// For a whole scan, which runs every CLI's `--version`.
     pub scan: Duration,
+    /// For removing an agent: the core ends its running sessions first, which may take a while
+    /// (DESIGN-05 K120).
+    pub remove: Duration,
 }
 
 impl Default for Timeouts {
@@ -48,6 +51,7 @@ impl Default for Timeouts {
             connect: Duration::from_secs(2),
             request: Duration::from_secs(10),
             scan: Duration::from_secs(20),
+            remove: Duration::from_secs(60),
         }
     }
 }
@@ -145,6 +149,9 @@ pub struct Session {
     pub cwd: String,
     pub title: String,
     pub updated_at: i64,
+    /// `running`, `waiting` or `ended`; empty from a core that does not say.
+    #[serde(default)]
+    pub state: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -382,7 +389,7 @@ impl Client {
 
     pub fn remove_agent(&self, id: &str) -> Result<(), ClientError> {
         let path = format!("/api/agents/{id}");
-        self.send(Method::Delete, &path, None, self.timeouts.request)
+        self.send(Method::Delete, &path, None, self.timeouts.remove)
             .map(|_| ())
     }
 }

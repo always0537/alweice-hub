@@ -188,6 +188,16 @@ impl AppState {
             .map_err(|e| self.internal("read auth", e))
     }
 
+    /// Whether the sign-in with this `id_hash` is still valid now. Only reads: an expired one
+    /// is not removed, a valid one not extended (the event socket's recheck, DESIGN-05 K25).
+    /// `Err` holds why the database could not be read.
+    pub(crate) async fn sign_in_alive(&self, id_hash: &str) -> Result<bool, String> {
+        let now = self.config.clock.now();
+        let key = id_hash.to_string();
+        let row = self.db.call(move |c| sign_in_row(c, &key)).await?;
+        Ok(row.is_some_and(|(expires_at, _)| expires_at > now))
+    }
+
     /// Looks the cookie up (never cached): expired → removed and `None`; due → extended.
     async fn session(&self, headers: &HeaderMap) -> Result<Option<Session>, ApiError> {
         let Some(value) = cookie_value(headers, self.port) else {
@@ -198,30 +208,21 @@ impl AppState {
         let key = id_hash.clone();
         let found = self
             .db
-            .call(move |c| {
-                let row: Option<(i64, i64)> = c
-                    .query_row(
-                        "SELECT expires_at, extended_at FROM login_sessions WHERE id_hash = ?1",
-                        [&key],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .optional()?;
-                match row {
-                    None => Ok(None),
-                    Some((expires_at, _)) if expires_at <= now => {
-                        c.execute("DELETE FROM login_sessions WHERE id_hash = ?1", [&key])?;
-                        Ok(None)
-                    }
-                    Some((_, extended_at)) if now - extended_at >= EXTEND_EVERY_SECS => {
-                        c.execute(
-                            "UPDATE login_sessions SET expires_at = ?1, extended_at = ?2
-                             WHERE id_hash = ?3",
-                            params![now + SESSION_SECS, now, key],
-                        )?;
-                        Ok(Some(true))
-                    }
-                    Some(_) => Ok(Some(false)),
+            .call(move |c| match sign_in_row(c, &key)? {
+                None => Ok(None),
+                Some((expires_at, _)) if expires_at <= now => {
+                    c.execute("DELETE FROM login_sessions WHERE id_hash = ?1", [&key])?;
+                    Ok(None)
                 }
+                Some((_, extended_at)) if now - extended_at >= EXTEND_EVERY_SECS => {
+                    c.execute(
+                        "UPDATE login_sessions SET expires_at = ?1, extended_at = ?2
+                             WHERE id_hash = ?3",
+                        params![now + SESSION_SECS, now, key],
+                    )?;
+                    Ok(Some(true))
+                }
+                Some(_) => Ok(Some(false)),
             })
             .await
             .map_err(|e| self.internal("read sign-in", e))?;
@@ -230,6 +231,16 @@ impl AppState {
             refreshed_cookie: extended.then_some(value),
         }))
     }
+}
+
+/// `expires_at` and `extended_at` of a sign-in, by its `id_hash`.
+fn sign_in_row(c: &Connection, id_hash: &str) -> rusqlite::Result<Option<(i64, i64)>> {
+    c.query_row(
+        "SELECT expires_at, extended_at FROM login_sessions WHERE id_hash = ?1",
+        [id_hash],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
 }
 
 /// Adds the refreshed cookie unless the handler set one itself.

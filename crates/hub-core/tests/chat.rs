@@ -1,0 +1,615 @@
+//! The chat routes over real HTTP: starting a session, prompting, interrupting, answering,
+//! switching, ending and resuming. Every agent runs on the script driver
+//! (`TestCore::session_script`), never on a real CLI.
+
+#![cfg(feature = "test-hooks")]
+
+mod common;
+
+use common::JSON;
+use common::TestCore;
+use common::live::*;
+use serde_json::{Value, json};
+
+fn keys(v: &Value) -> Vec<&str> {
+    let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    keys
+}
+
+#[test]
+fn list_has_seq_and_run() {
+    let mut c = core();
+    let r = get(&c, "/api/sessions");
+    assert_eq!(r.status, 200, "{}", r.body);
+    let first = r.json();
+    assert_eq!(keys(&first), ["run", "seq", "sessions"]);
+    assert_eq!(first["sessions"], json!([]));
+    assert!(first["seq"].is_u64(), "{first}");
+    let run = first["run"].as_str().unwrap().to_string();
+    assert_eq!(run.len(), 26, "{run}");
+
+    let agent = add_agent(&c, None, "Work");
+    create(&c, &agent, "hi");
+    let second = get(&c, "/api/sessions").json();
+    assert_eq!(second["run"], run.as_str());
+    assert!(second["seq"].as_u64().unwrap() > 0, "{second}");
+    let session = &second["sessions"][0];
+    for key in [
+        "state",
+        "exitReason",
+        "resumable",
+        "agentStatus",
+        "agentHint",
+    ] {
+        assert!(session.get(key).is_some(), "{key}: {session}");
+    }
+
+    c.restart();
+    let third = get(&c, "/api/sessions").json();
+    let other = third["run"].as_str().unwrap();
+    assert_eq!(other.len(), 26, "{other}");
+    assert_ne!(other, run);
+}
+
+#[test]
+fn create_a_session() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    let body = create_body(&agent, &work_text(&c), "hi");
+    let r = send(&c, "POST", "/api/sessions", Some(&body));
+    assert_eq!(r.status, 201, "{}", r.body);
+    let session = r.json();
+    assert_eq!(session["state"], "running");
+    assert_eq!(session["agentId"], agent.as_str());
+    assert_eq!(session["agentSessionId"], AS);
+    assert_eq!(session["title"], "hi");
+    let listed = list(&c);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["id"], session["id"]);
+}
+
+#[test]
+fn create_errors() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    let off = add_agent(&c, Some("~/.claude-off"), "Off");
+    let work = work_text(&c);
+    let post = |body: &str| send(&c, "POST", "/api/sessions", Some(body));
+
+    let r = post("[]");
+    assert_error(&r, 400, "BAD_REQUEST", "The body must be a JSON object.");
+    let r = post("not json");
+    assert_error(&r, 400, "BAD_REQUEST", "The body must be a JSON object.");
+    let r = post(&json!({"agentId": agent, "cwd": work}).to_string());
+    assert_error(&r, 400, "BAD_REQUEST", "\"text\" must be a string.");
+    let r = post(&json!({"cwd": work, "text": "hi"}).to_string());
+    assert_error(&r, 400, "BAD_REQUEST", "\"agentId\" must be a string.");
+
+    let r = post(&create_body("01JF9Q0000000000000000000", &work, "hi"));
+    assert_error(&r, 404, "AGENT_NOT_FOUND", "Agent not found.");
+
+    let r = post(&create_body(&off, &work, "hi"));
+    let hint = get(&c, "/api/agents").json()["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == off.as_str())
+        .unwrap()["hint"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(!hint.is_empty());
+    assert_error(&r, 409, "AGENT_UNAVAILABLE", &hint);
+
+    let r = post(&create_body(&agent, "relative", "hi"));
+    assert_error(
+        &r,
+        400,
+        "CWD_NOT_ABSOLUTE",
+        "relative isn't an absolute path.",
+    );
+    let missing = common::live::work(&c).join("missing").display().to_string();
+    let r = post(&create_body(&agent, &missing, "hi"));
+    assert_error(
+        &r,
+        400,
+        "CWD_NOT_FOUND",
+        &format!("{missing} doesn't exist or isn't a folder."),
+    );
+    let r = post(&create_body(&agent, &work, "  "));
+    assert_error(&r, 400, "EMPTY_PROMPT", "Type a message first.");
+
+    let big = "x".repeat(70 * 1024);
+    let r = post(&create_body(&agent, &work, &big));
+    assert_eq!(r.status, 413, "{}", r.body);
+    assert_eq!(r.code(), "PAYLOAD_TOO_LARGE");
+    assert_eq!(r.header("content-type"), Some("application/json"));
+
+    // Nothing was started so far.
+    assert!(calls(&c).is_empty(), "{:?}", calls(&c));
+
+    write_script(
+        &c,
+        live(
+            json!({"error": {"kind": "spawn", "message": "x"}}),
+            json!({}),
+        ),
+    );
+    let r = post(&create_body(&agent, &work, "hi"));
+    assert_error(&r, 502, "AGENT_START_FAILED", "Couldn't start the CLI: x");
+    assert!(list(&c).is_empty());
+}
+
+fn path(id: &str, rest: &str) -> String {
+    format!("/api/sessions/{id}/{rest}")
+}
+
+/// A session id no session has.
+const MISSING: &str = "01JF9Q0000000000000000000";
+
+/// The state of a session, as the list says.
+fn state_of(c: &TestCore, id: &str) -> String {
+    list(c)
+        .iter()
+        .find(|s| s["id"] == id)
+        .map(|s| s["state"].as_str().unwrap().to_string())
+        .unwrap_or_default()
+}
+
+fn wait_ended(c: &TestCore, id: &str) {
+    wait_until("the session to end", || state_of(c, id) == "ended");
+}
+
+fn wait_turn(c: &TestCore, id: &str, running: bool) {
+    wait_until("the turn", || items(c, id)["turnRunning"] == running);
+}
+
+/// How many calls named `name` the script driver logged for the agent's session `agent_session`.
+fn count(c: &TestCore, name: &str, agent_session: &Value) -> usize {
+    calls(c)
+        .iter()
+        .filter(|call| call["call"] == name && call["agentSessionId"] == *agent_session)
+        .count()
+}
+
+fn id_of(session: &Value) -> String {
+    session["id"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn prompt_a_session() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    let session = create(&c, &agent, "hi");
+    let id = id_of(&session);
+    let prompts = path(&id, "prompts");
+
+    let r = send(&c, "POST", &prompts, Some(r#"{"text":"more"}"#));
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert_eq!(r.json(), json!({"queueId": "p2"}));
+    wait_until("the second prompt", || {
+        count(&c, "prompt", &session["agentSessionId"]) == 2
+    });
+
+    let r = send(&c, "POST", &prompts, Some("{}"));
+    assert_error(&r, 400, "BAD_REQUEST", "\"text\" must be a string.");
+    let r = send(&c, "POST", &prompts, Some("[]"));
+    assert_error(&r, 400, "BAD_REQUEST", "The body must be a JSON object.");
+    let r = send(&c, "POST", &prompts, Some(r#"{"text":"  "}"#));
+    assert_error(&r, 400, "EMPTY_PROMPT", "Type a message first.");
+    let r = send(
+        &c,
+        "POST",
+        &path(MISSING, "prompts"),
+        Some(r#"{"text":"more"}"#),
+    );
+    assert_error(&r, 404, "SESSION_NOT_FOUND", "Session not found.");
+
+    let r = send(&c, "POST", &path(&id, "end"), Some("{}"));
+    assert_eq!(r.status, 202, "{}", r.body);
+    wait_ended(&c, &id);
+    let r = send(&c, "POST", &prompts, Some(r#"{"text":"more"}"#));
+    assert_error(&r, 409, "SESSION_ENDED", "This session has ended.");
+}
+
+#[test]
+fn interrupt_a_session() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    // Turns that run until they are interrupted.
+    write_script(
+        &c,
+        live(
+            json!({"agentSessionId": null}),
+            on_prompt(json!([delay(1_000_000)])),
+        ),
+    );
+    let session = create(&c, &agent, "hi");
+    let id = id_of(&session);
+    let as_id = &session["agentSessionId"];
+    let interrupt = path(&id, "interrupt");
+    wait_turn(&c, &id, true);
+
+    let r = send(&c, "POST", &interrupt, Some("{}"));
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert_eq!(r.json(), json!({}));
+    assert_eq!(count(&c, "interrupt", as_id), 1);
+    wait_turn(&c, &id, false);
+
+    // The agent refuses. A turn with no steps runs on and leaves nothing for the refusal to
+    // wait behind (a reply comes after the steps before it).
+    let mut script = live(json!({"agentSessionId": null}), on_prompt(json!([])));
+    script["live"]["interrupt"] = json!({"reply": "reject", "message": "busy"});
+    write_script(&c, script);
+    let r = send(
+        &c,
+        "POST",
+        &path(&id, "prompts"),
+        Some(r#"{"text":"again"}"#),
+    );
+    assert_eq!(r.status, 202, "{}", r.body);
+    wait_turn(&c, &id, true);
+    let r = send(&c, "POST", &interrupt, Some("{}"));
+    assert_error(&r, 502, "AGENT_ERROR", "busy");
+    assert_eq!(count(&c, "interrupt", as_id), 2);
+
+    // Nothing to stop: not passed on to the agent.
+    write_script(&c, live(json!({"agentSessionId": null}), json!({})));
+    let idle = create(&c, &agent, "hi");
+    let idle_id = id_of(&idle);
+    wait_turn(&c, &idle_id, false);
+    let r = send(&c, "POST", &path(&idle_id, "interrupt"), Some("{}"));
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert_eq!(r.json(), json!({}));
+    assert_eq!(count(&c, "interrupt", &idle["agentSessionId"]), 0);
+
+    let r = send(&c, "POST", &interrupt, Some("[]"));
+    assert_error(&r, 400, "BAD_REQUEST", "The body must be a JSON object.");
+    let r = send(&c, "POST", &interrupt, None);
+    assert_error(&r, 400, "BAD_REQUEST", "The body must be a JSON object.");
+    let r = send(&c, "POST", &path(MISSING, "interrupt"), Some("{}"));
+    assert_error(&r, 404, "SESSION_NOT_FOUND", "Session not found.");
+
+    let r = send(&c, "POST", &path(&idle_id, "end"), Some("{}"));
+    assert_eq!(r.status, 202, "{}", r.body);
+    wait_ended(&c, &idle_id);
+    let r = send(&c, "POST", &path(&idle_id, "interrupt"), Some("{}"));
+    assert_error(&r, 409, "SESSION_ENDED", "This session has ended.");
+}
+
+/// The ids of the requests waiting in a session.
+fn pending(c: &TestCore, id: &str) -> Vec<String> {
+    items(c, id)["pending"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["requestId"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn answer_a_request() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    let mut rest = on_prompt(json!([request("q1")]));
+    rest["answers"] = json!([{"steps": [request("q2")]}]);
+    write_script(&c, live(json!({}), rest));
+    let session = create(&c, &agent, "go");
+    let id = id_of(&session);
+    let answer = |request: &str, body: &str| {
+        send(
+            &c,
+            "POST",
+            &path(&id, &format!("requests/{request}")),
+            Some(body),
+        )
+    };
+    wait_until("the request", || pending(&c, &id) == ["g1-q1"]);
+
+    let r = answer("g1-q1", r#"{"optionId":"allow"}"#);
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_eq!(r.body, "");
+    let r = answer("g1-q1", r#"{"optionId":"allow"}"#);
+    assert_error(&r, 409, "ALREADY_ANSWERED", "Already answered.");
+
+    // The answer's rule asks again.
+    wait_until("the second request", || pending(&c, &id) == ["g1-q2"]);
+    let r = answer("g1-q2", r#"{"optionId":"nope"}"#);
+    assert_error(
+        &r,
+        400,
+        "BAD_ANSWER",
+        "That answer isn't one of the options.",
+    );
+    let r = answer("g1-q2", r#"{"answers":{"0":["0"]}}"#);
+    assert_error(
+        &r,
+        400,
+        "BAD_ANSWER",
+        "That answer isn't one of the options.",
+    );
+    let r = answer("g1-q2", r#"{"answers":"x"}"#);
+    assert_error(
+        &r,
+        400,
+        "BAD_REQUEST",
+        "\"answers\" must be an object of string arrays.",
+    );
+    let r = answer("g1-q2", r#"{"answers":{"0":[0]}}"#);
+    assert_error(
+        &r,
+        400,
+        "BAD_REQUEST",
+        "\"answers\" must be an object of string arrays.",
+    );
+    let r = answer("g1-q2", "{}");
+    assert_error(&r, 400, "BAD_REQUEST", "\"optionId\" must be a string.");
+    let r = answer("g1-q2", r#"{"optionId":1}"#);
+    assert_error(&r, 400, "BAD_REQUEST", "\"optionId\" must be a string.");
+    let r = answer("g1-q9", r#"{"optionId":"allow"}"#);
+    assert_error(&r, 404, "REQUEST_NOT_FOUND", "Request not found.");
+    let r = send(
+        &c,
+        "POST",
+        &path(MISSING, "requests/g1-q2"),
+        Some(r#"{"optionId":"allow"}"#),
+    );
+    assert_error(&r, 404, "SESSION_NOT_FOUND", "Session not found.");
+    // Only the first answer reached the agent.
+    assert_eq!(count(&c, "answer", &session["agentSessionId"]), 1);
+    assert_eq!(pending(&c, &id), ["g1-q2"]);
+}
+
+#[test]
+fn switch_model_and_mode() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    let session = create(&c, &agent, "hi");
+    let id = id_of(&session);
+    for (key, route, other, unknown_code, unknown_message) in [
+        (
+            "model",
+            "setModel",
+            "fast",
+            "UNKNOWN_MODEL",
+            "Unknown model.",
+        ),
+        ("mode", "setMode", "plan", "UNKNOWN_MODE", "Unknown mode."),
+    ] {
+        let url = path(&id, key);
+        let r = send(&c, "PUT", &url, Some(&json!({ key: other }).to_string()));
+        assert_eq!(r.status, 200, "{key}: {}", r.body);
+        assert_eq!(r.json(), json!({ key: other }));
+        assert_eq!(items(&c, &id)[key], other);
+
+        let r = send(&c, "PUT", &url, Some(&json!({ key: "nope" }).to_string()));
+        assert_error(&r, 400, unknown_code, unknown_message);
+
+        let mut script = live(json!({}), json!({}));
+        script["live"][route] = json!({"reply": "reject", "message": "no"});
+        write_script(&c, script);
+        let r = send(
+            &c,
+            "PUT",
+            &url,
+            Some(&json!({ key: "default" }).to_string()),
+        );
+        assert_error(&r, 502, "AGENT_REJECTED", "no");
+        assert_eq!(items(&c, &id)[key], other);
+        write_script(&c, live(json!({}), json!({})));
+
+        let r = send(&c, "PUT", &url, Some("{}"));
+        assert_error(
+            &r,
+            400,
+            "BAD_REQUEST",
+            &format!("\"{key}\" must be a string."),
+        );
+        let r = send(
+            &c,
+            "PUT",
+            &path(MISSING, key),
+            Some(&json!({ key: other }).to_string()),
+        );
+        assert_error(&r, 404, "SESSION_NOT_FOUND", "Session not found.");
+    }
+
+    let r = send(&c, "POST", &path(&id, "end"), Some("{}"));
+    assert_eq!(r.status, 202, "{}", r.body);
+    wait_ended(&c, &id);
+    for (key, value) in [("model", "fast"), ("mode", "plan")] {
+        let r = send(
+            &c,
+            "PUT",
+            &path(&id, key),
+            Some(&json!({ key: value }).to_string()),
+        );
+        assert_error(&r, 409, "SESSION_ENDED", "This session has ended.");
+    }
+}
+
+/// `live` with a new agent's id for every start, and `history` for the given agents' ids.
+fn resumable_script(agent_sessions: &[&Value]) -> Value {
+    let mut script = live(json!({"agentSessionId": null}), json!({}));
+    let mut history = serde_json::Map::new();
+    for s in agent_sessions {
+        history.insert(s.as_str().unwrap().to_string(), json!({"items": []}));
+    }
+    script["history"] = Value::Object(history);
+    script
+}
+
+#[test]
+fn end_and_resume() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    write_script(&c, resumable_script(&[]));
+    let session = create(&c, &agent, "hi");
+    let id = id_of(&session);
+    let as_id = session["agentSessionId"].clone();
+    write_script(&c, resumable_script(&[&as_id]));
+
+    let r = send(&c, "POST", &path(&id, "end"), Some("{}"));
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert_eq!(r.json(), json!({}));
+    let r = send(&c, "POST", &path(&id, "end"), Some("{}"));
+    assert_eq!(r.status, 202, "{}", r.body);
+    wait_ended(&c, &id);
+    let r = send(&c, "POST", &path(&id, "end"), Some("{}"));
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert_eq!(r.json(), json!({}));
+    let r = send(&c, "POST", &path(MISSING, "end"), Some("{}"));
+    assert_error(&r, 404, "SESSION_NOT_FOUND", "Session not found.");
+    let r = send(&c, "POST", &path(&id, "end"), Some("[]"));
+    assert_error(&r, 400, "BAD_REQUEST", "The body must be a JSON object.");
+
+    let r = send(&c, "POST", &path(&id, "resume"), Some("{}"));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let resumed = r.json();
+    assert_eq!(resumed["id"], id.as_str());
+    assert_eq!(resumed["state"], "running");
+    let r = send(&c, "POST", &path(&id, "resume"), Some("{}"));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["id"], id.as_str());
+    assert_eq!(r.json()["state"], "running");
+    let starts = calls(&c)
+        .iter()
+        .filter(|call| call["call"] == "start" && call["resume"] == as_id)
+        .count();
+    assert_eq!(starts, 1);
+    let r = send(&c, "POST", &path(MISSING, "resume"), Some("{}"));
+    assert_error(&r, 404, "SESSION_NOT_FOUND", "Session not found.");
+    let r = send(&c, "POST", &path(&id, "resume"), Some("[]"));
+    assert_error(&r, 400, "BAD_REQUEST", "The body must be a JSON object.");
+    send(&c, "POST", &path(&id, "end"), Some("{}"));
+    wait_ended(&c, &id);
+
+    // The agent signed out.
+    let credentials = c.home().join(".claude").join(".credentials.json");
+    std::fs::remove_file(&credentials).unwrap();
+    let r = send(&c, "POST", &path(&id, "resume"), Some("{}"));
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert_eq!(r.code(), "AGENT_UNAVAILABLE");
+    assert_eq!(
+        r.json()["error"]["message"],
+        list(&c)[0]["agentHint"],
+        "{}",
+        r.body
+    );
+    std::fs::write(&credentials, "").unwrap();
+
+    // The history is gone.
+    write_script(&c, resumable_script(&[]));
+    let r = send(&c, "POST", &path(&id, "resume"), Some("{}"));
+    assert_error(
+        &r,
+        502,
+        "AGENT_START_FAILED",
+        "This session's history is no longer available.",
+    );
+    assert_eq!(state_of(&c, &id), "ended");
+
+    // The working folder is gone.
+    let gone = c.dir.path().join("gone");
+    std::fs::create_dir(&gone).unwrap();
+    let body = create_body(&agent, &gone.display().to_string(), "hi");
+    let r = send(&c, "POST", "/api/sessions", Some(&body));
+    assert_eq!(r.status, 201, "{}", r.body);
+    let other = r.json();
+    let other_id = id_of(&other);
+    write_script(&c, resumable_script(&[&other["agentSessionId"]]));
+    send(&c, "POST", &path(&other_id, "end"), Some("{}"));
+    wait_ended(&c, &other_id);
+    std::fs::remove_dir(&gone).unwrap();
+    let r = send(&c, "POST", &path(&other_id, "resume"), Some("{}"));
+    assert_error(
+        &r,
+        409,
+        "CWD_NOT_FOUND",
+        &format!(
+            "{} doesn't exist or isn't a folder.",
+            other["cwd"].as_str().unwrap()
+        ),
+    );
+}
+
+/// The ids in the `sessions` table.
+fn rows(c: &TestCore) -> Vec<String> {
+    let db = c.db();
+    let mut stmt = db.prepare("SELECT id FROM sessions ORDER BY id").unwrap();
+    stmt.query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn deleting_live_sessions_ends_them() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    write_script(&c, live(json!({"agentSessionId": null}), json!({})));
+    let session = create(&c, &agent, "hi");
+    let id = id_of(&session);
+    assert_eq!(state_of(&c, &id), "running");
+    let r = send(&c, "DELETE", &format!("/api/sessions/{id}"), None);
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_eq!(count(&c, "close", &session["agentSessionId"]), 1);
+    assert!(rows(&c).is_empty());
+
+    let first = create(&c, &agent, "one");
+    let second = create(&c, &agent, "two");
+    assert_eq!(rows(&c).len(), 2);
+    let r = send(&c, "DELETE", &format!("/api/agents/{agent}"), None);
+    assert_eq!(r.status, 204, "{}", r.body);
+    for s in [&first, &second] {
+        assert_eq!(count(&c, "close", &s["agentSessionId"]), 1, "{s}");
+    }
+    assert!(rows(&c).is_empty());
+    assert!(list(&c).is_empty());
+}
+
+#[test]
+fn chat_writes_need_sign_in_and_same_origin() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    let create = create_body(&agent, &work_text(&c), "hi");
+    let writes = [
+        ("POST", "/api/sessions".to_string(), create.as_str()),
+        ("POST", path(MISSING, "prompts"), r#"{"text":"hi"}"#),
+        ("POST", path(MISSING, "interrupt"), "{}"),
+        (
+            "POST",
+            path(MISSING, "requests/g1-q1"),
+            r#"{"optionId":"allow"}"#,
+        ),
+        ("PUT", path(MISSING, "model"), r#"{"model":"fast"}"#),
+        ("PUT", path(MISSING, "mode"), r#"{"mode":"plan"}"#),
+        ("POST", path(MISSING, "end"), "{}"),
+        ("POST", path(MISSING, "resume"), "{}"),
+    ];
+    for (method, path, body) in &writes {
+        let r = c.req(method, path, &[JSON], Some(body));
+        assert_eq!(r.status, 401, "{method} {path}: {}", r.body);
+        assert_eq!(r.code(), "UNAUTHORIZED");
+
+        let r = c.req(
+            method,
+            path,
+            &[JSON, ("Origin", "http://evil.example")],
+            Some(body),
+        );
+        assert_eq!(r.status, 403, "{method} {path}: {}", r.body);
+        assert_eq!(r.code(), "CROSS_SITE");
+
+        let r = c.req(method, path, &[("Authorization", &c.bearer())], Some(body));
+        assert_eq!(r.status, 415, "{method} {path}: {}", r.body);
+    }
+    // Nothing got through.
+    let names = call_names(&c);
+    assert!(
+        !names.iter().any(|n| n == "start" || n == "prompt"),
+        "{names:?}"
+    );
+    assert!(list(&c).is_empty());
+}
