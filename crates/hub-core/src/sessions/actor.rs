@@ -290,6 +290,19 @@ impl Actor {
         match &event {
             SessionEvent::History { items } => {
                 self.history = items.clone();
+                // Only a resume brings a history. Written before `ready` is taken, so every
+                // command (`Items` included) comes after it.
+                let (id, position) = (self.id.clone(), items.len());
+                let written = self
+                    .sessions
+                    .with_db(move |conn| db::add_resume(conn, &id, position))
+                    .await;
+                if let Err(e) = written {
+                    self.sessions.log.error(&format!(
+                        "Couldn't note where session {} was resumed: {e}",
+                        self.id
+                    ));
+                }
                 return;
             }
             SessionEvent::Ready {

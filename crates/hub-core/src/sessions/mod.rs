@@ -43,6 +43,9 @@ pub const DRIVER_TIMEOUT: Duration = Duration::from_secs(30);
 /// The reason given when a driver call runs past [`DRIVER_TIMEOUT`].
 pub const TIMEOUT_REASON: &str = "No reply within 30 seconds.";
 
+/// The notice put where a session was resumed through the Hub.
+pub const RESUMED_NOTICE: &str = "Resumed this conversation.";
+
 /// A session in the list. JSON:
 /// `{"id":"01JF9Q…","agentId":"01JF7K…","agentName":"claude code work","kindName":"Claude Code",
 /// "agentSessionId":"8f1c2a4e-…","cwd":"D:\\work\\repo","title":"Refactor main.rs","updatedAt":1765180800,
@@ -523,8 +526,9 @@ impl Sessions {
                 .with_db(move |conn| db::find(conn, &key))
                 .await?
                 .ok_or(SessionError::SessionNotFound)?;
+            let items = self.mark_resumes(id, snapshot.items).await;
             return Ok(ItemsView {
-                items: snapshot.items,
+                items,
                 unavailable: false,
                 session: self.view(row).await?,
                 pending: snapshot.pending,
@@ -601,8 +605,42 @@ impl Sessions {
             self.with_db(move |conn| db::update(conn, &key, title.as_deref(), updated_at))
                 .await?
         };
-        Ok(ended(transcript.items, false, self.view(row).await?))
+        let items = self.mark_resumes(&row.id, transcript.items).await;
+        Ok(ended(items, false, self.view(row).await?))
     }
+
+    /// `items` with a [`RESUMED_NOTICE`] where the session was resumed. When that cannot be
+    /// read, `items` as they are (the failure is logged).
+    async fn mark_resumes(&self, id: &str, items: Vec<Item>) -> Vec<Item> {
+        let key = id.to_string();
+        match self.with_db(move |conn| db::resumes(conn, &key)).await {
+            Ok(positions) => with_resumes(items, &positions),
+            Err(e) => {
+                self.log.error(&format!(
+                    "Couldn't read where session {id} was resumed: {e}"
+                ));
+                items
+            }
+        }
+    }
+}
+
+/// `items` with a [`RESUMED_NOTICE`] before the item at each of `positions` (smallest first);
+/// a position past the last item puts it at the end.
+fn with_resumes(items: Vec<Item>, positions: &[usize]) -> Vec<Item> {
+    let notice = || Item::Notice {
+        text: RESUMED_NOTICE.to_string(),
+    };
+    let mut marks = positions.iter().peekable();
+    let mut out = Vec::with_capacity(items.len() + positions.len());
+    for (index, item) in items.into_iter().enumerate() {
+        while marks.next_if(|p| **p <= index).is_some() {
+            out.push(notice());
+        }
+        out.push(item);
+    }
+    out.extend(marks.map(|_| notice()));
+    out
 }
 
 /// Runs `f` on a blocking thread, away from the database connection.

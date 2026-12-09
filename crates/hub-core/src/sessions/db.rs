@@ -81,7 +81,6 @@ pub(super) fn delete(conn: &mut Connection, id: &str) -> Result<(), SessionError
 }
 
 /// Notes that a session was resumed when its history had `position` items.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn add_resume(conn: &Connection, id: &str, position: usize) -> Result<(), SessionError> {
     let position = i64::try_from(position).map_err(internal)?;
     conn.execute(
@@ -93,7 +92,6 @@ pub(super) fn add_resume(conn: &Connection, id: &str, position: usize) -> Result
 }
 
 /// Where a session was resumed: the positions, smallest first (the same one: oldest first).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn resumes(conn: &Connection, id: &str) -> Result<Vec<usize>, SessionError> {
     let mut stmt = conn
         .prepare(
