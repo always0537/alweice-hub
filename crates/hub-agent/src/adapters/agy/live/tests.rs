@@ -1,0 +1,1030 @@
+//! The live agy session against a fake `agy` (`write_recording_cli`), its answers taken from
+//! what agy 1.5.27 printed (`tests/fixtures/agy/live/`).
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::super::Agy;
+use super::super::tests::{INIT_RESULT, early_exit_agy, init_rule, recorded};
+use crate::session::{
+    AgentCtx, Answer, Choice, DriverError, Item, LiveSession, Request, RequestKind, RequestOption,
+    RequestOutcome, SessionDriver, SessionEvent, StartSpec, TurnEnd,
+};
+use crate::{AgentEnv, AgentKind};
+
+/// The session id the fixtures use.
+const ID: &str = "5d0f3c2a-8b1e-4f6a-9c7d-2e4b6a8c0f13";
+
+/// A temporary home folder, an empty `bin/` that is the whole PATH, and a working folder.
+struct Fake {
+    _dir: TempDir,
+    home: PathBuf,
+    bin: PathBuf,
+    work: PathBuf,
+}
+
+impl Fake {
+    fn new() -> Fake {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let bin = dir.path().join("bin");
+        let work = dir.path().join("work");
+        for d in [&home, &bin, &work] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        Fake {
+            _dir: dir,
+            home,
+            bin,
+            work,
+        }
+    }
+
+    fn env(&self) -> AgentEnv {
+        AgentEnv {
+            home: self.home.clone(),
+            search_path: Some(self.bin.clone().into_os_string()),
+        }
+    }
+
+    /// The working folder as the JSON parameters carry it.
+    fn cwd(&self) -> String {
+        self.work.to_string_lossy().into_owned()
+    }
+
+    /// Puts a fake `agy` in `bin/` that answers `initialize` as agy does, `session/new` and
+    /// `session/load` with the fixtures, then by `rules`.
+    fn agy(&self, rules: Vec<(String, Vec<String>)>) -> PathBuf {
+        self.agy_with(CliScript {
+            replies: self.rules(rules),
+            ..CliScript::default()
+        })
+    }
+
+    /// `rules` after the ones answering `initialize`, `session/new` and `session/load`.
+    fn rules(&self, rules: Vec<(String, Vec<String>)>) -> Vec<(String, Vec<String>)> {
+        let mut all = rules;
+        all.push(init_rule(INIT_RESULT));
+        all.push(on(
+            "session/new",
+            vec![result_of(&self.json("session_new.json"))],
+        ));
+        let mut load = self.jsonl("load_replay.jsonl");
+        load.push(result_of(&self.json("session_load.json")));
+        all.push(on("session/load", load));
+        all
+    }
+
+    fn agy_with(&self, script: CliScript) -> PathBuf {
+        write_recording_cli(&self.bin, Agy.executable(), &script).unwrap()
+    }
+
+    async fn start(&self, resume: Option<&str>) -> Result<Box<dyn LiveSession>, DriverError> {
+        let env = self.env();
+        let ctx = AgentCtx {
+            env: &env,
+            dir: None,
+        };
+        let spec = StartSpec {
+            cwd: self.work.clone(),
+            resume: resume.map(str::to_string),
+        };
+        driver().start(ctx, spec).await
+    }
+
+    /// A fixture of `tests/fixtures/agy/live/`, with `__CWD__` made the working folder.
+    fn fixture(&self, name: &str) -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/agy/live")
+            .join(name);
+        let text = std::fs::read_to_string(path).unwrap();
+        let cwd = serde_json::to_string(&self.cwd()).unwrap();
+        text.replace("__CWD__", &cwd[1..cwd.len() - 1])
+    }
+
+    fn json(&self, name: &str) -> Value {
+        serde_json::from_str(&self.fixture(name)).unwrap()
+    }
+
+    /// The lines of a `.jsonl` fixture.
+    fn jsonl(&self, name: &str) -> Vec<String> {
+        self.fixture(name).lines().map(str::to_string).collect()
+    }
+}
+
+fn driver() -> &'static dyn SessionDriver {
+    Agy.sessions()
+}
+
+/// A rule answering lines that hold `"<method>"`.
+fn on(method: &str, out: Vec<String>) -> (String, Vec<String>) {
+    (format!("\"{method}\""), out)
+}
+
+/// A response to the line read, with `result`.
+fn result_of(result: &Value) -> String {
+    format!(r#"{{"jsonrpc":"2.0","id":{{{{id}}}},"result":{result}}}"#)
+}
+
+/// A response to the line read, with an error.
+fn error_of(message: &str) -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","id":{{{{id}}}},"error":{{"code":-32603,"message":"{message}"}}}}"#
+    )
+}
+
+/// Waits (up to 5 seconds) until the fake has read a line that `found` accepts; returns it.
+async fn wait_sent(cli: &Path, found: impl Fn(&Value) -> bool) -> Value {
+    let started = Instant::now();
+    loop {
+        if let Some(line) = recorded(cli).into_iter().find(|l| found(l)) {
+            return line;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "not sent: {:?}",
+            recorded(cli)
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The request with `method` the fake read.
+fn request<'a>(sent: &'a [Value], method: &str) -> &'a Value {
+    sent.iter()
+        .find(|line| line["method"] == method)
+        .unwrap_or_else(|| panic!("no {method} in {sent:?}"))
+}
+
+/// The refusal of the request `id`.
+fn refusal(id: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found"}})
+}
+
+/// A request from agy that the Hub does not take.
+fn read_file_request(id: &str) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "fs/read_text_file",
+        "params": {"sessionId": ID, "path": "a.txt"},
+    })
+    .to_string()
+}
+
+fn choice(id: &str, name: &str) -> Choice {
+    Choice {
+        id: id.to_string(),
+        name: name.to_string(),
+    }
+}
+
+/// The `Ready` of the fixtures.
+fn fixture_ready() -> SessionEvent {
+    SessionEvent::Ready {
+        agent_session_id: ID.to_string(),
+        models: vec![
+            choice("gemini-4-neon-high", "Gemini 4 Neon (High)"),
+            choice("gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)"),
+            choice("gemini-4-neon-medium", "Gemini 4 Neon (Medium)"),
+        ],
+        model: Some("gemini-4-neon-high".to_string()),
+        modes: vec![
+            choice("default", "Default"),
+            choice("accept-edits", "Accept edits"),
+            choice("auto", "Auto"),
+            choice("plan", "Plan"),
+        ],
+        mode: Some("default".to_string()),
+    }
+}
+
+#[tokio::test]
+async fn live_start_new_session() {
+    let fake = Fake::new();
+    std::fs::write(fake.work.join("work-marker"), "").unwrap();
+    let cli = fake.agy(vec![]);
+
+    let mut live = fake.start(None).await.unwrap();
+
+    let recording = read_recording(&cli).unwrap();
+    assert_eq!(recording.args, vec!["acp".to_string()]);
+    assert!(recording.cwd.join("work-marker").is_file());
+    let sent = recorded(&cli);
+    assert_eq!(sent[0]["method"], "initialize");
+    assert_eq!(
+        sent[0]["params"],
+        json!({"protocolVersion": 1, "clientCapabilities": {}})
+    );
+    assert_eq!(sent[1]["method"], "session/new");
+    assert_eq!(
+        sent[1]["params"],
+        json!({"cwd": fake.cwd(), "mcpServers": []})
+    );
+    assert_eq!(live.next_event().await, Some(fixture_ready()));
+    assert_eq!(live.agent_session_id(), ID);
+}
+
+#[tokio::test]
+async fn live_start_without_lists() {
+    let fake = Fake::new();
+    fake.agy_with(CliScript {
+        replies: vec![
+            init_rule(INIT_RESULT),
+            on("session/new", vec![result_of(&json!({"sessionId": ID}))]),
+        ],
+        ..CliScript::default()
+    });
+
+    let mut live = fake.start(None).await.unwrap();
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Ready {
+            agent_session_id: ID.to_string(),
+            models: vec![],
+            model: None,
+            modes: vec![],
+            mode: None,
+        })
+    );
+}
+
+#[tokio::test]
+async fn live_resume_replays_history_first() {
+    let fake = Fake::new();
+    let cli = fake.agy(vec![]);
+
+    let mut live = fake.start(Some(ID)).await.unwrap();
+
+    let sent = recorded(&cli);
+    assert_eq!(
+        request(&sent, "session/load")["params"],
+        json!({"sessionId": ID, "cwd": fake.cwd(), "mcpServers": []})
+    );
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::History {
+            items: vec![
+                Item::User {
+                    text: "Read the file list of this folder and reply with one short sentence."
+                        .to_string(),
+                    sent: true,
+                },
+                Item::Tool {
+                    title: "Get-ChildItem -Force | Select-Object Name, Mode, Length".to_string(),
+                    ok: Some(true),
+                    tool_call_id: Some("call_18229806172836025430".to_string()),
+                },
+                Item::Assistant {
+                    text: "The folder is empty: no files or folders.".to_string(),
+                    message_id: Some("m1".to_string()),
+                },
+            ]
+        })
+    );
+    assert_eq!(live.next_event().await, Some(fixture_ready()));
+    assert_eq!(live.agent_session_id(), ID);
+}
+
+#[tokio::test]
+async fn live_resume_keeps_only_this_sessions_replay() {
+    let fake = Fake::new();
+    let other = json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "00000000-0000-0000-0000-000000000000",
+            "update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "other"}},
+        },
+    })
+    .to_string();
+    let mut replay = vec![other];
+    replay.extend(fake.jsonl("load_replay.jsonl"));
+    replay.push(result_of(&json!({"sessionId": ID})));
+    fake.agy(vec![on("session/load", replay)]);
+
+    let mut live = fake.start(Some(ID)).await.unwrap();
+    let Some(SessionEvent::History { items }) = live.next_event().await else {
+        panic!("expected the history");
+    };
+    assert_eq!(items.len(), 3);
+    assert!(
+        !items
+            .iter()
+            .any(|item| matches!(item, Item::User { text, .. } if text == "other"))
+    );
+}
+
+#[tokio::test]
+async fn live_start_errors() {
+    // No CLI.
+    let fake = Fake::new();
+    assert_eq!(fake.start(None).await.err(), Some(DriverError::CliNotFound));
+
+    // `session/new` refused.
+    let fake = Fake::new();
+    fake.agy(vec![on("session/new", vec![error_of("no new")])]);
+    assert_eq!(
+        fake.start(None).await.err(),
+        Some(DriverError::Protocol("no new".to_string()))
+    );
+
+    // `session/new` without a `sessionId`.
+    let fake = Fake::new();
+    fake.agy(vec![on(
+        "session/new",
+        vec![result_of(&json!({"modes": {}}))],
+    )]);
+    assert_eq!(
+        fake.start(None).await.err(),
+        Some(DriverError::Protocol(
+            "session/new response has no sessionId".to_string()
+        ))
+    );
+
+    // `session/load` refused.
+    let fake = Fake::new();
+    fake.agy(vec![on(
+        "session/load",
+        vec![error_of("Session not found")],
+    )]);
+    assert_eq!(
+        fake.start(Some(ID)).await.err(),
+        Some(DriverError::Protocol("Session not found".to_string()))
+    );
+
+    // An id that is not a UUID: agy is not run.
+    let fake = Fake::new();
+    let cli = fake.agy(vec![]);
+    assert_eq!(
+        fake.start(Some("../x")).await.err(),
+        Some(DriverError::HistoryMissing)
+    );
+    assert!(read_recording(&cli).is_err());
+
+    // agy ends before it answers.
+    let fake = Fake::new();
+    early_exit_agy(&fake.bin, true, 2);
+    assert_eq!(
+        fake.start(None).await.err(),
+        Some(DriverError::Spawn("exit code 2: boom".to_string()))
+    );
+}
+
+#[tokio::test]
+async fn live_unknown_requests_get_method_not_found() {
+    let fake = Fake::new();
+    let new_session = vec![
+        read_file_request("r1"),
+        result_of(&fake.json("session_new.json")),
+    ];
+    let cli = fake.agy(vec![on("session/new", new_session)]);
+
+    let mut live = fake.start(None).await.unwrap();
+    assert_eq!(live.next_event().await, Some(fixture_ready()));
+    wait_sent(&cli, |line| *line == refusal(json!("r1"))).await;
+}
+
+/// A `session/update` of the session `session` with `update`, as one line.
+fn update_of(session: &str, update: Value) -> String {
+    json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": update}})
+        .to_string()
+}
+
+/// A `session/update` of the fixtures' session.
+fn update(update: Value) -> String {
+    update_of(ID, update)
+}
+
+/// An agent message chunk with `text`, and `messageId` when given.
+fn chunk(text: &str, message_id: Option<&str>) -> Value {
+    let mut chunk =
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}});
+    if let Some(id) = message_id {
+        chunk["messageId"] = json!(id);
+    }
+    chunk
+}
+
+/// The response to the first prompt (whose id is 3: `initialize` 1, `session/new` 2).
+fn prompt_response(result: Value) -> String {
+    json!({"jsonrpc": "2.0", "id": 3, "result": result}).to_string()
+}
+
+/// A session started from the fixtures, its `Ready` read.
+async fn started(fake: &Fake) -> Box<dyn LiveSession> {
+    let mut live = fake.start(None).await.unwrap();
+    assert_eq!(live.next_event().await, Some(fixture_ready()));
+    live
+}
+
+/// The events up to and with the next `TurnEnded`.
+async fn turn(live: &mut Box<dyn LiveSession>) -> Vec<SessionEvent> {
+    let mut events = Vec::new();
+    loop {
+        let event = live.next_event().await.unwrap();
+        let end = matches!(event, SessionEvent::TurnEnded(_));
+        events.push(event);
+        if end {
+            return events;
+        }
+    }
+}
+
+fn text(message_id: &str, delta: &str) -> SessionEvent {
+    SessionEvent::Text {
+        message_id: message_id.to_string(),
+        delta: delta.to_string(),
+    }
+}
+
+fn tool_call(id: &str, title: &str) -> SessionEvent {
+    SessionEvent::ToolCall {
+        tool_call_id: id.to_string(),
+        title: title.to_string(),
+    }
+}
+
+fn tool_result(id: &str, ok: bool) -> SessionEvent {
+    SessionEvent::ToolResult {
+        tool_call_id: id.to_string(),
+        ok,
+    }
+}
+
+#[tokio::test]
+async fn live_unknown_requests_get_method_not_found_in_a_turn() {
+    let fake = Fake::new();
+    let turn_lines = vec![
+        read_file_request("r2"),
+        update(chunk("done", None)),
+        prompt_response(json!({"stopReason": "end_turn"})),
+    ];
+    let cli = fake.agy(vec![on("session/prompt", turn_lines)]);
+    let mut live = started(&fake).await;
+
+    live.prompt("hi").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            text("m1", "done"),
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+    wait_sent(&cli, |line| *line == refusal(json!("r2"))).await;
+}
+
+#[tokio::test]
+async fn live_prompt_sends_session_prompt() {
+    let fake = Fake::new();
+    let cli = fake.agy(vec![]);
+    let mut live = started(&fake).await;
+
+    live.prompt("hi").await.unwrap();
+    let sent = wait_sent(&cli, |line| line["method"] == "session/prompt").await;
+    assert_eq!(sent["id"], json!(3));
+    assert_eq!(
+        sent["params"],
+        json!({"sessionId": ID, "prompt": [{"type": "text", "text": "hi"}]})
+    );
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+
+    live.kill();
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Exited { .. })
+    ));
+    assert_eq!(live.prompt("again").await, Err(DriverError::Exited));
+}
+
+#[tokio::test]
+async fn live_updates_map_to_events() {
+    let fake = Fake::new();
+    let mut turn_lines = vec![update(
+        json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "hi"}}),
+    )];
+    // What agy 1.5.27 printed for a turn that wrote a file and ran a command, but its response.
+    let mut recorded_turn = fake.jsonl("turn_edit.jsonl");
+    let response = recorded_turn.pop().unwrap();
+    turn_lines.extend(recorded_turn);
+    turn_lines.extend([
+        update(chunk("A", Some("msg-7"))),
+        update(chunk("B", None)),
+        update(json!({"sessionUpdate": "plan", "entries": []})),
+        update(chunk("C", None)),
+        update(json!({"sessionUpdate": "tool_call", "toolCallId": "t9", "title": "Run x", "status": "pending"})),
+        update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "t9", "status": "in_progress"})),
+        update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "t9"})),
+        update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "t9", "status": "failed"})),
+        update(json!({"sessionUpdate": "tool_call", "toolCallId": "t10", "status": "completed"})),
+        update(json!({"sessionUpdate": "available_commands_update", "availableCommands": []})),
+        update(json!({"sessionUpdate": "usage_update", "used": 1, "size": 2})),
+        update(json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hmm"}})),
+        update(json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "again"}})),
+        update_of(
+            "00000000-0000-0000-0000-000000000000",
+            chunk("not this session", None),
+        ),
+        update_of(
+            "00000000-0000-0000-0000-000000000000",
+            json!({"sessionUpdate": "tool_call", "toolCallId": "t11", "title": "Other"}),
+        ),
+        response,
+    ]);
+    fake.agy(vec![on("session/prompt", turn_lines)]);
+    let mut live = started(&fake).await;
+
+    live.prompt("hi").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            tool_call("call_13665328545151538398", "File perm-fixture0.txt"),
+            tool_result("call_13665328545151538398", true),
+            tool_call("call_9418100075863436129", "echo hi"),
+            tool_result("call_9418100075863436129", true),
+            text("m1", "Created perm-fixture0.txt "),
+            text("m1", "(it holds hi) "),
+            text("m1", "and ran echo hi."),
+            text("msg-7", "A"),
+            text("m2", "B"),
+            text("m3", "C"),
+            tool_call("t9", "Run x"),
+            tool_result("t9", false),
+            tool_call("t10", ""),
+            tool_result("t10", true),
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_stop_reasons() {
+    let cases = [
+        (result_of(&json!({"stopReason": "end_turn"})), TurnEnd::Done),
+        (
+            result_of(&json!({"stopReason": "cancelled"})),
+            TurnEnd::Interrupted,
+        ),
+        (
+            result_of(&json!({"stopReason": "max_tokens"})),
+            TurnEnd::Error {
+                message: "stopped: max_tokens".to_string(),
+            },
+        ),
+        (
+            error_of("bad"),
+            TurnEnd::Error {
+                message: "bad".to_string(),
+            },
+        ),
+    ];
+    for (response, end) in cases {
+        let fake = Fake::new();
+        fake.agy(vec![on("session/prompt", vec![response])]);
+        let mut live = started(&fake).await;
+        live.prompt("hi").await.unwrap();
+        assert_eq!(
+            turn(&mut live).await,
+            vec![SessionEvent::TurnStarted {}, SessionEvent::TurnEnded(end)]
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_exit_is_the_last_event() {
+    for (code, reason) in [(1, Some("exit code 1: bad".to_string())), (0, None)] {
+        let fake = Fake::new();
+        fake.agy_with(CliScript {
+            stderr: vec!["bad".to_string()],
+            replies: fake.rules(vec![on("session/prompt", fake.jsonl("turn_edit.jsonl"))]),
+            exit_code: code,
+            ..CliScript::default()
+        });
+        let mut live = started(&fake).await;
+        live.prompt("hi").await.unwrap();
+        let events = turn(&mut live).await;
+        assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
+
+        // agy does not answer `session/close`; it ends at the end of stdin.
+        live.close().await;
+        assert_eq!(
+            live.next_event().await,
+            Some(SessionEvent::Exited { reason })
+        );
+        assert_eq!(live.next_event().await, None);
+        assert_eq!(live.next_event().await, None);
+    }
+}
+
+#[tokio::test]
+async fn live_next_event_survives_being_cancelled() {
+    let fake = Fake::new();
+    let pieces: Vec<String> = (0..200).map(|i| format!("d{i},")).collect();
+    let mut turn_lines: Vec<String> = pieces.iter().map(|p| update(chunk(p, None))).collect();
+    turn_lines.push(prompt_response(json!({"stopReason": "end_turn"})));
+    fake.agy(vec![on("session/prompt", turn_lines)]);
+    let mut live = started(&fake).await;
+    live.prompt("go").await.unwrap();
+
+    let mut events = Vec::new();
+    for _ in 0..20 {
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_millis(1)) => {}
+            event = live.next_event() => events.push(event.unwrap()),
+        }
+    }
+    loop {
+        let event = live.next_event().await.unwrap();
+        let end = matches!(event, SessionEvent::TurnEnded(_));
+        events.push(event);
+        if end {
+            break;
+        }
+    }
+    assert_eq!(events.first(), Some(&SessionEvent::TurnStarted {}));
+    assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
+    let texts: Vec<&str> = events[1..events.len() - 1]
+        .iter()
+        .map(|e| match e {
+            SessionEvent::Text { delta, message_id } => {
+                assert_eq!(message_id, "m1");
+                delta.as_str()
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(texts, pieces);
+}
+
+/// The fixture's `session/request_permission` (hand-written: agy 1.5.27 asked for none), with
+/// agy's JSON-RPC id `id`, as one line.
+fn permission_request(fake: &Fake, id: Value) -> String {
+    let mut request = fake.json("request_permission.json");
+    request["id"] = id;
+    request.to_string()
+}
+
+fn option(id: &str, label: &str) -> RequestOption {
+    RequestOption {
+        id: id.to_string(),
+        label: label.to_string(),
+    }
+}
+
+/// The request the fixture's `session/request_permission` becomes.
+fn fixture_request(request_id: &str) -> SessionEvent {
+    SessionEvent::Request(Request {
+        request_id: request_id.to_string(),
+        kind: RequestKind::Permission,
+        title: "echo hi".to_string(),
+        body: None,
+        options: vec![
+            option("allow-once", "Allow"),
+            option("allow-always", "Always allow"),
+            option("reject-once", "Reject"),
+        ],
+        questions: vec![],
+    })
+}
+
+/// Closes the session, reads its events to the end and returns the lines the fake read.
+async fn closed(live: &mut Box<dyn LiveSession>, cli: &Path) -> Vec<Value> {
+    live.close().await;
+    while live.next_event().await.is_some() {}
+    recorded(cli)
+}
+
+#[tokio::test]
+async fn live_permission_requests() {
+    let fake = Fake::new();
+    let bare = json!({
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "session/request_permission",
+        "params": {"sessionId": ID, "toolCall": {"toolCallId": "c"}, "options": [{"optionId": "ok"}]},
+    })
+    .to_string();
+    let asks = vec![
+        permission_request(&fake, json!(0)),
+        permission_request(&fake, json!("p2")),
+        bare,
+    ];
+    fake.agy(vec![on("session/prompt", asks)]);
+    let mut live = started(&fake).await;
+
+    live.prompt("hi").await.unwrap();
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+    assert_eq!(live.next_event().await, Some(fixture_request("q1")));
+    assert_eq!(live.next_event().await, Some(fixture_request("q2")));
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Request(Request {
+            request_id: "q3".to_string(),
+            kind: RequestKind::Permission,
+            title: String::new(),
+            body: None,
+            options: vec![option("ok", "ok")],
+            questions: vec![],
+        }))
+    );
+}
+
+#[tokio::test]
+async fn live_answers_permission_requests() {
+    let fake = Fake::new();
+    let cli = fake.agy(vec![on(
+        "session/prompt",
+        vec![permission_request(&fake, json!(0))],
+    )]);
+    let mut live = started(&fake).await;
+    live.prompt("hi").await.unwrap();
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+    assert_eq!(live.next_event().await, Some(fixture_request("q1")));
+
+    let allow = Answer::Option {
+        option_id: "allow-once".to_string(),
+    };
+    live.answer("q1", allow.clone()).await.unwrap();
+    let answer = json!({"jsonrpc": "2.0", "id": 0, "result": {"outcome": {"outcome": "selected", "optionId": "allow-once"}}});
+    wait_sent(&cli, |line| *line == answer).await;
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::RequestClosed {
+            request_id: "q1".to_string(),
+            outcome: RequestOutcome::Answered,
+            label: Some("Allow".to_string()),
+        })
+    );
+
+    // Answered already, or never asked: nothing is written.
+    assert!(matches!(
+        live.answer("q1", allow.clone()).await,
+        Err(DriverError::Protocol(_))
+    ));
+    assert!(matches!(
+        live.answer("q9", allow).await,
+        Err(DriverError::Protocol(_))
+    ));
+    let sent = closed(&mut live, &cli).await;
+    let answers: Vec<&Value> = sent.iter().filter(|l| l.get("result").is_some()).collect();
+    assert_eq!(answers, vec![&answer]);
+}
+
+#[tokio::test]
+async fn live_answers_take_an_offered_option() {
+    let fake = Fake::new();
+    let cli = fake.agy(vec![on(
+        "session/prompt",
+        vec![permission_request(&fake, json!(0))],
+    )]);
+    let mut live = started(&fake).await;
+    live.prompt("hi").await.unwrap();
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+    assert_eq!(live.next_event().await, Some(fixture_request("q1")));
+
+    let answers = Answer::Answers {
+        answers: [("0".to_string(), vec!["0".to_string()])].into(),
+    };
+    assert_eq!(
+        live.answer("q1", answers).await,
+        Err(DriverError::Protocol(
+            "agy requests take one option".to_string()
+        ))
+    );
+    let unknown = Answer::Option {
+        option_id: "nope".to_string(),
+    };
+    assert!(matches!(
+        live.answer("q1", unknown).await,
+        Err(DriverError::Protocol(_))
+    ));
+    let sent = closed(&mut live, &cli).await;
+    assert!(sent.iter().all(|l| l.get("result").is_none()), "{sent:?}");
+}
+
+#[tokio::test]
+async fn live_interrupt_cancels_requests() {
+    let fake = Fake::new();
+    let cli = fake.agy(vec![
+        on(
+            "session/prompt",
+            vec![permission_request(&fake, json!("p1"))],
+        ),
+        on("session/cancel", fake.jsonl("turn_cancelled.jsonl")),
+    ]);
+    let mut live = started(&fake).await;
+    live.prompt("hi").await.unwrap();
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+    assert_eq!(live.next_event().await, Some(fixture_request("q1")));
+
+    let reply = live.interrupt().await.unwrap();
+    assert_eq!(reply.await, Ok(Ok(())));
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::RequestClosed {
+                request_id: "q1".to_string(),
+                outcome: RequestOutcome::Cancelled,
+                label: None,
+            },
+            text("m1", "1\n2"),
+            SessionEvent::TurnEnded(TurnEnd::Interrupted),
+        ]
+    );
+
+    let sent = closed(&mut live, &cli).await;
+    let after_prompt: Vec<&Value> = sent
+        .iter()
+        .skip_while(|l| l["method"] != "session/prompt")
+        .skip(1)
+        .collect();
+    assert_eq!(
+        after_prompt[..2],
+        [
+            &json!({"jsonrpc": "2.0", "id": "p1", "result": {"outcome": {"outcome": "cancelled"}}}),
+            &json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": ID}}),
+        ]
+    );
+}
+
+/// Waits for the `Reply` while `next_event` runs; any event meanwhile fails the test.
+async fn reply_without_events(
+    live: &mut Box<dyn LiveSession>,
+    mut reply: crate::session::Reply,
+) -> Result<Result<(), DriverError>, tokio::sync::oneshot::error::RecvError> {
+    tokio::select! {
+        biased;
+        result = &mut reply => result,
+        event = live.next_event() => panic!("unexpected event {event:?}"),
+    }
+}
+
+#[tokio::test]
+async fn live_switches_reply_through_next_event() {
+    let cases = [
+        ("session/set_mode", "modeId", "plan"),
+        ("session/set_model", "modelId", "gemini-4-neon-xhigh"),
+    ];
+    for (method, key, value) in cases {
+        let switch = async |live: &mut Box<dyn LiveSession>| {
+            if method == "session/set_mode" {
+                live.set_mode(value).await
+            } else {
+                live.set_model(value).await
+            }
+        };
+        let changed = if method == "session/set_mode" {
+            SessionEvent::ModeChanged {
+                mode: value.to_string(),
+            }
+        } else {
+            SessionEvent::ModelChanged {
+                model: value.to_string(),
+            }
+        };
+
+        // Taken.
+        let fake = Fake::new();
+        let cli = fake.agy(vec![on(method, vec![result_of(&json!({}))])]);
+        let mut live = started(&fake).await;
+        let mut reply = switch(&mut live).await.unwrap();
+        let sent = wait_sent(&cli, |line| line["method"] == method).await;
+        assert_eq!(sent["params"], json!({"sessionId": ID, key: value}));
+        assert_eq!(live.next_event().await, Some(changed.clone()));
+        assert_eq!(reply.try_recv(), Ok(Ok(())));
+
+        // Refused: no event.
+        let fake = Fake::new();
+        fake.agy(vec![on(method, vec![error_of("nope")])]);
+        let mut live = started(&fake).await;
+        let reply = switch(&mut live).await.unwrap();
+        assert_eq!(
+            reply_without_events(&mut live, reply).await,
+            Ok(Err(DriverError::Rejected("nope".to_string())))
+        );
+
+        // agy ends first: the sender is dropped.
+        let fake = Fake::new();
+        fake.agy(vec![]);
+        let mut live = started(&fake).await;
+        let reply = switch(&mut live).await.unwrap();
+        live.close().await;
+        assert!(matches!(
+            live.next_event().await,
+            Some(SessionEvent::Exited { .. })
+        ));
+        assert!(reply.await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn live_set_model_without_models() {
+    let fake = Fake::new();
+    let cli = fake.agy_with(CliScript {
+        replies: vec![
+            init_rule(INIT_RESULT),
+            on("session/new", vec![result_of(&json!({"sessionId": ID}))]),
+        ],
+        ..CliScript::default()
+    });
+    let mut live = fake.start(None).await.unwrap();
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Ready { .. })
+    ));
+
+    assert_eq!(
+        live.set_model("x").await.err(),
+        Some(DriverError::Rejected(
+            "Antigravity CLI doesn't support switching models".to_string()
+        ))
+    );
+    let sent = closed(&mut live, &cli).await;
+    assert!(
+        sent.iter().all(|l| l["method"] != "session/set_model"),
+        "{sent:?}"
+    );
+}
+
+#[tokio::test]
+async fn live_agent_mode_and_title_updates() {
+    let fake = Fake::new();
+    // What agy 1.5.27 printed for a first turn (its title among it), but its response.
+    let mut turn_lines = fake.jsonl("turn_list.jsonl");
+    let response = turn_lines.pop().unwrap();
+    let mode =
+        |id: &str| update(json!({"sessionUpdate": "current_mode_update", "currentModeId": id}));
+    let title = |t: &str| update(json!({"sessionUpdate": "session_info_update", "title": t}));
+    turn_lines.extend([
+        mode("default"),
+        mode("plan"),
+        mode("plan"),
+        title("Read Folder File List"),
+        title("T"),
+        title("T"),
+        title(""),
+        update(json!({"sessionUpdate": "session_info_update"})),
+        response,
+    ]);
+    fake.agy(vec![on("session/prompt", turn_lines)]);
+    let mut live = started(&fake).await;
+
+    live.prompt("hi").await.unwrap();
+    let tool = "call_18229806172836025430";
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            SessionEvent::Title {
+                title: "Read Folder File List".to_string()
+            },
+            tool_call(
+                tool,
+                "Get-ChildItem -Force | Select-Object Name, Mode, Length"
+            ),
+            tool_result(tool, true),
+            text("m1", "The folder is empty: "),
+            text("m1", "no files or folders."),
+            SessionEvent::ModeChanged {
+                mode: "plan".to_string()
+            },
+            SessionEvent::Title {
+                title: "T".to_string()
+            },
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_close_and_kill() {
+    let fake = Fake::new();
+    let cli = fake.agy(vec![]);
+    let mut live = started(&fake).await;
+    live.close().await;
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Exited { reason: None })
+    );
+    assert_eq!(live.next_event().await, None);
+    let sent = recorded(&cli);
+    let last = sent.last().unwrap();
+    assert_eq!(last["method"], "session/close");
+    assert_eq!(last["params"], json!({"sessionId": ID}));
+
+    let fake = Fake::new();
+    fake.agy(vec![]);
+    let mut live = started(&fake).await;
+    live.kill();
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Exited { .. })
+    ));
+    assert_eq!(live.next_event().await, None);
+}
