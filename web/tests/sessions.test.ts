@@ -122,7 +122,7 @@ function reload() {
 const sidebar = () => wrapper.find('aside')
 /** The title of the conversation the content area shows, if any. */
 const shownTitle = () => {
-  const h = wrapper.find('[data-test=session-header] h1')
+  const h = wrapper.find('[data-test=narrow-title]')
   return h.exists() ? h.text() : null
 }
 const empty = () => wrapper.find('[data-test=empty]').exists()
@@ -181,7 +181,7 @@ describe('layout', () => {
 describe('a session', () => {
   const items = (over: Partial<Session> = {}, list: unknown[] = []) => ({
     status: 200,
-    body: { items: list, unavailable: false, session: sessionOf('S1', over) },
+    body: { items: list, unavailable: false, session: sessionOf('S1', over), pending: [], queued: [] },
   })
 
   it('session header', async () => {
@@ -195,14 +195,17 @@ describe('a session', () => {
       items({ title: '', agentSessionId: 'abc-123', cwd: 'D:\\w' }),
     )
     await open('/sessions/S1')
-    const header = wrapper.find('[data-test=session-header]')
-    expect(header.find('h1').text()).toBe('Untitled')
+    // No header (PRD-07 decision 10); the narrow-screen bar has the title.
+    expect(wrapper.find('[data-test=session-header]').exists()).toBe(false)
+    expect(wrapper.find('[data-test=narrow-title]').text()).toBe('New conversation')
+    const header = wrapper.find('[data-test=conversation]')
     expect(header.find('[data-test=session-agent]').text()).toBe('work')
     expect(header.find('[data-test=session-cwd]').text()).toBe('D:\\w')
     expect(header.text()).toContain('Session ID')
     expect(header.find('[data-test=session-id]').text()).toBe('abc-123')
     expect(header.find('[data-test=copy-id]').text()).toBe('Copy')
-    expect(header.find('[data-test=remove-session]').text()).toBe('Remove')
+    // Removing is on the sidebar's card, not here (PRD-07 decision 14).
+    expect(wrapper.find('[data-test=remove-session]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('.claude-secret')
   })
 
@@ -249,23 +252,27 @@ describe('a session', () => {
     signedInWith(sessionOf('S1'))
     await open('/sessions/S1')
     const content = wrapper.find('[data-test=content]')
-    expect(content.find('[data-test=items-loading]').text()).toBe('Loading…')
+    expect(content.find('[data-test=items-loading]').text()).toBe(
+      'Reading the conversation from work…',
+    )
     reload()
 
     signedInWith(sessionOf('S1'))
     answer('GET /api/sessions/S1/items', {
       status: 200,
-      body: { items: [], unavailable: true, session: sessionOf('S1') },
+      body: { items: [], unavailable: true, session: sessionOf('S1'), pending: [], queued: [] },
     })
     await open('/sessions/S1')
-    const shown = wrapper.find('[data-test=legacy-page]')
+    const shown = wrapper.find('[data-test=content]')
     expect(shown.find('[data-test=items-unavailable]').text()).toBe(
-      "This session's history is no longer available.",
+      "This conversation's history is no longer available.",
     )
-    // Not running: no field; below the conversation only Resume, which cannot be pressed.
+    // Not running: no field; below the conversation the ended bar, whose Resume cannot be
+    // pressed.
     expect(shown.find('input').exists()).toBe(false)
     expect(shown.find('textarea').exists()).toBe(false)
-    expect(shown.findAll('button').map((b) => b.text())).toEqual(['Remove', 'Copy', 'Resume'])
+    const below = shown.findAll('[data-test=ended] button')
+    expect(below.map((b) => b.attributes('data-test'))).toEqual(['more', 'copy-id', 'resume'])
     expect(shown.find('[data-test=resume]').attributes('disabled')).toBeDefined()
   })
 
@@ -280,6 +287,8 @@ describe('a session', () => {
       body: {
         items: [],
         unavailable: false,
+        pending: [],
+        queued: [],
         session: sessionOf('S2', { title: 'Renamed', updatedAt: 400 }),
       },
     })
@@ -322,6 +331,8 @@ describe('a session', () => {
 
     it('copy session id', async () => {
       signedInWith(sessionOf('S1', { agentSessionId: 'abc-123' }))
+      // The details are under the conversation, once it is read.
+      answer('GET /api/sessions/S1/items', items({ agentSessionId: 'abc-123' }))
       await open('/sessions/S1')
       vi.useFakeTimers()
       const copy = () => wrapper.find('[data-test=copy-id]')
@@ -351,25 +362,32 @@ describe('a session', () => {
     answer('DELETE /api/sessions/S2', error(404, 'SESSION_NOT_FOUND', 'Session not found.'))
     await open('/sessions/S1')
     const deletes = () => calls.filter((c) => c.method === 'DELETE')
+    // The sidebar card's × (the conversation area has none, PRD-07 decision 14).
+    const removeOf = (id: string) =>
+      sidebar()
+        .findAll('li')
+        .find((li) => li.find(`[href="/sessions/${id}"]`).exists())!
+        .get('[data-test=delete-session]')
 
     // Cancel, then Escape: nothing is removed.
-    await wrapper.find('[data-test=remove-session]').trigger('click')
+    await removeOf('S1').trigger('click')
     await settle()
     expect(wrapper.find('[data-test=remove-session-text]').text()).toBe(
-      'Remove "Untitled" from Alweice Hub? The conversation stays in work\'s own history; you can add it back later.',
+      'Remove "New conversation" from Alweice Hub? The conversation stays in work\'s own history; you can add it back later.',
     )
     await button('Cancel').trigger('click')
     await settle()
     expect(wrapper.find('[role=dialog]').exists()).toBe(false)
-    await wrapper.find('[data-test=remove-session]').trigger('click')
+    await removeOf('S1').trigger('click')
     await settle()
-    await wrapper.find('[role=dialog]').trigger('keydown', { key: 'Escape' })
+    // Escape: the browser fires cancel on the dialog.
+    document.querySelector('dialog')!.dispatchEvent(new Event('cancel', { cancelable: true }))
     await settle()
     expect(wrapper.find('[role=dialog]').exists()).toBe(false)
     expect(deletes()).toHaveLength(0)
 
     // Remove.
-    await wrapper.find('[data-test=remove-session]').trigger('click')
+    await removeOf('S1').trigger('click')
     await settle()
     await wrapper.find('[data-test=confirm-remove-session]').trigger('click')
     await settle()
@@ -382,7 +400,7 @@ describe('a session', () => {
     // Already gone elsewhere (404): taken off all the same.
     await sidebar().find('[data-test=session]').trigger('click')
     await settle()
-    await wrapper.find('[data-test=remove-session]').trigger('click')
+    await removeOf('S2').trigger('click')
     await settle()
     await wrapper.find('[data-test=confirm-remove-session]').trigger('click')
     await settle()

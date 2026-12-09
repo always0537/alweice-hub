@@ -3,7 +3,7 @@ import { createRouter, createWebHistory, useRouter, type RouterHistory } from 'v
 import { session } from './session'
 import { openAgentSettings } from './ui'
 import LoginView from './views/LoginView.vue'
-import SessionView from './views/SessionView.vue'
+import ConversationView from './components/conversation/ConversationView.vue'
 
 // `/` draws nothing itself: App.vue shows the empty state there (and for an address whose
 // conversation is not on the list).
@@ -33,7 +33,7 @@ export function makeRouter(history: RouterHistory = createWebHistory()) {
       { path: '/', component: Nothing },
       { path: '/login', component: LoginView },
       { path: '/agents', component: AgentsAddress },
-      { path: '/sessions/:id', component: SessionView },
+      { path: '/sessions/:id', component: ConversationView },
       { path: '/:rest(.*)*', redirect: '/' },
     ],
   })

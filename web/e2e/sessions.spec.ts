@@ -7,6 +7,7 @@ import {
   earlierOptions,
   listIn,
   openAgentSettings,
+  openDetails,
   openNewConversation,
   pickEarlier,
   removeAgentsVia,
@@ -177,13 +178,15 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
   // Ended without a result: not running.
   await expect(items.nth(4).getByTestId('tool')).toHaveAttribute('data-state', 'done')
   await expect(content.getByTestId('tool-status')).toHaveCount(1)
-  // 8. The id shown is the agent's own.
-  await expect(content.getByTestId('session-id')).toHaveText(S_A)
+  // 8. The id shown (in the details, PRD-07) is the agent's own.
+  const details = await openDetails(page)
+  await expect(details.getByTestId('session-id')).toHaveText(S_A)
   await expect(page.locator('body')).not.toContainText('.claude-e2e')
-  await content.getByTestId('copy-id').click()
-  await expect(content.getByTestId('copy-id')).toHaveText('Copied')
+  await details.getByTestId('copy-id').click()
+  await expect(details.getByTestId('copy-id')).toHaveText('Copied')
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(S_A)
-  await expect(content.getByTestId('copy-id')).toHaveText('Copy')
+  await expect(details.getByTestId('copy-id')).toHaveText('Copy')
+  await page.keyboard.press('Escape')
 
   const refusing = await browser.newContext({ storageState: await context.storageState() })
   try {
@@ -195,7 +198,7 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
       })
     })
     await other.goto(alphaUrl)
-    await other.getByTestId('copy-id').click()
+    await (await openDetails(other)).getByTestId('copy-id').click()
     await expect(other.getByTestId('copy-id')).toHaveText("Couldn't copy")
     await expect(other.getByTestId('copy-id')).toHaveText('Copy')
   } finally {
@@ -291,7 +294,7 @@ test('unavailable, remove and errors', async ({ page }) => {
     history: { [S_A]: { error: { kind: 'history_missing' } }, [S_B]: betaHistory },
   })
   await alpha().click()
-  await expect(content.getByText("This session's history is no longer available.")).toBeVisible()
+  await expect(content.getByText("This conversation's history is no longer available.")).toBeVisible()
   writeScript(both)
   await page.reload()
   await alpha().click()
@@ -303,8 +306,9 @@ test('unavailable, remove and errors', async ({ page }) => {
     history: { [S_A]: { error: { kind: 'history_missing' } }, [S_B]: betaHistory },
   })
   await page.reload()
-  await expect(content.getByText("This session's history is no longer available.")).toBeVisible()
-  await content.getByTestId('remove-session').click()
+  await expect(content.getByText("This conversation's history is no longer available.")).toBeVisible()
+  // PRD-07 (decision 14): removing is on the sidebar card's ×.
+  await alpha().locator('..').getByTestId('delete-session').click()
   await page.getByTestId('confirm-remove-session').click()
   await expect(alpha()).toHaveCount(0)
   await expect(page.getByTestId('empty-title')).toHaveText('Pick a conversation')
@@ -337,7 +341,7 @@ test('unavailable, remove and errors', async ({ page }) => {
   // 11. Removing Beta, after confirming; its history is not touched.
   const before = readFileSync(scriptPath, 'utf8')
   await rowsOf(page).filter({ hasText: 'Beta' }).click()
-  await content.getByTestId('remove-session').click()
+  await rowsOf(page).filter({ hasText: 'Beta' }).locator('..').getByTestId('delete-session').click()
   await expect(page.getByTestId('remove-session-text')).toHaveText(
     `Remove "Beta" from Alweice Hub? The conversation stays in ${AGENT}'s own history; you can add it back later.`,
   )

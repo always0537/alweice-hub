@@ -5,9 +5,11 @@ import {
   addAgent,
   addExisting,
   callsIn,
+  endShown,
   freshLog,
   home,
   openAgentSettings,
+  openDetails,
   openNewConversation,
   removeAgentsVia,
   rowsOf,
@@ -170,8 +172,9 @@ test('a new session answers piece by piece', async ({ page }) => {
     expect.objectContaining({ call: 'start', cwd: work, resume: null }),
   ])
 
-  // 16. The agent's title replaces the first one, in the sidebar and up top.
-  await expect(page.getByTestId('session-heading')).toHaveText('Better title')
+  // 16. The agent's title replaces the first one, in the sidebar and on the narrow-screen bar
+  // (PRD-07: no header).
+  await expect(page.getByTestId('narrow-title')).toHaveText('Better title')
   await expect(rowsOf(page).getByTestId('session-title')).toHaveText(['Better title'])
 })
 
@@ -283,7 +286,13 @@ test('stopping a turn', async ({ page }) => {
   await newSession(page, 'A long task')
   await expect(contentOf(page).locator('[data-item=assistant]')).toHaveText(['Working…'])
   const stop = page.getByTestId('stop')
-  await expect(stop).toHaveText('Stop')
+  await expect(stop).toHaveAccessibleName('Stop')
+  // PRD-07 (decision 18): Stop takes Send's place; the hint says a message would be queued.
+  await expect(page.getByTestId('send')).toHaveCount(0)
+  await expect(page.getByTestId('chat-input')).toHaveAttribute(
+    'placeholder',
+    'The agent is still working; a message sent now is queued',
+  )
 
   // 19. Queued while the agent answers.
   await say(page, 'Next, please')
@@ -293,7 +302,7 @@ test('stopping a turn', async ({ page }) => {
 
   // 5. Stopping…, then the turn ends: what was queued was not sent; another can be sent.
   await stop.click()
-  await expect(stop).toHaveText('Stopping…')
+  await expect(stop).toHaveAccessibleName('Stopping…')
   await expect(stop).toBeDisabled()
   await expect(contentOf(page).getByTestId('notice')).toHaveText('Interrupted.')
   await expect(stop).toHaveCount(0)
@@ -311,15 +320,15 @@ test('Stop can be pressed again after 10 seconds', async ({ page }) => {
   await signedInWithAgent(page)
   await newSession(page, 'A long task')
   const stop = page.getByTestId('stop')
-  await expect(stop).toHaveText('Stop')
+  await expect(stop).toHaveAccessibleName('Stop')
   await stop.click()
-  await expect(stop).toHaveText('Stopping…')
+  await expect(stop).toHaveAccessibleName('Stopping…')
   // The agent took it, but the turn goes on.
   await expect.poll(() => callsIn(log).some((c) => c.call === 'interrupt')).toBe(true)
   await page.waitForTimeout(500)
-  await expect(stop).toHaveText('Stopping…')
+  await expect(stop).toHaveAccessibleName('Stopping…')
   await page.clock.fastForward(10_000)
-  await expect(stop).toHaveText('Stop')
+  await expect(stop).toHaveAccessibleName('Stop')
   await expect(stop).toBeEnabled()
 })
 
@@ -340,7 +349,7 @@ test('a Stop the agent refuses', async ({ page }) => {
   await stop.click()
   // 5, 19. Why, and Stop at once.
   await expect(page.getByTestId('stop-error')).toHaveText("Couldn't stop: busy")
-  await expect(stop).toHaveText('Stop')
+  await expect(stop).toHaveAccessibleName('Stop')
   await expect(stop).toBeEnabled()
 })
 
@@ -365,8 +374,9 @@ test('model and mode menus', async ({ page }) => {
   // 6. The script's lists; switching shows the new value.
   const model = page.locator('#session-model')
   const mode = page.locator('#session-mode')
-  await expect(page.getByTestId('model-menu')).toContainText('Model')
-  await expect(page.getByTestId('mode-menu')).toContainText('Mode')
+  // PRD-07: chips on the composer's toolbar, named Model and Permission mode.
+  await expect(model).toHaveAccessibleName(/^Model/)
+  await expect(mode).toHaveAccessibleName(/^Permission mode/)
   await expect(model).toContainText('Small')
   await expect(mode).toContainText('Ask first')
   await model.click()
@@ -384,8 +394,8 @@ test('model and mode menus', async ({ page }) => {
   writeScript({ log, live: { start, setModel: { reply: 'reject', message: 'no such model' } } })
   await model.click()
   await page.getByRole('option', { name: 'Small' }).click()
-  await expect(page.getByTestId('model-menu').getByTestId('switch-error')).toHaveText(
-    "Couldn't switch: no such model",
+  await expect(page.getByTestId('switch-error')).toHaveText(
+    "The agent didn't accept this setting: no such model",
   )
   await expect(model).toContainText('Big')
 
@@ -419,13 +429,17 @@ test('end and resume', async ({ page, context }) => {
   await expect(rowsOf(page).nth(1)).toHaveAttribute('data-state', 'running')
   const oldUrl = page.url()
 
-  // 7. End: greyed in the sidebar, only Resume below, and the CLI was asked to close.
+  // 7. End (in the details): greyed in the sidebar, the ended bar with Resume below, and the
+  // CLI was asked to close.
   await page.goto(newUrl)
-  await page.getByTestId('end-session').click()
+  await endShown(page)
   const resume = page.getByTestId('resume')
-  await expect(resume).toHaveText('Resume')
+  await expect(resume).toHaveAccessibleName('Resume conversation')
+  await expect(page.getByTestId('ended')).toContainText('This conversation has ended.')
   await expect(page.getByTestId('chat-input')).toHaveCount(0)
+  await openDetails(page)
   await expect(page.getByTestId('end-session')).toHaveCount(0)
+  await page.keyboard.press('Escape')
   await expect(page.getByTestId('exited')).toHaveCount(0)
   await expect(contentOf(page)).not.toContainText('Session ended.')
   await expect(page.locator('[data-test=session][data-state=running]')).toHaveCount(0)
@@ -448,11 +462,12 @@ test('end and resume', async ({ page, context }) => {
     })
   }
   await resume.click()
-  // 19. Resuming…
-  await expect(resume).toHaveText('Resuming…')
+  // 19. Resuming… (PRD-07 wording)
+  const resuming = `Resuming… reading the conversation and starting ${AGENT}`
+  await expect(page.getByTestId('resuming')).toHaveText(resuming)
   await expect(resume).toBeDisabled()
   await other.getByTestId('resume').click()
-  await expect(other.getByTestId('resume')).toHaveText('Resuming…')
+  await expect(other.getByTestId('resuming')).toHaveText(resuming)
   release()
   for (const p of [page, other]) {
     await expect(p.getByTestId('chat-input')).toBeVisible()
@@ -464,7 +479,7 @@ test('end and resume', async ({ page, context }) => {
   expect(resumes).toHaveLength(1)
 
   // 19. Resuming fails: the history is gone; Retry once it is back.
-  await page.getByTestId('end-session').click()
+  await endShown(page)
   await expect(resume).toBeEnabled()
   writeScript({ ...withHistory, history: {} })
   await resume.click()
@@ -504,10 +519,11 @@ test('when the agent exits', async ({ page }) => {
   await expect(contentOf(page).getByTestId('request')).toHaveCount(0)
   await expect(page.getByTestId('chat-input')).toHaveCount(0)
 
-  // Exited without a reason: only Resume.
+  // Exited without a reason: the ended bar's own sentence.
   await newSession(page, 'quiet')
   await expect(page.getByTestId('resume')).toBeVisible()
   await expect(page.getByTestId('exited')).toHaveCount(0)
+  await expect(page.getByTestId('ended')).toContainText('This conversation has ended.')
   await expect(contentOf(page)).not.toContainText('Session ended.')
 })
 
@@ -515,10 +531,10 @@ test('removing a running session or its agent says it ends', async ({ page }) =>
   writeScript({ log: freshLog('remove') })
   await signedInWithAgent(page)
   await newSession(page, 'Hi')
-  const title = (await page.getByTestId('session-heading').textContent())!.trim()
+  const title = (await page.getByTestId('narrow-title').textContent())!.trim()
 
-  // 11.
-  await page.getByTestId('remove-session').click()
+  // 11. PRD-07 (decision 14): removing is on the sidebar card's ×.
+  await rowsOf(page).first().locator('..').getByTestId('delete-session').click()
   await expect(page.getByTestId('remove-session-text')).toHaveText(
     `End and remove "${title}" from Alweice Hub? The agent will be stopped. The conversation stays in ${AGENT}'s own history; you can add it back later.`,
   )

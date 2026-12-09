@@ -103,7 +103,8 @@ onMounted(async () => {
       >
         {{ texts.connectionLost }}
       </p>
-      <div class="flex shrink-0 items-center px-2 pt-2 md:hidden">
+      <!-- A conversation has its own narrow-screen bar with this button. -->
+      <div v-if="content !== 'page'" class="flex shrink-0 items-center px-2 pt-2 md:hidden">
         <button
           type="button"
           class="inline-grid size-[30px] place-items-center rounded-lg text-muted hover:bg-sunken hover:text-fg"
@@ -115,19 +116,14 @@ onMounted(async () => {
           <Icon name="menu" />
         </button>
       </div>
-      <div class="min-h-0 flex-1 overflow-y-auto">
+      <!-- The conversation scrolls itself. -->
+      <RouterView v-if="content === 'page'" />
+      <div v-else class="min-h-0 flex-1 overflow-y-auto">
         <EmptyState v-if="content === 'empty'" />
         <p v-else-if="content === 'loading'" class="p-6 text-[13.5px] text-muted" data-test="content-loading">
           {{ texts.loading }}
         </p>
-        <RouterView v-else-if="content === 'address'" />
-        <!-- Temporary: the old conversation keeps its own (slate) colors on a light background
-             until PRD07-S7 replaces it. -->
-        <div v-else class="min-h-full bg-white text-slate-900 [color-scheme:light]" data-test="legacy-page">
-          <div class="mx-auto max-w-3xl px-6 py-8">
-            <RouterView />
-          </div>
-        </div>
+        <RouterView v-else />
       </div>
     </main>
 

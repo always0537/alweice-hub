@@ -38,8 +38,6 @@ export const texts = {
   removeAgentRunning: (count: number) => `${count} of them are running and will be ended.`,
 
   // Sessions: adding one and a conversation.
-  untitled: 'Untitled',
-  historyUnavailable: "This session's history is no longer available.",
   sessionId: 'Session ID',
   copy: 'Copy',
   copied: 'Copied',
@@ -54,11 +52,7 @@ export const texts = {
   notSent: 'Not sent',
   cancelled: 'Cancelled',
   modelLabel: 'Model',
-  modeLabel: 'Mode',
-  couldntSwitch: (why: string) => `Couldn't switch: ${why}`,
   end: 'End',
-  resume: 'Resume',
-  resuming: 'Resuming…',
   couldntResume: (why: string) => `Couldn't resume: ${why}`,
   exited: (agentName: string, why: string) => `${agentName} exited: ${why}`,
   // Entries in the conversation when a turn ends early.

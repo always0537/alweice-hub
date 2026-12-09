@@ -49,7 +49,7 @@ test.afterEach(async ({ page }) => {
 /** Adds the existing conversation titled `title`, listed in `folder`; it is then shown. */
 async function addExisting(page: Page, title: string, folder: string) {
   await addEarlier(page, title, folder)
-  await expect(page.getByTestId('session-heading')).toHaveText(title)
+  await expect(page.getByTestId('narrow-title')).toHaveText(title)
 }
 
 /** Resumes the conversation shown and waits until it can be written to. */
@@ -279,7 +279,7 @@ test('narrow screens use a drawer', async ({ page }) => {
     await cardOf(page, 'Alpha').click()
     await expect(page).toHaveURL(/\/sessions\/[^/]+$/)
     await expect(sidebarOf(page)).toBeHidden()
-    await expect(page.getByTestId('session-heading')).toHaveText('Alpha')
+    await expect(page.getByTestId('narrow-title')).toHaveText('Alpha')
     expect(await fits()).toBe(true)
   }
   await page.setViewportSize({ width: 1280, height: 720 })

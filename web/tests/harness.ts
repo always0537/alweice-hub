@@ -54,6 +54,38 @@ if (typeof elementProto.showPopover !== 'function') {
 if (typeof Element.prototype.scrollIntoView !== 'function') {
   Element.prototype.scrollIntoView = function () {}
 }
+// jsdom has no layout: scrolling does nothing (where it goes is tested in e2e).
+if (typeof Element.prototype.scrollTo !== 'function') {
+  Element.prototype.scrollTo = function () {} as typeof Element.prototype.scrollTo
+}
+// Nor media queries: matchMedia answers for a screen `screenWidth` px wide (a desktop unless a
+// test calls setScreenWidth) that does not ask for reduced motion.
+let screenWidth = 1280
+/** Makes matchMedia answer for a screen this wide; useFakeCore sets it back to a desktop. */
+export function setScreenWidth(px: number) {
+  screenWidth = px
+}
+if (typeof window.matchMedia !== 'function') {
+  window.matchMedia = (query: string) => {
+    const min = /\(min-width:\s*(\d+)px\)/.exec(query)
+    const max = /\(max-width:\s*(\d+)px\)/.exec(query)
+    const matches = min
+      ? screenWidth >= Number(min[1])
+      : max
+        ? screenWidth <= Number(max[1])
+        : false
+    return {
+      matches,
+      media: query,
+      onchange: null,
+      addEventListener() {},
+      removeEventListener() {},
+      addListener() {},
+      removeListener() {},
+      dispatchEvent: () => false,
+    } as MediaQueryList
+  }
+}
 // Every focus here comes from a test, which plays the keyboard: the focused element matches.
 const matches = Element.prototype.matches
 Element.prototype.matches = function (this: Element, selector: string) {
@@ -236,6 +268,7 @@ export function useFakeCore() {
     // A dialog left open by the last test would open again with the app.
     closeDialog()
     setDrawer(false)
+    setScreenWidth(1280)
     vi.stubGlobal('fetch', vi.fn(fakeFetch))
     vi.stubGlobal('WebSocket', FakeWebSocket)
     // What Agent settings and the sidebar ask for, unless a test says otherwise.

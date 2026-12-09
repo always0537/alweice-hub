@@ -205,7 +205,7 @@ describe('new conversation', () => {
         .map((t) => t.text()),
     ).toEqual(['hello', 'Title S1'])
     expect(router.currentRoute.value.path).toBe('/sessions/S9')
-    expect(wrapper.find('[data-test=session-header] h1').text()).toBe('hello')
+    expect(wrapper.find('[data-test=narrow-title]').text()).toBe('hello')
   })
 })
 
@@ -360,7 +360,7 @@ describe('a live session', () => {
     const input = wrapper.find('[data-test=chat-input]')
     const sendButton = () => wrapper.find('[data-test=send]')
     const posts = () => calls.filter((c) => c.path === '/api/sessions/S1/prompts')
-    expect(sendButton().text()).toBe('Send')
+    expect(sendButton().attributes('aria-label')).toBe('Send')
     expect(sendButton().attributes('disabled')).toBeDefined()
     await input.setValue('  \n')
     expect(sendButton().attributes('disabled')).toBeDefined()
@@ -434,14 +434,14 @@ describe('a live session', () => {
       const stop = () => wrapper.find('[data-test=stop]')
       const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms)
       const interrupts = () => calls.filter((c) => c.path === '/api/sessions/S1/interrupt')
-      expect(stop().text()).toBe('Stop')
+      expect(stop().attributes('aria-label')).toBe('Stop')
 
       await stop().trigger('click')
       await tick(0)
       expect(interrupts()).toHaveLength(1)
       expect(interrupts()[0]!.method).toBe('POST')
       expect(JSON.parse(interrupts()[0]!.body!)).toEqual({})
-      expect(stop().text()).toBe('Stopping…')
+      expect(stop().attributes('aria-label')).toBe('Stopping…')
       expect(stop().attributes('disabled')).toBeDefined()
       // The turn ended: no Stop.
       lastSocket().serverSend(ev(6, 'turn_ended', { reason: 'done' }))
@@ -453,21 +453,21 @@ describe('a live session', () => {
       await tick(0)
       await stop().trigger('click')
       await tick(9_999)
-      expect(stop().text()).toBe('Stopping…')
+      expect(stop().attributes('aria-label')).toBe('Stopping…')
       await tick(1)
-      expect(stop().text()).toBe('Stop')
+      expect(stop().attributes('aria-label')).toBe('Stop')
       expect(stop().attributes('disabled')).toBeUndefined()
       // Pressed again: counted from then.
       await stop().trigger('click')
       await tick(9_999)
-      expect(stop().text()).toBe('Stopping…')
+      expect(stop().attributes('aria-label')).toBe('Stopping…')
       await tick(1)
-      expect(stop().text()).toBe('Stop')
+      expect(stop().attributes('aria-label')).toBe('Stop')
 
       // The agent refused: Stop at once, and why.
       await stop().trigger('click')
       await tick(0)
-      expect(stop().text()).toBe('Stop')
+      expect(stop().attributes('aria-label')).toBe('Stop')
       expect(stop().attributes('disabled')).toBeUndefined()
       expect(wrapper.find('[data-test=stop-error]').text()).toBe("Couldn't stop: busy")
       await stop().trigger('click')
@@ -628,7 +628,7 @@ describe('a live session', () => {
       }),
     )
     const modelMenu = () => wrapper.find('[data-test=model-menu]')
-    expect(modelMenu().find('#session-model-label').text()).toBe('Model')
+    expect(wrapper.find('#session-model-label').text()).toBe('Model')
     expect(wrapper.find('#session-model').text()).toContain('Small')
     expect(wrapper.find('[data-test=mode-menu]').exists()).toBe(false)
 
@@ -654,7 +654,10 @@ describe('a live session', () => {
     // Refused: back to what it was, and why.
     await pick('#session-model', 0)
     expect(wrapper.find('#session-model').text()).toContain('Big')
-    expect(modelMenu().find('[data-test=switch-error]').text()).toBe("Couldn't switch: no")
+    expect(modelMenu().exists()).toBe(true)
+    expect(wrapper.find('[data-test=switch-error]').text()).toBe(
+      "The agent didn't accept this setting: no",
+    )
 
     // Switched in another window.
     await send(ev(6, 'model_changed', { model: 'm1' }))
@@ -673,7 +676,8 @@ describe('a live session', () => {
         mode: 'default',
       }),
     )
-    expect(wrapper.find('[data-test=mode-menu] #session-mode-label').text()).toBe('Mode')
+    expect(wrapper.find('[data-test=mode-menu]').exists()).toBe(true)
+    expect(wrapper.find('#session-mode-label').text()).toBe('Permission mode')
     expect(wrapper.find('#session-mode').text()).toContain('Ask')
     await send(ev(8, 'mode_changed', { mode: 'plan' }))
     expect(wrapper.find('#session-mode').text()).toContain('Plan')
@@ -706,13 +710,14 @@ describe('ending and resuming', () => {
     expect(posted[0]!.method).toBe('POST')
     expect(JSON.parse(posted[0]!.body!)).toEqual({})
 
-    // Ended: no field, Stop, menus or End; below the conversation only Resume.
+    // Ended: no field, Stop, menus or End; below the conversation the ended bar with Resume.
     await send(ev(6, 'updated', ended()))
     for (const gone of ['chat-input', 'send', 'stop', 'model-menu', 'end-session', 'exited']) {
       expect(wrapper.find(`[data-test=${gone}]`).exists()).toBe(false)
     }
-    expect(resume().text()).toBe('Resume')
+    expect(resume().attributes('aria-label')).toBe('Resume conversation')
     expect(resume().attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[data-test=ended-text]').text()).toBe('This conversation has ended.')
     expect(wrapper.text()).not.toContain('Session ended.')
 
     // Ended by itself: why, above Resume.
@@ -735,7 +740,9 @@ describe('ending and resuming', () => {
     const readsBefore = reads()
     await resume().trigger('click')
     await settle()
-    expect(resume().text()).toBe('Resuming…')
+    expect(wrapper.find('[data-test=resuming]').text()).toBe(
+      'Resuming… reading the conversation and starting work',
+    )
     expect(resume().attributes('disabled')).toBeDefined()
     const posts = () => calls.filter((c) => c.path === '/api/sessions/S1/resume')
     expect(posts()[0]!.method).toBe('POST')
@@ -801,7 +808,7 @@ describe('ending and resuming', () => {
     })
     await open('/sessions/S1')
     expect(wrapper.find('[data-test=items-unavailable]').text()).toBe(
-      "This session's history is no longer available.",
+      "This conversation's history is no longer available.",
     )
     expect(resume().attributes('disabled')).toBeDefined()
     await resume().trigger('click')
@@ -845,9 +852,11 @@ describe('ending and resuming', () => {
     expect(calls.filter((c) => c.path === '/api/sessions/S1/items')).toHaveLength(reads)
   })
 
+  // The conversation area has no Remove (PRD-07 decision 14): the sidebar card's × asks.
   it('remove confirmation for live sessions', async () => {
     await openLive()
-    await wrapper.find('[data-test=remove-session]').trigger('click')
+    const removeS1 = () => wrapper.findAll('[data-test=delete-session]')[1]!
+    await removeS1().trigger('click')
     await settle()
     expect(wrapper.find('[data-test=remove-session-text]').text()).toBe(
       'End and remove "Title S1" from Alweice Hub? The agent will be stopped. The conversation stays in work\'s own history; you can add it back later.',
@@ -857,7 +866,7 @@ describe('ending and resuming', () => {
 
     // Once ended, PRD-04's question.
     await send(ev(6, 'updated', ended()))
-    await wrapper.find('[data-test=remove-session]').trigger('click')
+    await removeS1().trigger('click')
     await settle()
     expect(wrapper.find('[data-test=remove-session-text]').text()).toBe(
       'Remove "Title S1" from Alweice Hub? The conversation stays in work\'s own history; you can add it back later.',
