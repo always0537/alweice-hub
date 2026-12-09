@@ -1,0 +1,752 @@
+//! The actor of one running session (DESIGN-05 I4): a task that owns the CLI's
+//! [`LiveSession`], waits in one `select!` for its events and for commands, folds the events into
+//! the conversation it keeps in memory, and sends them as `session.*` messages. Commands are
+//! handled one at a time, in the order they come; waiting for the agent's answer to one never
+//! stops the events.
+
+use std::collections::{HashSet, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
+use std::task::Poll;
+use std::time::Duration;
+
+use hub_agent::session::{
+    Answer, Choice, DriverError, Folder, Item, LiveSession, Reply, Request, RequestOutcome,
+    SessionEvent,
+};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::{Instant, Sleep};
+
+use super::live::{Counters, EndedBy, EndedInfo, Entry};
+use super::{Queued, SessionError, SessionState, Sessions, db};
+
+/// What a running session is asked to do.
+pub(super) enum Command {
+    /// Queues a prompt; answers its queue id.
+    Prompt {
+        text: String,
+        reply: oneshot::Sender<Result<String, SessionError>>,
+    },
+    /// Stops the turn and drops the queue; answers once the agent did (K128).
+    Interrupt {
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    /// Answers a request, by the id the API shows (`g<n>-<agent's id>`).
+    Answer {
+        request_id: String,
+        answer: Answer,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
+    /// Switches the model; answers it once the agent did (K104).
+    SetModel {
+        model: String,
+        reply: oneshot::Sender<Result<String, SessionError>>,
+    },
+    /// Switches the mode; answers it once the agent did (K104).
+    SetMode {
+        mode: String,
+        reply: oneshot::Sender<Result<String, SessionError>>,
+    },
+    /// Ends the session: asks the CLI to end, and kills it after `grace` (decision 15).
+    End { grace: Duration },
+    /// The content as it is now.
+    Items { reply: oneshot::Sender<Snapshot> },
+}
+
+/// How long the agent has to answer an interrupt or a switch (K32).
+const REPLY_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// A command waiting for the agent's [`Reply`], with its deadline.
+struct Wait {
+    reply: Reply,
+    deadline: Pin<Box<Sleep>>,
+    then: Then,
+}
+
+/// What a [`Wait`] answers once it is over.
+enum Then {
+    Interrupt(oneshot::Sender<Result<(), SessionError>>),
+    /// What was asked for, and the switch it was (`set_model`, `set_mode`).
+    Switch(
+        String,
+        &'static str,
+        oneshot::Sender<Result<String, SessionError>>,
+    ),
+}
+
+/// The first wait that is over: its index, and the reply (`None` when its deadline passed; a
+/// reply whose sender was dropped is `Exited`).
+fn wait_any(
+    waits: &mut [Wait],
+) -> impl Future<Output = (usize, Option<Result<(), DriverError>>)> + '_ {
+    std::future::poll_fn(move |cx| {
+        for (index, wait) in waits.iter_mut().enumerate() {
+            if let Poll::Ready(result) = Pin::new(&mut wait.reply).poll(cx) {
+                return Poll::Ready((index, Some(result.unwrap_or(Err(DriverError::Exited)))));
+            }
+            if wait.deadline.as_mut().poll(cx).is_ready() {
+                return Poll::Ready((index, None));
+            }
+        }
+        Poll::Pending
+    })
+}
+
+/// A running session's content, taken at once with the `seq` of the last message it sent.
+pub(super) struct Snapshot {
+    pub items: Vec<Item>,
+    pub pending: Vec<Request>,
+    pub queued: Vec<Queued>,
+    pub turn_running: bool,
+    pub seq: u64,
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub models: Vec<Choice>,
+    pub modes: Vec<Choice>,
+}
+
+/// A request of the agent not closed yet.
+struct Open {
+    /// As the agent sent it (its own id).
+    request: Request,
+    /// Answered through the Hub; closed once the agent says so.
+    answered: bool,
+}
+
+pub(super) struct Actor {
+    sessions: Sessions,
+    id: String,
+    live: Box<dyn LiveSession>,
+    commands: mpsc::UnboundedReceiver<Command>,
+    /// Dropped when the actor is done, which wakes whoever waits for the end.
+    _ended: watch::Sender<()>,
+    generation: u32,
+    /// The number of the last prompt.
+    prompts: u64,
+    /// The content before a resumed session went on.
+    history: Vec<Item>,
+    folder: Folder,
+    /// The agent's requests not closed yet, oldest first.
+    open: Vec<Open>,
+    /// The agent's ids of the requests closed in this generation.
+    closed: HashSet<String>,
+    queue: VecDeque<Queued>,
+    turn_running: bool,
+    models: Vec<Choice>,
+    modes: Vec<Choice>,
+    model: Option<String>,
+    mode: Option<String>,
+    state: SessionState,
+    ended_by: EndedBy,
+    /// Commands waiting for the agent's answer.
+    waits: Vec<Wait>,
+    /// Asked to end: commands other than `Items` are refused.
+    ending: bool,
+    /// When the CLI is killed if it has not ended by then.
+    kill_at: Option<Instant>,
+}
+
+impl Actor {
+    pub(super) fn new(
+        sessions: Sessions,
+        id: String,
+        _agent_id: String,
+        live: Box<dyn LiveSession>,
+        commands: mpsc::UnboundedReceiver<Command>,
+        ended: watch::Sender<()>,
+        counters: Counters,
+    ) -> Actor {
+        Actor {
+            sessions,
+            id,
+            live,
+            commands,
+            _ended: ended,
+            generation: counters.generation,
+            prompts: counters.prompts,
+            history: Vec::new(),
+            folder: Folder::new(),
+            open: Vec::new(),
+            closed: HashSet::new(),
+            queue: VecDeque::new(),
+            turn_running: false,
+            models: Vec::new(),
+            modes: Vec::new(),
+            model: None,
+            mode: None,
+            state: SessionState::Running,
+            ended_by: EndedBy::Agent,
+            waits: Vec::new(),
+            ending: false,
+            kill_at: None,
+        }
+    }
+
+    pub(super) async fn run(mut self) {
+        // The start's events come first (`history` when resumed, then `ready`), so
+        // `session.state` goes out before any command is taken.
+        loop {
+            match self.live.next_event().await {
+                None => return self.finish(None).await,
+                Some(SessionEvent::Exited { reason }) => return self.finish(reason).await,
+                Some(event @ SessionEvent::Ready { .. }) => {
+                    self.on_event(event).await;
+                    break;
+                }
+                Some(event) => self.on_event(event).await,
+            }
+        }
+        loop {
+            tokio::select! {
+                event = self.live.next_event() => match event {
+                    None => return self.finish(None).await,
+                    Some(SessionEvent::Exited { reason }) => return self.finish(reason).await,
+                    Some(event) => self.on_event(event).await,
+                },
+                Some(command) = self.commands.recv() => self.on_command(command).await,
+                (index, result) = wait_any(&mut self.waits), if !self.waits.is_empty() => {
+                    self.on_reply(index, result);
+                }
+                () = tokio::time::sleep_until(self.kill_at.unwrap_or_else(Instant::now)),
+                    if self.kill_at.is_some() =>
+                {
+                    self.kill_at = None;
+                    self.live.kill();
+                }
+            }
+        }
+    }
+
+    /// Sends a message about this session.
+    fn publish(&self, kind: &str, data: Value) {
+        self.sessions.publish(kind, Some(&self.id), data);
+    }
+
+    /// The id the API shows for the agent's request id: with the generation prefix (K105).
+    fn shown_id(&self, request_id: &str) -> String {
+        format!("g{}-{request_id}", self.generation)
+    }
+
+    fn publish_state(&self) {
+        self.publish(
+            "session.state",
+            json!({
+                "state": self.state,
+                "models": self.models,
+                "modes": self.modes,
+                "model": self.model,
+                "mode": self.mode,
+            }),
+        );
+    }
+
+    /// Sets running or waiting from the open requests; sends `session.state` when it changed.
+    fn update_state(&mut self) {
+        let state = if self.open.is_empty() {
+            SessionState::Running
+        } else {
+            SessionState::Waiting
+        };
+        if state == self.state {
+            return;
+        }
+        self.state = state;
+        if let Some(Entry::Running(handle)) = self.sessions.live().entries.get_mut(&self.id) {
+            handle.state = state;
+        }
+        self.publish_state();
+    }
+
+    /// Sends a driver event as `session.<type>`, with the request id prefixed.
+    fn forward(&self, event: &SessionEvent) {
+        let Ok(value) = serde_json::to_value(event) else {
+            return;
+        };
+        let kind = value["type"].as_str().unwrap_or_default().to_string();
+        let mut data = value.get("data").cloned().unwrap_or_else(|| json!({}));
+        if let Some(id) = data.get("requestId").and_then(Value::as_str) {
+            data["requestId"] = json!(self.shown_id(id));
+        }
+        self.publish(&format!("session.{kind}"), data);
+    }
+
+    async fn on_event(&mut self, event: SessionEvent) {
+        self.folder.push_event(&event);
+        match &event {
+            SessionEvent::History { items } => {
+                self.history = items.clone();
+                return;
+            }
+            SessionEvent::Ready {
+                models,
+                model,
+                modes,
+                mode,
+                ..
+            } => {
+                self.models = models.clone();
+                self.model = model.clone();
+                self.modes = modes.clone();
+                self.mode = mode.clone();
+                self.publish_state();
+                return;
+            }
+            SessionEvent::Exited { .. } => return,
+            _ => {}
+        }
+        match &event {
+            SessionEvent::Request(request) => {
+                self.open
+                    .retain(|open| open.request.request_id != request.request_id);
+                self.open.push(Open {
+                    request: request.clone(),
+                    answered: false,
+                });
+                self.forward(&event);
+                self.update_state();
+            }
+            SessionEvent::RequestClosed { request_id, .. } => {
+                self.open
+                    .retain(|open| open.request.request_id != *request_id);
+                self.closed.insert(request_id.clone());
+                self.forward(&event);
+                self.update_state();
+            }
+            SessionEvent::TurnStarted {} => {
+                self.turn_running = true;
+                self.forward(&event);
+            }
+            SessionEvent::TurnEnded(_) => {
+                // A turn that ends leaves no request open (K128(2)): cancel what the agent did
+                // not close, here only; nothing is sent to the agent.
+                let left = std::mem::take(&mut self.open);
+                for open in left {
+                    self.cancel(&open.request.request_id);
+                }
+                self.turn_running = false;
+                self.forward(&event);
+                self.update_state();
+                self.touch(None).await;
+                self.send_next().await;
+            }
+            SessionEvent::ModelChanged { model } => {
+                self.model = Some(model.clone());
+                self.forward(&event);
+            }
+            SessionEvent::ModeChanged { mode } => {
+                self.mode = Some(mode.clone());
+                self.forward(&event);
+            }
+            SessionEvent::Title { title } => {
+                self.forward(&event);
+                self.touch(Some(title.clone())).await;
+            }
+            _ => self.forward(&event),
+        }
+    }
+
+    /// Stores the time (and a new title) of the session and sends `session.updated`.
+    async fn touch(&mut self, title: Option<String>) {
+        let (id, now) = (self.id.clone(), self.sessions.clock.now());
+        let stored = self
+            .sessions
+            .with_db(move |conn| db::update(conn, &id, title.as_deref(), Some(now)))
+            .await;
+        let view = match stored {
+            Ok(row) => self.sessions.view(row).await,
+            Err(e) => Err(e),
+        };
+        match view {
+            Ok(view) => self.publish(
+                "session.updated",
+                serde_json::to_value(view).unwrap_or_default(),
+            ),
+            Err(e) => self
+                .sessions
+                .log
+                .error(&format!("Couldn't update session {}: {e}", self.id)),
+        }
+    }
+
+    async fn on_command(&mut self, command: Command) {
+        if self.ending {
+            return match command {
+                Command::End { grace } => self.end(grace).await,
+                Command::Items { reply } => {
+                    let _ = reply.send(self.snapshot());
+                }
+                // Dropping the reply answers `SessionEnded`.
+                _ => {}
+            };
+        }
+        match command {
+            Command::End { grace } => self.end(grace).await,
+            Command::Prompt { text, reply } => {
+                let _ = reply.send(self.prompt(text).await);
+            }
+            Command::Interrupt { reply } => self.interrupt(reply).await,
+            Command::Answer {
+                request_id,
+                answer,
+                reply,
+            } => {
+                let _ = reply.send(self.answer(&request_id, answer).await);
+            }
+            Command::SetModel { model, reply } => self.set_model(model, reply).await,
+            Command::SetMode { mode, reply } => self.set_mode(mode, reply).await,
+            Command::Items { reply } => {
+                let _ = reply.send(self.snapshot());
+            }
+        }
+    }
+
+    async fn set_model(
+        &mut self,
+        model: String,
+        reply: oneshot::Sender<Result<String, SessionError>>,
+    ) {
+        if !self.models.iter().any(|m| m.id == model) {
+            let _ = reply.send(Err(SessionError::UnknownModel));
+            return;
+        }
+        let sent = self.live.set_model(&model).await;
+        self.wait_switch(sent, model, "set_model", reply);
+    }
+
+    async fn set_mode(
+        &mut self,
+        mode: String,
+        reply: oneshot::Sender<Result<String, SessionError>>,
+    ) {
+        if !self.modes.iter().any(|m| m.id == mode) {
+            let _ = reply.send(Err(SessionError::UnknownMode));
+            return;
+        }
+        let sent = self.live.set_mode(&mode).await;
+        self.wait_switch(sent, mode, "set_mode", reply);
+    }
+
+    /// Waits for the agent's answer to a switch, in the `select!`; the `model_changed` or
+    /// `mode_changed` the agent sends is forwarded as any event.
+    fn wait_switch(
+        &mut self,
+        sent: Result<Reply, DriverError>,
+        value: String,
+        what: &'static str,
+        reply: oneshot::Sender<Result<String, SessionError>>,
+    ) {
+        match sent {
+            Ok(answer) => self.waits.push(Wait {
+                reply: answer,
+                deadline: Box::pin(tokio::time::sleep(REPLY_TIMEOUT)),
+                then: Then::Switch(value, what, reply),
+            }),
+            Err(e) => {
+                let _ = reply.send(Err(self.command_error(e)));
+            }
+        }
+    }
+
+    /// Ends the session by the user (K35: no exit reason): asks the CLI to end at once, and kills
+    /// it once `grace` is over (sooner when asked again with a shorter one). The end itself comes
+    /// with `exited`.
+    async fn end(&mut self, grace: Duration) {
+        let at = Instant::now() + grace;
+        if self.ending {
+            if let Some(kill_at) = self.kill_at {
+                self.kill_at = Some(kill_at.min(at));
+            }
+            return;
+        }
+        self.ending = true;
+        self.ended_by = EndedBy::User;
+        self.live.close().await;
+        self.kill_at = Some(at);
+    }
+
+    /// Stops the turn (decision 17, K105, K128): nothing to stop answers at once; otherwise the
+    /// agent is asked, the queue is dropped, and the answer comes once the agent replied (or
+    /// did not within [`REPLY_TIMEOUT`]). Never kills the CLI.
+    async fn interrupt(&mut self, reply: oneshot::Sender<Result<(), SessionError>>) {
+        if !self.turn_running && self.queue.is_empty() {
+            let _ = reply.send(Ok(()));
+            return;
+        }
+        let sent = self.live.interrupt().await;
+        while let Some(queued) = self.queue.pop_front() {
+            self.drop_prompt(queued);
+        }
+        match sent {
+            Ok(answer) => self.waits.push(Wait {
+                reply: answer,
+                deadline: Box::pin(tokio::time::sleep(REPLY_TIMEOUT)),
+                then: Then::Interrupt(reply),
+            }),
+            Err(e) => {
+                let _ = reply.send(Err(interrupt_error(e)));
+            }
+        }
+    }
+
+    /// Answers a request (K21, K105): the id must be of this generation and open; the answer
+    /// is checked against the request the agent sent before the agent gets it.
+    async fn answer(&mut self, request_id: &str, answer: Answer) -> Result<(), SessionError> {
+        let (generation, agent_id) =
+            parse_request_id(request_id).ok_or(SessionError::RequestNotFound)?;
+        if generation != self.generation {
+            return Err(SessionError::AlreadyAnswered);
+        }
+        let Some(index) = self
+            .open
+            .iter()
+            .position(|open| open.request.request_id == agent_id)
+        else {
+            return Err(if self.closed.contains(agent_id) {
+                SessionError::AlreadyAnswered
+            } else {
+                SessionError::RequestNotFound
+            });
+        };
+        if self.open[index].answered {
+            return Err(SessionError::AlreadyAnswered);
+        }
+        self.open[index]
+            .request
+            .check(&answer)
+            .map_err(|_| SessionError::BadAnswer)?;
+        match self.live.answer(agent_id, answer).await {
+            Ok(()) => {
+                self.open[index].answered = true;
+                Ok(())
+            }
+            Err(e) => Err(self.command_error(e)),
+        }
+    }
+
+    /// A wait is over: answers its command.
+    fn on_reply(&mut self, index: usize, result: Option<Result<(), DriverError>>) {
+        let wait = self.waits.remove(index);
+        match wait.then {
+            Then::Interrupt(reply) => {
+                let result = match result {
+                    None => Err(SessionError::AgentError(
+                        "no reply to interrupt within 8s".to_string(),
+                    )),
+                    Some(Ok(())) => Ok(()),
+                    Some(Err(e)) => Err(interrupt_error(e)),
+                };
+                let _ = reply.send(result);
+            }
+            Then::Switch(value, what, reply) => {
+                let result = match result {
+                    None => Err(SessionError::AgentRejected(format!(
+                        "no reply to {what} within 8s"
+                    ))),
+                    Some(Ok(())) => Ok(value),
+                    Some(Err(e)) => Err(self.command_error(e)),
+                };
+                let _ = reply.send(result);
+            }
+        }
+    }
+
+    /// Cancels an open request of the agent (by its id): closed here, as if the agent said so.
+    fn cancel(&mut self, agent_id: &str) {
+        let event = SessionEvent::RequestClosed {
+            request_id: agent_id.to_string(),
+            outcome: RequestOutcome::Cancelled,
+            label: None,
+        };
+        self.closed.insert(agent_id.to_string());
+        self.folder.push_event(&event);
+        self.forward(&event);
+    }
+
+    /// Queues a prompt, and sends it at once when no turn runs (decision 3, K22).
+    async fn prompt(&mut self, text: String) -> Result<String, SessionError> {
+        self.prompts += 1;
+        let queue_id = format!("p{}", self.prompts);
+        self.publish(
+            "session.prompt_queued",
+            json!({"queueId": queue_id, "text": text}),
+        );
+        let queued = Queued {
+            queue_id: queue_id.clone(),
+            text,
+        };
+        if self.turn_running || !self.queue.is_empty() {
+            self.queue.push_back(queued);
+            return Ok(queue_id);
+        }
+        self.send(queued).await.map(|()| queue_id)
+    }
+
+    /// Sends the next queued prompt, when there is one.
+    async fn send_next(&mut self) {
+        while !self.turn_running {
+            let Some(queued) = self.queue.pop_front() else {
+                return;
+            };
+            if self.send(queued).await.is_ok() {
+                return;
+            }
+        }
+    }
+
+    /// Sends a prompt to the agent, as it was typed. When the CLI has ended it stays in the queue
+    /// (the end drops it); when the agent refuses it, it is dropped now.
+    async fn send(&mut self, queued: Queued) -> Result<(), SessionError> {
+        match self.live.prompt(&queued.text).await {
+            Ok(()) => {
+                self.publish(
+                    "session.user_message",
+                    json!({"queueId": queued.queue_id, "text": queued.text}),
+                );
+                self.folder.push_user(&queued.text, true);
+                self.turn_running = true;
+                Ok(())
+            }
+            Err(DriverError::Exited) => {
+                self.queue.push_front(queued);
+                Ok(())
+            }
+            Err(e) => {
+                self.drop_prompt(queued);
+                Err(self.command_error(e))
+            }
+        }
+    }
+
+    fn drop_prompt(&mut self, queued: Queued) {
+        self.publish(
+            "session.prompt_dropped",
+            json!({"queueId": queued.queue_id}),
+        );
+        self.folder.push_user(&queued.text, false);
+    }
+
+    /// A driver error of a command after the start (K34).
+    fn command_error(&self, err: DriverError) -> SessionError {
+        match err {
+            DriverError::Exited => SessionError::SessionEnded,
+            DriverError::Rejected(reason) | DriverError::Protocol(reason) => {
+                SessionError::AgentRejected(reason)
+            }
+            other => {
+                let reason = super::driver_reason(&other);
+                self.sessions
+                    .log
+                    .error(&format!("Session {}: {reason}", self.id));
+                SessionError::Internal(reason)
+            }
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        let mut items = self.history.clone();
+        items.extend(self.folder.items());
+        let pending = self
+            .open
+            .iter()
+            .map(|open| Request {
+                request_id: self.shown_id(&open.request.request_id),
+                ..open.request.clone()
+            })
+            .collect();
+        Snapshot {
+            items,
+            pending,
+            queued: self.queue.iter().cloned().collect(),
+            turn_running: self.turn_running,
+            seq: self.sessions.seq(),
+            model: self.model.clone(),
+            mode: self.mode.clone(),
+            models: self.models.clone(),
+            modes: self.modes.clone(),
+        }
+    }
+
+    /// The end of the CLI, whatever ended it (K22): the prompts not sent are dropped, the
+    /// requests still open are cancelled, then the session is ended and `session.updated` says
+    /// so.
+    async fn finish(mut self, reason: Option<String>) {
+        while let Some(queued) = self.queue.pop_front() {
+            self.drop_prompt(queued);
+        }
+        for open in std::mem::take(&mut self.open) {
+            self.cancel(&open.request.request_id);
+        }
+        // Whatever still waits gets `SessionEnded`: these by their dropped senders, the commands
+        // not taken yet with the receiver.
+        self.waits.clear();
+        self.commands.close();
+        let exit_reason = match self.ended_by {
+            EndedBy::Agent => reason,
+            EndedBy::User => None,
+        };
+        let key = self.id.clone();
+        let row = self
+            .sessions
+            .with_db(move |conn| db::find(conn, &key))
+            .await;
+        let view = match row {
+            Ok(Some(row)) => match self.sessions.facts_of(&row).await {
+                Ok(facts) => Some(row.view(SessionState::Ended, exit_reason.clone(), &facts)),
+                Err(e) => {
+                    self.sessions
+                        .log
+                        .error(&format!("Couldn't describe ended session {}: {e}", self.id));
+                    None
+                }
+            },
+            Ok(None) => None,
+            Err(e) => {
+                self.sessions
+                    .log
+                    .error(&format!("Couldn't read ended session {}: {e}", self.id));
+                None
+            }
+        };
+        let mut live = self.sessions.live();
+        live.entries.remove(&self.id);
+        live.ended.insert(
+            self.id.clone(),
+            EndedInfo {
+                by: self.ended_by,
+                exit_reason,
+            },
+        );
+        live.counters.entry(self.id.clone()).or_default().prompts = self.prompts;
+        if let Some(view) = view {
+            let data = serde_json::to_value(view).unwrap_or_default();
+            self.sessions
+                .publish("session.updated", Some(&self.id), data);
+        }
+    }
+}
+
+/// The error of an interrupt the agent did not take (K128): `SessionEnded` once its CLI ended,
+/// else `AgentError` with the agent's reason.
+fn interrupt_error(err: DriverError) -> SessionError {
+    match err {
+        DriverError::Exited => SessionError::SessionEnded,
+        DriverError::Rejected(reason) | DriverError::Protocol(reason) => {
+            SessionError::AgentError(reason)
+        }
+        other => SessionError::AgentError(super::driver_reason(&other)),
+    }
+}
+
+/// `g<n>-<the agent's id>` split into its generation and the agent's id; `None` when it is
+/// not of that shape.
+fn parse_request_id(id: &str) -> Option<(u32, &str)> {
+    let (generation, agent_id) = id.strip_prefix('g')?.split_once('-')?;
+    if generation.is_empty() || !generation.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if agent_id.is_empty() {
+        return None;
+    }
+    Some((generation.parse().ok()?, agent_id))
+}

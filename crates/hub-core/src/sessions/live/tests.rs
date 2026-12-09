@@ -1,0 +1,1572 @@
+use std::time::Duration;
+
+use hub_agent::session::Item;
+use hub_agent::session::script::ScriptCall;
+use serde_json::{Value, json};
+
+use crate::sessions::tests::{Fixture, S1, S2, S3, START};
+use crate::sessions::{SessionError, SessionState, Sessions, Subscription};
+
+/// The agent's id of a new session in these tests.
+pub(crate) const AS: &str = "aaaaaaaa-0000-0000-0000-000000000001";
+
+/// How long a test waits for a message before it fails.
+const WAIT: Duration = Duration::from_secs(600);
+
+pub(crate) fn models() -> Value {
+    json!([{"id": "default", "name": "Default"}, {"id": "fast", "name": "Fast"}])
+}
+
+pub(crate) fn modes() -> Value {
+    json!([{"id": "default", "name": "Ask"}, {"id": "auto", "name": "Auto"}])
+}
+
+/// A `live` script: `start` with models and modes and `start_extra` merged in, and the rest of
+/// `live` from `rest`.
+pub(crate) fn live(start_extra: Value, rest: Value) -> Value {
+    let mut start = json!({
+        "agentSessionId": AS,
+        "models": models(), "model": "default",
+        "modes": modes(), "mode": "default",
+    });
+    for (k, v) in start_extra.as_object().unwrap() {
+        start[k] = v.clone();
+    }
+    let mut live = json!({ "start": start });
+    for (k, v) in rest.as_object().unwrap() {
+        live[k] = v.clone();
+    }
+    json!({ "live": live })
+}
+
+/// The steps of every prompt.
+pub(crate) fn on_prompt(steps: Value) -> Value {
+    json!({ "prompts": [{ "steps": steps }] })
+}
+
+pub(crate) fn ev(kind: &str, data: Value) -> Value {
+    json!({ "type": kind, "data": data })
+}
+
+pub(crate) fn delay(ms: u64) -> Value {
+    json!({ "delayMs": ms })
+}
+
+pub(crate) fn request(id: &str) -> Value {
+    ev(
+        "request",
+        json!({"requestId": id, "kind": "permission", "title": "Run cargo test", "body": null,
+               "options": [{"id": "allow", "label": "Allow"}, {"id": "deny", "label": "Deny"}]}),
+    )
+}
+
+pub(crate) fn turn_done() -> Value {
+    ev("turn_ended", json!({"reason": "done"}))
+}
+
+pub(crate) fn exited(reason: Value) -> Value {
+    ev("exited", json!({ "reason": reason }))
+}
+
+/// The next message, as JSON; fails the test when none comes.
+pub(crate) async fn next(sub: &mut Subscription) -> Value {
+    let event = tokio::time::timeout(WAIT, sub.next())
+        .await
+        .expect("no message came")
+        .expect("cut off");
+    serde_json::to_value(&*event).unwrap()
+}
+
+/// The messages up to and including the first of `kind` for which `pick` holds.
+pub(crate) async fn until(
+    sub: &mut Subscription,
+    kind: &str,
+    pick: impl Fn(&Value) -> bool,
+) -> Vec<Value> {
+    let mut seen = Vec::new();
+    loop {
+        let event = next(sub).await;
+        let done = event["type"] == kind && pick(&event);
+        seen.push(event);
+        if done {
+            return seen;
+        }
+    }
+}
+
+/// The messages up to and including the first of `kind`.
+pub(crate) async fn until_kind(sub: &mut Subscription, kind: &str) -> Vec<Value> {
+    until(sub, kind, |_| true).await
+}
+
+/// The messages already sent and not read yet, without waiting.
+pub(crate) async fn ready_now(sub: &mut Subscription) -> Vec<Value> {
+    let mut seen = Vec::new();
+    loop {
+        tokio::select! {
+            biased;
+            event = sub.next() => match event {
+                Some(event) => seen.push(serde_json::to_value(&*event).unwrap()),
+                None => return seen,
+            },
+            () = std::future::ready(()) => return seen,
+        }
+    }
+}
+
+pub(crate) fn kinds(events: &[Value]) -> Vec<&str> {
+    events.iter().map(|e| e["type"].as_str().unwrap()).collect()
+}
+
+/// A subscription that has read its `hello`.
+pub(crate) async fn subscribe(sessions: &Sessions) -> Subscription {
+    let mut sub = sessions.subscribe(0, None);
+    assert_eq!(next(&mut sub).await["type"], "hello");
+    sub
+}
+
+/// The session ended: the `session.updated` that says so.
+pub(crate) async fn until_ended(sub: &mut Subscription, id: &str) -> Vec<Value> {
+    until(sub, "session.updated", |e| {
+        e["session"] == id && e["data"]["state"] == "ended"
+    })
+    .await
+}
+
+impl Fixture {
+    /// Creates a session in the work folder with the `ok` agent.
+    pub(crate) async fn create(&self, sessions: &Sessions, text: &str) -> String {
+        sessions
+            .create(&self.ok.id, &self.work_str(), text)
+            .await
+            .unwrap()
+            .id
+    }
+}
+
+/// Two running sessions come before newer ended ones.
+#[tokio::test]
+async fn list_puts_live_sessions_first() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "a", START + 50);
+    fx.add_row("01B", &fx.ok, S2, "b", START + 100);
+    // Turns that do not end: the times stay those of the creation.
+    fx.write_script(live(
+        json!({"agentSessionId": null}),
+        on_prompt(json!([delay(1_000_000)])),
+    ));
+    let sessions = fx.open();
+    let first = fx.create(&sessions, "one").await;
+    fx.clock.advance(10);
+    let second = fx.create(&sessions, "two").await;
+    let (views, seq) = sessions.list().await.unwrap();
+    assert_eq!(seq, sessions.seq());
+    let ids: Vec<&str> = views.iter().map(|v| v.id.as_str()).collect();
+    assert_eq!(ids, [second.as_str(), first.as_str(), "01B", "01A"]);
+    let states: Vec<SessionState> = views.iter().map(|v| v.state).collect();
+    assert_eq!(
+        states,
+        [
+            SessionState::Running,
+            SessionState::Running,
+            SessionState::Ended,
+            SessionState::Ended
+        ]
+    );
+    assert_eq!(views[0].updated_at, START + 10);
+    assert_eq!(views[1].updated_at, START);
+}
+
+#[tokio::test]
+async fn create_starts_and_sends_the_first_prompt() {
+    let fx = Fixture::new();
+    fx.write_script(live(json!({}), json!({})));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let text = "Fix the bug\nmore";
+    let view = sessions
+        .create(&fx.ok.id, &fx.work_str(), text)
+        .await
+        .unwrap();
+    assert_eq!(view.state, SessionState::Running);
+    assert_eq!(view.title, "Fix the bug");
+    assert_eq!(view.agent_session_id, AS);
+    assert_eq!(view.agent_id, fx.ok.id);
+    assert_eq!(view.updated_at, START);
+    assert!(ulid::Ulid::from_string(&view.id).is_ok());
+    assert_eq!(
+        fx.rows(),
+        vec![(
+            view.id.clone(),
+            fx.ok.id.clone(),
+            AS.into(),
+            "Fix the bug".into(),
+            START
+        )]
+    );
+
+    let events = until_kind(&mut sub, "session.turn_started").await;
+    assert_eq!(
+        kinds(&events),
+        [
+            "session.added",
+            "session.state",
+            "session.prompt_queued",
+            "session.user_message",
+            "session.turn_started"
+        ]
+    );
+    assert!(events.iter().all(|e| e["session"] == view.id.as_str()));
+    assert_eq!(events[0]["data"], serde_json::to_value(&view).unwrap());
+    assert_eq!(
+        events[1]["data"],
+        json!({"state": "running", "models": models(), "modes": modes(),
+               "model": "default", "mode": "default"})
+    );
+    assert_eq!(events[2]["data"], json!({"queueId": "p1", "text": text}));
+    assert_eq!(events[3]["data"], json!({"queueId": "p1", "text": text}));
+    assert_eq!(events[4]["data"], json!({}));
+
+    let calls = fx.driver.calls();
+    assert_eq!(
+        calls,
+        vec![
+            ScriptCall::Start {
+                cwd: fx.work.clone(),
+                resume: None,
+                dir: None,
+            },
+            ScriptCall::Prompt {
+                agent_session_id: AS.into(),
+                text: text.into(),
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn create_titles_from_the_first_line() {
+    let fx = Fixture::new();
+    fx.write_script(live(json!({"agentSessionId": null}), json!({})));
+    let sessions = fx.open();
+    let long: String = "é".repeat(100);
+    let view = sessions
+        .create(&fx.ok.id, &fx.work_str(), &format!("{long}\nsecond"))
+        .await
+        .unwrap();
+    assert_eq!(view.title, "é".repeat(80));
+    let view = sessions
+        .create(&fx.ok.id, &fx.work_str(), "Windows line\r\nmore")
+        .await
+        .unwrap();
+    assert_eq!(view.title, "Windows line");
+}
+
+#[tokio::test]
+async fn create_errors() {
+    let fx = Fixture::new();
+    fx.write_script(live(json!({}), json!({})));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let work = fx.work_str();
+    let ok = fx.ok.id.as_str();
+    assert_eq!(
+        sessions.create(ok, &work, "  \n ").await,
+        Err(SessionError::EmptyPrompt)
+    );
+    assert_eq!(
+        sessions.create("nope", &work, "hi").await,
+        Err(SessionError::AgentNotFound)
+    );
+    assert_eq!(
+        sessions.create(&fx.off.id, &work, "hi").await,
+        Err(SessionError::AgentUnavailable(fx.hint(&fx.off)))
+    );
+    assert_eq!(
+        sessions.create(ok, "relative/x", "hi").await,
+        Err(SessionError::CwdNotAbsolute("relative/x".into()))
+    );
+    let missing = fx.work.join("missing").to_string_lossy().into_owned();
+    assert_eq!(
+        sessions.create(ok, &missing, "hi").await,
+        Err(SessionError::CwdNotFound(missing.clone()))
+    );
+    assert!(fx.driver.calls().is_empty());
+    fx.write_script(live(
+        json!({"error": {"kind": "spawn", "message": "x"}}),
+        json!({}),
+    ));
+    assert_eq!(
+        sessions.create(ok, &work, "hi").await,
+        Err(SessionError::AgentStartFailed(
+            "Couldn't start the CLI: x".into()
+        ))
+    );
+    assert!(fx.rows().is_empty());
+    assert!(ready_now(&mut sub).await.is_empty());
+    assert!(sessions.list().await.unwrap().0.is_empty());
+
+    // Once the core stops: refused before anything else.
+    sessions.shutdown().await;
+    fx.write_script(live(json!({}), json!({})));
+    assert_eq!(
+        sessions.create(ok, &work, "  ").await,
+        Err(SessionError::ShuttingDown)
+    );
+    assert_eq!(
+        sessions.create(ok, &work, "hi").await,
+        Err(SessionError::ShuttingDown)
+    );
+    assert_eq!(starts(&fx), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn create_gives_up_after_30_seconds() {
+    let fx = Fixture::new();
+    fx.write_script(live(json!({"hang": true}), json!({})));
+    let sessions = fx.open();
+    let before = tokio::time::Instant::now();
+    assert_eq!(
+        sessions.create(&fx.ok.id, &fx.work_str(), "hi").await,
+        Err(SessionError::AgentStartFailed(
+            "No reply within 30 seconds.".into()
+        ))
+    );
+    assert!(before.elapsed() >= Duration::from_secs(30));
+    assert!(before.elapsed() < Duration::from_secs(31));
+    assert!(fx.rows().is_empty());
+    assert!(sessions.list().await.unwrap().0.is_empty());
+}
+
+#[tokio::test]
+async fn live_events_fold_into_items() {
+    let fx = Fixture::new();
+    let steps = json!([
+        ev("text", json!({"messageId": "m1", "delta": "Hel"})),
+        ev("text", json!({"messageId": "m1", "delta": "lo"})),
+        ev(
+            "tool_call",
+            json!({"toolCallId": "t1", "title": "Read a.rs"})
+        ),
+        ev("tool_result", json!({"toolCallId": "t1", "ok": true})),
+        turn_done(),
+    ]);
+    fx.write_script(live(json!({}), on_prompt(steps)));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "Fix").await;
+    let events = until_kind(&mut sub, "session.turn_ended").await;
+    assert_eq!(
+        kinds(&events),
+        [
+            "session.added",
+            "session.state",
+            "session.prompt_queued",
+            "session.user_message",
+            "session.turn_started",
+            "session.text",
+            "session.text",
+            "session.tool_call",
+            "session.tool_result",
+            "session.turn_ended"
+        ]
+    );
+    assert!(events.iter().all(|e| e["session"] == id.as_str()));
+    assert_eq!(
+        events[5]["data"],
+        json!({"messageId": "m1", "delta": "Hel"})
+    );
+    assert_eq!(
+        events[7]["data"],
+        json!({"toolCallId": "t1", "title": "Read a.rs"})
+    );
+    assert_eq!(events[8]["data"], json!({"toolCallId": "t1", "ok": true}));
+    assert_eq!(events[9]["data"], json!({"reason": "done"}));
+
+    let view = sessions.items(&id).await.unwrap();
+    assert_eq!(
+        view.items,
+        vec![
+            Item::User {
+                text: "Fix".into(),
+                sent: true
+            },
+            Item::Assistant {
+                text: "Hello".into(),
+                message_id: Some("m1".into())
+            },
+            Item::Tool {
+                title: "Read a.rs".into(),
+                ok: Some(true),
+                tool_call_id: Some("t1".into())
+            },
+        ]
+    );
+    assert!(!view.unavailable);
+    assert!(view.pending.is_empty());
+    assert!(view.queued.is_empty());
+    assert!(!view.turn_running);
+    assert_eq!(view.seq, sessions.seq());
+    assert_eq!(view.session.id, id);
+    assert_eq!(view.session.state, SessionState::Running);
+    assert_eq!(view.model.as_deref(), Some("default"));
+    assert_eq!(view.mode.as_deref(), Some("default"));
+    assert_eq!(serde_json::to_value(&view.models).unwrap(), models());
+    assert_eq!(serde_json::to_value(&view.modes).unwrap(), modes());
+    let json = serde_json::to_value(&view).unwrap();
+    assert_eq!(json["turnRunning"], false);
+    assert_eq!(json["queued"], json!([]));
+    assert!(
+        fx.driver
+            .calls()
+            .iter()
+            .all(|c| !matches!(c, ScriptCall::History { .. }))
+    );
+    // Nothing that is not forwarded.
+    let rest = ready_now(&mut sub).await;
+    for kind in ["session.ready", "session.history", "session.exited"] {
+        assert!(!kinds(&events).contains(&kind));
+        assert!(!kinds(&rest).contains(&kind));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn agent_exit_drops_and_cancels_then_ends() {
+    let fx = Fixture::new();
+    let steps = json!([
+        request("q1"),
+        delay(1000),
+        exited(json!("exit code 1: boom"))
+    ]);
+    fx.write_script(live(json!({}), on_prompt(steps)));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    until_kind(&mut sub, "session.request").await;
+    assert_eq!(sessions.prompt(&id, "more").await, Ok("p2".to_string()));
+    let events = until_ended(&mut sub, &id).await;
+    let tail: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] != "session.state")
+        .collect();
+    assert_eq!(tail.len(), 4, "{events:?}");
+    assert_eq!(tail[0]["type"], "session.prompt_queued");
+    assert_eq!(tail[1]["type"], "session.prompt_dropped");
+    assert_eq!(tail[1]["data"], json!({"queueId": "p2"}));
+    assert_eq!(tail[2]["type"], "session.request_closed");
+    assert_eq!(
+        tail[2]["data"],
+        json!({"requestId": "g1-q1", "outcome": "cancelled", "label": null})
+    );
+    assert_eq!(tail[3]["data"]["state"], "ended");
+    assert_eq!(tail[3]["data"]["exitReason"], "exit code 1: boom");
+    let (views, _) = sessions.list().await.unwrap();
+    assert_eq!(views[0].state, SessionState::Ended);
+    assert_eq!(views[0].exit_reason.as_deref(), Some("exit code 1: boom"));
+    assert_eq!(
+        sessions.prompt(&id, "again").await,
+        Err(SessionError::SessionEnded)
+    );
+
+    // Ended with 0: no reason.
+    fx.write_script(live(
+        json!({"agentSessionId": S3}),
+        on_prompt(json!([exited(Value::Null)])),
+    ));
+    let other = fx.create(&sessions, "go").await;
+    let events = until_ended(&mut sub, &other).await;
+    assert_eq!(events.last().unwrap()["data"]["exitReason"], Value::Null);
+    let (views, _) = sessions.list().await.unwrap();
+    let view = views.iter().find(|v| v.id == other).unwrap();
+    assert_eq!(view.exit_reason, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn title_and_time_follow_the_session() {
+    let fx = Fixture::new();
+    let steps = json!([
+        ev("title", json!({"title": "Better"})),
+        delay(1000),
+        turn_done(),
+        delay(1000),
+        exited(Value::Null),
+    ]);
+    fx.write_script(live(json!({}), on_prompt(steps)));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "First").await;
+    let events = until_kind(&mut sub, "session.updated").await;
+    let updated = events.last().unwrap();
+    assert_eq!(updated["data"]["title"], "Better");
+    assert_eq!(updated["data"]["state"], "running");
+    assert!(kinds(&events).contains(&"session.title"));
+    assert_eq!(fx.rows()[0].3, "Better");
+    fx.clock.advance(50);
+    let events = until_kind(&mut sub, "session.updated").await;
+    assert_eq!(kinds(&events), ["session.turn_ended", "session.updated"]);
+    assert_eq!(events[1]["data"]["updatedAt"], START + 50);
+    assert_eq!(fx.rows()[0].4, START + 50);
+    until_ended(&mut sub, &id).await;
+    let (views, _) = sessions.list().await.unwrap();
+    assert_eq!(views[0].title, "Better");
+    assert_eq!(views[0].state, SessionState::Ended);
+}
+
+#[test]
+fn titles() {
+    use crate::sessions::live::title_of;
+    assert_eq!(title_of("a\nb"), "a");
+    assert_eq!(title_of("a\r\nb"), "a");
+    assert_eq!(title_of("abc"), "abc");
+    assert_eq!(title_of(&"x".repeat(81)), "x".repeat(80));
+    // Only a final `\r` goes.
+    assert_eq!(title_of("a\rb\nc"), "a\rb");
+}
+
+fn allow(option: &str) -> hub_agent::session::Answer {
+    hub_agent::session::Answer::Option {
+        option_id: option.into(),
+    }
+}
+
+fn prompts_sent(fx: &Fixture) -> Vec<String> {
+    fx.driver
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            ScriptCall::Prompt { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+fn count_calls(fx: &Fixture, pick: impl Fn(&ScriptCall) -> bool) -> usize {
+    fx.driver.calls().iter().filter(|c| pick(c)).count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn prompts_queue_behind_the_running_turn() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "ended", START);
+    fx.write_script(live(
+        json!({}),
+        on_prompt(json!([delay(1000), turn_done()])),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "one").await;
+    until_kind(&mut sub, "session.turn_started").await;
+
+    assert_eq!(sessions.prompt(&id, "  two  ").await, Ok("p2".to_string()));
+    let now = ready_now(&mut sub).await;
+    assert_eq!(kinds(&now), ["session.prompt_queued"]);
+    assert_eq!(now[0]["data"], json!({"queueId": "p2", "text": "  two  "}));
+    let view = sessions.items(&id).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&view.queued).unwrap(),
+        json!([{"queueId": "p2", "text": "  two  "}])
+    );
+    assert!(view.turn_running);
+    assert_eq!(prompts_sent(&fx), ["one"]);
+
+    let events = until_kind(&mut sub, "session.user_message").await;
+    assert_eq!(
+        kinds(&events),
+        [
+            "session.turn_ended",
+            "session.updated",
+            "session.user_message"
+        ]
+    );
+    assert_eq!(
+        events[2]["data"],
+        json!({"queueId": "p2", "text": "  two  "})
+    );
+    // Sent as typed.
+    assert_eq!(prompts_sent(&fx), ["one", "  two  "]);
+
+    assert_eq!(
+        sessions.prompt(&id, "   ").await,
+        Err(SessionError::EmptyPrompt)
+    );
+    assert_eq!(
+        sessions.prompt("nope", "hi").await,
+        Err(SessionError::SessionNotFound)
+    );
+    assert_eq!(
+        sessions.prompt("01A", "hi").await,
+        Err(SessionError::SessionEnded)
+    );
+}
+
+#[tokio::test]
+async fn interrupt_drops_the_queue_and_keeps_the_session() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "ended", START);
+    let rules = json!({"prompts": [
+        {"match": "quick", "steps": [turn_done()]},
+        {"steps": [delay(100_000_000)]},
+    ]});
+    fx.write_script(live(json!({}), rules));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "quick").await;
+    until_kind(&mut sub, "session.turn_ended").await;
+
+    // Nothing to stop: not sent to the agent.
+    assert_eq!(sessions.interrupt(&id).await, Ok(()));
+    let interrupts = |fx: &Fixture| count_calls(fx, |c| matches!(c, ScriptCall::Interrupt { .. }));
+    assert_eq!(interrupts(&fx), 0);
+
+    sessions.prompt(&id, "long").await.unwrap();
+    assert_eq!(sessions.prompt(&id, "three").await, Ok("p3".to_string()));
+    assert_eq!(sessions.prompt(&id, "four").await, Ok("p4".to_string()));
+    until(&mut sub, "session.prompt_queued", |e| {
+        e["data"]["queueId"] == "p4"
+    })
+    .await;
+    assert_eq!(sessions.interrupt(&id).await, Ok(()));
+    assert_eq!(interrupts(&fx), 1);
+    let events = until_kind(&mut sub, "session.turn_ended").await;
+    let dropped: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "session.prompt_dropped")
+        .collect();
+    assert_eq!(dropped.len(), 2);
+    assert_eq!(dropped[0]["data"], json!({"queueId": "p3"}));
+    assert_eq!(dropped[1]["data"], json!({"queueId": "p4"}));
+    assert_eq!(
+        events.last().unwrap()["data"],
+        json!({"reason": "interrupted"})
+    );
+
+    let view = sessions.items(&id).await.unwrap();
+    assert!(view.queued.is_empty());
+    assert!(!view.turn_running);
+    assert_eq!(view.session.state, SessionState::Running);
+    let not_sent: Vec<&Item> = view
+        .items
+        .iter()
+        .filter(|i| matches!(i, Item::User { sent: false, .. }))
+        .collect();
+    assert_eq!(
+        not_sent,
+        [
+            &Item::User {
+                text: "three".into(),
+                sent: false
+            },
+            &Item::User {
+                text: "four".into(),
+                sent: false
+            }
+        ]
+    );
+    assert!(view.items.contains(&Item::Notice {
+        text: "Interrupted".into()
+    }));
+    // The session goes on.
+    assert_eq!(sessions.prompt(&id, "again").await, Ok("p5".to_string()));
+    until_kind(&mut sub, "session.user_message").await;
+
+    assert_eq!(
+        sessions.interrupt("01A").await,
+        Err(SessionError::SessionEnded)
+    );
+    assert_eq!(
+        sessions.interrupt("nope").await,
+        Err(SessionError::SessionNotFound)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupt_reports_agent_errors() {
+    let fx = Fixture::new();
+    // A turn that never ends, with nothing left to hand out.
+    let turn = json!({"prompts": [{"steps": []}]});
+    let with_interrupt = |interrupt: Value| {
+        let mut rest = turn.clone();
+        rest["interrupt"] = interrupt;
+        live(json!({"agentSessionId": null}), rest)
+    };
+    fx.write_script(with_interrupt(
+        json!({"reply": "reject", "message": "busy"}),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "one").await;
+    sessions.prompt(&id, "two").await.unwrap();
+    assert_eq!(
+        sessions.interrupt(&id).await,
+        Err(SessionError::AgentError("busy".into()))
+    );
+    let events = until_kind(&mut sub, "session.prompt_dropped").await;
+    assert_eq!(events.last().unwrap()["data"], json!({"queueId": "p2"}));
+    assert!(sessions.items(&id).await.unwrap().queued.is_empty());
+
+    // No reply: 8 seconds, while events and other commands go on.
+    fx.write_script(with_interrupt(json!({"reply": "hang"})));
+    let before = tokio::time::Instant::now();
+    let waiting = {
+        let (sessions, id) = (sessions.clone(), id.clone());
+        tokio::spawn(async move { sessions.interrupt(&id).await })
+    };
+    tokio::task::yield_now().await;
+    assert_eq!(sessions.prompt(&id, "three").await, Ok("p3".to_string()));
+    until_kind(&mut sub, "session.prompt_queued").await;
+    let view = sessions.items(&id).await.unwrap();
+    assert_eq!(view.queued.len(), 1);
+    assert!(!waiting.is_finished());
+    assert_eq!(
+        waiting.await.unwrap(),
+        Err(SessionError::AgentError(
+            "no reply to interrupt within 8s".into()
+        ))
+    );
+    assert!(before.elapsed() >= Duration::from_secs(8));
+    assert!(before.elapsed() < Duration::from_secs(9));
+
+    // The CLI ends while the interrupt waits.
+    let mut rest = json!({"prompts": [{"steps": [delay(3000), exited(json!("boom"))]}]});
+    rest["interrupt"] = json!({"reply": "hang"});
+    fx.write_script(live(json!({"agentSessionId": null}), rest));
+    let other = fx.create(&sessions, "go").await;
+    assert_eq!(
+        sessions.interrupt(&other).await,
+        Err(SessionError::SessionEnded)
+    );
+}
+
+#[tokio::test]
+async fn turn_end_closes_leftover_requests() {
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({}),
+        on_prompt(json!([request("q1"), turn_done()])),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    let events = until_kind(&mut sub, "session.updated").await;
+    let tail: Vec<&Value> = events
+        .iter()
+        .skip_while(|e| e["type"] != "session.request")
+        .collect();
+    assert_eq!(
+        kinds(&tail.iter().map(|e| (*e).clone()).collect::<Vec<_>>()),
+        [
+            "session.request",
+            "session.state",
+            "session.request_closed",
+            "session.turn_ended",
+            "session.state",
+            "session.updated"
+        ]
+    );
+    assert_eq!(tail[0]["data"]["requestId"], "g1-q1");
+    assert_eq!(tail[1]["data"]["state"], "waiting");
+    assert_eq!(
+        tail[2]["data"],
+        json!({"requestId": "g1-q1", "outcome": "cancelled", "label": null})
+    );
+    assert_eq!(tail[4]["data"]["state"], "running");
+    let view = sessions.items(&id).await.unwrap();
+    assert!(view.pending.is_empty());
+    assert_eq!(view.session.state, SessionState::Running);
+    assert!(view.items.contains(&Item::Request {
+        kind: hub_agent::session::RequestKind::Permission,
+        title: "Run cargo test".into(),
+        label: None
+    }));
+    // Only the Hub's own state changed: nothing was written to the agent.
+    let calls = fx.driver.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(matches!(calls[0], ScriptCall::Start { .. }));
+    assert!(matches!(calls[1], ScriptCall::Prompt { .. }));
+}
+
+#[tokio::test]
+async fn answers_check_and_strip_the_generation() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "ended", START);
+    let mut rest = on_prompt(json!([request("q1")]));
+    rest["answers"] = json!([{"steps": [request("q2")]}]);
+    fx.write_script(live(json!({}), rest));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    let events = until_kind(&mut sub, "session.state").await;
+    assert_eq!(events.last().unwrap()["data"]["state"], "running");
+    let events = until(&mut sub, "session.state", |e| {
+        e["data"]["state"] == "waiting"
+    })
+    .await;
+    let asked = events
+        .iter()
+        .find(|e| e["type"] == "session.request")
+        .unwrap();
+    assert_eq!(asked["data"]["requestId"], "g1-q1");
+    assert_eq!(asked["data"]["title"], "Run cargo test");
+    let view = sessions.items(&id).await.unwrap();
+    assert_eq!(view.pending.len(), 1);
+    assert_eq!(view.pending[0].request_id, "g1-q1");
+    assert_eq!(view.session.state, SessionState::Waiting);
+    let (list, _) = sessions.list().await.unwrap();
+    assert_eq!(list[0].id, id);
+    assert_eq!(list[0].state, SessionState::Waiting);
+
+    assert_eq!(sessions.answer(&id, "g1-q1", allow("allow")).await, Ok(()));
+    let answer = fx
+        .driver
+        .calls()
+        .into_iter()
+        .find_map(|c| match c {
+            ScriptCall::Answer { request_id, .. } => Some(request_id),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(answer, "q1");
+    let events = until(&mut sub, "session.state", |e| {
+        e["data"]["state"] == "running"
+    })
+    .await;
+    assert_eq!(kinds(&events), ["session.request_closed", "session.state"]);
+    assert_eq!(
+        events[0]["data"],
+        json!({"requestId": "g1-q1", "outcome": "answered", "label": "Allow"})
+    );
+    assert_eq!(
+        sessions.answer(&id, "g1-q1", allow("allow")).await,
+        Err(SessionError::AlreadyAnswered)
+    );
+
+    // The answer's rule asks again.
+    until_kind(&mut sub, "session.request").await;
+    let answers = |fx: &Fixture| count_calls(fx, |c| matches!(c, ScriptCall::Answer { .. }));
+    assert_eq!(
+        sessions.answer(&id, "g1-q2", allow("nope")).await,
+        Err(SessionError::BadAnswer)
+    );
+    assert_eq!(answers(&fx), 1);
+    for missing in ["g1-q9", "q2", "g-q2", "gx-q2", "g1-", "g1q2", ""] {
+        assert_eq!(
+            sessions.answer(&id, missing, allow("allow")).await,
+            Err(SessionError::RequestNotFound),
+            "{missing}"
+        );
+    }
+    assert_eq!(
+        sessions.answer(&id, "g2-q2", allow("allow")).await,
+        Err(SessionError::AlreadyAnswered)
+    );
+    assert_eq!(answers(&fx), 1);
+    assert_eq!(sessions.answer(&id, "g1-q2", allow("deny")).await, Ok(()));
+    assert_eq!(answers(&fx), 2);
+
+    // Ended and resumed: a new generation; the old ids are answered.
+    sessions.end(&id).await.unwrap();
+    until_ended(&mut sub, &id).await;
+    let mut script = live(json!({}), on_prompt(json!([request("q1")])));
+    script["history"] = json!({ AS: {"items": []} });
+    fx.write_script(script);
+    sessions.resume(&id).await.unwrap();
+    assert_eq!(
+        sessions.answer(&id, "g1-q1", allow("allow")).await,
+        Err(SessionError::AlreadyAnswered)
+    );
+    assert_eq!(
+        sessions.answer(&id, "g2-q1", allow("allow")).await,
+        Err(SessionError::RequestNotFound)
+    );
+
+    assert_eq!(
+        sessions.answer("01A", "g1-q1", allow("allow")).await,
+        Err(SessionError::SessionEnded)
+    );
+    assert_eq!(
+        sessions.answer("nope", "g1-q1", allow("allow")).await,
+        Err(SessionError::SessionNotFound)
+    );
+}
+
+/// `set_model` or `set_mode`, by the script key of its switch.
+async fn switch(
+    sessions: &Sessions,
+    id: &str,
+    key: &str,
+    value: &str,
+) -> Result<String, SessionError> {
+    match key {
+        "setModel" => sessions.set_model(id, value).await,
+        _ => sessions.set_mode(id, value).await,
+    }
+}
+
+async fn check_switch(key: &str, unknown: SessionError, name: &str, event: &str, field: &str) {
+    let fx = Fixture::new();
+    let script = |reply: Value, steps: Value| {
+        let mut rest = on_prompt(steps);
+        rest[key] = reply;
+        live(json!({"agentSessionId": null}), rest)
+    };
+    let is_switch =
+        |c: &ScriptCall| matches!(c, ScriptCall::SetModel { .. } | ScriptCall::SetMode { .. });
+    fx.write_script(script(json!({"reply": "ok"}), json!([])));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "one").await;
+
+    assert_eq!(
+        switch(&sessions, &id, key, "turbo").await,
+        Err(unknown.clone())
+    );
+    assert_eq!(count_calls(&fx, is_switch), 0);
+    let value = if key == "setModel" { "fast" } else { "auto" };
+    assert_eq!(
+        switch(&sessions, &id, key, value).await,
+        Ok(value.to_string())
+    );
+    let events = until_kind(&mut sub, event).await;
+    assert_eq!(events.last().unwrap()["data"], json!({ field: value }));
+    let view = sessions.items(&id).await.unwrap();
+    let current = if key == "setModel" {
+        view.model
+    } else {
+        view.mode
+    };
+    assert_eq!(current.as_deref(), Some(value));
+
+    fx.write_script(script(
+        json!({"reply": "reject", "message": "no"}),
+        json!([]),
+    ));
+    assert_eq!(
+        switch(&sessions, &id, key, "default").await,
+        Err(SessionError::AgentRejected("no".into()))
+    );
+
+    // No reply: 8 seconds, while events and other commands go on.
+    fx.write_script(script(json!({"reply": "hang"}), json!([])));
+    let before = tokio::time::Instant::now();
+    let waiting = {
+        let (sessions, id, key) = (sessions.clone(), id.clone(), key.to_string());
+        tokio::spawn(async move { switch(&sessions, &id, &key, "default").await })
+    };
+    tokio::task::yield_now().await;
+    let prompting = {
+        let (sessions, id) = (sessions.clone(), id.clone());
+        tokio::spawn(async move { sessions.prompt(&id, "two").await })
+    };
+    assert_eq!(prompting.await.unwrap(), Ok("p2".to_string()));
+    let events = until_kind(&mut sub, "session.prompt_queued").await;
+    assert_eq!(events.last().unwrap()["data"]["queueId"], "p2");
+    assert!(!waiting.is_finished());
+    assert_eq!(
+        waiting.await.unwrap(),
+        Err(SessionError::AgentRejected(format!(
+            "no reply to {name} within 8s"
+        )))
+    );
+    assert!(before.elapsed() >= Duration::from_secs(8));
+    assert!(before.elapsed() < Duration::from_secs(9));
+
+    // The CLI ends while the switch waits.
+    fx.write_script(script(
+        json!({"reply": "hang"}),
+        json!([delay(3000), exited(json!("boom"))]),
+    ));
+    let other = fx.create(&sessions, "go").await;
+    assert_eq!(
+        switch(&sessions, &other, key, "default").await,
+        Err(SessionError::SessionEnded)
+    );
+    assert_eq!(
+        switch(&sessions, &other, key, "default").await,
+        Err(SessionError::SessionEnded)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn switching_waits_for_the_agent_while_events_flow() {
+    check_switch(
+        "setModel",
+        SessionError::UnknownModel,
+        "set_model",
+        "session.model_changed",
+        "model",
+    )
+    .await;
+    check_switch(
+        "setMode",
+        SessionError::UnknownMode,
+        "set_mode",
+        "session.mode_changed",
+        "mode",
+    )
+    .await;
+}
+
+fn history_items() -> Value {
+    json!([{"type": "user", "text": "hi"}, {"type": "assistant", "text": "hello"}])
+}
+
+/// A script whose sessions start after `delay_ms`, with a history for `ids`, and whose
+/// prompts make turns that never end.
+fn resumable(delay_ms: u64, ids: &[&str]) -> Value {
+    let mut script = live(
+        json!({"agentSessionId": null, "delayMs": delay_ms}),
+        on_prompt(json!([])),
+    );
+    let mut history = json!({});
+    for id in ids {
+        history[*id] = json!({"items": history_items()});
+    }
+    script["history"] = history;
+    script
+}
+
+fn starts(fx: &Fixture) -> usize {
+    count_calls(fx, |c| matches!(c, ScriptCall::Start { .. }))
+}
+
+fn kills_of(fx: &Fixture, agent_session_id: &str) -> usize {
+    count_calls(
+        fx,
+        |c| matches!(c, ScriptCall::Kill { agent_session_id: a } if a == agent_session_id),
+    )
+}
+
+fn closes(fx: &Fixture) -> usize {
+    count_calls(fx, |c| matches!(c, ScriptCall::Close { .. }))
+}
+
+/// Goes through the actor, so whatever it was sent before is handled.
+async fn sync(sessions: &Sessions, id: &str) {
+    let _ = sessions.items(id).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn create_races_with_remove_agent() {
+    // The agent goes while the session starts.
+    let fx = Fixture::new();
+    fx.write_script(live(json!({"delayMs": 1000}), json!({})));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let creating = {
+        let (sessions, agent, work) = (sessions.clone(), fx.ok.id.clone(), fx.work_str());
+        tokio::spawn(async move { sessions.create(&agent, &work, "hi").await })
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(sessions.remove_agent(&fx.ok.id).await, Ok(()));
+    assert_eq!(creating.await.unwrap(), Err(SessionError::AgentNotFound));
+    let calls = fx.driver.calls();
+    assert_eq!(
+        calls.last(),
+        Some(&ScriptCall::Kill {
+            agent_session_id: AS.into()
+        })
+    );
+    assert!(fx.rows().is_empty());
+    assert!(
+        !kinds(&ready_now(&mut sub).await).contains(&"session.added"),
+        "no session.added"
+    );
+
+    // The same while a session resumes.
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "t", START);
+    fx.write_script(resumable(1000, &[S1]));
+    let sessions = fx.open();
+    let resuming = {
+        let sessions = sessions.clone();
+        tokio::spawn(async move { sessions.resume("01A").await })
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(sessions.remove_agent(&fx.ok.id).await, Ok(()));
+    assert_eq!(resuming.await.unwrap(), Err(SessionError::AgentNotFound));
+    assert_eq!(kills_of(&fx, S1), 1);
+    assert!(sessions.live().entries.is_empty());
+    assert!(fx.rows().is_empty());
+
+    // A create while the agent is being removed: refused before anything starts.
+    let fx = Fixture::new();
+    let mut script = live(json!({}), on_prompt(json!([])));
+    script["live"]["close"] = json!({"exit": false});
+    fx.write_script(script);
+    let sessions = fx.open();
+    fx.create(&sessions, "first").await;
+    let removing = {
+        let (sessions, agent) = (sessions.clone(), fx.ok.id.clone());
+        tokio::spawn(async move { sessions.remove_agent(&agent).await })
+    };
+    while closes(&fx) == 0 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        sessions.create(&fx.ok.id, &fx.work_str(), "second").await,
+        Err(SessionError::AgentNotFound)
+    );
+    assert_eq!(starts(&fx), 1);
+    assert_eq!(removing.await.unwrap(), Ok(()));
+    assert_eq!(kills_of(&fx, AS), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn prompts_wait_for_the_start() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "t", START);
+    fx.write_script(resumable(500, &[S1]));
+    let sessions = fx.open();
+    let resuming = {
+        let sessions = sessions.clone();
+        tokio::spawn(async move { sessions.resume("01A").await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(starts(&fx), 1);
+    assert_eq!(sessions.prompt("01A", "more").await, Ok("p1".to_string()));
+    assert_eq!(
+        resuming.await.unwrap().unwrap().state,
+        SessionState::Running
+    );
+    let calls = fx.driver.calls();
+    let start = calls
+        .iter()
+        .position(|c| matches!(c, ScriptCall::Start { .. }))
+        .unwrap();
+    let prompt = calls
+        .iter()
+        .position(|c| matches!(c, ScriptCall::Prompt { .. }))
+        .unwrap();
+    assert!(start < prompt, "{calls:?}");
+}
+
+#[tokio::test]
+async fn end_closes_and_is_idempotent() {
+    let fx = Fixture::new();
+    fx.write_script(live(json!({}), on_prompt(json!([]))));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    assert_eq!(sessions.end(&id).await, Ok(()));
+    let events = until_ended(&mut sub, &id).await;
+    let ended = events.last().unwrap();
+    assert_eq!(ended["data"]["state"], "ended");
+    assert_eq!(ended["data"]["exitReason"], Value::Null);
+    assert_eq!(closes(&fx), 1);
+    assert_eq!(kills_of(&fx, AS), 0);
+    assert_eq!(sessions.end(&id).await, Ok(()));
+    assert_eq!(closes(&fx), 1);
+    assert_eq!(
+        sessions.end("nope").await,
+        Err(SessionError::SessionNotFound)
+    );
+    let (views, _) = sessions.list().await.unwrap();
+    assert_eq!(views[0].state, SessionState::Ended);
+    assert_eq!(views[0].exit_reason, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn end_kills_after_ten_seconds() {
+    let fx = Fixture::new();
+    let mut script = live(json!({"agentSessionId": null}), on_prompt(json!([])));
+    script["live"]["close"] = json!({"exit": false});
+    fx.write_script(script);
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    let other = fx.create(&sessions, "go").await;
+    let agent_id = |id: &str| {
+        let rows = fx.rows();
+        rows.into_iter().find(|r| r.0 == id).unwrap().2
+    };
+    let (ended_one, interrupted_one) = (agent_id(&id), agent_id(&other));
+
+    // `end` answers at once; the CLI does not end by itself.
+    assert_eq!(sessions.end(&id).await, Ok(()));
+    sync(&sessions, &id).await;
+    assert_eq!(closes(&fx), 1);
+    tokio::time::advance(Duration::from_millis(9900)).await;
+    sync(&sessions, &id).await;
+    assert_eq!(kills_of(&fx, &ended_one), 0);
+    let (views, _) = sessions.list().await.unwrap();
+    assert_eq!(
+        views.iter().find(|v| v.id == id).unwrap().state,
+        SessionState::Running
+    );
+    tokio::time::advance(Duration::from_millis(200)).await;
+    let events = until_ended(&mut sub, &id).await;
+    assert_eq!(kills_of(&fx, &ended_one), 1);
+    assert_eq!(events.last().unwrap()["data"]["exitReason"], Value::Null);
+
+    // An interrupt never kills.
+    assert_eq!(sessions.interrupt(&other).await, Ok(()));
+    tokio::time::advance(Duration::from_secs(20)).await;
+    sync(&sessions, &other).await;
+    assert_eq!(kills_of(&fx, &interrupted_one), 0);
+    let (views, _) = sessions.list().await.unwrap();
+    assert_eq!(
+        views.iter().find(|v| v.id == other).unwrap().state,
+        SessionState::Running
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn resume_starts_once() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "a", START);
+    fx.add_row("01B", &fx.ok, S2, "b", START);
+    fx.write_script(resumable(0, &[S1, S2]));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let view = sessions.resume("01A").await.unwrap();
+    assert_eq!(view.state, SessionState::Running);
+    assert_eq!(view.id, "01A");
+    assert_eq!(
+        fx.driver.calls()[0],
+        ScriptCall::Start {
+            cwd: fx.work.clone(),
+            resume: Some(S1.into()),
+            dir: None,
+        }
+    );
+    let events = until_kind(&mut sub, "session.updated").await;
+    assert_eq!(events.last().unwrap()["session"], "01A");
+    assert_eq!(events.last().unwrap()["data"]["state"], "running");
+    let items = sessions.items("01A").await.unwrap();
+    let history: Vec<Item> = serde_json::from_value(history_items()).unwrap();
+    assert_eq!(items.items[..2], history[..]);
+    assert!(
+        fx.driver
+            .calls()
+            .iter()
+            .all(|c| !matches!(c, ScriptCall::History { .. }))
+    );
+
+    // Already running: the same one.
+    let again = sessions.resume("01A").await.unwrap();
+    assert_eq!(again.state, SessionState::Running);
+    assert_eq!(starts(&fx), 1);
+
+    // Two at once: one start.
+    fx.write_script(resumable(500, &[S1, S2]));
+    let (a, b) = tokio::join!(sessions.resume("01B"), sessions.resume("01B"));
+    assert_eq!(a.unwrap().state, SessionState::Running);
+    assert_eq!(b.unwrap().state, SessionState::Running);
+    assert_eq!(starts(&fx), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn resume_errors() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.off, S1, "off", START);
+    fx.add_row("01C", &fx.ok, S3, "no history", START);
+    let gone = fx.work.join("gone");
+    std::fs::create_dir_all(&gone).unwrap();
+    let gone_str = gone.to_string_lossy().into_owned();
+    fx.conn()
+        .execute(
+            "INSERT INTO sessions (id, agent_id, agent_session_id, cwd, title, updated_at)
+             VALUES ('01B', ?1, ?2, ?3, 'gone', ?4)",
+            rusqlite::params![fx.ok.id, S2, gone_str, START],
+        )
+        .unwrap();
+    std::fs::remove_dir(&gone).unwrap();
+    fx.write_script(resumable(0, &[S1, S2]));
+    let sessions = fx.open();
+    assert_eq!(
+        sessions.resume("01A").await,
+        Err(SessionError::AgentUnavailable(fx.hint(&fx.off)))
+    );
+    let err = sessions.resume("01B").await.unwrap_err();
+    assert_eq!(err, SessionError::ResumeCwdNotFound(gone_str.clone()));
+    assert_eq!(err.status().as_u16(), 409);
+    assert_eq!(
+        err.to_string(),
+        format!("{gone_str} doesn't exist or isn't a folder.")
+    );
+    assert_eq!(starts(&fx), 0);
+    assert_eq!(
+        sessions.resume("01C").await,
+        Err(SessionError::AgentStartFailed(
+            "This session's history is no longer available.".into()
+        ))
+    );
+    assert_eq!(
+        sessions.resume("nope").await,
+        Err(SessionError::SessionNotFound)
+    );
+
+    // Deleted while it ends: not resumed.
+    let mut script = live(json!({}), on_prompt(json!([])));
+    script["live"]["close"] = json!({"exit": false});
+    fx.write_script(script);
+    let id = fx.create(&sessions, "go").await;
+    let deleting = {
+        let (sessions, id) = (sessions.clone(), id.clone());
+        tokio::spawn(async move { sessions.delete(&id).await })
+    };
+    while closes(&fx) == 0 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        sessions.resume(&id).await,
+        Err(SessionError::SessionNotFound)
+    );
+    assert_eq!(deleting.await.unwrap(), Ok(()));
+
+    sessions.shutdown().await;
+    fx.write_script(resumable(0, &[S1, S2, S3]));
+    assert_eq!(
+        sessions.resume("01C").await,
+        Err(SessionError::ShuttingDown)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn delete_and_remove_agent_end_live_sessions_first() {
+    let fx = Fixture::new();
+    fx.write_script(live(json!({"agentSessionId": null}), on_prompt(json!([]))));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+
+    // A running one.
+    let id = fx.create(&sessions, "go").await;
+    assert_eq!(sessions.delete(&id).await, Ok(()));
+    assert_eq!(closes(&fx), 1);
+    assert!(fx.rows().is_empty());
+    let events = until_kind(&mut sub, "session.removed").await;
+    assert_eq!(events.last().unwrap()["session"], id.as_str());
+    assert_eq!(events.last().unwrap()["data"], json!({}));
+    let updated = events
+        .iter()
+        .rposition(|e| e["type"] == "session.updated")
+        .unwrap();
+    assert_eq!(events[updated]["data"]["state"], "ended");
+
+    // A starting one: ended once started.
+    fx.add_row("01A", &fx.ok, S1, "t", START);
+    fx.write_script(resumable(500, &[S1]));
+    let resuming = {
+        let sessions = sessions.clone();
+        tokio::spawn(async move { sessions.resume("01A").await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(sessions.delete("01A").await, Ok(()));
+    assert!(fx.rows().is_empty());
+    let calls = fx.driver.calls();
+    let start = calls
+        .iter()
+        .rposition(|c| {
+            matches!(
+                c,
+                ScriptCall::Start {
+                    resume: Some(_),
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    assert!(
+        matches!(&calls[start + 1], ScriptCall::Close { agent_session_id } if agent_session_id == S1),
+        "{calls:?}"
+    );
+    assert!(resuming.await.unwrap().is_ok());
+    until(&mut sub, "session.removed", |e| e["session"] == "01A").await;
+
+    // Removing the agent ends its two running sessions; each session goes with a message.
+    fx.write_script(live(json!({"agentSessionId": null}), on_prompt(json!([]))));
+    let one = fx.create(&sessions, "one").await;
+    let two = fx.create(&sessions, "two").await;
+    fx.add_row("01B", &fx.ok, S2, "ended", START);
+    fx.add_row("01C", &fx.off, S3, "other agent", START);
+    let before = closes(&fx);
+    assert_eq!(sessions.remove_agent(&fx.ok.id).await, Ok(()));
+    assert_eq!(closes(&fx), before + 2);
+    let rows = fx.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "01C");
+    assert!(matches!(
+        hub_agent::registry::record(&fx.conn(), &fx.ok.id),
+        Err(hub_agent::AgentError::NotFound)
+    ));
+    let events = ready_now(&mut sub).await;
+    let mut removed: Vec<&str> = events
+        .iter()
+        .filter(|e| e["type"] == "session.removed")
+        .map(|e| e["session"].as_str().unwrap())
+        .collect();
+    removed.sort_unstable();
+    let mut expected = vec![one.as_str(), two.as_str(), "01B"];
+    expected.sort_unstable();
+    assert_eq!(removed, expected);
+    assert_eq!(
+        sessions.remove_agent(&fx.ok.id).await,
+        Err(SessionError::RemoveAgentNotFound)
+    );
+
+    // An import says so.
+    fx.write_script(json!({"existing": [{"agentSessionId": S1, "title": "T", "updatedAt": 1}]}));
+    let view = sessions
+        .import(&fx.off.id, S1, &fx.work_str())
+        .await
+        .unwrap_err();
+    assert!(matches!(view, SessionError::AgentUnavailable(_)));
+    let alt = fx.add_agent(".claude-alt", "alt", true);
+    let view = sessions.import(&alt.id, S1, &fx.work_str()).await.unwrap();
+    let events = until_kind(&mut sub, "session.added").await;
+    let added = events.last().unwrap();
+    assert_eq!(added["session"], view.id.as_str());
+    assert_eq!(added["data"]["state"], "ended");
+    assert_eq!(added["data"]["exitReason"], Value::Null);
+    assert_eq!(added["data"], serde_json::to_value(&view).unwrap());
+}
+
+/// Starts the sessions in `other` with its own script driver, every other call with `main`: two
+/// scripts at once (each driver reads its script again on every command).
+struct ByFolder {
+    main: std::sync::Arc<hub_agent::session::script::ScriptDriver>,
+    other: std::sync::Arc<hub_agent::session::script::ScriptDriver>,
+    other_cwd: std::path::PathBuf,
+}
+
+#[async_trait::async_trait]
+impl hub_agent::session::SessionDriver for ByFolder {
+    async fn history(
+        &self,
+        ctx: hub_agent::session::AgentCtx<'_>,
+        agent_session_id: &str,
+        cwd: &std::path::Path,
+    ) -> Result<hub_agent::session::Transcript, hub_agent::session::DriverError> {
+        self.main.history(ctx, agent_session_id, cwd).await
+    }
+
+    async fn list_existing(
+        &self,
+        ctx: hub_agent::session::AgentCtx<'_>,
+        cwd: &std::path::Path,
+    ) -> Result<Vec<hub_agent::session::ExistingSession>, hub_agent::session::DriverError> {
+        self.main.list_existing(ctx, cwd).await
+    }
+
+    async fn start(
+        &self,
+        ctx: hub_agent::session::AgentCtx<'_>,
+        spec: hub_agent::session::StartSpec,
+    ) -> Result<Box<dyn hub_agent::session::LiveSession>, hub_agent::session::DriverError> {
+        if spec.cwd == self.other_cwd {
+            self.other.start(ctx, spec).await
+        } else {
+            self.main.start(ctx, spec).await
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_ends_everything_within_four_seconds() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "ended", START);
+    let other_cwd = fx.work.join("other");
+    std::fs::create_dir_all(&other_cwd).unwrap();
+    let other_script = fx.script.with_file_name("other.json");
+    let mut script = live(json!({"agentSessionId": S3}), on_prompt(json!([])));
+    script["live"]["close"] = json!({"exit": false});
+    std::fs::write(&other_script, script.to_string()).unwrap();
+    let other = std::sync::Arc::new(hub_agent::session::script::ScriptDriver::new(other_script));
+    let driver = std::sync::Arc::new(ByFolder {
+        main: fx.driver.clone(),
+        other: other.clone(),
+        other_cwd: other_cwd.clone(),
+    });
+    let sessions = fx.open_with(Some(fx.env()), driver);
+    let mut sub = subscribe(&sessions).await;
+
+    // One that ends when asked, one that does not, one still starting.
+    fx.write_script(live(json!({"agentSessionId": S2}), on_prompt(json!([]))));
+    let ends = fx.create(&sessions, "ends").await;
+    let stays = sessions
+        .create(&fx.ok.id, &other_cwd.to_string_lossy(), "stays")
+        .await
+        .unwrap()
+        .id;
+    fx.write_script(live(
+        json!({"agentSessionId": null, "delayMs": 60_000}),
+        on_prompt(json!([])),
+    ));
+    let starting = {
+        let (sessions, agent, work) = (sessions.clone(), fx.ok.id.clone(), fx.work_str());
+        tokio::spawn(async move { sessions.create(&agent, &work, "late").await })
+    };
+    while starts(&fx) < 2 {
+        tokio::task::yield_now().await;
+    }
+
+    let before = tokio::time::Instant::now();
+    sessions.shutdown().await;
+    let took = before.elapsed();
+    assert!(took >= Duration::from_secs(3), "{took:?}");
+    assert!(took < Duration::from_secs(4), "{took:?}");
+    let count = |driver: &hub_agent::session::script::ScriptDriver,
+                 pick: fn(&ScriptCall) -> bool| {
+        driver.calls().iter().filter(|c| pick(c)).count()
+    };
+    let close: fn(&ScriptCall) -> bool = |c| matches!(c, ScriptCall::Close { .. });
+    let kill: fn(&ScriptCall) -> bool = |c| matches!(c, ScriptCall::Kill { .. });
+    assert_eq!(count(&fx.driver, close), 1);
+    assert_eq!(count(&fx.driver, kill), 0);
+    assert_eq!(count(&other, close), 1);
+    assert_eq!(count(&other, kill), 1);
+    assert_eq!(starting.await.unwrap(), Err(SessionError::ShuttingDown));
+    let rows: Vec<String> = fx.rows().into_iter().map(|r| r.0).collect();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.contains(&ends) && rows.contains(&stays));
+    let events = ready_now(&mut sub).await;
+    let added = events
+        .iter()
+        .filter(|e| e["type"] == "session.added")
+        .count();
+    assert_eq!(added, 2);
+    let (views, _) = sessions.list().await.unwrap();
+    assert!(views.iter().all(|v| v.state == SessionState::Ended));
+    assert!(views.iter().all(|v| v.exit_reason.is_none()));
+
+    assert_eq!(
+        sessions.create(&fx.ok.id, &fx.work_str(), "hi").await,
+        Err(SessionError::ShuttingDown)
+    );
+    assert_eq!(
+        sessions.resume("01A").await,
+        Err(SessionError::ShuttingDown)
+    );
+}
+
+#[tokio::test]
+async fn after_a_restart_everything_is_ended() {
+    let fx = Fixture::new();
+    let sessions = fx.open();
+    fx.write_script(live(json!({"agentSessionId": S2}), on_prompt(json!([]))));
+    fx.create(&sessions, "one").await;
+    let mut script = live(
+        json!({"agentSessionId": S3}),
+        on_prompt(json!([exited(json!("exit code 1: boom"))])),
+    );
+    script["history"] = json!({ S2: {"items": []}, S3: {"items": []} });
+    fx.write_script(script);
+    let crashed = fx.create(&sessions, "two").await;
+    let mut sub = subscribe(&sessions).await;
+    let _ = until_ended(&mut sub, &crashed).await;
+    sessions.shutdown().await;
+    drop(sessions);
+
+    let sessions = fx.open();
+    let (views, _) = sessions.list().await.unwrap();
+    assert_eq!(views.len(), 2);
+    for view in &views {
+        assert_eq!(view.state, SessionState::Ended);
+        assert_eq!(view.exit_reason, None);
+        assert!(view.resumable.ok);
+    }
+    for view in &views {
+        let resumed = sessions.resume(&view.id).await.unwrap();
+        assert_eq!(resumed.state, SessionState::Running);
+    }
+}

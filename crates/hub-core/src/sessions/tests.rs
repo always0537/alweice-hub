@@ -15,29 +15,29 @@ use super::*;
 use crate::clock::ManualClock;
 use crate::store;
 
-const START: i64 = 1_765_000_000;
-const S1: &str = "11111111-1111-1111-1111-111111111111";
-const S2: &str = "22222222-2222-2222-2222-222222222222";
-const S3: &str = "33333333-3333-3333-3333-333333333333";
+pub(super) const START: i64 = 1_765_000_000;
+pub(super) const S1: &str = "11111111-1111-1111-1111-111111111111";
+pub(super) const S2: &str = "22222222-2222-2222-2222-222222222222";
+pub(super) const S3: &str = "33333333-3333-3333-3333-333333333333";
 
 /// A data folder with two agents of one kind: `ok` is available (CLI on the search path, folder
 /// signed in), `off` is not signed in. Sessions are read through a script driver.
-struct Fixture {
-    _tmp: TempDir,
-    data: PathBuf,
-    home: PathBuf,
-    bin: PathBuf,
+pub(super) struct Fixture {
+    pub(super) _tmp: TempDir,
+    pub(super) data: PathBuf,
+    pub(super) home: PathBuf,
+    pub(super) bin: PathBuf,
     /// A working folder that exists.
-    work: PathBuf,
-    script: PathBuf,
-    clock: Arc<ManualClock>,
-    driver: Arc<ScriptDriver>,
-    ok: Record,
-    off: Record,
+    pub(super) work: PathBuf,
+    pub(super) script: PathBuf,
+    pub(super) clock: Arc<ManualClock>,
+    pub(super) driver: Arc<ScriptDriver>,
+    pub(super) ok: Record,
+    pub(super) off: Record,
 }
 
 impl Fixture {
-    fn new() -> Fixture {
+    pub(super) fn new() -> Fixture {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
         let (data, home, bin, work) = (
@@ -87,7 +87,7 @@ impl Fixture {
         }
     }
 
-    fn env(&self) -> AgentEnv {
+    pub(super) fn env(&self) -> AgentEnv {
         AgentEnv {
             home: self.home.clone(),
             search_path: Some(self.bin.clone().into_os_string()),
@@ -95,16 +95,20 @@ impl Fixture {
     }
 
     /// A new connection to the data folder's database.
-    fn conn(&self) -> Connection {
+    pub(super) fn conn(&self) -> Connection {
         store::open(&self.data).unwrap()
     }
 
     /// `Sessions` on a new connection, reading through the script driver.
-    fn open(&self) -> Sessions {
+    pub(super) fn open(&self) -> Sessions {
         self.open_with(Some(self.env()), self.driver.clone())
     }
 
-    fn open_with(&self, env: Option<AgentEnv>, driver: Arc<dyn SessionDriver>) -> Sessions {
+    pub(super) fn open_with(
+        &self,
+        env: Option<AgentEnv>,
+        driver: Arc<dyn SessionDriver>,
+    ) -> Sessions {
         Sessions::new(
             Db::new(self.conn()),
             Log::new(&self.data),
@@ -114,16 +118,23 @@ impl Fixture {
         )
     }
 
-    fn write_script(&self, script: Value) {
+    pub(super) fn write_script(&self, script: Value) {
         std::fs::write(&self.script, script.to_string()).unwrap();
     }
 
-    fn work_str(&self) -> String {
+    pub(super) fn work_str(&self) -> String {
         self.work.to_string_lossy().into_owned()
     }
 
     /// Puts a row in the list directly.
-    fn add_row(&self, id: &str, agent: &Record, agent_session_id: &str, title: &str, at: i64) {
+    pub(super) fn add_row(
+        &self,
+        id: &str,
+        agent: &Record,
+        agent_session_id: &str,
+        title: &str,
+        at: i64,
+    ) {
         self.conn()
             .execute(
                 "INSERT INTO sessions (id, agent_id, agent_session_id, cwd, title, updated_at)
@@ -134,7 +145,7 @@ impl Fixture {
     }
 
     /// `(id, agent_id, agent_session_id, title, updated_at)` of every row, by id.
-    fn rows(&self) -> Vec<(String, String, String, String, i64)> {
+    pub(super) fn rows(&self) -> Vec<(String, String, String, String, i64)> {
         let conn = self.conn();
         let mut stmt = conn
             .prepare(
@@ -149,7 +160,7 @@ impl Fixture {
         .collect()
     }
 
-    fn log_text(&self) -> String {
+    pub(super) fn log_text(&self) -> String {
         std::fs::read_to_string(Log::new(&self.data).path()).unwrap_or_default()
     }
 }
@@ -283,7 +294,7 @@ async fn list_is_newest_first() {
     fx.add_row("01A", &fx.ok, S1, "old", START - 100);
     fx.add_row("01B", &fx.ok, S2, "new", START + 100);
     fx.add_row("01C", &fx.off, S3, "mid", START);
-    let list = fx.open().list().await.unwrap();
+    let list = fx.open().list().await.unwrap().0;
     assert_eq!(ids(&list), ["01B", "01C", "01A"]);
     assert_eq!(
         list[0],
@@ -296,6 +307,14 @@ async fn list_is_newest_first() {
             cwd: fx.work_str(),
             title: "new".into(),
             updated_at: START + 100,
+            state: SessionState::Ended,
+            exit_reason: None,
+            resumable: Resumable {
+                ok: true,
+                reason: None
+            },
+            agent_status: Status::Ok,
+            agent_hint: None,
         }
     );
     assert_eq!(list[1].agent_name, "off");
@@ -307,7 +326,7 @@ async fn list_is_newest_first() {
     fx.add_row("01A", &fx.ok, S1, "a", START);
     fx.add_row("01C", &fx.ok, S3, "c", START);
     fx.add_row("01B", &fx.ok, S2, "b", START);
-    let list = fx.open().list().await.unwrap();
+    let list = fx.open().list().await.unwrap().0;
     assert_eq!(ids(&list), ["01C", "01B", "01A"]);
 }
 
@@ -316,9 +335,9 @@ async fn list_shows_the_agent_s_current_name() {
     let fx = Fixture::new();
     fx.add_row("01A", &fx.ok, S1, "t", START);
     let sessions = fx.open();
-    assert_eq!(sessions.list().await.unwrap()[0].agent_name, "work");
+    assert_eq!(sessions.list().await.unwrap().0[0].agent_name, "work");
     registry::rename(&mut fx.conn(), &fx.ok.id, "renamed").unwrap();
-    assert_eq!(sessions.list().await.unwrap()[0].agent_name, "renamed");
+    assert_eq!(sessions.list().await.unwrap().0[0].agent_name, "renamed");
 }
 
 #[tokio::test]
@@ -327,10 +346,10 @@ async fn list_survives_reopening() {
     fx.add_row("01A", &fx.ok, S1, "one", START);
     fx.add_row("01B", &fx.off, S2, "two", START + 1);
     let sessions = fx.open();
-    let before = sessions.list().await.unwrap();
+    let before = sessions.list().await.unwrap().0;
     assert_eq!(before.len(), 2);
     drop(sessions);
-    let after = fx.open().list().await.unwrap();
+    let after = fx.open().list().await.unwrap().0;
     assert_eq!(before, after);
 }
 
@@ -341,7 +360,7 @@ async fn delete_removes_only_the_row() {
     fx.add_row("01B", &fx.ok, S2, "two", START + 1);
     let sessions = fx.open();
     sessions.delete("01A").await.unwrap();
-    assert_eq!(ids(&sessions.list().await.unwrap()), ["01B"]);
+    assert_eq!(ids(&sessions.list().await.unwrap().0), ["01B"]);
     assert!(fx.rows().iter().all(|r| r.0 != "01A"));
     assert_eq!(fx.rows().len(), 1);
     // The agent is untouched.
@@ -384,7 +403,7 @@ async fn remove_missing_agent_is_not_found() {
 
 impl Fixture {
     /// Registers another agent with its own folder under home, signed in or not.
-    fn add_agent(&self, folder: &str, name: &str, signed_in: bool) -> Record {
+    pub(super) fn add_agent(&self, folder: &str, name: &str, signed_in: bool) -> Record {
         let dir = self.home.join(folder);
         std::fs::create_dir_all(&dir).unwrap();
         if signed_in {
@@ -401,7 +420,7 @@ impl Fixture {
     }
 
     /// The hint `registry::show` gives for an agent now.
-    fn hint(&self, agent: &Record) -> String {
+    pub(super) fn hint(&self, agent: &Record) -> String {
         registry::show(vec![agent.clone()], &self.env())
             .remove(0)
             .hint
@@ -545,6 +564,14 @@ async fn import_adds_a_row() {
             cwd: fx.work_str(),
             title: "T".into(),
             updated_at: 123,
+            state: SessionState::Ended,
+            exit_reason: None,
+            resumable: Resumable {
+                ok: true,
+                reason: None
+            },
+            agent_status: Status::Ok,
+            agent_hint: None,
         }
     );
     assert_eq!(
@@ -557,7 +584,7 @@ async fn import_adds_a_row() {
             123
         )]
     );
-    assert_eq!(sessions.list().await.unwrap(), vec![view]);
+    assert_eq!(sessions.list().await.unwrap().0, vec![view]);
 }
 
 #[tokio::test]
@@ -721,16 +748,9 @@ async fn items_returns_the_history() {
         S1: {"items": history_items(), "title": "T", "updatedAt": START},
     }}));
     let sessions = fx.open();
-    let before = sessions.list().await.unwrap().remove(0);
+    let before = sessions.list().await.unwrap().0.remove(0);
     let view = sessions.items("01A").await.unwrap();
-    assert_eq!(
-        view,
-        ItemsView {
-            items: parsed_items(),
-            unavailable: false,
-            session: before,
-        }
-    );
+    assert_eq!(view, ended_items(parsed_items(), false, before));
     assert_eq!(fx.log_text(), "");
 }
 
@@ -744,12 +764,12 @@ async fn items_updates_title_and_time() {
         S2: {"items": [], "title": null, "updatedAt": null},
     }}));
     let sessions = fx.open();
-    assert_eq!(ids(&sessions.list().await.unwrap()), ["01B", "01A"]);
+    assert_eq!(ids(&sessions.list().await.unwrap().0), ["01B", "01A"]);
     let view = sessions.items("01A").await.unwrap();
     assert!(!view.unavailable);
     assert_eq!(view.session.title, "New");
     assert_eq!(view.session.updated_at, 999);
-    let list = sessions.list().await.unwrap();
+    let list = sessions.list().await.unwrap().0;
     assert_eq!(ids(&list), ["01A", "01B"]);
     assert_eq!(list[0], view.session);
 
@@ -795,18 +815,12 @@ async fn items_unavailable_when_history_is_missing() {
             .list()
             .await
             .unwrap()
+            .0
             .into_iter()
             .find(|s| s.id == id)
             .unwrap();
         let view = sessions.items(id).await.unwrap();
-        assert_eq!(
-            view,
-            ItemsView {
-                items: Vec::new(),
-                unavailable: true,
-                session: before,
-            }
-        );
+        assert_eq!(view, ended_items(Vec::new(), true, before));
     }
     assert_eq!(fx.log_text(), "");
 }
@@ -906,8 +920,25 @@ async fn without_home_only_driver_calls_fail() {
     );
     assert_eq!(sessions.items("01A").await.unwrap_err(), no_home);
     assert!(fx.driver.calls().is_empty());
-    assert_eq!(sessions.list().await.unwrap().len(), 2);
+    assert_eq!(sessions.list().await.unwrap().0.len(), 2);
     sessions.delete("01A").await.unwrap();
     sessions.remove_agent(&fx.off.id).await.unwrap();
-    assert!(sessions.list().await.unwrap().is_empty());
+    assert!(sessions.list().await.unwrap().0.is_empty());
+}
+
+/// The items view of an ended session.
+pub(super) fn ended_items(items: Vec<Item>, unavailable: bool, session: SessionView) -> ItemsView {
+    ItemsView {
+        items,
+        unavailable,
+        session,
+        pending: Vec::new(),
+        queued: Vec::new(),
+        turn_running: false,
+        seq: 0,
+        model: None,
+        mode: None,
+        models: None,
+        modes: None,
+    }
 }

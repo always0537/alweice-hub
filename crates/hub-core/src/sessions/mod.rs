@@ -1,18 +1,21 @@
 //! The session list: which agent's session, in which working folder, with its title and last
-//! change, kept in the `sessions` table. The conversation itself is never stored; it is read
-//! from the agent's own history (through its adapter's `SessionDriver`) each time a session is
-//! opened.
+//! change, kept in the `sessions` table. The conversation itself is never stored in the
+//! database. An ended session's is read from the agent's own history (through its adapter's
+//! `SessionDriver`) each time it is opened; a running session's is what its actor folded from
+//! the CLI's events, kept in memory for this run of the core only (`live.rs`, `actor.rs`).
+//! Everything that happens to sessions goes out as numbered messages on the bus (`bus.rs`).
 
 use std::cmp::Ordering;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::StatusCode;
 use hub_agent::registry::{self, Record};
 use hub_agent::session::{
-    AgentCtx, DriverError, ExistingSession, Item, SessionDriver, UNSUPPORTED, valid_session_id,
+    AgentCtx, Choice, DriverError, ExistingSession, Item, Request, SessionDriver, UNSUPPORTED,
+    valid_session_id,
 };
 use hub_agent::{AgentEnv, AgentError, Status, adapters};
 use rusqlite::Connection;
@@ -22,7 +25,14 @@ use crate::clock::Clock;
 use crate::log::Log;
 use crate::server::Db;
 
+mod actor;
+mod bus;
 mod db;
+mod live;
+mod view;
+
+use bus::Bus;
+pub use bus::{BusEvent, Subscription};
 
 #[cfg(test)]
 mod tests;
@@ -35,7 +45,8 @@ pub const TIMEOUT_REASON: &str = "No reply within 30 seconds.";
 
 /// A session in the list. JSON:
 /// `{"id":"01JF9Q…","agentId":"01JF7K…","agentName":"claude code work","kindName":"Claude Code",
-/// "agentSessionId":"8f1c2a4e-…","cwd":"D:\\work\\repo","title":"Refactor main.rs","updatedAt":1765180800}`.
+/// "agentSessionId":"8f1c2a4e-…","cwd":"D:\\work\\repo","title":"Refactor main.rs","updatedAt":1765180800,
+/// "state":"running","exitReason":null,"resumable":{"ok":true,"reason":null},"agentStatus":"ok","agentHint":null}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionView {
@@ -51,14 +62,62 @@ pub struct SessionView {
     pub title: String,
     /// Unix seconds.
     pub updated_at: i64,
+    pub state: SessionState,
+    /// Why the agent's CLI ended by itself in this run of the core; `None` otherwise (ended by
+    /// the user, exited with 0, imported, loaded from the database; K35).
+    pub exit_reason: Option<String>,
+    pub resumable: Resumable,
+    /// The agent's status, checked now.
+    pub agent_status: Status,
+    /// What to do about the agent's status; `None` when it is OK.
+    pub agent_hint: Option<String>,
 }
 
-/// An opened session: its conversation, or `unavailable` when it cannot be read.
+/// Whether a session runs. JSON: `"running"`, `"waiting"`, `"ended"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionState {
+    /// Its CLI runs (or is starting).
+    Running,
+    /// Its CLI runs and waits for an answer to a request.
+    Waiting,
+    Ended,
+}
+
+/// Whether a session could be resumed now, and why not. JSON: `{"ok":false,"reason":"…"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Resumable {
+    pub ok: bool,
+    pub reason: Option<String>,
+}
+
+/// A prompt waiting for the turn before it to end. JSON: `{"queueId":"p2","text":"…"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Queued {
+    pub queue_id: String,
+    pub text: String,
+}
+
+/// An opened session: its conversation, or `unavailable` when it cannot be read. A live
+/// session's is what the core holds; an ended one's is read from the agent's history, and its
+/// `pending`, `queued`, `turnRunning`, `model`, `mode`, `models` and `modes` are empty.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ItemsView {
     pub items: Vec<Item>,
     pub unavailable: bool,
     pub session: SessionView,
+    /// The requests waiting for an answer (ids with the generation prefix).
+    pub pending: Vec<Request>,
+    pub queued: Vec<Queued>,
+    pub turn_running: bool,
+    /// Every message up to this one is part of this view.
+    pub seq: u64,
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub models: Option<Vec<Choice>>,
+    pub modes: Option<Vec<Choice>>,
 }
 
 /// A session the agent has in a folder, and whether it is already in the list.
@@ -90,6 +149,30 @@ pub enum SessionError {
     SessionNotInFolder,
     /// Holds only the reason ([`driver_reason`]).
     ListFailed(String),
+    /// A command to a session whose CLI is not running.
+    SessionEnded,
+    /// The request was answered or closed already, or belongs to an earlier start.
+    AlreadyAnswered,
+    /// The answer does not fit the request.
+    BadAnswer,
+    UnknownModel,
+    UnknownMode,
+    /// The core is stopping: no session is started any more.
+    ShuttingDown,
+    /// A prompt with nothing but white space.
+    EmptyPrompt,
+    /// The agent's CLI could not be started; holds the reason ([`driver_reason`], or
+    /// [`TIMEOUT_REASON`]).
+    AgentStartFailed(String),
+    /// The agent refused a command, or did not answer it in time; holds the reason.
+    AgentRejected(String),
+    /// The agent answered an interrupt with an error, or did not answer it in time; holds the
+    /// reason (DESIGN-05 K128).
+    AgentError(String),
+    /// Resuming in a working folder that is gone; holds the stored folder.
+    ResumeCwdNotFound(String),
+    /// No such request in the session.
+    RequestNotFound,
     /// Logged, never shown to the user.
     Internal(String),
 }
@@ -103,10 +186,21 @@ impl SessionError {
             SessionError::AgentUnavailable(_) => "AGENT_UNAVAILABLE",
             SessionError::AlreadyAdded => "ALREADY_ADDED",
             SessionError::CwdNotAbsolute(_) => "CWD_NOT_ABSOLUTE",
-            SessionError::CwdNotFound(_) => "CWD_NOT_FOUND",
+            SessionError::CwdNotFound(_) | SessionError::ResumeCwdNotFound(_) => "CWD_NOT_FOUND",
             SessionError::BadSessionId => "BAD_SESSION_ID",
             SessionError::SessionNotInFolder => "SESSION_NOT_IN_FOLDER",
             SessionError::ListFailed(_) => "LIST_FAILED",
+            SessionError::SessionEnded => "SESSION_ENDED",
+            SessionError::AlreadyAnswered => "ALREADY_ANSWERED",
+            SessionError::BadAnswer => "BAD_ANSWER",
+            SessionError::UnknownModel => "UNKNOWN_MODEL",
+            SessionError::UnknownMode => "UNKNOWN_MODE",
+            SessionError::ShuttingDown => "SHUTTING_DOWN",
+            SessionError::EmptyPrompt => "EMPTY_PROMPT",
+            SessionError::AgentStartFailed(_) => "AGENT_START_FAILED",
+            SessionError::AgentRejected(_) => "AGENT_REJECTED",
+            SessionError::AgentError(_) => "AGENT_ERROR",
+            SessionError::RequestNotFound => "REQUEST_NOT_FOUND",
             SessionError::Internal(_) => "INTERNAL",
         }
     }
@@ -116,12 +210,25 @@ impl SessionError {
             SessionError::SessionNotFound
             | SessionError::AgentNotFound
             | SessionError::RemoveAgentNotFound
-            | SessionError::SessionNotInFolder => StatusCode::NOT_FOUND,
-            SessionError::AgentUnavailable(_) | SessionError::AlreadyAdded => StatusCode::CONFLICT,
+            | SessionError::SessionNotInFolder
+            | SessionError::RequestNotFound => StatusCode::NOT_FOUND,
+            SessionError::AgentUnavailable(_)
+            | SessionError::AlreadyAdded
+            | SessionError::SessionEnded
+            | SessionError::AlreadyAnswered
+            | SessionError::ResumeCwdNotFound(_) => StatusCode::CONFLICT,
             SessionError::CwdNotAbsolute(_)
             | SessionError::CwdNotFound(_)
-            | SessionError::BadSessionId => StatusCode::BAD_REQUEST,
-            SessionError::ListFailed(_) => StatusCode::BAD_GATEWAY,
+            | SessionError::BadSessionId
+            | SessionError::BadAnswer
+            | SessionError::UnknownModel
+            | SessionError::UnknownMode
+            | SessionError::EmptyPrompt => StatusCode::BAD_REQUEST,
+            SessionError::ListFailed(_)
+            | SessionError::AgentStartFailed(_)
+            | SessionError::AgentRejected(_)
+            | SessionError::AgentError(_) => StatusCode::BAD_GATEWAY,
+            SessionError::ShuttingDown => StatusCode::SERVICE_UNAVAILABLE,
             SessionError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -140,10 +247,23 @@ impl fmt::Display for SessionError {
                 f.write_str("\"\" isn't an absolute path.")
             }
             SessionError::CwdNotAbsolute(raw) => write!(f, "{raw} isn't an absolute path."),
-            SessionError::CwdNotFound(raw) => write!(f, "{raw} doesn't exist or isn't a folder."),
+            SessionError::CwdNotFound(raw) | SessionError::ResumeCwdNotFound(raw) => {
+                write!(f, "{raw} doesn't exist or isn't a folder.")
+            }
             SessionError::BadSessionId => f.write_str("Not a valid session id."),
             SessionError::SessionNotInFolder => f.write_str("This session isn't in that folder."),
-            SessionError::ListFailed(reason) => f.write_str(reason),
+            SessionError::SessionEnded => f.write_str("This session has ended."),
+            SessionError::AlreadyAnswered => f.write_str("Already answered."),
+            SessionError::BadAnswer => f.write_str("That answer isn't one of the options."),
+            SessionError::UnknownModel => f.write_str("Unknown model."),
+            SessionError::UnknownMode => f.write_str("Unknown mode."),
+            SessionError::ShuttingDown => f.write_str("Alweice Hub is shutting down."),
+            SessionError::EmptyPrompt => f.write_str("Type a message first."),
+            SessionError::RequestNotFound => f.write_str("Request not found."),
+            SessionError::ListFailed(reason)
+            | SessionError::AgentStartFailed(reason)
+            | SessionError::AgentRejected(reason)
+            | SessionError::AgentError(reason) => f.write_str(reason),
             SessionError::Internal(detail) => f.write_str(detail),
         }
     }
@@ -162,7 +282,9 @@ pub(crate) fn driver_reason(err: &DriverError) -> String {
     }
 }
 
-/// The session list and the reads behind it. Shared by the routes as `Arc<Sessions>`.
+/// The session list, the reads behind it and the live sessions. Shared by the routes as
+/// `Arc<Sessions>`; a clone shares everything (the actors hold one).
+#[derive(Clone)]
 pub struct Sessions {
     db: Db,
     log: Log,
@@ -171,6 +293,12 @@ pub struct Sessions {
     env: Option<AgentEnv>,
     /// When set, every agent's sessions are read through it instead of its adapter's driver.
     driver_override: Option<Arc<dyn SessionDriver>>,
+    /// The numbered messages of every session, for this run of the core.
+    bus: Arc<Bus>,
+    /// The sessions starting or running, and what this run knows of the others.
+    live: Arc<Mutex<live::Live>>,
+    /// Set once the core stops; the starts in progress watch it.
+    stopping: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
 impl Sessions {
@@ -187,7 +315,38 @@ impl Sessions {
             clock,
             env,
             driver_override,
+            bus: Arc::new(Bus::new()),
+            live: Arc::default(),
+            stopping: Arc::new(tokio::sync::watch::Sender::new(false)),
         }
+    }
+
+    /// Sets how far a subscriber may fall behind before it is cut off (default 1,024, DESIGN-05
+    /// K127). Call it before any `publish` or `subscribe`.
+    pub fn with_bus_capacity(self, capacity: usize) -> Sessions {
+        self.bus.set_capacity(capacity);
+        self
+    }
+
+    /// The id of this run of the core (a ULID): a window that saw another run must start over.
+    pub fn run(&self) -> &str {
+        self.bus.run()
+    }
+
+    /// The `seq` of the last message sent; `0` before any.
+    pub fn seq(&self) -> u64 {
+        self.bus.seq()
+    }
+
+    /// Sends a message to every subscriber and returns its `seq`.
+    pub fn publish(&self, kind: &str, session: Option<&str>, data: serde_json::Value) -> u64 {
+        self.bus.publish(kind, session, data)
+    }
+
+    /// `hello`, then the messages after `since` (or `resync` when they cannot be given, or `run`
+    /// is not this run), then every new one.
+    pub fn subscribe(&self, since: u64, run: Option<&str>) -> Subscription {
+        self.bus.subscribe(since, run)
     }
 
     /// Runs `f` on the database; a database failure is [`SessionError::Internal`].
@@ -202,24 +361,19 @@ impl Sessions {
             .map_err(SessionError::Internal)?
     }
 
-    /// Every session in the list, newest change first.
-    pub async fn list(&self) -> Result<Vec<SessionView>, SessionError> {
+    /// Every session in the list: the running ones first, then the ended ones, each newest
+    /// change first (the same time: newest id first). With the `seq` taken before anything was
+    /// read, so every message after it is newer than the list.
+    pub async fn list(&self) -> Result<(Vec<SessionView>, u64), SessionError> {
+        let seq = self.seq();
         let rows = self.with_db(|conn| db::list(conn)).await?;
-        Ok(rows.iter().map(db::Row::view).collect())
-    }
-
-    /// Takes a session off the list; the agent's own record of it is not touched.
-    pub async fn delete(&self, id: &str) -> Result<(), SessionError> {
-        let id = id.to_string();
-        self.with_db(move |conn| db::delete(conn, &id)).await
-    }
-
-    /// Removes an agent together with its sessions in the list. Nothing in the agent's folder
-    /// is touched.
-    pub async fn remove_agent(&self, agent_id: &str) -> Result<(), SessionError> {
-        let agent_id = agent_id.to_string();
-        self.with_db(move |conn| db::remove_agent(conn, &agent_id))
-            .await
+        let views = self.views(rows).await?;
+        // Stable: each part keeps the database's order.
+        let (mut live, ended): (Vec<_>, Vec<_>) = views
+            .into_iter()
+            .partition(|v| v.state != SessionState::Ended);
+        live.extend(ended);
+        Ok((live, seq))
     }
 
     /// The home folder and PATH agents run with; [`SessionError::Internal`] without a home.
@@ -322,7 +476,7 @@ impl Sessions {
     }
 
     /// Puts one of the agent's existing sessions in `cwd` in the list, with the title and time
-    /// the agent gives it.
+    /// the agent gives it. Sends `session.added`.
     pub async fn import(
         &self,
         agent_id: &str,
@@ -350,67 +504,102 @@ impl Sessions {
             updated_at: found.updated_at.unwrap_or_else(|| self.clock.now()),
         };
         let row = self.with_db(move |conn| db::insert(conn, &new)).await?;
-        Ok(row.view())
+        let view = self.view(row).await?;
+        let data = serde_json::to_value(&view).unwrap_or_default();
+        self.publish("session.added", Some(&view.id), data);
+        Ok(view)
     }
 
-    /// Opens a session: its conversation, read now from the agent's own history. The agent's
-    /// status is not checked first; when the history cannot be read the session is
-    /// `unavailable`. The title and time the history holds replace the stored ones.
+    /// Opens a session. A running one: what its actor holds (once its start is over, K23); the
+    /// history is not read. An ended one: its conversation, read now from the agent's own
+    /// history; the agent's status is not checked first; when the history cannot be read the
+    /// session is `unavailable`. The title and time the history holds replace the stored ones.
     pub async fn items(&self, id: &str) -> Result<ItemsView, SessionError> {
+        if let Some(snapshot) = self.live_items(id).await {
+            let key = id.to_string();
+            let row = self
+                .with_db(move |conn| db::find(conn, &key))
+                .await?
+                .ok_or(SessionError::SessionNotFound)?;
+            return Ok(ItemsView {
+                items: snapshot.items,
+                unavailable: false,
+                session: self.view(row).await?,
+                pending: snapshot.pending,
+                queued: snapshot.queued,
+                turn_running: snapshot.turn_running,
+                seq: snapshot.seq,
+                model: snapshot.model,
+                mode: snapshot.mode,
+                models: Some(snapshot.models),
+                modes: Some(snapshot.modes),
+            });
+        }
         let env = self.env()?;
+        let seq = self.seq();
         let key = id.to_string();
         let row = self
             .with_db(move |conn| db::find(conn, &key))
             .await?
             .ok_or(SessionError::SessionNotFound)?;
-        let unavailable = |row: &db::Row| ItemsView {
-            items: Vec::new(),
-            unavailable: true,
-            session: row.view(),
+        self.ended_items(env, row, seq).await
+    }
+
+    /// An ended session's conversation, from the agent's history; `seq` was taken before.
+    async fn ended_items(
+        &self,
+        env: &AgentEnv,
+        row: db::Row,
+        seq: u64,
+    ) -> Result<ItemsView, SessionError> {
+        let ended = |items: Vec<Item>, unavailable: bool, session: SessionView| ItemsView {
+            items,
+            unavailable,
+            session,
+            pending: Vec::new(),
+            queued: Vec::new(),
+            turn_running: false,
+            seq,
+            model: None,
+            mode: None,
+            models: None,
+            modes: None,
         };
         // A kind this version does not have: as if its history were gone.
         let Some(driver) = self.driver(&row.kind) else {
-            return Ok(unavailable(&row));
+            return Ok(ended(Vec::new(), true, self.view(row).await?));
         };
         let ctx = AgentCtx {
             env,
             dir: row.dir.as_deref().map(Path::new),
         };
         let read = driver.history(ctx, &row.agent_session_id, Path::new(&row.cwd));
-        let transcript = match tokio::time::timeout(DRIVER_TIMEOUT, read).await {
-            Ok(Ok(transcript)) => transcript,
-            Ok(Err(DriverError::HistoryMissing)) => return Ok(unavailable(&row)),
-            Ok(Err(e)) => {
-                self.log.error(&format!(
-                    "Couldn't read session {}: {}",
-                    row.id,
-                    driver_reason(&e)
-                ));
-                return Ok(unavailable(&row));
-            }
-            Err(_) => {
-                self.log.error(&format!(
-                    "Couldn't read session {}: {TIMEOUT_REASON}",
-                    row.id
-                ));
-                return Ok(unavailable(&row));
+        let failed = match tokio::time::timeout(DRIVER_TIMEOUT, read).await {
+            Ok(Ok(transcript)) => Ok(transcript),
+            Ok(Err(DriverError::HistoryMissing)) => Err(None),
+            Ok(Err(e)) => Err(Some(driver_reason(&e))),
+            Err(_) => Err(Some(TIMEOUT_REASON.to_string())),
+        };
+        let transcript = match failed {
+            Ok(transcript) => transcript,
+            Err(reason) => {
+                if let Some(reason) = reason {
+                    self.log
+                        .error(&format!("Couldn't read session {}: {reason}", row.id));
+                }
+                return Ok(ended(Vec::new(), true, self.view(row).await?));
             }
         };
         let title = transcript.title.filter(|t| *t != row.title);
         let updated_at = transcript.updated_at.filter(|t| *t != row.updated_at);
-        let session = if title.is_none() && updated_at.is_none() {
-            row.view()
+        let row = if title.is_none() && updated_at.is_none() {
+            row
         } else {
             let key = row.id.clone();
             self.with_db(move |conn| db::update(conn, &key, title.as_deref(), updated_at))
                 .await?
-                .view()
         };
-        Ok(ItemsView {
-            items: transcript.items,
-            unavailable: false,
-            session,
-        })
+        Ok(ended(transcript.items, false, self.view(row).await?))
     }
 }
 

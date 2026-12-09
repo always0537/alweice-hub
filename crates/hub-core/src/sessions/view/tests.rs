@@ -1,0 +1,170 @@
+use axum::http::StatusCode;
+use serde_json::json;
+
+use crate::sessions::tests::{Fixture, S1, S2, S3, START};
+use crate::sessions::{SessionError, SessionState, SessionView};
+
+#[test]
+fn live_errors_have_their_codes_and_messages() {
+    let cases = [
+        (
+            SessionError::SessionEnded,
+            409,
+            "SESSION_ENDED",
+            "This session has ended.",
+        ),
+        (
+            SessionError::AlreadyAnswered,
+            409,
+            "ALREADY_ANSWERED",
+            "Already answered.",
+        ),
+        (
+            SessionError::BadAnswer,
+            400,
+            "BAD_ANSWER",
+            "That answer isn't one of the options.",
+        ),
+        (
+            SessionError::UnknownModel,
+            400,
+            "UNKNOWN_MODEL",
+            "Unknown model.",
+        ),
+        (
+            SessionError::UnknownMode,
+            400,
+            "UNKNOWN_MODE",
+            "Unknown mode.",
+        ),
+        (
+            SessionError::ShuttingDown,
+            503,
+            "SHUTTING_DOWN",
+            "Alweice Hub is shutting down.",
+        ),
+        (
+            SessionError::EmptyPrompt,
+            400,
+            "EMPTY_PROMPT",
+            "Type a message first.",
+        ),
+        (
+            SessionError::AgentStartFailed("No reply within 30 seconds.".into()),
+            502,
+            "AGENT_START_FAILED",
+            "No reply within 30 seconds.",
+        ),
+        (
+            SessionError::AgentRejected("no reply to set_model within 8s".into()),
+            502,
+            "AGENT_REJECTED",
+            "no reply to set_model within 8s",
+        ),
+        (
+            SessionError::AgentError("no reply to interrupt within 8s".into()),
+            502,
+            "AGENT_ERROR",
+            "no reply to interrupt within 8s",
+        ),
+        (
+            SessionError::ResumeCwdNotFound("D:\\gone".into()),
+            409,
+            "CWD_NOT_FOUND",
+            "D:\\gone doesn't exist or isn't a folder.",
+        ),
+        (
+            SessionError::RequestNotFound,
+            404,
+            "REQUEST_NOT_FOUND",
+            "Request not found.",
+        ),
+    ];
+    for (err, status, code, message) in cases {
+        assert_eq!(
+            err.status(),
+            StatusCode::from_u16(status).unwrap(),
+            "{err:?}"
+        );
+        assert_eq!(err.code(), code, "{err:?}");
+        assert_eq!(err.to_string(), message, "{err:?}");
+    }
+}
+
+fn find<'a>(views: &'a [SessionView], id: &str) -> &'a SessionView {
+    views.iter().find(|v| v.id == id).unwrap()
+}
+
+#[tokio::test]
+async fn views_of_ended_sessions() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "ok", START);
+    fx.add_row("01B", &fx.off, S2, "off", START);
+    let sessions = fx.open();
+    let (views, _) = sessions.list().await.unwrap();
+
+    let ok = serde_json::to_value(find(&views, "01A")).unwrap();
+    assert_eq!(ok["state"], "ended");
+    assert_eq!(ok["exitReason"], json!(null));
+    assert_eq!(ok["resumable"], json!({"ok": true, "reason": null}));
+    assert_eq!(ok["agentStatus"], "ok");
+    assert_eq!(ok["agentHint"], json!(null));
+
+    let hint = fx.hint(&fx.off);
+    let off = serde_json::to_value(find(&views, "01B")).unwrap();
+    assert_eq!(off["state"], "ended");
+    assert_eq!(off["agentStatus"], "not_signed_in");
+    assert_eq!(off["agentHint"], json!(hint));
+    assert_eq!(off["resumable"], json!({"ok": false, "reason": hint}));
+
+    // The working folder is gone: named as stored.
+    let gone = fx.work.join("gone");
+    std::fs::create_dir_all(&gone).unwrap();
+    let gone_str = gone.to_string_lossy().into_owned();
+    fx.conn()
+        .execute(
+            "INSERT INTO sessions (id, agent_id, agent_session_id, cwd, title, updated_at)
+             VALUES ('01C', ?1, ?2, ?3, 'gone', ?4)",
+            rusqlite::params![fx.ok.id, S3, gone_str, START],
+        )
+        .unwrap();
+    std::fs::remove_dir(&gone).unwrap();
+    let (views, _) = sessions.list().await.unwrap();
+    let c = find(&views, "01C");
+    assert!(!c.resumable.ok);
+    assert_eq!(
+        c.resumable.reason.as_deref(),
+        Some(format!("{gone_str} doesn't exist or isn't a folder.").as_str())
+    );
+    assert_eq!(c.agent_status, hub_agent::Status::Ok);
+
+    // Without a home: the list still works.
+    let no_home = fx.open_with(None, fx.driver.clone());
+    let (views, _) = no_home.list().await.unwrap();
+    assert_eq!(views.len(), 3);
+    for view in &views {
+        let v = serde_json::to_value(view).unwrap();
+        assert_eq!(v["state"], "ended");
+        assert_eq!(v["agentStatus"], "cli_not_found");
+        assert_eq!(v["agentHint"], hub_platform::NO_HOME_MESSAGE);
+        assert_eq!(
+            v["resumable"],
+            json!({"ok": false, "reason": hub_platform::NO_HOME_MESSAGE})
+        );
+    }
+}
+
+#[tokio::test]
+async fn list_orders_ended_sessions_newest_first() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "a", START);
+    fx.add_row("01C", &fx.ok, S3, "c", START);
+    fx.add_row("01B", &fx.ok, S2, "b", START + 1);
+    let sessions = fx.open();
+    sessions.publish("session.x", None, json!({}));
+    let (views, seq) = sessions.list().await.unwrap();
+    assert_eq!(seq, 1);
+    let ids: Vec<&str> = views.iter().map(|v| v.id.as_str()).collect();
+    assert_eq!(ids, ["01B", "01C", "01A"]);
+    assert!(views.iter().all(|v| v.state == SessionState::Ended));
+}

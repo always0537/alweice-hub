@@ -3,11 +3,10 @@
 use std::collections::HashSet;
 
 use hub_agent::AgentError;
-use hub_agent::adapters;
 use hub_agent::registry;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
-use super::{SessionError, SessionView};
+use super::SessionError;
 
 /// A `sessions` row joined with its agent.
 #[derive(Debug, Clone)]
@@ -22,22 +21,6 @@ pub(super) struct Row {
     pub cwd: String,
     pub title: String,
     pub updated_at: i64,
-}
-
-impl Row {
-    pub fn view(&self) -> SessionView {
-        SessionView {
-            id: self.id.clone(),
-            agent_id: self.agent_id.clone(),
-            agent_name: self.agent_name.clone(),
-            kind_name: adapters::find(&self.kind)
-                .map_or_else(|| self.kind.clone(), |k| k.kind_name().to_string()),
-            agent_session_id: self.agent_session_id.clone(),
-            cwd: self.cwd.clone(),
-            title: self.title.clone(),
-            updated_at: self.updated_at,
-        }
-    }
 }
 
 const SELECT: &str = "SELECT s.id, s.agent_id, a.name, a.kind, a.dir, s.agent_session_id, s.cwd,
@@ -91,11 +74,23 @@ pub(super) fn delete(conn: &Connection, id: &str) -> Result<(), SessionError> {
     }
 }
 
-/// Removes an agent and its sessions together.
-pub(super) fn remove_agent(conn: &mut Connection, agent_id: &str) -> Result<(), SessionError> {
+/// Removes an agent and its sessions together; returns the ids of the sessions removed.
+pub(super) fn remove_agent(
+    conn: &mut Connection,
+    agent_id: &str,
+) -> Result<Vec<String>, SessionError> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(internal)?;
+    let ids = {
+        let mut stmt = tx
+            .prepare("SELECT id FROM sessions WHERE agent_id = ?1 ORDER BY id")
+            .map_err(internal)?;
+        stmt.query_map([agent_id], |r| r.get(0))
+            .map_err(internal)?
+            .collect::<rusqlite::Result<Vec<String>>>()
+            .map_err(internal)?
+    };
     tx.execute(
         "DELETE FROM sessions WHERE agent_id = ?1",
         params![agent_id],
@@ -105,7 +100,8 @@ pub(super) fn remove_agent(conn: &mut Connection, agent_id: &str) -> Result<(), 
         AgentError::NotFound => SessionError::RemoveAgentNotFound,
         other => internal(other),
     })?;
-    tx.commit().map_err(internal)
+    tx.commit().map_err(internal)?;
+    Ok(ids)
 }
 
 /// The agent session ids of this agent already in the list.
