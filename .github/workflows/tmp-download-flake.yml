@@ -1,0 +1,35 @@
+name: tmp download flake (diagnosis, do not merge)
+
+on:
+  push:
+    branches: [fix/update-download-flake]
+
+permissions:
+  contents: read
+
+jobs:
+  stress:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p hub-cli --features test-hooks --test update_command --no-run
+      - name: Run update_command 80 times
+        shell: bash
+        run: |
+          fail=0
+          for i in $(seq 1 80); do
+            if ! cargo test -q -p hub-cli --features test-hooks --test update_command > "out-$i.txt" 2>&1; then
+              fail=$((fail+1))
+              echo "::group::run $i failed"
+              grep -E -A4 "panicked at|stderr:" "out-$i.txt" || cat "out-$i.txt"
+              echo "::endgroup::"
+            fi
+          done
+          echo "FAILURES: $fail/80"
+          echo "--- distinct stderr lines of failures:"
+          cat out-*.txt | grep -E "^stderr: " | sed -E 's/[0-9]{4,}/N/g; s/\.tmp[A-Za-z0-9]+/.tmpX/g' | sort | uniq -c || true
