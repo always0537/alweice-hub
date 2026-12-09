@@ -10,6 +10,13 @@ use std::path::{Path, PathBuf};
 use crate::session::SessionDriver;
 use crate::{AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 
+// Session reading starts using it in the next step.
+#[allow(dead_code)]
+mod acp;
+
+#[cfg(test)]
+mod tests;
+
 pub struct Agy;
 
 const DIR_NAME: &str = ".gemini";
