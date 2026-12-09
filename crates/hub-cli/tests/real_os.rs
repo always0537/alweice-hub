@@ -42,7 +42,7 @@ fn install(data: &Path) -> PathBuf {
         .join("bin")
         .join(format!("alweice-hub{}", std::env::consts::EXE_SUFFIX));
     std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_alweice-hub"), &exe).unwrap();
+    common::copy_this_build(&exe);
     exe
 }
 

@@ -235,7 +235,7 @@ fn test_bump_db_upgrades_then_bumps_and_fails() {
     let exe = dir
         .path()
         .join(format!("alweice-hub{}", std::env::consts::EXE_SUFFIX));
-    fs::copy(env!("CARGO_BIN_EXE_alweice-hub"), &exe).unwrap();
+    common::copy_this_build(&exe);
     fs::write(common::sidecar(&exe, "test-bump-db"), "").unwrap();
     let data = dir.path().join("data");
     let serve = |exe: &std::path::Path| {

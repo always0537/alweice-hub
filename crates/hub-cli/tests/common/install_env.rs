@@ -158,7 +158,7 @@ impl Env {
         let dir = self.tmp.join(name);
         fs::create_dir_all(&dir).unwrap();
         let exe = dir.join(format!("alweice-hub-test{}", std::env::consts::EXE_SUFFIX));
-        fs::copy(env!("CARGO_BIN_EXE_alweice-hub"), &exe).unwrap();
+        super::copy_this_build(&exe);
         if version != VERSION {
             super::set_test_version(&exe, Some(version));
         }

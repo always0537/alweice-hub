@@ -64,6 +64,34 @@ pub fn spawn_busy_retried(cmd: &mut Command) -> Child {
     }
 }
 
+/// Copies this build's executable to `to` (made or replaced), so that running the copy is never
+/// refused as busy.
+///
+/// On Linux the copy is written by a `cp` of its own: a copy this process wrote itself could be
+/// held open for writing by a child another thread starts meanwhile (see
+/// [`spawn_busy_retried`]), and running it then fails with ETXTBSY. Written by a separate
+/// process, which starts nothing else, the file is never open here, whoever runs it and however
+/// (`output`, `spawn`, `Core::start`). Elsewhere a plain `fs::copy`.
+pub fn copy_this_build(to: &Path) {
+    let from = env!("CARGO_BIN_EXE_alweice-hub");
+    if cfg!(target_os = "linux") {
+        let out = Command::new("cp")
+            .arg("--")
+            .arg(from)
+            .arg(to)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "cp {from} {}: {}",
+            to.display(),
+            text(&out.stderr)
+        );
+    } else {
+        std::fs::copy(from, to).unwrap();
+    }
+}
+
 /// `alweice-hub <args>` with `HUB_DATA_DIR=<data>`.
 pub fn hub(data: &Path, args: &[&str]) -> Command {
     let mut cmd = exe();
@@ -336,7 +364,7 @@ pub fn installed_exe(data: &Path) -> PathBuf {
 pub fn put_installed(data: &Path, version: Option<&str>) -> PathBuf {
     let exe = installed_exe(data);
     std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_alweice-hub"), &exe).unwrap();
+    copy_this_build(&exe);
     set_test_version(&exe, version);
     exe
 }
