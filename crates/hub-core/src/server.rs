@@ -183,6 +183,11 @@ pub struct AppState {
     pub(crate) stop_requested: watch::Sender<bool>,
     /// The session list.
     pub(crate) sessions: Arc<Sessions>,
+    /// Turns true when the server stops; the event sockets then close (they outlive the HTTP
+    /// connection they came from, so the graceful shutdown does not end them).
+    pub(crate) closing: watch::Receiver<bool>,
+    /// How many event sockets are open (or being opened); `stop` waits for none.
+    pub(crate) sockets: watch::Sender<usize>,
 }
 
 impl AppState {
@@ -260,6 +265,11 @@ pub struct RunningServer {
     web_found: bool,
     stop: Option<oneshot::Sender<()>>,
     stop_requested: watch::Receiver<bool>,
+    /// Set by `stop`: closes the event sockets.
+    closing: watch::Sender<bool>,
+    /// How many event sockets are open.
+    sockets: watch::Receiver<usize>,
+    sessions: Arc<Sessions>,
     task: JoinHandle<io::Result<()>>,
 }
 
@@ -282,12 +292,31 @@ impl RunningServer {
         }
     }
 
-    /// Stops accepting, lets open requests finish (up to a few seconds) and returns.
+    /// The sessions the routes use, so they can be ended together with the server (K24).
+    pub fn sessions(&self) -> Arc<Sessions> {
+        self.sessions.clone()
+    }
+
+    /// Stops accepting, closes the event sockets, lets open requests finish and the sockets
+    /// close (up to a few seconds) and returns. The live sessions are not ended here: see
+    /// [`Sessions::shutdown`].
     pub async fn stop(mut self) -> io::Result<()> {
+        self.closing.send_replace(true);
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
-        match tokio::time::timeout(STOP_GRACE, &mut self.task).await {
+        // The caller may drop the runtime next, which would cut a socket off before its close
+        // frame went out.
+        let mut sockets = self.sockets.clone();
+        let sockets_closed = tokio::time::timeout(STOP_GRACE, async move {
+            // Err: every socket and the server are gone already.
+            let _ = sockets.wait_for(|open| *open == 0).await;
+        });
+        let (served, _) = tokio::join!(
+            tokio::time::timeout(STOP_GRACE, &mut self.task),
+            sockets_closed
+        );
+        match served {
             Ok(Ok(result)) => result,
             Ok(Err(e)) => Err(io::Error::other(e)),
             Err(_) => {
@@ -321,15 +350,19 @@ pub async fn serve(
         sessions = sessions.with_bus_capacity(capacity);
     }
     let sessions = Arc::new(sessions);
+    let (closing, closing_rx) = watch::channel(false);
+    let (sockets_tx, sockets) = watch::channel(0);
     let state = Arc::new(AppState {
         port: addr.port(),
         log,
         db,
-        sessions,
+        sessions: sessions.clone(),
         web,
         config,
         login_limiter: tokio::sync::Mutex::default(),
         stop_requested: stop_tx,
+        closing: closing_rx,
+        sockets: sockets_tx,
     });
     let app = router(state);
     let (stop, stopped) = oneshot::channel::<()>();
@@ -345,6 +378,9 @@ pub async fn serve(
         web_found,
         stop: Some(stop),
         stop_requested,
+        closing,
+        sockets,
+        sessions,
         task,
     })
 }

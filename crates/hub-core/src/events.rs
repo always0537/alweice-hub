@@ -3,7 +3,7 @@
 //! run before the upgrade. The server only sends: `hello` first, then `resync` or the events
 //! after `since`, then every new event, each as one text message holding the event's JSON. What
 //! the client sends is read and dropped. A client that falls too far behind is closed with
-//! `1001`.
+//! `1001`, and so is every client when the server stops.
 //!
 //! Every [`PING_EVERY`] the server sends a ping and checks a browser's sign-in again (K25):
 //! once it is gone (signed out, the password set again, expired) the socket is closed with
@@ -20,6 +20,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Extension, Router};
 use serde::Deserialize;
+use tokio::sync::watch;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::auth::Auth;
@@ -35,6 +36,9 @@ pub const PING_EVERY: Duration = Duration::from_secs(20);
 /// The close code when the sign-in of the socket is no longer valid; the web app then goes to
 /// the sign-in page.
 pub const SIGNED_OUT: u16 = 4401;
+
+/// How long closing a socket may take: sending the close frame and reading the answer.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new().route(EVENTS_PATH, get(events))
@@ -80,43 +84,67 @@ async fn events(
         Some(Extension(Auth::Bearer)) | None => None,
     };
     let subscription = state.sessions.subscribe(since, run.as_deref());
-    upgrade.on_upgrade(move |socket| stream(socket, subscription, state, sign_in))
+    // Counted from now: dropped with the callback when the upgrade does not happen.
+    let open = Open::new(&state);
+    upgrade.on_upgrade(move |socket| async move {
+        stream(socket, subscription, state, sign_in).await;
+        drop(open);
+    })
+}
+
+/// One event socket in `AppState::sockets`, for as long as it is held.
+struct Open(watch::Sender<usize>);
+
+impl Open {
+    fn new(state: &AppState) -> Open {
+        state.sockets.send_modify(|open| *open += 1);
+        Open(state.sockets.clone())
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.send_modify(|open| *open -= 1);
+    }
 }
 
 /// Sends the subscription's events until the client goes away, falls behind or is no longer
-/// signed in. `sign_in` is the `id_hash` of a browser's sign-in; `None` for the token.
+/// signed in, or the server stops. `sign_in` is the `id_hash` of a browser's sign-in; `None`
+/// for the token.
 async fn stream(
     mut socket: WebSocket,
     mut subscription: Subscription,
     state: Arc<AppState>,
     sign_in: Option<String>,
 ) {
+    let mut closing = state.closing.clone();
     let every = state.config.hooks.events_ping();
     let mut ping = tokio::time::interval_at(Instant::now() + every, every);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        tokio::select! {
+        let message = tokio::select! {
+            () = server_stops(&mut closing) => {
+                close(&mut socket, close_code::AWAY).await;
+                return;
+            }
             event = subscription.next() => {
                 let Some(event) = event else {
                     // Cut off: the client fell too far behind (or the sessions are gone).
                     close(&mut socket, close_code::AWAY).await;
                     return;
                 };
-                let text = match serde_json::to_string(&*event) {
-                    Ok(text) => text,
+                match serde_json::to_string(&*event) {
+                    Ok(text) => Message::Text(text.into()),
                     Err(e) => {
                         state.log.error(&format!("Cannot send an event: {e}"));
                         return;
                     }
-                };
-                if socket.send(Message::Text(text.into())).await.is_err() {
-                    return;
                 }
             }
             message = socket.recv() => match message {
                 // What the client sends means nothing here.
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return,
-                Some(Ok(_)) => {}
+                Some(Ok(_)) => continue,
             },
             _ = ping.tick() => {
                 if let Some(id_hash) = &sign_in {
@@ -130,19 +158,49 @@ async fn stream(
                         Err(e) => state.log.error(&format!("Cannot check a sign-in: {e}")),
                     }
                 }
-                if socket.send(Message::Ping(Default::default())).await.is_err() {
-                    return;
-                }
+                Message::Ping(Default::default())
             }
+        };
+        // A client that reads nothing must not keep its socket open once the server stops.
+        let stopped = tokio::select! {
+            biased;
+            sent = socket.send(message) => match sent {
+                Ok(()) => false,
+                Err(_) => return,
+            },
+            () = server_stops(&mut closing) => true,
+        };
+        if stopped {
+            close(&mut socket, close_code::AWAY).await;
+            return;
         }
     }
 }
 
-/// Closes the socket with `code`.
+/// Completes once the server stops (or is gone).
+async fn server_stops(closing: &mut watch::Receiver<bool>) {
+    let _ = closing.wait_for(|closing| *closing).await;
+}
+
+/// Closes the socket with `code`, then reads until the client answers the close (or goes
+/// away), so the connection ends cleanly: a socket dropped with the client's answer unread
+/// may be reset, and a reset can lose the close frame before the client reads it. Gives up
+/// after [`CLOSE_WAIT`] when the client reads or answers nothing.
 async fn close(socket: &mut WebSocket, code: u16) {
     let frame = CloseFrame {
         code,
         reason: "".into(),
     };
-    let _ = socket.send(Message::Close(Some(frame))).await;
+    let handshake = async {
+        if socket.send(Message::Close(Some(frame))).await.is_err() {
+            return;
+        }
+        while let Some(Ok(message)) = socket.recv().await {
+            if matches!(message, Message::Close(_)) {
+                return;
+            }
+        }
+    };
+    // Past the limit the socket is dropped as it is.
+    let _ = tokio::time::timeout(CLOSE_WAIT, handshake).await;
 }
