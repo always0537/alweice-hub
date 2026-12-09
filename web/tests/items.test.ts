@@ -1,11 +1,12 @@
-// The entries of a conversation, mounted on their own.
+// The entries of a conversation and the request cards, mounted on their own.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import type { Item, ToolItem, ToolKind } from '../src/api'
+import type { Item, Request, ToolItem, ToolKind } from '../src/api'
 import ConversationItem from '../src/components/conversation/ConversationItem.vue'
 import QueuedItem from '../src/components/conversation/QueuedItem.vue'
+import RequestCard from '../src/components/conversation/RequestCard.vue'
 import ToolCard from '../src/components/conversation/ToolCard.vue'
-import { useFakeCore } from './harness'
+import { answer, calls, error, useFakeCore } from './harness'
 
 useFakeCore()
 
@@ -225,15 +226,15 @@ describe('tool cards', () => {
 
 describe('items', () => {
   it('answers are markdown, prompts are not', async () => {
-    const answer = { type: 'assistant', text: '**b**\n\n```js\nx\n```', messageId: 'm1' } as const
-    let w = item(answer)
+    const reply = { type: 'assistant', text: '**b**\n\n```js\nx\n```', messageId: 'm1' } as const
+    let w = item(reply)
     const text = w.get('[data-test=item-text]')
     expect(text.find('strong').text()).toBe('b')
     expect(text.find('.code-block pre').text()).toBe('x')
     expect(text.find('.code-block button').text()).toBe('Copy code')
     expect(w.find('.is-streaming').exists()).toBe(false)
 
-    w = item(answer, true, true)
+    w = item(reply, true, true)
     expect(w.find('.is-streaming').exists()).toBe(true)
     await w.setProps({ streaming: false })
     expect(w.find('.is-streaming').exists()).toBe(false)
@@ -272,5 +273,122 @@ describe('items', () => {
     expect(queued.attributes('data-item')).toBe('queued')
     expect(queued.get('[data-test=item-text]').text()).toBe('next **one**')
     expect(queued.get('[data-test=queued]').text()).toBe('Queued')
+  })
+})
+
+describe('request cards', () => {
+  const requestOf = (over: Partial<Request> = {}): Request => ({
+    requestId: 'r1',
+    kind: 'permission',
+    title: 'Run <b>ls</b>',
+    body: null,
+    options: [
+      { id: 'allow', label: 'Allow once' },
+      { id: 'deny', label: 'Deny' },
+    ],
+    ...over,
+  })
+  const requestCard = (request: Request) =>
+    track(mount(RequestCard, { props: { sessionId: 'S1', request }, attachTo: document.body }))
+  const posts = (id: string) => calls.filter((c) => c.path === `/api/sessions/S1/requests/${id}`)
+
+  it('request cards look like V1', async () => {
+    answer('POST /api/sessions/S1/requests/r1', error(409, 'ALREADY_ANSWERED', 'Already.'))
+    let w = requestCard(requestOf())
+    const root = w.get('[data-test=request]')
+    expect(root.classes()).toEqual(expect.arrayContaining(['border-waiting-border', 'bg-waiting-tint']))
+    expect(w.get('[data-test=request-title]').text()).toBe('Run <b>ls</b>')
+    expect(w.find('b').exists()).toBe(false)
+    const options = w.findAll('[data-test=request-option]')
+    expect(options.map((o) => o.text())).toEqual(['Allow once', 'Deny'])
+    expect(options[0]!.classes()).toContain('bg-waiting-btn')
+    expect(options[1]!.classes()).toContain('bg-surface')
+    expect(options[1]!.classes()).not.toContain('bg-waiting-btn')
+    await options[0]!.trigger('click')
+    await flushPromises()
+    expect(posts('r1')).toHaveLength(1)
+    expect(JSON.parse(posts('r1')[0]!.body!)).toEqual({ optionId: 'allow' })
+    // Answered elsewhere first: no error.
+    expect(w.find('[data-test=request-error]').exists()).toBe(false)
+
+    // A plan: Markdown that keeps HTML as text, in a box that scrolls; another error shows.
+    answer('POST /api/sessions/S1/requests/r2', error(400, 'BAD_ANSWER', 'Not an option.'))
+    w = requestCard(
+      requestOf({
+        requestId: 'r2',
+        kind: 'plan',
+        title: 'Plan',
+        body: '**x** and <b>y</b>',
+        options: [{ id: 'go', label: 'Go' }],
+      }),
+    )
+    const body = w.get('[data-test=request-body]')
+    expect(body.find('strong').text()).toBe('x')
+    expect(body.find('b').exists()).toBe(false)
+    expect(body.text()).toContain('<b>y</b>')
+    expect(body.classes()).toEqual(expect.arrayContaining(['max-h-[260px]', 'overflow-y-auto']))
+    await w.get('[data-test=request-option]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-test=request-error]').text()).toBe('Not an option.')
+  })
+
+  it('questions need every answer', async () => {
+    answer('POST /api/sessions/S1/requests/q1', { status: 204 })
+    const w = requestCard(
+      requestOf({
+        requestId: 'q1',
+        kind: 'question',
+        title: 'Questions',
+        options: [],
+        questions: [
+          {
+            id: '0',
+            text: 'Which one?',
+            multi: false,
+            options: [
+              { id: '0', label: 'A' },
+              { id: '1', label: 'B' },
+            ],
+          },
+          {
+            id: '1',
+            text: 'Which ones?',
+            multi: true,
+            options: [
+              { id: '0', label: 'X' },
+              { id: '1', label: 'Y' },
+              { id: '2', label: 'Z' },
+            ],
+          },
+        ],
+      }),
+    )
+    const questions = w.findAll('[data-test=question]')
+    expect(questions.map((q) => q.get('[data-test=question-text]').text())).toEqual([
+      'Which one?',
+      'Which ones?',
+    ])
+    const first = questions[0]!.findAll('[data-test=question-option]')
+    const second = questions[1]!.findAll('[data-test=question-option]')
+    expect(first.map((o) => o.attributes('type'))).toEqual(['radio', 'radio'])
+    expect(second.map((o) => o.attributes('type'))).toEqual(['checkbox', 'checkbox', 'checkbox'])
+    const submit = () => w.get('[data-test=submit-answer]')
+    expect(submit().text()).toBe('Send answers')
+    expect(submit().attributes('type')).toBe('submit')
+    expect(submit().classes()).toContain('bg-waiting-btn')
+    expect(submit().attributes('disabled')).toBeDefined()
+
+    await first[0]!.setValue(true)
+    await first[1]!.setValue(true)
+    expect(submit().attributes('disabled')).toBeDefined()
+    await second[2]!.setValue(true)
+    await second[1]!.setValue(true)
+    await second[1]!.setValue(false)
+    await second[0]!.setValue(true)
+    expect(submit().attributes('disabled')).toBeUndefined()
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(posts('q1')).toHaveLength(1)
+    expect(JSON.parse(posts('q1')[0]!.body!)).toEqual({ answers: { '0': ['1'], '1': ['0', '2'] } })
   })
 })
