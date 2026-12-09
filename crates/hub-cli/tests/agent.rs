@@ -380,8 +380,8 @@ fn remove_takes_the_agent_s_sessions() {
         assert_eq!(stdout(&o), "Removed \"Work\".\n");
         assert_eq!(stderr(&o), "");
         assert_eq!(
-            s.api("GET", "/api/sessions", None).json(),
-            json!({"sessions": []})
+            s.api("GET", "/api/sessions", None).json()["sessions"],
+            json!([])
         );
     }
 }

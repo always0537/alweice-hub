@@ -28,7 +28,7 @@ pub const EXISTING_PATH: &str = "/api/agents/{id}/existing-sessions";
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route(SESSIONS_PATH, get(list))
+        .route(SESSIONS_PATH, get(list).post(create))
         // A static segment wins over `{id}`, so this is never taken for a session id.
         .route(IMPORT_PATH, post(import))
         .route(SESSION_PATH, delete(remove))
@@ -53,11 +53,39 @@ struct CwdQuery {
     cwd: Option<String>,
 }
 
-/// `GET /api/sessions`: running sessions first, then newest change first.
+/// `GET /api/sessions`: running sessions first, then newest change first, with the `seq` of the
+/// last event the list includes and this run's id (ADR-04-3).
 async fn list(State(state): State<Arc<AppState>>) -> Response {
     match state.sessions.list().await {
-        Ok((sessions, _seq)) => Json(json!({ "sessions": sessions })).into_response(),
+        Ok((sessions, seq)) => Json(json!({
+            "sessions": sessions,
+            "seq": seq,
+            "run": state.sessions.run(),
+        }))
+        .into_response(),
         Err(e) => state.session_error("list sessions", e),
+    }
+}
+
+/// `POST /api/sessions` with `{"agentId": "...", "cwd": "...", "text": "..."}`: starts the
+/// agent's CLI in `cwd` and sends it `text`.
+async fn create(
+    State(state): State<Arc<AppState>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let fields = object(body).and_then(|body| {
+        let agent_id = string_field(&body, "agentId")?.to_string();
+        let cwd = string_field(&body, "cwd")?.to_string();
+        let text = string_field(&body, "text")?.to_string();
+        Ok((agent_id, cwd, text))
+    });
+    let (agent_id, cwd, text) = match fields {
+        Ok(f) => f,
+        Err(e) => return e.into_response(),
+    };
+    match state.sessions.create(&agent_id, &cwd, &text).await {
+        Ok(session) => (StatusCode::CREATED, Json(session)).into_response(),
+        Err(e) => state.session_error("create session", e),
     }
 }
 
