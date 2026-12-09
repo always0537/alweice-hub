@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use super::tool_title::tool_title;
+use super::tool_details::{tool_call_event, tool_result_event};
 use crate::session::{Folder, Item, SessionEvent};
 
 /// Whether `c` is whitespace to Python's `str.strip()` and `\s`: Unicode `White_Space` plus the
@@ -22,7 +22,7 @@ pub(super) fn py_strip(s: &str) -> &str {
 
 /// Python truthiness of an optional JSON value: missing, `null`, `false`, `0`, `""`, `[]` and
 /// `{}` are false.
-fn truthy(value: Option<&Value>) -> bool {
+pub(super) fn truthy(value: Option<&Value>) -> bool {
     match value {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
@@ -559,11 +559,8 @@ fn push_user_entry(folder: &mut Folder, entry: &Value) {
                         }
                     }
                     Some("tool_result") => {
-                        if let Some(id) = block.get("tool_use_id").and_then(Value::as_str) {
-                            folder.push_event(&SessionEvent::plain_tool_result(
-                                id,
-                                !truthy(block.get("is_error")),
-                            ));
+                        if let Some(result) = tool_result_event(block) {
+                            folder.push_event(&result);
                         }
                     }
                     _ => {}
@@ -610,10 +607,7 @@ fn push_assistant_entry(folder: &mut Folder, entry: &Value) {
                             .and_then(Value::as_str)
                             .unwrap_or_default();
                         let input = block.get("input").unwrap_or(&Value::Null);
-                        folder.push_event(&SessionEvent::plain_tool_call(
-                            id,
-                            tool_title(name, input),
-                        ));
+                        folder.push_event(&tool_call_event(id, name, input));
                     }
                     _ => {}
                 }

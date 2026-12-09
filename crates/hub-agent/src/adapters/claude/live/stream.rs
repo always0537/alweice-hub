@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use super::ClaudeLive;
 use super::control::py_truthy;
-use crate::adapters::claude::tool_title::tool_title;
+use crate::adapters::claude::tool_details::{tool_call_event, tool_result_event};
 use crate::adapters::claude::transcript::py_strip;
 use crate::session::{SessionEvent, TurnEnd};
 
@@ -84,8 +84,7 @@ impl ClaudeLive {
                         .and_then(Value::as_str)
                         .unwrap_or_default();
                     let input = block.get("input").unwrap_or(&Value::Null);
-                    self.queue
-                        .push_back(SessionEvent::plain_tool_call(id, tool_title(name, input)));
+                    self.queue.push_back(tool_call_event(id, name, input));
                 }
             }
             "user" if !from_subagent(message) => {
@@ -93,12 +92,9 @@ impl ClaudeLive {
                     if block.get("type").and_then(Value::as_str) != Some("tool_result") {
                         continue;
                     }
-                    let Some(id) = block.get("tool_use_id").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    let failed = block.get("is_error").is_some_and(py_truthy);
-                    self.queue
-                        .push_back(SessionEvent::plain_tool_result(id, !failed));
+                    if let Some(result) = tool_result_event(block) {
+                        self.queue.push_back(result);
+                    }
                 }
             }
             "system" => self.take_system(message),

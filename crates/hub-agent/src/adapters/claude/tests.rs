@@ -9,10 +9,14 @@ use super::paths::{
     canonicalize_path, find_project_dir, read_session_file, sanitize_path, simple_hash,
 };
 use super::title::{LITE_READ_BUF_SIZE, head_and_tail, title_of};
+use super::tool_details::{tool_call_event, tool_result_event};
 use super::tool_title::tool_title;
 use super::transcript::transcript_items;
 use crate::AgentEnv;
-use crate::session::{AgentCtx, DriverError, ExistingSession, Item, SessionDriver};
+use crate::session::{
+    AgentCtx, DriverError, ExistingSession, Item, MAX_INPUT_BYTES, MAX_NEW_TEXT_BYTES,
+    MAX_OUTPUT_BYTES, SessionDriver, SessionEvent, ToolDiff, ToolKind, fold,
+};
 
 const ID: &str = "0b5c1e1a-2f3d-4c5b-9a8e-7f6d5c4b3a21";
 
@@ -365,6 +369,23 @@ fn tool(title: &str, ok: Option<bool>, id: &str) -> Item {
     Item::plain_tool(title, ok, Some(id.to_string()))
 }
 
+/// `items` with every tool item's details (kind, target, input, output, diff) left out, for the
+/// tests of what items a record makes; the details have tests of their own.
+fn plain(items: Vec<Item>) -> Vec<Item> {
+    items
+        .into_iter()
+        .map(|item| match item {
+            Item::Tool {
+                title,
+                ok,
+                tool_call_id,
+                ..
+            } => Item::plain_tool(title, ok, tool_call_id),
+            other => other,
+        })
+        .collect()
+}
+
 #[test]
 fn history_maps_records_to_items() {
     // Cut from a real session (claude 2.1.328) and de-identified: a slash command with its
@@ -373,7 +394,7 @@ fn history_maps_records_to_items() {
     // as `isMeta` rows, a failed tool (`is_error: true`), `[Request interrupted by user for
     // tool use]`, `last-prompt` and `ai-title` rows.
     assert_eq!(
-        transcript_items(&fixture("mapping.jsonl")),
+        plain(transcript_items(&fixture("mapping.jsonl"))),
         [
             user("User says 1"),
             tool("Skill args value", Some(true), "toolu_fx01"),
@@ -393,7 +414,7 @@ fn history_maps_records_to_items() {
     // Real (claude 2.1.325), de-identified: a prompt with an image (the text is kept), then
     // an `isMeta` row.
     assert_eq!(
-        transcript_items(&fixture("image.jsonl")),
+        plain(transcript_items(&fixture("image.jsonl"))),
         [
             user("User says 1"),
             tool("Run echo fixture", Some(true), "toolu_fx01"),
@@ -408,7 +429,7 @@ fn history_maps_records_to_items() {
 
     // Real, de-identified: the session ended before the tool answered.
     assert_eq!(
-        transcript_items(&fixture("unanswered.jsonl")),
+        plain(transcript_items(&fixture("unanswered.jsonl"))),
         [
             user("User says 1"),
             tool("Run echo fixture", None, "toolu_fx01"),
@@ -458,7 +479,7 @@ fn history_keeps_everything_before_a_compaction() {
 fn history_follows_the_chain_sdk_picks() {
     // Real (claude 2.1.328), de-identified: the user rewound and replaced their first prompt
     // ("User says 1") with another ("User says 2"); both hang from the same parent.
-    let items = transcript_items(&fixture("branch.jsonl"));
+    let items = plain(transcript_items(&fixture("branch.jsonl")));
     assert_eq!(
         items,
         [
@@ -478,7 +499,7 @@ fn history_recovers_parallel_tool_results() {
     // (`msg_fx01`); the next turn continues from the first call's result, so the second call
     // and its result are off the `parentUuid` walk and only the SDK's recovery puts them back.
     assert_eq!(
-        transcript_items(&fixture("parallel.jsonl")),
+        plain(transcript_items(&fixture("parallel.jsonl"))),
         [
             user("User says 1"),
             tool("Read src/fixture.rs", Some(true), "toolu_fx01"),
@@ -1079,4 +1100,359 @@ async fn a_linked_folder_lists_sessions_written_with_the_realpath() {
     let listed = driver().list_existing(ctx, &link).await.unwrap();
     let ids: Vec<&str> = listed.iter().map(|s| s.agent_session_id.as_str()).collect();
     assert_eq!(ids, [ID]);
+}
+
+/// The kind, target, input, diff and `truncated` of the `tool_call` a `tool_use` makes.
+type CallDetails = (
+    Option<ToolKind>,
+    Option<String>,
+    Option<String>,
+    Option<ToolDiff>,
+    bool,
+);
+
+fn call_details(name: &str, input: serde_json::Value) -> CallDetails {
+    match tool_call_event("t1", name, &input) {
+        SessionEvent::ToolCall {
+            tool_call_id,
+            title,
+            kind,
+            target,
+            input: input_text,
+            diff,
+            truncated,
+        } => {
+            assert_eq!(tool_call_id, "t1");
+            assert_eq!(title, tool_title(name, &input));
+            (kind, target, input_text, diff, truncated)
+        }
+        other => panic!("not a tool call: {other:?}"),
+    }
+}
+
+#[test]
+fn tool_kinds_and_targets() {
+    let cases = [
+        (
+            "Bash",
+            json!({"command": "cargo test"}),
+            ToolKind::Execute,
+            Some("cargo test"),
+        ),
+        (
+            "PowerShell",
+            json!({"command": "Get-ChildItem"}),
+            ToolKind::Execute,
+            Some("Get-ChildItem"),
+        ),
+        (
+            "Read",
+            json!({"file_path": "src/a.rs"}),
+            ToolKind::Read,
+            Some("src/a.rs"),
+        ),
+        (
+            "Edit",
+            json!({"file_path": "src/a.rs"}),
+            ToolKind::Edit,
+            Some("src/a.rs"),
+        ),
+        (
+            "MultiEdit",
+            json!({"file_path": "src/b.rs"}),
+            ToolKind::Edit,
+            Some("src/b.rs"),
+        ),
+        (
+            "Write",
+            json!({"file_path": "src/c.rs"}),
+            ToolKind::Write,
+            Some("src/c.rs"),
+        ),
+        (
+            "NotebookEdit",
+            json!({"notebook_path": "n.ipynb"}),
+            ToolKind::Edit,
+            Some("n.ipynb"),
+        ),
+        (
+            "Grep",
+            json!({"pattern": "fn main"}),
+            ToolKind::Search,
+            Some("fn main"),
+        ),
+        (
+            "Glob",
+            json!({"pattern": "**/*.rs"}),
+            ToolKind::Search,
+            Some("**/*.rs"),
+        ),
+        (
+            "WebFetch",
+            json!({"url": "https://example.com"}),
+            ToolKind::Fetch,
+            Some("https://example.com"),
+        ),
+        (
+            "WebSearch",
+            json!({"query": "rust serde"}),
+            ToolKind::WebSearch,
+            Some("rust serde"),
+        ),
+        (
+            "Skill",
+            json!({"skill": "review"}),
+            ToolKind::Skill,
+            Some("review"),
+        ),
+        (
+            "Task",
+            json!({"description": "Look around"}),
+            ToolKind::Agent,
+            Some("Look around"),
+        ),
+        (
+            "Agent",
+            json!({"description": "Dig in"}),
+            ToolKind::Agent,
+            Some("Dig in"),
+        ),
+        ("TodoWrite", json!({"todos": "x"}), ToolKind::Todos, None),
+        ("TaskCreate", json!({"subject": "x"}), ToolKind::Todos, None),
+        ("TaskUpdate", json!({"taskId": "1"}), ToolKind::Todos, None),
+        ("TaskGet", json!({"taskId": "1"}), ToolKind::Todos, None),
+        ("TaskList", json!({}), ToolKind::Todos, None),
+        // Any other tool: the first string field, keys in alphabetical order.
+        (
+            "mcp__x__y",
+            json!({"b": "x", "a": "y"}),
+            ToolKind::Other,
+            Some("y"),
+        ),
+        (
+            "mcp__x__y",
+            json!({"a": 1, "b": "", "c": "\nz", "d": "w"}),
+            ToolKind::Other,
+            Some("w"),
+        ),
+        // A missing field, an input that is not an object.
+        (
+            "Bash",
+            json!({"description": "no command"}),
+            ToolKind::Execute,
+            None,
+        ),
+        ("Read", json!(null), ToolKind::Read, None),
+        ("mcp__x__y", json!(null), ToolKind::Other, None),
+    ];
+    for (name, input, kind, target) in cases {
+        let (got_kind, got_target, ..) = call_details(name, input.clone());
+        assert_eq!(got_kind, Some(kind), "{name} {input}");
+        assert_eq!(got_target.as_deref(), target, "{name} {input}");
+    }
+
+    // The first line, at most 200 characters, no ellipsis.
+    let long = "é".repeat(201);
+    let (_, target, ..) = call_details("Bash", json!({"command": long}));
+    assert_eq!(target, Some("é".repeat(200)));
+    let (_, target, ..) = call_details("Bash", json!({"command": "cargo build\r\ncargo test"}));
+    assert_eq!(target.as_deref(), Some("cargo build"));
+    let (_, target, ..) = call_details("Bash", json!({"command": "\ncargo test"}));
+    assert_eq!(target, None);
+}
+
+#[test]
+fn tool_diff_and_input() {
+    let (_, _, input, diff, truncated) = call_details(
+        "Edit",
+        json!({"file_path": "src/a.rs", "old_string": "a", "new_string": "b", "replace_all": false}),
+    );
+    assert_eq!(input, None);
+    assert_eq!(
+        diff,
+        Some(ToolDiff {
+            path: "src/a.rs".into(),
+            old_text: Some("a".into()),
+            new_text: "b".into(),
+        })
+    );
+    assert!(!truncated);
+
+    let (_, _, input, diff, _) = call_details(
+        "MultiEdit",
+        json!({"file_path": "src/a.rs", "edits": [
+            {"old_string": "a1", "new_string": "b1"},
+            {"old_string": "a2\n", "new_string": "b2\n", "replace_all": true}
+        ]}),
+    );
+    assert_eq!(input, None);
+    assert_eq!(
+        diff,
+        Some(ToolDiff {
+            path: "src/a.rs".into(),
+            old_text: Some("a1\n\na2\n".into()),
+            new_text: "b1\n\nb2\n".into(),
+        })
+    );
+
+    let (_, _, input, diff, _) = call_details(
+        "Write",
+        json!({"file_path": "src/new.rs", "content": "fn main() {}\n"}),
+    );
+    assert_eq!(input, None);
+    assert_eq!(
+        diff,
+        Some(ToolDiff {
+            path: "src/new.rs".into(),
+            old_text: None,
+            new_text: "fn main() {}\n".into(),
+        })
+    );
+
+    // No diff: the input's JSON, indented by 2, keys in alphabetical order.
+    let (_, _, input, diff, _) = call_details(
+        "Bash",
+        json!({"command": "cargo test", "description": "Run the tests"}),
+    );
+    assert_eq!(diff, None);
+    assert_eq!(
+        input.as_deref(),
+        Some("{\n  \"command\": \"cargo test\",\n  \"description\": \"Run the tests\"\n}")
+    );
+    // An Edit missing a field has no diff, so its input is sent.
+    let (_, _, input, diff, _) = call_details("Edit", json!({"file_path": "a", "old_string": "x"}));
+    assert_eq!(diff, None);
+    assert!(input.unwrap().contains("old_string"));
+    // No input at all.
+    let (_, _, input, diff, _) = call_details("Bash", json!(null));
+    assert_eq!((input, diff), (None, None));
+}
+
+fn result_details(block: serde_json::Value) -> (bool, Option<String>, bool) {
+    match tool_result_event(&block).unwrap() {
+        SessionEvent::ToolResult {
+            tool_call_id,
+            ok,
+            output,
+            diff,
+            title,
+            kind,
+            target,
+            truncated,
+        } => {
+            assert_eq!(tool_call_id, "t1");
+            assert_eq!((diff, title, kind, target), (None, None, None, None));
+            (ok, output, truncated)
+        }
+        other => panic!("not a tool result: {other:?}"),
+    }
+}
+
+#[test]
+fn tool_output_from_results() {
+    assert_eq!(
+        result_details(json!({"type": "tool_result", "tool_use_id": "t1", "content": "done"})),
+        (true, Some("done".into()), false)
+    );
+    assert_eq!(
+        result_details(
+            json!({"type": "tool_result", "tool_use_id": "t1", "content": [
+                {"type": "text", "text": "one"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}},
+                {"type": "text", "text": "two"}
+            ]})
+        ),
+        (true, Some("one\ntwo".into()), false)
+    );
+    assert_eq!(
+        result_details(json!({
+            "type": "tool_result", "tool_use_id": "t1", "is_error": true,
+            "content": "Exit code 1\nboom"
+        })),
+        (false, Some("Exit code 1\nboom".into()), false)
+    );
+    // Only an image, no content: no output.
+    assert_eq!(
+        result_details(
+            json!({"type": "tool_result", "tool_use_id": "t1", "content": [
+                {"type": "image", "source": {}}
+            ]})
+        ),
+        (true, None, false)
+    );
+    assert_eq!(
+        result_details(json!({"type": "tool_result", "tool_use_id": "t1"})),
+        (true, None, false)
+    );
+    // Without an id there is no result.
+    assert_eq!(
+        tool_result_event(&json!({"type": "tool_result", "content": "x"})),
+        None
+    );
+}
+
+#[test]
+fn tool_details_are_truncated() {
+    let (ok, output, truncated) = result_details(
+        json!({"type": "tool_result", "tool_use_id": "t1", "content": "o".repeat(40_000)}),
+    );
+    assert!(ok);
+    assert!(output.unwrap().len() <= MAX_OUTPUT_BYTES);
+    assert!(truncated);
+
+    let big = "n".repeat(MAX_NEW_TEXT_BYTES + 1);
+    let (_, _, _, diff, truncated) = call_details(
+        "Edit",
+        json!({"file_path": "a", "old_string": "o", "new_string": big}),
+    );
+    assert!(truncated);
+    assert_eq!(diff.unwrap().new_text.len(), MAX_NEW_TEXT_BYTES);
+
+    let (_, _, input, _, truncated) =
+        call_details("Bash", json!({"command": "x".repeat(MAX_INPUT_BYTES)}));
+    assert!(truncated);
+    assert!(input.unwrap().len() <= MAX_INPUT_BYTES);
+}
+
+/// The tool item of the handwritten `Edit` (`edit.jsonl`, `live/turn_edit.jsonl`).
+pub(super) fn edit_item() -> Item {
+    Item::Tool {
+        title: "Edit __CWD__/src/main.rs".into(),
+        ok: Some(true),
+        tool_call_id: Some("toolu_ed01".into()),
+        kind: Some(ToolKind::Edit),
+        target: Some("__CWD__/src/main.rs".into()),
+        input: None,
+        output: Some("The file __CWD__/src/main.rs has been updated successfully.".into()),
+        diff: Some(ToolDiff {
+            path: "__CWD__/src/main.rs".into(),
+            old_text: Some("fn a() {}\n".into()),
+            new_text: "fn b() {}\n".into(),
+        }),
+        truncated: false,
+    }
+}
+
+#[test]
+fn edit_history_has_details() {
+    // Handwritten (no real sample): one `Edit` and its result.
+    let items = transcript_items(&fixture("edit.jsonl"));
+    assert_eq!(
+        items,
+        [
+            user("Rename a to b in src/main.rs"),
+            edit_item(),
+            assistant("Renamed a to b.", "msg_ed2"),
+        ]
+    );
+    // The same as folding the events of the record's blocks.
+    let input = json!({"file_path": "__CWD__/src/main.rs", "old_string": "fn a() {}\n", "new_string": "fn b() {}\n", "replace_all": false});
+    let block = json!({"tool_use_id": "toolu_ed01", "type": "tool_result", "content": "The file __CWD__/src/main.rs has been updated successfully.", "is_error": false});
+    assert_eq!(
+        fold(&[
+            tool_call_event("toolu_ed01", "Edit", &input),
+            tool_result_event(&block).unwrap()
+        ]),
+        [edit_item()]
+    );
 }

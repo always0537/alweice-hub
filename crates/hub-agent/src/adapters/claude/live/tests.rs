@@ -10,12 +10,12 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::super::Claude;
-use super::super::tests::{fixture_in, real_tempdir, session_file};
+use super::super::tests::{edit_item, fixture, fixture_in, real_tempdir, session_file};
 use super::super::transcript::transcript_items;
 use super::{ChildEnv, child_env};
 use crate::session::{
-    AgentCtx, Choice, DriverError, LiveSession, SessionDriver, SessionEvent, StartSpec, TurnEnd,
-    valid_session_id,
+    AgentCtx, Choice, DriverError, Item, LiveSession, SessionDriver, SessionEvent, StartSpec,
+    ToolKind, TurnEnd, valid_session_id,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -663,22 +663,46 @@ async fn live_turn_maps_stream_to_events() {
         .flat_map(|l| l["message"]["content"].as_array().unwrap().clone())
         .find(|b| b["type"] == "tool_use")
         .unwrap();
+    let output = parsed
+        .iter()
+        .filter(|l| l["type"] == "user")
+        .flat_map(|l| l["message"]["content"].as_array().unwrap().clone())
+        .find(|b| b["type"] == "tool_result")
+        .unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        output.starts_with("Initialized empty Git repository"),
+        "{output}"
+    );
 
     let mut it = events.iter();
     assert_eq!(it.next(), Some(&SessionEvent::TurnStarted {}));
     assert_eq!(
         it.next(),
-        Some(&SessionEvent::plain_tool_call(
-            tool["id"].as_str().unwrap(),
-            "Run git init hub-fixture-repo"
-        ))
+        Some(&SessionEvent::ToolCall {
+            tool_call_id: tool["id"].as_str().unwrap().to_string(),
+            title: "Run git init hub-fixture-repo".to_string(),
+            kind: Some(ToolKind::Execute),
+            target: Some("git init hub-fixture-repo".to_string()),
+            input: Some(serde_json::to_string_pretty(&tool["input"]).unwrap()),
+            diff: None,
+            truncated: false,
+        })
     );
     assert_eq!(
         it.next(),
-        Some(&SessionEvent::plain_tool_result(
-            tool["id"].as_str().unwrap(),
-            true
-        ))
+        Some(&SessionEvent::ToolResult {
+            tool_call_id: tool["id"].as_str().unwrap().to_string(),
+            ok: true,
+            output: Some(output.to_string()),
+            diff: None,
+            title: None,
+            kind: None,
+            target: None,
+            truncated: false,
+        })
     );
     let mut joined = String::new();
     let mut rest = Vec::new();
@@ -1710,4 +1734,26 @@ async fn live_next_event_survives_being_cancelled() {
         })
         .collect();
     assert_eq!(texts, pieces);
+}
+
+#[tokio::test]
+async fn edit_live_has_details() {
+    // Handwritten (no real sample): the same `Edit` as the history fixture `edit.jsonl`.
+    let fake = Fake::new();
+    fake.claude(&[on_prompt(live_lines("turn_edit.jsonl"))]);
+    let mut live = started(&fake).await;
+
+    live.prompt("Rename a to b in src/main.rs").await.unwrap();
+    let events = turn(&mut live).await;
+    let live_tools: Vec<Item> = crate::session::fold(&events)
+        .into_iter()
+        .filter(|item| matches!(item, Item::Tool { .. }))
+        .collect();
+    assert_eq!(live_tools, [edit_item()]);
+
+    let history_tools: Vec<Item> = transcript_items(&fixture("edit.jsonl"))
+        .into_iter()
+        .filter(|item| matches!(item, Item::Tool { .. }))
+        .collect();
+    assert_eq!(live_tools, history_tools);
 }

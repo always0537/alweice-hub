@@ -18,6 +18,7 @@ mod live;
 mod paths;
 mod sessions;
 mod title;
+mod tool_details;
 mod tool_title;
 mod transcript;
 
