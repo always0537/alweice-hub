@@ -6,7 +6,7 @@
 //! does is ported from it; each ported function names its source and the SDK version, and
 //! says why where it differs.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -21,6 +21,7 @@ use crate::session::{
 };
 
 mod control;
+mod stream;
 
 #[cfg(test)]
 mod tests;
@@ -135,6 +136,8 @@ pub(super) fn child_env(
 struct Model {
     value: String,
     name: String,
+    /// The model id it stands for now (`system` `init` messages name this one).
+    resolved: Option<String>,
 }
 
 /// A running `claude`. See the module documentation.
@@ -149,6 +152,18 @@ pub(super) struct ClaudeLive {
     /// How many control requests the Hub has sent.
     sent: u64,
     models: Vec<Model>,
+    /// The model in use, as one of `models` when known.
+    model: Option<String>,
+    /// The id of the message whose text is streaming.
+    message_id: Option<String>,
+    /// How many messages got an id of the Hub's (`m<n>`), for text before any `message_start`.
+    unnamed: u64,
+    /// The tool calls handed out (an `assistant` message may be repeated).
+    tool_calls: HashSet<String>,
+    /// A prompt was sent and its `result` has not come yet.
+    in_turn: bool,
+    /// An interrupt was sent during this turn: its `result` ends it as interrupted.
+    interrupted: bool,
     /// `Exited` has been handed out.
     exited: bool,
 }
@@ -162,6 +177,12 @@ impl ClaudeLive {
             outbox: VecDeque::new(),
             sent: 0,
             models: Vec::new(),
+            model: Some("default".to_string()),
+            message_id: None,
+            unnamed: 0,
+            tool_calls: HashSet::new(),
+            in_turn: false,
+            interrupted: false,
             exited: false,
         }
     }
@@ -197,12 +218,20 @@ impl ClaudeLive {
         }
     }
 
-    /// Takes in one line of stdout: queues its events and the answers to write.
+    /// Takes in one line of stdout: queues its events and the answers to write. Lines of
+    /// other types, and fields not known, are skipped (`session_state_changed`, which
+    /// `CLAUDE_CODE_SDK_READS_SESSION_STATE` asks for, among them).
     fn take_line(&mut self, line: Value) {
-        if line.get("type").and_then(Value::as_str) == Some("control_request")
-            && let Some(reply) = control::answer_at_once(&line)
-        {
-            self.outbox.push_back(reply);
+        let Some(kind) = line.get("type").and_then(Value::as_str) else {
+            return;
+        };
+        match kind {
+            "control_request" => {
+                if let Some(reply) = control::answer_at_once(&line) {
+                    self.outbox.push_back(reply);
+                }
+            }
+            kind => self.take_message(kind, &line),
         }
     }
 
@@ -261,7 +290,15 @@ impl ClaudeLive {
                         .and_then(Value::as_str)
                         .unwrap_or(&value)
                         .to_string();
-                    Some(Model { value, name })
+                    let resolved = model
+                        .get("resolvedModel")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    Some(Model {
+                        value,
+                        name,
+                        resolved,
+                    })
                 })
                 .collect();
             self.flush().await;
@@ -333,7 +370,7 @@ pub(super) async fn start(
             })
             .collect(),
         // `initialize` does not say which model is in use (K14).
-        model: Some("default".to_string()),
+        model: live.model.clone(),
         modes: MODES
             .iter()
             .map(|(id, name)| Choice {
@@ -377,8 +414,19 @@ impl LiveSession for ClaudeLive {
         }
     }
 
-    async fn prompt(&mut self, _text: &str) -> Result<(), DriverError> {
-        Err(DriverError::Protocol("not yet".to_string()))
+    /// ported from claude-agent-sdk 0.2.190 client.py ClaudeSDKClient.query (the user
+    /// message it writes for a string prompt, with its default `session_id`)
+    async fn prompt(&mut self, text: &str) -> Result<(), DriverError> {
+        let message = json!({
+            "type": "user",
+            "message": {"role": "user", "content": text},
+            "parent_tool_use_id": null,
+            "session_id": "default",
+        });
+        self.process.send_line(&message).await?;
+        self.in_turn = true;
+        self.queue.push_back(SessionEvent::TurnStarted {});
+        Ok(())
     }
 
     async fn interrupt(&mut self) -> Result<Reply, DriverError> {

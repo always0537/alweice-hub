@@ -14,7 +14,7 @@ use super::super::tests::{fixture_in, real_tempdir, session_file};
 use super::super::transcript::transcript_items;
 use super::{ChildEnv, child_env};
 use crate::session::{
-    AgentCtx, Choice, DriverError, LiveSession, SessionDriver, SessionEvent, StartSpec,
+    AgentCtx, Choice, DriverError, LiveSession, SessionDriver, SessionEvent, StartSpec, TurnEnd,
     valid_session_id,
 };
 use crate::{AgentEnv, AgentKind};
@@ -555,6 +555,333 @@ async fn live_resume_sends_history_first() {
             read_recording(&cli).unwrap_err().kind(),
             std::io::ErrorKind::NotFound,
             "{why}"
+        );
+    }
+}
+
+/// The lines of a `.jsonl` fixture.
+fn live_lines(name: &str) -> Vec<String> {
+    live_fixture(name).lines().map(str::to_string).collect()
+}
+
+/// A rule printing `lines` when the fake reads a user message.
+fn on_prompt(lines: Vec<String>) -> (&'static str, Vec<String>) {
+    ("\"type\":\"user\"", lines)
+}
+
+/// Events until (and with) the first `TurnEnded`.
+async fn turn(live: &mut Box<dyn LiveSession>) -> Vec<SessionEvent> {
+    let mut events = Vec::new();
+    loop {
+        let event = live.next_event().await.expect("an event");
+        let end = matches!(event, SessionEvent::TurnEnded(_));
+        events.push(event);
+        if end {
+            return events;
+        }
+    }
+}
+
+/// Starts and takes the `Ready`.
+async fn started(fake: &Fake) -> Box<dyn LiveSession> {
+    let mut live = fake.start(None).await.unwrap();
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Ready { .. })
+    ));
+    live
+}
+
+/// Events until `Exited`, which is last; then `None` for good.
+async fn until_exited(live: &mut Box<dyn LiveSession>) -> Vec<SessionEvent> {
+    let mut events = Vec::new();
+    loop {
+        let event = live.next_event().await.expect("an event before None");
+        let end = matches!(event, SessionEvent::Exited { .. });
+        events.push(event);
+        if end {
+            assert_eq!(live.next_event().await, None);
+            assert_eq!(live.next_event().await, None);
+            return events;
+        }
+    }
+}
+
+#[tokio::test]
+async fn live_prompt_writes_a_user_line() {
+    let fake = Fake::new();
+    let cli = fake.claude(&[]);
+    let mut live = started(&fake).await;
+
+    live.prompt("hi").await.unwrap();
+    let line = wait_sent(&cli, |l| l["type"] == "user").await;
+    assert_eq!(
+        line,
+        json!({"type": "user", "message": {"role": "user", "content": "hi"},
+               "parent_tool_use_id": null, "session_id": "default"})
+    );
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+
+    live.kill();
+    until_exited(&mut live).await;
+    assert_eq!(live.prompt("again").await, Err(DriverError::Exited));
+}
+
+#[tokio::test]
+async fn live_turn_maps_stream_to_events() {
+    let fake = Fake::new();
+    let lines = live_lines("turn_tool.jsonl");
+    fake.claude(&[on_prompt(lines.clone())]);
+    let mut live = started(&fake).await;
+
+    live.prompt("Run the shell command `git init hub-fixture-repo`")
+        .await
+        .unwrap();
+    let events = turn(&mut live).await;
+
+    // What the fixture holds: the second message's id and text, the tool call.
+    let parsed: Vec<Value> = lines
+        .iter()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let starts: Vec<&str> = parsed
+        .iter()
+        .filter(|l| l["event"]["type"] == "message_start")
+        .map(|l| l["event"]["message"]["id"].as_str().unwrap())
+        .collect();
+    let text: String = parsed
+        .iter()
+        .filter(|l| l["type"] == "assistant")
+        .flat_map(|l| l["message"]["content"].as_array().unwrap().clone())
+        .filter(|b| b["type"] == "text")
+        .map(|b| b["text"].as_str().unwrap().to_string())
+        .collect();
+    assert!(text.contains("hub-fixture-repo"), "{text}");
+    let tool = parsed
+        .iter()
+        .filter(|l| l["type"] == "assistant")
+        .flat_map(|l| l["message"]["content"].as_array().unwrap().clone())
+        .find(|b| b["type"] == "tool_use")
+        .unwrap();
+
+    let mut it = events.iter();
+    assert_eq!(it.next(), Some(&SessionEvent::TurnStarted {}));
+    assert_eq!(
+        it.next(),
+        Some(&SessionEvent::ToolCall {
+            tool_call_id: tool["id"].as_str().unwrap().to_string(),
+            title: "Run git init hub-fixture-repo".to_string(),
+        })
+    );
+    assert_eq!(
+        it.next(),
+        Some(&SessionEvent::ToolResult {
+            tool_call_id: tool["id"].as_str().unwrap().to_string(),
+            ok: true,
+        })
+    );
+    let mut joined = String::new();
+    let mut rest = Vec::new();
+    for event in it {
+        match event {
+            SessionEvent::Text { message_id, delta } => {
+                assert_eq!(message_id, starts[1]);
+                joined.push_str(delta);
+            }
+            other => rest.push(other.clone()),
+        }
+    }
+    // The whole text of the `assistant` message is not sent again.
+    assert_eq!(joined, text);
+    assert_eq!(rest, [SessionEvent::TurnEnded(TurnEnd::Done)]);
+}
+
+/// A message of a sub-agent.
+fn subagent(message: Value) -> String {
+    let mut message = message;
+    message["parent_tool_use_id"] = json!("toolu_parent");
+    message.to_string()
+}
+
+#[tokio::test]
+async fn live_subagent_messages_are_skipped() {
+    let fake = Fake::new();
+    let lines = vec![
+        subagent(
+            json!({"type": "stream_event", "event": {"type": "message_start",
+                        "message": {"id": "msg_sub"}}}),
+        ),
+        subagent(
+            json!({"type": "stream_event", "event": {"type": "content_block_delta",
+                        "delta": {"type": "text_delta", "text": "sub text"}}}),
+        ),
+        subagent(json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "toolu_sub", "name": "Read", "input": {"file_path": "a"}},
+        ]}})),
+        subagent(json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "toolu_sub", "content": "x"},
+        ]}})),
+        json!({"type": "result", "subtype": "success", "is_error": false, "result": ""})
+            .to_string(),
+    ];
+    fake.claude(&[on_prompt(lines)]);
+    let mut live = started(&fake).await;
+
+    live.prompt("go").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        [
+            SessionEvent::TurnStarted {},
+            SessionEvent::TurnEnded(TurnEnd::Done)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_error_results() {
+    let fake = Fake::new();
+    let cases = [
+        (
+            json!({"subtype": "error_during_execution", "errors": [" a ", "", 3, "b"],
+                   "result": "r"}),
+            "a; b",
+        ),
+        (
+            json!({"subtype": "error_max_turns", "errors": " one "}),
+            "one",
+        ),
+        (
+            json!({"subtype": "success", "errors": [], "result": "  API Error: 500  "}),
+            "API Error: 500",
+        ),
+        (
+            json!({"subtype": "error_max_turns", "errors": [" "], "result": " "}),
+            "error_max_turns",
+        ),
+        (
+            json!({"subtype": "success", "result": "", "api_error_status": 529}),
+            "API error (HTTP 529)",
+        ),
+        (json!({"subtype": "success"}), "unknown error"),
+    ];
+    let rules: Vec<(String, Vec<String>)> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, (result, _))| {
+            let mut line = result.clone();
+            line["type"] = json!("result");
+            line["is_error"] = json!(true);
+            (format!("case{i}."), vec![line.to_string()])
+        })
+        .collect();
+    let mut all = vec![init_rule(&[])];
+    all.extend(rules);
+    fake.claude_with(CliScript {
+        replies: all,
+        ..CliScript::default()
+    });
+    let mut live = started(&fake).await;
+
+    for (i, (_, expected)) in cases.iter().enumerate() {
+        live.prompt(&format!("case{i}.")).await.unwrap();
+        assert_eq!(
+            turn(&mut live).await,
+            [
+                SessionEvent::TurnStarted {},
+                SessionEvent::TurnEnded(TurnEnd::Error {
+                    message: expected.to_string()
+                })
+            ],
+            "case {i}"
+        );
+    }
+}
+
+/// An `init` message naming `model`.
+fn init_message(model: &str) -> String {
+    json!({"type": "system", "subtype": "init", "model": model, "session_id": "s"}).to_string()
+}
+
+#[tokio::test]
+async fn live_init_model_maps_back_to_its_value() {
+    let fake = Fake::new();
+    let models = live_json("initialize.json")["response"]["response"]["models"].clone();
+    let resolved_of = |value: &str| -> String {
+        models
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["value"] == value)
+            .unwrap()["resolvedModel"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let result = json!({"type": "result", "subtype": "success", "is_error": false}).to_string();
+    let rules: Vec<(String, Vec<String>)> = [
+        ("same.", resolved_of("default")),
+        ("other.", resolved_of("sonnet")),
+        ("unknown.", "x-model-1".to_string()),
+        ("again.", "x-model-1".to_string()),
+    ]
+    .into_iter()
+    .map(|(on, model)| (on.to_string(), vec![init_message(&model), result.clone()]))
+    .collect();
+    let mut all = vec![init_rule(&[])];
+    all.extend(rules);
+    fake.claude_with(CliScript {
+        replies: all,
+        ..CliScript::default()
+    });
+    let mut live = started(&fake).await;
+
+    let changes = async |live: &mut Box<dyn LiveSession>, prompt: &str| -> Vec<SessionEvent> {
+        live.prompt(prompt).await.unwrap();
+        turn(live)
+            .await
+            .into_iter()
+            .filter(|e| matches!(e, SessionEvent::ModelChanged { .. }))
+            .collect()
+    };
+    assert_eq!(changes(&mut live, "same.").await, []);
+    assert_eq!(
+        changes(&mut live, "other.").await,
+        [SessionEvent::ModelChanged {
+            model: "sonnet".to_string()
+        }]
+    );
+    assert_eq!(
+        changes(&mut live, "unknown.").await,
+        [SessionEvent::ModelChanged {
+            model: "x-model-1".to_string()
+        }]
+    );
+    assert_eq!(changes(&mut live, "again.").await, []);
+}
+
+#[tokio::test]
+async fn live_exit_is_the_last_event() {
+    for (code, reason) in [(1, Some("exit code 1: bad".to_string())), (0, None)] {
+        let fake = Fake::new();
+        let mut rules = vec![init_rule(&[])];
+        let (on, lines) = on_prompt(live_lines("turn_tool.jsonl"));
+        rules.push((on.to_string(), lines));
+        fake.claude_with(CliScript {
+            stderr: vec!["bad".to_string()],
+            replies: rules,
+            exit_code: code,
+            ..CliScript::default()
+        });
+        let mut live = started(&fake).await;
+
+        live.prompt("go").await.unwrap();
+        let events = turn(&mut live).await;
+        assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
+        live.close().await;
+        assert_eq!(
+            until_exited(&mut live).await,
+            [SessionEvent::Exited { reason }],
+            "exit code {code}"
         );
     }
 }
