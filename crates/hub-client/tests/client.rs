@@ -14,6 +14,7 @@ fn short() -> Timeouts {
         connect: Duration::from_secs(1),
         request: Duration::from_secs(1),
         scan: Duration::from_secs(1),
+        remove: Duration::from_secs(1),
     }
 }
 
@@ -444,6 +445,64 @@ fn list_sessions_errors() {
     });
     write_core(silent.path(), port);
     let client = Client::connect_any_version(silent.path(), short()).unwrap();
+    let err = client.list_sessions().err().unwrap();
+    assert!(matches!(err, ClientError::NotResponding), "{err:?}");
+}
+
+#[test]
+fn sessions_have_a_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let (port, _) = fake_core(|line| {
+        if line.starts_with("GET /api/auth/state") {
+            state(1)
+        } else {
+            (
+                200,
+                r#"{"sessions":[
+                    {"id":"S1","agentId":"A","agentName":"Work","kindName":"K",
+                     "agentSessionId":"8f1c","cwd":"/w","title":"T","updatedAt":1,
+                     "state":"running","exitReason":null},
+                    {"id":"S2","agentId":"A","agentName":"Work","kindName":"K",
+                     "agentSessionId":"8f1d","cwd":"/w","title":"T","updatedAt":1}
+                   ],"seq":3,"run":"01JFA"}"#
+                    .to_string(),
+            )
+        }
+    });
+    write_core(dir.path(), port);
+    let client = connect(dir.path()).unwrap();
+    let sessions = client.list_sessions().unwrap();
+    let states: Vec<&str> = sessions.iter().map(|s| s.state.as_str()).collect();
+    assert_eq!(states, ["running", ""]);
+}
+
+#[test]
+fn remove_agent_has_its_own_timeout() {
+    let defaults = Timeouts::default();
+    assert_eq!(defaults.remove, Duration::from_secs(60));
+    assert_eq!(defaults.request, Duration::from_secs(10));
+
+    // Removing an agent and listing the sessions both take 2 seconds here.
+    let dir = tempfile::tempdir().unwrap();
+    let (port, _) = fake_core(|line| {
+        if line.starts_with("GET /api/auth/state") {
+            return state(1);
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        if line.starts_with("DELETE /api/agents/") {
+            (204, String::new())
+        } else {
+            (200, r#"{"sessions":[],"seq":0,"run":"01JFA"}"#.to_string())
+        }
+    });
+    write_core(dir.path(), port);
+    let timeouts = Timeouts {
+        request: Duration::from_secs(1),
+        remove: Duration::from_secs(3),
+        ..short()
+    };
+    let client = Client::connect(dir.path(), timeouts).unwrap();
+    client.remove_agent("01JF9Q0000000000000000000").unwrap();
     let err = client.list_sessions().err().unwrap();
     assert!(matches!(err, ClientError::NotResponding), "{err:?}");
 }

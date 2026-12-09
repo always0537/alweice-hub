@@ -25,6 +25,7 @@ pub const TIMEOUTS: Timeouts = Timeouts {
     connect: Duration::from_secs(1),
     request: Duration::from_secs(3),
     scan: Duration::from_secs(3),
+    remove: Duration::from_secs(3),
 };
 /// How long `start` waits for the new core to answer.
 const START_WAIT: Duration = Duration::from_secs(30);

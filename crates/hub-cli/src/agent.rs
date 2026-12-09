@@ -185,20 +185,31 @@ fn confirm(question: &str) -> bool {
     matches!(line.trim().to_lowercase().as_str(), "y" | "yes")
 }
 
-/// How many of `sessions` belong to `agent_id`; None when they could not be listed.
-fn session_count(sessions: Result<Vec<Session>, ClientError>, agent_id: &str) -> Option<usize> {
-    sessions
-        .ok()
-        .map(|all| all.iter().filter(|s| s.agent_id == agent_id).count())
+/// How many of `sessions` belong to `agent_id`, and how many of those are running (not
+/// `ended`); None when they could not be listed.
+fn session_count(
+    sessions: Result<Vec<Session>, ClientError>,
+    agent_id: &str,
+) -> Option<(usize, usize)> {
+    sessions.ok().map(|all| {
+        let mine: Vec<&Session> = all.iter().filter(|s| s.agent_id == agent_id).collect();
+        let running = mine.iter().filter(|s| s.state != "ended").count();
+        (mine.len(), running)
+    })
 }
 
-/// The question `agent remove` asks.
-fn remove_question(name: &str, sessions: Option<usize>) -> String {
+/// The question `agent remove` asks; `sessions` is what [`session_count`] found.
+fn remove_question(name: &str, sessions: Option<(usize, usize)>) -> String {
     let mut question = format!("Remove \"{name}\"? This only removes it from Alweice Hub.");
-    if let Some(n) = sessions.filter(|n| *n > 0) {
+    if let Some((n, running)) = sessions.filter(|(n, _)| *n > 0) {
         question.push_str(&format!(
             " Its {n} session(s) will also be removed from the list."
         ));
+        if running > 0 {
+            question.push_str(&format!(
+                " {running} of them are running and will be ended."
+            ));
+        }
     }
     question
 }
