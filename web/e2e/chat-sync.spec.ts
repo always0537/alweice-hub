@@ -1,6 +1,7 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 import {
   addAgent,
+  openNewConversation,
   freshLog,
   removeAgentsVia,
   rowsOf,
@@ -94,11 +95,10 @@ async function twoWindows(browser: import('@playwright/test').Browser, name: str
   }
   const [a, b] = pages as [Page, Page]
   await addAgent(a, '~/.claude-e2e', AGENT)
-  await sidebarOf(a).getByTestId('new-session').click()
-  const dialog = a.getByRole('dialog')
+  const dialog = await openNewConversation(a)
   await dialog.getByLabel('Working folder').fill(work)
   await dialog.getByLabel('First message').fill('Hello')
-  await dialog.getByTestId('start-session').click()
+  await dialog.getByTestId('start-conversation').click()
   await expect(a).toHaveURL(/\/sessions\/[^/]+$/)
   await expect(a.locator('[data-item=assistant]')).toHaveText(['OK.'])
   await b.goto(a.url())

@@ -1,7 +1,16 @@
 import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { addAgent, removeAgentsVia, rowsOf, sidebarOf, signIn, work, writeScript } from './helpers'
+import {
+  addAgent,
+  addExisting as addEarlier,
+  removeAgentsVia,
+  rowsOf,
+  sidebarOf,
+  signIn,
+  work,
+  writeScript,
+} from './helpers'
 
 // The sidebar and the layout around it, against the core's script driver (see helpers.ts). Each
 // test leaves without its agent (so without its conversations), with the script empty.
@@ -39,12 +48,7 @@ test.afterEach(async ({ page }) => {
 
 /** Adds the existing conversation titled `title`, listed in `folder`; it is then shown. */
 async function addExisting(page: Page, title: string, folder: string) {
-  await sidebarOf(page).getByTestId('add-existing').click()
-  const dialog = page.getByRole('dialog')
-  await dialog.getByLabel('Working folder').fill(folder)
-  await dialog.getByTestId('list-existing').click()
-  await dialog.getByTestId('existing-session').filter({ hasText: title }).click()
-  await expect(dialog).toBeHidden()
+  await addEarlier(page, title, folder)
   await expect(page.getByTestId('session-heading')).toHaveText(title)
 }
 
@@ -133,11 +137,20 @@ test('folders, order, search, filters and delete', async ({ page }) => {
   await expect(search).toHaveValue('')
   await expect(titlesOf(page)).toHaveCount(3)
 
-  // 5. A folder's + has the folder filled in.
+  // 5. A folder's + has the folder filled in, not to be changed, and lists what is there.
   const subRow = sidebarOf(page).getByTestId('folder').filter({ hasText: 'side-e2e' })
   await subRow.getByRole('button', { name: 'New conversation in side-e2e' }).click()
-  const dialog = page.getByRole('dialog')
+  const dialog = page.getByRole('dialog', { name: 'New conversation' })
   await expect(dialog.getByLabel('Working folder')).toHaveValue(sub)
+  await expect(dialog.getByLabel('Working folder')).toHaveAttribute('readonly', '')
+  await expect(dialog.getByLabel('Working folder')).not.toBeEditable()
+  await page.locator('#new-conversation-pick').click()
+  const options = page.locator('#new-conversation-pick-list [role=option]')
+  await expect(options).toHaveCount(4)
+  await expect(options.first()).toHaveText('New conversation')
+  await expect(options.filter({ hasText: 'Beta' })).toContainText('Added')
+  await expect(options.filter({ hasText: 'Beta' })).toHaveAttribute('aria-disabled', 'true')
+  await page.keyboard.press('Escape')
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toBeHidden()
 
