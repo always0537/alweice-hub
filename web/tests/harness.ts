@@ -29,11 +29,25 @@ if (typeof dialogProto.close !== 'function') {
   }
 }
 const elementProto = HTMLElement.prototype as Partial<HTMLElement>
+// jsdom treats every element with a popover attribute as a closed popover (it can't be
+// focused), so a shown one sets the attribute aside until it is hidden again.
 if (typeof elementProto.showPopover !== 'function') {
-  elementProto.showPopover = function () {}
-  elementProto.hidePopover = function () {}
-  elementProto.togglePopover = function () {
-    return false
+  elementProto.showPopover = function (this: HTMLElement) {
+    if (!this.hasAttribute('popover')) return
+    this.dataset.shownPopover = this.getAttribute('popover')!
+    this.removeAttribute('popover')
+  }
+  elementProto.hidePopover = function (this: HTMLElement) {
+    const kind = this.dataset.shownPopover
+    if (kind === undefined) return
+    delete this.dataset.shownPopover
+    this.setAttribute('popover', kind)
+  }
+  elementProto.togglePopover = function (this: HTMLElement) {
+    const shown = this.dataset.shownPopover !== undefined
+    if (shown) this.hidePopover()
+    else this.showPopover()
+    return !shown
   }
 }
 if (typeof Element.prototype.scrollIntoView !== 'function') {
