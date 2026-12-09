@@ -1,0 +1,135 @@
+// Agent answers rendered as Markdown.
+import './harness'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import Markdown from '../src/components/ui/Markdown.vue'
+
+const mounted: VueWrapper[] = []
+function render(text: string, streaming = false) {
+  const w = mount(Markdown, { props: { text, streaming }, attachTo: document.body })
+  mounted.push(w)
+  return w
+}
+
+function clipboard(write?: (text: string) => Promise<void>) {
+  Object.defineProperty(navigator, 'clipboard', {
+    value: write && { writeText: vi.fn(write) },
+    configurable: true,
+  })
+  return navigator.clipboard as unknown as { writeText: ReturnType<typeof vi.fn> } | undefined
+}
+
+afterEach(() => {
+  for (const w of mounted.splice(0)) w.unmount()
+  vi.useRealTimers()
+  clipboard(undefined)
+})
+
+describe('Markdown', () => {
+  it('markdown formats and keeps html as text', () => {
+    const w = render(
+      [
+        '**b** and `code`',
+        '',
+        '- one',
+        '- two',
+        '',
+        '| a | b |',
+        '| - | - |',
+        '| 1 | 2 |',
+        '',
+        '<b>x</b>',
+        'first line',
+        'second line https://example.com/page',
+      ].join('\n'),
+    )
+    const md = w.get('.md')
+    expect(md.find('strong').text()).toBe('b')
+    expect(md.findAll('ul li').map((li) => li.text())).toEqual(['one', 'two'])
+    expect(md.find('table td').text()).toBe('1')
+    expect(md.find('p code').text()).toBe('code')
+    expect(md.find('b').exists()).toBe(false)
+    expect(md.text()).toContain('<b>x</b>')
+    expect(md.findAll('br').length).toBeGreaterThan(0)
+    expect(md.find('a').attributes('href')).toBe('https://example.com/page')
+  })
+
+  it('links are safe and open a new tab', () => {
+    const w = render('[a](javascript:alert(1)) and [b](https://e.com)')
+    const links = w.findAll('a')
+    expect(links).toHaveLength(1)
+    expect(links[0]!.attributes('href')).toBe('https://e.com')
+    expect(links[0]!.attributes('target')).toBe('_blank')
+    expect(links[0]!.attributes('rel')).toBe('noopener noreferrer')
+    expect(w.text()).toContain('[a](javascript:alert(1))')
+  })
+
+  it('code blocks highlight and copy their text', async () => {
+    const w = render(
+      [
+        '```rust',
+        'fn main() { let s = "<b>"; }',
+        '```',
+        '',
+        '```nolang',
+        '<b>no</b>',
+        '```',
+        '',
+        '```',
+        '<b>plain</b>',
+        '```',
+        '',
+        '```<img src=x onerror=alert(1)>',
+        'x',
+        '```',
+      ].join('\n'),
+    )
+    const blocks = w.findAll('.code-block')
+    expect(blocks).toHaveLength(4)
+    expect(blocks[0]!.find('pre').html()).toContain('hljs-')
+    expect(blocks[0]!.find('.code-lang').text()).toBe('rust')
+    for (const block of blocks.slice(1, 3)) {
+      expect(block.find('pre').html()).not.toContain('hljs-')
+      expect(block.find('pre b').exists()).toBe(false)
+      expect(block.find('pre').text()).toMatch(/<b>(no|plain)<\/b>/)
+    }
+    // The language name is escaped too.
+    expect(blocks[3]!.find('img').exists()).toBe(false)
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const board = clipboard(() => Promise.resolve())
+    const copy = blocks[0]!.get('button')
+    expect(copy.attributes('aria-label')).toBe('Copy code')
+    expect(copy.text()).toBe('Copy code')
+    await copy.trigger('click')
+    await flushPromises()
+    expect(board!.writeText).toHaveBeenCalledWith('fn main() { let s = "<b>"; }')
+    expect(copy.text()).toBe('Copied')
+    vi.advanceTimersByTime(2000)
+    expect(copy.text()).toBe('Copy code')
+
+    clipboard(() => Promise.reject(new Error('denied')))
+    const other = blocks[1]!.get('button')
+    await other.trigger('click')
+    await flushPromises()
+    expect(other.text()).toBe("Couldn't copy")
+    vi.advanceTimersByTime(2000)
+    expect(other.text()).toBe('Copy code')
+  })
+
+  it('half a code block heals once it closes', async () => {
+    const half = 'a\n```js\nconst x = 1\n\n# not heading'
+    const w = render(half, true)
+    expect(w.classes()).toContain('is-streaming')
+    expect(w.get('pre').text()).toContain('# not heading')
+    expect(w.find('h1').exists()).toBe(false)
+
+    await w.setProps({ text: `${half}\n\`\`\`\n\n**done**`, streaming: false })
+    await nextTick()
+    expect(w.classes()).not.toContain('is-streaming')
+    expect(w.get('pre').find('strong').exists()).toBe(false)
+    const done = w.get('.md > p:last-child strong')
+    expect(done.text()).toBe('done')
+  })
+})
