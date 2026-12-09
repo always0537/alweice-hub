@@ -116,15 +116,8 @@ onMounted(async () => {
           <Icon name="menu" />
         </button>
       </div>
-      <!-- Temporary: the conversation's last old parts keep their own (slate) colors on a light
-           background until the built-in palette goes. It scrolls itself. -->
-      <div
-        v-if="content === 'page'"
-        class="flex min-h-0 flex-1 flex-col bg-white text-slate-900 [color-scheme:light]"
-        data-test="legacy-page"
-      >
-        <RouterView />
-      </div>
+      <!-- The conversation scrolls itself. -->
+      <RouterView v-if="content === 'page'" />
       <div v-else class="min-h-0 flex-1 overflow-y-auto">
         <EmptyState v-if="content === 'empty'" />
         <p v-else-if="content === 'loading'" class="p-6 text-[13.5px] text-muted" data-test="content-loading">

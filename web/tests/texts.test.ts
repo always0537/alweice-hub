@@ -144,8 +144,6 @@ describe('texts', () => {
       fieldType: 'Type',
       fieldName: 'Name',
       suggestions: 'Suggestions',
-      untitled: 'Untitled',
-      historyUnavailable: "This session's history is no longer available.",
       sessionId: 'Session ID',
       copy: 'Copy',
       copied: 'Copied',
@@ -158,10 +156,7 @@ describe('texts', () => {
       notSent: 'Not sent',
       cancelled: 'Cancelled',
       modelLabel: 'Model',
-      modeLabel: 'Mode',
       end: 'End',
-      resume: 'Resume',
-      resuming: 'Resuming…',
       interrupted: 'Interrupted.',
       firstMessage: 'First message',
       starting: 'Starting…',
@@ -183,7 +178,6 @@ describe('texts', () => {
     })
     expect(texts.removeAgentRunning(1)).toBe('1 of them are running and will be ended.')
     expect(texts.couldntStop('x')).toBe("Couldn't stop: x")
-    expect(texts.couldntSwitch('x')).toBe("Couldn't switch: x")
     expect(texts.couldntResume('x')).toBe("Couldn't resume: x")
     expect(texts.exited('work', 'x')).toBe('work exited: x')
     expect(texts.turnError('x')).toBe('This turn failed: x')

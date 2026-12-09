@@ -2,7 +2,7 @@
 
 /* The V1 themes. New components use only the semantic colors below; waiting (amber) is
    reserved for "needs you". Themes only swap the raw variables. Tailwind's built-in palette
-   stays on until the old screens are gone (see @theme). */
+   and shadows are off (see @theme). */
 
 /* ---------- Raw values, one set per theme ---------- */
 :root,
@@ -142,8 +142,8 @@
 
 /* ---------- Tailwind tokens ---------- */
 @theme {
-  /* --color-*: initial and --shadow-*: initial (turning off Tailwind's built-in palette and
-     shadows) come with PRD07-S7, once no screen uses slate-*, shadow-lg and the like. */
+  --color-*: initial;
+  --shadow-*: initial;
   --breakpoint-*: initial;
 
   /* md: sidebar stays visible; lg: room for a right panel */
@@ -229,8 +229,6 @@
 }
 
 /* ---------- Global ---------- */
-/* The old conversation (with its own dialogs) sits in a light frame with its own colors until
-   PRD07-S7 replaces it (App.vue). */
 @layer base {
   html,
   body,

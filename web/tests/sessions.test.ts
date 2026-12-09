@@ -263,7 +263,7 @@ describe('a session', () => {
       body: { items: [], unavailable: true, session: sessionOf('S1'), pending: [], queued: [] },
     })
     await open('/sessions/S1')
-    const shown = wrapper.find('[data-test=legacy-page]')
+    const shown = wrapper.find('[data-test=content]')
     expect(shown.find('[data-test=items-unavailable]').text()).toBe(
       "This conversation's history is no longer available.",
     )
