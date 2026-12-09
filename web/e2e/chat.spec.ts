@@ -10,7 +10,6 @@ import {
   rowsOf,
   sidebarOf,
   signIn,
-  tabsOf,
   work,
   writeScript,
 } from './helpers'
@@ -254,11 +253,12 @@ test('requests wait for an answer', async ({ page }) => {
   await signedInWithAgent(page)
   await newSession(page, 'Go')
 
-  // 4. The agent's options as buttons; the sidebar says it waits.
+  // 4. The agent's options as buttons; the sidebar says it needs you.
   const card = contentOf(page).getByTestId('request')
   await expect(card.getByTestId('request-title')).toHaveText('Edit a.txt')
   await expect(card.getByTestId('request-option')).toHaveText(['Allow once', 'Deny'])
-  await expect(rowsOf(page).first().getByTestId('session-waiting')).toHaveText('Waiting')
+  await expect(rowsOf(page).first()).toHaveAttribute('data-status', 'waiting')
+  await expect(rowsOf(page).first().getByRole('img', { name: 'Needs you' })).toBeVisible()
   await card.getByRole('button', { name: 'Allow once' }).click()
   const answered = contentOf(page).getByTestId('answered-request')
   await expect(answered.first().getByTestId('request-label')).toHaveText('Allow once')
@@ -276,7 +276,8 @@ test('requests wait for an answer', async ({ page }) => {
   await expect(card).toHaveCount(0)
   await expect(answered).toHaveCount(2)
   await expect(contentOf(page).locator('[data-item=assistant]')).toHaveText(['All set.'])
-  await expect(rowsOf(page).first().getByTestId('session-waiting')).toHaveCount(0)
+  await expect(rowsOf(page).first()).not.toHaveAttribute('data-status', 'waiting')
+  await expect(rowsOf(page).first().getByRole('img', { name: 'Needs you' })).toHaveCount(0)
 })
 
 test('stopping a turn', async ({ page }) => {
@@ -419,12 +420,12 @@ test('end and resume', async ({ page, context }) => {
   await newSession(page, 'First')
   const newUrl = page.url()
 
-  // 16. Running sessions first, though the ended one changed later.
+  // PRD-07 (decision 8) replaces "running first": the one added later is on top, ended or not.
   await addExisting(page, 'Earlier work')
   await expect(rowsOf(page)).toHaveCount(2)
-  await expect(rowsOf(page).nth(0)).toHaveAttribute('data-state', 'running')
-  await expect(rowsOf(page).nth(1)).toHaveAttribute('data-state', 'ended')
-  await expect(rowsOf(page).nth(1).getByTestId('session-title')).toHaveText('Earlier work')
+  await expect(rowsOf(page).nth(0)).toHaveAttribute('data-state', 'ended')
+  await expect(rowsOf(page).nth(0).getByTestId('session-title')).toHaveText('Earlier work')
+  await expect(rowsOf(page).nth(1)).toHaveAttribute('data-state', 'running')
   const oldUrl = page.url()
 
   // 7. End: greyed in the sidebar, only Resume below, and the CLI was asked to close.
@@ -533,7 +534,7 @@ test('removing a running session or its agent says it ends', async ({ page }) =>
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
 
   // 12.
-  await sidebarOf(page).getByTestId('agents-link').click()
+  await sidebarOf(page).getByTestId('agent-settings').click()
   await page
     .getByTestId('agent')
     .filter({ hasText: AGENT })
@@ -586,17 +587,27 @@ test('Resume cannot be pressed when it would not work', async ({ page }) => {
   )
 })
 
-test('closing a tab leaves the session running', async ({ page }) => {
-  const log = freshLog('close-tab')
+// PRD-07 removed the tabs (decision 6); what "closing a tab" kept is that leaving a conversation
+// for another does not end it.
+test('switching to another conversation leaves the first running', async ({ page }) => {
+  const log = freshLog('switch')
   writeScript({ log })
   await signedInWithAgent(page)
   await newSession(page, 'Hi')
-  await tabsOf(page).getByRole('button', { name: 'Close tab' }).click()
-  await expect(tabsOf(page)).toHaveCount(0)
+  const first = page.url()
+  await newSession(page, 'Again')
+  expect(page.url()).not.toBe(first)
+  await expect(rowsOf(page)).toHaveCount(2)
+  // The first one (now second in the list): open it, then the other one again.
+  await rowsOf(page).nth(1).click()
+  await expect(page).toHaveURL(first)
+  await rowsOf(page).nth(0).click()
+  await expect(page).not.toHaveURL(first)
   // 17. Not ended: no close for the CLI, still running in the sidebar.
   await page.waitForTimeout(1000)
   expect(callsIn(log).some((c) => c.call === 'close')).toBe(false)
-  await expect(rowsOf(page).first()).toHaveAttribute('data-state', 'running')
+  await expect(rowsOf(page).nth(1)).toHaveAttribute('data-state', 'running')
+  await expect(rowsOf(page).nth(0)).toHaveAttribute('data-state', 'running')
 })
 
 test('Reconnecting… while the live connection is down', async ({ page }) => {
@@ -619,9 +630,9 @@ test('Reconnecting… while the live connection is down', async ({ page }) => {
   // 19. Dropped: shown while it tries again; gone once it is back.
   down = true
   await connected[0]!.close()
-  await expect(banner).toHaveText('Reconnecting…')
+  await expect(banner).toHaveText('Lost the connection to Alweice Hub. Reconnecting…')
   await page.waitForTimeout(2500)
-  await expect(banner).toHaveText('Reconnecting…')
+  await expect(banner).toHaveText('Lost the connection to Alweice Hub. Reconnecting…')
   down = false
   await expect(banner).toHaveCount(0)
   expect(connected.length).toBe(2)

@@ -8,6 +8,9 @@ async function signIn(page: Page) {
   await page.goto('/login')
   await page.getByLabel('Password').fill(password)
   await page.getByRole('button', { name: 'Sign in' }).click()
+  // Signing in lands on the conversations; the agent page is behind Agent settings.
+  await expect(page.getByRole('complementary', { name: 'Conversations' })).toBeVisible()
+  await page.getByTestId('agent-settings').click()
   await expect(page.getByRole('heading', { name: 'Agents' })).toBeVisible()
 }
 

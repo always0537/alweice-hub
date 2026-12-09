@@ -8,8 +8,10 @@ async function signIn(page: Page) {
   await page.goto('/login')
   await page.getByLabel('Password').fill(password)
   await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('heading', { name: 'Agents' })).toBeVisible()
+  await expect(page.getByRole('complementary', { name: 'Conversations' })).toBeVisible()
 }
+
+const sidebarOf = (page: Page) => page.getByRole('complementary', { name: 'Conversations' })
 
 async function signedIn(page: Page): Promise<boolean> {
   const state = await page.request.get('/api/auth/state')
@@ -25,10 +27,11 @@ test('sign in, stay signed in across reloads and browser restarts, sign out', as
   await expect(page).toHaveURL(/\/login$/)
   await expect(page).toHaveTitle('Alweice Hub')
   await signIn(page)
-  await expect(page).toHaveURL(/\/agents$/)
+  // PRD-07: signing in lands on the conversations, no longer the agent page.
+  await expect(page).toHaveURL(/\/$/)
 
   await page.reload()
-  await expect(page.getByRole('heading', { name: 'Agents' })).toBeVisible()
+  await expect(sidebarOf(page)).toBeVisible()
 
   // Close the browser context and open a new one with the same stored cookies.
   const storage = await context.storageState()
@@ -38,7 +41,7 @@ test('sign in, stay signed in across reloads and browser restarts, sign out', as
   await again.goto('/agents')
   await expect(again.getByRole('heading', { name: 'Agents' })).toBeVisible()
 
-  await again.getByRole('button', { name: 'Sign out' }).click()
+  await sidebarOf(again).getByRole('button', { name: 'Sign out' }).click()
   await expect(again).toHaveURL(/\/login$/)
   await expect(again.getByLabel('Password')).toBeVisible()
   expect(await signedIn(again)).toBe(false)
@@ -98,5 +101,5 @@ test('a page on another site cannot sign the user out', async ({ page, context }
 
   expect(await signedIn(page)).toBe(true)
   await page.reload()
-  await expect(page.getByRole('heading', { name: 'Agents' })).toBeVisible()
+  await expect(sidebarOf(page)).toBeVisible()
 })
