@@ -46,4 +46,36 @@ export const texts = {
   },
   removeConfirm: (name: string, folder: string) =>
     `Remove "${name}"? This only removes it from Alweice Hub; files in ${folder} are not touched.`,
+  removeAgentSessions: (count: number) =>
+    `Its ${count} session(s) will also be removed from the list.`,
+
+  // Sessions: the sidebar, the tabs and a conversation.
+  sessions: 'Sessions',
+  closeTab: 'Close tab',
+  addExisting: 'Add existing session',
+  registerFirst: 'Register an agent first.',
+  noSessions: 'No sessions yet.',
+  untitled: 'Untitled',
+  historyUnavailable: "This session's history is no longer available.",
+  sessionId: 'Session ID',
+  copy: 'Copy',
+  copied: 'Copied',
+  copyFailed: "Couldn't copy",
+  toolDone: 'Done',
+  toolFailed: 'Failed',
+  removeSessionConfirm: (title: string, agentName: string) =>
+    `Remove "${title}" from Alweice Hub? The conversation stays in ${agentName}'s own history; you can add it back later.`,
+
+  // Adding an existing session.
+  fieldAgent: 'Agent',
+  fieldWorkingFolder: 'Working folder',
+  workingFolderPlaceholder: 'Absolute path',
+  listSessions: 'List sessions',
+  listing: 'Listing…',
+  added: 'Added',
+  close: 'Close',
+  noExisting: (agentName: string, folder: string) =>
+    `No sessions found for ${agentName} in ${folder}.`,
+  listFailed: (agentName: string, why: string) =>
+    `Couldn't list sessions for ${agentName}: ${why}`,
 } as const

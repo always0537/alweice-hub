@@ -6,6 +6,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, type Router } from 'vue-router'
 import App from '../src/App.vue'
 import { makeRouter } from '../src/router'
+import type { Session } from '../src/api'
 import { resetSession } from '../src/session'
 
 export type Reply = { status: number; body?: unknown } | 'network-error' | 'pending'
@@ -82,6 +83,19 @@ export const KINDS = {
     { kind: 'agy', kindName: 'Antigravity CLI', customDir: false },
   ],
 }
+
+/** A session as the core describes it. */
+export const sessionOf = (id: string, over: Partial<Session> = {}): Session => ({
+  id,
+  agentId: 'A1',
+  agentName: 'work',
+  kindName: 'Claude Code',
+  agentSessionId: `agent-${id}`,
+  cwd: '/w',
+  title: `Title ${id}`,
+  updatedAt: 1765000000,
+  ...over,
+})
 
 /** Installs the fake `fetch` around every test, with what the signed-in app asks for. */
 export function useFakeCore() {
