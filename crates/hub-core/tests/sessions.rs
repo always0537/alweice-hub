@@ -362,7 +362,13 @@ fn existing_sessions_errors() {
         assert_error(&r, 400, "CWD_NOT_ABSOLUTE", "\"\" isn't an absolute path.");
     }
 
-    let missing = c.dir.path().join("work").join("missing").display().to_string();
+    let missing = c
+        .dir
+        .path()
+        .join("work")
+        .join("missing")
+        .display()
+        .to_string();
     let r = get(&c, &existing_path(&agent, &missing));
     assert_error(
         &r,
@@ -497,4 +503,37 @@ fn without_a_home_folder_session_reads_fail() {
     let r = send(&c, "DELETE", &format!("/api/sessions/{id}"), None);
     assert_eq!(r.status, 204, "{}", r.body);
     assert!(list(&c).is_empty());
+}
+
+#[test]
+fn removing_an_agent_removes_its_sessions() {
+    let c = core();
+    sign_in(&c, ".claude-two");
+    let agent = add_agent(&c, None, "Work");
+    let other = add_agent(&c, Some("~/.claude-two"), "Two");
+    imported(&c, &agent, S1);
+    imported(&c, &agent, S2);
+    let kept = imported(&c, &other, S1);
+    let hash = script_hash(&c);
+
+    let r = send(&c, "DELETE", &format!("/api/agents/{agent}"), None);
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_eq!(list(&c), [kept]);
+    let left: i64 = c
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM sessions WHERE agent_id = ?1",
+            [&agent],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+    assert_eq!(script_hash(&c), hash);
+}
+
+#[test]
+fn removing_a_missing_agent_is_not_found() {
+    let c = core();
+    let r = send(&c, "DELETE", "/api/agents/01JF9Q0000000000000000000", None);
+    assert_error(&r, 404, "NOT_FOUND", "Agent not found.");
 }

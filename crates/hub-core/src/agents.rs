@@ -206,12 +206,11 @@ async fn rename(
     )
 }
 
-/// `DELETE /api/agents/{id}`: only the row; the agent's folder is not touched.
+/// `DELETE /api/agents/{id}`: the agent and its sessions in the list; the agent's folder and
+/// history are not touched.
 async fn remove(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
-    either(
-        state
-            .with_db("remove agent", move |c| registry::remove(c, &id))
-            .await
-            .map(|()| StatusCode::NO_CONTENT.into_response()),
-    )
+    match state.sessions.remove_agent(&id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => state.session_error("remove agent", e),
+    }
 }
