@@ -1,0 +1,651 @@
+//! A live Claude Code session: `claude` kept running, driven over stream-json on stdin and
+//! stdout and the control protocol (`initialize`, `can_use_tool`, `interrupt`, `set_model`,
+//! `set_permission_mode`).
+//!
+//! The official Claude Agent SDK (Python) is the only description of that protocol, so what it
+//! does is ported from it; each ported function names its source and the SDK version, and
+//! says why where it differs.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use tokio::process::Command;
+use tokio::task::JoinHandle;
+
+use super::Claude;
+use super::paths::read_session_file;
+use super::sessions::{account_dir, read_history};
+use super::title::{agent_title_of, head_and_tail};
+use crate::AgentKind;
+use crate::session::{
+    AgentCtx, Answer, Choice, DriverError, LineOrExit, LiveSession, Reply, RequestOutcome,
+    SessionEvent, StartSpec, StdioProcess, valid_session_id,
+};
+
+mod control;
+mod stream;
+
+#[cfg(test)]
+mod tests;
+
+/// The SDK version the protocol code here was ported from; sent as `CLAUDE_AGENT_SDK_VERSION`.
+pub(super) const SDK_VERSION: &str = "0.2.190";
+
+const READS_SESSION_STATE: &str = "CLAUDE_CODE_SDK_READS_SESSION_STATE";
+
+/// The modes a session can be switched to, with the adapter's names for them (K119). Only the
+/// modes Claude Code 2.1.340 accepted in `set_permission_mode` when started as below:
+/// `bypassPermissions` is refused without `--dangerously-skip-permissions`, and `manual` is
+/// left out (it was taken as `default`, and the SDK's list of modes has no such mode).
+const MODES: [(&str, &str); 5] = [
+    ("default", "Ask before edits"),
+    ("acceptEdits", "Accept edits"),
+    ("plan", "Plan"),
+    ("dontAsk", "Don't ask"),
+    ("auto", "Auto"),
+];
+
+/// How a session is started: a new one with the id the Hub made, or going on with one.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Launch<'a> {
+    New(&'a str),
+    Resume(&'a str),
+}
+
+/// The arguments `claude` is run with.
+///
+/// ported from claude-agent-sdk 0.2.190 _internal/transport/subprocess_cli.py _build_command
+/// (the order it writes them in; a value flag is one `--flag=value` argument, the fixed
+/// `stream-json` values are separate). The options the Hub uses, as SDK options:
+/// - `system_prompt={"type": "preset", "preset": "claude_code"}`: no `--system-prompt`;
+/// - `permission_prompt_tool_name="stdio"` (what the SDK sets when `can_use_tool` is given);
+/// - `resume` or `session_id`;
+/// - `include_partial_messages=True`;
+/// - `setting_sources`, `model` and `permission_mode` not set: no `--setting-sources`,
+///   `--model` or `--permission-mode`, so the CLI follows its own settings.
+pub(super) fn args(launch: Launch<'_>) -> Vec<String> {
+    let session = match launch {
+        Launch::New(id) => format!("--session-id={id}"),
+        Launch::Resume(id) => format!("--resume={id}"),
+    };
+    [
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-prompt-tool=stdio",
+        &session,
+        "--include-partial-messages",
+        "--input-format",
+        "stream-json",
+    ]
+    .iter()
+    .map(|arg| arg.to_string())
+    .collect()
+}
+
+/// What is changed in the inherited environment for `claude`: set, then removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ChildEnv {
+    pub set: Vec<(OsString, OsString)>,
+    pub remove: Vec<OsString>,
+}
+
+/// The environment changes for `claude`, from the environment the Hub inherited.
+///
+/// ported from claude-agent-sdk 0.2.190 _internal/transport/subprocess_cli.py connect (the
+/// environment it builds), with these SDK options: `env={"CLAUDE_CODE_ENTRYPOINT":
+/// "local-agent"}` (so the session shows up in Claude Code's own `/resume` list), plus
+/// `CLAUDE_CONFIG_DIR` for an account that is not the default one; no `client_app` (and no
+/// derived one: the SDK derives it only for the CLI it bundles, never for a `claude` found on
+/// PATH); no `enable_file_checkpointing`; `cwd` the working folder. No OpenTelemetry trace is
+/// passed on, as the SDK does when `opentelemetry` is not installed.
+///
+/// Difference, on purpose: the default account (`dir` is `None`) removes an inherited
+/// `CLAUDE_CONFIG_DIR`. `options.env` can only set variables, so the SDK leaves it; but the
+/// account is the one `CLAUDE_CONFIG_DIR` names, and a value from the shell that started the
+/// core would run the default account's session in another account (DESIGN-05 K18).
+pub(super) fn child_env(
+    inherited: &[(OsString, OsString)],
+    dir: Option<&Path>,
+    cwd: &Path,
+) -> ChildEnv {
+    let mut set: Vec<(OsString, OsString)> =
+        vec![("CLAUDE_CODE_ENTRYPOINT".into(), "local-agent".into())];
+    let mut remove: Vec<OsString> = vec![
+        // So the CLI does not take itself to run inside another Claude Code.
+        "CLAUDECODE".into(),
+        // A label from an outer SDK session names that session's app.
+        "CLAUDE_AGENT_SDK_DERIVED_CLIENT_APP".into(),
+    ];
+    match dir {
+        Some(d) => set.push(("CLAUDE_CONFIG_DIR".into(), d.as_os_str().to_owned())),
+        None => remove.push("CLAUDE_CONFIG_DIR".into()),
+    }
+    set.push(("CLAUDE_AGENT_SDK_VERSION".into(), SDK_VERSION.into()));
+    let has_reads = inherited.iter().any(|(key, _)| {
+        key.to_str()
+            .is_some_and(|k| k.eq_ignore_ascii_case(READS_SESSION_STATE))
+    });
+    if !has_reads {
+        set.push((READS_SESSION_STATE.into(), "1".into()));
+    }
+    set.push(("PWD".into(), cwd.as_os_str().to_owned()));
+    ChildEnv { set, remove }
+}
+
+/// A control request of the Hub's waiting for the CLI's answer.
+enum Pending {
+    Interrupt(tokio::sync::oneshot::Sender<Result<(), DriverError>>),
+    Model(
+        tokio::sync::oneshot::Sender<Result<(), DriverError>>,
+        String,
+    ),
+    Mode(
+        tokio::sync::oneshot::Sender<Result<(), DriverError>>,
+        String,
+    ),
+}
+
+/// One model `initialize` offered.
+#[derive(Debug, Clone)]
+struct Model {
+    value: String,
+    name: String,
+    /// The model id it stands for now (`system` `init` messages name this one).
+    resolved: Option<String>,
+}
+
+/// A running `claude`. See the module documentation.
+pub(super) struct ClaudeLive {
+    process: StdioProcess,
+    session_id: String,
+    /// The account's folder and the working folder: where the session's file is.
+    account: PathBuf,
+    cwd: PathBuf,
+    /// The title read after the last turn, while it is being read. Kept here so a cancelled
+    /// `next_event` goes on waiting for it (K44).
+    title_task: Option<JoinHandle<Option<String>>>,
+    /// The last title handed out.
+    title: Option<String>,
+    /// Events read but not handed out yet.
+    queue: VecDeque<SessionEvent>,
+    /// Lines to write on stdin before reading on (answers to the CLI's control requests).
+    /// Kept here so a `next_event` cancelled part way still writes them.
+    outbox: VecDeque<Value>,
+    /// The CLI's `can_use_tool` requests waiting for an answer, by request id.
+    requests: HashMap<String, control::Asked>,
+    /// The Hub's control requests waiting for the CLI's answer, by request id.
+    pending: HashMap<String, Pending>,
+    /// How many control requests the Hub has sent.
+    sent: u64,
+    models: Vec<Model>,
+    /// The model in use, as one of `models` when known.
+    model: Option<String>,
+    /// The permission mode in use.
+    mode: Option<String>,
+    /// The id of the message whose text is streaming.
+    message_id: Option<String>,
+    /// How many messages got an id of the Hub's (`m<n>`), for text before any `message_start`.
+    unnamed: u64,
+    /// The tool calls handed out (an `assistant` message may be repeated).
+    tool_calls: HashSet<String>,
+    /// A prompt was sent and its `result` has not come yet.
+    in_turn: bool,
+    /// An interrupt was sent during this turn: its `result` ends it as interrupted.
+    interrupted: bool,
+    /// `Exited` has been handed out.
+    exited: bool,
+}
+
+impl ClaudeLive {
+    fn new(
+        process: StdioProcess,
+        session_id: String,
+        account: PathBuf,
+        cwd: PathBuf,
+    ) -> ClaudeLive {
+        ClaudeLive {
+            process,
+            session_id,
+            account,
+            cwd,
+            title_task: None,
+            title: None,
+            queue: VecDeque::new(),
+            outbox: VecDeque::new(),
+            requests: HashMap::new(),
+            pending: HashMap::new(),
+            sent: 0,
+            models: Vec::new(),
+            model: Some("default".to_string()),
+            mode: None,
+            message_id: None,
+            unnamed: 0,
+            tool_calls: HashSet::new(),
+            in_turn: false,
+            interrupted: false,
+            exited: false,
+        }
+    }
+
+    /// A new control request id.
+    ///
+    /// ported from claude-agent-sdk 0.2.190 _internal/query.py _send_control_request (the id:
+    /// a counter and 4 random bytes in hex)
+    fn next_request_id(&mut self) -> String {
+        self.sent += 1;
+        let random = uuid::Uuid::new_v4().simple().to_string();
+        format!("req_{}_{}", self.sent, &random[..8])
+    }
+
+    /// Writes a control request; returns its id.
+    async fn send_request(&mut self, request: Value) -> Result<String, DriverError> {
+        let request_id = self.next_request_id();
+        let line = json!({"type": "control_request", "request_id": request_id, "request": request});
+        self.process.send_line(&line).await?;
+        Ok(request_id)
+    }
+
+    /// Writes what is waiting in the outbox. A line leaves the outbox only once written, so a
+    /// cancelled call writes it again next time rather than never. When stdin is gone the
+    /// rest is dropped: the exit is read next.
+    async fn flush(&mut self) {
+        while let Some(line) = self.outbox.front() {
+            if self.process.send_line(line).await.is_err() {
+                self.outbox.clear();
+                return;
+            }
+            self.outbox.pop_front();
+        }
+    }
+
+    /// Takes in one line of stdout: queues its events and the answers to write. Lines of
+    /// other types, and fields not known, are skipped (`session_state_changed`, which
+    /// `CLAUDE_CODE_SDK_READS_SESSION_STATE` asks for, among them).
+    fn take_line(&mut self, line: Value) {
+        let Some(kind) = line.get("type").and_then(Value::as_str) else {
+            return;
+        };
+        match kind {
+            "control_response" => self.take_response(&line),
+            "control_request" => match control::incoming(&line) {
+                control::Incoming::Answer(reply) => self.outbox.push_back(reply),
+                control::Incoming::Ask(asked) => {
+                    let (request, asked) = *asked;
+                    self.requests.insert(request.request_id.clone(), asked);
+                    self.queue.push_back(SessionEvent::Request(request));
+                }
+                control::Incoming::Nothing => {}
+            },
+            // ported from claude-agent-sdk 0.2.190 _internal/query.py _read_messages (the CLI
+            // gave up on the request: nothing is written back)
+            "control_cancel_request" => {
+                let Some(id) = line.get("request_id").map(control::id_text) else {
+                    return;
+                };
+                if self.requests.remove(&id).is_some() {
+                    self.queue.push_back(SessionEvent::RequestClosed {
+                        request_id: id,
+                        outcome: RequestOutcome::Cancelled,
+                        label: None,
+                    });
+                }
+            }
+            kind => self.take_message(kind, &line),
+        }
+    }
+
+    /// The CLI's answer to an interrupt or a switch: hands it to the waiting [`Reply`], and a
+    /// switch that took effect becomes an event. An answer nothing waits for is skipped.
+    ///
+    /// ported from claude-agent-sdk 0.2.190 _internal/query.py _read_messages (an `error`
+    /// answer is the error, its text `error` or `Unknown error`) and _send_control_request
+    fn take_response(&mut self, line: &Value) {
+        let response = line.get("response").unwrap_or(&Value::Null);
+        let Some(id) = response.get("request_id").map(control::id_text) else {
+            return;
+        };
+        let Some(pending) = self.pending.remove(&id) else {
+            return;
+        };
+        let result = if response.get("subtype").and_then(Value::as_str) == Some("error") {
+            let text = response
+                .get("error")
+                .map_or_else(|| "Unknown error".to_string(), control::py_str);
+            Err(DriverError::Rejected(text))
+        } else {
+            Ok(())
+        };
+        let ok = result.is_ok();
+        // The caller may have stopped waiting: then nobody reads the result.
+        match pending {
+            Pending::Interrupt(reply) => {
+                let _ = reply.send(result);
+            }
+            Pending::Model(reply, model) => {
+                let _ = reply.send(result);
+                if ok {
+                    self.model = Some(model.clone());
+                    self.queue.push_back(SessionEvent::ModelChanged { model });
+                }
+            }
+            Pending::Mode(reply, mode) => {
+                let _ = reply.send(result);
+                if ok {
+                    self.mode = Some(mode.clone());
+                    self.queue.push_back(SessionEvent::ModeChanged { mode });
+                }
+            }
+        }
+    }
+
+    /// Starts reading the session's title from its file, as it is after a turn (K109).
+    fn read_title(&mut self) {
+        let (account, cwd, id) = (
+            self.account.clone(),
+            self.cwd.clone(),
+            self.session_id.clone(),
+        );
+        self.title_task = Some(tokio::task::spawn_blocking(move || {
+            let file = read_session_file(&account, &cwd, &id)?;
+            let (head, tail) = head_and_tail(file.content.as_bytes());
+            agent_title_of(&head, &tail)
+        }));
+    }
+
+    /// The title read after the last turn, when there is one and it is not the last one
+    /// handed out. Only the user's or Claude's own title: the first prompt, which the caller
+    /// already shows, is not a title here.
+    async fn new_title(&mut self) -> Option<String> {
+        let task = self.title_task.as_mut()?;
+        let title = task.await.ok().flatten();
+        self.title_task = None;
+        let title = title.filter(|t| self.title.as_ref() != Some(t))?;
+        self.title = Some(title.clone());
+        Some(title)
+    }
+
+    /// Sends a control request whose answer comes back through `next_event`; returns its
+    /// [`Reply`].
+    async fn send_pending(
+        &mut self,
+        request: Value,
+        pending: impl FnOnce(tokio::sync::oneshot::Sender<Result<(), DriverError>>) -> Pending,
+    ) -> Result<Reply, DriverError> {
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        let id = self.send_request(request).await?;
+        self.pending.insert(id, pending(reply));
+        Ok(receiver)
+    }
+
+    /// Sends `initialize` and waits for its answer, answering the CLI's own control requests
+    /// meanwhile. Returns the current mode.
+    ///
+    /// ported from claude-agent-sdk 0.2.190 _internal/query.py initialize (the request: the
+    /// Hub has no hooks, agents or other options, so only `subtype` and `hooks`) and
+    /// _read_messages (an `error` answer becomes the error)
+    async fn initialize(&mut self) -> Result<Option<String>, DriverError> {
+        // When the CLI cannot be written to, it has exited or is about to: its exit is read
+        // below.
+        let request_id = self
+            .send_request(json!({"subtype": "initialize", "hooks": null}))
+            .await
+            .ok();
+        loop {
+            self.flush().await;
+            let line = match self.process.next_line_or_exit().await {
+                LineOrExit::Line(line) => line,
+                LineOrExit::Exited(info) => {
+                    return Err(DriverError::Spawn(
+                        info.reason().unwrap_or_else(|| "exit code 0".to_string()),
+                    ));
+                }
+            };
+            let response = line.get("response");
+            let is_answer = line.get("type").and_then(Value::as_str) == Some("control_response")
+                && response
+                    .and_then(|r| r.get("request_id"))
+                    .and_then(Value::as_str)
+                    == request_id.as_deref();
+            if !is_answer {
+                self.take_line(line);
+                continue;
+            }
+            let response = response.unwrap_or(&Value::Null);
+            if response.get("subtype").and_then(Value::as_str) == Some("error") {
+                let text = response
+                    .get("error")
+                    .map_or_else(|| "Unknown error".to_string(), control::py_str);
+                return Err(DriverError::Protocol(text));
+            }
+            let data = response.get("response").unwrap_or(&Value::Null);
+            let Some(models) = data.get("models").and_then(Value::as_array) else {
+                return Err(DriverError::Protocol(
+                    "initialize response has no models".to_string(),
+                ));
+            };
+            self.models = models
+                .iter()
+                .filter_map(|model| {
+                    let value = model.get("value")?.as_str()?.to_string();
+                    let name = model
+                        .get("displayName")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&value)
+                        .to_string();
+                    let resolved = model
+                        .get("resolvedModel")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    Some(Model {
+                        value,
+                        name,
+                        resolved,
+                    })
+                })
+                .collect();
+            self.flush().await;
+            self.mode = data
+                .get("current_permission_mode")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            return Ok(self.mode.clone());
+        }
+    }
+}
+
+/// Starts `claude` for a new session or to go on with `spec.resume`: see
+/// [`crate::session::SessionDriver::start`].
+///
+/// ported from claude-agent-sdk 0.2.190 _internal/transport/subprocess_cli.py connect and
+/// _internal/query.py initialize, as the SDK client's `connect()` runs them.
+///
+/// The SDK refuses a `.cmd` CLI (`_reject_windows_batch_cli`); the Hub runs it, with Rust's
+/// standard library escaping the arguments (DESIGN-04 K11, K13).
+pub(super) async fn start(
+    ctx: AgentCtx<'_>,
+    spec: StartSpec,
+) -> Result<Box<dyn LiveSession>, DriverError> {
+    let account = account_dir(ctx);
+    let (session_id, history) = match &spec.resume {
+        Some(id) => {
+            if !valid_session_id(id) {
+                return Err(DriverError::HistoryMissing);
+            }
+            let (account, cwd, id_owned) = (account.clone(), spec.cwd.clone(), id.clone());
+            // The file may be several MB.
+            let transcript =
+                tokio::task::spawn_blocking(move || read_history(&account, &cwd, &id_owned))
+                    .await
+                    .map_err(|e| {
+                        DriverError::Protocol(format!("reading the session file failed: {e}"))
+                    })??;
+            (id.clone(), Some(transcript.items))
+        }
+        None => (uuid::Uuid::new_v4().to_string(), None),
+    };
+    let exe = ctx.env.find_cli(&Claude).ok_or(DriverError::CliNotFound)?;
+    let launch = match spec.resume {
+        Some(_) => Launch::Resume(&session_id),
+        None => Launch::New(&session_id),
+    };
+    let mut cmd = Command::new(exe);
+    cmd.args(args(launch)).current_dir(&spec.cwd);
+    let inherited: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let env = child_env(&inherited, ctx.dir, &spec.cwd);
+    for key in &env.remove {
+        cmd.env_remove(key);
+    }
+    for (key, value) in &env.set {
+        cmd.env(key, value);
+    }
+    let process = StdioProcess::spawn(cmd).map_err(|e| DriverError::Spawn(e.to_string()))?;
+    let mut live = ClaudeLive::new(process, session_id.clone(), account, spec.cwd.clone());
+    let mode = live.initialize().await?;
+    let ready = SessionEvent::Ready {
+        agent_session_id: session_id,
+        models: live
+            .models
+            .iter()
+            .map(|m| Choice {
+                id: m.value.clone(),
+                name: m.name.clone(),
+            })
+            .collect(),
+        // `initialize` does not say which model is in use (K14).
+        model: live.model.clone(),
+        modes: MODES
+            .iter()
+            .map(|(id, name)| Choice {
+                id: id.to_string(),
+                name: name.to_string(),
+            })
+            .collect(),
+        mode,
+    };
+    live.queue.push_front(ready);
+    if let Some(items) = history {
+        live.queue.push_front(SessionEvent::History { items });
+    }
+    Ok(Box::new(live))
+}
+
+#[async_trait::async_trait]
+impl LiveSession for ClaudeLive {
+    fn agent_session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    async fn next_event(&mut self) -> Option<SessionEvent> {
+        loop {
+            self.flush().await;
+            if let Some(title) = self.new_title().await {
+                return Some(SessionEvent::Title { title });
+            }
+            if let Some(event) = self.queue.pop_front() {
+                if matches!(event, SessionEvent::TurnEnded(_)) {
+                    self.read_title();
+                }
+                return Some(event);
+            }
+            if self.exited {
+                return None;
+            }
+            match self.process.next_line_or_exit().await {
+                LineOrExit::Line(line) => self.take_line(line),
+                LineOrExit::Exited(info) => {
+                    self.exited = true;
+                    // The waiting `Reply`s see their sender dropped: exited.
+                    self.pending.clear();
+                    return Some(SessionEvent::Exited {
+                        reason: info.reason(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// ported from claude-agent-sdk 0.2.190 client.py ClaudeSDKClient.query (the user
+    /// message it writes for a string prompt, with its default `session_id`)
+    async fn prompt(&mut self, text: &str) -> Result<(), DriverError> {
+        let message = json!({
+            "type": "user",
+            "message": {"role": "user", "content": text},
+            "parent_tool_use_id": null,
+            "session_id": "default",
+        });
+        self.process.send_line(&message).await?;
+        self.in_turn = true;
+        self.queue.push_back(SessionEvent::TurnStarted {});
+        Ok(())
+    }
+
+    /// The requests still waiting are not refused by the Hub: the CLI cancels them
+    /// (`control_cancel_request`), which closes them (K128).
+    ///
+    /// ported from claude-agent-sdk 0.2.190 _internal/query.py Query.interrupt (the request;
+    /// the wait for its answer is the caller's)
+    async fn interrupt(&mut self) -> Result<Reply, DriverError> {
+        let reply = self
+            .send_pending(json!({"subtype": "interrupt"}), Pending::Interrupt)
+            .await?;
+        if self.in_turn {
+            self.interrupted = true;
+        }
+        Ok(reply)
+    }
+
+    async fn answer(&mut self, request_id: &str, answer: Answer) -> Result<(), DriverError> {
+        let Some(asked) = self.requests.get(request_id) else {
+            return Err(DriverError::Protocol(format!(
+                "no pending request {request_id}"
+            )));
+        };
+        let (response, label) =
+            control::answer_response(asked, &answer).map_err(DriverError::Protocol)?;
+        let line = control::success(&asked.request_id, response);
+        self.process.send_line(&line).await?;
+        self.requests.remove(request_id);
+        self.queue.push_back(SessionEvent::RequestClosed {
+            request_id: request_id.to_string(),
+            outcome: RequestOutcome::Answered,
+            label: Some(label),
+        });
+        Ok(())
+    }
+
+    /// ported from claude-agent-sdk 0.2.190 _internal/query.py Query.set_model (the request;
+    /// the wait for its answer is the caller's)
+    async fn set_model(&mut self, model: &str) -> Result<Reply, DriverError> {
+        if self.models.is_empty() {
+            return Err(DriverError::Rejected(format!(
+                "{} doesn't support switching models",
+                Claude.kind_name()
+            )));
+        }
+        let owned = model.to_string();
+        self.send_pending(json!({"subtype": "set_model", "model": model}), |reply| {
+            Pending::Model(reply, owned)
+        })
+        .await
+    }
+
+    /// ported from claude-agent-sdk 0.2.190 _internal/query.py Query.set_permission_mode (the
+    /// request; the wait for its answer is the caller's)
+    async fn set_mode(&mut self, mode: &str) -> Result<Reply, DriverError> {
+        let owned = mode.to_string();
+        let request = json!({"subtype": "set_permission_mode", "mode": mode});
+        self.send_pending(request, |reply| Pending::Mode(reply, owned))
+            .await
+    }
+
+    async fn close(&mut self) {
+        self.process.close_stdin();
+    }
+
+    fn kill(&mut self) {
+        self.process.kill();
+    }
+}

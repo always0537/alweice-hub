@@ -1,0 +1,1713 @@
+//! The live Claude session against a fake `claude` (`write_recording_cli`), its answers taken
+//! from what Claude Code 2.1.340 printed (`tests/fixtures/claude/live/`).
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::super::Claude;
+use super::super::tests::{fixture_in, real_tempdir, session_file};
+use super::super::transcript::transcript_items;
+use super::{ChildEnv, child_env};
+use crate::session::{
+    AgentCtx, Choice, DriverError, LiveSession, SessionDriver, SessionEvent, StartSpec, TurnEnd,
+    valid_session_id,
+};
+use crate::{AgentEnv, AgentKind};
+
+/// A temporary home folder, an empty `bin/` that is the whole PATH, and a working folder.
+struct Fake {
+    _dir: TempDir,
+    home: PathBuf,
+    bin: PathBuf,
+    work: PathBuf,
+}
+
+impl Fake {
+    fn new() -> Fake {
+        let (dir, real) = real_tempdir();
+        let home = real.join("home");
+        let bin = real.join("bin");
+        let work = real.join("work");
+        for d in [&home, &bin, &work] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        Fake {
+            _dir: dir,
+            home,
+            bin,
+            work,
+        }
+    }
+
+    fn env(&self) -> AgentEnv {
+        AgentEnv {
+            home: self.home.clone(),
+            search_path: Some(self.bin.clone().into_os_string()),
+        }
+    }
+
+    /// The default account's folder.
+    fn account(&self) -> PathBuf {
+        self.home.join(".claude")
+    }
+
+    /// Puts a fake `claude` in `bin/` that answers `initialize` with the fixture, then by
+    /// `replies`.
+    fn claude(&self, replies: &[(&str, Vec<String>)]) -> PathBuf {
+        let mut rules = vec![init_rule(&[])];
+        rules.extend(
+            replies
+                .iter()
+                .map(|(on, out)| (on.to_string(), out.clone())),
+        );
+        self.claude_with(CliScript {
+            replies: rules,
+            ..CliScript::default()
+        })
+    }
+
+    fn claude_with(&self, script: CliScript) -> PathBuf {
+        write_recording_cli(&self.bin, Claude.executable(), &script).unwrap()
+    }
+
+    /// `start` with the default account.
+    async fn start(&self, resume: Option<&str>) -> Result<Box<dyn LiveSession>, DriverError> {
+        self.start_in(None, resume).await
+    }
+
+    async fn start_in(
+        &self,
+        dir: Option<&Path>,
+        resume: Option<&str>,
+    ) -> Result<Box<dyn LiveSession>, DriverError> {
+        let env = self.env();
+        let ctx = AgentCtx { env: &env, dir };
+        let spec = StartSpec {
+            cwd: self.work.clone(),
+            resume: resume.map(str::to_string),
+        };
+        driver().start(ctx, spec).await
+    }
+}
+
+fn driver() -> &'static dyn SessionDriver {
+    Claude.sessions()
+}
+
+/// A fixture of `tests/fixtures/claude/live/`.
+fn live_fixture(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/claude/live")
+        .join(name);
+    std::fs::read_to_string(path).unwrap()
+}
+
+/// A fixture holding one JSON value.
+fn live_json(name: &str) -> Value {
+    serde_json::from_str(&live_fixture(name)).unwrap()
+}
+
+/// `value` on one line, with the string `"__REQUEST__"` made the fake's `{{request_id}}`.
+fn templated(value: &Value) -> String {
+    value
+        .to_string()
+        .replace("\"__REQUEST__\"", "{{request_id}}")
+}
+
+/// The fixture's `initialize` answer, as one line the fake fills in.
+fn init_answer() -> String {
+    templated(&live_json("initialize.json"))
+}
+
+/// A rule answering `initialize`: `before`, then the fixture's answer.
+fn init_rule(before: &[String]) -> (String, Vec<String>) {
+    let mut out = before.to_vec();
+    out.push(init_answer());
+    ("\"initialize\"".to_string(), out)
+}
+
+/// A rule answering `initialize` with `response` as the answer.
+fn init_rule_with(response: Value) -> (String, Vec<String>) {
+    (
+        "\"initialize\"".to_string(),
+        vec![templated(
+            &json!({"type": "control_response", "response": response}),
+        )],
+    )
+}
+
+/// The lines the fake read so far, as JSON.
+fn sent(cli: &Path) -> Vec<Value> {
+    read_recording(cli)
+        .unwrap()
+        .stdin
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// Waits (up to 5 seconds) until the fake has read a line that `found` accepts; returns it.
+async fn wait_sent(cli: &Path, found: impl Fn(&Value) -> bool) -> Value {
+    let started = Instant::now();
+    loop {
+        if let Some(line) = sent(cli).into_iter().find(|l| found(l)) {
+            return line;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "not sent: {:?}",
+            sent(cli)
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The control response the Hub wrote to the request `id`.
+async fn response_to(cli: &Path, id: &str) -> Value {
+    let line = wait_sent(cli, |l| {
+        l["type"] == "control_response" && l["response"]["request_id"] == id
+    })
+    .await;
+    line["response"].clone()
+}
+
+/// A control request line from the CLI.
+fn cli_request(id: &str, request: Value) -> String {
+    json!({"type": "control_request", "request_id": id, "request": request}).to_string()
+}
+
+const ID: &str = "0b5c1e1a-2f3d-4c5b-9a8e-7f6d5c4b3a21";
+
+#[tokio::test]
+async fn live_start_args_and_cwd() {
+    let fake = Fake::new();
+    std::fs::write(fake.work.join("work-marker"), "").unwrap();
+    let cli = fake.claude(&[]);
+
+    let live = fake.start(None).await.unwrap();
+    let id = live.agent_session_id().to_string();
+    assert!(valid_session_id(&id), "{id}");
+    let recording = read_recording(&cli).unwrap();
+    assert_eq!(
+        recording.args,
+        [
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--permission-prompt-tool=stdio",
+            &format!("--session-id={id}"),
+            "--include-partial-messages",
+            "--input-format",
+            "stream-json",
+        ]
+    );
+    assert!(
+        recording.cwd.join("work-marker").is_file(),
+        "{:?}",
+        recording.cwd
+    );
+    drop(live);
+
+    // Going on with a session.
+    session_file(
+        &fake.account(),
+        &fake.work,
+        ID,
+        &fixture_in("compact.jsonl", &fake.work.to_string_lossy(), ID),
+    );
+    let live = fake.start(Some(ID)).await.unwrap();
+    assert_eq!(live.agent_session_id(), ID);
+    let args = read_recording(&cli).unwrap().args;
+    assert!(args.contains(&format!("--resume={ID}")), "{args:?}");
+    assert!(
+        !args.iter().any(|a| a.starts_with("--session-id")),
+        "{args:?}"
+    );
+}
+
+#[tokio::test]
+async fn live_start_env() {
+    let fake = Fake::new();
+    let cli = fake.claude(&[]);
+
+    let live = fake.start(None).await.unwrap();
+    let env = read_recording(&cli).unwrap().env;
+    let get = |key: &str| env.get(key).map(String::as_str);
+    assert_eq!(get("CLAUDE_CODE_ENTRYPOINT"), Some("local-agent"));
+    assert_eq!(get("CLAUDE_AGENT_SDK_VERSION"), Some("0.2.190"));
+    assert_eq!(get("CLAUDE_CODE_SDK_READS_SESSION_STATE"), Some("1"));
+    assert_eq!(get("PWD").map(PathBuf::from), Some(fake.work.clone()));
+    assert_eq!(get("CLAUDECODE"), None);
+    assert_eq!(get("CLAUDE_AGENT_SDK_DERIVED_CLIENT_APP"), None);
+    assert_eq!(get("CLAUDE_CONFIG_DIR"), None);
+    drop(live);
+
+    let other = fake.home.join(".claude-work");
+    std::fs::create_dir_all(&other).unwrap();
+    let live = fake.start_in(Some(&other), None).await.unwrap();
+    let env = read_recording(&cli).unwrap().env;
+    assert_eq!(
+        env.get("CLAUDE_CONFIG_DIR").map(PathBuf::from),
+        Some(other.clone())
+    );
+    drop(live);
+}
+
+#[test]
+fn child_env_follows_the_sdk() {
+    let os = |pairs: &[(&str, &str)]| -> Vec<(OsString, OsString)> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect()
+    };
+    let inherited = os(&[
+        ("CLAUDECODE", "1"),
+        ("CLAUDE_CODE_SDK_READS_SESSION_STATE", "0"),
+        ("CLAUDE_AGENT_SDK_DERIVED_CLIENT_APP", "x"),
+        ("PATH", "/bin"),
+    ]);
+    let cwd = Path::new("/w");
+    let ChildEnv { set, remove } = child_env(&inherited, None, cwd);
+    assert_eq!(
+        set,
+        os(&[
+            ("CLAUDE_CODE_ENTRYPOINT", "local-agent"),
+            ("CLAUDE_AGENT_SDK_VERSION", "0.2.190"),
+            ("PWD", "/w"),
+        ])
+    );
+    let removed: Vec<&str> = remove.iter().map(|k| k.to_str().unwrap()).collect();
+    assert_eq!(
+        removed,
+        [
+            "CLAUDECODE",
+            "CLAUDE_AGENT_SDK_DERIVED_CLIENT_APP",
+            "CLAUDE_CONFIG_DIR"
+        ]
+    );
+
+    // Already set in another case: kept. Not set: `1`. Another account: its folder.
+    let inherited = os(&[("claude_code_sdk_reads_session_state", "0")]);
+    let env = child_env(&inherited, Some(Path::new("/acc")), cwd);
+    assert!(
+        !env.set
+            .iter()
+            .any(|(k, _)| k == "CLAUDE_CODE_SDK_READS_SESSION_STATE")
+    );
+    assert!(
+        env.set
+            .contains(&("CLAUDE_CONFIG_DIR".into(), "/acc".into()))
+    );
+    assert!(!env.remove.iter().any(|k| k == "CLAUDE_CONFIG_DIR"));
+    let env = child_env(&[], None, cwd);
+    assert!(
+        env.set
+            .contains(&("CLAUDE_CODE_SDK_READS_SESSION_STATE".into(), "1".into()))
+    );
+}
+
+/// The `Ready` the fixture's `initialize` answer gives.
+fn fixture_models() -> Vec<Choice> {
+    live_json("initialize.json")["response"]["response"]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| Choice {
+            id: m["value"].as_str().unwrap().to_string(),
+            name: m["displayName"].as_str().unwrap().to_string(),
+        })
+        .collect()
+}
+
+fn modes() -> Vec<Choice> {
+    [
+        ("default", "Ask before edits"),
+        ("acceptEdits", "Accept edits"),
+        ("plan", "Plan"),
+        ("dontAsk", "Don't ask"),
+        ("auto", "Auto"),
+    ]
+    .iter()
+    .map(|(id, name)| Choice {
+        id: id.to_string(),
+        name: name.to_string(),
+    })
+    .collect()
+}
+
+#[tokio::test]
+async fn live_start_reads_initialize() {
+    let fake = Fake::new();
+    let cli = fake.claude(&[]);
+
+    let mut live = fake.start(None).await.unwrap();
+    let id = live.agent_session_id().to_string();
+    let models = fixture_models();
+    assert!(models.len() > 1);
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Ready {
+            agent_session_id: id,
+            models,
+            model: Some("default".to_string()),
+            modes: modes(),
+            mode: Some("default".to_string()),
+        })
+    );
+    let init = &sent(&cli)[0];
+    assert_eq!(init["type"], "control_request");
+    assert_eq!(
+        init["request"],
+        json!({"subtype": "initialize", "hooks": null})
+    );
+    let request_id = init["request_id"].as_str().unwrap();
+    let (n, hex) = request_id
+        .strip_prefix("req_")
+        .and_then(|r| r.split_once('_'))
+        .unwrap();
+    assert_eq!(n, "1");
+    assert!(
+        hex.len() == 8 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{request_id}"
+    );
+}
+
+#[cfg(windows)]
+fn early_exit_claude(bin: &Path, boom: bool, code: i32) {
+    // `>&2 echo boom`, not `echo boom 1>&2`: cmd prints the space before the redirection too.
+    let say = if boom { ">&2 echo boom\r\n" } else { "" };
+    let text = format!("@echo off\r\n{say}exit /b {code}\r\n");
+    std::fs::write(bin.join(format!("{}.cmd", Claude.executable())), text).unwrap();
+}
+
+#[cfg(unix)]
+fn early_exit_claude(bin: &Path, boom: bool, code: i32) {
+    use std::io::Write;
+    use std::process::Stdio;
+    let say = if boom { "echo boom >&2\n" } else { "" };
+    let text = format!("#!/bin/sh\n{say}exit {code}\n");
+    // Written by a `sh` of its own, never opened for writing in this process: a child another
+    // test thread starts meanwhile would hold it open, and running it would fail (ETXTBSY).
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(bin.join(Claude.executable()))
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(text.as_bytes()).unwrap();
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
+#[tokio::test]
+async fn live_start_errors() {
+    let fake = Fake::new();
+    assert_eq!(fake.start(None).await.err(), Some(DriverError::CliNotFound));
+
+    fake.claude_with(CliScript {
+        replies: vec![init_rule_with(
+            json!({"subtype": "error", "request_id": "__REQUEST__", "error": "x"}),
+        )],
+        ..CliScript::default()
+    });
+    assert_eq!(
+        fake.start(None).await.err(),
+        Some(DriverError::Protocol("x".to_string()))
+    );
+
+    fake.claude_with(CliScript {
+        replies: vec![init_rule_with(
+            json!({"subtype": "success", "request_id": "__REQUEST__", "response": {}}),
+        )],
+        ..CliScript::default()
+    });
+    assert_eq!(
+        fake.start(None).await.err(),
+        Some(DriverError::Protocol(
+            "initialize response has no models".to_string()
+        ))
+    );
+
+    let fake = Fake::new();
+    early_exit_claude(&fake.bin, true, 3);
+    assert_eq!(
+        fake.start(None).await.err(),
+        Some(DriverError::Spawn("exit code 3: boom".to_string()))
+    );
+
+    let fake = Fake::new();
+    early_exit_claude(&fake.bin, false, 0);
+    assert_eq!(
+        fake.start(None).await.err(),
+        Some(DriverError::Spawn("exit code 0".to_string()))
+    );
+}
+
+#[tokio::test]
+async fn live_unknown_control_requests_get_an_error() {
+    let fake = Fake::new();
+    let unknown = cli_request("u1", json!({"subtype": "x_future_subtype"}));
+    let cli = fake.claude_with(CliScript {
+        replies: vec![init_rule(&[unknown])],
+        ..CliScript::default()
+    });
+
+    let _live = fake.start(None).await.unwrap();
+    assert_eq!(
+        response_to(&cli, "u1").await,
+        json!({
+            "subtype": "error",
+            "request_id": "u1",
+            "error": "Unsupported control request subtype: x_future_subtype",
+        })
+    );
+}
+
+#[tokio::test]
+async fn live_known_control_requests_answer_like_the_sdk() {
+    let fake = Fake::new();
+    let before = [
+        cli_request(
+            "h1",
+            json!({"subtype": "hook_callback", "callback_id": "hook_0", "input": {}}),
+        ),
+        cli_request(
+            "m1",
+            json!({"subtype": "mcp_message", "server_name": "s",
+                   "message": {"jsonrpc": "2.0", "id": 5, "method": "tools/list"}}),
+        ),
+        cli_request(
+            "m2",
+            json!({"subtype": "mcp_message", "message": {"jsonrpc": "2.0", "id": 6}}),
+        ),
+        cli_request("m3", json!({"subtype": "mcp_message", "server_name": "s"})),
+    ];
+    let cli = fake.claude_with(CliScript {
+        replies: vec![init_rule(&before)],
+        ..CliScript::default()
+    });
+
+    let _live = fake.start(None).await.unwrap();
+    assert_eq!(
+        response_to(&cli, "h1").await,
+        json!({"subtype": "error", "request_id": "h1",
+               "error": "No hook callback found for ID: hook_0"})
+    );
+    assert_eq!(
+        response_to(&cli, "m1").await,
+        json!({"subtype": "success", "request_id": "m1", "response": {"mcp_response": {
+            "jsonrpc": "2.0", "id": 5,
+            "error": {"code": -32601, "message": "Server 's' not found"},
+        }}})
+    );
+    for id in ["m2", "m3"] {
+        assert_eq!(
+            response_to(&cli, id).await,
+            json!({"subtype": "error", "request_id": id,
+                   "error": "Missing server_name or message for MCP request"})
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_resume_sends_history_first() {
+    let fake = Fake::new();
+    let cli = fake.claude(&[]);
+    let content = fixture_in("compact.jsonl", &fake.work.to_string_lossy(), ID);
+    session_file(&fake.account(), &fake.work, ID, &content);
+
+    let mut live = fake.start(Some(ID)).await.unwrap();
+    let items = transcript_items(&content);
+    assert!(!items.is_empty());
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::History { items })
+    );
+    match live.next_event().await {
+        Some(SessionEvent::Ready {
+            agent_session_id, ..
+        }) => assert_eq!(agent_session_id, ID),
+        other => panic!("{other:?}"),
+    }
+    drop(live);
+    drop(cli);
+
+    // No record, or an id that is not one: the CLI is not run.
+    for (id, why) in [
+        ("1c6d2f2b-3e4f-4d6c-8b9f-8e7d6c5b4a32", "no record"),
+        ("../x", "bad id"),
+    ] {
+        let fake = Fake::new();
+        let cli = fake.claude(&[]);
+        assert_eq!(
+            fake.start(Some(id)).await.err(),
+            Some(DriverError::HistoryMissing),
+            "{why}"
+        );
+        assert_eq!(
+            read_recording(&cli).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound,
+            "{why}"
+        );
+    }
+}
+
+/// The lines of a `.jsonl` fixture.
+fn live_lines(name: &str) -> Vec<String> {
+    live_fixture(name).lines().map(str::to_string).collect()
+}
+
+/// A rule printing `lines` when the fake reads a user message.
+fn on_prompt(lines: Vec<String>) -> (&'static str, Vec<String>) {
+    ("\"type\":\"user\"", lines)
+}
+
+/// Events until (and with) the first `TurnEnded`.
+async fn turn(live: &mut Box<dyn LiveSession>) -> Vec<SessionEvent> {
+    let mut events = Vec::new();
+    loop {
+        let event = live.next_event().await.expect("an event");
+        let end = matches!(event, SessionEvent::TurnEnded(_));
+        events.push(event);
+        if end {
+            return events;
+        }
+    }
+}
+
+/// Starts and takes the `Ready`.
+async fn started(fake: &Fake) -> Box<dyn LiveSession> {
+    let mut live = fake.start(None).await.unwrap();
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Ready { .. })
+    ));
+    live
+}
+
+/// Events until `Exited`, which is last; then `None` for good.
+async fn until_exited(live: &mut Box<dyn LiveSession>) -> Vec<SessionEvent> {
+    let mut events = Vec::new();
+    loop {
+        let event = live.next_event().await.expect("an event before None");
+        let end = matches!(event, SessionEvent::Exited { .. });
+        events.push(event);
+        if end {
+            assert_eq!(live.next_event().await, None);
+            assert_eq!(live.next_event().await, None);
+            return events;
+        }
+    }
+}
+
+#[tokio::test]
+async fn live_prompt_writes_a_user_line() {
+    let fake = Fake::new();
+    let cli = fake.claude(&[]);
+    let mut live = started(&fake).await;
+
+    live.prompt("hi").await.unwrap();
+    let line = wait_sent(&cli, |l| l["type"] == "user").await;
+    assert_eq!(
+        line,
+        json!({"type": "user", "message": {"role": "user", "content": "hi"},
+               "parent_tool_use_id": null, "session_id": "default"})
+    );
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+
+    live.kill();
+    until_exited(&mut live).await;
+    assert_eq!(live.prompt("again").await, Err(DriverError::Exited));
+}
+
+#[tokio::test]
+async fn live_turn_maps_stream_to_events() {
+    let fake = Fake::new();
+    let lines = live_lines("turn_tool.jsonl");
+    fake.claude(&[on_prompt(lines.clone())]);
+    let mut live = started(&fake).await;
+
+    live.prompt("Run the shell command `git init hub-fixture-repo`")
+        .await
+        .unwrap();
+    let events = turn(&mut live).await;
+
+    // What the fixture holds: the second message's id and text, the tool call.
+    let parsed: Vec<Value> = lines
+        .iter()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let starts: Vec<&str> = parsed
+        .iter()
+        .filter(|l| l["event"]["type"] == "message_start")
+        .map(|l| l["event"]["message"]["id"].as_str().unwrap())
+        .collect();
+    let text: String = parsed
+        .iter()
+        .filter(|l| l["type"] == "assistant")
+        .flat_map(|l| l["message"]["content"].as_array().unwrap().clone())
+        .filter(|b| b["type"] == "text")
+        .map(|b| b["text"].as_str().unwrap().to_string())
+        .collect();
+    assert!(text.contains("hub-fixture-repo"), "{text}");
+    let tool = parsed
+        .iter()
+        .filter(|l| l["type"] == "assistant")
+        .flat_map(|l| l["message"]["content"].as_array().unwrap().clone())
+        .find(|b| b["type"] == "tool_use")
+        .unwrap();
+
+    let mut it = events.iter();
+    assert_eq!(it.next(), Some(&SessionEvent::TurnStarted {}));
+    assert_eq!(
+        it.next(),
+        Some(&SessionEvent::ToolCall {
+            tool_call_id: tool["id"].as_str().unwrap().to_string(),
+            title: "Run git init hub-fixture-repo".to_string(),
+        })
+    );
+    assert_eq!(
+        it.next(),
+        Some(&SessionEvent::ToolResult {
+            tool_call_id: tool["id"].as_str().unwrap().to_string(),
+            ok: true,
+        })
+    );
+    let mut joined = String::new();
+    let mut rest = Vec::new();
+    for event in it {
+        match event {
+            SessionEvent::Text { message_id, delta } => {
+                assert_eq!(message_id, starts[1]);
+                joined.push_str(delta);
+            }
+            other => rest.push(other.clone()),
+        }
+    }
+    // The whole text of the `assistant` message is not sent again.
+    assert_eq!(joined, text);
+    assert_eq!(rest, [SessionEvent::TurnEnded(TurnEnd::Done)]);
+}
+
+/// A message of a sub-agent.
+fn subagent(message: Value) -> String {
+    let mut message = message;
+    message["parent_tool_use_id"] = json!("toolu_parent");
+    message.to_string()
+}
+
+#[tokio::test]
+async fn live_subagent_messages_are_skipped() {
+    let fake = Fake::new();
+    let lines = vec![
+        subagent(
+            json!({"type": "stream_event", "event": {"type": "message_start",
+                        "message": {"id": "msg_sub"}}}),
+        ),
+        subagent(
+            json!({"type": "stream_event", "event": {"type": "content_block_delta",
+                        "delta": {"type": "text_delta", "text": "sub text"}}}),
+        ),
+        subagent(json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "toolu_sub", "name": "Read", "input": {"file_path": "a"}},
+        ]}})),
+        subagent(json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "toolu_sub", "content": "x"},
+        ]}})),
+        json!({"type": "result", "subtype": "success", "is_error": false, "result": ""})
+            .to_string(),
+    ];
+    fake.claude(&[on_prompt(lines)]);
+    let mut live = started(&fake).await;
+
+    live.prompt("go").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        [
+            SessionEvent::TurnStarted {},
+            SessionEvent::TurnEnded(TurnEnd::Done)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_error_results() {
+    let fake = Fake::new();
+    let cases = [
+        (
+            json!({"subtype": "error_during_execution", "errors": [" a ", "", 3, "b"],
+                   "result": "r"}),
+            "a; b",
+        ),
+        (
+            json!({"subtype": "error_max_turns", "errors": " one "}),
+            "one",
+        ),
+        (
+            json!({"subtype": "success", "errors": [], "result": "  API Error: 500  "}),
+            "API Error: 500",
+        ),
+        (
+            json!({"subtype": "error_max_turns", "errors": [" "], "result": " "}),
+            "error_max_turns",
+        ),
+        (
+            json!({"subtype": "success", "result": "", "api_error_status": 529}),
+            "API error (HTTP 529)",
+        ),
+        (json!({"subtype": "success"}), "unknown error"),
+    ];
+    let rules: Vec<(String, Vec<String>)> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, (result, _))| {
+            let mut line = result.clone();
+            line["type"] = json!("result");
+            line["is_error"] = json!(true);
+            (format!("case{i}."), vec![line.to_string()])
+        })
+        .collect();
+    let mut all = vec![init_rule(&[])];
+    all.extend(rules);
+    fake.claude_with(CliScript {
+        replies: all,
+        ..CliScript::default()
+    });
+    let mut live = started(&fake).await;
+
+    for (i, (_, expected)) in cases.iter().enumerate() {
+        live.prompt(&format!("case{i}.")).await.unwrap();
+        assert_eq!(
+            turn(&mut live).await,
+            [
+                SessionEvent::TurnStarted {},
+                SessionEvent::TurnEnded(TurnEnd::Error {
+                    message: expected.to_string()
+                })
+            ],
+            "case {i}"
+        );
+    }
+}
+
+/// An `init` message naming `model`.
+fn init_message(model: &str) -> String {
+    json!({"type": "system", "subtype": "init", "model": model, "session_id": "s"}).to_string()
+}
+
+#[tokio::test]
+async fn live_init_model_maps_back_to_its_value() {
+    let fake = Fake::new();
+    let models = live_json("initialize.json")["response"]["response"]["models"].clone();
+    let resolved_of = |value: &str| -> String {
+        models
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["value"] == value)
+            .unwrap()["resolvedModel"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let result = json!({"type": "result", "subtype": "success", "is_error": false}).to_string();
+    let rules: Vec<(String, Vec<String>)> = [
+        ("same.", resolved_of("default")),
+        ("other.", resolved_of("sonnet")),
+        ("unknown.", "x-model-1".to_string()),
+        ("again.", "x-model-1".to_string()),
+    ]
+    .into_iter()
+    .map(|(on, model)| (on.to_string(), vec![init_message(&model), result.clone()]))
+    .collect();
+    let mut all = vec![init_rule(&[])];
+    all.extend(rules);
+    fake.claude_with(CliScript {
+        replies: all,
+        ..CliScript::default()
+    });
+    let mut live = started(&fake).await;
+
+    let changes = async |live: &mut Box<dyn LiveSession>, prompt: &str| -> Vec<SessionEvent> {
+        live.prompt(prompt).await.unwrap();
+        turn(live)
+            .await
+            .into_iter()
+            .filter(|e| matches!(e, SessionEvent::ModelChanged { .. }))
+            .collect()
+    };
+    assert_eq!(changes(&mut live, "same.").await, []);
+    assert_eq!(
+        changes(&mut live, "other.").await,
+        [SessionEvent::ModelChanged {
+            model: "sonnet".to_string()
+        }]
+    );
+    assert_eq!(
+        changes(&mut live, "unknown.").await,
+        [SessionEvent::ModelChanged {
+            model: "x-model-1".to_string()
+        }]
+    );
+    assert_eq!(changes(&mut live, "again.").await, []);
+}
+
+#[tokio::test]
+async fn live_exit_is_the_last_event() {
+    for (code, reason) in [(1, Some("exit code 1: bad".to_string())), (0, None)] {
+        let fake = Fake::new();
+        let mut rules = vec![init_rule(&[])];
+        let (on, lines) = on_prompt(live_lines("turn_tool.jsonl"));
+        rules.push((on.to_string(), lines));
+        fake.claude_with(CliScript {
+            stderr: vec!["bad".to_string()],
+            replies: rules,
+            exit_code: code,
+            ..CliScript::default()
+        });
+        let mut live = started(&fake).await;
+
+        live.prompt("go").await.unwrap();
+        let events = turn(&mut live).await;
+        assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
+        live.close().await;
+        assert_eq!(
+            until_exited(&mut live).await,
+            [SessionEvent::Exited { reason }],
+            "exit code {code}"
+        );
+    }
+}
+
+/// A `can_use_tool` fixture with its `request_id` set to `id`.
+fn can_use_tool(name: &str, id: &str) -> Value {
+    let mut line = live_json(name);
+    line["request_id"] = json!(id);
+    line
+}
+
+/// The Bash `can_use_tool` of the fixture with one more suggestion, written by hand (Claude
+/// Code 2.1.340 offered one for that command).
+fn bash_request(id: &str, extra: &[Value]) -> Value {
+    let mut line = can_use_tool("can_use_tool_bash.json", id);
+    let list = line["request"]["permission_suggestions"]
+        .as_array_mut()
+        .unwrap();
+    list.extend(extra.iter().cloned());
+    line
+}
+
+/// A fake `claude` that prints `lines[i].1` on reading a prompt with `lines[i].0`.
+fn claude_on(fake: &Fake, rules: Vec<(String, Vec<String>)>) -> PathBuf {
+    let mut all = vec![init_rule(&[])];
+    all.extend(rules);
+    fake.claude_with(CliScript {
+        replies: all,
+        ..CliScript::default()
+    })
+}
+
+/// Sends `prompt` and returns the events up to and with the first request.
+async fn prompt_until_request(
+    live: &mut Box<dyn LiveSession>,
+    prompt: &str,
+) -> crate::session::Request {
+    live.prompt(prompt).await.unwrap();
+    loop {
+        match live.next_event().await.expect("an event") {
+            SessionEvent::Request(request) => return request,
+            SessionEvent::TurnStarted {} => {}
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// Closes the session, reads to its end, and returns the control responses it wrote.
+async fn responses_after_close(live: &mut Box<dyn LiveSession>, cli: &Path) -> Vec<Value> {
+    live.close().await;
+    until_exited(live).await;
+    sent(cli)
+        .into_iter()
+        .filter(|l| l["type"] == "control_response")
+        .map(|l| l["response"].clone())
+        .collect()
+}
+
+fn opt(id: &str, label: &str) -> crate::session::RequestOption {
+    crate::session::RequestOption {
+        id: id.to_string(),
+        label: label.to_string(),
+    }
+}
+
+const OTHER_DIR: &str = "/srv/other";
+
+#[tokio::test]
+async fn live_permission_request_options() {
+    let fake = Fake::new();
+    let extra = json!({"type": "addDirectories", "directories": [OTHER_DIR]});
+    let line = bash_request("p1", &[extra]);
+    claude_on(&fake, vec![("go.".to_string(), vec![line.to_string()])]);
+    let mut live = started(&fake).await;
+
+    let request = prompt_until_request(&mut live, "go.").await;
+    assert_eq!(
+        request,
+        crate::session::Request {
+            request_id: "p1".to_string(),
+            kind: crate::session::RequestKind::Permission,
+            title: "Run git init hub-fixture-repo".to_string(),
+            body: None,
+            options: vec![
+                opt("allow", "Allow once"),
+                opt("s0", "Always allow Bash(git init *)"),
+                opt("s1", &format!("Always allow {OTHER_DIR}")),
+                opt("deny", "Deny"),
+            ],
+            questions: vec![],
+        }
+    );
+}
+
+#[tokio::test]
+async fn live_answers_permission_requests() {
+    let fake = Fake::new();
+    let extra = [
+        json!({"type": "addDirectories", "directories": [OTHER_DIR]}),
+        // No mode: the SDK cannot send it, so the answer has no `updatedPermissions`.
+        json!({"type": "setMode", "destination": "session"}),
+    ];
+    let rules = ["allow", "s0", "s1", "s2", "deny"]
+        .iter()
+        .map(|case| {
+            let line = bash_request(&format!("p-{case}"), &extra);
+            (format!("{case}."), vec![line.to_string()])
+        })
+        .collect();
+    let cli = claude_on(&fake, rules);
+    let mut live = started(&fake).await;
+    let input = live_json("can_use_tool_bash.json")["request"]["input"].clone();
+
+    let mut expected = Vec::new();
+    for (case, label, response) in [
+        (
+            "allow",
+            "Allow once",
+            json!({"behavior": "allow", "updatedInput": input}),
+        ),
+        (
+            "s0",
+            "Always allow Bash(git init *)",
+            json!({"behavior": "allow", "updatedInput": input, "updatedPermissions": [
+                {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "git init *"}],
+                 "behavior": "allow", "destination": "localSettings"}]}),
+        ),
+        (
+            "s1",
+            "Always allow /srv/other",
+            json!({"behavior": "allow", "updatedInput": input, "updatedPermissions": [
+                {"type": "addDirectories", "directories": [OTHER_DIR],
+                 "destination": "session"}]}),
+        ),
+        (
+            "s2",
+            "Always allow mode ",
+            json!({"behavior": "allow", "updatedInput": input}),
+        ),
+        (
+            "deny",
+            "Deny",
+            json!({"behavior": "deny", "message": "The user denied this."}),
+        ),
+    ] {
+        let id = format!("p-{case}");
+        let request = prompt_until_request(&mut live, &format!("{case}.")).await;
+        assert_eq!(request.request_id, id);
+        live.answer(
+            &id,
+            crate::session::Answer::Option {
+                option_id: case.to_string(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            live.next_event().await,
+            Some(SessionEvent::RequestClosed {
+                request_id: id.clone(),
+                outcome: crate::session::RequestOutcome::Answered,
+                label: Some(label.to_string()),
+            })
+        );
+        assert_eq!(response_to(&cli, &id).await["response"], response, "{case}");
+        expected.push(json!({"subtype": "success", "request_id": id, "response": response}));
+    }
+
+    // An id that is not waiting: refused, nothing written.
+    assert!(matches!(
+        live.answer(
+            "p-allow",
+            crate::session::Answer::Option {
+                option_id: "allow".to_string()
+            }
+        )
+        .await,
+        Err(DriverError::Protocol(_))
+    ));
+    assert_eq!(responses_after_close(&mut live, &cli).await, expected);
+}
+
+/// An answer to a question request.
+fn answers(pairs: &[(&str, &[&str])]) -> crate::session::Answer {
+    crate::session::Answer::Answers {
+        answers: pairs
+            .iter()
+            .map(|(q, ids)| (q.to_string(), ids.iter().map(|i| i.to_string()).collect()))
+            .collect(),
+    }
+}
+
+#[tokio::test]
+async fn live_answers_questions() {
+    let fake = Fake::new();
+    let one = can_use_tool("ask_user_question.json", "q1");
+    let mut two = can_use_tool("ask_user_question.json", "q2");
+    two["request"]["input"]["questions"] = json!([
+        {"question": "Which?", "header": "H", "multiSelect": true,
+         "options": [{"label": "A", "description": ""}, {"label": "B", "description": ""}]},
+        {"question": "Size?", "header": "S",
+         "options": [{"label": "S", "description": ""}, {"label": "L", "description": ""}]},
+    ]);
+    let cli = claude_on(
+        &fake,
+        vec![
+            ("one.".to_string(), vec![one.to_string()]),
+            ("two.".to_string(), vec![two.to_string()]),
+        ],
+    );
+    let mut live = started(&fake).await;
+
+    let input = &one["request"]["input"];
+    let question = &input["questions"][0];
+    let text = question["question"].as_str().unwrap();
+    let labels: Vec<&str> = question["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap())
+        .collect();
+    let request = prompt_until_request(&mut live, "one.").await;
+    assert_eq!(
+        request,
+        crate::session::Request {
+            request_id: "q1".to_string(),
+            kind: crate::session::RequestKind::Question,
+            title: super::super::tool_title::tool_title("AskUserQuestion", input),
+            body: None,
+            options: vec![],
+            questions: vec![crate::session::Question {
+                id: "0".to_string(),
+                text: text.to_string(),
+                options: labels
+                    .iter()
+                    .enumerate()
+                    .map(|(j, l)| opt(&j.to_string(), l))
+                    .collect(),
+                multi: false,
+            }],
+        }
+    );
+    live.answer("q1", answers(&[("0", &["1"])])).await.unwrap();
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::RequestClosed {
+            request_id: "q1".to_string(),
+            outcome: crate::session::RequestOutcome::Answered,
+            label: Some(labels[1].to_string()),
+        })
+    );
+    assert_eq!(
+        response_to(&cli, "q1").await["response"],
+        json!({"behavior": "allow", "updatedInput": {
+            "questions": input["questions"], "answers": {text: labels[1]}}})
+    );
+
+    let request = prompt_until_request(&mut live, "two.").await;
+    assert!(request.questions[0].multi);
+    assert!(!request.questions[1].multi);
+    live.answer("q2", answers(&[("0", &["0", "1"]), ("1", &["1"])]))
+        .await
+        .unwrap();
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::RequestClosed {
+            request_id: "q2".to_string(),
+            outcome: crate::session::RequestOutcome::Answered,
+            label: Some("A, B; L".to_string()),
+        })
+    );
+    assert_eq!(
+        response_to(&cli, "q2").await["response"],
+        json!({"behavior": "allow", "updatedInput": {
+            "questions": two["request"]["input"]["questions"],
+            "answers": {"Which?": "A, B", "Size?": "L"}}})
+    );
+}
+
+#[tokio::test]
+async fn live_plan_requests() {
+    let fake = Fake::new();
+    let rules = ["allow", "deny"]
+        .iter()
+        .map(|case| {
+            let line = can_use_tool("exit_plan_mode.json", &format!("plan-{case}"));
+            (format!("{case}."), vec![line.to_string()])
+        })
+        .collect();
+    let cli = claude_on(&fake, rules);
+    let mut live = started(&fake).await;
+    let input = live_json("exit_plan_mode.json")["request"]["input"].clone();
+
+    for (case, label, response) in [
+        (
+            "allow",
+            "Approve",
+            json!({"behavior": "allow", "updatedInput": input}),
+        ),
+        (
+            "deny",
+            "Keep planning",
+            json!({"behavior": "deny", "message": "The user wants to keep planning."}),
+        ),
+    ] {
+        let id = format!("plan-{case}");
+        let request = prompt_until_request(&mut live, &format!("{case}.")).await;
+        assert_eq!(
+            request,
+            crate::session::Request {
+                request_id: id.clone(),
+                kind: crate::session::RequestKind::Plan,
+                title: super::super::tool_title::tool_title("ExitPlanMode", &input),
+                body: Some(input["plan"].as_str().unwrap().to_string()),
+                options: vec![opt("allow", "Approve"), opt("deny", "Keep planning")],
+                questions: vec![],
+            }
+        );
+        live.answer(
+            &id,
+            crate::session::Answer::Option {
+                option_id: case.to_string(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            live.next_event().await,
+            Some(SessionEvent::RequestClosed {
+                request_id: id.clone(),
+                outcome: crate::session::RequestOutcome::Answered,
+                label: Some(label.to_string()),
+            })
+        );
+        assert_eq!(response_to(&cli, &id).await["response"], response, "{case}");
+    }
+}
+
+#[tokio::test]
+async fn live_cancelled_requests() {
+    let fake = Fake::new();
+    let line = bash_request("c1", &[]);
+    let cancel = json!({"type": "control_cancel_request", "request_id": "c1"});
+    let cli = claude_on(
+        &fake,
+        vec![(
+            "go.".to_string(),
+            vec![line.to_string(), cancel.to_string()],
+        )],
+    );
+    let mut live = started(&fake).await;
+
+    let request = prompt_until_request(&mut live, "go.").await;
+    assert_eq!(request.request_id, "c1");
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::RequestClosed {
+            request_id: "c1".to_string(),
+            outcome: crate::session::RequestOutcome::Cancelled,
+            label: None,
+        })
+    );
+    assert!(matches!(
+        live.answer(
+            "c1",
+            crate::session::Answer::Option {
+                option_id: "allow".to_string()
+            }
+        )
+        .await,
+        Err(DriverError::Protocol(_))
+    ));
+    assert_eq!(
+        responses_after_close(&mut live, &cli).await,
+        Vec::<Value>::new()
+    );
+}
+
+/// The lines of a fixture with the control response's id made the fake's `{{request_id}}`.
+fn answering(lines: &[String], recorded_id: &str) -> Vec<String> {
+    lines
+        .iter()
+        .map(|l| l.replace(&format!("\"{recorded_id}\""), "{{request_id}}"))
+        .collect()
+}
+
+/// The request id of the first control response in `lines`.
+fn response_id(lines: &[String]) -> String {
+    lines
+        .iter()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find(|l| l["type"] == "control_response")
+        .unwrap()["response"]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+const ON_INTERRUPT: &str = "\"subtype\":\"interrupt\"";
+
+#[tokio::test]
+async fn live_interrupt_replies_like_the_sdk() {
+    // A permission request waits; the CLI cancels it itself (Claude Code 2.1.340).
+    let fake = Fake::new();
+    let lines = live_lines("interrupt_pending.jsonl");
+    let waiting: Value = serde_json::from_str(&lines[0]).unwrap();
+    let waiting_id = waiting["request_id"].as_str().unwrap().to_string();
+    let after = answering(&lines[1..], &response_id(&lines));
+    let cli = claude_on(
+        &fake,
+        vec![
+            ("go.".to_string(), vec![lines[0].clone()]),
+            (ON_INTERRUPT.to_string(), after),
+        ],
+    );
+    let mut live = started(&fake).await;
+
+    let request = prompt_until_request(&mut live, "go.").await;
+    assert_eq!(request.request_id, waiting_id);
+    let mut reply = live.interrupt().await.unwrap();
+    let sent_interrupt = wait_sent(&cli, |l| l["request"]["subtype"] == "interrupt").await;
+    assert_eq!(sent_interrupt["type"], "control_request");
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::RequestClosed {
+            request_id: waiting_id.clone(),
+            outcome: crate::session::RequestOutcome::Cancelled,
+            label: None,
+        })
+    );
+    assert!(reply.try_recv().is_err(), "answered before it was read");
+    let rest = turn(&mut live).await;
+    assert_eq!(reply.try_recv(), Ok(Ok(())));
+    assert_eq!(
+        rest.last(),
+        Some(&SessionEvent::TurnEnded(TurnEnd::Interrupted))
+    );
+    // No answer to the request that was waiting.
+    assert_eq!(
+        responses_after_close(&mut live, &cli).await,
+        Vec::<Value>::new()
+    );
+    let requests: Vec<Value> = sent(&cli)
+        .into_iter()
+        .filter(|l| l["type"] == "control_request")
+        .map(|l| l["request"].clone())
+        .collect();
+    assert_eq!(
+        requests,
+        [
+            json!({"subtype": "initialize", "hooks": null}),
+            json!({"subtype": "interrupt"})
+        ]
+    );
+
+    // Interrupted while text streams: the error `result` is an interrupted turn.
+    let fake = Fake::new();
+    let lines = live_lines("interrupted.jsonl");
+    let delta = json!({"type": "stream_event", "parent_tool_use_id": null, "event": {
+        "type": "content_block_delta", "delta": {"type": "text_delta", "text": "1\n"}}});
+    claude_on(
+        &fake,
+        vec![
+            ("count.".to_string(), vec![delta.to_string()]),
+            (
+                ON_INTERRUPT.to_string(),
+                answering(&lines, &response_id(&lines)),
+            ),
+        ],
+    );
+    let mut live = started(&fake).await;
+    live.prompt("count.").await.unwrap();
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Text { .. })
+    ));
+    let mut reply = live.interrupt().await.unwrap();
+    assert_eq!(
+        turn(&mut live).await.last(),
+        Some(&SessionEvent::TurnEnded(TurnEnd::Interrupted))
+    );
+    assert_eq!(reply.try_recv(), Ok(Ok(())));
+
+    // Refused: the error is the reply.
+    let fake = Fake::new();
+    let refused = json!({"type": "control_response", "response": {
+        "subtype": "error", "request_id": "__REQUEST__", "error": "cannot"}});
+    let result = json!({"type": "result", "subtype": "success", "is_error": false});
+    claude_on(
+        &fake,
+        vec![
+            ("count.".to_string(), vec![delta.to_string()]),
+            (
+                ON_INTERRUPT.to_string(),
+                vec![templated(&refused), result.to_string()],
+            ),
+        ],
+    );
+    let mut live = started(&fake).await;
+    live.prompt("count.").await.unwrap();
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Text { .. })
+    ));
+    let mut reply = live.interrupt().await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        [SessionEvent::TurnEnded(TurnEnd::Interrupted)]
+    );
+    assert_eq!(
+        reply.try_recv(),
+        Ok(Err(DriverError::Rejected("cannot".to_string())))
+    );
+
+    // The CLI ends first: the sender is dropped.
+    let fake = Fake::new();
+    fake.claude(&[]);
+    let mut live = started(&fake).await;
+    let reply = live.interrupt().await.unwrap();
+    live.close().await;
+    until_exited(&mut live).await;
+    assert!(reply.await.is_err());
+}
+
+#[tokio::test]
+async fn live_switches_reply_through_next_event() {
+    for (subtype, key, event) in [
+        (
+            "set_model",
+            "model",
+            (|v: &str| SessionEvent::ModelChanged {
+                model: v.to_string(),
+            }) as fn(&str) -> SessionEvent,
+        ),
+        ("set_permission_mode", "mode", |v: &str| {
+            SessionEvent::ModeChanged {
+                mode: v.to_string(),
+            }
+        }),
+    ] {
+        let fake = Fake::new();
+        let ok = json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": "__REQUEST__", "response": {}}});
+        let refused = json!({"type": "control_response", "response": {
+            "subtype": "error", "request_id": "__REQUEST__", "error": "nope"}});
+        let cli = claude_on(
+            &fake,
+            vec![
+                ("\"sonnet\"".to_string(), vec![templated(&ok)]),
+                ("\"plan\"".to_string(), vec![templated(&ok)]),
+                ("\"bad\"".to_string(), vec![templated(&refused)]),
+            ],
+        );
+        let mut live = started(&fake).await;
+        let switch = async |live: &mut Box<dyn LiveSession>, value: &str| {
+            if subtype == "set_model" {
+                live.set_model(value).await
+            } else {
+                live.set_mode(value).await
+            }
+        };
+        let good = if subtype == "set_model" {
+            "sonnet"
+        } else {
+            "plan"
+        };
+
+        let mut reply = switch(&mut live, good).await.unwrap();
+        let line = wait_sent(&cli, |l| l["request"]["subtype"] == subtype).await;
+        assert_eq!(line["request"], json!({"subtype": subtype, key: good}));
+        assert_eq!(live.next_event().await, Some(event(good)));
+        assert_eq!(reply.try_recv(), Ok(Ok(())), "{subtype}");
+
+        let reply = switch(&mut live, "bad").await.unwrap();
+        let gone = switch(&mut live, "unanswered").await.unwrap();
+        live.close().await;
+        assert_eq!(
+            until_exited(&mut live).await,
+            [SessionEvent::Exited { reason: None }],
+            "{subtype}"
+        );
+        assert_eq!(
+            reply.await,
+            Ok(Err(DriverError::Rejected("nope".to_string())))
+        );
+        assert!(gone.await.is_err(), "{subtype}");
+    }
+}
+
+#[tokio::test]
+async fn live_set_model_without_models() {
+    let fake = Fake::new();
+    let mut answer = live_json("initialize.json");
+    answer["response"]["response"]["models"] = json!([]);
+    let cli = fake.claude_with(CliScript {
+        replies: vec![("\"initialize\"".to_string(), vec![templated(&answer)])],
+        ..CliScript::default()
+    });
+    let mut live = fake.start(None).await.unwrap();
+    match live.next_event().await {
+        Some(SessionEvent::Ready { models, .. }) => assert_eq!(models, []),
+        other => panic!("{other:?}"),
+    }
+
+    assert_eq!(
+        live.set_model("x").await.err(),
+        Some(DriverError::Rejected(
+            "Claude Code doesn't support switching models".to_string()
+        ))
+    );
+    live.close().await;
+    until_exited(&mut live).await;
+    assert_eq!(sent(&cli).len(), 1);
+}
+
+#[tokio::test]
+async fn live_agent_mode_changes() {
+    // Claude Code 2.1.340 says so itself: a `system` `status` with `permissionMode`, also
+    // when approving the plan leaves plan mode.
+    let fake = Fake::new();
+    let lines = live_lines("plan_mode.jsonl");
+    let at = lines
+        .iter()
+        .position(|l| l.contains("\"can_use_tool\""))
+        .unwrap();
+    let result = json!({"type": "result", "subtype": "success", "is_error": false});
+    let mut after = lines[at + 1..].to_vec();
+    after.push(result.to_string());
+    claude_on(
+        &fake,
+        vec![
+            ("plan.".to_string(), lines[..=at].to_vec()),
+            ("\"behavior\":\"allow\"".to_string(), after),
+        ],
+    );
+    let mut live = started(&fake).await;
+
+    live.prompt("plan.").await.unwrap();
+    let mut events = Vec::new();
+    let request_id = loop {
+        let event = live.next_event().await.unwrap();
+        if let SessionEvent::Request(request) = &event {
+            break request.request_id.clone();
+        }
+        events.push(event);
+    };
+    assert_eq!(
+        events,
+        [
+            SessionEvent::TurnStarted {},
+            SessionEvent::ModeChanged {
+                mode: "plan".to_string()
+            }
+        ]
+    );
+    live.answer(
+        &request_id,
+        crate::session::Answer::Option {
+            option_id: "allow".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    let rest = turn(&mut live).await;
+    assert_eq!(
+        rest[1..],
+        [
+            SessionEvent::ModeChanged {
+                mode: "default".to_string()
+            },
+            SessionEvent::TurnEnded(TurnEnd::Done)
+        ]
+    );
+}
+
+/// Asserts no event comes within a second (the title read after a turn has had its time).
+async fn no_event(live: &mut Box<dyn LiveSession>) {
+    let got = tokio::time::timeout(Duration::from_secs(1), live.next_event()).await;
+    assert!(got.is_err(), "{got:?}");
+}
+
+/// One prompt and its turn: `TurnStarted`, then `TurnEnded(Done)`.
+async fn one_turn(live: &mut Box<dyn LiveSession>) {
+    live.prompt("go.").await.unwrap();
+    assert_eq!(
+        turn(live).await,
+        [
+            SessionEvent::TurnStarted {},
+            SessionEvent::TurnEnded(TurnEnd::Done)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_title_after_each_turn() {
+    let result = json!({"type": "result", "subtype": "success", "is_error": false});
+    let fake = Fake::new();
+    claude_on(&fake, vec![("go.".to_string(), vec![result.to_string()])]);
+    let mut live = started(&fake).await;
+    let id = live.agent_session_id().to_string();
+    let row = |value: Value| super::super::tests::line(value);
+    let user = row(json!({"type": "user", "sessionId": id, "cwd": fake.work,
+                          "message": {"role": "user", "content": "First prompt"}}));
+
+    // No file yet: no title, no error.
+    one_turn(&mut live).await;
+    no_event(&mut live).await;
+
+    // Only the first prompt: not a title of the agent's.
+    let path = session_file(&fake.account(), &fake.work, &id, &user);
+    one_turn(&mut live).await;
+    no_event(&mut live).await;
+
+    // Claude's own title.
+    let ai = row(json!({"type": "ai-title", "aiTitle": "A", "sessionId": id}));
+    std::fs::write(&path, format!("{user}{ai}")).unwrap();
+    one_turn(&mut live).await;
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Title {
+            title: "A".to_string()
+        })
+    );
+
+    // The same title again: nothing.
+    one_turn(&mut live).await;
+    no_event(&mut live).await;
+
+    // The user's `/rename` comes first.
+    let custom = row(json!({"type": "custom-title", "customTitle": "C", "sessionId": id}));
+    std::fs::write(&path, format!("{user}{ai}{custom}")).unwrap();
+    one_turn(&mut live).await;
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Title {
+            title: "C".to_string()
+        })
+    );
+}
+
+#[tokio::test]
+async fn live_close_then_kill_takes_the_whole_group() {
+    let fake = Fake::new();
+    let cli = fake.claude_with(CliScript {
+        replies: vec![init_rule(&[])],
+        grandchild: true,
+        stay_after_eof: true,
+        ..CliScript::default()
+    });
+    let mut live = started(&fake).await;
+    let recording = read_recording(&cli).unwrap();
+    let pids = [
+        recording.pid,
+        recording.grandchild_pid.expect("a grandchild"),
+    ];
+    let platform = hub_platform::native();
+
+    // Closing asks; this CLI does not go.
+    live.close().await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    for pid in pids {
+        assert!(platform.is_alive(pid), "{pid} ended after close");
+    }
+
+    // Killing takes it and its grandchild within 2 seconds.
+    let killed = Instant::now();
+    live.kill();
+    while pids.iter().any(|&pid| platform.is_alive(pid)) {
+        assert!(
+            killed.elapsed() < Duration::from_secs(2),
+            "still alive: {:?}",
+            pids.iter()
+                .filter(|&&p| platform.is_alive(p))
+                .collect::<Vec<_>>()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Exited { .. })
+    ));
+    assert_eq!(live.next_event().await, None);
+}
+
+#[tokio::test]
+async fn live_next_event_survives_being_cancelled() {
+    let fake = Fake::new();
+    let pieces: Vec<String> = (0..200).map(|i| format!("d{i},")).collect();
+    let mut lines: Vec<String> = pieces
+        .iter()
+        .map(|text| {
+            json!({"type": "stream_event", "parent_tool_use_id": null, "event": {
+                "type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}})
+            .to_string()
+        })
+        .collect();
+    lines.push(json!({"type": "result", "subtype": "success", "is_error": false}).to_string());
+    claude_on(&fake, vec![("go.".to_string(), lines)]);
+    let mut live = started(&fake).await;
+    live.prompt("go.").await.unwrap();
+
+    let mut events = Vec::new();
+    for _ in 0..20 {
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_millis(1)) => {}
+            event = live.next_event() => events.push(event.unwrap()),
+        }
+    }
+    loop {
+        let event = live.next_event().await.unwrap();
+        let end = matches!(event, SessionEvent::TurnEnded(_));
+        events.push(event);
+        if end {
+            break;
+        }
+    }
+    assert_eq!(events.first(), Some(&SessionEvent::TurnStarted {}));
+    assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
+    let texts: Vec<&str> = events[1..events.len() - 1]
+        .iter()
+        .map(|e| match e {
+            SessionEvent::Text { delta, .. } => delta.as_str(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(texts, pieces);
+}

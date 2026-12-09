@@ -23,14 +23,14 @@ fn write(path: &Path, content: &str) {
 
 /// A new temporary folder, spelled as the driver will see it after realpath (CI's temporary
 /// folder is an 8.3 short name, which realpath expands).
-fn real_tempdir() -> (tempfile::TempDir, PathBuf) {
+pub(super) fn real_tempdir() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let real = PathBuf::from(canonicalize_path(dir.path()));
     (dir, real)
 }
 
 /// `projects/<encoded cwd>` of `account`, encoded from the realpath of `cwd`.
-fn project_dir(account: &Path, cwd: &Path) -> PathBuf {
+pub(super) fn project_dir(account: &Path, cwd: &Path) -> PathBuf {
     account
         .join("projects")
         .join(sanitize_path(&canonicalize_path(cwd)))
@@ -340,7 +340,7 @@ fn tool_title_values_are_first_line_80_chars() {
     );
 }
 
-fn fixture(name: &str) -> String {
+pub(super) fn fixture(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/claude")
         .join(name);
@@ -541,7 +541,7 @@ fn user_text_blocks_are_skipped_one_by_one() {
 }
 
 /// One JSONL line.
-fn line(value: serde_json::Value) -> String {
+pub(super) fn line(value: serde_json::Value) -> String {
     format!("{value}\n")
 }
 
@@ -680,7 +680,7 @@ fn driver() -> &'static dyn SessionDriver {
 
 /// A fixture with `__CWD__` replaced by `cwd` (as a JSON string's content) and `__SESSION__`
 /// by `id`.
-fn fixture_in(name: &str, cwd: &str, id: &str) -> String {
+pub(super) fn fixture_in(name: &str, cwd: &str, id: &str) -> String {
     let quoted = serde_json::to_string(cwd).unwrap();
     fixture(name)
         .replace("__CWD__", &quoted[1..quoted.len() - 1])
@@ -698,7 +698,7 @@ fn set_mtime(path: &Path, secs: u64) {
 }
 
 /// Writes `<account>/projects/<encoded cwd>/<id>.jsonl`.
-fn session_file(account: &Path, cwd: &Path, id: &str, content: &str) -> PathBuf {
+pub(super) fn session_file(account: &Path, cwd: &Path, id: &str, content: &str) -> PathBuf {
     let path = project_dir(account, cwd).join(format!("{id}.jsonl"));
     write(&path, content);
     path

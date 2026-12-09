@@ -172,6 +172,17 @@ fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.is_empty())
 }
 
+/// The title the user or Claude gave a session, from the first (`head`) and last (`tail`)
+/// 64 KiB of its file: the user's `/rename` (`customTitle`), else Claude's own title
+/// (`aiTitle`), each the last one in the tail, else in the head. `None` when there is neither;
+/// an empty value counts as none. The first steps of [`title_of`], without its fallbacks.
+pub(super) fn agent_title_of(head: &str, tail: &str) -> Option<String> {
+    non_empty(extract_last_json_string_field(tail, "customTitle"))
+        .or_else(|| non_empty(extract_last_json_string_field(head, "customTitle")))
+        .or_else(|| non_empty(extract_last_json_string_field(tail, "aiTitle")))
+        .or_else(|| non_empty(extract_last_json_string_field(head, "aiTitle")))
+}
+
 /// A session's title from the first (`head`) and last (`tail`) 64 KiB of its file, in this
 /// order: the user's `/rename` (`customTitle`), Claude's own title (`aiTitle`), each the last
 /// one in the tail, else in the head; the first prompt (from the head); the last `lastPrompt`,
@@ -185,10 +196,7 @@ fn non_empty(value: Option<String>) -> Option<String> {
 /// here the first prompt comes before them, the same as Claude Code's own `/resume` list and
 /// the Hub's decision on titles.
 pub(super) fn title_of(head: &str, tail: &str) -> Option<String> {
-    non_empty(extract_last_json_string_field(tail, "customTitle"))
-        .or_else(|| non_empty(extract_last_json_string_field(head, "customTitle")))
-        .or_else(|| non_empty(extract_last_json_string_field(tail, "aiTitle")))
-        .or_else(|| non_empty(extract_last_json_string_field(head, "aiTitle")))
+    agent_title_of(head, tail)
         .or_else(|| non_empty(Some(extract_first_prompt_from_head(head))))
         .or_else(|| non_empty(extract_last_json_string_field(tail, "lastPrompt")))
         .or_else(|| non_empty(extract_last_json_string_field(tail, "summary")))
