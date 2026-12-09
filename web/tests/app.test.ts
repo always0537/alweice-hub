@@ -236,7 +236,8 @@ describe('layout', () => {
 
   const path = () => router.currentRoute.value.path
   const card = (id: string) => wrapper.get(`[data-test=session][href="/sessions/${id}"]`)
-  const shownTitle = () => wrapper.get('[data-test=session-header] h1').text()
+  // No header (PRD-07 decision 10): the title is on the narrow-screen bar.
+  const shownTitle = () => wrapper.get('[data-test=narrow-title]').text()
   const emptyTitle = () => wrapper.get('[data-test=empty-title]').text()
 
   it('no tabs; the address picks the conversation', async () => {
@@ -280,7 +281,7 @@ describe('layout', () => {
     // Not on the list: the empty state, and the address stays.
     expect(emptyTitle()).toBe('Pick a conversation')
     expect(path()).toBe('/sessions/NOPE')
-    expect(wrapper.find('[data-test=session-header]').exists()).toBe(false)
+    expect(wrapper.find('[data-test=conversation]').exists()).toBe(false)
 
     // Removed while shown (here by another window).
     await router.push('/sessions/S1')
@@ -290,7 +291,7 @@ describe('layout', () => {
     lastSocket().serverSend({ seq: 0, type: 'hello', session: null, data: { run: 'R' } })
     lastSocket().serverSend({ seq: 1, type: 'session.removed', session: 'S1', data: {} })
     await settle()
-    expect(wrapper.find('[data-test=session-header]').exists()).toBe(false)
+    expect(wrapper.find('[data-test=conversation]').exists()).toBe(false)
     expect(emptyTitle()).toBe('No conversations yet')
     expect(path()).toBe('/sessions/S1')
   })

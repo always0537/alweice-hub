@@ -122,7 +122,7 @@ function reload() {
 const sidebar = () => wrapper.find('aside')
 /** The title of the conversation the content area shows, if any. */
 const shownTitle = () => {
-  const h = wrapper.find('[data-test=session-header] h1')
+  const h = wrapper.find('[data-test=narrow-title]')
   return h.exists() ? h.text() : null
 }
 const empty = () => wrapper.find('[data-test=empty]').exists()
@@ -181,7 +181,7 @@ describe('layout', () => {
 describe('a session', () => {
   const items = (over: Partial<Session> = {}, list: unknown[] = []) => ({
     status: 200,
-    body: { items: list, unavailable: false, session: sessionOf('S1', over) },
+    body: { items: list, unavailable: false, session: sessionOf('S1', over), pending: [], queued: [] },
   })
 
   it('session header', async () => {
@@ -195,8 +195,10 @@ describe('a session', () => {
       items({ title: '', agentSessionId: 'abc-123', cwd: 'D:\\w' }),
     )
     await open('/sessions/S1')
-    const header = wrapper.find('[data-test=session-header]')
-    expect(header.find('h1').text()).toBe('Untitled')
+    // No header (PRD-07 decision 10); the narrow-screen bar has the title.
+    expect(wrapper.find('[data-test=session-header]').exists()).toBe(false)
+    expect(wrapper.find('[data-test=narrow-title]').text()).toBe('New conversation')
+    const header = wrapper.find('[data-test=conversation]')
     expect(header.find('[data-test=session-agent]').text()).toBe('work')
     expect(header.find('[data-test=session-cwd]').text()).toBe('D:\\w')
     expect(header.text()).toContain('Session ID')
@@ -250,23 +252,26 @@ describe('a session', () => {
     signedInWith(sessionOf('S1'))
     await open('/sessions/S1')
     const content = wrapper.find('[data-test=content]')
-    expect(content.find('[data-test=items-loading]').text()).toBe('Loading…')
+    expect(content.find('[data-test=items-loading]').text()).toBe(
+      'Reading the conversation from work…',
+    )
     reload()
 
     signedInWith(sessionOf('S1'))
     answer('GET /api/sessions/S1/items', {
       status: 200,
-      body: { items: [], unavailable: true, session: sessionOf('S1') },
+      body: { items: [], unavailable: true, session: sessionOf('S1'), pending: [], queued: [] },
     })
     await open('/sessions/S1')
     const shown = wrapper.find('[data-test=legacy-page]')
     expect(shown.find('[data-test=items-unavailable]').text()).toBe(
-      "This session's history is no longer available.",
+      "This conversation's history is no longer available.",
     )
     // Not running: no field; below the conversation only Resume, which cannot be pressed.
     expect(shown.find('input').exists()).toBe(false)
     expect(shown.find('textarea').exists()).toBe(false)
-    expect(shown.findAll('button').map((b) => b.text())).toEqual(['Copy', 'Resume'])
+    const below = shown.findAll('button').filter((b) => !b.element.closest('[data-test=narrow-bar]'))
+    expect(below.map((b) => b.text())).toEqual(['Copy', 'Resume'])
     expect(shown.find('[data-test=resume]').attributes('disabled')).toBeDefined()
   })
 
@@ -281,6 +286,8 @@ describe('a session', () => {
       body: {
         items: [],
         unavailable: false,
+        pending: [],
+        queued: [],
         session: sessionOf('S2', { title: 'Renamed', updatedAt: 400 }),
       },
     })
@@ -323,6 +330,8 @@ describe('a session', () => {
 
     it('copy session id', async () => {
       signedInWith(sessionOf('S1', { agentSessionId: 'abc-123' }))
+      // The details are under the conversation, once it is read.
+      answer('GET /api/sessions/S1/items', items({ agentSessionId: 'abc-123' }))
       await open('/sessions/S1')
       vi.useFakeTimers()
       const copy = () => wrapper.find('[data-test=copy-id]')
