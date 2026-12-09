@@ -123,8 +123,8 @@ describe('signed in', () => {
   it('Sign out calls logout as JSON and returns to /login without a notice', async () => {
     answer('GET /api/auth/state', state(true, true))
     answer('POST /api/auth/logout', { status: 204 })
-    await open('/agents')
-    await button('Sign out').trigger('click')
+    await open('/')
+    await wrapper.get('[data-test=sign-out]').trigger('click')
     await settle()
     const post = calls.find((c) => c.method === 'POST')!
     expect(post.path).toBe('/api/auth/logout')
@@ -139,8 +139,8 @@ describe('signed out by the core', () => {
   it('a 401 returns to /login with the notice', async () => {
     answer('GET /api/auth/state', state(true, true))
     answer('POST /api/auth/logout', error(401, 'UNAUTHORIZED', 'Sign in first.'))
-    await open('/agents')
-    await button('Sign out').trigger('click')
+    await open('/')
+    await wrapper.get('[data-test=sign-out]').trigger('click')
     await settle()
     expect(router.currentRoute.value.path).toBe('/login')
     expect(wrapper.find('[data-test=signed-out]').text()).toBe('Signed out. Please sign in again.')
@@ -182,8 +182,8 @@ describe('the core cannot be reached', () => {
   it('when signing out fails to connect', async () => {
     answer('GET /api/auth/state', state(true, true))
     answer('POST /api/auth/logout', 'network-error')
-    await open('/agents')
-    await button('Sign out').trigger('click')
+    await open('/')
+    await wrapper.get('[data-test=sign-out]').trigger('click')
     await settle()
     expect(wrapper.find('[data-test=unreachable]').exists()).toBe(true)
   })
@@ -197,408 +197,6 @@ describe('version mismatch', () => {
       "This web app doesn't match the running core. Rebuild or reinstall so they are the same version.",
     )
     expect(wrapper.find('form').exists()).toBe(false)
-  })
-})
-
-describe('agent page', () => {
-  const agent = (over: Record<string, unknown> = {}) => ({
-    id: 'A1',
-    name: 'work',
-    kind: 'claude',
-    kindName: 'Claude Code',
-    isDefaultDir: true,
-    dirPath: '/h/.claude',
-    status: 'ok',
-    hint: null,
-    ...over,
-  })
-  const agentsReply = (...agents: unknown[]) => ({ status: 200, body: { agents } })
-
-  async function openAgents() {
-    answer('GET /api/auth/state', state(true, true))
-    await open('/agents')
-  }
-
-  it('shows Loading… while the list and the scan are on their way', async () => {
-    answer('GET /api/agents', 'pending')
-    answer('GET /api/agents/scan', 'pending')
-    await openAgents()
-    expect(wrapper.find('[data-test=list-loading]').text()).toBe(texts.loading)
-    expect(wrapper.find('[data-test=scan-loading]').text()).toBe(texts.loading)
-  })
-
-  it('an empty list says so and offers Add agent', async () => {
-    await openAgents()
-    const empty = wrapper.find('[data-test=empty]')
-    expect(empty.text()).toContain('No agents yet. Add one to start.')
-    expect(empty.find('button').text()).toBe('Add agent')
-  })
-
-  it('a scan that finds nothing says what to install', async () => {
-    await openAgents()
-    expect(wrapper.find('[data-test=no-cli]').text()).toBe(
-      'No supported CLI found. Install Claude Code or Antigravity CLI, then scan again.',
-    )
-  })
-
-  it('lists found CLIs with their versions, unknown when missing', async () => {
-    answer('GET /api/agents/scan', {
-      status: 200,
-      body: {
-        clis: [
-          { kind: 'claude', kindName: 'Claude Code', path: '/bin/claude', version: '2.1.337' },
-          { kind: 'agy', kindName: 'Antigravity CLI', path: '/bin/agy', version: null },
-        ],
-        candidates: [],
-      },
-    })
-    await openAgents()
-    const clis = wrapper.findAll('[data-test=cli]').map((c) => c.text())
-    expect(clis[0]).toContain('Claude Code')
-    expect(clis[0]).toContain('/bin/claude')
-    expect(clis[0]).toContain('2.1.337')
-    expect(clis[1]).toContain('unknown version')
-  })
-
-  it('Scan again asks again', async () => {
-    await openAgents()
-    const again = wrapper.findAll('button').find((b) => b.text() === 'Scan again')!
-    await again.trigger('click')
-    await settle()
-    expect(calls.filter((c) => c.path === '/api/agents/scan')).toHaveLength(2)
-  })
-
-  it('shows the four statuses and the hint of each that is not ready', async () => {
-    answer(
-      'GET /api/agents',
-      agentsReply(
-        agent(),
-        agent({
-          id: 'A2',
-          name: 'person',
-          isDefaultDir: false,
-          dirPath: '/h/.claude-person',
-          status: 'not_signed_in',
-          hint: 'Run claude with CLAUDE_CONFIG_DIR=/h/.claude-person to sign in',
-        }),
-        agent({
-          id: 'A3',
-          name: 'gone cli',
-          status: 'cli_not_found',
-          hint: 'claude not found on PATH. Install it, then refresh.',
-        }),
-        agent({
-          id: 'A4',
-          name: 'gone dir',
-          isDefaultDir: false,
-          dirPath: '/x',
-          status: 'dir_missing',
-          hint: '/x no longer exists. Restore it, or remove this agent.',
-        }),
-      ),
-    )
-    await openAgents()
-    const headers = wrapper.findAll('th').map((h) => h.text())
-    expect(headers.slice(0, 4)).toEqual(['Name', 'Type', 'Folder', 'Status'])
-    const rows = wrapper.findAll('[data-test=agent]')
-    const status = rows.map((r) => r.find('[data-test=status]').text())
-    expect(status).toEqual(['Ready', 'Not signed in', 'CLI not found', 'Folder missing'])
-    const hints = rows.map((r) => r.find('[data-test=hint]'))
-    expect(hints[0]!.exists()).toBe(false)
-    expect(hints[1]!.text()).toBe('Run claude with CLAUDE_CONFIG_DIR=/h/.claude-person to sign in')
-    expect(hints[2]!.text()).toBe('claude not found on PATH. Install it, then refresh.')
-    expect(hints[3]!.text()).toBe('/x no longer exists. Restore it, or remove this agent.')
-    expect(rows[0]!.find('[data-test=folder]').text()).toBe('/h/.claude (default)')
-    expect(rows[1]!.find('[data-test=folder]').text()).toBe('/h/.claude-person')
-    expect(rows[0]!.text()).toContain('Claude Code')
-  })
-
-  it('an API error shows the message with Retry', async () => {
-    // The first answer goes to the sidebar.
-    answer(
-      'GET /api/agents',
-      agentsReply(agent()),
-      error(404, 'NOT_FOUND', 'Not found.'),
-      agentsReply(agent()),
-    )
-    await openAgents()
-    const failed = wrapper.find('[data-test=list-failed]')
-    expect(failed.text()).toContain("Can't reach Alweice Hub. Is it running? Start it with alweice-hub start.")
-    await failed.find('button').trigger('click')
-    await settle()
-    expect(wrapper.findAll('[data-test=agent]')).toHaveLength(1)
-  })
-
-  it('a stopped core shows the message with Retry', async () => {
-    answer('GET /api/agents', 'network-error')
-    await openAgents()
-    expect(wrapper.find('[data-test=unreachable]').text()).toContain(
-      "Can't reach Alweice Hub. Is it running? Start it with alweice-hub start.",
-    )
-    expect(wrapper.find('[data-test=unreachable] button').text()).toBe('Retry')
-  })
-
-  it('Refresh lists again', async () => {
-    answer('GET /api/agents', agentsReply(), agentsReply(), agentsReply(agent()))
-    await openAgents()
-    const refresh = wrapper.findAll('button').find((b) => b.text() === 'Refresh')!
-    await refresh.trigger('click')
-    await settle()
-    expect(wrapper.findAll('[data-test=agent]')).toHaveLength(1)
-  })
-
-  it('remove asks first with the folder, then removes', async () => {
-    answer('GET /api/agents', agentsReply(agent()), agentsReply(agent()), agentsReply())
-    answer('DELETE /api/agents/A1', { status: 204 })
-    await openAgents()
-    const remove = wrapper.findAll('button').find((b) => b.text() === 'Remove')!
-    await remove.trigger('click')
-    await settle()
-    expect(wrapper.find('[role=dialog]').exists()).toBe(true)
-    expect(wrapper.find('[data-test=remove-text]').text()).toBe(
-      'Remove "work"? This only removes it from Alweice Hub; files in /h/.claude are not touched.',
-    )
-    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
-    await wrapper.find('[data-test=confirm-remove]').trigger('click')
-    await settle()
-    const del = calls.find((c) => c.method === 'DELETE')!
-    expect(del.headers['Content-Type']).toBe('application/json')
-    expect(wrapper.find('[role=dialog]').exists()).toBe(false)
-    expect(wrapper.find('[data-test=empty]').exists()).toBe(true)
-  })
-
-  it('Escape or Cancel closes the remove dialog without removing', async () => {
-    answer('GET /api/agents', agentsReply(agent()))
-    await openAgents()
-    const remove = wrapper.findAll('button').find((b) => b.text() === 'Remove')!
-    await remove.trigger('click')
-    await settle()
-    await wrapper.find('[role=dialog]').trigger('keydown', { key: 'Escape' })
-    await settle()
-    expect(wrapper.find('[role=dialog]').exists()).toBe(false)
-    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
-  })
-
-  it('renames in the row and shows the core message on failure', async () => {
-    answer(
-      'GET /api/agents',
-      agentsReply(agent()),
-      agentsReply(agent()),
-      agentsReply(agent({ name: 'job' })),
-    )
-    answer(
-      'PATCH /api/agents/A1',
-      error(409, 'DUPLICATE_NAME', 'An agent named "x" already exists.'),
-      { status: 200, body: agent({ name: 'job' }) },
-    )
-    await openAgents()
-    const rename = wrapper.findAll('button').find((b) => b.text() === 'Rename')!
-    await rename.trigger('click')
-    await settle()
-    const input = wrapper.find('[data-test=rename-input]')
-    await input.setValue('x')
-    await input.trigger('submit')
-    await settle()
-    expect(wrapper.find('[data-test=rename-error]').text()).toBe(
-      'An agent named "x" already exists.',
-    )
-    await wrapper.find('[data-test=rename-input]').setValue('job')
-    await wrapper.find('[data-test=rename-input]').trigger('submit')
-    await settle()
-    const patches = calls.filter((c) => c.method === 'PATCH')
-    expect(JSON.parse(patches[1]!.body!)).toEqual({ name: 'job' })
-    expect(wrapper.find('[data-test=name]').text()).toBe('job')
-  })
-
-  async function openAddDialog() {
-    await openAgents()
-    await wrapper.find('[data-test=add-agent]').trigger('click')
-    await settle()
-  }
-
-  it('adds with the default folder when Folder is empty', async () => {
-    answer('POST /api/agents', { status: 201, body: agent() })
-    await openAddDialog()
-    const dialog = wrapper.find('[role=dialog]')
-    expect(dialog.find('#add-type').text()).toContain('Claude Code')
-    expect(dialog.find('#add-folder').attributes('placeholder')).toBe('Default folder')
-    await dialog.find('#add-name').setValue('work')
-    await dialog.find('form').trigger('submit')
-    await settle()
-    const post = calls.find((c) => c.method === 'POST')!
-    expect(JSON.parse(post.body!)).toEqual({ kind: 'claude', dir: null, name: 'work' })
-    expect(wrapper.find('[role=dialog]').exists()).toBe(false)
-  })
-
-  it('offers the scan candidates of the chosen type as folders', async () => {
-    answer('GET /api/agents/scan', {
-      status: 200,
-      body: {
-        clis: [],
-        candidates: [
-          { kind: 'agy', dir: null, label: '~/.gemini (default)' },
-          { kind: 'claude', dir: null, label: '~/.claude (default)' },
-          { kind: 'claude', dir: '/h/.claude-person', label: '~/.claude-person' },
-        ],
-      },
-    })
-    answer('POST /api/agents', { status: 201, body: agent() })
-    await openAddDialog()
-    const labels = wrapper.findAll('[data-test=suggestion]').map((s) => s.text())
-    expect(labels).toEqual(['~/.claude (default)', '~/.claude-person'])
-    await wrapper.findAll('[data-test=suggestion]')[1]!.trigger('click')
-    expect((wrapper.find('#add-folder').element as HTMLInputElement).value).toBe(
-      '/h/.claude-person',
-    )
-    await wrapper.find('#add-name').setValue('p')
-    await wrapper.find('[data-test=add-form]').trigger('submit')
-    await settle()
-    const post = calls.find((c) => c.method === 'POST')!
-    expect(JSON.parse(post.body!)).toEqual({ kind: 'claude', dir: '/h/.claude-person', name: 'p' })
-  })
-
-  it('a type without its own folders has no Folder field', async () => {
-    answer('POST /api/agents', { status: 201, body: agent() })
-    await openAddDialog()
-    const type = wrapper.find('#add-type')
-    await type.trigger('keydown', { key: 'ArrowDown' })
-    await settle()
-    const list = wrapper.find('[role=listbox]')
-    expect(list.findAll('[role=option]').map((o) => o.text())).toEqual([
-      'Claude Code',
-      'Antigravity CLI',
-    ])
-    await list.trigger('keydown', { key: 'ArrowDown' })
-    await list.trigger('keydown', { key: 'Enter' })
-    await settle()
-    expect(wrapper.find('[role=listbox]').exists()).toBe(false)
-    expect(wrapper.find('#add-type').text()).toContain('Antigravity CLI')
-    expect(wrapper.find('#add-folder').exists()).toBe(false)
-    await wrapper.find('#add-name').setValue('g')
-    await wrapper.find('[data-test=add-form]').trigger('submit')
-    await settle()
-    const post = calls.find((c) => c.method === 'POST')!
-    expect(JSON.parse(post.body!)).toEqual({ kind: 'agy', dir: null, name: 'g' })
-  })
-
-  it('shows the core message next to the field it is about', async () => {
-    answer(
-      'POST /api/agents',
-      error(400, 'DIR_NOT_FOUND', 'Folder not found: /nope'),
-      error(409, 'DUPLICATE_NAME', 'An agent named "work" already exists.'),
-    )
-    await openAddDialog()
-    await wrapper.find('#add-folder').setValue('/nope')
-    await wrapper.find('#add-name').setValue('work')
-    await wrapper.find('[data-test=add-form]').trigger('submit')
-    await settle()
-    expect(wrapper.find('[data-test=folder-error]').text()).toBe('Folder not found: /nope')
-    await wrapper.find('[data-test=add-form]').trigger('submit')
-    await settle()
-    expect(wrapper.find('[data-test=folder-error]').exists()).toBe(false)
-    expect(wrapper.find('[data-test=name-error]').text()).toBe(
-      'An agent named "work" already exists.',
-    )
-    expect(wrapper.find('[role=dialog]').exists()).toBe(true)
-  })
-})
-
-describe('agent page, second look', () => {
-  const one = {
-    id: 'A1',
-    name: 'work',
-    kind: 'claude',
-    kindName: 'Claude Code',
-    isDefaultDir: true,
-    dirPath: '/h/.claude',
-    status: 'ok',
-    hint: null,
-  }
-
-  it('clicking the Type button again closes its list', async () => {
-    answer('GET /api/auth/state', state(true, true))
-    await open('/agents')
-    await wrapper.find('[data-test=add-agent]').trigger('click')
-    await settle()
-    const type = wrapper.find('#add-type')
-    await type.trigger('mousedown')
-    await type.trigger('click')
-    await settle()
-    expect(wrapper.find('[role=listbox]').exists()).toBe(true)
-    // A browser would move focus off the list on this mousedown (closing it before the click)
-    // unless the mousedown is cancelled.
-    const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
-    type.element.dispatchEvent(press)
-    expect(press.defaultPrevented).toBe(true)
-    await type.trigger('click')
-    await settle()
-    expect(wrapper.find('[role=listbox]').exists()).toBe(false)
-  })
-
-  it('removing an agent that is already gone closes the dialog and lists again', async () => {
-    answer('GET /api/auth/state', state(true, true))
-    // The first answer goes to the sidebar.
-    answer('GET /api/agents', { status: 200, body: { agents: [one] } }, { status: 200, body: { agents: [one] } }, {
-      status: 200,
-      body: { agents: [] },
-    })
-    answer('DELETE /api/agents/A1', error(404, 'NOT_FOUND', 'Agent not found.'))
-    await open('/agents')
-    await wrapper.findAll('button').find((b) => b.text() === 'Remove')!.trigger('click')
-    await settle()
-    await wrapper.find('[data-test=confirm-remove]').trigger('click')
-    await settle()
-    expect(wrapper.find('[role=dialog]').exists()).toBe(false)
-    expect(wrapper.find('[data-test=empty]').exists()).toBe(true)
-  })
-
-  it('renaming an agent that is already gone lists again', async () => {
-    answer('GET /api/auth/state', state(true, true))
-    // The first answer goes to the sidebar.
-    answer('GET /api/agents', { status: 200, body: { agents: [one] } }, { status: 200, body: { agents: [one] } }, {
-      status: 200,
-      body: { agents: [] },
-    })
-    answer('PATCH /api/agents/A1', error(404, 'NOT_FOUND', 'Agent not found.'))
-    await open('/agents')
-    await wrapper.findAll('button').find((b) => b.text() === 'Rename')!.trigger('click')
-    await settle()
-    await wrapper.find('[data-test=rename-input]').trigger('submit')
-    await settle()
-    expect(wrapper.find('[data-test=rename-input]').exists()).toBe(false)
-    expect(wrapper.find('[data-test=empty]').exists()).toBe(true)
-  })
-})
-
-describe('agent page, focus', () => {
-  it('after a remove, focus is on Add agent rather than lost', async () => {
-    answer('GET /api/auth/state', state(true, true))
-    const listed = {
-      status: 200,
-      body: {
-        agents: [
-          {
-            id: 'A1',
-            name: 'work',
-            kind: 'claude',
-            kindName: 'Claude Code',
-            isDefaultDir: true,
-            dirPath: '/h/.claude',
-            status: 'ok',
-            hint: null,
-          },
-        ],
-      },
-    }
-    // The first answer goes to the sidebar.
-    answer('GET /api/agents', listed, listed, { status: 200, body: { agents: [] } })
-    answer('DELETE /api/agents/A1', { status: 204 })
-    await open('/agents')
-    await wrapper.findAll('button').find((b) => b.text() === 'Remove')!.trigger('click')
-    await settle()
-    await wrapper.find('[data-test=confirm-remove]').trigger('click')
-    await settle()
-    expect(document.activeElement).toBe(wrapper.find('[data-test=add-agent]').element)
   })
 })
 
@@ -711,7 +309,9 @@ describe('layout', () => {
     expect(wrapper.get('[data-test=sidebar-no-agents]').text()).toBe('No agents registered yet.')
     await action().trigger('click')
     await settle()
-    expect(path()).toBe('/agents')
+    // Agent settings opens over the empty state; the address stays.
+    expect(wrapper.get('[role=dialog] h2').text()).toBe('Agent settings')
+    expect(path()).toBe('/')
     reload()
 
     signedInWith([])
@@ -726,7 +326,7 @@ describe('layout', () => {
     )
     await action().trigger('click')
     await settle()
-    expect(wrapper.get('[role=dialog] h2').text()).toBe('New session')
+    expect(wrapper.get('[role=dialog] h2').text()).toBe('New conversation')
     reload()
 
     signedInWith([sessionOf('S1')])
@@ -830,7 +430,7 @@ describe('layout', () => {
     expect(banner.text()).toBe('Lost the connection to Alweice Hub. Reconnecting…')
   })
 
-  it('ui opens the old dialogs in the app', async () => {
+  it('ui opens the dialogs in the app', async () => {
     signedInWith([sessionOf('S1', { cwd: 'D:\\work\\repo' })])
     answer('GET /api/agents', { status: 200, body: { agents: [agentA1] } })
     await open('/')
@@ -838,24 +438,34 @@ describe('layout', () => {
 
     await wrapper.get('[data-test=new-session]').trigger('click')
     await settle()
-    expect(dialogTitle()).toBe('New session')
-    expect(wrapper.get<HTMLInputElement>('#new-session-folder').element.value).toBe('')
+    expect(dialogTitle()).toBe('New conversation')
+    expect(wrapper.get<HTMLInputElement>('#new-conversation-folder').element.value).toBe('')
     await button('Cancel').trigger('click')
     await settle()
     expect(wrapper.find('[role=dialog]').exists()).toBe(false)
 
+    answer('GET /api/agents/A1/existing-sessions?cwd=D%3A%5Cwork%5Crepo', {
+      status: 200,
+      body: { sessions: [] },
+    })
     await wrapper.get('[data-test=new-in-folder]').trigger('click')
     await settle()
-    expect(dialogTitle()).toBe('New session')
-    expect(wrapper.get<HTMLInputElement>('#new-session-folder').element.value).toBe(
-      'D:\\work\\repo',
-    )
+    expect(dialogTitle()).toBe('New conversation')
+    const folder = wrapper.get<HTMLInputElement>('#new-conversation-folder')
+    expect(folder.element.value).toBe('D:\\work\\repo')
+    expect(folder.attributes('readonly')).toBeDefined()
     await button('Cancel').trigger('click')
     await settle()
 
-    await wrapper.get('[data-test=add-existing]').trigger('click')
+    // One dialog at a time: Agent settings takes the place of New conversation.
+    expect(wrapper.find('[data-test=add-existing]').exists()).toBe(false)
+    await wrapper.get('[data-test=new-session]').trigger('click')
     await settle()
-    expect(dialogTitle()).toBe('Add existing session')
+    await wrapper.get('[data-test=agent-settings]').trigger('click')
+    await settle()
+    expect(wrapper.findAll('[role=dialog]')).toHaveLength(1)
+    expect(dialogTitle()).toBe('Agent settings')
+    expect(path()).toBe('/')
   })
 
   it('the narrow-screen drawer opens and closes', async () => {

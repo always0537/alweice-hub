@@ -54,7 +54,7 @@ function reload() {
 
 const sidebar = () => wrapper.find('aside')
 
-describe('new session', () => {
+describe('new conversation', () => {
   const agentsReply = {
     status: 200,
     body: {
@@ -69,13 +69,20 @@ describe('new session', () => {
   async function openDialog(...sessions: Session[]) {
     signedInWith(...sessions)
     answer('GET /api/agents', agentsReply)
-    await open('/agents')
+    await open('/')
     await sidebar().find('[data-test=new-session]').trigger('click')
     await settle()
     return wrapper.find('[role=dialog]')
   }
 
-  it('new session dialog', async () => {
+  /** Types in the folder field without leaving it (leaving it lists earlier conversations). */
+  async function typeFolder(path: string) {
+    const folder = wrapper.find<HTMLInputElement>('#new-conversation-folder')
+    folder.element.value = path
+    await folder.trigger('input')
+  }
+
+  it('new conversation dialog', async () => {
     // A button at the top of the sidebar, and one in the empty state.
     signedInWith()
     await open('/')
@@ -84,58 +91,57 @@ describe('new session', () => {
     expect(action.text()).toBe('New conversation')
     await action.trigger('click')
     await settle()
-    expect(wrapper.find('[role=dialog] h2').text()).toBe('New session')
+    expect(wrapper.find('[role=dialog] h2').text()).toBe('New conversation')
     await button('Cancel').trigger('click')
     await settle()
     expect(wrapper.find('[role=dialog]').exists()).toBe(false)
     reload()
 
     const dialog = await openDialog(sessionOf('S1'))
-    expect(dialog.find('h2').text()).toBe('New session')
-    expect(dialog.find('#new-session-agent-label').text()).toBe('Agent')
-    expect(dialog.find('label[for=new-session-folder]').text()).toBe('Working folder')
-    expect(dialog.find('#new-session-folder').attributes('placeholder')).toBe('Absolute path')
-    expect(dialog.find('label[for=new-session-text]').text()).toBe('First message')
-    expect(wrapper.find('#new-session-agent').text()).toContain('work')
-    await wrapper.find('#new-session-agent').trigger('keydown', { key: 'ArrowDown' })
+    expect(dialog.find('h2').text()).toBe('New conversation')
+    expect(dialog.find('#new-conversation-agent-label').text()).toBe('Agent')
+    expect(dialog.find('label[for=new-conversation-folder]').text()).toBe('Working folder')
+    expect(dialog.find('#new-conversation-folder').attributes('placeholder')).toBe('Absolute path')
+    expect(dialog.find('label[for=new-conversation-text]').text()).toBe('First message')
+    expect(wrapper.find('#new-conversation-agent').text()).toContain('work')
+    await wrapper.find('#new-conversation-agent').trigger('keydown', { key: 'ArrowDown' })
     await settle()
-    const options = wrapper.findAll('[role=option]')
+    const options = wrapper.findAll('#new-conversation-agent-list [role=option]')
     expect(options.map((o) => o.text())).toEqual([
       'work',
       'off (Not signed in)',
       'gone (CLI not found)',
     ])
     expect(options.map((o) => o.attributes('aria-disabled'))).toEqual([undefined, 'true', 'true'])
-    await wrapper.find('[role=listbox]').trigger('keydown', { key: 'Escape' })
+    await wrapper.find('#new-conversation-agent-list').trigger('keydown', { key: 'Escape' })
     await settle()
 
     // Start only with a first message that is more than white space.
-    const start = () => wrapper.find('[data-test=start-session]')
-    expect(start().text()).toBe('Start')
+    const start = () => wrapper.find('[data-test=start-conversation]')
+    expect(start().text()).toBe('Start conversation')
     expect(start().attributes('disabled')).toBeDefined()
-    await wrapper.find('#new-session-text').setValue('  \n ')
+    await wrapper.find('#new-conversation-text').setValue('  \n ')
     expect(start().attributes('disabled')).toBeDefined()
-    await wrapper.find('#new-session-text').setValue(' hi ')
+    await wrapper.find('#new-conversation-text').setValue(' hi ')
     expect(start().attributes('disabled')).toBeUndefined()
     reload()
 
-    // No agent can be used: say so, with the way to the agent page.
+    // No agent can be used: say so, with the way to Agent settings.
     signedInWith()
     answer('GET /api/agents', {
       status: 200,
       body: { agents: [agentOf('A2', { name: 'off', status: 'not_signed_in' })] },
     })
-    await open('/agents')
+    await open('/')
     await sidebar().find('[data-test=new-session]').trigger('click')
     await settle()
     const empty = wrapper.find('[data-test=no-available-agents]')
     expect(empty.text()).toContain('No available agents.')
-    expect(empty.find('a').attributes('href')).toBe('/agents')
-    expect(empty.find('a').text()).toBe('Agents')
-    expect(wrapper.find('[data-test=start-session]').exists()).toBe(false)
+    expect(empty.find('button').text()).toBe('Agent settings')
+    expect(wrapper.find('[data-test=start-conversation]').exists()).toBe(false)
   })
 
-  it('new session start and failure', async () => {
+  it('new conversation start and failure', async () => {
     answer(
       'POST /api/sessions',
       error(400, 'CWD_NOT_FOUND', "D:\\nope doesn't exist or isn't a folder."),
@@ -143,14 +149,15 @@ describe('new session', () => {
       'pending',
     )
     await openDialog(sessionOf('S1'))
-    await wrapper.find('#new-session-folder').setValue('D:\\nope')
-    await wrapper.find('#new-session-text').setValue('hello\nthere')
-    const start = () => wrapper.find('[data-test=start-session]')
+    await typeFolder('D:\\nope')
+    await wrapper.find('#new-conversation-text').setValue('hello\nthere')
+    const start = () => wrapper.find('[data-test=start-conversation]')
     const failed = () => wrapper.find('[data-test=start-error]').text()
+    const form = () => wrapper.find('[data-test=new-conversation-form]')
 
-    await wrapper.find('[data-test=new-session-form]').trigger('submit')
+    await form().trigger('submit')
     await settle()
-    expect(failed()).toBe("Couldn't start: D:\\nope doesn't exist or isn't a folder.")
+    expect(failed()).toBe("Couldn't start the conversation: D:\\nope doesn't exist or isn't a folder.")
     const post = calls.filter((c) => c.method === 'POST' && c.path === '/api/sessions')
     expect(JSON.parse(post[0]!.body!)).toEqual({
       agentId: 'A1',
@@ -158,22 +165,24 @@ describe('new session', () => {
       text: 'hello\nthere',
     })
     // What was typed stays.
-    expect(wrapper.find('#new-session-agent').text()).toContain('work')
-    expect((wrapper.find('#new-session-folder').element as HTMLInputElement).value).toBe('D:\\nope')
-    expect((wrapper.find('#new-session-text').element as HTMLTextAreaElement).value).toBe(
+    expect(wrapper.find('#new-conversation-agent').text()).toContain('work')
+    expect((wrapper.find('#new-conversation-folder').element as HTMLInputElement).value).toBe(
+      'D:\\nope',
+    )
+    expect((wrapper.find('#new-conversation-text').element as HTMLTextAreaElement).value).toBe(
       'hello\nthere',
     )
 
-    await start().trigger('click')
+    await form().trigger('submit')
     await settle()
-    expect(failed()).toBe("Couldn't start: claude exited: boom")
+    expect(failed()).toBe("Couldn't start the conversation: claude exited: boom")
 
     // Waiting for the core: disabled, so it is not sent twice.
-    await wrapper.find('[data-test=new-session-form]').trigger('submit')
+    await form().trigger('submit')
     await settle()
     expect(start().text()).toBe('Starting…')
     expect(start().attributes('disabled')).toBeDefined()
-    await wrapper.find('[data-test=new-session-form]').trigger('submit')
+    await form().trigger('submit')
     await settle()
     expect(calls.filter((c) => c.method === 'POST' && c.path === '/api/sessions')).toHaveLength(3)
     reload()
@@ -185,9 +194,9 @@ describe('new session', () => {
     )
     answer('GET /api/sessions/S9/items', 'pending')
     await openDialog(sessionOf('S1'))
-    await wrapper.find('#new-session-folder').setValue('/w')
-    await wrapper.find('#new-session-text').setValue('hello')
-    await wrapper.find('[data-test=new-session-form]').trigger('submit')
+    await typeFolder('/w')
+    await wrapper.find('#new-conversation-text').setValue('hello')
+    await form().trigger('submit')
     await settle()
     expect(wrapper.find('[role=dialog]').exists()).toBe(false)
     expect(
@@ -859,7 +868,7 @@ describe('ending and resuming', () => {
       return wrapper.find('[data-test=remove-text]').text()
     }
     expect(await removeOf(0)).toBe(
-      'Remove "work"? This only removes it from Alweice Hub; files in /h/.claude are not touched. Its 3 session(s) will also be removed from the list. 2 of them are running and will be ended.',
+      'Remove "work"? Removes only this entry from the Hub; the folder /h/.claude is left alone. Its 3 conversation(s) will also be removed from the list. 2 of them are running and will be ended.',
     )
     await button('Cancel').trigger('click')
     await settle()
@@ -867,7 +876,7 @@ describe('ending and resuming', () => {
     lastSocket().serverOpen()
     await send(ev(1, 'updated', sessionOf('S4', { agentId: 'A2' }), 'S4'))
     expect(await removeOf(1)).toBe(
-      'Remove "job"? This only removes it from Alweice Hub; files in /h/.job are not touched. Its 1 session(s) will also be removed from the list.',
+      'Remove "job"? Removes only this entry from the Hub; the folder /h/.job is left alone. Its 1 conversation(s) will also be removed from the list.',
     )
   })
 })

@@ -12,21 +12,14 @@ export const texts = {
   retry: 'Retry',
   mismatch:
     "This web app doesn't match the running core. Rebuild or reinstall so they are the same version.",
-  agentsTitle: 'Agents',
 
-  // The agent page.
+  // Agent settings.
   detectedClis: 'Detected CLIs',
-  unknownVersion: 'unknown version',
-  // Names the supported products in a fixed sentence; nothing branches on a kind.
-  noCliFound: 'No supported CLI found. Install Claude Code or Antigravity CLI, then scan again.',
-  noAgents: 'No agents yet. Add one to start.',
   columnName: 'Name',
   columnType: 'Type',
-  columnFolder: 'Folder',
   columnStatus: 'Status',
   defaultSuffix: ' (default)',
   refresh: 'Refresh',
-  addAgent: 'Add agent',
   rename: 'Rename',
   remove: 'Remove',
   save: 'Save',
@@ -34,9 +27,7 @@ export const texts = {
   add: 'Add',
   scanAgain: 'Scan again',
   fieldType: 'Type',
-  fieldFolder: 'Folder',
   fieldName: 'Name',
-  folderPlaceholder: 'Default folder',
   suggestions: 'Suggestions',
   status: {
     ok: 'Ready',
@@ -44,14 +35,9 @@ export const texts = {
     cli_not_found: 'CLI not found',
     dir_missing: 'Folder missing',
   },
-  removeConfirm: (name: string, folder: string) =>
-    `Remove "${name}"? This only removes it from Alweice Hub; files in ${folder} are not touched.`,
-  removeAgentSessions: (count: number) =>
-    `Its ${count} session(s) will also be removed from the list.`,
   removeAgentRunning: (count: number) => `${count} of them are running and will be ended.`,
 
   // Sessions: adding one and a conversation.
-  addExisting: 'Add existing session',
   untitled: 'Untitled',
   historyUnavailable: "This session's history is no longer available.",
   sessionId: 'Session ID',
@@ -85,26 +71,17 @@ export const texts = {
   removeSessionConfirm: (title: string, agentName: string) =>
     `Remove "${title}" from Alweice Hub? The conversation stays in ${agentName}'s own history; you can add it back later.`,
 
-  // Starting a new session.
-  newSession: 'New session',
+  // Starting a new conversation.
   firstMessage: 'First message',
-  start: 'Start',
   starting: 'Starting…',
-  couldntStart: (why: string) => `Couldn't start: ${why}`,
   noAvailableAgents: 'No available agents.',
 
-  // Adding an existing session.
+  // Picking the agent and folder of a conversation.
   fieldAgent: 'Agent',
   fieldWorkingFolder: 'Working folder',
   workingFolderPlaceholder: 'Absolute path',
-  listSessions: 'List sessions',
-  listing: 'Listing…',
   added: 'Added',
   close: 'Close',
-  noExisting: (agentName: string, folder: string) =>
-    `No sessions found for ${agentName} in ${folder}.`,
-  listFailed: (agentName: string, why: string) =>
-    `Couldn't list sessions for ${agentName}: ${why}`,
 
   // V1 wording for PRD-07; the screens move to these keys one by one.
   untitledConversation: 'New conversation',

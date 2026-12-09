@@ -38,8 +38,12 @@ test('sign in, stay signed in across reloads and browser restarts, sign out', as
   await context.close()
   const reopened = await browser.newContext({ storageState: storage })
   const again = await reopened.newPage()
+  // The old agent page's address opens Agent settings over the conversations.
   await again.goto('/agents')
-  await expect(again.getByRole('heading', { name: 'Agents' })).toBeVisible()
+  await expect(again.getByRole('dialog', { name: 'Agent settings' })).toBeVisible()
+  await expect(again).toHaveURL(/\/$/)
+  await again.getByRole('dialog').getByRole('button', { name: 'Done' }).click()
+  await expect(again.getByRole('dialog')).toHaveCount(0)
 
   await sidebarOf(again).getByRole('button', { name: 'Sign out' }).click()
   await expect(again).toHaveURL(/\/login$/)

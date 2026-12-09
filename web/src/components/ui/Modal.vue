@@ -20,8 +20,19 @@ onBeforeUnmount(() => {
   if (returnTo?.isConnected) returnTo.focus()
 })
 
+// A click is on the backdrop when the dialog element itself is both pressed and released on.
+// One pressed inside (an option of a drop-down list, which then closes, or a text selection
+// dragged out) and released over the backdrop is not.
+let pressedInside = false
+
+function onPress(e: MouseEvent) {
+  pressedInside = e.target !== dialogEl.value
+}
+
 function onBackdrop(e: MouseEvent) {
-  if (e.target === dialogEl.value) emit('close')
+  const inside = pressedInside
+  pressedInside = false
+  if (e.target === dialogEl.value && !inside) emit('close')
 }
 </script>
 
@@ -33,6 +44,7 @@ function onBackdrop(e: MouseEvent) {
     role="dialog"
     :aria-labelledby="titleId"
     @cancel.prevent="emit('close')"
+    @mousedown="onPress"
     @click="onBackdrop"
   >
     <header class="flex items-center gap-2 border-b border-line py-3 pr-3 pl-5">

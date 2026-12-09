@@ -3,6 +3,12 @@ import { join } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import {
   addAgent,
+  addExisting,
+  earlierOptions,
+  listIn,
+  openAgentSettings,
+  openNewConversation,
+  pickEarlier,
   removeAgentsVia,
   rowsOf,
   scriptPath,
@@ -42,29 +48,6 @@ function writeScript(script: Script) {
   writeAnyScript(script)
 }
 
-async function openAddExisting(page: Page) {
-  await sidebarOf(page).getByTestId('add-existing').click()
-  const dialog = page.getByRole('dialog')
-  await expect(dialog.getByRole('heading', { name: 'Add existing session' })).toBeVisible()
-  return dialog
-}
-
-/** Lists the existing sessions of the selected agent (the first ready one) in `folder`. */
-async function listIn(page: Page, folder: string) {
-  const dialog = page.getByRole('dialog')
-  await dialog.getByLabel('Working folder').fill(folder)
-  await dialog.getByTestId('list-existing').click()
-  await expect(dialog.getByTestId('list-existing')).toHaveText('List sessions')
-}
-
-/** Adds the existing session titled `title` from the work folder. */
-async function addExisting(page: Page, title: string) {
-  const dialog = await openAddExisting(page)
-  await listIn(page, work)
-  await dialog.getByTestId('existing-session').filter({ hasText: title }).click()
-  await expect(dialog).toBeHidden()
-}
-
 async function removeAgent(page: Page, name: string) {
   await page
     .getByTestId('agent')
@@ -90,16 +73,20 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
   await expect(sidebar.getByText('No agents registered yet.')).toBeVisible()
   await expect(page.getByTestId('empty-title')).toHaveText('No agents registered yet')
   await page.getByTestId('empty-action').filter({ hasText: 'Agent settings' }).click()
-  await expect(page).toHaveURL(/\/agents$/)
+  await expect(page.getByRole('dialog', { name: 'Agent settings' })).toBeVisible()
+  await expect(page).toHaveURL(/\/$/)
+  await page.getByRole('dialog').getByRole('button', { name: 'Done' }).click()
 
   // 2. One signed-in agent and one that is not.
   await addAgent(page, '~/.claude-e2e', AGENT)
   await addAgent(page, '', OFF)
+  const settings = await openAgentSettings(page)
   await expect(
-    page.getByTestId('agent').filter({ hasText: AGENT }).getByTestId('status'),
+    settings.getByTestId('agent').filter({ hasText: AGENT }).getByTestId('status'),
   ).toHaveText('Ready')
+  await settings.getByRole('button', { name: 'Done' }).click()
   await expect(sidebar.getByText('No conversations on this machine yet')).toBeVisible()
-  await expect(sidebar.getByTestId('add-existing')).toBeVisible()
+  await expect(sidebar.getByTestId('add-existing')).toHaveCount(0)
   await page.goto('/')
   await expect(page.getByTestId('empty-title')).toHaveText('No conversations yet')
   await expect(page.getByTestId('empty-action')).toHaveText('New conversation')
@@ -112,8 +99,8 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
     ],
     history: { [S_A]: alphaHistory },
   })
-  const dialog = await openAddExisting(page)
-  await dialog.locator('#add-existing-agent').click()
+  const dialog = await openNewConversation(page)
+  await dialog.locator('#new-conversation-agent').click()
   await expect(dialog.getByRole('option', { name: AGENT, exact: true })).not.toHaveAttribute(
     'aria-disabled',
     'true',
@@ -123,20 +110,34 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
     'true',
   )
   await page.keyboard.press('Escape')
-  await expect(dialog.locator('#add-existing-agent')).toContainText(AGENT)
+  await expect(dialog.locator('#new-conversation-agent')).toContainText(AGENT)
   await page.route('**/existing-sessions*', async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 500))
     await route.continue()
   })
+  // Leaving the folder field lists what the agent has there, saying so meanwhile.
   await dialog.getByLabel('Working folder').fill(work)
-  await dialog.getByTestId('list-existing').click()
-  await expect(dialog.getByTestId('list-existing')).toHaveText('Listing…')
+  await dialog.getByLabel('Working folder').blur()
+  await expect(dialog.getByTestId('existing-status')).toHaveText(
+    'Looking for earlier conversations…',
+  )
   await expect(dialog.getByTestId('list-existing')).toBeDisabled()
-  await expect(dialog.getByTestId('existing-title')).toHaveText(['Alpha', 'Untitled'])
+  await expect(dialog.getByTestId('existing-status')).toHaveCount(0)
   await page.unroute('**/existing-sessions*')
+  await dialog.locator('#new-conversation-pick').click()
+  await expect(page.locator('#new-conversation-pick-list [role=option]').first()).toHaveText(
+    'New conversation',
+  )
+  // Newest first, as the core lists them; one without a title shows as New conversation.
+  await expect(earlierOptions(page)).toHaveCount(2)
+  await expect(earlierOptions(page).nth(0)).toContainText('Alpha')
+  await expect(earlierOptions(page).nth(1)).toContainText('New conversation')
+  await page.keyboard.press('Escape')
 
   // 4. Adding Alpha opens it.
-  await dialog.getByTestId('existing-session').filter({ hasText: 'Alpha' }).click()
+  await pickEarlier(page, 'Alpha')
+  await expect(dialog.getByLabel('First message')).toHaveCount(0)
+  await dialog.getByTestId('add-conversation').click()
   await expect(dialog).toBeHidden()
   await expect(rowsOf(page)).toHaveCount(1)
   await expect(rowsOf(page).getByTestId('session-title')).toHaveText('Alpha')
@@ -146,12 +147,16 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
   await expect(page).toHaveURL(/\/sessions\/[^/]+$/)
   const alphaUrl = page.url()
   await expect(rowsOf(page)).toHaveAttribute('aria-current', 'page')
-  await openAddExisting(page)
+  await openNewConversation(page)
   await listIn(page, work)
-  const alphaRow = dialog.getByTestId('existing-session').filter({ hasText: 'Alpha' })
-  await expect(alphaRow.getByTestId('existing-added')).toHaveText('Added')
-  await expect(alphaRow).toBeDisabled()
-  await dialog.getByRole('button', { name: 'Close' }).click()
+  await dialog.locator('#new-conversation-pick').click()
+  const alphaRow = earlierOptions(page).filter({ hasText: 'Alpha' })
+  await expect(alphaRow).toContainText('Added')
+  await expect(alphaRow).toHaveAttribute('aria-disabled', 'true')
+  await alphaRow.click({ force: true })
+  await expect(dialog.locator('#new-conversation-pick')).toHaveText('New conversation')
+  await page.keyboard.press('Escape')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toBeHidden()
 
   // 5. The conversation, as text; the id, copied.
@@ -196,7 +201,7 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
 
   // 6. PRD-07 (decision 8): the one added later goes on top, whatever its time; the sidebar
   // picks what is shown, and a reload keeps the one in the address.
-  await addExisting(page, 'Untitled')
+  await addExisting(page, 'New conversation')
   await expect(rowsOf(page).getByTestId('session-title')).toHaveText(['New conversation', 'Alpha'])
   await rowsOf(page).nth(1).click()
   await expect(page).toHaveURL(alphaUrl)
@@ -307,8 +312,8 @@ test('unavailable, remove and errors', async ({ page }) => {
   await expect(content.getByTestId('item')).toHaveCount(5)
 
   // 10. Listing errors, as the core words them.
-  const dialog = await openAddExisting(page)
-  const problem = dialog.getByTestId('existing-error')
+  const dialog = await openNewConversation(page)
+  const problem = dialog.getByTestId('existing-status')
   await listIn(page, 'relative')
   await expect(problem).toHaveText("relative isn't an absolute path.")
   const missing = join(work, 'missing')
@@ -317,14 +322,13 @@ test('unavailable, remove and errors', async ({ page }) => {
   writeScript({ ...both, listError: { kind: 'protocol', message: 'boom' } })
   await listIn(page, work)
   await expect(problem).toHaveText(
-    `Couldn't list sessions for ${AGENT}: Unexpected reply from the CLI: boom`,
+    `Couldn't list ${AGENT}'s conversations: Unexpected reply from the CLI: boom`,
   )
+  // List conversations tries again.
   writeScript({ history: both.history })
-  await listIn(page, work)
-  await expect(dialog.getByTestId('no-existing')).toHaveText(
-    `No sessions found for ${AGENT} in ${work}.`,
-  )
-  await dialog.getByRole('button', { name: 'Close' }).click()
+  await dialog.getByTestId('list-existing').click()
+  await expect(problem).toHaveText(`No earlier conversations for ${AGENT} in ${work}.`)
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
   writeScript(both)
 
   // 11. Removing Beta, after confirming; its history is not touched.
@@ -342,18 +346,21 @@ test('unavailable, remove and errors', async ({ page }) => {
   // 12. Removing the agent takes Alpha with it; the other agent has nothing to take.
   await alpha().click()
   await expect(rowsOf(page)).toHaveCount(1)
-  await sidebarOf(page).getByTestId('agent-settings').click()
-  await expect(page.getByRole('heading', { name: 'Agents' })).toBeVisible()
+  await openAgentSettings(page)
   await removeAgent(page, AGENT)
   await expect(page.getByTestId('remove-text')).toContainText(
-    'Its 1 session(s) will also be removed from the list.',
+    'Its 1 conversation(s) will also be removed from the list.',
   )
   await page.getByTestId('confirm-remove').click()
   await expect(rowsOf(page)).toHaveCount(0)
   await removeAgent(page, OFF)
-  await expect(page.getByTestId('remove-text')).not.toContainText('session(s)')
+  await expect(page.getByTestId('remove-text')).not.toContainText('conversation(s)')
   await page.getByTestId('confirm-remove').click()
-  await expect(page.getByText('No agents yet. Add one to start.')).toBeVisible()
+  await expect(
+    page.getByText(
+      'No agents registered on this machine. Add one above to pick it for new conversations.',
+    ),
+  ).toBeVisible()
 
   // 13. A core that cannot be reached.
   await page.route('**/api/**', (route) => route.abort())
@@ -363,5 +370,5 @@ test('unavailable, remove and errors', async ({ page }) => {
   ).toBeVisible()
   await page.unroute('**/api/**')
   await page.getByRole('button', { name: 'Retry' }).click()
-  await expect(page.getByRole('heading', { name: 'Agents' })).toBeVisible()
+  await expect(page.getByTestId('empty-title')).toHaveText('No agents registered yet')
 })

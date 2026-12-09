@@ -73,10 +73,17 @@ describe('Modal', () => {
     expect(w.emitted('close')).toHaveLength(2)
     await w.find('.inside').trigger('click')
     expect(w.emitted('close')).toHaveLength(2)
+    // Pressed inside (a drop-down option that then closes) and released over the backdrop.
+    await w.find('.inside').trigger('mousedown')
+    await dialog.trigger('click')
+    expect(w.emitted('close')).toHaveLength(2)
+    await dialog.trigger('mousedown')
+    await dialog.trigger('click')
+    expect(w.emitted('close')).toHaveLength(3)
 
     const close = w.find('button[aria-label="Close"]')
     await close.trigger('click')
-    expect(w.emitted('close')).toHaveLength(3)
+    expect(w.emitted('close')).toHaveLength(4)
 
     expect(dialog.attributes('style')).toContain('--w: 480px')
     await w.setProps({ wide: true })
@@ -158,7 +165,7 @@ describe('Select', () => {
     expect(document.activeElement).toBe(button.element)
   })
 
-  it('closes when the page scrolls or resizes, not when the list scrolls', async () => {
+  it('closes when the page scrolls or resizes, not when the list or a field scrolls', async () => {
     const w = mountSelect()
     const button = w.get('button#mode')
     const list = w.get('[role=listbox]')
@@ -170,6 +177,13 @@ describe('Select', () => {
 
     await open()
     list.element.dispatchEvent(new Event('scroll'))
+    await nextTick()
+    expect(button.attributes('aria-expanded')).toBe('true')
+    // A text field beside it, scrolling back its long value as it loses focus.
+    const field = document.createElement('input')
+    document.body.append(field)
+    field.dispatchEvent(new Event('scroll'))
+    field.remove()
     await nextTick()
     expect(button.attributes('aria-expanded')).toBe('true')
     document.body.dispatchEvent(new Event('scroll'))

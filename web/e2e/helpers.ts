@@ -46,23 +46,83 @@ export async function signIn(page: Page) {
 export const sidebarOf = (page: Page) => page.getByRole('complementary', { name: 'Conversations' })
 export const rowsOf = (page: Page) => sidebarOf(page).getByTestId('session')
 
-/** Goes to the agent page through the sidebar's Agent settings button. */
-export async function openAgentPage(page: Page) {
+/** Opens Agent settings with the sidebar's button; answers the dialog. */
+export async function openAgentSettings(page: Page) {
   await sidebarOf(page).getByTestId('agent-settings').click()
-  await expect(page.getByRole('heading', { name: 'Agents' })).toBeVisible()
+  const dialog = page.getByRole('dialog', { name: 'Agent settings' })
+  await expect(dialog).toBeVisible()
+  return dialog
 }
 
 /**
- * Registers a Claude agent through the agent page (reached from the sidebar's Agent settings);
- * an empty folder is the default one.
+ * Registers a Claude agent in Agent settings (opened with the sidebar's button), then closes it
+ * with Done; an empty folder is the default one.
  */
 export async function addAgent(page: Page, folder: string, name: string) {
-  await openAgentPage(page)
-  await page.getByTestId('add-agent').click()
-  const dialog = page.getByRole('dialog')
-  await dialog.getByLabel('Folder').fill(folder)
-  await dialog.getByLabel('Name').fill(name)
-  await dialog.getByRole('button', { name: 'Add', exact: true }).click()
+  const dialog = await openAgentSettings(page)
+  const form = dialog.getByTestId('add-form')
+  await expect(form.locator('#add-type')).toContainText('Claude Code')
+  await form.getByLabel('Config folder').fill(folder)
+  await form.getByLabel('Name').fill(name)
+  await form.getByRole('button', { name: 'Add', exact: true }).click()
+  await expect(dialog.getByTestId('agent').getByTestId('name').filter({ hasText: name })).toHaveCount(1)
+  await dialog.getByRole('button', { name: 'Done' }).click()
+  await expect(dialog).toBeHidden()
+}
+
+/** Opens New conversation with the sidebar's + (or `opener`); answers the dialog. */
+export async function openNewConversation(page: Page, opener = sidebarOf(page).getByTestId('new-session')) {
+  await opener.click()
+  const dialog = page.getByRole('dialog', { name: 'New conversation' })
+  await expect(dialog).toBeVisible()
+  return dialog
+}
+
+/**
+ * Fills in New conversation's working folder and leaves it with Enter, which lists the earlier
+ * conversations of the selected agent there; waits until they are listed.
+ */
+export async function listIn(page: Page, folder: string) {
+  const dialog = page.getByRole('dialog', { name: 'New conversation' })
+  await dialog.getByLabel('Working folder').fill(folder)
+  const listed = page.waitForResponse((r) => r.url().includes('/existing-sessions?'))
+  await dialog.getByLabel('Working folder').press('Enter')
+  await listed
+  await expect(dialog.getByText('Looking for earlier conversations…')).toHaveCount(0)
+}
+
+/**
+ * The options of New conversation's Conversation menu after the first (New conversation), that
+ * is the earlier conversations; the menu must be open.
+ */
+export const earlierOptions = (page: Page) =>
+  page.locator('#new-conversation-pick-list [role=option]:not(:first-child)')
+
+/** Picks the earlier conversation titled `title` (shown as typed, or "New conversation"). */
+export async function pickEarlier(page: Page, title: string) {
+  await page.locator('#new-conversation-pick').click()
+  await earlierOptions(page).filter({ hasText: title }).first().click()
+  await expect(page.locator('#new-conversation-pick')).toContainText(title)
+}
+
+/**
+ * Adds the earlier conversation titled `title` that the selected agent (the first ready one) has
+ * in `folder`; it is then shown.
+ */
+export async function addExisting(page: Page, title: string, folder = work) {
+  const dialog = await openNewConversation(page)
+  await listIn(page, folder)
+  await pickEarlier(page, title)
+  await dialog.getByTestId('add-conversation').click()
+  await expect(dialog).toBeHidden()
+}
+
+/** Starts a new conversation with the selected agent in `folder` with `text`. */
+export async function startConversation(page: Page, folder: string, text: string) {
+  const dialog = await openNewConversation(page)
+  await dialog.getByLabel('Working folder').fill(folder)
+  await dialog.getByLabel('First message').fill(text)
+  await dialog.getByTestId('start-conversation').click()
   await expect(dialog).toBeHidden()
 }
 

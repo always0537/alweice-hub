@@ -3,12 +3,14 @@ import { join } from 'node:path'
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
 import {
   addAgent,
+  addExisting,
   callsIn,
   freshLog,
   home,
+  openAgentSettings,
+  openNewConversation,
   removeAgentsVia,
   rowsOf,
-  sidebarOf,
   signIn,
   work,
   writeScript,
@@ -98,19 +100,12 @@ async function signedInWithAgent(page: Page) {
   await addAgent(page, '~/.claude-e2e', AGENT)
 }
 
-async function openNewSession(page: Page) {
-  await sidebarOf(page).getByTestId('new-session').click()
-  const dialog = page.getByRole('dialog')
-  await expect(dialog.getByRole('heading', { name: 'New session' })).toBeVisible()
-  return dialog
-}
-
 /** Starts a session in `folder` with `first` and waits until it is open. */
 async function newSession(page: Page, first: string, folder = work) {
-  const dialog = await openNewSession(page)
+  const dialog = await openNewConversation(page)
   await dialog.getByLabel('Working folder').fill(folder)
   await dialog.getByLabel('First message').fill(first)
-  await dialog.getByTestId('start-session').click()
+  await dialog.getByTestId('start-conversation').click()
   await expect(dialog).toBeHidden()
   await expect(page).toHaveURL(/\/sessions\/[^/]+$/)
   await expect(page.getByTestId('chat-input')).toBeVisible()
@@ -119,16 +114,6 @@ async function newSession(page: Page, first: string, folder = work) {
 async function say(page: Page, words: string) {
   await page.getByTestId('chat-input').fill(words)
   await page.getByTestId('chat-input').press('Enter')
-}
-
-/** Adds the existing session titled `title`, listed in `folder`. */
-async function addExisting(page: Page, title: string, folder = work) {
-  await sidebarOf(page).getByTestId('add-existing').click()
-  const dialog = page.getByRole('dialog')
-  await dialog.getByLabel('Working folder').fill(folder)
-  await dialog.getByTestId('list-existing').click()
-  await dialog.getByTestId('existing-session').filter({ hasText: title }).click()
-  await expect(dialog).toBeHidden()
 }
 
 const oldHistory = (updatedAt: number) => ({
@@ -162,12 +147,12 @@ test('a new session answers piece by piece', async ({ page }) => {
     },
   })
   await signedInWithAgent(page)
-  const dialog = await openNewSession(page)
+  const dialog = await openNewConversation(page)
   await dialog.getByLabel('Working folder').fill(work)
   await dialog.getByLabel('First message').fill('Hello there')
-  // Nothing is started before Start.
+  // Nothing is started before Start conversation.
   expect(callsIn(log).filter((c) => c.call === 'start')).toHaveLength(0)
-  await dialog.getByTestId('start-session').click()
+  await dialog.getByTestId('start-conversation').click()
   await expect(page).toHaveURL(/\/sessions\/[^/]+$/)
 
   // 1. The first piece shows while the rest is still to come.
@@ -194,24 +179,28 @@ test('starting a session: the form and its errors', async ({ page }) => {
   writeScript({ log })
   await signIn(page)
 
-  // No agent to use.
-  let dialog = await openNewSession(page)
+  // No agent to use: the way to Agent settings, which takes the place of this dialog.
+  let dialog = await openNewConversation(page)
   await expect(dialog.getByTestId('no-available-agents')).toContainText('No available agents.')
-  await expect(dialog.getByRole('link', { name: 'Agents' })).toHaveAttribute('href', '/agents')
-  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await dialog.getByTestId('no-available-agents').getByRole('button', { name: 'Agent settings' }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(1)
+  await expect(page.getByRole('dialog', { name: 'Agent settings' })).toBeVisible()
+  await page.getByRole('dialog').getByRole('button', { name: 'Done' }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
 
   // 2. An agent that is not signed in cannot be picked; Start needs a first message.
   await addAgent(page, '~/.claude-e2e', AGENT)
   await addAgent(page, '', OFF)
-  dialog = await openNewSession(page)
-  await dialog.locator('#new-session-agent').click()
+  dialog = await openNewConversation(page)
+  await dialog.locator('#new-conversation-agent').click()
   await expect(dialog.getByRole('option', { name: `${OFF} (Not signed in)` })).toHaveAttribute(
     'aria-disabled',
     'true',
   )
   await page.keyboard.press('Escape')
-  await expect(dialog.locator('#new-session-agent')).toContainText(AGENT)
-  const start = dialog.getByTestId('start-session')
+  await expect(dialog.locator('#new-conversation-agent')).toContainText(AGENT)
+  const start = dialog.getByTestId('start-conversation')
+  await expect(start).toHaveText('Start conversation')
   await expect(start).toBeDisabled()
   await dialog.getByLabel('First message').fill('   ')
   await expect(start).toBeDisabled()
@@ -222,20 +211,20 @@ test('starting a session: the form and its errors', async ({ page }) => {
   await dialog.getByLabel('First message').fill('Hello')
   await start.click()
   await expect(dialog.getByTestId('start-error')).toHaveText(
-    `Couldn't start: ${missing} doesn't exist or isn't a folder.`,
+    `Couldn't start the conversation: ${missing} doesn't exist or isn't a folder.`,
   )
   await expect(dialog.getByLabel('Working folder')).toHaveValue(missing)
   await expect(dialog.getByLabel('First message')).toHaveValue('Hello')
-  await expect(dialog.locator('#new-session-agent')).toContainText(AGENT)
+  await expect(dialog.locator('#new-conversation-agent')).toContainText(AGENT)
 
   // 19. The CLI does not start.
   writeScript({ log, live: { start: { error: { kind: 'spawn', message: 'boom' } } } })
   await dialog.getByLabel('Working folder').fill(work)
   await start.click()
   await expect(dialog.getByTestId('start-error')).toHaveText(
-    "Couldn't start: Couldn't start the CLI: boom",
+    "Couldn't start the conversation: Couldn't start the CLI: boom",
   )
-  await expect(start).toHaveText('Start')
+  await expect(start).toHaveText('Start conversation')
   expect(callsIn(log).filter((c) => c.call === 'start')).toHaveLength(1)
 })
 
@@ -534,14 +523,14 @@ test('removing a running session or its agent says it ends', async ({ page }) =>
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
 
   // 12.
-  await sidebarOf(page).getByTestId('agent-settings').click()
+  await openAgentSettings(page)
   await page
     .getByTestId('agent')
     .filter({ hasText: AGENT })
     .getByRole('button', { name: 'Remove' })
     .click()
   await expect(page.getByTestId('remove-text')).toContainText(
-    'Its 1 session(s) will also be removed from the list. 1 of them are running and will be ended.',
+    'Its 1 conversation(s) will also be removed from the list. 1 of them are running and will be ended.',
   )
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
 })
