@@ -12,12 +12,37 @@ use super::acp::{AcpClient, AcpMessage, METHOD_NOT_FOUND, RpcError};
 use super::rfc3339;
 use crate::AgentEnv;
 use crate::session::{
-    AgentCtx, DriverError, ExistingSession, Folder, Item, SessionDriver, SessionEvent,
-    StdioProcess, Transcript, valid_session_id,
+    AgentCtx, DriverError, ExistingSession, Folder, Item, LiveSession, SessionDriver, SessionEvent,
+    StartSpec, StdioProcess, Transcript, valid_session_id,
 };
 
 /// How long a process may take to end once its stdin is closed before it is killed.
 const END_WAIT: Duration = Duration::from_secs(3);
+
+/// Finds `agy` on PATH and runs `agy acp` in `dir`: no shell, the one fixed argument.
+pub(super) fn spawn_acp(env: &AgentEnv, dir: &Path) -> Result<AcpClient, DriverError> {
+    let exe = env.find_cli(&Agy).ok_or(DriverError::CliNotFound)?;
+    let mut cmd = Command::new(exe);
+    cmd.arg("acp").current_dir(dir);
+    let process = StdioProcess::spawn(cmd).map_err(|e| DriverError::Spawn(e.to_string()))?;
+    Ok(AcpClient::new(process))
+}
+
+/// The parameters of `initialize`. No `fs` or `terminal`: agy reads files and runs commands
+/// itself.
+pub(super) fn initialize_params() -> Value {
+    json!({"protocolVersion": 1, "clientCapabilities": {}})
+}
+
+/// Checks the result of `initialize`.
+pub(super) fn check_initialized(result: &Value) -> Result<(), DriverError> {
+    if result.get("protocolVersion").is_none() {
+        return Err(DriverError::Protocol(
+            "initialize response has no protocolVersion".to_string(),
+        ));
+    }
+    Ok(())
+}
 
 /// A running `agy acp`, initialized. Dropping it kills it and everything it started.
 pub(super) struct ShortLived {
@@ -31,24 +56,14 @@ impl ShortLived {
     /// carry it, the working folder may have been deleted, and a process started only to read
     /// records has no business in a project folder.
     pub(super) async fn start(env: &AgentEnv) -> Result<ShortLived, DriverError> {
-        let exe = env.find_cli(&Agy).ok_or(DriverError::CliNotFound)?;
-        let mut cmd = Command::new(exe);
-        cmd.arg("acp").current_dir(&env.home);
-        let process = StdioProcess::spawn(cmd).map_err(|e| DriverError::Spawn(e.to_string()))?;
         let mut agy = ShortLived {
-            client: AcpClient::new(process),
+            client: spawn_acp(env, &env.home)?,
         };
-        // No `fs` or `terminal`: agy reads files and runs commands itself.
-        let params = json!({"protocolVersion": 1, "clientCapabilities": {}});
         let result = agy
-            .request("initialize", params, |_, _| {})
+            .request("initialize", initialize_params(), |_, _| {})
             .await?
             .map_err(|e| DriverError::Protocol(e.message))?;
-        if result.get("protocolVersion").is_none() {
-            return Err(DriverError::Protocol(
-                "initialize response has no protocolVersion".to_string(),
-            ));
-        }
+        check_initialized(&result)?;
         Ok(agy)
     }
 
@@ -198,69 +213,116 @@ pub(super) async fn list_existing(
 /// agent message text and tool calls with their results are kept; the rest (thoughts, plans,
 /// commands, modes, content other than text) is skipped.
 #[derive(Default)]
-struct Replay {
+pub(super) struct Replay {
     folder: Folder,
     /// The user message being joined from consecutive `user_message_chunk`s.
     user: Option<String>,
+    updates: Updates,
+}
+
+impl Replay {
+    pub(super) fn push(&mut self, update: &Value) {
+        let kind = update
+            .get("sessionUpdate")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if kind == "user_message_chunk" {
+            if let Some(text) = text_of(update) {
+                self.user.get_or_insert_default().push_str(text);
+            }
+        } else {
+            self.end_user();
+        }
+        for event in self.updates.events(update) {
+            self.folder.push_event(&event);
+        }
+    }
+
+    fn end_user(&mut self) {
+        if let Some(text) = self.user.take() {
+            self.folder.push_user(&text, true);
+        }
+    }
+
+    fn items(self) -> Vec<Item> {
+        self.into_parts().0
+    }
+
+    /// The items, and the update mapping to go on with (so a live session that goes on after
+    /// the replay keeps counting its `m<n>` ids).
+    pub(super) fn into_parts(mut self) -> (Vec<Item>, Updates) {
+        self.end_user();
+        (self.folder.items(), self.updates)
+    }
+}
+
+/// The events of agy's `session/update`s that a replay and a live session share (DESIGN-04
+/// K19, K53): agent message text, and tool calls with their results. Every other kind of update
+/// makes none here; the caller handles what it needs of them.
+#[derive(Default)]
+pub(super) struct Updates {
     /// The id of agent message chunks that come without one, until another kind of update.
     message_id: Option<String>,
     /// How many such ids have been made (`m1`, `m2`, ...).
     made: u64,
 }
 
-impl Replay {
-    fn push(&mut self, update: &Value) {
+impl Updates {
+    /// The events `update` makes:
+    /// - `agent_message_chunk` with text: `text`, with the chunk's `messageId`, or else `m<n>`,
+    ///   the same for consecutive chunks and a new one after any other kind of update;
+    /// - `tool_call`: `tool_call` (its `title`, empty when it has none), then `tool_result`
+    ///   when it carries a final `status` itself;
+    /// - `tool_call_update` with a final `status` (`completed` or `failed`): `tool_result`.
+    pub(super) fn events(&mut self, update: &Value) -> Vec<SessionEvent> {
         let kind = update
             .get("sessionUpdate")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if kind != "user_message_chunk" {
-            self.end_user();
-        }
         if kind != "agent_message_chunk" {
-            self.message_id = None;
+            self.end_message();
         }
+        let mut events = Vec::new();
         match kind {
-            "user_message_chunk" => {
-                if let Some(text) = text_of(update) {
-                    self.user.get_or_insert_default().push_str(text);
+            "agent_message_chunk" => {
+                if let Some(delta) = text_of(update) {
+                    let message_id = match update.get("messageId").and_then(Value::as_str) {
+                        Some(id) => id.to_string(),
+                        None => self.made_id(),
+                    };
+                    events.push(SessionEvent::Text {
+                        message_id,
+                        delta: delta.to_string(),
+                    });
                 }
             }
-            "agent_message_chunk" => {
-                let Some(delta) = text_of(update) else {
-                    return;
-                };
-                let message_id = match update.get("messageId").and_then(Value::as_str) {
-                    Some(id) => id.to_string(),
-                    None => self.made_id(),
-                };
-                self.folder.push_event(&SessionEvent::Text {
-                    message_id,
-                    delta: delta.to_string(),
-                });
-            }
             "tool_call" => {
-                let Some(tool_call_id) = tool_call_id_of(update) else {
-                    return;
-                };
-                let title = update
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                self.folder.push_event(&SessionEvent::ToolCall {
-                    tool_call_id: tool_call_id.to_string(),
-                    title: title.to_string(),
-                });
-                // A replayed call carries its final status itself.
-                self.push_status(tool_call_id, update);
+                if let Some(tool_call_id) = tool_call_id_of(update) {
+                    let title = update
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    events.push(SessionEvent::ToolCall {
+                        tool_call_id: tool_call_id.to_string(),
+                        title: title.to_string(),
+                    });
+                    // A replayed call carries its final status itself.
+                    events.extend(result_of(tool_call_id, update));
+                }
             }
             "tool_call_update" => {
                 if let Some(tool_call_id) = tool_call_id_of(update) {
-                    self.push_status(tool_call_id, update);
+                    events.extend(result_of(tool_call_id, update));
                 }
             }
             _ => {}
         }
+        events
+    }
+
+    /// Ends the current message: the next chunk without an id gets a new `m<n>`.
+    pub(super) fn end_message(&mut self) {
+        self.message_id = None;
     }
 
     /// The id for an agent message chunk without one: the current one, or a new `m<n>`.
@@ -273,30 +335,19 @@ impl Replay {
         self.message_id = Some(id.clone());
         id
     }
+}
 
-    /// The tool call's result, when `update` has a final `status`.
-    fn push_status(&mut self, tool_call_id: &str, update: &Value) {
-        let ok = match update.get("status").and_then(Value::as_str) {
-            Some("completed") => true,
-            Some("failed") => false,
-            _ => return,
-        };
-        self.folder.push_event(&SessionEvent::ToolResult {
-            tool_call_id: tool_call_id.to_string(),
-            ok,
-        });
-    }
-
-    fn end_user(&mut self) {
-        if let Some(text) = self.user.take() {
-            self.folder.push_user(&text, true);
-        }
-    }
-
-    fn items(mut self) -> Vec<Item> {
-        self.end_user();
-        self.folder.items()
-    }
+/// The tool call's result, when `update` has a final `status`.
+fn result_of(tool_call_id: &str, update: &Value) -> Option<SessionEvent> {
+    let ok = match update.get("status").and_then(Value::as_str) {
+        Some("completed") => true,
+        Some("failed") => false,
+        _ => return None,
+    };
+    Some(SessionEvent::ToolResult {
+        tool_call_id: tool_call_id.to_string(),
+        ok,
+    })
 }
 
 /// The text of an update's `content`, when that is a text block.
@@ -387,5 +438,13 @@ impl SessionDriver for AgySessions {
         cwd: &Path,
     ) -> Result<Vec<ExistingSession>, DriverError> {
         list_existing(ctx.env, cwd).await
+    }
+
+    async fn start(
+        &self,
+        ctx: AgentCtx<'_>,
+        spec: StartSpec,
+    ) -> Result<Box<dyn LiveSession>, DriverError> {
+        super::live::start(ctx.env, spec).await
     }
 }

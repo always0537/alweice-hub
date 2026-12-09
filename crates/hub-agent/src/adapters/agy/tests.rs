@@ -9,14 +9,14 @@ use tempfile::TempDir;
 use tokio::process::Command;
 
 use super::Agy;
-use super::acp::{AcpClient, AcpMessage, RpcError};
+use super::acp::{AcpClient, AcpMessage, MessageOrExit, RpcError};
 use super::rfc3339;
 use super::sessions::{self, ShortLived};
 use crate::session::{AgentCtx, DriverError, ExistingSession, Item, StdioProcess};
 use crate::{AgentEnv, AgentKind};
 
 /// Strings for `CliScript`.
-fn lines(items: &[&str]) -> Vec<String> {
+pub(super) fn lines(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
 
@@ -35,7 +35,7 @@ async fn sent_lines(mut client: AcpClient, cli: &Path) -> Vec<Value> {
 }
 
 /// The lines the fake CLI at `cli` has read so far, parsed.
-fn recorded(cli: &Path) -> Vec<Value> {
+pub(super) fn recorded(cli: &Path) -> Vec<Value> {
     read_recording(cli)
         .unwrap()
         .stdin
@@ -88,6 +88,35 @@ async fn acp_request_and_response() {
             json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}),
             json!({"jsonrpc": "2.0", "id": 2, "method": "session/list", "params": {}}),
         ]
+    );
+}
+
+#[tokio::test]
+async fn acp_message_then_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = CliScript {
+        stdout: lines(&[r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#]),
+        exit_code: 2,
+        ..CliScript::default()
+    };
+    let (mut client, _cli) = acp_client(dir.path(), &script);
+    // At the end of stdin it exits with 2.
+    client.process().close_stdin();
+
+    assert_eq!(
+        client.next_message_or_exit().await,
+        MessageOrExit::Message(AcpMessage::Response {
+            id: 1,
+            result: Ok(json!({"ok": true}))
+        })
+    );
+    let MessageOrExit::Exited(info) = client.next_message_or_exit().await else {
+        panic!("expected the exit");
+    };
+    assert_eq!(info.code, Some(2));
+    assert_eq!(
+        client.next_message_or_exit().await,
+        MessageOrExit::Exited(info)
     );
 }
 
@@ -246,10 +275,10 @@ impl Fake {
 }
 
 /// The `result` of agy 1.5.22's `initialize` response, shortened.
-const INIT_RESULT: &str = r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"close":{},"load":{},"list":{}}},"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.27"},"authMethods":[]}"#;
+pub(super) const INIT_RESULT: &str = r#"{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"close":{},"load":{},"list":{}}},"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.27"},"authMethods":[]}"#;
 
 /// A rule answering `initialize` with `result`.
-fn init_rule(result: &str) -> (String, Vec<String>) {
+pub(super) fn init_rule(result: &str) -> (String, Vec<String>) {
     (
         "\"initialize\"".to_string(),
         vec![format!(
@@ -259,7 +288,7 @@ fn init_rule(result: &str) -> (String, Vec<String>) {
 }
 
 /// A response to the request read, with `result`.
-fn reply(result: &str) -> String {
+pub(super) fn reply(result: &str) -> String {
     format!(r#"{{"jsonrpc":"2.0","id":{{{{id}}}},"result":{result}}}"#)
 }
 
@@ -329,7 +358,7 @@ async fn initialize_without_protocol_version_is_protocol() {
 /// Puts into `bin` an `agy` that does not read stdin: it prints `boom` to stderr (when
 /// `boom`) and exits with `code` at once.
 #[cfg(windows)]
-fn early_exit_agy(bin: &Path, boom: bool, code: i32) {
+pub(super) fn early_exit_agy(bin: &Path, boom: bool, code: i32) {
     // `>&2 echo boom`, not `echo boom 1>&2`: cmd prints the space before the redirection too.
     let say = if boom { ">&2 echo boom\r\n" } else { "" };
     let text = format!("@echo off\r\n{say}exit /b {code}\r\n");
@@ -337,7 +366,7 @@ fn early_exit_agy(bin: &Path, boom: bool, code: i32) {
 }
 
 #[cfg(unix)]
-fn early_exit_agy(bin: &Path, boom: bool, code: i32) {
+pub(super) fn early_exit_agy(bin: &Path, boom: bool, code: i32) {
     use std::io::Write;
     use std::process::Stdio;
     let say = if boom { "echo boom >&2\n" } else { "" };

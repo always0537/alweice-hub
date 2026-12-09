@@ -1,5 +1,5 @@
 //! A small ACP (Agent Client Protocol) client: JSON-RPC 2.0, one message per line, over a
-//! [`StdioProcess`]. The short-lived `agy acp` processes that read sessions use it, and so will
+//! [`StdioProcess`]. The short-lived `agy acp` processes that read sessions use it, and so do
 //! live agy sessions.
 //!
 //! A line is told apart by its keys: `method` and `id` is a request from the agent, `method`
@@ -8,7 +8,7 @@
 
 use serde_json::{Value, json};
 
-use crate::session::{DriverError, StdioProcess};
+use crate::session::{DriverError, ExitInfo, LineOrExit, StdioProcess};
 
 /// The error code for a request the client does not know.
 pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
@@ -36,6 +36,14 @@ pub(crate) enum AcpMessage {
     },
     /// A notification from the agent.
     Notification { method: String, params: Value },
+}
+
+/// What [`AcpClient::next_message_or_exit`] got.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum MessageOrExit {
+    Message(AcpMessage),
+    /// The process has exited, and every message it printed was handed out before.
+    Exited(ExitInfo),
 }
 
 /// The `error` of a JSON-RPC response.
@@ -105,6 +113,22 @@ impl AcpClient {
             let line = self.process.next_line().await?;
             if let Some(message) = parse(line) {
                 return Some(message);
+            }
+        }
+    }
+
+    /// The next message, or how the process ended once it has exited (K111): read through
+    /// [`StdioProcess::next_line_or_exit`], so the exit is seen also while something agy started
+    /// still holds stdout. A live session reads only this way. Cancel-safe, as that is.
+    pub async fn next_message_or_exit(&mut self) -> MessageOrExit {
+        loop {
+            match self.process.next_line_or_exit().await {
+                LineOrExit::Line(line) => {
+                    if let Some(message) = parse(line) {
+                        return MessageOrExit::Message(message);
+                    }
+                }
+                LineOrExit::Exited(info) => return MessageOrExit::Exited(info),
             }
         }
     }
