@@ -11,9 +11,10 @@ use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
+use hub_agent::session::Answer;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use crate::body::{object, string_field};
 use crate::error::ApiError;
@@ -25,6 +26,13 @@ pub const IMPORT_PATH: &str = "/api/sessions/import";
 pub const SESSION_PATH: &str = "/api/sessions/{id}";
 pub const ITEMS_PATH: &str = "/api/sessions/{id}/items";
 pub const EXISTING_PATH: &str = "/api/agents/{id}/existing-sessions";
+pub const PROMPTS_PATH: &str = "/api/sessions/{id}/prompts";
+pub const INTERRUPT_PATH: &str = "/api/sessions/{id}/interrupt";
+pub const REQUEST_PATH: &str = "/api/sessions/{id}/requests/{request_id}";
+pub const MODEL_PATH: &str = "/api/sessions/{id}/model";
+pub const MODE_PATH: &str = "/api/sessions/{id}/mode";
+pub const END_PATH: &str = "/api/sessions/{id}/end";
+pub const RESUME_PATH: &str = "/api/sessions/{id}/resume";
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -34,6 +42,13 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(SESSION_PATH, delete(remove))
         .route(ITEMS_PATH, get(items))
         .route(EXISTING_PATH, get(existing))
+        .route(PROMPTS_PATH, post(prompt))
+        .route(INTERRUPT_PATH, post(interrupt))
+        .route(REQUEST_PATH, post(answer))
+        .route(MODEL_PATH, put(set_model))
+        .route(MODE_PATH, put(set_mode))
+        .route(END_PATH, post(end))
+        .route(RESUME_PATH, post(resume))
 }
 
 impl AppState {
@@ -141,5 +156,139 @@ async fn import(
     {
         Ok(session) => (StatusCode::CREATED, Json(session)).into_response(),
         Err(e) => state.session_error("import session", e),
+    }
+}
+
+/// The body as a JSON object and the string at `key`, or the 400 to send.
+fn string_body(body: Result<Bytes, BytesRejection>, key: &str) -> Result<String, ApiError> {
+    object(body).and_then(|body| Ok(string_field(&body, key)?.to_string()))
+}
+
+/// `POST /api/sessions/{id}/prompts` with `{"text": "..."}`: queued, answered with its queue
+/// id.
+async fn prompt(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let text = match string_body(body, "text") {
+        Ok(text) => text,
+        Err(e) => return e.into_response(),
+    };
+    match state.sessions.prompt(&id, &text).await {
+        Ok(queue_id) => {
+            (StatusCode::ACCEPTED, Json(json!({ "queueId": queue_id }))).into_response()
+        }
+        Err(e) => state.session_error("prompt session", e),
+    }
+}
+
+/// `POST /api/sessions/{id}/interrupt` with `{}`: answered once the agent stopped the turn.
+async fn interrupt(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if let Err(e) = object(body) {
+        return e.into_response();
+    }
+    match state.sessions.interrupt(&id).await {
+        Ok(()) => (StatusCode::ACCEPTED, Json(json!({}))).into_response(),
+        Err(e) => state.session_error("interrupt session", e),
+    }
+}
+
+/// The answer in a body: `{"optionId": "..."}`, or `{"answers": {"<question>": ["<option>"]}}`.
+/// Whether it fits the request is for `Sessions::answer` to say.
+fn answer_of(body: &Map<String, Value>) -> Result<Answer, ApiError> {
+    if !body.contains_key("optionId")
+        && let Some(answers) = body.get("answers")
+    {
+        let answers = serde_json::from_value(answers.clone()).map_err(|_| {
+            ApiError::bad_request("\"answers\" must be an object of string arrays.")
+        })?;
+        return Ok(Answer::Answers { answers });
+    }
+    let option_id = string_field(body, "optionId")?.to_string();
+    Ok(Answer::Option { option_id })
+}
+
+/// `POST /api/sessions/{id}/requests/{requestId}` with an answer.
+async fn answer(
+    State(state): State<Arc<AppState>>,
+    Path((id, request_id)): Path<(String, String)>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let answer = match object(body).and_then(|body| answer_of(&body)) {
+        Ok(answer) => answer,
+        Err(e) => return e.into_response(),
+    };
+    match state.sessions.answer(&id, &request_id, answer).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => state.session_error("answer request", e),
+    }
+}
+
+/// `PUT /api/sessions/{id}/model` with `{"model": "..."}`: answered once the agent switched.
+async fn set_model(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let model = match string_body(body, "model") {
+        Ok(model) => model,
+        Err(e) => return e.into_response(),
+    };
+    match state.sessions.set_model(&id, &model).await {
+        Ok(model) => Json(json!({ "model": model })).into_response(),
+        Err(e) => state.session_error("switch model", e),
+    }
+}
+
+/// `PUT /api/sessions/{id}/mode` with `{"mode": "..."}`: answered once the agent switched.
+async fn set_mode(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let mode = match string_body(body, "mode") {
+        Ok(mode) => mode,
+        Err(e) => return e.into_response(),
+    };
+    match state.sessions.set_mode(&id, &mode).await {
+        Ok(mode) => Json(json!({ "mode": mode })).into_response(),
+        Err(e) => state.session_error("switch mode", e),
+    }
+}
+
+/// `POST /api/sessions/{id}/end` with `{}`: the CLI is asked to end; answered without waiting
+/// for that. An ended session is answered the same.
+async fn end(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if let Err(e) = object(body) {
+        return e.into_response();
+    }
+    match state.sessions.end(&id).await {
+        Ok(()) => (StatusCode::ACCEPTED, Json(json!({}))).into_response(),
+        Err(e) => state.session_error("end session", e),
+    }
+}
+
+/// `POST /api/sessions/{id}/resume` with `{}`: the CLI is started again on the session; one
+/// that runs (or starts) is answered as it is.
+async fn resume(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if let Err(e) = object(body) {
+        return e.into_response();
+    }
+    match state.sessions.resume(&id).await {
+        Ok(session) => Json(session).into_response(),
+        Err(e) => state.session_error("resume session", e),
     }
 }
