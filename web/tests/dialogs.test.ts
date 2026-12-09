@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Session } from '../src/api'
-import { closeDialog, ui } from '../src/ui'
+import { closeDialog, openNewConversation, ui } from '../src/ui'
 import {
   answer,
   calls,
   error,
   later,
   open,
+  router,
   sessionOf,
   settle,
   state,
@@ -463,5 +464,390 @@ describe('Agent settings', () => {
     expect(rows()).toHaveLength(0)
     expect(wrapper.find('aside').find('[data-test=session]').exists()).toBe(false)
     expect(dialog().exists()).toBe(true)
+  })
+})
+
+describe('New conversation', () => {
+  const AGENTS = agentsReply(
+    agentOf('A1'),
+    agentOf('A2', { name: 'off', status: 'not_signed_in' }),
+    agentOf('A3', { name: 'gone', status: 'cli_not_found' }),
+    agentOf('A4', { name: 'moved', status: 'dir_missing' }),
+    agentOf('A5', { name: 'job' }),
+  )
+  const LIST = 'GET /api/agents/A1/existing-sessions?cwd=%2Fw'
+  const found = (agentSessionId: string, title: string, updatedAt: number | null, added = false) => ({
+    agentSessionId,
+    title,
+    updatedAt,
+    added,
+  })
+
+  /** Opens New conversation from the sidebar's + (or a folder's, with `preset`). */
+  async function openNew(preset?: { cwd: string }, ...sessions: Session[]) {
+    answer('GET /api/agents', AGENTS)
+    await signedInWith(...sessions)
+    openNewConversation(preset)
+    await settle()
+  }
+
+  const folder = () => wrapper.find<HTMLInputElement>('#new-conversation-folder')
+  const firstMessage = () => wrapper.find<HTMLTextAreaElement>('#new-conversation-text')
+  const status = () => wrapper.find('[data-test=existing-status]')
+  const listCalls = () => calls.filter((c) => c.path.includes('/existing-sessions'))
+
+  /** Types in the folder field without leaving it. */
+  async function typeFolder(path: string) {
+    folder().element.value = path
+    await folder().trigger('input')
+  }
+
+  /** Fills in the folder and leaves the field, which lists. */
+  async function folderIs(path: string) {
+    await folder().setValue(path)
+    await folder().trigger('change')
+    await settle()
+  }
+
+  /** The options of a menu, opened with the keyboard and closed again. */
+  async function optionsOf(id: string) {
+    await wrapper.find(`#${id}`).trigger('keydown', { key: 'ArrowDown' })
+    await settle()
+    const options = wrapper.findAll(`#${id}-list [role=option]`).map((o) => ({
+      text: o.text(),
+      disabled: o.attributes('aria-disabled') === 'true',
+    }))
+    await wrapper.find(`#${id}-list`).trigger('keydown', { key: 'Escape' })
+    await settle()
+    return options
+  }
+
+  /** Picks option `i` of the Conversation menu. */
+  async function pick(i: number) {
+    await wrapper.find('#new-conversation-pick').trigger('keydown', { key: 'ArrowDown' })
+    await settle()
+    await wrapper.findAll('#new-conversation-pick-list [role=option]')[i]!.trigger('mousedown')
+    await settle()
+  }
+
+  it('new conversation fields', async () => {
+    await openNew()
+    expect(dialogs()).toHaveLength(1)
+    expect(title()).toBe('New conversation')
+    expect(wrapper.find('#new-conversation-agent-label').text()).toBe('Agent')
+    expect(wrapper.find('label[for=new-conversation-folder]').text()).toBe('Working folder')
+    expect(folder().attributes('placeholder')).toBe('Absolute path')
+    expect(folder().attributes('readonly')).toBeUndefined()
+    expect(wrapper.find('#new-conversation-pick-label').text()).toBe('Conversation')
+    expect(wrapper.find('#new-conversation-pick').text()).toBe('New conversation')
+    expect(wrapper.find('[data-test=list-existing]').text()).toBe('List conversations')
+    expect(wrapper.find('label[for=new-conversation-text]').text()).toBe('First message')
+
+    // Only ready agents can be picked; the first of them is.
+    expect(wrapper.find('#new-conversation-agent').text()).toBe('work')
+    expect(await optionsOf('new-conversation-agent')).toEqual([
+      { text: 'work', disabled: false },
+      { text: 'off (Not signed in)', disabled: true },
+      { text: 'gone (CLI not found)', disabled: true },
+      { text: 'moved (Folder missing)', disabled: true },
+      { text: 'job', disabled: false },
+    ])
+    await wrapper.find('#new-conversation-agent').trigger('keydown', { key: 'ArrowDown' })
+    await settle()
+    await wrapper.findAll('#new-conversation-agent-list [role=option]')[1]!.trigger('mousedown')
+    await settle()
+    expect(wrapper.find('#new-conversation-agent').text()).toBe('work')
+    await wrapper.find('#new-conversation-agent-list').trigger('keydown', { key: 'Escape' })
+    await settle()
+
+    // Cancel closes it.
+    await inDialog('Cancel').trigger('click')
+    await settle()
+    expect(dialog().exists()).toBe(false)
+    expect(ui.dialog).toBe('none')
+
+    // No agent can be used: say so, with the way to Agent settings.
+    answer('GET /api/agents', agentsReply(agentOf('A2', { name: 'off', status: 'not_signed_in' })))
+    openNewConversation()
+    await settle()
+    const none = wrapper.find('[data-test=no-available-agents]')
+    expect(none.text()).toContain('No available agents.')
+    expect(wrapper.find('[data-test=start-conversation]').exists()).toBe(false)
+    expect(wrapper.find('#new-conversation-folder').exists()).toBe(false)
+    await inDialog('Agent settings').trigger('click')
+    await settle()
+    expect(dialog().exists()).toBe(false)
+    expect(router.currentRoute.value.path).toBe('/agents')
+  })
+
+  it('new conversation lists earlier ones', async () => {
+    const answerList = later()
+    answer(LIST, answerList.reply)
+    await openNew()
+
+    // Nothing is listed without a folder; typing alone does not list.
+    expect(listCalls()).toHaveLength(0)
+    expect(wrapper.find('[data-test=list-existing]').attributes('disabled')).toBeDefined()
+    await typeFolder('/w')
+    await settle()
+    expect(listCalls()).toHaveLength(0)
+
+    // Leaving the field lists, saying so meanwhile.
+    await folder().trigger('change')
+    await settle()
+    expect(listCalls().map((c) => c.path)).toEqual([LIST.slice(4)])
+    expect(status().text()).toBe('Looking for earlier conversations…')
+    answerList.give({
+      status: 200,
+      body: {
+        sessions: [
+          found('X1', 'First', 1765000000),
+          found('X2', '', null),
+          found('X3', 'Third', 1764000000, true),
+        ],
+      },
+    })
+    await settle()
+    expect(status().exists()).toBe(false)
+    expect(await optionsOf('new-conversation-pick')).toEqual([
+      { text: 'New conversation', disabled: false },
+      { text: `First${new Date(1765000000 * 1000).toLocaleString()}`, disabled: false },
+      { text: 'New conversation', disabled: false },
+      { text: `Third${new Date(1764000000 * 1000).toLocaleString()} · Added`, disabled: true },
+    ])
+    // Neither the keys nor the mouse pick one already added.
+    await pick(3)
+    expect(wrapper.find('#new-conversation-pick').text()).toBe('New conversation')
+    await wrapper.find('#new-conversation-pick-list').trigger('keydown', { key: 'Escape' })
+    await settle()
+
+    // Leaving the field again without a change does not list again; Enter or the button does.
+    await pick(1)
+    expect(wrapper.find('#new-conversation-pick').text()).toBe('First')
+    await folder().trigger('change')
+    await settle()
+    expect(listCalls()).toHaveLength(1)
+    await folder().trigger('keydown', { key: 'Enter' })
+    await settle()
+    expect(listCalls()).toHaveLength(2)
+    expect(wrapper.find('#new-conversation-pick').text()).toBe('New conversation')
+    expect(calls.some((c) => c.method === 'POST')).toBe(false)
+    await wrapper.find('[data-test=list-existing]').trigger('click')
+    await settle()
+    expect(listCalls()).toHaveLength(3)
+
+    // Another agent lists again, from New conversation.
+    await pick(1)
+    answer('GET /api/agents/A5/existing-sessions?cwd=%2Fw', { status: 200, body: { sessions: [] } })
+    await wrapper.find('#new-conversation-agent').trigger('keydown', { key: 'ArrowDown' })
+    await settle()
+    await wrapper.findAll('#new-conversation-agent-list [role=option]')[4]!.trigger('mousedown')
+    await settle()
+    expect(listCalls().at(-1)!.path).toBe('/api/agents/A5/existing-sessions?cwd=%2Fw')
+    expect(wrapper.find('#new-conversation-pick').text()).toBe('New conversation')
+    expect(status().text()).toBe('No earlier conversations for job in /w.')
+  })
+
+  it('new conversation says why it could not list', async () => {
+    answer('GET /api/agents/A1/existing-sessions?cwd=D%3A%5Cw%20x', {
+      status: 200,
+      body: { sessions: [] },
+    })
+    answer(
+      'GET /api/agents/A1/existing-sessions?cwd=relative',
+      error(400, 'CWD_NOT_ABSOLUTE', "relative isn't an absolute path."),
+    )
+    answer(
+      'GET /api/agents/A1/existing-sessions?cwd=%2Fnope',
+      error(400, 'CWD_NOT_FOUND', "/nope doesn't exist or isn't a folder."),
+    )
+    answer(LIST, error(502, 'LIST_FAILED', 'No reply within 30 seconds.'))
+    await openNew()
+
+    await folderIs('D:\\w x')
+    expect(status().text()).toBe('No earlier conversations for work in D:\\w x.')
+    await folderIs('relative')
+    expect(status().text()).toBe("relative isn't an absolute path.")
+    expect(status().attributes('role')).toBe('alert')
+    await folderIs('/nope')
+    expect(status().text()).toBe("/nope doesn't exist or isn't a folder.")
+    await folderIs('/w')
+    expect(status().text()).toBe("Couldn't list work's conversations: No reply within 30 seconds.")
+    expect(wrapper.find('#new-conversation-pick').text()).toBe('New conversation')
+
+    // An answer for a folder no longer filled in is dropped.
+    const slow = later()
+    answer(LIST, slow.reply)
+    await wrapper.find('[data-test=list-existing]').trigger('click')
+    await settle()
+    await typeFolder('/w2')
+    await settle()
+    slow.give({ status: 200, body: { sessions: [found('X1', 'First', 1)] } })
+    await settle()
+    expect(status().exists()).toBe(false)
+    expect(await optionsOf('new-conversation-pick')).toEqual([
+      { text: 'New conversation', disabled: false },
+    ])
+  })
+
+  it('new conversation starts', async () => {
+    answer(LIST, { status: 200, body: { sessions: [] } })
+    answer(
+      'POST /api/sessions',
+      error(400, 'CWD_NOT_FOUND', "D:\\nope doesn't exist or isn't a folder."),
+      error(502, 'AGENT_START_FAILED', 'claude exited: boom'),
+      'pending',
+    )
+    await openNew(undefined, sessionOf('S1'))
+    const start = () => wrapper.find('[data-test=start-conversation]')
+    const failed = () => wrapper.find('[data-test=start-error]')
+
+    // Only with a first message that is more than white space.
+    expect(start().text()).toBe('Start conversation')
+    expect(start().attributes('disabled')).toBeDefined()
+    await firstMessage().setValue('  \n ')
+    expect(start().attributes('disabled')).toBeDefined()
+    await typeFolder('D:\\nope')
+    await firstMessage().setValue('hello\nthere')
+    expect(start().attributes('disabled')).toBeUndefined()
+
+    await wrapper.find('form').trigger('submit')
+    await settle()
+    expect(failed().text()).toBe(
+      "Couldn't start the conversation: D:\\nope doesn't exist or isn't a folder.",
+    )
+    expect(failed().attributes('role')).toBe('alert')
+    const posts = () => calls.filter((c) => c.method === 'POST' && c.path === '/api/sessions')
+    expect(JSON.parse(posts()[0]!.body!)).toEqual({
+      agentId: 'A1',
+      cwd: 'D:\\nope',
+      text: 'hello\nthere',
+    })
+    // What was typed stays.
+    expect(wrapper.find('#new-conversation-agent').text()).toBe('work')
+    expect(folder().element.value).toBe('D:\\nope')
+    expect(firstMessage().element.value).toBe('hello\nthere')
+
+    await wrapper.find('form').trigger('submit')
+    await settle()
+    expect(failed().text()).toBe("Couldn't start the conversation: claude exited: boom")
+
+    // Waiting for the core: disabled, so it is not sent twice.
+    await wrapper.find('form').trigger('submit')
+    await settle()
+    expect(start().text()).toBe('Starting…')
+    expect(start().attributes('disabled')).toBeDefined()
+    await wrapper.find('form').trigger('submit')
+    await settle()
+    expect(posts()).toHaveLength(3)
+    closeDialog()
+    await settle()
+
+    // Started: on the list, and shown.
+    answer('POST /api/sessions', {
+      status: 201,
+      body: sessionOf('S9', { title: 'hello', state: 'running', updatedAt: 1 }),
+    })
+    answer('GET /api/sessions/S9/items', 'pending')
+    openNewConversation()
+    await settle()
+    await folderIs('/w')
+    await firstMessage().setValue('hello')
+    await wrapper.find('form').trigger('submit')
+    await settle()
+    expect(dialog().exists()).toBe(false)
+    expect(
+      wrapper
+        .find('aside')
+        .findAll('[data-test=session-title]')
+        .map((t) => t.text()),
+    ).toEqual(['hello', 'Title S1'])
+    expect(router.currentRoute.value.path).toBe('/sessions/S9')
+  })
+
+  it('new conversation adds an earlier one', async () => {
+    answer(LIST, {
+      status: 200,
+      body: { sessions: [found('X1', 'First', 1765000000), found('X2', 'Second', 1764000000)] },
+    })
+    const refused = later()
+    answer(
+      'POST /api/sessions/import',
+      refused.reply,
+      error(502, 'LIST_FAILED', 'No reply within 30 seconds.'),
+      {
+        status: 201,
+        body: sessionOf('S9', { agentSessionId: 'X2', title: 'Second', updatedAt: 1766000000 }),
+      },
+    )
+    answer('GET /api/sessions/S9/items', 'pending')
+    await openNew(undefined, sessionOf('S1'))
+    await folderIs('/w')
+    await firstMessage().setValue('typed')
+
+    // An earlier one: no first message, and Add conversation.
+    await pick(1)
+    expect(firstMessage().exists()).toBe(false)
+    expect(wrapper.find('[data-test=start-conversation]').exists()).toBe(false)
+    const add = () => wrapper.find('[data-test=add-conversation]')
+    expect(add().text()).toBe('Add conversation')
+    expect(add().attributes('disabled')).toBeUndefined()
+
+    // Refused: the core's message, and the dialog stays; not sent twice meanwhile.
+    await wrapper.find('form').trigger('submit')
+    await settle()
+    expect(add().attributes('disabled')).toBeDefined()
+    await wrapper.find('form').trigger('submit')
+    await settle()
+    refused.give(error(409, 'ALREADY_ADDED', 'This session is already on the list.'))
+    await settle()
+    const imports = () => calls.filter((c) => c.path === '/api/sessions/import')
+    expect(imports()).toHaveLength(1)
+    expect(wrapper.find('[data-test=start-error]').text()).toBe(
+      'This session is already on the list.',
+    )
+    expect(dialog().exists()).toBe(true)
+    await wrapper.find('form').trigger('submit')
+    await settle()
+    expect(wrapper.find('[data-test=start-error]').text()).toBe(
+      "Couldn't list work's conversations: No reply within 30 seconds.",
+    )
+
+    await pick(2)
+    await wrapper.find('form').trigger('submit')
+    await settle()
+    const post = imports().at(-1)!
+    expect(post.method).toBe('POST')
+    expect(JSON.parse(post.body!)).toEqual({ agentId: 'A1', agentSessionId: 'X2', cwd: '/w' })
+    expect(dialog().exists()).toBe(false)
+    expect(
+      wrapper
+        .find('aside')
+        .findAll('[data-test=session-title]')
+        .map((t) => t.text()),
+    ).toEqual(['Second', 'Title S1'])
+    expect(router.currentRoute.value.path).toBe('/sessions/S9')
+    expect(calls.some((c) => c.path === '/api/sessions' && c.method === 'POST')).toBe(false)
+  })
+
+  it("a folder's + brings its folder", async () => {
+    answer('GET /api/agents/A1/existing-sessions?cwd=D%3A%5Cwork%5Crepo', {
+      status: 200,
+      body: { sessions: [found('X1', 'First', 1765000000)] },
+    })
+    answer('POST /api/sessions', 'pending')
+    await openNew({ cwd: 'D:\\work\\repo' })
+    expect(folder().element.value).toBe('D:\\work\\repo')
+    expect(folder().attributes('readonly')).toBeDefined()
+    // Listed as soon as it opens.
+    expect(listCalls().map((c) => c.path)).toEqual([
+      '/api/agents/A1/existing-sessions?cwd=D%3A%5Cwork%5Crepo',
+    ])
+    expect((await optionsOf('new-conversation-pick')).map((o) => o.text)).toHaveLength(2)
+    await firstMessage().setValue('hi')
+    await wrapper.find('form').trigger('submit')
+    await settle()
+    const post = calls.find((c) => c.method === 'POST' && c.path === '/api/sessions')!
+    expect(JSON.parse(post.body!)).toEqual({ agentId: 'A1', cwd: 'D:\\work\\repo', text: 'hi' })
   })
 })

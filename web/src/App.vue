@@ -3,8 +3,8 @@ import { computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AddExistingDialog from './components/AddExistingDialog.vue'
 import AgentSettings from './components/dialogs/AgentSettings.vue'
+import NewConversation from './components/dialogs/NewConversation.vue'
 import EmptyState from './components/EmptyState.vue'
-import NewSessionDialog from './components/NewSessionDialog.vue'
 import Sidebar from './components/sidebar/Sidebar.vue'
 import Btn from './components/ui/Btn.vue'
 import Icon from './components/ui/Icon.vue'
@@ -133,17 +133,14 @@ onMounted(async () => {
     </main>
 
     <AgentSettings v-if="ui.dialog === 'agentSettings'" @close="closeDialog()" />
-    <!-- Temporary: the old dialogs keep their own colors too, until PRD07-S5 replaces them. -->
-    <div
-      v-else-if="ui.dialog !== 'none'"
-      class="contents text-slate-900 [color-scheme:light]"
-    >
-      <NewSessionDialog
-        v-if="ui.dialog === 'newConversation'"
-        :preset-cwd="ui.preset?.cwd"
-        @close="closeDialog()"
-      />
-      <AddExistingDialog v-else-if="ui.dialog === 'addExisting'" @close="closeDialog()" />
+    <NewConversation
+      v-else-if="ui.dialog === 'newConversation'"
+      :preset="ui.preset"
+      @close="closeDialog()"
+    />
+    <!-- Temporary: the old dialog keeps its own colors too, until PRD07-S5 removes it. -->
+    <div v-else-if="ui.dialog === 'addExisting'" class="contents text-slate-900 [color-scheme:light]">
+      <AddExistingDialog @close="closeDialog()" />
     </div>
     <Tooltip />
   </div>

@@ -726,7 +726,7 @@ describe('layout', () => {
     )
     await action().trigger('click')
     await settle()
-    expect(wrapper.get('[role=dialog] h2').text()).toBe('New session')
+    expect(wrapper.get('[role=dialog] h2').text()).toBe('New conversation')
     reload()
 
     signedInWith([sessionOf('S1')])
@@ -830,7 +830,7 @@ describe('layout', () => {
     expect(banner.text()).toBe('Lost the connection to Alweice Hub. Reconnecting…')
   })
 
-  it('ui opens the old dialogs in the app', async () => {
+  it('ui opens the dialogs in the app', async () => {
     signedInWith([sessionOf('S1', { cwd: 'D:\\work\\repo' })])
     answer('GET /api/agents', { status: 200, body: { agents: [agentA1] } })
     await open('/')
@@ -838,18 +838,22 @@ describe('layout', () => {
 
     await wrapper.get('[data-test=new-session]').trigger('click')
     await settle()
-    expect(dialogTitle()).toBe('New session')
-    expect(wrapper.get<HTMLInputElement>('#new-session-folder').element.value).toBe('')
+    expect(dialogTitle()).toBe('New conversation')
+    expect(wrapper.get<HTMLInputElement>('#new-conversation-folder').element.value).toBe('')
     await button('Cancel').trigger('click')
     await settle()
     expect(wrapper.find('[role=dialog]').exists()).toBe(false)
 
+    answer('GET /api/agents/A1/existing-sessions?cwd=D%3A%5Cwork%5Crepo', {
+      status: 200,
+      body: { sessions: [] },
+    })
     await wrapper.get('[data-test=new-in-folder]').trigger('click')
     await settle()
-    expect(dialogTitle()).toBe('New session')
-    expect(wrapper.get<HTMLInputElement>('#new-session-folder').element.value).toBe(
-      'D:\\work\\repo',
-    )
+    expect(dialogTitle()).toBe('New conversation')
+    const folder = wrapper.get<HTMLInputElement>('#new-conversation-folder')
+    expect(folder.element.value).toBe('D:\\work\\repo')
+    expect(folder.attributes('readonly')).toBeDefined()
     await button('Cancel').trigger('click')
     await settle()
 
