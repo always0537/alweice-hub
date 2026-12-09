@@ -34,6 +34,7 @@ use crate::guard;
 use crate::hub;
 use crate::log::Log;
 use crate::sessions::Sessions;
+use crate::sessions_api;
 use crate::web::WebFiles;
 
 /// The largest request body accepted.
@@ -155,7 +156,6 @@ pub struct AppState {
     /// Set to true by `POST /api/hub/stop`; the core then stops as on Ctrl+C.
     pub(crate) stop_requested: watch::Sender<bool>,
     /// The session list.
-    #[expect(dead_code, reason = "read by the session routes in PRD04-S5")]
     pub(crate) sessions: Arc<Sessions>,
 }
 
@@ -213,6 +213,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .route(hub::HUB_PATH, get(hub::info))
         .route(hub::STOP_PATH, post(hub::stop))
         .merge(agents::routes())
+        .merge(sessions_api::routes())
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(from_fn_with_state(state.clone(), auth::gate))

@@ -11,6 +11,7 @@ pub mod hub;
 pub mod log;
 pub mod server;
 pub mod sessions;
+pub mod sessions_api;
 pub mod startup;
 pub mod store;
 mod web;
