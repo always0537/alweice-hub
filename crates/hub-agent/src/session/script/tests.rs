@@ -70,7 +70,10 @@ async fn script_answers_listing_and_history() {
         driver.history(ctx(&env), ID1, dir.path()).await.unwrap(),
         Transcript {
             items: vec![
-                Item::User { text: "hi".into() },
+                Item::User {
+                    text: "hi".into(),
+                    sent: true,
+                },
                 Item::Tool {
                     title: "Read a.rs".into(),
                     ok: Some(true),
@@ -308,4 +311,890 @@ async fn broken_script_is_a_protocol_error() {
     assert!(is_protocol(
         &driver.history(ctx(&env), ID1, dir.path()).await.map(|_| ())
     ));
+}
+
+// Live sessions.
+
+use crate::session::{
+    LiveSession, Question, Reply, Request, RequestKind, RequestOption, RequestOutcome, StartSpec,
+    TurnEnd, valid_session_id,
+};
+
+/// How long a test waits for an event that must come.
+const EVENT_WAIT: Duration = Duration::from_secs(5);
+/// How long a test waits to see that nothing comes.
+const QUIET: Duration = Duration::from_millis(100);
+
+fn spec(cwd: &Path, resume: Option<&str>) -> StartSpec {
+    StartSpec {
+        cwd: cwd.to_path_buf(),
+        resume: resume.map(str::to_string),
+    }
+}
+
+async fn start(driver: &ScriptDriver, env: &AgentEnv, spec: StartSpec) -> Box<dyn LiveSession> {
+    match driver.start(ctx(env), spec).await {
+        Ok(live) => live,
+        Err(e) => panic!("start failed: {e}"),
+    }
+}
+
+async fn start_err(driver: &ScriptDriver, env: &AgentEnv, spec: StartSpec) -> DriverError {
+    match driver.start(ctx(env), spec).await {
+        Ok(_) => panic!("started"),
+        Err(e) => e,
+    }
+}
+
+async fn next(live: &mut Box<dyn LiveSession>) -> SessionEvent {
+    tokio::time::timeout(EVENT_WAIT, live.next_event())
+        .await
+        .expect("an event in time")
+        .expect("an event, not the end")
+}
+
+async fn quiet(live: &mut Box<dyn LiveSession>) {
+    let got = tokio::time::timeout(QUIET, live.next_event()).await;
+    assert!(got.is_err(), "unexpected {got:?}");
+}
+
+/// Starts a session and takes its `ready` event.
+async fn ready(driver: &ScriptDriver, env: &AgentEnv, cwd: &Path) -> Box<dyn LiveSession> {
+    let mut live = start(driver, env, spec(cwd, None)).await;
+    assert!(matches!(next(&mut live).await, SessionEvent::Ready { .. }));
+    live
+}
+
+fn text(message_id: &str, delta: &str) -> SessionEvent {
+    SessionEvent::Text {
+        message_id: message_id.into(),
+        delta: delta.into(),
+    }
+}
+
+fn text_step(delta: &str) -> serde_json::Value {
+    json!({"type": "text", "data": {"messageId": "m1", "delta": delta}})
+}
+
+fn done() -> SessionEvent {
+    SessionEvent::TurnEnded(TurnEnd::Done)
+}
+
+fn option(id: &str, label: &str) -> RequestOption {
+    RequestOption {
+        id: id.into(),
+        label: label.into(),
+    }
+}
+
+fn choice(id: &str, name: &str) -> Choice {
+    Choice {
+        id: id.into(),
+        name: name.into(),
+    }
+}
+
+fn permission(id: &str) -> Request {
+    Request {
+        request_id: id.into(),
+        kind: RequestKind::Permission,
+        title: "Run cargo test".into(),
+        body: None,
+        options: vec![option("allow", "Allow once"), option("deny", "Deny")],
+        questions: vec![],
+    }
+}
+
+fn request_step(request: &Request) -> serde_json::Value {
+    json!({"type": "request", "data": request})
+}
+
+fn cancelled(id: &str) -> SessionEvent {
+    SessionEvent::RequestClosed {
+        request_id: id.into(),
+        outcome: RequestOutcome::Cancelled,
+        label: None,
+    }
+}
+
+fn pick(option_id: &str) -> Answer {
+    Answer::Option {
+        option_id: option_id.into(),
+    }
+}
+
+#[tokio::test]
+async fn script_starts_a_new_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    write(
+        &path,
+        &json!({"live": {"start": {
+            "models": [{"id": "default", "name": "Default"}, {"id": "fast", "name": "Fast"}],
+            "model": "default",
+            "modes": [{"id": "default", "name": "Ask before edits"}, {"id": "plan", "name": "Plan"}],
+            "mode": "plan",
+            "events": [text_step("hello")]
+        }}}),
+    );
+    let driver = ScriptDriver::new(path);
+    let env = env(dir.path());
+    let cwd = dir.path().join("work");
+    let mut live = start(&driver, &env, spec(&cwd, None)).await;
+    let id = live.agent_session_id().to_string();
+    assert!(valid_session_id(&id), "{id}");
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::Ready {
+            agent_session_id: id.clone(),
+            models: vec![choice("default", "Default"), choice("fast", "Fast")],
+            model: Some("default".into()),
+            modes: vec![
+                choice("default", "Ask before edits"),
+                choice("plan", "Plan")
+            ],
+            mode: Some("plan".into()),
+        }
+    );
+    assert_eq!(next(&mut live).await, text("m1", "hello"));
+
+    let other = start(&driver, &env, spec(&cwd, None)).await;
+    assert_ne!(other.agent_session_id(), id);
+    assert!(valid_session_id(other.agent_session_id()));
+
+    assert_eq!(
+        driver.calls()[0],
+        ScriptCall::Start {
+            cwd,
+            resume: None,
+            dir: None,
+        }
+    );
+}
+
+#[tokio::test]
+async fn script_resumes_with_history_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    write(
+        &path,
+        &json!({
+            "history": {
+                ID1: {"items": [{"type": "user", "text": "hi"}], "title": "T"},
+                ID2: {"error": {"kind": "spawn", "message": "x"}}
+            },
+            "live": {"start": {"agentSessionId": ID3}}
+        }),
+    );
+    let driver = ScriptDriver::new(path);
+    let env = env(dir.path());
+    let mut live = start(&driver, &env, spec(dir.path(), Some(ID1))).await;
+    assert_eq!(live.agent_session_id(), ID1);
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::History {
+            items: vec![Item::User {
+                text: "hi".into(),
+                sent: true,
+            }],
+        }
+    );
+    assert!(matches!(
+        next(&mut live).await,
+        SessionEvent::Ready { agent_session_id, .. } if agent_session_id == ID1
+    ));
+    assert_eq!(
+        start_err(&driver, &env, spec(dir.path(), Some(ID2))).await,
+        DriverError::Spawn("x".into())
+    );
+    assert_eq!(
+        start_err(
+            &driver,
+            &env,
+            spec(dir.path(), Some("8f1c2a4e-0000-4000-8000-000000000009"))
+        )
+        .await,
+        DriverError::HistoryMissing
+    );
+    // A new session takes the script's id.
+    let new = start(&driver, &env, spec(dir.path(), None)).await;
+    assert_eq!(new.agent_session_id(), ID3);
+    assert_eq!(
+        driver.calls()[0],
+        ScriptCall::Start {
+            cwd: dir.path().to_path_buf(),
+            resume: Some(ID1.into()),
+            dir: None,
+        }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_start_errors_hangs_and_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    let driver = ScriptDriver::new(path.clone());
+    let env = env(dir.path());
+
+    write(
+        &path,
+        &json!({"live": {"start": {"error": {"kind": "rejected", "message": "no"}}}}),
+    );
+    assert_eq!(
+        start_err(&driver, &env, spec(dir.path(), None)).await,
+        DriverError::Rejected("no".into())
+    );
+    write(
+        &path,
+        &json!({"live": {"start": {"error": {"kind": "cli_not_found"}}}}),
+    );
+    assert_eq!(
+        start_err(&driver, &env, spec(dir.path(), None)).await,
+        DriverError::CliNotFound
+    );
+
+    write(&path, &json!({"live": {"start": {"hang": true}}}));
+    assert!(
+        tokio::time::timeout(QUIET, driver.start(ctx(&env), spec(dir.path(), None)))
+            .await
+            .is_err()
+    );
+
+    write(&path, &json!({"live": {"start": {"delayMs": 300}}}));
+    let mut starting = driver.start(ctx(&env), spec(dir.path(), None));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(299), &mut starting)
+            .await
+            .is_err()
+    );
+    let started = tokio::time::timeout(Duration::from_millis(2), &mut starting).await;
+    assert!(matches!(started, Ok(Ok(_))));
+
+    write(&path, &json!({}));
+    let mut live = start(&driver, &env, spec(dir.path(), None)).await;
+    let id = live.agent_session_id().to_string();
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::Ready {
+            agent_session_id: id,
+            models: vec![],
+            model: None,
+            modes: vec![],
+            mode: None,
+        }
+    );
+    quiet(&mut live).await;
+
+    write(
+        &path,
+        &json!({"live": {"start": {"events": [{"nope": 1}]}}}),
+    );
+    assert!(matches!(
+        start_err(&driver, &env, spec(dir.path(), None)).await,
+        DriverError::Protocol(m) if m.starts_with("script: ")
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_prompt_follows_the_first_matching_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    write(
+        &path,
+        &json!({"live": {"prompts": [
+            {"match": "tool", "steps": [
+                {"type": "tool_call", "data": {"toolCallId": "t1", "title": "Read a.rs"}},
+                {"delayMs": 50},
+                {"type": "tool_result", "data": {"toolCallId": "t1", "ok": true}},
+                {"type": "turn_ended", "data": {"reason": "done"}}
+            ]},
+            {"match": "tool", "steps": [text_step("second rule")]}
+        ]}}),
+    );
+    let driver = ScriptDriver::new(path);
+    let env = env(dir.path());
+    let mut live = ready(&driver, &env, dir.path()).await;
+    live.prompt("use a tool").await.unwrap();
+    assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::ToolCall {
+            tool_call_id: "t1".into(),
+            title: "Read a.rs".into(),
+        }
+    );
+    let before = tokio::time::Instant::now();
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::ToolResult {
+            tool_call_id: "t1".into(),
+            ok: true,
+        }
+    );
+    assert!(before.elapsed() >= Duration::from_millis(50));
+    assert_eq!(next(&mut live).await, done());
+
+    live.prompt("hi").await.unwrap();
+    assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
+    assert_eq!(next(&mut live).await, done());
+    quiet(&mut live).await;
+
+    let id = live.agent_session_id().to_string();
+    let prompts: Vec<_> = driver
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, ScriptCall::Prompt { .. }))
+        .collect();
+    assert_eq!(
+        prompts,
+        [
+            ScriptCall::Prompt {
+                agent_session_id: id.clone(),
+                text: "use a tool".into(),
+            },
+            ScriptCall::Prompt {
+                agent_session_id: id,
+                text: "hi".into(),
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn script_answer_closes_the_request_with_its_label() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    let question = |id: &str, multi: bool| Question {
+        id: id.into(),
+        text: "Which?".into(),
+        options: vec![
+            option("0", "a.rs"),
+            option("1", "b.rs"),
+            option("2", "c.rs"),
+        ],
+        multi,
+    };
+    let two_questions = Request {
+        request_id: "q2".into(),
+        kind: RequestKind::Question,
+        title: "Pick".into(),
+        body: None,
+        options: vec![],
+        questions: vec![question("0", false), question("1", false)],
+    };
+    let multi = Request {
+        request_id: "q3".into(),
+        questions: vec![question("0", true)],
+        ..two_questions.clone()
+    };
+    write(
+        &path,
+        &json!({"live": {
+            "prompts": [
+                {"match": "ask", "steps": [request_step(&permission("q1"))]},
+                {"match": "pick", "steps": [request_step(&two_questions)]},
+                {"match": "multi", "steps": [request_step(&multi)]}
+            ],
+            "answers": [{"match": "allow", "steps": [{"type": "turn_ended", "data": {"reason": "done"}}]}]
+        }}),
+    );
+    let driver = ScriptDriver::new(path);
+    let env = env(dir.path());
+    let mut live = ready(&driver, &env, dir.path()).await;
+
+    live.prompt("ask").await.unwrap();
+    assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::Request(permission("q1"))
+    );
+    live.answer("q1", pick("allow")).await.unwrap();
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::RequestClosed {
+            request_id: "q1".into(),
+            outcome: RequestOutcome::Answered,
+            label: Some("Allow once".into()),
+        }
+    );
+    assert_eq!(next(&mut live).await, done());
+
+    let answers = |pairs: &[(&str, &[&str])]| Answer::Answers {
+        answers: pairs
+            .iter()
+            .map(|(q, ids)| (q.to_string(), ids.iter().map(|id| id.to_string()).collect()))
+            .collect(),
+    };
+    live.prompt("pick").await.unwrap();
+    assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
+    assert_eq!(next(&mut live).await, SessionEvent::Request(two_questions));
+    live.answer("q2", answers(&[("0", &["1"]), ("1", &["2"])]))
+        .await
+        .unwrap();
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::RequestClosed {
+            request_id: "q2".into(),
+            outcome: RequestOutcome::Answered,
+            label: Some("b.rs; c.rs".into()),
+        }
+    );
+    // No answer rule matches: nothing else.
+    quiet(&mut live).await;
+
+    live.prompt("multi").await.unwrap();
+    assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
+    assert_eq!(next(&mut live).await, SessionEvent::Request(multi));
+    live.answer("q3", answers(&[("0", &["0", "2"])]))
+        .await
+        .unwrap();
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::RequestClosed {
+            request_id: "q3".into(),
+            outcome: RequestOutcome::Answered,
+            label: Some("a.rs, c.rs".into()),
+        }
+    );
+
+    assert!(matches!(
+        live.answer("q9", pick("allow")).await,
+        Err(DriverError::Protocol(_))
+    ));
+    // A closed request cannot be answered again.
+    assert!(matches!(
+        live.answer("q1", pick("allow")).await,
+        Err(DriverError::Protocol(_))
+    ));
+    quiet(&mut live).await;
+    let id = live.agent_session_id().to_string();
+    assert!(driver.calls().contains(&ScriptCall::Answer {
+        agent_session_id: id,
+        request_id: "q1".into(),
+        answer: pick("allow"),
+    }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_interrupt_replies_cancels_and_ends_the_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    let driver = ScriptDriver::new(path.clone());
+    let env = env(dir.path());
+    let script = |interrupt: serde_json::Value| {
+        json!({"live": {
+            "prompts": [{"match": "ask", "steps": [
+                request_step(&permission("q1")),
+                {"delayMs": 1000},
+                text_step("late"),
+                {"type": "turn_ended", "data": {"reason": "done"}}
+            ]}],
+            "interrupt": interrupt
+        }})
+    };
+    async fn asked(live: &mut Box<dyn LiveSession>) {
+        live.prompt("ask").await.unwrap();
+        assert_eq!(next(live).await, SessionEvent::TurnStarted {});
+        assert_eq!(next(live).await, SessionEvent::Request(permission("q1")));
+    }
+
+    // Default: the reply comes with the first event, the request is cancelled, the turn ends,
+    // and the steps not handed out are gone.
+    write(&path, &script(json!({})));
+    let mut live = ready(&driver, &env, dir.path()).await;
+    asked(&mut live).await;
+    let mut rx = live.interrupt().await.unwrap();
+    assert!(rx.try_recv().is_err());
+    assert_eq!(next(&mut live).await, cancelled("q1"));
+    assert_eq!(rx.try_recv(), Ok(Ok(())));
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::TurnEnded(TurnEnd::Interrupted)
+    );
+    quiet(&mut live).await;
+    // No turn running: no turn_ended.
+    let rx = live.interrupt().await.unwrap();
+    quiet(&mut live).await;
+    assert_eq!(rx.await, Ok(Ok(())));
+
+    // endTurn false: only the request is cancelled.
+    write(&path, &script(json!({"endTurn": false})));
+    let mut live = ready(&driver, &env, dir.path()).await;
+    asked(&mut live).await;
+    let rx = live.interrupt().await.unwrap();
+    assert_eq!(next(&mut live).await, cancelled("q1"));
+    quiet(&mut live).await;
+    assert_eq!(rx.await, Ok(Ok(())));
+
+    // The steps of the interrupt come after the cancelled requests.
+    write(&path, &script(json!({"steps": [text_step("stopped")]})));
+    let mut live = ready(&driver, &env, dir.path()).await;
+    asked(&mut live).await;
+    let _rx = live.interrupt().await.unwrap();
+    assert_eq!(next(&mut live).await, cancelled("q1"));
+    assert_eq!(next(&mut live).await, text("m1", "stopped"));
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::TurnEnded(TurnEnd::Interrupted)
+    );
+
+    // reject: the turn goes on as it was.
+    write(
+        &path,
+        &script(json!({"reply": "reject", "message": "busy"})),
+    );
+    let mut live = ready(&driver, &env, dir.path()).await;
+    asked(&mut live).await;
+    let rx = live.interrupt().await.unwrap();
+    assert_eq!(next(&mut live).await, text("m1", "late"));
+    assert_eq!(next(&mut live).await, done());
+    quiet(&mut live).await;
+    assert_eq!(rx.await, Ok(Err(DriverError::Rejected("busy".into()))));
+
+    // hang: no reply until the session ends.
+    write(&path, &script(json!({"reply": "hang"})));
+    let mut live = ready(&driver, &env, dir.path()).await;
+    asked(&mut live).await;
+    let mut rx = live.interrupt().await.unwrap();
+    assert!(tokio::time::timeout(QUIET, &mut rx).await.is_err());
+    live.kill();
+    assert!(rx.await.is_err());
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::Exited {
+            reason: Some("terminated".into())
+        }
+    );
+
+    // delayMs: the reply and what follows come that much later.
+    write(&path, &script(json!({"delayMs": 300})));
+    let mut live = ready(&driver, &env, dir.path()).await;
+    asked(&mut live).await;
+    let mut rx = live.interrupt().await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(299), live.next_event())
+            .await
+            .is_err()
+    );
+    assert!(rx.try_recv().is_err());
+    assert_eq!(next(&mut live).await, cancelled("q1"));
+    assert_eq!(rx.try_recv(), Ok(Ok(())));
+
+    let interrupts = driver
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, ScriptCall::Interrupt { .. }))
+        .count();
+    assert_eq!(interrupts, 7);
+}
+
+/// `set_mode("m2")` when `mode`, else `set_model("m2")`.
+async fn switch(live: &mut Box<dyn LiveSession>, mode: bool) -> Result<Reply, DriverError> {
+    if mode {
+        live.set_mode("m2").await
+    } else {
+        live.set_model("m2").await
+    }
+}
+
+#[tokio::test]
+async fn script_switches_reply_through_next_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    let driver = ScriptDriver::new(path.clone());
+    let env = env(dir.path());
+    for mode in [false, true] {
+        let key = if mode { "setMode" } else { "setModel" };
+        let changed = if mode {
+            SessionEvent::ModeChanged { mode: "m2".into() }
+        } else {
+            SessionEvent::ModelChanged { model: "m2".into() }
+        };
+
+        write(&path, &json!({"live": {key: {"reply": "ok"}}}));
+        let mut live = ready(&driver, &env, dir.path()).await;
+        let mut rx = switch(&mut live, mode).await.unwrap();
+        assert!(rx.try_recv().is_err(), "{key}: replied before next_event");
+        assert_eq!(next(&mut live).await, changed, "{key}");
+        assert_eq!(rx.try_recv(), Ok(Ok(())), "{key}");
+
+        write(
+            &path,
+            &json!({"live": {key: {"reply": "reject", "message": "no"}}}),
+        );
+        let rx = switch(&mut live, mode).await.unwrap();
+        quiet(&mut live).await;
+        assert_eq!(
+            rx.await,
+            Ok(Err(DriverError::Rejected("no".into()))),
+            "{key}"
+        );
+
+        write(&path, &json!({"live": {key: {"reply": "hang"}}}));
+        let mut rx = switch(&mut live, mode).await.unwrap();
+        assert!(tokio::time::timeout(QUIET, &mut rx).await.is_err(), "{key}");
+        live.kill();
+        assert!(matches!(next(&mut live).await, SessionEvent::Exited { .. }));
+        assert!(rx.await.is_err(), "{key}: the sender was dropped");
+        assert_eq!(
+            switch(&mut live, mode).await.err(),
+            Some(DriverError::Exited)
+        );
+    }
+    let id_calls: Vec<_> = driver
+        .calls()
+        .into_iter()
+        .filter(|call| {
+            matches!(
+                call,
+                ScriptCall::SetModel { .. } | ScriptCall::SetMode { .. }
+            )
+        })
+        .collect();
+    assert_eq!(id_calls.len(), 6);
+}
+
+#[tokio::test]
+async fn script_sessions_end_by_close_kill_or_themselves() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    let driver = ScriptDriver::new(path.clone());
+    let env = env(dir.path());
+
+    write(&path, &json!({}));
+    let mut live = ready(&driver, &env, dir.path()).await;
+    live.close().await;
+    assert_eq!(next(&mut live).await, SessionEvent::Exited { reason: None });
+    assert_eq!(live.next_event().await, None);
+    assert_eq!(live.next_event().await, None);
+
+    // An interrupt after close or kill, before the end was handed out, still ends the session.
+    for kill in [false, true] {
+        let mut live = ready(&driver, &env, dir.path()).await;
+        if kill {
+            live.kill();
+        } else {
+            live.close().await;
+        }
+        let rx = live.interrupt().await.unwrap();
+        assert!(matches!(next(&mut live).await, SessionEvent::Exited { .. }));
+        // The session ended first: the reply is dropped with it.
+        assert!(rx.await.is_err());
+        assert_eq!(live.next_event().await, None);
+    }
+
+    write(&path, &json!({"live": {"close": {"exit": false}}}));
+    let mut live = ready(&driver, &env, dir.path()).await;
+    live.close().await;
+    quiet(&mut live).await;
+    live.kill();
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::Exited {
+            reason: Some("terminated".into())
+        }
+    );
+    assert_eq!(live.next_event().await, None);
+
+    write(
+        &path,
+        &json!({"live": {"prompts": [{"steps": [
+            text_step("bye"),
+            {"type": "exited", "data": {"reason": "exit code 1: boom"}},
+            text_step("never")
+        ]}]}}),
+    );
+    let mut live = ready(&driver, &env, dir.path()).await;
+    live.prompt("go").await.unwrap();
+    assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
+    assert_eq!(next(&mut live).await, text("m1", "bye"));
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::Exited {
+            reason: Some("exit code 1: boom".into())
+        }
+    );
+    assert_eq!(live.next_event().await, None);
+    assert_eq!(live.prompt("again").await, Err(DriverError::Exited));
+    assert_eq!(
+        live.answer("q1", pick("allow")).await,
+        Err(DriverError::Exited)
+    );
+    assert_eq!(live.interrupt().await.err(), Some(DriverError::Exited));
+    let id = live.agent_session_id().to_string();
+    let calls = driver.calls();
+    assert!(
+        calls.contains(&ScriptCall::Close {
+            agent_session_id: calls
+                .iter()
+                .find_map(|call| match call {
+                    ScriptCall::Close { agent_session_id } => Some(agent_session_id.clone()),
+                    _ => None,
+                })
+                .unwrap(),
+        })
+    );
+    assert!(!calls.contains(&ScriptCall::Prompt {
+        agent_session_id: id,
+        text: "again".into(),
+    }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_next_event_survives_being_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    write(
+        &path,
+        &json!({"live": {"start": {"events": [
+            text_step("a"),
+            {"delayMs": 100},
+            text_step("b"),
+            text_step("c")
+        ]}}}),
+    );
+    let driver = ScriptDriver::new(path);
+    let env = env(dir.path());
+    let mut live = ready(&driver, &env, dir.path()).await;
+    let begin = tokio::time::Instant::now();
+    let mut got = Vec::new();
+    let mut cancelled = 0;
+    while cancelled < 20 {
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep(Duration::from_millis(10)) => cancelled += 1,
+            event = live.next_event() => got.push((event.unwrap(), begin.elapsed())),
+        }
+    }
+    while got.len() < 3 {
+        got.push((next(&mut live).await, begin.elapsed()));
+    }
+    let texts: Vec<_> = got.iter().map(|(event, _)| event.clone()).collect();
+    assert_eq!(texts, [text("m1", "a"), text("m1", "b"), text("m1", "c")]);
+    // The delay ran once, not again after each cancelled call.
+    let b_at = got[1].1;
+    assert!(
+        b_at >= Duration::from_millis(100) && b_at < Duration::from_millis(200),
+        "{b_at:?}"
+    );
+    quiet(&mut live).await;
+}
+
+#[tokio::test]
+async fn script_is_read_again_on_each_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    let rule =
+        |delta: &str| json!({"live": {"prompts": [{"match": "x", "steps": [text_step(delta)]}]}});
+    write(&path, &rule("one"));
+    let driver = ScriptDriver::new(path.clone());
+    let env = env(dir.path());
+    let mut live = ready(&driver, &env, dir.path()).await;
+    live.prompt("x").await.unwrap();
+    assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
+    assert_eq!(next(&mut live).await, text("m1", "one"));
+    write(&path, &rule("two"));
+    live.prompt("x").await.unwrap();
+    assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
+    assert_eq!(next(&mut live).await, text("m1", "two"));
+
+    // A script that cannot be read fails the command, which is still recorded.
+    std::fs::write(&path, "{not json").unwrap();
+    assert!(matches!(
+        live.prompt("x").await,
+        Err(DriverError::Protocol(m)) if m.starts_with("script: ")
+    ));
+    assert_eq!(
+        driver
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, ScriptCall::Prompt { .. }))
+            .count(),
+        3
+    );
+}
+
+fn log_lines(path: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn script_appends_calls_to_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    let log = dir.path().join("calls.jsonl");
+    write(&path, &json!({"log": log}));
+    let driver = ScriptDriver::new(path.clone());
+    let env = env(dir.path());
+    let cwd = dir.path().join("work");
+    let mut live = start(&driver, &env, spec(&cwd, None)).await;
+    let id = live.agent_session_id().to_string();
+    live.prompt("hi").await.unwrap();
+    // kill reads no script: it logs to the path read before, even once the script is gone.
+    std::fs::remove_file(&path).unwrap();
+    live.kill();
+    assert_eq!(
+        log_lines(&log),
+        [
+            json!({"call": "start", "cwd": cwd, "resume": null, "dir": null}),
+            json!({"call": "prompt", "agentSessionId": id, "text": "hi"}),
+            json!({"call": "kill", "agentSessionId": id}),
+        ]
+    );
+
+    // Every call, with its fields in camelCase.
+    write(
+        &path,
+        &json!({"log": log, "live": {"prompts": [{"steps": [request_step(&permission("q1"))]}]}}),
+    );
+    std::fs::remove_file(&log).unwrap();
+    let mut live = ready(&driver, &env, dir.path()).await;
+    let id = live.agent_session_id().to_string();
+    live.prompt("ask").await.unwrap();
+    next(&mut live).await;
+    next(&mut live).await;
+    live.answer("q1", pick("allow")).await.unwrap();
+    drop(live.interrupt().await.unwrap());
+    drop(live.set_model("m2").await.unwrap());
+    drop(live.set_mode("plan").await.unwrap());
+    live.close().await;
+    let _ = driver.list_existing(ctx(&env), &cwd).await;
+    let _ = driver.history(ctx(&env), ID1, &cwd).await;
+    let lines = log_lines(&log);
+    assert_eq!(
+        lines[2..],
+        [
+            json!({"call": "answer", "agentSessionId": id, "requestId": "q1", "answer": {"optionId": "allow"}}),
+            json!({"call": "interrupt", "agentSessionId": id}),
+            json!({"call": "set_model", "agentSessionId": id, "model": "m2"}),
+            json!({"call": "set_mode", "agentSessionId": id, "mode": "plan"}),
+            json!({"call": "close", "agentSessionId": id}),
+            json!({"call": "list_existing", "cwd": cwd, "dir": null}),
+            json!({"call": "history", "agentSessionId": ID1, "cwd": cwd, "dir": null}),
+        ]
+    );
+
+    // No log: no file is written.
+    let quiet_dir = tempfile::tempdir().unwrap();
+    let quiet_script = quiet_dir.path().join("script.json");
+    write(&quiet_script, &json!({}));
+    let quiet_driver = ScriptDriver::new(quiet_script);
+    let mut live = start(&quiet_driver, &env, spec(&cwd, None)).await;
+    live.prompt("hi").await.unwrap();
+    live.kill();
+    let files: Vec<_> = std::fs::read_dir(quiet_dir.path()).unwrap().collect();
+    assert_eq!(files.len(), 1);
+
+    // A log that cannot be written changes nothing else.
+    write(&path, &json!({"log": dir.path()}));
+    let before = driver.calls().len();
+    let mut live = start(&driver, &env, spec(&cwd, None)).await;
+    live.prompt("hi").await.unwrap();
+    live.kill();
+    assert!(matches!(next(&mut live).await, SessionEvent::Exited { .. }));
+    assert_eq!(driver.calls().len(), before + 3);
 }

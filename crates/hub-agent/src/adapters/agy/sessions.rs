@@ -289,7 +289,7 @@ impl Replay {
 
     fn end_user(&mut self) {
         if let Some(text) = self.user.take() {
-            self.folder.push_user(&text);
+            self.folder.push_user(&text, true);
         }
     }
 

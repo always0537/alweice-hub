@@ -1,0 +1,70 @@
+//! A live session: an agent's CLI kept running, talked with one prompt at a time.
+
+use std::path::PathBuf;
+
+use super::{Answer, DriverError, SessionEvent};
+
+/// What [`super::SessionDriver::start`] starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartSpec {
+    /// The folder the agent works in: normalized, and known to exist.
+    pub cwd: PathBuf,
+    /// The agent's id of the session to go on with; `None` starts a new one.
+    pub resume: Option<String>,
+}
+
+/// The answer of the agent to [`LiveSession::interrupt`], [`LiveSession::set_model`] or
+/// [`LiveSession::set_mode`]: `Ok(())` once it took effect, `Err(DriverError::Rejected(..))`
+/// when the agent refused. The sender is dropped when the CLI ends first (the caller takes
+/// that as exited).
+pub type Reply = tokio::sync::oneshot::Receiver<Result<(), DriverError>>;
+
+/// A session whose agent CLI is running.
+///
+/// The caller keeps no lock while it waits: it runs [`next_event`](Self::next_event) and its
+/// commands in one `select!`, so `next_event` must be cancel-safe (K44). When its future is
+/// dropped part way, nothing is lost: no event, no half-read line. Whatever an adapter has read
+/// but not yet handed out (the rest of a line that makes several events, a delay not over yet)
+/// lives in its fields, not in the future. Every implementation has a test that its next
+/// `next_event` still gets whole events after another branch of a `select!` won.
+///
+/// No method keeps a timer: the caller bounds the waits (the 8 seconds of `set_*` and
+/// `interrupt` are the caller's). `prompt` and `answer` only send.
+#[async_trait::async_trait]
+pub trait LiveSession: Send {
+    /// The agent's id for this session.
+    fn agent_session_id(&self) -> &str;
+
+    /// The next event. When the CLI ends the last one is [`SessionEvent::Exited`], then `None`
+    /// for good. Cancel-safe (see above).
+    async fn next_event(&mut self) -> Option<SessionEvent>;
+
+    /// Sends a prompt. `Err(DriverError::Exited)` once the CLI has ended.
+    async fn prompt(&mut self, text: &str) -> Result<(), DriverError>;
+
+    /// Interrupts the turn. The adapter refuses or cancels the requests still waiting, the way
+    /// its protocol does, and reports each as `request_closed` (cancelled). It sends the
+    /// interrupt, notes that an answer is due, and returns a [`Reply`] at once; the agent's
+    /// answer is handed back when `next_event` reads it (as for `set_*`, K104, K128). A protocol
+    /// whose interrupt is a notification with no answer returns a `Reply` that is already `Ok`.
+    async fn interrupt(&mut self) -> Result<Reply, DriverError>;
+
+    /// Answers a request the agent made. The answer was checked with
+    /// [`super::Request::check`] before; the adapter only checks that the request exists.
+    async fn answer(&mut self, request_id: &str, answer: Answer) -> Result<(), DriverError>;
+
+    /// Asks the agent to switch models. Only sends the request and notes it as waiting for an
+    /// answer, then returns a [`Reply`] at once; `next_event` hands back the agent's answer when
+    /// it reads it, with a `model_changed` event when it took effect. It never waits inside
+    /// `&mut self` (K104).
+    async fn set_model(&mut self, model: &str) -> Result<Reply, DriverError>;
+
+    /// As [`set_model`](Self::set_model), for the mode; the event is `mode_changed`.
+    async fn set_mode(&mut self, mode: &str) -> Result<Reply, DriverError>;
+
+    /// Asks the agent to end by itself (closes stdin, or the protocol's close). Does not wait.
+    async fn close(&mut self);
+
+    /// Kills the CLI and everything it started.
+    fn kill(&mut self);
+}

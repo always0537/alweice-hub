@@ -1,8 +1,8 @@
 //! A session driver that answers from a script file, for tests. It is in no adapter, so only
 //! a test (or a test build that turns on the `fake` feature) can reach it.
 //!
-//! The script is JSON, read again on every call, so a test can change the answers by
-//! rewriting the file:
+//! The script is JSON, read again on every call (and on every command of a live session), so a
+//! test can change the answers by rewriting the file. Reading sessions:
 //!
 //! ```json
 //! {
@@ -22,20 +22,90 @@
 //! [`DriverError`] of that name; `message` is its text, where it has one). A hang never
 //! answers. A script that cannot be read or is not of this shape is
 //! `DriverError::Protocol("script: <why>")`.
+//!
+//! Live sessions (DESIGN-05 K113), under the key `live`:
+//!
+//! ```json
+//! {
+//!   "live": {
+//!     "start": {
+//!       "delayMs": 0, "hang": false, "error": null, "agentSessionId": null,
+//!       "models": [{"id": "default", "name": "Default"}], "model": "default",
+//!       "modes": [{"id": "default", "name": "Ask before edits"}], "mode": "default",
+//!       "events": []
+//!     },
+//!     "prompts": [
+//!       {"match": "tool", "steps": [
+//!         {"type": "tool_call", "data": {"toolCallId": "t1", "title": "Read a.rs"}},
+//!         {"delayMs": 200},
+//!         {"type": "tool_result", "data": {"toolCallId": "t1", "ok": true}},
+//!         {"type": "turn_ended", "data": {"reason": "done"}}
+//!       ]},
+//!       {"steps": [{"type": "turn_ended", "data": {"reason": "done"}}]}
+//!     ],
+//!     "answers": [{"match": "allow", "steps": [{"type": "turn_ended", "data": {"reason": "done"}}]}],
+//!     "interrupt": {"reply": "ok", "message": "", "delayMs": 0, "endTurn": true, "steps": []},
+//!     "setModel": {"reply": "ok", "message": "", "delayMs": 0},
+//!     "setMode": {"reply": "ok", "message": "", "delayMs": 0},
+//!     "close": {"exit": true}
+//!   }
+//! }
+//! ```
+//!
+//! A step is the JSON of a [`super::SessionEvent`], or `{"delayMs": N}` (the next step comes N
+//! milliseconds later, on Tokio's clock). Missing keys take the values shown above, except
+//! that `start` has no models or modes (`[]`, `null`) and `prompts` and `answers` are `[]`.
+//!
+//! - `start`: an `error` is returned, `hang` never answers, `delayMs` waits first. Resuming
+//!   follows `history` as above and puts a `history` event first; a new session gets
+//!   `agentSessionId`, or a new UUID. Then a `ready` event, then `events`.
+//! - A prompt puts `turn_started`, then the steps of the first rule of `prompts` with no
+//!   `match` or whose `match` is in the text (no rule: `turn_ended` done).
+//! - An answer to a request handed out and not closed puts `request_closed` (answered, with the
+//!   labels of the options picked), then the steps of the first rule of `answers` with no
+//!   `match` or whose `match` is in the answer's JSON.
+//! - `interrupt`, `setModel`, `setMode` return a [`super::Reply`] at once; `reply` says what it
+//!   gets (`ok`, `reject` with `message`, or `hang`: never), `delayMs` after the steps before
+//!   it. An interrupt that is `ok` drops the steps not handed out yet, cancels the open
+//!   requests, puts its `steps`, then `turn_ended` interrupted when `endTurn` and a turn is
+//!   running. A switch that is `ok` hands out `model_changed`/`mode_changed`.
+//! - `close` ends the session with `exited` (`reason` null), unless `exit` is `false`; `kill`
+//!   ends it with `exited` (`terminated`).
+//!
+//! A top-level `"log": "<path>"` appends each call, once the script is read, as one line of
+//! JSON to that file: `{"call":"prompt","agentSessionId":"8f1c...","text":"hi"}` (the
+//! [`ScriptCall`], its fields in camelCase). `kill` reads no script: it uses the path the
+//! session read last. It lets a test in another process (the core run by the browser tests)
+//! see which calls were made.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use super::{AgentCtx, DriverError, ExistingSession, Item, SessionDriver, Transcript};
+use super::{
+    AgentCtx, Answer, Choice, DriverError, ExistingSession, Item, LiveSession, SessionDriver,
+    SessionEvent, StartSpec, Transcript,
+};
+
+mod live;
 
 #[cfg(test)]
 mod tests;
 
-/// A call made to a [`ScriptDriver`], with what it was given.
-#[derive(Debug, Clone, PartialEq, Eq)]
+use live::{ScriptLive, Step};
+
+/// A call made to a [`ScriptDriver`] or a live session it started, with what it was given.
+/// JSON (a line of the log): `{"call":"start","cwd":"D:\\w","resume":null,"dir":null}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "call",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum ScriptCall {
     History {
         agent_session_id: String,
@@ -46,32 +116,47 @@ pub enum ScriptCall {
         cwd: PathBuf,
         dir: Option<PathBuf>,
     },
+    Start {
+        cwd: PathBuf,
+        resume: Option<String>,
+        dir: Option<PathBuf>,
+    },
+    Prompt {
+        agent_session_id: String,
+        text: String,
+    },
+    Interrupt {
+        agent_session_id: String,
+    },
+    Answer {
+        agent_session_id: String,
+        request_id: String,
+        answer: Answer,
+    },
+    SetModel {
+        agent_session_id: String,
+        model: String,
+    },
+    SetMode {
+        agent_session_id: String,
+        mode: String,
+    },
+    Close {
+        agent_session_id: String,
+    },
+    Kill {
+        agent_session_id: String,
+    },
 }
 
-/// Answers from the script file at its path, and records every call. See the module
-/// documentation.
-#[derive(Debug)]
-pub struct ScriptDriver {
-    script: PathBuf,
-    calls: Mutex<Vec<ScriptCall>>,
+/// Where calls are recorded; shared by a [`ScriptDriver`] and the live sessions it starts.
+#[derive(Debug, Clone, Default)]
+struct Recorder {
+    calls: Arc<Mutex<Vec<ScriptCall>>>,
 }
 
-impl ScriptDriver {
-    pub fn new(script: PathBuf) -> ScriptDriver {
-        ScriptDriver {
-            script,
-            calls: Mutex::new(Vec::new()),
-        }
-    }
-
-    /// The calls made so far, in order.
-    pub fn calls(&self) -> Vec<ScriptCall> {
-        self.calls
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-    }
-
+impl Recorder {
+    /// Records `call` in memory, so it is seen even when the script cannot be read.
     fn record(&self, call: ScriptCall) {
         self.calls
             .lock()
@@ -79,10 +164,69 @@ impl ScriptDriver {
             .push(call);
     }
 
-    fn read(&self) -> Result<Script, DriverError> {
-        let bytes = std::fs::read(&self.script).map_err(|e| script_error(&e))?;
-        serde_json::from_slice(&bytes).map_err(|e| script_error(&e))
+    /// Records `call`, reads the script at `path`, and appends `call` to the script's log.
+    fn read(&self, path: &Path, call: ScriptCall) -> Result<Script, DriverError> {
+        self.record(call.clone());
+        let script = read_script(path)?;
+        append_to_log(script.log.as_deref(), &call);
+        Ok(script)
     }
+
+    fn calls(&self) -> Vec<ScriptCall> {
+        self.calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+/// Answers from the script file at its path, and records every call, those of the live
+/// sessions it started included. See the module documentation.
+#[derive(Debug)]
+pub struct ScriptDriver {
+    script: PathBuf,
+    recorder: Recorder,
+}
+
+impl ScriptDriver {
+    pub fn new(script: PathBuf) -> ScriptDriver {
+        ScriptDriver {
+            script,
+            recorder: Recorder::default(),
+        }
+    }
+
+    /// The calls made so far, in order.
+    pub fn calls(&self) -> Vec<ScriptCall> {
+        self.recorder.calls()
+    }
+
+    fn read(&self, call: ScriptCall) -> Result<Script, DriverError> {
+        self.recorder.read(&self.script, call)
+    }
+}
+
+/// Appends `call` as one line of JSON to `log`, when there is one. A write that fails is
+/// skipped on purpose (DESIGN-05 K124): the log only lets tests watch the calls, the calls are
+/// still in memory, and the answer to the call must not change because of it.
+fn append_to_log(log: Option<&Path>, call: &ScriptCall) {
+    let Some(log) = log else { return };
+    let Ok(mut line) = serde_json::to_string(call) else {
+        return;
+    };
+    line.push('\n');
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+    {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+fn read_script(path: &Path) -> Result<Script, DriverError> {
+    let bytes = std::fs::read(path).map_err(|e| script_error(&e))?;
+    serde_json::from_slice(&bytes).map_err(|e| script_error(&e))
 }
 
 fn script_error(why: &dyn std::fmt::Display) -> DriverError {
@@ -96,6 +240,143 @@ struct Script {
     list_error: Option<ScriptError>,
     list_hang: bool,
     history: HashMap<String, serde_json::Value>,
+    live: LiveScript,
+    log: Option<PathBuf>,
+}
+
+/// The `live` part of a script.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct LiveScript {
+    start: StartScript,
+    prompts: Vec<Rule>,
+    answers: Vec<Rule>,
+    interrupt: InterruptScript,
+    set_model: SwitchScript,
+    set_mode: SwitchScript,
+    close: CloseScript,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct StartScript {
+    delay_ms: u64,
+    hang: bool,
+    error: Option<ScriptError>,
+    agent_session_id: Option<String>,
+    models: Vec<Choice>,
+    model: Option<String>,
+    modes: Vec<Choice>,
+    mode: Option<String>,
+    events: Vec<ScriptStep>,
+}
+
+/// Steps to put when what was received contains `match` (always, without one).
+#[derive(Debug, Deserialize)]
+struct Rule {
+    #[serde(default, rename = "match")]
+    pattern: Option<String>,
+    #[serde(default)]
+    steps: Vec<ScriptStep>,
+}
+
+impl Rule {
+    fn matches(&self, text: &str) -> bool {
+        self.pattern.as_deref().is_none_or(|p| text.contains(p))
+    }
+}
+
+/// The first rule of `rules` that matches `text`.
+fn first_match(rules: Vec<Rule>, text: &str) -> Option<Vec<ScriptStep>> {
+    rules
+        .into_iter()
+        .find(|rule| rule.matches(text))
+        .map(|rule| rule.steps)
+}
+
+/// One step of a script: wait, or hand out an event.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum ScriptStep {
+    Delay {
+        #[serde(rename = "delayMs")]
+        delay_ms: u64,
+    },
+    Event(SessionEvent),
+}
+
+impl From<ScriptStep> for Step {
+    fn from(step: ScriptStep) -> Step {
+        match step {
+            ScriptStep::Delay { delay_ms } => Step::Delay(Duration::from_millis(delay_ms)),
+            ScriptStep::Event(event) => Step::Event(event),
+        }
+    }
+}
+
+/// What a command that returns a [`super::Reply`] gets.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReplyKind {
+    #[default]
+    Ok,
+    Reject,
+    Hang,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct SwitchScript {
+    reply: ReplyKind,
+    message: String,
+    delay_ms: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct InterruptScript {
+    reply: ReplyKind,
+    message: String,
+    delay_ms: u64,
+    end_turn: bool,
+    steps: Vec<ScriptStep>,
+}
+
+impl Default for InterruptScript {
+    fn default() -> InterruptScript {
+        InterruptScript {
+            reply: ReplyKind::Ok,
+            message: String::new(),
+            delay_ms: 0,
+            end_turn: true,
+            steps: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+struct CloseScript {
+    exit: bool,
+}
+
+impl Default for CloseScript {
+    fn default() -> CloseScript {
+        CloseScript { exit: true }
+    }
+}
+
+/// A new session id: the 128 bits of a ULID, written as a lowercase UUID.
+fn new_session_id() -> String {
+    let hex = format!("{:032x}", ulid::Ulid::new().0);
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -161,12 +442,11 @@ impl SessionDriver for ScriptDriver {
         agent_session_id: &str,
         cwd: &Path,
     ) -> Result<Transcript, DriverError> {
-        self.record(ScriptCall::History {
+        let mut script = self.read(ScriptCall::History {
             agent_session_id: agent_session_id.to_string(),
             cwd: cwd.to_path_buf(),
             dir: ctx.dir.map(Path::to_path_buf),
-        });
-        let mut script = self.read()?;
+        })?;
         let Some(value) = script.history.remove(agent_session_id) else {
             return Err(DriverError::HistoryMissing);
         };
@@ -182,11 +462,10 @@ impl SessionDriver for ScriptDriver {
         ctx: AgentCtx<'_>,
         cwd: &Path,
     ) -> Result<Vec<ExistingSession>, DriverError> {
-        self.record(ScriptCall::ListExisting {
+        let script = self.read(ScriptCall::ListExisting {
             cwd: cwd.to_path_buf(),
             dir: ctx.dir.map(Path::to_path_buf),
-        });
-        let script = self.read()?;
+        })?;
         if script.list_hang {
             return std::future::pending().await;
         }
@@ -194,5 +473,61 @@ impl SessionDriver for ScriptDriver {
             return Err(error.to_driver_error());
         }
         Ok(script.existing)
+    }
+
+    async fn start(
+        &self,
+        ctx: AgentCtx<'_>,
+        spec: StartSpec,
+    ) -> Result<Box<dyn LiveSession>, DriverError> {
+        let mut script = self.read(ScriptCall::Start {
+            cwd: spec.cwd.clone(),
+            resume: spec.resume.clone(),
+            dir: ctx.dir.map(Path::to_path_buf),
+        })?;
+        let start = std::mem::take(&mut script.live.start);
+        if let Some(error) = &start.error {
+            return Err(error.to_driver_error());
+        }
+        if start.hang {
+            return std::future::pending().await;
+        }
+        if start.delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(start.delay_ms)).await;
+        }
+        let mut steps = VecDeque::new();
+        let agent_session_id = match spec.resume {
+            Some(id) => {
+                let Some(value) = script.history.remove(&id) else {
+                    return Err(DriverError::HistoryMissing);
+                };
+                match history_entry(value)? {
+                    HistoryEntry::Hang => return std::future::pending().await,
+                    HistoryEntry::Error(error) => return Err(error.to_driver_error()),
+                    HistoryEntry::Found(transcript) => {
+                        steps.push_back(Step::Event(SessionEvent::History {
+                            items: transcript.items,
+                        }));
+                    }
+                }
+                id
+            }
+            None => start.agent_session_id.unwrap_or_else(new_session_id),
+        };
+        steps.push_back(Step::Event(SessionEvent::Ready {
+            agent_session_id: agent_session_id.clone(),
+            models: start.models,
+            model: start.model,
+            modes: start.modes,
+            mode: start.mode,
+        }));
+        steps.extend(start.events.into_iter().map(Step::from));
+        Ok(Box::new(ScriptLive::new(
+            self.script.clone(),
+            self.recorder.clone(),
+            script.log,
+            agent_session_id,
+            steps,
+        )))
     }
 }

@@ -621,6 +621,7 @@ fn history_agy(fake: &Fake, entries: Value, replay: &[String], load_reply: &str)
 fn user(text: &str) -> Item {
     Item::User {
         text: text.to_string(),
+        sent: true,
     }
 }
 

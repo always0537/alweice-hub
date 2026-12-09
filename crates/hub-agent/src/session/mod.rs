@@ -1,7 +1,8 @@
-//! Sessions: what every adapter shares to read an agent's sessions. The types an adapter turns
-//! its CLI's records into ([`SessionEvent`], [`Item`], [`Transcript`], [`ExistingSession`]), and
-//! the check every session id passes before it is used in a path or sent to an agent
-//! ([`valid_session_id`]).
+//! Sessions: what every adapter shares to read an agent's sessions and to talk with the agent in
+//! a live one. The types an adapter turns its CLI's records and output into ([`SessionEvent`],
+//! [`Item`], [`Transcript`], [`ExistingSession`]), what a live session asks and how it is
+//! answered ([`Request`], [`Answer`]), and the check every session id passes before it is used
+//! in a path or sent to an agent ([`valid_session_id`]).
 
 use std::fmt;
 use std::path::Path;
@@ -11,10 +12,17 @@ use serde::{Deserialize, Serialize};
 use crate::AgentEnv;
 
 mod fold;
+mod live;
 mod process;
+mod request;
 
 pub use fold::{Folder, fold};
-pub use process::{ExitInfo, StdioProcess};
+pub use live::{LiveSession, Reply, StartSpec};
+pub use process::{ExitInfo, LineOrExit, StdioProcess};
+pub use request::{
+    Answer, BadAnswer, Choice, Question, Request, RequestKind, RequestOption, RequestOutcome,
+    TurnEnd,
+};
 
 #[cfg(any(test, feature = "fake"))]
 pub mod script;
@@ -23,7 +31,8 @@ pub mod script;
 mod tests;
 
 /// Something that happened in a session, as an adapter reports it. JSON:
-/// `{"type":"text","data":{"messageId":"m3","delta":"..."}}`.
+/// `{"type":"text","data":{"messageId":"m3","delta":"..."}}`; a variant without fields still has
+/// `"data":{}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -33,15 +42,73 @@ mod tests;
 )]
 pub enum SessionEvent {
     /// A piece of the assistant's text; the pieces of one message are joined in order.
-    Text { message_id: String, delta: String },
+    Text {
+        message_id: String,
+        delta: String,
+    },
     /// A tool card appears. `title` is a verb and what it acts on (`Read src/main.rs`), made by
     /// the adapter.
-    ToolCall { tool_call_id: String, title: String },
+    ToolCall {
+        tool_call_id: String,
+        title: String,
+    },
     /// The tool card's call succeeded or failed.
-    ToolResult { tool_call_id: String, ok: bool },
+    ToolResult {
+        tool_call_id: String,
+        ok: bool,
+    },
+    /// A live session has started (after [`SessionEvent::History`] when it was resumed). The
+    /// lists are empty when the agent cannot switch; `model` and `mode` are `null` when unknown.
+    Ready {
+        agent_session_id: String,
+        models: Vec<Choice>,
+        model: Option<String>,
+        modes: Vec<Choice>,
+        mode: Option<String>,
+    },
+    /// The content before a resumed session went on; once, only when resuming.
+    History {
+        items: Vec<Item>,
+    },
+    /// The agent started on a prompt. A struct variant, so its JSON has `"data":{}`.
+    TurnStarted {},
+    /// The agent waits for an answer.
+    Request(Request),
+    /// A request ended: answered (with the label of the answer), or cancelled (`label` is
+    /// `null`).
+    RequestClosed {
+        request_id: String,
+        outcome: RequestOutcome,
+        label: Option<String>,
+    },
+    /// The agent finished with a prompt.
+    TurnEnded(TurnEnd),
+    ModelChanged {
+        model: String,
+    },
+    ModeChanged {
+        mode: String,
+    },
+    /// The agent's title for the session.
+    Title {
+        title: String,
+    },
+    /// The CLI ended; `reason` (from [`ExitInfo::reason`]) is `null` when it exited with 0.
+    /// Always the last event of a live session.
+    Exited {
+        reason: Option<String>,
+    },
 }
 
-/// One entry of a finished conversation, shown in order. JSON:
+fn yes() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+/// One entry of a conversation, shown in order. JSON:
 /// `{"type":"assistant","text":"...","messageId":"m3"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -52,6 +119,10 @@ pub enum SessionEvent {
 pub enum Item {
     User {
         text: String,
+        /// `false` when the prompt never reached the agent (shown as not sent); only a live
+        /// session has such items. Left out of the JSON when `true`.
+        #[serde(default = "yes", skip_serializing_if = "is_true")]
+        sent: bool,
     },
     Assistant {
         text: String,
@@ -66,6 +137,15 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tool_call_id: Option<String>,
     },
+    /// A request that ended. `label` is the answer's label; `null` (written, not left out) when
+    /// it was cancelled.
+    Request {
+        kind: RequestKind,
+        title: String,
+        label: Option<String>,
+    },
+    /// Something that happened to the conversation, such as `Interrupted`.
+    Notice { text: String },
 }
 
 /// Where an agent's CLI runs: the home folder and PATH, and the account's folder.
@@ -142,7 +222,8 @@ pub fn valid_session_id(id: &str) -> bool {
         })
 }
 
-/// How an adapter reads its agent's sessions. Each [`crate::AgentKind`] returns one.
+/// How an adapter reads its agent's sessions and starts live ones. Each [`crate::AgentKind`]
+/// returns one.
 ///
 /// Callers bound each call with a timeout and drop the future when it runs out, so a driver
 /// keeps no timer of its own and must leave nothing running when dropped (a CLI it started is
@@ -167,6 +248,18 @@ pub trait SessionDriver: Send + Sync {
         ctx: AgentCtx<'_>,
         cwd: &Path,
     ) -> Result<Vec<ExistingSession>, DriverError>;
+
+    /// Starts a new session, or goes on with `spec.resume`. A resumed session's first event is
+    /// a [`SessionEvent::History`] (its content so far), then [`SessionEvent::Ready`]; a new
+    /// one starts with `Ready`. [`not_supported`] for an agent whose adapter cannot do it yet.
+    async fn start(
+        &self,
+        ctx: AgentCtx<'_>,
+        spec: StartSpec,
+    ) -> Result<Box<dyn LiveSession>, DriverError> {
+        let _ = (ctx, spec);
+        Err(not_supported())
+    }
 }
 
 /// The error of an agent whose adapter cannot read sessions yet.
@@ -175,7 +268,7 @@ pub fn not_supported() -> DriverError {
 }
 
 /// The driver of an agent whose adapter cannot read sessions yet: every call is
-/// [`not_supported`].
+/// [`not_supported`], `start` included.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Unsupported;
 

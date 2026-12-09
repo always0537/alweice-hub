@@ -41,7 +41,10 @@ fn events_serialize_as_designed() {
 fn items_serialize_as_designed() {
     let cases = [
         (
-            Item::User { text: "hi".into() },
+            Item::User {
+                text: "hi".into(),
+                sent: true,
+            },
             json!({"type": "user", "text": "hi"}),
         ),
         (
@@ -191,7 +194,10 @@ fn tool(title: &str, ok: Option<bool>, id: &str) -> Item {
 }
 
 fn user(text: &str) -> Item {
-    Item::User { text: text.into() }
+    Item::User {
+        text: text.into(),
+        sent: true,
+    }
 }
 
 #[test]
@@ -239,14 +245,14 @@ fn folder_fills_tool_results_by_id() {
 #[test]
 fn folder_push_user_adds_one_item_each_time() {
     let mut folder = Folder::new();
-    folder.push_user("hi");
+    folder.push_user("hi", true);
     folder.push_event(&text("m1", "yo"));
-    folder.push_user("again");
+    folder.push_user("again", true);
     assert_eq!(
         folder.items(),
         [user("hi"), assistant("yo", "m1"), user("again")]
     );
-    folder.push_user("more");
+    folder.push_user("more", true);
     assert_eq!(
         folder.items(),
         [
@@ -335,4 +341,533 @@ fn exit_reason_rules() {
         info(Some(2), &["the cause", "", "\t"]).reason().as_deref(),
         Some("exit code 2: the cause")
     );
+}
+
+fn choice(id: &str, name: &str) -> Choice {
+    Choice {
+        id: id.into(),
+        name: name.into(),
+    }
+}
+
+fn option(id: &str, label: &str) -> RequestOption {
+    RequestOption {
+        id: id.into(),
+        label: label.into(),
+    }
+}
+
+fn permission_request() -> Request {
+    Request {
+        request_id: "q1".into(),
+        kind: RequestKind::Permission,
+        title: "Run cargo test".into(),
+        body: None,
+        options: vec![
+            option("allow", "Allow once"),
+            option("s0", "Always allow Bash(cargo test:*)"),
+            option("deny", "Deny"),
+        ],
+        questions: vec![],
+    }
+}
+
+fn permission_json() -> serde_json::Value {
+    json!({
+        "requestId": "q1", "kind": "permission", "title": "Run cargo test", "body": null,
+        "options": [
+            {"id": "allow", "label": "Allow once"},
+            {"id": "s0", "label": "Always allow Bash(cargo test:*)"},
+            {"id": "deny", "label": "Deny"}
+        ]
+    })
+}
+
+#[test]
+fn live_events_serialize_as_designed() {
+    let cases = [
+        (
+            SessionEvent::Ready {
+                agent_session_id: "8f1c".into(),
+                models: vec![choice("default", "Default (recommended)")],
+                model: Some("default".into()),
+                modes: vec![choice("default", "Ask before edits")],
+                mode: Some("default".into()),
+            },
+            json!({"type": "ready", "data": {
+                "agentSessionId": "8f1c",
+                "models": [{"id": "default", "name": "Default (recommended)"}],
+                "model": "default",
+                "modes": [{"id": "default", "name": "Ask before edits"}],
+                "mode": "default"
+            }}),
+        ),
+        (
+            SessionEvent::Ready {
+                agent_session_id: "8f1c".into(),
+                models: vec![],
+                model: None,
+                modes: vec![],
+                mode: None,
+            },
+            json!({"type": "ready", "data": {
+                "agentSessionId": "8f1c", "models": [], "model": null, "modes": [], "mode": null
+            }}),
+        ),
+        (
+            SessionEvent::History {
+                items: vec![user("hi")],
+            },
+            json!({"type": "history", "data": {"items": [{"type": "user", "text": "hi"}]}}),
+        ),
+        (
+            SessionEvent::TurnStarted {},
+            json!({"type": "turn_started", "data": {}}),
+        ),
+        (
+            SessionEvent::Request(permission_request()),
+            json!({"type": "request", "data": permission_json()}),
+        ),
+        (
+            SessionEvent::RequestClosed {
+                request_id: "q1".into(),
+                outcome: RequestOutcome::Answered,
+                label: Some("Allow once".into()),
+            },
+            json!({"type": "request_closed", "data": {
+                "requestId": "q1", "outcome": "answered", "label": "Allow once"
+            }}),
+        ),
+        (
+            SessionEvent::RequestClosed {
+                request_id: "q1".into(),
+                outcome: RequestOutcome::Cancelled,
+                label: None,
+            },
+            json!({"type": "request_closed", "data": {
+                "requestId": "q1", "outcome": "cancelled", "label": null
+            }}),
+        ),
+        (
+            SessionEvent::TurnEnded(TurnEnd::Done),
+            json!({"type": "turn_ended", "data": {"reason": "done"}}),
+        ),
+        (
+            SessionEvent::TurnEnded(TurnEnd::Interrupted),
+            json!({"type": "turn_ended", "data": {"reason": "interrupted"}}),
+        ),
+        (
+            SessionEvent::TurnEnded(TurnEnd::Error {
+                message: "boom".into(),
+            }),
+            json!({"type": "turn_ended", "data": {"reason": "error", "message": "boom"}}),
+        ),
+        (
+            SessionEvent::ModelChanged {
+                model: "sonnet".into(),
+            },
+            json!({"type": "model_changed", "data": {"model": "sonnet"}}),
+        ),
+        (
+            SessionEvent::ModeChanged {
+                mode: "plan".into(),
+            },
+            json!({"type": "mode_changed", "data": {"mode": "plan"}}),
+        ),
+        (
+            SessionEvent::Title {
+                title: "重構 main.rs 的錯誤處理".into(),
+            },
+            json!({"type": "title", "data": {"title": "重構 main.rs 的錯誤處理"}}),
+        ),
+        (
+            SessionEvent::Exited {
+                reason: Some("exit code 1: boom".into()),
+            },
+            json!({"type": "exited", "data": {"reason": "exit code 1: boom"}}),
+        ),
+        (
+            SessionEvent::Exited { reason: None },
+            json!({"type": "exited", "data": {"reason": null}}),
+        ),
+    ];
+    for (event, want) in cases {
+        assert_eq!(to_json(&event), want);
+        assert_eq!(serde_json::from_value::<SessionEvent>(want).unwrap(), event);
+    }
+}
+
+#[test]
+fn requests_serialize_as_designed() {
+    let permission = permission_request();
+    let value = to_json(&permission);
+    assert_eq!(value, permission_json());
+    assert!(value.as_object().unwrap().contains_key("body"));
+    assert!(!value.as_object().unwrap().contains_key("questions"));
+    assert_eq!(
+        serde_json::from_value::<Request>(value).unwrap(),
+        permission
+    );
+
+    let question = Request {
+        request_id: "q2".into(),
+        kind: RequestKind::Question,
+        title: "Pick".into(),
+        body: None,
+        options: vec![],
+        questions: vec![Question {
+            id: "0".into(),
+            text: "Which file?".into(),
+            options: vec![option("0", "a.rs")],
+            multi: false,
+        }],
+    };
+    let want = json!({
+        "requestId": "q2", "kind": "question", "title": "Pick", "body": null, "options": [],
+        "questions": [{"id": "0", "text": "Which file?", "options": [{"id": "0", "label": "a.rs"}], "multi": false}]
+    });
+    assert_eq!(to_json(&question), want);
+    assert_eq!(serde_json::from_value::<Request>(want).unwrap(), question);
+
+    let plan = Request {
+        request_id: "q3".into(),
+        kind: RequestKind::Plan,
+        title: "Plan".into(),
+        body: Some("1. Do it".into()),
+        options: vec![option("yes", "Approve")],
+        questions: vec![],
+    };
+    let want = json!({
+        "requestId": "q3", "kind": "plan", "title": "Plan", "body": "1. Do it",
+        "options": [{"id": "yes", "label": "Approve"}]
+    });
+    assert_eq!(to_json(&plan), want);
+    assert_eq!(serde_json::from_value::<Request>(want).unwrap(), plan);
+}
+
+#[test]
+fn live_items_serialize_as_designed() {
+    let cases = [
+        (
+            Item::Request {
+                kind: RequestKind::Permission,
+                title: "Run cargo test".into(),
+                label: None,
+            },
+            json!({"type": "request", "kind": "permission", "title": "Run cargo test", "label": null}),
+        ),
+        (
+            Item::Request {
+                kind: RequestKind::Question,
+                title: "Pick".into(),
+                label: Some("a.rs".into()),
+            },
+            json!({"type": "request", "kind": "question", "title": "Pick", "label": "a.rs"}),
+        ),
+        (
+            Item::Notice {
+                text: "Interrupted".into(),
+            },
+            json!({"type": "notice", "text": "Interrupted"}),
+        ),
+        (user("hi"), json!({"type": "user", "text": "hi"})),
+        (
+            Item::User {
+                text: "hi".into(),
+                sent: false,
+            },
+            json!({"type": "user", "text": "hi", "sent": false}),
+        ),
+    ];
+    for (item, want) in cases {
+        let value = to_json(&item);
+        assert_eq!(value, want);
+        assert_eq!(serde_json::from_value::<Item>(want).unwrap(), item);
+    }
+    let cancelled = to_json(&Item::Request {
+        kind: RequestKind::Plan,
+        title: "t".into(),
+        label: None,
+    });
+    assert!(cancelled.as_object().unwrap().contains_key("label"));
+    assert!(
+        !to_json(&user("hi"))
+            .as_object()
+            .unwrap()
+            .contains_key("sent")
+    );
+    assert_eq!(
+        serde_json::from_value::<Item>(json!({"type": "user", "text": "hi"})).unwrap(),
+        Item::User {
+            text: "hi".into(),
+            sent: true,
+        }
+    );
+}
+
+#[test]
+fn answers_read_both_shapes() {
+    let option = json!({"optionId": "allow"});
+    let want = Answer::Option {
+        option_id: "allow".into(),
+    };
+    assert_eq!(
+        serde_json::from_value::<Answer>(option.clone()).unwrap(),
+        want
+    );
+    assert_eq!(to_json(&want), option);
+
+    let answers = json!({"answers": {"0": ["0", "1"]}});
+    let want = Answer::Answers {
+        answers: [("0".to_string(), vec!["0".to_string(), "1".to_string()])]
+            .into_iter()
+            .collect(),
+    };
+    assert_eq!(
+        serde_json::from_value::<Answer>(answers.clone()).unwrap(),
+        want
+    );
+    assert_eq!(to_json(&want), answers);
+}
+
+fn pick(option_id: &str) -> Answer {
+    Answer::Option {
+        option_id: option_id.into(),
+    }
+}
+
+fn answers(pairs: &[(&str, &[&str])]) -> Answer {
+    Answer::Answers {
+        answers: pairs
+            .iter()
+            .map(|(q, ids)| (q.to_string(), ids.iter().map(|id| id.to_string()).collect()))
+            .collect(),
+    }
+}
+
+#[test]
+fn check_option_answers() {
+    let permission = permission_request();
+    assert_eq!(permission.check(&pick("allow")), Ok(()));
+    assert_eq!(permission.check(&pick("deny")), Ok(()));
+    assert_eq!(permission.check(&pick("nope")), Err(BadAnswer));
+    assert_eq!(
+        permission.check(&answers(&[("0", &["allow"])])),
+        Err(BadAnswer)
+    );
+
+    let plan = Request {
+        kind: RequestKind::Plan,
+        body: Some("1. Do it".into()),
+        ..permission_request()
+    };
+    assert_eq!(plan.check(&pick("s0")), Ok(()));
+    assert_eq!(plan.check(&pick("")), Err(BadAnswer));
+    assert_eq!(plan.check(&answers(&[])), Err(BadAnswer));
+}
+
+#[test]
+fn check_question_answers() {
+    let request = Request {
+        request_id: "q1".into(),
+        kind: RequestKind::Question,
+        title: "Pick".into(),
+        body: None,
+        options: vec![],
+        questions: vec![
+            Question {
+                id: "0".into(),
+                text: "Which file?".into(),
+                options: vec![option("0", "a.rs"), option("1", "b.rs")],
+                multi: false,
+            },
+            Question {
+                id: "1".into(),
+                text: "Which checks?".into(),
+                options: vec![
+                    option("0", "fmt"),
+                    option("1", "clippy"),
+                    option("2", "test"),
+                ],
+                multi: true,
+            },
+        ],
+    };
+    assert_eq!(
+        request.check(&answers(&[("0", &["1"]), ("1", &["0", "2"])])),
+        Ok(())
+    );
+    assert_eq!(
+        request.check(&answers(&[("0", &["0"]), ("1", &["1"])])),
+        Ok(())
+    );
+    let bad: [(&str, Answer); 7] = [
+        ("a question left out", answers(&[("0", &["0"])])),
+        (
+            "a question that does not exist",
+            answers(&[("0", &["0"]), ("1", &["0"]), ("2", &["0"])]),
+        ),
+        ("nothing picked", answers(&[("0", &["0"]), ("1", &[])])),
+        (
+            "one option twice",
+            answers(&[("0", &["0"]), ("1", &["1", "1"])]),
+        ),
+        (
+            "two for one that is not multi",
+            answers(&[("0", &["0", "1"]), ("1", &["0"])]),
+        ),
+        (
+            "an option not offered",
+            answers(&[("0", &["0"]), ("1", &["9"])]),
+        ),
+        ("an option answer", pick("0")),
+    ];
+    for (why, answer) in bad {
+        assert_eq!(request.check(&answer), Err(BadAnswer), "{why}");
+    }
+}
+
+fn request_event(id: &str, kind: RequestKind, title: &str) -> SessionEvent {
+    SessionEvent::Request(Request {
+        request_id: id.into(),
+        kind,
+        title: title.into(),
+        body: None,
+        options: vec![option("allow", "Allow once")],
+        questions: vec![],
+    })
+}
+
+fn closed(id: &str, outcome: RequestOutcome, label: Option<&str>) -> SessionEvent {
+    SessionEvent::RequestClosed {
+        request_id: id.into(),
+        outcome,
+        label: label.map(str::to_string),
+    }
+}
+
+#[test]
+fn folder_turns_closed_requests_into_items() {
+    let mut folder = Folder::new();
+    folder.push_event(&request_event("q1", RequestKind::Permission, "Run x"));
+    assert_eq!(folder.items(), []);
+    folder.push_event(&closed("q1", RequestOutcome::Answered, Some("Allow once")));
+    let answered = Item::Request {
+        kind: RequestKind::Permission,
+        title: "Run x".into(),
+        label: Some("Allow once".into()),
+    };
+    assert_eq!(folder.items(), std::slice::from_ref(&answered));
+
+    folder.push_event(&request_event("q2", RequestKind::Question, "Pick"));
+    folder.push_event(&closed("q2", RequestOutcome::Cancelled, None));
+    let cancelled = Item::Request {
+        kind: RequestKind::Question,
+        title: "Pick".into(),
+        label: None,
+    };
+    assert_eq!(folder.items(), [answered.clone(), cancelled.clone()]);
+
+    // Never requested, or already closed: nothing.
+    folder.push_event(&closed("q9", RequestOutcome::Answered, Some("Allow once")));
+    folder.push_event(&closed("q1", RequestOutcome::Cancelled, None));
+    assert_eq!(folder.items(), [answered, cancelled]);
+}
+
+#[test]
+fn folder_turns_turn_ends_into_notices() {
+    let items = fold(&[
+        SessionEvent::TurnEnded(TurnEnd::Done),
+        SessionEvent::TurnEnded(TurnEnd::Interrupted),
+        SessionEvent::TurnEnded(TurnEnd::Error {
+            message: "boom".into(),
+        }),
+    ]);
+    assert_eq!(
+        items,
+        [
+            Item::Notice {
+                text: "Interrupted".into()
+            },
+            Item::Notice {
+                text: "Error: boom".into()
+            },
+        ]
+    );
+}
+
+#[test]
+fn folder_push_user_keeps_sent() {
+    let mut folder = Folder::new();
+    folder.push_user("a", true);
+    folder.push_user("b", false);
+    for event in [
+        SessionEvent::Ready {
+            agent_session_id: "8f1c".into(),
+            models: vec![choice("default", "Default")],
+            model: Some("default".into()),
+            modes: vec![],
+            mode: None,
+        },
+        SessionEvent::History {
+            items: vec![user("old")],
+        },
+        SessionEvent::TurnStarted {},
+        SessionEvent::ModelChanged { model: "m2".into() },
+        SessionEvent::ModeChanged {
+            mode: "plan".into(),
+        },
+        SessionEvent::Title { title: "T".into() },
+        SessionEvent::Exited { reason: None },
+    ] {
+        folder.push_event(&event);
+    }
+    assert_eq!(
+        folder.items(),
+        [
+            Item::User {
+                text: "a".into(),
+                sent: true,
+            },
+            Item::User {
+                text: "b".into(),
+                sent: false,
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn unsupported_driver_cannot_start() {
+    let home = tempfile::tempdir().unwrap();
+    let env = crate::AgentEnv {
+        home: home.path().to_path_buf(),
+        search_path: None,
+    };
+    let ctx = AgentCtx {
+        env: &env,
+        dir: None,
+    };
+    let spec = StartSpec {
+        cwd: home.path().to_path_buf(),
+        resume: None,
+    };
+    let driver: &dyn SessionDriver = &UNSUPPORTED;
+    let Err(err) = driver.start(ctx, spec).await else {
+        panic!("started");
+    };
+    assert_eq!(err, not_supported());
+    assert_eq!(
+        err,
+        DriverError::Protocol("sessions are not supported for this agent yet".into())
+    );
+}
+
+#[test]
+fn live_session_is_send() {
+    fn assert_send<T: Send>() {}
+    assert_send::<Box<dyn LiveSession>>();
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), DriverError>>();
+    let _: Reply = rx;
+    drop(tx);
 }

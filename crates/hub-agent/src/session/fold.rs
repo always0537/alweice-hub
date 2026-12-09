@@ -1,16 +1,26 @@
-//! Turning session events into the items of a conversation (K3).
+//! Turning session events into the items of a conversation (DESIGN-04 K3, DESIGN-05 K103).
 
-use super::{Item, SessionEvent};
+use std::collections::HashMap;
+
+use super::{Item, RequestKind, SessionEvent, TurnEnd};
 
 /// The items of a conversation, built one event at a time:
 /// - `text` is added to the last item when that is the assistant's with the same message id,
 ///   else starts a new assistant item (so one message split by another item is two items);
 /// - `tool_call` adds a tool item with no result yet;
 /// - `tool_result` sets the result of the latest tool item with its id (none: nothing changes);
+/// - `request` adds nothing yet; its `request_closed` adds a request item with the answer's
+///   label (`None` when cancelled). A `request_closed` for a request never seen adds nothing;
+/// - `turn_ended` adds a notice when the turn was interrupted (`Interrupted`) or failed
+///   (`Error: <message>`), nothing when it was done;
+/// - the other events (`ready`, `history`, `turn_started`, `model_changed`, `mode_changed`,
+///   `title`, `exited`) add nothing;
 /// - [`Folder::push_user`] adds a user item.
 #[derive(Debug, Clone, Default)]
 pub struct Folder {
     items: Vec<Item>,
+    /// The kind and title of each request not closed yet, by request id.
+    open_requests: HashMap<String, (RequestKind, String)>,
 }
 
 impl Folder {
@@ -56,14 +66,48 @@ impl Folder {
                     *result = Some(*ok);
                 }
             }
+            SessionEvent::Request(request) => {
+                self.open_requests.insert(
+                    request.request_id.clone(),
+                    (request.kind, request.title.clone()),
+                );
+            }
+            SessionEvent::RequestClosed {
+                request_id, label, ..
+            } => {
+                if let Some((kind, title)) = self.open_requests.remove(request_id) {
+                    self.items.push(Item::Request {
+                        kind,
+                        title,
+                        label: label.clone(),
+                    });
+                }
+            }
+            SessionEvent::TurnEnded(end) => {
+                let text = match end {
+                    TurnEnd::Done => return,
+                    TurnEnd::Interrupted => "Interrupted".to_string(),
+                    TurnEnd::Error { message } => format!("Error: {message}"),
+                };
+                self.items.push(Item::Notice { text });
+            }
+            SessionEvent::Ready { .. }
+            | SessionEvent::History { .. }
+            | SessionEvent::TurnStarted {}
+            | SessionEvent::ModelChanged { .. }
+            | SessionEvent::ModeChanged { .. }
+            | SessionEvent::Title { .. }
+            | SessionEvent::Exited { .. } => {}
         }
     }
 
     /// Adds one user item for each call, never joined to the one before: joining the pieces of
-    /// one message is the caller's job.
-    pub fn push_user(&mut self, text: &str) {
+    /// one message is the caller's job. `sent` is `false` for a prompt that never reached the
+    /// agent.
+    pub fn push_user(&mut self, text: &str, sent: bool) {
         self.items.push(Item::User {
             text: text.to_string(),
+            sent,
         });
     }
 
