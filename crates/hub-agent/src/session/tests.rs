@@ -836,3 +836,38 @@ fn folder_push_user_keeps_sent() {
         ]
     );
 }
+
+#[tokio::test]
+async fn unsupported_driver_cannot_start() {
+    let home = tempfile::tempdir().unwrap();
+    let env = crate::AgentEnv {
+        home: home.path().to_path_buf(),
+        search_path: None,
+    };
+    let ctx = AgentCtx {
+        env: &env,
+        dir: None,
+    };
+    let spec = StartSpec {
+        cwd: home.path().to_path_buf(),
+        resume: None,
+    };
+    let driver: &dyn SessionDriver = &UNSUPPORTED;
+    let Err(err) = driver.start(ctx, spec).await else {
+        panic!("started");
+    };
+    assert_eq!(err, not_supported());
+    assert_eq!(
+        err,
+        DriverError::Protocol("sessions are not supported for this agent yet".into())
+    );
+}
+
+#[test]
+fn live_session_is_send() {
+    fn assert_send<T: Send>() {}
+    assert_send::<Box<dyn LiveSession>>();
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), DriverError>>();
+    let _: Reply = rx;
+    drop(tx);
+}

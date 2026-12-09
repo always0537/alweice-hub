@@ -12,10 +12,12 @@ use serde::{Deserialize, Serialize};
 use crate::AgentEnv;
 
 mod fold;
+mod live;
 mod process;
 mod request;
 
 pub use fold::{Folder, fold};
+pub use live::{LiveSession, Reply, StartSpec};
 pub use process::{ExitInfo, StdioProcess};
 pub use request::{
     Answer, BadAnswer, Choice, Question, Request, RequestKind, RequestOption, RequestOutcome,
@@ -220,7 +222,8 @@ pub fn valid_session_id(id: &str) -> bool {
         })
 }
 
-/// How an adapter reads its agent's sessions. Each [`crate::AgentKind`] returns one.
+/// How an adapter reads its agent's sessions and starts live ones. Each [`crate::AgentKind`]
+/// returns one.
 ///
 /// Callers bound each call with a timeout and drop the future when it runs out, so a driver
 /// keeps no timer of its own and must leave nothing running when dropped (a CLI it started is
@@ -245,6 +248,18 @@ pub trait SessionDriver: Send + Sync {
         ctx: AgentCtx<'_>,
         cwd: &Path,
     ) -> Result<Vec<ExistingSession>, DriverError>;
+
+    /// Starts a new session, or goes on with `spec.resume`. A resumed session's first event is
+    /// a [`SessionEvent::History`] (its content so far), then [`SessionEvent::Ready`]; a new
+    /// one starts with `Ready`. [`not_supported`] for an agent whose adapter cannot do it yet.
+    async fn start(
+        &self,
+        ctx: AgentCtx<'_>,
+        spec: StartSpec,
+    ) -> Result<Box<dyn LiveSession>, DriverError> {
+        let _ = (ctx, spec);
+        Err(not_supported())
+    }
 }
 
 /// The error of an agent whose adapter cannot read sessions yet.
@@ -253,7 +268,7 @@ pub fn not_supported() -> DriverError {
 }
 
 /// The driver of an agent whose adapter cannot read sessions yet: every call is
-/// [`not_supported`].
+/// [`not_supported`], `start` included.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Unsupported;
 
