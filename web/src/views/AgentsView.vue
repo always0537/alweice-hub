@@ -191,7 +191,7 @@ function askRemove(agent: Agent) {
 
 const addButton = ref<HTMLButtonElement>()
 
-/** Closes the dialog, takes the agent's sessions off the sidebar (with their tabs) and lists
+/** Closes the dialog, takes the agent's sessions off the sidebar and lists
  * again; focus goes to Add agent, since the row it came from is gone. */
 async function afterRemove(agent: Agent) {
   removing.value = null

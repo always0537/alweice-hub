@@ -13,8 +13,6 @@ export const texts = {
   mismatch:
     "This web app doesn't match the running core. Rebuild or reinstall so they are the same version.",
   agentsTitle: 'Agents',
-  // Shown at the top while the live connection to the core is opened again.
-  reconnecting: 'Reconnecting…',
 
   // The agent page.
   detectedClis: 'Detected CLIs',
@@ -52,14 +50,8 @@ export const texts = {
     `Its ${count} session(s) will also be removed from the list.`,
   removeAgentRunning: (count: number) => `${count} of them are running and will be ended.`,
 
-  // Sessions: the sidebar, the tabs and a conversation.
-  sessions: 'Sessions',
-  closeTab: 'Close tab',
-  // The mark on a tab's Close tab button.
-  closeMark: '×',
+  // Sessions: adding one and a conversation.
   addExisting: 'Add existing session',
-  registerFirst: 'Register an agent first.',
-  noSessions: 'No sessions yet.',
   untitled: 'Untitled',
   historyUnavailable: "This session's history is no longer available.",
   sessionId: 'Session ID',
@@ -92,9 +84,6 @@ export const texts = {
     `End and remove "${title}" from Alweice Hub? The agent will be stopped. The conversation stays in ${agentName}'s own history; you can add it back later.`,
   removeSessionConfirm: (title: string, agentName: string) =>
     `Remove "${title}" from Alweice Hub? The conversation stays in ${agentName}'s own history; you can add it back later.`,
-
-  // On a session in the sidebar while it waits for an answer.
-  waiting: 'Waiting',
 
   // Starting a new session.
   newSession: 'New session',

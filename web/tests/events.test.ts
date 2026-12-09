@@ -117,13 +117,13 @@ describe('events', () => {
     // Connected once, then dropped: shown, and tried again every second, for as long as it takes.
     lastSocket().serverClose(1006)
     await tick(0)
-    expect(banner().text()).toBe('Reconnecting…')
+    expect(banner().text()).toBe('Lost the connection to Alweice Hub. Reconnecting…')
     for (let i = 3; i <= 5; i++) {
       await tick(1000)
       expect(sockets).toHaveLength(i)
       lastSocket().serverClose(1006)
       await tick(0)
-      expect(banner().text()).toBe('Reconnecting…')
+      expect(banner().text()).toBe('Lost the connection to Alweice Hub. Reconnecting…')
     }
     // Back: gone once hello arrives.
     await tick(1000)

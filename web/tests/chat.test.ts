@@ -23,7 +23,6 @@ useFakeCore()
 beforeEach(() => {
   sessionsState.sessions = null
   sessionsState.hasAgents = null
-  sessionsState.tabs = []
 })
 
 const agentOf = (id = 'A1', over: Record<string, unknown> = {}) => ({
@@ -54,7 +53,6 @@ function reload() {
 }
 
 const sidebar = () => wrapper.find('aside')
-const tabTitles = () => wrapper.findAll('[data-test=tab-title]').map((t) => t.text())
 
 describe('new session', () => {
   const agentsReply = {
@@ -78,16 +76,13 @@ describe('new session', () => {
   }
 
   it('new session dialog', async () => {
-    // A button at the top, and one in the empty state.
+    // A button at the top of the sidebar, and one in the empty state.
     signedInWith()
-    await open('/agents')
-    expect(sidebar().find('[data-test=new-session]').text()).toBe('New session')
-    const none = sidebar().find('[data-test=no-sessions]')
-    expect(none.findAll('button').map((b) => b.text())).toEqual([
-      'Add existing session',
-      'New session',
-    ])
-    await none.findAll('button')[1]!.trigger('click')
+    await open('/')
+    expect(sidebar().find('[data-test=new-session]').attributes('aria-label')).toBe('New conversation')
+    const action = wrapper.find('[data-test=empty-action]')
+    expect(action.text()).toBe('New conversation')
+    await action.trigger('click')
     await settle()
     expect(wrapper.find('[role=dialog] h2').text()).toBe('New session')
     await button('Cancel').trigger('click')
@@ -183,7 +178,7 @@ describe('new session', () => {
     expect(calls.filter((c) => c.method === 'POST' && c.path === '/api/sessions')).toHaveLength(3)
     reload()
 
-    // Started: on the list, opened in a tab.
+    // Started: on the list, and shown.
     answer(
       'POST /api/sessions',
       { status: 201, body: sessionOf('S9', { title: 'hello', state: 'running', updatedAt: 1 }) },
@@ -201,7 +196,7 @@ describe('new session', () => {
         .map((t) => t.text()),
     ).toEqual(['hello', 'Title S1'])
     expect(router.currentRoute.value.path).toBe('/sessions/S9')
-    expect(tabTitles()).toEqual(['hello'])
+    expect(wrapper.find('[data-test=session-header] h1').text()).toBe('hello')
   })
 })
 
@@ -214,12 +209,8 @@ describe('sidebar', () => {
     )
     await open('/agents')
     const rows = sidebar().findAll('[data-test=session]')
-    expect(rows.map((r) => r.find('[data-test=session-waiting]').exists())).toEqual([
-      false,
-      true,
-      false,
-    ])
-    expect(rows[1]!.find('[data-test=session-waiting]').text()).toBe('Waiting')
+    expect(rows.map((r) => r.attributes('data-status'))).toEqual(['ended', 'waiting', 'idle'])
+    expect(rows[1]!.find('[role=img]').attributes('aria-label')).toBe('Needs you')
     expect(rows.map((r) => r.attributes('data-state') === 'ended')).toEqual([true, false, false])
   })
 })

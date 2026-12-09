@@ -3,9 +3,7 @@ import { flushPromises } from '@vue/test-utils'
 import { effectScope, nextTick } from 'vue'
 import { resetSession, session } from '../src/session'
 import {
-  closeTab,
   kindOf,
-  openTab,
   reloadSessions,
   removeSessions,
   replaceSession,
@@ -37,7 +35,6 @@ useFakeCore()
 beforeEach(() => {
   sessionsState.sessions = null
   sessionsState.hasAgents = null
-  sessionsState.tabs = []
 })
 
 const ids = () => sessionsState.sessions?.map((s) => s.id)
@@ -62,38 +59,23 @@ describe('sessions.ts', () => {
       expect(calls.filter((c) => c.path === '/api/agents').length).toBeGreaterThanOrEqual(1)
       expect(ids()).toEqual(['S1'])
       expect(sessionsState.hasAgents).toBe(false)
-      openTab('S1')
+      expect(sessionsState.agents).toEqual([])
 
       session.signedIn = false
       await nextTick()
       await flushPromises()
       expect(sessionsState.sessions).toBeNull()
       expect(sessionsState.hasAgents).toBeNull()
-      expect(sessionsState.tabs).toEqual([])
+      expect(sessionsState.agents).toBeNull()
     } finally {
       scope.stop()
     }
   })
 
-  it('tabs open once and close without removing the session', () => {
-    sessionsState.sessions = [sessionOf('S1'), sessionOf('S2')]
-    openTab('S1')
-    openTab('S1')
-    expect(sessionsState.tabs).toEqual(['S1'])
-    openTab('S2')
-    expect(sessionsState.tabs).toEqual(['S1', 'S2'])
-    closeTab('S1')
-    expect(sessionsState.tabs).toEqual(['S2'])
-    expect(ids()).toEqual(['S1', 'S2'])
-  })
-
-  it('removing sessions closes their tabs', () => {
-    sessionsState.sessions = [sessionOf('S1'), sessionOf('S2')]
-    openTab('S1')
-    openTab('S2')
-    removeSessions(['S1'])
+  it('removing sessions takes them off the list', () => {
+    sessionsState.sessions = [sessionOf('S2'), sessionOf('S1')]
+    removeSessions(['S1', 'S9'])
     expect(ids()).toEqual(['S2'])
-    expect(sessionsState.tabs).toEqual(['S2'])
   })
 
   it('a newer copy of a session replaces it in place', () => {
@@ -135,27 +117,28 @@ function reload() {
   resetSessions()
   sessionsState.sessions = null
   sessionsState.hasAgents = null
-  sessionsState.tabs = []
 }
 
 const sidebar = () => wrapper.find('aside')
-const tabTitles = () => wrapper.findAll('[data-test=tab-title]').map((t) => t.text())
+/** The title of the conversation the content area shows, if any. */
+const shownTitle = () => {
+  const h = wrapper.find('[data-test=session-header] h1')
+  return h.exists() ? h.text() : null
+}
+const empty = () => wrapper.find('[data-test=empty]').exists()
 
 describe('layout', () => {
-  it('layout: sidebar, tabs and content', async () => {
+  it('layout: sidebar and content', async () => {
     signedInWith()
     await open('/agents')
-    expect(sidebar().attributes('aria-label')).toBe('Sessions')
-    expect(wrapper.find('[data-test=tabs]').exists()).toBe(true)
+    expect(sidebar().attributes('aria-label')).toBe('Conversations')
+    expect(wrapper.find('[data-test=tabs]').exists()).toBe(false)
     expect(wrapper.find('[data-test=content] h1').text()).toBe('Agents')
-    // The agent page stays one click away while sessions are open.
-    expect(sidebar().find('[data-test=agents-link]').attributes('href')).toBe('/agents')
     reload()
 
     answer('GET /api/auth/state', state(true, false))
     await open('/login')
     expect(wrapper.find('aside').exists()).toBe(false)
-    expect(wrapper.find('[data-test=tabs]').exists()).toBe(false)
     expect(wrapper.find('input[type=password]').exists()).toBe(true)
   })
 
@@ -165,26 +148,21 @@ describe('layout', () => {
     answer('GET /api/sessions', 'pending')
     await open('/agents')
     expect(sidebar().text()).toContain('Loading…')
-    expect(sidebar().find('button').text()).toBe('Add existing session')
     reload()
 
-    // No agent: register one first, even while the list is on its way.
+    // No agent, even while the list is on its way.
     answer('GET /api/agents', { status: 200, body: { agents: [] } })
     await open('/agents')
-    const first = sidebar().find('[data-test=register-first]')
-    expect(first.text()).toContain('Register an agent first.')
-    expect(first.find('a').attributes('href')).toBe('/agents')
-    expect(first.find('a').text()).toBe('Agents')
+    expect(sidebar().find('[data-test=sidebar-no-agents]').text()).toBe('No agents registered yet.')
     expect(sidebar().text()).not.toContain('Loading…')
     reload()
 
     // An agent and no sessions.
     signedInWith()
     await open('/agents')
-    const none = sidebar().find('[data-test=no-sessions]')
-    expect(none.text()).toContain('No sessions yet.')
-    expect(none.find('button').text()).toBe('Add existing session')
-    expect(sidebar().find('button').text()).toBe('Add existing session')
+    expect(sidebar().find('[data-test=sidebar-no-sessions]').text()).toBe(
+      'No conversations on this machine yet',
+    )
     reload()
 
     // Sessions.
@@ -192,57 +170,11 @@ describe('layout', () => {
     await open('/agents')
     const rows = sidebar().findAll('[data-test=session]')
     expect(rows.map((r) => r.find('[data-test=session-title]').text())).toEqual([
-      'Untitled',
+      'New conversation',
       'Title S1',
     ])
     expect(rows[1]!.find('[data-test=session-agent]').text()).toBe('job')
-    expect(rows[1]!.find('[data-test=session-cwd]').text()).toBe('/x')
-    expect(sidebar().find('button').text()).toBe('Add existing session')
-  })
-
-  it('clicking the sidebar opens or switches tabs', async () => {
-    signedInWith(sessionOf('S2'), sessionOf('S1'))
-    await open('/agents')
-    const rows = () => sidebar().findAll('[data-test=session]')
-    await rows()[0]!.trigger('click')
-    await settle()
-    expect(router.currentRoute.value.path).toBe('/sessions/S2')
-    expect(tabTitles()).toEqual(['Title S2'])
-    await rows()[0]!.trigger('click')
-    await settle()
-    expect(tabTitles()).toEqual(['Title S2'])
-    await rows()[1]!.trigger('click')
-    await settle()
-    expect(router.currentRoute.value.path).toBe('/sessions/S1')
-    expect(tabTitles()).toEqual(['Title S2', 'Title S1'])
-
-    // Closing the current tab goes to the last one left; the session stays in the sidebar.
-    const closeS1 = wrapper.findAll('[data-test=tab]')[1]!.find('button')
-    expect(closeS1.attributes('aria-label')).toBe('Close tab')
-    await closeS1.trigger('click')
-    await settle()
-    expect(tabTitles()).toEqual(['Title S2'])
-    expect(router.currentRoute.value.path).toBe('/sessions/S2')
-    expect(rows()).toHaveLength(2)
-
-    // With no tab left, to the agent page.
-    await wrapper.find('[data-test=close-tab]').trigger('click')
-    await settle()
-    expect(tabTitles()).toEqual([])
-    expect(router.currentRoute.value.path).toBe('/agents')
-    expect(rows()).toHaveLength(2)
-  })
-
-  it('a reload keeps only the tab in the address', async () => {
-    signedInWith(sessionOf('S1'), sessionOf('S2'))
-    await open('/sessions/S2')
-    expect(router.currentRoute.value.path).toBe('/sessions/S2')
-    expect(tabTitles()).toEqual(['Title S2'])
-    reload()
-
-    await open('/sessions/NOPE')
-    expect(tabTitles()).toEqual([])
-    expect(router.currentRoute.value.path).toBe('/agents')
+    expect(sidebar().find('[data-test=add-existing]').text()).toBe('Add existing session')
   })
 })
 
@@ -323,7 +255,7 @@ describe('a session', () => {
       body: { items: [], unavailable: true, session: sessionOf('S1') },
     })
     await open('/sessions/S1')
-    const shown = wrapper.find('[data-test=content]')
+    const shown = wrapper.find('[data-test=legacy-page]')
     expect(shown.find('[data-test=items-unavailable]').text()).toBe(
       "This session's history is no longer available.",
     )
@@ -353,7 +285,7 @@ describe('a session', () => {
       .findAll('[data-test=session-title]')
       .map((t) => t.text())
     expect(titles).toEqual(['Title S3', 'Renamed', 'Title S1'])
-    expect(tabTitles()).toEqual(['Renamed'])
+    expect(shownTitle()).toBe('Renamed')
   })
 
   it('a session removed elsewhere disappears when opened', async () => {
@@ -364,8 +296,9 @@ describe('a session', () => {
     await settle()
     expect(sidebar().findAll('[data-test=session]')).toHaveLength(1)
     expect(sidebar().text()).not.toContain('Title S1')
-    expect(tabTitles()).toEqual(['Title S2'])
-    expect(router.currentRoute.value.path).toBe('/sessions/S2')
+    // The address stays; the conversation area says it is not there.
+    expect(router.currentRoute.value.path).toBe('/sessions/S1')
+    expect(empty()).toBe(true)
   })
 
   describe('copying', () => {
@@ -439,9 +372,9 @@ describe('a session', () => {
     await settle()
     expect(deletes().map((c) => c.path)).toEqual(['/api/sessions/S1'])
     expect(deletes()[0]!.headers['Content-Type']).toBe('application/json')
-    expect(sidebar().text()).not.toContain('Untitled')
-    expect(tabTitles()).toEqual([])
-    expect(router.currentRoute.value.path).toBe('/agents')
+    expect(sidebar().text()).not.toContain('New conversation')
+    expect(router.currentRoute.value.path).toBe('/sessions/S1')
+    expect(empty()).toBe(true)
 
     // Already gone elsewhere (404): taken off all the same.
     await sidebar().find('[data-test=session]').trigger('click')
@@ -452,7 +385,7 @@ describe('a session', () => {
     await settle()
     expect(wrapper.find('[role=dialog]').exists()).toBe(false)
     expect(sidebar().findAll('[data-test=session]')).toHaveLength(0)
-    expect(tabTitles()).toEqual([])
+    expect(empty()).toBe(true)
   })
 })
 
@@ -660,7 +593,7 @@ describe('add existing', () => {
         .map((t) => t.text()),
     ).toEqual(['Second', 'Title S1'])
     expect(router.currentRoute.value.path).toBe('/sessions/S9')
-    expect(tabTitles()).toEqual(['Second'])
+    expect(shownTitle()).toBe('Second')
   })
 })
 
@@ -678,12 +611,7 @@ describe('agent page', () => {
     }
     answer('GET /api/agents', both)
     answer('DELETE /api/agents/A1', { status: 204 })
-    await open('/sessions/S1')
-    await sidebar().findAll('[data-test=session]')[1]!.trigger('click')
-    await settle()
-    expect(tabTitles()).toEqual(['Title S1', 'Title S2'])
-    await sidebar().findAll('[data-test=session]')[0]!.trigger('click')
-    await settle()
+    await open('/sessions/S3')
     await router.push('/agents')
     await settle()
 
@@ -722,7 +650,6 @@ describe('agent page', () => {
         .findAll('[data-test=session-title]')
         .map((t) => t.text()),
     ).toEqual(['Title S3'])
-    expect(tabTitles()).toEqual(['Title S3'])
   })
 
   it('agent page: no sessions, no extra sentence', async () => {
@@ -747,14 +674,14 @@ describe('agent page', () => {
     await settle()
     await wrapper.find('[data-test=confirm-remove]').trigger('click')
     await settle()
-    expect(tabTitles()).toEqual([])
-    expect(sidebar().text()).toContain('Register an agent first.')
+    expect(sidebar().find('[data-test=session]').exists()).toBe(false)
+    expect(sidebar().text()).toContain('No agents registered yet.')
   })
 
   it('agent page: adding an agent refreshes the sidebar', async () => {
     answer('GET /api/auth/state', state(true, true))
     await open('/agents')
-    expect(sidebar().text()).toContain('Register an agent first.')
+    expect(sidebar().text()).toContain('No agents registered yet.')
     answer('POST /api/agents', { status: 201, body: agentOf() })
     answer('GET /api/agents', { status: 200, body: { agents: [agentOf()] } })
     await wrapper.find('[data-test=add-agent]').trigger('click')
@@ -762,8 +689,10 @@ describe('agent page', () => {
     await wrapper.find('#add-name').setValue('work')
     await wrapper.find('[data-test=add-form]').trigger('submit')
     await settle()
-    expect(sidebar().text()).not.toContain('Register an agent first.')
-    expect(sidebar().find('[data-test=no-sessions]').text()).toContain('No sessions yet.')
+    expect(sidebar().text()).not.toContain('No agents registered yet.')
+    expect(sidebar().find('[data-test=sidebar-no-sessions]').text()).toBe(
+      'No conversations on this machine yet',
+    )
   })
 })
 
@@ -799,7 +728,7 @@ describe('live list', () => {
     )
     await sidebar().findAll('[data-test=session]')[0]!.trigger('click')
     await settle()
-    expect(tabTitles()).toEqual(['Title S3'])
+    expect(router.currentRoute.value.path).toBe('/sessions/S3')
     const send = async (m: unknown) => {
       lastSocket().serverSend(m)
       await settle()
@@ -819,11 +748,11 @@ describe('live list', () => {
     await send(ev(13, 'session.state', 'S4', { state: 'waiting', models: [], modes: [] }))
     expect(sessionsState.sessions!.find((s) => s.id === 'S4')!.state).toBe('waiting')
 
-    // Removed in another window: off the list here too, and its tab closes.
+    // Removed in another window: off the list here too, and the conversation area is empty.
     await send(ev(14, 'session.removed', 'S3'))
     expect(ids()).toEqual(['S4', 'S2', 'S1'])
-    expect(tabTitles()).toEqual([])
-    expect(router.currentRoute.value.path).toBe('/agents')
+    expect(router.currentRoute.value.path).toBe('/sessions/S3')
+    expect(empty()).toBe(true)
 
     // Events of other kinds leave the list alone.
     await send(ev(15, 'session.text', 'S1', { messageId: 'm', delta: 'x' }))

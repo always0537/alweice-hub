@@ -5,6 +5,7 @@ import { ApiError, login } from '../api'
 import { session } from '../session'
 import { loadState } from '../state'
 import { texts } from '../texts'
+import Btn from '../components/ui/Btn.vue'
 
 const router = useRouter()
 const password = ref('')
@@ -20,7 +21,7 @@ async function submit() {
     password.value = ''
     session.signedOutNotice = false
     await loadState(true)
-    if (session.signedIn) await router.replace('/agents')
+    if (session.signedIn) await router.replace('/')
   } catch (e) {
     if (e instanceof ApiError && e.code !== 'NO_PASSWORD') error.value = e.message
   } finally {
@@ -35,7 +36,7 @@ async function submit() {
     <form v-else class="flex flex-col gap-3" @submit.prevent="submit">
       <p
         v-if="session.signedOutNotice"
-        class="rounded bg-amber-50 px-3 py-2 text-amber-900"
+        class="rounded-lg border border-line bg-surface px-3 py-2 text-fg-2"
         data-test="signed-out"
       >
         {{ texts.signedOut }}
@@ -47,16 +48,12 @@ async function submit() {
         type="password"
         autocomplete="current-password"
         autofocus
-        class="rounded border border-slate-300 px-3 py-2"
+        class="h-9 rounded-lg border border-line bg-surface px-3 text-fg focus:border-accent"
       />
-      <button
-        type="submit"
-        :disabled="busy"
-        class="self-start rounded bg-slate-900 px-4 py-2 text-white disabled:opacity-60"
-      >
+      <Btn type="submit" variant="primary" :disabled="busy" class="self-start">
         {{ texts.signIn }}
-      </button>
-      <p v-if="error" class="text-red-700" role="alert" data-test="login-error">{{ error }}</p>
+      </Btn>
+      <p v-if="error" class="text-error" role="alert" data-test="login-error">{{ error }}</p>
     </form>
   </section>
 </template>

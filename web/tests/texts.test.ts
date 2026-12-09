@@ -117,7 +117,7 @@ describe('texts', () => {
     expect(texts.diffStat(3, 1)).toBe('3 lines added, 1 removed')
   })
 
-  it('keeps every older text as it was', () => {
+  it('keeps every older text still in use as it was', () => {
     const plain = {
       appName: 'Alweice Hub',
       loading: 'Loading…',
@@ -130,7 +130,6 @@ describe('texts', () => {
       retry: 'Retry',
       mismatch: "This web app doesn't match the running core. Rebuild or reinstall so they are the same version.",
       agentsTitle: 'Agents',
-      reconnecting: 'Reconnecting…',
       detectedClis: 'Detected CLIs',
       unknownVersion: 'unknown version',
       noCliFound: 'No supported CLI found. Install Claude Code or Antigravity CLI, then scan again.',
@@ -153,12 +152,7 @@ describe('texts', () => {
       fieldName: 'Name',
       folderPlaceholder: 'Default folder',
       suggestions: 'Suggestions',
-      sessions: 'Sessions',
-      closeTab: 'Close tab',
-      closeMark: '×',
       addExisting: 'Add existing session',
-      registerFirst: 'Register an agent first.',
-      noSessions: 'No sessions yet.',
       untitled: 'Untitled',
       historyUnavailable: "This session's history is no longer available.",
       sessionId: 'Session ID',
@@ -180,7 +174,6 @@ describe('texts', () => {
       resume: 'Resume',
       resuming: 'Resuming…',
       interrupted: 'Interrupted.',
-      waiting: 'Waiting',
       newSession: 'New session',
       firstMessage: 'First message',
       start: 'Start',

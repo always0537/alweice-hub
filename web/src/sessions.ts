@@ -1,5 +1,4 @@
-// Hub's session list, the registered agents and the open tabs, shared by the sidebar, the tab
-// bar and the pages. The list is ordered by when each session was put on Hub's list, newest
+// Hub's session list and the registered agents, shared by the sidebar and the pages. The list is ordered by when each session was put on Hub's list, newest
 // first: a session's id is a ULID, so comparing ids compares those times, and a session that
 // changes keeps its place. The list is loaded once signed in, with the `seq` of the last event it includes; the core's events
 // (`/api/events`, started right after) keep it up to date, so what any window does shows in every
@@ -18,8 +17,6 @@ export const sessionsState = reactive({
   agents: null as Agent[] | null,
   /** Whether any agent is registered; `null` while not known yet. Set with `agents`. */
   hasAgents: null as boolean | null,
-  /** The open tabs (session ids), in the order they were opened. Kept in memory only. */
-  tabs: [] as string[],
 })
 
 // Bumped on every load and on sign-out, so an answer that arrives late is dropped.
@@ -28,7 +25,7 @@ let generation = 0
 let listSeq = 0
 // Whether the events were started since signing in.
 let eventsStarted = false
-// The `seq` of tabs' contents read before the first connection (`registerTabSeq`).
+// The `seq` of conversations read before the first connection (`registerTabSeq`).
 const tabSeqs = new Map<string, number>()
 // The `seq` of the last event that changed each session on the list.
 const changedAt = new Map<string, number>()
@@ -45,7 +42,7 @@ function applyList(list: SessionList) {
   for (const e of missed) onListEvent(e)
   if (eventsStarted) return
   eventsStarted = true
-  // The first connection starts early enough for every tab already read.
+  // The first connection starts early enough for every conversation already read.
   const since = Math.min(list.seq, ...tabSeqs.values())
   tabSeqs.clear()
   startEvents(since, list.run)
@@ -58,7 +55,7 @@ function applyList(list: SessionList) {
 export async function startSessions(): Promise<void> {
   const mine = ++generation
   if (eventsStarted) whileLoading = []
-  // Each is shown as soon as it arrives: "Register an agent first." need not wait for the list.
+  // Each is shown as soon as it arrives: "No agents registered yet." need not wait for the list.
   await Promise.all([
     listSessions().then(
       (list) => {
@@ -85,7 +82,7 @@ export function reloadSessions(): Promise<void> {
 }
 
 /**
- * The `seq` of a tab's content read before the events first connected: the first connection
+ * The `seq` of a conversation read before the events first connected: the first connection
  * then starts from it when it is older than the list. Later connections go on from the last
  * event received, so it is ignored once connected.
  */
@@ -95,7 +92,7 @@ export function registerTabSeq(id: string, seq: number): void {
   tabSeqs.set(id, known === undefined ? seq : Math.min(known, seq))
 }
 
-/** Forgets the list, the tabs and the events, as on signing out. */
+/** Forgets the lists and the events, as on signing out. */
 export function resetSessions(): void {
   generation++
   stopEvents()
@@ -107,7 +104,6 @@ export function resetSessions(): void {
   sessionsState.sessions = null
   sessionsState.agents = null
   sessionsState.hasAgents = null
-  sessionsState.tabs = []
 }
 
 function onListEvent(e: SessionEvent) {
@@ -121,7 +117,7 @@ function onListEvent(e: SessionEvent) {
       addSession(filled(e.data as Session))
       break
     case 'session.removed':
-      // Removed in another window (or this one): off the list, and its tab closes.
+      // Removed in another window (or this one): off the list.
       removeSessions([e.session])
       break
     case 'session.updated':
@@ -156,23 +152,12 @@ export function watchSignIn(): void {
   )
 }
 
-/** Opens a tab for the session, unless one is open already. */
-export function openTab(id: string): void {
-  if (!sessionsState.tabs.includes(id)) sessionsState.tabs.push(id)
-}
-
-/** Closes the session's tab; the session stays on the list (and keeps running). */
-export function closeTab(id: string): void {
-  sessionsState.tabs = sessionsState.tabs.filter((t) => t !== id)
-}
-
-/** Takes sessions off the list and closes their tabs. */
+/** Takes sessions off the list. */
 export function removeSessions(ids: string[]): void {
   const gone = new Set(ids)
   if (sessionsState.sessions) {
     sessionsState.sessions = sessionsState.sessions.filter((s) => !gone.has(s.id))
   }
-  sessionsState.tabs = sessionsState.tabs.filter((t) => !gone.has(t))
 }
 
 /** A session as the core sent it, with `turnRunning` taken as `false` when an older core left it out. */
