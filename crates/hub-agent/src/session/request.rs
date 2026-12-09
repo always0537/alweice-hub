@@ -2,7 +2,7 @@
 //! (a permission, a question, a plan to approve), the answers to them, and the other values the
 //! events of a live session carry.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -91,4 +91,48 @@ pub enum Answer {
     Answers {
         answers: BTreeMap<String, Vec<String>>,
     },
+}
+
+/// An answer that does not fit its request. It carries no text: what people see is written by
+/// the caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BadAnswer;
+
+impl Request {
+    /// Whether `answer` fits this request (K21), the one place answers are checked:
+    /// - a permission or plan request takes an [`Answer::Option`] whose id is one of `options`;
+    /// - a question request takes [`Answer::Answers`] answering every question and nothing
+    ///   else, each with at least one option, no option twice, only one for a question that is
+    ///   not `multi`, and only ids among that question's options.
+    pub fn check(&self, answer: &Answer) -> Result<(), BadAnswer> {
+        match (self.kind, answer) {
+            (RequestKind::Permission | RequestKind::Plan, Answer::Option { option_id }) => {
+                if self.options.iter().any(|option| option.id == *option_id) {
+                    Ok(())
+                } else {
+                    Err(BadAnswer)
+                }
+            }
+            (RequestKind::Question, Answer::Answers { answers }) => {
+                if answers.len() != self.questions.len() {
+                    return Err(BadAnswer);
+                }
+                for question in &self.questions {
+                    let picked = answers.get(&question.id).ok_or(BadAnswer)?;
+                    if picked.is_empty() || (!question.multi && picked.len() > 1) {
+                        return Err(BadAnswer);
+                    }
+                    let mut seen = HashSet::new();
+                    for id in picked {
+                        let offered = question.options.iter().any(|option| option.id == *id);
+                        if !offered || !seen.insert(id) {
+                            return Err(BadAnswer);
+                        }
+                    }
+                }
+                Ok(())
+            }
+            _ => Err(BadAnswer),
+        }
+    }
 }

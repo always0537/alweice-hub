@@ -18,7 +18,8 @@ mod request;
 pub use fold::{Folder, fold};
 pub use process::{ExitInfo, StdioProcess};
 pub use request::{
-    Answer, Choice, Question, Request, RequestKind, RequestOption, RequestOutcome, TurnEnd,
+    Answer, BadAnswer, Choice, Question, Request, RequestKind, RequestOption, RequestOutcome,
+    TurnEnd,
 };
 
 #[cfg(any(test, feature = "fake"))]

@@ -629,3 +629,100 @@ fn answers_read_both_shapes() {
     );
     assert_eq!(to_json(&want), answers);
 }
+
+fn pick(option_id: &str) -> Answer {
+    Answer::Option {
+        option_id: option_id.into(),
+    }
+}
+
+fn answers(pairs: &[(&str, &[&str])]) -> Answer {
+    Answer::Answers {
+        answers: pairs
+            .iter()
+            .map(|(q, ids)| (q.to_string(), ids.iter().map(|id| id.to_string()).collect()))
+            .collect(),
+    }
+}
+
+#[test]
+fn check_option_answers() {
+    let permission = permission_request();
+    assert_eq!(permission.check(&pick("allow")), Ok(()));
+    assert_eq!(permission.check(&pick("deny")), Ok(()));
+    assert_eq!(permission.check(&pick("nope")), Err(BadAnswer));
+    assert_eq!(
+        permission.check(&answers(&[("0", &["allow"])])),
+        Err(BadAnswer)
+    );
+
+    let plan = Request {
+        kind: RequestKind::Plan,
+        body: Some("1. Do it".into()),
+        ..permission_request()
+    };
+    assert_eq!(plan.check(&pick("s0")), Ok(()));
+    assert_eq!(plan.check(&pick("")), Err(BadAnswer));
+    assert_eq!(plan.check(&answers(&[])), Err(BadAnswer));
+}
+
+#[test]
+fn check_question_answers() {
+    let request = Request {
+        request_id: "q1".into(),
+        kind: RequestKind::Question,
+        title: "Pick".into(),
+        body: None,
+        options: vec![],
+        questions: vec![
+            Question {
+                id: "0".into(),
+                text: "Which file?".into(),
+                options: vec![option("0", "a.rs"), option("1", "b.rs")],
+                multi: false,
+            },
+            Question {
+                id: "1".into(),
+                text: "Which checks?".into(),
+                options: vec![
+                    option("0", "fmt"),
+                    option("1", "clippy"),
+                    option("2", "test"),
+                ],
+                multi: true,
+            },
+        ],
+    };
+    assert_eq!(
+        request.check(&answers(&[("0", &["1"]), ("1", &["0", "2"])])),
+        Ok(())
+    );
+    assert_eq!(
+        request.check(&answers(&[("0", &["0"]), ("1", &["1"])])),
+        Ok(())
+    );
+    let bad: [(&str, Answer); 7] = [
+        ("a question left out", answers(&[("0", &["0"])])),
+        (
+            "a question that does not exist",
+            answers(&[("0", &["0"]), ("1", &["0"]), ("2", &["0"])]),
+        ),
+        ("nothing picked", answers(&[("0", &["0"]), ("1", &[])])),
+        (
+            "one option twice",
+            answers(&[("0", &["0"]), ("1", &["1", "1"])]),
+        ),
+        (
+            "two for one that is not multi",
+            answers(&[("0", &["0", "1"]), ("1", &["0"])]),
+        ),
+        (
+            "an option not offered",
+            answers(&[("0", &["0"]), ("1", &["9"])]),
+        ),
+        ("an option answer", pick("0")),
+    ];
+    for (why, answer) in bad {
+        assert_eq!(request.check(&answer), Err(BadAnswer), "{why}");
+    }
+}
