@@ -19,7 +19,9 @@ const soon = expect.configure({ timeout: 2000 })
 const text = (messageId: string, delta: string) => ({ type: 'text', data: { messageId, delta } })
 const delay = (delayMs: number) => ({ delayMs })
 const done = { type: 'turn_ended', data: { reason: 'done' } }
-const permission = (requestId: string, title: string) => ({
+// `allow`/`deny` are the option ids: the `answers` rule `match: 'allow'` looks for them in the
+// answer. Pass other ids for a request whose answer must not start another request.
+const permission = (requestId: string, title: string, allow = 'allow', deny = 'deny') => ({
   type: 'request',
   data: {
     requestId,
@@ -27,8 +29,8 @@ const permission = (requestId: string, title: string) => ({
     title,
     body: null,
     options: [
-      { id: 'allow', label: 'Allow once' },
-      { id: 'deny', label: 'Deny' },
+      { id: allow, label: 'Allow once' },
+      { id: deny, label: 'Deny' },
     ],
   },
 })
@@ -64,7 +66,10 @@ const live = {
     { steps: [text('m4', 'OK.'), done] },
   ],
   answers: [
-    { match: 'allow', steps: [permission('r2', 'Second request')] },
+    // Only an answer to r1 asks again. When A and B answer r2 at once, the first answer closes
+    // r2 and the second must find nothing open; if allowing r2 asked again (as `r2`, the same
+    // id), the second answer would be taken too, and three answered requests would show.
+    { match: 'allow', steps: [permission('r2', 'Second request', 'yes', 'no')] },
     { steps: [done] },
   ],
 }
