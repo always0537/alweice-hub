@@ -1,6 +1,7 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 import {
   addAgent,
+  endShown,
   openNewConversation,
   freshLog,
   removeAgentsVia,
@@ -190,7 +191,7 @@ test('the first answer counts', async ({ browser }) => {
 test('Stop, the menus and End show in both windows', async ({ browser }) => {
   const { a, b } = await twoWindows(browser, 'sync-controls')
   await say(a, 'slow')
-  await soon(b.getByTestId('stop')).toHaveText('Stop')
+  await soon(b.getByTestId('stop')).toHaveAccessibleName('Stop')
   await a.getByTestId('stop').click()
   await soon(b.getByTestId('stop')).toHaveCount(0)
   await soon(b.getByTestId('notice')).toHaveText('Interrupted.')
@@ -202,7 +203,7 @@ test('Stop, the menus and End show in both windows', async ({ browser }) => {
   await a.getByRole('option', { name: 'Plan only' }).click()
   await soon(b.locator('#session-mode')).toContainText('Plan only')
 
-  await a.getByTestId('end-session').click()
+  await endShown(a)
   await soon(b.getByTestId('resume')).toBeVisible()
   await soon(b.getByTestId('chat-input')).toHaveCount(0)
   await soon(b.getByTestId('model-menu')).toHaveCount(0)
@@ -211,13 +212,14 @@ test('Stop, the menus and End show in both windows', async ({ browser }) => {
 
 test('removing in one window closes it in the other', async ({ browser }) => {
   const { a, b } = await twoWindows(browser, 'sync-remove')
-  await expect(b.getByTestId('session-heading')).toBeVisible()
+  await expect(b.getByTestId('conversation')).toBeVisible()
   const there = b.url()
-  await a.getByTestId('remove-session').click()
+  // PRD-07 (decision 14): removing is on the sidebar card's ×.
+  await rowsOf(a).first().locator('..').getByTestId('delete-session').click()
   await a.getByTestId('confirm-remove-session').click()
   await soon(rowsOf(b)).toHaveCount(0)
   // B's conversation area is empty now (no conversation left); the address stays.
-  await soon(b.getByTestId('session-heading')).toHaveCount(0)
+  await soon(b.getByTestId('conversation')).toHaveCount(0)
   await expect(b.getByTestId('empty-title')).toHaveText('No conversations yet')
   expect(b.url()).toBe(there)
 })

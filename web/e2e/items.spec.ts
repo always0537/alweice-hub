@@ -3,6 +3,7 @@ import {
   addAgent,
   addExisting,
   callsIn,
+  endShown,
   freshLog,
   openNewConversation,
   removeAgentsVia,
@@ -159,7 +160,7 @@ test('tool cards open to diffs and output', async ({ page }) => {
   // After a reload (the live snapshot), and from the history once it has ended.
   await page.reload()
   await cardsOpen(page)
-  await page.getByTestId('end-session').click()
+  await endShown(page)
   await expect(page.getByTestId('resume')).toBeVisible()
   await page.reload()
   await expect(page.getByTestId('resume')).toBeVisible()
@@ -253,14 +254,14 @@ test('resumed marker stays in place', async ({ page }) => {
   await expect(notices).toHaveCount(1)
 
   // Resumed twice: two lines.
-  await page.getByTestId('end-session').click()
+  await endShown(page)
   await expect(resume).toBeEnabled()
   await resume.click()
   await expect(page.getByTestId('chat-input')).toBeVisible()
   await expect(notices).toHaveText(['Resumed this conversation.', 'Resumed this conversation.'])
 
   // Resuming fails: no new line, also after reading the conversation again.
-  await page.getByTestId('end-session').click()
+  await endShown(page)
   await expect(resume).toBeEnabled()
   writeScript({ ...withHistory, history: {} })
   await resume.click()

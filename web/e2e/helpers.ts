@@ -46,6 +46,24 @@ export async function signIn(page: Page) {
 export const sidebarOf = (page: Page) => page.getByRole('complementary', { name: 'Conversations' })
 export const rowsOf = (page: Page) => sidebarOf(page).getByTestId('session')
 
+/**
+ * Opens the details ("⋯", Conversation details) of the conversation shown; answers the panel with
+ * the agent, the session id and Copy, the working folder, and End while it runs.
+ */
+export async function openDetails(page: Page) {
+  await page.getByTestId('content').getByRole('button', { name: 'Conversation details' }).click()
+  const details = page.getByTestId('more-menu')
+  await expect(details).toBeVisible()
+  return details
+}
+
+/** Ends the conversation shown, with End in its details. */
+export async function endShown(page: Page) {
+  const details = await openDetails(page)
+  await details.getByTestId('end-session').click()
+  await expect(page.getByTestId('ended')).toBeVisible()
+}
+
 /** Opens Agent settings with the sidebar's button; answers the dialog. */
 export async function openAgentSettings(page: Page) {
   await sidebarOf(page).getByTestId('agent-settings').click()
