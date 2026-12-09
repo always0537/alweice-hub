@@ -22,7 +22,11 @@ use crate::clock::Clock;
 use crate::log::Log;
 use crate::server::Db;
 
+mod bus;
 mod db;
+
+use bus::Bus;
+pub use bus::{BusEvent, Subscription};
 
 #[cfg(test)]
 mod tests;
@@ -171,6 +175,8 @@ pub struct Sessions {
     env: Option<AgentEnv>,
     /// When set, every agent's sessions are read through it instead of its adapter's driver.
     driver_override: Option<Arc<dyn SessionDriver>>,
+    /// The numbered messages of every session, for this run of the core.
+    bus: Arc<Bus>,
 }
 
 impl Sessions {
@@ -187,7 +193,36 @@ impl Sessions {
             clock,
             env,
             driver_override,
+            bus: Arc::new(Bus::new()),
         }
+    }
+
+    /// Sets how far a subscriber may fall behind before it is cut off (default 1,024, DESIGN-05
+    /// K127). Call it before any `publish` or `subscribe`.
+    pub fn with_bus_capacity(self, capacity: usize) -> Sessions {
+        self.bus.set_capacity(capacity);
+        self
+    }
+
+    /// The id of this run of the core (a ULID): a window that saw another run must start over.
+    pub fn run(&self) -> &str {
+        self.bus.run()
+    }
+
+    /// The `seq` of the last message sent; `0` before any.
+    pub fn seq(&self) -> u64 {
+        self.bus.seq()
+    }
+
+    /// Sends a message to every subscriber and returns its `seq`.
+    pub fn publish(&self, kind: &str, session: Option<&str>, data: serde_json::Value) -> u64 {
+        self.bus.publish(kind, session, data)
+    }
+
+    /// `hello`, then the messages after `since` (or `resync` when they cannot be given, or `run`
+    /// is not this run), then every new one.
+    pub fn subscribe(&self, since: u64, run: Option<&str>) -> Subscription {
+        self.bus.subscribe(since, run)
     }
 
     /// Runs `f` on the database; a database failure is [`SessionError::Internal`].

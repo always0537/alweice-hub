@@ -15,29 +15,29 @@ use super::*;
 use crate::clock::ManualClock;
 use crate::store;
 
-const START: i64 = 1_765_000_000;
-const S1: &str = "11111111-1111-1111-1111-111111111111";
-const S2: &str = "22222222-2222-2222-2222-222222222222";
-const S3: &str = "33333333-3333-3333-3333-333333333333";
+pub(super) const START: i64 = 1_765_000_000;
+pub(super) const S1: &str = "11111111-1111-1111-1111-111111111111";
+pub(super) const S2: &str = "22222222-2222-2222-2222-222222222222";
+pub(super) const S3: &str = "33333333-3333-3333-3333-333333333333";
 
 /// A data folder with two agents of one kind: `ok` is available (CLI on the search path, folder
 /// signed in), `off` is not signed in. Sessions are read through a script driver.
-struct Fixture {
-    _tmp: TempDir,
-    data: PathBuf,
-    home: PathBuf,
-    bin: PathBuf,
+pub(super) struct Fixture {
+    pub(super) _tmp: TempDir,
+    pub(super) data: PathBuf,
+    pub(super) home: PathBuf,
+    pub(super) bin: PathBuf,
     /// A working folder that exists.
-    work: PathBuf,
-    script: PathBuf,
-    clock: Arc<ManualClock>,
-    driver: Arc<ScriptDriver>,
-    ok: Record,
-    off: Record,
+    pub(super) work: PathBuf,
+    pub(super) script: PathBuf,
+    pub(super) clock: Arc<ManualClock>,
+    pub(super) driver: Arc<ScriptDriver>,
+    pub(super) ok: Record,
+    pub(super) off: Record,
 }
 
 impl Fixture {
-    fn new() -> Fixture {
+    pub(super) fn new() -> Fixture {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
         let (data, home, bin, work) = (
@@ -87,7 +87,7 @@ impl Fixture {
         }
     }
 
-    fn env(&self) -> AgentEnv {
+    pub(super) fn env(&self) -> AgentEnv {
         AgentEnv {
             home: self.home.clone(),
             search_path: Some(self.bin.clone().into_os_string()),
@@ -95,16 +95,16 @@ impl Fixture {
     }
 
     /// A new connection to the data folder's database.
-    fn conn(&self) -> Connection {
+    pub(super) fn conn(&self) -> Connection {
         store::open(&self.data).unwrap()
     }
 
     /// `Sessions` on a new connection, reading through the script driver.
-    fn open(&self) -> Sessions {
+    pub(super) fn open(&self) -> Sessions {
         self.open_with(Some(self.env()), self.driver.clone())
     }
 
-    fn open_with(&self, env: Option<AgentEnv>, driver: Arc<dyn SessionDriver>) -> Sessions {
+    pub(super) fn open_with(&self, env: Option<AgentEnv>, driver: Arc<dyn SessionDriver>) -> Sessions {
         Sessions::new(
             Db::new(self.conn()),
             Log::new(&self.data),
@@ -114,16 +114,16 @@ impl Fixture {
         )
     }
 
-    fn write_script(&self, script: Value) {
+    pub(super) fn write_script(&self, script: Value) {
         std::fs::write(&self.script, script.to_string()).unwrap();
     }
 
-    fn work_str(&self) -> String {
+    pub(super) fn work_str(&self) -> String {
         self.work.to_string_lossy().into_owned()
     }
 
     /// Puts a row in the list directly.
-    fn add_row(&self, id: &str, agent: &Record, agent_session_id: &str, title: &str, at: i64) {
+    pub(super) fn add_row(&self, id: &str, agent: &Record, agent_session_id: &str, title: &str, at: i64) {
         self.conn()
             .execute(
                 "INSERT INTO sessions (id, agent_id, agent_session_id, cwd, title, updated_at)
@@ -134,7 +134,7 @@ impl Fixture {
     }
 
     /// `(id, agent_id, agent_session_id, title, updated_at)` of every row, by id.
-    fn rows(&self) -> Vec<(String, String, String, String, i64)> {
+    pub(super) fn rows(&self) -> Vec<(String, String, String, String, i64)> {
         let conn = self.conn();
         let mut stmt = conn
             .prepare(
@@ -149,7 +149,7 @@ impl Fixture {
         .collect()
     }
 
-    fn log_text(&self) -> String {
+    pub(super) fn log_text(&self) -> String {
         std::fs::read_to_string(Log::new(&self.data).path()).unwrap_or_default()
     }
 }
@@ -384,7 +384,7 @@ async fn remove_missing_agent_is_not_found() {
 
 impl Fixture {
     /// Registers another agent with its own folder under home, signed in or not.
-    fn add_agent(&self, folder: &str, name: &str, signed_in: bool) -> Record {
+    pub(super) fn add_agent(&self, folder: &str, name: &str, signed_in: bool) -> Record {
         let dir = self.home.join(folder);
         std::fs::create_dir_all(&dir).unwrap();
         if signed_in {
@@ -401,7 +401,7 @@ impl Fixture {
     }
 
     /// The hint `registry::show` gives for an agent now.
-    fn hint(&self, agent: &Record) -> String {
+    pub(super) fn hint(&self, agent: &Record) -> String {
         registry::show(vec![agent.clone()], &self.env())
             .remove(0)
             .hint
