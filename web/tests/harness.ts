@@ -216,6 +216,7 @@ export const sessionOf = (id: string, over: Partial<Session> = {}): Session => (
   title: `Title ${id}`,
   updatedAt: 1765000000,
   state: 'ended',
+  turnRunning: false,
   exitReason: null,
   resumable: { ok: true, reason: null },
   agentStatus: 'ok',

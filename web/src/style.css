@@ -5,10 +5,9 @@
    stays on until the old screens are gone (see @theme). */
 
 /* ---------- Raw values, one set per theme ---------- */
-/* color-scheme (dark for monokai, light for light) comes with @layer base in PRD07-S4: set now,
-   it would turn the page behind the old screens dark. */
 :root,
 [data-theme='monokai'] {
+  color-scheme: dark;
 
   --rail-bg: #1e1f1c;
   --rail-raise: #272822;
@@ -75,6 +74,7 @@
 }
 
 [data-theme='light'] {
+  color-scheme: light;
 
   --rail-bg: #f0f2f6;
   --rail-raise: #e6eaf1;
@@ -229,8 +229,37 @@
 }
 
 /* ---------- Global ---------- */
-/* @layer base (body colors and font, :focus-visible, button cursor) comes with PRD07-S4: the old
-   screens still use the built-in slate colors and would be unreadable on the dark body. */
+/* The old screens (agent page, conversation, old dialogs) sit in a light frame with their own
+   colors until PRD07-S5 and PRD07-S7 replace them (App.vue). */
+@layer base {
+  html,
+  body,
+  #app {
+    height: 100%;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--text);
+    background: var(--bg);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  input[type='search']::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+  }
+}
 
 /* ---------- Styles utilities can't express ---------- */
 @layer components {

@@ -1,20 +1,22 @@
-// Hub's session list and the open tabs, shared by the sidebar, the tab bar and the pages. The
-// list is loaded once signed in, with the `seq` of the last event it includes; the core's events
+// Hub's session list and the registered agents, shared by the sidebar and the pages. The list is ordered by when each session was put on Hub's list, newest
+// first: a session's id is a ULID, so comparing ids compares those times, and a session that
+// changes keeps its place. The list is loaded once signed in, with the `seq` of the last event it includes; the core's events
 // (`/api/events`, started right after) keep it up to date, so what any window does shows in every
 // window. An event no newer than the list is already in it and is dropped.
 
 import { reactive, watch } from 'vue'
-import { listAgents, listSessions, type Session, type SessionList } from './api'
+import { listAgents, listSessions, type Agent, type Session, type SessionList } from './api'
 import { onResync, onSessionEvent, startEvents, stopEvents, type SessionEvent } from './events'
 import { session } from './session'
+import { texts } from './texts'
 
 export const sessionsState = reactive({
-  /** Running sessions first, then newest change first; `null` while loading. */
+  /** Newest on Hub's list first (by id); `null` while loading. */
   sessions: null as Session[] | null,
-  /** Whether any agent is registered; `null` while not known yet. */
+  /** The registered agents; `null` while not known yet. */
+  agents: null as Agent[] | null,
+  /** Whether any agent is registered; `null` while not known yet. Set with `agents`. */
   hasAgents: null as boolean | null,
-  /** The open tabs (session ids), in the order they were opened. Kept in memory only. */
-  tabs: [] as string[],
 })
 
 // Bumped on every load and on sign-out, so an answer that arrives late is dropped.
@@ -23,7 +25,7 @@ let generation = 0
 let listSeq = 0
 // Whether the events were started since signing in.
 let eventsStarted = false
-// The `seq` of tabs' contents read before the first connection (`registerTabSeq`).
+// The `seq` of conversations read before the first connection (`registerTabSeq`).
 const tabSeqs = new Map<string, number>()
 // The `seq` of the last event that changed each session on the list.
 const changedAt = new Map<string, number>()
@@ -34,13 +36,13 @@ let whileLoading: SessionEvent[] | null = null
 function applyList(list: SessionList) {
   listSeq = list.seq
   changedAt.clear()
-  sessionsState.sessions = sorted(list.sessions)
+  sessionsState.sessions = sorted(list.sessions.map(filled))
   const missed = whileLoading ?? []
   whileLoading = null
   for (const e of missed) onListEvent(e)
   if (eventsStarted) return
   eventsStarted = true
-  // The first connection starts early enough for every tab already read.
+  // The first connection starts early enough for every conversation already read.
   const since = Math.min(list.seq, ...tabSeqs.values())
   tabSeqs.clear()
   startEvents(since, list.run)
@@ -53,7 +55,7 @@ function applyList(list: SessionList) {
 export async function startSessions(): Promise<void> {
   const mine = ++generation
   if (eventsStarted) whileLoading = []
-  // Each is shown as soon as it arrives: "Register an agent first." need not wait for the list.
+  // Each is shown as soon as it arrives: "No agents registered yet." need not wait for the list.
   await Promise.all([
     listSessions().then(
       (list) => {
@@ -65,7 +67,9 @@ export async function startSessions(): Promise<void> {
     ),
     listAgents().then(
       (agents) => {
-        if (mine === generation) sessionsState.hasAgents = agents.length > 0
+        if (mine !== generation) return
+        sessionsState.agents = agents
+        sessionsState.hasAgents = agents.length > 0
       },
       () => {},
     ),
@@ -78,7 +82,7 @@ export function reloadSessions(): Promise<void> {
 }
 
 /**
- * The `seq` of a tab's content read before the events first connected: the first connection
+ * The `seq` of a conversation read before the events first connected: the first connection
  * then starts from it when it is older than the list. Later connections go on from the last
  * event received, so it is ignored once connected.
  */
@@ -88,7 +92,7 @@ export function registerTabSeq(id: string, seq: number): void {
   tabSeqs.set(id, known === undefined ? seq : Math.min(known, seq))
 }
 
-/** Forgets the list, the tabs and the events, as on signing out. */
+/** Forgets the lists and the events, as on signing out. */
 export function resetSessions(): void {
   generation++
   stopEvents()
@@ -98,8 +102,8 @@ export function resetSessions(): void {
   tabSeqs.clear()
   changedAt.clear()
   sessionsState.sessions = null
+  sessionsState.agents = null
   sessionsState.hasAgents = null
-  sessionsState.tabs = []
 }
 
 function onListEvent(e: SessionEvent) {
@@ -110,18 +114,18 @@ function onListEvent(e: SessionEvent) {
   }
   switch (e.type) {
     case 'session.added':
-      addSession(e.data as Session)
+      addSession(filled(e.data as Session))
       break
     case 'session.removed':
-      // Removed in another window (or this one): off the list, and its tab closes.
+      // Removed in another window (or this one): off the list.
       removeSessions([e.session])
       break
     case 'session.updated':
-      replaceSession(e.data as Session)
+      replaceSession(filled(e.data as Session))
       break
     case 'session.state': {
       const old = sessionsState.sessions.find((s) => s.id === e.session)
-      if (old) replaceSession({ ...old, state: e.data.state })
+      if (old) replaceSession({ ...old, state: e.data.state, turnRunning: e.data.turnRunning ?? false })
       break
     }
   }
@@ -148,35 +152,25 @@ export function watchSignIn(): void {
   )
 }
 
-/** Opens a tab for the session, unless one is open already. */
-export function openTab(id: string): void {
-  if (!sessionsState.tabs.includes(id)) sessionsState.tabs.push(id)
-}
-
-/** Closes the session's tab; the session stays on the list (and keeps running). */
-export function closeTab(id: string): void {
-  sessionsState.tabs = sessionsState.tabs.filter((t) => t !== id)
-}
-
-/** Takes sessions off the list and closes their tabs. */
+/** Takes sessions off the list. */
 export function removeSessions(ids: string[]): void {
   const gone = new Set(ids)
   if (sessionsState.sessions) {
     sessionsState.sessions = sessionsState.sessions.filter((s) => !gone.has(s.id))
   }
-  sessionsState.tabs = sessionsState.tabs.filter((t) => !gone.has(t))
 }
 
-const live = (s: Session) => s.state !== 'ended'
+/** A session as the core sent it, with `turnRunning` taken as `false` when an older core left it out. */
+function filled(s: Session): Session {
+  return typeof s.turnRunning === 'boolean' ? s : { ...s, turnRunning: false }
+}
 
-/** Running (and waiting) sessions first, then each part newest change first. */
+/** Newest on Hub's list first: ids are ULIDs, so the larger id was added later. */
 function sorted(list: Session[]): Session[] {
-  return [...list].sort(
-    (a, b) => Number(live(b)) - Number(live(a)) || b.updatedAt - a.updatedAt,
-  )
+  return [...list].sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
 }
 
-/** Puts a newer copy of a session in place of the old one and sorts again. */
+/** Puts a newer copy of a session in place of the old one; its place does not change. */
 export function replaceSession(s: Session): void {
   const list = sessionsState.sessions
   if (!list || !list.some((o) => o.id === s.id)) return
@@ -196,4 +190,24 @@ export function replaceSessionFrom(s: Session, seq: number): void {
 export function addSession(s: Session): void {
   const list = (sessionsState.sessions ?? []).filter((o) => o.id !== s.id)
   sessionsState.sessions = sorted([...list, s])
+}
+
+/** The kind of a registered agent, for its logo; `''` for an agent not (or no longer) known. */
+export function kindOf(agentId: string): string {
+  return sessionsState.agents?.find((a) => a.id === agentId)?.kind ?? ''
+}
+
+/** What a session's status mark shows. */
+export type SessionStatus = 'working' | 'idle' | 'waiting' | 'ended'
+
+/** A session's status: waiting for an answer, working on a turn, idle between turns, or ended. */
+export function statusOf(s: Session): SessionStatus {
+  if (s.state === 'ended') return 'ended'
+  if (s.state === 'waiting') return 'waiting'
+  return s.turnRunning ? 'working' : 'idle'
+}
+
+/** The title shown for a session: its own, or "New conversation" while it has none. */
+export function titleOf(s: Session): string {
+  return s.title || texts.untitledConversation
 }

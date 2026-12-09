@@ -6,7 +6,6 @@ import {
   rowsOf,
   sidebarOf,
   signIn,
-  tabsOf,
   work,
   writeScript,
 } from './helpers'
@@ -212,10 +211,13 @@ test('Stop, the menus and End show in both windows', async ({ browser }) => {
 
 test('removing in one window closes it in the other', async ({ browser }) => {
   const { a, b } = await twoWindows(browser, 'sync-remove')
-  await expect(tabsOf(b)).toHaveCount(1)
+  await expect(b.getByTestId('session-heading')).toBeVisible()
+  const there = b.url()
   await a.getByTestId('remove-session').click()
   await a.getByTestId('confirm-remove-session').click()
   await soon(rowsOf(b)).toHaveCount(0)
-  await soon(tabsOf(b)).toHaveCount(0)
-  await expect(b).toHaveURL(/\/agents$/)
+  // B's conversation area is empty now (no conversation left); the address stays.
+  await soon(b.getByTestId('session-heading')).toHaveCount(0)
+  await expect(b.getByTestId('empty-title')).toHaveText('No conversations yet')
+  expect(b.url()).toBe(there)
 })

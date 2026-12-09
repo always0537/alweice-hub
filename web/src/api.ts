@@ -204,6 +204,11 @@ export interface Session {
   updatedAt: number
   /** Whether its agent's CLI runs (`waiting`: and waits for an answer). */
   state: SessionState
+  /**
+   * Whether a turn is under way; only ever true while `state` is `running` or `waiting`. An older
+   * core does not send it, and the web app then takes it as `false`.
+   */
+  turnRunning: boolean
   /** Why the CLI ended by itself in this run of the core; `null` otherwise. */
   exitReason: string | null
   /** Whether it could be resumed now, and why not. */
@@ -301,7 +306,7 @@ export interface ExistingSession {
   added: boolean
 }
 
-/** Hub's sessions: running ones first, then newest change first. */
+/** Hub's sessions, with the `seq` of the last event the list includes. */
 export async function listSessions(): Promise<SessionList> {
   const res = await request('GET', '/api/sessions')
   return (await res.json()) as SessionList

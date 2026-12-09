@@ -11,13 +11,15 @@ import { texts } from '../texts'
 import ModalDialog from './ModalDialog.vue'
 import SelectMenu from './SelectMenu.vue'
 
+// A working folder to start with (the sidebar's folder +); it can still be changed here.
+const { presetCwd = '' } = defineProps<{ presetCwd?: string }>()
 const emit = defineEmits<{ close: [] }>()
 const router = useRouter()
 
 // `null` while the agents are on their way.
 const agents = ref<Agent[] | null>(null)
 const agentId = ref('')
-const folder = ref('')
+const folder = ref(presetCwd)
 const text = ref('')
 
 onMounted(async () => {

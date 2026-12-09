@@ -40,15 +40,24 @@ export async function signIn(page: Page) {
   await page.goto('/login')
   await page.getByLabel('Password').fill(password)
   await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(sidebarOf(page)).toBeVisible()
+}
+
+export const sidebarOf = (page: Page) => page.getByRole('complementary', { name: 'Conversations' })
+export const rowsOf = (page: Page) => sidebarOf(page).getByTestId('session')
+
+/** Goes to the agent page through the sidebar's Agent settings button. */
+export async function openAgentPage(page: Page) {
+  await sidebarOf(page).getByTestId('agent-settings').click()
   await expect(page.getByRole('heading', { name: 'Agents' })).toBeVisible()
 }
 
-export const sidebarOf = (page: Page) => page.getByRole('complementary', { name: 'Sessions' })
-export const rowsOf = (page: Page) => sidebarOf(page).getByTestId('session')
-export const tabsOf = (page: Page) => page.getByTestId('tab')
-
-/** Registers a Claude agent through the agent page; an empty folder is the default one. */
+/**
+ * Registers a Claude agent through the agent page (reached from the sidebar's Agent settings);
+ * an empty folder is the default one.
+ */
 export async function addAgent(page: Page, folder: string, name: string) {
+  await openAgentPage(page)
   await page.getByTestId('add-agent').click()
   const dialog = page.getByRole('dialog')
   await dialog.getByLabel('Folder').fill(folder)

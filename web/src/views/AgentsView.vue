@@ -8,7 +8,6 @@ import {
   ApiError,
   listAgents,
   listKinds,
-  logout,
   removeAgent,
   renameAgent,
   scanAgents,
@@ -18,22 +17,12 @@ import {
 } from '../api'
 import ModalDialog from '../components/ModalDialog.vue'
 import SelectMenu from '../components/SelectMenu.vue'
-import { session } from '../session'
 import { reloadSessions, removeSessions, sessionsState } from '../sessions'
+import { signOut } from '../signOut'
 import { texts } from '../texts'
 
 const router = useRouter()
 
-async function signOut() {
-  try {
-    await logout()
-    session.signedIn = false
-    session.signedOutNotice = false
-    await router.replace('/login')
-  } catch {
-    // A 401 has already sent the app to /login, and "Can't reach" is already on screen.
-  }
-}
 
 // Failures other than an ApiError (unreachable, 401) are already handled by the API layer.
 const isApiError = (e: unknown): e is ApiError => e instanceof ApiError
@@ -202,7 +191,7 @@ function askRemove(agent: Agent) {
 
 const addButton = ref<HTMLButtonElement>()
 
-/** Closes the dialog, takes the agent's sessions off the sidebar (with their tabs) and lists
+/** Closes the dialog, takes the agent's sessions off the sidebar and lists
  * again; focus goes to Add agent, since the row it came from is gone. */
 async function afterRemove(agent: Agent) {
   removing.value = null
@@ -238,7 +227,7 @@ const primary = 'rounded bg-slate-900 px-4 py-2 text-white disabled:opacity-60'
   <section class="flex flex-col gap-8">
     <div class="flex items-center justify-between">
       <h1 class="text-2xl font-semibold">{{ texts.agentsTitle }}</h1>
-      <button type="button" :class="button" @click="signOut">{{ texts.signOut }}</button>
+      <button type="button" :class="button" @click="signOut(router)">{{ texts.signOut }}</button>
     </div>
 
     <section data-test="scan" class="rounded border border-slate-200 p-4">

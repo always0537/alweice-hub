@@ -8,7 +8,6 @@ import {
   scriptPath,
   sidebarOf,
   signIn,
-  tabsOf,
   work,
   writeScript as writeAnyScript,
 } from './helpers'
@@ -85,11 +84,12 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
   writeScript({})
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
 
-  // 1. No agent yet: the sidebar sends to the agent page.
+  // 1. No agent yet: the sidebar says so, and the empty state sends to Agent settings.
   await signIn(page)
   const sidebar = sidebarOf(page)
-  await expect(sidebar.getByText('Register an agent first.')).toBeVisible()
-  await sidebar.getByTestId('register-first').getByRole('link', { name: 'Agents' }).click()
+  await expect(sidebar.getByText('No agents registered yet.')).toBeVisible()
+  await expect(page.getByTestId('empty-title')).toHaveText('No agents registered yet')
+  await page.getByTestId('empty-action').filter({ hasText: 'Agent settings' }).click()
   await expect(page).toHaveURL(/\/agents$/)
 
   // 2. One signed-in agent and one that is not.
@@ -98,10 +98,11 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
   await expect(
     page.getByTestId('agent').filter({ hasText: AGENT }).getByTestId('status'),
   ).toHaveText('Ready')
-  await expect(sidebar.getByText('No sessions yet.')).toBeVisible()
-  await expect(
-    sidebar.getByTestId('no-sessions').getByRole('button', { name: 'Add existing session' }),
-  ).toBeVisible()
+  await expect(sidebar.getByText('No conversations on this machine yet')).toBeVisible()
+  await expect(sidebar.getByTestId('add-existing')).toBeVisible()
+  await page.goto('/')
+  await expect(page.getByTestId('empty-title')).toHaveText('No conversations yet')
+  await expect(page.getByTestId('empty-action')).toHaveText('New conversation')
 
   // 3. Two existing sessions; listing them.
   writeScript({
@@ -140,10 +141,11 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
   await expect(rowsOf(page)).toHaveCount(1)
   await expect(rowsOf(page).getByTestId('session-title')).toHaveText('Alpha')
   await expect(rowsOf(page).getByTestId('session-agent')).toHaveText(AGENT)
-  await expect(rowsOf(page).getByTestId('session-cwd')).toHaveText(work)
+  // Its working folder is the group it is in.
+  await expect(sidebar.getByTestId('folder-toggle')).toHaveAttribute('data-tip', work)
   await expect(page).toHaveURL(/\/sessions\/[^/]+$/)
   const alphaUrl = page.url()
-  await expect(tabsOf(page)).toHaveCount(1)
+  await expect(rowsOf(page)).toHaveAttribute('aria-current', 'page')
   await openAddExisting(page)
   await listIn(page, work)
   const alphaRow = dialog.getByTestId('existing-session').filter({ hasText: 'Alpha' })
@@ -192,28 +194,28 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
     await refusing.close()
   }
 
-  // 6. The untitled one goes below Alpha; tabs open once each and close on their own.
+  // 6. PRD-07 (decision 8): the one added later goes on top, whatever its time; the sidebar
+  // picks what is shown, and a reload keeps the one in the address.
   await addExisting(page, 'Untitled')
-  await expect(rowsOf(page).getByTestId('session-title')).toHaveText(['Alpha', 'Untitled'])
-  await rowsOf(page).nth(0).click()
+  await expect(rowsOf(page).getByTestId('session-title')).toHaveText(['New conversation', 'Alpha'])
   await rowsOf(page).nth(1).click()
+  await expect(page).toHaveURL(alphaUrl)
+  await expect(page.getByTestId('session-id')).toHaveText(S_A)
   await rowsOf(page).nth(0).click()
-  await expect(tabsOf(page)).toHaveCount(2)
-  await tabsOf(page)
-    .filter({ hasText: 'Untitled' })
-    .getByRole('button', { name: 'Close tab' })
-    .click()
-  await expect(tabsOf(page)).toHaveCount(1)
-  await expect(rowsOf(page)).toHaveCount(2)
-  await rowsOf(page).nth(1).click()
-  await expect(tabsOf(page)).toHaveCount(2)
+  await expect(page.getByTestId('session-id')).toHaveText(S_B)
+  const untitledUrl = page.url()
+  await page.goBack()
+  await expect(page).toHaveURL(alphaUrl)
+  await expect(page.getByTestId('session-id')).toHaveText(S_A)
+  await page.goForward()
+  await expect(page.getByTestId('session-id')).toHaveText(S_B)
   await page.reload()
   await expect(rowsOf(page)).toHaveCount(2)
-  await expect(tabsOf(page)).toHaveCount(1)
-  await expect(tabsOf(page).getByTestId('tab-title')).toHaveText('Untitled')
-  await rowsOf(page).nth(0).click()
+  await expect(page).toHaveURL(untitledUrl)
+  await expect(page.getByTestId('session-id')).toHaveText(S_B)
+  await rowsOf(page).nth(1).click()
 
-  // 7. Its history now has a title and a newer time: opening it moves it up.
+  // 7. Its history now has a title and a newer time: opening it updates it where it is.
   writeScript({
     existing: [
       { agentSessionId: S_A, title: 'Alpha', updatedAt: 1765000000 },
@@ -228,13 +230,30 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
       },
     },
   })
-  await expect(rowsOf(page).getByTestId('session-title')).toHaveText(['Alpha', 'Untitled'])
-  await rowsOf(page).nth(1).click()
+  await expect(rowsOf(page).getByTestId('session-title')).toHaveText(['New conversation', 'Alpha'])
+  await rowsOf(page).nth(0).click()
   await expect(page.getByTestId('content').getByTestId('item')).toHaveText(['Second thoughts.'])
   await expect(rowsOf(page).getByTestId('session-title')).toHaveText(['Beta', 'Alpha'])
+  // Alpha with a newer change does not move up either.
+  writeScript({
+    existing: [
+      { agentSessionId: S_A, title: 'Alpha', updatedAt: 1765000000 },
+      { agentSessionId: S_B, title: '', updatedAt: 1764000000 },
+    ],
+    history: {
+      [S_A]: { ...alphaHistory, title: 'Alpha again', updatedAt: 1767000000 },
+      [S_B]: {
+        items: [{ type: 'user', text: 'Second thoughts.' }],
+        title: 'Beta',
+        updatedAt: 1766000000,
+      },
+    },
+  })
+  await rowsOf(page).nth(1).click()
+  await expect(rowsOf(page).getByTestId('session-title')).toHaveText(['Beta', 'Alpha again'])
   await page.reload()
-  await expect(rowsOf(page).getByTestId('session-title')).toHaveText(['Beta', 'Alpha'])
-  await expect(page.getByTestId('content').getByTestId('session-id')).toHaveText(S_B)
+  await expect(rowsOf(page).getByTestId('session-title')).toHaveText(['Beta', 'Alpha again'])
+  await expect(page.getByTestId('content').getByTestId('session-id')).toHaveText(S_A)
 })
 
 test('unavailable, remove and errors', async ({ page }) => {
@@ -280,10 +299,11 @@ test('unavailable, remove and errors', async ({ page }) => {
   await content.getByTestId('remove-session').click()
   await page.getByTestId('confirm-remove-session').click()
   await expect(alpha()).toHaveCount(0)
-  await expect(tabsOf(page).filter({ hasText: 'Alpha' })).toHaveCount(0)
+  await expect(page.getByTestId('empty-title')).toHaveText('Pick a conversation')
   writeScript(both)
   await addExisting(page, 'Alpha')
-  await expect(rowsOf(page).getByTestId('session-title')).toHaveText(['Beta', 'Alpha'])
+  // Added again: it is the newest on the list now.
+  await expect(rowsOf(page).getByTestId('session-title')).toHaveText(['Alpha', 'Beta'])
   await expect(content.getByTestId('item')).toHaveCount(5)
 
   // 10. Listing errors, as the core words them.
@@ -316,14 +336,13 @@ test('unavailable, remove and errors', async ({ page }) => {
   )
   await page.getByTestId('confirm-remove-session').click()
   await expect(rowsOf(page).filter({ hasText: 'Beta' })).toHaveCount(0)
-  await expect(tabsOf(page).filter({ hasText: 'Beta' })).toHaveCount(0)
+  await expect(page.getByTestId('empty-title')).toHaveText('Pick a conversation')
   expect(readFileSync(scriptPath, 'utf8')).toBe(before)
 
   // 12. Removing the agent takes Alpha with it; the other agent has nothing to take.
   await alpha().click()
   await expect(rowsOf(page)).toHaveCount(1)
-  await expect(tabsOf(page)).toHaveCount(1)
-  await sidebarOf(page).getByTestId('agents-link').click()
+  await sidebarOf(page).getByTestId('agent-settings').click()
   await expect(page.getByRole('heading', { name: 'Agents' })).toBeVisible()
   await removeAgent(page, AGENT)
   await expect(page.getByTestId('remove-text')).toContainText(
@@ -331,7 +350,6 @@ test('unavailable, remove and errors', async ({ page }) => {
   )
   await page.getByTestId('confirm-remove').click()
   await expect(rowsOf(page)).toHaveCount(0)
-  await expect(tabsOf(page)).toHaveCount(0)
   await removeAgent(page, OFF)
   await expect(page.getByTestId('remove-text')).not.toContainText('session(s)')
   await page.getByTestId('confirm-remove').click()
