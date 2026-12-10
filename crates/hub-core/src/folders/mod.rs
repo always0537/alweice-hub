@@ -6,6 +6,7 @@
 
 use serde::Serialize;
 
+pub(crate) mod db;
 pub(crate) mod probe;
 
 /// A working folder as the sessions show it. JSON:
@@ -59,3 +60,52 @@ pub struct RepoView {
     /// The main checkout (a bare repo's own folder), normalized.
     pub root: String,
 }
+/// The part of a [`FolderView`] kept in the `folders` table: the last known kind, repo and
+/// branch. Why git could not be read and whether the folder is missing are looked at again
+/// after each start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Known {
+    pub kind: FolderKind,
+    pub repo: Option<RepoView>,
+    pub subpath: Option<String>,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+}
+
+impl Known {
+    fn of(view: &FolderView) -> Known {
+        Known {
+            kind: view.kind,
+            repo: view.repo.clone(),
+            subpath: view.subpath.clone(),
+            branch: view.branch.clone(),
+            head: view.head.clone(),
+        }
+    }
+
+    fn view(&self, key: &str) -> FolderView {
+        FolderView {
+            key: key.to_string(),
+            kind: self.kind,
+            repo: self.repo.clone(),
+            subpath: self.subpath.clone(),
+            branch: self.branch.clone(),
+            head: self.head.clone(),
+            git_error: None,
+            missing: false,
+        }
+    }
+
+    fn unknown() -> Known {
+        Known {
+            kind: FolderKind::Unknown,
+            repo: None,
+            subpath: None,
+            branch: None,
+            head: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

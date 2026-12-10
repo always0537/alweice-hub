@@ -17,6 +17,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0004_session_resumes.sql"),
     include_str!("../migrations/0005_default_agent.sql"),
     include_str!("../migrations/0006_session_marks.sql"),
+    include_str!("../migrations/0007_folders.sql"),
 ];
 
 pub const NEWER_MESSAGE: &str = "This data folder was created by a newer version.";
@@ -125,13 +126,14 @@ mod tests {
     fn store_new_folder_gets_the_latest_version() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 6);
+        assert_eq!(version(&conn).unwrap(), 7);
         assert_eq!(
             tables(&conn),
             vec![
                 "agents",
                 "auth",
                 "default_agent",
+                "folders",
                 "login_sessions",
                 "schema_version",
                 "session_resumes",
@@ -154,7 +156,7 @@ mod tests {
         drop(conn);
         // The upgrades use plain CREATE TABLE: running them again would fail.
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 6);
+        assert_eq!(version(&conn).unwrap(), 7);
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM auth", [], |r| r.get(0))
             .unwrap();
@@ -201,7 +203,7 @@ mod tests {
             .unwrap();
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 6);
+        assert_eq!(version(&conn).unwrap(), 7);
         assert!(tables(&conn).contains(&"agents".to_string()));
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM auth", [], |r| r.get(0))
@@ -284,7 +286,7 @@ mod tests {
         assert!(!tables(&conn).contains(&"sessions".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 6);
+        assert_eq!(version(&conn).unwrap(), 7);
         assert!(tables(&conn).contains(&"sessions".to_string()));
         assert!(tables(&conn).contains(&"default_agent".to_string()));
         let name: String = conn
@@ -298,7 +300,7 @@ mod tests {
         // A new folder: the table and its columns.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 6);
+        assert_eq!(version(&conn).unwrap(), 7);
         let mut stmt = conn
             .prepare("SELECT name, type, \"notnull\" FROM pragma_table_info('session_resumes') ORDER BY cid")
             .unwrap();
@@ -329,7 +331,7 @@ mod tests {
         assert!(!tables(&conn).contains(&"session_resumes".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 6);
+        assert_eq!(version(&conn).unwrap(), 7);
         assert!(tables(&conn).contains(&"session_resumes".to_string()));
         let row: (String, String, String, String, String, i64) = conn
             .query_row(
@@ -387,7 +389,7 @@ mod tests {
         // A new folder: the three columns.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 6);
+        assert_eq!(version(&conn).unwrap(), 7);
         assert_eq!(marks(&conn), expected);
         drop(conn);
 
@@ -403,7 +405,7 @@ mod tests {
         assert!(marks(&conn).is_empty());
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 6);
+        assert_eq!(version(&conn).unwrap(), 7);
         assert_eq!(marks(&conn), expected);
         type Upgraded = (
             String,
@@ -460,6 +462,70 @@ mod tests {
             .unwrap();
         conn.execute("UPDATE sessions SET attention = 'done'", [])
             .unwrap();
+    }
+
+    #[test]
+    fn migrates_to_folders() {
+        let columns = |conn: &Connection| -> Vec<(String, String, bool, bool)> {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT name, type, \"notnull\", pk FROM pragma_table_info('folders')
+                     ORDER BY cid",
+                )
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let expected: Vec<(String, String, bool, bool)> = [
+            ("cwd_key", true),
+            ("kind", false),
+            ("repo_key", false),
+            ("repo_name", false),
+            ("repo_root", false),
+            ("subpath", false),
+            ("branch", false),
+            ("head", false),
+        ]
+        .iter()
+        .map(|(n, pk)| (n.to_string(), "TEXT".to_string(), false, *pk))
+        .collect();
+
+        // A new folder: the table and its columns.
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open(dir.path()).unwrap();
+        assert_eq!(version(&conn).unwrap(), 7);
+        assert_eq!(columns(&conn), expected);
+        drop(conn);
+
+        // A database at version 6 is upgraded; its tables and rows stay as they were.
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open_with(dir.path(), &MIGRATIONS[..6]).unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, agent_id, agent_session_id, cwd, title, updated_at,
+                                   pinned_at)
+             VALUES ('01A', 'a1', 's1', '/w', 'One', 7, 9)",
+            [],
+        )
+        .unwrap();
+        let before = tables(&conn);
+        assert!(!before.contains(&"folders".to_string()));
+        drop(conn);
+        let conn = open(dir.path()).unwrap();
+        assert_eq!(version(&conn).unwrap(), 7);
+        let mut after = tables(&conn);
+        after.retain(|t| t != "folders");
+        assert_eq!(after, before);
+        assert_eq!(columns(&conn), expected);
+        let row: (String, String, i64, Option<i64>) = conn
+            .query_row(
+                "SELECT id, cwd, updated_at, pinned_at FROM sessions",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("01A".into(), "/w".into(), 7, Some(9)));
     }
 
     #[test]
