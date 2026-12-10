@@ -1282,3 +1282,27 @@ async fn script_steps_carry_todos() {
     ));
     assert_eq!(next(&mut live).await, done());
 }
+
+#[tokio::test]
+async fn script_sends_thinking() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    write(
+        &path,
+        &json!({"live": {"prompts": [{"steps": [
+            {"type": "thinking", "data": {"messageId": "m1", "delta": "hi"}}
+        ]}]}}),
+    );
+    let driver = ScriptDriver::new(path);
+    let env = env(dir.path());
+    let mut live = ready(&driver, &env, dir.path()).await;
+    live.prompt("go").await.unwrap();
+    assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::Thinking {
+            message_id: "m1".into(),
+            delta: "hi".into(),
+        }
+    );
+}

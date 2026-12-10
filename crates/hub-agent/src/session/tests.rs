@@ -1311,3 +1311,95 @@ fn notice_kind_serializes() {
         }
     );
 }
+
+fn thinking(message_id: &str, delta: &str) -> SessionEvent {
+    SessionEvent::Thinking {
+        message_id: message_id.into(),
+        delta: delta.into(),
+    }
+}
+
+fn thought(text: &str, message_id: &str) -> Item {
+    Item::Thinking {
+        text: text.into(),
+        message_id: Some(message_id.into()),
+    }
+}
+
+#[test]
+fn thinking_event_serializes_as_designed() {
+    let event = thinking("m3", "Let me check the config first.");
+    let json = json!({"type": "thinking",
+                      "data": {"messageId": "m3", "delta": "Let me check the config first."}});
+    assert_eq!(to_json(&event), json);
+    assert_eq!(serde_json::from_value::<SessionEvent>(json).unwrap(), event);
+}
+
+#[test]
+fn thinking_item_serializes_as_designed() {
+    let item = thought("Let me check…", "m3");
+    let json = json!({"type": "thinking", "text": "Let me check…", "messageId": "m3"});
+    assert_eq!(to_json(&item), json);
+    assert_eq!(serde_json::from_value::<Item>(json).unwrap(), item);
+    let without = Item::Thinking {
+        text: "x".into(),
+        message_id: None,
+    };
+    assert_eq!(to_json(&without), json!({"type": "thinking", "text": "x"}));
+    assert_eq!(
+        serde_json::from_value::<Item>(json!({"type": "thinking", "text": "x"})).unwrap(),
+        without
+    );
+}
+
+#[test]
+fn fold_joins_thinking() {
+    let items = fold(&[
+        thinking("m3", "A"),
+        thinking("m3", "B"),
+        thinking("m4", "C"),
+        thinking("m4", "D"),
+    ]);
+    assert_eq!(items, [thought("AB\n\nCD", "m4")]);
+    assert_eq!(
+        to_json(&items[0]),
+        json!({"type": "thinking", "text": "AB\n\nCD", "messageId": "m4"})
+    );
+    // The item's current id is compared, not its first one.
+    assert_eq!(
+        fold(&[
+            thinking("m3", "A"),
+            thinking("m4", "B"),
+            thinking("m4", "C")
+        ]),
+        [thought("A\n\nBC", "m4")]
+    );
+}
+
+#[test]
+fn fold_keeps_thinking_apart() {
+    assert_eq!(
+        fold(&[thinking("m1", "a"), text("m1", "b"), thinking("m1", "c")]),
+        [thought("a", "m1"), assistant("b", "m1"), thought("c", "m1")]
+    );
+    assert_eq!(
+        fold(&[
+            thinking("m1", "a"),
+            tool_call("t1", "Read a"),
+            thinking("m1", "b")
+        ]),
+        [
+            thought("a", "m1"),
+            tool("Read a", None, "t1"),
+            thought("b", "m1")
+        ]
+    );
+    assert_eq!(
+        fold(&[text("m1", "a"), thinking("m1", "b"), text("m1", "c")]),
+        [
+            assistant("a", "m1"),
+            thought("b", "m1"),
+            assistant("c", "m1")
+        ]
+    );
+}
