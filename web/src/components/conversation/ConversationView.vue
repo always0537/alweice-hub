@@ -10,7 +10,16 @@
 // folds to the user's message, a summary row and the final answer, and consecutive tool calls
 // fold into a group; the reader opens them, and what they opened stays open until another
 // session is shown.
-import { computed, nextTick, onBeforeUnmount, reactive, ref, useTemplateRef, watch } from 'vue'
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  provide,
+  reactive,
+  ref,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { useRoute } from 'vue-router'
 import {
   ApiError,
@@ -41,6 +50,7 @@ import StatusMark from '../ui/StatusMark.vue'
 import Composer from './Composer.vue'
 import ConversationItem from './ConversationItem.vue'
 import EndedBar from './EndedBar.vue'
+import { foldControlKey, type FoldControl } from './fold'
 import MoreMenu from './MoreMenu.vue'
 import QueuedItem from './QueuedItem.vue'
 import RequestCard from './RequestCard.vue'
@@ -168,6 +178,30 @@ function toggleGroup(key: number) {
   if (openGroups.has(key)) openGroups.delete(key)
   else openGroups.add(key)
 }
+
+// Other parts (search) make an item visible through this: its turn and group open as if the
+// reader had opened them, and stay open. Tool cards and the scroll position are left alone.
+const foldControl: FoldControl = {
+  async reveal(index) {
+    for (const block of blocks.value) {
+      if (block.type !== 'turn') continue
+      const entry = block.middle.find((e) =>
+        e.type === 'item' ? e.index === index : e.indexes.includes(index),
+      )
+      if (!entry) continue
+      // A turn that has ended folds unless opened (also one waiting for the reader to come
+      // down); the running one never folds.
+      if (!block.running && block.summary !== null) openTurns.add(block.key)
+      if (entry.type === 'group') openGroups.add(entry.key)
+      break
+    }
+    await nextTick()
+  },
+  elementOf(index) {
+    return scroller.value?.querySelector<HTMLElement>(`[data-index="${index}"]`) ?? null
+  },
+}
+provide(foldControlKey, foldControl)
 
 // Writing.
 const text = ref('')

@@ -2,6 +2,8 @@
 // tool calls fold into a group, the running turn stays open, and every item carries its place.
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Item, Session } from '../src/api'
+import ConversationView from '../src/components/conversation/ConversationView.vue'
+import { foldControlKey, type FoldControl } from '../src/components/conversation/fold'
 import { layoutTurns, type Turn } from '../src/components/conversation/turns'
 import { sessionsState } from '../src/sessions'
 import { texts } from '../src/texts'
@@ -463,5 +465,58 @@ describe('fold state', () => {
     await router.push('/sessions/S1')
     await settle()
     expect(seq()).toEqual(['0', 'S', '7', '8'])
+  })
+})
+
+describe('fold control', () => {
+  it('fold control reveals an item', async () => {
+    // [u0, a1, t2, t3, a4, t5(failed), t6, a7, a8]: 5 is in the group 5–6, which fails.
+    await openS1([
+      u(),
+      a(),
+      t(),
+      t(),
+      a(),
+      t({ ok: false, output: 'boom' }),
+      t(),
+      a('answer'),
+      a('more'),
+    ])
+    const view = wrapper.findComponent(ConversationView)
+    // Only the test reaches into Vue's internals for it; the app injects it.
+    const provides = (view.vm.$ as unknown as { provides: Record<symbol, FoldControl> }).provides
+    const fold = provides[foldControlKey as symbol]!
+
+    expect(fold.elementOf(5)).toBeNull()
+    await fold.reveal(5)
+    expect(turnSummary().attributes('aria-expanded')).toBe('true')
+    const group = wrapper.find('[data-test=group][data-group-key="5"]')
+    expect(group.find('[data-test=group-summary]').attributes('aria-expanded')).toBe('true')
+    // The other group stays shut.
+    const other = wrapper.find('[data-test=group][data-group-key="2"]')
+    expect(other.find('[data-test=group-summary]').attributes('aria-expanded')).toBe('false')
+    const element = fold.elementOf(5)!
+    expect(element).toBe(wrapper.find('[data-index="5"]').element)
+    expect(element.getAttribute('data-index')).toBe('5')
+    // The card itself is not opened (a failed one opens itself, as always).
+    const six = fold.elementOf(6)!
+    expect(six.querySelector('[data-test=tool]')!.getAttribute('data-state')).toBe('done')
+    expect(six.querySelector('[data-test=tool-body]')).toBeNull()
+    await fold.reveal(6)
+    expect(six.querySelector('[data-test=tool-body]')).toBeNull()
+
+    // Something already visible: nothing changes.
+    const before = seq()
+    await fold.reveal(7)
+    await fold.reveal(0)
+    expect(seq()).toEqual(before)
+    // Out of range: nothing, no error.
+    await fold.reveal(99)
+    expect(seq()).toEqual(before)
+
+    // As if the reader had opened it: the summary row folds it again.
+    await turnSummary().trigger('click')
+    expect(seq()).toEqual(['0', 'S', '7', '8'])
+    expect(fold.elementOf(5)).toBeNull()
   })
 })
