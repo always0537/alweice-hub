@@ -22,7 +22,12 @@
 //   (`ok === false`), the requests in the middle outside groups and the messages in the middle
 //   (assistant messages and unsent user messages). A group's summary counts only its tool calls.
 //   A turn with an empty middle has no summary.
+// - Changed files are the turn's edit, write, delete and move calls that succeeded (`ok === true`),
+//   by the diff's path or else the call's target (a call with neither is left out). Calls on the
+//   same path are merged, in the order the paths first appear: lines added and removed are the
+//   sums of their `diffRows`, or `null` when any of them has no diff.
 import type { Item, ToolItem, ToolKind } from '../../api'
+import { diffRows } from './tools'
 
 export interface LayoutInput {
   items: Item[]
@@ -115,6 +120,37 @@ function countTools(items: Item[], indexes: number[], summary: Summary): void {
   }
 }
 
+const changeKinds: ReadonlySet<ToolKind> = new Set<ToolKind>(['edit', 'write', 'delete', 'move'])
+
+/** The files the turn's successful edit, write, delete and move calls changed. */
+function changedFiles(items: Item[], stretch: number[]): ChangedFile[] {
+  const files = new Map<string, ChangedFile>()
+  for (const i of stretch) {
+    const item = items[i]
+    if (item.type !== 'tool' || item.ok !== true || !item.kind || !changeKinds.has(item.kind))
+      continue
+    const path = item.diff?.path ?? item.target
+    if (!path) continue
+    let file = files.get(path)
+    if (!file) {
+      file = { path, added: 0, removed: 0, diffs: [] }
+      files.set(path, file)
+    }
+    if (!item.diff) {
+      file.added = null
+      file.removed = null
+      continue
+    }
+    file.diffs.push(i)
+    if (file.added === null || file.removed === null) continue
+    for (const row of diffRows(item.diff)) {
+      if (row.kind === 'add') file.added += 1
+      else if (row.kind === 'del') file.removed += 1
+    }
+  }
+  return [...files.values()]
+}
+
 const emptySummary = (): Summary => ({ counts: {}, requests: 0, messages: 0, failed: 0 })
 
 const isStart = (item: Item): boolean => item.type === 'user' && item.sent !== false
@@ -138,7 +174,7 @@ function layoutTurn(items: Item[], stretch: number[], running: boolean): Turn {
   const middle: Entry[] = []
   const notices: number[] = []
   const summary = emptySummary()
-  for (let at = 0; at < rest.length; ) {
+  for (let at = 0; at < rest.length;) {
     const i = rest[at]
     const item = items[i]
     if (item.type === 'notice') {
@@ -186,7 +222,7 @@ function layoutTurn(items: Item[], stretch: number[], running: boolean): Turn {
     answer,
     running,
     summary: middle.length > 0 ? summary : null,
-    changedFiles: [],
+    changedFiles: running ? [] : changedFiles(items, stretch),
   }
 }
 

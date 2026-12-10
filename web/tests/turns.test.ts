@@ -3,7 +3,12 @@
 import { describe, expect, it } from 'vitest'
 import type { Item, ToolDiff, ToolItem, ToolKind } from '../src/api'
 import { diffRows } from '../src/components/conversation/tools'
-import { layoutTurns, type Block, type Summary, type Turn } from '../src/components/conversation/turns'
+import {
+  layoutTurns,
+  type Block,
+  type Summary,
+  type Turn,
+} from '../src/components/conversation/turns'
 
 describe('diffRows', () => {
   it('diffRows caches by diff object', () => {
@@ -30,7 +35,11 @@ describe('diffRows', () => {
 const u = (text = 'hi', sent?: boolean): Item =>
   sent === undefined ? { type: 'user', text } : { type: 'user', text, sent }
 const a = (text = 'ok'): Item => ({ type: 'assistant', text })
-const t = (kind: ToolKind | null = 'read', ok: boolean | null = true, more: Partial<ToolItem> = {}): Item => ({
+const t = (
+  kind: ToolKind | null = 'read',
+  ok: boolean | null = true,
+  more: Partial<ToolItem> = {},
+): Item => ({
   type: 'tool',
   title: 'Tool',
   ok,
@@ -50,7 +59,13 @@ const only = (items: Item[], running = false): Turn => {
   return all[0]
 }
 const item = (index: number) => ({ type: 'item', index })
-const summaryOf = (s: Partial<Summary>): Summary => ({ counts: {}, requests: 0, messages: 0, failed: 0, ...s })
+const summaryOf = (s: Partial<Summary>): Summary => ({
+  counts: {},
+  requests: 0,
+  messages: 0,
+  failed: 0,
+  ...s,
+})
 
 describe('layoutTurns', () => {
   it('user messages start turns', () => {
@@ -102,14 +117,26 @@ describe('layoutTurns', () => {
       expect(turn.notices).not.toContain(2)
       expect(JSON.stringify(turn.middle)).not.toContain('"index":2')
     }
-    expect(all[1]).toMatchObject({ key: 3, user: null, notices: [3], middle: [item(4)], answer: [5] })
+    expect(all[1]).toMatchObject({
+      key: 3,
+      user: null,
+      notices: [3],
+      middle: [item(4)],
+      answer: [5],
+    })
   })
 
   it('notices stay out of the middle', () => {
     const turn = only([u(), t(), t(), n(), a()])
     expect(turn.notices).toEqual([3])
     expect(turn.middle).toEqual([
-      { type: 'group', key: 1, indexes: [1, 2], summary: summaryOf({ counts: { reads: 2 } }), current: null },
+      {
+        type: 'group',
+        key: 1,
+        indexes: [1, 2],
+        summary: summaryOf({ counts: { reads: 2 } }),
+        current: null,
+      },
     ])
     expect(turn.answer).toEqual([4])
 
@@ -144,20 +171,38 @@ describe('layoutTurns', () => {
 
     const withRequest = only([u(), t(), r(), t(), a()])
     expect(withRequest.middle).toEqual([
-      { type: 'group', key: 1, indexes: [1, 2, 3], summary: summaryOf({ counts: { reads: 2 } }), current: null },
+      {
+        type: 'group',
+        key: 1,
+        indexes: [1, 2, 3],
+        summary: summaryOf({ counts: { reads: 2 } }),
+        current: null,
+      },
     ])
     expect(withRequest.summary).toEqual(summaryOf({ counts: { reads: 2 } }))
 
     const trailing = only([u(), t(), t(), r(), a()])
     expect(trailing.middle).toEqual([
-      { type: 'group', key: 1, indexes: [1, 2], summary: summaryOf({ counts: { reads: 2 } }), current: null },
+      {
+        type: 'group',
+        key: 1,
+        indexes: [1, 2],
+        summary: summaryOf({ counts: { reads: 2 } }),
+        current: null,
+      },
       item(3),
     ])
 
     const leading = only([u(), r(), t(), t(), a()])
     expect(leading.middle).toEqual([
       item(1),
-      { type: 'group', key: 2, indexes: [2, 3], summary: summaryOf({ counts: { reads: 2 } }), current: null },
+      {
+        type: 'group',
+        key: 2,
+        indexes: [2, 3],
+        summary: summaryOf({ counts: { reads: 2 } }),
+        current: null,
+      },
     ])
 
     expect(only([u(), t(), r(), a()]).middle).toEqual([item(1), item(2)])
@@ -241,14 +286,26 @@ describe('layoutTurns', () => {
     expect(live.changedFiles).toEqual([])
     expect(live.middle).toEqual([
       item(4),
-      { type: 'group', key: 5, indexes: [5, 6], summary: summaryOf({ counts: { reads: 2 } }), current: 6 },
+      {
+        type: 'group',
+        key: 5,
+        indexes: [5, 6],
+        summary: summaryOf({ counts: { reads: 2 } }),
+        current: 6,
+      },
       item(7),
     ])
     expect(live.summary).toEqual(summaryOf({ counts: { reads: 2 }, messages: 2 }))
 
     const finished = only([u(), t(), t('read', false)], true)
     expect(finished.middle).toEqual([
-      { type: 'group', key: 1, indexes: [1, 2], summary: summaryOf({ counts: { reads: 2 }, failed: 1 }), current: null },
+      {
+        type: 'group',
+        key: 1,
+        indexes: [1, 2],
+        summary: summaryOf({ counts: { reads: 2 }, failed: 1 }),
+        current: null,
+      },
     ])
 
     // The running turn is the last turn, even after a separator.
@@ -260,9 +317,83 @@ describe('layoutTurns', () => {
     expect(stopped.every((x) => !x.running)).toBe(true)
     expect(stopped[1].middle).toEqual([
       item(4),
-      { type: 'group', key: 5, indexes: [5, 6], summary: summaryOf({ counts: { reads: 2 } }), current: null },
+      {
+        type: 'group',
+        key: 5,
+        indexes: [5, 6],
+        summary: summaryOf({ counts: { reads: 2 } }),
+        current: null,
+      },
     ])
     expect(stopped[1].answer).toEqual([7])
+  })
+
+  it('changed files of a turn', () => {
+    const edit1: ToolDiff = { path: 'a.rs', oldText: 'a\nb\nc\n', newText: 'a\nB\nc\nd\n' }
+    const edit2: ToolDiff = { path: 'a.rs', oldText: 'x\ny\n', newText: 'x\n' }
+    const write: ToolDiff = { path: 'b.rs', oldText: null, newText: 'one\ntwo\nthree\n' }
+    const items: Item[] = [
+      u(),
+      t('edit', true, { title: 'Edit a.rs', target: 'a.rs', diff: edit1 }), // 1
+      t('edit', true, { title: 'Edit a.rs', target: 'a.rs', diff: edit2 }), // 2
+      t('write', true, { title: 'Write b.rs', target: 'b.rs', diff: write }), // 3
+      t('edit', false, {
+        title: 'Edit c.rs',
+        target: 'c.rs',
+        diff: { path: 'c.rs', oldText: 'c', newText: 'C' },
+      }), // 4
+      t('edit', null, {
+        title: 'Edit d.rs',
+        target: 'd.rs',
+        diff: { path: 'd.rs', oldText: 'd', newText: 'D' },
+      }), // 5
+      t('delete', true, { title: 'Delete e.rs', target: 'e.rs' }), // 6
+      t('move', true, { title: 'Move' }), // 7
+      t('execute', true, { title: 'Run ls', target: 'ls' }), // 8
+      a(),
+    ]
+    const sum = (d: ToolDiff, kind: 'add' | 'del') =>
+      diffRows(d).filter((row) => row.kind === kind).length
+    expect(only(items).changedFiles).toEqual([
+      {
+        path: 'a.rs',
+        added: sum(edit1, 'add') + sum(edit2, 'add'),
+        removed: sum(edit1, 'del') + sum(edit2, 'del'),
+        diffs: [1, 2],
+      },
+      { path: 'b.rs', added: 3, removed: 0, diffs: [3] },
+      { path: 'e.rs', added: null, removed: null, diffs: [] },
+    ])
+    expect(sum(edit1, 'add') + sum(edit2, 'add')).toBe(2)
+    expect(sum(edit1, 'del') + sum(edit2, 'del')).toBe(2)
+
+    // One change of a path with a diff and one without: no line counts, only the diff's position.
+    const mixed = only([
+      u(),
+      t('edit', true, { target: 'a.rs', diff: edit1 }),
+      t('write', true, { target: 'a.rs' }),
+      t('edit', true, { target: 'a.rs', diff: edit2 }),
+    ])
+    expect(mixed.changedFiles).toEqual([
+      { path: 'a.rs', added: null, removed: null, diffs: [1, 3] },
+    ])
+
+    // The diff's path wins over the target.
+    const moved = only([
+      u(),
+      t('edit', true, { target: 'old.rs', diff: { ...write, path: 'new.rs' } }),
+    ])
+    expect(moved.changedFiles.map((f) => f.path)).toEqual(['new.rs'])
+
+    // Each turn lists its own files; the running turn lists none.
+    const [first, second] = turns(
+      layout(
+        [u(), t('delete', true, { target: 'x.rs' }), u(), t('delete', true, { target: 'y.rs' })],
+        true,
+      ),
+    )
+    expect(first.changedFiles.map((f) => f.path)).toEqual(['x.rs'])
+    expect(second.changedFiles).toEqual([])
   })
 
   it('layoutTurns is pure', () => {
