@@ -64,7 +64,7 @@ async function say(page: Page, words: string) {
 }
 
 const titlesOf = (page: Page) => rowsOf(page).getByTestId('session-title')
-const foldersOf = (page: Page) => sidebarOf(page).getByTestId('folder-name')
+const foldersOf = (page: Page) => sidebarOf(page).getByTestId('project-name')
 const cardOf = (page: Page, title: string) => rowsOf(page).filter({ hasText: title })
 
 test('folders, order, search, filters and delete', async ({ page }) => {
@@ -90,7 +90,7 @@ test('folders, order, search, filters and delete', async ({ page }) => {
   await addExisting(page, 'Beta', sub)
   await expect(foldersOf(page)).toHaveText(['side-e2e', 'work'])
   // Each folder shows its whole path on hover.
-  const toggles = sidebarOf(page).getByTestId('folder-toggle')
+  const toggles = sidebarOf(page).getByTestId('project-toggle')
   await expect(toggles.nth(0)).toHaveAttribute('data-tip', sub)
   await expect(toggles.nth(1)).toHaveAttribute('data-tip', work)
   await expect(titlesOf(page)).toHaveText(['Beta', 'Alpha'])
@@ -138,7 +138,7 @@ test('folders, order, search, filters and delete', async ({ page }) => {
   await expect(titlesOf(page)).toHaveCount(3)
 
   // 5. A folder's + has the folder filled in, not to be changed, and lists what is there.
-  const subRow = sidebarOf(page).getByTestId('folder').filter({ hasText: 'side-e2e' })
+  const subRow = sidebarOf(page).getByTestId('project').filter({ hasText: 'side-e2e' })
   await subRow.getByRole('button', { name: 'New conversation in side-e2e' }).click()
   const dialog = page.getByRole('dialog', { name: 'New conversation' })
   await expect(dialog.getByLabel('Working folder')).toHaveValue(sub)
@@ -177,7 +177,7 @@ test('folders, order, search, filters and delete', async ({ page }) => {
   // 21. A collapsed folder stays so after a reload, and opens for an address inside it.
   const gammaUrl = await cardOf(page, 'Gamma').getAttribute('href')
   await page.goto('/')
-  const toggle = sidebarOf(page).getByTestId('folder-toggle')
+  const toggle = sidebarOf(page).getByTestId('project-toggle')
   await toggle.click()
   await expect(toggle).toHaveAttribute('aria-expanded', 'false')
   await expect(rowsOf(page)).toHaveCount(0)
@@ -305,7 +305,7 @@ test('focus is visible and nothing moves when asked', async ({ page }) => {
     sidebar.getByRole('searchbox'),
     sidebar.getByTestId('filter-waiting'),
     sidebar.getByTestId('filter-working'),
-    sidebar.getByTestId('folder-toggle'),
+    sidebar.getByTestId('project-toggle'),
     sidebar.getByTestId('new-in-folder'),
     card,
     sidebar.getByTestId('delete-session'),

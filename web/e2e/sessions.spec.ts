@@ -143,7 +143,7 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
   await expect(rowsOf(page).getByTestId('session-title')).toHaveText('Alpha')
   await expect(rowsOf(page).getByTestId('session-agent')).toHaveText(AGENT)
   // Its working folder is the group it is in.
-  await expect(sidebar.getByTestId('folder-toggle')).toHaveAttribute('data-tip', work)
+  await expect(sidebar.getByTestId('project-toggle')).toHaveAttribute('data-tip', work)
   await expect(page).toHaveURL(/\/sessions\/[^/]+$/)
   const alphaUrl = page.url()
   await expect(rowsOf(page)).toHaveAttribute('aria-current', 'page')

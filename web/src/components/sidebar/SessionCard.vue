@@ -4,34 +4,35 @@
 // it shows on hover or when focus is in the card, and can always be reached with Tab.
 import { computed } from 'vue'
 import type { Session } from '../../api'
-import { kindOf, openId, statusOf, titleOf } from '../../sessions'
+import { kindOf, titleOf, type SessionStatus } from '../../sessions'
 import { texts } from '../../texts'
 import { ago } from '../../time'
 import AgentLogo from '../ui/AgentLogo.vue'
 import Icon from '../ui/Icon.vue'
 import StatusMark from '../ui/StatusMark.vue'
 
-const { session, selected, now } = defineProps<{
+const { session, status, selected, now } = defineProps<{
   session: Session
+  /** The session's status, from the sidebar's tree (`Card.status`). */
+  status: SessionStatus
   selected: boolean
   /** The time the card's relative time counts from, in ms. */
   now: number
 }>()
 const emit = defineEmits<{ delete: [] }>()
 
-const status = computed(() => statusOf(session, openId.value))
 const title = computed(() => titleOf(session))
 
 const cardClass = computed(() => {
   if (selected) return 'border-accent bg-accent-tint shadow-[inset_3px_0_0_var(--accent)]'
-  if (status.value === 'waiting') return 'border-waiting-border bg-rail-raise hover:border-waiting'
+  if (status === 'waiting') return 'border-waiting-border bg-rail-raise hover:border-waiting'
   return 'border-rail-line hover:border-line-strong hover:bg-rail-raise'
 })
 
 const titleClass = computed(() => {
   if (selected) return 'font-medium text-rail-fg'
-  if (status.value === 'waiting') return 'font-medium text-rail-waiting-fg'
-  if (status.value === 'ended') return 'text-rail-faint'
+  if (status === 'waiting') return 'font-medium text-rail-waiting-fg'
+  if (status === 'ended') return 'text-rail-faint'
   return 'text-rail-fg'
 })
 </script>
