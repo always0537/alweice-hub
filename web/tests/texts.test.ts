@@ -304,6 +304,11 @@ describe('texts', () => {
     expect(texts.hideThinking).toBe('Hide thinking')
   })
 
+  it('context usage says what PRD-12 says', () => {
+    expect(texts.contextPercent(23)).toBe('23%')
+    expect(texts.contextTokens('46k', '200k')).toBe('46k / 200k tokens')
+  })
+
   it('find says what PRD-11 says', () => {
     expect(texts.find).toBe('Find')
     expect(texts.noResults).toBe('No results')
