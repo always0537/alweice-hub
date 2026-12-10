@@ -31,7 +31,7 @@ pub(crate) enum Probe {
     Repo(Box<RepoProbe>),
     /// Not in any repo.
     Plain {
-        /// Whether each folder from the folder itself up to the root holds a `.git`.
+        /// Whether each folder from the folder itself up to the root holds a `.git` git could use (see [`dot_git_above`]).
         dot_git: Vec<bool>,
     },
     /// git could not be read; the reason (git's first line of errors, or one of ours).
@@ -54,7 +54,7 @@ pub(crate) struct RepoProbe {
     /// What `<git_dir>/HEAD` held before the branch was asked; `None` when it could not be
     /// read.
     pub head_file: Option<Vec<u8>>,
-    /// Whether each folder from the folder itself up to the root holds a `.git`.
+    /// Whether each folder from the folder itself up to the root holds a `.git` git could use (see [`dot_git_above`]).
     pub dot_git: Vec<bool>,
 }
 
@@ -122,10 +122,20 @@ fn first_line(output: &Output) -> String {
         .to_string()
 }
 
-/// Whether each folder from `cwd` up to the root holds a `.git` (a file or a folder).
+/// Whether each folder from `cwd` up to the root holds a `.git` git could use: a file (a
+/// worktree's or a submodule's), or a folder with a `HEAD` in it. A folder without one (left
+/// empty, or caught while `git init` is still writing it) does not count yet, so it shows as
+/// a change once it becomes a repo.
 pub(crate) fn dot_git_above(cwd: &Path) -> Vec<bool> {
     cwd.ancestors()
-        .map(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
+        .map(|dir| {
+            let dot_git = dir.join(".git");
+            match std::fs::symlink_metadata(&dot_git) {
+                Ok(meta) if meta.is_dir() => dot_git.join("HEAD").is_file(),
+                Ok(_) => true,
+                Err(_) => false,
+            }
+        })
         .collect()
 }
 
