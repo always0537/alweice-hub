@@ -1306,3 +1306,22 @@ async fn script_sends_thinking() {
         }
     );
 }
+
+#[tokio::test]
+async fn script_sends_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    write(
+        &path,
+        &json!({"live": {"start": {"events": [
+            {"type": "usage", "data": {"used": 1, "size": 2}}
+        ]}}}),
+    );
+    let driver = ScriptDriver::new(path);
+    let env = env(dir.path());
+    let mut live = ready(&driver, &env, dir.path()).await;
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::Usage { used: 1, size: 2 }
+    );
+}

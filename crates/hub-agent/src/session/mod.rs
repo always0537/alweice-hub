@@ -137,6 +137,13 @@ pub enum SessionEvent {
     ModeChanged {
         mode: String,
     },
+    /// How much context the session uses, as the agent reported it last: `used` tokens of
+    /// `size`. `{"type":"usage","data":{"used":46210,"size":200000}}`. Adds no item; an adapter
+    /// never sends a `size` of 0. Only a live session sends it; history has no usage.
+    Usage {
+        used: u64,
+        size: u64,
+    },
     /// The agent's title for the session.
     Title {
         title: String,
