@@ -691,4 +691,204 @@ describe('sidebar', () => {
     expect(byTest('sidebar-no-sessions').text()).toBe('No conversations on this machine yet')
     expect(w.find('[data-test=next-waiting]').exists()).toBe(false)
   })
+
+  it('view options menu', async () => {
+    await mountSidebar('/', [sessionOf('S1', { state: 'running' })])
+    const button = byTest('view-options')
+    const menu = () => byTest('view-menu')
+    const isOpen = () => (menu().element as HTMLElement).dataset.shownPopover !== undefined
+    const choices = () => menu().findAll('[role=menuitemradio]')
+    const focused = () => document.activeElement?.getAttribute('data-test')
+    expect(button.attributes('aria-label')).toBe('View options')
+    expect(button.attributes('data-tip')).toBe('View options')
+    expect(button.attributes('aria-haspopup')).toBe('menu')
+    expect(button.attributes('aria-expanded')).toBe('false')
+    expect(isOpen()).toBe(false)
+    // Right of the search box.
+    expect(byTest('search').element.parentElement!.nextElementSibling).toBe(button.element)
+
+    await button.trigger('click')
+    await settle()
+    expect(isOpen()).toBe(true)
+    expect(button.attributes('aria-expanded')).toBe('true')
+    expect(menu().attributes('role')).toBe('menu')
+    expect(textsOf('view-menu-title')).toEqual(['Group by', 'Sort by'])
+    expect(choices().map((c) => c.text())).toEqual(['Project', 'Status', 'Added', 'Last sent'])
+    expect(choices().map((c) => c.attributes('aria-checked'))).toEqual([
+      'true',
+      'false',
+      'true',
+      'false',
+    ])
+    expect(choices().map((c) => c.find('[data-test=checked]').exists())).toEqual([
+      true,
+      false,
+      true,
+      false,
+    ])
+    // The focus goes to the current grouping; the arrow keys move between the choices.
+    expect(focused()).toBe('group-by-project')
+    await menu().trigger('keydown', { key: 'ArrowDown' })
+    expect(focused()).toBe('group-by-status')
+    await menu().trigger('keydown', { key: 'End' })
+    expect(focused()).toBe('sort-by-lastSent')
+    await menu().trigger('keydown', { key: 'ArrowDown' })
+    expect(focused()).toBe('group-by-project')
+    await menu().trigger('keydown', { key: 'ArrowUp' })
+    expect(focused()).toBe('sort-by-lastSent')
+
+    // Status: the menu closes, the groups are statuses, and it is kept.
+    await byTest('group-by-status').trigger('click')
+    await settle()
+    expect(isOpen()).toBe(false)
+    expect(document.activeElement).toBe(button.element)
+    expect(w.findAll('[data-test=status-group]')).toHaveLength(1)
+    expect(w.find('[data-test=project]').exists()).toBe(false)
+    const view = () => JSON.parse(localStorage.getItem('alweice-hub-sidebar-view')!)
+    expect(view().groupBy).toBe('status')
+
+    // Last sent: kept, and checked the next time.
+    await button.trigger('click')
+    await settle()
+    await byTest('sort-by-lastSent').trigger('click')
+    await settle()
+    expect(isOpen()).toBe(false)
+    expect(view().sortBy).toBe('lastSent')
+    await button.trigger('click')
+    await settle()
+    expect(choices().map((c) => c.attributes('aria-checked'))).toEqual([
+      'false',
+      'true',
+      'false',
+      'true',
+    ])
+    expect(byTest('sort-by-lastSent').find('[data-test=checked]').exists()).toBe(true)
+    expect(byTest('sort-by-added').find('[data-test=checked]').exists()).toBe(false)
+
+    // Escape closes it and gives the focus back to the button.
+    await menu().trigger('keydown', { key: 'Escape' })
+    await settle()
+    expect(isOpen()).toBe(false)
+    expect(button.attributes('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(button.element)
+
+    // So does a click elsewhere, which keeps the focus where it goes.
+    await button.trigger('click')
+    await settle()
+    expect(isOpen()).toBe(true)
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await settle()
+    expect(isOpen()).toBe(false)
+    // And the button again.
+    await button.trigger('click')
+    await settle()
+    await button.trigger('click')
+    await settle()
+    expect(isOpen()).toBe(false)
+  })
+
+  it('status mode', async () => {
+    localStorage.setItem(
+      'alweice-hub-sidebar-view',
+      JSON.stringify({ groupBy: 'status', sortBy: 'added', collapsed: [] }),
+    )
+    await mountSidebar('/', [
+      sessionOf('S6', { state: 'running', turnRunning: false }),
+      sessionOf('S5', { state: 'ended' }),
+      sessionOf('S4', { state: 'running', turnRunning: true }),
+      sessionOf('S3', { state: 'running', turnRunning: false }),
+      sessionOf('S2', { state: 'waiting', turnRunning: true }),
+      sessionOf('S1', { state: 'ended', attention: 'failed' }),
+    ])
+    const groups = () => w.findAll('[data-test=status-group]')
+    // In STATUS_ORDER, none for a status no conversation has.
+    expect(groups().map((g) => g.attributes('data-status'))).toEqual([
+      'waiting',
+      'failed',
+      'working',
+      'idle',
+      'ended',
+    ])
+    expect(textsOf('status-group-label')).toEqual(['Needs you', 'Failed', 'Working', 'Idle', 'Ended'])
+    expect(
+      groups().map((g) => g.get('[data-test=status-group-toggle] .mark').classes()),
+    ).toEqual([
+      ['mark', 'mark-waiting'],
+      ['mark', 'mark-failed'],
+      ['mark', 'mark-working'],
+      ['mark', 'mark-idle'],
+      ['mark', 'mark-ended'],
+    ])
+    // Each group's cards, in the order added.
+    expect(groups().map((g) => g.findAll('[data-test=session]').map((c) => c.attributes('href'))))
+      .toEqual([
+        ['/sessions/S2'],
+        ['/sessions/S1'],
+        ['/sessions/S4'],
+        ['/sessions/S6', '/sessions/S3'],
+        ['/sessions/S5'],
+      ])
+    expect(w.find('[data-test=project]').exists()).toBe(false)
+    expect(w.find('[data-test=new-in-folder]').exists()).toBe(false)
+    expect(w.find('[data-test=group-count]').exists()).toBe(false)
+
+    // Collapsing one: its cards go, its count shows, no light (they all have the same status).
+    const idle = () => groups()[3]!
+    const toggle = () => idle().get('[data-test=status-group-toggle]')
+    expect(toggle().attributes('aria-expanded')).toBe('true')
+    await toggle().trigger('click')
+    expect(toggle().attributes('aria-expanded')).toBe('false')
+    expect(idle().findAll('[data-test=session]')).toHaveLength(0)
+    expect(idle().get('[data-test=group-count]').text()).toBe('2')
+    expect(idle().find('[data-test=group-worst]').exists()).toBe(false)
+    expect(cardIds()).toEqual(['S2', 'S1', 'S4', 'S5'])
+    expect(saved()).toEqual(['st:idle'])
+    // Kept on reload; opened again with the same button.
+    await remount()
+    expect(idle().findAll('[data-test=session]')).toHaveLength(0)
+    await toggle().trigger('click')
+    expect(idle().findAll('[data-test=session]')).toHaveLength(2)
+    expect(saved()).toEqual([])
+  })
+
+  it('card second line', async () => {
+    const root = '/r/app'
+    await mountSidebar('/', [
+      sessionIn('S2', inRepo(root, root, 'main')),
+      sessionIn('S1', plain('/w/notes'), { agentId: 'A2', agentName: 'job' }),
+    ])
+    // Grouped by project: the agent's icon and name.
+    for (const c of cards()) {
+      expect(c.find('[data-test=session-where]').exists()).toBe(false)
+      expect(c.find('svg').exists()).toBe(true)
+    }
+    expect(textsOf('session-agent')).toEqual(['work', 'job'])
+
+    // Grouped by status: the agent's icon and where it is, the whole path on hover.
+    await byTest('view-options').trigger('click')
+    await settle()
+    await byTest('group-by-status').trigger('click')
+    await settle()
+    expect(w.find('[data-test=session-agent]').exists()).toBe(false)
+    const where = w.findAll('[data-test=session-where]')
+    expect(where.map((x) => x.text())).toEqual(['app · main', 'notes'])
+    expect(where.map((x) => x.attributes('data-tip'))).toEqual([root, '/w/notes'])
+    expect(where.map((x) => x.classes())).toEqual([
+      expect.arrayContaining(['truncate']),
+      expect.arrayContaining(['truncate']),
+    ])
+    // The icon stays in front of it.
+    for (const c of cards()) {
+      const line = c.get('[data-test=session-where]').element.parentElement!
+      expect(line.firstElementChild).not.toBe(c.get('[data-test=session-where]').element)
+    }
+
+    // Back to projects: the agent's name again.
+    await byTest('view-options').trigger('click')
+    await settle()
+    await byTest('group-by-project').trigger('click')
+    await settle()
+    expect(w.find('[data-test=session-where]').exists()).toBe(false)
+    expect(textsOf('session-agent')).toEqual(['work', 'job'])
+  })
 })

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// One conversation in the sidebar: its status mark, title and time, then its agent. The delete
+// One conversation in the sidebar: its status mark, title and time, then its agent's icon and
+// name, or, out of its project (grouped by status, or pinned), its icon and where it is. The delete
 // button sits beside the card's link, not inside it, so pressing it never opens the conversation;
 // it shows on hover or when focus is in the card, and can always be reached with Tab.
 import { computed } from 'vue'
@@ -11,10 +12,15 @@ import AgentLogo from '../ui/AgentLogo.vue'
 import Icon from '../ui/Icon.vue'
 import StatusMark from '../ui/StatusMark.vue'
 
-const { session, status, selected, now } = defineProps<{
+const { session, status, showWhere, where, selected, now } = defineProps<{
   session: Session
   /** The session's status, from the sidebar's tree (`Card.status`). */
   status: SessionStatus
+  /** Whether the second line shows where the conversation is instead of its agent's name: out
+   *  of its project (`Card.showWhere`). */
+  showWhere: boolean
+  /** `project · branch`, from the tree (`Card.where`). */
+  where: string
   selected: boolean
   /** The time the card's relative time counts from, in ms. */
   now: number
@@ -63,7 +69,16 @@ const titleClass = computed(() => {
         class="flex w-full min-w-0 items-center gap-1.5 pl-[18px] text-[11.5px] text-rail-muted"
       >
         <AgentLogo :kind="kindOf(session.agentId)" :size="12" class="text-rail-faint" />
-        <span class="min-w-0 truncate" data-test="session-agent">{{ session.agentName }}</span>
+        <span
+          v-if="showWhere"
+          class="min-w-0 truncate"
+          :data-tip="session.cwd"
+          data-test="session-where"
+          >{{ where }}</span
+        >
+        <span v-else class="min-w-0 truncate" data-test="session-agent">{{
+          session.agentName
+        }}</span>
       </span>
     </RouterLink>
     <button
