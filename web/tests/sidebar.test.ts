@@ -10,7 +10,7 @@ import { session } from '../src/session'
 import { addSession, sessionsState, startSeenReporter } from '../src/sessions'
 import { useTheme } from '../src/theme'
 import { closeDialog, ui } from '../src/ui'
-import { answer, calls, error, sessionOf, useFakeCore } from './harness'
+import { answer, calls, error, later, sessionOf, useFakeCore } from './harness'
 
 useFakeCore()
 
@@ -890,5 +890,194 @@ describe('sidebar', () => {
     await settle()
     expect(w.find('[data-test=session-where]').exists()).toBe(false)
     expect(textsOf('session-agent')).toEqual(['work', 'job'])
+  })
+  it('pinned section', async () => {
+    const root = '/r/app'
+    await mountSidebar('/', [
+      sessionIn('S4', inRepo(root, root, 'main')),
+      sessionIn('S3', inRepo(root, root, 'main'), { pinnedAt: 100, state: 'waiting' }),
+      sessionIn('S2', plain('/w/notes'), { pinnedAt: 200, state: 'running' }),
+      sessionIn('S1', plain('/w/notes')),
+    ])
+    const pinned = () => w.find('[data-test=pinned]')
+    const pinnedIds = () =>
+      pinned()
+        .findAll('[data-test=session]')
+        .map((c) => c.attributes('href')!.replace('/sessions/', ''))
+    // On top, the newest pin first, saying where each one is; out of their groups.
+    expect(pinned().element.parentElement!.querySelector('section')).toBe(pinned().element)
+    expect(pinned().get('[data-test=pinned-label]').text()).toBe('Pinned')
+    expect(pinnedIds()).toEqual(['S2', 'S3'])
+    expect(pinned().findAll('[data-test=session-where]').map((x) => x.text())).toEqual([
+      'notes',
+      'app · main',
+    ])
+    expect(pinned().find('[data-test=session-agent]').exists()).toBe(false)
+    expect(cardIds()).toEqual(['S2', 'S3', 'S4', 'S1'])
+    expect(projects().map((p) => p.findAll('[data-test=session]').length)).toEqual([1, 1])
+    expect(textsOf('session-agent')).toEqual(['work', 'work'])
+    expect(pinned().find('[data-test=new-in-folder]').exists()).toBe(false)
+
+    // Collapsed: how many, and the status that most needs you; kept.
+    const toggle = () => pinned().get('[data-test=pinned-toggle]')
+    expect(toggle().attributes('aria-expanded')).toBe('true')
+    expect(pinned().find('[data-test=group-count]').exists()).toBe(false)
+    await toggle().trigger('click')
+    expect(toggle().attributes('aria-expanded')).toBe('false')
+    expect(pinnedIds()).toEqual([])
+    expect(pinned().get('[data-test=group-count]').text()).toBe('2')
+    expect(pinned().get('[data-test=group-worst]').attributes('aria-label')).toBe('Needs you')
+    expect(saved()).toEqual(['pinned'])
+    await toggle().trigger('click')
+    expect(pinnedIds()).toEqual(['S2', 'S3'])
+
+    // The filters apply to it: what is left of it, alone, is not "no matching".
+    await byTest('filter-waiting').trigger('click')
+    expect(pinnedIds()).toEqual(['S3'])
+    expect(cardIds()).toEqual(['S3'])
+    expect(w.find('[data-test=no-matching]').exists()).toBe(false)
+    await byTest('filter-working').trigger('click')
+    expect(pinned().exists()).toBe(false)
+    expect(w.find('[data-test=no-matching]').exists()).toBe(true)
+    await byTest('filter-working').trigger('click')
+
+    // Grouped by status, too, above the groups.
+    await byTest('view-options').trigger('click')
+    await settle()
+    await byTest('group-by-status').trigger('click')
+    await settle()
+    expect(pinned().element.parentElement!.querySelector('section')).toBe(pinned().element)
+    expect(pinnedIds()).toEqual(['S2', 'S3'])
+    expect(cardIds()).toEqual(['S2', 'S3', 'S4', 'S1'])
+    expect(w.findAll('[data-test=status-group]').map((g) => g.attributes('data-status'))).toEqual([
+      'ended',
+    ])
+
+    // None pinned: no section.
+    sessionsState.sessions = sessionsState.sessions!.map((s) => ({ ...s, pinnedAt: null }))
+    await settle()
+    expect(pinned().exists()).toBe(false)
+  })
+
+  it('pin button', async () => {
+    await mountSidebar('/', [sessionOf('S2'), sessionOf('S1', { pinnedAt: 100 })])
+    const itemOf = (id: string) =>
+      w.findAll('li').find((li) => li.find(`[href="/sessions/${id}"]`).exists())!
+    const pinOf = (id: string) => itemOf(id).get('[data-test=pin-session]')
+    const pinnedIds = () =>
+      w
+        .get('[data-test=pinned]')
+        .findAll('[data-test=session]')
+        .map((c) => c.attributes('href')!.replace('/sessions/', ''))
+    const puts = () => calls.filter((c) => c.method === 'PUT').map((c) => [c.path, c.body])
+
+    // Not pinned: Pin, an outline pin, shown on hover or focus in the card, like delete.
+    expect(pinOf('S2').attributes('aria-label')).toBe('Pin')
+    expect(pinOf('S2').attributes('data-tip')).toBe('Pin')
+    const onHover = [
+      'opacity-0',
+      'group-hover:opacity-100',
+      'group-focus-within:opacity-100',
+      'max-md:opacity-100',
+    ]
+    expect(pinOf('S2').classes()).toEqual(expect.arrayContaining(onHover))
+    expect(itemOf('S2').get('[data-test=delete-session]').classes()).toEqual(
+      expect.arrayContaining(onHover),
+    )
+    expect(pinOf('S2').get('path').attributes('fill')).toBeUndefined()
+    // Beside the delete button, out of the card's link.
+    expect(pinOf('S2').element.closest('a')).toBeNull()
+    expect(pinOf('S2').element.parentElement).toBe(
+      itemOf('S2').get('[data-test=delete-session]').element.parentElement,
+    )
+    // Pinned: Unpin, a filled pin, always shown.
+    expect(pinOf('S1').attributes('aria-label')).toBe('Unpin')
+    expect(pinOf('S1').attributes('data-tip')).toBe('Unpin')
+    expect(pinOf('S1').classes()).not.toContain('opacity-0')
+    expect(pinOf('S1').get('path').attributes('fill')).toBe('currentColor')
+
+    // Pressed: the core is asked, the button waits, and nothing moves until session.patch.
+    const put = later()
+    answer('PUT /api/sessions/S2/pin', put.reply)
+    await pinOf('S2').trigger('click')
+    await settle()
+    expect(puts()).toEqual([['/api/sessions/S2/pin', '{"pinned":true}']])
+    expect(pinOf('S2').attributes('disabled')).toBeDefined()
+    put.give({ status: 200, body: sessionOf('S2', { pinnedAt: 200 }) })
+    await settle()
+    expect(pinOf('S2').attributes('disabled')).toBeUndefined()
+    expect(pinOf('S2').attributes('aria-label')).toBe('Pin')
+    expect(pinnedIds()).toEqual(['S1'])
+    sessionsState.sessions = sessionsState.sessions!.map((s) =>
+      s.id === 'S2' ? { ...s, pinnedAt: 200 } : s,
+    )
+    await settle()
+    expect(pinnedIds()).toEqual(['S2', 'S1'])
+    expect(pinOf('S2').attributes('aria-label')).toBe('Unpin')
+
+    // Unpinning asks for false.
+    answer('PUT /api/sessions/S1/pin', { status: 200, body: sessionOf('S1') })
+    await pinOf('S1').trigger('click')
+    await settle()
+    expect(puts().at(-1)).toEqual(['/api/sessions/S1/pin', '{"pinned":false}'])
+    expect(pinnedIds()).toEqual(['S2', 'S1'])
+
+    // Refused: the core's message in the card, gone on the next press.
+    const again = later()
+    answer(
+      'PUT /api/sessions/S2/pin',
+      error(404, 'SESSION_NOT_FOUND', 'Session not found.'),
+      again.reply,
+    )
+    await pinOf('S2').trigger('click')
+    await settle()
+    const shown = itemOf('S2').get('[data-test=pin-error]')
+    expect(shown.attributes('role')).toBe('alert')
+    expect(shown.text()).toBe('Session not found.')
+    expect(pinOf('S2').attributes('disabled')).toBeUndefined()
+    await pinOf('S2').trigger('click')
+    await settle()
+    expect(itemOf('S2').find('[data-test=pin-error]').exists()).toBe(false)
+    expect(puts().at(-1)).toEqual(['/api/sessions/S2/pin', '{"pinned":false}'])
+    again.give({ status: 200, body: sessionOf('S2') })
+    await settle()
+    expect(itemOf('S2').find('[data-test=pin-error]').exists()).toBe(false)
+
+    // Unreachable: the app says so, not the card.
+    answer('PUT /api/sessions/S2/pin', 'network-error')
+    await pinOf('S2').trigger('click')
+    await settle()
+    expect(itemOf('S2').find('[data-test=pin-error]').exists()).toBe(false)
+    expect(pinOf('S2').attributes('disabled')).toBeUndefined()
+  })
+
+  it('expand on select in status mode and pinned', async () => {
+    localStorage.setItem(
+      'alweice-hub-sidebar-view',
+      JSON.stringify({ groupBy: 'status', sortBy: 'added', collapsed: ['st:idle', 'pinned'] }),
+    )
+    await mountSidebar('/', [
+      sessionOf('S3', { state: 'running' }),
+      sessionOf('S2', { state: 'running', pinnedAt: 100 }),
+      sessionOf('S1', { state: 'ended' }),
+    ])
+    expect(cardIds()).toEqual(['S1'])
+    const toggleOf = (t: string) => w.get(`[data-test=${t}]`)
+    expect(toggleOf('pinned-toggle').attributes('aria-expanded')).toBe('false')
+    expect(toggleOf('status-group-toggle').attributes('aria-expanded')).toBe('false')
+
+    // Selected in a collapsed status group: it opens, the rest stays.
+    await router.push('/sessions/S3')
+    await settle()
+    expect(cardIds()).toEqual(['S3', 'S1'])
+    expect(cardOf('S3').attributes('aria-current')).toBe('page')
+    expect(saved()).toEqual(['pinned'])
+
+    // Selected in the collapsed pinned section: it opens.
+    await router.push('/sessions/S2')
+    await settle()
+    expect(cardIds()).toEqual(['S2', 'S3', 'S1'])
+    expect(toggleOf('pinned-toggle').attributes('aria-expanded')).toBe('true')
+    expect(saved()).toEqual([])
   })
 })

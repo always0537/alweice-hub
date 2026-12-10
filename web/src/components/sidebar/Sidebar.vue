@@ -1,12 +1,13 @@
 <script setup lang="ts">
 // The sidebar: every conversation on Hub's list, grouped by project (a git repo with its main
 // checkout and worktrees, or a folder not in git) and, inside a project, by workspace (one working
-// folder, shown with its branch), or by status, as the view options say. A project with a single
-// workspace has no workspace layer. The order, the grouping, the counts, the status lights and
-// which conversations need you all come from the tree `buildTree` (model.ts) works out; the
-// sidebar does not sort or count anything itself. Search with the view options, the Needs you /
-// Working filters and "next one that needs you" sit above the list; Agent settings, the theme and
-// Sign out below. The address is the only "selected": the sidebar never keeps its own.
+// folder, shown with its branch), or by status, as the view options say; the pinned ones above
+// them all. A project with a single workspace has no workspace layer. The order, the grouping,
+// the counts, the status lights and which conversations need you all come from the tree
+// `buildTree` (model.ts) works out; the sidebar does not sort or count anything itself. Search
+// with the view options, the Needs you / Working filters and "next one that needs you" sit above
+// the list; Agent settings, the theme and Sign out below. The address is the only "selected": the
+// sidebar never keeps its own.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { Session } from '../../api'
@@ -280,13 +281,42 @@ const footBtn =
         </p>
       </template>
       <div
-        v-else-if="filtering && tree.groups.length === 0"
+        v-else-if="filtering && tree.pinned === null && tree.groups.length === 0"
         class="px-3 py-6 text-center text-[13px] text-rail-muted"
         data-test="no-matching"
       >
         <p class="mb-2">{{ texts.noMatching }}</p>
         <Btn size="sm" data-test="reset-filters" @click="resetFilters">{{ texts.resetFilters }}</Btn>
       </div>
+
+      <section v-if="tree.pinned" class="mt-1.5" data-test="pinned">
+        <GroupRow
+          kind="pinned"
+          :label="texts.pinned"
+          :workspace="null"
+          :collapsed="tree.pinned.collapsed"
+          :count="tree.pinned.count"
+          :worst="tree.pinned.worst"
+          @toggle="toggle(tree.pinned.key)"
+        >
+          <template #icon>
+            <Icon name="pinFilled" :size="14" class="shrink-0 text-rail-faint" />
+          </template>
+        </GroupRow>
+        <ul v-if="!tree.pinned.collapsed" class="flex flex-col gap-1.5 pt-0.5 pl-[22px]">
+          <SessionCard
+            v-for="c in tree.pinned.cards"
+            :key="c.session.id"
+            :session="c.session"
+            :status="c.status"
+            :show-where="c.showWhere"
+            :where="c.where"
+            :selected="c.session.id === selectedId"
+            :now="now"
+            @delete="deleting = c.session"
+          />
+        </ul>
+      </section>
 
       <section v-for="p in projects" :key="p.key" class="mt-1.5" data-test="project">
         <GroupRow

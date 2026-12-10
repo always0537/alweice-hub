@@ -1,4 +1,5 @@
-// 16×16 line icons, 1.6 stroke, currentColor. Constant strings only: they are rendered with v-html.
+// 16×16 line icons, 1.6 stroke, currentColor (`pinFilled` is filled with it too). Constant strings
+// only: they are rendered with v-html.
 export const iconPaths = {
   server: '<rect x="2.5" y="2.5" width="11" height="4.5" rx="1.2"/><rect x="2.5" y="9" width="11" height="4.5" rx="1.2"/><path d="M5 4.75h.01M5 11.25h.01"/>',
   shield: '<path d="M8 1.8l5 1.9v4c0 3.1-2.1 5.4-5 6.5-2.9-1.1-5-3.4-5-6.5v-4z"/>',
@@ -29,6 +30,8 @@ export const iconPaths = {
   search: '<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>',
   copy: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2"/>',
   check: '<path d="M3 8.5l3.2 3.2L13 4.8"/>',
+  pin: '<path d="M9.5 2L14 6.5l-1.7.6-2.4 2.4.2 2.7-1.1 1.1L2.7 7l1.1-1.1 2.7.2 2.4-2.4z"/><path d="M5.8 10.2L2.5 13.5"/>',
+  pinFilled: '<path d="M9.5 2L14 6.5l-1.7.6-2.4 2.4.2 2.7-1.1 1.1L2.7 7l1.1-1.1 2.7.2 2.4-2.4z" fill="currentColor"/><path d="M5.8 10.2L2.5 13.5"/>',
   arrowDown: '<path d="M8 3v10M3.5 8.5L8 13l4.5-4.5"/>',
   arrowUp: '<path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/>',
   info: '<circle cx="8" cy="8" r="6"/><path d="M8 7.5v3.5M8 5.2h.01"/>',
