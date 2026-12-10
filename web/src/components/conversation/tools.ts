@@ -35,6 +35,10 @@ export function stripAnsi(s: string): string {
   return s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
 }
 
+/** How a tool's output and a diff are set: monospace, scrolled when long, spaces kept. */
+export const codePre =
+  'scroll-thin m-0 max-h-64 overflow-auto font-mono text-[12.5px] leading-[1.55] whitespace-pre'
+
 export type DiffRow = { line: string; kind: 'add' | 'del' | 'ctx' }
 
 const diffCache = new WeakMap<ToolDiff, DiffRow[]>()

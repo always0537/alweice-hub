@@ -10,7 +10,8 @@ import type { ToolItem } from '../../api'
 import { texts } from '../../texts'
 import CopyBtn from '../ui/CopyBtn.vue'
 import Icon from '../ui/Icon.vue'
-import { diffRows, stripAnsi, toolIcon, toolVerb } from './tools'
+import DiffView from './DiffView.vue'
+import { codePre, diffRows, stripAnsi, toolIcon, toolVerb } from './tools'
 
 const props = defineProps<{
   tool: ToolItem
@@ -58,10 +59,6 @@ function toggle() {
   if (body.value) open.value = !open.value
 }
 
-const rowTone = { add: 'bg-add text-add-ink', del: 'bg-del text-del-ink', ctx: 'text-fg-2' }
-const sign = { add: '+', del: '−', ctx: ' ' }
-const pre =
-  'scroll-thin m-0 max-h-64 overflow-auto font-mono text-[12.5px] leading-[1.55] whitespace-pre'
 </script>
 
 <template>
@@ -127,15 +124,8 @@ const pre =
         <CopyBtn v-if="diff" :text="diff.newText" :label="texts.copyEditedCode" />
         <CopyBtn v-else-if="'text' in body" :text="body.text" :label="texts.copyToolOutput" />
       </div>
-      <pre v-if="'diff' in body" :class="[pre, 'py-2']"><span
-          v-for="(r, i) in rows"
-          :key="i"
-          class="block px-3"
-          :class="rowTone[r.kind]"
-          :data-row="r.kind"
-        ><span class="inline-block w-[1.4em] select-none" :class="r.kind === 'ctx' ? 'text-faint' : ''">{{ sign[r.kind] }}</span>{{ stripAnsi(r.line) }}
-</span></pre>
-      <pre v-else :class="[pre, 'px-3 py-2 text-fg-2']">{{ body.text }}</pre>
+      <DiffView v-if="diff && 'diff' in body" :diff="diff" />
+      <pre v-else-if="'text' in body" :class="[codePre, 'px-3 py-2 text-fg-2']">{{ body.text }}</pre>
       <p
         v-if="tool.truncated"
         class="border-t border-line px-3 py-1.5 text-[12px] text-faint"
