@@ -14,6 +14,7 @@ import {
   removeAgentsVia,
   rowsOf,
   signIn,
+  unfold,
   work,
   writeScript,
 } from './helpers'
@@ -172,6 +173,8 @@ test('a new session answers piece by piece', async ({ page }) => {
   const tool = contentOf(page).getByTestId('tool')
   await expect(tool.getByTestId('tool-title')).toHaveText('Read a.txt')
   await expect(tool).toHaveAttribute('data-state', 'running')
+  // The turn ends and folds: opened to see the card and the first part.
+  await unfold(page)
   await expect(tool).toHaveAttribute('data-state', 'done')
   await expect(tool.getByTestId('tool-status')).toHaveCount(0)
   await expect(assistant).toHaveText(['First part.', 'Second part.'])
@@ -273,6 +276,7 @@ test('requests wait for an answer', async ({ page }) => {
   await expect(submit).toBeEnabled()
   await submit.click()
   await expect(card).toHaveCount(0)
+  await unfold(page)
   await expect(answered).toHaveCount(2)
   await expect(contentOf(page).locator('[data-item=assistant]')).toHaveText(['All set.'])
   await expect(rowsOf(page).first()).not.toHaveAttribute('data-status', 'waiting')
@@ -311,6 +315,7 @@ test('stopping a turn', async ({ page }) => {
   await expect(stop).toBeDisabled()
   await expect(contentOf(page).getByTestId('notice')).toHaveText('Interrupted.')
   await expect(stop).toHaveCount(0)
+  await unfold(page)
   const notSent = itemsOf(page).filter({ has: page.getByTestId('not-sent') })
   await expect(notSent.getByTestId('item-text')).toHaveText('Next, please')
   await expect(notSent.getByTestId('not-sent')).toHaveText('Not sent')
@@ -516,6 +521,7 @@ test('when the agent exits', async ({ page }) => {
   // 10. Why it exited, above Resume; what waited is marked.
   await expect(page.getByTestId('exited')).toHaveText(`${AGENT} exited: exit code 1: boom`)
   await expect(page.getByTestId('resume')).toBeVisible()
+  await unfold(page)
   const notSent = itemsOf(page).filter({ has: page.getByTestId('not-sent') })
   await expect(notSent.getByTestId('item-text')).toHaveText('Never sent')
   const cancelled = contentOf(page).getByTestId('answered-request')

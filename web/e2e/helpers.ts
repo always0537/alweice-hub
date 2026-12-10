@@ -169,3 +169,17 @@ export async function removeAgentsVia(
     })
   }
 }
+
+/**
+ * Waits until no turn runs in the conversation shown, then opens every folded turn and group of
+ * tool calls in it, so that every item is on the page (an ended turn folds to its summary row,
+ * PRD-11).
+ */
+export async function unfold(page: Page) {
+  const content = page.getByTestId('content')
+  await expect(content.getByTestId('working')).toHaveCount(0)
+  const folded = content.locator(
+    '[data-test=turn-summary][aria-expanded=false], [data-test=group-summary][aria-expanded=false]',
+  )
+  while ((await folded.count()) > 0) await folded.first().click()
+}
