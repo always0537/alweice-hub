@@ -81,6 +81,7 @@ impl Tools {
             target: target_of(&call, &self.cwd),
             input: cutter.input(input),
             diff: cutter.diff(call.diff.clone()),
+            todos: None,
             truncated: cutter.truncated(),
         };
         call.sent_diff = call.diff.clone();
@@ -128,6 +129,7 @@ impl Tools {
             target: target_of(&call, &self.cwd),
             title: call.title,
             kind: call.kind,
+            todos: None,
             truncated: cutter.truncated(),
         })
     }

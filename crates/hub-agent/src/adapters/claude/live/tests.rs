@@ -15,7 +15,7 @@ use super::super::transcript::transcript_items;
 use super::{ChildEnv, child_env};
 use crate::session::{
     AgentCtx, Choice, DriverError, Item, LiveSession, SessionDriver, SessionEvent, StartSpec,
-    ToolKind, TurnEnd, valid_session_id,
+    TodoEntry, TodoOp, TodoStatus, ToolKind, ToolTodos, TurnEnd, valid_session_id,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -791,6 +791,7 @@ async fn live_turn_maps_stream_to_events() {
             target: Some("git init hub-fixture-repo".to_string()),
             input: Some(serde_json::to_string_pretty(&tool["input"]).unwrap()),
             diff: None,
+            todos: None,
             truncated: false,
         })
     );
@@ -804,6 +805,7 @@ async fn live_turn_maps_stream_to_events() {
             title: None,
             kind: None,
             target: None,
+            todos: None,
             truncated: false,
         })
     );
@@ -1861,4 +1863,104 @@ async fn edit_live_has_details() {
         .filter(|item| matches!(item, Item::Tool { .. }))
         .collect();
     assert_eq!(live_tools, history_tools);
+}
+
+#[tokio::test]
+async fn live_task_create_reads_tool_use_result() {
+    // Handwritten: a `TaskCreate` whose result message has a structured `tool_use_result`;
+    // two in one response, whose results come in one message (whose `task` it is cannot be
+    // told); one whose `tool_use_result` is a string (as when the call is rejected); a `TaskGet`,
+    // whose result has a `task` too but adds nothing.
+    let fake = Fake::new();
+    let create = |id: &str, subject: &str| {
+        json!({"type": "tool_use", "id": id, "name": "TaskCreate",
+               "input": {"subject": subject, "description": "d"}})
+    };
+    let result = |id: &str| json!({"type": "tool_result", "tool_use_id": id, "content": "ok"});
+    let assistant = |content: Value| {
+        json!({"type": "assistant", "parent_tool_use_id": null,
+               "message": {"role": "assistant", "content": content}})
+        .to_string()
+    };
+    let user = |content: Value, structured: Value| {
+        json!({"type": "user", "parent_tool_use_id": null,
+               "message": {"role": "user", "content": content}, "tool_use_result": structured})
+        .to_string()
+    };
+    let lines = vec![
+        assistant(json!([create("toolu_c1", "回答")])),
+        user(
+            json!([result("toolu_c1")]),
+            json!({"task": {"id": "3", "subject": "回答"}}),
+        ),
+        assistant(json!([create("toolu_c2", "a"), create("toolu_c3", "b")])),
+        user(
+            json!([result("toolu_c2"), result("toolu_c3")]),
+            json!({"task": {"id": "4", "subject": "a"}}),
+        ),
+        assistant(json!([create("toolu_c4", "x")])),
+        user(json!([result("toolu_c4")]), json!("User rejected tool use")),
+        assistant(
+            json!([{"type": "tool_use", "id": "toolu_g1", "name": "TaskGet",
+                          "input": {"taskId": "3"}}]),
+        ),
+        user(
+            json!([result("toolu_g1")]),
+            json!({"task": {"id": "3", "subject": "回答", "status": "completed"}}),
+        ),
+        json!({"type": "result", "subtype": "success", "is_error": false, "result": ""})
+            .to_string(),
+    ];
+    fake.claude(&[on_prompt(lines)]);
+    let mut live = started(&fake).await;
+
+    live.prompt("go").await.unwrap();
+    let todos: Vec<_> = turn(&mut live)
+        .await
+        .into_iter()
+        .filter_map(|event| match event {
+            SessionEvent::ToolCall {
+                tool_call_id,
+                todos,
+                ..
+            } => Some(("call", tool_call_id, todos)),
+            SessionEvent::ToolResult {
+                tool_call_id,
+                todos,
+                ..
+            } => Some(("result", tool_call_id, todos)),
+            _ => None,
+        })
+        .collect();
+    let added = ToolTodos {
+        op: TodoOp::Add,
+        items: vec![TodoEntry {
+            id: Some("3".into()),
+            text: Some("回答".into()),
+            status: Some(TodoStatus::Pending),
+        }],
+    };
+    let none = |kind: &'static str, id: &str| (kind, id.to_string(), None);
+    assert_eq!(
+        todos,
+        [
+            none("call", "toolu_c1"),
+            ("result", "toolu_c1".to_string(), Some(added)),
+            none("call", "toolu_c2"),
+            none("call", "toolu_c3"),
+            none("result", "toolu_c2"),
+            none("result", "toolu_c3"),
+            none("call", "toolu_c4"),
+            none("result", "toolu_c4"),
+            (
+                "call",
+                "toolu_g1".to_string(),
+                Some(ToolTodos {
+                    op: TodoOp::Read,
+                    items: vec![],
+                }),
+            ),
+            none("result", "toolu_g1"),
+        ]
+    );
 }

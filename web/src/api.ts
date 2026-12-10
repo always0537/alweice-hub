@@ -275,10 +275,24 @@ export interface ToolDiff {
   newText: string
 }
 
+/** Where a to-do is. */
+export type TodoStatus = 'pending' | 'in_progress' | 'completed'
+
+/**
+ * The to-do list a to-do tool reads or changes: `replace` the whole list, `add`, `update` (only
+ * the fields given; the others `null`), `remove`, or `read` (nothing changes, `items` empty).
+ */
+export interface ToolTodos {
+  op: 'replace' | 'add' | 'update' | 'remove' | 'read'
+  items: { id: string | null; text: string | null; status: TodoStatus | null }[]
+}
+
 /**
  * A tool call and its result (`ok` is `null` until there is one). The other fields come from a
  * newer core and may be missing (taken as `null` and `false`): `input` is the call's input as
- * indented JSON (`null` when there is a `diff`); `truncated` says something was cut short.
+ * indented JSON (`null` when there is a `diff`); `todos` is the to-do change of a to-do tool
+ * (`null` for any other tool, and when an older core did not send it); `truncated` says
+ * something was cut short.
  */
 export interface ToolItem {
   type: 'tool'
@@ -290,6 +304,7 @@ export interface ToolItem {
   input?: string | null
   output?: string | null
   diff?: ToolDiff | null
+  todos?: ToolTodos | null
   truncated?: boolean
 }
 
@@ -301,7 +316,8 @@ export type Item =
   | ToolItem
   /** A request that ended: `label` is the answer picked, `null` when it was cancelled. */
   | { type: 'request'; kind: RequestKind; title: string; label: string | null }
-  | { type: 'notice'; text: string }
+  /** `kind` is `resumed` on the line where the session was resumed; missing or `null` otherwise. */
+  | { type: 'notice'; text: string; kind?: 'resumed' | null }
 
 /** A model or a mode an agent offers. */
 export interface Choice {

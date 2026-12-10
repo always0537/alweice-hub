@@ -1,8 +1,9 @@
 // Applying a session's events to its conversation, the way the core folds them.
 import { describe, expect, it } from 'vitest'
-import type { ItemsView } from '../src/api'
+import type { Item, ItemsView, ToolTodos } from '../src/api'
 import { applyEvent } from '../src/conversation'
 import type { SessionEvent } from '../src/events'
+import { texts } from '../src/texts'
 import { sessionOf } from './harness'
 
 const viewOf = (): ItemsView => ({
@@ -52,6 +53,7 @@ describe('conversation', () => {
         input: null,
         output: null,
         diff,
+        todos: null,
         truncated: false,
       },
     ])
@@ -105,6 +107,7 @@ describe('conversation', () => {
       input: '{}',
       output: 'boom',
       diff: diff2,
+      todos: null,
       truncated: true,
     })
     applyEvent(view, ev('tool_call', { toolCallId: 't3', title: 'Read', kind: 'read' }))
@@ -123,10 +126,56 @@ describe('conversation', () => {
       input: null,
       output: null,
       diff: null,
+      todos: null,
       truncated: false,
     })
     applyEvent(view, ev('tool_result', { toolCallId: 't4', ok: true }))
     expect(view.items[3]).toMatchObject({ ok: true, title: 'Old', kind: null, output: null })
     expect(view.items[3]).toMatchObject({ truncated: false })
   })
+
+  it('tool todos follow the call and the result', () => {
+    const view = viewOf()
+    const replace: ToolTodos = {
+      op: 'replace',
+      items: [{ id: null, text: '寫測試', status: 'in_progress' }],
+    }
+    const add: ToolTodos = { op: 'add', items: [{ id: '3', text: '回答', status: 'pending' }] }
+    const call = (id: string, todos?: ToolTodos) =>
+      ev('tool_call', { toolCallId: id, title: 'Task', kind: 'todos', ...(todos && { todos }) })
+
+    // The call's todos go on the card; a result with null or none keeps them.
+    applyEvent(view, call('t1', replace))
+    expect(view.items[0]).toMatchObject({ todos: replace })
+    applyEvent(view, ev('tool_result', { toolCallId: 't1', ok: true, ...nulls, todos: null }))
+    expect(view.items[0]).toMatchObject({ ok: true, todos: replace })
+    applyEvent(view, ev('tool_result', { toolCallId: 't1', ok: true }))
+    expect(view.items[0]).toMatchObject({ todos: replace })
+
+    // An older call without todos: null; the result's are taken.
+    applyEvent(view, call('t2'))
+    expect(view.items[1]).toMatchObject({ todos: null })
+    applyEvent(view, ev('tool_result', { toolCallId: 't2', ok: true, todos: add }))
+    expect(view.items[1]).toMatchObject({ todos: add })
+
+    // A result's todos replace the call's.
+    applyEvent(view, call('t3', replace))
+    applyEvent(view, ev('tool_result', { toolCallId: 't3', ok: true, todos: add }))
+    expect(view.items[2]).toMatchObject({ todos: add })
+  })
+
+  it('notices of an ended turn have no kind; a resumed one fits the items', () => {
+    const view = viewOf()
+    applyEvent(view, ev('turn_ended', { reason: 'interrupted' }))
+    applyEvent(view, ev('turn_ended', { reason: 'error', message: 'boom' }))
+    applyEvent(view, ev('turn_ended', { reason: 'done' }))
+    expect(view.items).toEqual([
+      { type: 'notice', text: texts.interrupted },
+      { type: 'notice', text: texts.turnError('boom') },
+    ])
+    const resumed: Item = { type: 'notice', text: 'Resumed this conversation.', kind: 'resumed' }
+    view.items.unshift(resumed)
+    expect(view.items[0]).toEqual(resumed)
+  })
+
 })

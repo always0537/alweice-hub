@@ -14,8 +14,8 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use hub_agent::registry::{self, Record};
 use hub_agent::session::{
-    AgentCtx, Choice, DriverError, ExistingSession, Item, Request, SessionDriver, UNSUPPORTED,
-    valid_session_id,
+    AgentCtx, Choice, DriverError, ExistingSession, Item, NoticeKind, Request, SessionDriver,
+    UNSUPPORTED, valid_session_id,
 };
 use hub_agent::{AgentEnv, AgentError, Status, adapters};
 use rusqlite::Connection;
@@ -667,6 +667,7 @@ impl Sessions {
 fn with_resumes(items: Vec<Item>, positions: &[usize]) -> Vec<Item> {
     let notice = || Item::Notice {
         text: RESUMED_NOTICE.to_string(),
+        kind: Some(NoticeKind::Resumed),
     };
     let mut marks = positions.iter().peekable();
     let mut out = Vec::with_capacity(items.len() + positions.len());

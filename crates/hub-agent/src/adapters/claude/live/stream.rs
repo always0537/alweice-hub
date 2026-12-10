@@ -76,23 +76,41 @@ impl ClaudeLive {
                     let Some(id) = block.get("id").and_then(Value::as_str) else {
                         continue;
                     };
-                    if !self.tool_calls.insert(id.to_string()) {
+                    if self.tool_calls.contains_key(id) {
                         continue;
                     }
                     let name = block
                         .get("name")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
+                    self.tool_calls.insert(id.to_string(), name.to_string());
                     let input = block.get("input").unwrap_or(&Value::Null);
                     self.queue.push_back(tool_call_event(id, name, input));
                 }
             }
             "user" if !from_subagent(message) => {
-                for block in blocks(message) {
-                    if block.get("type").and_then(Value::as_str) != Some("tool_result") {
-                        continue;
-                    }
-                    if let Some(result) = tool_result_event(block) {
+                let results: Vec<&Value> = blocks(message)
+                    .iter()
+                    .filter(|block| {
+                        block.get("type").and_then(Value::as_str) == Some("tool_result")
+                    })
+                    .collect();
+                // The tool's structured result beside the message's content.
+                // ported from claude-agent-sdk 0.2.190 _internal/message_parser.py parse_message
+                // (UserMessage.tool_use_result)
+                // It is the message's, not a block's: only with exactly one result can it be told
+                // whose it is (the Hub's own rule, ADR-11-1).
+                let structured = match results[..] {
+                    [_] => message.get("tool_use_result"),
+                    _ => None,
+                };
+                for block in results {
+                    let name = block
+                        .get("tool_use_id")
+                        .and_then(Value::as_str)
+                        .and_then(|id| self.tool_calls.get(id))
+                        .map(String::as_str);
+                    if let Some(result) = tool_result_event(block, name, structured) {
                         self.queue.push_back(result);
                     }
                 }

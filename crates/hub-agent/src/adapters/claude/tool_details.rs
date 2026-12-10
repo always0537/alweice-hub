@@ -6,7 +6,10 @@ use serde_json::Value;
 
 use super::tool_title::{first_string_field, tool_title};
 use super::transcript::truthy;
-use crate::session::{Cutter, SessionEvent, ToolDiff, ToolKind, input_json, target_text};
+use crate::session::{
+    Cutter, SessionEvent, TodoEntry, TodoOp, TodoStatus, ToolDiff, ToolKind, ToolTodos, input_json,
+    target_text,
+};
 
 /// The kind of the tool `name`, and the field of its input that says what it acts on (`None`:
 /// no field; [`ToolKind::Other`] takes the first string field instead):
@@ -94,9 +97,99 @@ fn diff_of(name: &str, input: &Value) -> Option<ToolDiff> {
     }
 }
 
+/// The to-do change of a call to `name` with its raw `input` (never the cut `input` text, whose
+/// JSON may be cut short). The Hub's own rule; the SDK has none.
+///
+/// | Tool | `op` | Items |
+/// | :--- | :--- | :--- |
+/// | `TodoWrite` | `replace` | each of `todos`: `content` as the text, its `status`, no id |
+/// | `TaskUpdate` | `update` | one: `taskId`, `subject` as the text, `status` (each `null` if absent) |
+/// | `TaskUpdate` with `status` `deleted` | `remove` | one: `taskId` alone |
+/// | `TaskGet`, `TaskList` | `read` | none |
+/// | `TaskCreate` (its id is only in its result: [`todos_of_result`]), any other | — | — |
+///
+/// `None` as well when a field is missing or of the wrong type, or a status is not one of
+/// `pending`, `in_progress`, `completed` (or `deleted` for `TaskUpdate`).
+fn todos_of_call(name: &str, input: &Value) -> Option<ToolTodos> {
+    match name {
+        "TodoWrite" => {
+            let items = input
+                .get("todos")?
+                .as_array()?
+                .iter()
+                .map(|todo| {
+                    Some(TodoEntry {
+                        id: None,
+                        text: Some(str_field(todo, "content")?.to_string()),
+                        status: Some(todo_status(str_field(todo, "status")?)?),
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(ToolTodos {
+                op: TodoOp::Replace,
+                items,
+            })
+        }
+        "TaskUpdate" => {
+            let id = Some(str_field(input, "taskId")?.to_string());
+            let (op, status) = match input.get("status") {
+                None => (TodoOp::Update, None),
+                Some(status) => match status.as_str()? {
+                    "deleted" => (TodoOp::Remove, None),
+                    status => (TodoOp::Update, Some(todo_status(status)?)),
+                },
+            };
+            let text = match op {
+                TodoOp::Remove => None,
+                _ => str_field(input, "subject").map(str::to_string),
+            };
+            Some(ToolTodos {
+                op,
+                items: vec![TodoEntry { id, text, status }],
+            })
+        }
+        "TaskGet" | "TaskList" => Some(ToolTodos {
+            op: TodoOp::Read,
+            items: Vec::new(),
+        }),
+        _ => None,
+    }
+}
+
+/// The to-do change the structured result (`tool_use_result`) of a call to `name` says: for
+/// `TaskCreate`, the task made, from its `task` with a string `id` and `subject`. `None` for any
+/// other tool (`TaskGet`'s result has a `task` too, an existing one: going by the shape alone
+/// would add it again), an unknown tool, or any other shape (a string, `null`, a list, a
+/// missing field). The Hub's own rule; the SDK has none.
+fn todos_of_result(name: Option<&str>, result: Option<&Value>) -> Option<ToolTodos> {
+    if name != Some("TaskCreate") {
+        return None;
+    }
+    let task = result?.get("task")?;
+    Some(ToolTodos {
+        op: TodoOp::Add,
+        items: vec![TodoEntry {
+            id: Some(str_field(task, "id")?.to_string()),
+            text: Some(str_field(task, "subject")?.to_string()),
+            status: Some(TodoStatus::Pending),
+        }],
+    })
+}
+
+/// The status named `name`; `None` for any other.
+fn todo_status(name: &str) -> Option<TodoStatus> {
+    match name {
+        "pending" => Some(TodoStatus::Pending),
+        "in_progress" => Some(TodoStatus::InProgress),
+        "completed" => Some(TodoStatus::Completed),
+        _ => None,
+    }
+}
+
 /// The `tool_call` of a `tool_use` block with `id`, `name` and `input`: the title
-/// ([`tool_title`]), kind and target ([`kind_of`]), the diff ([`diff_of`]), and the input's
-/// JSON when there is no diff (the diff shows the same text). Cut to the limits.
+/// ([`tool_title`]), kind and target ([`kind_of`]), the diff ([`diff_of`]), the to-do change
+/// ([`todos_of_call`], from the raw input, so cutting the input text never touches it), and the
+/// input's JSON when there is no diff (the diff shows the same text). Cut to the limits.
 pub(super) fn tool_call_event(id: &str, name: &str, input: &Value) -> SessionEvent {
     let (kind, _) = kind_of(name);
     let diff = diff_of(name, input);
@@ -115,6 +208,7 @@ pub(super) fn tool_call_event(id: &str, name: &str, input: &Value) -> SessionEve
         target: target_of(name, input),
         input: input_text,
         diff,
+        todos: todos_of_call(name, input),
         truncated: cutter.truncated(),
     }
 }
@@ -137,8 +231,15 @@ fn output_of(content: Option<&Value>) -> Option<String> {
 }
 
 /// The `tool_result` of a `tool_result` block: failed when its `is_error` is truthy, with its
-/// output ([`output_of`]) cut to the limit. `None` without a `tool_use_id`.
-pub(super) fn tool_result_event(block: &Value) -> Option<SessionEvent> {
+/// output ([`output_of`]) cut to the limit, and the to-do change ([`todos_of_result`]) of
+/// `structured`, the structured result when the caller can tell it is this block's, read by
+/// `name`, the tool of the call it answers (`None` when that call was not seen). `None`
+/// without a `tool_use_id`.
+pub(super) fn tool_result_event(
+    block: &Value,
+    name: Option<&str>,
+    structured: Option<&Value>,
+) -> Option<SessionEvent> {
     let id = str_field(block, "tool_use_id")?;
     let mut cutter = Cutter::new();
     let output = cutter.output(output_of(block.get("content")));
@@ -150,6 +251,7 @@ pub(super) fn tool_result_event(block: &Value) -> Option<SessionEvent> {
         title: None,
         kind: None,
         target: None,
+        todos: todos_of_result(name, structured),
         truncated: cutter.truncated(),
     })
 }

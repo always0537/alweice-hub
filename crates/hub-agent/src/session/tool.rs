@@ -129,3 +129,46 @@ pub fn input_json(input: &Value) -> Option<String> {
     }
     serde_json::to_string_pretty(input).ok()
 }
+
+/// The to-do list a to-do tool reads or changes (DESIGN-11 I1), made by the adapter from the
+/// tool's raw input or structured result. JSON:
+/// `{"op":"replace","items":[{"id":null,"text":"Write the tests","status":"in_progress"}]}`;
+/// `{"op":"add","items":[{"id":"3","text":"Answer","status":"pending"}]}`;
+/// `{"op":"update","items":[{"id":"1","text":null,"status":"completed"}]}`;
+/// `{"op":"remove","items":[{"id":"1","text":null,"status":null}]}`;
+/// `{"op":"read","items":[]}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolTodos {
+    pub op: TodoOp,
+    pub items: Vec<TodoEntry>,
+}
+
+/// What a to-do tool does to the list. JSON: `"replace"` (the whole list), `"add"`, `"update"`
+/// (only the fields given), `"remove"`, `"read"` (nothing changes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoOp {
+    Replace,
+    Add,
+    Update,
+    Remove,
+    Read,
+}
+
+/// One entry of a to-do change. Each field is `null` (written, not left out) when the tool
+/// does not give it: `id` for a list without ids, `text` and `status` when they do not change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TodoEntry {
+    pub id: Option<String>,
+    pub text: Option<String>,
+    pub status: Option<TodoStatus>,
+}
+
+/// Where a to-do is. JSON: `"pending"`, `"in_progress"`, `"completed"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
