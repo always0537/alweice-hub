@@ -37,12 +37,24 @@ export function stripAnsi(s: string): string {
 
 export type DiffRow = { line: string; kind: 'add' | 'del' | 'ctx' }
 
-/** A diff's lines, each added, removed or kept; a new file (`oldText` null) is all added. */
+const diffCache = new WeakMap<ToolDiff, DiffRow[]>()
+
+/**
+ * A diff's lines, each added, removed or kept; a new file (`oldText` null) is all added.
+ *
+ * The rows are worked out once per `ToolDiff` object and cached, so the same object always gives
+ * back the same array. That array is shared: callers must not change it (no `push`, `sort` or
+ * editing its rows); copy it first.
+ */
 export function diffRows(diff: ToolDiff): DiffRow[] {
-  return diffLines(diff.oldText ?? '', diff.newText).flatMap((part) =>
+  const cached = diffCache.get(diff)
+  if (cached) return cached
+  const rows = diffLines(diff.oldText ?? '', diff.newText).flatMap((part) =>
     part.value
       .replace(/\n$/, '')
       .split('\n')
       .map((line): DiffRow => ({ line, kind: part.added ? 'add' : part.removed ? 'del' : 'ctx' })),
   )
+  diffCache.set(diff, rows)
+  return rows
 }
