@@ -1,6 +1,7 @@
 // A live conversation on screen: the snapshot `GET /api/sessions/{id}/items` gave, with the
 // session's events applied on top, folded the way the core folds them (pieces of one message
-// joined, a tool card's result on its card, a closed request kept as an entry). A tool result
+// joined, thinking in a row joined into one entry with a blank line where its message changes, a
+// tool card's result on its card, a closed request kept as an entry). A tool result
 // writes its `ok` and `output`, replaces the card's diff, title, kind, target and todos only
 // where it has one (so a result without todos keeps the call's), and keeps `truncated` once
 // either side set it; older events without these fields leave them `null` and `false`.
@@ -26,6 +27,17 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
       const last = items.at(-1)
       if (last?.type === 'assistant' && last.messageId === d.messageId) last.text += d.delta
       else items.push({ type: 'assistant', text: d.delta, messageId: d.messageId })
+      break
+    }
+    case 'session.thinking': {
+      const last = items.at(-1)
+      if (last?.type === 'thinking') {
+        if (last.messageId !== d.messageId) {
+          last.text += '\n\n'
+          last.messageId = d.messageId
+        }
+        last.text += d.delta
+      } else items.push({ type: 'thinking', text: d.delta, messageId: d.messageId })
       break
     }
     case 'session.tool_call':

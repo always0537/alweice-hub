@@ -7,6 +7,10 @@ use super::{Item, RequestKind, SessionEvent, TurnEnd};
 /// The items of a conversation, built one event at a time:
 /// - `text` is added to the last item when that is the assistant's with the same message id,
 ///   else starts a new assistant item (so one message split by another item is two items);
+/// - `thinking` is added to the last item when that is a thinking item, with `"\n\n"` between
+///   when its message id differs from the item's current one (the item then takes the new id);
+///   else it starts a new thinking item. Thinking in a row is so always one item, and text and
+///   thinking are never joined to each other;
 /// - `tool_call` adds a tool item with no result yet, with the call's details;
 /// - `tool_result` goes into the latest tool item with its id (none: nothing changes): `ok` and
 ///   `output` are written as they are, `diff`, `title`, `kind`, `target` and `todos` replace the
@@ -43,6 +47,24 @@ impl Folder {
                     text.push_str(delta);
                 } else {
                     self.items.push(Item::Assistant {
+                        text: delta.clone(),
+                        message_id: Some(message_id.clone()),
+                    });
+                }
+            }
+            SessionEvent::Thinking { message_id, delta } => {
+                if let Some(Item::Thinking {
+                    text,
+                    message_id: last,
+                }) = self.items.last_mut()
+                {
+                    if last.as_deref() != Some(message_id.as_str()) {
+                        text.push_str("\n\n");
+                        *last = Some(message_id.clone());
+                    }
+                    text.push_str(delta);
+                } else {
+                    self.items.push(Item::Thinking {
                         text: delta.clone(),
                         message_id: Some(message_id.clone()),
                     });

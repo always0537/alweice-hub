@@ -212,7 +212,8 @@ pub(super) async fn list_existing(
 
 /// A conversation as `session/load` replays it, folded into items. Of the updates, user and
 /// agent message text and tool calls with their results are kept; the rest (thoughts, plans,
-/// commands, modes, content other than text) is skipped.
+/// commands, modes, content other than text) is skipped. A thought still ends the agent message
+/// before it, as it does in a live session.
 pub(super) struct Replay {
     folder: Folder,
     /// The user message being joined from consecutive `user_message_chunk`s.
@@ -225,7 +226,7 @@ impl Replay {
         Replay {
             folder: Folder::new(),
             user: None,
-            updates: Updates::new(cwd),
+            updates: Updates::replay(cwd),
         }
     }
 
@@ -265,30 +266,63 @@ impl Replay {
 }
 
 /// The events of agy's `session/update`s that a replay and a live session share (DESIGN-04
-/// K19, K53): agent message text, and tool calls with their results. Every other kind of update
-/// makes none here; the caller handles what it needs of them.
+/// K19, K53): agent message text, the agent's thoughts (live only), and tool calls with their
+/// results. Every other kind of update makes none here; the caller handles what it needs of
+/// them.
 pub(super) struct Updates {
     /// The tool calls that have not ended.
     tools: Tools,
-    /// The id of agent message chunks that come without one, until another kind of update.
+    /// The id of the text or thought chunks of the current segment that come without one, until
+    /// the segment ends.
     message_id: Option<String>,
     /// How many such ids have been made (`m1`, `m2`, ...).
     made: u64,
+    /// What the current segment is: agent message text or thoughts; `None` after anything else.
+    segment: Option<Segment>,
+    /// Whether this maps a replay: its thoughts make no events and take no `m<n>`.
+    replaying: bool,
+}
+
+/// What consecutive chunks of agy's output are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Segment {
+    Text,
+    Thought,
 }
 
 impl Updates {
-    /// The mapping of a session in the working folder `cwd`.
+    /// The mapping of a live session in the working folder `cwd`.
     pub(super) fn new(cwd: &Path) -> Updates {
         Updates {
             tools: Tools::new(cwd),
             message_id: None,
             made: 0,
+            segment: None,
+            replaying: false,
         }
+    }
+
+    /// The mapping of a replay (`session/load`) of a session in `cwd`.
+    pub(super) fn replay(cwd: &Path) -> Updates {
+        Updates {
+            replaying: true,
+            ..Updates::new(cwd)
+        }
+    }
+
+    /// The replay is over: from now on the updates are a live session's, and its `m<n>` ids go
+    /// on from the replay's.
+    pub(super) fn go_live(&mut self) {
+        self.replaying = false;
     }
 
     /// The events `update` makes:
     /// - `agent_message_chunk` with text: `text`, with the chunk's `messageId`, or else `m<n>`,
-    ///   the same for consecutive chunks and a new one after any other kind of update;
+    ///   the same for consecutive text chunks and a new one after any other kind of update
+    ///   (a thought chunk included);
+    /// - `agent_thought_chunk` with text: `thinking`, its message id made the same way (and
+    ///   a new `m<n>` after any other kind of update, a text chunk included); in a replay
+    ///   nothing, and no `m<n>` is taken, but it still ends the text before it;
     /// - `tool_call`: `tool_call` (its `title`, empty when it has none, and its details), then
     ///   `tool_result` when it carries a final `status` itself;
     /// - `tool_call_update`: nothing until it carries a final `status` (`completed` or
@@ -298,18 +332,30 @@ impl Updates {
             .get("sessionUpdate")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if kind != "agent_message_chunk" {
+        let segment = match kind {
+            "agent_message_chunk" => Some(Segment::Text),
+            "agent_thought_chunk" => Some(Segment::Thought),
+            _ => None,
+        };
+        if segment.is_none() || segment != self.segment {
             self.end_message();
         }
+        self.segment = segment;
         let mut events = Vec::new();
         match kind {
             "agent_message_chunk" => {
                 if let Some(delta) = text_of(update) {
-                    let message_id = match update.get("messageId").and_then(Value::as_str) {
-                        Some(id) => id.to_string(),
-                        None => self.made_id(),
-                    };
+                    let message_id = self.chunk_id(update);
                     events.push(SessionEvent::Text {
+                        message_id,
+                        delta: delta.to_string(),
+                    });
+                }
+            }
+            "agent_thought_chunk" if !self.replaying => {
+                if let Some(delta) = text_of(update).filter(|t| !t.is_empty()) {
+                    let message_id = self.chunk_id(update);
+                    events.push(SessionEvent::Thinking {
                         message_id,
                         delta: delta.to_string(),
                     });
@@ -330,12 +376,21 @@ impl Updates {
         events
     }
 
-    /// Ends the current message: the next chunk without an id gets a new `m<n>`.
+    /// Ends the current segment: the next chunk without an id gets a new `m<n>`.
     pub(super) fn end_message(&mut self) {
         self.message_id = None;
+        self.segment = None;
     }
 
-    /// The id for an agent message chunk without one: the current one, or a new `m<n>`.
+    /// The message id of a text or thought chunk: its own `messageId`, or else `m<n>`.
+    fn chunk_id(&mut self, update: &Value) -> String {
+        match update.get("messageId").and_then(Value::as_str) {
+            Some(id) => id.to_string(),
+            None => self.made_id(),
+        }
+    }
+
+    /// The id for a text or thought chunk without one: the current one, or a new `m<n>`.
     fn made_id(&mut self) -> String {
         if let Some(id) = &self.message_id {
             return id.clone();

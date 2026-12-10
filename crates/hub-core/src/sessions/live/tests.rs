@@ -2068,3 +2068,70 @@ async fn resume_marker_failures_only_log() {
     assert_eq!(lines("Couldn't read where session 01A was resumed"), 3);
     assert_eq!(lines("Couldn't note where session 01A was resumed"), 1);
 }
+
+/// Thinking is forwarded as `session.thinking` and kept in the live snapshot, folded; once the
+/// session ended its items come from the agent's history, which has none.
+#[tokio::test]
+async fn thinking_is_forwarded_and_kept_live() {
+    let fx = Fixture::new();
+    let steps = json!([
+        ev("thinking", json!({"messageId": "m1", "delta": "Let me "})),
+        ev("thinking", json!({"messageId": "m2", "delta": "check."})),
+        ev("text", json!({"messageId": "m2", "delta": "Done."})),
+        turn_done(),
+    ]);
+    let mut script = live(json!({}), on_prompt(steps));
+    script["history"] = json!({ AS: {"items": [
+        {"type": "user", "text": "Fix"},
+        {"type": "assistant", "text": "Done.", "messageId": "m2"}
+    ]} });
+    fx.write_script(script);
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "Fix").await;
+    let events = without_patches(until_kind(&mut sub, "session.turn_ended").await);
+    let thinking: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "session.thinking")
+        .collect();
+    assert_eq!(thinking.len(), 2, "{events:?}");
+    assert_eq!(
+        thinking[0]["data"],
+        json!({"messageId": "m1", "delta": "Let me "})
+    );
+    assert_eq!(
+        thinking[1]["data"],
+        json!({"messageId": "m2", "delta": "check."})
+    );
+    assert!(thinking.iter().all(|e| e["session"] == id.as_str()));
+
+    let view = sessions.items(&id).await.unwrap();
+    assert_eq!(
+        view.items,
+        vec![
+            Item::User {
+                text: "Fix".into(),
+                sent: true
+            },
+            Item::Thinking {
+                text: "Let me \n\ncheck.".into(),
+                message_id: Some("m2".into())
+            },
+            Item::Assistant {
+                text: "Done.".into(),
+                message_id: Some("m2".into())
+            },
+        ]
+    );
+
+    end_now(&sessions, &id).await;
+    let view = sessions.items(&id).await.unwrap();
+    assert!(!view.items.is_empty(), "{:?}", view.items);
+    assert!(
+        view.items
+            .iter()
+            .all(|item| !matches!(item, Item::Thinking { .. })),
+        "{:?}",
+        view.items
+    );
+}

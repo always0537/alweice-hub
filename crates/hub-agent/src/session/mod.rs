@@ -51,6 +51,15 @@ pub enum SessionEvent {
         message_id: String,
         delta: String,
     },
+    /// A piece of the agent's thinking while a turn runs:
+    /// `{"type":"thinking","data":{"messageId":"m3","delta":"Let me check the config first."}}`.
+    /// `message_id` is the id of the message it belongs to, made the same way as a text's. An
+    /// adapter never sends an empty `delta` (thinking the agent hides is not sent), so a thinking
+    /// item always has text. Only a live session sends it; history has no thinking.
+    Thinking {
+        message_id: String,
+        delta: String,
+    },
     /// A tool card appears. `title` is a verb and what it acts on (`Read src/main.rs`), made by
     /// the adapter. The details (DESIGN-07 I1) are always written, `null` when unknown (an
     /// older script without them reads as `null` and `false`):
@@ -217,6 +226,14 @@ pub enum Item {
         sent: bool,
     },
     Assistant {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message_id: Option<String>,
+    },
+    /// The agent's thinking, the pieces in a row joined (see [`Folder`]); only a live session
+    /// has such items: `{"type":"thinking","text":"Let me check…","messageId":"m3"}`.
+    /// `message_id` is the one of the last piece joined, left out of the JSON when `None`.
+    Thinking {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message_id: Option<String>,
