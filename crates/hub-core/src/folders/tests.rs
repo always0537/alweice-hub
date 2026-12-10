@@ -295,6 +295,73 @@ async fn plain_becomes_repo_and_nested_git_is_seen() {
     assert_eq!(view.branch.as_deref(), Some("feat-x"));
 }
 
+/// A `.git` folder git passes over (here one with only a `HEAD`, as `git init` leaves it for a
+/// moment) inside a folder's work tree.
+fn half_made_git(dir: &Path) {
+    std::fs::create_dir(dir.join(".git")).unwrap();
+    std::fs::write(dir.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+}
+
+/// The race: a probe runs while `git init` is still writing the nested `.git`, so git answers
+/// with the outer repo. The folder still becomes a repo of its own once `git init` is done.
+#[tokio::test(flavor = "multi_thread")]
+async fn git_init_seen_through_a_probe_in_between() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_r, web, _wt) = repo_and_worktree(tmp.path());
+    let (folders, told) = polling(tmp.path());
+    folders.track("web", &web);
+    let runs = || folders.probes_run.load(Ordering::SeqCst);
+    wait_for("the first probe", &told, || last(&told, "web").is_some()).await;
+    assert_eq!(last(&told, "web").unwrap().subpath.as_deref(), Some("web"));
+
+    half_made_git(&web);
+    let before = runs();
+    wait_for("a probe in between", &told, || runs() > before).await;
+    assert_eq!(last(&told, "web").unwrap().subpath.as_deref(), Some("web"));
+
+    // `git init` finishes, into the `.git` already there.
+    repo(&web);
+    wait_for("web a repo of its own", &told, || {
+        last(&told, "web").is_some_and(|v| v.kind == FolderKind::Main && v.subpath.is_none())
+    })
+    .await;
+}
+
+/// A `.git` git keeps passing over is asked about every round for a few rounds, then only as
+/// often as an unreadable folder; once it becomes a repo, that is seen.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unused_nested_git_is_asked_about_less_often() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_r, web, _wt) = repo_and_worktree(tmp.path());
+    let (folders, told) = polling(tmp.path());
+    folders.track("web", &web);
+    let runs = || folders.probes_run.load(Ordering::SeqCst);
+    wait_for("the first probe", &told, || last(&told, "web").is_some()).await;
+
+    half_made_git(&web);
+    let before = runs();
+    let first = before + 1;
+    wait_for("the probe that finds it", &told, || runs() >= first).await;
+    wait_for("a probe every round for a while", &told, || {
+        runs() >= first + UNUSED_GIT_ROUNDS as usize
+    })
+    .await;
+    let quick = runs();
+    // Then quiet: not every round any more.
+    tokio::time::sleep(EVERY * 4).await;
+    assert_eq!(runs(), quick, "asked every round past the first few");
+    // But not given up on either.
+    wait_for("an occasional probe", &told, || runs() > quick).await;
+    // Unchanged all along: nothing was sent.
+    assert_eq!(last(&told, "web").unwrap().subpath.as_deref(), Some("web"));
+
+    repo(&web);
+    wait_for("web a repo of its own", &told, || {
+        last(&told, "web").is_some_and(|v| v.kind == FolderKind::Main && v.subpath.is_none())
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn unreadable_is_retried_every_15_rounds() {
     let tmp = tempfile::tempdir().unwrap();

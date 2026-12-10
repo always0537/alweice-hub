@@ -32,6 +32,12 @@ const UNREADABLE_ROUNDS: u32 = 15;
 /// How many git probes may run at once.
 const PROBES_AT_ONCE: usize = 4;
 
+/// While a usable-looking `.git` sits inside a folder's work tree and git did not use it, git
+/// is asked again every round for this many rounds (one caught half made by `git init`
+/// becomes a repo of its own a moment later), then every [`UNREADABLE_ROUNDS`] (a broken one
+/// may never).
+const UNUSED_GIT_ROUNDS: u32 = 5;
+
 /// A working folder as the sessions show it. JSON:
 /// `{"key":"d:\\work\\wt","kind":"worktree","repo":{"key":"d:\\work\\repo\\.git","name":"repo",
 /// "root":"D:\\work\\repo"},"subpath":null,"branch":"feat","head":null,"gitError":null,
@@ -142,6 +148,9 @@ enum Watch {
         dot_git: Vec<bool>,
         /// How many folders from the folder itself lie below the work tree's root.
         levels: usize,
+        /// Rounds since git last passed over a `.git` below the work tree's root (see
+        /// [`UNUSED_GIT_ROUNDS`]); `None` while git's answer and the `.git`s agree.
+        unused_git: Option<u32>,
     },
     Plain {
         dot_git: Vec<bool>,
@@ -483,6 +492,17 @@ impl Folders {
                                 Plan::Look(entry.watch.clone())
                             }
                         }
+                        Watch::Repo {
+                            unused_git: Some(rounds),
+                            ..
+                        } => {
+                            *rounds += 1;
+                            if *rounds <= UNUSED_GIT_ROUNDS || *rounds % UNREADABLE_ROUNDS == 0 {
+                                Plan::Probe
+                            } else {
+                                Plan::Look(entry.watch.clone())
+                            }
+                        }
                         other => Plan::Look(other.clone()),
                     };
                     entry.busy = true;
@@ -541,11 +561,22 @@ impl Folders {
                     view.branch = p.branch;
                     view.head = p.head;
                     view.git_error = None;
+                    let levels = p.subpath.as_deref().map_or(0, |s| s.split('/').count());
+                    // A `.git` between the folder and the root git named: git passed over it,
+                    // most likely because `git init` had not finished writing it. Keep asking
+                    // (see `round`) instead of taking it as seen.
+                    let unused = p.dot_git.iter().take(levels).any(|&has| has);
+                    let unused_git = match (&entry.watch, unused) {
+                        (_, false) => None,
+                        (Watch::Repo { unused_git, .. }, true) => Some(unused_git.unwrap_or(0)),
+                        (_, true) => Some(0),
+                    };
                     entry.watch = Watch::Repo {
                         git_dir: p.git_dir,
                         head_file: p.head_file,
                         dot_git: p.dot_git,
-                        levels: p.subpath.as_deref().map_or(0, |s| s.split('/').count()),
+                        levels,
+                        unused_git,
                     };
                     view.subpath = p.subpath;
                 }
@@ -663,6 +694,7 @@ fn look(cwd: &Path, plan: &Plan) -> Look {
             head_file,
             dot_git,
             levels,
+            unused_git: _,
         } => {
             read_head(git_dir) != *head_file || {
                 let now = dot_git_above(cwd);
