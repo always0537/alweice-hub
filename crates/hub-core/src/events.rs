@@ -8,6 +8,11 @@
 //! Every [`PING_EVERY`] the server sends a ping and checks a browser's sign-in again (K25):
 //! once it is gone (signed out, the password set again, expired) the socket is closed with
 //! [`SIGNED_OUT`]. The CLI's token is not checked again: it only changes when the core starts.
+//!
+//! A socket the server closes for falling behind or for a sign-in that is gone, and one whose
+//! send fails, leaves a line in the log ([`LAGGED_LOG`], [`SIGNED_OUT_LOG`], [`SEND_FAILED_LOG`]),
+//! so a window that showed "Reconnecting…" can be told apart later. A client that closes its
+//! socket (a page closed or reloaded) and the server stopping are not logged: they are routine.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,6 +41,14 @@ pub const PING_EVERY: Duration = Duration::from_secs(20);
 /// The close code when the sign-in of the socket is no longer valid; the web app then goes to
 /// the sign-in page.
 pub const SIGNED_OUT: u16 = 4401;
+
+/// Logged when a client fell too far behind and its socket was closed with `1001`.
+pub const LAGGED_LOG: &str =
+    "Closed an event socket: the client fell too far behind reading events.";
+/// Logged when a browser's sign-in was gone and its socket was closed with [`SIGNED_OUT`].
+pub const SIGNED_OUT_LOG: &str = "Closed an event socket: its sign-in is no longer valid.";
+/// Logged when sending to a socket failed (the connection was gone).
+pub const SEND_FAILED_LOG: &str = "An event socket broke: sending to it failed.";
 
 /// How long closing a socket may take: sending the close frame and reading the answer.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
@@ -130,6 +143,7 @@ async fn stream(
             event = subscription.next() => {
                 let Some(event) = event else {
                     // Cut off: the client fell too far behind (or the sessions are gone).
+                    state.log.info(LAGGED_LOG);
                     close(&mut socket, close_code::AWAY).await;
                     return;
                 };
@@ -151,6 +165,7 @@ async fn stream(
                     match state.sign_in_alive(id_hash).await {
                         Ok(true) => {}
                         Ok(false) => {
+                            state.log.info(SIGNED_OUT_LOG);
                             close(&mut socket, SIGNED_OUT).await;
                             return;
                         }
@@ -166,7 +181,10 @@ async fn stream(
             biased;
             sent = socket.send(message) => match sent {
                 Ok(()) => false,
-                Err(_) => return,
+                Err(_) => {
+                    state.log.info(SEND_FAILED_LOG);
+                    return;
+                }
             },
             () = server_stops(&mut closing) => true,
         };
