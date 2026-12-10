@@ -224,3 +224,160 @@ fn login_start_is_put_back_when_the_setting_cannot_be_saved() {
     assert!(set(&c, "autostart", "off").is_err());
     assert!(p.user_unit_enabled(&c.names.service), "left off");
 }
+
+#[test]
+fn add_and_remove_proxy_origins() {
+    let dir = tempfile::tempdir().unwrap();
+    // The data folder does not exist yet: `add` makes it.
+    let data = dir.path().join("data");
+    let p = FakePlatform::new(dir.path());
+    let c = ctx(&p, &data);
+    let file = data.join("config.json");
+    let saved = "Saved. Run alweice-hub restart to use it.";
+    let on_file = || -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap()
+    };
+
+    // Names first: nothing is made or read.
+    for (name, message) in [
+        (
+            "autostart",
+            "Only proxy-origins has a list of values; use alweice-hub config set <name> <value>.",
+        ),
+        (
+            "port",
+            "Only proxy-origins has a list of values; use alweice-hub config set <name> <value>.",
+        ),
+        (
+            "update-check",
+            "Only proxy-origins has a list of values; use alweice-hub config set <name> <value>.",
+        ),
+        (
+            "colour",
+            "Unknown setting colour. Settings: autostart, port, update-check, proxy-origins.",
+        ),
+    ] {
+        for add in [true, false] {
+            assert_eq!(
+                change_list(&c, name, "x", add).unwrap_err(),
+                message,
+                "{name}"
+            );
+        }
+    }
+    assert!(!data.exists());
+
+    assert_eq!(
+        change_list(&c, "proxy-origins", "HTTPS://MyPC.example.ts.net/", true).unwrap(),
+        vec!["Added https://mypc.example.ts.net.", saved]
+    );
+    assert_eq!(
+        on_file(),
+        serde_json::json!({"proxyOrigins": ["https://mypc.example.ts.net"]})
+    );
+    // Other keys stay.
+    set(&c, "port", "7811").unwrap();
+    assert_eq!(
+        change_list(&c, "proxy-origins", "http://b.lan:8080", true).unwrap(),
+        vec!["Added http://b.lan:8080.", saved]
+    );
+    assert_eq!(
+        on_file(),
+        serde_json::json!({
+            "proxyOrigins": ["https://mypc.example.ts.net", "http://b.lan:8080"],
+            "port": 7811
+        })
+    );
+
+    // Failures change nothing.
+    let before = fs::read(&file).unwrap();
+    for (raw, add, message) in [
+        (
+            "mypc.example.ts.net",
+            true,
+            "\"mypc.example.ts.net\" needs http:// or https:// in front, such as https://mypc.example.ts.net.",
+        ),
+        (
+            "ftp://a.lan",
+            true,
+            "\"ftp://a.lan\" must start with http:// or https://.",
+        ),
+        (
+            "https://a.lan/x",
+            true,
+            "\"https://a.lan/x\" must be only the start of the address, without a path, such as https://mypc.example.ts.net.",
+        ),
+        (
+            "https://[fd7a::5]",
+            true,
+            "\"https://[fd7a::5]\": IPv6 addresses are not supported; use a host name or an IPv4 address.",
+        ),
+        (
+            "https://*.ts.net",
+            true,
+            "\"https://*.ts.net\": wildcards are not supported; add each address.",
+        ),
+        (
+            "https://a_b.lan",
+            true,
+            "\"https://a_b.lan\" is not a valid address.",
+        ),
+        (
+            "https://MyPC.example.ts.net:443",
+            true,
+            "https://mypc.example.ts.net is already in proxy-origins.",
+        ),
+        (
+            "https://c.lan",
+            false,
+            "https://c.lan is not in proxy-origins.",
+        ),
+        (
+            "ftp://a.lan",
+            false,
+            "\"ftp://a.lan\" must start with http:// or https://.",
+        ),
+    ] {
+        assert_eq!(
+            change_list(&c, "proxy-origins", raw, add).unwrap_err(),
+            message,
+            "{raw}"
+        );
+        assert_eq!(fs::read(&file).unwrap(), before, "{raw}");
+    }
+
+    assert_eq!(
+        change_list(&c, "proxy-origins", "https://MYPC.example.ts.net", false).unwrap(),
+        vec!["Removed https://mypc.example.ts.net.", saved]
+    );
+    assert_eq!(
+        on_file()["proxyOrigins"],
+        serde_json::json!(["http://b.lan:8080"])
+    );
+
+    // The same address twice (edited by hand): one remove takes both.
+    fs::write(
+        &file,
+        r#"{"proxyOrigins": ["https://a.lan", "http://b.lan:8080", "https://A.lan:443"]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        change_list(&c, "proxy-origins", "https://a.lan", true).unwrap_err(),
+        "https://a.lan is already in proxy-origins."
+    );
+    change_list(&c, "proxy-origins", "https://a.lan", false).unwrap();
+    assert_eq!(
+        on_file()["proxyOrigins"],
+        serde_json::json!(["http://b.lan:8080"])
+    );
+
+    // A broken file is reported and kept.
+    fs::write(&file, r#"{"port": 0}"#).unwrap();
+    for add in [true, false] {
+        assert_eq!(
+            change_list(&c, "proxy-origins", "https://a.lan", add).unwrap_err(),
+            "config.json is not valid: \"port\" must be a number from 1 to 65535"
+        );
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), r#"{"port": 0}"#);
+}
