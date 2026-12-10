@@ -15,7 +15,7 @@ use super::super::transcript::transcript_items;
 use super::{ChildEnv, child_env};
 use crate::session::{
     AgentCtx, Choice, DriverError, Item, LiveSession, SessionDriver, SessionEvent, StartSpec,
-    TodoEntry, TodoOp, TodoStatus, ToolKind, ToolTodos, TurnEnd, valid_session_id,
+    TodoEntry, TodoOp, TodoStatus, ToolKind, ToolTodos, TurnEnd, fold, valid_session_id,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -221,6 +221,8 @@ async fn live_start_args_and_cwd() {
             "--permission-prompt-tool=stdio",
             "--permission-mode=auto",
             &format!("--session-id={id}"),
+            "--settings",
+            "{\"showThinkingSummaries\":true}",
             "--include-partial-messages",
             "--input-format",
             "stream-json",
@@ -246,6 +248,20 @@ async fn live_start_args_and_cwd() {
     assert!(args.contains(&format!("--resume={ID}")), "{args:?}");
     assert!(
         !args.iter().any(|a| a.starts_with("--session-id")),
+        "{args:?}"
+    );
+    // The thinking summaries right after the session, before the partial messages.
+    let at = args
+        .iter()
+        .position(|a| *a == format!("--resume={ID}"))
+        .unwrap();
+    assert_eq!(
+        args[at + 1..at + 4],
+        [
+            "--settings",
+            "{\"showThinkingSummaries\":true}",
+            "--include-partial-messages"
+        ],
         "{args:?}"
     );
 }
@@ -833,6 +849,71 @@ fn subagent(message: Value) -> String {
 }
 
 #[tokio::test]
+async fn live_turn_streams_thinking() {
+    let fake = Fake::new();
+    let lines = live_lines("turn_thinking.jsonl");
+    fake.claude(&[on_prompt(lines.clone())]);
+    let mut live = started(&fake).await;
+
+    live.prompt("Think carefully").await.unwrap();
+    let events = turn(&mut live).await;
+
+    // What the fixture holds: each message's id, and the pieces of thinking of each, in order.
+    let mut expected: Vec<(String, String)> = Vec::new();
+    let mut current = None;
+    for line in &lines {
+        let line: Value = serde_json::from_str(line).unwrap();
+        let event = &line["event"];
+        if event["type"] == "message_start" {
+            current = Some(event["message"]["id"].as_str().unwrap().to_string());
+        }
+        if event["type"] == "content_block_delta" && event["delta"]["type"] == "thinking_delta" {
+            let id = current.clone().unwrap();
+            let piece = event["delta"]["thinking"].as_str().unwrap();
+            match expected.iter_mut().find(|(i, _)| *i == id) {
+                Some((_, text)) => text.push_str(piece),
+                None => expected.push((id, piece.to_string())),
+            }
+        }
+    }
+    expected.retain(|(_, text)| !text.is_empty());
+    assert!(!expected.is_empty(), "the fixture has no thinking text");
+
+    let mut got: Vec<(String, String)> = Vec::new();
+    for event in &events {
+        if let SessionEvent::Thinking { message_id, delta } = event {
+            assert!(!delta.is_empty(), "{events:?}");
+            match got.iter_mut().find(|(i, _)| i == message_id) {
+                Some((_, text)) => text.push_str(delta),
+                None => got.push((message_id.clone(), delta.clone())),
+            }
+        }
+    }
+    assert_eq!(got, expected);
+
+    // Every thinking comes before the first text.
+    let first_text = events
+        .iter()
+        .position(|e| matches!(e, SessionEvent::Text { .. }))
+        .expect("a text");
+    let last_thinking = events
+        .iter()
+        .rposition(|e| matches!(e, SessionEvent::Thinking { .. }))
+        .unwrap();
+    assert!(last_thinking < first_text, "{events:?}");
+
+    let thinking: Vec<Item> = fold(&events)
+        .into_iter()
+        .filter(|item| matches!(item, Item::Thinking { .. }))
+        .collect();
+    assert_eq!(thinking.len(), 1, "{thinking:?}");
+    assert!(
+        matches!(&thinking[0], Item::Thinking { text, .. } if !text.is_empty()),
+        "{thinking:?}"
+    );
+}
+
+#[tokio::test]
 async fn live_subagent_messages_are_skipped() {
     let fake = Fake::new();
     let lines = vec![
@@ -843,6 +924,10 @@ async fn live_subagent_messages_are_skipped() {
         subagent(
             json!({"type": "stream_event", "event": {"type": "content_block_delta",
                         "delta": {"type": "text_delta", "text": "sub text"}}}),
+        ),
+        subagent(
+            json!({"type": "stream_event", "event": {"type": "content_block_delta",
+                        "delta": {"type": "thinking_delta", "thinking": "sub thinking"}}}),
         ),
         subagent(json!({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "id": "toolu_sub", "name": "Read", "input": {"file_path": "a"}},

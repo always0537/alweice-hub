@@ -57,11 +57,15 @@ pub(super) enum Launch<'a> {
 /// The arguments `claude` is run with.
 ///
 /// ported from claude-agent-sdk 0.2.190 _internal/transport/subprocess_cli.py _build_command
-/// (the order it writes them in; a value flag is one `--flag=value` argument, the fixed
-/// `stream-json` values are separate). The options the Hub uses, as SDK options:
+/// (the order it writes them in; a value flag is one `--flag=value` argument, except
+/// `--settings`, which the SDK writes as two (`--settings`, the value) because Claude Code
+/// 2.0.69 and older do not read `--settings=<value>`; the fixed `stream-json` values are
+/// separate). The options the Hub uses, as SDK options:
 /// - `system_prompt={"type": "preset", "preset": "claude_code"}`: no `--system-prompt`;
 /// - `permission_prompt_tool_name="stdio"` (what the SDK sets when `can_use_tool` is given);
 /// - `resume` or `session_id`;
+/// - `settings='{"showThinkingSummaries":true}'`: the thinking streams as summaries instead of
+///   empty pieces (PRD-12 decision 20);
 /// - `include_partial_messages=True`;
 /// - `permission_mode="auto"`: every session starts in auto mode;
 /// - `setting_sources` and `model` not set: no `--setting-sources` or `--model`, so the CLI
@@ -79,6 +83,9 @@ pub(super) fn args(launch: Launch<'_>) -> Vec<String> {
         // Every session starts in auto mode, whatever the settings say.
         "--permission-mode=auto",
         &session,
+        "--settings",
+        // A constant: no user input goes into it.
+        "{\"showThinkingSummaries\":true}",
         "--include-partial-messages",
         "--input-format",
         "stream-json",

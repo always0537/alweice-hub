@@ -134,7 +134,8 @@ impl ClaudeLive {
         }
     }
 
-    /// A partial message: the id of a message that starts, a piece of its text.
+    /// A partial message: the id of a message that starts, a piece of its text or of its
+    /// thinking.
     fn take_stream_event(&mut self, message: &Value) {
         let Some(event) = message.get("event") else {
             return;
@@ -149,30 +150,50 @@ impl ClaudeLive {
             }
             Some("content_block_delta") => {
                 let delta = event.get("delta").unwrap_or(&Value::Null);
-                if delta.get("type").and_then(Value::as_str) != Some("text_delta") {
-                    return;
-                }
-                let Some(text) = delta.get("text").and_then(Value::as_str) else {
-                    return;
-                };
-                if text.is_empty() {
-                    return;
-                }
-                let message_id = match &self.message_id {
-                    Some(id) => id.clone(),
-                    None => {
-                        self.unnamed += 1;
-                        let id = format!("m{}", self.unnamed);
-                        self.message_id = Some(id.clone());
-                        id
+                let field = |key: &str| delta.get(key).and_then(Value::as_str);
+                match field("type") {
+                    Some("text_delta") => {
+                        let Some(text) = field("text").filter(|t| !t.is_empty()) else {
+                            return;
+                        };
+                        let message_id = self.current_message_id();
+                        self.queue.push_back(SessionEvent::Text {
+                            message_id,
+                            delta: text.to_string(),
+                        });
                     }
-                };
-                self.queue.push_back(SessionEvent::Text {
-                    message_id,
-                    delta: text.to_string(),
-                });
+                    // An empty piece (the thinking Claude Code hides) is not sent: the Hub's own
+                    // rule (PRD-12 decision 1); the SDK hands `stream_event`s on as they are
+                    // (claude-agent-sdk 0.2.190 _internal/message_parser.py parse_message).
+                    Some("thinking_delta") => {
+                        let Some(thinking) = field("thinking").filter(|t| !t.is_empty()) else {
+                            return;
+                        };
+                        let message_id = self.current_message_id();
+                        self.queue.push_back(SessionEvent::Thinking {
+                            message_id,
+                            delta: thinking.to_string(),
+                        });
+                    }
+                    // `signature_delta`, `input_json_delta` and the rest.
+                    _ => {}
+                }
             }
             _ => {}
+        }
+    }
+
+    /// The id of the message being streamed: the one `message_start` named, or else a new
+    /// `m<n>`, kept until the next `message_start`.
+    fn current_message_id(&mut self) -> String {
+        match &self.message_id {
+            Some(id) => id.clone(),
+            None => {
+                self.unnamed += 1;
+                let id = format!("m{}", self.unnamed);
+                self.message_id = Some(id.clone());
+                id
+            }
         }
     }
 

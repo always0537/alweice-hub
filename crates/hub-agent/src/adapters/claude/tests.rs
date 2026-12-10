@@ -458,6 +458,27 @@ fn history_maps_records_to_items() {
 }
 
 #[test]
+fn history_has_no_thinking() {
+    // Thinking is seen only while a turn runs (PRD-12 decision 22): neither a thinking block
+    // with text nor `redacted_thinking` makes an item.
+    for (name, block) in [
+        ("image.jsonl", "\"thinking\":\"Fixture thinking\""),
+        ("handwritten.jsonl", "\"redacted_thinking\""),
+    ] {
+        let content = fixture(name);
+        assert!(content.contains(block), "{name}");
+        let items = transcript_items(&content);
+        assert!(!items.is_empty(), "{name}");
+        assert!(
+            items
+                .iter()
+                .all(|item| !matches!(item, Item::Thinking { .. })),
+            "{name}: {items:?}"
+        );
+    }
+}
+
+#[test]
 fn history_keeps_everything_before_a_compaction() {
     // Cut from a real session (the first prompt and answers before a compaction, the
     // `compact_boundary`, the summary, the next prompt and answer) and de-identified.
