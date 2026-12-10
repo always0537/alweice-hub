@@ -1618,3 +1618,74 @@ async fn live_usage_updates() {
         Some(SessionEvent::Exited { reason: None })
     );
 }
+
+#[tokio::test]
+async fn live_update_steps_become_todos() {
+    // What agy 1.5.27 printed when asked to make three files one by one (`turn_steps.jsonl`):
+    // an `update_steps` before each file and one after the last.
+    use crate::session::{TodoEntry, TodoOp, TodoStatus, ToolTodos};
+    let fake = Fake::new();
+    let events = tool_events_of(&fake, "turn_steps.jsonl").await;
+
+    let list = |statuses: [TodoStatus; 3]| ToolTodos {
+        op: TodoOp::Replace,
+        items: ["a", "b", "c"]
+            .iter()
+            .zip(statuses)
+            .map(|(name, status)| TodoEntry {
+                id: None,
+                text: Some(format!("建立 {name}.txt")),
+                status: Some(status),
+            })
+            .collect(),
+    };
+    use TodoStatus::{Completed as C, InProgress as I, Pending as P};
+    let lists = [
+        list([I, P, P]),
+        list([C, I, P]),
+        list([C, C, I]),
+        list([C, C, C]),
+    ];
+    let files = ["a.txt", "b.txt", "c.txt"];
+
+    assert_eq!(events.len(), 2 * (lists.len() + files.len()), "{events:#?}");
+    for (n, pair) in events.chunks(2).enumerate() {
+        let (call_id, call_kind, call_target, call_todos) = match &pair[0] {
+            SessionEvent::ToolCall {
+                tool_call_id,
+                kind,
+                target,
+                todos,
+                ..
+            } => (tool_call_id, kind, target, todos),
+            other => panic!("not a call: {other:?}"),
+        };
+        let (result_id, ok, result_kind, result_target, result_todos) = match &pair[1] {
+            SessionEvent::ToolResult {
+                tool_call_id,
+                ok,
+                kind,
+                target,
+                todos,
+                ..
+            } => (tool_call_id, ok, kind, target, todos),
+            other => panic!("not a result: {other:?}"),
+        };
+        assert_eq!(call_id, result_id);
+        assert!(ok, "{pair:?}");
+        assert_eq!(result_todos, &None);
+        // Steps, then a file, then steps, …; the last steps after the last file.
+        if n % 2 == 0 {
+            assert_eq!(call_kind, &Some(ToolKind::Todos), "{pair:?}");
+            assert_eq!(call_todos.as_ref(), Some(&lists[n / 2]));
+            assert_eq!(result_kind, &Some(ToolKind::Todos), "{pair:?}");
+        } else {
+            let file = Some(files[n / 2].to_string());
+            assert_eq!(call_kind, &Some(ToolKind::Edit), "{pair:?}");
+            assert_eq!(call_target, &file);
+            assert_eq!(call_todos, &None);
+            assert_eq!(result_kind, &Some(ToolKind::Edit), "{pair:?}");
+            assert_eq!(result_target, &file);
+        }
+    }
+}

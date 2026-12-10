@@ -1302,3 +1302,79 @@ fn other_tools_ignore_steps() {
         [steps_result("t1", true, ToolKind::Other)]
     );
 }
+
+#[tokio::test]
+async fn history_keeps_update_steps() {
+    // The updates of the recorded turn (`turn_steps.jsonl`, agy 1.5.27) replayed by
+    // `session/load`, after the user's message.
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy/live/turn_steps.jsonl");
+    let quoted = serde_json::to_string(&work.to_string_lossy()).unwrap();
+    let text = std::fs::read_to_string(path)
+        .unwrap()
+        .replace("__CWD__", &quoted[1..quoted.len() - 1]);
+    let recorded: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|line| line["method"] == "session/update")
+        .map(|line| line["params"]["update"].clone())
+        .collect();
+    let mut replay = vec![update(chunk("user_message_chunk", "Make the files."))];
+    replay.extend(recorded.iter().cloned().map(update));
+    history_agy(&fake, json!([]), &replay, &reply(LOAD_RESULT));
+
+    let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
+
+    let list = |statuses: [TodoStatus; 3]| {
+        replace(
+            ["a", "b", "c"]
+                .iter()
+                .zip(statuses)
+                .map(|(name, status)| todo(&format!("建立 {name}.txt"), status))
+                .collect(),
+        )
+    };
+    use TodoStatus::{Completed as C, InProgress as I, Pending as P};
+    let lists = [
+        list([I, P, P]),
+        list([C, I, P]),
+        list([C, C, I]),
+        list([C, C, C]),
+    ];
+    let calls: Vec<&Value> = recorded
+        .iter()
+        .filter(|u| u["sessionUpdate"] == "tool_call" && u["name"] == "update_steps")
+        .collect();
+    assert_eq!(calls.len(), lists.len());
+    let expected: Vec<Item> = calls
+        .iter()
+        .zip(lists)
+        .map(|(call, todos)| Item::Tool {
+            title: STEPS_TITLE.into(),
+            ok: Some(true),
+            tool_call_id: Some(call["toolCallId"].as_str().unwrap().into()),
+            kind: Some(ToolKind::Todos),
+            target: Some(STEPS_TITLE.into()),
+            input: input_json(&call["rawInput"]),
+            output: None,
+            diff: None,
+            todos,
+            truncated: false,
+        })
+        .collect();
+    let tools: Vec<&Item> = transcript
+        .items
+        .iter()
+        .filter(|item| matches!(item, Item::Tool { .. }))
+        .collect();
+    assert_eq!(tools.len(), 7, "{tools:#?}");
+    let steps: Vec<Item> = tools
+        .into_iter()
+        .filter(|item| matches!(item, Item::Tool { title, .. } if title == STEPS_TITLE))
+        .cloned()
+        .collect();
+    assert_eq!(steps, expected);
+    assert_eq!(transcript.items[0], user("Make the files."));
+}
