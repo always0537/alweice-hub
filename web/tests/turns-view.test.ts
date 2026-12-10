@@ -417,6 +417,43 @@ describe('fold state', () => {
     expect(foldedAt(12)).toBe('true')
   })
 
+  it('thinking stays while the fold waits', async () => {
+    const thinking: Item = { type: 'thinking', text: 'Hmm.', messageId: 'm0' }
+    const running = { state: 'running' as const }
+    const toggles = () => allByTest('thinking-toggle')
+    await openS1([u(), t({ toolCallId: 'c1' }), thinking], running, { turnRunning: true })
+    expect(toggles()).toHaveLength(1)
+    expect(toggles()[0].text()).toBe('Thinking…')
+
+    // Scrolled up as it ends: the thinking stays until the reader is back at the bottom.
+    await up()
+    await send(ev(6, 'turn_ended', { reason: 'done' }))
+    expect(foldedAt(0)).toBe('false')
+    expect(toggles()).toHaveLength(1)
+    expect(toggles()[0].text()).toBe('Thinking')
+    await down()
+    expect(foldedAt(0)).toBe('true')
+    expect(toggles()).toHaveLength(0)
+    await turnAt(0).find('[data-test=turn-summary]').trigger('click')
+    expect(toggles()).toHaveLength(0)
+
+    // A turn of thinking and an answer has no summary row, and so never folds: its thinking
+    // goes all the same once the reader is back.
+    await send(
+      ev(10, 'turn_started'),
+      ev(11, 'user_message', { text: 'again' }),
+      ev(12, 'thinking', { messageId: 'm1', delta: 'Let me see.' }),
+      ev(13, 'text', { messageId: 'm2', delta: 'Seen.' }),
+    )
+    await up()
+    await send(ev(14, 'turn_ended', { reason: 'done' }))
+    expect(turnAt(3).find('[data-test=turn-summary]').exists()).toBe(false)
+    expect(toggles()).toHaveLength(1)
+    await down()
+    expect(toggles()).toHaveLength(0)
+    expect(turnAt(3).text()).toContain('Seen.')
+  })
+
   it('a re-read does not count as a turn ending', async () => {
     const running = { state: 'running' as const }
     await openS1([u(), t({ toolCallId: 'c1' }), t({ toolCallId: 'c2' })], running, {
@@ -518,5 +555,66 @@ describe('fold control', () => {
     await turnSummary().trigger('click')
     expect(seq()).toEqual(['0', 'S', '7', '8'])
     expect(fold.elementOf(5)).toBeNull()
+  })
+})
+
+const th = (text = 'Let me think.'): Item => ({ type: 'thinking', text, messageId: 'm0' })
+
+describe('thinking', () => {
+  const toggles = () => allByTest('thinking-toggle')
+
+  it('thinking streams in place', async () => {
+    await openS1([u()], { state: 'running' }, { turnRunning: true })
+    expect(toggles()).toHaveLength(0)
+
+    await send(ev(6, 'thinking', { messageId: 'm1', delta: 'A' }))
+    expect(toggles()).toHaveLength(1)
+    const row = toggles()[0]
+    expect(row.text()).toBe('Thinking…')
+    expect(row.attributes('aria-expanded')).toBe('false')
+    expect(byTest('thinking-text').exists()).toBe(false)
+    await row.trigger('click')
+
+    // More of it: the same row, still open, grown.
+    await send(ev(7, 'thinking', { messageId: 'm1', delta: 'B' }))
+    expect(toggles()).toHaveLength(1)
+    expect(toggles()[0].element).toBe(row.element)
+    expect(row.attributes('aria-expanded')).toBe('true')
+    expect(byTest('thinking-text').element.textContent).toBe('AB')
+
+    // The answer starts: the thinking is done.
+    await send(ev(8, 'text', { messageId: 'm2', delta: 'Done.' }))
+    expect(toggles()[0].element).toBe(row.element)
+    expect(row.text()).toBe('Thinking')
+  })
+
+  it('thinking goes once the turn folds', async () => {
+    await openS1([u(), t(), th(), t(), th()], { state: 'running' }, { turnRunning: true })
+    expect(seq()).toEqual(['0', 'G1', '4'])
+    expect(wrapper.find('[data-index="4"] [data-test=thinking-toggle]').text()).toBe(
+      'Thinking…',
+    )
+    // In the group, opened: between the two calls.
+    await byTest('group-summary').trigger('click')
+    expect(seq()).toEqual(['0', 'G1', '1', '2', '3', '4'])
+    expect(wrapper.find('[data-index="2"] [data-test=thinking-toggle]').text()).toBe('Thinking')
+
+    // Ended with the reader at the bottom: folded, and opened the thinking is gone.
+    await send(ev(6, 'turn_ended', { reason: 'done' }))
+    expect(turnSummary().attributes('aria-expanded')).toBe('false')
+    expect(byTest('turn-text').text()).toBe('2 commands')
+    await turnSummary().trigger('click')
+    expect(byTest('group-summary').attributes('aria-expanded')).toBe('true')
+    expect(seq()).toEqual(['0', 'S', 'G1', '1', '3'])
+    expect(toggles()).toHaveLength(0)
+    wrapper.unmount()
+
+    // Read when not running: no thinking, and no summary row for it.
+    sessionsState.sessions = null
+    await openS1([u(), th(), a('The answer.')])
+    expect(turnSummary().exists()).toBe(false)
+    expect(toggles()).toHaveLength(0)
+    expect(seq()).toEqual(['0', '2'])
+    expect(wrapper.find('[data-index="2"]').text()).toBe('The answer.')
   })
 })

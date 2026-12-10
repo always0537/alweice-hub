@@ -1,18 +1,20 @@
 <script setup lang="ts">
 // One entry of a conversation as V1 shows it: the user's own words as they were typed, the
 // agent's answer as Markdown (with a cursor while it is still coming), a tool card, a request
-// that ended with the answer picked, and the Hub's own notices (interrupted, failed, resumed) as
-// one small centered line. Only answers go through Markdown; everything else is text.
+// that ended with the answer picked, the agent's thinking as a folded row (ThinkingRow), and the
+// Hub's own notices (interrupted, failed, resumed) as one small centered line. Only answers go
+// through Markdown; everything else is text.
 import type { Item } from '../../api'
 import { texts } from '../../texts'
 import Markdown from '../ui/Markdown.vue'
+import ThinkingRow from './ThinkingRow.vue'
 import ToolCard from './ToolCard.vue'
 
 defineProps<{
   item: Item
   /** Whether the conversation runs. */
   live: boolean
-  /** Whether this answer is still coming. */
+  /** Whether this answer, or this thinking, is still coming. */
   streaming?: boolean
   /** Its position in the conversation's items (`data-index`). */
   index?: number
@@ -53,6 +55,11 @@ const small = 'text-[12px] text-faint'
       <span v-if="item.label !== null" class="shrink-0 font-medium text-fg" data-test="request-label" data-find>{{ item.label }}</span>
       <span v-else :class="['shrink-0', small]" data-test="request-cancelled">{{ texts.cancelled }}</span>
     </div>
+    <ThinkingRow
+      v-else-if="item.type === 'thinking'"
+      :text="item.text"
+      :streaming="streaming ?? false"
+    />
     <p
       v-else
       class="self-center text-center text-[12.5px] break-words whitespace-pre-wrap text-faint"

@@ -49,6 +49,11 @@ const t = (
 const r = (): Item => ({ type: 'request', kind: 'permission', title: 'Allow?', label: 'Allow' })
 const n = (text = 'Note'): Item => ({ type: 'notice', text })
 const R = (): Item => ({ type: 'notice', text: 'Resumed this conversation.', kind: 'resumed' })
+const th = (text = 'Let me think.'): Item => ({ type: 'thinking', text, messageId: 'm1' })
+const td = (ok: boolean | null = true): Item =>
+  t('todos', ok, {
+    todos: { op: 'replace', items: [{ id: '1', text: 'Plan', status: 'pending' }] },
+  })
 
 const layout = (items: Item[], running = false) => layoutTurns({ items, running })
 const turns = (blocks: Block[]): Turn[] =>
@@ -408,10 +413,105 @@ describe('layoutTurns', () => {
       R(),
       u('x', false),
       a(),
+      th(),
+      t('execute'),
+      th(),
+      td(),
+      a(),
+      td(),
     ]
     const before = structuredClone(items)
-    const first = layout(items, true)
-    expect(layout(items, true)).toEqual(first)
+    for (const running of [true, false]) {
+      const first = layout(items, running)
+      expect(layout(items, running)).toEqual(first)
+    }
     expect(items).toEqual(before)
+  })
+
+  it('thinking stays inside a group', () => {
+    const turn = only([u(), t('execute'), th(), t('execute'), a()])
+    expect(turn.middle).toEqual([
+      {
+        type: 'group',
+        key: 1,
+        indexes: [1, 2, 3],
+        summary: summaryOf({ counts: { commands: 2 } }),
+        current: null,
+      },
+    ])
+    expect(turn.summary).toEqual(summaryOf({ counts: { commands: 2 } }))
+    expect(turn.answer).toEqual([4])
+  })
+
+  it('trailing thinking leaves the group', () => {
+    const group = (current: number | null) => ({
+      type: 'group',
+      key: 1,
+      indexes: [1, 2],
+      summary: summaryOf({ counts: { commands: 2 } }),
+      current,
+    })
+    const done = only([u(), t('execute'), t('execute'), th(), a()])
+    expect(done.middle).toEqual([group(null), item(3)])
+    expect(done.answer).toEqual([4])
+
+    const live = only([u(), t('execute'), t('execute', null), th(), a()], true)
+    expect(live.middle).toEqual([group(2), item(3), item(4)])
+  })
+
+  it('thinking is never counted', () => {
+    const alone = only([u(), th(), a()])
+    expect(alone).toMatchObject({ summary: null, middle: [item(1)], answer: [2] })
+
+    const between = only([u(), th(), a(), th(), a()])
+    expect(between).toMatchObject({ summary: null, middle: [item(1), item(3)], answer: [2, 4] })
+
+    const withTool = only([u(), th(), t('execute'), a()])
+    expect(withTool.summary).toEqual({
+      counts: { commands: 1 },
+      requests: 0,
+      messages: 0,
+      failed: 0,
+    })
+  })
+
+  it('thinking around a single tool', () => {
+    const turn = only([u(), th(), t('execute'), th(), a()])
+    expect(turn.middle).toEqual([item(1), item(2), item(3)])
+    expect(turn.summary).toEqual(summaryOf({ counts: { commands: 1 } }))
+    expect(turn.answer).toEqual([4])
+  })
+
+  it('to-do updates do not end the answer', () => {
+    const after = only([u(), t('execute'), a(), td()])
+    expect(after.answer).toEqual([2])
+    expect(after.middle).toEqual([item(1), item(3)])
+    expect(after.summary?.counts).toEqual({ commands: 1, taskUpdates: 1 })
+
+    const onlyTodos = only([u(), a(), td()])
+    expect(onlyTodos.answer).toEqual([1])
+    expect(onlyTodos.middle).toEqual([item(2)])
+    expect(onlyTodos.summary?.counts).toEqual({ taskUpdates: 1 })
+
+    // Groups still take a to-do update as a tool call.
+    const grouped = only([u(), t('execute'), td(), a()])
+    expect(grouped.middle).toEqual([
+      {
+        type: 'group',
+        key: 1,
+        indexes: [1, 2],
+        summary: summaryOf({ counts: { commands: 1, taskUpdates: 1 } }),
+        current: null,
+      },
+    ])
+    expect(grouped.answer).toEqual([3])
+
+    // A request is still a call.
+    expect(only([u(), a(), r(), td()]).answer).toEqual([])
+
+    // A failed to-do update is not a call either.
+    const failed = only([u(), a(), td(false)])
+    expect(failed.answer).toEqual([1])
+    expect(failed.summary).toEqual(summaryOf({ counts: { taskUpdates: 1 }, failed: 1 }))
   })
 })

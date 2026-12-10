@@ -497,6 +497,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
                   :streaming-index="streamingIndex"
                   :folded="isFolded(block)"
                   :open-groups="openGroups"
+                  :show-thinking="block.running || foldLater.has(block.key)"
                   @toggle-turn="toggleTurn(block)"
                   @toggle-group="toggleGroup"
                 >

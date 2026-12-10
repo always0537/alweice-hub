@@ -3,12 +3,16 @@
 // row of what the turn did, its notices, the final answer, and the turn's end slot. Open: the
 // user's message, the summary row (to fold it again), then the middle (text, requests, tool calls
 // alone, groups of tool calls), the notices and the answer in the order they came, and the end
-// slot. The running turn has no summary row and never folds. A turn with nothing in the middle
-// has no summary row either.
+// slot. The running turn has no summary row and never folds. A turn with nothing but thinking in
+// the middle has no summary row either.
 //
 // The fold state is the conversation view's, which keeps it across re-reads: it passes whether
 // this turn is folded and which groups are open, and hears the clicks (`toggle-turn`,
 // `toggle-group` with the group's key).
+//
+// The agent's thinking is drawn only while `showThinking` (the turn runs, or it ended and waits
+// for the reader to come back down before it folds); after that it is left out, folded or open,
+// here and in the turn's groups (PRD-12 decision 22).
 //
 // The slot `end` (props: `turn`) is the last thing of the turn, folded or open, also while it
 // runs; it is for the turn's changed files. What it holds goes inside the turn's list, as `<li>`.
@@ -29,6 +33,8 @@ const props = defineProps<{
   streamingIndex: number | null
   folded: boolean
   openGroups: ReadonlySet<number>
+  /** Whether the turn's thinking is drawn. */
+  showThinking: boolean
 }>()
 
 defineEmits<{ 'toggle-turn': []; 'toggle-group': [key: number] }>()
@@ -43,7 +49,9 @@ const rows = computed<Row[]>(() => {
   const after: Row[] = [...turn.notices, ...turn.answer].map((index) => ({ type: 'item', index }))
   if (props.folded) return after
   const at = (row: Row) => (row.type === 'item' ? row.index : row.key)
-  return [...turn.middle, ...after].sort((x, y) => at(x) - at(y))
+  const all = [...turn.middle, ...after].sort((x, y) => at(x) - at(y))
+  if (props.showThinking) return all
+  return all.filter((row) => row.type !== 'item' || props.items[row.index]?.type !== 'thinking')
 })
 </script>
 
@@ -97,6 +105,7 @@ const rows = computed<Row[]>(() => {
           :items="items"
           :live="live"
           :open="openGroups.has(row.key)"
+          :show-thinking="showThinking"
           @toggle="$emit('toggle-group', row.key)"
         />
       </template>
