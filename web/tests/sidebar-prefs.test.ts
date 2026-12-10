@@ -1,0 +1,109 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { usePrefs } from '../src/components/sidebar/prefs'
+
+const KEY = 'alweice-hub-sidebar-view'
+const OLD_KEY = 'alweice-hub-folders'
+const LAYOUT_KEY = 'alweice-hub-sidebar'
+
+beforeEach(() => {
+  localStorage.clear()
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('usePrefs', () => {
+  it('prefs are kept', () => {
+    localStorage.setItem(LAYOUT_KEY, '{"width":300}')
+    const getItem = vi.spyOn(Storage.prototype, 'getItem')
+    const setItem = vi.spyOn(Storage.prototype, 'setItem')
+
+    const p = usePrefs()
+    expect(p.prefs.value).toEqual({ groupBy: 'project', sortBy: 'added', collapsed: [] })
+    p.setGroupBy('status')
+    p.setSortBy('lastSent')
+    p.toggle('pj:a')
+    expect(localStorage.getItem(KEY)).toBe(
+      '{"groupBy":"status","sortBy":"lastSent","collapsed":["pj:a"]}',
+    )
+
+    const again = usePrefs()
+    expect(again.prefs.value).toEqual({
+      groupBy: 'status',
+      sortBy: 'lastSent',
+      collapsed: ['pj:a'],
+    })
+
+    again.toggle('ws:b')
+    again.toggle('pj:a')
+    expect(again.prefs.value.collapsed).toEqual(['ws:b'])
+    again.toggle('ws:b')
+    expect(again.prefs.value.collapsed).toEqual([])
+    expect(usePrefs().prefs.value.collapsed).toEqual([])
+
+    expect(getItem.mock.calls.map(([k]) => k)).not.toContain(LAYOUT_KEY)
+    expect(setItem.mock.calls.map(([k]) => k)).not.toContain(LAYOUT_KEY)
+    expect(localStorage.getItem(LAYOUT_KEY)).toBe('{"width":300}')
+  })
+
+  it('bad data and the old key', () => {
+    localStorage.setItem(KEY, 'not json')
+    expect(usePrefs().prefs.value).toEqual({ groupBy: 'project', sortBy: 'added', collapsed: [] })
+
+    localStorage.setItem(KEY, '{"groupBy":"x","sortBy":"lastSent","collapsed":["a",3,null]}')
+    expect(usePrefs().prefs.value).toEqual({
+      groupBy: 'project',
+      sortBy: 'lastSent',
+      collapsed: ['a'],
+    })
+
+    for (const saved of ['{"groupBy":"status","collapsed":"pj:a"}', '{"collapsed":{"0":"a"}}']) {
+      localStorage.setItem(KEY, saved)
+      expect(usePrefs().prefs.value.collapsed).toEqual([])
+    }
+    for (const saved of ['null', '[]', '"status"', '7']) {
+      localStorage.setItem(KEY, saved)
+      expect(usePrefs().prefs.value).toEqual({ groupBy: 'project', sortBy: 'added', collapsed: [] })
+    }
+
+    localStorage.removeItem(KEY)
+    localStorage.setItem(OLD_KEY, '["/w/app"]')
+    expect(usePrefs().prefs.value.collapsed).toEqual([])
+    expect(localStorage.getItem(OLD_KEY)).toBeNull()
+    expect(localStorage.getItem(KEY)).toBeNull()
+
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('full')
+    })
+    const p = usePrefs()
+    p.toggle('pj:a')
+    p.setGroupBy('status')
+    expect(p.prefs.value).toEqual({ groupBy: 'status', sortBy: 'added', collapsed: ['pj:a'] })
+  })
+
+  it('expand and keepOnly', () => {
+    localStorage.setItem(
+      KEY,
+      '{"groupBy":"project","sortBy":"added","collapsed":["pj:a","ws:b","st:idle"]}',
+    )
+    const setItem = vi.spyOn(Storage.prototype, 'setItem')
+    const p = usePrefs()
+
+    p.expand(['pj:a', 'ws:x'])
+    expect(p.prefs.value.collapsed).toEqual(['ws:b', 'st:idle'])
+    expect(setItem).toHaveBeenCalledTimes(1)
+
+    p.keepOnly(new Set(['st:idle']))
+    expect(p.prefs.value.collapsed).toEqual(['st:idle'])
+    expect(setItem).toHaveBeenCalledTimes(2)
+    expect(usePrefs().prefs.value.collapsed).toEqual(['st:idle'])
+
+    p.expand(['ws:x'])
+    p.keepOnly(new Set(['st:idle', 'pj:z']))
+    p.setGroupBy('project')
+    p.setSortBy('added')
+    expect(setItem).toHaveBeenCalledTimes(2)
+    expect(p.prefs.value.collapsed).toEqual(['st:idle'])
+  })
+})
