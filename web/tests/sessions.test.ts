@@ -3,10 +3,12 @@ import { flushPromises } from '@vue/test-utils'
 import { effectScope, nextTick } from 'vue'
 import { resetSession, session } from '../src/session'
 import {
+  addSession,
   kindOf,
   reloadSessions,
   removeSessions,
   replaceSession,
+  replaceSessionFrom,
   resetSessions,
   sessionsState,
   statusOf,
@@ -612,6 +614,210 @@ describe('live list', () => {
     const s1 = sessionsState.sessions!.find((s) => s.id === 'S1')!
     expect(s1).toMatchObject({ state: 'ended', title: 'Done' })
     expect(ids()).toHaveLength(3)
+  })
+
+  const of = (id: string) => sessionsState.sessions!.find((s) => s.id === id)!
+  const send = async (m: unknown) => {
+    lastSocket().serverSend(m)
+    await settle()
+  }
+  const folderOf = (cwd: string, over: Partial<Session['folder']> = {}): Session['folder'] => ({
+    key: cwd,
+    kind: 'unknown',
+    repo: null,
+    subpath: null,
+    branch: null,
+    head: null,
+    gitError: null,
+    missing: false,
+    ...over,
+  })
+  /** A session as an older core sends it: without the marks and the folder. */
+  function older(s: Session): Session {
+    const { attention: _a, pinnedAt: _p, lastSentAt: _l, folder: _f, ...rest } = s
+    return rest as Session
+  }
+
+  it('new fields default when the core leaves them out', async () => {
+    await connected(older(sessionOf('S1', { cwd: 'D:\\w' })))
+    expect(of('S1')).toMatchObject({
+      attention: null,
+      pinnedAt: null,
+      lastSentAt: null,
+      folder: folderOf('D:\\w'),
+    })
+
+    await send(ev(11, 'session.added', 'S2', older(sessionOf('S2', { cwd: '/x' }))))
+    expect(of('S2')).toMatchObject({
+      attention: null,
+      pinnedAt: null,
+      lastSentAt: null,
+      folder: folderOf('/x'),
+    })
+
+    // An update leaves them as they were: here, the defaults.
+    await send(ev(12, 'session.updated', 'S2', older(sessionOf('S2', { title: 'New', cwd: '/x' }))))
+    expect(of('S2')).toMatchObject({
+      title: 'New',
+      attention: null,
+      pinnedAt: null,
+      lastSentAt: null,
+      folder: folderOf('/x'),
+    })
+  })
+
+  it('session.patch writes the keys it has', async () => {
+    await connected(sessionOf('S1', { state: 'running', title: 'One' }), sessionOf('S2'))
+    const before = { ...of('S1') }
+
+    await send(ev(11, 'session.patch', 'S1', { attention: 'done' }))
+    expect(of('S1')).toEqual({ ...before, attention: 'done' })
+
+    // null is a value: seen.
+    await send(ev(12, 'session.patch', 'S1', { attention: null }))
+    expect(of('S1')).toEqual(before)
+
+    await send(ev(13, 'session.patch', 'S1', { attention: 'failed' }))
+    await send(ev(14, 'session.patch', 'S1', { pinnedAt: 5 }))
+    expect(of('S1')).toEqual({ ...before, attention: 'failed', pinnedAt: 5 })
+
+    // The folder is replaced as a whole.
+    const folder = folderOf('d:\\w', {
+      kind: 'worktree',
+      repo: { key: 'd:\\r\\.git', name: 'r', root: 'D:\\r' },
+      branch: 'main',
+    })
+    await send(ev(15, 'session.patch', 'S1', { folder }))
+    expect(of('S1').folder).toEqual(folder)
+
+    // Keys that are not a session's fields are ignored.
+    const now = { ...of('S1') }
+    await send(ev(16, 'session.patch', 'S1', { bogus: 1 }))
+    expect(of('S1')).toEqual(now)
+    expect('bogus' in of('S1')).toBe(false)
+
+    // A session not on the list: nothing changes.
+    const list = JSON.stringify(sessionsState.sessions)
+    await send(ev(17, 'session.patch', 'S9', { attention: 'done' }))
+    expect(JSON.stringify(sessionsState.sessions)).toBe(list)
+    expect(ids()).toEqual(['S2', 'S1'])
+
+    // The other session is left alone throughout.
+    expect(of('S2')).toEqual(sessionOf('S2'))
+  })
+
+  it('session.patch no newer than the list is dropped', async () => {
+    await connected(sessionOf('S1'))
+    await send(ev(9, 'session.patch', 'S1', { attention: 'done' }))
+    await send(ev(10, 'session.patch', 'S1', { pinnedAt: 3 }))
+    expect(of('S1')).toMatchObject({ attention: null, pinnedAt: null })
+  })
+
+  it('session.patch that comes while the list is read again is kept', async () => {
+    await connected(sessionOf('S1'), sessionOf('S2'))
+    const reply = later()
+    answer('GET /api/sessions', reply.reply)
+    const reloading = reloadSessions()
+    lastSocket().serverSend(ev(12, 'session.patch', 'S1', { attention: 'done' }))
+    // Already in the new list: not applied again.
+    lastSocket().serverSend(ev(11, 'session.patch', 'S2', { pinnedAt: 4 }))
+    await settle()
+    reply.give({
+      status: 200,
+      body: { sessions: [sessionOf('S1'), sessionOf('S2', { pinnedAt: 9 })], seq: 11, run: 'R' },
+    })
+    await reloading
+    await settle()
+    expect(of('S1').attention).toBe('done')
+    expect(of('S2').pinnedAt).toBe(9)
+  })
+
+  it('session.updated keeps the marks and the folder', async () => {
+    const marked = {
+      attention: 'done' as const,
+      pinnedAt: 5,
+      lastSentAt: 7,
+      folder: folderOf('/w', { branch: 'a' }),
+    }
+    await connected(sessionOf('S1', marked))
+    const snapshot = {
+      attention: null,
+      pinnedAt: null,
+      lastSentAt: null,
+      folder: folderOf('/w', { branch: 'b' }),
+    }
+
+    await send(ev(12, 'session.updated', 'S1', sessionOf('S1', { title: 'New', ...snapshot })))
+    expect(of('S1').title).toBe('New')
+    expect(of('S1')).toMatchObject(marked)
+
+    // Added again under the same id: taken as sent.
+    await send(ev(13, 'session.added', 'S1', sessionOf('S1', { title: 'Again', ...snapshot })))
+    expect(of('S1')).toMatchObject({ title: 'Again', ...snapshot })
+
+    // The list read again: taken as read.
+    answer('GET /api/sessions', {
+      status: 200,
+      body: { sessions: [sessionOf('S1', marked)], seq: 20, run: 'R' },
+    })
+    await reloadSessions()
+    await settle()
+    expect(of('S1')).toMatchObject(marked)
+  })
+
+  it('a patch is newer than an older read', async () => {
+    await connected(sessionOf('S1'))
+    await send(ev(12, 'session.patch', 'S1', { attention: 'done' }))
+    replaceSessionFrom(sessionOf('S1', { attention: null }), 11)
+    expect(of('S1').attention).toBe('done')
+    // A read from after the patch is taken, but its marks never are: they come by patch only.
+    replaceSessionFrom(sessionOf('S1', { attention: null, title: 'Read' }), 12)
+    expect(of('S1')).toMatchObject({ title: 'Read', attention: 'done' })
+  })
+
+  it('a copy put in place keeps the marks and the folder', async () => {
+    await connected(
+      sessionOf('S1', { state: 'ended', attention: 'done', pinnedAt: 5, lastSentAt: 7 }),
+    )
+    const stale = sessionOf('S1', {
+      state: 'running',
+      title: 'Resumed',
+      attention: 'done',
+      pinnedAt: 5,
+      lastSentAt: 7,
+      folder: folderOf('/w', { branch: 'old' }),
+    })
+    const patchedFolder = folderOf('/w', { branch: 'new' })
+    await send(ev(11, 'session.patch', 'S1', { attention: null }))
+    await send(ev(12, 'session.patch', 'S1', { pinnedAt: null }))
+    await send(ev(13, 'session.patch', 'S1', { lastSentAt: 9, folder: patchedFolder }))
+    const marks = { attention: null, pinnedAt: null, lastSentAt: 9, folder: patchedFolder }
+
+    // As after resuming: the other fields are taken, the four stay as patched.
+    replaceSession(stale)
+    expect(of('S1')).toMatchObject({ state: 'running', title: 'Resumed', ...marks })
+
+    // As after starting or adding a conversation whose session.added came first.
+    addSession({ ...stale, title: 'Added' })
+    expect(of('S1')).toMatchObject({ title: 'Added', ...marks })
+
+    // A read no older than the last change.
+    replaceSessionFrom({ ...stale, title: 'Read' }, 13)
+    expect(of('S1')).toMatchObject({ title: 'Read', ...marks })
+
+    // Not on the list yet: taken as it is (older core: filled in).
+    const { attention: _a, pinnedAt: _p, lastSentAt: _l, folder: _f, ...bare } = sessionOf('S2', {
+      cwd: '/x',
+    })
+    addSession(bare as Session)
+    expect(of('S2')).toMatchObject({
+      attention: null,
+      pinnedAt: null,
+      lastSentAt: null,
+      folder: folderOf('/x'),
+    })
+    addSession(sessionOf('S3', { attention: 'failed', pinnedAt: 4 }))
+    expect(of('S3')).toMatchObject({ attention: 'failed', pinnedAt: 4 })
   })
 
   it('list is ordered by when it was added', async () => {
