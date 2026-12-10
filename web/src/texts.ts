@@ -214,6 +214,8 @@ export const texts = {
   copyEditedCode: 'Copy the edited code',
   copyToolOutput: 'Copy tool output',
   diffStat: (added: number, removed: number) => `${added} lines added, ${removed} removed`,
+  // The title of the card of the files a turn changed (PRD-11), before its lines added and removed.
+  changedFiles: (count: number) => (count === 1 ? '1 file' : `${count} files`),
   // What a to-do tool call changed (PRD-11).
   todoCreated: (count: number) => `Created ${count} ${count === 1 ? 'task' : 'tasks'}`,
   todoAdded: (name: string) => `Added: ${name}`,

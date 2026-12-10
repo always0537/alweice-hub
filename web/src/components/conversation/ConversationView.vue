@@ -47,6 +47,7 @@ import { texts } from '../../texts'
 import { setDrawer } from '../../ui'
 import Icon from '../ui/Icon.vue'
 import StatusMark from '../ui/StatusMark.vue'
+import ChangedFiles from './ChangedFiles.vue'
 import Composer from './Composer.vue'
 import ConversationItem from './ConversationItem.vue'
 import EndedBar from './EndedBar.vue'
@@ -482,7 +483,15 @@ const notice = 'self-center text-center text-[13px] text-faint'
                   :open-groups="openGroups"
                   @toggle-turn="toggleTurn(block)"
                   @toggle-group="toggleGroup"
-                />
+                >
+                  <template #end="{ turn }">
+                    <ChangedFiles
+                      v-if="turn.changedFiles.length"
+                      :files="turn.changedFiles"
+                      :items="view.items"
+                    />
+                  </template>
+                </TurnBlock>
               </template>
               <QueuedItem v-for="q in view.queued" :key="q.queueId" :text="q.text" />
             </ol>

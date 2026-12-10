@@ -116,6 +116,8 @@ describe('texts', () => {
     expect(texts.minutesAgo(5)).toBe('5m ago')
     expect(texts.hoursAgo(2)).toBe('2h ago')
     expect(texts.diffStat(3, 1)).toBe('3 lines added, 1 removed')
+    expect(texts.changedFiles(1)).toBe('1 file')
+    expect(texts.changedFiles(3)).toBe('3 files')
   })
 
   it('to-do changes say what PRD-11 says', () => {
