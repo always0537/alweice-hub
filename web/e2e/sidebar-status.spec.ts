@@ -91,14 +91,34 @@ async function otherWindow(browser: import('@playwright/test').Browser) {
 }
 
 /**
+ * Waits until the core has the result of the conversation at `url` as seen (no `attention`). A
+ * result seen while open shows at once, but the core hears of it a moment later: leaving the page
+ * (`goto`, `reload`) before then would show it as Done or Failed again.
+ */
+async function seenByCore(page: Page, url: string) {
+  const id = decodeURIComponent(url.slice('/sessions/'.length))
+  await expect
+    .poll(async () => {
+      const res = await page.request.get('/api/sessions')
+      const { sessions } = (await res.json()) as {
+        sessions: { id: string; attention: string | null }[]
+      }
+      return sessions.find((s) => s.id === id)?.attention
+    })
+    .toBeNull()
+}
+
+/**
  * Starts a conversation in `folder` saying `words`, and waits until its card is on the list with
- * the status `status`; returns its address.
+ * the status `status` (`idle`: its turn ended while open, and the core has that seen); returns its
+ * address.
  */
 async function start(page: Page, folder: string, words: string, status: string) {
   await startConversation(page, folder, words)
   await expect(page).toHaveURL(/\/sessions\/[^/]+$/)
   const url = new URL(page.url()).pathname
   await expect(cardAt(page, url)).toHaveAttribute('data-status', status)
+  if (status === 'idle') await seenByCore(page, url)
   return url
 }
 
@@ -152,6 +172,8 @@ test('statuses on the cards', async ({ page, browser }) => {
   await expect(cardAt(page, ask)).toHaveAttribute('data-status', 'waiting')
   await request.getByRole('button', { name: 'Allow' }).click()
   await soon(cardAt(page, ask)).not.toHaveAttribute('data-status', 'waiting')
+  // Its turn ended while open: seen.
+  await seenByCore(page, ask)
 
   // 10. Failed: a turn that ends in an error while the conversation is not open; seen, it is
   // idle.
@@ -161,12 +183,14 @@ test('statuses on the cards', async ({ page, browser }) => {
   await expect(cardAt(page, fail).getByRole('img', { name: 'Failed' })).toBeVisible()
   await cardAt(page, fail).click()
   await soon(cardAt(page, fail)).toHaveAttribute('data-status', 'idle')
+  await seenByCore(page, fail)
   // The CLI ending with an error on its own: failed too; seen, it is ended.
   const crashed = await start(page, root, 'crash now', 'working')
   await page.goto('/')
   await expect(cardAt(page, crashed)).toHaveAttribute('data-status', 'failed', { timeout: 5000 })
   await cardAt(page, crashed).click()
   await soon(cardAt(page, crashed)).toHaveAttribute('data-status', 'ended')
+  await seenByCore(page, crashed)
 
   // 11. Done: a turn that ends while the tab is in the background; seen once it is in front.
   const later = await start(page, root, 'later please', 'working')
@@ -182,6 +206,7 @@ test('statuses on the cards', async ({ page, browser }) => {
   await expect(cardAt(page, later)).toHaveAttribute('data-status', 'idle', { timeout: 5000 })
   expect(await statusesOf(page)).toContain('working')
   expect(await statusesOf(page)).not.toContain('done')
+  await seenByCore(page, later)
 
   // 12. Stopped while not open: idle, never done or failed. Stopped through the API: the stop
   // button is in the conversation, and an open conversation shows no Done anyway.
@@ -206,6 +231,7 @@ test('statuses on the cards', async ({ page, browser }) => {
   await expect(cardAt(page, both)).toHaveAttribute('data-status', 'done')
   await cardAt(page, both).click()
   await soon(cardAt(b, both)).not.toHaveAttribute('data-status', 'done')
+  await seenByCore(page, both)
 
   // 14. An agent that can't be used (not signed in, its config folder gone, its CLI not found) is
   // not an error. Its own agent, the only one then, so New conversation picks it.
@@ -392,6 +418,7 @@ test('modes and sorting: by added and by last sent', async ({ page }) => {
   await expect(cardAt(page, a1)).toHaveAttribute('data-status', 'working')
   await expect.poll(() => urlsOf(page)).toEqual(added)
   await expect(cardAt(page, a1)).toHaveAttribute('data-status', 'idle', { timeout: 5000 })
+  await seenByCore(page, a1)
   await page.goto('/')
   await cardAt(page, a1).click()
   await expect(cardAt(page, a1)).toHaveAttribute('aria-current', 'page')
