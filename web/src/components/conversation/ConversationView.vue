@@ -6,8 +6,11 @@
 // and only those after it count). Whether it runs and can be resumed is read from the list, which
 // the events keep current; whether a turn runs is read from the conversation. Requests the agent
 // waits on are cards at the end. A reader scrolled up stays where they are when content arrives,
-// with Jump to latest to go down.
-import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
+// with Jump to latest to go down. The items are drawn as turns (`layoutTurns`): a turn that ended
+// folds to the user's message, a summary row and the final answer, and consecutive tool calls
+// fold into a group; the reader opens them, and what they opened stays open until another
+// session is shown.
+import { computed, nextTick, onBeforeUnmount, reactive, ref, useTemplateRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   ApiError,
@@ -42,6 +45,8 @@ import MoreMenu from './MoreMenu.vue'
 import QueuedItem from './QueuedItem.vue'
 import RequestCard from './RequestCard.vue'
 import { isScrolledUp } from './scroll'
+import TurnBlock from './TurnBlock.vue'
+import { layoutTurns, type Turn } from './turns'
 
 const route = useRoute()
 const id = computed(() => String(route.params.id))
@@ -119,6 +124,34 @@ const empty = computed(
     view.value.pending.length === 0,
 )
 const turnRunning = computed(() => live.value && view.value !== null && view.value.turnRunning)
+
+// The conversation as turns, groups of tool calls and the lines between turns.
+const blocks = computed(() =>
+  view.value ? layoutTurns({ items: view.value.items, running: turnRunning.value }) : [],
+)
+/** The answer still coming: the last item while a turn runs. */
+const streamingIndex = computed(() =>
+  turnRunning.value && view.value ? view.value.items.length - 1 : null,
+)
+
+// What the reader opened: turns and groups, by their keys (where their first item is).
+const openTurns = reactive(new Set<number>())
+const openGroups = reactive(new Set<number>())
+
+/** A turn folds once it ended, when it has a middle and the reader did not open it. */
+function isFolded(turn: Turn): boolean {
+  return !turn.running && turn.summary !== null && !openTurns.has(turn.key)
+}
+
+function toggleTurn(turn: Turn) {
+  if (isFolded(turn)) openTurns.add(turn.key)
+  else openTurns.delete(turn.key)
+}
+
+function toggleGroup(key: number) {
+  if (openGroups.has(key)) openGroups.delete(key)
+  else openGroups.add(key)
+}
 
 // Writing.
 const text = ref('')
@@ -310,6 +343,8 @@ watch(
   (sessionId) => {
     if (sessionId === null) return
     resetPage()
+    openTurns.clear()
+    openGroups.clear()
     read(sessionId)
   },
   { immediate: true },
@@ -363,14 +398,25 @@ const notice = 'self-center text-center text-[13px] text-faint'
           <template v-else>
             <p v-if="empty" :class="notice" data-test="no-content">{{ texts.noContent }}</p>
             <ol v-else class="flex flex-col gap-3" data-test="items">
-              <ConversationItem
-                v-for="(item, i) in view.items"
-                :key="i"
-                :item="item"
-                :index="i"
-                :live="live"
-                :streaming="turnRunning && i === view.items.length - 1"
-              />
+              <template v-for="block in blocks" :key="block.type === 'turn' ? block.key : `s${block.index}`">
+                <ConversationItem
+                  v-if="block.type === 'separator'"
+                  :item="view.items[block.index]!"
+                  :index="block.index"
+                  :live="live"
+                />
+                <TurnBlock
+                  v-else
+                  :turn="block"
+                  :items="view.items"
+                  :live="live"
+                  :streaming-index="streamingIndex"
+                  :folded="isFolded(block)"
+                  :open-groups="openGroups"
+                  @toggle-turn="toggleTurn(block)"
+                  @toggle-group="toggleGroup"
+                />
+              </template>
               <QueuedItem v-for="q in view.queued" :key="q.queueId" :text="q.text" />
             </ol>
             <div

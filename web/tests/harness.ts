@@ -224,6 +224,21 @@ export async function signIn(password: string) {
   await settle()
 }
 
+/**
+ * Opens every folded turn and group of tool calls in the conversation shown, so that every item
+ * is on the page (an ended turn folds to its summary row, PRD-11).
+ */
+export async function unfold() {
+  for (;;) {
+    const folded = wrapper.find(
+      '[data-test=turn-summary][aria-expanded=false], [data-test=group-summary][aria-expanded=false]',
+    )
+    if (!folded.exists()) return
+    await folded.trigger('click')
+    await settle()
+  }
+}
+
 /** The first button whose text is `text`. */
 export function button(text: string) {
   const found = wrapper.findAll('button').find((b) => b.text() === text)

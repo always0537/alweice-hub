@@ -26,6 +26,7 @@ import {
   sessionOf,
   settle,
   state,
+  unfold,
   useFakeCore,
   wrapper,
 } from './harness'
@@ -222,6 +223,7 @@ describe('a session', () => {
       ]),
     )
     await open('/sessions/S1')
+    await unfold()
     const list = wrapper.findAll('[data-test=item]')
     expect(list.map((i) => i.attributes('data-item'))).toEqual([
       'user',

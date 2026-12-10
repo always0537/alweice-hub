@@ -14,6 +14,7 @@ import {
   sessionOf,
   settle,
   state,
+  unfold,
   useFakeCore,
   wrapper,
 } from './harness'
@@ -306,6 +307,8 @@ describe('a live session', () => {
     )
     items.give({ status: 200, body: liveView({ items: [{ type: 'user', text: 'hi' }] }) })
     await settle()
+    // The turn ended in the snapshot: folded, opened to see every item.
+    await unfold()
     expect(shown()).toEqual(['user:hi', 'assistant:Hello', 'tool:Read <b>a</b>:running', 'assistant:More'])
     expect(wrapper.find('[data-test=items] b').exists()).toBe(false)
     expect(wrapper.find('[data-test=stop]').exists()).toBe(false)
@@ -342,6 +345,7 @@ describe('a live session', () => {
     expect(streaming()).toHaveLength(1)
     await send(ev(10, 'turn_ended', { reason: 'done' }))
     expect(streaming()).toHaveLength(0)
+    await unfold()
     expect(wrapper.findAll('[data-item=assistant]')).toHaveLength(2)
   })
 
@@ -392,6 +396,7 @@ describe('a live session', () => {
         turnRunning: true,
       }),
     )
+    await unfold()
     expect(shown()).toEqual(['user:lost:Not sent', 'user:fine', 'queued:later:Queued'])
 
     await send(ev(6, 'prompt_queued', { queueId: 'p4', text: 'more' }))
@@ -412,6 +417,7 @@ describe('a live session', () => {
     expect(shown()).toEqual(['user:lost:Not sent', 'user:fine', 'user:later', 'queued:more:Queued'])
 
     await send(ev(10, 'prompt_dropped', { queueId: 'p4' }))
+    await unfold()
     expect(shown()).toEqual(['user:lost:Not sent', 'user:fine', 'user:later', 'user:more:Not sent'])
   })
 
@@ -836,6 +842,7 @@ describe('ending and resuming', () => {
       ev(8, 'turn_ended', { reason: 'interrupted' }),
       ev(9, 'updated', ended({ exitReason: 'exit code 1: boom' })),
     )
+    await unfold()
     expect(shown()).toEqual([
       'user:first',
       'user:later:Not sent',
