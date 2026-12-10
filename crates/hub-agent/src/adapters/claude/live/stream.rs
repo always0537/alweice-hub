@@ -88,11 +88,23 @@ impl ClaudeLive {
                 }
             }
             "user" if !from_subagent(message) => {
-                for block in blocks(message) {
-                    if block.get("type").and_then(Value::as_str) != Some("tool_result") {
-                        continue;
-                    }
-                    if let Some(result) = tool_result_event(block) {
+                let results: Vec<&Value> = blocks(message)
+                    .iter()
+                    .filter(|block| {
+                        block.get("type").and_then(Value::as_str) == Some("tool_result")
+                    })
+                    .collect();
+                // The tool's structured result beside the message's content.
+                // ported from claude-agent-sdk 0.2.190 _internal/message_parser.py parse_message
+                // (UserMessage.tool_use_result)
+                // It is the message's, not a block's: only with exactly one result can it be told
+                // whose it is (the Hub's own rule, ADR-11-1).
+                let structured = match results[..] {
+                    [_] => message.get("tool_use_result"),
+                    _ => None,
+                };
+                for block in results {
+                    if let Some(result) = tool_result_event(block, structured) {
                         self.queue.push_back(result);
                     }
                 }

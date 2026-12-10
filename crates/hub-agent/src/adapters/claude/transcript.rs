@@ -543,14 +543,24 @@ fn is_visible_message(entry: &Value) -> bool {
 }
 
 /// Adds the items of one user entry: each `tool_result` sets the result of its tool card
-/// (`is_error` true: failed); the text blocks that are the user's words are one user item,
-/// joined with `\n`. Images and other blocks are not shown.
+/// (`is_error` true: failed), with the entry's structured result (`toolUseResult`) when it is
+/// the only `tool_result` (with more, whose it is cannot be told: ADR-11-1); the text blocks
+/// that are the user's words are one user item, joined with `\n`. Images and other blocks are
+/// not shown.
 fn push_user_entry(folder: &mut Folder, entry: &Value) {
     let content = entry.get("message").and_then(|m| m.get("content"));
     let mut texts: Vec<&str> = Vec::new();
     match content {
         Some(Value::String(text)) => texts.push(text),
         Some(Value::Array(blocks)) => {
+            let results = blocks
+                .iter()
+                .filter(|block| block_type(block) == Some("tool_result"))
+                .count();
+            let structured = match results {
+                1 => entry.get("toolUseResult"),
+                _ => None,
+            };
             for block in blocks {
                 match block_type(block) {
                     Some("text") => {
@@ -559,7 +569,7 @@ fn push_user_entry(folder: &mut Folder, entry: &Value) {
                         }
                     }
                     Some("tool_result") => {
-                        if let Some(result) = tool_result_event(block) {
+                        if let Some(result) = tool_result_event(block, structured) {
                             folder.push_event(&result);
                         }
                     }

@@ -15,7 +15,8 @@ use super::transcript::transcript_items;
 use crate::AgentEnv;
 use crate::session::{
     AgentCtx, DriverError, ExistingSession, Item, MAX_INPUT_BYTES, MAX_NEW_TEXT_BYTES,
-    MAX_OUTPUT_BYTES, SessionDriver, SessionEvent, ToolDiff, ToolKind, fold,
+    MAX_OUTPUT_BYTES, SessionDriver, SessionEvent, TodoEntry, TodoOp, TodoStatus, ToolDiff,
+    ToolKind, ToolTodos, fold, input_json,
 };
 
 const ID: &str = "0b5c1e1a-2f3d-4c5b-9a8e-7f6d5c4b3a21";
@@ -1330,7 +1331,7 @@ fn tool_diff_and_input() {
 }
 
 fn result_details(block: serde_json::Value) -> (bool, Option<String>, bool) {
-    match tool_result_event(&block).unwrap() {
+    match tool_result_event(&block, None).unwrap() {
         SessionEvent::ToolResult {
             tool_call_id,
             ok,
@@ -1339,11 +1340,14 @@ fn result_details(block: serde_json::Value) -> (bool, Option<String>, bool) {
             title,
             kind,
             target,
-            todos: _,
+            todos,
             truncated,
         } => {
             assert_eq!(tool_call_id, "t1");
-            assert_eq!((diff, title, kind, target), (None, None, None, None));
+            assert_eq!(
+                (diff, title, kind, target, todos),
+                (None, None, None, None, None)
+            );
             (ok, output, truncated)
         }
         other => panic!("not a tool result: {other:?}"),
@@ -1388,7 +1392,7 @@ fn tool_output_from_results() {
     );
     // Without an id there is no result.
     assert_eq!(
-        tool_result_event(&json!({"type": "tool_result", "content": "x"})),
+        tool_result_event(&json!({"type": "tool_result", "content": "x"}), None),
         None
     );
 }
@@ -1454,8 +1458,294 @@ fn edit_history_has_details() {
     assert_eq!(
         fold(&[
             tool_call_event("toolu_ed01", "Edit", &input),
-            tool_result_event(&block).unwrap()
+            tool_result_event(&block, None).unwrap()
         ]),
         [edit_item()]
+    );
+}
+
+/// The `todos` of the `tool_call` a `tool_use` of `name` with `input` makes.
+fn call_todos(name: &str, input: serde_json::Value) -> Option<ToolTodos> {
+    match tool_call_event("t1", name, &input) {
+        SessionEvent::ToolCall { todos, .. } => todos,
+        other => panic!("not a tool call: {other:?}"),
+    }
+}
+
+/// The `todos` of the `tool_result` of a plain result block with `structured` beside it.
+fn result_todos(structured: Option<&serde_json::Value>) -> Option<ToolTodos> {
+    let block = json!({"type": "tool_result", "tool_use_id": "t1", "content": "ok"});
+    match tool_result_event(&block, structured) {
+        Some(SessionEvent::ToolResult { todos, .. }) => todos,
+        other => panic!("not a tool result: {other:?}"),
+    }
+}
+
+fn entry(id: Option<&str>, text: Option<&str>, status: Option<TodoStatus>) -> TodoEntry {
+    TodoEntry {
+        id: id.map(str::to_string),
+        text: text.map(str::to_string),
+        status,
+    }
+}
+
+#[test]
+fn todos_from_todo_write() {
+    assert_eq!(
+        call_todos(
+            "TodoWrite",
+            json!({"todos": [
+                {"content": "寫測試", "status": "in_progress", "activeForm": "x"},
+                {"content": "跑", "status": "pending", "activeForm": "y"},
+            ]})
+        ),
+        Some(ToolTodos {
+            op: TodoOp::Replace,
+            items: vec![
+                entry(None, Some("寫測試"), Some(TodoStatus::InProgress)),
+                entry(None, Some("跑"), Some(TodoStatus::Pending)),
+            ],
+        })
+    );
+    // An empty list replaces the list with nothing.
+    assert_eq!(
+        call_todos("TodoWrite", json!({"todos": []})),
+        Some(ToolTodos {
+            op: TodoOp::Replace,
+            items: vec![],
+        })
+    );
+    // Anything off: no todos at all.
+    for input in [
+        json!({}),
+        json!(null),
+        json!("todos"),
+        json!({"todos": "x"}),
+        json!({"todos": {"content": "a", "status": "pending"}}),
+        json!({"todos": [{"content": "a", "status": "pending"}, {"status": "pending"}]}),
+        json!({"todos": [{"content": 1, "status": "pending"}]}),
+        json!({"todos": [{"content": "a", "status": "done"}]}),
+        json!({"todos": [{"content": "a"}]}),
+        json!({"todos": ["a"]}),
+    ] {
+        assert_eq!(call_todos("TodoWrite", input.clone()), None, "{input}");
+    }
+}
+
+#[test]
+fn todos_from_task_update() {
+    let one = |op, item| {
+        Some(ToolTodos {
+            op,
+            items: vec![item],
+        })
+    };
+    assert_eq!(
+        call_todos("TaskUpdate", json!({"taskId": "1", "status": "completed"})),
+        one(
+            TodoOp::Update,
+            entry(Some("1"), None, Some(TodoStatus::Completed))
+        )
+    );
+    assert_eq!(
+        call_todos(
+            "TaskUpdate",
+            json!({"taskId": "1", "status": "in_progress"})
+        ),
+        one(
+            TodoOp::Update,
+            entry(Some("1"), None, Some(TodoStatus::InProgress))
+        )
+    );
+    assert_eq!(
+        call_todos(
+            "TaskUpdate",
+            json!({"taskId": "1", "status": "deleted", "subject": "x"})
+        ),
+        one(TodoOp::Remove, entry(Some("1"), None, None))
+    );
+    assert_eq!(
+        call_todos("TaskUpdate", json!({"taskId": "1", "subject": "改名"})),
+        one(TodoOp::Update, entry(Some("1"), Some("改名"), None))
+    );
+    assert_eq!(
+        call_todos(
+            "TaskUpdate",
+            json!({"taskId": "2", "subject": "改名", "status": "pending", "description": "d"})
+        ),
+        one(
+            TodoOp::Update,
+            entry(Some("2"), Some("改名"), Some(TodoStatus::Pending))
+        )
+    );
+    // A subject that is not a string is left out.
+    assert_eq!(
+        call_todos("TaskUpdate", json!({"taskId": "1", "subject": 3})),
+        one(TodoOp::Update, entry(Some("1"), None, None))
+    );
+    for input in [
+        json!({"status": "completed"}),
+        json!({"taskId": 1, "status": "completed"}),
+        json!({"taskId": "1", "status": "done"}),
+        json!({"taskId": "1", "status": null}),
+        json!({"taskId": "1", "status": 2}),
+        json!(null),
+    ] {
+        assert_eq!(call_todos("TaskUpdate", input.clone()), None, "{input}");
+    }
+}
+
+#[test]
+fn todos_from_reads() {
+    let read = Some(ToolTodos {
+        op: TodoOp::Read,
+        items: vec![],
+    });
+    for name in ["TaskGet", "TaskList"] {
+        for input in [json!({}), json!({"taskId": "1"}), json!(null), json!("x")] {
+            assert_eq!(call_todos(name, input), read, "{name}");
+        }
+    }
+}
+
+#[test]
+fn todos_from_task_create() {
+    // The call knows no id yet: nothing; any other tool: nothing.
+    assert_eq!(
+        call_todos("TaskCreate", json!({"subject": "回答", "description": "d"})),
+        None
+    );
+    assert_eq!(call_todos("Bash", json!({"command": "ls"})), None);
+    assert_eq!(call_todos("Task", json!({"description": "x"})), None);
+
+    // The result's structured `task`.
+    assert_eq!(
+        result_todos(Some(
+            &json!({"task": {"id": "3", "subject": "回答", "description": "d"}})
+        )),
+        Some(ToolTodos {
+            op: TodoOp::Add,
+            items: vec![entry(Some("3"), Some("回答"), Some(TodoStatus::Pending))],
+        })
+    );
+    for structured in [
+        json!("User rejected tool use"),
+        json!(null),
+        json!([{"task": {"id": "3", "subject": "a"}}]),
+        json!({}),
+        json!({"task": "3"}),
+        json!({"task": {"id": 3, "subject": "a"}}),
+        json!({"task": {"id": "3"}}),
+        json!({"task": {"subject": "a"}}),
+        json!({"success": true, "taskId": "1", "updatedFields": ["status"]}),
+    ] {
+        assert_eq!(result_todos(Some(&structured)), None, "{structured}");
+    }
+    assert_eq!(result_todos(None), None);
+}
+
+#[test]
+fn todos_ignore_input_truncation() {
+    let todos: Vec<_> = (0..200)
+        .map(|i| json!({"content": format!("to-do number {i}"), "status": "pending", "activeForm": "x"}))
+        .collect();
+    let input = json!({ "todos": todos });
+    assert!(input_json(&input).unwrap().len() > MAX_INPUT_BYTES);
+    let SessionEvent::ToolCall {
+        input: input_text,
+        todos,
+        truncated,
+        ..
+    } = tool_call_event("t1", "TodoWrite", &input)
+    else {
+        panic!("not a tool call");
+    };
+    assert!(truncated);
+    assert_eq!(input_text.unwrap().len(), MAX_INPUT_BYTES);
+    let todos = todos.expect("todos of the whole list");
+    assert_eq!(todos.op, TodoOp::Replace);
+    assert_eq!(todos.items.len(), 200);
+    assert_eq!(todos.items[199].text.as_deref(), Some("to-do number 199"));
+}
+
+#[test]
+fn history_task_create_reads_tool_use_result() {
+    // Handwritten: a `TaskCreate` and its result with `toolUseResult`; then two in one
+    // response, whose results come in one entry (which `task` is whose cannot be told).
+    let uuid = |n: u32| format!("00000000-0000-4000-8000-0000000000{n:02}");
+    let row = |n: u32, value: serde_json::Value| {
+        let mut value = value;
+        value["uuid"] = json!(uuid(n));
+        value["parentUuid"] = if n == 1 {
+            json!(null)
+        } else {
+            json!(uuid(n - 1))
+        };
+        value["timestamp"] = json!(format!("2026-12-10T08:00:{n:02}.000Z"));
+        line(value)
+    };
+    let create = |id: &str, subject: &str| {
+        json!({"type": "tool_use", "id": id, "name": "TaskCreate",
+               "input": {"subject": subject, "description": "d"}})
+    };
+    let result = |id: &str| json!({"type": "tool_result", "tool_use_id": id, "content": "Task created successfully"});
+    let assistant = |id: &str, content: serde_json::Value| json!({"type": "assistant", "message": {"id": id, "role": "assistant", "content": content}});
+    let content = [
+        row(
+            1,
+            json!({"type": "user", "message": {"role": "user", "content": "Plan it"}}),
+        ),
+        row(2, assistant("msg_t1", json!([create("toolu_c1", "回答")]))),
+        row(
+            3,
+            json!({"type": "user", "message": {"role": "user", "content": [result("toolu_c1")]},
+                   "toolUseResult": {"task": {"id": "3", "subject": "回答"}}}),
+        ),
+        row(
+            4,
+            assistant(
+                "msg_t2",
+                json!([create("toolu_c2", "a"), create("toolu_c3", "b")]),
+            ),
+        ),
+        row(
+            5,
+            json!({"type": "user", "message": {"role": "user", "content": [
+                       result("toolu_c2"), result("toolu_c3")]},
+                   "toolUseResult": {"task": {"id": "4", "subject": "a"}}}),
+        ),
+        row(6, assistant("msg_t3", json!([create("toolu_c4", "x")]))),
+        row(
+            7,
+            json!({"type": "user", "message": {"role": "user", "content": [result("toolu_c4")]},
+                   "toolUseResult": "User rejected tool use"}),
+        ),
+    ]
+    .concat();
+    let todos: Vec<_> = transcript_items(&content)
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::Tool {
+                tool_call_id: Some(id),
+                todos,
+                ..
+            } => Some((id, todos)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        todos,
+        [
+            (
+                "toolu_c1".to_string(),
+                Some(ToolTodos {
+                    op: TodoOp::Add,
+                    items: vec![entry(Some("3"), Some("回答"), Some(TodoStatus::Pending))],
+                })
+            ),
+            ("toolu_c2".to_string(), None),
+            ("toolu_c3".to_string(), None),
+            ("toolu_c4".to_string(), None),
+        ]
     );
 }
