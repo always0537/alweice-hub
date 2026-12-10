@@ -135,13 +135,17 @@ export async function addExisting(page: Page, title: string, folder = work) {
   await expect(dialog).toBeHidden()
 }
 
-/** Starts a new conversation with the selected agent in `folder` with `text`. */
+/**
+ * Starts a new conversation with the selected agent in `folder`, then sends `text` from the
+ * composer (New conversation asks for no first message).
+ */
 export async function startConversation(page: Page, folder: string, text: string) {
   const dialog = await openNewConversation(page)
   await dialog.getByLabel('Working folder').fill(folder)
-  await dialog.getByLabel('First message').fill(text)
   await dialog.getByTestId('start-conversation').click()
   await expect(dialog).toBeHidden()
+  await page.getByTestId('chat-input').fill(text)
+  await page.getByTestId('chat-input').press('Enter')
 }
 
 /**

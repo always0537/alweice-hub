@@ -22,6 +22,9 @@ export const texts = {
   refresh: 'Refresh',
   rename: 'Rename',
   remove: 'Remove',
+  defaultAgent: 'Default',
+  setDefault: 'Set as default',
+  clearDefault: 'Clear default',
   save: 'Save',
   cancel: 'Cancel',
   add: 'Add',
@@ -64,7 +67,6 @@ export const texts = {
     `Remove "${title}" from Alweice Hub? The conversation stays in ${agentName}'s own history; you can add it back later.`,
 
   // Starting a new conversation.
-  firstMessage: 'First message',
   starting: 'Starting…',
   noAvailableAgents: 'No available agents.',
 
@@ -74,6 +76,17 @@ export const texts = {
   workingFolderPlaceholder: 'Absolute path',
   added: 'Added',
   close: 'Close',
+
+  // Folder picker.
+  browseFolders: 'Browse folders',
+  chooseFolder: 'Choose a folder',
+  folderUp: 'Up one folder',
+  folderCurrent: 'Current folder',
+  folderGo: 'Go',
+  folderDrives: 'Drives',
+  folderEmpty: 'No folders here.',
+  folderOpen: (name: string) => `Open ${name}`,
+  folderPick: 'Use this folder',
 
   // V1 wording for PRD-07; the screens move to these keys one by one.
   untitledConversation: 'New conversation',
@@ -88,7 +101,6 @@ export const texts = {
   lookingForEarlier: 'Looking for earlier conversations…',
   noEarlier: (agentName: string, folder: string) =>
     `No earlier conversations for ${agentName} in ${folder}.`,
-  listConversations: 'List conversations',
   listConversationsFailed: (agentName: string, why: string) =>
     `Couldn't list ${agentName}'s conversations: ${why}`,
   couldntStartConversation: (why: string) => `Couldn't start the conversation: ${why}`,

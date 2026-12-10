@@ -134,6 +134,11 @@ pub fn dir_key(normalized: &Path) -> String {
     paths::key(&normalized.to_string_lossy(), os::PATH_STYLE)
 }
 
+/// Where folder browsing can start from: the drives on Windows (`C:\`, `D:\`…), `/` on Linux.
+pub fn fs_roots() -> Vec<PathBuf> {
+    os::fs_roots()
+}
+
 /// What `home_dir` reports when the home folder variable is missing or empty.
 pub const NO_HOME_MESSAGE: &str = "Cannot find the home folder.";
 

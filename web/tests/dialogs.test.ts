@@ -394,6 +394,105 @@ describe('Agent settings', () => {
     expect(rows()).toHaveLength(1)
   })
 
+  it('agent settings: a suggestion or the folder picker fills the folder', async () => {
+    answer('GET /api/agents/scan', {
+      status: 200,
+      body: {
+        clis: [],
+        candidates: [
+          { kind: 'claude', dir: null, label: '~/.claude (default)' },
+          { kind: 'claude', dir: '/h/.claude-person', label: '~/.claude-person' },
+        ],
+      },
+    })
+    await openSettings()
+    const form = () => wrapper.find('[data-test=add-form]')
+    const addFolder = () => form().find<HTMLInputElement>('#add-folder')
+    const suggestion = (i: number) => form().findAll('[data-test=suggestion]')[i]!
+
+    // The default folder has no dir: its label without " (default)" goes in.
+    await suggestion(1).trigger('click')
+    expect(addFolder().element.value).toBe('/h/.claude-person')
+    await suggestion(0).trigger('click')
+    expect(addFolder().element.value).toBe('~/.claude')
+
+    // The folder button opens the picker at what is in the field; picking fills it in.
+    answer('GET /api/dirs?path=~%2F.claude', {
+      status: 200,
+      body: { path: '/h/.claude', parent: '/h', dirs: ['projects'], roots: ['/'] },
+    })
+    const browse = form().find('[data-test=browse-config-folder]')
+    expect(browse.attributes('aria-label')).toBe('Browse folders')
+    await browse.trigger('click')
+    await settle()
+    expect(dialogs()).toHaveLength(2)
+    expect(calls.filter((c) => c.path.startsWith('/api/dirs')).map((c) => c.path)).toEqual([
+      '/api/dirs?path=~%2F.claude',
+    ])
+    await wrapper.find('[data-test=folder-pick]').trigger('click')
+    await settle()
+    expect(dialogs()).toHaveLength(1)
+    expect(addFolder().element.value).toBe('/h/.claude')
+    expect(title()).toBe('Agent settings')
+
+    // Cancel in the picker leaves the field as it was.
+    answer('GET /api/dirs?path=%2Fh%2F.claude', {
+      status: 200,
+      body: { path: '/h/.claude', parent: '/h', dirs: ['projects'], roots: ['/'] },
+    })
+    await form().find('[data-test=browse-config-folder]').trigger('click')
+    await settle()
+    const picker = wrapper.findAll('[role=dialog]')[1]!
+    await picker
+      .findAll('button')
+      .find((b) => b.text() === 'Cancel')!
+      .trigger('click')
+    await settle()
+    expect(dialogs()).toHaveLength(1)
+    expect(addFolder().element.value).toBe('/h/.claude')
+  })
+
+  it('agent settings sets and clears the default agent', async () => {
+    answer('GET /api/agents', {
+      status: 200,
+      body: { agents: [agentOf('A1'), agentOf('A5', { name: 'job' })], defaultAgentId: 'A1' },
+    })
+    answer('PUT /api/agents/default', { status: 204 })
+    await openSettings()
+    const badges = () => rows().map((r) => r.find('[data-test=default-badge]').exists())
+    const toggles = () => rows().map((r) => r.find('[data-test=toggle-default]').text())
+    const puts = () => calls.filter((c) => c.method === 'PUT' && c.path === '/api/agents/default')
+
+    expect(rows()[0]!.find('[data-test=default-badge]').text()).toBe('Default')
+    expect(badges()).toEqual([true, false])
+    expect(toggles()).toEqual(['Clear default', 'Set as default'])
+
+    // Another agent becomes the default.
+    await rows()[1]!.find('[data-test=toggle-default]').trigger('click')
+    await settle()
+    expect(JSON.parse(puts()[0]!.body!)).toEqual({ id: 'A5' })
+    expect(badges()).toEqual([false, true])
+    expect(toggles()).toEqual(['Set as default', 'Clear default'])
+
+    // Clearing it leaves none.
+    await rows()[1]!.find('[data-test=toggle-default]').trigger('click')
+    await settle()
+    expect(JSON.parse(puts()[1]!.body!)).toEqual({ id: null })
+    expect(badges()).toEqual([false, false])
+    expect(toggles()).toEqual(['Set as default', 'Set as default'])
+
+    // Refused (the agent was removed meanwhile): the list is read again.
+    answer('PUT /api/agents/default', error(404, 'AGENT_NOT_FOUND', 'Agent not found.'))
+    answer('GET /api/agents', {
+      status: 200,
+      body: { agents: [agentOf('A1')], defaultAgentId: null },
+    })
+    await rows()[1]!.find('[data-test=toggle-default]').trigger('click')
+    await settle()
+    expect(rows()).toHaveLength(1)
+    expect(badges()).toEqual([false])
+  })
+
   it('agent settings: a stopped core shows the message with Retry', async () => {
     answer('GET /api/agents', agentsReply(), 'network-error')
     await openSettings()
@@ -521,7 +620,6 @@ describe('New conversation', () => {
   }
 
   const folder = () => wrapper.find<HTMLInputElement>('#new-conversation-folder')
-  const firstMessage = () => wrapper.find<HTMLTextAreaElement>('#new-conversation-text')
   const status = () => wrapper.find('[data-test=existing-status]')
   const listCalls = () => calls.filter((c) => c.path.includes('/existing-sessions'))
 
@@ -569,8 +667,12 @@ describe('New conversation', () => {
     expect(folder().attributes('readonly')).toBeUndefined()
     expect(wrapper.find('#new-conversation-pick-label').text()).toBe('Conversation')
     expect(wrapper.find('#new-conversation-pick').text()).toBe('New conversation')
-    expect(wrapper.find('[data-test=list-existing]').text()).toBe('List conversations')
-    expect(wrapper.find('label[for=new-conversation-text]').text()).toBe('First message')
+    expect(wrapper.find('[data-test=browse-working-folder]').attributes('aria-label')).toBe(
+      'Browse folders',
+    )
+    // No first message and no list button: the conversation opens empty, and listing is automatic.
+    expect(wrapper.find('#new-conversation-text').exists()).toBe(false)
+    expect(wrapper.find('[data-test=list-existing]').exists()).toBe(false)
 
     // Only ready agents can be picked; the first of them is.
     expect(wrapper.find('#new-conversation-agent').text()).toBe('work')
@@ -617,7 +719,6 @@ describe('New conversation', () => {
 
     // Nothing is listed without a folder; typing alone does not list.
     expect(listCalls()).toHaveLength(0)
-    expect(wrapper.find('[data-test=list-existing]').attributes('disabled')).toBeDefined()
     await typeFolder('/w')
     await settle()
     expect(listCalls()).toHaveLength(0)
@@ -651,7 +752,7 @@ describe('New conversation', () => {
     await wrapper.find('#new-conversation-pick-list').trigger('keydown', { key: 'Escape' })
     await settle()
 
-    // Leaving the field again without a change does not list again; Enter or the button does.
+    // Leaving the field again without a change does not list again; Enter does.
     await pick(1)
     expect(wrapper.find('#new-conversation-pick').text()).toBe('First')
     await folder().trigger('change')
@@ -662,9 +763,6 @@ describe('New conversation', () => {
     expect(listCalls()).toHaveLength(2)
     expect(wrapper.find('#new-conversation-pick').text()).toBe('New conversation')
     expect(calls.some((c) => c.method === 'POST')).toBe(false)
-    await wrapper.find('[data-test=list-existing]').trigger('click')
-    await settle()
-    expect(listCalls()).toHaveLength(3)
 
     // Another agent lists again, from New conversation.
     await pick(1)
@@ -722,7 +820,7 @@ describe('New conversation', () => {
     // An answer for a folder no longer filled in is dropped.
     const slow = later()
     answer(LIST, slow.reply)
-    await wrapper.find('[data-test=list-existing]').trigger('click')
+    await folder().trigger('keydown', { key: 'Enter' })
     await settle()
     await typeFolder('/w2')
     await settle()
@@ -746,13 +844,12 @@ describe('New conversation', () => {
     const start = () => wrapper.find('[data-test=start-conversation]')
     const failed = () => wrapper.find('[data-test=start-error]')
 
-    // Only with a first message that is more than white space.
+    // Only with a working folder that is more than white space; no first message is asked for.
     expect(start().text()).toBe('Start conversation')
     expect(start().attributes('disabled')).toBeDefined()
-    await firstMessage().setValue('  \n ')
+    await typeFolder('   ')
     expect(start().attributes('disabled')).toBeDefined()
     await typeFolder('D:\\nope')
-    await firstMessage().setValue('hello\nthere')
     expect(start().attributes('disabled')).toBeUndefined()
 
     await wrapper.find('form').trigger('submit')
@@ -765,12 +862,12 @@ describe('New conversation', () => {
     expect(JSON.parse(posts()[0]!.body!)).toEqual({
       agentId: 'A1',
       cwd: 'D:\\nope',
-      text: 'hello\nthere',
+      text: '',
     })
-    // What was typed stays.
+    // What was typed stays; a failed start remembers no folder.
     expect(wrapper.find('#new-conversation-agent').text()).toBe('work')
     expect(folder().element.value).toBe('D:\\nope')
-    expect(firstMessage().element.value).toBe('hello\nthere')
+    expect(localStorage.getItem('alweice-hub.lastWorkingFolder')).toBeNull()
 
     await wrapper.find('form').trigger('submit')
     await settle()
@@ -796,7 +893,6 @@ describe('New conversation', () => {
     openNewConversation()
     await settle()
     await folderIs('/w')
-    await firstMessage().setValue('hello')
     await wrapper.find('form').trigger('submit')
     await settle()
     expect(dialog().exists()).toBe(false)
@@ -827,11 +923,9 @@ describe('New conversation', () => {
     answer('GET /api/sessions/S9/items', 'pending')
     await openNew(undefined, sessionOf('S1'))
     await folderIs('/w')
-    await firstMessage().setValue('typed')
 
-    // An earlier one: no first message, and Add conversation.
+    // An earlier one: Add conversation instead of Start conversation.
     await pick(1)
-    expect(firstMessage().exists()).toBe(false)
     expect(wrapper.find('[data-test=start-conversation]').exists()).toBe(false)
     const add = () => wrapper.find('[data-test=add-conversation]')
     expect(add().text()).toBe('Add conversation')
@@ -888,11 +982,152 @@ describe('New conversation', () => {
       '/api/agents/A1/existing-sessions?cwd=D%3A%5Cwork%5Crepo',
     ])
     expect((await optionsOf('new-conversation-pick')).map((o) => o.text)).toHaveLength(2)
-    await firstMessage().setValue('hi')
+    // No folder button: the folder is the one given.
+    expect(wrapper.find('[data-test=browse-working-folder]').exists()).toBe(false)
     await wrapper.find('form').trigger('submit')
     await settle()
     const post = calls.find((c) => c.method === 'POST' && c.path === '/api/sessions')!
-    expect(JSON.parse(post.body!)).toEqual({ agentId: 'A1', cwd: 'D:\\work\\repo', text: 'hi' })
+    expect(JSON.parse(post.body!)).toEqual({ agentId: 'A1', cwd: 'D:\\work\\repo', text: '' })
+  })
+
+  it('new conversation starts without a first message', async () => {
+    answer(LIST, { status: 200, body: { sessions: [] } })
+    answer('POST /api/sessions', { status: 201, body: sessionOf('S9', { title: '' }) })
+    answer('GET /api/sessions/S9/items', 'pending')
+    await openNew()
+    const start = () => wrapper.find('[data-test=start-conversation]')
+
+    // An agent (picked already) and a folder are all it needs.
+    expect(start().attributes('disabled')).toBeDefined()
+    await folderIs('/w')
+    expect(start().attributes('disabled')).toBeUndefined()
+    await wrapper.find('form').trigger('submit')
+    await settle()
+    const posts = calls.filter((c) => c.method === 'POST' && c.path === '/api/sessions')
+    expect(posts).toHaveLength(1)
+    expect(JSON.parse(posts[0]!.body!)).toEqual({ agentId: 'A1', cwd: '/w', text: '' })
+    expect(dialog().exists()).toBe(false)
+    expect(router.currentRoute.value.path).toBe('/sessions/S9')
+  })
+
+  it('new conversation remembers the last working folder', async () => {
+    const KEY = 'alweice-hub.lastWorkingFolder'
+    answer(LIST, { status: 200, body: { sessions: [] } })
+    answer('GET /api/agents/A1/existing-sessions?cwd=D%3A%5Cwork%5Crepo', {
+      status: 200,
+      body: { sessions: [] },
+    })
+    answer('POST /api/sessions', { status: 201, body: sessionOf('S9') })
+    answer('GET /api/sessions/S9/items', 'pending')
+    await openNew()
+    expect(folder().element.value).toBe('')
+    expect(localStorage.getItem(KEY)).toBeNull()
+
+    // Stored once a conversation started, as the core gave the folder back.
+    await folderIs('/w')
+    await wrapper.find('form').trigger('submit')
+    await settle()
+    expect(dialog().exists()).toBe(false)
+    expect(localStorage.getItem(KEY)).toBe('/w')
+
+    // Filled in next time, and listed straight away.
+    const before = listCalls().length
+    openNewConversation()
+    await settle()
+    expect(folder().element.value).toBe('/w')
+    expect(listCalls().length).toBe(before + 1)
+    expect(listCalls().at(-1)!.path).toBe(LIST.slice(4))
+    closeDialog()
+    await settle()
+
+    // A folder given by the sidebar is not remembered.
+    answer('POST /api/sessions', {
+      status: 201,
+      body: sessionOf('S10', { cwd: 'D:\\work\\repo' }),
+    })
+    answer('GET /api/sessions/S10/items', 'pending')
+    openNewConversation({ cwd: 'D:\\work\\repo' })
+    await settle()
+    expect(folder().element.value).toBe('D:\\work\\repo')
+    await wrapper.find('form').trigger('submit')
+    await settle()
+    expect(router.currentRoute.value.path).toBe('/sessions/S10')
+    expect(localStorage.getItem(KEY)).toBe('/w')
+
+    // Adding an earlier one remembers its folder too.
+    answer('GET /api/agents/A1/existing-sessions?cwd=%2Fother', {
+      status: 200,
+      body: { sessions: [found('X1', 'First', 1765000000)] },
+    })
+    answer('POST /api/sessions/import', {
+      status: 201,
+      body: sessionOf('S11', { agentSessionId: 'X1', cwd: '/other' }),
+    })
+    answer('GET /api/sessions/S11/items', 'pending')
+    openNewConversation()
+    await settle()
+    await folderIs('/other')
+    await pick(1)
+    await wrapper.find('form').trigger('submit')
+    await settle()
+    expect(router.currentRoute.value.path).toBe('/sessions/S11')
+    expect(localStorage.getItem(KEY)).toBe('/other')
+  })
+
+  it('new conversation picks the default agent first', async () => {
+    // The default agent when it is ready.
+    answer('GET /api/agents', { ...AGENTS, body: { ...AGENTS.body, defaultAgentId: 'A5' } })
+    await signedInWith()
+    openNewConversation()
+    await settle()
+    expect(wrapper.find('#new-conversation-agent').text()).toBe('job')
+    closeDialog()
+    await settle()
+
+    // Not ready: the first agent that is.
+    answer('GET /api/agents', { ...AGENTS, body: { ...AGENTS.body, defaultAgentId: 'A2' } })
+    openNewConversation()
+    await settle()
+    expect(wrapper.find('#new-conversation-agent').text()).toBe('work')
+    closeDialog()
+    await settle()
+
+    // None set: the first agent that is ready.
+    answer('GET /api/agents', { ...AGENTS, body: { ...AGENTS.body, defaultAgentId: null } })
+    openNewConversation()
+    await settle()
+    expect(wrapper.find('#new-conversation-agent').text()).toBe('work')
+  })
+
+  it('new conversation picks the working folder in the folder picker', async () => {
+    answer('GET /api/dirs?path=', {
+      status: 200,
+      body: { path: '/h', parent: '/', dirs: ['w', 'x'], roots: ['/'] },
+    })
+    answer('GET /api/dirs?path=%2Fh%2Fw', {
+      status: 200,
+      body: { path: '/h/w', parent: '/h', dirs: [], roots: ['/'] },
+    })
+    answer('GET /api/agents/A1/existing-sessions?cwd=%2Fh%2Fw', {
+      status: 200,
+      body: { sessions: [found('X1', 'First', 1765000000)] },
+    })
+    await openNew()
+    await wrapper.find('[data-test=browse-working-folder]').trigger('click')
+    await settle()
+    expect(dialogs()).toHaveLength(2)
+    await wrapper.findAll('[data-test=folder-entry]')[0]!.trigger('click')
+    await settle()
+    await wrapper.find('[data-test=folder-pick]').trigger('click')
+    await settle()
+
+    // Filled in and listed, as when leaving the field.
+    expect(dialogs()).toHaveLength(1)
+    expect(folder().element.value).toBe('/h/w')
+    expect(listCalls().map((c) => c.path)).toEqual([
+      '/api/agents/A1/existing-sessions?cwd=%2Fh%2Fw',
+    ])
+    expect((await optionsOf('new-conversation-pick')).map((o) => o.text)).toHaveLength(2)
   })
 })
 

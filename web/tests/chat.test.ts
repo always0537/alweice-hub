@@ -102,7 +102,7 @@ describe('new conversation', () => {
     expect(dialog.find('#new-conversation-agent-label').text()).toBe('Agent')
     expect(dialog.find('label[for=new-conversation-folder]').text()).toBe('Working folder')
     expect(dialog.find('#new-conversation-folder').attributes('placeholder')).toBe('Absolute path')
-    expect(dialog.find('label[for=new-conversation-text]').text()).toBe('First message')
+    expect(dialog.find('#new-conversation-text').exists()).toBe(false)
     expect(wrapper.find('#new-conversation-agent').text()).toContain('work')
     await wrapper.find('#new-conversation-agent').trigger('keydown', { key: 'ArrowDown' })
     await settle()
@@ -116,13 +116,13 @@ describe('new conversation', () => {
     await wrapper.find('#new-conversation-agent-list').trigger('keydown', { key: 'Escape' })
     await settle()
 
-    // Start only with a first message that is more than white space.
+    // Start only with a working folder that is more than white space.
     const start = () => wrapper.find('[data-test=start-conversation]')
     expect(start().text()).toBe('Start conversation')
     expect(start().attributes('disabled')).toBeDefined()
-    await wrapper.find('#new-conversation-text').setValue('  \n ')
+    await typeFolder('  ')
     expect(start().attributes('disabled')).toBeDefined()
-    await wrapper.find('#new-conversation-text').setValue(' hi ')
+    await typeFolder('/w')
     expect(start().attributes('disabled')).toBeUndefined()
     reload()
 
@@ -150,7 +150,6 @@ describe('new conversation', () => {
     )
     await openDialog(sessionOf('S1'))
     await typeFolder('D:\\nope')
-    await wrapper.find('#new-conversation-text').setValue('hello\nthere')
     const start = () => wrapper.find('[data-test=start-conversation]')
     const failed = () => wrapper.find('[data-test=start-error]').text()
     const form = () => wrapper.find('[data-test=new-conversation-form]')
@@ -162,15 +161,12 @@ describe('new conversation', () => {
     expect(JSON.parse(post[0]!.body!)).toEqual({
       agentId: 'A1',
       cwd: 'D:\\nope',
-      text: 'hello\nthere',
+      text: '',
     })
     // What was typed stays.
     expect(wrapper.find('#new-conversation-agent').text()).toContain('work')
     expect((wrapper.find('#new-conversation-folder').element as HTMLInputElement).value).toBe(
       'D:\\nope',
-    )
-    expect((wrapper.find('#new-conversation-text').element as HTMLTextAreaElement).value).toBe(
-      'hello\nthere',
     )
 
     await form().trigger('submit')
@@ -195,7 +191,6 @@ describe('new conversation', () => {
     answer('GET /api/sessions/S9/items', 'pending')
     await openDialog(sessionOf('S1'))
     await typeFolder('/w')
-    await wrapper.find('#new-conversation-text').setValue('hello')
     await form().trigger('submit')
     await settle()
     expect(wrapper.find('[role=dialog]').exists()).toBe(false)

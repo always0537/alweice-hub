@@ -71,6 +71,19 @@ fn create_a_session() {
 }
 
 #[test]
+fn create_without_a_first_message() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    let body = create_body(&agent, &work_text(&c), "  ");
+    let r = send(&c, "POST", "/api/sessions", Some(&body));
+    assert_eq!(r.status, 201, "{}", r.body);
+    let session = r.json();
+    assert_eq!(session["state"], "running");
+    assert_eq!(session["title"], "");
+    assert_eq!(list(&c).len(), 1);
+}
+
+#[test]
 fn create_errors() {
     let c = core();
     let agent = add_agent(&c, None, "Work");
@@ -118,9 +131,6 @@ fn create_errors() {
         "CWD_NOT_FOUND",
         &format!("{missing} doesn't exist or isn't a folder."),
     );
-    let r = post(&create_body(&agent, &work, "  "));
-    assert_error(&r, 400, "EMPTY_PROMPT", "Type a message first.");
-
     let big = "x".repeat(70 * 1024);
     let r = post(&create_body(&agent, &work, &big));
     assert_eq!(r.status, 413, "{}", r.body);

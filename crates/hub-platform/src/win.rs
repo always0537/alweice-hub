@@ -43,6 +43,14 @@ pub(crate) const HOME_VAR: &str = "USERPROFILE";
 
 pub(crate) const PATH_STYLE: Style = Style::Windows;
 
+/// The drives that exist, `C:\` style.
+pub(crate) fn fs_roots() -> Vec<PathBuf> {
+    (b'A'..=b'Z')
+        .map(|d| PathBuf::from(format!("{}:\\", d as char)))
+        .filter(|p| p.is_dir())
+        .collect()
+}
+
 /// See `crate::release_asset_name`.
 pub(crate) fn release_asset_name() -> Option<&'static str> {
     if cfg!(target_arch = "x86_64") {

@@ -30,6 +30,7 @@ use crate::agents;
 use crate::auth::{self, LoginLimiter};
 use crate::clock::Clock;
 use crate::config::ProxyOrigin;
+use crate::dirs;
 use crate::error::ApiError;
 use crate::events;
 use crate::guard;
@@ -248,6 +249,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .route(hub::HUB_PATH, get(hub::info))
         .route(hub::STOP_PATH, post(hub::stop))
         .merge(agents::routes())
+        .merge(dirs::routes())
         .merge(sessions_api::routes())
         .merge(events::routes())
         .fallback(fallback)

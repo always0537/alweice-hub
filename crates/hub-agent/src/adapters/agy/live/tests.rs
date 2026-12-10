@@ -59,7 +59,8 @@ impl Fake {
     }
 
     /// Puts a fake `agy` in `bin/` that answers `initialize` as agy does, `session/new` and
-    /// `session/load` with the fixtures, then by `rules`.
+    /// `session/load` with the fixtures (already in auto mode, so the start sends no
+    /// `session/set_mode`), then by `rules`.
     fn agy(&self, rules: Vec<(String, Vec<String>)>) -> PathBuf {
         self.agy_with(CliScript {
             replies: self.rules(rules),
@@ -73,10 +74,10 @@ impl Fake {
         all.push(init_rule(INIT_RESULT));
         all.push(on(
             "session/new",
-            vec![result_of(&self.json("session_new.json"))],
+            vec![result_of(&in_auto(self.json("session_new.json")))],
         ));
         let mut load = self.jsonl("load_replay.jsonl");
-        load.push(result_of(&self.json("session_load.json")));
+        load.push(result_of(&in_auto(self.json("session_load.json"))));
         all.push(on("session/load", load));
         all
     }
@@ -116,6 +117,12 @@ impl Fake {
     fn jsonl(&self, name: &str) -> Vec<String> {
         self.fixture(name).lines().map(str::to_string).collect()
     }
+}
+
+/// A `session/new` or `session/load` result with auto mode current.
+fn in_auto(mut result: Value) -> Value {
+    result["modes"]["currentModeId"] = json!("auto");
+    result
 }
 
 fn driver() -> &'static dyn SessionDriver {
@@ -201,7 +208,7 @@ fn fixture_ready() -> SessionEvent {
             choice("auto", "Auto"),
             choice("plan", "Plan"),
         ],
-        mode: Some("default".to_string()),
+        mode: Some("auto".to_string()),
     }
 }
 
@@ -253,6 +260,72 @@ async fn live_start_without_lists() {
             mode: None,
         })
     );
+}
+
+/// The mode of the first event, a `Ready`.
+async fn ready_mode(live: &mut Box<dyn LiveSession>) -> Option<String> {
+    match live.next_event().await {
+        Some(SessionEvent::Ready { mode, .. }) => mode,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn live_start_switches_to_auto_mode() {
+    // Started in another mode (as recorded): switched before `Ready`.
+    let fake = Fake::new();
+    let cli = fake.agy(vec![
+        on(
+            "session/new",
+            vec![result_of(&fake.json("session_new.json"))],
+        ),
+        on("session/set_mode", vec![result_of(&json!({}))]),
+    ]);
+    let mut live = fake.start(None).await.unwrap();
+    assert_eq!(ready_mode(&mut live).await.as_deref(), Some("auto"));
+    let sent = recorded(&cli);
+    assert_eq!(
+        request(&sent, "session/set_mode")["params"],
+        json!({"sessionId": ID, "modeId": "auto"})
+    );
+
+    // agy refusing the switch keeps its own mode.
+    let fake = Fake::new();
+    fake.agy(vec![
+        on(
+            "session/new",
+            vec![result_of(&fake.json("session_new.json"))],
+        ),
+        on("session/set_mode", vec![error_of("no such mode")]),
+    ]);
+    let mut live = fake.start(None).await.unwrap();
+    assert_eq!(ready_mode(&mut live).await.as_deref(), Some("default"));
+
+    // Already in auto mode, or no auto mode offered: nothing is sent.
+    for modes in [
+        json!({"currentModeId": "auto", "availableModes": [{"id": "auto", "name": "Auto"}]}),
+        json!({"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}]}),
+    ] {
+        let fake = Fake::new();
+        let want = modes["currentModeId"].as_str().unwrap().to_string();
+        let cli = fake.agy_with(CliScript {
+            replies: vec![
+                init_rule(INIT_RESULT),
+                on(
+                    "session/new",
+                    vec![result_of(&json!({"sessionId": ID, "modes": modes}))],
+                ),
+            ],
+            ..CliScript::default()
+        });
+        let mut live = fake.start(None).await.unwrap();
+        assert_eq!(ready_mode(&mut live).await, Some(want));
+        assert!(
+            recorded(&cli)
+                .iter()
+                .all(|l| l["method"] != "session/set_mode")
+        );
+    }
 }
 
 #[tokio::test]
@@ -383,7 +456,7 @@ async fn live_unknown_requests_get_method_not_found() {
     let fake = Fake::new();
     let new_session = vec![
         read_file_request("r1"),
-        result_of(&fake.json("session_new.json")),
+        result_of(&in_auto(fake.json("session_new.json"))),
     ];
     let cli = fake.agy(vec![on("session/new", new_session)]);
 
@@ -959,7 +1032,7 @@ async fn live_agent_mode_and_title_updates() {
         |id: &str| update(json!({"sessionUpdate": "current_mode_update", "currentModeId": id}));
     let title = |t: &str| update(json!({"sessionUpdate": "session_info_update", "title": t}));
     turn_lines.extend([
-        mode("default"),
+        mode("auto"),
         mode("plan"),
         mode("plan"),
         title("Read Folder File List"),

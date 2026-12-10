@@ -12,7 +12,6 @@ describe('texts', () => {
       addConversation: 'Add conversation',
       conversationField: 'Conversation',
       lookingForEarlier: 'Looking for earlier conversations…',
-      listConversations: 'List conversations',
       agentSettings: 'Agent settings',
       noAgentFound:
         'No supported agent was found on this machine (Claude Code, Antigravity CLI). Install one, then scan again.',
@@ -158,7 +157,6 @@ describe('texts', () => {
       modelLabel: 'Model',
       end: 'End',
       interrupted: 'Interrupted.',
-      firstMessage: 'First message',
       starting: 'Starting…',
       noAvailableAgents: 'No available agents.',
       fieldAgent: 'Agent',

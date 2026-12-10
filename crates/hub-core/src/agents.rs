@@ -13,7 +13,7 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch};
+use axum::routing::{get, patch, put};
 use hub_agent::registry::{self, Agent, NewAgent, Record};
 use hub_agent::{AgentEnv, AgentError, ErrorClass, adapters};
 use serde_json::{Value, json};
@@ -26,12 +26,14 @@ pub const KINDS_PATH: &str = "/api/agent-kinds";
 pub const AGENTS_PATH: &str = "/api/agents";
 pub const SCAN_PATH: &str = "/api/agents/scan";
 pub const AGENT_PATH: &str = "/api/agents/{id}";
+pub const DEFAULT_PATH: &str = "/api/agents/default";
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(KINDS_PATH, get(kinds))
         .route(AGENTS_PATH, get(list).post(add))
         .route(SCAN_PATH, get(scan))
+        .route(DEFAULT_PATH, put(set_default))
         .route(AGENT_PATH, patch(rename).delete(remove))
 }
 
@@ -109,16 +111,81 @@ async fn kinds() -> Response {
     Json(json!({ "kinds": kinds })).into_response()
 }
 
-/// `GET /api/agents`.
+/// The agent New conversation picks first, if it is still registered.
+fn default_agent(
+    c: &rusqlite::Connection,
+    records: &[Record],
+) -> Result<Option<String>, AgentError> {
+    let id: Option<String> = c
+        .query_row("SELECT agent_id FROM default_agent WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .map(Some)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            e => Err(e),
+        })
+        .map_err(|e| AgentError::Db(e.to_string()))?;
+    Ok(id.filter(|id| records.iter().any(|r| &r.id == id)))
+}
+
+/// `GET /api/agents`: `{"agents": [...], "defaultAgentId": "..." | null}`.
 async fn list(State(state): State<Arc<AppState>>) -> Response {
     either(
         async {
             let env = state.agent_env()?;
-            let records = state
-                .with_db("list agents", |c| registry::records(c))
+            let (records, default_id) = state
+                .with_db("list agents", |c| {
+                    let records = registry::records(c)?;
+                    let default_id = default_agent(c, &records)?;
+                    Ok((records, default_id))
+                })
                 .await?;
             let agents = state.show(env, records).await?;
-            Ok(Json(json!({ "agents": agents })).into_response())
+            Ok(Json(json!({ "agents": agents, "defaultAgentId": default_id })).into_response())
+        }
+        .await,
+    )
+}
+
+/// `PUT /api/agents/default` with `{"id": "..."}` (that agent becomes the default) or
+/// `{"id": null}` (no default). An unknown id is a 404 like the other agent routes.
+async fn set_default(
+    State(state): State<Arc<AppState>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let id = match object(body).and_then(|b| match b.get("id") {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        _ => Err(ApiError::bad_request("\"id\" must be a string or null.")),
+    }) {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    either(
+        async {
+            let saved = id.clone();
+            state
+                .with_db("set the default agent", move |c| {
+                    match &saved {
+                        Some(id) => {
+                            registry::record(c, id)?;
+                            c.execute(
+                                "INSERT INTO default_agent (id, agent_id) VALUES (1, ?1)
+                                 ON CONFLICT (id) DO UPDATE SET agent_id = excluded.agent_id",
+                                [id],
+                            )
+                            .map_err(|e| AgentError::Db(e.to_string()))?;
+                        }
+                        None => {
+                            c.execute("DELETE FROM default_agent", [])
+                                .map_err(|e| AgentError::Db(e.to_string()))?;
+                        }
+                    }
+                    Ok(())
+                })
+                .await?;
+            Ok(Json(json!({ "defaultAgentId": id })).into_response())
         }
         .await,
     )

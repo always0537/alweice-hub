@@ -15,6 +15,11 @@ pub(crate) const HOME_VAR: &str = "HOME";
 
 pub(crate) const PATH_STYLE: Style = Style::Unix;
 
+/// Linux has one root.
+pub(crate) fn fs_roots() -> Vec<std::path::PathBuf> {
+    vec![std::path::PathBuf::from("/")]
+}
+
 /// See `crate::release_asset_name`.
 pub(crate) fn release_asset_name() -> Option<&'static str> {
     if cfg!(target_arch = "x86_64") {

@@ -251,6 +251,40 @@ async fn create_starts_and_sends_the_first_prompt() {
     );
 }
 
+/// Without a first message the session only starts: no prompt, no title; the first prompt
+/// sent later titles it, and the ones after it don't.
+#[tokio::test]
+async fn create_without_a_first_message() {
+    let fx = Fixture::new();
+    fx.write_script(live(json!({"agentSessionId": null}), json!({})));
+    let sessions = fx.open();
+    for text in ["", "  \n "] {
+        let view = sessions
+            .create(&fx.ok.id, &fx.work_str(), text)
+            .await
+            .unwrap();
+        assert_eq!(view.state, SessionState::Running);
+        assert_eq!(view.title, "");
+    }
+    let prompts = |calls: Vec<ScriptCall>| {
+        calls
+            .into_iter()
+            .filter(|c| matches!(c, ScriptCall::Prompt { .. }))
+            .count()
+    };
+    assert_eq!(prompts(fx.driver.calls()), 0, "only started, nothing sent");
+    let id = fx.create(&sessions, "").await;
+    sessions.prompt(&id, "First real\nmore").await.unwrap();
+    sessions.prompt(&id, "Second").await.unwrap();
+    let titles: Vec<String> = fx
+        .rows()
+        .into_iter()
+        .filter(|r| r.0 == id)
+        .map(|r| r.3)
+        .collect();
+    assert_eq!(titles, ["First real"]);
+}
+
 #[tokio::test]
 async fn create_titles_from_the_first_line() {
     let fx = Fixture::new();
@@ -277,10 +311,6 @@ async fn create_errors() {
     let mut sub = subscribe(&sessions).await;
     let work = fx.work_str();
     let ok = fx.ok.id.as_str();
-    assert_eq!(
-        sessions.create(ok, &work, "  \n ").await,
-        Err(SessionError::EmptyPrompt)
-    );
     assert_eq!(
         sessions.create("nope", &work, "hi").await,
         Err(SessionError::AgentNotFound)

@@ -269,6 +269,8 @@ export function useFakeCore() {
     closeDialog()
     setDrawer(false)
     setScreenWidth(1280)
+    // New conversation remembers the last working folder here; each test starts without one.
+    localStorage.clear()
     vi.stubGlobal('fetch', vi.fn(fakeFetch))
     vi.stubGlobal('WebSocket', FakeWebSocket)
     // What Agent settings and the sidebar ask for, unless a test says otherwise.

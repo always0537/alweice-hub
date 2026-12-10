@@ -168,6 +168,20 @@ export async function listAgents(): Promise<Agent[]> {
   return ((await res.json()) as { agents: Agent[] }).agents
 }
 
+/** The agents, and the one New conversation picks first (`null`: none set). */
+export async function listAgentsWithDefault(): Promise<{
+  agents: Agent[]
+  defaultAgentId: string | null
+}> {
+  const res = await request('GET', '/api/agents')
+  return (await res.json()) as { agents: Agent[]; defaultAgentId: string | null }
+}
+
+/** Makes `id` the default agent, or sets none with `null`. */
+export async function setDefaultAgent(id: string | null): Promise<void> {
+  await request('PUT', '/api/agents/default', { id })
+}
+
 export async function listKinds(): Promise<AgentKind[]> {
   const res = await request('GET', '/api/agent-kinds')
   return ((await res.json()) as { kinds: AgentKind[] }).kinds
@@ -176,6 +190,20 @@ export async function listKinds(): Promise<AgentKind[]> {
 export async function scanAgents(): Promise<ScanResult> {
   const res = await request('GET', '/api/agents/scan')
   return (await res.json()) as ScanResult
+}
+
+/** A folder's subfolders, for picking a folder (the core lists them; a browser can't). */
+export interface DirListing {
+  path: string
+  parent: string | null
+  dirs: string[]
+  roots: string[]
+}
+
+/** Lists the subfolders of `path` (the home folder when it's empty). */
+export async function listDirs(path = ''): Promise<DirListing> {
+  const res = await request('GET', `/api/dirs?path=${encodeURIComponent(path)}`)
+  return (await res.json()) as DirListing
 }
 
 export async function addAgent(kind: string, dir: string | null, name: string): Promise<Agent> {

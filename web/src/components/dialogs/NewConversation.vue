@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // New conversation: pick an agent and a working folder, then either start a new conversation
 // with a first message or put one of the agent's earlier conversations in that folder on Hub's
-// list. The earlier ones are listed once both are filled in (and again on List conversations).
+// list. The earlier ones are listed once both are filled in, and again when either changes.
 // Agents that are not ready are shown but cannot be picked. Starting may take a while (the core
 // waits for the agent); the button stays disabled until the answer, since sending twice would
 // start two conversations. Messages come from the core as it wrote them.
@@ -11,7 +11,7 @@ import {
   ApiError,
   createSession,
   importSession,
-  listAgents,
+  listAgentsWithDefault,
   listExisting,
   type Agent,
   type ExistingSession,
@@ -21,6 +21,8 @@ import { addSession } from '../../sessions'
 import { texts } from '../../texts'
 import { openAgentSettings } from '../../ui'
 import Btn from '../ui/Btn.vue'
+import FolderPicker from '../ui/FolderPicker.vue'
+import Icon from '../ui/Icon.vue'
 import Modal from '../ui/Modal.vue'
 import Select from '../ui/Select.vue'
 
@@ -32,15 +34,43 @@ const router = useRouter()
 // `null` while the agents are on their way.
 const agents = ref<Agent[] | null>(null)
 const agentId = ref('')
-const folder = ref(preset?.cwd ?? '')
-const text = ref('')
+// The working folder used last, kept in this browser to fill in next time.
+const LAST_FOLDER_KEY = 'alweice-hub.lastWorkingFolder'
+function lastFolder(): string {
+  try {
+    return localStorage.getItem(LAST_FOLDER_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+function rememberFolder(path: string) {
+  try {
+    localStorage.setItem(LAST_FOLDER_KEY, path)
+  } catch {
+    // Storage off (private window): nothing to remember.
+  }
+}
+
+const folder = ref(preset?.cwd ?? lastFolder())
+const pickingFolder = ref(false)
+
+/** A folder picked in the picker: filled in and listed, like leaving the field. */
+function onPicked(path: string) {
+  pickingFolder.value = false
+  folder.value = path
+  forget()
+  onFolderChange()
+}
 /** The conversation picked: `''` for a new one, otherwise an earlier one's `agentSessionId`. */
 const picked = ref('')
 
 onMounted(async () => {
   try {
-    agents.value = await listAgents()
-    agentId.value = agents.value.find((a) => a.status === 'ok')?.id ?? ''
+    const list = await listAgentsWithDefault()
+    agents.value = list.agents
+    // The default agent when it can be used, otherwise the first one that can.
+    const usable = list.agents.filter((a) => a.status === 'ok')
+    agentId.value = (usable.find((a) => a.id === list.defaultAgentId) ?? usable[0])?.id ?? ''
   } catch {
     // Unreachable and signed out are shown by the app.
   }
@@ -155,7 +185,7 @@ const canSend = computed(
   () =>
     !sending.value &&
     agentId.value !== '' &&
-    (isNew.value ? text.value.trim() !== '' : listed.value !== null),
+    (isNew.value ? folder.value.trim() !== '' : listed.value !== null),
 )
 
 async function send() {
@@ -165,11 +195,13 @@ async function send() {
   try {
     let added: Session
     if (isNew.value) {
-      added = await createSession(agentId.value, folder.value, text.value)
+      // No first message: the conversation opens and you write in it.
+      added = await createSession(agentId.value, folder.value, '')
     } else {
       const from = listed.value!
       added = await importSession(from.agent.id, picked.value, from.folder)
     }
+    if (preset === null) rememberFolder(added.cwd)
     addSession(added)
     emit('close')
     await router.push(`/sessions/${encodeURIComponent(added.id)}`)
@@ -224,16 +256,35 @@ const label = 'mb-1.5 block text-[13px] font-medium text-fg-2'
 
       <div>
         <label for="new-conversation-folder" :class="label">{{ texts.fieldWorkingFolder }}</label>
-        <input
-          id="new-conversation-folder"
-          v-model="folder"
-          :class="input"
-          :placeholder="texts.workingFolderPlaceholder"
-          :readonly="preset !== null"
-          spellcheck="false"
-          @input="forget"
-          @change="onFolderChange"
-          @keydown.enter="onFolderEnter"
+        <div class="flex gap-1.5">
+          <input
+            id="new-conversation-folder"
+            v-model="folder"
+            :class="input"
+            :placeholder="texts.workingFolderPlaceholder"
+            :readonly="preset !== null"
+            spellcheck="false"
+            @input="forget"
+            @change="onFolderChange"
+            @keydown.enter="onFolderEnter"
+          />
+          <button
+            v-if="preset === null"
+            type="button"
+            class="inline-grid size-8 shrink-0 place-items-center rounded-lg border border-line text-muted hover:bg-sunken hover:text-fg"
+            :aria-label="texts.browseFolders"
+            :data-tip="texts.browseFolders"
+            data-test="browse-working-folder"
+            @click="pickingFolder = true"
+          >
+            <Icon name="folder" :size="15" />
+          </button>
+        </div>
+        <FolderPicker
+          v-if="pickingFolder"
+          :start="folder"
+          @close="pickingFolder = false"
+          @pick="onPicked"
         />
       </div>
 
@@ -242,15 +293,6 @@ const label = 'mb-1.5 block text-[13px] font-medium text-fg-2'
           <span id="new-conversation-pick-label" class="text-[13px] font-medium text-fg-2">
             {{ texts.conversationField }}
           </span>
-          <Btn
-            size="sm"
-            variant="quiet"
-            :disabled="listing || !agent || folder.trim() === ''"
-            data-test="list-existing"
-            @click="list"
-          >
-            {{ texts.listConversations }}
-          </Btn>
         </div>
         <Select
           id="new-conversation-pick"
@@ -267,16 +309,6 @@ const label = 'mb-1.5 block text-[13px] font-medium text-fg-2'
         >
           {{ existingStatus.text }}
         </p>
-      </div>
-
-      <div v-if="isNew">
-        <label for="new-conversation-text" :class="label">{{ texts.firstMessage }}</label>
-        <textarea
-          id="new-conversation-text"
-          v-model="text"
-          rows="4"
-          class="block w-full min-w-0 resize-y rounded-lg border border-line bg-bg px-3 py-2 text-[13.5px] text-fg placeholder:text-faint focus:border-accent focus:outline-none"
-        />
       </div>
 
       <p

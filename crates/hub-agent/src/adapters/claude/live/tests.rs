@@ -71,7 +71,10 @@ impl Fake {
         })
     }
 
-    fn claude_with(&self, script: CliScript) -> PathBuf {
+    /// The fake `claude` with `script`; a `get_context_usage` the script does not answer gets
+    /// [`usage_rule`].
+    fn claude_with(&self, mut script: CliScript) -> PathBuf {
+        script.replies.push(usage_rule("claude-opus-5-5"));
         write_recording_cli(&self.bin, Claude.executable(), &script).unwrap()
     }
 
@@ -141,6 +144,22 @@ fn init_rule_with(response: Value) -> (String, Vec<String>) {
     )
 }
 
+/// A rule answering `get_context_usage` with the model id `model` (the other fields of the
+/// answer are not read).
+fn usage_rule(model: &str) -> (String, Vec<String>) {
+    let response = json!({
+        "subtype": "success",
+        "request_id": "__REQUEST__",
+        "response": {"model": model, "totalTokens": 0, "maxTokens": 200000},
+    });
+    (
+        "\"get_context_usage\"".to_string(),
+        vec![templated(
+            &json!({"type": "control_response", "response": response}),
+        )],
+    )
+}
+
 /// The lines the fake read so far, as JSON.
 fn sent(cli: &Path) -> Vec<Value> {
     read_recording(cli)
@@ -200,6 +219,7 @@ async fn live_start_args_and_cwd() {
             "stream-json",
             "--verbose",
             "--permission-prompt-tool=stdio",
+            "--permission-mode=auto",
             &format!("--session-id={id}"),
             "--include-partial-messages",
             "--input-format",
@@ -355,7 +375,7 @@ async fn live_start_reads_initialize() {
         Some(SessionEvent::Ready {
             agent_session_id: id,
             models,
-            model: Some("default".to_string()),
+            model: Some("opus".to_string()),
             modes: modes(),
             mode: Some("default".to_string()),
         })
@@ -376,6 +396,89 @@ async fn live_start_reads_initialize() {
         hex.len() == 8 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
         "{request_id}"
     );
+}
+
+#[test]
+fn pick_model_names_the_id_by_an_offered_model() {
+    let model = |value: &str, resolved: &str| super::Model {
+        value: value.to_string(),
+        name: value.to_string(),
+        resolved: Some(resolved.to_string()),
+    };
+    let models = [
+        model("default", "claude-opus-5-5"),
+        model("opus", "claude-opus-5-5"),
+        model("sonnet", "claude-sonnet-5-5"),
+    ];
+    // The first offered model other than `default` standing for the id.
+    assert_eq!(super::pick_model(&models, "claude-opus-5-5"), "opus");
+    assert_eq!(super::pick_model(&models, "claude-sonnet-5-5"), "sonnet");
+    // Only `default` stands for it.
+    let only_default = [model("default", "claude-opus-5-5")];
+    assert_eq!(
+        super::pick_model(&only_default, "claude-opus-5-5"),
+        "default"
+    );
+    // Nothing offered stands for it: the id as it is.
+    assert_eq!(super::pick_model(&models, "x-model-1"), "x-model-1");
+}
+
+/// The model of the first event, a `Ready`.
+async fn ready_model(live: &mut Box<dyn LiveSession>) -> Option<String> {
+    match live.next_event().await {
+        Some(SessionEvent::Ready { model, .. }) => model,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn live_start_model_comes_from_get_context_usage() {
+    for (id, want) in [
+        ("claude-opus-5-5", "opus"),
+        ("claude-sonnet-5-5", "sonnet"),
+        ("x-model-1", "x-model-1"),
+    ] {
+        let fake = Fake::new();
+        let cli = fake.claude_with(CliScript {
+            replies: vec![init_rule(&[]), usage_rule(id)],
+            ..CliScript::default()
+        });
+        let mut live = fake.start(None).await.unwrap();
+        assert_eq!(ready_model(&mut live).await.as_deref(), Some(want), "{id}");
+        let request = &sent(&cli)[1];
+        assert_eq!(request["request"], json!({"subtype": "get_context_usage"}));
+    }
+}
+
+#[tokio::test]
+async fn live_start_model_unknown_without_usage() {
+    // An error answer: the model stays unknown.
+    let fake = Fake::new();
+    let error = json!({"type": "control_response", "response": {
+        "subtype": "error", "request_id": "__REQUEST__", "error": "Unknown subtype"}});
+    fake.claude_with(CliScript {
+        replies: vec![
+            init_rule(&[]),
+            ("\"get_context_usage\"".to_string(), vec![templated(&error)]),
+        ],
+        ..CliScript::default()
+    });
+    let mut live = fake.start(None).await.unwrap();
+    assert_eq!(ready_model(&mut live).await, None);
+
+    // No answer at all: the start goes on after the wait.
+    let fake = Fake::new();
+    fake.claude_with(CliScript {
+        replies: vec![
+            init_rule(&[]),
+            ("\"get_context_usage\"".to_string(), vec![]),
+        ],
+        ..CliScript::default()
+    });
+    let started = Instant::now();
+    let mut live = fake.start(None).await.unwrap();
+    assert_eq!(ready_model(&mut live).await, None);
+    assert!(started.elapsed() >= super::USAGE_WAIT);
 }
 
 #[cfg(windows)]
@@ -1357,6 +1460,7 @@ async fn live_interrupt_replies_like_the_sdk() {
         requests,
         [
             json!({"subtype": "initialize", "hooks": null}),
+            json!({"subtype": "get_context_usage"}),
             json!({"subtype": "interrupt"})
         ]
     );
@@ -1520,7 +1624,8 @@ async fn live_set_model_without_models() {
     );
     live.close().await;
     until_exited(&mut live).await;
-    assert_eq!(sent(&cli).len(), 1);
+    // `initialize` and `get_context_usage`, no switch.
+    assert_eq!(sent(&cli).len(), 2);
 }
 
 #[tokio::test]

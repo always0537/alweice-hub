@@ -57,14 +57,17 @@ async function signedInWithAgent(page: Page) {
   await addAgent(page, '~/.claude-e2e', AGENT)
 }
 
-/** Starts a conversation in the shared folder with `first` and waits until it can be written to. */
+/**
+ * Starts a conversation in the shared folder, waits until it can be written to, then sends
+ * `first` from the composer (New conversation asks for no first message).
+ */
 async function newConversation(page: Page, first: string) {
   const dialog = await openNewConversation(page)
   await dialog.getByLabel('Working folder').fill(work)
-  await dialog.getByLabel('First message').fill(first)
   await dialog.getByTestId('start-conversation').click()
   await expect(dialog).toBeHidden()
   await expect(page.getByTestId('chat-input')).toBeVisible()
+  await say(page, first)
 }
 
 async function say(page: Page, words: string) {
