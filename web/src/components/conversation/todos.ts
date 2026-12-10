@@ -22,6 +22,7 @@
 //   `completed` (back to `pending`, or a new name under the same id, is no change). The first
 //   time a list is applied the change is `created` with its length. One change in total is
 //   `one` (named after the call, or before it for `removed`), more is `many`, none `unchanged`.
+import type { InjectionKey, Ref } from 'vue'
 import type { Item, TodoStatus } from '../../api'
 import { texts } from '../../texts'
 
@@ -36,6 +37,13 @@ export type TodoChange =
   | { type: 'many'; added: number; started: number; completed: number; removed: number }
   | { type: 'unchanged' }
   | { type: 'checked' } // op is read
+
+/**
+ * The conversation's to-do state: the conversation view works it out once (`todoState` of its
+ * items, as a computed ref, so it follows them) and provides it under this key. A part mounted
+ * without it (a tool card on its own) takes `todoState([])`: no list and no changes.
+ */
+export const todoStateKey: InjectionKey<Ref<TodoState>> = Symbol('todoState')
 
 interface Entry {
   key: string

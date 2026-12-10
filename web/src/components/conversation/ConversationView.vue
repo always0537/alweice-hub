@@ -1,9 +1,9 @@
 <script setup lang="ts">
 // One conversation, as in V1: nothing on top (on a narrow screen a bar with the button that opens
 // the conversation list, the status mark and the title), the conversation, and below it the
-// composer while it runs or the ended bar while it doesn't. The conversation is the core's
-// snapshot with the session's events applied on top (events that arrive before the snapshot wait,
-// and only those after it count). Whether it runs and can be resumed is read from the list, which
+// composer while it runs (the Tasks card above it) or the ended bar while it doesn't. The
+// conversation is the core's snapshot with the session's events applied on top (events that
+// arrive before the snapshot wait, and only those after it count). Whether it runs and can be resumed is read from the list, which
 // the events keep current; whether a turn runs is read from the conversation. Requests the agent
 // waits on are cards at the end. A reader scrolled up stays where they are when content arrives,
 // with Jump to latest to go down. The items are drawn as turns (`layoutTurns`): a turn that ended
@@ -56,6 +56,8 @@ import MoreMenu from './MoreMenu.vue'
 import QueuedItem from './QueuedItem.vue'
 import RequestCard from './RequestCard.vue'
 import { isScrolledUp } from './scroll'
+import TaskDock from './TaskDock.vue'
+import { todoState, todoStateKey } from './todos'
 import TurnBlock from './TurnBlock.vue'
 import { layoutTurns, type Turn } from './turns'
 
@@ -140,6 +142,11 @@ const turnRunning = computed(() => live.value && view.value !== null && view.val
 const blocks = computed(() =>
   view.value ? layoutTurns({ items: view.value.items, running: turnRunning.value }) : [],
 )
+// The agent's to-do list and what each to-do call changed, worked out once for every part that
+// shows them (the tool cards, the Tasks card).
+const todos = computed(() => todoState(view.value?.items ?? []))
+provide(todoStateKey, todos)
+
 /** The answer still coming: the last item while a turn runs. */
 const streamingIndex = computed(() =>
   turnRunning.value && view.value ? view.value.items.length - 1 : null,
@@ -533,6 +540,8 @@ const notice = 'self-center text-center text-[13px] text-faint'
       v-if="view !== null"
       class="shrink-0 px-6 pt-1 pb-4 max-md:px-3 max-md:pb-3 [&>*]:mx-auto [&>*]:max-w-[780px]"
     >
+      <!-- A new one for another session, so it starts closed there. -->
+      <TaskDock v-if="live" :key="id" />
       <Composer
         v-if="live"
         v-model="text"

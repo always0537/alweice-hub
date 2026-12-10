@@ -139,6 +139,12 @@ describe('texts', () => {
     expect(texts.todoChecked).toBe('Checked tasks')
   })
 
+  it('the Tasks card says what PRD-11 says', () => {
+    expect(texts.tasks(3, 7)).toBe('Tasks 3/7')
+    expect(texts.showTasks).toBe('Show tasks')
+    expect(texts.hideTasks).toBe('Hide tasks')
+  })
+
   it('summary rows say what PRD-11 says', () => {
     const summary = (over: Record<string, unknown>) => ({
       counts: {},

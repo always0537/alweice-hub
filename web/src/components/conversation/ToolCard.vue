@@ -3,26 +3,41 @@
 // right whether it is running or failed and, for a file edit, the lines added and removed. When
 // it has content the line opens it: a file edit's diff, otherwise the output, or with neither
 // the input; a failed call shows its output (the error), never a diff, and starts open. A tool
-// without a kind (an older item) shows only its title and does not open. Everything inside is
-// shown as text, never as HTML.
-import { computed, ref, watch } from 'vue'
+// without a kind (an older item) shows only its title and does not open. A to-do call whose
+// change the conversation knows (`todoStateKey`) shows what it changed instead of the verb and
+// target. Everything inside is shown as text, never as HTML.
+import { computed, inject, ref, watch } from 'vue'
 import type { ToolItem } from '../../api'
 import { texts } from '../../texts'
 import CopyBtn from '../ui/CopyBtn.vue'
 import Icon from '../ui/Icon.vue'
 import DiffView from './DiffView.vue'
+import { todoChangeText, todoState, todoStateKey } from './todos'
 import { codePre, diffRows, stripAnsi, toolIcon, toolVerb } from './tools'
 
 const props = defineProps<{
   tool: ToolItem
   /** Whether the conversation runs: only then is a call without a result running. */
   live: boolean
+  /** Its position in the conversation's items; without it the card has no to-do change. */
+  index?: number
 }>()
 
 const kind = computed(() => props.tool.kind ?? null)
 const target = computed(() => props.tool.target ?? null)
 const verb = computed(() => toolVerb(kind.value))
 const icon = computed(() => toolIcon(kind.value))
+
+const todos = inject(
+  todoStateKey,
+  computed(() => todoState([])),
+)
+/** What a to-do call changed, in words; `null` for any other call and one with no change known. */
+const change = computed(() => {
+  if (kind.value !== 'todos' || props.index === undefined) return null
+  const found = todos.value.changes.get(props.index)
+  return found ? todoChangeText(found) : null
+})
 
 const state = computed(() =>
   props.tool.ok === false ? 'failed' : props.tool.ok === null && props.live ? 'running' : 'done',
@@ -77,7 +92,14 @@ function toggle() {
         :data-icon="icon"
       />
       <span class="flex min-w-0 items-center gap-2" data-test="tool-title">
-        <template v-if="verb !== null">
+        <span
+          v-if="change !== null"
+          class="min-w-0 truncate text-faint transition-colors duration-100 group-hover/tool:text-fg"
+          :data-tip="change"
+          data-test="todo-change"
+          >{{ change }}</span
+        >
+        <template v-else-if="verb !== null">
           <span class="shrink-0 text-faint transition-colors duration-100 group-hover/tool:text-fg">{{ verb }}</span>{{ ' ' }}<span v-if="target" class="min-w-0 truncate font-mono text-[13px] text-fg-2" :data-tip="target" data-test="tool-target">{{ target }}</span>
         </template>
         <span v-else class="min-w-0 truncate text-fg-2" :data-tip="tool.title">{{ tool.title }}</span>
