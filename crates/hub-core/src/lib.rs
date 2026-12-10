@@ -8,6 +8,7 @@ pub mod config;
 pub mod dirs;
 pub mod error;
 pub mod events;
+mod folders;
 pub mod guard;
 pub mod hub;
 pub mod log;
