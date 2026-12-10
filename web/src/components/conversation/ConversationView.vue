@@ -56,6 +56,7 @@ import MoreMenu from './MoreMenu.vue'
 import QueuedItem from './QueuedItem.vue'
 import RequestCard from './RequestCard.vue'
 import { isScrolledUp } from './scroll'
+import { todoState, todoStateKey } from './todos'
 import TurnBlock from './TurnBlock.vue'
 import { layoutTurns, type Turn } from './turns'
 
@@ -140,6 +141,11 @@ const turnRunning = computed(() => live.value && view.value !== null && view.val
 const blocks = computed(() =>
   view.value ? layoutTurns({ items: view.value.items, running: turnRunning.value }) : [],
 )
+// The agent's to-do list and what each to-do call changed, worked out once for every part that
+// shows them (the tool cards, the Tasks card).
+const todos = computed(() => todoState(view.value?.items ?? []))
+provide(todoStateKey, todos)
+
 /** The answer still coming: the last item while a turn runs. */
 const streamingIndex = computed(() =>
   turnRunning.value && view.value ? view.value.items.length - 1 : null,

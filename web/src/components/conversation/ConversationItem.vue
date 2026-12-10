@@ -41,7 +41,7 @@ const small = 'text-[12px] text-faint'
     >
       <Markdown :text="item.text" :streaming="streaming" />
     </div>
-    <ToolCard v-else-if="item.type === 'tool'" :tool="item" :live="live" />
+    <ToolCard v-else-if="item.type === 'tool'" :tool="item" :index="index" :live="live" />
     <div
       v-else-if="item.type === 'request'"
       class="flex items-center gap-3 rounded-lg border border-line bg-surface px-3 py-2 text-[13.5px]"
