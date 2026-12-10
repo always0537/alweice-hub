@@ -54,7 +54,7 @@ impl Scheme {
         }
     }
 
-    fn default_port(self) -> u16 {
+    pub(crate) fn default_port(self) -> u16 {
         match self {
             Scheme::Http => 80,
             Scheme::Https => 443,
@@ -156,6 +156,20 @@ impl ProxyOrigin {
             host: host.to_string(),
             port,
         })
+    }
+
+    pub(crate) fn scheme(&self) -> Scheme {
+        self.scheme
+    }
+
+    /// In lower case, without a trailing `.`.
+    pub(crate) fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// Always filled in, also when it is the scheme's default.
+    pub(crate) fn port(&self) -> u16 {
+        self.port
     }
 }
 

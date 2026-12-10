@@ -176,6 +176,24 @@ async fn a_bad_proxy_origin_stops_the_start() {
 }
 
 #[tokio::test]
+async fn proxy_origins_do_not_change_the_listen_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(
+        data.join(config::CONFIG_FILE),
+        r#"{"proxyOrigins": ["https://mypc.example.ts.net"]}"#,
+    )
+    .unwrap();
+    let platform = FakePlatform::new(dir.path());
+    let running = start(opts(dir.path()), &platform, Arc::new(SystemClock))
+        .await
+        .unwrap();
+    assert_eq!(running.local_addr().ip().to_string(), "127.0.0.1");
+    running.run_until(async { Ok(()) }).await.unwrap();
+}
+
+#[tokio::test]
 async fn stop_keeps_core_json_of_another_process() {
     let dir = tempfile::tempdir().unwrap();
     let platform = FakePlatform::new(dir.path());

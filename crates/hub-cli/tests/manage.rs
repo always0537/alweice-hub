@@ -432,6 +432,59 @@ fn restart_gives_a_new_process_on_the_set_port() {
     assert_eq!(core["port"], new_port);
 }
 
+/// The error code of a sign-in through `host` (`None`: the core's own) from `origin`. No
+/// password is set, so `NO_PASSWORD` means both the Host and the Origin check passed.
+fn login_code(port: u16, host: Option<&str>, origin: &str) -> (u16, String) {
+    let mut headers = vec![("Content-Type", "application/json"), ("Origin", origin)];
+    if let Some(h) = host {
+        headers.push(("Host", h));
+    }
+    let r = common::http(
+        port,
+        "POST",
+        "/api/auth/login",
+        &headers,
+        Some(r#"{"password":"x"}"#),
+    );
+    let code = r.json()["error"]["code"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{} {}", r.status, r.body))
+        .to_string();
+    (r.status, code)
+}
+
+#[test]
+fn proxy_origins_take_effect_on_restart() {
+    let d = DataDir::new();
+    let port = free_port();
+    set_port(&d, port);
+    for origin in ["https://a.example.ts.net", "http://b.lan:8080"] {
+        let out = d.run(&["config", "add", "proxy-origins", origin]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    }
+    let out = start(&d);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let a = (Some("a.example.ts.net"), "https://a.example.ts.net");
+    let b = (Some("b.lan:8080"), "http://b.lan:8080");
+    assert_eq!(login_code(port, a.0, a.1), (403, "NO_PASSWORD".to_string()));
+    assert_eq!(login_code(port, b.0, b.1), (403, "NO_PASSWORD".to_string()));
+
+    let restart = |origin: &str| {
+        let out = d.run(&["config", "remove", "proxy-origins", origin]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let out = d.run(&["restart"]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    };
+    restart("https://a.example.ts.net");
+    assert_eq!(login_code(port, a.0, a.1), (421, "BAD_HOST".to_string()));
+    assert_eq!(login_code(port, None, a.1), (403, "CROSS_SITE".to_string()));
+    assert_eq!(login_code(port, b.0, b.1), (403, "NO_PASSWORD".to_string()));
+
+    restart("http://b.lan:8080");
+    assert_eq!(login_code(port, b.0, b.1), (421, "BAD_HOST".to_string()));
+    assert_eq!(login_code(port, None, b.1), (403, "CROSS_SITE".to_string()));
+}
+
 #[test]
 fn stop_when_nothing_runs() {
     let d = DataDir::new();
