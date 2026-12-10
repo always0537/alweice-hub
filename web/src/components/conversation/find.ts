@@ -4,9 +4,10 @@
 // What is searched: a user message's text; an answer's text as the page shows it (rendered by the
 // same `md`, without the code blocks' heads); a tool's target, or its title when it has no kind;
 // a to-do call's change row instead, when there is one; an answered request's title and label
-// (a cancelled one: nothing); a notice's text. Each of those is one segment, in the order the item
-// shows them; on the page each is an element marked `data-find`. A match never spans segments or
-// items, and its place is counted in the original string.
+// (a cancelled one: nothing); a notice's text; not the agent's thinking (PRD-12 decision 8), nor
+// its Thinking label. Each of those is one segment, in the order the item shows them; on the
+// page each is an element marked `data-find`. A match never spans segments or items, and its
+// place is counted in the original string.
 import type { Item } from '../../api'
 import { md } from '../../markdown'
 import { todoChangeText, type TodoChange } from './todos'

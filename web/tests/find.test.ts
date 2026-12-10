@@ -325,3 +325,22 @@ describe('on the page', () => {
     }
   })
 })
+
+describe('thinking', () => {
+  it('thinking is not searched', async () => {
+    const thinking: Item = { type: 'thinking', text: 'zebra', messageId: 'm1' }
+    expect(segmentsOf(thinking, null)).toEqual([])
+
+    // On the page, folded and opened: nothing in the row is marked.
+    await openS1([u('Go'), thinking])
+    const row = wrapper.find('[data-index="1"]')
+    const toggle = row.find('[data-test=thinking-toggle]')
+    expect(toggle.exists()).toBe(true)
+    expect(row.element.querySelector('[data-find]')).toBeNull()
+    expect(segmentElements(row.element as HTMLElement)).toEqual([])
+    await toggle.trigger('click')
+    expect(row.find('[data-test=thinking-text]').text()).toBe('zebra')
+    expect(row.element.querySelector('[data-find]')).toBeNull()
+    expect(segmentElements(row.element as HTMLElement)).toEqual([])
+  })
+})
