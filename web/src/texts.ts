@@ -186,4 +186,17 @@ export const texts = {
   copyEditedCode: 'Copy the edited code',
   copyToolOutput: 'Copy tool output',
   diffStat: (added: number, removed: number) => `${added} lines added, ${removed} removed`,
+  // What a to-do tool call changed (PRD-11).
+  todoCreated: (count: number) => `Created ${count} ${count === 1 ? 'task' : 'tasks'}`,
+  todoAdded: (name: string) => `Added: ${name}`,
+  todoStarted: (name: string) => `Started: ${name}`,
+  todoCompleted: (name: string) => `Completed: ${name}`,
+  todoRemoved: (name: string) => `Removed: ${name}`,
+  todoManyCompleted: (count: number) => `${count} completed`,
+  todoManyStarted: (count: number) => `${count} started`,
+  todoManyAdded: (count: number) => `${count} added`,
+  todoManyRemoved: (count: number) => `${count} removed`,
+  todoMany: (parts: string[]) => `Tasks: ${parts.join(' \u00b7 ')}`,
+  todoUnchanged: 'Tasks unchanged',
+  todoChecked: 'Checked tasks',
 } as const

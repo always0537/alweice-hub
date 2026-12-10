@@ -116,6 +116,25 @@ describe('texts', () => {
     expect(texts.diffStat(3, 1)).toBe('3 lines added, 1 removed')
   })
 
+  it('to-do changes say what PRD-11 says', () => {
+    expect(texts.todoCreated(5)).toBe('Created 5 tasks')
+    expect(texts.todoCreated(1)).toBe('Created 1 task')
+    expect(texts.todoAdded('A')).toBe('Added: A')
+    expect(texts.todoStarted('A')).toBe('Started: A')
+    expect(texts.todoCompleted('A')).toBe('Completed: A')
+    expect(texts.todoRemoved('A')).toBe('Removed: A')
+    expect(
+      texts.todoMany([
+        texts.todoManyCompleted(2),
+        texts.todoManyStarted(1),
+        texts.todoManyAdded(1),
+        texts.todoManyRemoved(3),
+      ]),
+    ).toBe('Tasks: 2 completed · 1 started · 1 added · 3 removed')
+    expect(texts.todoUnchanged).toBe('Tasks unchanged')
+    expect(texts.todoChecked).toBe('Checked tasks')
+  })
+
   it('keeps every older text still in use as it was', () => {
     const plain = {
       appName: 'Alweice Hub',
