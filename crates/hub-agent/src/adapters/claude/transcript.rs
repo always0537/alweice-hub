@@ -543,11 +543,11 @@ fn is_visible_message(entry: &Value) -> bool {
 }
 
 /// Adds the items of one user entry: each `tool_result` sets the result of its tool card
-/// (`is_error` true: failed), with the entry's structured result (`toolUseResult`) when it is
-/// the only `tool_result` (with more, whose it is cannot be told: ADR-11-1); the text blocks
-/// that are the user's words are one user item, joined with `\n`. Images and other blocks are
-/// not shown.
-fn push_user_entry(folder: &mut Folder, entry: &Value) {
+/// (`is_error` true: failed), with its tool's name from `names` (the calls seen so far) and the
+/// entry's structured result (`toolUseResult`) when it is the only `tool_result` (with more,
+/// whose it is cannot be told: ADR-11-1); the text blocks that are the user's words are one
+/// user item, joined with `\n`. Images and other blocks are not shown.
+fn push_user_entry(folder: &mut Folder, names: &HashMap<String, String>, entry: &Value) {
     let content = entry.get("message").and_then(|m| m.get("content"));
     let mut texts: Vec<&str> = Vec::new();
     match content {
@@ -569,7 +569,12 @@ fn push_user_entry(folder: &mut Folder, entry: &Value) {
                         }
                     }
                     Some("tool_result") => {
-                        if let Some(result) = tool_result_event(block, structured) {
+                        let name = block
+                            .get("tool_use_id")
+                            .and_then(Value::as_str)
+                            .and_then(|id| names.get(id))
+                            .map(String::as_str);
+                        if let Some(result) = tool_result_event(block, name, structured) {
                             folder.push_event(&result);
                         }
                     }
@@ -590,7 +595,7 @@ fn push_user_entry(folder: &mut Folder, entry: &Value) {
 
 /// Adds the items of one assistant entry: text joins the assistant item of the same
 /// `message.id`; each `tool_use` is a tool card with no result yet. Thinking is not shown.
-fn push_assistant_entry(folder: &mut Folder, entry: &Value) {
+fn push_assistant_entry(folder: &mut Folder, names: &mut HashMap<String, String>, entry: &Value) {
     // Every assistant record Claude Code writes has `message.id`; without one, the entry's own
     // uuid keeps its text from joining another message's.
     let message_id = assistant_message_id(entry).unwrap_or_else(|| uuid_of(entry));
@@ -616,6 +621,7 @@ fn push_assistant_entry(folder: &mut Folder, entry: &Value) {
                             .get("name")
                             .and_then(Value::as_str)
                             .unwrap_or_default();
+                        names.insert(id.to_string(), name.to_string());
                         let input = block.get("input").unwrap_or(&Value::Null);
                         folder.push_event(&tool_call_event(id, name, input));
                     }
@@ -637,14 +643,16 @@ fn push_assistant_entry(folder: &mut Folder, entry: &Value) {
 pub(super) fn transcript_items(content: &str) -> Vec<Item> {
     let entries = parse_transcript_entries(content);
     let mut folder = Folder::new();
+    // The tool of each call seen so far, by its id: a result is read by its tool (ADR-11-1).
+    let mut names = HashMap::new();
     for i in build_conversation_chain(&entries) {
         let entry = &entries[i];
         if !is_visible_message(entry) || truthy(entry.get("isCompactSummary")) {
             continue;
         }
         match type_of(entry) {
-            Some("user") => push_user_entry(&mut folder, entry),
-            Some("assistant") => push_assistant_entry(&mut folder, entry),
+            Some("user") => push_user_entry(&mut folder, &names, entry),
+            Some("assistant") => push_assistant_entry(&mut folder, &mut names, entry),
             _ => {}
         }
     }

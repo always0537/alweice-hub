@@ -1869,7 +1869,8 @@ async fn edit_live_has_details() {
 async fn live_task_create_reads_tool_use_result() {
     // Handwritten: a `TaskCreate` whose result message has a structured `tool_use_result`;
     // two in one response, whose results come in one message (whose `task` it is cannot be
-    // told); one whose `tool_use_result` is a string (as when the call is rejected).
+    // told); one whose `tool_use_result` is a string (as when the call is rejected); a `TaskGet`,
+    // whose result has a `task` too but adds nothing.
     let fake = Fake::new();
     let create = |id: &str, subject: &str| {
         json!({"type": "tool_use", "id": id, "name": "TaskCreate",
@@ -1899,6 +1900,14 @@ async fn live_task_create_reads_tool_use_result() {
         ),
         assistant(json!([create("toolu_c4", "x")])),
         user(json!([result("toolu_c4")]), json!("User rejected tool use")),
+        assistant(
+            json!([{"type": "tool_use", "id": "toolu_g1", "name": "TaskGet",
+                          "input": {"taskId": "3"}}]),
+        ),
+        user(
+            json!([result("toolu_g1")]),
+            json!({"task": {"id": "3", "subject": "回答", "status": "completed"}}),
+        ),
         json!({"type": "result", "subtype": "success", "is_error": false, "result": ""})
             .to_string(),
     ];
@@ -1943,6 +1952,15 @@ async fn live_task_create_reads_tool_use_result() {
             none("result", "toolu_c3"),
             none("call", "toolu_c4"),
             none("result", "toolu_c4"),
+            (
+                "call",
+                "toolu_g1".to_string(),
+                Some(ToolTodos {
+                    op: TodoOp::Read,
+                    items: vec![],
+                }),
+            ),
+            none("result", "toolu_g1"),
         ]
     );
 }

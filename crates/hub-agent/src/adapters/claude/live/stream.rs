@@ -76,13 +76,14 @@ impl ClaudeLive {
                     let Some(id) = block.get("id").and_then(Value::as_str) else {
                         continue;
                     };
-                    if !self.tool_calls.insert(id.to_string()) {
+                    if self.tool_calls.contains_key(id) {
                         continue;
                     }
                     let name = block
                         .get("name")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
+                    self.tool_calls.insert(id.to_string(), name.to_string());
                     let input = block.get("input").unwrap_or(&Value::Null);
                     self.queue.push_back(tool_call_event(id, name, input));
                 }
@@ -104,7 +105,12 @@ impl ClaudeLive {
                     _ => None,
                 };
                 for block in results {
-                    if let Some(result) = tool_result_event(block, structured) {
+                    let name = block
+                        .get("tool_use_id")
+                        .and_then(Value::as_str)
+                        .and_then(|id| self.tool_calls.get(id))
+                        .map(String::as_str);
+                    if let Some(result) = tool_result_event(block, name, structured) {
                         self.queue.push_back(result);
                     }
                 }

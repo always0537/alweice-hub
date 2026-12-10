@@ -6,7 +6,7 @@
 //! does is ported from it; each ported function names its source and the SDK version, and
 //! says why where it differs.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -192,8 +192,9 @@ pub(super) struct ClaudeLive {
     message_id: Option<String>,
     /// How many messages got an id of the Hub's (`m<n>`), for text before any `message_start`.
     unnamed: u64,
-    /// The tool calls handed out (an `assistant` message may be repeated).
-    tool_calls: HashSet<String>,
+    /// The tool calls handed out (an `assistant` message may be repeated), each with its
+    /// tool's name, which its result is read by.
+    tool_calls: HashMap<String, String>,
     /// A prompt was sent and its `result` has not come yet.
     in_turn: bool,
     /// An interrupt was sent during this turn: its `result` ends it as interrupted.
@@ -226,7 +227,7 @@ impl ClaudeLive {
             mode: None,
             message_id: None,
             unnamed: 0,
-            tool_calls: HashSet::new(),
+            tool_calls: HashMap::new(),
             in_turn: false,
             interrupted: false,
             exited: false,

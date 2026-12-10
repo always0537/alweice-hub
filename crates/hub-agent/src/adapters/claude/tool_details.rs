@@ -106,7 +106,7 @@ fn diff_of(name: &str, input: &Value) -> Option<ToolDiff> {
 /// | `TaskUpdate` | `update` | one: `taskId`, `subject` as the text, `status` (each `null` if absent) |
 /// | `TaskUpdate` with `status` `deleted` | `remove` | one: `taskId` alone |
 /// | `TaskGet`, `TaskList` | `read` | none |
-/// | `TaskCreate` (its id is only in the result: [`todos_of_result`]), any other | — | — |
+/// | `TaskCreate` (its id is only in its result: [`todos_of_result`]), any other | — | — |
 ///
 /// `None` as well when a field is missing or of the wrong type, or a status is not one of
 /// `pending`, `in_progress`, `completed` (or `deleted` for `TaskUpdate`).
@@ -156,11 +156,15 @@ fn todos_of_call(name: &str, input: &Value) -> Option<ToolTodos> {
     }
 }
 
-/// The to-do change a tool's structured result (`tool_use_result`) says: a task made, when it
-/// has a `task` with a string `id` and `subject` (`TaskCreate`'s, the only result with one).
-/// Any other shape (a string, `null`, a list, a missing field) is `None`. The Hub's own rule;
-/// the SDK has none.
-fn todos_of_result(result: Option<&Value>) -> Option<ToolTodos> {
+/// The to-do change the structured result (`tool_use_result`) of a call to `name` says: for
+/// `TaskCreate`, the task made, from its `task` with a string `id` and `subject`. `None` for any
+/// other tool (`TaskGet`'s result has a `task` too, an existing one: going by the shape alone
+/// would add it again), an unknown tool, or any other shape (a string, `null`, a list, a
+/// missing field). The Hub's own rule; the SDK has none.
+fn todos_of_result(name: Option<&str>, result: Option<&Value>) -> Option<ToolTodos> {
+    if name != Some("TaskCreate") {
+        return None;
+    }
     let task = result?.get("task")?;
     Some(ToolTodos {
         op: TodoOp::Add,
@@ -227,10 +231,15 @@ fn output_of(content: Option<&Value>) -> Option<String> {
 }
 
 /// The `tool_result` of a `tool_result` block: failed when its `is_error` is truthy, with its
-/// output ([`output_of`]) cut to the limit, and the to-do change of `structured`, the tool's
-/// structured result when the caller can tell it is this block's ([`todos_of_result`]). `None`
+/// output ([`output_of`]) cut to the limit, and the to-do change ([`todos_of_result`]) of
+/// `structured`, the structured result when the caller can tell it is this block's, read by
+/// `name`, the tool of the call it answers (`None` when that call was not seen). `None`
 /// without a `tool_use_id`.
-pub(super) fn tool_result_event(block: &Value, structured: Option<&Value>) -> Option<SessionEvent> {
+pub(super) fn tool_result_event(
+    block: &Value,
+    name: Option<&str>,
+    structured: Option<&Value>,
+) -> Option<SessionEvent> {
     let id = str_field(block, "tool_use_id")?;
     let mut cutter = Cutter::new();
     let output = cutter.output(output_of(block.get("content")));
@@ -242,7 +251,7 @@ pub(super) fn tool_result_event(block: &Value, structured: Option<&Value>) -> Op
         title: None,
         kind: None,
         target: None,
-        todos: todos_of_result(structured),
+        todos: todos_of_result(name, structured),
         truncated: cutter.truncated(),
     })
 }

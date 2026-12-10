@@ -1331,7 +1331,7 @@ fn tool_diff_and_input() {
 }
 
 fn result_details(block: serde_json::Value) -> (bool, Option<String>, bool) {
-    match tool_result_event(&block, None).unwrap() {
+    match tool_result_event(&block, None, None).unwrap() {
         SessionEvent::ToolResult {
             tool_call_id,
             ok,
@@ -1392,7 +1392,7 @@ fn tool_output_from_results() {
     );
     // Without an id there is no result.
     assert_eq!(
-        tool_result_event(&json!({"type": "tool_result", "content": "x"}), None),
+        tool_result_event(&json!({"type": "tool_result", "content": "x"}), None, None),
         None
     );
 }
@@ -1458,7 +1458,7 @@ fn edit_history_has_details() {
     assert_eq!(
         fold(&[
             tool_call_event("toolu_ed01", "Edit", &input),
-            tool_result_event(&block, None).unwrap()
+            tool_result_event(&block, None, None).unwrap()
         ]),
         [edit_item()]
     );
@@ -1472,10 +1472,11 @@ fn call_todos(name: &str, input: serde_json::Value) -> Option<ToolTodos> {
     }
 }
 
-/// The `todos` of the `tool_result` of a plain result block with `structured` beside it.
-fn result_todos(structured: Option<&serde_json::Value>) -> Option<ToolTodos> {
+/// The `todos` of the `tool_result` of a plain result block of a call to `name`, with
+/// `structured` beside it.
+fn result_todos(name: Option<&str>, structured: Option<&serde_json::Value>) -> Option<ToolTodos> {
     let block = json!({"type": "tool_result", "tool_use_id": "t1", "content": "ok"});
-    match tool_result_event(&block, structured) {
+    match tool_result_event(&block, name, structured) {
         Some(SessionEvent::ToolResult { todos, .. }) => todos,
         other => panic!("not a tool result: {other:?}"),
     }
@@ -1619,10 +1620,9 @@ fn todos_from_task_create() {
     assert_eq!(call_todos("Task", json!({"description": "x"})), None);
 
     // The result's structured `task`.
+    let task = json!({"task": {"id": "3", "subject": "回答", "description": "d"}});
     assert_eq!(
-        result_todos(Some(
-            &json!({"task": {"id": "3", "subject": "回答", "description": "d"}})
-        )),
+        result_todos(Some("TaskCreate"), Some(&task)),
         Some(ToolTodos {
             op: TodoOp::Add,
             items: vec![entry(Some("3"), Some("回答"), Some(TodoStatus::Pending))],
@@ -1639,9 +1639,17 @@ fn todos_from_task_create() {
         json!({"task": {"subject": "a"}}),
         json!({"success": true, "taskId": "1", "updatedFields": ["status"]}),
     ] {
-        assert_eq!(result_todos(Some(&structured)), None, "{structured}");
+        assert_eq!(
+            result_todos(Some("TaskCreate"), Some(&structured)),
+            None,
+            "{structured}"
+        );
     }
-    assert_eq!(result_todos(None), None);
+    assert_eq!(result_todos(Some("TaskCreate"), None), None);
+    // The same `task` from another tool, or from a call not seen: nothing.
+    for name in [None, Some("TaskGet"), Some("TaskUpdate"), Some("Bash")] {
+        assert_eq!(result_todos(name, Some(&task)), None, "{name:?}");
+    }
 }
 
 #[test]
@@ -1671,7 +1679,8 @@ fn todos_ignore_input_truncation() {
 #[test]
 fn history_task_create_reads_tool_use_result() {
     // Handwritten: a `TaskCreate` and its result with `toolUseResult`; then two in one
-    // response, whose results come in one entry (which `task` is whose cannot be told).
+    // response, whose results come in one entry (which `task` is whose cannot be told); a
+    // rejected one; a `TaskGet`, whose result has a `task` too but adds nothing.
     let uuid = |n: u32| format!("00000000-0000-4000-8000-0000000000{n:02}");
     let row = |n: u32, value: serde_json::Value| {
         let mut value = value;
@@ -1720,6 +1729,19 @@ fn history_task_create_reads_tool_use_result() {
             json!({"type": "user", "message": {"role": "user", "content": [result("toolu_c4")]},
                    "toolUseResult": "User rejected tool use"}),
         ),
+        row(
+            8,
+            assistant(
+                "msg_t4",
+                json!([{"type": "tool_use", "id": "toolu_g1", "name": "TaskGet",
+                         "input": {"taskId": "3"}}]),
+            ),
+        ),
+        row(
+            9,
+            json!({"type": "user", "message": {"role": "user", "content": [result("toolu_g1")]},
+                   "toolUseResult": {"task": {"id": "3", "subject": "回答", "status": "completed"}}}),
+        ),
     ]
     .concat();
     let todos: Vec<_> = transcript_items(&content)
@@ -1746,6 +1768,39 @@ fn history_task_create_reads_tool_use_result() {
             ("toolu_c2".to_string(), None),
             ("toolu_c3".to_string(), None),
             ("toolu_c4".to_string(), None),
+            (
+                "toolu_g1".to_string(),
+                Some(ToolTodos {
+                    op: TodoOp::Read,
+                    items: vec![],
+                })
+            ),
         ]
     );
+}
+
+#[test]
+fn task_get_result_keeps_the_read() {
+    // `TaskGet`'s structured result has a `task` of its own (an existing one): it adds nothing,
+    // and the card keeps the call's `read`.
+    let structured = json!({"task": {"id": "1", "subject": "x", "description": "d",
+                                     "status": "completed", "blocks": [], "blockedBy": []}});
+    let block = json!({"type": "tool_result", "tool_use_id": "t1", "content": "Task #1: x"});
+    let result = tool_result_event(&block, Some("TaskGet"), Some(&structured)).unwrap();
+    assert!(matches!(
+        result,
+        SessionEvent::ToolResult { todos: None, .. }
+    ));
+    let read = Some(ToolTodos {
+        op: TodoOp::Read,
+        items: vec![],
+    });
+    match &fold(&[
+        tool_call_event("t1", "TaskGet", &json!({"taskId": "1"})),
+        result,
+    ])[..]
+    {
+        [Item::Tool { todos, .. }] => assert_eq!(*todos, read),
+        other => panic!("not one tool item: {other:?}"),
+    }
 }
