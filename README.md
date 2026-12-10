@@ -76,12 +76,46 @@ alweice-hub config list
 alweice-hub config set autostart off   # do not start at login (on to start again)
 alweice-hub config set port 7900       # then: alweice-hub restart
 alweice-hub config set update-check off   # do not check for new versions (on to check again)
+alweice-hub config add proxy-origins https://mypc.example.ts.net   # then: alweice-hub restart
 ```
 
 Over SSH without a login shell (`ssh host 'alweice-hub status'`), PATH may not have been read:
 use the full path, `~/.alweice-hub/bin/alweice-hub`. The install adds the PATH line to
 `~/.profile` and `~/.bashrc` (and `~/.bash_profile`, `~/.bash_login`, `~/.zshenv` when they
 exist); for fish or another shell, add `~/.alweice-hub/bin` to its PATH yourself.
+
+## Open from another computer
+
+The core listens only on this machine's `127.0.0.1`. To use it from another computer, run a
+reverse proxy on this machine and add the proxy's address to `proxy-origins`.
+
+With [Tailscale](https://tailscale.com/) (both computers in the same tailnet, the web app
+installed with `alweice-hub web install` and a password set with `alweice-hub password set`):
+
+1. Turn on HTTPS certificates in the Tailscale admin console (DNS page, HTTPS Certificates).
+2. On this machine, run `tailscale serve --bg 7800` (7800 is the default port; use yours if you
+   picked another).
+3. Run `tailscale serve status` and note the address, such as `https://mypc.example.ts.net`.
+4. Run `alweice-hub config add proxy-origins https://mypc.example.ts.net` (that address), then
+   `alweice-hub restart`.
+5. On the other computer, open that address and sign in with the password.
+
+With [Caddy](https://caddyserver.com/), for example on this machine's address in the local
+network:
+
+```
+http://192.168.1.103:8080 {
+    reverse_proxy 127.0.0.1:7800
+}
+```
+
+```sh
+alweice-hub config add proxy-origins http://192.168.1.103:8080
+alweice-hub restart
+```
+
+Before you do, read [docs/proxy.md](docs/proxy.md): what to keep in mind for safety, and what
+to do when the browser shows `BAD_HOST`.
 
 ## Update
 

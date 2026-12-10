@@ -276,6 +276,7 @@ pub async fn start(
             home: opts.home,
             search_path: opts.search_path,
             hooks: opts.hooks,
+            proxy_origins: config.proxy_origins.clone(),
         },
     )
     .await

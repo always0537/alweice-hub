@@ -1,10 +1,14 @@
 //! `<data folder>/config.json`: the settings the core and the CLI share.
 //!
-//! `{"autostart": true, "port": 7800, "updateCheck": true}`. A missing file, or a missing key, is
-//! the default (`autostart: false`, `port: 7800`, `updateCheck: true`). A file that is not a JSON object, a key of the wrong type
-//! or a port outside 1-65535 makes the whole file invalid: the CLI says so and the core refuses
-//! to start; neither rewrites it. Writing changes one key and keeps every other key, including
-//! ones this version does not know, through a temporary file and a rename.
+//! `{"autostart": true, "port": 7800, "updateCheck": true, "proxyOrigins":
+//! ["https://mypc.example.ts.net", "http://192.168.1.103:8080"]}`. A missing file, or a missing
+//! key, is the default (`autostart: false`, `port: 7800`, `updateCheck: true`, no proxy origins).
+//! A file that is not a JSON object, a key of the wrong type, a port outside 1-65535, or a
+//! `proxyOrigins` that is not a list of strings or has one address that does not parse (see
+//! [`ProxyOrigin::parse`]) makes the whole file invalid: the CLI says so and the core refuses
+//! to start; neither rewrites it. Proxy origins are stored in their normal form. Writing changes
+//! one key and keeps every other key, including ones this version does not know, through a
+//! temporary file and a rename.
 
 use std::fmt;
 use std::fs;
@@ -16,11 +20,13 @@ use serde_json::{Map, Value};
 pub const CONFIG_FILE: &str = "config.json";
 pub const DEFAULT_PORT: u16 = 7800;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub autostart: bool,
     pub port: u16,
     pub update_check: bool,
+    /// The addresses of the user's own reverse proxies in front of the core; see `guard`.
+    pub proxy_origins: Vec<ProxyOrigin>,
 }
 
 impl Default for Config {
@@ -29,7 +35,153 @@ impl Default for Config {
             autostart: false,
             port: DEFAULT_PORT,
             update_check: true,
+            proxy_origins: Vec::new(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scheme {
+    Http,
+    Https,
+}
+
+impl Scheme {
+    fn name(self) -> &'static str {
+        match self {
+            Scheme::Http => "http",
+            Scheme::Https => "https",
+        }
+    }
+
+    pub(crate) fn default_port(self) -> u16 {
+        match self {
+            Scheme::Http => 80,
+            Scheme::Https => 443,
+        }
+    }
+}
+
+/// A proxy origin, `<scheme>://<host>[:<port>]`, in its normal form: the host in lower case,
+/// the port always filled in. Only [`ProxyOrigin::parse`] makes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyOrigin {
+    scheme: Scheme,
+    host: String,
+    port: u16,
+}
+
+/// Why an address is not a valid proxy origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OriginError {
+    NoScheme,
+    BadScheme,
+    HasPath,
+    Ipv6,
+    Wildcard,
+    BadHost,
+    BadPort,
+}
+
+impl OriginError {
+    /// The message for the user; `raw` is the address as they gave it.
+    pub fn message(self, raw: &str) -> String {
+        match self {
+            OriginError::NoScheme => format!(
+                "\"{raw}\" needs http:// or https:// in front, such as https://mypc.example.ts.net."
+            ),
+            OriginError::BadScheme => format!("\"{raw}\" must start with http:// or https://."),
+            OriginError::HasPath => format!(
+                "\"{raw}\" must be only the start of the address, without a path, such as https://mypc.example.ts.net."
+            ),
+            OriginError::Ipv6 => format!(
+                "\"{raw}\": IPv6 addresses are not supported; use a host name or an IPv4 address."
+            ),
+            OriginError::Wildcard => {
+                format!("\"{raw}\": wildcards are not supported; add each address.")
+            }
+            OriginError::BadHost | OriginError::BadPort => {
+                format!("\"{raw}\" is not a valid address.")
+            }
+        }
+    }
+}
+
+impl ProxyOrigin {
+    /// Reads `<scheme>://<host>[:<port>]` (one trailing `/` allowed). The scheme is `http` or
+    /// `https`, any case; the host a host name or an IPv4 address, a trailing `.` dropped; the
+    /// port 1-65535, the scheme's default when left out. When several things are wrong, the
+    /// first in the order of `OriginError`'s variants is reported.
+    pub fn parse(raw: &str) -> Result<ProxyOrigin, OriginError> {
+        let (scheme, rest) = raw.split_once("://").ok_or(OriginError::NoScheme)?;
+        let scheme = match scheme.to_ascii_lowercase().as_str() {
+            "http" => Scheme::Http,
+            "https" => Scheme::Https,
+            _ => return Err(OriginError::BadScheme),
+        };
+        let rest = rest.strip_suffix('/').unwrap_or(rest);
+        if rest.contains(['/', '?', '#']) {
+            return Err(OriginError::HasPath);
+        }
+        if rest.starts_with('[') {
+            return Err(OriginError::Ipv6);
+        }
+        if rest.contains('*') {
+            return Err(OriginError::Wildcard);
+        }
+        let (host, port) = match rest.rsplit_once(':') {
+            Some((host, port)) => {
+                let port = Some(port)
+                    .filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|p| p.parse::<u16>().ok())
+                    .filter(|&p| p != 0)
+                    .ok_or(OriginError::BadPort)?;
+                (host, port)
+            }
+            None => (rest, scheme.default_port()),
+        };
+        let host = host.to_ascii_lowercase();
+        let host = host.strip_suffix('.').unwrap_or(&host);
+        let valid = !host.is_empty()
+            && host.len() <= 253
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+            && host.split('.').all(|label| (1..=63).contains(&label.len()));
+        if !valid {
+            return Err(OriginError::BadHost);
+        }
+        Ok(ProxyOrigin {
+            scheme,
+            host: host.to_string(),
+            port,
+        })
+    }
+
+    pub(crate) fn scheme(&self) -> Scheme {
+        self.scheme
+    }
+
+    /// In lower case, without a trailing `.`.
+    pub(crate) fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// Always filled in, also when it is the scheme's default.
+    pub(crate) fn port(&self) -> u16 {
+        self.port
+    }
+}
+
+/// The normal form: `https://mypc.example.ts.net`, `http://192.168.1.103:8080`; the scheme's
+/// default port is left out.
+impl fmt::Display for ProxyOrigin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}://{}", self.scheme.name(), self.host)?;
+        if self.port != self.scheme.default_port() {
+            write!(f, ":{}", self.port)?;
+        }
+        Ok(())
     }
 }
 
@@ -39,17 +191,24 @@ pub enum Key {
     Autostart,
     Port,
     UpdateCheck,
+    ProxyOrigins,
 }
 
 impl Key {
     /// Every key, by name.
-    pub const ALL: [Key; 3] = [Key::Autostart, Key::Port, Key::UpdateCheck];
+    pub const ALL: [Key; 4] = [
+        Key::Autostart,
+        Key::Port,
+        Key::UpdateCheck,
+        Key::ProxyOrigins,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Key::Autostart => "autostart",
             Key::Port => "port",
             Key::UpdateCheck => "update-check",
+            Key::ProxyOrigins => "proxy-origins",
         }
     }
 
@@ -59,6 +218,7 @@ impl Key {
             Key::Autostart => "autostart",
             Key::Port => "port",
             Key::UpdateCheck => "updateCheck",
+            Key::ProxyOrigins => "proxyOrigins",
         }
     }
 
@@ -127,6 +287,24 @@ fn parse(map: &Map<String, Value>) -> Result<Config, ConfigError> {
             .as_bool()
             .ok_or_else(|| ConfigError::Invalid("\"updateCheck\" must be true or false".into()))?;
     }
+    if let Some(v) = map.get(Key::ProxyOrigins.json_key()) {
+        let not_a_list =
+            || ConfigError::Invalid("\"proxyOrigins\" must be a list of addresses".into());
+        let raws = v
+            .as_array()
+            .ok_or_else(not_a_list)?
+            .iter()
+            .map(|item| item.as_str().ok_or_else(not_a_list))
+            .collect::<Result<Vec<_>, _>>()?;
+        config.proxy_origins = raws
+            .into_iter()
+            .map(|raw| {
+                ProxyOrigin::parse(raw).map_err(|e| {
+                    ConfigError::Invalid(format!("\"proxyOrigins\": {}", e.message(raw)))
+                })
+            })
+            .collect::<Result<_, _>>()?;
+    }
     Ok(config)
 }
 
@@ -141,6 +319,13 @@ fn value_of(config: &Config, key: Key) -> Value {
         Key::Autostart => Value::Bool(config.autostart),
         Key::Port => Value::from(config.port),
         Key::UpdateCheck => Value::Bool(config.update_check),
+        Key::ProxyOrigins => Value::Array(
+            config
+                .proxy_origins
+                .iter()
+                .map(|o| Value::String(o.to_string()))
+                .collect(),
+        ),
     }
 }
 

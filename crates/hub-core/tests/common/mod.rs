@@ -154,6 +154,8 @@ pub struct TestCore {
     /// `TestHooks::events_ping` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub events_ping: Option<Duration>,
+    /// `ServerConfig::proxy_origins`. Takes effect on `restart()`.
+    pub proxy_origins: Vec<hub_core::config::ProxyOrigin>,
 }
 
 impl TestCore {
@@ -184,6 +186,7 @@ impl TestCore {
             session_script: None,
             events_capacity: None,
             events_ping: None,
+            proxy_origins: vec![],
         };
         core.serve();
         core
@@ -199,6 +202,7 @@ impl TestCore {
             home: (!self.no_home).then(|| self.home()),
             search_path: Some(self.bin().into_os_string()),
             hooks: self.hooks(),
+            proxy_origins: self.proxy_origins.clone(),
         };
         let server = self.rt.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

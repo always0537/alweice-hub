@@ -2,10 +2,11 @@
 //! Content-Type (then the body limit and sign-in, see `server`).
 //!
 //! Listening on 127.0.0.1 is not enough. A site that points its own name at 127.0.0.1 (DNS
-//! rebinding) is same-origin with the core, so only `127.0.0.1:<port>` and `localhost:<port>` are
-//! accepted as Host. Pages on other sites can send requests without reading the answers; browsers
-//! always send `Origin` on such non-GET requests, and requiring `application/json` forces a CORS
-//! preflight, which `OPTIONS` → 405 refuses.
+//! rebinding) is same-origin with the core, so only `127.0.0.1:<port>`, `localhost:<port>` and
+//! the origins listed in `proxy-origins` (the user's own reverse proxies on this machine, set
+//! only from the terminal) are accepted as Host. Pages on other sites can send requests without
+//! reading the answers; browsers always send `Origin` on such non-GET requests, and requiring
+//! `application/json` forces a CORS preflight, which `OPTIONS` → 405 refuses.
 
 use std::sync::Arc;
 
@@ -14,6 +15,7 @@ use axum::http::{HeaderMap, Method, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
+use crate::config::ProxyOrigin;
 use crate::error::ApiError;
 use crate::server::AppState;
 
@@ -27,19 +29,29 @@ pub fn is_safe_method(method: &Method) -> bool {
     method == Method::GET || method == Method::HEAD
 }
 
-/// `127.0.0.1:<port>` or `localhost:<port>`, ignoring case.
-pub fn host_allowed(host: Option<&str>, port: u16) -> bool {
+/// `127.0.0.1:<port>` or `localhost:<port>`, or exactly the name and port of one of `proxies`
+/// (`name` alone when the port is its scheme's default), ignoring case. Only whole names match:
+/// not a subdomain, not a name that merely starts or ends the same.
+pub fn host_allowed(host: Option<&str>, port: u16, proxies: &[ProxyOrigin]) -> bool {
     let Some(host) = host else {
         return false;
     };
     let host = host.to_ascii_lowercase();
-    host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}")
+    host == format!("127.0.0.1:{port}")
+        || host == format!("localhost:{port}")
+        || proxies.iter().any(|p| {
+            host == format!("{}:{}", p.host(), p.port())
+                || (p.port() == p.scheme().default_port() && host == p.host())
+        })
 }
 
-/// `http://127.0.0.1:<port>` or `http://localhost:<port>`, ignoring case.
-pub fn origin_allowed(origin: &str, port: u16) -> bool {
-    let origin = origin.to_ascii_lowercase();
-    origin == format!("http://127.0.0.1:{port}") || origin == format!("http://localhost:{port}")
+/// `http://127.0.0.1:<port>` or `http://localhost:<port>`, ignoring case, or an origin equal to
+/// one of `proxies` (scheme, name and port).
+pub fn origin_allowed(origin: &str, port: u16, proxies: &[ProxyOrigin]) -> bool {
+    let lower = origin.to_ascii_lowercase();
+    lower == format!("http://127.0.0.1:{port}")
+        || lower == format!("http://localhost:{port}")
+        || ProxyOrigin::parse(origin).is_ok_and(|o| proxies.contains(&o))
 }
 
 /// The media type is `application/json`; parameters such as `charset` are ignored.
@@ -57,10 +69,15 @@ fn header_str(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
 }
 
 /// The `Origin` rule shared by non-GET API requests and WebSocket upgrades: when the header is
-/// present it must be the core's own origin. The CLI sends no `Origin`.
-pub fn check_origin(headers: &HeaderMap, port: u16) -> Result<(), ApiError> {
+/// present it must be the core's own origin or exactly one of `proxies`. The CLI sends no
+/// `Origin`.
+pub fn check_origin(
+    headers: &HeaderMap,
+    port: u16,
+    proxies: &[ProxyOrigin],
+) -> Result<(), ApiError> {
     match header_str(headers, header::ORIGIN) {
-        Some(origin) if !origin_allowed(origin, port) => Err(ApiError::cross_site()),
+        Some(origin) if !origin_allowed(origin, port, proxies) => Err(ApiError::cross_site()),
         _ => Ok(()),
     }
 }
@@ -71,22 +88,23 @@ pub fn check_request(
     path: &str,
     headers: &HeaderMap,
     port: u16,
+    proxies: &[ProxyOrigin],
 ) -> Result<(), ApiError> {
-    if !host_allowed(header_str(headers, header::HOST), port) {
+    if !host_allowed(header_str(headers, header::HOST), port, proxies) {
         return Err(ApiError::bad_host());
     }
     if method == Method::OPTIONS {
         return Err(ApiError::method_not_allowed());
     }
     if is_api_path(path) && !is_safe_method(method) {
-        check_origin(headers, port)?;
+        check_origin(headers, port, proxies)?;
         if !is_json_content_type(header_str(headers, header::CONTENT_TYPE)) {
             return Err(ApiError::unsupported_media_type());
         }
     } else if is_api_path(path) && headers.contains_key(header::UPGRADE) {
         // A WebSocket upgrade is a GET, but a page on another site may open one and read what
         // it sends: browsers always send `Origin` with it.
-        check_origin(headers, port)?;
+        check_origin(headers, port, proxies)?;
     }
     Ok(())
 }
@@ -96,7 +114,13 @@ pub(crate) async fn middleware(
     req: Request,
     next: Next,
 ) -> Response {
-    match check_request(req.method(), req.uri().path(), req.headers(), state.port) {
+    match check_request(
+        req.method(),
+        req.uri().path(),
+        req.headers(),
+        state.port,
+        &state.config.proxy_origins,
+    ) {
         Ok(()) => next.run(req).await,
         Err(e) => e.into_response(),
     }
@@ -131,7 +155,7 @@ mod tests {
             (Some("127.0.0.1:7801.evil.example"), false),
             (None, false),
         ] {
-            assert_eq!(host_allowed(host, PORT), ok, "{host:?}");
+            assert_eq!(host_allowed(host, PORT, &[]), ok, "{host:?}");
         }
     }
 
@@ -147,7 +171,7 @@ mod tests {
             ("null", false),
             ("", false),
         ] {
-            assert_eq!(origin_allowed(origin, PORT), ok, "{origin}");
+            assert_eq!(origin_allowed(origin, PORT, &[]), ok, "{origin}");
         }
     }
 
@@ -185,7 +209,7 @@ mod tests {
             ("origin", "http://evil.example"),
         ]);
         assert_eq!(
-            code(check_request(&Method::OPTIONS, "/api/x", &h, PORT)),
+            code(check_request(&Method::OPTIONS, "/api/x", &h, PORT, &[])),
             Some("BAD_HOST")
         );
     }
@@ -197,7 +221,7 @@ mod tests {
             ("origin", "http://evil.example"),
         ]);
         assert_eq!(
-            code(check_request(&Method::OPTIONS, "/api/x", &h, PORT)),
+            code(check_request(&Method::OPTIONS, "/api/x", &h, PORT, &[])),
             Some("METHOD_NOT_ALLOWED")
         );
     }
@@ -210,7 +234,7 @@ mod tests {
             ("content-type", "text/plain"),
         ]);
         assert_eq!(
-            code(check_request(&Method::POST, "/api/x", &h, PORT)),
+            code(check_request(&Method::POST, "/api/x", &h, PORT, &[])),
             Some("CROSS_SITE")
         );
     }
@@ -220,7 +244,7 @@ mod tests {
         for method in [Method::POST, Method::DELETE, Method::PUT, Method::PATCH] {
             let h = headers(&[("host", "127.0.0.1:7801")]);
             assert_eq!(
-                code(check_request(&method, "/api/x", &h, PORT)),
+                code(check_request(&method, "/api/x", &h, PORT, &[])),
                 Some("UNSUPPORTED_MEDIA_TYPE"),
                 "{method}"
             );
@@ -229,7 +253,7 @@ mod tests {
                 ("origin", "http://localhost:7801"),
                 ("content-type", "application/json"),
             ]);
-            assert_eq!(code(check_request(&method, "/api/x", &h, PORT)), None);
+            assert_eq!(code(check_request(&method, "/api/x", &h, PORT, &[])), None);
         }
     }
 
@@ -240,7 +264,7 @@ mod tests {
                 ("host", "127.0.0.1:7801"),
                 ("origin", "http://evil.example"),
             ]);
-            assert_eq!(code(check_request(&method, "/api/x", &h, PORT)), None);
+            assert_eq!(code(check_request(&method, "/api/x", &h, PORT, &[])), None);
         }
     }
 
@@ -251,7 +275,7 @@ mod tests {
             ("origin", "http://evil.example"),
         ]);
         assert_eq!(
-            code(check_request(&Method::POST, "/agents", &h, PORT)),
+            code(check_request(&Method::POST, "/agents", &h, PORT, &[])),
             None
         );
     }
@@ -264,7 +288,7 @@ mod tests {
             ("origin", "http://evil.example"),
         ]);
         assert_eq!(
-            code(check_request(&Method::GET, "/api/events", &h, PORT)),
+            code(check_request(&Method::GET, "/api/events", &h, PORT, &[])),
             Some("CROSS_SITE")
         );
         let h = headers(&[
@@ -273,7 +297,7 @@ mod tests {
             ("origin", "http://127.0.0.1:7801"),
         ]);
         assert_eq!(
-            code(check_request(&Method::GET, "/api/events", &h, PORT)),
+            code(check_request(&Method::GET, "/api/events", &h, PORT, &[])),
             None
         );
         // Without `Upgrade`, a cross-site GET passes here (`SameSite=Strict` keeps the cookie
@@ -283,7 +307,7 @@ mod tests {
             ("origin", "http://evil.example"),
         ]);
         assert_eq!(
-            code(check_request(&Method::GET, "/api/events", &h, PORT)),
+            code(check_request(&Method::GET, "/api/events", &h, PORT, &[])),
             None
         );
         // Not the API: the web files are not upgraded.
@@ -292,15 +316,112 @@ mod tests {
             ("upgrade", "websocket"),
             ("origin", "http://evil.example"),
         ]);
-        assert_eq!(code(check_request(&Method::GET, "/agents", &h, PORT)), None);
+        assert_eq!(
+            code(check_request(&Method::GET, "/agents", &h, PORT, &[])),
+            None
+        );
     }
 
     #[test]
     fn websocket_origin_rule() {
         let ok = headers(&[("origin", "http://127.0.0.1:7801")]);
-        assert!(check_origin(&ok, PORT).is_ok());
-        assert!(check_origin(&HeaderMap::new(), PORT).is_ok());
+        assert!(check_origin(&ok, PORT, &[]).is_ok());
+        assert!(check_origin(&HeaderMap::new(), PORT, &[]).is_ok());
         let bad = headers(&[("origin", "http://evil.example")]);
-        assert_eq!(code(check_origin(&bad, PORT)), Some("CROSS_SITE"));
+        assert_eq!(code(check_origin(&bad, PORT, &[])), Some("CROSS_SITE"));
+    }
+
+    fn proxies(raws: &[&str]) -> Vec<ProxyOrigin> {
+        raws.iter()
+            .map(|r| ProxyOrigin::parse(r).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn hosts_with_proxies() {
+        let p = proxies(&["https://mypc.example.ts.net", "http://b.lan:8080"]);
+        for (host, ok) in [
+            (Some("mypc.example.ts.net"), true),
+            (Some("MYPC.Example.ts.net"), true),
+            (Some("mypc.example.ts.net:443"), true),
+            (Some("b.lan:8080"), true),
+            (Some("127.0.0.1:7801"), true),
+            (Some("localhost:7801"), true),
+            (Some("mypc.example.ts.net:8443"), false),
+            (Some("mypc.example.ts.net:80"), false),
+            (Some("mypc.example.ts.net.evil.example"), false),
+            (Some("x.mypc.example.ts.net"), false),
+            (Some("evilmypc.example.ts.net"), false),
+            (Some("b.lan"), false),
+            (Some("b.lan:80"), false),
+            (Some("evil.example"), false),
+            (None, false),
+        ] {
+            assert_eq!(host_allowed(host, PORT, &p), ok, "{host:?}");
+        }
+    }
+
+    #[test]
+    fn origins_with_proxies() {
+        let p = proxies(&["https://mypc.example.ts.net", "http://b.lan:8080"]);
+        for (origin, ok) in [
+            ("https://mypc.example.ts.net", true),
+            ("HTTPS://MyPC.example.ts.net", true),
+            ("https://mypc.example.ts.net:443", true),
+            ("http://b.lan:8080", true),
+            ("http://127.0.0.1:7801", true),
+            ("http://mypc.example.ts.net", false),
+            ("https://mypc.example.ts.net:8443", false),
+            ("https://mypc.example.ts.net.evil.example", false),
+            ("https://x.mypc.example.ts.net", false),
+            ("https://evil.example", false),
+            ("http://b.lan", false),
+            ("https://b.lan:8080", false),
+            ("null", false),
+            ("", false),
+        ] {
+            assert_eq!(origin_allowed(origin, PORT, &p), ok, "{origin}");
+        }
+    }
+
+    #[test]
+    fn upgrades_with_proxies() {
+        let p = proxies(&["https://mypc.example.ts.net"]);
+        let h = headers(&[
+            ("host", "mypc.example.ts.net"),
+            ("upgrade", "websocket"),
+            ("origin", "https://mypc.example.ts.net"),
+        ]);
+        assert_eq!(
+            code(check_request(&Method::GET, "/api/events", &h, PORT, &p)),
+            None
+        );
+        let h = headers(&[
+            ("host", "mypc.example.ts.net"),
+            ("upgrade", "websocket"),
+            ("origin", "https://evil.example"),
+        ]);
+        assert_eq!(
+            code(check_request(&Method::GET, "/api/events", &h, PORT, &p)),
+            Some("CROSS_SITE")
+        );
+        let h = headers(&[
+            ("host", "evil.example"),
+            ("upgrade", "websocket"),
+            ("origin", "https://mypc.example.ts.net"),
+        ]);
+        assert_eq!(
+            code(check_request(&Method::GET, "/api/events", &h, PORT, &p)),
+            Some("BAD_HOST")
+        );
+        // A non-GET through the proxy passes Origin, then still needs JSON.
+        let h = headers(&[
+            ("host", "mypc.example.ts.net"),
+            ("origin", "https://mypc.example.ts.net"),
+        ]);
+        assert_eq!(
+            code(check_request(&Method::POST, "/api/x", &h, PORT, &p)),
+            Some("UNSUPPORTED_MEDIA_TYPE")
+        );
     }
 }

@@ -240,7 +240,8 @@ impl Resp {
     }
 }
 
-/// A raw HTTP/1.1 request with Host and `Connection: close`.
+/// A raw HTTP/1.1 request with `Host: 127.0.0.1:<port>` (unless `headers` already has a Host)
+/// and `Connection: close`.
 pub fn http(
     port: u16,
     method: &str,
@@ -248,8 +249,11 @@ pub fn http(
     headers: &[(&str, &str)],
     body: Option<&str>,
 ) -> Resp {
-    let mut r =
-        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
+    let mut r = format!("{method} {path} HTTP/1.1\r\n");
+    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
+        r.push_str(&format!("Host: 127.0.0.1:{port}\r\n"));
+    }
+    r.push_str("Connection: close\r\n");
     for (k, v) in headers {
         r.push_str(&format!("{k}: {v}\r\n"));
     }

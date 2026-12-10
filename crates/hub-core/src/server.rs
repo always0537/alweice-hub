@@ -29,6 +29,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use crate::agents;
 use crate::auth::{self, LoginLimiter};
 use crate::clock::Clock;
+use crate::config::ProxyOrigin;
 use crate::error::ApiError;
 use crate::events;
 use crate::guard;
@@ -60,6 +61,9 @@ pub struct ServerConfig {
     /// feature); `None` uses the real PATH.
     pub search_path: Option<OsString>,
     pub hooks: TestHooks,
+    /// The `proxy-origins` setting, read from config.json at start; it does not change while
+    /// the core runs. The Host and Origin checks accept these as well (see `guard`).
+    pub proxy_origins: Vec<ProxyOrigin>,
 }
 
 impl ServerConfig {

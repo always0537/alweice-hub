@@ -45,7 +45,7 @@ fn config_get_set_list_and_mistakes() {
     assert!(out.status.success());
     assert_eq!(
         text(&out.stdout),
-        "autostart=off\nport=7800\nupdate-check=on\n"
+        "autostart=off\nport=7800\nproxy-origins=\nupdate-check=on\n"
     );
 
     let out = d.run(&["config", "set", "port", "7811"]);
@@ -61,17 +61,17 @@ fn config_get_set_list_and_mistakes() {
     );
     assert_eq!(
         text(&d.run(&["config", "list"]).stdout),
-        "autostart=off\nport=7811\nupdate-check=on\n"
+        "autostart=off\nport=7811\nproxy-origins=\nupdate-check=on\n"
     );
 
     for (args, message) in [
         (
             vec!["config", "get", "colour"],
-            "Unknown setting colour. Settings: autostart, port, update-check.",
+            "Unknown setting colour. Settings: autostart, port, update-check, proxy-origins.",
         ),
         (
             vec!["config", "set", "colour", "red"],
-            "Unknown setting colour. Settings: autostart, port, update-check.",
+            "Unknown setting colour. Settings: autostart, port, update-check, proxy-origins.",
         ),
         (
             vec!["config", "set", "autostart", "yes"],
@@ -89,7 +89,7 @@ fn config_get_set_list_and_mistakes() {
     }
     assert_eq!(
         text(&d.run(&["config", "list"]).stdout),
-        "autostart=off\nport=7811\nupdate-check=on\n"
+        "autostart=off\nport=7811\nproxy-origins=\nupdate-check=on\n"
     );
 }
 
@@ -128,6 +128,147 @@ fn config_update_check_on_and_off() {
         "on\n"
     );
     assert_eq!(read_file()["updateCheck"], true);
+}
+
+#[test]
+fn config_proxy_origins_add_remove_list_get() {
+    let d = DataDir::new();
+    let file = d.path().join("config.json");
+    let saved = "Saved. Run alweice-hub restart to use it.\n";
+    let list_names =
+        "Only proxy-origins has a list of values; use alweice-hub config set <name> <value>.";
+    let unknown = "Unknown setting colour. Settings: autostart, port, update-check, proxy-origins.";
+
+    // Empty: `get` prints nothing at all.
+    let out = d.run(&["config", "get", "proxy-origins"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "");
+
+    // Refusals before anything exists leave nothing behind.
+    for (args, message) in [
+        (
+            vec!["config", "set", "proxy-origins", "https://a.lan"],
+            "Use alweice-hub config add proxy-origins <origin> or config remove proxy-origins <origin>.",
+        ),
+        (vec!["config", "add", "autostart", "on"], list_names),
+        (vec!["config", "remove", "port", "7800"], list_names),
+        (vec!["config", "add", "update-check", "off"], list_names),
+        (vec!["config", "add", "colour", "x"], unknown),
+    ] {
+        let out = d.run(&args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert_eq!(text(&out.stderr).trim(), message, "{args:?}");
+        assert!(!file.exists(), "{args:?}");
+    }
+
+    let out = d.run(&[
+        "config",
+        "add",
+        "proxy-origins",
+        "HTTPS://MyPC.example.ts.net/",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        format!("Added https://mypc.example.ts.net.\n{saved}")
+    );
+    let out = d.run(&["config", "add", "proxy-origins", "http://b.lan:8080"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        format!("Added http://b.lan:8080.\n{saved}")
+    );
+    let on_file: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(
+        on_file["proxyOrigins"],
+        serde_json::json!(["https://mypc.example.ts.net", "http://b.lan:8080"])
+    );
+    assert_eq!(
+        text(&d.run(&["config", "get", "proxy-origins"]).stdout),
+        "https://mypc.example.ts.net\nhttp://b.lan:8080\n"
+    );
+    assert_eq!(
+        text(&d.run(&["config", "list"]).stdout),
+        "autostart=off\nport=7800\nproxy-origins=https://mypc.example.ts.net,http://b.lan:8080\nupdate-check=on\n"
+    );
+
+    let before = fs::read(&file).unwrap();
+    for (args, message) in [
+        (
+            vec!["config", "add", "proxy-origins", "mypc.example.ts.net"],
+            "\"mypc.example.ts.net\" needs http:// or https:// in front, such as https://mypc.example.ts.net.",
+        ),
+        (
+            vec!["config", "add", "proxy-origins", "ftp://a.lan"],
+            "\"ftp://a.lan\" must start with http:// or https://.",
+        ),
+        (
+            vec!["config", "add", "proxy-origins", "https://a.lan/x"],
+            "\"https://a.lan/x\" must be only the start of the address, without a path, such as https://mypc.example.ts.net.",
+        ),
+        (
+            vec!["config", "add", "proxy-origins", "https://[fd7a::5]"],
+            "\"https://[fd7a::5]\": IPv6 addresses are not supported; use a host name or an IPv4 address.",
+        ),
+        (
+            vec!["config", "add", "proxy-origins", "https://*.ts.net"],
+            "\"https://*.ts.net\": wildcards are not supported; add each address.",
+        ),
+        (
+            vec!["config", "add", "proxy-origins", "https://a_b.lan"],
+            "\"https://a_b.lan\" is not a valid address.",
+        ),
+        (
+            vec![
+                "config",
+                "add",
+                "proxy-origins",
+                "https://MyPC.example.ts.net:443",
+            ],
+            "https://mypc.example.ts.net is already in proxy-origins.",
+        ),
+        (
+            vec!["config", "remove", "proxy-origins", "https://c.lan"],
+            "https://c.lan is not in proxy-origins.",
+        ),
+        (
+            vec!["config", "remove", "proxy-origins", "ftp://a.lan"],
+            "\"ftp://a.lan\" must start with http:// or https://.",
+        ),
+        (
+            vec!["config", "set", "proxy-origins", "https://a.lan"],
+            "Use alweice-hub config add proxy-origins <origin> or config remove proxy-origins <origin>.",
+        ),
+        (vec!["config", "add", "autostart", "on"], list_names),
+        (vec!["config", "add", "colour", "x"], unknown),
+    ] {
+        let out = d.run(&args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert_eq!(text(&out.stderr).trim(), message, "{args:?}");
+        assert_eq!(fs::read(&file).unwrap(), before, "{args:?}");
+    }
+
+    let out = d.run(&[
+        "config",
+        "remove",
+        "proxy-origins",
+        "https://MYPC.example.ts.net",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        format!("Removed https://mypc.example.ts.net.\n{saved}")
+    );
+    assert_eq!(
+        text(&d.run(&["config", "get", "proxy-origins"]).stdout),
+        "http://b.lan:8080\n"
+    );
+    let out = d.run(&["config", "remove", "proxy-origins", "http://b.lan:8080"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let out = d.run(&["config", "get", "proxy-origins"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(text(&out.stdout), "");
 }
 
 #[test]
@@ -289,6 +430,59 @@ fn restart_gives_a_new_process_on_the_set_port() {
     let core = read_core_json(&d.path()).unwrap();
     assert_ne!(core["pid"], first);
     assert_eq!(core["port"], new_port);
+}
+
+/// The error code of a sign-in through `host` (`None`: the core's own) from `origin`. No
+/// password is set, so `NO_PASSWORD` means both the Host and the Origin check passed.
+fn login_code(port: u16, host: Option<&str>, origin: &str) -> (u16, String) {
+    let mut headers = vec![("Content-Type", "application/json"), ("Origin", origin)];
+    if let Some(h) = host {
+        headers.push(("Host", h));
+    }
+    let r = common::http(
+        port,
+        "POST",
+        "/api/auth/login",
+        &headers,
+        Some(r#"{"password":"x"}"#),
+    );
+    let code = r.json()["error"]["code"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{} {}", r.status, r.body))
+        .to_string();
+    (r.status, code)
+}
+
+#[test]
+fn proxy_origins_take_effect_on_restart() {
+    let d = DataDir::new();
+    let port = free_port();
+    set_port(&d, port);
+    for origin in ["https://a.example.ts.net", "http://b.lan:8080"] {
+        let out = d.run(&["config", "add", "proxy-origins", origin]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    }
+    let out = start(&d);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let a = (Some("a.example.ts.net"), "https://a.example.ts.net");
+    let b = (Some("b.lan:8080"), "http://b.lan:8080");
+    assert_eq!(login_code(port, a.0, a.1), (403, "NO_PASSWORD".to_string()));
+    assert_eq!(login_code(port, b.0, b.1), (403, "NO_PASSWORD".to_string()));
+
+    let restart = |origin: &str| {
+        let out = d.run(&["config", "remove", "proxy-origins", origin]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let out = d.run(&["restart"]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    };
+    restart("https://a.example.ts.net");
+    assert_eq!(login_code(port, a.0, a.1), (421, "BAD_HOST".to_string()));
+    assert_eq!(login_code(port, None, a.1), (403, "CROSS_SITE".to_string()));
+    assert_eq!(login_code(port, b.0, b.1), (403, "NO_PASSWORD".to_string()));
+
+    restart("http://b.lan:8080");
+    assert_eq!(login_code(port, b.0, b.1), (421, "BAD_HOST".to_string()));
+    assert_eq!(login_code(port, None, b.1), (403, "CROSS_SITE".to_string()));
 }
 
 #[test]
