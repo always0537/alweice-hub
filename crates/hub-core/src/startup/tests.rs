@@ -152,6 +152,30 @@ async fn a_broken_config_json_stops_the_start_even_with_a_port() {
 }
 
 #[tokio::test]
+async fn a_bad_proxy_origin_stops_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    let text = r#"{"proxyOrigins": ["https://*.ts.net"]}"#;
+    fs::write(data.join(config::CONFIG_FILE), text).unwrap();
+    let platform = FakePlatform::new(dir.path());
+    let err = start(opts(dir.path()), &platform, Arc::new(SystemClock))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        err.to_string(),
+        "config.json is not valid: \"proxyOrigins\": \"https://*.ts.net\": wildcards are not supported; add each address."
+    );
+    assert_eq!(err.exit_code(), 3);
+    assert!(!data.join(TOKEN_FILE).exists());
+    assert_eq!(
+        fs::read_to_string(data.join(config::CONFIG_FILE)).unwrap(),
+        text
+    );
+}
+
+#[tokio::test]
 async fn stop_keeps_core_json_of_another_process() {
     let dir = tempfile::tempdir().unwrap();
     let platform = FakePlatform::new(dir.path());

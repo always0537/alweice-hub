@@ -48,6 +48,25 @@ fn value_text(config: &Config, key: Key) -> String {
         Key::Autostart => on_off(config.autostart).to_string(),
         Key::Port => config.port.to_string(),
         Key::UpdateCheck => on_off(config.update_check).to_string(),
+        Key::ProxyOrigins => config
+            .proxy_origins
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(","),
+    }
+}
+
+/// What `config get` prints: the value and a line end; for proxy-origins one address per line,
+/// nothing at all when there is none.
+pub fn get_text(config: &Config, key: Key) -> String {
+    match key {
+        Key::ProxyOrigins => config
+            .proxy_origins
+            .iter()
+            .map(|o| format!("{o}\n"))
+            .collect(),
+        _ => format!("{}\n", value_text(config, key)),
     }
 }
 
@@ -85,6 +104,12 @@ pub fn parse_value(key: Key, raw: &str) -> Result<Config, String> {
                 _ => return Err("update-check must be on or off.".to_string()),
             }
         }
+        Key::ProxyOrigins => {
+            return Err(
+                "Use alweice-hub config add proxy-origins <origin> or config remove proxy-origins <origin>."
+                    .to_string(),
+            );
+        }
     }
     Ok(changed)
 }
@@ -110,7 +135,7 @@ pub fn run(ctx: &Ctx, command: ConfigCommand) -> ExitCode {
             };
             match load(&ctx.data_dir) {
                 Ok(config) => {
-                    println!("{}", value_text(&config, key));
+                    print!("{}", get_text(&config, key));
                     ExitCode::SUCCESS
                 }
                 Err(message) => fail(message),
@@ -156,6 +181,8 @@ pub fn set(ctx: &Ctx, name: &str, raw: &str) -> Result<Vec<String>, String> {
             config.autostart = false;
             lines.push("Alweice Hub will not start at login.".to_string());
         }
+        // The list changes only through `add` and `remove`.
+        Key::ProxyOrigins => unreachable!("parse_value refuses proxy-origins"),
     }
     let saved = ctx
         .platform

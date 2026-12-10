@@ -45,7 +45,7 @@ fn config_get_set_list_and_mistakes() {
     assert!(out.status.success());
     assert_eq!(
         text(&out.stdout),
-        "autostart=off\nport=7800\nupdate-check=on\n"
+        "autostart=off\nport=7800\nproxy-origins=\nupdate-check=on\n"
     );
 
     let out = d.run(&["config", "set", "port", "7811"]);
@@ -61,17 +61,17 @@ fn config_get_set_list_and_mistakes() {
     );
     assert_eq!(
         text(&d.run(&["config", "list"]).stdout),
-        "autostart=off\nport=7811\nupdate-check=on\n"
+        "autostart=off\nport=7811\nproxy-origins=\nupdate-check=on\n"
     );
 
     for (args, message) in [
         (
             vec!["config", "get", "colour"],
-            "Unknown setting colour. Settings: autostart, port, update-check.",
+            "Unknown setting colour. Settings: autostart, port, update-check, proxy-origins.",
         ),
         (
             vec!["config", "set", "colour", "red"],
-            "Unknown setting colour. Settings: autostart, port, update-check.",
+            "Unknown setting colour. Settings: autostart, port, update-check, proxy-origins.",
         ),
         (
             vec!["config", "set", "autostart", "yes"],
@@ -89,7 +89,7 @@ fn config_get_set_list_and_mistakes() {
     }
     assert_eq!(
         text(&d.run(&["config", "list"]).stdout),
-        "autostart=off\nport=7811\nupdate-check=on\n"
+        "autostart=off\nport=7811\nproxy-origins=\nupdate-check=on\n"
     );
 }
 
