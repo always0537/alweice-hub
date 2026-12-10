@@ -1,16 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
-import { effectScope, nextTick } from 'vue'
+import { effectScope, nextTick, type EffectScope } from 'vue'
 import { resetSession, session } from '../src/session'
 import {
   addSession,
   kindOf,
+  openId,
   reloadSessions,
   removeSessions,
   replaceSession,
   replaceSessionFrom,
   resetSessions,
   sessionsState,
+  startSeenReporter,
+  STATUS_ORDER,
   statusOf,
   titleOf,
   watchSignIn,
@@ -890,6 +893,141 @@ describe('live list', () => {
     expect(statusOf(sessionOf('S1', { state: 'running', turnRunning: false }))).toBe('idle')
     expect(titleOf(sessionOf('S1', { title: '' }))).toBe('New conversation')
     expect(titleOf(sessionOf('S1', { title: 'Fix the build' }))).toBe('Fix the build')
+  })
+
+  describe('seen', () => {
+    let scope: EffectScope | null = null
+    const setVisibility = (v: 'visible' | 'hidden') => {
+      Object.defineProperty(document, 'visibilityState', { value: v, configurable: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    const startReporter = () => {
+      scope = effectScope()
+      scope.run(() => startSeenReporter(router))
+    }
+    const seens = () => calls.filter((c) => c.method === 'POST' && c.path.endsWith('/seen'))
+
+    afterEach(() => {
+      scope?.stop()
+      scope = null
+      setVisibility('visible')
+    })
+
+    it('statusOf has six statuses', async () => {
+      expect(STATUS_ORDER).toEqual(['waiting', 'failed', 'done', 'working', 'idle', 'ended'])
+      const status = (over: Partial<Session>, open: string | null = null) =>
+        statusOf(sessionOf('S1', over), open)
+
+      // Waiting comes first, whatever the attention and whichever is open.
+      expect(status({ state: 'waiting', attention: 'failed' })).toBe('waiting')
+      expect(status({ state: 'waiting', attention: 'done' }, 'S1')).toBe('waiting')
+      // A result not seen yet, on a conversation not open.
+      expect(status({ state: 'ended', attention: 'failed' })).toBe('failed')
+      expect(status({ state: 'running', turnRunning: true, attention: 'done' }, 'S2')).toBe('done')
+      expect(status({ state: 'running', attention: 'done' })).toBe('done')
+      // Open: seen, so it reads as its state.
+      expect(status({ state: 'ended', attention: 'failed' }, 'S1')).toBe('ended')
+      expect(status({ state: 'running', turnRunning: true, attention: 'done' }, 'S1')).toBe(
+        'working',
+      )
+      expect(status({ state: 'running', attention: 'done' }, 'S1')).toBe('idle')
+      // No attention: the four as before.
+      expect(status({ state: 'ended' })).toBe('ended')
+      expect(status({ state: 'waiting' })).toBe('waiting')
+      expect(status({ state: 'running', turnRunning: true })).toBe('working')
+      expect(status({ state: 'running' })).toBe('idle')
+
+      // Left out, `open` is the open conversation now: none until the reporter starts.
+      const s1 = sessionOf('S1', { state: 'running', attention: 'done' })
+      expect(openId.value).toBe(null)
+      expect(statusOf(s1)).toBe('done')
+      answer('POST /api/sessions/S1/seen', { status: 204 })
+      await connected(s1)
+      await router.push('/sessions/S1')
+      startReporter()
+      expect(openId.value).toBe('S1')
+      expect(statusOf(s1)).toBe('idle')
+      expect(statusOf(sessionOf('S2', { attention: 'done' }))).toBe('done')
+    })
+
+    it('openId follows the route and the tab', async () => {
+      await connected(sessionOf('S1'), sessionOf('S2'))
+      await router.push('/sessions/S1')
+      await settle()
+      // Not started: nothing is open.
+      expect(openId.value).toBe(null)
+
+      startReporter()
+      expect(openId.value).toBe('S1')
+      setVisibility('hidden')
+      expect(openId.value).toBe(null)
+      setVisibility('visible')
+      expect(openId.value).toBe('S1')
+      await router.push('/')
+      expect(openId.value).toBe(null)
+      await router.push('/sessions/S2')
+      expect(openId.value).toBe('S2')
+
+      // Stopped: back to null, and the tab no longer moves it.
+      scope!.stop()
+      expect(openId.value).toBe(null)
+      setVisibility('hidden')
+      setVisibility('visible')
+      await router.push('/sessions/S1')
+      expect(openId.value).toBe(null)
+    })
+
+    it('seen is reported for the open conversation', async () => {
+      answer('POST /api/sessions/S1/seen', { status: 204 })
+      answer('POST /api/sessions/S2/seen', { status: 204 })
+      await connected(sessionOf('S1', { attention: 'done' }), sessionOf('S2'))
+      startReporter()
+      await settle()
+      expect(seens()).toHaveLength(0)
+
+      // Opened with a result not seen yet: told once.
+      await router.push('/sessions/S1')
+      await settle()
+      expect(seens()).toHaveLength(1)
+      expect(seens()[0]).toMatchObject({ path: '/api/sessions/S1/seen' })
+      expect(JSON.parse(seens()[0]!.body!)).toEqual({})
+      // Other changes to the list do not tell it again.
+      await send(ev(11, 'session.updated', 'S2', sessionOf('S2', { title: 'x' })))
+      expect(seens()).toHaveLength(1)
+
+      // Nothing to see: not told.
+      await router.push('/sessions/S2')
+      await settle()
+      expect(seens()).toHaveLength(1)
+      // A result arrives while it is open: told once.
+      await send(ev(12, 'session.patch', 'S2', { attention: 'failed' }))
+      expect(seens()).toHaveLength(2)
+      expect(seens()[1]).toMatchObject({ path: '/api/sessions/S2/seen' })
+      await send(ev(13, 'session.patch', 'S2', { attention: null }))
+      expect(seens()).toHaveLength(2)
+
+      // In the background: told once the tab is in front again.
+      setVisibility('hidden')
+      await send(ev(14, 'session.patch', 'S2', { attention: 'done' }))
+      expect(seens()).toHaveLength(2)
+      setVisibility('visible')
+      await settle()
+      expect(seens()).toHaveLength(3)
+      expect(seens()[2]).toMatchObject({ path: '/api/sessions/S2/seen' })
+    })
+
+    it('a seen the core no longer knows is not sent again', async () => {
+      answer('POST /api/sessions/S1/seen', error(404, 'SESSION_NOT_FOUND', 'gone'))
+      await connected(sessionOf('S1', { attention: 'done' }), sessionOf('S2'))
+      await router.push('/sessions/S1')
+      startReporter()
+      await settle()
+      expect(seens()).toHaveLength(1)
+      await send(ev(11, 'session.updated', 'S1', sessionOf('S1', { title: 'x' })))
+      await settle()
+      expect(seens()).toHaveLength(1)
+      expect(session.phase).toBe('ready')
+    })
   })
 
   it('kindOf maps agents to kinds', async () => {

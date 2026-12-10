@@ -73,6 +73,8 @@ describe('texts', () => {
       idle: 'Idle',
       waiting: 'Needs you',
       ended: 'Ended',
+      failed: 'Failed',
+      done: 'Done',
     })
     expect(texts.themeName).toEqual({ monokai: 'Monokai', light: 'Light' })
     expect(texts.toolVerb).toEqual({

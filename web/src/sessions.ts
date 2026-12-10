@@ -9,10 +9,12 @@
 // last patch. Only the list as loaded, `session.added` and a session not on the list yet take
 // them from the copy.
 
-import { reactive, watch } from 'vue'
+import { getCurrentScope, onScopeDispose, reactive, readonly, ref, watch, type Ref } from 'vue'
+import type { Router } from 'vue-router'
 import {
   listAgents,
   listSessions,
+  markSeen,
   type Agent,
   type Session,
   type SessionFolder,
@@ -308,13 +310,79 @@ export function kindOf(agentId: string): string {
 }
 
 /** What a session's status mark shows. */
-export type SessionStatus = 'working' | 'idle' | 'waiting' | 'ended'
+export type SessionStatus = 'waiting' | 'failed' | 'done' | 'working' | 'idle' | 'ended'
 
-/** A session's status: waiting for an answer, working on a turn, idle between turns, or ended. */
-export function statusOf(s: Session): SessionStatus {
-  if (s.state === 'ended') return 'ended'
+/** Every status, the one that most needs you first. */
+export const STATUS_ORDER: readonly SessionStatus[] = [
+  'waiting',
+  'failed',
+  'done',
+  'working',
+  'idle',
+  'ended',
+]
+
+const open = ref<string | null>(null)
+/**
+ * The session whose conversation is open while the tab is in front; `null` when there is none,
+ * and until `startSeenReporter` runs.
+ */
+export const openId: Readonly<Ref<string | null>> = readonly(open)
+
+/**
+ * A session's status: waiting for an answer; a result not seen yet (failed or done), unless its
+ * conversation is the one `open`, where it is seen right away; else working on a turn, idle
+ * between turns, or ended. `open` is the open conversation now unless given.
+ */
+export function statusOf(s: Session, open: string | null = openId.value): SessionStatus {
   if (s.state === 'waiting') return 'waiting'
+  if (s.id !== open) {
+    if (s.attention === 'failed') return 'failed'
+    if (s.attention === 'done') return 'done'
+  }
+  if (s.state === 'ended') return 'ended'
   return s.turnRunning ? 'working' : 'idle'
+}
+
+/**
+ * Keeps `openId` to the conversation the address opens while the tab is in front, and tells the
+ * core when that conversation has a result not seen yet: once it opens, or once the result
+ * arrives while it is open. Stops, and `openId` goes back to `null`, when the effect scope it was
+ * started in ends; main.ts starts it once, after making the router.
+ */
+export function startSeenReporter(router: Router): void {
+  const shown = ref(document.visibilityState === 'visible')
+  const onVisibility = () => {
+    shown.value = document.visibilityState === 'visible'
+  }
+  document.addEventListener('visibilitychange', onVisibility)
+  watch(
+    () => {
+      const route = router.currentRoute.value
+      return shown.value && route.path.startsWith('/sessions/') ? String(route.params.id) : null
+    },
+    (id) => {
+      open.value = id
+    },
+    { immediate: true, flush: 'sync' },
+  )
+  // Each part is compared on its own, so the same id and attention never send twice.
+  watch(
+    [
+      () => open.value,
+      () => sessionsState.sessions?.find((s) => s.id === open.value)?.attention ?? null,
+    ],
+    ([id, attention]) => {
+      if (id !== null && attention !== null) void markSeen(id)
+    },
+    { immediate: true },
+  )
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      open.value = null
+    })
+  }
 }
 
 /** The title shown for a session: its own, or "New conversation" while it has none. */
