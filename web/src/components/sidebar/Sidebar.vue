@@ -1,13 +1,16 @@
 <script setup lang="ts">
-// The sidebar: every conversation on Hub's list, grouped by working folder. Inside a folder the
-// newest on the list comes first, and folders go by their newest conversation, so a conversation
-// that is busy never jumps around. Search, the Needs you / Working filters and "next one that
-// needs you" sit above the list; Agent settings, the theme and Sign out below. The address is the
-// only "selected": the sidebar never keeps its own.
+// The sidebar: every conversation on Hub's list, grouped by project (a git repo with its main
+// checkout and worktrees, or a folder not in git) and, inside a project, by workspace (one working
+// folder, shown with its branch). A project with a single workspace has no workspace layer. The
+// order, the grouping, the counts, the status lights and which conversations need you all come
+// from the tree `buildTree` (model.ts) works out; the sidebar does not sort or count anything
+// itself. Search, the Needs you / Working filters and "next one that needs you" sit above the
+// list; Agent settings, the theme and Sign out below. The address is the only "selected": the
+// sidebar never keeps its own.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { Session } from '../../api'
-import { openId, sessionsState, statusOf, titleOf, type SessionStatus } from '../../sessions'
+import { openId, sessionsState, STATUS_ORDER } from '../../sessions'
 import { signOut } from '../../signOut'
 import { texts } from '../../texts'
 import { useTheme } from '../../theme'
@@ -17,7 +20,9 @@ import Btn from '../ui/Btn.vue'
 import Icon from '../ui/Icon.vue'
 import StatusMark from '../ui/StatusMark.vue'
 import DeleteConversation from './DeleteConversation.vue'
-import { useCollapsedFolders } from './folders'
+import GroupRow from './GroupRow.vue'
+import { buildTree, type Filter, type Project } from './model'
+import { usePrefs } from './prefs'
 import SessionCard from './SessionCard.vue'
 
 const width = defineModel<number>('width', { required: true })
@@ -36,51 +41,31 @@ const now = ref(Date.now())
 const tick = setInterval(() => (now.value = Date.now()), 30_000)
 onBeforeUnmount(() => clearInterval(tick))
 
-type Filter = 'all' | 'waiting' | 'working'
-const filter = ref<Filter>('all')
+const filter = ref<Filter['status']>('all')
 const query = ref('')
-const normalizedQuery = computed(() => query.value.trim().toLowerCase())
-const filtering = computed(() => filter.value !== 'all' || normalizedQuery.value !== '')
+const filtering = computed(() => filter.value !== 'all' || query.value.trim() !== '')
 
 const all = computed(() => sessionsState.sessions ?? [])
 
-const basename = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p
-
-interface Folder {
-  cwd: string
-  name: string
-  list: Session[]
-}
-
-/** Groups by working folder. The list is newest first already, so each folder's first one is its
- *  newest, and folders come in the order of their newest. */
-function grouped(list: Session[]): Folder[] {
-  const folders = new Map<string, Session[]>()
-  for (const s of list) folders.set(s.cwd, [...(folders.get(s.cwd) ?? []), s])
-  return [...folders].map(([cwd, list]) => ({ cwd, name: basename(cwd), list }))
-}
-
-const visible = computed(() =>
-  all.value.filter((s) => {
-    if (filter.value !== 'all' && statusOf(s, openId.value) !== filter.value) return false
-    const q = normalizedQuery.value
-    return !q || [titleOf(s), s.cwd, s.agentName].some((x) => x.toLowerCase().includes(q))
-  }),
+// The view preferences (which groups are collapsed), read once here. Grouped by project until
+// the view options let one choose.
+const { prefs, toggle, expand, keepOnly } = usePrefs()
+const tree = computed(() =>
+  buildTree(
+    all.value,
+    openId.value,
+    { ...prefs.value, groupBy: 'project' },
+    { status: filter.value, query: query.value },
+  ),
 )
-const folders = computed(() => grouped(visible.value))
-
-/** Every conversation in the order the sidebar shows them, filters aside. */
-const shownOrder = computed(() => grouped(all.value).flatMap((f) => f.list))
-const countOf = (status: SessionStatus) => all.value.filter((s) => statusOf(s, openId.value) === status).length
-const waitingCount = computed(() => countOf('waiting'))
-const workingCount = computed(() => countOf('working'))
+const projects = computed(() => tree.value.groups as Project[])
 
 const filters = computed(() => [
-  { key: 'waiting' as const, label: texts.needsYou, count: waitingCount.value },
-  { key: 'working' as const, label: texts.statusMark.working, count: workingCount.value },
+  { key: 'waiting' as const, label: texts.needsYou, count: tree.value.counts.waiting },
+  { key: 'working' as const, label: texts.statusMark.working, count: tree.value.counts.working },
 ])
 
-function filterClass(key: Filter, count: number) {
+function filterClass(key: Filter['status'], count: number) {
   if (filter.value === key) {
     return key === 'waiting' ? 'bg-waiting-tint text-waiting-ink' : 'bg-rail-active text-rail-fg'
   }
@@ -93,35 +78,45 @@ function resetFilters() {
   query.value = ''
 }
 
-/** Goes to the next conversation that needs you after the selected one, in the order shown,
- *  back to the first after the last. */
+/** Goes to the next conversation that needs you after the selected one, in the order shown
+ *  (filters aside), back to the first after the last. */
 function nextWaiting() {
-  const order = shownOrder.value
-  const from = order.findIndex((s) => s.id === selectedId.value)
-  for (let step = 1; step <= order.length; step++) {
-    const s = order[(from + step + order.length) % order.length]!
-    if (statusOf(s, openId.value) === 'waiting' && s.id !== selectedId.value) {
-      void router.push(`/sessions/${encodeURIComponent(s.id)}`)
-      return
-    }
-  }
+  const { order, waiting } = tree.value
+  const from = order.indexOf(selectedId.value)
+  const others = waiting.filter((id) => id !== selectedId.value)
+  const next = others.find((id) => order.indexOf(id) > from) ?? others[0]
+  if (next !== undefined) void router.push(`/sessions/${encodeURIComponent(next)}`)
 }
 
-// Collapsed folders: remembered, dropped once a folder has no conversation left, and opened for
-// the selected conversation (from the address, "next", or one just started or added).
-const folderState = useCollapsedFolders()
+/** The tooltip of a project's row: its folder's, or the repo's main checkout. */
+function projectTip(p: Project): string {
+  if (p.single) return p.single.tip
+  const first = p.workspaces[0]?.cards[0]?.session
+  return first ? (first.folder.repo?.root ?? first.cwd) : ''
+}
+
+// Collapsed groups: remembered, dropped once a group is no longer on the list, and opened for
+// the selected conversation (from the address, "next", or one just started or added). The keys
+// on the list come from the whole list, filters aside, so filtering never drops one.
 watch(
-  () => sessionsState.sessions,
-  (list) => {
-    if (list) folderState.keepOnly(new Set(list.map((s) => s.cwd)))
+  () => {
+    if (sessionsState.sessions === null) return null
+    const present = new Set(['pinned', ...STATUS_ORDER.map((s) => `st:${s}`)])
+    for (const keys of Object.values(tree.value.keysOf)) for (const k of keys) present.add(k)
+    return [...present].sort().join('\n')
+  },
+  (present) => {
+    if (present !== null) keepOnly(new Set(present.split('\n')))
   },
   { immediate: true },
 )
-const selectedCwd = computed(() => all.value.find((s) => s.id === selectedId.value)?.cwd ?? null)
+// Watching the keys too, not the id alone: a conversation just started is on the address before
+// it is on the list, and its groups open once it is.
+const selectedKeys = computed(() => tree.value.keysOf[selectedId.value] ?? [])
 watch(
-  () => `${selectedId.value}\n${selectedCwd.value ?? ''}`,
+  () => `${selectedId.value}\n${selectedKeys.value.join(',')}`,
   () => {
-    if (selectedCwd.value !== null) folderState.expand(selectedCwd.value)
+    if (selectedKeys.value.length > 0) expand(selectedKeys.value)
   },
   { immediate: true },
 )
@@ -249,7 +244,7 @@ const footBtn =
         <span class="font-mono text-[11px] opacity-80" data-test="filter-count">{{ f.count }}</span>
       </button>
       <button
-        v-if="waitingCount > 0"
+        v-if="tree.counts.waiting > 0"
         type="button"
         class="flex h-7 items-center gap-1.5 rounded-lg px-2.5 pl-[30px] text-left text-xs text-waiting-ink hover:bg-rail-raise"
         data-test="next-waiting"
@@ -281,7 +276,7 @@ const footBtn =
         </p>
       </template>
       <div
-        v-else-if="filtering && visible.length === 0"
+        v-else-if="filtering && projects.length === 0"
         class="px-3 py-6 text-center text-[13px] text-rail-muted"
         data-test="no-matching"
       >
@@ -289,51 +284,54 @@ const footBtn =
         <Btn size="sm" data-test="reset-filters" @click="resetFilters">{{ texts.resetFilters }}</Btn>
       </div>
 
-      <section v-for="f in folders" :key="f.cwd" class="mt-1.5" data-test="folder">
-        <div class="group/folder flex h-7 items-center pr-1 text-[13px] font-medium text-rail-fg">
-          <button
-            type="button"
-            class="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pl-1 text-left hover:bg-rail-raise"
-            :aria-expanded="!folderState.isCollapsed(f.cwd)"
-            :data-tip="f.cwd"
-            data-test="folder-toggle"
-            @click="folderState.toggle(f.cwd)"
-          >
-            <Icon
-              name="chevron"
-              :size="11"
-              class="shrink-0 text-rail-faint transition-transform duration-150 motion-reduce:transition-none"
-              :class="folderState.isCollapsed(f.cwd) ? '' : 'rotate-90'"
+      <section v-for="p in projects" :key="p.key" class="mt-1.5" data-test="project">
+        <GroupRow
+          kind="project"
+          :label="p.title"
+          :hint="p.hint"
+          :tip="projectTip(p)"
+          :workspace="p.single"
+          :collapsed="p.collapsed"
+          :count="p.count"
+          :worst="p.worst"
+          @toggle="toggle(p.key)"
+        />
+        <template v-if="!p.collapsed">
+          <ul v-if="p.single" class="flex flex-col gap-1.5 pt-0.5 pl-[22px]">
+            <SessionCard
+              v-for="c in p.single.cards"
+              :key="c.session.id"
+              :session="c.session"
+              :status="c.status"
+              :selected="c.session.id === selectedId"
+              :now="now"
+              @delete="deleting = c.session"
             />
-            <Icon name="folder" :size="14" class="shrink-0 text-rail-faint" />
-            <span class="min-w-0 truncate" data-test="folder-name">{{ f.name }}</span>
-            <span
-              v-if="folderState.isCollapsed(f.cwd)"
-              class="shrink-0 font-mono text-[11px] font-normal text-rail-faint"
-              >{{ f.list.length }}</span
-            >
-          </button>
-          <button
-            type="button"
-            class="grid size-6 shrink-0 place-items-center rounded-md text-rail-muted opacity-0 group-focus-within/folder:opacity-100 group-hover/folder:opacity-100 hover:bg-rail-raise hover:text-rail-fg focus-visible:opacity-100 max-md:opacity-100"
-            :aria-label="texts.newConversationIn(f.name)"
-            :data-tip="texts.newConversationIn(f.name)"
-            data-test="new-in-folder"
-            @click="openNewConversation({ cwd: f.cwd })"
-          >
-            <Icon name="plus" :size="14" />
-          </button>
-        </div>
-        <ul v-if="!folderState.isCollapsed(f.cwd)" class="flex flex-col gap-1.5 pt-0.5 pl-[22px]">
-          <SessionCard
-            v-for="s in f.list"
-            :key="s.id"
-            :session="s"
-            :selected="s.id === selectedId"
-            :now="now"
-            @delete="deleting = s"
-          />
-        </ul>
+          </ul>
+          <div v-for="ws in p.workspaces" :key="ws.key" class="pl-3.5" data-test="workspace">
+            <GroupRow
+              kind="workspace"
+              :label="ws.label"
+              :tip="ws.tip"
+              :workspace="ws"
+              :collapsed="ws.collapsed"
+              :count="ws.count"
+              :worst="ws.worst"
+              @toggle="toggle(ws.key)"
+            />
+            <ul v-if="!ws.collapsed" class="flex flex-col gap-1.5 pt-0.5 pl-[22px]">
+              <SessionCard
+                v-for="c in ws.cards"
+                :key="c.session.id"
+                :session="c.session"
+                :status="c.status"
+                :selected="c.session.id === selectedId"
+                :now="now"
+                @delete="deleting = c.session"
+              />
+            </ul>
+          </div>
+        </template>
       </section>
     </div>
 

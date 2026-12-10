@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { effectScope } from 'vue'
 import { createMemoryHistory, type Router } from 'vue-router'
-import type { Agent, Session } from '../src/api'
+import type { Agent, Session, SessionFolder } from '../src/api'
 import Sidebar from '../src/components/sidebar/Sidebar.vue'
 import { agentLogos } from '../src/components/ui/agentLogos'
 import { makeRouter } from '../src/router'
 import { session } from '../src/session'
-import { addSession, sessionsState } from '../src/sessions'
+import { addSession, sessionsState, startSeenReporter } from '../src/sessions'
 import { useTheme } from '../src/theme'
 import { closeDialog, ui } from '../src/ui'
 import { answer, calls, error, sessionOf, useFakeCore } from './harness'
@@ -32,6 +33,7 @@ let router: Router
 beforeEach(() => {
   localStorage.removeItem('alweice-hub-sidebar')
   localStorage.removeItem('alweice-hub-folders')
+  localStorage.removeItem('alweice-hub-sidebar-view')
   localStorage.removeItem('alweice-hub-theme')
   useTheme().value = 'monokai'
   closeDialog()
@@ -73,27 +75,110 @@ async function remount() {
 
 const cards = () => w.findAll('[data-test=session]')
 const cardIds = () => cards().map((c) => c.attributes('href')!.replace('/sessions/', ''))
-const folderNames = () => w.findAll('[data-test=folder-name]').map((n) => n.text())
+const textsOf = (t: string) => w.findAll(`[data-test=${t}]`).map((n) => n.text())
+const projectNames = () => textsOf('project-name')
+const projects = () => w.findAll('[data-test=project]')
+const projectOf = (name: string) =>
+  projects().find((p) => p.get('[data-test=project-name]').text() === name)!
+const workspaces = () => w.findAll('[data-test=workspace]')
+const workspaceOf = (label: string) =>
+  workspaces().find((x) => x.get('[data-test=workspace-label]').text() === label)!
+/** The row of a project or a workspace, without what is under it. */
+const rowOf = (group: ReturnType<typeof projects>[number]) => group.get(':scope > div')
+/** The collapse keys kept in the view preferences. */
+const saved = () =>
+  (JSON.parse(localStorage.getItem('alweice-hub-sidebar-view') ?? '{}') as { collapsed?: string[] })
+    .collapsed ?? []
+
+const baseName = (p: string) => p.split('/').filter(Boolean).pop()!
+
+/** A folder of the repo whose main checkout is `root`, on `branch` (`null`: detached at abc1234). */
+function inRepo(
+  cwd: string,
+  root: string,
+  branch: string | null,
+  over: Partial<SessionFolder> = {},
+): SessionFolder {
+  const inMain = cwd === root || cwd.startsWith(`${root}/`)
+  return {
+    key: cwd,
+    kind: inMain ? 'main' : 'worktree',
+    repo: { key: root, name: baseName(root), root },
+    subpath: cwd.startsWith(`${root}/`) ? cwd.slice(root.length + 1) : null,
+    branch,
+    head: branch === null ? 'abc1234' : null,
+    gitError: null,
+    missing: false,
+    ...over,
+  }
+}
+
+/** A folder not in git. */
+const plain = (cwd: string, over: Partial<SessionFolder> = {}): SessionFolder => ({
+  key: cwd,
+  kind: 'plain',
+  repo: null,
+  subpath: null,
+  branch: null,
+  head: null,
+  gitError: null,
+  missing: false,
+  ...over,
+})
+
+/** A session in `folder`. */
+const sessionIn = (id: string, folder: SessionFolder, over: Partial<Session> = {}) =>
+  sessionOf(id, { cwd: folder.key, folder, ...over })
 const byTest = (t: string) => w.get(`[data-test=${t}]`)
 const cardOf = (id: string) => cards().find((c) => c.attributes('href') === `/sessions/${id}`)!
 
 describe('sidebar', () => {
-  it('sessions are grouped by folder', async () => {
+  it('projects and workspaces', async () => {
+    const root = '/r/app'
     await mountSidebar('/', [
-      sessionOf('01C', { cwd: '/w/other', agentId: 'A2', agentName: 'job', state: 'running' }),
-      sessionOf('01B', { cwd: 'D:\\work\\repo', title: '' }),
-      sessionOf('01A', { cwd: 'D:\\work\\repo', agentId: 'A9', agentName: 'gone' }),
+      sessionIn('S3', inRepo(root, root, 'main'), { title: '' }),
+      sessionIn('S2', inRepo('/r/app-wt1', root, 'feat-a'), { agentId: 'A9', agentName: 'gone' }),
+      sessionIn('S1', inRepo('/r/app-wt2', root, 'feat-b'), {
+        agentId: 'A2',
+        agentName: 'job',
+        state: 'running',
+      }),
     ])
     expect(w.get('aside').attributes('aria-label')).toBe('Conversations')
-    // Folders by their newest conversation, newest first inside.
-    expect(folderNames()).toEqual(['other', 'repo'])
-    expect(w.findAll('[data-test=folder-toggle]').map((f) => f.attributes('data-tip'))).toEqual([
-      '/w/other',
-      'D:\\work\\repo',
-    ])
-    expect(cardIds()).toEqual(['01C', '01B', '01A'])
+    // One project, named after the repo, its whole path on hover; no icon and no + on its row.
+    expect(projects()).toHaveLength(1)
+    expect(projectNames()).toEqual(['app'])
+    const row = rowOf(projects()[0]!)
+    expect(row.get('[data-test=project-toggle]').attributes('data-tip')).toBe(root)
+    expect(row.get('[data-test=project-toggle]').attributes('aria-expanded')).toBe('true')
+    expect(row.find('[data-test=project-icon]').exists()).toBe(false)
+    expect(row.find('[data-test=new-in-folder]').exists()).toBe(false)
+    expect(row.find('[data-test=project-hint]').exists()).toBe(false)
 
-    const [other, untitled, gone] = cards()
+    // Three workspaces, by their newest conversation: icon, branch, path on hover and +.
+    expect(textsOf('workspace-label')).toEqual(['main', 'feat-a', 'feat-b'])
+    expect(
+      w.findAll('[data-test=workspace-icon]').map((i) => i.attributes('data-icon')),
+    ).toEqual(['main', 'worktree', 'worktree'])
+    expect(
+      w.findAll('[data-test=workspace-toggle]').map((t) => t.attributes('data-tip')),
+    ).toEqual([root, '/r/app-wt1', '/r/app-wt2'])
+    expect(workspaces().map((x) => x.findAll('[data-test=new-in-folder]').length)).toEqual([
+      1, 1, 1,
+    ])
+    const plus = workspaceOf('feat-a').get('[data-test=new-in-folder]')
+    expect(plus.attributes('aria-label')).toBe('New conversation in app-wt1')
+    expect(plus.attributes('data-tip')).toBe('New conversation in app-wt1')
+    expect(plus.attributes('disabled')).toBeUndefined()
+    await plus.trigger('click')
+    expect(ui.dialog).toBe('newConversation')
+    expect(ui.preset).toEqual({ cwd: '/r/app-wt1' })
+    closeDialog()
+    // Each workspace holds its own conversations.
+    expect(workspaceOf('feat-b').findAll('[data-test=session]')).toHaveLength(1)
+    expect(cardIds()).toEqual(['S3', 'S2', 'S1'])
+
+    const [untitled, gone, other] = cards()
     // First line: mark, title, time.
     const line = untitled!.findAll(':scope > span')[0]!
     expect(line.find('[role=img]').attributes('aria-label')).toBe('Ended')
@@ -107,53 +192,347 @@ describe('sidebar', () => {
     expect(other!.find('[data-test=session-agent]').text()).toBe('job')
     expect(other!.findAll(':scope > span')[1]!.find('path[fill]').exists()).toBe(false)
     expect(gone!.findAll(':scope > span')[1]!.find('path[fill]').exists()).toBe(false)
-
-    expect(cards().map((c) => c.attributes('data-state'))).toEqual(['running', 'ended', 'ended'])
-    expect(cards().map((c) => c.attributes('data-status'))).toEqual(['idle', 'ended', 'ended'])
   })
 
-  it('cards show four states', async () => {
-    await mountSidebar('/sessions/S1', [
-      sessionOf('S4', { state: 'running', turnRunning: false }),
-      sessionOf('S3', { state: 'running', turnRunning: true }),
-      sessionOf('S2', { state: 'waiting', turnRunning: true }),
-      sessionOf('S1', { state: 'ended' }),
-      sessionOf('S0', { state: 'ended' }),
+  it('one workspace shows on the project row', async () => {
+    await mountSidebar('/', [
+      sessionIn('S4', inRepo('/r/solo', '/r/solo', 'main')),
+      sessionIn('S3', inRepo('/r/app/web', '/r/app', 'main')),
+      sessionIn('S2', inRepo('/r/lib-wt', '/r/lib', 'feat-x')),
+      sessionIn('S1', plain('/n/notes')),
     ])
-    expect(cards().map((c) => c.attributes('data-status'))).toEqual([
-      'idle',
-      'working',
-      'waiting',
-      'ended',
-      'ended',
+    expect(workspaces()).toHaveLength(0)
+    expect(projectNames()).toEqual(['solo · main', 'app/web · main', 'lib · feat-x', 'notes'])
+    expect(w.findAll('[data-test=project-icon]').map((i) => i.attributes('data-icon'))).toEqual([
+      'main',
+      'main',
+      'worktree',
+      'folder',
     ])
-    expect(cards().map((c) => c.get('[role=img]').attributes('aria-label'))).toEqual([
-      'Idle',
-      'Working',
-      'Needs you',
-      'Ended',
-      'Ended',
+    expect(
+      w.findAll('[data-test=project-toggle]').map((t) => t.attributes('data-tip')),
+    ).toEqual(['/r/solo', '/r/app/web', '/r/lib-wt', '/n/notes'])
+    // Each row has its +, which starts a conversation in its folder.
+    expect(projects().map((p) => rowOf(p).findAll('[data-test=new-in-folder]').length)).toEqual([
+      1, 1, 1, 1,
     ])
-    // Selected: by the address, with both the accent border and the bar on the left.
-    expect(cards().map((c) => c.attributes('aria-current') ?? '')).toEqual([
-      '',
-      '',
-      '',
-      'page',
-      '',
-    ])
-    const selected = cardOf('S1').classes()
-    expect(selected).toContain('border-accent')
-    expect(selected).toContain('shadow-[inset_3px_0_0_var(--accent)]')
-    expect(cardOf('S2').classes()).toContain('border-waiting-border')
-    expect(cardOf('S0').get('[data-test=session-title]').classes()).toContain('text-rail-faint')
-    expect(cardOf('S3').get('[data-test=session-title]').classes()).not.toContain('text-rail-faint')
+    const plus = rowOf(projectOf('notes')).get('[data-test=new-in-folder]')
+    expect(plus.attributes('aria-label')).toBe('New conversation in notes')
+    await plus.trigger('click')
+    expect(ui.dialog).toBe('newConversation')
+    expect(ui.preset).toEqual({ cwd: '/n/notes' })
+    closeDialog()
+    expect(cardIds()).toEqual(['S4', 'S3', 'S2', 'S1'])
+    // A folder not known yet stands alone, under its name.
+    sessionsState.sessions = [sessionOf('S5', { cwd: '/u/fresh' })]
+    await settle()
+    expect(projectNames()).toEqual(['fresh'])
+    expect(byTest('project-icon').attributes('data-icon')).toBe('folder')
+  })
 
+  it('badges and disabled plus', async () => {
+    await mountSidebar('/', [
+      sessionIn('S9', inRepo('/x/one/app', '/x/one/app', 'main')),
+      sessionIn('S8', inRepo('/y/two/app', '/y/two/app', 'dev')),
+      sessionIn('S7', inRepo('/g/broken', '/g/broken', 'main', { gitError: 'fatal: <nope>' })),
+      sessionIn('S6', plain('/m/gone', { missing: true })),
+      sessionIn('S5', inRepo('/d/repo', '/d/repo', 'main')),
+      sessionIn('S4', inRepo('/d/repo-wt', '/d/repo', null)),
+      sessionIn('S3', inRepo('/d/repo-old', '/d/repo', 'old', { missing: true })),
+    ])
+    // The same name twice: the parent folder in grey, the whole path on hover.
+    const one = projectOf('app · main')
+    expect(rowOf(one).get('[data-test=project-hint]').text()).toBe('one')
+    expect(rowOf(one).get('[data-test=project-toggle]').attributes('data-tip')).toBe('/x/one/app')
+    const two = projectOf('app · dev')
+    expect(rowOf(two).get('[data-test=project-hint]').text()).toBe('two')
+    expect(rowOf(two).get('[data-test=project-toggle]').attributes('data-tip')).toBe('/y/two/app')
+    expect(rowOf(projectOf('repo')).find('[data-test=project-hint]').exists()).toBe(false)
+
+    // Git can't be read: said after the name, why on hover (as text, never as markup).
+    const broken = rowOf(projectOf('broken · main'))
+    const unreadable = broken.get('[data-test=git-unreadable]')
+    expect(unreadable.text()).toBe("Can't read git")
+    expect(unreadable.attributes('data-tip')).toBe("Can't read git: fatal: <nope>")
+    expect(broken.find('[data-test=folder-missing]').exists()).toBe(false)
+    expect(broken.get('[data-test=new-in-folder]').attributes('disabled')).toBeUndefined()
+
+    // The folder is gone: said, + disabled but there, the conversation listed and openable.
+    const gone = projectOf('gone')
+    expect(rowOf(gone).get('[data-test=folder-missing]').text()).toBe('Folder not found')
+    expect(rowOf(gone).find('[data-test=git-unreadable]').exists()).toBe(false)
+    expect(rowOf(gone).get('[data-test=new-in-folder]').attributes('disabled')).toBeDefined()
+    expect(gone.findAll('[data-test=session]')).toHaveLength(1)
+    await gone.get('[data-test=session]').trigger('click')
+    await settle()
+    expect(router.currentRoute.value.path).toBe('/sessions/S6')
+
+    // Detached, and a workspace whose folder is gone.
+    expect(textsOf('workspace-label')).toEqual(['main', 'detached @ abc1234', 'old'])
+    const detached = workspaceOf('detached @ abc1234')
+    expect(detached.get('[data-test=workspace-toggle]').attributes('data-tip')).toContain(
+      'Not on any branch',
+    )
+    expect(detached.get('[data-test=new-in-folder]').attributes('disabled')).toBeUndefined()
+    const old = workspaceOf('old')
+    expect(old.get('[data-test=folder-missing]').text()).toBe('Folder not found')
+    expect(old.get('[data-test=new-in-folder]').attributes('disabled')).toBeDefined()
+    expect(old.findAll('[data-test=session]')).toHaveLength(1)
+    // Nothing else is marked.
+    expect(w.findAll('[data-test=folder-missing]')).toHaveLength(2)
+    expect(w.findAll('[data-test=git-unreadable]')).toHaveLength(1)
+  })
+
+  it('collapse, count, worst and expand on select', async () => {
+    const root = '/r/app'
+    await mountSidebar('/', [
+      sessionIn('S3', plain('/b')),
+      sessionIn('S2', inRepo('/r/app-wt1', root, 'feat-a'), { state: 'waiting' }),
+      sessionIn('S1', inRepo(root, root, 'main')),
+    ])
+    const appToggle = () => rowOf(projectOf('app')).get('[data-test=project-toggle]')
+    expect(appToggle().attributes('aria-expanded')).toBe('true')
+    expect(w.find('[data-test=group-count]').exists()).toBe(false)
+    expect(w.find('[data-test=group-worst]').exists()).toBe(false)
+
+    // A project: what is under it goes; its count and its worst status show.
+    await appToggle().trigger('click')
+    expect(appToggle().attributes('aria-expanded')).toBe('false')
+    expect(cardIds()).toEqual(['S3'])
+    expect(workspaces()).toHaveLength(0)
+    expect(appToggle().get('[data-test=group-count]').text()).toBe('2')
+    expect(appToggle().get('[data-test=group-worst]').classes()).toContain('mark-waiting')
+    expect(appToggle().get('[data-test=group-worst]').attributes('aria-label')).toBe('Needs you')
+    expect(saved()).toEqual(['pj:/r/app'])
+    await appToggle().trigger('click')
+    expect(appToggle().find('[data-test=group-count]').exists()).toBe(false)
+    expect(cardIds()).toEqual(['S3', 'S2', 'S1'])
+
+    // A workspace.
+    const wsToggle = () => workspaceOf('feat-a').get('[data-test=workspace-toggle]')
+    await wsToggle().trigger('click')
+    expect(wsToggle().attributes('aria-expanded')).toBe('false')
+    expect(cardIds()).toEqual(['S3', 'S1'])
+    expect(wsToggle().get('[data-test=group-count]').text()).toBe('1')
+    expect(wsToggle().get('[data-test=group-worst]').classes()).toContain('mark-waiting')
+    expect(saved()).toEqual(['ws:/r/app-wt1'])
+
+    // Kept over a reload.
+    await remount()
+    expect(wsToggle().attributes('aria-expanded')).toBe('false')
+    expect(cardIds()).toEqual(['S3', 'S1'])
+
+    // Opening a conversation in it, by the address: open again, the project too.
+    await appToggle().trigger('click')
+    expect(saved()).toEqual(['ws:/r/app-wt1', 'pj:/r/app'])
+    await router.push('/sessions/S2')
+    await settle()
+    expect(saved()).toEqual([])
+    expect(appToggle().attributes('aria-expanded')).toBe('true')
+    expect(wsToggle().attributes('aria-expanded')).toBe('true')
+    expect(cardOf('S2').attributes('aria-current')).toBe('page')
+    // Collapsing the selected one's group works, and stays so.
+    await appToggle().trigger('click')
+    await settle()
+    expect(appToggle().attributes('aria-expanded')).toBe('false')
+
+    // An address before its conversation is on the list (one just started): its groups open
+    // once it is.
+    await router.push('/sessions/S5')
+    await settle()
+    expect(saved()).toEqual(['pj:/r/app'])
+    addSession(sessionIn('S5', inRepo('/r/app-wt1', root, 'feat-a')))
+    await settle()
+    expect(saved()).toEqual([])
+    expect(cardOf('S5').attributes('aria-current')).toBe('page')
+
+    // While the list loads, nothing is dropped; once it is there, the selected one's opens.
+    await appToggle().trigger('click')
+    const list = sessionsState.sessions
+    w.unmount()
+    await mountSidebar('/sessions/S1', null)
+    expect(saved()).toEqual(['pj:/r/app'])
+    sessionsState.sessions = list
+    await settle()
+    expect(saved()).toEqual([])
+
+    // A group no longer on the list is forgotten; when it comes back, it is open.
+    await rowOf(projectOf('b')).get('[data-test=project-toggle]').trigger('click')
+    expect(saved()).toEqual(['pj:/b'])
+    sessionsState.sessions = sessionsState.sessions!.filter((s) => s.cwd !== '/b')
+    await settle()
+    expect(saved()).toEqual([])
+    addSession(sessionIn('S9', plain('/b')))
+    await settle()
+    expect(rowOf(projectOf('b')).get('[data-test=project-toggle]').attributes('aria-expanded')).toBe(
+      'true',
+    )
+  })
+
+  it('search, filters and next follow the model', async () => {
+    const root = '/r/app'
+    await mountSidebar('/', [
+      sessionIn('S4', plain('/n'), { state: 'waiting' }),
+      sessionIn('S3', inRepo('/r/app-wt2', root, 'feat-b'), { state: 'running', turnRunning: true }),
+      sessionIn('S2', inRepo('/r/app-wt1', root, 'feat-a'), { state: 'waiting' }),
+      sessionIn('S1', inRepo(root, root, 'main')),
+    ])
+    const search = byTest('search')
+    expect(search.attributes('type')).toBe('search')
+    expect(search.attributes('placeholder')).toBe('Search title, folder, agent')
+    expect(search.attributes('aria-label')).toBe('Search title, folder, agent')
+    expect(w.find('[data-test=clear-search]').exists()).toBe(false)
+
+    const waiting = byTest('filter-waiting')
+    const working = byTest('filter-working')
+    const counts = () => [
+      waiting.get('[data-test=filter-count]').text(),
+      working.get('[data-test=filter-count]').text(),
+    ]
+    expect(waiting.text()).toContain('Needs you')
+    expect(working.text()).toContain('Working')
+    expect(counts()).toEqual(['2', '1'])
+
+    // Search matches the branch too, in any case; the counts stay.
+    await search.setValue('  FEAT-B ')
+    expect(cardIds()).toEqual(['S3'])
+    expect(textsOf('project-name')).toEqual(['app · feat-b'])
+    expect(counts()).toEqual(['2', '1'])
+    // The title shown counts, also when it is the stand-in for none; so do folder and agent.
+    await search.setValue('title s1')
+    expect(cardIds()).toEqual(['S1'])
+    await search.setValue('/n')
+    expect(cardIds()).toEqual(['S4'])
+    await search.setValue('WORK')
+    expect(cardIds()).toEqual(['S4', 'S3', 'S2', 'S1'])
+
+    const clear = byTest('clear-search')
+    expect(clear.attributes('aria-label')).toBe('Clear search')
+    await clear.trigger('click')
+    expect((search.element as HTMLInputElement).value).toBe('')
+    expect(cardIds()).toEqual(['S4', 'S3', 'S2', 'S1'])
+
+    // Filters list only those, the counts staying.
+    await waiting.trigger('click')
+    expect(waiting.attributes('aria-pressed')).toBe('true')
+    expect(cardIds()).toEqual(['S4', 'S2'])
+    expect(counts()).toEqual(['2', '1'])
+    await working.trigger('click')
+    expect(waiting.attributes('aria-pressed')).toBe('false')
+    expect(working.attributes('aria-pressed')).toBe('true')
+    expect(cardIds()).toEqual(['S3'])
+    await search.setValue('nothing like it')
+    expect(cards()).toHaveLength(0)
+    expect(byTest('no-matching').text()).toContain('No matching conversations')
+    await byTest('reset-filters').trigger('click')
+    expect((search.element as HTMLInputElement).value).toBe('')
+    expect(working.attributes('aria-pressed')).toBe('false')
+    expect(cardIds()).toEqual(['S4', 'S3', 'S2', 'S1'])
+    expect(w.find('[data-test=no-matching]').exists()).toBe(false)
+
+    // Next one that needs you: in the order shown, back to the first after the last.
+    const next = byTest('next-waiting')
+    expect(next.text()).toBe('Next one that needs you')
+    const at = () => router.currentRoute.value.path
+    const goNext = async () => {
+      await next.trigger('click')
+      await settle()
+    }
+    await goNext()
+    expect(at()).toBe('/sessions/S4')
+    await goNext()
+    expect(at()).toBe('/sessions/S2')
+    await goNext()
+    expect(at()).toBe('/sessions/S4')
+    // From one that does not need you: the next one after it.
     await router.push('/sessions/S3')
     await settle()
-    expect(cardOf('S3').attributes('aria-current')).toBe('page')
-    expect(cardOf('S1').attributes('aria-current')).toBeUndefined()
-    expect(cardOf('S1').classes()).not.toContain('border-accent')
+    await goNext()
+    expect(at()).toBe('/sessions/S2')
+    // Into a collapsed group, which opens; filters and search do not change where it goes.
+    await rowOf(projectOf('app')).get('[data-test=project-toggle]').trigger('click')
+    await goNext()
+    expect(at()).toBe('/sessions/S4')
+    await search.setValue('nothing')
+    await goNext()
+    expect(at()).toBe('/sessions/S2')
+    expect(saved()).toEqual([])
+
+    sessionsState.sessions = sessionsState.sessions!.map((s) => ({ ...s, state: 'running' }))
+    await settle()
+    expect(w.find('[data-test=next-waiting]').exists()).toBe(false)
+  })
+
+  it('card status comes from the model', async () => {
+    await mountSidebar('/', [
+      sessionOf('S6', { state: 'running', turnRunning: false }),
+      sessionOf('S5', { state: 'running', turnRunning: true }),
+      sessionOf('S4', { state: 'waiting', turnRunning: true }),
+      sessionOf('S3', { state: 'ended', attention: 'failed' }),
+      sessionOf('S2', { state: 'running', attention: 'done' }),
+      sessionOf('S1', { state: 'ended', attention: 'done' }),
+      sessionOf('S0', { state: 'ended' }),
+    ])
+    answer('POST /api/sessions/S1/seen', { status: 204 })
+    answer('POST /api/sessions/S2/seen', { status: 204 })
+    const scope = effectScope()
+    try {
+      scope.run(() => startSeenReporter(router))
+      expect(cards().map((c) => c.attributes('data-status'))).toEqual([
+        'idle',
+        'working',
+        'waiting',
+        'failed',
+        'done',
+        'done',
+        'ended',
+      ])
+      expect(cards().map((c) => c.get('[role=img]').attributes('aria-label'))).toEqual([
+        'Idle',
+        'Working',
+        'Needs you',
+        'Failed',
+        'Done',
+        'Done',
+        'Ended',
+      ])
+
+      // The open one's result counts as seen: idle, not done; the other stays done.
+      await router.push('/sessions/S2')
+      await settle()
+      expect(cardOf('S2').attributes('data-status')).toBe('idle')
+      expect(cardOf('S1').attributes('data-status')).toBe('done')
+      expect(calls.some((c) => c.method === 'POST' && c.path === '/api/sessions/S2/seen')).toBe(
+        true,
+      )
+
+      // Selected: by the address, with both the accent border and the bar on the left.
+      expect(cards().map((c) => c.attributes('aria-current') ?? '')).toEqual([
+        '',
+        '',
+        '',
+        '',
+        'page',
+        '',
+        '',
+      ])
+      const selected = cardOf('S2').classes()
+      expect(selected).toContain('border-accent')
+      expect(selected).toContain('shadow-[inset_3px_0_0_var(--accent)]')
+      expect(cardOf('S4').classes()).toContain('border-waiting-border')
+      expect(cardOf('S0').get('[data-test=session-title]').classes()).toContain('text-rail-faint')
+      expect(cardOf('S5').get('[data-test=session-title]').classes()).not.toContain(
+        'text-rail-faint',
+      )
+
+      await router.push('/sessions/S5')
+      await settle()
+      expect(cardOf('S5').attributes('aria-current')).toBe('page')
+      expect(cardOf('S2').attributes('aria-current')).toBeUndefined()
+      expect(cardOf('S2').classes()).not.toContain('border-accent')
+    } finally {
+      scope.stop()
+    }
   })
 
   it('card times tick every 30 seconds', async () => {
@@ -166,183 +545,6 @@ describe('sidebar', () => {
     vi.advanceTimersByTime(30_000)
     await flushPromises()
     expect(time()).toBe('1m ago')
-  })
-
-  it('search matches title, folder and agent', async () => {
-    await mountSidebar('/', [
-      sessionOf('S4', { cwd: '/w/Repo', title: 'one' }),
-      sessionOf('S3', { cwd: '/w/other', title: 'Fix the REPOrt' }),
-      sessionOf('S2', { cwd: '/w/other', title: 'two', agentName: 'repoman' }),
-      sessionOf('S1', { cwd: '/w/other', title: '' }),
-    ])
-    const search = byTest('search')
-    expect(search.attributes('type')).toBe('search')
-    expect(search.attributes('placeholder')).toBe('Search title, folder, agent')
-    expect(search.attributes('aria-label')).toBe('Search title, folder, agent')
-    expect(w.find('[data-test=clear-search]').exists()).toBe(false)
-
-    await search.setValue('  REPO ')
-    expect(cardIds()).toEqual(['S4', 'S3', 'S2'])
-    // The title shown counts, also when it is the stand-in for none.
-    await search.setValue('new conv')
-    expect(cardIds()).toEqual(['S1'])
-
-    const clear = byTest('clear-search')
-    expect(clear.attributes('aria-label')).toBe('Clear search')
-    await clear.trigger('click')
-    expect((search.element as HTMLInputElement).value).toBe('')
-    expect(cardIds()).toEqual(['S4', 'S3', 'S2', 'S1'])
-
-    await search.setValue('nothing like it')
-    expect(cards()).toHaveLength(0)
-    expect(byTest('no-matching').text()).toContain('No matching conversations')
-    await byTest('filter-waiting').trigger('click')
-    await byTest('reset-filters').trigger('click')
-    expect((search.element as HTMLInputElement).value).toBe('')
-    expect(byTest('filter-waiting').attributes('aria-pressed')).toBe('false')
-    expect(cardIds()).toEqual(['S4', 'S3', 'S2', 'S1'])
-    expect(w.find('[data-test=no-matching]').exists()).toBe(false)
-  })
-
-  it('filters and next one that needs you', async () => {
-    await mountSidebar('/', [
-      sessionOf('S6', { cwd: '/b', state: 'waiting' }),
-      sessionOf('S5', { cwd: '/a', state: 'running', turnRunning: true }),
-      sessionOf('S4', { cwd: '/a', state: 'waiting' }),
-      sessionOf('S3', { cwd: '/b', state: 'running' }),
-      sessionOf('S2', { cwd: '/a', state: 'waiting' }),
-      sessionOf('S1', { cwd: '/b' }),
-    ])
-    const waiting = byTest('filter-waiting')
-    const working = byTest('filter-working')
-    expect(waiting.text()).toContain('Needs you')
-    expect(waiting.get('[data-test=filter-count]').text()).toBe('3')
-    expect(working.text()).toContain('Working')
-    expect(working.get('[data-test=filter-count]').text()).toBe('1')
-
-    await waiting.trigger('click')
-    expect(waiting.attributes('aria-pressed')).toBe('true')
-    expect(cardIds()).toEqual(['S6', 'S4', 'S2'])
-    await working.trigger('click')
-    expect(waiting.attributes('aria-pressed')).toBe('false')
-    expect(working.attributes('aria-pressed')).toBe('true')
-    expect(cardIds()).toEqual(['S5'])
-    await working.trigger('click')
-    expect(working.attributes('aria-pressed')).toBe('false')
-    expect(cardIds()).toHaveLength(6)
-
-    // In the order shown: folder /b (S6, S3, S1), then /a (S5, S4, S2).
-    const next = byTest('next-waiting')
-    expect(next.text()).toBe('Next one that needs you')
-    const at = () => router.currentRoute.value.path
-    await next.trigger('click')
-    await settle()
-    expect(at()).toBe('/sessions/S6')
-    await next.trigger('click')
-    await settle()
-    expect(at()).toBe('/sessions/S4')
-    await next.trigger('click')
-    await settle()
-    expect(at()).toBe('/sessions/S2')
-    await next.trigger('click')
-    await settle()
-    expect(at()).toBe('/sessions/S6')
-    // From one that does not need you: the next one after it.
-    await router.push('/sessions/S3')
-    await settle()
-    await next.trigger('click')
-    await settle()
-    expect(at()).toBe('/sessions/S4')
-    // Filters and search do not change where it goes.
-    await byTest('search').setValue('nothing')
-    await next.trigger('click')
-    await settle()
-    expect(at()).toBe('/sessions/S2')
-
-    sessionsState.sessions = sessionsState.sessions!.map((s) => ({ ...s, state: 'running' }))
-    await settle()
-    expect(w.find('[data-test=next-waiting]').exists()).toBe(false)
-  })
-
-  it('folders stay collapsed and open for the selected one', async () => {
-    await mountSidebar('/', [
-      sessionOf('S3', { cwd: '/b' }),
-      sessionOf('S2', { cwd: '/a', state: 'waiting' }),
-      sessionOf('S1', { cwd: '/a' }),
-    ])
-    const toggles = () => w.findAll('[data-test=folder-toggle]')
-    const saved = () => JSON.parse(localStorage.getItem('alweice-hub-folders') ?? 'null')
-    expect(toggles().map((t) => t.attributes('aria-expanded'))).toEqual(['true', 'true'])
-
-    await toggles()[1]!.trigger('click')
-    expect(toggles()[1]!.attributes('aria-expanded')).toBe('false')
-    expect(cardIds()).toEqual(['S3'])
-    // Collapsed, it shows how many it holds.
-    expect(toggles()[1]!.text()).toContain('2')
-    expect(saved()).toEqual(['/a'])
-
-    await remount()
-    expect(toggles()[1]!.attributes('aria-expanded')).toBe('false')
-    expect(cardIds()).toEqual(['S3'])
-
-    // Opening a conversation in it, by the address: open again.
-    await router.push('/sessions/S1')
-    await settle()
-    expect(toggles()[1]!.attributes('aria-expanded')).toBe('true')
-    expect(saved()).toEqual([])
-    // Collapsing the selected one's folder works, and stays so.
-    await toggles()[1]!.trigger('click')
-    await settle()
-    expect(toggles()[1]!.attributes('aria-expanded')).toBe('false')
-
-    // "Next one that needs you" into it.
-    await router.push('/sessions/S3')
-    await settle()
-    expect(toggles()[1]!.attributes('aria-expanded')).toBe('false')
-    await byTest('next-waiting').trigger('click')
-    await settle()
-    expect(router.currentRoute.value.path).toBe('/sessions/S2')
-    expect(toggles()[1]!.attributes('aria-expanded')).toBe('true')
-
-    // A conversation just started or added in a collapsed folder: open once it is shown.
-    await toggles()[1]!.trigger('click')
-    await router.push('/sessions/S3')
-    await settle()
-    expect(saved()).toEqual(['/a'])
-    addSession(sessionOf('S4', { cwd: '/a' }))
-    await router.push('/sessions/S4')
-    await settle()
-    expect(saved()).toEqual([])
-
-    // An address opened before the list is there: the folder opens once the list arrives.
-    // (/a holds the newest now, so it comes first.)
-    await toggles()[1]!.trigger('click')
-    expect(saved()).toEqual(['/b'])
-    const list = sessionsState.sessions
-    w.unmount()
-    await mountSidebar('/sessions/S3', null)
-    expect(saved()).toEqual(['/b'])
-    sessionsState.sessions = list
-    await settle()
-    expect(saved()).toEqual([])
-
-    // A folder whose last conversation is gone is forgotten; when it comes back, it is open.
-    await toggles()[1]!.trigger('click')
-    expect(saved()).toEqual(['/b'])
-    sessionsState.sessions = sessionsState.sessions!.filter((s) => s.cwd !== '/b')
-    await settle()
-    expect(saved()).toEqual([])
-    addSession(sessionOf('S9', { cwd: '/b' }))
-    await settle()
-    expect(toggles()[0]!.attributes('aria-expanded')).toBe('true')
-
-    // Something broken saved: nothing collapsed.
-    localStorage.setItem('alweice-hub-folders', '{"no":1}')
-    await remount()
-    expect(toggles().map((t) => t.attributes('aria-expanded'))).toEqual(['true', 'true'])
-    localStorage.setItem('alweice-hub-folders', '["/a", 3, null]')
-    await remount()
-    expect(toggles().map((t) => t.attributes('aria-expanded'))).toEqual(['true', 'false'])
   })
 
   it('delete asks first', async () => {
