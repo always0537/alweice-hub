@@ -2135,3 +2135,95 @@ async fn thinking_is_forwarded_and_kept_live() {
         view.items
     );
 }
+
+fn usage(used: u64, size: u64) -> Value {
+    ev("usage", json!({"used": used, "size": size}))
+}
+
+/// A script whose prompt `one` reports 46210 of 200000 and `two` reports 0; each turn ends.
+fn usage_script() -> Value {
+    live(
+        json!({}),
+        json!({"prompts": [
+            {"match": "one", "steps": [usage(46210, 200000), turn_done()]},
+            {"match": "two", "steps": [usage(0, 200000), turn_done()]},
+        ]}),
+    )
+}
+
+/// A live session keeps the usage its agent reported last and forwards each report.
+#[tokio::test]
+async fn usage_is_kept_and_forwarded() {
+    let fx = Fixture::new();
+    fx.write_script(usage_script());
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "Fix").await;
+    until_kind(&mut sub, "session.turn_ended").await;
+    let view = sessions.items(&id).await.unwrap();
+    assert_eq!(view.usage, None);
+    assert_eq!(serde_json::to_value(&view).unwrap()["usage"], Value::Null);
+
+    sessions.prompt(&id, "one").await.unwrap();
+    let events = until_kind(&mut sub, "session.usage").await;
+    let forwarded = events.last().unwrap();
+    assert_eq!(forwarded["session"], id.as_str());
+    assert_eq!(forwarded["data"], json!({"used": 46210, "size": 200000}));
+    let view = sessions.items(&id).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&view).unwrap()["usage"],
+        json!({"used": 46210, "size": 200000})
+    );
+    until_kind(&mut sub, "session.turn_ended").await;
+
+    // A report of 0 is kept as it is.
+    sessions.prompt(&id, "two").await.unwrap();
+    until_kind(&mut sub, "session.usage").await;
+    let view = sessions.items(&id).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&view).unwrap()["usage"],
+        json!({"used": 0, "size": 200000})
+    );
+    until_kind(&mut sub, "session.turn_ended").await;
+
+    // A switch of model keeps the last report.
+    sessions.set_model(&id, "fast").await.unwrap();
+    until_kind(&mut sub, "session.model_changed").await;
+    let view = sessions.items(&id).await.unwrap();
+    assert_eq!(view.model.as_deref(), Some("fast"));
+    assert_eq!(
+        serde_json::to_value(&view).unwrap()["usage"],
+        json!({"used": 0, "size": 200000})
+    );
+}
+
+/// An ended session has no usage, whether it was live before or never.
+#[tokio::test]
+async fn usage_is_null_once_ended() {
+    let fx = Fixture::new();
+    let mut script = usage_script();
+    script["history"] = json!({
+        AS: {"items": history_items()},
+        S1: {"items": history_items()},
+    });
+    fx.write_script(script);
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "one").await;
+    until_kind(&mut sub, "session.usage").await;
+    until_kind(&mut sub, "session.turn_ended").await;
+    assert!(sessions.items(&id).await.unwrap().usage.is_some());
+    assert_eq!(sessions.end(&id).await, Ok(()));
+    until_ended(&mut sub, &id).await;
+    let view = sessions.items(&id).await.unwrap();
+    assert_eq!(view.session.state, SessionState::Ended);
+    assert!(!view.unavailable);
+    assert_eq!(view.usage, None);
+    assert_eq!(serde_json::to_value(&view).unwrap()["usage"], Value::Null);
+
+    fx.add_row("01A", &fx.ok, S1, "old", START);
+    let view = sessions.items("01A").await.unwrap();
+    assert!(!view.unavailable);
+    assert_eq!(view.usage, None);
+    assert_eq!(serde_json::to_value(&view).unwrap()["usage"], Value::Null);
+}

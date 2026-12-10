@@ -1063,6 +1063,7 @@ pub(super) fn ended_items(items: Vec<Item>, unavailable: bool, session: SessionV
         mode: None,
         models: None,
         modes: None,
+        usage: None,
     }
 }
 

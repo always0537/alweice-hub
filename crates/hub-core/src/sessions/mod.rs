@@ -143,9 +143,18 @@ pub struct Queued {
     pub text: String,
 }
 
+/// The context a live session uses, as its agent reported it last: `used` tokens of `size`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    pub used: u64,
+    pub size: u64,
+}
+
 /// An opened session: its conversation, or `unavailable` when it cannot be read. A live
 /// session's is what the core holds; an ended one's is read from the agent's history, and its
-/// `pending`, `queued`, `turnRunning`, `model`, `mode`, `models` and `modes` are empty.
+/// `pending`, `queued`, `turnRunning`, `model`, `mode`, `models`, `modes` and `usage` are
+/// empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemsView {
@@ -162,6 +171,8 @@ pub struct ItemsView {
     pub mode: Option<String>,
     pub models: Option<Vec<Choice>>,
     pub modes: Option<Vec<Choice>>,
+    /// The usage the agent of a live session reported last; `null` until it reports one.
+    pub usage: Option<Usage>,
 }
 
 /// A session the agent has in a folder, and whether it is already in the list.
@@ -614,6 +625,7 @@ impl Sessions {
                 mode: snapshot.mode,
                 models: Some(snapshot.models),
                 modes: Some(snapshot.modes),
+                usage: snapshot.usage,
             });
         }
         let env = self.env()?;
@@ -645,6 +657,7 @@ impl Sessions {
             mode: None,
             models: None,
             modes: None,
+            usage: None,
         };
         // A kind this version does not have: as if its history were gone.
         let Some(driver) = self.driver(&row.kind) else {
