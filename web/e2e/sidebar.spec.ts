@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test, type Locator, type Page } from '@playwright/test'
@@ -8,6 +9,7 @@ import {
   rowsOf,
   sidebarOf,
   signIn,
+  startConversation,
   work,
   writeScript,
 } from './helpers'
@@ -17,6 +19,8 @@ import {
 const AGENT = 'e2e sidebar'
 // A second working folder, inside the shared one.
 const sub = join(work, 'side-e2e')
+// Where the git tests make their repos, worktrees and plain folder.
+const gitRoot = join(work, 'git-e2e')
 
 const S_A = '55555555-5555-4555-8555-555555555551'
 const S_B = '55555555-5555-4555-8555-555555555552'
@@ -44,6 +48,7 @@ test.afterEach(async ({ page }) => {
   await page.emulateMedia({ reducedMotion: null })
   await removeAgentsVia(page.request, (name) => name === AGENT)
   rmSync(sub, { recursive: true, force: true })
+  rmSync(gitRoot, { recursive: true, force: true, maxRetries: 5 })
 })
 
 /** Adds the existing conversation titled `title`, listed in `folder`; it is then shown. */
@@ -360,4 +365,290 @@ test('signing out stays signed out on back', async ({ page }) => {
   await expect(page.getByLabel('Password')).toBeVisible()
   await expect(page.getByTestId('item')).toHaveCount(0)
   await expect(page.getByTestId('sidebar')).toHaveCount(0)
+})
+
+// Grouping by git, against real repos made with this machine's git (the core probes with the
+// same git). Run without a shell, only under `gitRoot`, and never with the user's git identity.
+/** Runs git in `cwd`; returns what it prints, trimmed. */
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync(
+    'git',
+    ['-C', cwd, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', ...args],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  ).trim()
+}
+
+/** A new repo at `path` on `main`, with one empty commit. */
+function makeRepo(path: string) {
+  mkdirSync(path, { recursive: true })
+  git(path, 'init', '-b', 'main')
+  git(path, 'commit', '--allow-empty', '-m', 'init')
+}
+
+/**
+ * Under `gitRoot`: the repo `app` (with a folder `web`) and its worktrees `app-wt1` on `feat-a`
+ * and `app-wt2` on `feat-b`, the repo `solo` with no worktree, and `notes`, a folder not in git.
+ */
+function makeFolders() {
+  rmSync(gitRoot, { recursive: true, force: true, maxRetries: 5 })
+  const app = join(gitRoot, 'app')
+  makeRepo(app)
+  mkdirSync(join(app, 'web'))
+  git(app, 'worktree', 'add', join(gitRoot, 'app-wt1'), '-b', 'feat-a')
+  git(app, 'worktree', 'add', join(gitRoot, 'app-wt2'), '-b', 'feat-b')
+  makeRepo(join(gitRoot, 'solo'))
+  mkdirSync(join(gitRoot, 'notes'))
+  return {
+    app,
+    web: join(app, 'web'),
+    wt1: join(gitRoot, 'app-wt1'),
+    wt2: join(gitRoot, 'app-wt2'),
+    wt3: join(gitRoot, 'app-wt3'),
+    solo: join(gitRoot, 'solo'),
+    notes: join(gitRoot, 'notes'),
+  }
+}
+
+const projectNamesOf = (page: Page) => sidebarOf(page).getByTestId('project-name')
+const workspaceLabelsOf = (page: Page) => sidebarOf(page).getByTestId('workspace-label')
+/** The project whose row shows exactly `name`. */
+const projectOf = (page: Page, name: string) =>
+  sidebarOf(page)
+    .getByTestId('project')
+    .filter({ has: page.getByTestId('project-name').getByText(name, { exact: true }) })
+/** The workspace whose row shows exactly `label`. */
+const workspaceOf = (page: Page, label: string) =>
+  sidebarOf(page)
+    .getByTestId('workspace')
+    .filter({ has: page.getByTestId('workspace-label').getByText(label, { exact: true }) })
+/** The row of a project or a workspace, without what is under it. */
+const rowOf = (group: Locator) => group.locator(':scope > div').first()
+
+/**
+ * Starts a conversation in `folder` saying `text`, and waits until it is on the list (`count`
+ * conversations then) and its turn is over (`status`); returns its address.
+ */
+async function start(page: Page, folder: string, text: string, count: number, status = 'idle') {
+  await startConversation(page, folder, text)
+  await expect(page).toHaveURL(/\/sessions\/[^/]+$/)
+  await expect(rowsOf(page)).toHaveCount(count)
+  const url = new URL(page.url()).pathname
+  await expect(rowsOf(page).and(page.locator(`[href="${url}"]`))).toHaveAttribute(
+    'data-status',
+    status,
+  )
+  return url
+}
+
+test('projects and workspaces follow git', async ({ page }) => {
+  const f = makeFolders()
+  writeScript({ live: { prompts: [{ steps: [done] }] } })
+  await signIn(page)
+  await addAgent(page, '~/.claude-e2e', AGENT)
+
+  // 1, 24. A worktree alone: one project, named after the repo, with the branch and its icon.
+  await start(page, f.wt1, 'one', 1)
+  await expect(projectNamesOf(page)).toHaveText(['app · feat-a'], { timeout: 10_000 })
+  await expect(sidebarOf(page).getByTestId('project-icon')).toHaveAttribute('data-icon', 'worktree')
+  // A repo with only its main checkout.
+  await start(page, f.solo, 'two', 2)
+  await expect(projectNamesOf(page)).toHaveText(['solo · main', 'app · feat-a'], {
+    timeout: 10_000,
+  })
+  await expect(rowOf(projectOf(page, 'solo · main')).getByTestId('project-icon')).toHaveAttribute(
+    'data-icon',
+    'main',
+  )
+
+  // 2. The main checkout and another worktree: one project `app` with three workspaces, newest
+  // first, and no project of its own for app-wt1.
+  await start(page, f.app, 'three', 3)
+  await start(page, f.wt2, 'four', 4)
+  await expect(projectNamesOf(page)).toHaveText(['app', 'solo · main'], { timeout: 10_000 })
+  await expect(workspaceLabelsOf(page)).toHaveText(['feat-b', 'main', 'feat-a'], {
+    timeout: 10_000,
+  })
+  const icons = sidebarOf(page).getByTestId('workspace-icon')
+  await expect(icons).toHaveCount(3)
+  expect(await icons.evaluateAll((all) => all.map((i) => i.getAttribute('data-icon')))).toEqual([
+    'worktree',
+    'main',
+    'worktree',
+  ])
+  const app = projectOf(page, 'app')
+  await expect(rowOf(app).getByTestId('project-icon')).toHaveCount(0)
+  await expect(rowOf(app).getByTestId('new-in-folder')).toHaveCount(0)
+
+  // 3. A subfolder is a workspace of its own, its cards apart from the root's.
+  await start(page, f.web, 'five', 5)
+  await expect(workspaceLabelsOf(page)).toHaveText(['web · main', 'feat-b', 'main', 'feat-a'], {
+    timeout: 10_000,
+  })
+  await expect(workspaceOf(page, 'web · main').getByTestId('session')).toHaveCount(1)
+  await expect(workspaceOf(page, 'main').getByTestId('session')).toHaveCount(1)
+  // 4. A folder not in git: its name, the folder icon, no branch, nothing about git.
+  await start(page, f.notes, 'six', 6)
+  await expect(projectNamesOf(page)).toHaveText(['notes', 'app', 'solo · main'], {
+    timeout: 10_000,
+  })
+  const notes = rowOf(projectOf(page, 'notes'))
+  await expect(notes.getByTestId('project-icon')).toHaveAttribute('data-icon', 'folder')
+  await expect(notes.getByTestId('git-unreadable')).toHaveCount(0)
+  await expect(notes.getByTestId('project-toggle')).not.toContainText('·')
+
+  // 5. Detached HEAD, outside Hub: within 5 seconds, with the commit, and why on hover.
+  git(f.wt2, 'checkout', '--detach')
+  const sha = git(f.wt2, 'rev-parse', '--short=7', 'HEAD')
+  await expect(workspaceLabelsOf(page)).toHaveText(
+    ['web · main', `detached @ ${sha}`, 'main', 'feat-a'],
+    { timeout: 5000 },
+  )
+  await expect(
+    workspaceOf(page, `detached @ ${sha}`).getByTestId('workspace-toggle'),
+  ).toHaveAttribute('data-tip', /Not on any branch/)
+  // 6. Another branch, outside Hub: within 5 seconds, no reload.
+  git(f.wt1, 'checkout', '-b', 'feat-a2')
+  await expect(workspaceLabelsOf(page)).toHaveText(
+    ['web · main', `detached @ ${sha}`, 'main', 'feat-a2'],
+    { timeout: 5000 },
+  )
+
+  // 7. The worktree's folder deleted: within 5 seconds it says so and its + is disabled; its
+  // conversation is still listed and opens.
+  rmSync(f.wt1, { recursive: true, force: true, maxRetries: 5 })
+  const gone = workspaceOf(page, 'feat-a2')
+  await expect(gone.getByTestId('folder-missing')).toHaveText('Folder not found', {
+    timeout: 5000,
+  })
+  await expect(gone.getByTestId('new-in-folder')).toBeDisabled()
+  await expect(gone.getByTestId('session')).toHaveCount(1)
+  const goneUrl = await gone.getByTestId('session').getAttribute('href')
+  await page.goto('/')
+  await gone.getByTestId('session').click()
+  await expect(page).toHaveURL(new RegExp(`${goneUrl}$`))
+  await expect(gone.getByTestId('session')).toHaveAttribute('aria-current', 'page')
+
+  // 25. Made again at the same path: within 5 seconds the mark goes, + works, the new branch.
+  git(f.app, 'worktree', 'prune')
+  git(f.app, 'worktree', 'add', f.wt1, '-b', 'feat-a3')
+  const back = workspaceOf(page, 'feat-a3')
+  await expect(back).toHaveCount(1, { timeout: 5000 })
+  await expect(back.getByTestId('folder-missing')).toHaveCount(0, { timeout: 5000 })
+  await expect(back.getByTestId('new-in-folder')).toBeEnabled()
+  await expect(sidebarOf(page).getByTestId('folder-missing')).toHaveCount(0)
+  // Its conversation removed with the card's delete button.
+  const card = back.getByTestId('session')
+  await card.hover()
+  await back.getByTestId('delete-session').click()
+  const confirm = page.getByRole('dialog', { name: /^Delete / })
+  await confirm.getByRole('button', { name: 'Remove' }).click()
+  await expect(confirm).toBeHidden()
+  await expect(rowsOf(page)).toHaveCount(5)
+  await expect(workspaceLabelsOf(page)).toHaveText(['web · main', `detached @ ${sha}`, 'main'])
+
+  // 8. A new worktree made outside Hub: a new workspace of `app`, not a project of its own.
+  git(f.app, 'worktree', 'add', f.wt3, '-b', 'feat-c')
+  await start(page, f.wt3, 'seven', 6)
+  await expect(projectNamesOf(page)).toHaveText(['app', 'notes', 'solo · main'], {
+    timeout: 10_000,
+  })
+  await expect(workspaceLabelsOf(page)).toHaveText(
+    ['feat-c', 'web · main', `detached @ ${sha}`, 'main'],
+    { timeout: 10_000 },
+  )
+  await expect(rowOf(workspaceOf(page, 'feat-c')).getByTestId('workspace-icon')).toHaveAttribute(
+    'data-icon',
+    'worktree',
+  )
+})
+
+test('collapsing, search and next', async ({ page }) => {
+  const f = makeFolders()
+  const request = {
+    type: 'request',
+    data: {
+      requestId: 'r1',
+      kind: 'permission',
+      title: 'Run',
+      body: null,
+      options: [
+        { id: 'allow', label: 'Allow' },
+        { id: 'deny', label: 'Deny' },
+      ],
+    },
+  }
+  writeScript({ live: { prompts: [{ match: 'ask', steps: [request] }, { steps: [done] }] } })
+  await signIn(page)
+  await addAgent(page, '~/.claude-e2e', AGENT)
+  const wt1 = await start(page, f.wt1, 'hello', 1)
+  await start(page, f.app, 'hello', 2)
+  const wt2 = await start(page, f.wt2, 'ask first', 3, 'waiting')
+  const solo = await start(page, f.solo, 'ask again', 4, 'waiting')
+  await expect(projectNamesOf(page)).toHaveText(['solo · main', 'app'], { timeout: 10_000 })
+  await expect(workspaceLabelsOf(page)).toHaveText(['feat-b', 'main', 'feat-a'], {
+    timeout: 10_000,
+  })
+
+  // 21. Collapsed: how many, and the status that most needs you; kept over a reload.
+  await page.goto('/')
+  const appRow = rowOf(projectOf(page, 'app'))
+  const soloRow = rowOf(projectOf(page, 'solo · main'))
+  await appRow.getByTestId('project-toggle').click()
+  await soloRow.getByTestId('project-toggle').click()
+  for (const row of [appRow, soloRow]) {
+    await expect(row.getByTestId('project-toggle')).toHaveAttribute('aria-expanded', 'false')
+  }
+  await expect(rowsOf(page)).toHaveCount(0)
+  await expect(appRow.getByTestId('group-count')).toHaveText('3')
+  await expect(appRow.getByTestId('group-worst')).toHaveAttribute('aria-label', 'Needs you')
+  await expect(soloRow.getByTestId('group-count')).toHaveText('1')
+  await page.reload()
+  for (const row of [appRow, soloRow]) {
+    await expect(row.getByTestId('project-toggle')).toHaveAttribute('aria-expanded', 'false')
+  }
+  await expect(rowsOf(page)).toHaveCount(0)
+  // An address in a collapsed group opens it.
+  await page.goto(wt1)
+  await expect(appRow.getByTestId('project-toggle')).toHaveAttribute('aria-expanded', 'true')
+  await expect(rowsOf(page).and(page.locator(`[href="${wt1}"]`))).toHaveAttribute(
+    'aria-current',
+    'page',
+  )
+  await expect(soloRow.getByTestId('project-toggle')).toHaveAttribute('aria-expanded', 'false')
+  // So does "next one that needs you" into one (from the last, back to the first).
+  const next = sidebarOf(page).getByTestId('next-waiting')
+  await next.click()
+  await expect(page).toHaveURL(new RegExp(`${solo}$`))
+  await expect(soloRow.getByTestId('project-toggle')).toHaveAttribute('aria-expanded', 'true')
+  await expect(rowsOf(page).and(page.locator(`[href="${solo}"]`))).toHaveAttribute(
+    'aria-current',
+    'page',
+  )
+
+  // 22. Search matches the branch.
+  const search = sidebarOf(page).getByRole('searchbox', { name: 'Search title, folder, agent' })
+  await search.fill('feat-b')
+  await expect(rowsOf(page)).toHaveCount(1)
+  await expect(rowsOf(page)).toHaveAttribute('href', wt2)
+  await search.fill('')
+  await expect(rowsOf(page)).toHaveCount(4)
+  // The filters as before.
+  const waiting = sidebarOf(page).getByTestId('filter-waiting')
+  const working = sidebarOf(page).getByTestId('filter-working')
+  await expect(waiting.getByTestId('filter-count')).toHaveText('2')
+  await expect(working.getByTestId('filter-count')).toHaveText('0')
+  await waiting.click()
+  await expect(rowsOf(page)).toHaveCount(2)
+  await expect(rowsOf(page).nth(0)).toHaveAttribute('href', solo)
+  await expect(rowsOf(page).nth(1)).toHaveAttribute('href', wt2)
+  await working.click()
+  await expect(rowsOf(page)).toHaveCount(0)
+  await expect(sidebarOf(page).getByTestId('no-matching')).toBeVisible()
+  await working.click()
+  await expect(rowsOf(page)).toHaveCount(4)
+  // Next one that needs you goes top to bottom, as shown.
+  await next.click()
+  await expect(page).toHaveURL(new RegExp(`${wt2}$`))
+  await next.click()
+  await expect(page).toHaveURL(new RegExp(`${solo}$`))
 })
