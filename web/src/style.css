@@ -150,8 +150,8 @@
   --breakpoint-md: 761px;
   --breakpoint-lg: 1101px;
 
-  --font-sans: 'IBM Plex Sans', 'Noto Sans TC', 'Microsoft JhengHei', system-ui, sans-serif;
-  --font-mono: 'IBM Plex Mono', 'Noto Sans TC', ui-monospace, Consolas, monospace;
+  --font-sans: 'IBM Plex Sans', 'PingFang TC', 'Microsoft JhengHei', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, Consolas, 'PingFang TC', 'Microsoft JhengHei', monospace;
 
   --animate-blink: blink 1s steps(2) infinite;
   --animate-indeterminate: indeterminate 1.2s ease-in-out infinite;
