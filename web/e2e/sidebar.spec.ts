@@ -314,6 +314,7 @@ test('focus is visible and nothing moves when asked', async ({ page }) => {
     sidebar.getByTestId('new-in-folder'),
     card,
     sidebar.getByTestId('delete-session'),
+    sidebar.getByTestId('pin-session'),
     sidebar.getByTestId('agent-settings'),
     sidebar.getByTestId('theme'),
     sidebar.getByTestId('sign-out'),

@@ -2,11 +2,12 @@
 // The "⋯" button and what it opens: the conversation's agent, its session id with Copy (for the
 // agent's own CLI), its working folder, and End while it runs. The same button sits on the
 // composer's toolbar and on the ended bar (there without End). The panel is a popover so the
-// ended bar, which clips its progress line, can't clip it; whether it is open is kept here.
-// Escape and a click elsewhere close it; Escape gives the focus back to the button.
-import { nextTick, onBeforeUnmount, ref, useId, useTemplateRef } from 'vue'
+// ended bar, which clips its progress line, can't clip it. Escape and a click elsewhere close it;
+// Escape gives the focus back to the button (anchoredPopover.ts).
+import { useId, useTemplateRef } from 'vue'
 import type { Session } from '../../api'
 import { texts } from '../../texts'
+import { useAnchoredPopover } from '../ui/anchoredPopover'
 import Btn from '../ui/Btn.vue'
 import CopyBtn from '../ui/CopyBtn.vue'
 import Icon from '../ui/Icon.vue'
@@ -23,16 +24,14 @@ const emit = defineEmits<{ end: [] }>()
 const panelId = `more-${useId()}`
 const buttonEl = useTemplateRef<HTMLButtonElement>('button')
 const panelEl = useTemplateRef<HTMLDivElement>('panel')
-const open = ref(false)
-const place = ref<Record<string, string>>({})
 
-function position() {
-  const r = buttonEl.value!.getBoundingClientRect()
+/** Above the button when there is more room there, else below. */
+function placeFor(r: DOMRect): Record<string, string> {
   const width = Math.min(360, window.innerWidth - 16)
   const left = Math.max(8, Math.min(r.left, window.innerWidth - 8 - width))
   const above = r.top - 8
   const below = window.innerHeight - r.bottom - 8
-  place.value = {
+  return {
     left: `${left}px`,
     width: `${width}px`,
     ...(above >= below
@@ -41,58 +40,12 @@ function position() {
   }
 }
 
-async function show() {
-  if (open.value) return
-  position()
-  open.value = true
-  panelEl.value?.showPopover()
-  await nextTick()
-  panelEl.value?.focus()
-}
-
-function hide(refocus: boolean) {
-  if (!open.value) return
-  open.value = false
-  panelEl.value?.hidePopover()
-  if (refocus) buttonEl.value?.focus()
-}
-
-function onKey(e: KeyboardEvent) {
-  if (e.key !== 'Escape' || !open.value) return
-  e.preventDefault()
-  e.stopPropagation()
-  hide(true)
-}
-
-/** A click or a focus outside the button and the panel closes it. */
-function inside(target: EventTarget | null) {
-  return (
-    target instanceof Node &&
-    (buttonEl.value?.contains(target) === true || panelEl.value?.contains(target) === true)
-  )
-}
-function onPointerDown(e: PointerEvent) {
-  if (open.value && !inside(e.target)) hide(false)
-}
-function onFocusOut(e: FocusEvent) {
-  if (open.value && e.relatedTarget !== null && !inside(e.relatedTarget)) hide(false)
-}
-// Placed where the button was: once the page, or a box the button is in, scrolls or resizes it
-// would float away. Other scrolling is fine: the panel itself, or the conversation above the
-// button, which scrolls as an answer arrives. A resize's target is the window, not a node.
-function onScroll(e: Event) {
-  if (!open.value) return
-  if (e.target instanceof Node && buttonEl.value && !e.target.contains(buttonEl.value)) return
-  hide(false)
-}
-document.addEventListener('pointerdown', onPointerDown, true)
-window.addEventListener('scroll', onScroll, true)
-window.addEventListener('resize', onScroll)
-onBeforeUnmount(() => {
-  document.removeEventListener('pointerdown', onPointerDown, true)
-  window.removeEventListener('scroll', onScroll, true)
-  window.removeEventListener('resize', onScroll)
-})
+const { open, place, show, hide, onEscape, onFocusOut } = useAnchoredPopover(
+  buttonEl,
+  panelEl,
+  placeFor,
+)
+const onKey = (e: KeyboardEvent) => void onEscape(e)
 </script>
 
 <template>

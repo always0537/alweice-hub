@@ -1,9 +1,12 @@
 <script setup lang="ts">
-// One conversation in the sidebar: its status mark, title and time, then its agent. The delete
-// button sits beside the card's link, not inside it, so pressing it never opens the conversation;
-// it shows on hover or when focus is in the card, and can always be reached with Tab.
-import { computed } from 'vue'
-import type { Session } from '../../api'
+// One conversation in the sidebar: its status mark, title and time, then its agent's icon and
+// name, or, out of its project (grouped by status, or pinned), its icon and where it is. The
+// delete and pin buttons sit beside the card's link, not inside it, so pressing them never opens
+// the conversation. They show on hover or when focus is in the card, and can always be reached
+// with Tab; the pin of a pinned card (filled, Unpin) always shows. Pinning waits for the core's
+// `session.patch` to move the card; a refusal shows in the card until the next press.
+import { computed, ref } from 'vue'
+import { ApiError, setPinned, Unreachable, type Session } from '../../api'
 import { kindOf, titleOf, type SessionStatus } from '../../sessions'
 import { texts } from '../../texts'
 import { ago } from '../../time'
@@ -11,10 +14,15 @@ import AgentLogo from '../ui/AgentLogo.vue'
 import Icon from '../ui/Icon.vue'
 import StatusMark from '../ui/StatusMark.vue'
 
-const { session, status, selected, now } = defineProps<{
+const { session, status, showWhere, where, selected, now } = defineProps<{
   session: Session
   /** The session's status, from the sidebar's tree (`Card.status`). */
   status: SessionStatus
+  /** Whether the second line shows where the conversation is instead of its agent's name: out
+   *  of its project (`Card.showWhere`). */
+  showWhere: boolean
+  /** `project · branch`, from the tree (`Card.where`). */
+  where: string
   selected: boolean
   /** The time the card's relative time counts from, in ms. */
   now: number
@@ -22,6 +30,25 @@ const { session, status, selected, now } = defineProps<{
 const emit = defineEmits<{ delete: [] }>()
 
 const title = computed(() => titleOf(session))
+const pinned = computed(() => session.pinnedAt !== null)
+
+const pinning = ref(false)
+const pinError = ref('')
+
+/** Pins or unpins; the card moves once the core's `session.patch` arrives, not here. */
+async function togglePin() {
+  pinError.value = ''
+  pinning.value = true
+  try {
+    await setPinned(session.id, !pinned.value)
+  } catch (e) {
+    if (e instanceof ApiError) pinError.value = e.message
+    // Unreachable: the app already says so.
+    else if (!(e instanceof Unreachable)) throw e
+  } finally {
+    pinning.value = false
+  }
+}
 
 const cardClass = computed(() => {
   if (selected) return 'border-accent bg-accent-tint shadow-[inset_3px_0_0_var(--accent)]'
@@ -35,6 +62,15 @@ const titleClass = computed(() => {
   if (status === 'ended') return 'text-rail-faint'
   return 'text-rail-fg'
 })
+
+// The buttons cover the time while they show: on hover or focus, and always on narrow screens.
+// The time is at least as wide as the two buttons reach into the title row, so a short one (a
+// date) never lets the title run under them. A pinned card's pin always shows: its time makes
+// room for it.
+const btn =
+  'absolute top-1.5 grid size-6 place-items-center rounded-md text-rail-muted hover:bg-rail-active disabled:cursor-wait'
+const onHover =
+  'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 max-md:opacity-100'
 </script>
 
 <template>
@@ -54,7 +90,8 @@ const titleClass = computed(() => {
           title
         }}</span>
         <span
-          class="shrink-0 font-mono text-[11px] text-rail-faint group-focus-within:invisible group-hover:invisible max-md:mr-6"
+          class="min-w-10 shrink-0 text-right font-mono text-[11px] text-rail-faint group-focus-within:invisible group-hover:invisible max-md:mr-12"
+          :class="pinned ? 'mr-6' : ''"
           data-test="session-time"
           >{{ ago(session.updatedAt, now) }}</span
         >
@@ -63,12 +100,21 @@ const titleClass = computed(() => {
         class="flex w-full min-w-0 items-center gap-1.5 pl-[18px] text-[11.5px] text-rail-muted"
       >
         <AgentLogo :kind="kindOf(session.agentId)" :size="12" class="text-rail-faint" />
-        <span class="min-w-0 truncate" data-test="session-agent">{{ session.agentName }}</span>
+        <span
+          v-if="showWhere"
+          class="min-w-0 truncate"
+          :data-tip="session.cwd"
+          data-test="session-where"
+          >{{ where }}</span
+        >
+        <span v-else class="min-w-0 truncate" data-test="session-agent">{{
+          session.agentName
+        }}</span>
       </span>
     </RouterLink>
     <button
       type="button"
-      class="absolute top-1.5 right-1.5 grid size-6 place-items-center rounded-md text-rail-muted opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-rail-active hover:text-error focus-visible:opacity-100 max-md:opacity-100"
+      :class="[btn, onHover, 'right-8 hover:text-error']"
       :aria-label="texts.deleteConversation(title)"
       :data-tip="texts.deleteConversation(title)"
       data-test="delete-session"
@@ -76,5 +122,24 @@ const titleClass = computed(() => {
     >
       <Icon name="close" :size="13" />
     </button>
+    <button
+      type="button"
+      :class="[btn, pinned ? 'text-rail-fg' : onHover, 'right-1.5 hover:text-rail-fg']"
+      :aria-label="pinned ? texts.unpin : texts.pin"
+      :data-tip="pinned ? texts.unpin : texts.pin"
+      :disabled="pinning"
+      data-test="pin-session"
+      @click="togglePin"
+    >
+      <Icon :name="pinned ? 'pinFilled' : 'pin'" :size="13" />
+    </button>
+    <p
+      v-if="pinError"
+      class="px-2.5 pt-1 text-[11.5px] text-error"
+      role="alert"
+      data-test="pin-error"
+    >
+      {{ pinError }}
+    </p>
   </li>
 </template>

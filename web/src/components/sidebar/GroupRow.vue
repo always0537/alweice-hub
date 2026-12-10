@@ -1,10 +1,12 @@
 <script setup lang="ts">
-// The row of a project or a workspace in the sidebar: a button that collapses and opens it, with
-// the chevron, the workspace's icon (main checkout, worktree or plain folder), its name, then what
+// The row of a group in the sidebar (a project, a workspace, a status group or the pinned
+// section): a button that collapses and opens it, with the chevron, the group's icon (a
+// workspace's main checkout, worktree or plain folder; else the `icon` slot), its name, then what
 // is wrong with the folder (git can't be read, the folder is gone) and, while collapsed, how many
-// conversations it holds and the status that most needs you. A row that stands for one folder
-// (a workspace, or a project with a single workspace) ends with + to start a conversation there,
-// disabled while the folder is not found. Everything shown comes from the sidebar's tree.
+// conversations it holds and the status that most needs you (not for a status group, whose
+// conversations all have the same). A row that stands for one folder (a workspace, or a project
+// with a single workspace) ends with + to start a conversation there, disabled while the folder
+// is not found. Everything shown comes from the sidebar's tree.
 import { computed } from 'vue'
 import type { SessionStatus } from '../../sessions'
 import { texts } from '../../texts'
@@ -15,24 +17,32 @@ import StatusMark from '../ui/StatusMark.vue'
 import type { Workspace } from './model'
 
 const { kind, workspace, collapsed } = defineProps<{
-  kind: 'project' | 'workspace'
+  kind: 'project' | 'workspace' | 'status-group' | 'pinned'
   /** All the row's name shows. */
   label: string
   /** The grey text after the name, telling apart projects of the same name. */
   hint?: string | null
   /** The tooltip of the row's button. */
-  tip: string
-  /** The folder the row stands for; `null` for a project with more than one workspace. */
+  tip?: string
+  /** The folder the row stands for; `null` for a project with more than one workspace, and for
+   *  a status group or the pinned section. */
   workspace: Workspace | null
   collapsed: boolean
   count: number
-  worst: SessionStatus
+  /** The status shown while collapsed; `null` for none. */
+  worst: SessionStatus | null
 }>()
 const emit = defineEmits<{ toggle: [] }>()
 
 const ICONS: Record<Workspace['icon'], IconName> = { main: 'home', worktree: 'branch', folder: 'folder' }
 
-const labelTest = computed(() => (kind === 'project' ? 'project-name' : 'workspace-label'))
+const LABEL_TESTS = {
+  project: 'project-name',
+  workspace: 'workspace-label',
+  'status-group': 'status-group-label',
+  pinned: 'pinned-label',
+} as const
+const labelTest = computed(() => LABEL_TESTS[kind])
 
 const basename = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p
 const newInText = computed(() =>
@@ -64,6 +74,7 @@ const newInText = computed(() =>
       >
         <Icon :name="ICONS[workspace.icon]" :size="14" />
       </span>
+      <slot v-else name="icon" />
       <span class="min-w-0 truncate" :data-test="labelTest">{{ label }}</span>
       <span
         v-if="hint"
@@ -92,7 +103,7 @@ const newInText = computed(() =>
           data-test="group-count"
           >{{ count }}</span
         >
-        <StatusMark :status="worst" data-test="group-worst" />
+        <StatusMark v-if="worst" :status="worst" data-test="group-worst" />
       </template>
     </button>
     <button

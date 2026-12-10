@@ -1,11 +1,12 @@
 <script setup lang="ts">
 // The sidebar: every conversation on Hub's list, grouped by project (a git repo with its main
 // checkout and worktrees, or a folder not in git) and, inside a project, by workspace (one working
-// folder, shown with its branch). A project with a single workspace has no workspace layer. The
-// order, the grouping, the counts, the status lights and which conversations need you all come
-// from the tree `buildTree` (model.ts) works out; the sidebar does not sort or count anything
-// itself. Search, the Needs you / Working filters and "next one that needs you" sit above the
-// list; Agent settings, the theme and Sign out below. The address is the only "selected": the
+// folder, shown with its branch), or by status, as the view options say; the pinned ones above
+// them all. A project with a single workspace has no workspace layer. The order, the grouping,
+// the counts, the status lights and which conversations need you all come from the tree
+// `buildTree` (model.ts) works out; the sidebar does not sort or count anything itself. Search
+// with the view options, the Needs you / Working filters and "next one that needs you" sit above
+// the list; Agent settings, the theme and Sign out below. The address is the only "selected": the
 // sidebar never keeps its own.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -21,9 +22,10 @@ import Icon from '../ui/Icon.vue'
 import StatusMark from '../ui/StatusMark.vue'
 import DeleteConversation from './DeleteConversation.vue'
 import GroupRow from './GroupRow.vue'
-import { buildTree, type Filter, type Project } from './model'
+import { buildTree, type Filter, type Project, type StatusGroup } from './model'
 import { usePrefs } from './prefs'
 import SessionCard from './SessionCard.vue'
+import ViewOptions from './ViewOptions.vue'
 
 const width = defineModel<number>('width', { required: true })
 const emit = defineEmits<{ collapse: [] }>()
@@ -47,18 +49,18 @@ const filtering = computed(() => filter.value !== 'all' || query.value.trim() !=
 
 const all = computed(() => sessionsState.sessions ?? [])
 
-// The view preferences (which groups are collapsed), read once here. Grouped by project until
-// the view options let one choose.
-const { prefs, toggle, expand, keepOnly } = usePrefs()
+// The view preferences (grouping, sorting, which groups are collapsed), read once here.
+const { prefs, setGroupBy, setSortBy, toggle, expand, keepOnly } = usePrefs()
 const tree = computed(() =>
-  buildTree(
-    all.value,
-    openId.value,
-    { ...prefs.value, groupBy: 'project' },
-    { status: filter.value, query: query.value },
-  ),
+  buildTree(all.value, openId.value, prefs.value, { status: filter.value, query: query.value }),
 )
-const projects = computed(() => tree.value.groups as Project[])
+// The tree's groups, typed by the grouping chosen.
+const projects = computed(() =>
+  prefs.value.groupBy === 'project' ? (tree.value.groups as Project[]) : [],
+)
+const statusGroups = computed(() =>
+  prefs.value.groupBy === 'status' ? (tree.value.groups as StatusGroup[]) : [],
+)
 
 const filters = computed(() => [
   { key: 'waiting' as const, label: texts.needsYou, count: tree.value.counts.waiting },
@@ -97,12 +99,23 @@ function projectTip(p: Project): string {
 
 // Collapsed groups: remembered, dropped once a group is no longer on the list, and opened for
 // the selected conversation (from the address, "next", or one just started or added). The keys
-// on the list come from the whole list, filters aside, so filtering never drops one.
+// on the list come from the whole list, filters aside, so filtering never drops one; and those of
+// the projects and workspaces from the list grouped by project, whatever the grouping shown, so
+// grouping by status for a while keeps them.
+const projectKeys = computed(
+  () =>
+    buildTree(
+      all.value,
+      null,
+      { groupBy: 'project', sortBy: 'added', collapsed: [] },
+      { status: 'all', query: '' },
+    ).keysOf,
+)
 watch(
   () => {
     if (sessionsState.sessions === null) return null
     const present = new Set(['pinned', ...STATUS_ORDER.map((s) => `st:${s}`)])
-    for (const keys of Object.values(tree.value.keysOf)) for (const k of keys) present.add(k)
+    for (const keys of Object.values(projectKeys.value)) for (const k of keys) present.add(k)
     return [...present].sort().join('\n')
   },
   (present) => {
@@ -202,31 +215,34 @@ const footBtn =
     </div>
 
     <div class="flex flex-col gap-0.5 px-2.5 pb-2">
-      <div class="relative mb-1 flex items-center">
-        <Icon
-          name="search"
-          :size="15"
-          class="pointer-events-none absolute left-2.5 text-rail-faint"
-        />
-        <input
-          v-model="query"
-          type="search"
-          :placeholder="texts.searchConversations"
-          :aria-label="texts.searchConversations"
-          class="h-8 w-full rounded-lg border border-transparent bg-rail-raise pr-7 pl-8 text-[13px] text-rail-fg placeholder:text-rail-faint focus:border-accent"
-          data-test="search"
-        />
-        <button
-          v-if="query"
-          type="button"
-          class="absolute right-1 grid size-6 place-items-center rounded-sm text-rail-muted hover:bg-rail-active hover:text-rail-fg"
-          :aria-label="texts.clearSearch"
-          :data-tip="texts.clearSearch"
-          data-test="clear-search"
-          @click="query = ''"
-        >
-          <Icon name="close" :size="13" />
-        </button>
+      <div class="mb-1 flex items-center gap-1">
+        <div class="relative flex min-w-0 flex-1 items-center">
+          <Icon
+            name="search"
+            :size="15"
+            class="pointer-events-none absolute left-2.5 text-rail-faint"
+          />
+          <input
+            v-model="query"
+            type="search"
+            :placeholder="texts.searchConversations"
+            :aria-label="texts.searchConversations"
+            class="h-8 w-full rounded-lg border border-transparent bg-rail-raise pr-7 pl-8 text-[13px] text-rail-fg placeholder:text-rail-faint focus:border-accent"
+            data-test="search"
+          />
+          <button
+            v-if="query"
+            type="button"
+            class="absolute right-1 grid size-6 place-items-center rounded-sm text-rail-muted hover:bg-rail-active hover:text-rail-fg"
+            :aria-label="texts.clearSearch"
+            :data-tip="texts.clearSearch"
+            data-test="clear-search"
+            @click="query = ''"
+          >
+            <Icon name="close" :size="13" />
+          </button>
+        </div>
+        <ViewOptions :prefs="prefs" @group-by="setGroupBy" @sort-by="setSortBy" />
       </div>
 
       <button
@@ -276,13 +292,42 @@ const footBtn =
         </p>
       </template>
       <div
-        v-else-if="filtering && projects.length === 0"
+        v-else-if="filtering && tree.pinned === null && tree.groups.length === 0"
         class="px-3 py-6 text-center text-[13px] text-rail-muted"
         data-test="no-matching"
       >
         <p class="mb-2">{{ texts.noMatching }}</p>
         <Btn size="sm" data-test="reset-filters" @click="resetFilters">{{ texts.resetFilters }}</Btn>
       </div>
+
+      <section v-if="tree.pinned" class="mt-1.5" data-test="pinned">
+        <GroupRow
+          kind="pinned"
+          :label="texts.pinned"
+          :workspace="null"
+          :collapsed="tree.pinned.collapsed"
+          :count="tree.pinned.count"
+          :worst="tree.pinned.worst"
+          @toggle="toggle(tree.pinned.key)"
+        >
+          <template #icon>
+            <Icon name="pinFilled" :size="14" class="shrink-0 text-rail-faint" />
+          </template>
+        </GroupRow>
+        <ul v-if="!tree.pinned.collapsed" class="flex flex-col gap-1.5 pt-0.5 pl-[22px]">
+          <SessionCard
+            v-for="c in tree.pinned.cards"
+            :key="c.session.id"
+            :session="c.session"
+            :status="c.status"
+            :show-where="c.showWhere"
+            :where="c.where"
+            :selected="c.session.id === selectedId"
+            :now="now"
+            @delete="deleting = c.session"
+          />
+        </ul>
+      </section>
 
       <section v-for="p in projects" :key="p.key" class="mt-1.5" data-test="project">
         <GroupRow
@@ -303,6 +348,8 @@ const footBtn =
               :key="c.session.id"
               :session="c.session"
               :status="c.status"
+              :show-where="c.showWhere"
+              :where="c.where"
               :selected="c.session.id === selectedId"
               :now="now"
               @delete="deleting = c.session"
@@ -325,6 +372,8 @@ const footBtn =
                 :key="c.session.id"
                 :session="c.session"
                 :status="c.status"
+                :show-where="c.showWhere"
+                :where="c.where"
                 :selected="c.session.id === selectedId"
                 :now="now"
                 @delete="deleting = c.session"
@@ -332,6 +381,40 @@ const footBtn =
             </ul>
           </div>
         </template>
+      </section>
+
+      <section
+        v-for="g in statusGroups"
+        :key="g.key"
+        class="mt-1.5"
+        :data-status="g.status"
+        data-test="status-group"
+      >
+        <GroupRow
+          kind="status-group"
+          :label="texts.statusMark[g.status]"
+          :workspace="null"
+          :collapsed="g.collapsed"
+          :count="g.count"
+          :worst="null"
+          @toggle="toggle(g.key)"
+        >
+          <!-- The row's name says the status already. -->
+          <template #icon><StatusMark :status="g.status" aria-hidden="true" /></template>
+        </GroupRow>
+        <ul v-if="!g.collapsed" class="flex flex-col gap-1.5 pt-0.5 pl-[22px]">
+          <SessionCard
+            v-for="c in g.cards"
+            :key="c.session.id"
+            :session="c.session"
+            :status="c.status"
+            :show-where="c.showWhere"
+            :where="c.where"
+            :selected="c.session.id === selectedId"
+            :now="now"
+            @delete="deleting = c.session"
+          />
+        </ul>
       </section>
     </div>
 
