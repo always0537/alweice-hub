@@ -193,6 +193,10 @@ pub(super) struct ClaudeLive {
     models: Vec<Model>,
     /// The model in use, as one of `models` when known.
     model: Option<String>,
+    /// The model id the last `system` `init` named (such as `claude-opus-5-5`), as it is: the
+    /// key of the current model in a `result`'s `modelUsage`. A switch does not change it; the
+    /// next turn's `init` names the new model.
+    init_model: Option<String>,
     /// The permission mode in use.
     mode: Option<String>,
     /// The id of the message whose text is streaming.
@@ -231,6 +235,7 @@ impl ClaudeLive {
             sent: 0,
             models: Vec::new(),
             model: None,
+            init_model: None,
             mode: None,
             message_id: None,
             unnamed: 0,
@@ -473,21 +478,44 @@ impl ClaudeLive {
         Ok(self.mode.clone())
     }
 
-    /// The model the CLI starts with: the `model` of `get_context_usage` (a model id such as
-    /// `claude-opus-5-5`), the SDK's way to ask which model a session uses. `initialize` does
-    /// not say (K14), and without this the model would only be known once a turn's `system`
-    /// `init` names it. `None` when the CLI does not answer within [`USAGE_WAIT`] or answers
-    /// without a model: the model stays unknown until then. A late answer is dropped like any
-    /// answer nobody waits for.
+    /// The model the CLI starts with and the context it uses, from one `get_context_usage`:
+    /// its `model` (a model id such as `claude-opus-5-5`) is the SDK's way to ask which model a
+    /// session uses. `initialize` does not say (K14), and without this the model would only be
+    /// known once a turn's `system` `init` names it. The usage is [`starting_usage`]. Both are
+    /// `None` when the CLI does not answer within [`USAGE_WAIT`] or answers with an error; the
+    /// model also when the answer has none: it stays unknown until then. A late answer is
+    /// dropped like any answer nobody waits for.
     ///
-    /// ported from claude-agent-sdk 0.2.190 client.py get_context_usage (the request) and its
-    /// documented answer (`model`).
-    async fn starting_model(&mut self) -> Option<String> {
+    /// ported from claude-agent-sdk 0.2.190 client.py get_context_usage (the request) and
+    /// types.py ContextUsageResponse (model, totalTokens, rawMaxTokens).
+    async fn starting_model(&mut self) -> (Option<String>, Option<(u64, u64)>) {
         let call = self.call(json!({"subtype": "get_context_usage"}));
-        let data = tokio::time::timeout(USAGE_WAIT, call).await.ok()?.ok()?;
-        let id = data.get("model").and_then(Value::as_str)?;
-        Some(pick_model(&self.models, id))
+        let Ok(Ok(data)) = tokio::time::timeout(USAGE_WAIT, call).await else {
+            return (None, None);
+        };
+        let model = data
+            .get("model")
+            .and_then(Value::as_str)
+            .map(|id| pick_model(&self.models, id));
+        (model, starting_usage(&data))
     }
+}
+
+/// The context in use of a `get_context_usage` answer, `(used, size)`: `totalTokens` of
+/// `rawMaxTokens`. `None` when either is missing or not a non-negative integer, or the size
+/// is 0. Not `maxTokens`: the SDK documents it as the maximum less the autocompact buffer,
+/// while a turn's `result` gives the raw context window (`contextWindow`), and both reports
+/// must be of one measure.
+///
+/// ported from claude-agent-sdk 0.2.190 types.py ContextUsageResponse (totalTokens,
+/// rawMaxTokens), the answer of client.py get_context_usage.
+fn starting_usage(data: &Value) -> Option<(u64, u64)> {
+    let used = data.get("totalTokens")?.as_u64()?;
+    let size = data
+        .get("rawMaxTokens")?
+        .as_u64()
+        .filter(|size| *size > 0)?;
+    Some((used, size))
 }
 
 /// How long the start waits for the answer to `get_context_usage`.
@@ -553,7 +581,8 @@ pub(super) async fn start(
     let process = StdioProcess::spawn(cmd).map_err(|e| DriverError::Spawn(e.to_string()))?;
     let mut live = ClaudeLive::new(process, session_id.clone(), account, spec.cwd.clone());
     let mode = live.initialize().await?;
-    live.model = live.starting_model().await;
+    let (model, usage) = live.starting_model().await;
+    live.model = model;
     let ready = SessionEvent::Ready {
         agent_session_id: session_id,
         models: live
@@ -576,6 +605,10 @@ pub(super) async fn start(
         mode,
     };
     live.queue.push_front(ready);
+    // Right after `ready` (and before what the CLI sent meanwhile).
+    if let Some((used, size)) = usage {
+        live.queue.insert(1, SessionEvent::Usage { used, size });
+    }
     if let Some(items) = history {
         live.queue.push_front(SessionEvent::History { items });
     }

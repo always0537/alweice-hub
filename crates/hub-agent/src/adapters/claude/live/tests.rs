@@ -144,8 +144,30 @@ fn init_rule_with(response: Value) -> (String, Vec<String>) {
     )
 }
 
-/// A rule answering `get_context_usage` with the model id `model` (the other fields of the
-/// answer are not read).
+/// A rule answering `get_context_usage` with `response` as the answer.
+fn usage_answer_rule(response: Value) -> (String, Vec<String>) {
+    let response = json!({
+        "subtype": "success",
+        "request_id": "__REQUEST__",
+        "response": response,
+    });
+    (
+        "\"get_context_usage\"".to_string(),
+        vec![templated(
+            &json!({"type": "control_response", "response": response}),
+        )],
+    )
+}
+
+/// A rule answering `get_context_usage` with the model id `model`, `total` tokens used of
+/// `raw_max` (`maxTokens` is less, as the CLI's is, and not read).
+fn usage_rule_with(model: &str, total: u64, raw_max: u64) -> (String, Vec<String>) {
+    usage_answer_rule(json!({"model": model, "totalTokens": total,
+                             "maxTokens": raw_max.saturating_sub(33000), "rawMaxTokens": raw_max}))
+}
+
+/// A rule answering `get_context_usage` with the model id `model`. `totalTokens` is read too,
+/// but with no `rawMaxTokens` the start reports no usage.
 fn usage_rule(model: &str) -> (String, Vec<String>) {
     let response = json!({
         "subtype": "success",
@@ -2047,5 +2069,369 @@ async fn live_task_create_reads_tool_use_result() {
             ),
             none("result", "toolu_g1"),
         ]
+    );
+}
+
+/// The events after `Ready` until `Exited`, once the session is closed.
+async fn rest_after_close(live: &mut Box<dyn LiveSession>) -> Vec<SessionEvent> {
+    live.close().await;
+    until_exited(live).await
+}
+
+#[tokio::test]
+async fn live_start_reports_usage() {
+    let fake = Fake::new();
+    fake.claude_with(CliScript {
+        replies: vec![
+            init_rule(&[]),
+            usage_rule_with("claude-opus-5-5", 46210, 200000),
+        ],
+        ..CliScript::default()
+    });
+    let mut live = fake.start(None).await.unwrap();
+    assert_eq!(ready_model(&mut live).await.as_deref(), Some("opus"));
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Usage {
+            used: 46210,
+            size: 200000
+        })
+    );
+    assert_eq!(
+        rest_after_close(&mut live).await,
+        [SessionEvent::Exited { reason: None }]
+    );
+
+    // Going on with a session: `History`, `Ready`, then `Usage`.
+    let fake = Fake::new();
+    fake.claude_with(CliScript {
+        replies: vec![
+            init_rule(&[]),
+            usage_rule_with("claude-opus-5-5", 46210, 200000),
+        ],
+        ..CliScript::default()
+    });
+    let content = fixture_in("compact.jsonl", &fake.work.to_string_lossy(), ID);
+    session_file(&fake.account(), &fake.work, ID, &content);
+    let mut live = fake.start(Some(ID)).await.unwrap();
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::History { .. })
+    ));
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Ready { .. })
+    ));
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Usage {
+            used: 46210,
+            size: 200000
+        })
+    );
+    rest_after_close(&mut live).await;
+
+    // Nothing used yet is 0, sent as it is.
+    let fake = Fake::new();
+    fake.claude_with(CliScript {
+        replies: vec![
+            init_rule(&[]),
+            usage_rule_with("claude-opus-5-5", 0, 200000),
+        ],
+        ..CliScript::default()
+    });
+    let mut live = started(&fake).await;
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Usage {
+            used: 0,
+            size: 200000
+        })
+    );
+    rest_after_close(&mut live).await;
+}
+
+#[tokio::test]
+async fn live_start_without_usage() {
+    let model = "claude-opus-5-5";
+    let answers = [
+        json!({"model": model}),
+        json!({"model": model, "rawMaxTokens": 200000}),
+        json!({"model": model, "totalTokens": 5}),
+        json!({"model": model, "totalTokens": 0, "maxTokens": 200000}),
+        json!({"model": model, "totalTokens": -1, "rawMaxTokens": 200000}),
+        json!({"model": model, "totalTokens": 1.5, "rawMaxTokens": 200000}),
+        json!({"model": model, "totalTokens": "5", "rawMaxTokens": 200000}),
+        json!({"model": model, "totalTokens": null, "rawMaxTokens": 200000}),
+        json!({"model": model, "totalTokens": 5, "rawMaxTokens": -1}),
+        json!({"model": model, "totalTokens": 5, "rawMaxTokens": 1.5}),
+        json!({"model": model, "totalTokens": 5, "rawMaxTokens": "200000"}),
+        json!({"model": model, "totalTokens": 5, "rawMaxTokens": null}),
+        json!({"model": model, "totalTokens": 5, "rawMaxTokens": 0}),
+    ];
+    for answer in answers {
+        let fake = Fake::new();
+        fake.claude_with(CliScript {
+            replies: vec![init_rule(&[]), usage_answer_rule(answer.clone())],
+            ..CliScript::default()
+        });
+        let mut live = fake.start(None).await.unwrap();
+        // The model is read as before.
+        assert_eq!(
+            ready_model(&mut live).await.as_deref(),
+            Some("opus"),
+            "{answer}"
+        );
+        assert_eq!(
+            rest_after_close(&mut live).await,
+            [SessionEvent::Exited { reason: None }],
+            "{answer}"
+        );
+    }
+
+    // An error answer, and no answer at all.
+    let error = json!({"type": "control_response", "response": {
+        "subtype": "error", "request_id": "__REQUEST__", "error": "Unknown subtype"}});
+    for out in [vec![templated(&error)], vec![]] {
+        let fake = Fake::new();
+        fake.claude_with(CliScript {
+            replies: vec![init_rule(&[]), ("\"get_context_usage\"".to_string(), out)],
+            ..CliScript::default()
+        });
+        let mut live = fake.start(None).await.unwrap();
+        assert_eq!(ready_model(&mut live).await, None);
+        assert_eq!(
+            rest_after_close(&mut live).await,
+            [SessionEvent::Exited { reason: None }]
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_turn_end_reports_usage() {
+    let fake = Fake::new();
+    let lines = live_lines("turn_thinking.jsonl");
+    fake.claude(&[on_prompt(lines.clone())]);
+    let mut live = started(&fake).await;
+
+    live.prompt("Think carefully").await.unwrap();
+    let events = turn(&mut live).await;
+
+    // What the fixture holds: the model `init` names, and the `result`'s usage of it.
+    let parsed: Vec<Value> = lines
+        .iter()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let model = parsed
+        .iter()
+        .find(|l| l["type"] == "system" && l["subtype"] == "init")
+        .unwrap()["model"]
+        .as_str()
+        .unwrap();
+    let result = parsed.iter().find(|l| l["type"] == "result").unwrap();
+    let last = result["usage"]["iterations"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    let used: u64 = [
+        "input_tokens",
+        "cache_creation_input_tokens",
+        "cache_read_input_tokens",
+        "output_tokens",
+    ]
+    .iter()
+    .map(|k| last[*k].as_u64().unwrap())
+    .sum();
+    let size = result["modelUsage"][model]["contextWindow"]
+        .as_u64()
+        .expect("the fixture's model is in its modelUsage");
+
+    let n = events.len();
+    assert_eq!(events[n - 1], SessionEvent::TurnEnded(TurnEnd::Done));
+    assert_eq!(events[n - 2], SessionEvent::Usage { used, size });
+    let usages = events
+        .iter()
+        .filter(|e| matches!(e, SessionEvent::Usage { .. }))
+        .count();
+    assert_eq!(usages, 1, "{events:?}");
+}
+
+/// A `system` `init` line naming `model`.
+fn init_line(model: &str) -> String {
+    json!({"type": "system", "subtype": "init", "model": model}).to_string()
+}
+
+/// A `result` line with `usage` and `model_usage` as given.
+fn result_line(usage: Value, model_usage: Value) -> String {
+    json!({"type": "result", "subtype": "success", "is_error": false, "result": "",
+           "usage": usage, "modelUsage": model_usage})
+    .to_string()
+}
+
+/// `usage` whose one iteration has the four counts given.
+fn iteration(input: Value, creation: Value, read: Value, output: Value) -> Value {
+    json!({"input_tokens": 9, "iterations": [{"input_tokens": input,
+        "cache_creation_input_tokens": creation, "cache_read_input_tokens": read,
+        "output_tokens": output}]})
+}
+
+/// `modelUsage` holding a background model and `claude-opus-5-5` with `window`.
+fn model_usage(window: Value) -> Value {
+    json!({"claude-haiku-5-5": {"contextWindow": 1000000},
+           "claude-opus-5-5": {"contextWindow": window}})
+}
+
+#[tokio::test]
+async fn live_turn_end_usage_uses_the_current_model() {
+    let usage = iteration(json!(2), json!(49342), json!(0), json!(4));
+    let result = result_line(usage, model_usage(json!(200000)));
+
+    let fake = Fake::new();
+    fake.claude(&[on_prompt(vec![
+        init_line("claude-opus-5-5"),
+        result.clone(),
+    ])]);
+    let mut live = started(&fake).await;
+    live.prompt("go").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        [
+            SessionEvent::TurnStarted {},
+            SessionEvent::Usage {
+                used: 49348,
+                size: 200000
+            },
+            SessionEvent::TurnEnded(TurnEnd::Done)
+        ]
+    );
+
+    // A model `modelUsage` does not hold: no usage.
+    let fake = Fake::new();
+    fake.claude(&[on_prompt(vec![init_line("claude-sonnet-5-5"), result])]);
+    let mut live = started(&fake).await;
+    live.prompt("go").await.unwrap();
+    let events = turn(&mut live).await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, SessionEvent::Usage { .. })),
+        "{events:?}"
+    );
+    assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
+}
+
+#[tokio::test]
+async fn live_turn_end_without_usage() {
+    let n = || json!(1);
+    let window = || model_usage(json!(200000));
+    let mut results = vec![
+        result_line(json!({"iterations": []}), window()),
+        result_line(json!({"input_tokens": 1}), window()),
+        json!({"type": "result", "subtype": "success", "is_error": false, "result": "",
+               "modelUsage": window()})
+        .to_string(),
+        json!({"type": "result", "subtype": "success", "is_error": false, "result": "",
+               "usage": iteration(n(), n(), n(), n())})
+        .to_string(),
+        result_line(iteration(n(), n(), n(), n()), model_usage(json!(0))),
+        result_line(
+            iteration(n(), n(), n(), n()),
+            json!({"claude-opus-5-5": {"costUSD": 0}}),
+        ),
+        result_line(iteration(json!(u64::MAX), n(), n(), n()), window()),
+    ];
+    // Each of the four counts missing, negative, fractional, a string or `null`.
+    for slot in 0..4 {
+        for bad in [Value::Null, json!(-1), json!(1.5), json!("1")] {
+            let mut counts = [n(), n(), n(), n()];
+            counts[slot] = bad.clone();
+            let [a, b, c, d] = counts;
+            let mut usage = iteration(a, b, c, d);
+            if bad.is_null() {
+                let key = [
+                    "input_tokens",
+                    "cache_creation_input_tokens",
+                    "cache_read_input_tokens",
+                    "output_tokens",
+                ][slot];
+                usage["iterations"][0].as_object_mut().unwrap().remove(key);
+            }
+            results.push(result_line(usage, window()));
+        }
+    }
+    // One turn per case, each prompt matched by its number.
+    let rules: Vec<(String, Vec<String>)> = results
+        .iter()
+        .enumerate()
+        .map(|(i, result)| {
+            (
+                format!("case-{i:02}-"),
+                vec![init_line("claude-opus-5-5"), result.clone()],
+            )
+        })
+        .collect();
+    let fake = Fake::new();
+    claude_on(&fake, rules);
+    let mut live = started(&fake).await;
+    for (i, result) in results.iter().enumerate() {
+        live.prompt(&format!("case-{i:02}-")).await.unwrap();
+        assert_eq!(
+            turn(&mut live).await,
+            [
+                SessionEvent::TurnStarted {},
+                SessionEvent::TurnEnded(TurnEnd::Done)
+            ],
+            "{result}"
+        );
+    }
+
+    // No `init` yet: no model to read the usage by.
+    let fake = Fake::new();
+    let usage = iteration(n(), n(), n(), n());
+    fake.claude(&[on_prompt(vec![result_line(usage, window())])]);
+    let mut live = started(&fake).await;
+    live.prompt("go").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        [
+            SessionEvent::TurnStarted {},
+            SessionEvent::TurnEnded(TurnEnd::Done)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_model_switch_keeps_usage() {
+    let fake = Fake::new();
+    let ok = json!({"type": "control_response", "response": {
+        "subtype": "success", "request_id": "__REQUEST__", "response": {}}});
+    fake.claude_with(CliScript {
+        replies: vec![
+            init_rule(&[]),
+            usage_rule_with("claude-opus-5-5", 46210, 200000),
+            ("\"sonnet\"".to_string(), vec![templated(&ok)]),
+        ],
+        ..CliScript::default()
+    });
+    let mut live = started(&fake).await;
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Usage {
+            used: 46210,
+            size: 200000
+        })
+    );
+    let mut reply = live.set_model("sonnet").await.unwrap();
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::ModelChanged {
+            model: "sonnet".to_string()
+        })
+    );
+    assert_eq!(reply.try_recv(), Ok(Ok(())));
+    assert_eq!(
+        rest_after_close(&mut live).await,
+        [SessionEvent::Exited { reason: None }]
     );
 }

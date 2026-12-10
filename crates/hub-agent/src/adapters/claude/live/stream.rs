@@ -8,6 +8,39 @@ use crate::adapters::claude::tool_details::{tool_call_event, tool_result_event};
 use crate::adapters::claude::transcript::py_strip;
 use crate::session::{SessionEvent, TurnEnd};
 
+/// The context a turn ended with, `(used, size)`, from its `result`: `used` is the sum of
+/// `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` and
+/// `output_tokens` of the last of `usage.iterations`, `size` the `contextWindow` of
+/// `modelUsage[model]`, `model` being the id the last `system` `init` named (`modelUsage`
+/// also holds the models used in the background). `None` when there is no model yet, it is
+/// not in `modelUsage`, `iterations` is empty, any of these is missing or not a non-negative
+/// integer, the sum overflows, or the size is 0.
+///
+/// `usage` and `modelUsage` are handed on as they are by claude-agent-sdk 0.2.190
+/// _internal/message_parser.py parse_message (`result`: `usage=data.get("usage")`,
+/// `model_usage=data.get("modelUsage")`); `contextWindow` is types.py ModelUsage.contextWindow.
+/// Adding up the last iteration's four counts is the Hub's own rule (ADR-12-2); the SDK has
+/// none.
+pub(super) fn usage_of_result(message: &Value, model: Option<&str>) -> Option<(u64, u64)> {
+    let last = message
+        .get("usage")?
+        .get("iterations")?
+        .as_array()?
+        .last()?;
+    let count = |key: &str| last.get(key).and_then(Value::as_u64);
+    let used = count("input_tokens")?
+        .checked_add(count("cache_creation_input_tokens")?)?
+        .checked_add(count("cache_read_input_tokens")?)?
+        .checked_add(count("output_tokens")?)?;
+    let size = message
+        .get("modelUsage")?
+        .get(model?)?
+        .get("contextWindow")?
+        .as_u64()
+        .filter(|size| *size > 0)?;
+    Some((used, size))
+}
+
 /// The text of a `result` with `is_error`: its `errors` joined with `"; "`, else its `result`,
 /// else a `subtype` other than `success`, else the HTTP status of an API error, else
 /// `unknown error`.
@@ -128,6 +161,10 @@ impl ClaudeLive {
                 };
                 self.interrupted = false;
                 self.in_turn = false;
+                // Whether the turn was done, interrupted or failed.
+                if let Some((used, size)) = usage_of_result(message, self.init_model.as_deref()) {
+                    self.queue.push_back(SessionEvent::Usage { used, size });
+                }
                 self.queue.push_back(SessionEvent::TurnEnded(end));
             }
             _ => {}
@@ -215,6 +252,8 @@ impl ClaudeLive {
         let Some(resolved) = message.get("model").and_then(Value::as_str) else {
             return;
         };
+        // Before any return: a turn's usage is read by this id, the same model or not.
+        self.init_model = Some(resolved.to_string());
         let current = self.model.as_deref();
         // The current model when it stands for this id (`default` and `opus` may both be the
         // same model), else the first that does, else the id as it is.
