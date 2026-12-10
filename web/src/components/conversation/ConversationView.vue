@@ -134,18 +134,34 @@ const streamingIndex = computed(() =>
   turnRunning.value && view.value ? view.value.items.length - 1 : null,
 )
 
-// What the reader opened: turns and groups, by their keys (where their first item is).
+// What the reader opened: turns and groups, by their keys (where their first item is). Kept when
+// the same session is read again (a reconnect, read-again); cleared when another one is shown.
 const openTurns = reactive(new Set<number>())
 const openGroups = reactive(new Set<number>())
+// Turns that ended while the reader was scrolled up: they stay open until the reader is back at
+// the bottom, so what they read does not fold away.
+const foldLater = reactive(new Set<number>())
 
-/** A turn folds once it ended, when it has a middle and the reader did not open it. */
+/**
+ * A turn folds once it ended, when it has a middle, the reader did not open it and it is not
+ * waiting for the reader to come back down.
+ */
 function isFolded(turn: Turn): boolean {
-  return !turn.running && turn.summary !== null && !openTurns.has(turn.key)
+  return (
+    !turn.running &&
+    turn.summary !== null &&
+    !openTurns.has(turn.key) &&
+    !foldLater.has(turn.key)
+  )
 }
 
 function toggleTurn(turn: Turn) {
-  if (isFolded(turn)) openTurns.add(turn.key)
-  else openTurns.delete(turn.key)
+  if (isFolded(turn)) {
+    openTurns.add(turn.key)
+  } else {
+    openTurns.delete(turn.key)
+    foldLater.delete(turn.key)
+  }
 }
 
 function toggleGroup(key: number) {
@@ -329,6 +345,22 @@ watch(
   { deep: true, flush: 'post' },
 )
 
+// A turn that ends (normally, or as the session ends) while the reader is scrolled up waits to
+// fold until they are back at the bottom. Only a shown conversation counts: reading it again
+// (`view` is null meanwhile) ends nothing.
+watch(
+  () => (view.value === null ? null : turnRunning.value),
+  (now, before) => {
+    if (before !== true || now !== false || !scrolledUp.value) return
+    const turns = blocks.value.filter((b) => b.type === 'turn')
+    const last = turns[turns.length - 1]
+    if (last) foldLater.add(last.key)
+  },
+)
+watch(scrolledUp, (up) => {
+  if (!up) foldLater.clear()
+})
+
 onBeforeUnmount(() => {
   clearTimeout(stopTimer)
   stopEvents()
@@ -345,6 +377,7 @@ watch(
     resetPage()
     openTurns.clear()
     openGroups.clear()
+    foldLater.clear()
     read(sessionId)
   },
   { immediate: true },

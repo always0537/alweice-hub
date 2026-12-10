@@ -7,8 +7,10 @@ import { sessionsState } from '../src/sessions'
 import { texts } from '../src/texts'
 import {
   answer,
+  calls,
   lastSocket,
   open,
+  router,
   sessionOf,
   settle,
   state,
@@ -331,5 +333,135 @@ describe('turns', () => {
     await turnSummary().trigger('click')
     expect(seq()).toEqual(['0', 'S', '1', '2', '3', '4', '5'])
     expect(wrapper.find('[data-index="3"]').element.closest('[data-test=turn]')).toBeNull()
+  })
+})
+
+describe('fold state', () => {
+  /** Sets where the reader is (jsdom has no layout) and lets the conversation see it. */
+  async function scrollTo(scrollTop: number) {
+    const scroller = byTest('scroller').element as HTMLElement
+    Object.defineProperty(scroller, 'scrollHeight', { value: 1000, configurable: true })
+    Object.defineProperty(scroller, 'clientHeight', { value: 500, configurable: true })
+    scroller.scrollTop = scrollTop
+    await byTest('scroller').trigger('scroll')
+    await settle()
+  }
+  const up = () => scrollTo(0)
+  const down = () => scrollTo(500)
+  /** The turn whose first item is `key`. */
+  const turnAt = (key: number) => wrapper.find(`[data-test=turn][data-turn-key="${key}"]`)
+  const foldedAt = (key: number) => turnAt(key).attributes('data-folded')
+
+  /** A new turn with two tool calls, still running. */
+  async function runTurn(seq: number, id: string) {
+    await send(
+      ev(seq, 'turn_started'),
+      ev(seq + 1, 'user_message', { text: `turn ${id}` }),
+      ev(seq + 2, 'tool_call', { toolCallId: `${id}1`, title: 'a', kind: 'execute', target: 'a' }),
+      ev(seq + 3, 'tool_result', { toolCallId: `${id}1`, ok: true, output: 'x' }),
+      ev(seq + 4, 'tool_call', { toolCallId: `${id}2`, title: 'b', kind: 'execute', target: 'b' }),
+      ev(seq + 5, 'tool_result', { toolCallId: `${id}2`, ok: true, output: 'y' }),
+    )
+  }
+
+  it('ending a turn while scrolled up waits', async () => {
+    const running = { state: 'running' as const }
+    await openS1([u(), t({ toolCallId: 'c1' }), t({ toolCallId: 'c2' })], running, {
+      turnRunning: true,
+    })
+    // At the bottom: folded as it ends.
+    await send(ev(6, 'turn_ended', { reason: 'done' }))
+    expect(foldedAt(0)).toBe('true')
+    expect(turnAt(0).find('[data-test=turn-summary]').attributes('aria-expanded')).toBe('false')
+
+    // Scrolled up: it stays open, with its summary row, and Jump to latest shows; back at the
+    // bottom it folds.
+    await runTurn(10, 'd')
+    await up()
+    await send(ev(16, 'turn_ended', { reason: 'done' }))
+    expect(foldedAt(3)).toBe('false')
+    expect(turnAt(3).find('[data-test=turn-summary]').attributes('aria-expanded')).toBe('true')
+    expect(byTest('jump-latest').exists()).toBe(true)
+    expect(wrapper.find('[data-index="4"]').exists()).toBe(false) // in the group, which is shut
+    expect(turnAt(3).find('[data-test=group]').exists()).toBe(true)
+    await down()
+    expect(foldedAt(3)).toBe('true')
+
+    // Scrolled up again: Jump to latest folds it.
+    await runTurn(20, 'e')
+    await up()
+    await send(ev(26, 'turn_ended', { reason: 'done' }))
+    expect(foldedAt(6)).toBe('false')
+    await byTest('jump-latest').trigger('click')
+    await settle()
+    expect(foldedAt(6)).toBe('true')
+
+    // Its summary row folds it too.
+    await runTurn(30, 'f')
+    await up()
+    await send(ev(36, 'turn_ended', { reason: 'done' }))
+    expect(foldedAt(9)).toBe('false')
+    await turnAt(9).find('[data-test=turn-summary]').trigger('click')
+    expect(foldedAt(9)).toBe('true')
+    await down()
+
+    // The session ends mid-turn: the same.
+    await runTurn(40, 'g')
+    await up()
+    await send(ev(46, 'updated', sessionOf('S1', { state: 'ended' })))
+    expect(byTest('ended').exists()).toBe(true)
+    expect(foldedAt(12)).toBe('false')
+    await down()
+    expect(foldedAt(12)).toBe('true')
+  })
+
+  it('a re-read does not count as a turn ending', async () => {
+    const running = { state: 'running' as const }
+    await openS1([u(), t({ toolCallId: 'c1' }), t({ toolCallId: 'c2' })], running, {
+      turnRunning: true,
+    })
+    await up()
+    // Read again (missed too much) while scrolled up; the turn ended meanwhile.
+    answer('GET /api/sessions/S1/items', {
+      status: 200,
+      body: viewOf({ items: [u(), t(), t()], seq: 40 }, running),
+    })
+    await send({ machine: 'local', seq: 30, type: 'resync', session: null, data: {} })
+    expect(foldedAt(0)).toBe('true')
+  })
+
+  it('fold state survives a re-read, not a switch', async () => {
+    await openS1(ended9())
+    answer('GET /api/sessions', {
+      status: 200,
+      body: { sessions: [sessionOf('S1'), sessionOf('S2')], seq: 0, run: 'R' },
+    })
+    answer('GET /api/sessions/S2/items', {
+      status: 200,
+      body: { ...viewOf({ items: [u(), a()] }), session: sessionOf('S2') },
+    })
+    await turnSummary().trigger('click')
+    await byTest('group-summary').trigger('click')
+    const opened = ['0', 'S', '1', 'G2', '2', '3', '4', '5', '6', '7', '8']
+    expect(seq()).toEqual(opened)
+    const reads = () => calls.filter((c) => c.path === '/api/sessions/S1/items').length
+
+    // Missed too much: read again, still open.
+    const before = reads()
+    await send({ machine: 'local', seq: 30, type: 'resync', session: null, data: {} })
+    expect(reads()).toBe(before + 1)
+    expect(seq()).toEqual(opened)
+
+    // Resumed elsewhere: read again, still open.
+    await send(ev(31, 'updated', sessionOf('S1', { state: 'running' })))
+    expect(reads()).toBe(before + 2)
+    expect(seq()).toEqual(opened)
+
+    // Another session and back: folded again.
+    await router.push('/sessions/S2')
+    await settle()
+    await router.push('/sessions/S1')
+    await settle()
+    expect(seq()).toEqual(['0', 'S', '7', '8'])
   })
 })
