@@ -23,7 +23,8 @@ This page lists every way in and what guards it, then the risks that are accepte
 | The signing key | The private key is only in the secret `UPDATE_SIGNING_KEY` of the GitHub environment `release`. Only the signing step of the `publish` job, which runs for a pushed `v*` tag, gets it: that step only runs the xtask built in an earlier step without the secret, and no third-party action; pull request jobs never get it. Right after signing, the signature is checked with the built-in public key, and the release is not published when that fails. | `.github/workflows/release.yml`, `xtask/src/release/` |
 
 The log (`logs/core.log`) records start, stop and internal errors; it never holds a password,
-token or cookie value.
+token or cookie value. It is rotated daily: an earlier day's log becomes `logs/core-<date>.log`,
+and dated logs older than 30 days are deleted.
 
 ## Accepted risks
 

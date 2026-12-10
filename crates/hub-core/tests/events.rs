@@ -298,6 +298,12 @@ fn lagging_sockets_are_closed() {
         std::thread::sleep(Duration::from_millis(500));
     }
     assert_eq!(close_code(&mut socket), 1001);
+    assert!(core_log(&c).contains(hub_core::events::LAGGED_LOG));
+}
+
+/// The core's own log, `logs/core.log` in its data folder.
+fn core_log(c: &TestCore) -> String {
+    std::fs::read_to_string(c.data_dir().join("logs").join("core.log")).unwrap_or_default()
 }
 
 /// A core whose event sockets are pinged every 200 ms.
@@ -344,6 +350,7 @@ fn logout_closes_the_socket_at_the_next_ping() {
     );
     assert_eq!(r.status, 204, "{}", r.body);
     assert_eq!(close_code(&mut socket), 4401);
+    assert!(core_log(&c).contains(hub_core::events::SIGNED_OUT_LOG));
 
     // The token is not checked again: the CLI's socket stays.
     for _ in 0..3 {
