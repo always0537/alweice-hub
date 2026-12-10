@@ -81,13 +81,15 @@ fn install_rerun_and_user_settings() {
         assert_eq!(value.matches(&*e.bin().display().to_string()).count(), 1);
     }
 
-    // The user turns login start and the update check off and picks another port; installing
-    // again keeps all three.
+    // The user turns login start and the update check off, picks another port and adds a proxy
+    // origin; installing again keeps all four.
     let other = free_port();
+    let other_text = other.to_string();
     for args in [
         ["config", "set", "autostart", "off"],
-        ["config", "set", "port", &other.to_string()],
+        ["config", "set", "port", &other_text],
         ["config", "set", "update-check", "off"],
+        ["config", "add", "proxy-origins", "https://a.example.ts.net"],
     ] {
         let out = e.run(&e.exe(), &args);
         assert!(out.status.success(), "{}", text(&out.stderr));
@@ -104,6 +106,10 @@ fn install_rerun_and_user_settings() {
     assert_eq!(e.config()["autostart"], false);
     assert_eq!(e.config()["port"], other);
     assert_eq!(e.config()["updateCheck"], false);
+    assert_eq!(
+        e.config()["proxyOrigins"],
+        serde_json::json!(["https://a.example.ts.net"])
+    );
     assert!(!e.login_start());
     assert_eq!(e.status()["running"], true);
 }
@@ -257,6 +263,11 @@ fn uninstall_and_purge() {
     let downloaded = e.downloaded(VERSION, false);
     e.install(&downloaded, &["--port", &port.to_string()]);
     let pid = e.status()["pid"].as_u64().unwrap() as u32;
+    let out = e.run(
+        &e.exe(),
+        &["config", "add", "proxy-origins", "https://a.example.ts.net"],
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
 
     let out = e.run(&e.exe(), &["uninstall"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
@@ -281,11 +292,26 @@ fn uninstall_and_purge() {
         assert!(e.data().join(kept).exists(), "{kept}");
     }
 
-    // Installing again is a fresh install; then --purge.
+    // Installing again is a fresh install, with the settings kept; then --purge.
     e.install(&downloaded, &["--port", &port.to_string()]);
+    assert_eq!(
+        e.config()["proxyOrigins"],
+        serde_json::json!(["https://a.example.ts.net"])
+    );
     let out = e.run(&e.exe(), &["uninstall", "--purge"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(text(&out.stdout).starts_with("Alweice Hub and its data were removed.\n"));
+    assert!(e.wait_gone(&e.data()), "the data folder is still there");
+    assert!(!e.login_start());
+    assert!(!e.on_path());
+
+    // After --purge, an install starts with no proxy origins.
+    e.install(&downloaded, &["--port", &port.to_string()]);
+    let out = e.run(&e.exe(), &["config", "get", "proxy-origins"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "");
+    let out = e.run(&e.exe(), &["uninstall", "--purge"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(e.wait_gone(&e.data()), "the data folder is still there");
     assert!(!e.login_start());
     assert!(!e.on_path());

@@ -163,6 +163,7 @@ fn update_without_a_running_core() {
     let e = &r.env;
     r.install_old(false);
     r.run_ok(&["config", "set", "update-check", "off"]);
+    r.run_ok(&["config", "add", "proxy-origins", "https://a.example.ts.net"]);
     r.run_ok(&["stop"]);
     let db = r.db_bytes();
     let config = fs::read(e.data().join("config.json")).unwrap();
@@ -186,6 +187,8 @@ fn update_without_a_running_core() {
     );
     let check = r.run_ok(&["config", "get", "update-check"]);
     assert_eq!(text(&check.stdout).trim(), "off", "{why}");
+    let origins = r.run_ok(&["config", "get", "proxy-origins"]);
+    assert_eq!(text(&origins.stdout), "https://a.example.ts.net\n", "{why}");
     assert!(!r.update_dir().exists(), "{why}");
     assert_eq!(
         install_env::db_backups(&e.data()),
