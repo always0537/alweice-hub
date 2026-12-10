@@ -424,11 +424,11 @@ async fn live_events_fold_into_items() {
     );
     assert_eq!(
         events[8]["data"],
-        json!({"toolCallId": "t1", "title": "Read a.rs", "kind": null, "target": null, "input": null, "diff": null, "truncated": false})
+        json!({"toolCallId": "t1", "title": "Read a.rs", "kind": null, "target": null, "input": null, "diff": null, "todos": null, "truncated": false})
     );
     assert_eq!(
         events[9]["data"],
-        json!({"toolCallId": "t1", "ok": true, "output": null, "diff": null, "title": null, "kind": null, "target": null, "truncated": false})
+        json!({"toolCallId": "t1", "ok": true, "output": null, "diff": null, "title": null, "kind": null, "target": null, "todos": null, "truncated": false})
     );
     assert_eq!(events[10]["data"], json!({"reason": "done"}));
 

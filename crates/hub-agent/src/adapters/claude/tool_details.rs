@@ -115,6 +115,7 @@ pub(super) fn tool_call_event(id: &str, name: &str, input: &Value) -> SessionEve
         target: target_of(name, input),
         input: input_text,
         diff,
+        todos: None,
         truncated: cutter.truncated(),
     }
 }
@@ -150,6 +151,7 @@ pub(super) fn tool_result_event(block: &Value) -> Option<SessionEvent> {
         title: None,
         kind: None,
         target: None,
+        todos: None,
         truncated: cutter.truncated(),
     })
 }

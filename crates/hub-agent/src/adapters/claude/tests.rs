@@ -1120,6 +1120,7 @@ fn call_details(name: &str, input: serde_json::Value) -> CallDetails {
             target,
             input: input_text,
             diff,
+            todos: _,
             truncated,
         } => {
             assert_eq!(tool_call_id, "t1");
@@ -1338,6 +1339,7 @@ fn result_details(block: serde_json::Value) -> (bool, Option<String>, bool) {
             title,
             kind,
             target,
+            todos: _,
             truncated,
         } => {
             assert_eq!(tool_call_id, "t1");
@@ -1429,6 +1431,7 @@ pub(super) fn edit_item() -> Item {
             old_text: Some("fn a() {}\n".into()),
             new_text: "fn b() {}\n".into(),
         }),
+        todos: None,
         truncated: false,
     }
 }

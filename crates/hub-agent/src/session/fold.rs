@@ -9,8 +9,9 @@ use super::{Item, RequestKind, SessionEvent, TurnEnd};
 ///   else starts a new assistant item (so one message split by another item is two items);
 /// - `tool_call` adds a tool item with no result yet, with the call's details;
 /// - `tool_result` goes into the latest tool item with its id (none: nothing changes): `ok` and
-///   `output` are written as they are, `diff`, `title`, `kind` and `target` replace the item's
-///   when they are not `null`, and the item is `truncated` when either was;
+///   `output` are written as they are, `diff`, `title`, `kind`, `target` and `todos` replace the
+///   item's when they are not `null` (a to-do change only the result knows, such as an id,
+///   wins over the call's), and the item is `truncated` when either was;
 /// - `request` adds nothing yet; its `request_closed` adds a request item with the answer's
 ///   label (`None` when cancelled). A `request_closed` for a request never seen adds nothing;
 /// - `turn_ended` adds a notice when the turn was interrupted (`Interrupted.`) or failed
@@ -54,6 +55,7 @@ impl Folder {
                 target,
                 input,
                 diff,
+                todos,
                 truncated,
             } => self.items.push(Item::Tool {
                 title: title.clone(),
@@ -64,6 +66,7 @@ impl Folder {
                 input: input.clone(),
                 output: None,
                 diff: diff.clone(),
+                todos: todos.clone(),
                 truncated: *truncated,
             }),
             SessionEvent::ToolResult {
@@ -74,6 +77,7 @@ impl Folder {
                 title,
                 kind,
                 target,
+                todos,
                 truncated,
             } => {
                 let tool = self.items.iter_mut().rev().find(|item| {
@@ -86,6 +90,7 @@ impl Folder {
                     target: tool_target,
                     output: tool_output,
                     diff: tool_diff,
+                    todos: tool_todos,
                     truncated: tool_truncated,
                     ..
                 }) = tool
@@ -103,6 +108,9 @@ impl Folder {
                     }
                     if let Some(target) = target {
                         *tool_target = Some(target.clone());
+                    }
+                    if let Some(todos) = todos {
+                        *tool_todos = Some(todos.clone());
                     }
                     *tool_truncated |= *truncated;
                 }

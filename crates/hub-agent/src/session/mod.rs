@@ -25,8 +25,8 @@ pub use request::{
     TurnEnd,
 };
 pub use tool::{
-    Cutter, MAX_INPUT_BYTES, MAX_NEW_TEXT_BYTES, MAX_OLD_TEXT_BYTES, MAX_OUTPUT_BYTES, ToolDiff,
-    ToolKind, input_json, target_text, truncate,
+    Cutter, MAX_INPUT_BYTES, MAX_NEW_TEXT_BYTES, MAX_OLD_TEXT_BYTES, MAX_OUTPUT_BYTES, TodoEntry,
+    TodoOp, TodoStatus, ToolDiff, ToolKind, ToolTodos, input_json, target_text, truncate,
 };
 
 #[cfg(any(test, feature = "fake"))]
@@ -54,9 +54,10 @@ pub enum SessionEvent {
     /// A tool card appears. `title` is a verb and what it acts on (`Read src/main.rs`), made by
     /// the adapter. The details (DESIGN-07 I1) are always written, `null` when unknown (an
     /// older script without them reads as `null` and `false`):
-    /// `{"type":"tool_call","data":{"toolCallId":"t1","title":"Edit src/main.rs","kind":"edit","target":"src/main.rs","input":null,"diff":{"path":"src/main.rs","oldText":"fn a() {}\n","newText":"fn b() {}\n"},"truncated":false}}`.
+    /// `{"type":"tool_call","data":{"toolCallId":"t1","title":"Edit src/main.rs","kind":"edit","target":"src/main.rs","input":null,"diff":{"path":"src/main.rs","oldText":"fn a() {}\n","newText":"fn b() {}\n"},"todos":null,"truncated":false}}`.
     /// `input` is the tool's input as JSON, `null` when there is a diff (it shows the same
-    /// text); `truncated` is whether a detail was cut to its limit.
+    /// text); `todos` is the to-do change of a to-do tool ([`ToolTodos`]), `null` for any other
+    /// tool or when it cannot be read; `truncated` is whether a detail was cut to its limit.
     ToolCall {
         tool_call_id: String,
         title: String,
@@ -69,11 +70,14 @@ pub enum SessionEvent {
         #[serde(default)]
         diff: Option<ToolDiff>,
         #[serde(default)]
+        todos: Option<ToolTodos>,
+        #[serde(default)]
         truncated: bool,
     },
     /// The tool card's call succeeded or failed, with its output:
-    /// `{"type":"tool_result","data":{"toolCallId":"t2","ok":true,"output":"test result: ok. 12 passed","diff":null,"title":null,"kind":null,"target":null,"truncated":false}}`.
-    /// `diff`, `title`, `kind` and `target` are not `null` only when they replace the call's.
+    /// `{"type":"tool_result","data":{"toolCallId":"t2","ok":true,"output":"test result: ok. 12 passed","diff":null,"title":null,"kind":null,"target":null,"todos":null,"truncated":false}}`.
+    /// `diff`, `title`, `kind`, `target` and `todos` are not `null` only when they replace the
+    /// call's.
     ToolResult {
         tool_call_id: String,
         ok: bool,
@@ -87,6 +91,8 @@ pub enum SessionEvent {
         kind: Option<ToolKind>,
         #[serde(default)]
         target: Option<String>,
+        #[serde(default)]
+        todos: Option<ToolTodos>,
         #[serde(default)]
         truncated: bool,
     },
@@ -143,6 +149,7 @@ impl SessionEvent {
             target: None,
             input: None,
             diff: None,
+            todos: None,
             truncated: false,
         }
     }
@@ -157,6 +164,7 @@ impl SessionEvent {
             title: None,
             kind: None,
             target: None,
+            todos: None,
             truncated: false,
         }
     }
@@ -178,6 +186,7 @@ impl Item {
             input: None,
             output: None,
             diff: None,
+            todos: None,
             truncated: false,
         }
     }
@@ -214,7 +223,8 @@ pub enum Item {
     },
     /// A tool card: its call and its result folded together (see [`Folder`]). The details are
     /// always written, `null` or `false` when unknown:
-    /// `{"type":"tool","title":"Run cargo test","ok":true,"toolCallId":"t2","kind":"execute","target":"cargo test","input":"{\n  \"command\": \"cargo test\"\n}","output":"test result: ok. 12 passed","diff":null,"truncated":false}`.
+    /// `{"type":"tool","title":"Run cargo test","ok":true,"toolCallId":"t2","kind":"execute","target":"cargo test","input":"{\n  \"command\": \"cargo test\"\n}","output":"test result: ok. 12 passed","diff":null,"todos":null,"truncated":false}`.
+    /// `todos` is the call's, or the result's when it had one (see [`Folder`]).
     Tool {
         title: String,
         /// `None` when the call never got a result (the session was cut off); written as
@@ -232,6 +242,8 @@ pub enum Item {
         output: Option<String>,
         #[serde(default)]
         diff: Option<ToolDiff>,
+        #[serde(default)]
+        todos: Option<ToolTodos>,
         #[serde(default)]
         truncated: bool,
     },

@@ -1226,8 +1226,59 @@ async fn script_tool_events_carry_details() {
                 old_text: Some("a".into()),
                 new_text: "b".into(),
             }),
+            todos: None,
             truncated: false,
         }
     );
+    assert_eq!(next(&mut live).await, done());
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_steps_carry_todos() {
+    use crate::session::{TodoOp, ToolTodos};
+    let read = || ToolTodos {
+        op: TodoOp::Read,
+        items: vec![],
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    write(
+        &path,
+        &json!({
+            "history": {ID1: {"items": [
+                {"type": "tool", "title": "TaskList", "ok": true, "kind": "todos",
+                 "todos": {"op": "read", "items": []}}
+            ]}},
+            "live": {"prompts": [{"steps": [
+                {"type": "tool_call", "data": {
+                    "toolCallId": "t1", "title": "TaskList", "kind": "todos",
+                    "todos": {"op": "read", "items": []}
+                }},
+                {"type": "turn_ended", "data": {"reason": "done"}}
+            ]}]}
+        }),
+    );
+    let driver = ScriptDriver::new(path);
+    let env = env(dir.path());
+
+    // A history item keeps its todos.
+    let items = driver
+        .history(ctx(&env), ID1, dir.path())
+        .await
+        .unwrap()
+        .items;
+    assert!(matches!(
+        &items[..],
+        [Item::Tool { todos: Some(todos), .. }] if *todos == read()
+    ));
+
+    // A live step sends its todos.
+    let mut live = ready(&driver, &env, dir.path()).await;
+    live.prompt("go").await.unwrap();
+    assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
+    assert!(matches!(
+        next(&mut live).await,
+        SessionEvent::ToolCall { todos: Some(todos), .. } if todos == read()
+    ));
     assert_eq!(next(&mut live).await, done());
 }

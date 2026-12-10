@@ -791,6 +791,7 @@ async fn live_turn_maps_stream_to_events() {
             target: Some("git init hub-fixture-repo".to_string()),
             input: Some(serde_json::to_string_pretty(&tool["input"]).unwrap()),
             diff: None,
+            todos: None,
             truncated: false,
         })
     );
@@ -804,6 +805,7 @@ async fn live_turn_maps_stream_to_events() {
             title: None,
             kind: None,
             target: None,
+            todos: None,
             truncated: false,
         })
     );

@@ -982,6 +982,7 @@ async fn replay_tool_details() {
                 target: Some(command.into()),
                 input: Some(input.clone()),
                 diff: None,
+                todos: None,
                 truncated: false,
             },
             SessionEvent::ToolResult {
@@ -992,6 +993,7 @@ async fn replay_tool_details() {
                 title: Some(command.into()),
                 kind: Some(ToolKind::Execute),
                 target: Some(command.into()),
+                todos: None,
                 truncated: false,
             },
         ]
@@ -1011,6 +1013,7 @@ async fn replay_tool_details() {
             input: Some(input),
             output: Some(output.into()),
             diff: None,
+            todos: None,
             truncated: false,
         }]
     );

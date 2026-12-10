@@ -40,7 +40,7 @@ fn items_serialize_as_designed() {
         ),
         (
             Item::plain_tool("Read src/main.rs", Some(true), Some("t1".into())),
-            json!({"type": "tool", "title": "Read src/main.rs", "ok": true, "toolCallId": "t1", "kind": null, "target": null, "input": null, "output": null, "diff": null, "truncated": false}),
+            json!({"type": "tool", "title": "Read src/main.rs", "ok": true, "toolCallId": "t1", "kind": null, "target": null, "input": null, "output": null, "diff": null, "todos": null, "truncated": false}),
         ),
     ];
     for (item, want) in cases {
@@ -93,7 +93,7 @@ fn optional_fields_are_left_out_but_ok_null_stays() {
     let value = to_json(&tool);
     assert_eq!(
         value,
-        json!({"type": "tool", "title": "Run b", "ok": null, "kind": null, "target": null, "input": null, "output": null, "diff": null, "truncated": false})
+        json!({"type": "tool", "title": "Run b", "ok": null, "kind": null, "target": null, "input": null, "output": null, "diff": null, "todos": null, "truncated": false})
     );
     assert!(value.as_object().unwrap().contains_key("ok"));
     assert!(!value.as_object().unwrap().contains_key("toolCallId"));
@@ -860,13 +860,14 @@ fn tool_events_serialize_with_details() {
                 target: Some("src/main.rs".into()),
                 input: None,
                 diff: Some(edit_diff()),
+                todos: None,
                 truncated: false,
             },
-            json!({"type":"tool_call","data":{"toolCallId":"t1","title":"Edit src/main.rs","kind":"edit","target":"src/main.rs","input":null,"diff":{"path":"src/main.rs","oldText":"fn a() {}\n","newText":"fn b() {}\n"},"truncated":false}}),
+            json!({"type":"tool_call","data":{"toolCallId":"t1","title":"Edit src/main.rs","kind":"edit","target":"src/main.rs","input":null,"diff":{"path":"src/main.rs","oldText":"fn a() {}\n","newText":"fn b() {}\n"},"todos":null,"truncated":false}}),
         ),
         (
             SessionEvent::plain_tool_result("t1", true),
-            json!({"type":"tool_result","data":{"toolCallId":"t1","ok":true,"output":null,"diff":null,"title":null,"kind":null,"target":null,"truncated":false}}),
+            json!({"type":"tool_result","data":{"toolCallId":"t1","ok":true,"output":null,"diff":null,"title":null,"kind":null,"target":null,"todos":null,"truncated":false}}),
         ),
         (
             SessionEvent::ToolCall {
@@ -876,9 +877,10 @@ fn tool_events_serialize_with_details() {
                 target: Some("cargo test".into()),
                 input: Some("{\n  \"command\": \"cargo test\"\n}".into()),
                 diff: None,
+                todos: None,
                 truncated: false,
             },
-            json!({"type":"tool_call","data":{"toolCallId":"t2","title":"Run cargo test","kind":"execute","target":"cargo test","input":"{\n  \"command\": \"cargo test\"\n}","diff":null,"truncated":false}}),
+            json!({"type":"tool_call","data":{"toolCallId":"t2","title":"Run cargo test","kind":"execute","target":"cargo test","input":"{\n  \"command\": \"cargo test\"\n}","diff":null,"todos":null,"truncated":false}}),
         ),
         (
             SessionEvent::ToolResult {
@@ -889,9 +891,42 @@ fn tool_events_serialize_with_details() {
                 title: None,
                 kind: None,
                 target: None,
+                todos: None,
                 truncated: false,
             },
-            json!({"type":"tool_result","data":{"toolCallId":"t2","ok":true,"output":"test result: ok. 12 passed","diff":null,"title":null,"kind":null,"target":null,"truncated":false}}),
+            json!({"type":"tool_result","data":{"toolCallId":"t2","ok":true,"output":"test result: ok. 12 passed","diff":null,"title":null,"kind":null,"target":null,"todos":null,"truncated":false}}),
+        ),
+        (
+            SessionEvent::ToolCall {
+                tool_call_id: "t3".into(),
+                title: "TaskUpdate".into(),
+                kind: Some(ToolKind::Todos),
+                target: None,
+                input: None,
+                diff: None,
+                todos: Some(todos(TodoOp::Remove, Some("1"), None, None)),
+                truncated: false,
+            },
+            json!({"type":"tool_call","data":{"toolCallId":"t3","title":"TaskUpdate","kind":"todos","target":null,"input":null,"diff":null,"todos":{"op":"remove","items":[{"id":"1","text":null,"status":null}]},"truncated":false}}),
+        ),
+        (
+            SessionEvent::ToolResult {
+                tool_call_id: "t4".into(),
+                ok: true,
+                output: None,
+                diff: None,
+                title: None,
+                kind: None,
+                target: None,
+                todos: Some(todos(
+                    TodoOp::Add,
+                    Some("3"),
+                    Some("回答"),
+                    Some(TodoStatus::Pending),
+                )),
+                truncated: false,
+            },
+            json!({"type":"tool_result","data":{"toolCallId":"t4","ok":true,"output":null,"diff":null,"title":null,"kind":null,"target":null,"todos":{"op":"add","items":[{"id":"3","text":"回答","status":"pending"}]},"truncated":false}}),
         ),
     ];
     for (event, want) in cases {
@@ -947,6 +982,25 @@ fn old_tool_json_still_reads() {
         .unwrap(),
         Item::plain_tool("Read a.rs", Some(true), Some("t1".into()))
     );
+    // Without `todos`: none.
+    let old = [
+        json!({"type": "tool_call", "data": {"toolCallId": "t1", "title": "TaskList", "kind": "todos"}}),
+        json!({"type": "tool_result", "data": {"toolCallId": "t1", "ok": true}}),
+    ];
+    for event in old {
+        assert!(matches!(
+            serde_json::from_value::<SessionEvent>(event).unwrap(),
+            SessionEvent::ToolCall { todos: None, .. }
+                | SessionEvent::ToolResult { todos: None, .. }
+        ));
+    }
+    assert!(matches!(
+        serde_json::from_value::<Item>(
+            json!({"type": "tool", "title": "TaskList", "ok": true, "kind": "todos"})
+        )
+        .unwrap(),
+        Item::Tool { todos: None, .. }
+    ));
 }
 
 #[test]
@@ -958,6 +1012,7 @@ fn fold_merges_tool_details() {
         target: Some("src/main.rs".into()),
         input: None,
         diff: Some(edit_diff()),
+        todos: None,
         truncated: true,
     };
     let merged = Item::Tool {
@@ -969,6 +1024,7 @@ fn fold_merges_tool_details() {
         input: None,
         output: None,
         diff: Some(edit_diff()),
+        todos: None,
         truncated: true,
     };
     // A result with no details keeps the call's; `truncated` stays true (OR).
@@ -991,6 +1047,7 @@ fn fold_merges_tool_details() {
         title: Some("Write src/lib.rs".into()),
         kind: Some(ToolKind::Write),
         target: Some("src/lib.rs".into()),
+        todos: None,
         truncated: false,
     };
     assert_eq!(
@@ -1004,6 +1061,7 @@ fn fold_merges_tool_details() {
             input: None,
             output: Some("denied".into()),
             diff: Some(new_diff),
+            todos: None,
             truncated: true,
         }]
     );
@@ -1018,6 +1076,7 @@ fn fold_merges_tool_details() {
         title: None,
         kind: None,
         target: None,
+        todos: None,
         truncated: true,
     };
     let items = fold(&[plain_call, cut_result]);
@@ -1025,6 +1084,130 @@ fn fold_merges_tool_details() {
         &items[0],
         Item::Tool { truncated: true, output: Some(out), title, .. } if out == "out" && title == "Run x"
     ));
+}
+
+fn todos(
+    op: TodoOp,
+    id: Option<&str>,
+    text: Option<&str>,
+    status: Option<TodoStatus>,
+) -> ToolTodos {
+    ToolTodos {
+        op,
+        items: vec![TodoEntry {
+            id: id.map(str::to_string),
+            text: text.map(str::to_string),
+            status,
+        }],
+    }
+}
+
+#[test]
+fn tool_todos_serialize() {
+    let cases = [
+        (
+            todos(
+                TodoOp::Replace,
+                None,
+                Some("寫測試"),
+                Some(TodoStatus::InProgress),
+            ),
+            json!({"op": "replace", "items": [{"id": null, "text": "寫測試", "status": "in_progress"}]}),
+        ),
+        (
+            todos(
+                TodoOp::Add,
+                Some("3"),
+                Some("回答"),
+                Some(TodoStatus::Pending),
+            ),
+            json!({"op": "add", "items": [{"id": "3", "text": "回答", "status": "pending"}]}),
+        ),
+        (
+            todos(TodoOp::Update, Some("1"), None, Some(TodoStatus::Completed)),
+            json!({"op": "update", "items": [{"id": "1", "text": null, "status": "completed"}]}),
+        ),
+        (
+            todos(TodoOp::Remove, Some("1"), None, None),
+            json!({"op": "remove", "items": [{"id": "1", "text": null, "status": null}]}),
+        ),
+        (
+            ToolTodos {
+                op: TodoOp::Read,
+                items: vec![],
+            },
+            json!({"op": "read", "items": []}),
+        ),
+    ];
+    for (value, want) in cases {
+        assert_eq!(to_json(&value), want);
+        assert_eq!(serde_json::from_value::<ToolTodos>(want).unwrap(), value);
+    }
+    // The three statuses, and nothing else.
+    for (status, name) in [
+        (TodoStatus::Pending, "pending"),
+        (TodoStatus::InProgress, "in_progress"),
+        (TodoStatus::Completed, "completed"),
+    ] {
+        assert_eq!(to_json(&status), json!(name));
+        assert_eq!(
+            serde_json::from_value::<TodoStatus>(json!(name)).unwrap(),
+            status
+        );
+    }
+    assert!(serde_json::from_value::<TodoStatus>(json!("deleted")).is_err());
+    assert!(serde_json::from_value::<TodoOp>(json!("create")).is_err());
+}
+
+#[test]
+fn fold_merges_tool_todos() {
+    let a = todos(TodoOp::Update, Some("1"), None, Some(TodoStatus::Completed));
+    let b = todos(
+        TodoOp::Add,
+        Some("3"),
+        Some("回答"),
+        Some(TodoStatus::Pending),
+    );
+    let call = |todos: Option<ToolTodos>| SessionEvent::ToolCall {
+        tool_call_id: "t1".into(),
+        title: "TaskUpdate".into(),
+        kind: Some(ToolKind::Todos),
+        target: None,
+        input: None,
+        diff: None,
+        todos,
+        truncated: false,
+    };
+    let result = |todos: Option<ToolTodos>| SessionEvent::ToolResult {
+        tool_call_id: "t1".into(),
+        ok: true,
+        output: None,
+        diff: None,
+        title: None,
+        kind: None,
+        target: None,
+        todos,
+        truncated: false,
+    };
+    let folded_todos = |events: &[SessionEvent]| match &fold(events)[..] {
+        [Item::Tool { todos, .. }] => todos.clone(),
+        other => panic!("not one tool item: {other:?}"),
+    };
+    // The call's, kept by a result without any.
+    assert_eq!(
+        folded_todos(&[call(Some(a.clone())), result(None)]),
+        Some(a.clone())
+    );
+    // Only the result's.
+    assert_eq!(
+        folded_todos(&[call(None), result(Some(b.clone()))]),
+        Some(b.clone())
+    );
+    // The result's replaces the call's.
+    assert_eq!(
+        folded_todos(&[call(Some(a)), result(Some(b.clone()))]),
+        Some(b)
+    );
 }
 
 #[test]
