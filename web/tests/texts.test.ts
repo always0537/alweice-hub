@@ -296,6 +296,14 @@ describe('texts', () => {
     }
   })
 
+  it('thinking says what PRD-12 says', () => {
+    expect(texts.thinking).toBe('Thinking')
+    expect(texts.thinkingNow).toBe('Thinking…')
+    expect(texts.thinkingNow.endsWith('…')).toBe(true)
+    expect(texts.showThinking).toBe('Show thinking')
+    expect(texts.hideThinking).toBe('Hide thinking')
+  })
+
   it('find says what PRD-11 says', () => {
     expect(texts.find).toBe('Find')
     expect(texts.noResults).toBe('No results')

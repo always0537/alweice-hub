@@ -245,6 +245,12 @@ export const texts = {
       ...(summary.messages > 0 ? [counted(summary.messages, 'message', 'messages')] : []),
     ].join(' · '),
   failedCount: (n: number) => `· ${n} failed`,
+  // The agent's thinking while a turn runs (PRD-12): done, still coming, and its open and close
+  // button.
+  thinking: 'Thinking',
+  thinkingNow: 'Thinking…',
+  showThinking: 'Show thinking',
+  hideThinking: 'Hide thinking',
   // Find in the conversation (PRD-11).
   find: 'Find',
   noResults: 'No results',

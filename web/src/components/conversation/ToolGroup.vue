@@ -3,7 +3,8 @@
 // the calls that failed in red, and while the turn runs the call that is running on the right.
 // It starts folded; opened, it shows each call's card in order. Folded, the cards are not
 // rendered at all, so a failed card opens only once the group is opened. The group's state is
-// the conversation view's: it says whether the group is open and hears the row's click.
+// the conversation view's: it says whether the group is open and hears the row's click. The
+// agent's thinking between the calls is drawn only while `showThinking` (as its turn says).
 import { computed } from 'vue'
 import type { Item } from '../../api'
 import { texts } from '../../texts'
@@ -18,7 +19,16 @@ const props = defineProps<{
   /** Whether the conversation runs. */
   live: boolean
   open: boolean
+  /** Whether the thinking between the calls is drawn. */
+  showThinking: boolean
 }>()
+
+/** The items drawn when open. */
+const shown = computed(() =>
+  props.showThinking
+    ? props.group.indexes
+    : props.group.indexes.filter((i) => props.items[i]?.type !== 'thinking'),
+)
 
 defineEmits<{ toggle: [] }>()
 
@@ -65,7 +75,7 @@ const current = computed(() => {
     </button>
     <ol v-if="open" class="mt-1 flex flex-col gap-3 border-l border-line pl-3">
       <ConversationItem
-        v-for="i in group.indexes"
+        v-for="i in shown"
         :key="i"
         :item="items[i]!"
         :index="i"
