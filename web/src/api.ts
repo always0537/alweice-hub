@@ -360,6 +360,8 @@ export type Item =
   /** `sent: false` when the prompt never reached the agent. */
   | { type: 'user'; text: string; sent?: boolean }
   | { type: 'assistant'; text: string; messageId?: string }
+  /** The agent's thinking, the pieces in a row joined; only a live conversation has it. */
+  | { type: 'thinking'; text: string; messageId?: string }
   | ToolItem
   /** A request that ended: `label` is the answer picked, `null` when it was cancelled. */
   | { type: 'request'; kind: RequestKind; title: string; label: string | null }

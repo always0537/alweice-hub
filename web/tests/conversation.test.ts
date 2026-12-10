@@ -178,4 +178,25 @@ describe('conversation', () => {
     expect(view.items[0]).toEqual(resumed)
   })
 
+  it('thinking folds like the core', () => {
+    const view = viewOf()
+    const think = (messageId: string, delta: string) => ev('thinking', { messageId, delta })
+    applyEvent(view, think('m3', 'A'))
+    applyEvent(view, think('m3', 'B'))
+    applyEvent(view, think('m4', 'C'))
+    applyEvent(view, think('m4', 'D'))
+    expect(view.items).toEqual([{ type: 'thinking', text: 'AB\n\nCD', messageId: 'm4' }])
+
+    // Text and thinking are never joined to each other.
+    applyEvent(view, ev('text', { messageId: 'm4', delta: 'E' }))
+    applyEvent(view, think('m4', 'F'))
+    applyEvent(view, ev('text', { messageId: 'm4', delta: 'G' }))
+    expect(view.items).toEqual([
+      { type: 'thinking', text: 'AB\n\nCD', messageId: 'm4' },
+      { type: 'assistant', text: 'E', messageId: 'm4' },
+      { type: 'thinking', text: 'F', messageId: 'm4' },
+      { type: 'assistant', text: 'G', messageId: 'm4' },
+    ])
+  })
+
 })

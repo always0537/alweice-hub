@@ -67,6 +67,8 @@ export function segmentsOf(item: Item, change: TodoChange | null): string[] {
       return item.label === null ? [] : [item.title, item.label]
     case 'notice':
       return [item.text]
+    case 'thinking':
+      return []
   }
 }
 
