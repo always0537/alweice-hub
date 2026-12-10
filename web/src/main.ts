@@ -6,6 +6,7 @@ import '@fontsource/jetbrains-mono/400.css'
 import '@fontsource/jetbrains-mono/500.css'
 import App from './App.vue'
 import { makeRouter } from './router'
+import { startSeenReporter } from './sessions'
 import { texts } from './texts'
 import { initTheme } from './theme'
 import './style.css'
@@ -13,4 +14,6 @@ import './style.css'
 document.title = texts.appName
 // Before mounting, so the first paint already has the theme's colors.
 initTheme()
-createApp(App).use(makeRouter()).mount('#app')
+const router = makeRouter()
+startSeenReporter(router)
+createApp(App).use(router).mount('#app')

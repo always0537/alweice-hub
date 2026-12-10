@@ -7,7 +7,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { Session } from '../../api'
-import { sessionsState, statusOf, titleOf, type SessionStatus } from '../../sessions'
+import { openId, sessionsState, statusOf, titleOf, type SessionStatus } from '../../sessions'
 import { signOut } from '../../signOut'
 import { texts } from '../../texts'
 import { useTheme } from '../../theme'
@@ -62,7 +62,7 @@ function grouped(list: Session[]): Folder[] {
 
 const visible = computed(() =>
   all.value.filter((s) => {
-    if (filter.value !== 'all' && statusOf(s) !== filter.value) return false
+    if (filter.value !== 'all' && statusOf(s, openId.value) !== filter.value) return false
     const q = normalizedQuery.value
     return !q || [titleOf(s), s.cwd, s.agentName].some((x) => x.toLowerCase().includes(q))
   }),
@@ -71,7 +71,7 @@ const folders = computed(() => grouped(visible.value))
 
 /** Every conversation in the order the sidebar shows them, filters aside. */
 const shownOrder = computed(() => grouped(all.value).flatMap((f) => f.list))
-const countOf = (status: SessionStatus) => all.value.filter((s) => statusOf(s) === status).length
+const countOf = (status: SessionStatus) => all.value.filter((s) => statusOf(s, openId.value) === status).length
 const waitingCount = computed(() => countOf('waiting'))
 const workingCount = computed(() => countOf('working'))
 
@@ -100,7 +100,7 @@ function nextWaiting() {
   const from = order.findIndex((s) => s.id === selectedId.value)
   for (let step = 1; step <= order.length; step++) {
     const s = order[(from + step + order.length) % order.length]!
-    if (statusOf(s) === 'waiting' && s.id !== selectedId.value) {
+    if (statusOf(s, openId.value) === 'waiting' && s.id !== selectedId.value) {
       void router.push(`/sessions/${encodeURIComponent(s.id)}`)
       return
     }

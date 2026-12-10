@@ -297,9 +297,14 @@
   .mark-idle {
     border: 2px solid var(--idle);
   }
-  .mark-error {
+  /* A result not seen yet: a filled square when it failed, a filled dot when it is done */
+  .mark-error,
+  .mark-failed {
     background: var(--error);
     border-radius: 2px;
+  }
+  .mark-done {
+    background: var(--accent);
   }
   .mark-ended {
     height: 2px;

@@ -244,6 +244,53 @@ export interface Session {
   agentStatus: AgentStatus
   /** What to do about `agentStatus`; `null` when it is `ok`. */
   agentHint: string | null
+  /**
+   * A result not seen yet: `failed` wins over `done`. `null` when there is none, and when an
+   * older core does not send it. Changes only through `session.patch`.
+   */
+  attention: 'done' | 'failed' | null
+  /**
+   * When it was pinned, in unix seconds; `null` when it is not pinned, and when an older core
+   * does not send it. Changes only through `session.patch`.
+   */
+  pinnedAt: number | null
+  /**
+   * When a prompt sent from Hub last reached the agent, in unix seconds; `null` when none did,
+   * and when an older core does not send it. Changes only through `session.patch`.
+   */
+  lastSentAt: number | null
+  /**
+   * What git says about its working folder. An older core does not send it; the web app then
+   * takes `key` as `cwd`, `kind` as `unknown`, `missing` as `false` and the rest as `null`.
+   * Changes only through `session.patch`.
+   */
+  folder: SessionFolder
+}
+
+/** What a working folder is: a repo's main checkout, a worktree, not in git, or not known yet. */
+export type FolderKind = 'main' | 'worktree' | 'plain' | 'unknown'
+
+/** A session's working folder as git sees it. */
+export interface SessionFolder {
+  /** The folder as the core compares folders; the web app uses it as is. */
+  key: string
+  /** The last kind known; `unknown` until it was told once. */
+  kind: FolderKind
+  /**
+   * The repo, for `main` and `worktree`: `key` is the same for a main checkout and its
+   * worktrees, `name` is the repo's name, `root` the main checkout's path.
+   */
+  repo: { key: string; name: string; root: string } | null
+  /** Where `cwd` is inside the working tree (`/`-separated, e.g. `web`); `null` at its root. */
+  subpath: string | null
+  /** The branch checked out; `null` when HEAD is detached. */
+  branch: string | null
+  /** The commit (7 characters) when HEAD is detached; `null` otherwise. */
+  head: string | null
+  /** Why git could not be read last time; the other fields are then the last ones known. */
+  gitError: string | null
+  /** Whether `cwd` is no longer a folder. */
+  missing: boolean
 }
 
 export type SessionState = 'running' | 'waiting' | 'ended'
@@ -441,6 +488,25 @@ export async function sendPrompt(id: string, text: string): Promise<string> {
 /** Asks the agent to stop the turn; answered once it did. */
 export async function interruptSession(id: string): Promise<void> {
   await request('POST', sessionPath(id, 'interrupt'), {})
+}
+
+/**
+ * Pins or unpins a session; answers the session as the core now has it. The list changes when
+ * the core's `session.patch` arrives, not here.
+ */
+export async function setPinned(id: string, pinned: boolean): Promise<Session> {
+  const res = await request('PUT', sessionPath(id, 'pin'), { pinned })
+  return (await res.json()) as Session
+}
+
+/** Tells the core the session's result was seen. Never fails. */
+export async function markSeen(id: string): Promise<void> {
+  try {
+    await request('POST', sessionPath(id, 'seen'), {})
+  } catch {
+    // Not sent again: the next time the result is seen sends it anew, and a 404 means the
+    // session was just removed. Failures that concern the whole app were shown by request().
+  }
 }
 
 export async function answerRequest(id: string, requestId: string, answer: Answer): Promise<void> {

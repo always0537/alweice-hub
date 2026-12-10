@@ -253,24 +253,43 @@ export const KINDS = {
   ],
 }
 
-/** A session as the core describes it. */
-export const sessionOf = (id: string, over: Partial<Session> = {}): Session => ({
-  id,
-  agentId: 'A1',
-  agentName: 'work',
-  kindName: 'Claude Code',
-  agentSessionId: `agent-${id}`,
-  cwd: '/w',
-  title: `Title ${id}`,
-  updatedAt: 1765000000,
-  state: 'ended',
-  turnRunning: false,
-  exitReason: null,
-  resumable: { ok: true, reason: null },
-  agentStatus: 'ok',
-  agentHint: null,
-  ...over,
-})
+/**
+ * A session as the core describes it: no marks, and a folder not known yet whose key is the
+ * session's `cwd`, unless `over` says otherwise.
+ */
+export const sessionOf = (id: string, over: Partial<Session> = {}): Session => {
+  const cwd = over.cwd ?? '/w'
+  return {
+    id,
+    agentId: 'A1',
+    agentName: 'work',
+    kindName: 'Claude Code',
+    agentSessionId: `agent-${id}`,
+    cwd,
+    title: `Title ${id}`,
+    updatedAt: 1765000000,
+    state: 'ended',
+    turnRunning: false,
+    exitReason: null,
+    resumable: { ok: true, reason: null },
+    agentStatus: 'ok',
+    agentHint: null,
+    attention: null,
+    pinnedAt: null,
+    lastSentAt: null,
+    folder: {
+      key: cwd,
+      kind: 'unknown',
+      repo: null,
+      subpath: null,
+      branch: null,
+      head: null,
+      gitError: null,
+      missing: false,
+    },
+    ...over,
+  }
+}
 
 /** Installs the fake `fetch` around every test, with what the signed-in app asks for. */
 export function useFakeCore() {

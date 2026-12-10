@@ -11,15 +11,19 @@ import {
   listAgents,
   listExisting,
   listSessions,
+  markSeen,
   removeAgent,
   resumeSession,
   sendPrompt,
   setMode,
   setModel,
+  setPinned,
+  TIMEOUT_MS,
   Unreachable,
 } from '../src/api'
 import { session } from '../src/session'
-import { answer, calls, error, useFakeCore } from './harness'
+import { sessionsState } from '../src/sessions'
+import { answer, calls, error, sessionOf, useFakeCore } from './harness'
 
 useFakeCore()
 
@@ -142,6 +146,56 @@ describe('session calls', () => {
     expect(post).toMatchObject({ method: 'POST', path: '/api/sessions/import' })
     expect(post.headers['Content-Type']).toBe('application/json')
     expect(JSON.parse(post.body!)).toEqual({ agentId: 'A1', agentSessionId: 'abc', cwd: '/w' })
+  })
+
+  it('pin and seen calls', async () => {
+    vi.useFakeTimers()
+    try {
+      session.phase = 'ready'
+      sessionsState.sessions = [sessionOf('S1')]
+      const pinned = sessionOf('S1', { pinnedAt: 1800000123 })
+      answer('PUT /api/sessions/S1/pin', { status: 200, body: pinned })
+      expect(await setPinned('S1', true)).toEqual(pinned)
+      const pin = calls.at(-1)!
+      expect(pin).toMatchObject({ method: 'PUT', path: '/api/sessions/S1/pin' })
+      expect(pin.headers['Content-Type']).toBe('application/json')
+      expect(JSON.parse(pin.body!)).toEqual({ pinned: true })
+      // The list waits for the core's session.patch.
+      expect(sessionsState.sessions).toEqual([sessionOf('S1')])
+
+      answer('PUT /api/sessions/S1/pin', error(404, 'SESSION_NOT_FOUND', 'gone'))
+      const missing = setPinned('S1', false)
+      await expect(missing).rejects.toBeInstanceOf(ApiError)
+      await expect(missing).rejects.toMatchObject({ status: 404, code: 'SESSION_NOT_FOUND' })
+      expect(JSON.parse(calls.at(-1)!.body!)).toEqual({ pinned: false })
+
+      answer('POST /api/sessions/S1/seen', { status: 204 })
+      await expect(markSeen('S1')).resolves.toBeUndefined()
+      const seen = calls.at(-1)!
+      expect(seen).toMatchObject({ method: 'POST', path: '/api/sessions/S1/seen' })
+      expect(seen.headers['Content-Type']).toBe('application/json')
+      expect(JSON.parse(seen.body!)).toEqual({})
+
+      answer('POST /api/sessions/S1/seen', error(404, 'SESSION_NOT_FOUND', 'gone'))
+      await expect(markSeen('S1')).resolves.toBeUndefined()
+
+      // Both give up after TIMEOUT_MS.
+      answer('PUT /api/sessions/S1/pin', 'pending')
+      const slowPin = setPinned('S1', true)
+      slowPin.catch(() => {})
+      answer('POST /api/sessions/S1/seen', 'pending')
+      const slowSeen = markSeen('S1')
+      let seenDone = false
+      void slowSeen.then(() => (seenDone = true))
+      await vi.advanceTimersByTimeAsync(TIMEOUT_MS - 1)
+      expect(seenDone).toBe(false)
+      expect(session.phase).toBe('ready')
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(slowPin).rejects.toBeInstanceOf(Unreachable)
+      expect(seenDone).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

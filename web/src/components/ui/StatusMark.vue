@@ -1,11 +1,10 @@
 <script setup lang="ts">
 // A session's status as a shape and a color (.mark-* in style.css), so it reads without color
 // vision; the tooltip and the accessible name say it in words.
+import type { SessionStatus } from '../../sessions'
 import { texts } from '../../texts'
 
-export type MarkStatus = 'working' | 'idle' | 'waiting' | 'ended'
-
-defineProps<{ status: MarkStatus }>()
+defineProps<{ status: SessionStatus }>()
 </script>
 
 <template>

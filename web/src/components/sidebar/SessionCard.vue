@@ -4,7 +4,7 @@
 // it shows on hover or when focus is in the card, and can always be reached with Tab.
 import { computed } from 'vue'
 import type { Session } from '../../api'
-import { kindOf, statusOf, titleOf } from '../../sessions'
+import { kindOf, openId, statusOf, titleOf } from '../../sessions'
 import { texts } from '../../texts'
 import { ago } from '../../time'
 import AgentLogo from '../ui/AgentLogo.vue'
@@ -19,7 +19,7 @@ const { session, selected, now } = defineProps<{
 }>()
 const emit = defineEmits<{ delete: [] }>()
 
-const status = computed(() => statusOf(session))
+const status = computed(() => statusOf(session, openId.value))
 const title = computed(() => titleOf(session))
 
 const cardClass = computed(() => {

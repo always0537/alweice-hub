@@ -73,6 +73,8 @@ describe('texts', () => {
       idle: 'Idle',
       waiting: 'Needs you',
       ended: 'Ended',
+      failed: 'Failed',
+      done: 'Done',
     })
     expect(texts.themeName).toEqual({ monokai: 'Monokai', light: 'Light' })
     expect(texts.toolVerb).toEqual({
@@ -284,5 +286,28 @@ describe('texts', () => {
     ]) {
       expect(Object.hasOwn(texts, key), key).toBe(false)
     }
+  })
+
+  it('PRD-10 texts', () => {
+    const plain = {
+      pinned: 'Pinned',
+      pin: 'Pin',
+      unpin: 'Unpin',
+      folderNotFound: 'Folder not found',
+      cantReadGit: "Can't read git",
+      notOnAnyBranch: 'Not on any branch',
+      groupBy: 'Group by',
+      sortBy: 'Sort by',
+      viewOptions: 'View options',
+    }
+    for (const [key, value] of Object.entries(plain)) {
+      expect(texts[key as keyof typeof texts], key).toBe(value)
+    }
+    expect(texts.groupByName).toEqual({ project: 'Project', status: 'Status' })
+    expect(texts.sortByName).toEqual({ added: 'Added', lastSent: 'Last sent' })
+    expect(texts.cantReadGitWhy('x')).toBe("Can't read git: x")
+    expect(texts.detachedAt('abc1234')).toBe('detached @ abc1234')
+    expect(texts.statusMark.failed).toBe('Failed')
+    expect(texts.statusMark.done).toBe('Done')
   })
 })
