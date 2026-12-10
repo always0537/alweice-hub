@@ -270,4 +270,4 @@ pub(crate) async fn probe(git: Option<&Path>, cwd: &Path) -> Probe {
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;

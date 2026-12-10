@@ -107,6 +107,14 @@ pub struct TestHooks {
     /// again; `None` is every 20 seconds.
     #[cfg(feature = "test-hooks")]
     pub events_ping: Option<Duration>,
+    /// `HUB_TEST_GIT`: the git to run instead of the one on PATH; an empty path is as if there
+    /// were none. Not checked for `.cmd` or `.bat`.
+    #[cfg(feature = "test-hooks")]
+    pub git: Option<PathBuf>,
+    /// How often the working folders are looked at; `None` is every 2 seconds. Only for tests
+    /// that run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub folders_poll: Option<Duration>,
 }
 
 impl TestHooks {
@@ -141,6 +149,28 @@ impl TestHooks {
             return every;
         }
         crate::events::PING_EVERY
+    }
+
+    /// The git the working folders are asked about with: `HUB_TEST_GIT` when set, else the one
+    /// on the process's PATH (not `search_path`), unless it is a `.cmd` or `.bat`.
+    fn git(&self) -> Option<PathBuf> {
+        #[cfg(feature = "test-hooks")]
+        if let Some(git) = &self.git {
+            return (!git.as_os_str().is_empty()).then(|| git.clone());
+        }
+        crate::folders::probe::usable_git(hub_platform::find_executable(
+            "git",
+            std::env::var_os("PATH").as_deref(),
+        ))
+    }
+
+    /// How often the working folders are looked at.
+    fn folders_poll(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(every) = self.folders_poll {
+            return every;
+        }
+        crate::folders::POLL_EVERY
     }
 
     /// The version this core reports.
@@ -351,11 +381,17 @@ pub async fn serve(
         config.clock.clone(),
         config.agent_env(),
         config.hooks.session_driver(),
+        config.hooks.git(),
     );
     if let Some(capacity) = config.hooks.events_capacity() {
         sessions = sessions.with_bus_capacity(capacity);
     }
     let sessions = Arc::new(sessions);
+    // Before any request: the first list already holds each session's last known folder.
+    sessions
+        .start_folders(config.hooks.folders_poll())
+        .await
+        .map_err(io::Error::other)?;
     let (closing, closing_rx) = watch::channel(false);
     let (sockets_tx, sockets) = watch::channel(0);
     let state = Arc::new(AppState {

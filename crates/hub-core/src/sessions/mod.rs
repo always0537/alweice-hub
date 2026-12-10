@@ -22,6 +22,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::clock::Clock;
+use crate::folders::{FolderView, Folders};
 use crate::log::Log;
 use crate::server::Db;
 
@@ -51,7 +52,9 @@ pub const RESUMED_NOTICE: &str = "Resumed this conversation.";
 /// `{"id":"01JF9Q…","agentId":"01JF7K…","agentName":"claude code work","kindName":"Claude Code",
 /// "agentSessionId":"8f1c2a4e-…","cwd":"D:\\work\\repo","title":"Refactor main.rs","updatedAt":1765180800,
 /// "state":"running","turnRunning":true,"exitReason":null,"resumable":{"ok":true,"reason":null},"agentStatus":"ok","agentHint":null,
-/// "attention":"done","pinnedAt":1765180000,"lastSentAt":1765180790}`.
+/// "attention":"done","pinnedAt":1765180000,"lastSentAt":1765180790,
+/// "folder":{"key":"d:\\work\\repo","kind":"main","repo":{"key":"d:\\work\\repo\\.git","name":"repo",
+/// "root":"D:\\work\\repo"},"subpath":null,"branch":"main","head":null,"gitError":null,"missing":false}}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionView {
@@ -87,6 +90,9 @@ pub struct SessionView {
     /// requests and prompts dropped from the queue do not count. Changed only by
     /// `session.patch`.
     pub last_sent_at: Option<i64>,
+    /// What git says about the working folder (the last known). Changed only by
+    /// `session.patch`.
+    pub folder: FolderView,
 }
 
 /// A result of a session not seen yet. JSON: `"done"`, `"failed"`.
@@ -340,6 +346,8 @@ pub struct Sessions {
     /// Held while a mark is written, read back and sent (`marks.rs`), so a later `session.patch`
     /// of a mark always holds the newer value.
     marks: Arc<tokio::sync::Mutex<()>>,
+    /// The working folders of the sessions in the list, and what git says about them.
+    folders: Arc<Folders>,
 }
 
 impl Sessions {
@@ -349,18 +357,46 @@ impl Sessions {
         clock: Arc<dyn Clock>,
         env: Option<AgentEnv>,
         driver_override: Option<Arc<dyn SessionDriver>>,
+        git: Option<PathBuf>,
     ) -> Sessions {
+        let bus = Arc::new(Bus::new());
+        let to = bus.clone();
+        let folders = Folders::new(db.clone(), git, move |id, folder| {
+            to.publish(
+                "session.patch",
+                Some(id),
+                serde_json::json!({ "folder": folder }),
+            );
+        });
+        folders.set_log(log.clone());
         Sessions {
             db,
             log,
             clock,
             env,
             driver_override,
-            bus: Arc::new(Bus::new()),
+            bus,
+            folders,
             live: Arc::default(),
             stopping: Arc::new(tokio::sync::watch::Sender::new(false)),
             marks: Arc::default(),
         }
+    }
+
+    /// Starts following the working folders (at the start of the core, before any request):
+    /// what the `folders` table knows first, then every session in the list (the rows of other
+    /// folders go), then the look every `poll` in the background.
+    pub(crate) async fn start_folders(&self, poll: Duration) -> Result<(), SessionError> {
+        self.folders.load().await;
+        let rows = self.with_db(|conn| db::list(conn)).await?;
+        for row in &rows {
+            self.folders.track(&row.id, Path::new(&row.cwd));
+        }
+        // Rows of folders no session is in (left by a run that stopped first) go.
+        self.folders.forget_unused().await;
+        self.folders.set_poll(poll);
+        self.folders.spawn();
+        Ok(())
     }
 
     /// Sets how far a subscriber may fall behind before it is cut off (default 1,024, DESIGN-05
@@ -549,6 +585,8 @@ impl Sessions {
         let view = self.view(row).await?;
         let data = serde_json::to_value(&view).unwrap_or_default();
         self.publish("session.added", Some(&view.id), data);
+        // After `session.added`: its folder's first `session.patch` must not come before it.
+        self.folders.track(&view.id, &folder);
         Ok(view)
     }
 

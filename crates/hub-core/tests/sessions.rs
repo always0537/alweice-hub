@@ -164,6 +164,28 @@ fn list(c: &TestCore) -> Vec<Value> {
     r.json()["sessions"].as_array().unwrap().clone()
 }
 
+/// `v` without the sessions' `folder`: a session, a list of them, or an answer holding one
+/// in `session`. The core asks git about the work folder in the background, so `folder` may
+/// change between two reads (`tests/folders.rs` tests it).
+fn without_folder(v: impl Into<Value>) -> Value {
+    let mut v = v.into();
+    match &mut v {
+        Value::Array(items) => {
+            for item in items {
+                *item = without_folder(item.take());
+            }
+        }
+        Value::Object(map) => {
+            map.remove("folder");
+            if let Some(session) = map.get_mut("session") {
+                *session = without_folder(session.take());
+            }
+        }
+        _ => {}
+    }
+    v
+}
+
 fn keys(v: &Value) -> Vec<&str> {
     let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort_unstable();
@@ -198,7 +220,10 @@ fn list_sessions() {
     let first = imported(&c, &agent, S1);
     let second = imported(&c, &agent, S2);
     let sessions = list(&c);
-    assert_eq!(sessions, [second.clone(), first.clone()]);
+    assert_eq!(
+        without_folder(sessions.clone()),
+        without_folder(vec![second.clone(), first.clone()])
+    );
     for s in &sessions {
         assert_eq!(
             keys(s),
@@ -211,6 +236,7 @@ fn list_sessions() {
                 "attention",
                 "cwd",
                 "exitReason",
+                "folder",
                 "id",
                 "kindName",
                 "lastSentAt",
@@ -240,7 +266,7 @@ fn sessions_survive_a_restart() {
     let before = list(&c);
     assert_eq!(before.len(), 2);
     c.restart();
-    assert_eq!(list(&c), before);
+    assert_eq!(without_folder(list(&c)), without_folder(before));
 }
 
 #[test]
@@ -263,8 +289,14 @@ fn items_of_a_session() {
     let mut updated = session.clone();
     updated["title"] = json!("First, renamed");
     updated["updatedAt"] = json!(START + 100);
-    assert_eq!(v["session"], updated);
-    assert_eq!(list(&c), [updated.clone()]);
+    assert_eq!(
+        without_folder(v["session"].clone()),
+        without_folder(updated.clone())
+    );
+    assert_eq!(
+        without_folder(list(&c)),
+        without_folder(vec![updated.clone()])
+    );
 
     let mut gone = script();
     gone["history"][S1] = json!({"error": {"kind": "history_missing"}});
@@ -274,12 +306,21 @@ fn items_of_a_session() {
     let v2 = r.json();
     assert_eq!(v2["items"], json!([]));
     assert_eq!(v2["unavailable"], true);
-    assert_eq!(v2["session"], updated);
+    assert_eq!(
+        without_folder(v2["session"].clone()),
+        without_folder(updated)
+    );
 
     write_script(&c, &script());
     let r = get(&c, &path);
     assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json(), v);
+    // `seq` too: a folder `session.patch` the core sends in the background moves it on.
+    let (mut again, mut first) = (without_folder(r.json()), without_folder(v.clone()));
+    let (seq_again, seq_first) = (again["seq"].as_u64().unwrap(), v["seq"].as_u64().unwrap());
+    assert!(seq_again >= seq_first, "{seq_again} < {seq_first}");
+    again.as_object_mut().unwrap().remove("seq");
+    first.as_object_mut().unwrap().remove("seq");
+    assert_eq!(again, first);
 
     let r = get(&c, "/api/sessions/01JF9Q0000000000000000000/items");
     assert_error(&r, 404, "SESSION_NOT_FOUND", "Session not found.");
@@ -297,7 +338,7 @@ fn delete_a_session_then_add_it_back() {
     let r = send(&c, "DELETE", &path, None);
     assert_eq!(r.status, 204, "{}", r.body);
     assert_eq!(r.body, "");
-    assert_eq!(list(&c), [other]);
+    assert_eq!(without_folder(list(&c)), without_folder(vec![other]));
 
     let r = send(&c, "DELETE", &path, None);
     assert_error(&r, 404, "SESSION_NOT_FOUND", "Session not found.");
@@ -405,7 +446,7 @@ fn import_a_session() {
     assert_eq!(v["title"], "Second");
     assert_eq!(v["updatedAt"], START + 30);
     assert_eq!(v["id"].as_str().unwrap().len(), 26);
-    assert_eq!(list(&c), [v]);
+    assert_eq!(without_folder(list(&c)), without_folder(vec![v]));
 }
 
 #[test]
@@ -529,7 +570,7 @@ fn removing_an_agent_removes_its_sessions() {
 
     let r = send(&c, "DELETE", &format!("/api/agents/{agent}"), None);
     assert_eq!(r.status, 204, "{}", r.body);
-    assert_eq!(list(&c), [kept]);
+    assert_eq!(without_folder(list(&c)), without_folder(vec![kept]));
     let left: i64 = c
         .db()
         .query_row(
@@ -582,7 +623,7 @@ fn session_writes_need_sign_in_and_same_origin() {
         assert_eq!(r.status, 415, "{method} {path}: {}", r.body);
     }
     // Nothing got through.
-    assert_eq!(list(&c), [session]);
+    assert_eq!(without_folder(list(&c)), without_folder(vec![session]));
 }
 
 #[test]

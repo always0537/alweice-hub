@@ -7,9 +7,6 @@
 //! something changed. What it learns goes out as `session.patch {"folder": …}` to each session
 //! in that folder, and the part worth keeping across restarts goes in the `folders` table.
 
-// Nothing follows folders yet; the sessions do once their view tells the folder.
-#![allow(dead_code)]
-
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -350,8 +347,9 @@ impl Folders {
     }
 
     /// Follows the folder of a session put in the list (or found there at the start). A new
-    /// folder is looked at in the next round, which starts now; git is not run here. Following
-    /// the same session in the same folder again changes nothing.
+    /// folder is looked at in the next round, which starts now; git is not run here. A session
+    /// joining a folder looked at already is sent its folder at once. Following the same
+    /// session in the same folder again changes nothing.
     pub fn track(&self, session_id: &str, cwd: &Path) {
         let key = hub_platform::dir_key(cwd);
         {
@@ -380,6 +378,12 @@ impl Folders {
                 checked: false,
             });
             entry.sessions.insert(session_id.to_string());
+            // A folder looked at already may have changed after the session's view was made,
+            // and its next `session.patch` only comes with its next change: tell it now. Under
+            // the lock, so a newer view taken in later is told after this one.
+            if entry.checked {
+                (self.publish)(session_id, &entry.view);
+            }
             state.ids.insert(session_id.to_string(), key);
         }
         self.wake.notify_one();

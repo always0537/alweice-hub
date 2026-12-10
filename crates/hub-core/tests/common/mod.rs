@@ -156,6 +156,12 @@ pub struct TestCore {
     pub events_ping: Option<Duration>,
     /// `ServerConfig::proxy_origins`. Takes effect on `restart()`.
     pub proxy_origins: Vec<hub_core::config::ProxyOrigin>,
+    /// `TestHooks::git` (with the `test-hooks` feature only): `Some("")` is as if there were no
+    /// git. Takes effect on `restart()`.
+    pub git: Option<PathBuf>,
+    /// `TestHooks::folders_poll` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub folders_poll: Option<Duration>,
 }
 
 impl TestCore {
@@ -187,6 +193,8 @@ impl TestCore {
             events_capacity: None,
             events_ping: None,
             proxy_origins: vec![],
+            git: None,
+            folders_poll: None,
         };
         core.serve();
         core
@@ -219,6 +227,8 @@ impl TestCore {
             session_script: self.session_script.clone(),
             events_capacity: self.events_capacity,
             events_ping: self.events_ping,
+            git: self.git.clone(),
+            folders_poll: self.folders_poll,
             ..TestHooks::default()
         }
     }

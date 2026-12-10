@@ -347,6 +347,8 @@ impl Sessions {
         let facts = self.facts_of(&row).await?;
         let view = row.view(SessionState::Running, false, None, &facts);
         let commands = self.run_actor(guard, &agent.id, live, "session.added", &view);
+        // After `session.added`: its folder's first `session.patch` must not come before it.
+        self.folders.track(&view.id, &folder);
         if text.trim().is_empty() {
             return Ok(view);
         }
@@ -484,6 +486,7 @@ impl Sessions {
         self.end_and_wait(id).await;
         let key = id.to_string();
         self.with_db(move |conn| db::delete(conn, &key)).await?;
+        self.folders.untrack(id);
         self.forget(id);
         Ok(())
     }
@@ -524,6 +527,7 @@ impl Sessions {
             .with_db(move |conn| db::remove_agent(conn, &key))
             .await?;
         for id in &removed {
+            self.folders.untrack(id);
             self.forget(id);
         }
         Ok(())
@@ -609,6 +613,7 @@ impl Sessions {
                 live.kill();
                 return Err(e);
             }
+            self.folders.track(&row.id, Path::new(&row.cwd));
             let view = row.view(SessionState::Running, false, None, &facts);
             self.run_actor(guard, &row.agent_id, live, "session.updated", &view);
             return Ok(view);

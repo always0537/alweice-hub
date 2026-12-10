@@ -45,6 +45,7 @@ fn list_has_seq_and_run() {
         "attention",
         "pinnedAt",
         "lastSentAt",
+        "folder",
     ] {
         assert!(session.get(key).is_some(), "{key}: {session}");
     }

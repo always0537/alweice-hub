@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -115,7 +116,37 @@ impl Fixture {
             self.clock.clone(),
             env,
             Some(driver),
+            None,
         )
+    }
+
+    /// `Sessions` with `git`, following the working folders every `poll` as the core does.
+    pub(super) async fn open_with_git(&self, git: PathBuf, poll: std::time::Duration) -> Sessions {
+        let sessions = Sessions::new(
+            Db::new(self.conn()),
+            Log::new(&self.data),
+            self.clock.clone(),
+            Some(self.env()),
+            Some(self.driver.clone()),
+            Some(git),
+        );
+        sessions.start_folders(poll).await.unwrap();
+        sessions
+    }
+
+    /// The folder of a session in the work folder before git was asked: `Fixture` does not
+    /// follow folders.
+    pub(super) fn unknown_folder(&self) -> crate::folders::FolderView {
+        crate::folders::FolderView {
+            key: hub_platform::dir_key(&self.work),
+            kind: crate::folders::FolderKind::Unknown,
+            repo: None,
+            subpath: None,
+            branch: None,
+            head: None,
+            git_error: None,
+            missing: false,
+        }
     }
 
     pub(super) fn write_script(&self, script: Value) {
@@ -319,6 +350,7 @@ async fn list_is_newest_first() {
             attention: None,
             pinned_at: None,
             last_sent_at: None,
+            folder: fx.unknown_folder(),
         }
     );
     assert_eq!(list[1].agent_name, "off");
@@ -662,6 +694,7 @@ async fn import_adds_a_row() {
             attention: None,
             pinned_at: None,
             last_sent_at: None,
+            folder: fx.unknown_folder(),
         }
     );
     assert_eq!(
@@ -1031,4 +1064,46 @@ pub(super) fn ended_items(items: Vec<Item>, unavailable: bool, session: SessionV
         models: None,
         modes: None,
     }
+}
+
+/// A folder that changes goes out as a `session.patch` holding only `folder`, to each session
+/// in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_goes_out_as_session_patch() {
+    use crate::folders::probe::tests::{git, repo};
+    use crate::sessions::live::tests::{live, subscribe};
+
+    let fx = Fixture::new();
+    let r = fx._tmp.path().join("r");
+    repo(&r);
+    // Each session gets an agent session id of its own.
+    fx.write_script(live(json!({"agentSessionId": null}), json!({})));
+    let sessions = fx
+        .open_with_git(git(), std::time::Duration::from_millis(50))
+        .await;
+    let mut sub = subscribe(&sessions).await;
+    let cwd = r.to_string_lossy().into_owned();
+    let mut ids = BTreeSet::new();
+    for _ in 0..2 {
+        ids.insert(sessions.create(&fx.ok.id, &cwd, "hi").await.unwrap().id);
+    }
+
+    let mut patched = BTreeSet::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while patched != ids {
+        let event = tokio::time::timeout_at(deadline, sub.next())
+            .await
+            .unwrap_or_else(|_| panic!("only {patched:?} of {ids:?} got their folder"))
+            .unwrap();
+        let data = &event.data;
+        if event.kind != "session.patch" || data.get("folder").is_none() {
+            continue;
+        }
+        let keys: Vec<&String> = data.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["folder"], "{data}");
+        assert_eq!(data["folder"]["kind"], "main", "{data}");
+        let id = event.session.clone().unwrap();
+        assert!(patched.insert(id.clone()), "{id} told twice: {data}");
+    }
+    sessions.shutdown().await;
 }
