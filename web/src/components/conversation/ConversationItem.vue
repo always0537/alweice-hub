@@ -14,13 +14,15 @@ defineProps<{
   live: boolean
   /** Whether this answer is still coming. */
   streaming?: boolean
+  /** Its position in the conversation's items (`data-index`). */
+  index?: number
 }>()
 
 const small = 'text-[12px] text-faint'
 </script>
 
 <template>
-  <li :data-item="item.type" data-test="item" class="flex min-w-0 flex-col">
+  <li :data-item="item.type" :data-index="index" data-test="item" class="flex min-w-0 flex-col">
     <div
       v-if="item.type === 'user'"
       class="my-1 flex max-w-[80%] flex-col items-end gap-1 self-end max-md:max-w-[92%]"

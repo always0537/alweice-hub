@@ -367,6 +367,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
                 v-for="(item, i) in view.items"
                 :key="i"
                 :item="item"
+                :index="i"
                 :live="live"
                 :streaming="turnRunning && i === view.items.length - 1"
               />
