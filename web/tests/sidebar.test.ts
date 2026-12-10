@@ -851,6 +851,32 @@ describe('sidebar', () => {
     expect(saved()).toEqual([])
   })
 
+  it('collapsed projects are kept while grouped by status', async () => {
+    const root = '/r/app'
+    await mountSidebar('/', [
+      sessionIn('S2', inRepo(root, root, 'main')),
+      sessionIn('S1', plain('/w/notes')),
+    ])
+    await rowOf(projectOf('app · main')).get('[data-test=project-toggle]').trigger('click')
+    expect(saved()).toEqual([`pj:${root}`])
+    const pick = async (choice: string) => {
+      await byTest('view-options').trigger('click')
+      await settle()
+      await byTest(choice).trigger('click')
+      await settle()
+    }
+    await pick('group-by-status')
+    expect(w.find('[data-test=project]').exists()).toBe(false)
+    expect(saved()).toEqual([`pj:${root}`])
+    await remount()
+    await pick('group-by-project')
+    expect(saved()).toEqual([`pj:${root}`])
+    expect(
+      rowOf(projectOf('app · main')).get('[data-test=project-toggle]').attributes('aria-expanded'),
+    ).toBe('false')
+    expect(cardIds()).toEqual(['S1'])
+  })
+
   it('card second line', async () => {
     const root = '/r/app'
     await mountSidebar('/', [

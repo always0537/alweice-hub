@@ -99,12 +99,23 @@ function projectTip(p: Project): string {
 
 // Collapsed groups: remembered, dropped once a group is no longer on the list, and opened for
 // the selected conversation (from the address, "next", or one just started or added). The keys
-// on the list come from the whole list, filters aside, so filtering never drops one.
+// on the list come from the whole list, filters aside, so filtering never drops one; and those of
+// the projects and workspaces from the list grouped by project, whatever the grouping shown, so
+// grouping by status for a while keeps them.
+const projectKeys = computed(
+  () =>
+    buildTree(
+      all.value,
+      null,
+      { groupBy: 'project', sortBy: 'added', collapsed: [] },
+      { status: 'all', query: '' },
+    ).keysOf,
+)
 watch(
   () => {
     if (sessionsState.sessions === null) return null
     const present = new Set(['pinned', ...STATUS_ORDER.map((s) => `st:${s}`)])
-    for (const keys of Object.values(tree.value.keysOf)) for (const k of keys) present.add(k)
+    for (const keys of Object.values(projectKeys.value)) for (const k of keys) present.add(k)
     return [...present].sort().join('\n')
   },
   (present) => {
