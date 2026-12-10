@@ -1403,3 +1403,38 @@ fn fold_keeps_thinking_apart() {
         ]
     );
 }
+
+#[test]
+fn usage_event_serializes_as_designed() {
+    let event = SessionEvent::Usage {
+        used: 46210,
+        size: 200000,
+    };
+    let json = json!({"type": "usage", "data": {"used": 46210, "size": 200000}});
+    assert_eq!(to_json(&event), json);
+    assert_eq!(serde_json::from_value::<SessionEvent>(json).unwrap(), event);
+}
+
+#[test]
+fn usage_adds_no_item() {
+    let usage = |used| SessionEvent::Usage { used, size: 200000 };
+    let without = [
+        text("m1", "a"),
+        tool_call("t1", "Read a"),
+        thinking("m2", "b"),
+        text("m2", "c"),
+    ];
+    let with = [
+        usage(1),
+        text("m1", "a"),
+        usage(2),
+        tool_call("t1", "Read a"),
+        usage(0),
+        thinking("m2", "b"),
+        usage(3),
+        text("m2", "c"),
+        usage(4),
+    ];
+    assert_eq!(fold(&with), fold(&without));
+    assert_eq!(fold(&[usage(1)]), []);
+}

@@ -117,6 +117,9 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
     case 'session.mode_changed':
       view.mode = d.mode
       break
+    case 'session.usage':
+      view.usage = { used: d.used, size: d.size }
+      break
     case 'session.state':
       view.models = d.models ?? null
       view.modes = d.modes ?? null
@@ -136,6 +139,7 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
         view.modes = null
         view.model = null
         view.mode = null
+        view.usage = null
       } else if (was === 'ended') {
         return 'read-again'
       }

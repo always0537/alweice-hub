@@ -534,6 +534,10 @@ fn thought(text: &str) -> Value {
     json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": text}})
 }
 
+fn usage(used: u64, size: u64) -> SessionEvent {
+    SessionEvent::Usage { used, size }
+}
+
 fn tool_result(id: &str, ok: bool) -> SessionEvent {
     SessionEvent::plain_tool_result(id, ok)
 }
@@ -627,13 +631,16 @@ async fn live_updates_map_to_events() {
         vec![
             SessionEvent::TurnStarted {},
             thinking("m1", "Thinking about the request."),
+            usage(12102, 1048576),
             tool_call("call_13665328545151538398", "File perm-fixture0.txt"),
             tool_result("call_13665328545151538398", true),
+            usage(12177, 1048576),
             tool_call("call_9418100075863436129", "echo hi"),
             tool_result("call_9418100075863436129", true),
             text("m2", "Created perm-fixture0.txt "),
             text("m2", "(it holds hi) "),
             text("m2", "and ran echo hi."),
+            usage(12346, 1048576),
             text("msg-7", "A"),
             text("m3", "B"),
             text("m4", "C"),
@@ -641,6 +648,7 @@ async fn live_updates_map_to_events() {
             tool_result("t9", false),
             tool_call("t10", ""),
             tool_result("t10", true),
+            usage(1, 2),
             thinking("m5", "hmm"),
             SessionEvent::TurnEnded(TurnEnd::Done),
         ]
@@ -1021,6 +1029,7 @@ async fn live_interrupt_cancels_requests() {
                 label: None,
             },
             text("m1", "1\n2"),
+            usage(15631, 1048576),
             SessionEvent::TurnEnded(TurnEnd::Interrupted),
         ]
     );
@@ -1168,9 +1177,11 @@ async fn live_agent_mode_and_title_updates() {
         plain_events(turn(&mut live).await),
         vec![
             SessionEvent::TurnStarted {},
+            usage(0, 1048576),
             SessionEvent::Title {
                 title: "Read Folder File List".to_string()
             },
+            usage(11727, 1048576),
             tool_call(
                 tool,
                 "Get-ChildItem -Force | Select-Object Name, Mode, Length"
@@ -1178,6 +1189,7 @@ async fn live_agent_mode_and_title_updates() {
             tool_result(tool, true),
             text("m1", "The folder is empty: "),
             text("m1", "no files or folders."),
+            usage(11794, 1048576),
             SessionEvent::ModeChanged {
                 mode: "plan".to_string()
             },
@@ -1546,5 +1558,63 @@ fn agy_target_order() {
     assert_eq!(
         relative_to("C:\\Users\\u\\proj", "C:\\Users\\u\\proj"),
         None
+    );
+}
+
+#[tokio::test]
+async fn live_usage_updates() {
+    let fake = Fake::new();
+    let report = |used: Value, size: Value| {
+        update(json!({"sessionUpdate": "usage_update", "used": used, "size": size}))
+    };
+    let size = || json!(1048576);
+    let mut lines = vec![
+        update(chunk("a", None)),
+        report(json!(12102), size()),
+        // The update ends the text before it: the next chunk gets a new id.
+        update(chunk("b", None)),
+        report(json!(0), size()),
+        update(json!({"sessionUpdate": "usage_update", "size": 1048576})),
+        update(json!({"sessionUpdate": "usage_update", "used": 1})),
+        report(json!(5), json!(0)),
+    ];
+    for bad in [json!(-1), json!(1.5), json!("1"), Value::Null] {
+        lines.push(report(bad.clone(), size()));
+        lines.push(report(json!(5), bad));
+    }
+    lines.push(prompt_response(json!({"stopReason": "end_turn"})));
+    fake.agy(vec![on("session/prompt", lines)]);
+    let mut live = started(&fake).await;
+
+    live.prompt("hi").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            text("m1", "a"),
+            usage(12102, 1048576),
+            text("m2", "b"),
+            usage(0, 1048576),
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+
+    // In a replay it makes no item, and no event after the history.
+    let fake = Fake::new();
+    let mut replay = fake.jsonl("load_replay.jsonl");
+    replay.insert(1, report(json!(12102), size()));
+    replay.push(report(json!(11794), size()));
+    replay.push(result_of(&in_auto(fake.json("session_load.json"))));
+    fake.agy(vec![on("session/load", replay)]);
+    let mut live = fake.start(Some(ID)).await.unwrap();
+    let Some(SessionEvent::History { items }) = live.next_event().await else {
+        panic!("no history first");
+    };
+    assert_eq!(items.len(), 3, "{items:?}");
+    assert_eq!(live.next_event().await, Some(fixture_ready()));
+    live.close().await;
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Exited { reason: None })
     );
 }

@@ -19,7 +19,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, Sleep};
 
 use super::live::{Counters, EndedBy, EndedInfo, Entry};
-use super::{Queued, SessionError, SessionState, Sessions, db};
+use super::{Queued, SessionError, SessionState, Sessions, Usage, db};
 
 /// What a running session is asked to do.
 pub(super) enum Command {
@@ -104,6 +104,7 @@ pub(super) struct Snapshot {
     pub mode: Option<String>,
     pub models: Vec<Choice>,
     pub modes: Vec<Choice>,
+    pub usage: Option<Usage>,
 }
 
 /// A request of the agent not closed yet.
@@ -137,6 +138,8 @@ pub(super) struct Actor {
     modes: Vec<Choice>,
     model: Option<String>,
     mode: Option<String>,
+    /// The context usage the agent reported last.
+    usage: Option<Usage>,
     state: SessionState,
     ended_by: EndedBy,
     /// Commands waiting for the agent's answer.
@@ -178,6 +181,7 @@ impl Actor {
             modes: Vec::new(),
             model: None,
             mode: None,
+            usage: None,
             state: SessionState::Running,
             ended_by: EndedBy::Agent,
             waits: Vec::new(),
@@ -375,6 +379,13 @@ impl Actor {
             }
             SessionEvent::ModeChanged { mode } => {
                 self.mode = Some(mode.clone());
+                self.forward(&event);
+            }
+            SessionEvent::Usage { used, size } => {
+                self.usage = Some(Usage {
+                    used: *used,
+                    size: *size,
+                });
                 self.forward(&event);
             }
             SessionEvent::Title { title } => {
@@ -719,6 +730,7 @@ impl Actor {
             mode: self.mode.clone(),
             models: self.models.clone(),
             modes: self.modes.clone(),
+            usage: self.usage,
         }
     }
 
