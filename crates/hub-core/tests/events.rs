@@ -225,7 +225,13 @@ fn events_stream_and_replay() {
         assert!(this > seq, "{e}");
         seq = this;
     }
-    assert_eq!(events[0]["data"], session);
+    // `folder` may have changed between the two (the core asks git in the background).
+    let without_folder = |v: &Value| {
+        let mut v = v.clone();
+        v.as_object_mut().unwrap().remove("folder");
+        v
+    };
+    assert_eq!(without_folder(&events[0]["data"]), without_folder(&session));
 
     // Back from where it left off: the events again, from the first one.
     let first = events[0]["seq"].as_u64().unwrap();

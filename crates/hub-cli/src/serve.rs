@@ -27,6 +27,8 @@ fn hooks() -> TestHooks {
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|ms| *ms > 0)
             .map(std::time::Duration::from_millis),
+        git: std::env::var_os("HUB_TEST_GIT").map(PathBuf::from),
+        folders_poll: None,
     }
 }
 

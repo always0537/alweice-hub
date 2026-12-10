@@ -7,6 +7,8 @@ use std::path::Path;
 use hub_agent::registry::{self, Record};
 use hub_agent::{AgentEnv, Status};
 
+use crate::folders::{FolderView, Folders};
+
 use super::db::Row;
 use super::{Attention, Resumable, SessionError, SessionState, SessionView, Sessions, off_db};
 
@@ -16,6 +18,8 @@ pub(super) struct Facts {
     pub status: Status,
     pub hint: Option<String>,
     pub cwd_ok: bool,
+    /// What git says about the working folder.
+    pub folder: FolderView,
 }
 
 impl Facts {
@@ -43,7 +47,7 @@ impl Facts {
 /// The facts of each row, in order. Each agent's status is checked once (K107). Without a home
 /// every agent is `cli_not_found` with the no-home message (DESIGN-05 K116). Touches the file
 /// system: run it off the async threads.
-pub(super) fn facts(rows: &[Row], env: Option<&AgentEnv>) -> Vec<Facts> {
+pub(super) fn facts(rows: &[Row], env: Option<&AgentEnv>, folders: &Folders) -> Vec<Facts> {
     let mut shown: HashMap<String, (Status, Option<String>)> = HashMap::new();
     match env {
         None => {
@@ -76,6 +80,7 @@ pub(super) fn facts(rows: &[Row], env: Option<&AgentEnv>) -> Vec<Facts> {
                 status,
                 hint,
                 cwd_ok: Path::new(&row.cwd).is_dir(),
+                folder: folders.get(Path::new(&row.cwd)),
             }
         })
         .collect()
@@ -84,9 +89,9 @@ pub(super) fn facts(rows: &[Row], env: Option<&AgentEnv>) -> Vec<Facts> {
 impl Sessions {
     /// The views of `rows`, in the same order.
     pub(super) async fn views(&self, rows: Vec<Row>) -> Result<Vec<SessionView>, SessionError> {
-        let env = self.env.clone();
+        let (env, folders) = (self.env.clone(), self.folders.clone());
         let (rows, facts) = off_db(move || {
-            let facts = facts(&rows, env.as_ref());
+            let facts = facts(&rows, env.as_ref(), &folders);
             (rows, facts)
         })
         .await?;
@@ -102,9 +107,9 @@ impl Sessions {
 
     /// The facts of one row, checked now.
     pub(super) async fn facts_of(&self, row: &Row) -> Result<Facts, SessionError> {
-        let env = self.env.clone();
+        let (env, folders) = (self.env.clone(), self.folders.clone());
         let rows = vec![row.clone()];
-        let mut facts = off_db(move || facts(&rows, env.as_ref())).await?;
+        let mut facts = off_db(move || facts(&rows, env.as_ref(), &folders)).await?;
         Ok(facts.remove(0))
     }
 
@@ -141,6 +146,7 @@ impl Row {
             attention: self.attention.as_deref().and_then(Attention::from_db),
             pinned_at: self.pinned_at,
             last_sent_at: self.last_sent_at,
+            folder: facts.folder.clone(),
         }
     }
 }
