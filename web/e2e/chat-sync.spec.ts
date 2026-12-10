@@ -8,6 +8,7 @@ import {
   rowsOf,
   sidebarOf,
   signIn,
+  unfold,
   work,
   writeScript,
 } from './helpers'
@@ -122,9 +123,15 @@ test('what is said shows in both windows', async ({ browser }) => {
     await soon(p.locator('[data-item=assistant]').nth(1)).toHaveText('Thinking')
   }
   for (const p of [a, b]) {
+    // The tool runs for a second before the answer ends the turn: the first window may wait for
+    // it, the second must follow soon.
+    await (p === a ? expect : soon)(p.locator('[data-item=assistant]').last()).toHaveText(
+      'Done thinking.',
+    )
+    // The turn ended and folded: opened to see the tool card.
+    await unfold(p)
     await soon(p.getByTestId('tool-title')).toHaveText('Read b.txt')
     await soon(p.getByTestId('tool')).toHaveAttribute('data-state', 'done')
-    await soon(p.locator('[data-item=assistant]').last()).toHaveText('Done thinking.')
   }
 })
 
@@ -181,6 +188,7 @@ test('the first answer counts', async ({ browser }) => {
   release()
   for (const p of [a, b]) {
     await soon(p.getByTestId('request')).toHaveCount(0)
+    await unfold(p)
     await soon(p.getByTestId('answered-request')).toHaveCount(2)
     await soon(p.getByTestId('request-error')).toHaveCount(0)
   }

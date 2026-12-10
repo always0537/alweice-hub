@@ -1,5 +1,26 @@
 // Every text the web app shows. Error messages and hints from the core are shown as the core
 // sent them.
+import type { Summary, SummaryKind } from './components/conversation/turns'
+
+/** `1 edit`, `2 edits`. */
+const counted = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+
+// What a summary row calls each kind of tool call, in the order it lists them.
+const summaryWords: [SummaryKind, string, string][] = [
+  ['edits', 'edit', 'edits'],
+  ['deletions', 'deletion', 'deletions'],
+  ['moves', 'move', 'moves'],
+  ['commands', 'command', 'commands'],
+  ['reads', 'read', 'reads'],
+  ['searches', 'search', 'searches'],
+  ['webSearches', 'web search', 'web searches'],
+  ['fetches', 'fetch', 'fetches'],
+  ['agents', 'agent', 'agents'],
+  ['skills', 'skill', 'skills'],
+  ['taskUpdates', 'task update', 'task updates'],
+  ['tools', 'tool', 'tools'],
+]
+
 export const texts = {
   appName: 'Alweice Hub',
   loading: 'Loading…',
@@ -199,4 +220,16 @@ export const texts = {
   todoMany: (parts: string[]) => `Tasks: ${parts.join(' \u00b7 ')}`,
   todoUnchanged: 'Tasks unchanged',
   todoChecked: 'Checked tasks',
+  // The summary row of a folded turn or a group of tool calls (PRD-11): what it did, without the
+  // failed calls, which follow in red.
+  turnSummary: (summary: Summary) =>
+    [
+      ...summaryWords.flatMap(([kind, one, many]) => {
+        const n = summary.counts[kind] ?? 0
+        return n > 0 ? [counted(n, one, many)] : []
+      }),
+      ...(summary.requests > 0 ? [counted(summary.requests, 'request', 'requests')] : []),
+      ...(summary.messages > 0 ? [counted(summary.messages, 'message', 'messages')] : []),
+    ].join(' · '),
+  failedCount: (n: number) => `· ${n} failed`,
 } as const

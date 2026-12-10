@@ -12,6 +12,7 @@ import {
   sidebarOf,
   signIn,
   home,
+  unfold,
   work,
   writeScript,
 } from './helpers'
@@ -308,6 +309,7 @@ test.describe('in the browser', () => {
     await expectChinese(card.getByTestId('request-option').first(), 'Regular', jhengHei)
     await card.getByRole('button', { name: '允許一次' }).click()
     await expect(card).toHaveCount(0)
+    await unfold(page)
     await expectChinese(
       contentOf(page).getByTestId('answered-request').getByTestId('request-label'),
       'Regular',
@@ -377,7 +379,9 @@ test.describe('in the browser', () => {
     await addAgent(page, '~/.claude-e2e', AGENT)
     await newSession(page, 'go')
 
-    // The answer, once all of it is shown.
+    // The answer, once all of it is shown (the turn folds as it ends: opened).
+    await expect(contentOf(page).getByTestId('turn-summary')).toBeVisible()
+    await unfold(page)
     const reply = contentOf(page).locator('[data-item=assistant]')
     const english = reply.locator('p').filter({ hasText: 'Plain English words.' })
     await expect(english).toBeVisible()

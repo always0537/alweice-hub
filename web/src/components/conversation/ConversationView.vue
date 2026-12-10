@@ -6,8 +6,20 @@
 // and only those after it count). Whether it runs and can be resumed is read from the list, which
 // the events keep current; whether a turn runs is read from the conversation. Requests the agent
 // waits on are cards at the end. A reader scrolled up stays where they are when content arrives,
-// with Jump to latest to go down.
-import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
+// with Jump to latest to go down. The items are drawn as turns (`layoutTurns`): a turn that ended
+// folds to the user's message, a summary row and the final answer, and consecutive tool calls
+// fold into a group; the reader opens them, and what they opened stays open until another
+// session is shown.
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  provide,
+  reactive,
+  ref,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { useRoute } from 'vue-router'
 import {
   ApiError,
@@ -38,10 +50,13 @@ import StatusMark from '../ui/StatusMark.vue'
 import Composer from './Composer.vue'
 import ConversationItem from './ConversationItem.vue'
 import EndedBar from './EndedBar.vue'
+import { foldControlKey, type FoldControl } from './fold'
 import MoreMenu from './MoreMenu.vue'
 import QueuedItem from './QueuedItem.vue'
 import RequestCard from './RequestCard.vue'
 import { isScrolledUp } from './scroll'
+import TurnBlock from './TurnBlock.vue'
+import { layoutTurns, type Turn } from './turns'
 
 const route = useRoute()
 const id = computed(() => String(route.params.id))
@@ -119,6 +134,74 @@ const empty = computed(
     view.value.pending.length === 0,
 )
 const turnRunning = computed(() => live.value && view.value !== null && view.value.turnRunning)
+
+// The conversation as turns, groups of tool calls and the lines between turns.
+const blocks = computed(() =>
+  view.value ? layoutTurns({ items: view.value.items, running: turnRunning.value }) : [],
+)
+/** The answer still coming: the last item while a turn runs. */
+const streamingIndex = computed(() =>
+  turnRunning.value && view.value ? view.value.items.length - 1 : null,
+)
+
+// What the reader opened: turns and groups, by their keys (where their first item is). Kept when
+// the same session is read again (a reconnect, read-again); cleared when another one is shown.
+const openTurns = reactive(new Set<number>())
+const openGroups = reactive(new Set<number>())
+// Turns that ended while the reader was scrolled up: they stay open until the reader is back at
+// the bottom, so what they read does not fold away.
+const foldLater = reactive(new Set<number>())
+
+/**
+ * A turn folds once it ended, when it has a middle, the reader did not open it and it is not
+ * waiting for the reader to come back down.
+ */
+function isFolded(turn: Turn): boolean {
+  return (
+    !turn.running &&
+    turn.summary !== null &&
+    !openTurns.has(turn.key) &&
+    !foldLater.has(turn.key)
+  )
+}
+
+function toggleTurn(turn: Turn) {
+  if (isFolded(turn)) {
+    openTurns.add(turn.key)
+  } else {
+    openTurns.delete(turn.key)
+    foldLater.delete(turn.key)
+  }
+}
+
+function toggleGroup(key: number) {
+  if (openGroups.has(key)) openGroups.delete(key)
+  else openGroups.add(key)
+}
+
+// Other parts (search) make an item visible through this: its turn and group open as if the
+// reader had opened them, and stay open. Tool cards and the scroll position are left alone.
+const foldControl: FoldControl = {
+  async reveal(index) {
+    for (const block of blocks.value) {
+      if (block.type !== 'turn') continue
+      const entry = block.middle.find((e) =>
+        e.type === 'item' ? e.index === index : e.indexes.includes(index),
+      )
+      if (!entry) continue
+      // A turn that has ended folds unless opened (also one waiting for the reader to come
+      // down); the running one never folds.
+      if (!block.running && block.summary !== null) openTurns.add(block.key)
+      if (entry.type === 'group') openGroups.add(entry.key)
+      break
+    }
+    await nextTick()
+  },
+  elementOf(index) {
+    return scroller.value?.querySelector<HTMLElement>(`[data-index="${index}"]`) ?? null
+  },
+}
+provide(foldControlKey, foldControl)
 
 // Writing.
 const text = ref('')
@@ -296,6 +379,22 @@ watch(
   { deep: true, flush: 'post' },
 )
 
+// A turn that ends (normally, or as the session ends) while the reader is scrolled up waits to
+// fold until they are back at the bottom. Only a shown conversation counts: reading it again
+// (`view` is null meanwhile) ends nothing.
+watch(
+  () => (view.value === null ? null : turnRunning.value),
+  (now, before) => {
+    if (before !== true || now !== false || !scrolledUp.value) return
+    const turns = blocks.value.filter((b) => b.type === 'turn')
+    const last = turns[turns.length - 1]
+    if (last) foldLater.add(last.key)
+  },
+)
+watch(scrolledUp, (up) => {
+  if (!up) foldLater.clear()
+})
+
 onBeforeUnmount(() => {
   clearTimeout(stopTimer)
   stopEvents()
@@ -310,6 +409,9 @@ watch(
   (sessionId) => {
     if (sessionId === null) return
     resetPage()
+    openTurns.clear()
+    openGroups.clear()
+    foldLater.clear()
     read(sessionId)
   },
   { immediate: true },
@@ -363,13 +465,25 @@ const notice = 'self-center text-center text-[13px] text-faint'
           <template v-else>
             <p v-if="empty" :class="notice" data-test="no-content">{{ texts.noContent }}</p>
             <ol v-else class="flex flex-col gap-3" data-test="items">
-              <ConversationItem
-                v-for="(item, i) in view.items"
-                :key="i"
-                :item="item"
-                :live="live"
-                :streaming="turnRunning && i === view.items.length - 1"
-              />
+              <template v-for="block in blocks" :key="block.type === 'turn' ? block.key : `s${block.index}`">
+                <ConversationItem
+                  v-if="block.type === 'separator'"
+                  :item="view.items[block.index]!"
+                  :index="block.index"
+                  :live="live"
+                />
+                <TurnBlock
+                  v-else
+                  :turn="block"
+                  :items="view.items"
+                  :live="live"
+                  :streaming-index="streamingIndex"
+                  :folded="isFolded(block)"
+                  :open-groups="openGroups"
+                  @toggle-turn="toggleTurn(block)"
+                  @toggle-group="toggleGroup"
+                />
+              </template>
               <QueuedItem v-for="q in view.queued" :key="q.queueId" :text="q.text" />
             </ol>
             <div

@@ -135,6 +135,58 @@ describe('texts', () => {
     expect(texts.todoChecked).toBe('Checked tasks')
   })
 
+  it('summary rows say what PRD-11 says', () => {
+    const summary = (over: Record<string, unknown>) => ({
+      counts: {},
+      requests: 0,
+      messages: 0,
+      failed: 0,
+      ...over,
+    })
+    expect(texts.turnSummary(summary({ counts: { edits: 2, commands: 3, reads: 4 } }))).toBe(
+      '2 edits · 3 commands · 4 reads',
+    )
+    expect(texts.turnSummary(summary({ counts: { edits: 1 } }))).toBe('1 edit')
+    // Every kind, in order, singular and plural.
+    const every = {
+      tools: 1,
+      taskUpdates: 2,
+      skills: 1,
+      agents: 2,
+      fetches: 1,
+      webSearches: 2,
+      searches: 1,
+      reads: 2,
+      commands: 1,
+      moves: 2,
+      deletions: 1,
+      edits: 2,
+    }
+    expect(texts.turnSummary(summary({ counts: every, requests: 1, messages: 1 }))).toBe(
+      '2 edits · 1 deletion · 2 moves · 1 command · 2 reads · 1 search · 2 web searches · ' +
+        '1 fetch · 2 agents · 1 skill · 2 task updates · 1 tool · 1 request · 1 message',
+    )
+    const ones = Object.fromEntries(Object.keys(every).map((k) => [k, 1]))
+    const twos = Object.fromEntries(Object.keys(every).map((k) => [k, 2]))
+    expect(texts.turnSummary(summary({ counts: ones }))).toBe(
+      '1 edit · 1 deletion · 1 move · 1 command · 1 read · 1 search · 1 web search · 1 fetch · ' +
+        '1 agent · 1 skill · 1 task update · 1 tool',
+    )
+    expect(texts.turnSummary(summary({ counts: twos, requests: 2, messages: 2 }))).toBe(
+      '2 edits · 2 deletions · 2 moves · 2 commands · 2 reads · 2 searches · 2 web searches · ' +
+        '2 fetches · 2 agents · 2 skills · 2 task updates · 2 tools · 2 requests · 2 messages',
+    )
+    expect(texts.turnSummary(summary({ counts: { edits: 2 }, requests: 1, messages: 3 }))).toBe(
+      '2 edits · 1 request · 3 messages',
+    )
+    expect(texts.turnSummary(summary({ messages: 3 }))).toBe('3 messages')
+    expect(texts.turnSummary(summary({ requests: 1 }))).toBe('1 request')
+    // The failed calls are a part of their own, the same for one or more.
+    expect(texts.turnSummary(summary({ counts: { commands: 1 }, failed: 1 }))).toBe('1 command')
+    expect(texts.failedCount(1)).toBe('· 1 failed')
+    expect(texts.failedCount(2)).toBe('· 2 failed')
+  })
+
   it('keeps every older text still in use as it was', () => {
     const plain = {
       appName: 'Alweice Hub',

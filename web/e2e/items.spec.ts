@@ -8,6 +8,7 @@ import {
   openNewConversation,
   removeAgentsVia,
   signIn,
+  unfold,
   work,
   writeScript,
 } from './helpers'
@@ -124,6 +125,8 @@ async function say(page: Page, words: string) {
 
 /** Both cards are closed, and open to the edit's diff and the command's output. */
 async function cardsOpen(page: Page) {
+  // The turn folds once it ended, the two calls into a group: opened.
+  await unfold(page)
   const tools = contentOf(page).getByTestId('tool')
   await expect(tools).toHaveCount(2)
   const [edit, run] = [tools.nth(0), tools.nth(1)]
@@ -157,6 +160,8 @@ test('tool cards open to diffs and output', async ({ page }) => {
   await expect(edit.getByTestId('tool-title')).toHaveText('Edit a.rs')
   await expect(edit).toHaveAttribute('data-state', 'running')
   await expect(edit.locator('.mark-working')).toHaveAttribute('aria-label', 'Running')
+  await expect(page.getByTestId('stop')).toHaveCount(0)
+  await unfold(page)
   await expect(edit).toHaveAttribute('data-state', 'done')
   await expect(edit.locator('.mark-working')).toHaveCount(0)
   await cardsOpen(page)
