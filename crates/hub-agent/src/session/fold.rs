@@ -138,7 +138,7 @@ impl Folder {
                     TurnEnd::Interrupted => "Interrupted.".to_string(),
                     TurnEnd::Error { message } => format!("This turn failed: {message}"),
                 };
-                self.items.push(Item::Notice { text });
+                self.items.push(Item::Notice { text, kind: None });
             }
             SessionEvent::Ready { .. }
             | SessionEvent::History { .. }

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use hub_agent::session::Item;
 use hub_agent::session::script::ScriptCall;
+use hub_agent::session::{Item, NoticeKind};
 use serde_json::{Value, json};
 
 use crate::sessions::tests::{Fixture, S1, S2, S3, START};
@@ -717,7 +717,8 @@ async fn interrupt_drops_the_queue_and_keeps_the_session() {
         ]
     );
     assert!(view.items.contains(&Item::Notice {
-        text: "Interrupted.".into()
+        text: "Interrupted.".into(),
+        kind: None,
     }));
     // The session goes on.
     assert_eq!(sessions.prompt(&id, "again").await, Ok("p5".to_string()));
@@ -1852,6 +1853,7 @@ async fn ended_is_not_turn_running() {
 fn resumed() -> Item {
     Item::Notice {
         text: "Resumed this conversation.".into(),
+        kind: Some(NoticeKind::Resumed),
     }
 }
 
@@ -1925,7 +1927,7 @@ async fn resume_marks_the_position() {
     );
     assert_eq!(
         serde_json::to_value(&view.items[2]).unwrap(),
-        json!({"type": "notice", "text": "Resumed this conversation."})
+        json!({"type": "notice", "text": "Resumed this conversation.", "kind": "resumed"})
     );
     // Nothing more is sent for it.
     assert!(

@@ -254,8 +254,22 @@ pub enum Item {
         title: String,
         label: Option<String>,
     },
-    /// Something that happened to the conversation, such as `Interrupted.`
-    Notice { text: String },
+    /// Something that happened to the conversation, such as `Interrupted.` `kind` says which
+    /// notice it is when a client treats it apart (left out of the JSON when `None`):
+    /// `{"type":"notice","text":"Resumed this conversation.","kind":"resumed"}`.
+    Notice {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<NoticeKind>,
+    },
+}
+
+/// Which notice an [`Item::Notice`] is. JSON: `"resumed"` (where the session was resumed
+/// through the Hub).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeKind {
+    Resumed,
 }
 
 /// Where an agent's CLI runs: the home folder and PATH, and the account's folder.
