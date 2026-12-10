@@ -316,6 +316,9 @@ async fn list_is_newest_first() {
             },
             agent_status: Status::Ok,
             agent_hint: None,
+            attention: None,
+            pinned_at: None,
+            last_sent_at: None,
         }
     );
     assert_eq!(list[1].agent_name, "off");
@@ -656,6 +659,9 @@ async fn import_adds_a_row() {
             },
             agent_status: Status::Ok,
             agent_hint: None,
+            attention: None,
+            pinned_at: None,
+            last_sent_at: None,
         }
     );
     assert_eq!(

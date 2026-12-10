@@ -200,8 +200,14 @@ fn events_stream_and_replay() {
 
     let session = create(&c, &agent, "hi");
     let events = until_kind(&mut socket, "session.turn_started");
+    // The `session.patch` of the marks (`lastSentAt`) is tested in `tests/marks.rs`.
+    let without_patches: Vec<Value> = events
+        .iter()
+        .filter(|e| e["type"] != "session.patch")
+        .cloned()
+        .collect();
     assert_eq!(
-        kinds(&events),
+        kinds(&without_patches),
         [
             "session.added",
             "session.state",

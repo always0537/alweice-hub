@@ -21,10 +21,14 @@ pub(super) struct Row {
     pub cwd: String,
     pub title: String,
     pub updated_at: i64,
+    /// `done`, `failed` or `None` (see [`Marks`]).
+    pub attention: Option<String>,
+    pub pinned_at: Option<i64>,
+    pub last_sent_at: Option<i64>,
 }
 
 const SELECT: &str = "SELECT s.id, s.agent_id, a.name, a.kind, a.dir, s.agent_session_id, s.cwd,
-        s.title, s.updated_at
+        s.title, s.updated_at, s.attention, s.pinned_at, s.last_sent_at
     FROM sessions s JOIN agents a ON a.id = s.agent_id";
 
 fn row_of(r: &rusqlite::Row) -> rusqlite::Result<Row> {
@@ -38,6 +42,9 @@ fn row_of(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         cwd: r.get(6)?,
         title: r.get(7)?,
         updated_at: r.get(8)?,
+        attention: r.get(9)?,
+        pinned_at: r.get(10)?,
+        last_sent_at: r.get(11)?,
     })
 }
 
@@ -223,4 +230,99 @@ pub(super) fn update(
         return Err(SessionError::SessionNotFound);
     }
     find(conn, id)?.ok_or(SessionError::SessionNotFound)
+}
+
+/// A session's marks as a write left them (`RETURNING`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Marks {
+    /// `done`, `failed` or `None`.
+    pub attention: Option<String>,
+    pub pinned_at: Option<i64>,
+    pub last_sent_at: Option<i64>,
+}
+
+/// Runs one `UPDATE … RETURNING attention, pinned_at, last_sent_at`: the marks it left, or
+/// `None` when it changed no row.
+fn write_marks(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Option<Marks>, SessionError> {
+    conn.query_row(sql, params, |r| {
+        Ok(Marks {
+            attention: r.get(0)?,
+            pinned_at: r.get(1)?,
+            last_sent_at: r.get(2)?,
+        })
+    })
+    .optional()
+    .map_err(internal)
+}
+
+/// A turn ended: `done`, unless the session already has a `failed` not seen. `None`: no such
+/// session.
+pub(super) fn mark_done(conn: &Connection, id: &str) -> Result<Option<Marks>, SessionError> {
+    write_marks(
+        conn,
+        "UPDATE sessions
+         SET attention = CASE WHEN attention = 'failed' THEN 'failed' ELSE 'done' END
+         WHERE id = ?1 RETURNING attention, pinned_at, last_sent_at",
+        [id],
+    )
+}
+
+/// A turn ended with an error, or the CLI ended by itself with a reason. `None`: no such
+/// session.
+pub(super) fn mark_failed(conn: &Connection, id: &str) -> Result<Option<Marks>, SessionError> {
+    write_marks(
+        conn,
+        "UPDATE sessions SET attention = 'failed'
+         WHERE id = ?1 RETURNING attention, pinned_at, last_sent_at",
+        [id],
+    )
+}
+
+/// A prompt typed in the Hub reached the agent at `now`. `None`: no such session.
+pub(super) fn note_sent(
+    conn: &Connection,
+    id: &str,
+    now: i64,
+) -> Result<Option<Marks>, SessionError> {
+    write_marks(
+        conn,
+        "UPDATE sessions SET last_sent_at = ?2
+         WHERE id = ?1 RETURNING attention, pinned_at, last_sent_at",
+        params![id, now],
+    )
+}
+
+/// Pins the session at `now`. `None`: no such session, or it was pinned already (its time
+/// stays).
+pub(super) fn pin(conn: &Connection, id: &str, now: i64) -> Result<Option<Marks>, SessionError> {
+    write_marks(
+        conn,
+        "UPDATE sessions SET pinned_at = COALESCE(pinned_at, ?2)
+         WHERE id = ?1 AND pinned_at IS NULL RETURNING attention, pinned_at, last_sent_at",
+        params![id, now],
+    )
+}
+
+/// Unpins the session. `None`: no such session, or it was not pinned.
+pub(super) fn unpin(conn: &Connection, id: &str) -> Result<Option<Marks>, SessionError> {
+    write_marks(
+        conn,
+        "UPDATE sessions SET pinned_at = NULL
+         WHERE id = ?1 AND pinned_at IS NOT NULL RETURNING attention, pinned_at, last_sent_at",
+        [id],
+    )
+}
+
+/// The result was seen. `None`: no such session, or it had nothing to see.
+pub(super) fn clear_attention(conn: &Connection, id: &str) -> Result<Option<Marks>, SessionError> {
+    write_marks(
+        conn,
+        "UPDATE sessions SET attention = NULL
+         WHERE id = ?1 AND attention IS NOT NULL RETURNING attention, pinned_at, last_sent_at",
+        [id],
+    )
 }

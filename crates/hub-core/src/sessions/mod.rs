@@ -29,6 +29,7 @@ mod actor;
 mod bus;
 mod db;
 mod live;
+mod marks;
 mod view;
 
 use bus::Bus;
@@ -49,7 +50,8 @@ pub const RESUMED_NOTICE: &str = "Resumed this conversation.";
 /// A session in the list. JSON:
 /// `{"id":"01JF9Q…","agentId":"01JF7K…","agentName":"claude code work","kindName":"Claude Code",
 /// "agentSessionId":"8f1c2a4e-…","cwd":"D:\\work\\repo","title":"Refactor main.rs","updatedAt":1765180800,
-/// "state":"running","turnRunning":true,"exitReason":null,"resumable":{"ok":true,"reason":null},"agentStatus":"ok","agentHint":null}`.
+/// "state":"running","turnRunning":true,"exitReason":null,"resumable":{"ok":true,"reason":null},"agentStatus":"ok","agentHint":null,
+/// "attention":"done","pinnedAt":1765180000,"lastSentAt":1765180790}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionView {
@@ -76,6 +78,37 @@ pub struct SessionView {
     pub agent_status: Status,
     /// What to do about the agent's status; `None` when it is OK.
     pub agent_hint: Option<String>,
+    /// A result not seen yet; `None` once seen. Changed only by `session.patch`.
+    pub attention: Option<Attention>,
+    /// When the session was pinned (unix seconds); `None` when it is not. Changed only by
+    /// `session.patch`.
+    pub pinned_at: Option<i64>,
+    /// When a message typed in the Hub last reached the agent (unix seconds); answers to
+    /// requests and prompts dropped from the queue do not count. Changed only by
+    /// `session.patch`.
+    pub last_sent_at: Option<i64>,
+}
+
+/// A result of a session not seen yet. JSON: `"done"`, `"failed"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Attention {
+    /// A turn ended.
+    Done,
+    /// A turn ended with an error, or the CLI ended by itself with a reason. A later `Done`
+    /// does not replace it.
+    Failed,
+}
+
+impl Attention {
+    /// The value the `sessions` table holds; `None` for anything else.
+    fn from_db(value: &str) -> Option<Attention> {
+        match value {
+            "done" => Some(Attention::Done),
+            "failed" => Some(Attention::Failed),
+            _ => None,
+        }
+    }
 }
 
 /// Whether a session runs. JSON: `"running"`, `"waiting"`, `"ended"`.
@@ -304,6 +337,9 @@ pub struct Sessions {
     live: Arc<Mutex<live::Live>>,
     /// Set once the core stops; the starts in progress watch it.
     stopping: Arc<tokio::sync::watch::Sender<bool>>,
+    /// Held while a mark is written, read back and sent (`marks.rs`), so a later `session.patch`
+    /// of a mark always holds the newer value.
+    marks: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Sessions {
@@ -323,6 +359,7 @@ impl Sessions {
             bus: Arc::new(Bus::new()),
             live: Arc::default(),
             stopping: Arc::new(tokio::sync::watch::Sender::new(false)),
+            marks: Arc::default(),
         }
     }
 
