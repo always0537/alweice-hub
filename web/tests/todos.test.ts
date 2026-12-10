@@ -1,7 +1,7 @@
 // The to-do list and its changes, worked out from a conversation's items.
 import { describe, expect, it } from 'vitest'
 import type { Item, TodoStatus, ToolTodos } from '../src/api'
-import { todoState, type TodoChange } from '../src/components/conversation/todos'
+import { todoChangeText, todoState, type TodoChange } from '../src/components/conversation/todos'
 
 type Ok = boolean | null
 const tool = (todos: ToolTodos | null, ok: Ok = true): Item => ({
@@ -190,5 +190,23 @@ describe('todoState', () => {
     // The list handed out is not the one kept inside.
     first.list![0].text = 'changed'
     expect(todoState(items).list).toEqual([{ text: 'X', status: 'completed' }])
+  })
+})
+
+describe('todoChangeText', () => {
+  it('todo change texts', () => {
+    const many = (added: number, started: number, completed: number, removed: number) =>
+      todoChangeText({ type: 'many', added, started, completed, removed })
+    expect(todoChangeText({ type: 'created', count: 5 })).toBe('Created 5 tasks')
+    expect(todoChangeText({ type: 'created', count: 1 })).toBe('Created 1 task')
+    expect(todoChangeText(one('added', 'Write <b>it</b>'))).toBe('Added: Write <b>it</b>')
+    expect(todoChangeText(one('started', 'A'))).toBe('Started: A')
+    expect(todoChangeText(one('completed', 'A'))).toBe('Completed: A')
+    expect(todoChangeText(one('removed', 'A'))).toBe('Removed: A')
+    expect(many(1, 1, 2, 0)).toBe('Tasks: 2 completed · 1 started · 1 added')
+    expect(many(0, 1, 1, 0)).toBe('Tasks: 1 completed · 1 started')
+    expect(many(2, 0, 0, 3)).toBe('Tasks: 2 added · 3 removed')
+    expect(todoChangeText({ type: 'unchanged' })).toBe('Tasks unchanged')
+    expect(todoChangeText({ type: 'checked' })).toBe('Checked tasks')
   })
 })

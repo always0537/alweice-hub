@@ -23,6 +23,7 @@
 //   time a list is applied the change is `created` with its length. One change in total is
 //   `one` (named after the call, or before it for `removed`), more is `many`, none `unchanged`.
 import type { Item, TodoStatus } from '../../api'
+import { texts } from '../../texts'
 
 export interface TodoItem { text: string; status: 'pending' | 'in_progress' | 'completed' }
 export interface TodoState {
@@ -145,5 +146,34 @@ export function todoState(items: Item[]): TodoState {
   return {
     list: current === null ? null : current.map(({ text, status }) => ({ text, status })),
     changes,
+  }
+}
+
+/** The words for a change, as PRD-11 has them. The names are put in as they are. */
+export function todoChangeText(change: TodoChange): string {
+  switch (change.type) {
+    case 'created':
+      return texts.todoCreated(change.count)
+    case 'one': {
+      const word = {
+        added: texts.todoAdded,
+        started: texts.todoStarted,
+        completed: texts.todoCompleted,
+        removed: texts.todoRemoved,
+      }[change.verb]
+      return word(change.text)
+    }
+    case 'many': {
+      const parts: string[] = []
+      if (change.completed > 0) parts.push(texts.todoManyCompleted(change.completed))
+      if (change.started > 0) parts.push(texts.todoManyStarted(change.started))
+      if (change.added > 0) parts.push(texts.todoManyAdded(change.added))
+      if (change.removed > 0) parts.push(texts.todoManyRemoved(change.removed))
+      return texts.todoMany(parts)
+    }
+    case 'unchanged':
+      return texts.todoUnchanged
+    case 'checked':
+      return texts.todoChecked
   }
 }
