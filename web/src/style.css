@@ -1,7 +1,8 @@
 @import 'tailwindcss';
 
 /* The V1 themes. New components use only the semantic colors below; waiting (amber) is
-   reserved for "needs you". Themes only swap the raw variables. Tailwind's built-in palette
+   reserved for "needs you"; caution (the same amber) warns that the context usage nears its
+   limit. Themes only swap the raw variables. Tailwind's built-in palette
    and shadows are off (see @theme). */
 
 /* ---------- Raw values, one set per theme ---------- */
@@ -39,6 +40,7 @@
 
   --working: #66d9ef;
   --waiting: #fd971f;
+  --caution: #fd971f;
   --waiting-tint: rgba(253, 151, 31, 0.12);
   --waiting-border: rgba(253, 151, 31, 0.45);
   --waiting-ink: #ffd178;
@@ -106,6 +108,7 @@
 
   --working: #2563eb;
   --waiting: #d97706;
+  --caution: #d97706;
   --waiting-tint: #fffbeb;
   --waiting-border: #fcd34d;
   --waiting-ink: #92400e;
@@ -209,6 +212,7 @@
   --color-waiting-btn: var(--waiting-btn-bg);
   --color-waiting-btn-hover: var(--waiting-btn-hover);
   --color-waiting-btn-ink: var(--waiting-btn-ink);
+  --color-caution: var(--caution);
   --color-idle: var(--idle);
   --color-error: var(--error);
   --color-error-tint: var(--error-tint);

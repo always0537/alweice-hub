@@ -71,6 +71,9 @@ export const texts = {
   send: 'Send',
   stop: 'Stop',
   stopping: 'Stopping…',
+  // How much of its context the agent last said it uses, beside Send.
+  contextPercent: (n: number) => `${n}%`,
+  contextTokens: (used: string, size: string) => `${used} / ${size} tokens`,
   couldntStop: (why: string) => `Couldn't stop: ${why}`,
   queued: 'Queued',
   notSent: 'Not sent',

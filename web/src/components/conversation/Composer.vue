@@ -3,12 +3,14 @@
 // the toolbar under it, and on the right one round button in one place, Send while no turn runs
 // and Stop while one does. Enter sends (while a turn runs the core queues it); Shift+Enter, and
 // Enter while an input method is composing, go to the next line. The view holds what is typed and
-// does the sending; this only shows it.
+// does the sending; this only shows it. Left of Send or Stop, the context the agent last said it
+// uses, once it has said.
 import { computed } from 'vue'
-import type { Choice } from '../../api'
+import type { Choice, ContextUsage } from '../../api'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'
 import Select from '../ui/Select.vue'
+import ContextMeter from './ContextMeter.vue'
 
 const props = defineProps<{
   turnRunning: boolean
@@ -21,6 +23,8 @@ const props = defineProps<{
   sendError: string
   stopError: string
   switchError: string
+  // Missing is the same as null: no meter.
+  usage?: ContextUsage | null
 }>()
 const text = defineModel<string>({ required: true })
 const emit = defineEmits<{
@@ -93,6 +97,7 @@ const errorText = 'text-[13px] text-error'
         </span>
         <slot name="more" />
         <div class="ml-auto flex shrink-0 items-center gap-2">
+          <ContextMeter v-if="usage" :usage="usage" />
           <span v-if="stopping" class="text-[12.5px] text-muted" aria-hidden="true">{{
             texts.stopping
           }}</span>

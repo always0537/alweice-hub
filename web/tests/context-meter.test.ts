@@ -1,0 +1,64 @@
+// The context meter, mounted on its own: the percent, the tokens on hover, the color, the ring.
+import './harness'
+import { afterEach, describe, expect, it } from 'vitest'
+import { mount, type VueWrapper } from '@vue/test-utils'
+import type { ContextUsage } from '../src/api'
+import ContextMeter from '../src/components/conversation/ContextMeter.vue'
+
+let meter: VueWrapper | undefined
+afterEach(() => {
+  meter?.unmount()
+  meter = undefined
+})
+
+function mountMeter(usage: ContextUsage | null) {
+  meter = mount(ContextMeter, { props: { usage }, attachTo: document.body })
+  return meter
+}
+
+const outer = () => meter!.find('[data-test=context-meter]')
+const percent = () => meter!.find('[data-test=context-percent]')
+const dash = () => meter!.find('[data-test=context-ring]').attributes('stroke-dasharray')!.split(' ')
+
+describe('context meter', () => {
+  it('the meter shows usage', () => {
+    mountMeter({ used: 46210, size: 200000 })
+    expect(outer().attributes('data-tip')).toBe('46k / 200k tokens')
+    expect(outer().attributes('aria-label')).toBe('46k / 200k tokens')
+    expect(outer().attributes('tabindex')).toBe('0')
+    expect(outer().attributes('role')).toBe('img')
+    expect(outer().attributes('data-find')).toBeUndefined()
+    expect(percent().text()).toBe('23%')
+    expect(outer().classes()).toContain('text-muted')
+    expect(parseFloat(dash()[0]!)).toBeCloseTo(23.105, 6)
+    expect(dash()[1]).toBe('100')
+    meter!.unmount()
+
+    mountMeter({ used: 160000, size: 200000 })
+    expect(percent().text()).toBe('80%')
+    expect(outer().classes()).toContain('text-caution')
+    expect(outer().classes()).not.toContain('text-muted')
+    meter!.unmount()
+
+    mountMeter({ used: 190000, size: 200000 })
+    expect(percent().text()).toBe('95%')
+    expect(outer().classes()).toContain('text-error')
+    meter!.unmount()
+
+    // Over the limit: the real percent, the ring full.
+    mountMeter({ used: 206000, size: 200000 })
+    expect(percent().text()).toBe('103%')
+    expect(outer().classes()).toContain('text-error')
+    expect(dash()).toEqual(['100', '100'])
+    meter!.unmount()
+
+    mountMeter(null)
+    expect(meter!.html()).not.toContain('context-meter')
+    expect(meter!.text()).toBe('')
+    meter!.unmount()
+
+    // A size of 0 is never sent; nothing shows rather than dividing by it.
+    mountMeter({ used: 10, size: 0 })
+    expect(outer().exists()).toBe(false)
+  })
+})
