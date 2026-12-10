@@ -266,9 +266,9 @@ impl Replay {
 }
 
 /// The events of agy's `session/update`s that a replay and a live session share (DESIGN-04
-/// K19, K53): agent message text, the agent's thoughts (live only), and tool calls with their
-/// results. Every other kind of update makes none here; the caller handles what it needs of
-/// them.
+/// K19, K53): agent message text, the agent's thoughts (live only), tool calls with their
+/// results, and the context usage (no item, so a replay shows none). Every other kind of update
+/// makes none here; the caller handles what it needs of them.
 pub(super) struct Updates {
     /// The tool calls that have not ended.
     tools: Tools,
@@ -326,7 +326,9 @@ impl Updates {
     /// - `tool_call`: `tool_call` (its `title`, empty when it has none, and its details), then
     ///   `tool_result` when it carries a final `status` itself;
     /// - `tool_call_update`: nothing until it carries a final `status` (`completed` or
-    ///   `failed`), then `tool_result` with what the updates brought (see [`Tools`]).
+    ///   `failed`), then `tool_result` with what the updates brought (see [`Tools`]);
+    /// - `usage_update`: `usage` with its `used` and `size` when both are non-negative
+    ///   integers and `size` is not 0, else nothing.
     pub(super) fn events(&mut self, update: &Value) -> Vec<SessionEvent> {
         let kind = update
             .get("sessionUpdate")
@@ -369,6 +371,14 @@ impl Updates {
             "tool_call_update" => {
                 if let Some(tool_call_id) = tool_call_id_of(update) {
                     events.extend(self.tools.update(tool_call_id, update));
+                }
+            }
+            "usage_update" => {
+                let count = |key: &str| update.get(key).and_then(Value::as_u64);
+                if let (Some(used), Some(size)) = (count("used"), count("size"))
+                    && size > 0
+                {
+                    events.push(SessionEvent::Usage { used, size });
                 }
             }
             _ => {}

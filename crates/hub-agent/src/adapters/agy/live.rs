@@ -313,7 +313,7 @@ impl AgyLive {
     }
 
     /// Queues the events of one of this session's updates. `user_message_chunk` makes none (the
-    /// caller already has the prompt, K19), nor do plans, commands and usage.
+    /// caller already has the prompt, K19), nor do plans and commands.
     fn take_update(&mut self, update: &Value) {
         let field = |key: &str| update.get(key).and_then(Value::as_str);
         match field("sessionUpdate") {
