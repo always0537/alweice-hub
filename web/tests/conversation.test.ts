@@ -199,4 +199,19 @@ describe('conversation', () => {
     ])
   })
 
+  it('usage follows the latest report', () => {
+    const view = viewOf()
+    expect(view.usage).toBeUndefined()
+    applyEvent(view, ev('usage', { used: 46210, size: 200000 }))
+    expect(view.usage).toEqual({ used: 46210, size: 200000 })
+    // A report of 0 is shown as it is.
+    applyEvent(view, ev('usage', { used: 0, size: 200000 }))
+    expect(view.usage).toEqual({ used: 0, size: 200000 })
+    // A switch keeps the last report until the agent reports again.
+    applyEvent(view, ev('model_changed', { model: 'opus' }))
+    expect(view.model).toBe('opus')
+    expect(view.usage).toEqual({ used: 0, size: 200000 })
+    applyEvent(view, ev('updated', { ...sessionOf('S1', { state: 'ended' }) }))
+    expect(view.usage).toBeNull()
+  })
 })

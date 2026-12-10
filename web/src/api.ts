@@ -407,6 +407,12 @@ export interface QueuedPrompt {
   text: string
 }
 
+/** The context a live session uses, as its agent last reported it: tokens used of `size`. */
+export interface ContextUsage {
+  used: number
+  size: number
+}
+
 /**
  * An opened session: its conversation (empty and `unavailable` when it cannot be read), and for
  * a live one what waits and what can be switched. `seq` is the last event the view includes.
@@ -424,6 +430,11 @@ export interface ItemsView {
   mode: string | null
   models: Choice[] | null
   modes: Choice[] | null
+  /**
+   * The context usage the agent of a live session reported last; `null` (or missing, from an
+   * older core) when it has not reported any yet and for an ended session.
+   */
+  usage?: ContextUsage | null
 }
 
 /** Hub's list, with the `seq` of the last event it includes and the id of the core's run. */
