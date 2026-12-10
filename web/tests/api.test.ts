@@ -175,6 +175,12 @@ describe('session calls', () => {
       expect(seen).toMatchObject({ method: 'POST', path: '/api/sessions/S1/seen' })
       expect(seen.headers['Content-Type']).toBe('application/json')
       expect(JSON.parse(seen.body!)).toEqual({})
+      // Sent on even when the page is left right after (a full navigation or a reload).
+      const seenInit = vi.mocked(fetch).mock.calls.at(-1)![1]!
+      expect(seenInit.keepalive).toBe(true)
+      // Other requests are not kept alive.
+      const pinInit = vi.mocked(fetch).mock.calls.find(([p]) => p === '/api/sessions/S1/pin')![1]!
+      expect(pinInit.keepalive).toBeUndefined()
 
       answer('POST /api/sessions/S1/seen', error(404, 'SESSION_NOT_FOUND', 'gone'))
       await expect(markSeen('S1')).resolves.toBeUndefined()

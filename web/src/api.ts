@@ -60,12 +60,14 @@ function unreachable(): Unreachable {
 /**
  * One API call. Non-GET requests always carry `Content-Type: application/json`, also without a
  * body: the core refuses anything else. No answer within `timeoutMs` counts as unreachable.
+ * `keepalive`: the request goes on when the page unloads (closed, or left for another page).
  */
 export async function request(
   method: string,
   path: string,
   body?: unknown,
   timeoutMs = TIMEOUT_MS,
+  { keepalive = false }: { keepalive?: boolean } = {},
 ): Promise<Response> {
   const controller = new AbortController()
   const init: RequestInit = {
@@ -74,6 +76,7 @@ export async function request(
     headers: {},
     signal: controller.signal,
   }
+  if (keepalive) init.keepalive = true
   if (method !== 'GET') {
     init.headers = { 'Content-Type': 'application/json' }
     if (body !== undefined) init.body = JSON.stringify(body)
@@ -515,7 +518,8 @@ export async function setPinned(id: string, pinned: boolean): Promise<Session> {
 /** Tells the core the session's result was seen. Never fails. */
 export async function markSeen(id: string): Promise<void> {
   try {
-    await request('POST', sessionPath(id, 'seen'), {})
+    // Kept alive: a result seen just before the page is left (or reloaded) still counts as seen.
+    await request('POST', sessionPath(id, 'seen'), {}, TIMEOUT_MS, { keepalive: true })
   } catch {
     // Not sent again: the next time the result is seen sends it anew, and a 404 means the
     // session was just removed. Failures that concern the whole app were shown by request().
