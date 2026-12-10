@@ -471,3 +471,89 @@ async fn last_sent_only_when_the_agent_got_it() {
     assert_eq!(stored(&fx, &id)["lastSentAt"], START + 15);
     fx.write_script(script(rules));
 }
+
+#[tokio::test(start_paused = true)]
+async fn pin_and_unpin() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "ended", START - 10);
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+
+    let view = sessions.set_pinned("01A", true).await.unwrap();
+    assert_eq!(view.pinned_at, Some(START));
+    let events = ready_now(&mut sub).await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    check_patch(&fx, &events[0]);
+    assert_eq!(events[0]["session"], "01A");
+    assert_eq!(events[0]["data"], json!({"pinnedAt": START}));
+
+    // Pinned already: its time stays, nothing goes out.
+    fx.clock.advance(10);
+    let view = sessions.set_pinned("01A", true).await.unwrap();
+    assert_eq!(view.pinned_at, Some(START));
+    assert_eq!(ready_now(&mut sub).await, Vec::<Value>::new());
+
+    let view = sessions.set_pinned("01A", false).await.unwrap();
+    assert_eq!(view.pinned_at, None);
+    let events = ready_now(&mut sub).await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    check_patch(&fx, &events[0]);
+    assert_eq!(events[0]["data"], json!({"pinnedAt": null}));
+
+    // Not pinned: nothing goes out.
+    let view = sessions.set_pinned("01A", false).await.unwrap();
+    assert_eq!(view.pinned_at, None);
+    assert_eq!(ready_now(&mut sub).await, Vec::<Value>::new());
+
+    for pinned in [true, false] {
+        assert_eq!(
+            sessions.set_pinned("nope", pinned).await,
+            Err(SessionError::SessionNotFound)
+        );
+    }
+    assert_eq!(ready_now(&mut sub).await, Vec::<Value>::new());
+    // The session's time is not touched.
+    assert_eq!(fx.rows()[0].4, START - 10);
+}
+
+#[tokio::test(start_paused = true)]
+async fn seen_clears_once() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "done", START);
+    fx.add_row("01B", &fx.ok, S2, "none", START);
+    let done = |id: &str| {
+        fx.conn()
+            .execute("UPDATE sessions SET attention = 'done' WHERE id = ?1", [id])
+            .unwrap();
+    };
+    done("01A");
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+
+    sessions.mark_seen("01A").await.unwrap();
+    let events = ready_now(&mut sub).await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    check_patch(&fx, &events[0]);
+    assert_eq!(events[0]["session"], "01A");
+    assert_eq!(events[0]["data"], json!({"attention": null}));
+    assert_eq!(attention_of(&sessions, "01A").await, None);
+
+    // Seen again, or nothing to see: nothing goes out.
+    sessions.mark_seen("01A").await.unwrap();
+    sessions.mark_seen("01B").await.unwrap();
+    assert_eq!(ready_now(&mut sub).await, Vec::<Value>::new());
+
+    // Two at once: both fine, one message.
+    done("01A");
+    let (a, b) = tokio::join!(sessions.mark_seen("01A"), sessions.mark_seen("01A"));
+    assert_eq!((a, b), (Ok(()), Ok(())));
+    let events = ready_now(&mut sub).await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["data"], json!({"attention": null}));
+
+    assert_eq!(
+        sessions.mark_seen("nope").await,
+        Err(SessionError::SessionNotFound)
+    );
+    assert_eq!(ready_now(&mut sub).await, Vec::<Value>::new());
+}

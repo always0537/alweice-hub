@@ -33,6 +33,8 @@ pub const MODEL_PATH: &str = "/api/sessions/{id}/model";
 pub const MODE_PATH: &str = "/api/sessions/{id}/mode";
 pub const END_PATH: &str = "/api/sessions/{id}/end";
 pub const RESUME_PATH: &str = "/api/sessions/{id}/resume";
+pub const PIN_PATH: &str = "/api/sessions/{id}/pin";
+pub const SEEN_PATH: &str = "/api/sessions/{id}/seen";
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -49,6 +51,8 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(MODE_PATH, put(set_mode))
         .route(END_PATH, post(end))
         .route(RESUME_PATH, post(resume))
+        .route(PIN_PATH, put(set_pinned))
+        .route(SEEN_PATH, post(seen))
 }
 
 impl AppState {
@@ -290,5 +294,43 @@ async fn resume(
     match state.sessions.resume(&id).await {
         Ok(session) => Json(session).into_response(),
         Err(e) => state.session_error("resume session", e),
+    }
+}
+
+/// `PUT /api/sessions/{id}/pin` with `{"pinned": true}` or `{"pinned": false}`: answered with
+/// the session as it is now. Pinning a pinned session keeps its time.
+async fn set_pinned(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let pinned = object(body).and_then(|body| {
+        body.get("pinned")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| ApiError::bad_request("\"pinned\" must be true or false."))
+    });
+    let pinned = match pinned {
+        Ok(pinned) => pinned,
+        Err(e) => return e.into_response(),
+    };
+    match state.sessions.set_pinned(&id, pinned).await {
+        Ok(session) => Json(session).into_response(),
+        Err(e) => state.session_error("pin session", e),
+    }
+}
+
+/// `POST /api/sessions/{id}/seen` with `{}`: the session's result was seen. Answered the same
+/// when there was nothing to see.
+async fn seen(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if let Err(e) = object(body) {
+        return e.into_response();
+    }
+    match state.sessions.mark_seen(&id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => state.session_error("mark session seen", e),
     }
 }
