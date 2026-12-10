@@ -239,4 +239,18 @@ export const texts = {
       ...(summary.messages > 0 ? [counted(summary.messages, 'message', 'messages')] : []),
     ].join(' · '),
   failedCount: (n: number) => `· ${n} failed`,
+  // The sidebar's pins, folders and view options (PRD-10).
+  pinned: 'Pinned',
+  pin: 'Pin',
+  unpin: 'Unpin',
+  folderNotFound: 'Folder not found',
+  cantReadGit: "Can't read git",
+  cantReadGitWhy: (why: string) => `Can't read git: ${why}`,
+  detachedAt: (sha: string) => `detached @ ${sha}`,
+  notOnAnyBranch: 'Not on any branch',
+  groupBy: 'Group by',
+  groupByName: { project: 'Project', status: 'Status' },
+  sortBy: 'Sort by',
+  sortByName: { added: 'Added', lastSent: 'Last sent' },
+  viewOptions: 'View options',
 } as const
