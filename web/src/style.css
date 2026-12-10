@@ -537,3 +537,12 @@
     color: var(--hljs-var);
   }
 }
+
+/* Find in the conversation: every match on the page, and the current one on top. */
+::highlight(find-all) {
+  background-color: var(--waiting-border);
+}
+::highlight(find-current) {
+  background-color: var(--waiting);
+  color: var(--waiting-btn-ink);
+}

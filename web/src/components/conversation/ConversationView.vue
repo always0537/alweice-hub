@@ -51,6 +51,7 @@ import ChangedFiles from './ChangedFiles.vue'
 import Composer from './Composer.vue'
 import ConversationItem from './ConversationItem.vue'
 import EndedBar from './EndedBar.vue'
+import FindBar from './FindBar.vue'
 import { foldControlKey, type FoldControl } from './fold'
 import MoreMenu from './MoreMenu.vue'
 import QueuedItem from './QueuedItem.vue'
@@ -360,6 +361,9 @@ async function resume() {
   }
 }
 
+// The conversation's own element: Ctrl+F in a field outside it stays the browser's.
+const root = useTemplateRef<HTMLElement>('root')
+
 // Where the reader is. Content that arrives scrolls along only for a reader at the bottom.
 const scroller = useTemplateRef<HTMLDivElement>('scroller')
 const scrolledUp = ref(false)
@@ -429,7 +433,12 @@ const notice = 'self-center text-center text-[13px] text-faint'
 </script>
 
 <template>
-  <section v-if="current" class="flex min-h-0 min-w-0 flex-1 flex-col" data-test="conversation">
+  <section
+    v-if="current"
+    ref="root"
+    class="flex min-h-0 min-w-0 flex-1 flex-col"
+    data-test="conversation"
+  >
     <header
       class="flex h-11 shrink-0 items-center gap-1.5 border-b border-line px-1.5 md:hidden"
       data-test="narrow-bar"
@@ -522,6 +531,13 @@ const notice = 'self-center text-center text-[13px] text-faint'
           </template>
         </div>
       </div>
+
+      <FindBar
+        :session-id="id"
+        :items="view?.items ?? null"
+        :unavailable="view?.unavailable ?? false"
+        :root="root"
+      />
 
       <button
         v-if="scrolledUp"
