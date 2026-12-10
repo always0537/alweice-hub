@@ -40,6 +40,6 @@ async function onClick(e: MouseEvent) {
 
 <template>
   <div :class="{ 'is-streaming': streaming }">
-    <div class="md" @click="onClick" v-html="html" />
+    <div class="md" data-find @click="onClick" v-html="html" />
   </div>
 </template>

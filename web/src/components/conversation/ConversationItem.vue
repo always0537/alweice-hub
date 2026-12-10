@@ -31,6 +31,7 @@ const small = 'text-[12px] text-faint'
       <p
         class="rounded-xl border border-line bg-surface px-3.5 py-2.5 text-[14px] leading-[1.6] break-words whitespace-pre-wrap text-fg"
         data-test="item-text"
+        data-find
       >{{ item.text }}</p>
       <span v-if="item.sent === false" :class="small" data-test="not-sent">{{ texts.notSent }}</span>
     </div>
@@ -48,14 +49,15 @@ const small = 'text-[12px] text-faint'
       :data-kind="item.kind"
       data-test="answered-request"
     >
-      <span class="min-w-0 flex-1 break-words whitespace-pre-wrap text-fg-2" data-test="request-title">{{ item.title }}</span>
-      <span v-if="item.label !== null" class="shrink-0 font-medium text-fg" data-test="request-label">{{ item.label }}</span>
+      <span class="min-w-0 flex-1 break-words whitespace-pre-wrap text-fg-2" data-test="request-title" :data-find="item.label === null ? undefined : ''">{{ item.title }}</span>
+      <span v-if="item.label !== null" class="shrink-0 font-medium text-fg" data-test="request-label" data-find>{{ item.label }}</span>
       <span v-else :class="['shrink-0', small]" data-test="request-cancelled">{{ texts.cancelled }}</span>
     </div>
     <p
       v-else
       class="self-center text-center text-[12.5px] break-words whitespace-pre-wrap text-faint"
       data-test="notice"
+      data-find
     >{{ item.text }}</p>
   </li>
 </template>

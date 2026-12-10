@@ -114,3 +114,49 @@ export function keepCurrent(old: MatchKey | null, matches: readonly Match[]): Ma
   if (same) return same
   return matches.find((m) => before(old, m)) ?? matches[0]!
 }
+
+// On the page: an item's segments are the elements marked `data-find` inside the item's element,
+// in order, and a segment's text is its text nodes, without those in a code block's head. This is
+// the same text `segmentsOf` gives, so a match's offsets point into it.
+
+/** The elements of an item's segments, in the order the page shows them. */
+export function segmentElements(item: Element): Element[] {
+  return [...item.querySelectorAll('[data-find]')]
+}
+
+/** The text nodes of a segment, in order, without those in a code block's head. */
+export function segmentTextNodes(segment: Element): Text[] {
+  const nodes: Text[] = []
+  const walker = document.createTreeWalker(segment, NodeFilter.SHOW_TEXT)
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    if (!node.parentElement?.closest('.code-head')) nodes.push(node as Text)
+  }
+  return nodes
+}
+
+/**
+ * The range of `match` within the element of its item; `null` when the page does not show that
+ * text (the segment or the offsets are not there).
+ */
+export function rangeOf(item: Element, match: Match): Range | null {
+  const segment = segmentElements(item)[match.segment]
+  if (!segment) return null
+  let startNode: Text | null = null
+  let startOffset = 0
+  let seen = 0
+  for (const node of segmentTextNodes(segment)) {
+    const length = node.data.length
+    if (startNode === null && match.start < seen + length) {
+      startNode = node
+      startOffset = match.start - seen
+    }
+    if (startNode !== null && match.end <= seen + length) {
+      const range = document.createRange()
+      range.setStart(startNode, startOffset)
+      range.setEnd(node, match.end - seen)
+      return range
+    }
+    seen += length
+  }
+  return null
+}

@@ -1,16 +1,27 @@
 // Search in a conversation (PRD-11): what text is searched, how a query matches it, and which
 // match stays current as the conversation grows.
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Item } from '../src/api'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Item, Session } from '../src/api'
 import {
   escapeForRegExp,
   findMatches,
   keepCurrent,
+  segmentElements,
+  segmentTextNodes,
   segmentsOf,
   type Match,
 } from '../src/components/conversation/find'
-import { todoChangeText, type TodoChange } from '../src/components/conversation/todos'
+import { todoChangeText, todoState, type TodoChange } from '../src/components/conversation/todos'
 import { md } from '../src/markdown'
+import { sessionsState } from '../src/sessions'
+import { answer, lastSocket, open, sessionOf, settle, state, unfold, useFakeCore, wrapper } from './harness'
+
+useFakeCore()
+
+beforeEach(() => {
+  sessionsState.sessions = null
+  sessionsState.hasAgents = null
+})
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -165,5 +176,152 @@ describe('the current match', () => {
     expect(wrapped && [wrapped.index, wrapped.nth]).toEqual([0, 0])
     // Nothing matches: none.
     expect(keepCurrent(current, [])).toBeNull()
+  })
+})
+
+const agent = {
+  id: 'A1',
+  name: 'work',
+  kind: 'claude',
+  kindName: 'Claude Code',
+  isDefaultDir: true,
+  dirPath: '/h/.claude',
+  status: 'ok',
+  hint: null,
+}
+
+/** Signed in with S1 open, its items `items` (running, a turn running, unless `over` says otherwise). */
+async function openS1(items: Item[], over: Record<string, unknown> = {}, session: Partial<Session> = {}) {
+  const s = sessionOf('S1', { state: 'running', ...session })
+  answer('GET /api/auth/state', state(true, true))
+  answer('GET /api/agents', { status: 200, body: { agents: [agent] } })
+  answer('GET /api/sessions', { status: 200, body: { sessions: [s], seq: 0, run: 'R' } })
+  answer('GET /api/sessions/S1/items', {
+    status: 200,
+    body: {
+      items,
+      unavailable: false,
+      session: s,
+      pending: [],
+      queued: [],
+      turnRunning: true,
+      seq: 5,
+      model: null,
+      mode: null,
+      models: [],
+      modes: [],
+      ...over,
+    },
+  })
+  await open('/sessions/S1')
+  lastSocket().serverOpen()
+  lastSocket().serverSend({ machine: 'local', seq: 0, type: 'hello', session: null, data: { run: 'R' } })
+  await settle()
+}
+
+/** A to-do call writing a whole list. */
+const todoWrite = (...names: string[]): Item =>
+  tool({
+    title: 'TodoWrite',
+    ok: true,
+    kind: 'todos',
+    target: null,
+    input: '{}',
+    output: null,
+    diff: null,
+    todos: { op: 'replace', items: names.map((text) => ({ id: null, text, status: 'pending' })) },
+  })
+
+/** One of everything search looks at or skips: an ended turn, then a running one. */
+const everything: Item[] = [
+  u('Fix the build'),
+  u('and this one never went out', false),
+  a('Look at **this** [page](https://x.test):\n\n```rust\nfn main() {}\n```\n\nThen go.'),
+  tool({ ok: true, kind: 'edit', target: 'src/main.rs', output: null, diff: { path: 'src/main.rs', oldText: 'a\n', newText: 'b\n' } }),
+  tool({ target: 'cargo test --all' }),
+  tool({ kind: null, title: 'Legacy tool' }),
+  todoWrite('Write tests', 'Ship it'),
+  req('Allow cargo?', 'Allow once'),
+  req('Allow rm?', null),
+  n('The agent failed: out of memory'),
+  a('All done.'),
+  u('Second turn'),
+  tool({ ok: true, target: 'ls' }),
+  tool({ ok: null, target: 'sleep 5' }),
+]
+
+describe('on the page', () => {
+  it('data-find marks what is searched', async () => {
+    await openS1(everything, { queued: [{ queueId: 'q1', text: 'queued words' }] })
+    await unfold()
+    const page = wrapper.element as HTMLElement
+
+    for (const name of [
+      'item-text',
+      'tool-target',
+      'todo-change',
+      'request-title',
+      'request-label',
+      'notice',
+    ]) {
+      const found = [...page.querySelectorAll(`[data-test=${name}]`)]
+      expect(found.length, name).toBeGreaterThan(0)
+      for (const el of found) {
+        // The queued message is not searched; an answer's segment is the Markdown inside it.
+        if (el.closest('[data-item=queued]')) continue
+        // A cancelled request's title is not searched either.
+        if (el.closest('[data-index="8"]')) {
+          expect(el.hasAttribute('data-find'), name).toBe(false)
+          continue
+        }
+        if (el.closest('[data-item=assistant]')) {
+          expect(el.querySelector('.md')?.hasAttribute('data-find'), name).toBe(true)
+        } else {
+          expect(el.hasAttribute('data-find'), name).toBe(true)
+        }
+      }
+    }
+    const legacy = page.querySelector('[data-index="5"] [data-test=tool-title] > span')!
+    expect(legacy.textContent).toBe('Legacy tool')
+    expect(legacy.hasAttribute('data-find')).toBe(true)
+
+    // None of these, nor anything in them.
+    for (const name of [
+      'not-sent',
+      'request-cancelled',
+      'tool-diffstat',
+      'tool-status',
+      'tool-body',
+      'turn-summary',
+      'group-summary',
+      'group-current',
+      'changed-files',
+      'task-dock',
+    ]) {
+      const found = [...page.querySelectorAll(`[data-test=${name}]`)]
+      expect(found.length, name).toBeGreaterThan(0)
+      for (const el of found) {
+        expect(el.matches('[data-find]') || el.querySelector('[data-find]') !== null, name).toBe(false)
+      }
+    }
+    expect(page.querySelector('[data-item=queued] [data-find]')).toBeNull()
+    // The verbs.
+    for (const target of page.querySelectorAll('[data-test=tool-target]')) {
+      expect(target.previousElementSibling?.hasAttribute('data-find')).toBe(false)
+    }
+
+    // Each item's marked text, in order, is what search reads.
+    const changes = todoState(everything).changes
+    const shown = [...page.querySelectorAll<HTMLElement>('[data-test=item][data-index]')]
+    expect(shown).toHaveLength(everything.length)
+    for (const li of shown) {
+      const index = Number(li.dataset.index)
+      const texts = segmentElements(li).map((el) =>
+        segmentTextNodes(el)
+          .map((t) => t.data)
+          .join(''),
+      )
+      expect(texts, `item ${index}`).toEqual(segmentsOf(everything[index]!, changes.get(index) ?? null))
+    }
   })
 })

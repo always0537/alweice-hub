@@ -97,12 +97,13 @@ function toggle() {
           class="min-w-0 truncate text-faint transition-colors duration-100 group-hover/tool:text-fg"
           :data-tip="change"
           data-test="todo-change"
+          data-find
           >{{ change }}</span
         >
         <template v-else-if="verb !== null">
-          <span class="shrink-0 text-faint transition-colors duration-100 group-hover/tool:text-fg">{{ verb }}</span>{{ ' ' }}<span v-if="target" class="min-w-0 truncate font-mono text-[13px] text-fg-2" :data-tip="target" data-test="tool-target">{{ target }}</span>
+          <span class="shrink-0 text-faint transition-colors duration-100 group-hover/tool:text-fg">{{ verb }}</span>{{ ' ' }}<span v-if="target" class="min-w-0 truncate font-mono text-[13px] text-fg-2" :data-tip="target" data-test="tool-target" data-find>{{ target }}</span>
         </template>
-        <span v-else class="min-w-0 truncate text-fg-2" :data-tip="tool.title">{{ tool.title }}</span>
+        <span v-else class="min-w-0 truncate text-fg-2" :data-tip="tool.title" data-find>{{ tool.title }}</span>
       </span>
       <span class="ml-auto flex shrink-0 items-center gap-1.5 pl-2 font-mono text-xs">
         <span
