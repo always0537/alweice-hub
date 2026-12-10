@@ -63,8 +63,10 @@ const titleClass = computed(() => {
   return 'text-rail-fg'
 })
 
-// The buttons cover the time while they show: on hover or focus, and always on narrow screens;
-// a pinned card's pin always shows, so its time makes room for it.
+// The buttons cover the time while they show: on hover or focus, and always on narrow screens.
+// The time is at least as wide as the two buttons reach into the title row, so a short one (a
+// date) never lets the title run under them. A pinned card's pin always shows: its time makes
+// room for it.
 const btn =
   'absolute top-1.5 grid size-6 place-items-center rounded-md text-rail-muted hover:bg-rail-active disabled:cursor-wait'
 const onHover =
@@ -88,7 +90,7 @@ const onHover =
           title
         }}</span>
         <span
-          class="shrink-0 font-mono text-[11px] text-rail-faint group-focus-within:invisible group-hover:invisible max-md:mr-12"
+          class="min-w-10 shrink-0 text-right font-mono text-[11px] text-rail-faint group-focus-within:invisible group-hover:invisible max-md:mr-12"
           :class="pinned ? 'mr-6' : ''"
           data-test="session-time"
           >{{ ago(session.updatedAt, now) }}</span

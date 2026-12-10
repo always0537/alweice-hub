@@ -985,6 +985,9 @@ describe('sidebar', () => {
       expect.arrayContaining(onHover),
     )
     expect(pinOf('S2').get('path').attributes('fill')).toBeUndefined()
+    // The time, under the two buttons, is at least as wide as they reach into the title row: a
+    // short time (a date) never lets the title run under them.
+    expect(itemOf('S2').get('[data-test=session-time]').classes()).toContain('min-w-10')
     // Beside the delete button, out of the card's link.
     expect(pinOf('S2').element.closest('a')).toBeNull()
     expect(pinOf('S2').element.parentElement).toBe(
