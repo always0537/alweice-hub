@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use hub_agent::session::{
     Answer, Choice, DriverError, Folder, Item, LiveSession, Reply, Request, RequestOutcome,
-    SessionEvent,
+    SessionEvent, TurnEnd,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -145,6 +145,9 @@ pub(super) struct Actor {
     ending: bool,
     /// When the CLI is killed if it has not ended by then.
     kill_at: Option<Instant>,
+    /// This start got to `ready`: a CLI that ends before it marks nothing (it failed to start,
+    /// which the user sees at once).
+    ready: bool,
 }
 
 impl Actor {
@@ -180,6 +183,7 @@ impl Actor {
             waits: Vec::new(),
             ending: false,
             kill_at: None,
+            ready: false,
         }
     }
 
@@ -192,6 +196,7 @@ impl Actor {
                 Some(SessionEvent::Exited { reason }) => return self.finish(reason).await,
                 Some(event @ SessionEvent::Ready { .. }) => {
                     self.on_event(event).await;
+                    self.ready = true;
                     break;
                 }
                 Some(event) => self.on_event(event).await,
@@ -344,7 +349,7 @@ impl Actor {
                 self.forward(&event);
                 self.set_turn_running(true);
             }
-            SessionEvent::TurnEnded(_) => {
+            SessionEvent::TurnEnded(end) => {
                 // A turn that ends leaves no request open (K128(2)): cancel what the agent did
                 // not close, here only; nothing is sent to the agent.
                 let left = std::mem::take(&mut self.open);
@@ -353,6 +358,12 @@ impl Actor {
                 }
                 // `session.turn_ended` goes out before the `session.state` that says no turn runs.
                 self.forward(&event);
+                // A result to see; an interrupted turn is none (the user stopped it).
+                match end {
+                    TurnEnd::Done => self.sessions.attention_done(&self.id).await,
+                    TurnEnd::Error { .. } => self.sessions.attention_failed(&self.id).await,
+                    TurnEnd::Interrupted => {}
+                }
                 self.set_turn_running(false);
                 self.update_state();
                 self.touch(None).await;
@@ -646,6 +657,7 @@ impl Actor {
                     "session.user_message",
                     json!({"queueId": queued.queue_id, "text": queued.text}),
                 );
+                self.sessions.sent(&self.id).await;
                 self.folder.push_user(&queued.text, true);
                 self.set_turn_running(true);
                 Ok(())
@@ -728,6 +740,10 @@ impl Actor {
             EndedBy::Agent => reason,
             EndedBy::User => None,
         };
+        // The CLI ended by itself with a reason after it had started: a failure to see.
+        if self.ready && self.ended_by == EndedBy::Agent && exit_reason.is_some() {
+            self.sessions.attention_failed(&self.id).await;
+        }
         let key = self.id.clone();
         let row = self
             .sessions

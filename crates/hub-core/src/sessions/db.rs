@@ -22,11 +22,8 @@ pub(super) struct Row {
     pub title: String,
     pub updated_at: i64,
     /// `done`, `failed` or `None` (see [`Marks`]).
-    #[allow(dead_code)]
     pub attention: Option<String>,
-    #[allow(dead_code)]
     pub pinned_at: Option<i64>,
-    #[allow(dead_code)]
     pub last_sent_at: Option<i64>,
 }
 
@@ -237,7 +234,6 @@ pub(super) fn update(
 
 /// A session's marks as a write left them (`RETURNING`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(super) struct Marks {
     /// `done`, `failed` or `None`.
     pub attention: Option<String>,
@@ -247,7 +243,6 @@ pub(super) struct Marks {
 
 /// Runs one `UPDATE … RETURNING attention, pinned_at, last_sent_at`: the marks it left, or
 /// `None` when it changed no row.
-#[allow(dead_code)]
 fn write_marks(
     conn: &Connection,
     sql: &str,
@@ -266,7 +261,6 @@ fn write_marks(
 
 /// A turn ended: `done`, unless the session already has a `failed` not seen. `None`: no such
 /// session.
-#[allow(dead_code)]
 pub(super) fn mark_done(conn: &Connection, id: &str) -> Result<Option<Marks>, SessionError> {
     write_marks(
         conn,
@@ -279,7 +273,6 @@ pub(super) fn mark_done(conn: &Connection, id: &str) -> Result<Option<Marks>, Se
 
 /// A turn ended with an error, or the CLI ended by itself with a reason. `None`: no such
 /// session.
-#[allow(dead_code)]
 pub(super) fn mark_failed(conn: &Connection, id: &str) -> Result<Option<Marks>, SessionError> {
     write_marks(
         conn,
@@ -290,7 +283,6 @@ pub(super) fn mark_failed(conn: &Connection, id: &str) -> Result<Option<Marks>, 
 }
 
 /// A prompt typed in the Hub reached the agent at `now`. `None`: no such session.
-#[allow(dead_code)]
 pub(super) fn note_sent(
     conn: &Connection,
     id: &str,
@@ -306,7 +298,6 @@ pub(super) fn note_sent(
 
 /// Pins the session at `now`. `None`: no such session, or it was pinned already (its time
 /// stays).
-#[allow(dead_code)]
 pub(super) fn pin(conn: &Connection, id: &str, now: i64) -> Result<Option<Marks>, SessionError> {
     write_marks(
         conn,
@@ -317,7 +308,6 @@ pub(super) fn pin(conn: &Connection, id: &str, now: i64) -> Result<Option<Marks>
 }
 
 /// Unpins the session. `None`: no such session, or it was not pinned.
-#[allow(dead_code)]
 pub(super) fn unpin(conn: &Connection, id: &str) -> Result<Option<Marks>, SessionError> {
     write_marks(
         conn,
@@ -328,7 +318,6 @@ pub(super) fn unpin(conn: &Connection, id: &str) -> Result<Option<Marks>, Sessio
 }
 
 /// The result was seen. `None`: no such session, or it had nothing to see.
-#[allow(dead_code)]
 pub(super) fn clear_attention(conn: &Connection, id: &str) -> Result<Option<Marks>, SessionError> {
     write_marks(
         conn,

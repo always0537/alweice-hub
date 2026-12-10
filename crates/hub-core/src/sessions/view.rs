@@ -8,7 +8,7 @@ use hub_agent::registry::{self, Record};
 use hub_agent::{AgentEnv, Status};
 
 use super::db::Row;
-use super::{Resumable, SessionError, SessionState, SessionView, Sessions, off_db};
+use super::{Attention, Resumable, SessionError, SessionState, SessionView, Sessions, off_db};
 
 /// What a view needs that is checked now.
 #[derive(Debug, Clone)]
@@ -138,6 +138,9 @@ impl Row {
             resumable: facts.resumable(&self.cwd),
             agent_status: facts.status,
             agent_hint: facts.hint.clone(),
+            attention: self.attention.as_deref().and_then(Attention::from_db),
+            pinned_at: self.pinned_at,
+            last_sent_at: self.last_sent_at,
         }
     }
 }

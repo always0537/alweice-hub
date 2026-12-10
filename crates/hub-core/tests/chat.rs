@@ -42,6 +42,9 @@ fn list_has_seq_and_run() {
         "resumable",
         "agentStatus",
         "agentHint",
+        "attention",
+        "pinnedAt",
+        "lastSentAt",
     ] {
         assert!(session.get(key).is_some(), "{key}: {session}");
     }

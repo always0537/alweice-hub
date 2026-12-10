@@ -118,6 +118,14 @@ pub(crate) fn kinds(events: &[Value]) -> Vec<&str> {
     events.iter().map(|e| e["type"].as_str().unwrap()).collect()
 }
 
+/// `events` without `session.patch`: the marks it carries are tested in `marks/tests.rs`.
+pub(crate) fn without_patches(events: Vec<Value>) -> Vec<Value> {
+    events
+        .into_iter()
+        .filter(|e| e["type"] != "session.patch")
+        .collect()
+}
+
 /// A subscription that has read its `hello`.
 pub(crate) async fn subscribe(sessions: &Sessions) -> Subscription {
     let mut sub = sessions.subscribe(0, None);
@@ -205,7 +213,7 @@ async fn create_starts_and_sends_the_first_prompt() {
         )]
     );
 
-    let events = until_kind(&mut sub, "session.turn_started").await;
+    let events = without_patches(until_kind(&mut sub, "session.turn_started").await);
     assert_eq!(
         kinds(&events),
         [
@@ -392,7 +400,7 @@ async fn live_events_fold_into_items() {
     let sessions = fx.open();
     let mut sub = subscribe(&sessions).await;
     let id = fx.create(&sessions, "Fix").await;
-    let events = until_kind(&mut sub, "session.turn_ended").await;
+    let events = without_patches(until_kind(&mut sub, "session.turn_ended").await);
     assert_eq!(
         kinds(&events),
         [
@@ -481,7 +489,7 @@ async fn agent_exit_drops_and_cancels_then_ends() {
     let id = fx.create(&sessions, "go").await;
     until_kind(&mut sub, "session.request").await;
     assert_eq!(sessions.prompt(&id, "more").await, Ok("p2".to_string()));
-    let events = until_ended(&mut sub, &id).await;
+    let events = without_patches(until_ended(&mut sub, &id).await);
     let tail: Vec<&Value> = events
         .iter()
         .filter(|e| e["type"] != "session.state")
@@ -539,7 +547,7 @@ async fn title_and_time_follow_the_session() {
     assert!(kinds(&events).contains(&"session.title"));
     assert_eq!(fx.rows()[0].3, "Better");
     fx.clock.advance(50);
-    let events = until_kind(&mut sub, "session.updated").await;
+    let events = without_patches(until_kind(&mut sub, "session.updated").await);
     assert_eq!(
         kinds(&events),
         ["session.turn_ended", "session.state", "session.updated"]
@@ -610,7 +618,7 @@ async fn prompts_queue_behind_the_running_turn() {
     assert!(view.turn_running);
     assert_eq!(prompts_sent(&fx), ["one"]);
 
-    let events = until_kind(&mut sub, "session.user_message").await;
+    let events = without_patches(until_kind(&mut sub, "session.user_message").await);
     assert_eq!(
         kinds(&events),
         [
@@ -625,7 +633,7 @@ async fn prompts_queue_behind_the_running_turn() {
         json!({"queueId": "p2", "text": "  two  "})
     );
     // The next turn starts at once.
-    let events = until_kind(&mut sub, "session.state").await;
+    let events = without_patches(until_kind(&mut sub, "session.state").await);
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0]["data"]["turnRunning"], true);
     // Sent as typed.
@@ -793,7 +801,7 @@ async fn turn_end_closes_leftover_requests() {
     let sessions = fx.open();
     let mut sub = subscribe(&sessions).await;
     let id = fx.create(&sessions, "go").await;
-    let events = until_kind(&mut sub, "session.updated").await;
+    let events = without_patches(until_kind(&mut sub, "session.updated").await);
     let tail: Vec<&Value> = events
         .iter()
         .skip_while(|e| e["type"] != "session.request")
@@ -1657,6 +1665,7 @@ async fn turn_running_goes_out_as_session_state() {
     let mut events = until_kind(&mut sub, "session.state").await;
     assert_eq!(events.last().unwrap()["data"]["turnRunning"], false);
     events.extend(until_turn_over(&mut sub).await);
+    let events = without_patches(events);
     assert_eq!(
         kinds(&events),
         [
@@ -1718,7 +1727,7 @@ async fn turn_running_ends_on_interrupt_and_error() {
     let mut sub = subscribe(&sessions).await;
     fx.create(&sessions, "go").await;
     until_kind(&mut sub, "session.turn_started").await;
-    let events = until_turn_over(&mut sub).await;
+    let events = without_patches(until_turn_over(&mut sub).await);
     assert_eq!(
         kinds(&events),
         ["session.turn_ended", "session.state"],
