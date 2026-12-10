@@ -13,7 +13,8 @@ use super::acp::{AcpClient, AcpMessage, MessageOrExit, RpcError};
 use super::rfc3339;
 use super::sessions::{self, ShortLived};
 use crate::session::{
-    AgentCtx, DriverError, ExistingSession, Item, SessionEvent, StdioProcess, ToolKind,
+    AgentCtx, DriverError, ExistingSession, Item, SessionEvent, StdioProcess, TodoEntry, TodoOp,
+    TodoStatus, ToolKind, ToolTodos, input_json,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -1016,5 +1017,288 @@ async fn replay_tool_details() {
             todos: None,
             truncated: false,
         }]
+    );
+}
+
+const STEPS_TITLE: &str = "Run update_steps";
+
+/// An `update_steps` call with these `args`, in the shape agy 1.5.27 sends it (`rawInput` the
+/// same as `args`).
+fn steps_call_with(id: &str, args: Value) -> Value {
+    json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": id,
+        "name": "update_steps",
+        "kind": "other",
+        "title": STEPS_TITLE,
+        "status": "in_progress",
+        "args": args,
+        "rawInput": args,
+    })
+}
+
+/// An `update_steps` call with these `args.steps`.
+fn steps_call(id: &str, steps: Value) -> Value {
+    steps_call_with(id, json!({"steps": steps}))
+}
+
+/// agy's update of an `update_steps` call: it says `other` again.
+fn steps_update(id: &str, status: &str) -> Value {
+    json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": id,
+        "name": "update_steps",
+        "kind": "other",
+        "title": STEPS_TITLE,
+        "status": status,
+    })
+}
+
+fn todo(text: &str, status: TodoStatus) -> TodoEntry {
+    TodoEntry {
+        id: None,
+        text: Some(text.to_string()),
+        status: Some(status),
+    }
+}
+
+fn replace(items: Vec<TodoEntry>) -> Option<ToolTodos> {
+    Some(ToolTodos {
+        op: TodoOp::Replace,
+        items,
+    })
+}
+
+/// The `tool_call` event of an `update_steps` call (`call`) with this kind and list.
+fn steps_event(call: &Value, kind: ToolKind, todos: Option<ToolTodos>) -> SessionEvent {
+    SessionEvent::ToolCall {
+        tool_call_id: call["toolCallId"].as_str().unwrap().into(),
+        title: STEPS_TITLE.into(),
+        kind: Some(kind),
+        target: Some(STEPS_TITLE.into()),
+        input: input_json(&call["rawInput"]),
+        diff: None,
+        todos,
+        truncated: false,
+    }
+}
+
+/// The `tool_result` event of an `update_steps` call with this kind.
+fn steps_result(id: &str, ok: bool, kind: ToolKind) -> SessionEvent {
+    SessionEvent::ToolResult {
+        tool_call_id: id.into(),
+        ok,
+        output: None,
+        diff: None,
+        title: Some(STEPS_TITLE.into()),
+        kind: Some(kind),
+        target: Some(STEPS_TITLE.into()),
+        todos: None,
+        truncated: false,
+    }
+}
+
+#[test]
+fn update_steps_become_todos() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let call = steps_call(
+        "t1",
+        json!([
+            {"status": "in_progress", "title": "建立 a.txt"},
+            {"status": "pending", "title": "建立 b.txt"},
+        ]),
+    );
+    let events = sessions::Updates::new(&work).events(&call);
+    assert_eq!(
+        events,
+        [steps_event(
+            &call,
+            ToolKind::Todos,
+            replace(vec![
+                todo("建立 a.txt", TodoStatus::InProgress),
+                todo("建立 b.txt", TodoStatus::Pending),
+            ]),
+        )]
+    );
+}
+
+#[test]
+fn update_steps_statuses() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let call = steps_call(
+        "t1",
+        json!([
+            {"status": "pending", "title": "A"},
+            {"status": "in_progress", "title": "B"},
+            {"status": "done", "title": "C"},
+            {"status": "completed", "title": "D"},
+        ]),
+    );
+    let events = sessions::Updates::new(&work).events(&call);
+    assert_eq!(
+        events,
+        [steps_event(
+            &call,
+            ToolKind::Todos,
+            replace(vec![
+                todo("A", TodoStatus::Pending),
+                todo("B", TodoStatus::InProgress),
+                todo("C", TodoStatus::Completed),
+                todo("D", TodoStatus::Completed),
+            ]),
+        )]
+    );
+}
+
+#[test]
+fn update_steps_skip_bad_steps() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let call = steps_call(
+        "t1",
+        json!([
+            {"status": "in_progress", "title": "  Build  "},
+            {"status": "pending", "title": "   "},
+            {"status": "cancelled", "title": "Ship"},
+            {"status": "pending", "title": 7},
+            "oops",
+            {"status": "done", "title": "Test"},
+        ]),
+    );
+    let events = sessions::Updates::new(&work).events(&call);
+    assert_eq!(
+        events,
+        [steps_event(
+            &call,
+            ToolKind::Todos,
+            replace(vec![
+                todo("Build", TodoStatus::InProgress),
+                todo("Test", TodoStatus::Completed),
+            ]),
+        )]
+    );
+}
+
+#[test]
+fn update_steps_without_steps_stay_plain() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let mut no_args = steps_call("t5", json!([]));
+    no_args.as_object_mut().unwrap().remove("args");
+    let calls = [
+        steps_call("t1", json!({"title": "A", "status": "pending"})),
+        steps_call("t2", json!("A")),
+        steps_call_with("t3", json!({"other": []})),
+        steps_call("t4", json!([{"status": "pending", "title": "  "}])),
+        no_args,
+        steps_call("t6", json!([])),
+    ];
+    for call in calls {
+        let events = sessions::Updates::new(&work).events(&call);
+        assert_eq!(
+            events,
+            [steps_event(&call, ToolKind::Other, None)],
+            "{call}"
+        );
+    }
+}
+
+#[test]
+fn update_steps_results_keep_the_kind() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let steps = json!([{"status": "in_progress", "title": "A"}]);
+    let mut updates = sessions::Updates::new(&work);
+
+    // To-do updates: their results say `todos`, whatever agy's update says.
+    updates.events(&steps_call("t1", steps.clone()));
+    assert_eq!(
+        updates.events(&steps_update("t1", "completed")),
+        [steps_result("t1", true, ToolKind::Todos)]
+    );
+    updates.events(&steps_call("t2", steps));
+    assert_eq!(updates.events(&steps_update("t2", "in_progress")), []);
+    assert_eq!(
+        updates.events(&steps_update("t2", "failed")),
+        [steps_result("t2", false, ToolKind::Todos)]
+    );
+
+    // A call that is not one: as before.
+    updates.events(&steps_call("t3", json!("A")));
+    assert_eq!(
+        updates.events(&steps_update("t3", "completed")),
+        [steps_result("t3", true, ToolKind::Other)]
+    );
+}
+
+#[tokio::test]
+async fn replay_update_steps() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let mut call = steps_call(
+        "t1",
+        json!([
+            {"status": "done", "title": "A"},
+            {"status": "in_progress", "title": "B"},
+        ]),
+    );
+    call["status"] = json!("completed");
+    let todos = replace(vec![
+        todo("A", TodoStatus::Completed),
+        todo("B", TodoStatus::InProgress),
+    ]);
+
+    // One replayed call makes both events.
+    let events = sessions::Updates::replay(&work).events(&call);
+    assert_eq!(
+        events,
+        [
+            steps_event(&call, ToolKind::Todos, todos.clone()),
+            steps_result("t1", true, ToolKind::Todos),
+        ]
+    );
+
+    // Folded by the history: one whole to-do item, with the call's list.
+    history_agy(
+        &fake,
+        json!([]),
+        &[update(call.clone())],
+        &reply(LOAD_RESULT),
+    );
+    let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
+    assert_eq!(
+        transcript.items,
+        [Item::Tool {
+            title: STEPS_TITLE.into(),
+            ok: Some(true),
+            tool_call_id: Some("t1".into()),
+            kind: Some(ToolKind::Todos),
+            target: Some(STEPS_TITLE.into()),
+            input: input_json(&call["rawInput"]),
+            output: None,
+            diff: None,
+            todos,
+            truncated: false,
+        }]
+    );
+}
+
+#[test]
+fn other_tools_ignore_steps() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let mut call = steps_call("t1", json!([{"status": "pending", "title": "A"}]));
+    call["name"] = json!("write_file");
+    call["kind"] = json!("edit");
+    let mut updates = sessions::Updates::new(&work);
+    assert_eq!(
+        updates.events(&call),
+        [steps_event(&call, ToolKind::Edit, None)]
+    );
+    assert_eq!(
+        updates.events(&steps_update("t1", "completed")),
+        [steps_result("t1", true, ToolKind::Other)]
     );
 }
