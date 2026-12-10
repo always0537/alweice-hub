@@ -6,7 +6,17 @@ import { mount, type VueWrapper } from '@vue/test-utils'
 import type { Item, Session, TodoStatus, ToolItem, ToolTodos } from '../src/api'
 import ToolCard from '../src/components/conversation/ToolCard.vue'
 import { sessionsState } from '../src/sessions'
-import { answer, lastSocket, open, sessionOf, settle, state, useFakeCore, wrapper } from './harness'
+import {
+  answer,
+  lastSocket,
+  open,
+  router,
+  sessionOf,
+  settle,
+  state,
+  useFakeCore,
+  wrapper,
+} from './harness'
 
 useFakeCore()
 
@@ -62,6 +72,20 @@ async function openS1(view: unknown = viewOf(), session: Partial<Session> = { st
   await settle()
 }
 
+/** An event of S1. */
+const ev = (seq: number, type: string, data: unknown = {}) => ({
+  machine: 'local',
+  seq,
+  type: `session.${type}`,
+  session: 'S1',
+  data,
+})
+
+async function send(...events: unknown[]) {
+  for (const e of events) lastSocket().serverSend(e)
+  await settle()
+}
+
 const byTest = (name: string) => wrapper.find(`[data-test=${name}]`)
 const allByTest = (name: string) => wrapper.findAll(`[data-test=${name}]`)
 
@@ -94,8 +118,42 @@ const todo = (todos: ToolTodos | null, over: Partial<ToolItem> = {}): ToolItem =
 /** A whole list written (TodoWrite). */
 const write = (...entries: [string, TodoStatus][]) =>
   todo({ op: 'replace', items: entries.map(([text, status]) => ({ id: null, text, status })) })
+/** A task added (TaskCreate). */
+const add = (id: string, text: string) =>
+  todo({ op: 'add', items: [{ id, text, status: 'pending' }] }, { title: 'TaskCreate' })
 /** The list read (TaskList). */
 const check = () => todo({ op: 'read', items: [] }, { title: 'TaskList' })
+
+/** A whole list written (TodoWrite), as the call's and its result's events from `seq` on. */
+function called(seq: number, id: string, ...entries: [string, TodoStatus][]) {
+  const todos: ToolTodos = {
+    op: 'replace',
+    items: entries.map(([text, status]) => ({ id: null, text, status })),
+  }
+  return [
+    ev(seq, 'tool_call', {
+      toolCallId: id,
+      title: 'TodoWrite',
+      kind: 'todos',
+      target: null,
+      input: '{}',
+      diff: null,
+      todos,
+      truncated: false,
+    }),
+    ev(seq + 1, 'tool_result', {
+      toolCallId: id,
+      ok: true,
+      output: null,
+      diff: null,
+      title: null,
+      kind: null,
+      target: null,
+      todos: null,
+      truncated: false,
+    }),
+  ]
+}
 
 describe('to-do calls', () => {
   it('todo state is provided once', async () => {
@@ -166,4 +224,122 @@ describe('to-do calls', () => {
     await old.get('button').trigger('click')
     expect(old.get('[data-test=tool-body]').text()).toContain('"todos": []')
   })
+})
+
+describe('the Tasks card', () => {
+  const dock = () => byTest('task-dock')
+
+  it('the dock shows while tasks are open', async () => {
+    await openS1(viewOf({ items: [u(), write(['A', 'completed'], ['B', 'pending'])] }))
+    // Above the composer, one only.
+    expect(allByTest('task-dock')).toHaveLength(1)
+    const composer = byTest('chat').element
+    expect(dock().element.nextElementSibling).toBe(composer)
+    // All completed: gone.
+    await send(...called(6, 't2', ['A', 'completed'], ['B', 'completed']))
+    expect(dock().exists()).toBe(false)
+    // Open again: back.
+    await send(...called(8, 't3', ['A', 'completed'], ['B', 'pending']))
+    expect(allByTest('task-dock')).toHaveLength(1)
+  })
+
+  it('the dock is not there without tasks', async () => {
+    await openS1(viewOf({ items: [u(), { type: 'assistant', text: 'hi' }] }))
+    expect(byTest('chat').exists()).toBe(true)
+    expect(dock().exists()).toBe(false)
+  })
+
+  it('the dock is not there once the conversation ended', async () => {
+    const items = [u(), write(['A', 'pending'])]
+    await openS1(viewOf({ items }, { state: 'ended' }), { state: 'ended' })
+    expect(byTest('ended').exists()).toBe(true)
+    expect(dock().exists()).toBe(false)
+  })
+
+  it('the dock goes as the conversation ends', async () => {
+    await openS1(viewOf({ items: [u(), write(['A', 'pending'])] }))
+    expect(dock().exists()).toBe(true)
+    await send(ev(6, 'updated', sessionOf('S1', { state: 'ended' })))
+    expect(byTest('ended').exists()).toBe(true)
+    expect(dock().exists()).toBe(false)
+  })
+
+  it('the dock starts closed in another session', async () => {
+    const items = [u(), write(['A', 'pending'])]
+    answer('GET /api/auth/state', state(true, true))
+    answer('GET /api/agents', { status: 200, body: { agents: [agent] } })
+    answer('GET /api/sessions', {
+      status: 200,
+      body: {
+        sessions: [sessionOf('S1', { state: 'running' }), sessionOf('S2', { state: 'running' })],
+        seq: 0,
+        run: 'R',
+      },
+    })
+    answer('GET /api/sessions/S1/items', { status: 200, body: viewOf({ items }) })
+    const s2 = { ...viewOf({ items }), session: sessionOf('S2', { state: 'running' }) }
+    answer('GET /api/sessions/S2/items', { status: 200, body: s2 })
+    await open('/sessions/S1')
+    lastSocket().serverOpen()
+    lastSocket().serverSend({ machine: 'local', seq: 0, type: 'hello', session: null, data: { run: 'R' } })
+    await settle()
+    await byTest('task-dock-toggle').trigger('click')
+    expect(byTest('task-item').exists()).toBe(true)
+    await router.push('/sessions/S2')
+    await settle()
+    expect(byTest('task-dock-title').text()).toBe('Tasks 0/1')
+    expect(byTest('task-dock-toggle').attributes('aria-expanded')).toBe('false')
+    expect(byTest('task-item').exists()).toBe(false)
+  })
+
+  it('the dock lists the tasks', async () => {
+    await openS1(
+      viewOf({ items: [u(), write(['A', 'completed'], ['B', 'in_progress'], ['C', 'pending'])] }),
+    )
+    expect(byTest('task-dock-title').text()).toBe('Tasks 1/3')
+    expect(byTest('task-item').exists()).toBe(false)
+    const toggle = () => byTest('task-dock-toggle')
+    expect(toggle().attributes('aria-label')).toBe('Show tasks')
+    expect(toggle().attributes('data-tip')).toBe('Show tasks')
+    expect(toggle().attributes('aria-expanded')).toBe('false')
+    await toggle().trigger('click')
+    const tasks = allByTest('task-item')
+    expect(tasks.map((t) => t.text())).toEqual(['A', 'B', 'C'])
+    expect(tasks.map((t) => t.attributes('data-status'))).toEqual([
+      'completed',
+      'in_progress',
+      'pending',
+    ])
+    expect(tasks.map((t) => t.classes().includes('line-through'))).toEqual([true, false, false])
+    expect(toggle().attributes('aria-label')).toBe('Hide tasks')
+    expect(toggle().attributes('data-tip')).toBe('Hide tasks')
+    expect(toggle().attributes('aria-expanded')).toBe('true')
+    await toggle().trigger('click')
+    expect(byTest('task-item').exists()).toBe(false)
+  })
+
+  it('the dock updates in place', async () => {
+    await openS1(
+      viewOf({ items: [u(), write(['A', 'completed'], ['B', 'in_progress'], ['C', 'pending'])] }),
+    )
+    await byTest('task-dock-toggle').trigger('click')
+    const before = dock().element
+    await send(...called(6, 't2', ['A', 'completed'], ['B', 'completed'], ['C', 'pending']))
+    expect(dock().element).toBe(before)
+    expect(byTest('task-dock-title').text()).toBe('Tasks 2/3')
+    expect(byTest('task-dock-toggle').attributes('aria-expanded')).toBe('true')
+    const tasks = allByTest('task-item')
+    expect(tasks.map((t) => t.classes().includes('line-through'))).toEqual([true, true, false])
+  })
+
+  it('the dock shows the latest list', async () => {
+    await openS1(viewOf({ items: [u(), write(['A', 'pending'], ['B', 'pending']), add('1', 'X')] }))
+    expect(byTest('task-dock-title').text()).toBe('Tasks 0/1')
+    await byTest('task-dock-toggle').trigger('click')
+    expect(allByTest('task-item').map((t) => t.text())).toEqual(['X'])
+    await send(...called(6, 't2', ['A', 'completed'], ['B', 'pending']))
+    expect(byTest('task-dock-title').text()).toBe('Tasks 1/2')
+    expect(allByTest('task-item').map((t) => t.text())).toEqual(['A', 'B'])
+  })
+
 })

@@ -229,6 +229,10 @@ export const texts = {
   todoMany: (parts: string[]) => `Tasks: ${parts.join(' \u00b7 ')}`,
   todoUnchanged: 'Tasks unchanged',
   todoChecked: 'Checked tasks',
+  // The Tasks card above the composer (PRD-11): its title, and its open and close button.
+  tasks: (done: number, total: number) => `Tasks ${done}/${total}`,
+  showTasks: 'Show tasks',
+  hideTasks: 'Hide tasks',
   // The summary row of a folded turn or a group of tool calls (PRD-11): what it did, without the
   // failed calls, which follow in red.
   turnSummary: (summary: Summary) =>
