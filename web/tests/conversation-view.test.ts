@@ -249,6 +249,45 @@ describe('the conversation area', () => {
     expect(byTest('mode-menu').exists()).toBe(false)
   })
 
+  it('no meter before the agent reports', async () => {
+    await openS1(viewOf({ usage: null }))
+    expect(byTest('chat-input').exists()).toBe(true)
+    expect(byTest('context-meter').exists()).toBe(false)
+  })
+
+  it('the meter follows the latest report', async () => {
+    const meter = () => byTest('context-meter')
+    const percent = () => byTest('context-percent')
+
+    await openS1(viewOf({ usage: { used: 46210, size: 200000 } }))
+    expect(percent().text()).toBe('23%')
+    expect(meter().attributes('data-tip')).toBe('46k / 200k tokens')
+    const el = meter().element
+
+    // A report of 0 shows 0%, in the same element.
+    await send(ev(6, 'usage', { used: 0, size: 200000 }))
+    expect(percent().text()).toBe('0%')
+    expect(meter().element).toBe(el)
+    expect(meter().attributes('data-tip')).toBe('0 / 200k tokens')
+
+    // Another model keeps the last report.
+    await send(ev(7, 'model_changed', { model: 'm2' }))
+    expect(percent().text()).toBe('0%')
+    expect(meter().attributes('data-tip')).toBe('0 / 200k tokens')
+
+    // Ended: the ended bar, no meter.
+    await send(ev(8, 'updated', sessionOf('S1', { state: 'ended' })))
+    expect(byTest('ended').exists()).toBe(true)
+    expect(meter().exists()).toBe(false)
+  })
+
+  it('an ended conversation has no meter', async () => {
+    const ended = { state: 'ended' as const }
+    await openS1(viewOf({ usage: null }, ended), ended)
+    expect(byTest('ended').exists()).toBe(true)
+    expect(byTest('context-meter').exists()).toBe(false)
+  })
+
   it('reading, empty and working', async () => {
     const items = later()
     await openS1(items.reply)

@@ -572,6 +572,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
         :send-error="sendError"
         :stop-error="stopError"
         :switch-error="switchError"
+        :usage="view.usage ?? null"
         @send="send"
         @stop="stop"
         @pick-model="pickModel"
