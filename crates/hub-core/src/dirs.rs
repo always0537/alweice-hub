@@ -119,15 +119,19 @@ async fn list(
             .internal("list folders", hub_platform::NO_HOME_MESSAGE)
             .into_response();
     };
-    let answer = tokio::task::spawn_blocking(move || list_dir(&raw, &home)).await;
+    // Both touch the disk; checking the drive letter of a lost network share can take seconds.
+    let answer = tokio::task::spawn_blocking(move || {
+        list_dir(&raw, &home).map(|l| (l, hub_platform::fs_roots()))
+    })
+    .await;
     match answer {
         Err(e) => state.internal("list folders", e).into_response(),
         Ok(Err(e)) => e.into_api().into_response(),
-        Ok(Ok(l)) => Json(json!({
+        Ok(Ok((l, roots))) => Json(json!({
             "path": l.path.to_string_lossy(),
             "parent": l.parent.map(|p| p.to_string_lossy().into_owned()),
             "dirs": l.dirs,
-            "roots": hub_platform::fs_roots()
+            "roots": roots
                 .iter()
                 .map(|r| r.to_string_lossy().into_owned())
                 .collect::<Vec<_>>(),

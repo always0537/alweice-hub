@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // New conversation: pick an agent and a working folder, then either start a new conversation
-// with a first message or put one of the agent's earlier conversations in that folder on Hub's
-// list. The earlier ones are listed once both are filled in, and again when either changes.
+// (without a first message: it is typed in the conversation) or put one of the agent's earlier
+// conversations in that folder on Hub's list. The earlier ones are listed once both are filled
+// in, and again when either changes.
 // Agents that are not ready are shown but cannot be picked. Starting may take a while (the core
 // waits for the agent); the button stays disabled until the answer, since sending twice would
 // start two conversations. Messages come from the core as it wrote them.
