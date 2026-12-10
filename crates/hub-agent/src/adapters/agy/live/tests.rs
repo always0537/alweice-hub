@@ -522,6 +522,18 @@ fn tool_call(id: &str, title: &str) -> SessionEvent {
     SessionEvent::plain_tool_call(id, title)
 }
 
+fn thinking(message_id: &str, delta: &str) -> SessionEvent {
+    SessionEvent::Thinking {
+        message_id: message_id.to_string(),
+        delta: delta.to_string(),
+    }
+}
+
+/// An agent thought chunk with `text`.
+fn thought(text: &str) -> Value {
+    json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": text}})
+}
+
 fn tool_result(id: &str, ok: bool) -> SessionEvent {
     SessionEvent::plain_tool_result(id, ok)
 }
@@ -614,20 +626,125 @@ async fn live_updates_map_to_events() {
         plain_events(turn(&mut live).await),
         vec![
             SessionEvent::TurnStarted {},
+            thinking("m1", "Thinking about the request."),
             tool_call("call_13665328545151538398", "File perm-fixture0.txt"),
             tool_result("call_13665328545151538398", true),
             tool_call("call_9418100075863436129", "echo hi"),
             tool_result("call_9418100075863436129", true),
-            text("m1", "Created perm-fixture0.txt "),
-            text("m1", "(it holds hi) "),
-            text("m1", "and ran echo hi."),
+            text("m2", "Created perm-fixture0.txt "),
+            text("m2", "(it holds hi) "),
+            text("m2", "and ran echo hi."),
             text("msg-7", "A"),
-            text("m2", "B"),
-            text("m3", "C"),
+            text("m3", "B"),
+            text("m4", "C"),
             tool_call("t9", "Run x"),
             tool_result("t9", false),
             tool_call("t10", ""),
             tool_result("t10", true),
+            thinking("m5", "hmm"),
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_thoughts_map_to_thinking() {
+    let fake = Fake::new();
+    let turn_lines = vec![
+        update(thought("a")),
+        update(thought("b")),
+        update(chunk("c", None)),
+        update(chunk("d", None)),
+        update(thought("e")),
+        update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run x", "status": "pending"}),
+        ),
+        update(thought("f")),
+        // A thought without text sends nothing.
+        update(
+            json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "image", "data": "AAAA", "mimeType": "image/png"}}),
+        ),
+        update(thought("")),
+        result_of(&json!({"stopReason": "end_turn"})),
+    ];
+    fake.agy(vec![on("session/prompt", turn_lines)]);
+    let mut live = started(&fake).await;
+
+    live.prompt("hi").await.unwrap();
+    assert_eq!(
+        plain_events(turn(&mut live).await),
+        vec![
+            SessionEvent::TurnStarted {},
+            thinking("m1", "a"),
+            thinking("m1", "b"),
+            text("m2", "c"),
+            text("m2", "d"),
+            thinking("m3", "e"),
+            tool_call("t1", "Run x"),
+            thinking("m4", "f"),
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_resume_goes_on_counting() {
+    let fake = Fake::new();
+    // The replay uses `m1` and `m2`; its thoughts make nothing and take no id.
+    let mut replay: Vec<String> = [
+        json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "hi"}}),
+        thought("replayed"),
+        chunk("one", None),
+        thought("replayed again"),
+        chunk("two", None),
+    ]
+    .into_iter()
+    .map(update)
+    .collect();
+    replay.push(result_of(&in_auto(fake.json("session_load.json"))));
+    let turn_lines = vec![
+        update(thought("x")),
+        update(chunk("y", None)),
+        result_of(&json!({"stopReason": "end_turn"})),
+    ];
+    fake.agy(vec![
+        on("session/load", replay),
+        on("session/prompt", turn_lines),
+    ]);
+
+    let mut live = fake.start(Some(ID)).await.unwrap();
+    let Some(SessionEvent::History { items }) = live.next_event().await else {
+        panic!("no history first");
+    };
+    assert_eq!(
+        items,
+        vec![
+            Item::User {
+                text: "hi".to_string(),
+                sent: true,
+            },
+            Item::Assistant {
+                text: "one".to_string(),
+                message_id: Some("m1".to_string()),
+            },
+            Item::Assistant {
+                text: "two".to_string(),
+                message_id: Some("m2".to_string()),
+            },
+        ]
+    );
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Ready { .. })
+    ));
+
+    live.prompt("next").await.unwrap();
+    assert_eq!(
+        plain_events(turn(&mut live).await),
+        vec![
+            SessionEvent::TurnStarted {},
+            thinking("m3", "x"),
+            text("m4", "y"),
             SessionEvent::TurnEnded(TurnEnd::Done),
         ]
     );
