@@ -3,8 +3,8 @@
 // row of what the turn did, its notices, the final answer, and the turn's end slot. Open: the
 // user's message, the summary row (to fold it again), then the middle (text, requests, tool calls
 // alone, groups of tool calls), the notices and the answer in the order they came, and the end
-// slot. The running turn has no summary row and never folds. A turn with nothing in the middle
-// has no summary row either.
+// slot. The running turn has no summary row and never folds. A turn with nothing but thinking in
+// the middle has no summary row either.
 //
 // The fold state is the conversation view's, which keeps it across re-reads: it passes whether
 // this turn is folded and which groups are open, and hears the clicks (`toggle-turn`,
