@@ -245,6 +245,13 @@ export const texts = {
       ...(summary.messages > 0 ? [counted(summary.messages, 'message', 'messages')] : []),
     ].join(' · '),
   failedCount: (n: number) => `· ${n} failed`,
+  // Find in the conversation (PRD-11).
+  find: 'Find',
+  noResults: 'No results',
+  previousMatch: 'Previous match',
+  nextMatch: 'Next match',
+  closeSearch: 'Close search',
+  matchCount: (i: number, n: number) => `${i}/${n}`,
   // The sidebar's pins, folders and view options (PRD-10).
   pinned: 'Pinned',
   pin: 'Pin',

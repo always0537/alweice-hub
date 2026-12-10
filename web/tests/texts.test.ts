@@ -296,6 +296,15 @@ describe('texts', () => {
     }
   })
 
+  it('find says what PRD-11 says', () => {
+    expect(texts.find).toBe('Find')
+    expect(texts.noResults).toBe('No results')
+    expect(texts.previousMatch).toBe('Previous match')
+    expect(texts.nextMatch).toBe('Next match')
+    expect(texts.closeSearch).toBe('Close search')
+    expect(texts.matchCount(2, 3)).toBe('2/3')
+  })
+
   it('PRD-10 texts', () => {
     const plain = {
       pinned: 'Pinned',
