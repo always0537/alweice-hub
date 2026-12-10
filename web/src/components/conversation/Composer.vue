@@ -30,10 +30,16 @@ const emit = defineEmits<{
   pickMode: [id: string]
 }>()
 
-const asOptions = (list: Choice[] | null | undefined) =>
-  (list ?? []).map((c) => ({ id: c.id, label: c.name }))
-const modelOptions = computed(() => asOptions(props.models))
-const modeOptions = computed(() => asOptions(props.modes))
+// A chip only shows once the agent has said what is in use: a guess would show the wrong
+// model or mode. A current value the list doesn't have (a model id a turn named) is added as is.
+const asOptions = (list: Choice[] | null | undefined, current: string | null | undefined) => {
+  if (!current || !list || list.length === 0) return []
+  const options = list.map((c) => ({ id: c.id, label: c.name }))
+  if (!options.some((o) => o.id === current)) options.unshift({ id: current, label: current })
+  return options
+}
+const modelOptions = computed(() => asOptions(props.models, props.model))
+const modeOptions = computed(() => asOptions(props.modes, props.mode))
 
 function onKey(e: KeyboardEvent) {
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return

@@ -7,7 +7,8 @@ import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
 import {
   addAgent,
   ApiError,
-  listAgents,
+  listAgentsWithDefault,
+  setDefaultAgent,
   listKinds,
   removeAgent,
   renameAgent,
@@ -20,6 +21,8 @@ import { reloadSessions, removeSessions, sessionsState } from '../../sessions'
 import { texts } from '../../texts'
 import AgentLogo from '../ui/AgentLogo.vue'
 import Btn from '../ui/Btn.vue'
+import FolderPicker from '../ui/FolderPicker.vue'
+import Icon from '../ui/Icon.vue'
 import Modal from '../ui/Modal.vue'
 import Select from '../ui/Select.vue'
 
@@ -30,14 +33,29 @@ const isApiError = (e: unknown): e is ApiError => e instanceof ApiError
 
 // The registered agents.
 const agents = ref<Agent[] | null>(null)
+// The agent New conversation picks first.
+const defaultId = ref<string | null>(null)
 const listFailed = ref(false)
 
 async function loadAgents() {
   listFailed.value = false
   try {
-    agents.value = await listAgents()
+    const list = await listAgentsWithDefault()
+    agents.value = list.agents
+    defaultId.value = list.defaultAgentId
   } catch (e) {
     if (isApiError(e)) listFailed.value = true
+  }
+}
+
+async function toggleDefault(agent: Agent) {
+  const next = defaultId.value === agent.id ? null : agent.id
+  try {
+    await setDefaultAgent(next)
+    defaultId.value = next
+  } catch (e) {
+    // The agent was removed meanwhile: show the list as it is now.
+    if (isApiError(e)) await loadAgents()
   }
 }
 
@@ -81,6 +99,7 @@ function folderText(agent: Agent) {
 // Adding.
 const addKind = ref('')
 const addFolder = ref('')
+const pickingFolder = ref(false)
 const addName = ref('')
 const addBusy = ref(false)
 const addErrors = ref({ kind: '', folder: '', name: '' })
@@ -92,6 +111,12 @@ watch(kinds, (list) => {
 
 const kindOptions = computed(() => kinds.value.map((k) => ({ id: k.kind, label: k.kindName })))
 const chosenKind = computed(() => kinds.value.find((k) => k.kind === addKind.value))
+// The default folder has no `dir`; its label is "~/.claude (default)", and the core reads
+// "~/.claude" as the default folder, so the field shows that path instead of staying empty.
+function suggestionPath(c: { dir: string | null; label: string }): string {
+  return c.dir ?? c.label.replace(/\s*\(default\)$/, '')
+}
+
 const suggestions = computed(() =>
   (scan.value?.candidates ?? []).filter((c) => c.kind === addKind.value),
 )
@@ -227,6 +252,8 @@ const statusColor = (agent: Agent) => (agent.status === 'ok' ? 'text-idle' : 'te
 const input =
   'h-8 w-full min-w-0 rounded-lg border border-line bg-bg px-2.5 text-[13px] text-fg placeholder:text-faint focus:border-accent focus:outline-none'
 const label = 'mb-1 block text-xs font-medium text-muted'
+const browseBtn =
+  'inline-grid size-8 shrink-0 place-items-center rounded-lg border border-line text-muted hover:bg-sunken hover:text-fg'
 const fieldError = 'mt-1 text-xs text-error'
 const section = 'rounded-xl border border-line bg-sunken p-4'
 const heading = 'flex-1 text-[13px] font-semibold'
@@ -291,12 +318,30 @@ const heading = 'flex-1 text-[13px] font-semibold'
           </div>
           <div v-if="chosenKind?.customDir">
             <label for="add-folder" :class="label">{{ texts.configFolder }}</label>
-            <input
-              id="add-folder"
-              v-model="addFolder"
-              :class="[input, 'font-mono']"
-              :placeholder="texts.configFolderPlaceholder"
-              spellcheck="false"
+            <div class="flex gap-1.5">
+              <input
+                id="add-folder"
+                v-model="addFolder"
+                :class="[input, 'font-mono']"
+                :placeholder="texts.configFolderPlaceholder"
+                spellcheck="false"
+              />
+              <button
+                type="button"
+                :class="browseBtn"
+                :aria-label="texts.browseFolders"
+                :data-tip="texts.browseFolders"
+                data-test="browse-config-folder"
+                @click="pickingFolder = true"
+              >
+                <Icon name="folder" :size="15" />
+              </button>
+            </div>
+            <FolderPicker
+              v-if="pickingFolder"
+              :start="addFolder"
+              @close="pickingFolder = false"
+              @pick="(p) => ((addFolder = p), (pickingFolder = false))"
             />
             <div v-if="suggestions.length" class="mt-1.5 flex flex-wrap items-center gap-1">
               <span class="text-xs text-muted">{{ texts.suggestions }}:</span>
@@ -305,7 +350,7 @@ const heading = 'flex-1 text-[13px] font-semibold'
                 :key="c.label"
                 size="sm"
                 data-test="suggestion"
-                @click="addFolder = c.dir ?? ''"
+                @click="addFolder = suggestionPath(c)"
               >
                 {{ c.label }}
               </Btn>
@@ -393,6 +438,12 @@ const heading = 'flex-1 text-[13px] font-semibold'
                   <AgentLogo :kind="agent.kind" />
                   <span class="sr-only">{{ texts.columnName }}:</span>
                   <span class="truncate" data-test="name">{{ agent.name }}</span>
+                  <span
+                    v-if="defaultId === agent.id"
+                    class="shrink-0 rounded-full border border-accent px-1.5 text-[11px] leading-4 font-normal text-accent"
+                    data-test="default-badge"
+                    >{{ texts.defaultAgent }}</span
+                  >
                   <span class="sr-only">{{ texts.columnStatus }}:</span>
                   <span
                     class="shrink-0 text-xs font-normal"
@@ -422,6 +473,9 @@ const heading = 'flex-1 text-[13px] font-semibold'
                 </p>
               </div>
               <div v-if="removingId !== agent.id" class="flex shrink-0 gap-1">
+                <Btn size="sm" variant="quiet" data-test="toggle-default" @click="toggleDefault(agent)">
+                  {{ defaultId === agent.id ? texts.clearDefault : texts.setDefault }}
+                </Btn>
                 <Btn size="sm" variant="quiet" @click="startRename(agent)">{{ texts.rename }}</Btn>
                 <Btn size="sm" variant="quiet" @click="askRemove(agent)">{{ texts.remove }}</Btn>
               </div>

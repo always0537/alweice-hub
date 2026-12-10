@@ -98,9 +98,10 @@ async function twoWindows(browser: import('@playwright/test').Browser, name: str
   await addAgent(a, '~/.claude-e2e', AGENT)
   const dialog = await openNewConversation(a)
   await dialog.getByLabel('Working folder').fill(work)
-  await dialog.getByLabel('First message').fill('Hello')
   await dialog.getByTestId('start-conversation').click()
   await expect(a).toHaveURL(/\/sessions\/[^/]+$/)
+  // New conversation asks for no first message: it is written in the conversation.
+  await say(a, 'Hello')
   await expect(a.locator('[data-item=assistant]')).toHaveText(['OK.'])
   await b.goto(a.url())
   await expect(b.locator('[data-item=assistant]')).toHaveText(['OK.'])

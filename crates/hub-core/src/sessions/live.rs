@@ -276,8 +276,9 @@ impl Sessions {
         commands
     }
 
-    /// Starts a new session in `cwd` and sends it `text` (K22, K114). Run in its own task, so
-    /// a caller that goes away does not leave half a session.
+    /// Starts a new session in `cwd` and sends it `text` (K22, K114); an empty `text` only
+    /// starts it, and the first prompt sent later titles it. Run in its own task, so a caller
+    /// that goes away does not leave half a session.
     pub async fn create(
         &self,
         agent_id: &str,
@@ -299,9 +300,6 @@ impl Sessions {
     ) -> Result<SessionView, SessionError> {
         if self.live().shutting_down {
             return Err(SessionError::ShuttingDown);
-        }
-        if text.trim().is_empty() {
-            return Err(SessionError::EmptyPrompt);
         }
         let env = self.env()?;
         let agent = self.usable_agent(env, agent_id).await?;
@@ -327,7 +325,12 @@ impl Sessions {
             agent_id: agent.id.clone(),
             agent_session_id: live.agent_session_id().to_string(),
             cwd: folder.to_string_lossy().into_owned(),
-            title: title_of(text),
+            // Started without a first message: untitled until the first prompt (`actor`).
+            title: if text.trim().is_empty() {
+                String::new()
+            } else {
+                title_of(text)
+            },
             updated_at: self.clock.now(),
         };
         let row = match self.with_db(move |conn| db::insert(conn, &new)).await {
@@ -344,6 +347,9 @@ impl Sessions {
         let facts = self.facts_of(&row).await?;
         let view = row.view(SessionState::Running, false, None, &facts);
         let commands = self.run_actor(guard, &agent.id, live, "session.added", &view);
+        if text.trim().is_empty() {
+            return Ok(view);
+        }
         // The first prompt goes through the queue as any other; its result is the actor's.
         let (reply, answer) = oneshot::channel();
         let prompt = Command::Prompt {

@@ -102,15 +102,19 @@ async function signedInWithAgent(page: Page) {
   await addAgent(page, '~/.claude-e2e', AGENT)
 }
 
-/** Starts a session in `folder` with `first` and waits until it is open. */
+/**
+ * Starts a session in `folder`, waits until it is open, then sends `first` from the composer
+ * (New conversation asks for no first message) and waits until that titled it.
+ */
 async function newSession(page: Page, first: string, folder = work) {
   const dialog = await openNewConversation(page)
   await dialog.getByLabel('Working folder').fill(folder)
-  await dialog.getByLabel('First message').fill(first)
   await dialog.getByTestId('start-conversation').click()
   await expect(dialog).toBeHidden()
   await expect(page).toHaveURL(/\/sessions\/[^/]+$/)
   await expect(page.getByTestId('chat-input')).toBeVisible()
+  await say(page, first)
+  await expect(page.getByTestId('narrow-title')).not.toHaveText('New conversation')
 }
 
 async function say(page: Page, words: string) {
@@ -151,11 +155,14 @@ test('a new session answers piece by piece', async ({ page }) => {
   await signedInWithAgent(page)
   const dialog = await openNewConversation(page)
   await dialog.getByLabel('Working folder').fill(work)
-  await dialog.getByLabel('First message').fill('Hello there')
+  await expect(dialog.getByLabel('First message')).toHaveCount(0)
   // Nothing is started before Start conversation.
   expect(callsIn(log).filter((c) => c.call === 'start')).toHaveLength(0)
   await dialog.getByTestId('start-conversation').click()
   await expect(page).toHaveURL(/\/sessions\/[^/]+$/)
+  // It opens empty and untitled; the first message is written in the conversation.
+  await expect(page.getByTestId('narrow-title')).toHaveText('New conversation')
+  await say(page, 'Hello there')
 
   // 1. The first piece shows while the rest is still to come.
   const assistant = contentOf(page).locator('[data-item=assistant]')
@@ -192,7 +199,7 @@ test('starting a session: the form and its errors', async ({ page }) => {
   await page.getByRole('dialog').getByRole('button', { name: 'Done' }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
 
-  // 2. An agent that is not signed in cannot be picked; Start needs a first message.
+  // 2. An agent that is not signed in cannot be picked; Start needs a working folder.
   await addAgent(page, '~/.claude-e2e', AGENT)
   await addAgent(page, '', OFF)
   dialog = await openNewConversation(page)
@@ -206,19 +213,17 @@ test('starting a session: the form and its errors', async ({ page }) => {
   const start = dialog.getByTestId('start-conversation')
   await expect(start).toHaveText('Start conversation')
   await expect(start).toBeDisabled()
-  await dialog.getByLabel('First message').fill('   ')
+  await dialog.getByLabel('Working folder').fill('   ')
   await expect(start).toBeDisabled()
 
   // 14. A folder that does not exist; what was typed stays.
   const missing = join(work, 'nope')
   await dialog.getByLabel('Working folder').fill(missing)
-  await dialog.getByLabel('First message').fill('Hello')
   await start.click()
   await expect(dialog.getByTestId('start-error')).toHaveText(
     `Couldn't start the conversation: ${missing} doesn't exist or isn't a folder.`,
   )
   await expect(dialog.getByLabel('Working folder')).toHaveValue(missing)
-  await expect(dialog.getByLabel('First message')).toHaveValue('Hello')
   await expect(dialog.locator('#new-conversation-agent')).toContainText(AGENT)
 
   // 19. The CLI does not start.

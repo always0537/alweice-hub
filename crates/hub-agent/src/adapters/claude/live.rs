@@ -63,8 +63,9 @@ pub(super) enum Launch<'a> {
 /// - `permission_prompt_tool_name="stdio"` (what the SDK sets when `can_use_tool` is given);
 /// - `resume` or `session_id`;
 /// - `include_partial_messages=True`;
-/// - `setting_sources`, `model` and `permission_mode` not set: no `--setting-sources`,
-///   `--model` or `--permission-mode`, so the CLI follows its own settings.
+/// - `permission_mode="auto"`: every session starts in auto mode;
+/// - `setting_sources` and `model` not set: no `--setting-sources` or `--model`, so the CLI
+///   picks the model from its own settings (the Hub asks it which with `get_context_usage`).
 pub(super) fn args(launch: Launch<'_>) -> Vec<String> {
     let session = match launch {
         Launch::New(id) => format!("--session-id={id}"),
@@ -75,6 +76,8 @@ pub(super) fn args(launch: Launch<'_>) -> Vec<String> {
         "stream-json",
         "--verbose",
         "--permission-prompt-tool=stdio",
+        // Every session starts in auto mode, whatever the settings say.
+        "--permission-mode=auto",
         &session,
         "--include-partial-messages",
         "--input-format",
@@ -219,7 +222,7 @@ impl ClaudeLive {
             pending: HashMap::new(),
             sent: 0,
             models: Vec::new(),
-            model: Some("default".to_string()),
+            model: None,
             mode: None,
             message_id: None,
             unnamed: 0,
@@ -380,19 +383,15 @@ impl ClaudeLive {
         Ok(receiver)
     }
 
-    /// Sends `initialize` and waits for its answer, answering the CLI's own control requests
-    /// meanwhile. Returns the current mode.
+    /// Sends a control request and waits for its answer (its `response` object), answering the
+    /// CLI's own control requests meanwhile.
     ///
-    /// ported from claude-agent-sdk 0.2.190 _internal/query.py initialize (the request: the
-    /// Hub has no hooks, agents or other options, so only `subtype` and `hooks`) and
+    /// ported from claude-agent-sdk 0.2.190 _internal/query.py _send_control_request and
     /// _read_messages (an `error` answer becomes the error)
-    async fn initialize(&mut self) -> Result<Option<String>, DriverError> {
+    async fn call(&mut self, request: Value) -> Result<Value, DriverError> {
         // When the CLI cannot be written to, it has exited or is about to: its exit is read
         // below.
-        let request_id = self
-            .send_request(json!({"subtype": "initialize", "hooks": null}))
-            .await
-            .ok();
+        let request_id = self.send_request(request).await.ok();
         loop {
             self.flush().await;
             let line = match self.process.next_line_or_exit().await {
@@ -420,40 +419,82 @@ impl ClaudeLive {
                     .map_or_else(|| "Unknown error".to_string(), control::py_str);
                 return Err(DriverError::Protocol(text));
             }
-            let data = response.get("response").unwrap_or(&Value::Null);
-            let Some(models) = data.get("models").and_then(Value::as_array) else {
-                return Err(DriverError::Protocol(
-                    "initialize response has no models".to_string(),
-                ));
-            };
-            self.models = models
-                .iter()
-                .filter_map(|model| {
-                    let value = model.get("value")?.as_str()?.to_string();
-                    let name = model
-                        .get("displayName")
-                        .and_then(Value::as_str)
-                        .unwrap_or(&value)
-                        .to_string();
-                    let resolved = model
-                        .get("resolvedModel")
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
-                    Some(Model {
-                        value,
-                        name,
-                        resolved,
-                    })
-                })
-                .collect();
+            let data = response.get("response").cloned().unwrap_or(Value::Null);
             self.flush().await;
-            self.mode = data
-                .get("current_permission_mode")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            return Ok(self.mode.clone());
+            return Ok(data);
         }
     }
+
+    /// Sends `initialize`: keeps the models it offers and returns the current mode.
+    ///
+    /// ported from claude-agent-sdk 0.2.190 _internal/query.py initialize (the request: the
+    /// Hub has no hooks, agents or other options, so only `subtype` and `hooks`)
+    async fn initialize(&mut self) -> Result<Option<String>, DriverError> {
+        let data = self
+            .call(json!({"subtype": "initialize", "hooks": null}))
+            .await?;
+        let Some(models) = data.get("models").and_then(Value::as_array) else {
+            return Err(DriverError::Protocol(
+                "initialize response has no models".to_string(),
+            ));
+        };
+        self.models = models
+            .iter()
+            .filter_map(|model| {
+                let value = model.get("value")?.as_str()?.to_string();
+                let name = model
+                    .get("displayName")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&value)
+                    .to_string();
+                let resolved = model
+                    .get("resolvedModel")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                Some(Model {
+                    value,
+                    name,
+                    resolved,
+                })
+            })
+            .collect();
+        self.mode = data
+            .get("current_permission_mode")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        Ok(self.mode.clone())
+    }
+
+    /// The model the CLI starts with: the `model` of `get_context_usage` (a model id such as
+    /// `claude-opus-5-5`), the SDK's way to ask which model a session uses. `initialize` does
+    /// not say (K14), and without this the model would only be known once a turn's `system`
+    /// `init` names it. `None` when the CLI does not answer within [`USAGE_WAIT`] or answers
+    /// without a model: the model stays unknown until then. A late answer is dropped like any
+    /// answer nobody waits for.
+    ///
+    /// ported from claude-agent-sdk 0.2.190 client.py get_context_usage (the request) and its
+    /// documented answer (`model`).
+    async fn starting_model(&mut self) -> Option<String> {
+        let call = self.call(json!({"subtype": "get_context_usage"}));
+        let data = tokio::time::timeout(USAGE_WAIT, call).await.ok()?.ok()?;
+        let id = data.get("model").and_then(Value::as_str)?;
+        Some(pick_model(&self.models, id))
+    }
+}
+
+/// How long the start waits for the answer to `get_context_usage`.
+const USAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The model to show for `id` (a model id): an offered model other than `default` standing
+/// for it, then `default` itself, and the id as it is when none does.
+fn pick_model(models: &[Model], id: &str) -> String {
+    let stands_for = |m: &&Model| m.resolved.as_deref() == Some(id);
+    models
+        .iter()
+        .filter(stands_for)
+        .find(|m| m.value != "default")
+        .or_else(|| models.iter().find(stands_for))
+        .map_or_else(|| id.to_string(), |m| m.value.clone())
 }
 
 /// Starts `claude` for a new session or to go on with `spec.resume`: see
@@ -504,6 +545,7 @@ pub(super) async fn start(
     let process = StdioProcess::spawn(cmd).map_err(|e| DriverError::Spawn(e.to_string()))?;
     let mut live = ClaudeLive::new(process, session_id.clone(), account, spec.cwd.clone());
     let mode = live.initialize().await?;
+    live.model = live.starting_model().await;
     let ready = SessionEvent::Ready {
         agent_session_id: session_id,
         models: live
@@ -514,7 +556,7 @@ pub(super) async fn start(
                 name: m.name.clone(),
             })
             .collect(),
-        // `initialize` does not say which model is in use (K14).
+        // From `get_context_usage`: `initialize` does not say which model is in use (K14).
         model: live.model.clone(),
         modes: MODES
             .iter()

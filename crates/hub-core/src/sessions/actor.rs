@@ -374,6 +374,20 @@ impl Actor {
         }
     }
 
+    /// A session started without a first message has no title: the first prompt gives it one,
+    /// as a first message would have.
+    async fn title_if_untitled(&mut self, text: &str) {
+        let id = self.id.clone();
+        let untitled = self
+            .sessions
+            .with_db(move |conn| db::find(conn, &id))
+            .await
+            .is_ok_and(|row| row.is_some_and(|r| r.title.is_empty()));
+        if untitled {
+            self.touch(Some(super::live::title_of(text))).await;
+        }
+    }
+
     /// Stores the time (and a new title) of the session and sends `session.updated`.
     async fn touch(&mut self, title: Option<String>) {
         let (id, now) = (self.id.clone(), self.sessions.clock.now());
@@ -599,6 +613,7 @@ impl Actor {
             "session.prompt_queued",
             json!({"queueId": queue_id, "text": text}),
         );
+        self.title_if_untitled(&text).await;
         let queued = Queued {
             queue_id: queue_id.clone(),
             text,

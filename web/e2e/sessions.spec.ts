@@ -122,7 +122,6 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
   await expect(dialog.getByTestId('existing-status')).toHaveText(
     'Looking for earlier conversations…',
   )
-  await expect(dialog.getByTestId('list-existing')).toBeDisabled()
   await expect(dialog.getByTestId('existing-status')).toHaveCount(0)
   await page.unroute('**/existing-sessions*')
   await dialog.locator('#new-conversation-pick').click()
@@ -137,7 +136,6 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
 
   // 4. Adding Alpha opens it.
   await pickEarlier(page, 'Alpha')
-  await expect(dialog.getByLabel('First message')).toHaveCount(0)
   await dialog.getByTestId('add-conversation').click()
   await expect(dialog).toBeHidden()
   await expect(rowsOf(page)).toHaveCount(1)
@@ -331,9 +329,9 @@ test('unavailable, remove and errors', async ({ page }) => {
   await expect(problem).toHaveText(
     `Couldn't list ${AGENT}'s conversations: Unexpected reply from the CLI: boom`,
   )
-  // List conversations tries again.
+  // Enter in the folder field tries again.
   writeScript({ history: both.history })
-  await dialog.getByTestId('list-existing').click()
+  await listIn(page, work)
   await expect(problem).toHaveText(`No earlier conversations for ${AGENT} in ${work}.`)
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   writeScript(both)

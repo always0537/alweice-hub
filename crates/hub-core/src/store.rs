@@ -15,6 +15,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_agents.sql"),
     include_str!("../migrations/0003_sessions.sql"),
     include_str!("../migrations/0004_session_resumes.sql"),
+    include_str!("../migrations/0005_default_agent.sql"),
 ];
 
 pub const NEWER_MESSAGE: &str = "This data folder was created by a newer version.";
@@ -123,12 +124,13 @@ mod tests {
     fn store_new_folder_gets_the_latest_version() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 4);
+        assert_eq!(version(&conn).unwrap(), 5);
         assert_eq!(
             tables(&conn),
             vec![
                 "agents",
                 "auth",
+                "default_agent",
                 "login_sessions",
                 "schema_version",
                 "session_resumes",
@@ -151,7 +153,7 @@ mod tests {
         drop(conn);
         // The upgrades use plain CREATE TABLE: running them again would fail.
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 4);
+        assert_eq!(version(&conn).unwrap(), 5);
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM auth", [], |r| r.get(0))
             .unwrap();
@@ -198,7 +200,7 @@ mod tests {
             .unwrap();
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 4);
+        assert_eq!(version(&conn).unwrap(), 5);
         assert!(tables(&conn).contains(&"agents".to_string()));
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM auth", [], |r| r.get(0))
@@ -278,8 +280,9 @@ mod tests {
         assert!(!tables(&conn).contains(&"sessions".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 4);
+        assert_eq!(version(&conn).unwrap(), 5);
         assert!(tables(&conn).contains(&"sessions".to_string()));
+        assert!(tables(&conn).contains(&"default_agent".to_string()));
         let name: String = conn
             .query_row("SELECT name FROM agents WHERE id = 'a1'", [], |r| r.get(0))
             .unwrap();
@@ -291,7 +294,7 @@ mod tests {
         // A new folder: the table and its columns.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 4);
+        assert_eq!(version(&conn).unwrap(), 5);
         let mut stmt = conn
             .prepare("SELECT name, type, \"notnull\" FROM pragma_table_info('session_resumes') ORDER BY cid")
             .unwrap();
@@ -322,7 +325,7 @@ mod tests {
         assert!(!tables(&conn).contains(&"session_resumes".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 4);
+        assert_eq!(version(&conn).unwrap(), 5);
         assert!(tables(&conn).contains(&"session_resumes".to_string()));
         let row: (String, String, String, String, String, i64) = conn
             .query_row(

@@ -5,6 +5,7 @@ pub mod auth;
 mod body;
 pub mod clock;
 pub mod config;
+pub mod dirs;
 pub mod error;
 pub mod events;
 pub mod guard;

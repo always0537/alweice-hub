@@ -383,6 +383,9 @@ impl AgyLive {
     }
 }
 
+/// The mode every session starts in.
+const AUTO_MODE: &str = "auto";
+
 /// Starts `agy acp` in `spec.cwd` for a new session or to go on with `spec.resume`: see
 /// [`crate::session::SessionDriver::start`]. Keeps no timer: the caller bounds the wait.
 pub(super) async fn start(
@@ -409,9 +412,18 @@ pub(super) async fn start(
             (id, result)
         }
     };
-    let lists = Lists::of(&result);
+    let mut lists = Lists::of(&result);
     live.session_id = session_id.clone();
     live.has_models = !lists.models.is_empty();
+    // Every session starts in auto mode, whatever agy's own settings say. Switched before
+    // `Ready`, so the mode shown is the one in use from the start; agy refusing it (a version
+    // without the mode) leaves agy's own.
+    if lists.mode.as_deref() != Some(AUTO_MODE) && lists.modes.iter().any(|m| m.id == AUTO_MODE) {
+        let params = json!({"sessionId": session_id, "modeId": AUTO_MODE});
+        if let Ok(Ok(_)) = live.call("session/set_mode", params, &mut |_| {}).await {
+            lists.mode = Some(AUTO_MODE.to_string());
+        }
+    }
     live.mode = lists.mode.clone();
     live.queue.push_back(SessionEvent::Ready {
         agent_session_id: session_id,

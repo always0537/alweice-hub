@@ -92,7 +92,10 @@ fn without_a_password_only_the_token_passes() {
     assert_eq!(r.status, 404);
     let r = c.req("GET", "/api/agents", &auth, None);
     assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json(), serde_json::json!({ "agents": [] }));
+    assert_eq!(
+        r.json(),
+        serde_json::json!({ "agents": [], "defaultAgentId": null })
+    );
     let r = c.req("POST", "/api/auth/logout", &[auth[0], JSON], Some("{}"));
     assert_eq!(r.status, 204);
 }
