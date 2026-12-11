@@ -109,14 +109,41 @@ async function seenByCore(page: Page, url: string) {
 }
 
 /**
+ * Waits until the core runs no turn in the conversation at `url`. Asked once the core has taken
+ * a message (its turn runs from then on), it means that turn has ended there, its result
+ * included. Only a wait: the test's time limit ends it.
+ */
+async function turnEndedAtCore(page: Page, url: string) {
+  const id = decodeURIComponent(url.slice('/sessions/'.length))
+  for (;;) {
+    const res = await page.request.get('/api/sessions')
+    const { sessions } = (await res.json()) as {
+      sessions: { id: string; turnRunning: boolean }[]
+    }
+    if (sessions.find((s) => s.id === id)?.turnRunning === false) return
+    await page.waitForTimeout(100)
+  }
+}
+
+/**
  * Starts a conversation in `folder` saying `words`, and waits until its card is on the list with
  * the status `status` (`idle`: its turn ended while open, and the core has that seen); returns its
- * address.
+ * address. A new conversation's card is idle until its first turn starts: the card is looked at
+ * only once the core has taken the message (it answers once the turn runs) and, for `idle`, once
+ * that turn has ended there. Else `idle` could be the one before the turn, and the turn would end
+ * after the test left the conversation: Done.
  */
 async function start(page: Page, folder: string, words: string, status: string) {
+  const sent = page.waitForResponse(
+    (r) =>
+      r.request().method() === 'POST' &&
+      /^\/api\/sessions\/[^/]+\/prompts$/.test(new URL(r.url()).pathname),
+  )
   await startConversation(page, folder, words)
+  await sent
   await expect(page).toHaveURL(/\/sessions\/[^/]+$/)
   const url = new URL(page.url()).pathname
+  if (status === 'idle') await turnEndedAtCore(page, url)
   await expect(cardAt(page, url)).toHaveAttribute('data-status', status)
   if (status === 'idle') await seenByCore(page, url)
   return url
