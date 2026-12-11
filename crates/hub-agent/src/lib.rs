@@ -46,6 +46,8 @@ pub trait AgentKind: Send + Sync {
     /// How this kind's sessions are read. An adapter that cannot read them yet returns
     /// [`session::UNSUPPORTED`].
     fn sessions(&self) -> &dyn session::SessionDriver;
+    /// How this kind's account quota is read; `None` for a kind that has none.
+    fn quota(&self) -> Option<&dyn quota::QuotaReader>;
 }
 
 /// An agent's state, checked each time agents are listed, in this order.

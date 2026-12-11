@@ -128,4 +128,8 @@ impl AgentKind for Claude {
     fn sessions(&self) -> &dyn SessionDriver {
         &sessions::CLAUDE_SESSIONS
     }
+
+    fn quota(&self) -> Option<&dyn crate::quota::QuotaReader> {
+        None
+    }
 }

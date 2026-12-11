@@ -12,7 +12,6 @@ use crate::{AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 
 mod acp;
 mod live;
-mod rfc3339;
 mod sessions;
 mod tools;
 
@@ -68,5 +67,9 @@ impl AgentKind for Agy {
 
     fn sessions(&self) -> &dyn SessionDriver {
         &sessions::AGY_SESSIONS
+    }
+
+    fn quota(&self) -> Option<&dyn crate::quota::QuotaReader> {
+        None
     }
 }
