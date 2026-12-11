@@ -72,7 +72,7 @@ const titlesOf = (page: Page) => rowsOf(page).getByTestId('session-title')
 const foldersOf = (page: Page) => sidebarOf(page).getByTestId('project-name')
 const cardOf = (page: Page, title: string) => rowsOf(page).filter({ hasText: title })
 
-test('folders, order, search, filters and delete', async ({ page }) => {
+test('folders, order, search and delete', async ({ page }) => {
   writeScript({
     ...existing([S_A, 'Alpha'], [S_B, 'Beta'], [S_C, 'Gamma']),
     live: {
@@ -127,18 +127,8 @@ test('folders, order, search, filters and delete', async ({ page }) => {
   await search.fill('nothing like it')
   await expect(rowsOf(page)).toHaveCount(0)
   await expect(sidebarOf(page).getByText('No matching conversations')).toBeVisible()
+  await expect(sidebarOf(page).getByTestId('no-matching').getByRole('button')).toHaveCount(0)
   await sidebarOf(page).getByRole('button', { name: 'Clear search' }).click()
-  await expect(search).toHaveValue('')
-  await expect(titlesOf(page)).toHaveCount(3)
-
-  // Filters: nothing works right now; Reset filters brings everything back.
-  const working = sidebarOf(page).getByTestId('filter-working')
-  await working.click()
-  await expect(working).toHaveAttribute('aria-pressed', 'true')
-  await expect(rowsOf(page)).toHaveCount(0)
-  await search.fill('Gamma')
-  await sidebarOf(page).getByRole('button', { name: 'Reset filters' }).click()
-  await expect(working).toHaveAttribute('aria-pressed', 'false')
   await expect(search).toHaveValue('')
   await expect(titlesOf(page)).toHaveCount(3)
 
@@ -209,19 +199,13 @@ test('turn state shows on the card', async ({ page }) => {
   const card = cardOf(page, 'Alpha')
   await expect(card).toHaveAttribute('data-status', 'idle')
 
-  // 15. Working within 2 seconds of sending, also after a reload; the Working filter lists it.
+  // 15. Working within 2 seconds of sending, also after a reload.
   await say(page, 'take your time')
   const sent = Date.now()
   await expect(card).toHaveAttribute('data-status', 'working', { timeout: 2000 })
   await expect(card.getByRole('img', { name: 'Working' })).toBeVisible()
   await page.reload()
   await expect(card).toHaveAttribute('data-status', 'working')
-  const working = sidebarOf(page).getByTestId('filter-working')
-  await expect(working.getByTestId('filter-count')).toHaveText('1')
-  await working.click()
-  await expect(titlesOf(page)).toHaveText(['Alpha'])
-  await working.click()
-  await expect(titlesOf(page)).toHaveText(['Alpha', 'Beta'])
   expect(Date.now() - sent).toBeLessThan(TURN_MS)
 
   // Idle within 2 seconds of the turn's end.
@@ -308,8 +292,6 @@ test('focus is visible and nothing moves when asked', async ({ page }) => {
   const stops: Locator[] = [
     sidebar.getByRole('button', { name: 'New conversation', exact: true }),
     sidebar.getByRole('searchbox'),
-    sidebar.getByTestId('filter-waiting'),
-    sidebar.getByTestId('filter-working'),
     sidebar.getByTestId('project-toggle'),
     sidebar.getByTestId('new-in-folder'),
     card,
@@ -563,7 +545,7 @@ test('projects and workspaces follow git', async ({ page }) => {
   )
 })
 
-test('collapsing, search and next', async ({ page }) => {
+test('collapsing and search', async ({ page }) => {
   const f = makeFolders()
   const request = {
     type: 'request',
@@ -584,7 +566,7 @@ test('collapsing, search and next', async ({ page }) => {
   const wt1 = await start(page, f.wt1, 'hello', 1)
   await start(page, f.app, 'hello', 2)
   const wt2 = await start(page, f.wt2, 'ask first', 3, 'waiting')
-  const solo = await start(page, f.solo, 'ask again', 4, 'waiting')
+  await start(page, f.solo, 'ask again', 4, 'waiting')
   await expect(projectNamesOf(page)).toHaveText(['solo · main', 'app'], { timeout: 10_000 })
   await expect(workspaceLabelsOf(page)).toHaveText(['feat-b', 'main', 'feat-a'], {
     timeout: 10_000,
@@ -616,40 +598,37 @@ test('collapsing, search and next', async ({ page }) => {
     'page',
   )
   await expect(soloRow.getByTestId('project-toggle')).toHaveAttribute('aria-expanded', 'false')
-  // So does "next one that needs you" into one (from the last, back to the first).
-  const next = sidebarOf(page).getByTestId('next-waiting')
-  await next.click()
-  await expect(page).toHaveURL(new RegExp(`${solo}$`))
-  await expect(soloRow.getByTestId('project-toggle')).toHaveAttribute('aria-expanded', 'true')
-  await expect(rowsOf(page).and(page.locator(`[href="${solo}"]`))).toHaveAttribute(
-    'aria-current',
-    'page',
-  )
+  await soloRow.getByTestId('project-toggle').click()
+  await expect(rowsOf(page)).toHaveCount(4)
+
+  // Two need you, yet the search sits right above the list: no filters, no "next".
+  const sidebar = sidebarOf(page)
+  for (const id of ['filter-waiting', 'filter-working', 'next-waiting', 'reset-filters']) {
+    await expect(sidebar.getByTestId(id)).toHaveCount(0)
+  }
 
   // 22. Search matches the branch.
-  const search = sidebarOf(page).getByRole('searchbox', { name: 'Search title, folder, agent' })
+  const search = sidebar.getByRole('searchbox', { name: 'Search title, folder, agent' })
   await search.fill('feat-b')
   await expect(rowsOf(page)).toHaveCount(1)
   await expect(rowsOf(page)).toHaveAttribute('href', wt2)
   await search.fill('')
   await expect(rowsOf(page)).toHaveCount(4)
-  // The filters as before.
-  const waiting = sidebarOf(page).getByTestId('filter-waiting')
-  const working = sidebarOf(page).getByTestId('filter-working')
-  await expect(waiting.getByTestId('filter-count')).toHaveText('2')
-  await expect(working.getByTestId('filter-count')).toHaveText('0')
-  await waiting.click()
-  await expect(rowsOf(page)).toHaveCount(2)
-  await expect(rowsOf(page).nth(0)).toHaveAttribute('href', solo)
-  await expect(rowsOf(page).nth(1)).toHaveAttribute('href', wt2)
-  await working.click()
+  // Nothing found: the words alone, no button; the ✕ brings the list back.
+  await search.fill('nothing like it')
   await expect(rowsOf(page)).toHaveCount(0)
-  await expect(sidebarOf(page).getByTestId('no-matching')).toBeVisible()
-  await working.click()
+  const none = sidebar.getByTestId('no-matching')
+  await expect(none).toBeVisible()
+  await expect(none).toHaveText('No matching conversations')
+  await expect(none.getByRole('button')).toHaveCount(0)
+  await sidebar.getByRole('button', { name: 'Clear search' }).click()
+  await expect(search).toHaveValue('')
   await expect(rowsOf(page)).toHaveCount(4)
-  // Next one that needs you goes top to bottom, as shown.
-  await next.click()
-  await expect(page).toHaveURL(new RegExp(`${wt2}$`))
-  await next.click()
-  await expect(page).toHaveURL(new RegExp(`${solo}$`))
+  await expect(none).toHaveCount(0)
+
+  // The view options still offer grouping by status.
+  await sidebar.getByTestId('view-options').click()
+  await expect(page.getByTestId('view-menu').getByTestId('group-by-status')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('view-menu')).toBeHidden()
 })

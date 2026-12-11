@@ -516,13 +516,6 @@ test('pins', async ({ page, browser }) => {
   await expect(pinnedOf(b)).toBeVisible()
   await expect.poll(() => urlsOf(b, pinnedOf(b))).toEqual([ask, p1, p2])
 
-  // 26. The filters apply to it: Needs you keeps the one that needs you, Working none at all.
-  await sidebarOf(page).getByTestId('filter-waiting').click()
-  await expect.poll(() => urlsOf(page, pinnedOf(page))).toEqual([ask])
-  await sidebarOf(page).getByTestId('filter-working').click()
-  await expect(pinnedOf(page)).toHaveCount(0)
-  await sidebarOf(page).getByTestId('filter-working').click()
-  await expect.poll(() => urlsOf(page, pinnedOf(page))).toEqual([ask, p1, p2])
   // A pinned card always shows its filled pin, Unpin, without hovering.
   await page.mouse.move(900, 5)
   const unpin1 = pinOf(page, p1)
@@ -548,7 +541,7 @@ test('status groups collapse', async ({ page }) => {
   await signIn(page)
   await addAgent(page, '~/.claude-e2e', AGENT)
   const idle = await start(page, root, 'hello', 'idle')
-  const ask1 = await start(page, root, 'ask me', 'waiting')
+  await start(page, root, 'ask me', 'waiting')
   const ask2 = await start(page, root, 'ask again', 'waiting')
   await page.goto('/')
   await viewOption(page, 'group-by-status')
@@ -579,15 +572,4 @@ test('status groups collapse', async ({ page }) => {
   await expect(idleToggle).toHaveAttribute('aria-expanded', 'true')
   await expect(cardAt(page, idle)).toHaveAttribute('aria-current', 'page')
   await expect(pinnedToggle).toHaveAttribute('aria-expanded', 'false')
-  // So does "next one that needs you", into the pinned section, then the Needs you group.
-  const next = sidebarOf(page).getByTestId('next-waiting')
-  await next.click()
-  await expect(page).toHaveURL(new RegExp(`${ask2}$`))
-  await expect(pinnedToggle).toHaveAttribute('aria-expanded', 'true')
-  await expect(cardAt(page, ask2)).toHaveAttribute('aria-current', 'page')
-  await expect(waitingToggle).toHaveAttribute('aria-expanded', 'false')
-  await next.click()
-  await expect(page).toHaveURL(new RegExp(`${ask1}$`))
-  await expect(waitingToggle).toHaveAttribute('aria-expanded', 'true')
-  await expect(cardAt(page, ask1)).toHaveAttribute('aria-current', 'page')
 })

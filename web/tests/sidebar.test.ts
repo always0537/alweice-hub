@@ -369,7 +369,26 @@ describe('sidebar', () => {
     )
   })
 
-  it('search, filters and next follow the model', async () => {
+  it('no filters or next above the list', async () => {
+    const root = '/r/app'
+    await mountSidebar('/', [
+      sessionIn('S4', plain('/n'), { state: 'waiting' }),
+      sessionIn('S3', inRepo('/r/app-wt2', root, 'feat-b'), { state: 'running', turnRunning: true }),
+      sessionIn('S2', inRepo('/r/app-wt1', root, 'feat-a'), { state: 'waiting' }),
+      sessionIn('S1', inRepo(root, root, 'main')),
+    ])
+    for (const test of ['filter-waiting', 'filter-working', 'filter-count', 'next-waiting']) {
+      expect(w.find(`[data-test=${test}]`).exists()).toBe(false)
+    }
+    expect(w.text()).not.toContain('Next one that needs you')
+    expect(w.text()).not.toContain('Reset filters')
+    // The cards' status lights stay.
+    expect(cardOf('S4').attributes('data-status')).toBe('waiting')
+    expect(cardOf('S3').attributes('data-status')).toBe('working')
+    expect(cardOf('S2').attributes('data-status')).toBe('waiting')
+  })
+
+  it('search follows the model', async () => {
     const root = '/r/app'
     await mountSidebar('/', [
       sessionIn('S4', plain('/n'), { state: 'waiting' }),
@@ -383,21 +402,10 @@ describe('sidebar', () => {
     expect(search.attributes('aria-label')).toBe('Search title, folder, agent')
     expect(w.find('[data-test=clear-search]').exists()).toBe(false)
 
-    const waiting = byTest('filter-waiting')
-    const working = byTest('filter-working')
-    const counts = () => [
-      waiting.get('[data-test=filter-count]').text(),
-      working.get('[data-test=filter-count]').text(),
-    ]
-    expect(waiting.text()).toContain('Needs you')
-    expect(working.text()).toContain('Working')
-    expect(counts()).toEqual(['2', '1'])
-
-    // Search matches the branch too, in any case; the counts stay.
+    // Search matches the branch too, in any case.
     await search.setValue('  FEAT-B ')
     expect(cardIds()).toEqual(['S3'])
     expect(textsOf('project-name')).toEqual(['app · feat-b'])
-    expect(counts()).toEqual(['2', '1'])
     // The title shown counts, also when it is the stand-in for none; so do folder and agent.
     await search.setValue('title s1')
     expect(cardIds()).toEqual(['S1'])
@@ -412,55 +420,16 @@ describe('sidebar', () => {
     expect((search.element as HTMLInputElement).value).toBe('')
     expect(cardIds()).toEqual(['S4', 'S3', 'S2', 'S1'])
 
-    // Filters list only those, the counts staying.
-    await waiting.trigger('click')
-    expect(waiting.attributes('aria-pressed')).toBe('true')
-    expect(cardIds()).toEqual(['S4', 'S2'])
-    expect(counts()).toEqual(['2', '1'])
-    await working.trigger('click')
-    expect(waiting.attributes('aria-pressed')).toBe('false')
-    expect(working.attributes('aria-pressed')).toBe('true')
-    expect(cardIds()).toEqual(['S3'])
+    // Nothing found: the words alone, no button; the ✕ brings the list back.
     await search.setValue('nothing like it')
     expect(cards()).toHaveLength(0)
-    expect(byTest('no-matching').text()).toContain('No matching conversations')
-    await byTest('reset-filters').trigger('click')
+    const none = byTest('no-matching')
+    expect(none.text()).toBe('No matching conversations')
+    expect(none.find('button').exists()).toBe(false)
+    await byTest('clear-search').trigger('click')
     expect((search.element as HTMLInputElement).value).toBe('')
-    expect(working.attributes('aria-pressed')).toBe('false')
     expect(cardIds()).toEqual(['S4', 'S3', 'S2', 'S1'])
     expect(w.find('[data-test=no-matching]').exists()).toBe(false)
-
-    // Next one that needs you: in the order shown, back to the first after the last.
-    const next = byTest('next-waiting')
-    expect(next.text()).toBe('Next one that needs you')
-    const at = () => router.currentRoute.value.path
-    const goNext = async () => {
-      await next.trigger('click')
-      await settle()
-    }
-    await goNext()
-    expect(at()).toBe('/sessions/S4')
-    await goNext()
-    expect(at()).toBe('/sessions/S2')
-    await goNext()
-    expect(at()).toBe('/sessions/S4')
-    // From one that does not need you: the next one after it.
-    await router.push('/sessions/S3')
-    await settle()
-    await goNext()
-    expect(at()).toBe('/sessions/S2')
-    // Into a collapsed group, which opens; filters and search do not change where it goes.
-    await rowOf(projectOf('app')).get('[data-test=project-toggle]').trigger('click')
-    await goNext()
-    expect(at()).toBe('/sessions/S4')
-    await search.setValue('nothing')
-    await goNext()
-    expect(at()).toBe('/sessions/S2')
-    expect(saved()).toEqual([])
-
-    sessionsState.sessions = sessionsState.sessions!.map((s) => ({ ...s, state: 'running' }))
-    await settle()
-    expect(w.find('[data-test=next-waiting]').exists()).toBe(false)
   })
 
   it('card status comes from the model', async () => {
@@ -695,7 +664,6 @@ describe('sidebar', () => {
     w.unmount()
     await mountSidebar('/', [])
     expect(byTest('sidebar-no-sessions').text()).toBe('No conversations on this machine yet')
-    expect(w.find('[data-test=next-waiting]').exists()).toBe(false)
   })
 
   it('view options menu', async () => {
@@ -963,15 +931,18 @@ describe('sidebar', () => {
     await toggle().trigger('click')
     expect(pinnedIds()).toEqual(['S2', 'S3'])
 
-    // The filters apply to it: what is left of it, alone, is not "no matching".
-    await byTest('filter-waiting').trigger('click')
+    // The search applies to it: what is left of it, alone, is not "no matching".
+    const search = byTest('search')
+    await search.setValue('title s3')
     expect(pinnedIds()).toEqual(['S3'])
     expect(cardIds()).toEqual(['S3'])
     expect(w.find('[data-test=no-matching]').exists()).toBe(false)
-    await byTest('filter-working').trigger('click')
+    await search.setValue('nothing like it')
     expect(pinned().exists()).toBe(false)
     expect(w.find('[data-test=no-matching]').exists()).toBe(true)
-    await byTest('filter-working').trigger('click')
+    await byTest('clear-search').trigger('click')
+    expect(pinnedIds()).toEqual(['S2', 'S3'])
+    expect(cardIds()).toEqual(['S2', 'S3', 'S4', 'S1'])
 
     // Grouped by status, too, above the groups.
     await byTest('view-options').trigger('click')

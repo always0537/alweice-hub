@@ -283,7 +283,6 @@ test.describe('in the browser', () => {
     const cnToggle = sidebarOf(page).getByTestId('project-toggle').filter({ hasText: '中文資料夾' })
     await expectChinese(cnToggle.getByTestId('project-name'), 'Regular', jhengHei)
     await expectCode(cardOf(page, '甲對話').getByTestId('session-time'), { chinese: false }, jhengHei)
-    await expectCode(sidebarOf(page).getByTestId('filter-count').first(), { chinese: false }, jhengHei)
     await cnToggle.click()
     await expectCode(cnToggle.locator('.font-mono'), { chinese: false }, jhengHei)
     await cnToggle.click()
