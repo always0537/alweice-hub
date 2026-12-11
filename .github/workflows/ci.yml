@@ -3,7 +3,9 @@ name: CI
 on:
   push:
     # PR branches are checked by pull_request only; a push run there would test the same commit twice.
-    branches: [master]
+    # A `*-runs` branch is a throwaway push that borrows the runners (repeat runs, OS-level tests)
+    # and is never opened as a PR.
+    branches: [master, '*-runs']
   pull_request:
     branches: [master]
   # release.yml runs every PR check before it builds a release.
