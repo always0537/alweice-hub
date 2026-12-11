@@ -3,7 +3,9 @@
 // row of what the turn did, its notices, the final answer, and the turn's end slot. Open: the
 // user's message, the summary row (to fold it again), then the middle (text, requests, tool calls
 // alone, groups of tool calls), the notices and the answer in the order they came, and the end
-// slot. The running turn has no summary row and never folds. A turn with nothing but thinking in
+// slot. With `flatten` (the turn has folded before and does not run), a middle that is one group
+// and nothing else but thinking shows that group's items as rows of their own, without the
+// group's row (PRD-16). The running turn has no summary row and never folds. A turn with nothing but thinking in
 // the middle has no summary row either.
 //
 // The fold state is the conversation view's, which keeps it across re-reads: it passes whether
@@ -35,6 +37,8 @@ const props = defineProps<{
   openGroups: ReadonlySet<number>
   /** Whether the turn's thinking is drawn. */
   showThinking: boolean
+  /** Whether the turn has folded before: opened, a middle of one group shows its items as rows. */
+  flatten: boolean
 }>()
 
 defineEmits<{ 'toggle-turn': []; 'toggle-group': [key: number] }>()
@@ -49,7 +53,19 @@ const rows = computed<Row[]>(() => {
   const after: Row[] = [...turn.notices, ...turn.answer].map((index) => ({ type: 'item', index }))
   if (props.folded) return after
   const at = (row: Row) => (row.type === 'item' ? row.index : row.key)
-  const all = [...turn.middle, ...after].sort((x, y) => at(x) - at(y))
+  let middle: Row[] = turn.middle
+  if (props.flatten) {
+    const kept = turn.middle.filter(
+      (e) => e.type === 'group' || props.items[e.index]?.type !== 'thinking',
+    )
+    if (kept.length === 1 && kept[0]!.type === 'group') {
+      // Thinking among them stays, for the filter below.
+      middle = turn.middle.flatMap<Row>((e) =>
+        e.type === 'group' ? e.indexes.map((index) => ({ type: 'item' as const, index })) : [e],
+      )
+    }
+  }
+  const all = [...middle, ...after].sort((x, y) => at(x) - at(y))
   if (props.showThinking) return all
   return all.filter((row) => row.type !== 'item' || props.items[row.index]?.type !== 'thinking')
 })

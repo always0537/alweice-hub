@@ -185,10 +185,10 @@ describe('to-do calls', () => {
       check(),
     ]
     await openS1(viewOf({ items }))
-    // The turn ended: folded, and the three calls are one group.
+    // The turn ended: folded, and the three calls are its only group, so opening the turn shows
+    // the cards at once.
     expect(byTest('tool').exists()).toBe(false)
     await byTest('turn-summary').trigger('click')
-    await byTest('group-summary').trigger('click')
     const cards = allByTest('tool')
     expect(cards).toHaveLength(3)
     expect(cards.map((c) => c.get('[data-test=todo-change]').text())).toEqual([
