@@ -18,7 +18,7 @@ function mountMeter(usage: ContextUsage | null) {
 
 const outer = () => meter!.find('[data-test=context-meter]')
 const percent = () => meter!.find('[data-test=context-percent]')
-const dash = () => meter!.find('[data-test=context-ring]').attributes('stroke-dasharray')!.split(' ')
+const dash = () => meter!.find('[data-test=usage-ring-arc]').attributes('stroke-dasharray')!.split(' ')
 
 describe('context meter', () => {
   it('the meter shows usage', () => {
@@ -30,7 +30,7 @@ describe('context meter', () => {
     expect(outer().attributes('data-find')).toBeUndefined()
     expect(percent().text()).toBe('23%')
     expect(outer().classes()).toContain('text-muted')
-    expect(parseFloat(dash()[0]!)).toBeCloseTo(23.105, 6)
+    expect(parseFloat(dash()[0]!)).toBeCloseTo(23.1, 6)
     expect(dash()[1]).toBe('100')
     meter!.unmount()
 
