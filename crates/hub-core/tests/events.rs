@@ -6,68 +6,16 @@
 
 mod common;
 
-use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use common::live::*;
-use common::{JSON, TestCore};
+use common::{JSON, Socket, TestCore, next, origin, sign_in, try_connect};
 use serde_json::{Value, json};
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
-use tokio_tungstenite::tungstenite::{self, Message, WebSocket};
-
-type Socket = WebSocket<TcpStream>;
-
-/// Upgrades `/api/events?<query>` with these headers added (a `Host` here replaces the right
-/// one). The answer's status and body when the server refused.
-fn try_connect(
-    c: &TestCore,
-    query: &str,
-    headers: &[(&str, &str)],
-) -> Result<Socket, (u16, String)> {
-    let url = format!("ws://127.0.0.1:{}/api/events?{query}", c.port);
-    let mut request = url.into_client_request().unwrap();
-    for (k, v) in headers {
-        request.headers_mut().insert(
-            HeaderName::from_bytes(k.as_bytes()).unwrap(),
-            HeaderValue::from_str(v).unwrap(),
-        );
-    }
-    let stream = TcpStream::connect(("127.0.0.1", c.port)).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(20)))
-        .unwrap();
-    match tungstenite::client::client(request, stream) {
-        Ok((socket, response)) => {
-            assert_eq!(response.status(), 101);
-            Ok(socket)
-        }
-        Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response))) => {
-            let body = response
-                .body()
-                .as_deref()
-                .map(|b| String::from_utf8_lossy(b).into_owned())
-                .unwrap_or_default();
-            Err((response.status().as_u16(), body))
-        }
-        Err(e) => panic!("{e}"),
-    }
-}
+use tokio_tungstenite::tungstenite::Message;
 
 /// Connects with the CLI's token.
 fn connect(c: &TestCore, query: &str) -> Socket {
     try_connect(c, query, &[("Authorization", &c.bearer())]).unwrap_or_else(|e| panic!("{e:?}"))
-}
-
-/// The next message; pings and pongs are skipped.
-fn next(socket: &mut Socket) -> Value {
-    loop {
-        match socket.read().unwrap() {
-            Message::Text(text) => return serde_json::from_str(&text).unwrap(),
-            Message::Ping(_) | Message::Pong(_) => {}
-            other => panic!("unexpected {other:?}"),
-        }
-    }
 }
 
 /// The messages up to and including the first of `kind`.
@@ -96,23 +44,6 @@ fn close_code(socket: &mut Socket) -> u16 {
 
 fn kinds(events: &[Value]) -> Vec<&str> {
     events.iter().map(|e| e["type"].as_str().unwrap()).collect()
-}
-
-/// Signs in with the password; the `Cookie` header value.
-fn sign_in(c: &TestCore) -> String {
-    let body = json!({ "password": PASSWORD }).to_string();
-    let r = c.req("POST", "/api/auth/login", &[JSON], Some(&body));
-    assert_eq!(r.status, 204, "{}", r.body);
-    r.header("set-cookie")
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
-}
-
-fn origin(c: &TestCore) -> String {
-    format!("http://127.0.0.1:{}", c.port)
 }
 
 fn run_of(c: &TestCore) -> String {

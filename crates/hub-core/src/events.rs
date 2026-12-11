@@ -98,24 +98,28 @@ async fn events(
     };
     let subscription = state.sessions.subscribe(since, run.as_deref());
     // Counted from now: dropped with the callback when the upgrade does not happen.
-    let open = Open::new(&state);
+    let open = Counted::new(&state.sockets);
+    // A browser's socket is counted again, for the quota service; the CLI's is not.
+    let browser = sign_in.is_some().then(|| Counted::new(&state.browsers));
     upgrade.on_upgrade(move |socket| async move {
         stream(socket, subscription, state, sign_in).await;
+        drop(browser);
         drop(open);
     })
 }
 
-/// One event socket in `AppState::sockets`, for as long as it is held.
-struct Open(watch::Sender<usize>);
+/// One event socket in a count (`AppState::sockets`, `AppState::browsers`), for as long as it
+/// is held.
+struct Counted(watch::Sender<usize>);
 
-impl Open {
-    fn new(state: &AppState) -> Open {
-        state.sockets.send_modify(|open| *open += 1);
-        Open(state.sockets.clone())
+impl Counted {
+    fn new(count: &watch::Sender<usize>) -> Counted {
+        count.send_modify(|open| *open += 1);
+        Counted(count.clone())
     }
 }
 
-impl Drop for Open {
+impl Drop for Counted {
     fn drop(&mut self) {
         self.0.send_modify(|open| *open -= 1);
     }

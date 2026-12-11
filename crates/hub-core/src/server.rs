@@ -36,7 +36,7 @@ use crate::events;
 use crate::guard;
 use crate::hub;
 use crate::log::Log;
-use crate::quotas::{self, QuotaSettings};
+use crate::quotas::{self, QuotaSettings, ReadOverride};
 use crate::sessions::Sessions;
 use crate::sessions_api;
 use crate::web::WebFiles;
@@ -116,6 +116,14 @@ pub struct TestHooks {
     /// that run the core in-process.
     #[cfg(feature = "test-hooks")]
     pub folders_poll: Option<Duration>,
+    /// How long an agent idles before its quota is read again; `None` is 15 minutes. Only for
+    /// tests that run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub quota_idle: Option<Duration>,
+    /// `HUB_TEST_QUOTA_SCRIPT`: every agent's quota is read from this file instead of from its
+    /// agent, read again on every read.
+    #[cfg(feature = "test-hooks")]
+    pub quota_script: Option<PathBuf>,
 }
 
 impl TestHooks {
@@ -174,6 +182,25 @@ impl TestHooks {
         crate::folders::POLL_EVERY
     }
 
+    /// How long an agent idles before its quota is read again.
+    pub(crate) fn quota_idle(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(idle) = self.quota_idle {
+            return idle;
+        }
+        quotas::IDLE_EVERY
+    }
+
+    /// What every quota read goes through instead of the agent's reader
+    /// (`HUB_TEST_QUOTA_SCRIPT`).
+    fn quota_reader(&self) -> Option<ReadOverride> {
+        #[cfg(feature = "test-hooks")]
+        if let Some(script) = &self.quota_script {
+            return Some(quotas::script::script_reader(script.clone()));
+        }
+        None
+    }
+
     /// The version this core reports.
     pub(crate) fn version(&self) -> &str {
         #[cfg(feature = "test-hooks")]
@@ -224,6 +251,9 @@ pub struct AppState {
     pub(crate) closing: watch::Receiver<bool>,
     /// How many event sockets are open (or being opened); `stop` waits for none.
     pub(crate) sockets: watch::Sender<usize>,
+    /// How many of those are a browser's (signed in with a cookie, not the CLI's token); the
+    /// quota service reads the agents' quotas while there is one.
+    pub(crate) browsers: watch::Sender<usize>,
 }
 
 impl AppState {
@@ -389,10 +419,12 @@ pub async fn serve(
         sessions = sessions.with_bus_capacity(capacity);
     }
     let sessions = Arc::new(sessions);
-    // No read starts on its own yet (PRD17-S3b): only the windows turns bring fill it.
+    let (browsers_tx, browsers) = watch::channel(0);
     sessions.start_quotas(QuotaSettings {
         probe_dir: config.data_dir.join("quota-probe"),
-        reader_override: None,
+        reader_override: config.hooks.quota_reader(),
+        idle: config.hooks.quota_idle(),
+        browsers,
     });
     // Before any request: the first list already holds each session's last known folder.
     sessions
@@ -412,6 +444,7 @@ pub async fn serve(
         stop_requested: stop_tx,
         closing: closing_rx,
         sockets: sockets_tx,
+        browsers: browsers_tx,
     });
     let app = router(state);
     let (stop, stopped) = oneshot::channel::<()>();

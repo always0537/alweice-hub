@@ -5,12 +5,22 @@
 //!
 //! The sessions talk to it through [`Quotas`] (I5): each call only puts a message in its
 //! channel. One task (started by `Sessions::start_quotas`) takes the messages one at a time and
-//! runs the reads, at most one per agent at a time. When to read is not decided here yet
-//! (PRD17-S3b): only [`Quotas::read_now`] starts a read.
+//! runs the reads, at most one per agent at a time. It reads an agent's quota when the first
+//! browser connects (or at the start, when one is connected already), when the agent's first
+//! session comes while a browser is connected, after each turn of a kind whose turns bring no
+//! quota ([`QuotaReader::reads_after_turn`]), and every [`IDLE_EVERY`] while a browser is
+//! connected and none of the agent's turns runs (not before the time a `retry_after` asked
+//! for). Only a browser's event socket counts (`AppState::browsers`), not the CLI's.
+//!
+//! A read looks at the agent's status first (PRD-17 decision 16): a folder that is gone or an
+//! account not signed in is not read, nor an agent whose CLI is missing when reading needs it.
+//! Once reading says an agent with a sign-in file ([`QuotaReader::sign_in_file`]) is not signed
+//! in, it is not read again until that file changes.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::{Duration, SystemTime};
 
 use hub_agent::quota::{
     BoxFuture, MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow,
@@ -19,13 +29,15 @@ use hub_agent::{AgentEnv, AgentKind, Status, adapters, dir_path};
 use serde::Serialize;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinError, JoinSet};
-use tokio::time::Instant;
+use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::clock::Clock;
 use crate::log::Log;
 use crate::sessions::Sessions;
 
 pub(crate) mod api;
+#[cfg(feature = "test-hooks")]
+pub(crate) mod script;
 
 #[cfg(test)]
 mod tests;
@@ -50,8 +62,6 @@ pub enum QuotaErrorView {
 }
 
 /// What started a read; written in its log line.
-// PRD17-S3b starts the reads; until then only tests do.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Trigger {
     Idle,
@@ -79,11 +89,22 @@ impl Trigger {
 pub(crate) type ReadOverride =
     Arc<dyn Fn(String) -> BoxFuture<'static, Result<Quota, QuotaError>> + Send + Sync>;
 
+/// How long an agent idles before its quota is read again (PRD-17 decision 15).
+pub(crate) const IDLE_EVERY: Duration = Duration::from_secs(15 * 60);
+
+/// The longest `retry_after` heeded, in seconds (a year).
+const LONGEST_WAIT: u64 = 365 * 24 * 60 * 60;
+
 pub(crate) struct QuotaSettings {
     /// `<data_dir>/quota-probe`, handed to `QuotaReader::read`.
     pub probe_dir: PathBuf,
     /// When set, every read goes through it instead of the agent's `QuotaReader`.
     pub reader_override: Option<ReadOverride>,
+    /// How long an agent idles before its quota is read again ([`IDLE_EVERY`] but in tests).
+    pub idle: Duration,
+    /// How many browsers have an event socket open (`AppState::browsers`). The service ends
+    /// once its sender is gone.
+    pub browsers: watch::Receiver<usize>,
 }
 
 /// An agent with a session in the list (`Sessions::agents_with_sessions`).
@@ -116,15 +137,18 @@ struct Entry {
     reader: &'static dyn QuotaReader,
     dir: Option<PathBuf>,
     /// When a read last started or a turn last brought windows.
-    // Read by PRD17-S3b's idle rule.
-    #[allow(dead_code)]
     last_at: Option<Instant>,
+    /// No idle read before this (a read asked to wait: `retry_after`).
+    retry_until: Option<Instant>,
     /// When a turn last brought each window: (group id, window id) → when.
     turn_windows: HashMap<(String, String), Instant>,
     /// The number of the read in progress (see [`State::reads`]); `None` when none runs.
     reading: Option<u64>,
     /// The read to run once the one in progress is over (the last trigger asked for).
     again: Option<Trigger>,
+    /// `Some` while reading waits for the sign-in file to change: the time it was last changed
+    /// when reading said the account is not signed in (`None` when there was no file).
+    hold: Option<Option<SystemTime>>,
 }
 
 /// What the service holds, behind its lock.
@@ -158,9 +182,10 @@ pub(crate) struct Quotas {
 /// The reads in progress, owned by the service's task: dropping it (when the task ends)
 /// aborts them, which drops their futures (and kills a CLI a read runs).
 struct Reads {
-    tasks: JoinSet<Result<Quota, QuotaError>>,
+    tasks: JoinSet<Outcome>,
     started: HashMap<tokio::task::Id, Started>,
-    settings: QuotaSettings,
+    probe_dir: PathBuf,
+    reader_override: Option<ReadOverride>,
 }
 
 /// A read in progress.
@@ -175,6 +200,7 @@ struct Started {
 struct Job {
     agent_id: String,
     env: Option<AgentEnv>,
+    kind: &'static dyn AgentKind,
     reader: &'static dyn QuotaReader,
     dir: Option<PathBuf>,
     probe_dir: PathBuf,
@@ -262,33 +288,80 @@ impl Quotas {
         )
     }
 
-    async fn handle(&self, sessions: &Sessions, message: Message, reads: &mut Reads) {
+    /// Takes one message; `browsers` is how many browsers the task knows to be connected.
+    async fn handle(
+        &self,
+        sessions: &Sessions,
+        message: Message,
+        reads: &mut Reads,
+        browsers: usize,
+    ) {
         match message {
-            Message::SessionsChanged => self.reload(sessions).await,
+            Message::SessionsChanged => {
+                let new = self.reload(sessions).await;
+                // An agent's first session: read it now, while someone looks.
+                if browsers > 0 {
+                    for id in new {
+                        self.start_read(&id, Trigger::New, reads);
+                    }
+                }
+            }
             Message::Observe { agent_id, windows } => {
                 self.take_windows(sessions, &agent_id, &windows)
             }
-            Message::TurnEnded { agent_id } => self.note_turn_end(&agent_id),
+            Message::TurnEnded { agent_id } => self.note_turn_end(&agent_id, reads),
             Message::Read { agent_id, trigger } => self.start_read(&agent_id, trigger, reads),
+        }
+    }
+
+    /// Reads the quota of every agent idle for `idle`: no read of it runs or ran since, none
+    /// of its turns runs, and no read asked to wait longer.
+    fn read_idle(&self, sessions: &Sessions, idle: Duration, reads: &mut Reads) {
+        let now = Instant::now();
+        let due: Vec<String> = self
+            .lock()
+            .entries
+            .iter()
+            .filter(|(_, e)| {
+                e.reading.is_none()
+                    && e.retry_until.is_none_or(|until| until <= now)
+                    && e.last_at.is_none_or(|at| now.duration_since(at) >= idle)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            // Asked without the service's lock: it takes the sessions' own.
+            if !sessions.turn_running(&id) {
+                self.start_read(&id, Trigger::Idle, reads);
+            }
+        }
+    }
+
+    /// Reads every tracked agent's quota.
+    fn read_all(&self, trigger: Trigger, reads: &mut Reads) {
+        let ids: Vec<String> = self.lock().entries.keys().cloned().collect();
+        for id in ids {
+            self.start_read(&id, trigger, reads);
         }
     }
 
     /// Tracks the agents with a session in the list: a new one gets an empty entry, the entry
     /// of one that has none any more goes (no message: the browsers follow the session list;
     /// a read of it that is still running is not taken). An agent of a kind this version
-    /// lacks, or with no quota, is not tracked.
-    async fn reload(&self, sessions: &Sessions) {
+    /// lacks, or with no quota, is not tracked. Returns the agents tracked anew.
+    async fn reload(&self, sessions: &Sessions) -> Vec<String> {
         let agents = match sessions.agents_with_sessions().await {
             Ok(agents) => agents,
             Err(e) => {
                 self.log
                     .error(&format!("Couldn't list the agents for their quotas: {e}"));
-                return;
+                return Vec::new();
             }
         };
         let mut state = self.lock();
         let ids: HashSet<&str> = agents.iter().map(|a| a.id.as_str()).collect();
         state.entries.retain(|id, _| ids.contains(id.as_str()));
+        let mut new = Vec::new();
         for agent in agents {
             if state.entries.contains_key(&agent.id) {
                 continue;
@@ -310,12 +383,16 @@ impl Quotas {
                 reader,
                 dir: agent.dir,
                 last_at: None,
+                retry_until: None,
                 turn_windows: HashMap::new(),
                 reading: None,
                 again: None,
+                hold: None,
             };
+            new.push(agent.id.clone());
             state.entries.insert(agent.id, entry);
         }
+        new
     }
 
     /// Merges a turn's windows into the agent's quota (not logged).
@@ -343,13 +420,22 @@ impl Quotas {
         }
     }
 
-    /// Nothing happens at the end of a turn yet (PRD17-S3b); tests see that it came.
-    fn note_turn_end(&self, _agent_id: &str) {
+    /// A turn ended: the quota of an agent whose turns bring none is read (whether or not a
+    /// browser is connected).
+    fn note_turn_end(&self, agent_id: &str, reads: &mut Reads) {
         #[cfg(test)]
         self.turn_ends
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .push(_agent_id.to_string());
+            .push(agent_id.to_string());
+        let after_turn = self
+            .lock()
+            .entries
+            .get(agent_id)
+            .is_some_and(|e| e.reader.reads_after_turn());
+        if after_turn {
+            self.start_read(agent_id, Trigger::Turn, reads);
+        }
     }
 
     /// Starts a read of the agent's quota, unless one runs already (then it is read again
@@ -364,16 +450,24 @@ impl Quotas {
             entry.again = Some(trigger);
             return;
         }
+        // Not signed in: nothing until the account signs in again (not logged).
+        if let Some(held) = entry.hold {
+            if self.sign_in_time(entry.reader) == held {
+                return;
+            }
+            entry.hold = None;
+        }
         let at = Instant::now();
         entry.reading = Some(number);
         entry.last_at = Some(at);
         let job = Job {
             agent_id: agent_id.to_string(),
             env: self.env.clone(),
+            kind: entry.kind,
             reader: entry.reader,
             dir: entry.dir.clone(),
-            probe_dir: reads.settings.probe_dir.clone(),
-            reader_override: reads.settings.reader_override.clone(),
+            probe_dir: reads.probe_dir.clone(),
+            reader_override: reads.reader_override.clone(),
         };
         state.reads = number;
         let task = reads.tasks.spawn(outcome(job));
@@ -393,7 +487,7 @@ impl Quotas {
     fn finish_read(
         &self,
         sessions: &Sessions,
-        done: Result<(tokio::task::Id, Result<Quota, QuotaError>), JoinError>,
+        done: Result<(tokio::task::Id, Outcome), JoinError>,
         reads: &mut Reads,
     ) {
         let (id, result) = match done {
@@ -429,14 +523,19 @@ impl Quotas {
 
     /// A read's result: a quota is merged in (the windows a turn brought after the read
     /// started stay); an error leaves the last quota and its time. One log line; `agent.quota`
-    /// when the entry changed.
-    fn take_result(
-        &self,
-        sessions: &Sessions,
-        entry: &mut Entry,
-        read: &Started,
-        result: Result<Quota, QuotaError>,
-    ) {
+    /// when the entry changed. Reading (not the status) saying the account is not signed in
+    /// holds the reads of an agent with a sign-in file.
+    fn take_result(&self, sessions: &Sessions, entry: &mut Entry, read: &Started, done: Outcome) {
+        let Outcome { result, read_done } = done;
+        if read_done && result == Err(QuotaError::NotSignedIn) {
+            let file = self
+                .env
+                .as_ref()
+                .and_then(|env| entry.reader.sign_in_file(&env.home));
+            if file.is_some() {
+                entry.hold = Some(self.sign_in_time(entry.reader));
+            }
+        }
         let before = entry.view.clone();
         let outcome = match result {
             Ok(quota) => {
@@ -461,7 +560,15 @@ impl Quotas {
                 entry.view.error = Some(QuotaErrorView::Stale);
                 "stale".to_string()
             }
-            Err(QuotaError::Unavailable { message, .. }) => {
+            Err(QuotaError::Unavailable {
+                message,
+                retry_after,
+            }) => {
+                if let Some(seconds) = retry_after {
+                    // At most a year: far enough, and never past what an `Instant` holds.
+                    let wait = Duration::from_secs(seconds.min(LONGEST_WAIT));
+                    entry.retry_until = Some(Instant::now() + wait);
+                }
                 let outcome = if message.is_empty() {
                     "unavailable".to_string()
                 } else {
@@ -482,6 +589,13 @@ impl Quotas {
         }
     }
 
+    /// When the reader's sign-in file was last changed; `None` without one (or without a home
+    /// folder). Only the file's metadata is read.
+    fn sign_in_time(&self, reader: &dyn QuotaReader) -> Option<SystemTime> {
+        let file = reader.sign_in_file(&self.env.as_ref()?.home)?;
+        std::fs::metadata(file).and_then(|m| m.modified()).ok()
+    }
+
     /// What to do to sign the agent in (its kind's `Not signed in` hint for its folder).
     fn sign_in_hint(&self, entry: &Entry) -> Option<String> {
         let env = self.env.as_ref()?;
@@ -492,18 +606,55 @@ impl Quotas {
     }
 }
 
-/// The result of one read. Without a home folder nothing is read.
-async fn outcome(job: Job) -> Result<Quota, QuotaError> {
-    let Some(env) = job.env else {
-        return Err(QuotaError::unavailable(hub_platform::NO_HOME_MESSAGE));
+/// The result of one read.
+struct Outcome {
+    result: Result<Quota, QuotaError>,
+    /// Whether the quota was read; `false` when the result came from the agent's status.
+    read_done: bool,
+}
+
+/// The result of one read. Without a home folder nothing is read; the agent's status comes
+/// first: a folder that is gone, an account not signed in, or a missing CLI the reader needs
+/// is the result (and nothing is read).
+async fn outcome(job: Job) -> Outcome {
+    let unread = |result| Outcome {
+        result,
+        read_done: false,
     };
-    match job.reader_override {
+    let Some(env) = job.env else {
+        return unread(Err(QuotaError::unavailable(hub_platform::NO_HOME_MESSAGE)));
+    };
+    let (kind, dir) = (job.kind, job.dir.clone());
+    let looked_at = env.clone();
+    // It looks at files and PATH: not on the runtime's threads.
+    let status =
+        tokio::task::spawn_blocking(move || hub_agent::status(kind, &looked_at, dir.as_deref()))
+            .await
+            .unwrap_or(Status::Ok);
+    let hint = || {
+        let path = dir_path(kind, &env.home, job.dir.as_deref());
+        kind.hint(status, &path, job.dir.is_none())
+            .unwrap_or_default()
+    };
+    match status {
+        Status::DirMissing => return unread(Err(QuotaError::unavailable(hint()))),
+        Status::NotSignedIn => return unread(Err(QuotaError::NotSignedIn)),
+        Status::CliNotFound if job.reader.needs_cli() => {
+            return unread(Err(QuotaError::unavailable(hint())));
+        }
+        Status::Ok | Status::CliNotFound => {}
+    }
+    let result = match job.reader_override {
         Some(read) => read(job.agent_id).await,
         None => {
             job.reader
                 .read(&env, job.dir.as_deref(), &job.probe_dir)
                 .await
         }
+    };
+    Outcome {
+        result,
+        read_done: true,
     }
 }
 
@@ -514,9 +665,9 @@ fn publish(sessions: &Sessions, view: &AgentQuotaView) {
     sessions.publish("agent.quota", None, data);
 }
 
-/// Starts the service's task: it lists the agents, then takes the messages one at a time and
-/// the reads as they end, until the sessions are dropped or the core stops. Starting it again
-/// does nothing.
+/// Starts the service's task: it lists the agents, then takes the messages one at a time, the
+/// reads as they end and the changes of the number of browsers, until the sessions are dropped,
+/// the browsers' count is gone or the core stops. Starting it again does nothing.
 pub(crate) fn spawn(sessions: &Arc<Sessions>, settings: QuotaSettings) {
     let quotas = sessions.quotas();
     let Some(receiver) = quotas
@@ -537,17 +688,35 @@ async fn run(
     mut stop: watch::Receiver<bool>,
     settings: QuotaSettings,
 ) {
+    let QuotaSettings {
+        probe_dir,
+        reader_override,
+        idle,
+        mut browsers,
+    } = settings;
     let mut reads = Reads {
         tasks: JoinSet::new(),
         started: HashMap::new(),
-        settings,
+        probe_dir,
+        reader_override,
     };
+    // Often enough for an agent to be read about `idle` after its last read.
+    let mut tick = tokio::time::interval(
+        (idle / 10).clamp(Duration::from_millis(50), Duration::from_secs(10)),
+    );
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let work = async {
+        // The number of browsers as last seen; a read follows each change from none.
+        let mut seen = *browsers.borrow_and_update();
         {
             let Some(sessions) = weak.upgrade() else {
                 return;
             };
-            sessions.quotas().reload(&sessions).await;
+            let quotas = sessions.quotas();
+            quotas.reload(&sessions).await;
+            if seen > 0 {
+                quotas.read_all(Trigger::Start, &mut reads);
+            }
         }
         loop {
             tokio::select! {
@@ -555,7 +724,26 @@ async fn run(
                 message = receiver.recv() => {
                     let Some(message) = message else { return };
                     let Some(sessions) = weak.upgrade() else { return };
-                    sessions.quotas().handle(&sessions, message, &mut reads).await;
+                    sessions.quotas().handle(&sessions, message, &mut reads, seen).await;
+                }
+                changed = browsers.changed() => {
+                    // The count is gone only when the core stops.
+                    if changed.is_err() {
+                        return;
+                    }
+                    let now = *browsers.borrow_and_update();
+                    if seen == 0 && now > 0 {
+                        let Some(sessions) = weak.upgrade() else { return };
+                        sessions.quotas().read_all(Trigger::Connect, &mut reads);
+                    }
+                    seen = now;
+                }
+                _ = tick.tick() => {
+                    // Idle reads only while someone looks.
+                    if seen > 0 {
+                        let Some(sessions) = weak.upgrade() else { return };
+                        sessions.quotas().read_idle(&sessions, idle, &mut reads);
+                    }
                 }
                 Some(done) = reads.tasks.join_next_with_id() => {
                     let Some(sessions) = weak.upgrade() else { return };

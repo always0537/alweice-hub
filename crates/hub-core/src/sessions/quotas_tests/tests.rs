@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use hub_agent::quota::{MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaWindow};
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 
 use crate::quotas::{QuotaSettings, ReadOverride, Trigger};
 use crate::sessions::live::tests::{
@@ -17,19 +17,28 @@ use crate::sessions::live::tests::{
 use crate::sessions::tests::{Fixture, S1, S2, S3, START};
 use crate::sessions::{Sessions, Subscription};
 
-/// The service's settings in these tests.
-fn settings(fx: &Fixture, reader_override: Option<ReadOverride>) -> QuotaSettings {
+/// The service's settings in these tests: idle reads an hour apart, and the number of
+/// browsers from `browsers` (the service ends once its sender is dropped, so a test keeps it).
+fn settings(
+    fx: &Fixture,
+    reader_override: Option<ReadOverride>,
+    browsers: &watch::Sender<usize>,
+) -> QuotaSettings {
     QuotaSettings {
         probe_dir: fx.data.join("quota-probe"),
         reader_override,
+        idle: Duration::from_secs(3600),
+        browsers: browsers.subscribe(),
     }
 }
 
-/// `Sessions` on the fixture with the quota service started.
-fn open(fx: &Fixture) -> Arc<Sessions> {
+/// `Sessions` on the fixture with the quota service started and no browser (so nothing is
+/// read on its own); the sender of the number of browsers.
+fn open(fx: &Fixture) -> (Arc<Sessions>, watch::Sender<usize>) {
     let sessions = Arc::new(fx.open());
-    sessions.start_quotas(settings(fx, None));
-    sessions
+    let browsers = watch::Sender::new(0);
+    sessions.start_quotas(settings(fx, None, &browsers));
+    (sessions, browsers)
 }
 
 /// Waits (real time, up to 20 seconds) until `check` holds.
@@ -63,7 +72,7 @@ async fn turn_ends_reach_the_service() {
             {"match": "cut", "steps": [delay(200), exited(json!("exit code 1: boom"))]},
         ]}),
     ));
-    let sessions = open(&fx);
+    let (sessions, _browsers) = open(&fx);
     let mut sub = subscribe(&sessions).await;
     let ok = fx.ok.id.clone();
 
@@ -115,7 +124,7 @@ async fn turn_running_is_read_from_live_sessions() {
         json!({"agentSessionId": S2}),
         json!({"prompts": [{"steps": [delay(300), turn_done()]}]}),
     ));
-    let sessions = open(&fx);
+    let (sessions, _browsers) = open(&fx);
     let mut sub = subscribe(&sessions).await;
     assert!(!sessions.turn_running(&fx.ok.id));
     fx.create(&sessions, "go").await;
@@ -200,11 +209,27 @@ impl Double {
     }
 }
 
-/// `sessions` with the service started, reading through `double`.
-fn start(sessions: Sessions, fx: &Fixture, double: &Double) -> Arc<Sessions> {
+/// `sessions` with the service started, reading through `double`, with `browsers` browsers;
+/// the sender of their number.
+fn start_with(
+    sessions: Sessions,
+    fx: &Fixture,
+    double: &Double,
+    browsers: usize,
+) -> (Arc<Sessions>, watch::Sender<usize>) {
     let sessions = Arc::new(sessions);
-    sessions.start_quotas(settings(fx, Some(double.reader())));
-    sessions
+    let count = watch::Sender::new(browsers);
+    sessions.start_quotas(settings(fx, Some(double.reader()), &count));
+    (sessions, count)
+}
+
+/// `sessions` with the service started, reading through `double`, and no browser.
+fn start(
+    sessions: Sessions,
+    fx: &Fixture,
+    double: &Double,
+) -> (Arc<Sessions>, watch::Sender<usize>) {
+    start_with(sessions, fx, double, 0)
 }
 
 fn window(id: &str, used_bp: u64) -> QuotaWindow {
@@ -282,7 +307,7 @@ async fn a_read_updates_the_agent() {
     let fx = Fixture::new();
     fx.add_row("01A", &fx.ok, S1, "a", START);
     let double = Double::new(Ok(read_quota()));
-    let sessions = start(fx.open(), &fx, &double);
+    let (sessions, _browsers) = start(fx.open(), &fx, &double);
     let mut sub = subscribe(&sessions).await;
     let ok = fx.ok.id.clone();
 
@@ -301,7 +326,7 @@ async fn failures_keep_the_last_quota() {
     let fx = Fixture::new();
     fx.add_row("01A", &fx.ok, S1, "a", START);
     let double = Double::new(Ok(read_quota()));
-    let sessions = start(fx.open(), &fx, &double);
+    let (sessions, _browsers) = start(fx.open(), &fx, &double);
     let mut sub = subscribe(&sessions).await;
     let ok = fx.ok.id.clone();
     let q = serde_json::to_value(read_quota()).unwrap();
@@ -363,7 +388,7 @@ async fn one_read_at_a_time() {
     let fx = Fixture::new();
     fx.add_row("01A", &fx.ok, S1, "a", START);
     let double = Double::held(Ok(read_quota()));
-    let sessions = start(fx.open(), &fx, &double);
+    let (sessions, _browsers) = start(fx.open(), &fx, &double);
     let mut sub = subscribe(&sessions).await;
     let ok = fx.ok.id.clone();
 
@@ -403,7 +428,7 @@ async fn reads_do_not_override_newer_turn_windows() {
         json!({"prompts": [{"match": "one", "steps": [turn, turn_done()]}]}),
     ));
     let double = Double::held(Ok(read_quota()));
-    let sessions = start(fx.open(), &fx, &double);
+    let (sessions, _browsers) = start(fx.open(), &fx, &double);
     let mut sub = subscribe(&sessions).await;
     let ok = fx.ok.id.clone();
     let id = fx.create(&sessions, "").await;
@@ -430,7 +455,7 @@ async fn reads_without_home_or_entry() {
     let fx = Fixture::new();
     fx.add_row("01A", &fx.ok, S1, "a", START);
     let double = Double::new(Ok(read_quota()));
-    let sessions = start(fx.open_with(None, fx.driver.clone()), &fx, &double);
+    let (sessions, _browsers) = start(fx.open_with(None, fx.driver.clone()), &fx, &double);
     let mut sub = subscribe(&sessions).await;
     let ok = fx.ok.id.clone();
 
@@ -459,7 +484,7 @@ async fn shutdown_drops_reads() {
     let fx = Fixture::new();
     fx.add_row("01A", &fx.ok, S1, "a", START);
     let double = Double::held(Ok(read_quota()));
-    let sessions = start(fx.open(), &fx, &double);
+    let (sessions, _browsers) = start(fx.open(), &fx, &double);
 
     sessions.quotas().read_now(&fx.ok.id, Trigger::New);
     eventually("the read to start", || double.calls().len() == 1).await;
@@ -478,4 +503,20 @@ async fn shutdown_drops_reads() {
     double.release();
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(quota_lines(&fx).is_empty());
+}
+
+#[tokio::test]
+async fn starting_reads_when_browsers_are_there() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "a", START);
+    let double = Double::new(Ok(read_quota()));
+    // A browser is connected before the service starts.
+    let (_sessions, _browsers) = start_with(fx.open(), &fx, &double, 1);
+    eventually("the read at the start", || quota_lines(&fx).len() == 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        quota_lines(&fx),
+        [format!("quota {} claude start ok", fx.ok.id)]
+    );
+    assert_eq!(double.calls(), [fx.ok.id.as_str()]);
 }
