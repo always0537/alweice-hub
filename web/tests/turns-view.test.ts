@@ -541,7 +541,7 @@ describe('fold state', () => {
     expect(foldedAt(0)).toBe('true')
   })
 
-  it('fold state survives a re-read, not a switch', async () => {
+  it('fold state survives a re-read and a switch', async () => {
     await openS1(ended9())
     answer('GET /api/sessions', {
       status: 200,
@@ -568,12 +568,12 @@ describe('fold state', () => {
     expect(reads()).toBe(before + 2)
     expect(seq()).toEqual(opened)
 
-    // Another session and back: folded again.
+    // Another session and back: still open (PRD-14).
     await router.push('/sessions/S2')
     await settle()
     await router.push('/sessions/S1')
     await settle()
-    expect(seq()).toEqual(['0', 'S', '7', '8'])
+    expect(seq()).toEqual(opened)
   })
 
   // A turn of one group (PRD-16): its group row stays until the turn has folded.
@@ -643,7 +643,9 @@ describe('fold state', () => {
     expect(allByTest('group-summary')).toHaveLength(0)
   })
 
-  it('a switch flattens a turn never folded', async () => {
+  // A switch no longer resets what is open (PRD-14 decision 5): a turn never folded comes back
+  // as it was.
+  it('a switch keeps a turn never folded as it was', async () => {
     await revealedNeverFolded()
     answer('GET /api/sessions/S1/items', {
       status: 200,
@@ -661,12 +663,14 @@ describe('fold state', () => {
     await send({ machine: 'local', seq: 30, type: 'resync', session: null, data: {} })
     expect(seq()).toEqual(['0', 'S', 'G1', '1', '2'])
 
-    // Another session and back: folded, and opened it shows the cards.
+    // Another session and back: as it was, open with its group row.
     await router.push('/sessions/S2')
     await settle()
     await router.push('/sessions/S1')
     await settle()
-    expect(seq()).toEqual(['0', 'S'])
+    expect(seq()).toEqual(['0', 'S', 'G1', '1', '2'])
+    // Folded by the reader and opened again: the cards without the group row.
+    await turnSummary().trigger('click')
     await turnSummary().trigger('click')
     expect(seq()).toEqual(['0', 'S', '1', '2'])
     expect(allByTest('group-summary')).toHaveLength(0)

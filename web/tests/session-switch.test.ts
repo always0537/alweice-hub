@@ -317,3 +317,86 @@ describe('showing from the cache (I1)', () => {
     expect(openConversation('S1').status).toBe('loading')
   })
 })
+
+describe('the place and the open turns (I2)', () => {
+  /** Sets where the reader is (jsdom has no layout) and lets the conversation see it. */
+  async function scrollTo(scrollTop: number) {
+    const scroller = byTest('scroller').element as HTMLElement
+    Object.defineProperty(scroller, 'scrollHeight', { value: 1000, configurable: true })
+    Object.defineProperty(scroller, 'clientHeight', { value: 500, configurable: true })
+    scroller.scrollTop = scrollTop
+    await byTest('scroller').trigger('scroll')
+    await settle()
+  }
+  const up = () => scrollTo(0)
+  const down = () => scrollTo(500)
+  /** The turn whose first item is `key`. */
+  const turnAt = (key: number) => wrapper.find(`[data-test=turn][data-turn-key="${key}"]`)
+  const foldedAt = (key: number) => turnAt(key).attributes('data-folded')
+  /**
+   * What the conversation shows, top to bottom: each item's `data-index`, `S` for a turn's summary
+   * row, `G<key>` for a group's summary row.
+   */
+  const seq = () =>
+    wrapper
+      .findAll('[data-test=item], [data-test=turn-summary], [data-test=group-summary]')
+      .map((el) => {
+        const test = el.attributes('data-test')
+        if (test === 'turn-summary') return 'S'
+        if (test === 'group-summary') {
+          return `G${el.element.closest('[data-test=group]')!.getAttribute('data-group-key')}`
+        }
+        return el.attributes('data-index')
+      })
+  const r = (): Item =>
+    ({ type: 'request', kind: 'permission', title: 'Allow?', label: 'Allow' }) as Item
+  const ended9 = () => [
+    u(),
+    a('first'),
+    t(),
+    t({ kind: 'read', target: 'a.txt' }),
+    r(),
+    a('second'),
+    t({ kind: 'edit', target: 'b.txt' }),
+    a('answer one'),
+    a('answer two'),
+  ]
+
+  it('opened turns and groups stay across a switch', async () => {
+    items('S1', ended9(), {}, { state: 'ended' })
+    items('S2', [u(), a()], {}, { state: 'ended' })
+    await openWith('/sessions/S1', [ended('S1'), ended('S2')])
+    await byTest('turn-summary').trigger('click')
+    await byTest('group-summary').trigger('click')
+    const opened = seq()
+    expect(opened).toEqual(['0', 'S', '1', 'G2', '2', '3', '4', '5', '6', '7', '8'])
+    await go('/sessions/S2')
+    await go('/sessions/S1')
+    expect(seq()).toEqual(opened)
+  })
+
+  /** S1 with a turn running and S2 ended; S1 shown with the reader where `place` puts them. */
+  async function leaveRunning(place: () => Promise<void>) {
+    items('S1', [u(), t({ toolCallId: 'c1' }), t({ toolCallId: 'c2' })], { turnRunning: true })
+    items('S2', [u(), a()], {}, { state: 'ended' })
+    await openWith('/sessions/S1', [running('S1'), ended('S2')])
+    expect(foldedAt(0)).toBe('false')
+    await place()
+    await go('/sessions/S2')
+    // The turn ends while the reader is away.
+    await send(ev(6, 'turn_ended', { reason: 'done' }))
+    await go('/sessions/S1')
+  }
+
+  it('a turn that ended while away waits for the reader', async () => {
+    await leaveRunning(up)
+    expect(foldedAt(0)).toBe('false')
+    await down()
+    expect(foldedAt(0)).toBe('true')
+  })
+
+  it('a turn that ended while away folds when the reader was at the bottom', async () => {
+    await leaveRunning(down)
+    expect(foldedAt(0)).toBe('true')
+  })
+})

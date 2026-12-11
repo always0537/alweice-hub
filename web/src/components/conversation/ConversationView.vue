@@ -10,8 +10,9 @@
 // waits on are cards at the end. A reader scrolled up stays where they are when content arrives,
 // with Jump to latest to go down. The items are drawn as turns (`layoutTurns`): a turn that ended
 // folds to the user's message, a summary row and the final answer, and consecutive tool calls
-// fold into a group; the reader opens them, and what they opened stays open until another
-// session is shown. Once a turn has folded, opening it again shows the cards of its group without
+// fold into a group; the reader opens them, and what they opened stays open, also across switching
+// to another session and back (kept in the cache, PRD-14), until the page is loaded again. Where
+// the reader was scrolled to comes back with it. Once a turn has folded, opening it again shows the cards of its group without
 // the group's row when that group is all its middle holds (PRD-16). After Resume, only this screen
 // shows a line at the end of the conversation saying it was resumed; it goes once a message is
 // sent, the conversation ends, another session is shown or the connection drops, and lives only in
@@ -45,6 +46,7 @@ import {
   refreshConversation,
   releaseConversation,
   type CachedConversation,
+  type ConversationUi,
 } from '../../conversations'
 import { eventsState, onResync, onSessionEvent } from '../../events'
 import {
@@ -130,13 +132,14 @@ const streamingIndex = computed(() =>
 )
 
 // What the reader opened: turns and groups, by their keys (where their first item is). Kept when
-// the same session is read again (a reconnect, read-again); cleared when another one is shown.
+// the same session is read again (a reconnect, read-again); when another one is shown, stored in
+// the conversation cache and put back on coming back (PRD-14).
 const openTurns = reactive(new Set<number>())
 const openGroups = reactive(new Set<number>())
 // Turns that ended while the reader was scrolled up: they stay open until the reader is back at
 // the bottom, so what they read does not fold away.
 const foldLater = reactive(new Set<number>())
-// Turns that have folded, by their keys; kept and cleared as the above. Opened again, such a turn
+// Turns that have folded, by their keys; kept, stored and put back as the above. Opened again, such a turn
 // whose middle is one group shows that group's items without the group's row (PRD-16).
 const foldedOnce = reactive(new Set<number>())
 
@@ -446,21 +449,102 @@ onBeforeUnmount(() => {
   stopEvents()
   stopResync()
   const shown = entry.value
-  if (shown) releaseConversation(shown.id)
+  if (shown) {
+    keepUi()
+    releaseConversation(shown.id)
+  }
 })
 
-// Whether the conversation shown now has been put in place: once per showing, as soon as the
-// cache has content for it.
+// Whether the conversation shown now has been put in place (started, and done): once per
+// showing, as soon as the cache has content for it.
 let placed = false
+let placedDone = false
 
-/** Puts the conversation shown in place once its content is drawn: at the bottom. */
+/**
+ * Where the reader is: the first block whose bottom is below the top of the scrolled area (or the
+ * last block, when none is), and how far its top is from that top; `null` at the bottom.
+ */
+function anchorNow(): ConversationUi['anchor'] {
+  const el = scroller.value
+  if (!el || !isScrolledUp(el)) return null
+  const top = el.getBoundingClientRect().top
+  const all = [...el.querySelectorAll<HTMLElement>('[data-turn-key]')]
+  const block = all.find((b) => b.getBoundingClientRect().bottom > top) ?? all.at(-1)
+  if (!block) return null
+  return { block: block.dataset.turnKey!, offset: block.getBoundingClientRect().top - top }
+}
+
+/**
+ * Stores how the conversation shown looks in its cache entry, before another is shown or the
+ * window goes: where the reader is, what is open, and the turn running. Called while the page
+ * still shows it; the address (and so `live`) may already be the next one's, so whether a turn
+ * runs is read from the entry's own content.
+ */
+function keepUi() {
+  const old = entry.value
+  if (!old || !placedDone) return
+  old.ui = {
+    anchor: anchorNow(),
+    openTurns: [...openTurns],
+    openGroups: [...openGroups],
+    foldLater: [...foldLater],
+    foldedOnce: [...foldedOnce],
+    runningTurnAtLeave: old.view?.turnRunning ? (blocks.value.at(-1)?.key ?? null) : null,
+  }
+}
+
+/** Fills `set` with `keys` only. */
+function refill(set: Set<number>, keys: number[]) {
+  set.clear()
+  for (const key of keys) set.add(key)
+}
+
+/**
+ * Puts the conversation shown in place once its content is drawn: as it was left (what was open,
+ * where the reader was), or at the bottom the first time.
+ */
 async function show(target: CachedConversation) {
   placed = true
+  placedDone = false
+  const ui = target.ui
+  if (ui !== null) {
+    refill(openTurns, ui.openTurns)
+    refill(openGroups, ui.openGroups)
+    refill(foldLater, ui.foldLater)
+    // Cleared first: the turns folded by default may have been noted since the switch.
+    refill(foldedOnce, ui.foldedOnce)
+    // The turn running when the reader left mid-way has ended since: it waits for them to come
+    // down before it folds (PRD-11 decision 7).
+    const ran = ui.runningTurnAtLeave
+    if (
+      ui.anchor !== null &&
+      ran !== null &&
+      !blocks.value.some((b) => b.key === ran && b.running)
+    ) {
+      foldLater.add(ran)
+    }
+  }
   await nextTick()
   // Left again before it was drawn: nothing to put in place, and it was not seen.
   if (entry.value !== target) return
-  toBottom()
+  if (ui === null) {
+    toBottom()
+  } else {
+    const el = scroller.value
+    const anchor = ui.anchor
+    const block =
+      anchor === null ? null : el?.querySelector<HTMLElement>(`[data-turn-key="${anchor.block}"]`)
+    if (el && anchor !== null && block) {
+      el.scrollTop +=
+        block.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.offset
+    } else {
+      toBottom()
+    }
+    // Where the reader is now, not where they were in the conversation shown before.
+    onScroll()
+  }
   markShown(target.id)
+  placedDone = true
 }
 
 // Shown once the session is known to be on the list (after a reload the list may still be on
@@ -468,7 +552,10 @@ async function show(target: CachedConversation) {
 watch(
   () => (current.value ? id.value : null),
   (sessionId, old) => {
-    if (old !== null && old !== undefined) releaseConversation(old)
+    if (old !== null && old !== undefined) {
+      keepUi()
+      releaseConversation(old)
+    }
     if (sessionId === null) {
       entry.value = null
       return
@@ -481,6 +568,7 @@ watch(
     const target = openConversation(sessionId)
     entry.value = target
     placed = false
+    placedDone = false
     if (target.status === 'ready') void show(target)
   },
   { immediate: true },
