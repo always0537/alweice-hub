@@ -24,6 +24,7 @@ import { resetConversationCache } from './conversations'
 import { onResync, onSessionEvent, startEvents, stopEvents, type SessionEvent } from './events'
 import { session } from './session'
 import { texts } from './texts'
+import { loadQuotas, resetUsage } from './usage'
 
 export const sessionsState = reactive({
   /** Newest on Hub's list first (by id); `null` while loading. */
@@ -38,6 +39,8 @@ export const sessionsState = reactive({
 let generation = 0
 // The `seq` of the last event the list includes.
 let listSeq = 0
+// The run the list was read in: the first connection asks for its events.
+let listRun = ''
 // Whether the events were started since signing in.
 let eventsStarted = false
 // The `seq` of conversations read before the first connection (`registerTabSeq`).
@@ -50,31 +53,29 @@ let whileLoading: SessionEvent[] | null = null
 
 function applyList(list: SessionList) {
   listSeq = list.seq
+  listRun = list.run
   changedAt.clear()
   sessionsState.sessions = sorted(list.sessions.map(filled))
   const missed = whileLoading ?? []
   whileLoading = null
   for (const e of missed) onListEvent(e)
-  if (eventsStarted) return
-  eventsStarted = true
-  // The first connection starts early enough for every conversation already read.
-  const since = Math.min(list.seq, ...tabSeqs.values())
-  tabSeqs.clear()
-  startEvents(since, list.run)
 }
 
 /**
- * Loads the list and whether there are agents; the first time after signing in, also starts the
- * events. Failures are shown by the API layer.
+ * Loads the list, whether there are agents and the agents' quota; the first time after signing
+ * in, once all are back, also starts the events. Failures are shown by the API layer.
  */
 export async function startSessions(): Promise<void> {
   const mine = ++generation
   if (eventsStarted) whileLoading = []
+  let listed = false
   // Each is shown as soon as it arrives: "No agents registered yet." need not wait for the list.
-  await Promise.all([
+  const [, , quotaSeq] = await Promise.all([
     listSessions().then(
       (list) => {
-        if (mine === generation) applyList(list)
+        if (mine !== generation) return
+        applyList(list)
+        listed = true
       },
       () => {
         if (mine === generation) whileLoading = null
@@ -88,7 +89,16 @@ export async function startSessions(): Promise<void> {
       },
       () => {},
     ),
+    loadQuotas(),
   ])
+  if (eventsStarted || mine !== generation || !listed) return
+  eventsStarted = true
+  // The first connection starts early enough for the list, the quota and every conversation
+  // already read; each drops the events it already includes. Without a quota snapshot, a
+  // `resync` reads it again later.
+  const since = Math.min(listSeq, ...(quotaSeq === null ? [] : [quotaSeq]), ...tabSeqs.values())
+  tabSeqs.clear()
+  startEvents(since, listRun)
 }
 
 /** Loads the list and whether there are agents again, e.g. after adding or removing an agent. */
@@ -113,6 +123,7 @@ export function resetSessions(): void {
   stopEvents()
   eventsStarted = false
   listSeq = 0
+  listRun = ''
   whileLoading = null
   tabSeqs.clear()
   changedAt.clear()
@@ -120,6 +131,7 @@ export function resetSessions(): void {
   sessionsState.agents = null
   sessionsState.hasAgents = null
   resetConversationCache()
+  resetUsage()
 }
 
 function onListEvent(e: SessionEvent) {

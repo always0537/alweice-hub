@@ -44,6 +44,8 @@ describe('events', () => {
     session.phase = 'ready'
     session.signedIn = true
     answer('GET /api/sessions', { status: 200, body: { sessions: [], seq: 9, run: 'R0' } })
+    // The quota snapshot as new as the list, so the list's seq is the since.
+    answer('GET /api/quotas', { status: 200, body: { seq: 9, quotas: [] } })
     // Not before the list is known.
     const loading = startSessions()
     expect(sockets).toHaveLength(0)
@@ -71,6 +73,8 @@ describe('events', () => {
     session.phase = 'ready'
     session.signedIn = true
     answer('GET /api/sessions', { status: 200, body: { sessions: [], seq: 9, run: 'R0' } })
+    // The quota snapshot as new as the list, so the list's seq is the since.
+    answer('GET /api/quotas', { status: 200, body: { seq: 9, quotas: [] } })
     registerTabSeq('S1', 5)
     registerTabSeq('S2', 7)
     await startSessions()

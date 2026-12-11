@@ -449,6 +449,57 @@ export interface SessionList {
   run: string
 }
 
+/** One window of an agent's quota: how much is used, in basis points, and when it resets. */
+export interface QuotaWindow {
+  id: string
+  label: string
+  /** Used, in basis points (1 bp = 0.01 %); may be over 10000. */
+  usedBp: number
+  /** Unix seconds, or `null` when the agent gave none. */
+  resetsAt: number | null
+}
+
+/** Windows shown together: a `label` of `null` puts them on the agent's own line. */
+export interface QuotaGroup {
+  id: string
+  label: string | null
+  title: string | null
+  windows: QuotaWindow[]
+}
+
+export interface Quota {
+  groups: QuotaGroup[]
+}
+
+/** Why the last read of an agent's quota failed. */
+export type QuotaError =
+  | { kind: 'not_signed_in'; hint: string | null }
+  | { kind: 'stale' }
+  | { kind: 'unavailable'; message: string }
+
+/**
+ * An agent's quota as the core last read it: both `null` while not read yet; both set when
+ * the last read failed after an earlier one worked.
+ */
+export interface AgentQuota {
+  agentId: string
+  quota: Quota | null
+  /** Unix seconds of the last read that worked. */
+  updatedAt: number | null
+  error: QuotaError | null
+}
+
+export interface QuotaList {
+  seq: number
+  quotas: AgentQuota[]
+}
+
+/** The quota of every agent with a conversation on Hub's list, with the `seq` it includes. */
+export async function getQuotas(): Promise<QuotaList> {
+  const res = await request('GET', '/api/quotas')
+  return (await res.json()) as QuotaList
+}
+
 /** A session found in an agent's own history for a folder. */
 export interface ExistingSession {
   agentSessionId: string

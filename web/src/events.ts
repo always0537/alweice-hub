@@ -17,6 +17,15 @@ export interface SessionEvent {
   data: any
 }
 
+/** One event of an agent (no session): `agent.<what>`, `data` as the core sends it. */
+export interface AgentEvent {
+  seq: number
+  type: string
+  session: null
+  // The shape depends on `type`; the handlers read what they need.
+  data: any
+}
+
 interface Message {
   seq: number
   type: string
@@ -35,12 +44,19 @@ export const eventsState = reactive({
 })
 
 const sessionListeners = new Set<(e: SessionEvent) => void>()
+const agentListeners = new Set<(e: AgentEvent) => void>()
 const resyncListeners = new Set<() => void>()
 
 /** Calls `listener` with every session event; returns how to stop. */
 export function onSessionEvent(listener: (e: SessionEvent) => void): () => void {
   sessionListeners.add(listener)
   return () => sessionListeners.delete(listener)
+}
+
+/** Calls `listener` with every event of no session (but `hello` and `resync`); returns how to stop. */
+export function onAgentEvent(listener: (e: AgentEvent) => void): () => void {
+  agentListeners.add(listener)
+  return () => agentListeners.delete(listener)
 }
 
 /** Calls `listener` when what was missed cannot be given: everything is to be read again. */
@@ -119,7 +135,11 @@ function receive(message: Message) {
       return
   }
   if (message.seq > lastSeq) lastSeq = message.seq
-  if (message.session === null) return
+  if (message.session === null) {
+    const event = message as AgentEvent
+    for (const listener of [...agentListeners]) listener(event)
+    return
+  }
   const event = message as SessionEvent
   for (const listener of [...sessionListeners]) listener(event)
 }
