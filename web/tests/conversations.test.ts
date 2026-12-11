@@ -1,6 +1,7 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
+  markShown,
   openConversation,
   refreshConversation,
   releaseConversation,
@@ -309,5 +310,259 @@ describe('reset', () => {
     startConversationCache()
     await send(text(7, 'm2', 'y'))
     expect(c.view!.items).toEqual([{ type: 'user', text: 'new' }, said('m2', 'y')])
+
+    // Loading ahead stops on reset too, and starts again with the cache.
+    resetConversationCache()
+    answer('GET /api/sessions/S2/items', ok(viewOf('S2', {}, 'running')))
+    sessionsState.sessions = [sessionOf('S2', { state: 'running' })]
+    await flush()
+    expect(reads('S2')).toBe(0)
+    startConversationCache()
+    await flush()
+    expect(reads('S2')).toBe(1)
+  })
+})
+
+describe('loading ahead', () => {
+  /** Each of `ids` answers when the test says, as a running session. */
+  function held(...ids: string[]) {
+    const out: Record<string, ReturnType<typeof later>> = {}
+    for (const id of ids) {
+      out[id] = later()
+      answer(`GET /api/sessions/${id}/items`, out[id].reply)
+    }
+    return out
+  }
+  const give = (h: ReturnType<typeof later>, id: string) => h.give(ok(viewOf(id, {}, 'running')))
+  const sent = () => calls.filter((c) => c.path.endsWith('/items')).map((c) => c.path.split('/')[3])
+
+  it('the list loads every live conversation, two at a time', async () => {
+    const h = held('S1', 'S2', 'S3', 'S4')
+    answer('GET /api/sessions/S5/items', ok(viewOf('S5')))
+    sessionsState.sessions = ['S1', 'S2', 'S3', 'S4']
+      .map((id) => sessionOf(id, { state: 'running' }))
+      .concat([sessionOf('S5', { state: 'ended' })])
+    await flush()
+    expect(sent()).toEqual(['S1', 'S2'])
+    give(h.S1!, 'S1')
+    await flush()
+    expect(sent()).toEqual(['S1', 'S2', 'S3'])
+    give(h.S2!, 'S2')
+    give(h.S3!, 'S3')
+    await flush()
+    expect(sent()).toEqual(['S1', 'S2', 'S3', 'S4'])
+    give(h.S4!, 'S4')
+    await flush()
+    expect(sent()).toEqual(['S1', 'S2', 'S3', 'S4'])
+    for (const id of ['S1', 'S2', 'S3', 'S4']) expect(openConversation(id).status).toBe('ready')
+    await flush()
+    expect(reads('S5')).toBe(0)
+  })
+
+  it('the shown one goes first', async () => {
+    const h = held('S1', 'S2', 'S3', 'S4')
+    sessionsState.sessions = ['S1', 'S2', 'S3', 'S4'].map((id) =>
+      sessionOf(id, { state: 'running' }),
+    )
+    await flush()
+    expect(sent()).toEqual(['S1', 'S2'])
+    openConversation('S4')
+    give(h.S1!, 'S1')
+    await flush()
+    expect(sent()).toEqual(['S1', 'S2', 'S4'])
+  })
+
+  it('a failed one with a read queued already goes first once shown', async () => {
+    const h = held('S1', 'S2', 'S3', 'S4')
+    sessionsState.sessions = [sessionOf('S3', { state: 'running' })]
+    await flush()
+    h.S3!.give({ status: 500 })
+    await flush()
+    sessionsState.sessions = ['S1', 'S2', 'S3', 'S4'].map((id) =>
+      sessionOf(id, { state: 'running' }),
+    )
+    await flush()
+    expect(sent()).toEqual(['S3', 'S1', 'S2'])
+    // S3 failed; asked for again in the background, it waits behind S4.
+    void refreshConversation('S3')
+    expect(openConversation('S3').status).toBe('loading')
+    answer('GET /api/sessions/S3/items', ok(viewOf('S3', {}, 'running')))
+    give(h.S1!, 'S1')
+    await flush()
+    expect(sent()).toEqual(['S3', 'S1', 'S2', 'S3', 'S4'])
+  })
+
+  it('a session that starts is loaded', async () => {
+    sessionsState.sessions = [sessionOf('S2', { state: 'ended' })]
+    answer('GET /api/sessions/S1/items', ok(viewOf('S1', {}, 'running')))
+    answer('GET /api/sessions/S2/items', ok(viewOf('S2', {}, 'waiting')))
+    await send(ev(6, 'added', sessionOf('S1', { state: 'running' })))
+    expect(reads('S1')).toBe(1)
+    expect(reads('S2')).toBe(0)
+    await send(ev(7, 'state', { state: 'waiting', turnRunning: false }, 'S2'))
+    expect(reads('S2')).toBe(1)
+    expect(openConversation('S1').status).toBe('ready')
+    expect(openConversation('S2').status).toBe('ready')
+  })
+
+  it('an ended entry that runs again is read again', async () => {
+    sessionsState.sessions = [sessionOf('S1', { state: 'ended' })]
+    await ready()
+    answer('GET /api/sessions/S1/items', ok(viewOf('S1', { seq: 8 }, 'running')))
+    await send(ev(7, 'state', { state: 'running', turnRunning: false }, 'S1'))
+    expect(reads('S1')).toBe(2)
+  })
+
+  it('a read that fails as it becomes shown is tried again loudly', async () => {
+    const h = later()
+    answer('GET /api/sessions/S1/items', h.reply)
+    sessionsState.sessions = [sessionOf('S1', { state: 'running' })]
+    await flush()
+    expect(reads('S1')).toBe(1)
+    const c = openConversation('S1')
+    answer('GET /api/sessions/S1/items', 'network-error')
+    // A 5xx without a body: the quiet read only throws.
+    h.give({ status: 500 })
+    await flush()
+    expect(reads('S1')).toBe(2)
+    expect(session.phase).toBe('unreachable')
+    expect(c.status).toBe('failed')
+  })
+
+  it('a read in the background that fails only marks the entry', async () => {
+    const h = later()
+    answer('GET /api/sessions/S1/items', h.reply)
+    sessionsState.sessions = [sessionOf('S1', { state: 'running' })]
+    await flush()
+    h.give({ status: 500 })
+    await flush()
+    expect(reads('S1')).toBe(1)
+    expect(session.phase).toBe('ready')
+    answer('GET /api/sessions/S1/items', ok(viewOf('S1', {}, 'running')))
+    const c = openConversation('S1')
+    expect(c.status).toBe('loading')
+    await flush()
+    expect(reads('S1')).toBe(2)
+    expect(c.status).toBe('ready')
+  })
+})
+
+describe('resync', () => {
+  it('resync reads the live ones again and forgets the ended ones', async () => {
+    sessionsState.sessions = [
+      sessionOf('S1', { state: 'running' }),
+      sessionOf('S2', { state: 'running' }),
+      sessionOf('S3', { state: 'ended' }),
+      sessionOf('S4', { state: 'ended' }),
+    ]
+    answer('GET /api/sessions/S1/items', ok(viewOf('S1', { items: [{ type: 'user', text: 'a' }] }, 'running')))
+    const s2 = later()
+    answer('GET /api/sessions/S2/items', ok(viewOf('S2', {}, 'running')), s2.reply)
+    await flush()
+    const live = openConversation('S1')
+    releaseConversation('S1')
+    expect(live.status).toBe('ready')
+    const reading = openConversation('S2')
+    releaseConversation('S2')
+    expect(reading.status).toBe('ready')
+    const ended = await ready('S3')
+    releaseConversation('S3')
+    const shown = await ready('S4')
+    // S2 is being read again when the resync comes.
+    void refreshConversation('S2')
+    await flush()
+    expect(reads('S2')).toBe(2)
+
+    const r1 = later()
+    answer('GET /api/sessions/S1/items', r1.reply)
+    answer('GET /api/sessions/S2/items', ok(viewOf('S2', { seq: 50, items: [{ type: 'user', text: 'fresh' }] }, 'running')))
+    answer('GET /api/sessions/S4/items', ok(viewOf('S4', { seq: 50, items: [{ type: 'user', text: 'again' }] })))
+    await send({ machine: 'local', seq: 40, type: 'resync', session: null, data: {} })
+    expect(reads('S1')).toBe(2)
+    // Read again in the background: the old content stays meanwhile.
+    expect(live.view!.items).toEqual([{ type: 'user', text: 'a' }])
+    expect(live.status).toBe('ready')
+    r1.give(ok(viewOf('S1', { seq: 50, items: [{ type: 'user', text: 'b' }] }, 'running')))
+    await flush()
+    expect(live.view!.items).toEqual([{ type: 'user', text: 'b' }])
+
+    // The answer to the read that was out is thrown away, and S2 is read once more.
+    s2.give(ok(viewOf('S2', { seq: 3, items: [{ type: 'user', text: 'stale' }] }, 'running')))
+    await flush()
+    expect(reads('S2')).toBe(3)
+    expect(reading.view!.items).toEqual([{ type: 'user', text: 'fresh' }])
+
+    // The shown ended one is read again and kept; the other ended one is forgotten.
+    expect(reads('S4')).toBe(2)
+    expect(openConversation('S4')).toBe(shown)
+    expect(shown.view!.items).toEqual([{ type: 'user', text: 'again' }])
+    answer('GET /api/sessions/S3/items', ok(viewOf('S3')))
+    expect(openConversation('S3')).not.toBe(ended)
+  })
+})
+
+describe('keeping ended ones', () => {
+  const ids = Array.from({ length: 21 }, (_, i) => `S${String(i + 1).padStart(2, '0')}`)
+
+  /** Opens, shows and leaves each of `list`, in order. */
+  async function showEach(list: string[]) {
+    for (const id of list) {
+      await ready(id)
+      markShown(id)
+      releaseConversation(id)
+    }
+  }
+
+  it('twenty ended conversations stay, the least recently shown goes', async () => {
+    await showEach(ids)
+    // The other 20 stay.
+    for (const id of ids.slice(1)) expect(openConversation(id).status).toBe('ready')
+    const s01 = openConversation('S01')
+    expect(s01.status).toBe('loading')
+  })
+
+  it('one never shown goes first', async () => {
+    answer('GET /api/sessions/S00/items', ok(viewOf('S00')))
+    openConversation('S00')
+    await flush()
+    releaseConversation('S00')
+    await showEach(ids.slice(0, 20))
+    // S00 was never shown: it went, and S01 stays.
+    expect(openConversation('S01').status).toBe('ready')
+    expect(openConversation('S00').status).toBe('loading')
+  })
+
+  it('the one shown now is never dropped, and live ones do not count', async () => {
+    sessionsState.sessions = [sessionOf('L1', { state: 'running' })]
+    answer('GET /api/sessions/L1/items', ok(viewOf('L1', {}, 'running')))
+    await flush()
+    const first = await ready('S01')
+    markShown('S01')
+    // S01 stays shown while 20 more are shown and left.
+    await showEach(ids.slice(1))
+    expect(openConversation('S01')).toBe(first)
+    // S02 went instead, and the live L1 does not count.
+    expect(openConversation('S02').status).toBe('loading')
+    expect(openConversation('L1').status).toBe('ready')
+  })
+
+  it('an entry that ends is kept as it is and counts as ended', async () => {
+    sessionsState.sessions = [sessionOf('L1', { state: 'running' })]
+    answer(
+      'GET /api/sessions/L1/items',
+      ok(viewOf('L1', { items: [{ type: 'user', text: 'kept' }] }, 'running')),
+    )
+    await flush()
+    await send(ev(6, 'updated', sessionOf('L1', { state: 'ended' }), 'L1'))
+    expect(reads('L1')).toBe(1)
+    const l1 = openConversation('L1')
+    expect(l1.view!.items).toEqual([{ type: 'user', text: 'kept' }])
+    expect(l1.view!.pending).toEqual([])
+    markShown('L1')
+    releaseConversation('L1')
+    // Now ended and shown before the 20 others: it goes first.
+    await showEach(ids.slice(0, 20))
+    expect(openConversation('S01').status).toBe('ready')
+    expect(openConversation('L1').status).toBe('loading')
   })
 })

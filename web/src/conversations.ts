@@ -4,11 +4,11 @@
 // window looked when it was left, which this module stores but never reads. Kept in memory only,
 // and forgotten on signing out.
 
-import { effectScope, onScopeDispose, reactive, type EffectScope } from 'vue'
+import { effectScope, onScopeDispose, reactive, watch, type EffectScope } from 'vue'
 import { ApiError, getItems, Unreachable, type ItemsView } from './api'
 import { applyEvent } from './conversation'
-import { onSessionEvent, type SessionEvent } from './events'
-import { registerTabSeq, removeSessions, replaceSessionFrom } from './sessions'
+import { onResync, onSessionEvent, type SessionEvent } from './events'
+import { registerTabSeq, removeSessions, replaceSessionFrom, sessionsState } from './sessions'
 
 /** A conversation in the cache. Reactive; the cache updates `view` in place. */
 export interface CachedConversation {
@@ -43,6 +43,8 @@ export interface ConversationUi {
   runningTurnAtLeave: number | null
 }
 
+/** How many ended conversations are kept. */
+const KEEP_ENDED = 20
 /** How many conversations are read at the same time. */
 const MAX_READS = 2
 
@@ -76,8 +78,10 @@ let shownCount = 0
 let generation = 0
 // The newest `seq` of any session event received.
 let latestSeq = 0
-// Where the event subscriptions live; `null` until started.
+// Where the event subscriptions and the watch of the list live; `null` until started.
 let scope: EffectScope | null = null
+// The live sessions on the list when it was last looked at.
+let lastLive = new Set<string>()
 
 /**
  * For the conversation window only: this one is to be shown. Without an entry, makes one and
@@ -91,6 +95,7 @@ export function openConversation(id: string): CachedConversation {
   if (!entry) {
     entry = create(id)
     ask(id, true)
+    evict()
   } else if (entry.status === 'failed') {
     entry.status = 'loading'
     ask(id, true)
@@ -107,6 +112,7 @@ export function openConversation(id: string): CachedConversation {
 export function releaseConversation(id: string): void {
   displayed.delete(id)
   if (entries.get(id)?.view?.unavailable) drop(id)
+  evict()
 }
 
 /**
@@ -115,6 +121,7 @@ export function releaseConversation(id: string): void {
  */
 export function markShown(id: string): void {
   if (entries.has(id)) shownAt.set(id, ++shownCount)
+  evict()
 }
 
 /**
@@ -142,6 +149,8 @@ export function startConversationCache(): void {
   scope = effectScope(true)
   scope.run(() => {
     onScopeDispose(onSessionEvent(onEvent))
+    onScopeDispose(onResync(onResyncEvent))
+    watch(() => [...liveIds()], preload, { immediate: true })
   })
 }
 
@@ -158,6 +167,7 @@ export function resetConversationCache(): void {
   shownAt.clear()
   shownCount = 0
   latestSeq = 0
+  lastLive = new Set()
 }
 
 function create(id: string): CachedConversation {
@@ -302,4 +312,64 @@ function onEvent(e: SessionEvent) {
   const view = entry.view
   if (view === null || e.seq <= view.seq) return
   if (applyEvent(view, e) === 'read-again') void refreshConversation(e.session)
+}
+
+/** The sessions on the list that are not ended (running or waiting). */
+function liveIds(): Set<string> {
+  return new Set(
+    (sessionsState.sessions ?? []).filter((s) => s.state !== 'ended').map((s) => s.id),
+  )
+}
+
+/**
+ * Loads every live session ahead: one not in the cache is read; one in it that has just become
+ * live (an ended one resumed) is read again.
+ */
+function preload(ids: string[]) {
+  const live = new Set(ids)
+  for (const id of live) {
+    if (!entries.has(id)) {
+      create(id)
+      ask(id, false)
+    } else if (!lastLive.has(id)) {
+      void refreshConversation(id)
+    }
+  }
+  lastLive = live
+  evict()
+}
+
+/**
+ * What was missed cannot be given: the live and the shown ones are read again (a read that is out
+ * may be older than what was missed: its answer is thrown away), and the other ended ones are
+ * forgotten (they get no events, and a core that started again counts `seq` from the start).
+ */
+function onResyncEvent() {
+  latestSeq = 0
+  const live = liveIds()
+  for (const id of [...entries.keys()]) {
+    if (live.has(id) || displayed.has(id)) {
+      const r = readings.get(id)
+      if (r?.sent) {
+        r.voided = true
+        r.needSeq = null
+      } else void refreshConversation(id)
+    } else drop(id)
+  }
+}
+
+/**
+ * Keeps at most `KEEP_ENDED` ended ones (not live on the list, or not on it): drops those shown
+ * least recently, the never shown first. Live ones and the ones shown now are never dropped.
+ */
+function evict() {
+  const live = liveIds()
+  const ended = [...entries.keys()].filter((id) => !live.has(id))
+  const extra = ended.length - KEEP_ENDED
+  if (extra <= 0) return
+  ended
+    .filter((id) => !displayed.has(id))
+    .sort((a, b) => (shownAt.get(a) ?? 0) - (shownAt.get(b) ?? 0))
+    .slice(0, extra)
+    .forEach(drop)
 }
