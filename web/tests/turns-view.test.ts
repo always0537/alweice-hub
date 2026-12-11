@@ -73,7 +73,7 @@ async function openS1(items: Item[], session: Partial<Session> = { state: 'ended
   await settle()
 }
 
-// Items by their letter in the SPEC: user, assistant, tool, request, notice, Resumed notice.
+// Items by their letter in the SPEC: user, assistant, tool, request, notice.
 const u = (text = 'do it'): Item => ({ type: 'user', text })
 const a = (text = 'ok'): Item => ({ type: 'assistant', text })
 const t = (over: Record<string, unknown> = {}): Item =>
@@ -314,7 +314,7 @@ describe('turns', () => {
     expect(turnSummary().exists()).toBe(false)
   })
 
-  it('notices sit after the summary, resumed between turns', async () => {
+  it('notices sit after the summary', async () => {
     const running = { state: 'running' as const }
     await openS1(
       [u(), t({ toolCallId: 'c1' }), t({ toolCallId: 'c2', ok: null })],
@@ -325,23 +325,6 @@ describe('turns', () => {
     expect(seq()).toEqual(['0', 'S', '3'])
     expect(wrapper.find('[data-index="3"]').text()).toBe('Interrupted.')
     expect(turnSummary().attributes('aria-expanded')).toBe('false')
-    wrapper.unmount()
-
-    // Resumed is drawn between two turns, the same folded or open.
-    sessionsState.sessions = null
-    const resumed: Item = { type: 'notice', text: 'Resumed this conversation.', kind: 'resumed' }
-    await openS1([u(), a(), resumed, u('again'), a()])
-    expect(seq()).toEqual(['0', '1', '2', '3', '4'])
-    expect(wrapper.find('[data-index="2"]').element.closest('[data-test=turn]')).toBeNull()
-    wrapper.unmount()
-
-    sessionsState.sessions = null
-    await openS1([u(), t(), a(), resumed, u('again'), a()])
-    expect(seq()).toEqual(['0', 'S', '2', '3', '4', '5'])
-    expect(wrapper.find('[data-index="3"]').element.closest('[data-test=turn]')).toBeNull()
-    await turnSummary().trigger('click')
-    expect(seq()).toEqual(['0', 'S', '1', '2', '3', '4', '5'])
-    expect(wrapper.find('[data-index="3"]').element.closest('[data-test=turn]')).toBeNull()
   })
 })
 

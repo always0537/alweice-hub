@@ -51,7 +51,6 @@ import Icon from '../ui/Icon.vue'
 import StatusMark from '../ui/StatusMark.vue'
 import ChangedFiles from './ChangedFiles.vue'
 import Composer from './Composer.vue'
-import ConversationItem from './ConversationItem.vue'
 import EndedBar from './EndedBar.vue'
 import FindBar from './FindBar.vue'
 import { foldControlKey, type FoldControl } from './fold'
@@ -141,7 +140,7 @@ const empty = computed(
 )
 const turnRunning = computed(() => live.value && view.value !== null && view.value.turnRunning)
 
-// The conversation as turns, groups of tool calls and the lines between turns.
+// The conversation as turns and groups of tool calls.
 const blocks = computed(() =>
   view.value ? layoutTurns({ items: view.value.items, running: turnRunning.value }) : [],
 )
@@ -184,7 +183,7 @@ function isFolded(turn: Turn): boolean {
 watchEffect(
   () => {
     for (const block of blocks.value) {
-      if (block.type === 'turn' && isFolded(block)) foldedOnce.add(block.key)
+      if (isFolded(block)) foldedOnce.add(block.key)
     }
   },
   { flush: 'post' },
@@ -209,7 +208,6 @@ function toggleGroup(key: number) {
 const foldControl: FoldControl = {
   async reveal(index) {
     for (const block of blocks.value) {
-      if (block.type !== 'turn') continue
       const entry = block.middle.find((e) =>
         e.type === 'item' ? e.index === index : e.indexes.includes(index),
       )
@@ -414,8 +412,7 @@ watch(
   () => (view.value === null ? null : turnRunning.value),
   (now, before) => {
     if (before !== true || now !== false || !scrolledUp.value) return
-    const turns = blocks.value.filter((b) => b.type === 'turn')
-    const last = turns[turns.length - 1]
+    const last = blocks.value[blocks.value.length - 1]
     if (last) foldLater.add(last.key)
   },
 )
@@ -499,15 +496,8 @@ const notice = 'self-center text-center text-[13px] text-faint'
           <template v-else>
             <p v-if="empty" :class="notice" data-test="no-content">{{ texts.noContent }}</p>
             <ol v-else class="flex flex-col gap-3" data-test="items">
-              <template v-for="block in blocks" :key="block.type === 'turn' ? block.key : `s${block.index}`">
-                <ConversationItem
-                  v-if="block.type === 'separator'"
-                  :item="view.items[block.index]!"
-                  :index="block.index"
-                  :live="live"
-                />
+              <template v-for="block in blocks" :key="block.key">
                 <TurnBlock
-                  v-else
                   :turn="block"
                   :items="view.items"
                   :live="live"

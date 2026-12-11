@@ -246,7 +246,7 @@ describe('items', () => {
   })
 
   it('notices, answered requests and marks', () => {
-    for (const text of ['Interrupted.', 'This turn failed: boom', 'Resumed this conversation.']) {
+    for (const text of ['Interrupted.', 'This turn failed: boom']) {
       const w = item({ type: 'notice', text })
       expect(w.attributes('data-item')).toBe('notice')
       const notice = w.get('[data-test=notice]')

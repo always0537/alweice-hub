@@ -368,8 +368,7 @@ export type Item =
   | ToolItem
   /** A request that ended: `label` is the answer picked, `null` when it was cancelled. */
   | { type: 'request'; kind: RequestKind; title: string; label: string | null }
-  /** `kind` is `resumed` on the line where the session was resumed; missing or `null` otherwise. */
-  | { type: 'notice'; text: string; kind?: 'resumed' | null }
+  | { type: 'notice'; text: string }
 
 /** A model or a mode an agent offers. */
 export interface Choice {
