@@ -4,8 +4,13 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, ref, type EffectScope, type Ref } from 'vue'
+import type { Item, Session } from '../src/api'
+import ConversationView from '../src/components/conversation/ConversationView.vue'
+import { foldControlKey, type FoldControl } from '../src/components/conversation/fold'
 import type { Block } from '../src/components/conversation/turns'
 import { useProgressiveBlocks } from '../src/components/conversation/useProgressiveBlocks'
+import { sessionsState } from '../src/sessions'
+import { answer, lastSocket, open, router, sessionOf, settle, state, useFakeCore, wrapper } from './harness'
 
 /** 100 blocks whose keys are 0, 2, 4, … (each turn two items long). */
 const blocksOf = (n = 100) =>
@@ -142,5 +147,125 @@ describe('useProgressiveBlocks', () => {
     scroller.value = el
     await done
     expect(keys()).toHaveLength(20)
+  })
+})
+
+describe('in the conversation', () => {
+  useFakeCore()
+
+  beforeEach(() => {
+    sessionsState.sessions = null
+    sessionsState.hasAgents = null
+  })
+
+  const agent = {
+    id: 'A1',
+    name: 'work',
+    kind: 'claude',
+    kindName: 'Claude Code',
+    isDefaultDir: true,
+    dirPath: '/h/.claude',
+    status: 'ok',
+    hint: null,
+  }
+
+  /** What `GET /api/sessions/<id>/items` answers. */
+  const viewOf = (id: string, items: Item[], session: Partial<Session>) => ({
+    items,
+    unavailable: false,
+    session: sessionOf(id, { state: 'running', ...session }),
+    pending: [],
+    queued: [],
+    turnRunning: false,
+    seq: 5,
+    model: null,
+    mode: null,
+    models: [],
+    modes: [],
+  })
+
+  /** 30 turns of a question and an answer; the first question carries "platypus". */
+  const long: Item[] = Array.from({ length: 30 }, (_, n): Item[] => [
+    { type: 'user', text: n === 0 ? 'question 0 platypus' : `question ${n}` },
+    { type: 'assistant', text: `answer ${n}` },
+  ]).flat()
+
+  /** Signed in with S1 (the long one, ended) open, S2 on the list too, the events connected. */
+  async function openS1() {
+    const session = { state: 'ended' as const }
+    answer('GET /api/auth/state', state(true, true))
+    answer('GET /api/agents', { status: 200, body: { agents: [agent] } })
+    answer('GET /api/sessions', {
+      status: 200,
+      body: { sessions: [sessionOf('S1', session), sessionOf('S2', session)], seq: 0, run: 'R' },
+    })
+    answer('GET /api/sessions/S1/items', { status: 200, body: viewOf('S1', long, session) })
+    answer('GET /api/sessions/S2/items', {
+      status: 200,
+      body: viewOf('S2', [{ type: 'user', text: 'short' }, { type: 'assistant', text: 'one' }], session),
+    })
+    await open('/sessions/S1')
+    lastSocket().serverOpen()
+    lastSocket().serverSend({ machine: 'local', seq: 0, type: 'hello', session: null, data: { run: 'R' } })
+    await settle()
+  }
+
+  const turns = () => wrapper.findAll('[data-test=turn]')
+  /** The conversation view's FoldControl; only the test reaches into Vue's internals for it. */
+  function fold(): FoldControl {
+    const view = wrapper.findComponent(ConversationView)
+    const provides = (view.vm.$ as unknown as { provides: Record<symbol, FoldControl> }).provides
+    return provides[foldControlKey as symbol]!
+  }
+  const byTest = (name: string) => wrapper.find(`[data-test=${name}]`)
+  const field = () => document.querySelector<HTMLInputElement>('[data-test=find-input]')
+  const count = () => byTest('find-count').text()
+
+  /** Presses a key on the window; answers whether the page took it. */
+  async function press(init: KeyboardEventInit, target: EventTarget = window): Promise<boolean> {
+    const e = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+    target.dispatchEvent(e)
+    await settle()
+    return e.defaultPrevented
+  }
+  const ctrlF = (target?: EventTarget) => press({ key: 'f', ctrlKey: true }, target)
+
+  /** Types `text` into the find field. */
+  async function type(text: string) {
+    const input = field()!
+    input.value = text
+    input.dispatchEvent(new Event('input'))
+    await settle()
+  }
+
+  it('reveal draws an item not drawn yet', async () => {
+    await openS1()
+    expect(turns()).toHaveLength(20)
+    expect(fold().elementOf(0)).toBeNull()
+    await fold().reveal(0)
+    expect(fold().elementOf(0)).not.toBeNull()
+    expect(turns()).toHaveLength(30)
+  })
+
+  it('find counts and reaches what is not drawn yet', async () => {
+    await openS1()
+    expect(wrapper.find('[data-index="0"]').exists()).toBe(false)
+    await ctrlF()
+    await type('platypus')
+    expect(count()).toBe('1/1')
+    await settle()
+    expect(wrapper.find('[data-index="0"]').exists()).toBe(true)
+  })
+
+  it('a long conversation draws its last part first', async () => {
+    await openS1()
+    expect(turns()).toHaveLength(20)
+    expect(turns().at(-1)!.attributes('data-turn-key')).toBe('58')
+    await router.push('/sessions/S2')
+    await settle()
+    expect(turns()).toHaveLength(1)
+    await router.push('/sessions/S1')
+    await settle()
+    expect(turns()).toHaveLength(20)
   })
 })

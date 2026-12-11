@@ -16,7 +16,8 @@
 // the group's row when that group is all its middle holds (PRD-16). After Resume, only this screen
 // shows a line at the end of the conversation saying it was resumed; it goes once a message is
 // sent, the conversation ends, another session is shown or the connection drops, and lives only in
-// memory (PRD-13).
+// memory (PRD-13). A long conversation is drawn from its last part (or from where the reader was),
+// with more drawn above as the reader scrolls near the top (PRD-14).
 import {
   computed,
   nextTick,
@@ -73,6 +74,7 @@ import TaskDock from './TaskDock.vue'
 import { todoState, todoStateKey } from './todos'
 import TurnBlock from './TurnBlock.vue'
 import { layoutTurns, type Turn } from './turns'
+import { useProgressiveBlocks } from './useProgressiveBlocks'
 
 const route = useRoute()
 const id = computed(() => String(route.params.id))
@@ -185,6 +187,8 @@ function toggleGroup(key: number) {
 // reader had opened them, and stay open. Tool cards and the scroll position are left alone.
 const foldControl: FoldControl = {
   async reveal(index) {
+    // Not drawn yet: draw from it to the end first.
+    await progressive.ensureIndex(index)
     for (const block of blocks.value) {
       const entry = block.middle.find((e) =>
         e.type === 'item' ? e.index === index : e.indexes.includes(index),
@@ -391,6 +395,10 @@ const root = useTemplateRef<HTMLElement>('root')
 const scroller = useTemplateRef<HTMLDivElement>('scroller')
 const scrolledUp = ref(false)
 
+// The blocks drawn: the last part first, more above as the reader nears the top (PRD-14).
+const progressive = useProgressiveBlocks({ blocks, scroller, keyOf: (b) => String(b.key) })
+const visible = progressive.visible
+
 function onScroll() {
   if (scroller.value) scrolledUp.value = isScrolledUp(scroller.value)
 }
@@ -524,22 +532,18 @@ async function show(target: CachedConversation) {
       foldLater.add(ran)
     }
   }
+  // Started at once, so the frame that shows it draws only its last part (or from the anchor on).
+  // An anchor whose block is gone counts as none: the bottom.
+  const anchor = ui?.anchor ?? null
+  const at = anchor !== null && blocks.value.some((b) => String(b.key) === anchor.block) ? anchor : null
+  const drawn = progressive.reset(at)
   await nextTick()
+  await drawn
   // Left again before it was drawn: nothing to put in place, and it was not seen.
   if (entry.value !== target) return
-  if (ui === null) {
+  if (at === null) {
     toBottom()
   } else {
-    const el = scroller.value
-    const anchor = ui.anchor
-    const block =
-      anchor === null ? null : el?.querySelector<HTMLElement>(`[data-turn-key="${anchor.block}"]`)
-    if (el && anchor !== null && block) {
-      el.scrollTop +=
-        block.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.offset
-    } else {
-      toBottom()
-    }
     // Where the reader is now, not where they were in the conversation shown before.
     onScroll()
   }
@@ -634,7 +638,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
           <template v-else>
             <p v-if="empty && !showResumed" :class="notice" data-test="no-content">{{ texts.noContent }}</p>
             <ol v-else class="flex flex-col gap-3" data-test="items">
-              <template v-for="block in blocks" :key="block.key">
+              <template v-for="block in visible" :key="block.key">
                 <TurnBlock
                   :turn="block"
                   :items="view.items"
