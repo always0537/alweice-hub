@@ -4,7 +4,7 @@ import {
   endShown,
   freshLog,
   openNewConversation,
-  removeAgentsVia,
+  removeAgents,
   signIn,
   work,
   writeScript,
@@ -56,9 +56,9 @@ function todoCall(id: string, title: string, call: unknown, after: unknown = nul
   ]
 }
 
-test.afterEach(async ({ page }) => {
+test.afterEach(async () => {
   writeScript({})
-  await removeAgentsVia(page.request, (name) => name === AGENT)
+  await removeAgents((name) => name === AGENT)
 })
 
 const contentOf = (page: Page) => page.getByTestId('content')

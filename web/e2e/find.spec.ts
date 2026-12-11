@@ -4,7 +4,7 @@ import {
   addExisting,
   freshLog,
   openNewConversation,
-  removeAgentsVia,
+  removeAgents,
   signIn,
   work,
   writeScript,
@@ -66,9 +66,9 @@ const tool = (
   truncated: false,
 })
 
-test.afterEach(async ({ page }) => {
+test.afterEach(async () => {
   writeScript({})
-  await removeAgentsVia(page.request, (name) => name === AGENT)
+  await removeAgents((name) => name === AGENT)
 })
 
 const contentOf = (page: Page) => page.getByTestId('content')

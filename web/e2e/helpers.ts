@@ -6,7 +6,7 @@
 // behind and the script empty.
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { expect, type APIRequestContext, type Page } from '@playwright/test'
+import { expect, request, type APIResponse, type Page } from '@playwright/test'
 
 export const password = process.env.HUB_E2E_PASSWORD ?? ''
 export const scriptPath = process.env.HUB_E2E_SESSION_SCRIPT ?? ''
@@ -148,25 +148,43 @@ export async function startConversation(page: Page, folder: string, text: string
   await page.getByTestId('chat-input').press('Enter')
 }
 
+/** Throws, with what the core answered, unless `res` is a 2xx. */
+async function expectOk(res: APIResponse, what: string) {
+  if (!res.ok()) throw new Error(`${what}: ${res.status()} ${await res.text()}`)
+}
+
 /**
- * Signs in through the API and removes the agents whose names `remove` picks (which ends their
- * running sessions first).
+ * Removes the agents whose names `remove` picks (which ends their running sessions first),
+ * signed in on a request context of its own. Signing in again ends the sign-in this context
+ * already had, so a page sharing it (`page.request`) could get a 401 that clears the cookie the
+ * removal needs; a context of its own shares no cookie with any page. A request that fails
+ * throws, so a test fails here instead of leaving an agent behind.
  */
-export async function removeAgentsVia(
-  request: APIRequestContext,
-  remove: (name: string) => boolean,
-) {
-  await request.post('/api/auth/login', {
-    data: { password },
-    headers: { 'Content-Type': 'application/json' },
-  })
-  const res = await request.get('/api/agents')
-  const { agents } = (await res.json()) as { agents: { id: string; name: string }[] }
-  for (const agent of agents.filter((a) => remove(a.name))) {
-    await request.delete(`/api/agents/${agent.id}`, {
-      headers: { 'Content-Type': 'application/json' },
-      timeout: 70_000,
-    })
+export async function removeAgents(remove: (name: string) => boolean) {
+  const api = await request.newContext({ baseURL: process.env.HUB_E2E_URL })
+  try {
+    await expectOk(
+      await api.post('/api/auth/login', {
+        data: { password },
+        headers: { 'Content-Type': 'application/json' },
+      }),
+      'POST /api/auth/login',
+    )
+    const res = await api.get('/api/agents')
+    await expectOk(res, 'GET /api/agents')
+    const { agents } = (await res.json()) as { agents: { id: string; name: string }[] }
+    for (const agent of agents.filter((a) => remove(a.name))) {
+      const path = `/api/agents/${agent.id}`
+      await expectOk(
+        await api.delete(path, {
+          headers: { 'Content-Type': 'application/json' },
+          timeout: 70_000,
+        }),
+        `DELETE ${path}`,
+      )
+    }
+  } finally {
+    await api.dispose()
   }
 }
 

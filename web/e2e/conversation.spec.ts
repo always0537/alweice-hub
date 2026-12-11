@@ -8,7 +8,7 @@ import {
   openAgentSettings,
   openDetails,
   openNewConversation,
-  removeAgentsVia,
+  removeAgents,
   rowsOf,
   sidebarOf,
   signIn,
@@ -47,7 +47,7 @@ test.afterEach(async ({ page }) => {
   writeScript({})
   await page.unrouteAll()
   await page.emulateMedia({ reducedMotion: null })
-  await removeAgentsVia(page.request, (name) => name === AGENT)
+  await removeAgents((name) => name === AGENT)
 })
 
 const contentOf = (page: Page) => page.getByTestId('content')

@@ -11,7 +11,7 @@ import {
   openAgentSettings,
   openDetails,
   openNewConversation,
-  removeAgentsVia,
+  removeAgents,
   rowsOf,
   signIn,
   unfold,
@@ -92,7 +92,7 @@ test.afterEach(async ({ page }) => {
   writeScript({})
   if (!existsSync(credentials())) writeFileSync(credentials(), '{}')
   await page.unrouteAll()
-  await removeAgentsVia(page.request, (name) => name === AGENT || name === OFF)
+  await removeAgents((name) => name === AGENT || name === OFF)
 })
 
 const contentOf = (page: Page) => page.getByTestId('content')

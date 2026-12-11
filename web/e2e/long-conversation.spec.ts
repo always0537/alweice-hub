@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { addAgent, addExisting, freshLog, removeAgentsVia, signIn, writeScript } from './helpers'
+import { addAgent, addExisting, freshLog, removeAgents, signIn, writeScript } from './helpers'
 
 // A long conversation is drawn from its last part, more is drawn above as the reader scrolls up
 // without moving their place, and find reaches what is not drawn yet (PRD-14), against the core's
@@ -28,9 +28,9 @@ const turnsOf = (page: Page) => contentOf(page).locator('[data-test=turn]')
 const barOf = (page: Page) => page.getByTestId('find-bar')
 const countOf = (page: Page) => page.getByTestId('find-count')
 
-test.afterEach(async ({ page }) => {
+test.afterEach(async () => {
   writeScript({})
-  await removeAgentsVia(page.request, (name) => name === AGENT)
+  await removeAgents((name) => name === AGENT)
 })
 
 async function signedInWithAgent(page: Page) {

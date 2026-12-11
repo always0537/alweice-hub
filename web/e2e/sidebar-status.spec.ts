@@ -5,7 +5,7 @@ import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 import {
   addAgent,
   home,
-  removeAgentsVia,
+  removeAgents,
   rowsOf,
   sidebarOf,
   signIn,
@@ -68,10 +68,10 @@ test.beforeEach(() => {
   mkdirSync(root, { recursive: true })
 })
 
-test.afterEach(async ({ page }) => {
+test.afterEach(async () => {
   writeScript({})
   for (const c of contexts.splice(0)) await c.close()
-  await removeAgentsVia(page.request, (name) => name === AGENT || name === PIN_AGENT)
+  await removeAgents((name) => name === AGENT || name === PIN_AGENT)
   rmSync(root, { recursive: true, force: true, maxRetries: 5 })
   for (const folder of [pinHome, `${pinHome}-gone`]) {
     rmSync(folder, { recursive: true, force: true, maxRetries: 5 })
@@ -235,7 +235,7 @@ test('statuses on the cards', async ({ page, browser }) => {
 
   // 14. An agent that can't be used (not signed in, its config folder gone, its CLI not found) is
   // not an error. Its own agent, the only one then, so New conversation picks it.
-  await removeAgentsVia(page.request, (name) => name === AGENT)
+  await removeAgents((name) => name === AGENT)
   mkdirSync(pinHome, { recursive: true })
   writeFileSync(join(pinHome, '.credentials.json'), '{}')
   await page.goto('/')
