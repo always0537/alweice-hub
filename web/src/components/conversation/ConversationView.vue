@@ -10,7 +10,10 @@
 // folds to the user's message, a summary row and the final answer, and consecutive tool calls
 // fold into a group; the reader opens them, and what they opened stays open until another
 // session is shown. Once a turn has folded, opening it again shows the cards of its group without
-// the group's row when that group is all its middle holds (PRD-16).
+// the group's row when that group is all its middle holds (PRD-16). After Resume, only this screen
+// shows a line at the end of the conversation saying it was resumed; it goes once a message is
+// sent, the conversation ends, another session is shown or the connection drops, and lives only in
+// memory (PRD-13).
 import {
   computed,
   nextTick,
@@ -35,7 +38,7 @@ import {
   type ItemsView,
 } from '../../api'
 import { applyEvent } from '../../conversation'
-import { onResync, onSessionEvent, type SessionEvent } from '../../events'
+import { eventsState, onResync, onSessionEvent, type SessionEvent } from '../../events'
 import {
   registerTabSeq,
   removeSessions,
@@ -74,6 +77,9 @@ let reading = 0
 // The session being read, and its events that arrived before the snapshot.
 let readingId: string | null = null
 let early: SessionEvent[] = []
+// The line shown after Resume, on this screen only and only in memory: which session and how many
+// items there were then. When it goes is set below (PRD-13).
+const resumedNotice = ref<{ id: string; after: number } | null>(null)
 
 async function read(sessionId: string) {
   const mine = ++reading
@@ -116,6 +122,7 @@ function onEvent(e: SessionEvent) {
 
 const stopEvents = onSessionEvent(onEvent)
 const stopResync = onResync(() => {
+  resumedNotice.value = null
   if (readingId !== null && current.value) read(readingId)
 })
 
@@ -126,6 +133,7 @@ function resetPage() {
   switchError.value = ''
   endError.value = ''
   resumeError.value = ''
+  resumedNotice.value = null
   stopDone()
 }
 
@@ -235,6 +243,7 @@ const canSend = computed(() => !sending.value && text.value.trim() !== '')
 
 async function send() {
   if (!canSend.value) return
+  resumedNotice.value = null
   const sessionId = id.value
   sending.value = true
   sendError.value = ''
@@ -360,6 +369,9 @@ async function resume() {
     replaceSession(resumed)
     if (sessionId !== id.value) return
     await read(sessionId)
+    if (sessionId === id.value && view.value !== null && live.value) {
+      resumedNotice.value = { id: sessionId, after: view.value.items.length }
+    }
     // On a wide screen the field to write in takes the focus (on a phone the keyboard would
     // cover the conversation).
     await nextTick()
@@ -374,6 +386,32 @@ async function resume() {
     resuming.value = false
   }
 }
+
+// The resumed line goes once a user message follows it (from this window or another, sent or
+// not), once the conversation ends, and once the connection drops.
+watch(
+  () => {
+    const line = resumedNotice.value
+    return (
+      line !== null &&
+      view.value !== null &&
+      view.value.items.slice(line.after).some((i) => i.type === 'user')
+    )
+  },
+  (followed) => {
+    if (followed) resumedNotice.value = null
+  },
+)
+watch(live, (now) => {
+  if (!now) resumedNotice.value = null
+})
+watch(
+  () => eventsState.reconnecting,
+  (now) => {
+    if (now) resumedNotice.value = null
+  },
+)
+const showResumed = computed(() => live.value && resumedNotice.value?.id === id.value)
 
 // The conversation's own element: Ctrl+F in a field outside it stays the browser's.
 const root = useTemplateRef<HTMLElement>('root')
@@ -403,6 +441,14 @@ watch(
     if (before === null || !scrolledUp.value) toBottom()
   },
   { deep: true, flush: 'post' },
+)
+// The resumed line comes after the conversation was read again: a reader at the bottom stays there.
+watch(
+  showResumed,
+  (now) => {
+    if (now && !scrolledUp.value) toBottom()
+  },
+  { flush: 'post' },
 )
 
 // A turn that ends (normally, or as the session ends) while the reader is scrolled up waits to
@@ -494,7 +540,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
             {{ texts.conversationUnavailable }}
           </p>
           <template v-else>
-            <p v-if="empty" :class="notice" data-test="no-content">{{ texts.noContent }}</p>
+            <p v-if="empty && !showResumed" :class="notice" data-test="no-content">{{ texts.noContent }}</p>
             <ol v-else class="flex flex-col gap-3" data-test="items">
               <template v-for="block in blocks" :key="block.key">
                 <TurnBlock
@@ -519,6 +565,11 @@ const notice = 'self-center text-center text-[13px] text-faint'
                 </TurnBlock>
               </template>
               <QueuedItem v-for="q in view.queued" :key="q.queueId" :text="q.text" />
+              <li
+                v-if="showResumed"
+                class="self-center text-center text-[12.5px] break-words whitespace-pre-wrap text-faint"
+                data-test="resumed-notice"
+              >{{ texts.resumedNotice }}</li>
             </ol>
             <div
               v-if="turnRunning"

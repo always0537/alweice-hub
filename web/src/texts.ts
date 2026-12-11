@@ -85,6 +85,8 @@ export const texts = {
   // Entries in the conversation when a turn ends early.
   interrupted: 'Interrupted.',
   turnError: (message: string) => `This turn failed: ${message}`,
+  // The line at the end of a conversation after it was resumed, until the next message (PRD-13).
+  resumedNotice: 'Resumed this conversation.',
   removeLiveSessionConfirm: (title: string, agentName: string) =>
     `End and remove "${title}" from Alweice Hub? The agent will be stopped. The conversation stays in ${agentName}'s own history; you can add it back later.`,
   removeSessionConfirm: (title: string, agentName: string) =>
