@@ -176,6 +176,19 @@ fn wait_ended(c: &TestCore, id: &str) {
     wait_until("the session to end", || state_of(c, id) == "ended");
 }
 
+/// Waits until git has answered for the session's working folder (its `folder` is no longer
+/// `unknown`, or says why git could not be read). The core runs `git -C <folder>` as soon as a
+/// session is put in a new folder, and on Windows a folder that is a running process's working
+/// folder cannot be removed (os error 32) until that process ends.
+fn wait_folder_looked_at(c: &TestCore, id: &str) {
+    wait_until("git to answer for the working folder", || {
+        list(c).iter().any(|s| {
+            s["id"] == id
+                && (s["folder"]["kind"] != "unknown" || !s["folder"]["gitError"].is_null())
+        })
+    });
+}
+
 fn wait_turn(c: &TestCore, id: &str, running: bool) {
     wait_until("the turn", || items(c, id)["turnRunning"] == running);
 }
@@ -536,6 +549,7 @@ fn end_and_resume() {
     write_script(&c, resumable_script(&[&other["agentSessionId"]]));
     send(&c, "POST", &path(&other_id, "end"), Some("{}"));
     wait_ended(&c, &other_id);
+    wait_folder_looked_at(&c, &other_id);
     std::fs::remove_dir(&gone).unwrap();
     let r = send(&c, "POST", &path(&other_id, "resume"), Some("{}"));
     assert_error(
