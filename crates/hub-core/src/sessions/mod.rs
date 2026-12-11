@@ -6,6 +6,7 @@
 //! Everything that happens to sessions goes out as numbered messages on the bus (`bus.rs`).
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -24,6 +25,7 @@ use serde::Serialize;
 use crate::clock::Clock;
 use crate::folders::{FolderView, Folders};
 use crate::log::Log;
+use crate::quotas::{self, QuotaAgent, QuotaSettings, Quotas};
 use crate::server::Db;
 
 mod actor;
@@ -38,6 +40,10 @@ pub use bus::{BusEvent, Subscription};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "quotas_tests/tests.rs"]
+mod quotas_tests;
 
 /// How long a driver call may take before it is given up (its future is dropped).
 pub const DRIVER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -356,6 +362,8 @@ pub struct Sessions {
     marks: Arc<tokio::sync::Mutex<()>>,
     /// The working folders of the sessions in the list, and what git says about them.
     folders: Arc<Folders>,
+    /// The latest quota of each agent with a session in the list (DESIGN-17 C3).
+    quotas: Arc<Quotas>,
 }
 
 impl Sessions {
@@ -377,6 +385,7 @@ impl Sessions {
             );
         });
         folders.set_log(log.clone());
+        let quotas = Arc::new(Quotas::new(log.clone(), clock.clone(), env.clone()));
         Sessions {
             db,
             log,
@@ -385,6 +394,7 @@ impl Sessions {
             driver_override,
             bus,
             folders,
+            quotas,
             live: Arc::default(),
             stopping: Arc::new(tokio::sync::watch::Sender::new(false)),
             marks: Arc::default(),
@@ -407,6 +417,27 @@ impl Sessions {
         Ok(())
     }
 
+    /// Starts the quota service (at the start of the core): it lists the agents with sessions,
+    /// then follows what the sessions tell it. Its task holds the sessions weakly.
+    pub(crate) fn start_quotas(self: &Arc<Sessions>, settings: QuotaSettings) {
+        quotas::spawn(self, settings);
+    }
+
+    /// The agents with a session in the list, each once, with their kind and folder.
+    pub(crate) async fn agents_with_sessions(&self) -> Result<Vec<QuotaAgent>, SessionError> {
+        let rows = self.with_db(|conn| db::list(conn)).await?;
+        let mut seen = HashSet::new();
+        Ok(rows
+            .into_iter()
+            .filter(|row| seen.insert(row.agent_id.clone()))
+            .map(|row| QuotaAgent {
+                id: row.agent_id,
+                kind: row.kind,
+                dir: row.dir.map(PathBuf::from),
+            })
+            .collect())
+    }
+
     /// Sets how far a subscriber may fall behind before it is cut off (default 1,024, DESIGN-05
     /// K127). Call it before any `publish` or `subscribe`.
     pub fn with_bus_capacity(self, capacity: usize) -> Sessions {
@@ -422,6 +453,11 @@ impl Sessions {
     /// The `seq` of the last message sent; `0` before any.
     pub fn seq(&self) -> u64 {
         self.bus.seq()
+    }
+
+    /// The quota service.
+    pub(crate) fn quotas(&self) -> &Arc<Quotas> {
+        &self.quotas
     }
 
     /// Sends a message to every subscriber and returns its `seq`.
@@ -593,6 +629,7 @@ impl Sessions {
         let view = self.view(row).await?;
         let data = serde_json::to_value(&view).unwrap_or_default();
         self.publish("session.added", Some(&view.id), data);
+        self.quotas.sessions_changed();
         // After `session.added`: its folder's first `session.patch` must not come before it.
         self.folders.track(&view.id, &folder);
         Ok(view)

@@ -118,6 +118,8 @@ struct Open {
 pub(super) struct Actor {
     sessions: Sessions,
     id: String,
+    /// The agent the session belongs to (for the quota service).
+    agent_id: String,
     live: Box<dyn LiveSession>,
     commands: mpsc::UnboundedReceiver<Command>,
     /// Dropped when the actor is done, which wakes whoever waits for the end.
@@ -157,7 +159,7 @@ impl Actor {
     pub(super) fn new(
         sessions: Sessions,
         id: String,
-        _agent_id: String,
+        agent_id: String,
         live: Box<dyn LiveSession>,
         commands: mpsc::UnboundedReceiver<Command>,
         ended: watch::Sender<()>,
@@ -166,6 +168,7 @@ impl Actor {
         Actor {
             sessions,
             id,
+            agent_id,
             live,
             commands,
             _ended: ended,
@@ -357,6 +360,7 @@ impl Actor {
                     TurnEnd::Interrupted => {}
                 }
                 self.set_turn_running(false);
+                self.sessions.quotas().turn_ended(&self.agent_id);
                 self.update_state();
                 self.touch(None).await;
                 self.send_next().await;
@@ -376,9 +380,12 @@ impl Actor {
                 });
                 self.forward(&event);
             }
-            // Handed to the quota service, not to the browsers (DESIGN-17 I1); PRD17-S3a does
-            // the handing.
-            SessionEvent::Quota { .. } => {}
+            // Handed to the quota service, not to the browsers (DESIGN-17 I1, I5).
+            SessionEvent::Quota { windows } => {
+                self.sessions
+                    .quotas()
+                    .observe(&self.agent_id, windows.clone());
+            }
             SessionEvent::Title { title } => {
                 self.forward(&event);
                 self.touch(Some(title.clone())).await;
@@ -729,6 +736,10 @@ impl Actor {
     /// requests still open are cancelled, then the session is ended and `session.updated` says
     /// so.
     async fn finish(mut self, reason: Option<String>) {
+        // The CLI ended during a turn: that turn is over too (I5).
+        if self.turn_running {
+            self.sessions.quotas().turn_ended(&self.agent_id);
+        }
         while let Some(queued) = self.queue.pop_front() {
             self.drop_prompt(queued);
         }

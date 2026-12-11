@@ -10,7 +10,7 @@ import {
   openDetails,
   openNewConversation,
   pickEarlier,
-  removeAgentsVia,
+  removeAgents,
   rowsOf,
   scriptPath,
   sidebarOf,
@@ -62,7 +62,7 @@ test.afterEach(async ({ page }) => {
   // Whatever happened, leave the shared core without this spec's agents and the script empty.
   writeScript({})
   await page.unrouteAll()
-  await removeAgentsVia(page.request, (name) => name === AGENT || name === OFF)
+  await removeAgents((name) => name === AGENT || name === OFF)
 })
 
 test('add, open, copy and reorder sessions', async ({ page, context, browser }) => {

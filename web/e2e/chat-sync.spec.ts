@@ -4,7 +4,7 @@ import {
   endShown,
   openNewConversation,
   freshLog,
-  removeAgentsVia,
+  removeAgents,
   rowsOf,
   sidebarOf,
   signIn,
@@ -78,10 +78,10 @@ const live = {
 
 const contexts: BrowserContext[] = []
 
-test.afterEach(async ({ request }) => {
+test.afterEach(async () => {
   writeScript({})
   for (const c of contexts.splice(0)) await c.close()
-  await removeAgentsVia(request, (name) => name === AGENT)
+  await removeAgents((name) => name === AGENT)
 })
 
 /** Two signed-in windows on one new session (started by the first, opened by the second). */

@@ -4,7 +4,7 @@ import {
   endShown,
   freshLog,
   openNewConversation,
-  removeAgentsVia,
+  removeAgents,
   signIn,
   work,
   writeScript,
@@ -22,9 +22,9 @@ const text = (messageId: string, delta: string) => ({ type: 'text', data: { mess
 const usage = (used: number, size: number) => ({ type: 'usage', data: { used, size } })
 const modelChanged = (model: string) => ({ type: 'model_changed', data: { model } })
 
-test.afterEach(async ({ page }) => {
+test.afterEach(async () => {
   writeScript({})
-  await removeAgentsVia(page.request, (name) => name === AGENT)
+  await removeAgents((name) => name === AGENT)
 })
 
 const contentOf = (page: Page) => page.getByTestId('content')

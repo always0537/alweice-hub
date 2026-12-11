@@ -4,7 +4,7 @@ import {
   addExisting,
   endShown,
   freshLog,
-  removeAgentsVia,
+  removeAgents,
   rowsOf,
   signIn,
   startConversation,
@@ -140,9 +140,9 @@ async function toMiddle(page: Page) {
   await expect(page.getByTestId('jump-latest')).toBeVisible()
 }
 
-test.afterEach(async ({ page }) => {
+test.afterEach(async () => {
   writeScript({})
-  await removeAgentsVia(page.request, (name) => name === AGENT)
+  await removeAgents((name) => name === AGENT)
 })
 
 test('switching between live conversations never shows reading', async ({ page, context }) => {

@@ -5,7 +5,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import {
   addAgent,
   addExisting as addEarlier,
-  removeAgentsVia,
+  removeAgents,
   rowsOf,
   sidebarOf,
   signIn,
@@ -46,7 +46,7 @@ test.beforeEach(() => {
 test.afterEach(async ({ page }) => {
   writeScript({})
   await page.emulateMedia({ reducedMotion: null })
-  await removeAgentsVia(page.request, (name) => name === AGENT)
+  await removeAgents((name) => name === AGENT)
   rmSync(sub, { recursive: true, force: true })
   rmSync(gitRoot, { recursive: true, force: true, maxRetries: 5 })
 })

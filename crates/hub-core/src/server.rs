@@ -36,6 +36,7 @@ use crate::events;
 use crate::guard;
 use crate::hub;
 use crate::log::Log;
+use crate::quotas::{self, QuotaSettings};
 use crate::sessions::Sessions;
 use crate::sessions_api;
 use crate::web::WebFiles;
@@ -281,6 +282,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(agents::routes())
         .merge(dirs::routes())
         .merge(sessions_api::routes())
+        .merge(quotas::api::routes())
         .merge(events::routes())
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
@@ -387,6 +389,11 @@ pub async fn serve(
         sessions = sessions.with_bus_capacity(capacity);
     }
     let sessions = Arc::new(sessions);
+    // No read starts on its own yet (PRD17-S3b): only the windows turns bring fill it.
+    sessions.start_quotas(QuotaSettings {
+        probe_dir: config.data_dir.join("quota-probe"),
+        reader_override: None,
+    });
     // Before any request: the first list already holds each session's last known folder.
     sessions
         .start_folders(config.hooks.folders_poll())

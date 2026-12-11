@@ -7,7 +7,7 @@ import {
   openAgentSettings,
   openDetails,
   openNewConversation,
-  removeAgentsVia,
+  removeAgents,
   rowsOf,
   sidebarOf,
   signIn,
@@ -246,7 +246,7 @@ test.describe('in the browser', () => {
 
   test.afterEach(async ({ page }) => {
     writeScript({})
-    await removeAgentsVia(page.request, (name) => name === AGENT || name === SPARE)
+    await removeAgents((name) => name === AGENT || name === SPARE)
     rmSync(cnFolder, { recursive: true, force: true })
     rmSync(cnConfig, { recursive: true, force: true })
     await page.setViewportSize({ width: 1280, height: 720 })

@@ -5,7 +5,7 @@ import {
   endShown,
   freshLog,
   openNewConversation,
-  removeAgentsVia,
+  removeAgents,
   signIn,
   unfold,
   work,
@@ -89,9 +89,9 @@ const toolHistory = {
   updatedAt: Math.floor(Date.now() / 1000),
 }
 
-test.afterEach(async ({ page }) => {
+test.afterEach(async () => {
   writeScript({})
-  await removeAgentsVia(page.request, (name) => name === AGENT)
+  await removeAgents((name) => name === AGENT)
 })
 
 const contentOf = (page: Page) => page.getByTestId('content')

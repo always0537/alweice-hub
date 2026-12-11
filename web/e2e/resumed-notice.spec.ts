@@ -4,7 +4,7 @@ import {
   addExisting,
   endShown,
   freshLog,
-  removeAgentsVia,
+  removeAgents,
   rowsOf,
   signIn,
   writeScript,
@@ -69,9 +69,9 @@ async function resume(page: Page) {
   await expect(page.getByTestId('chat-input')).toBeVisible()
 }
 
-test.afterEach(async ({ page }) => {
+test.afterEach(async () => {
   writeScript({})
-  await removeAgentsVia(page.request, (name) => name === AGENT)
+  await removeAgents((name) => name === AGENT)
 })
 
 test('the line shows after a resume and goes once a message is sent', async ({ page }) => {
