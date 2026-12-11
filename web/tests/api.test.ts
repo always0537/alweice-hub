@@ -63,6 +63,33 @@ describe('request', () => {
     expect(session.phase).toBe('unreachable')
   })
 
+  it("getItems quiet: no Can't reach for a 5xx; other errors as before", async () => {
+    for (const reply of [error(500, 'INTERNAL', 'z'), { status: 502 }]) {
+      session.phase = 'ready'
+      answer('GET /api/sessions/S1/items', reply)
+      await expect(getItems('S1', { quiet: true })).rejects.toBeInstanceOf(Unreachable)
+      expect(session.phase).toBe('ready')
+    }
+
+    session.phase = 'ready'
+    answer('GET /api/sessions/S1/items', error(502, 'AGENT_ERROR', 'x'))
+    const e502 = await getItems('S1', { quiet: true }).catch((e) => e)
+    expect(e502).toBeInstanceOf(ApiError)
+    expect(e502).toMatchObject({ status: 502, code: 'AGENT_ERROR' })
+    expect(session.phase).toBe('ready')
+
+    answer('GET /api/sessions/S1/items', error(404, 'NOT_FOUND', 'gone'))
+    const e404 = await getItems('S1', { quiet: true }).catch((e) => e)
+    expect(e404).toBeInstanceOf(ApiError)
+    expect(e404).toMatchObject({ status: 404, code: 'NOT_FOUND' })
+    expect(session.phase).toBe('ready')
+
+    // Without `quiet`, a 5xx still shows "Can't reach".
+    answer('GET /api/sessions/S1/items', error(500, 'INTERNAL', 'z'))
+    await expect(getItems('S1')).rejects.toBeInstanceOf(Unreachable)
+    expect(session.phase).toBe('unreachable')
+  })
+
   describe('timeouts', () => {
     afterEach(() => {
       vi.useRealTimers()
@@ -108,6 +135,26 @@ describe('request', () => {
         await expect(slow).rejects.toBeInstanceOf(Unreachable)
         expect(session.phase).toBe('unreachable')
       }
+    })
+
+    it("getItems quiet: no Can't reach for a network error or a timeout", async () => {
+      session.phase = 'ready'
+      answer('GET /api/sessions/S1/items', 'network-error')
+      await expect(getItems('S1', { quiet: true })).rejects.toBeInstanceOf(Unreachable)
+      expect(session.phase).toBe('ready')
+      // Without `quiet`, as before.
+      await expect(getItems('S1')).rejects.toBeInstanceOf(Unreachable)
+      expect(session.phase).toBe('unreachable')
+
+      vi.useFakeTimers()
+      session.phase = 'ready'
+      answer('GET /api/sessions/S1/items', 'pending')
+      const p = getItems('S1', { quiet: true })
+      p.catch(() => {})
+      expect(await settledAfter(p, 39_999)).toBe(false)
+      expect(await settledAfter(p, 1)).toBe(true)
+      await expect(p).rejects.toBeInstanceOf(Unreachable)
+      expect(session.phase).toBe('ready')
     })
   })
 })

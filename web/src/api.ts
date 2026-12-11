@@ -1,6 +1,7 @@
 // Calls to the core's API. Every failure ends up in one of three places:
 // - the core cannot be reached, does not answer in time, or answers 5xx → the whole app shows
-//   "Can't reach" with Retry;
+//   "Can't reach" with Retry; a read in the background can ask (`quiet`) for just the error
+//   (`Unreachable`) instead;
 // - a 502 or 503 with an error body (the core is up; the agent CLI behind it failed) → an
 //   ApiError, like the next case;
 // - 401 other than a wrong password → signed out, back to /login with a notice;
@@ -61,13 +62,15 @@ function unreachable(): Unreachable {
  * One API call. Non-GET requests always carry `Content-Type: application/json`, also without a
  * body: the core refuses anything else. No answer within `timeoutMs` counts as unreachable.
  * `keepalive`: the request goes on when the page unloads (closed, or left for another page).
+ * `quiet`: failing to reach the core, a timeout or a 5xx only throws `Unreachable`; the app does
+ * not show "Can't reach".
  */
 export async function request(
   method: string,
   path: string,
   body?: unknown,
   timeoutMs = TIMEOUT_MS,
-  { keepalive = false }: { keepalive?: boolean } = {},
+  { keepalive = false, quiet = false }: { keepalive?: boolean; quiet?: boolean } = {},
 ): Promise<Response> {
   const controller = new AbortController()
   const init: RequestInit = {
@@ -95,13 +98,13 @@ export async function request(
     // The body is read under the same deadline: a core can stall after the headers.
     err = res.ok ? null : await Promise.race([errorBody(res), timeout])
   } catch {
-    throw unreachable()
+    throw quiet ? new Unreachable() : unreachable()
   } finally {
     clearTimeout(timer)
   }
   if (res.ok) return res
   if (res.status >= 500 && !(err && (res.status === 502 || res.status === 503))) {
-    throw unreachable()
+    throw quiet ? new Unreachable() : unreachable()
   }
   if (!err) err = new ApiError(res.status, '', res.statusText)
   if (err.status === 401 && err.code !== 'WRONG_PASSWORD') {
@@ -463,14 +466,19 @@ export async function listSessions(): Promise<SessionList> {
 
 /**
  * Reads a session's conversation: a live session's from the core, an ended one's from the
- * agent's history.
+ * agent's history. `quiet` (for reads in the background): failing to reach the core, a timeout or
+ * a 5xx only throws `Unreachable`, without showing "Can't reach".
  */
-export async function getItems(id: string): Promise<ItemsView> {
+export async function getItems(
+  id: string,
+  { quiet = false }: { quiet?: boolean } = {},
+): Promise<ItemsView> {
   const res = await request(
     'GET',
     `/api/sessions/${encodeURIComponent(id)}/items`,
     undefined,
     SLOW_TIMEOUT_MS,
+    { quiet },
   )
   return (await res.json()) as ItemsView
 }
