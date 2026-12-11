@@ -1984,6 +1984,37 @@ async fn usage_is_kept_and_forwarded() {
     );
 }
 
+/// A turn's quota report stays in the core: no `session.quota` reaches the browsers, while the
+/// turn's other events still do (DESIGN-17 I1).
+#[tokio::test]
+async fn quota_is_not_forwarded() {
+    let fx = Fixture::new();
+    let quota = ev(
+        "quota",
+        json!({"windows": [
+            {"id": "5h", "label": "5h", "usedBp": 1500, "resetsAt": 1796979600},
+            {"id": "7d", "label": "7d", "usedBp": 8600, "resetsAt": null},
+        ]}),
+    );
+    fx.write_script(live(
+        json!({}),
+        json!({"prompts": [
+            {"match": "one", "steps": [quota, usage(46210, 200000), turn_done()]},
+        ]}),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "Fix").await;
+    until_kind(&mut sub, "session.turn_ended").await;
+
+    sessions.prompt(&id, "one").await.unwrap();
+    let events = until_kind(&mut sub, "session.turn_ended").await;
+    let kinds = kinds(&events);
+    assert!(!kinds.contains(&"session.quota"), "{kinds:?}");
+    // The step after the quota came through, so the quota was taken and dropped.
+    assert!(kinds.contains(&"session.usage"), "{kinds:?}");
+}
+
 /// An ended session has no usage, whether it was live before or never.
 #[tokio::test]
 async fn usage_is_null_once_ended() {

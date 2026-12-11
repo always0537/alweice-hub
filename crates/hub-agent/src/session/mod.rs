@@ -10,6 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::AgentEnv;
+use crate::quota::QuotaWindow;
 
 mod fold;
 mod live;
@@ -143,6 +144,13 @@ pub enum SessionEvent {
     Usage {
         used: u64,
         size: u64,
+    },
+    /// The account's quota windows, as the agent reported them:
+    /// `{"type":"quota","data":{"windows":[{"id":"5h","label":"5h","usedBp":1500,"resetsAt":1796979600}]}}`
+    /// (see [`QuotaWindow`]). Adds no item; `windows` is never empty. Only a live session sends
+    /// it, when the agent reports its account's quota during a turn.
+    Quota {
+        windows: Vec<QuotaWindow>,
     },
     /// The agent's title for the session.
     Title {

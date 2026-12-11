@@ -2435,3 +2435,188 @@ async fn live_model_switch_keeps_usage() {
         [SessionEvent::Exited { reason: None }]
     );
 }
+
+/// What Claude Code 2.1.345 printed for `claude -p` (PRD-17 recording).
+const RATE_LIMIT_LINE: &str = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1797109200,"rateLimitType":"seven_day","utilization":0.86,"overageStatus":"allowed","overageResetsAt":1798761600,"isUsingOverage":false,"surpassedThreshold":0.75,"unifiedWindows":{"five_hour":{"utilization":0.15,"resetsAt":1796979600,"status":"allowed"},"seven_day":{"utilization":0.86,"resetsAt":1797109200,"status":"allowed_warning","surpassedThreshold":0.75}},"overageEnabled":true},"uuid":"a69deca2-d575-4154-ba48-2d760ac60833","session_id":"c3339f91-d4a3-42d5-9c2e-d419e5ffc7fe","written_at":"2026-12-11T04:56:07.158Z"}"#;
+
+fn window(id: &str, used_bp: u64, resets_at: Option<i64>) -> crate::quota::QuotaWindow {
+    crate::quota::QuotaWindow {
+        id: id.to_string(),
+        label: id.to_string(),
+        used_bp,
+        resets_at,
+    }
+}
+
+/// `quota_of_rate_limit` of a line whose `rate_limit_info` is `info`.
+fn quota_of_info(info: Value) -> Option<Vec<crate::quota::QuotaWindow>> {
+    super::stream::quota_of_rate_limit(
+        &json!({"type": "rate_limit_event", "rate_limit_info": info}),
+    )
+}
+
+/// A `rate_limit_info` with only the top-level window, `utilization` 0.42.
+fn top_level(kind: &str) -> Value {
+    json!({"rateLimitType": kind, "utilization": 0.42, "resetsAt": 1796979600})
+}
+
+#[test]
+fn rate_limit_event_maps_to_windows() {
+    use super::stream::quota_of_rate_limit;
+    let line: Value = serde_json::from_str(RATE_LIMIT_LINE).unwrap();
+    let both = Some(vec![
+        window("5h", 1500, Some(1796979600)),
+        window("7d", 8600, Some(1797109200)),
+    ]);
+    // V5: both windows of `unifiedWindows`, 5h first.
+    assert_eq!(quota_of_rate_limit(&line), both);
+
+    // V9: `status`, `uuid` and `session_id` are not needed.
+    let mut bare = line.clone();
+    bare["rate_limit_info"]
+        .as_object_mut()
+        .unwrap()
+        .remove("status");
+    bare.as_object_mut().unwrap().remove("uuid");
+    bare.as_object_mut().unwrap().remove("session_id");
+    assert_eq!(quota_of_rate_limit(&bare), both);
+
+    // V6: one window, from the top level, when there is no `unifiedWindows`.
+    assert_eq!(
+        quota_of_info(top_level("five_hour")),
+        Some(vec![window("5h", 4200, Some(1796979600))])
+    );
+    assert_eq!(
+        quota_of_info(top_level("seven_day")),
+        Some(vec![window("7d", 4200, Some(1796979600))])
+    );
+    let mut no_reset = top_level("five_hour");
+    no_reset.as_object_mut().unwrap().remove("resetsAt");
+    assert_eq!(
+        quota_of_info(no_reset),
+        Some(vec![window("5h", 4200, None)])
+    );
+    let mut null_reset = top_level("five_hour");
+    null_reset["resetsAt"] = Value::Null;
+    assert_eq!(
+        quota_of_info(null_reset),
+        Some(vec![window("5h", 4200, None)])
+    );
+
+    // V7: `unifiedWindows` without either name falls back to the top level; with one name it
+    // is that one alone.
+    for unified in [
+        json!({}),
+        json!({"overage": {"utilization": 0.5, "resetsAt": 1}}),
+    ] {
+        let mut info = top_level("seven_day");
+        info["unifiedWindows"] = unified;
+        assert_eq!(
+            quota_of_info(info),
+            Some(vec![window("7d", 4200, Some(1796979600))])
+        );
+    }
+    let mut info = top_level("seven_day");
+    info["unifiedWindows"] = json!({"five_hour": {"utilization": 0.24, "resetsAt": 1796979600}});
+    assert_eq!(
+        quota_of_info(info),
+        Some(vec![window("5h", 2400, Some(1796979600))])
+    );
+
+    // V8: other names in `unifiedWindows` are dropped; another top-level type is no window.
+    let mut info = line["rate_limit_info"].clone();
+    info["unifiedWindows"]["overage"] = json!({"utilization": 0.5, "resetsAt": 1});
+    info["unifiedWindows"]["seven_day_opus"] = json!({"utilization": 0.7});
+    assert_eq!(quota_of_info(info), both);
+    for kind in ["overage", "seven_day_opus", "seven_day_sonnet"] {
+        assert_eq!(quota_of_info(top_level(kind)), None, "{kind}");
+    }
+
+    // V9: `rate_limit_info` missing or not an object.
+    assert_eq!(
+        quota_of_rate_limit(&json!({"type": "rate_limit_event"})),
+        None
+    );
+    for info in [json!("x"), json!([1]), Value::Null] {
+        assert_eq!(quota_of_info(info.clone()), None, "{info}");
+    }
+    // V9: a `utilization` used that is not a finite, non-negative number.
+    for utilization in [json!("0.5"), Value::Null, json!(-0.1)] {
+        let mut info = top_level("five_hour");
+        info["utilization"] = utilization.clone();
+        assert_eq!(quota_of_info(info), None, "{utilization}");
+        let mut info = line["rate_limit_info"].clone();
+        info["unifiedWindows"]["seven_day"]["utilization"] = utilization.clone();
+        assert_eq!(quota_of_info(info), None, "{utilization}");
+    }
+    let mut info = top_level("five_hour");
+    info.as_object_mut().unwrap().remove("utilization");
+    assert_eq!(quota_of_info(info), None);
+    // V9: a `resetsAt` used that is set but not an integer.
+    for resets_at in [json!("x"), json!(1.5)] {
+        let mut info = top_level("five_hour");
+        info["resetsAt"] = resets_at.clone();
+        assert_eq!(quota_of_info(info), None, "{resets_at}");
+        let mut info = line["rate_limit_info"].clone();
+        info["unifiedWindows"]["five_hour"]["resetsAt"] = resets_at.clone();
+        assert_eq!(quota_of_info(info), None, "{resets_at}");
+    }
+
+    // V10: rounded to the nearest basis point; more than 100 % is kept.
+    for (utilization, used_bp) in [
+        (json!(0.86), 8600),
+        (json!(0.87), 8700),
+        (json!(0.24), 2400),
+        (json!(0.123456), 1235),
+        (json!(0.00004), 0),
+        (json!(0.00006), 1),
+        (json!(1.25), 12500),
+        (json!(0), 0),
+    ] {
+        let mut info = top_level("five_hour");
+        info["utilization"] = utilization.clone();
+        assert_eq!(
+            quota_of_info(info),
+            Some(vec![window("5h", used_bp, Some(1796979600))]),
+            "{utilization}"
+        );
+    }
+}
+
+/// A turn recorded from Claude Code 2.1.345 (`turn_rate_limit.jsonl`, trimmed): its
+/// `rate_limit_event` is one `Quota` before the turn ends.
+#[tokio::test]
+async fn live_turn_reports_quota() {
+    let fake = Fake::new();
+    fake.claude(&[on_prompt(live_lines("turn_rate_limit.jsonl"))]);
+    let mut live = started(&fake).await;
+
+    live.prompt("Say ok").await.unwrap();
+    let events = turn(&mut live).await;
+
+    let quotas: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| matches!(e, SessionEvent::Quota { .. }))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(quotas.len(), 1, "{events:?}");
+    let at = quotas[0];
+    assert_eq!(
+        events[at],
+        SessionEvent::Quota {
+            windows: vec![
+                window("5h", 2400, Some(1796979600)),
+                window("7d", 8700, Some(1797109200)),
+            ],
+        }
+    );
+    assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
+    let between = &events[at + 1..events.len() - 1];
+    assert!(
+        between
+            .iter()
+            .all(|e| matches!(e, SessionEvent::Usage { .. })),
+        "{events:?}"
+    );
+}

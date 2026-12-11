@@ -376,6 +376,9 @@ impl Actor {
                 });
                 self.forward(&event);
             }
+            // Handed to the quota service, not to the browsers (DESIGN-17 I1); PRD17-S3a does
+            // the handing.
+            SessionEvent::Quota { .. } => {}
             SessionEvent::Title { title } => {
                 self.forward(&event);
                 self.touch(Some(title.clone())).await;

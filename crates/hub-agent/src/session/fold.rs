@@ -21,7 +21,7 @@ use super::{Item, RequestKind, SessionEvent, TurnEnd};
 /// - `turn_ended` adds a notice when the turn was interrupted (`Interrupted.`) or failed
 ///   (`This turn failed: <message>`), nothing when it was done;
 /// - the other events (`ready`, `history`, `turn_started`, `model_changed`, `mode_changed`,
-///   `usage`, `title`, `exited`) add nothing;
+///   `usage`, `quota`, `title`, `exited`) add nothing;
 /// - [`Folder::push_user`] adds a user item.
 #[derive(Debug, Clone, Default)]
 pub struct Folder {
@@ -168,6 +168,7 @@ impl Folder {
             | SessionEvent::ModelChanged { .. }
             | SessionEvent::ModeChanged { .. }
             | SessionEvent::Usage { .. }
+            | SessionEvent::Quota { .. }
             | SessionEvent::Title { .. }
             | SessionEvent::Exited { .. } => {}
         }

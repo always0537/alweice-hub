@@ -1,11 +1,12 @@
 //! Claude Code's stream-json messages as session events.
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::ClaudeLive;
 use super::control::py_truthy;
 use crate::adapters::claude::tool_details::{tool_call_event, tool_result_event};
 use crate::adapters::claude::transcript::py_strip;
+use crate::quota::QuotaWindow;
 use crate::session::{SessionEvent, TurnEnd};
 
 /// The context a turn ended with, `(used, size)`, from its `result`: `used` is the sum of
@@ -39,6 +40,66 @@ pub(super) fn usage_of_result(message: &Value, model: Option<&str>) -> Option<(u
         .as_u64()
         .filter(|size| *size > 0)?;
     Some((used, size))
+}
+
+/// The names of the quota windows the Hub shows, in `rate_limit_info`, and their ids, in order.
+const QUOTA_WINDOWS: [(&str, &str); 2] = [("five_hour", "5h"), ("seven_day", "7d")];
+
+/// The quota windows of a `rate_limit_event` (`message` is the whole line), in the order
+/// `5h`, `7d` (DESIGN-17 I1):
+/// - `rate_limit_info.unifiedWindows`, when it is an object: each of `five_hour` and
+///   `seven_day` that is an object is a window, from its `utilization` and `resetsAt`;
+/// - when that gives none: the top-level `rateLimitType`, when it is `five_hour` or
+///   `seven_day`, is one window, from the top-level `utilization` and `resetsAt`.
+///
+/// `utilization` must be a finite, non-negative number (a fraction: 0.86 is 86 %), turned into
+/// basis points rounded to the nearest (half away from zero); `resetsAt` is unix seconds, an
+/// integer, or missing or `null` when unknown. `None` when `rate_limit_info` is not an object,
+/// a field used is of the wrong type, or no window is found.
+///
+/// ported from claude-agent-sdk 0.2.191 _internal/message_parser.py parse_message
+/// (case "rate_limit_event": rateLimitType, utilization, resetsAt). Where the Hub differs:
+/// 1. `rate_limit_info.status`, `uuid` and `session_id` are not required (the SDK raises
+///    `MessageParseError` without them): only the quota fields are needed (DESIGN-17 I1);
+/// 2. the other `rateLimitType`s of types.py RateLimitType (`seven_day_opus`,
+///    `seven_day_sonnet`, `overage`) are dropped: the Hub shows only the 5h and 7d windows;
+/// 3. `unifiedWindows` is not in the SDK's types: it is what Claude Code 2.1.345 sends
+///    (PRD-17 recording), and reading it is the Hub's own rule.
+pub(super) fn quota_of_rate_limit(message: &Value) -> Option<Vec<QuotaWindow>> {
+    let info = message.get("rate_limit_info")?.as_object()?;
+    let mut windows = Vec::new();
+    if let Some(unified) = info.get("unifiedWindows").and_then(Value::as_object) {
+        for (name, id) in QUOTA_WINDOWS {
+            if let Some(fields) = unified.get(name).and_then(Value::as_object) {
+                windows.push(quota_window(id, fields)?);
+            }
+        }
+    }
+    if windows.is_empty() {
+        let kind = info.get("rateLimitType").and_then(Value::as_str)?;
+        let (_, id) = QUOTA_WINDOWS.into_iter().find(|(name, _)| *name == kind)?;
+        windows.push(quota_window(id, info)?);
+    }
+    Some(windows)
+}
+
+/// One window from its `utilization` and `resetsAt` (see [`quota_of_rate_limit`]).
+fn quota_window(id: &str, fields: &Map<String, Value>) -> Option<QuotaWindow> {
+    let utilization = fields
+        .get("utilization")?
+        .as_f64()
+        .filter(|u| u.is_finite() && *u >= 0.0)?;
+    let resets_at = match fields.get("resetsAt") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_i64()?),
+    };
+    Some(QuotaWindow {
+        id: id.to_string(),
+        label: id.to_string(),
+        // Finite and non-negative, so the cast does not wrap (it saturates past `u64::MAX`).
+        used_bp: (utilization * 10000.0).round() as u64,
+        resets_at,
+    })
 }
 
 /// The text of a `result` with `is_error`: its `errors` joined with `"; "`, else its `result`,
@@ -149,6 +210,12 @@ impl ClaudeLive {
                 }
             }
             "system" => self.take_system(message),
+            // A sub-agent's too: the quota is the account's, whoever's turn it is.
+            "rate_limit_event" => {
+                if let Some(windows) = quota_of_rate_limit(message) {
+                    self.queue.push_back(SessionEvent::Quota { windows });
+                }
+            }
             "result" => {
                 let end = if self.interrupted {
                     TurnEnd::Interrupted

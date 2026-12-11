@@ -1325,3 +1325,41 @@ async fn script_sends_usage() {
         SessionEvent::Usage { used: 1, size: 2 }
     );
 }
+
+#[tokio::test]
+async fn script_sends_quota() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    let quota = json!({"type": "quota", "data": {"windows": [
+        {"id": "5h", "label": "5h", "usedBp": 1500, "resetsAt": 1796979600},
+        {"id": "7d", "label": "7d", "usedBp": 8600, "resetsAt": null},
+    ]}});
+    write(
+        &path,
+        &json!({"live": {"prompts": [{"match": "hi", "steps": [quota]}]}}),
+    );
+    let driver = ScriptDriver::new(path);
+    let env = env(dir.path());
+    let mut live = ready(&driver, &env, dir.path()).await;
+    live.prompt("hi").await.unwrap();
+    assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::Quota {
+            windows: vec![
+                crate::quota::QuotaWindow {
+                    id: "5h".into(),
+                    label: "5h".into(),
+                    used_bp: 1500,
+                    resets_at: Some(1796979600),
+                },
+                crate::quota::QuotaWindow {
+                    id: "7d".into(),
+                    label: "7d".into(),
+                    used_bp: 8600,
+                    resets_at: None,
+                },
+            ],
+        }
+    );
+}
