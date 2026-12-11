@@ -150,6 +150,16 @@ impl Sessions {
         }
     }
 
+    /// Whether a turn of one of the agent's sessions runs now (for the quota service).
+    // Used by PRD17-S3b's rules.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn turn_running(&self, agent_id: &str) -> bool {
+        self.live().entries.values().any(|entry| match entry {
+            Entry::Running(handle) => handle.agent_id == agent_id && handle.turn_running,
+            Entry::Starting { .. } => false,
+        })
+    }
+
     /// The running session's handle once any start in progress is over; `None` when it does
     /// not run (K23).
     pub(super) async fn settle(&self, id: &str) -> Option<Handle> {
@@ -344,6 +354,8 @@ impl Sessions {
                 return Err(SessionError::Internal(other.to_string()));
             }
         };
+        // Before the actor runs: a turn's windows it sends must find the agent tracked.
+        self.quotas.sessions_changed();
         let facts = self.facts_of(&row).await?;
         let view = row.view(SessionState::Running, false, None, &facts);
         let commands = self.run_actor(guard, &agent.id, live, "session.added", &view);
@@ -539,6 +551,7 @@ impl Sessions {
         live.ended.remove(id);
         live.counters.remove(id);
         self.publish("session.removed", Some(id), serde_json::json!({}));
+        self.quotas.sessions_changed();
     }
 
     /// Goes on with an ended session (acceptance 8): its CLI is started again with the agent's
@@ -636,6 +649,7 @@ impl Sessions {
     /// more, the starts in progress are dropped, and every running CLI is asked to end and
     /// killed after 3 seconds. Returns within 4 seconds.
     pub async fn shutdown(&self) {
+        self.quotas.shutdown();
         self.live().shutting_down = true;
         self.stopping.send_replace(true);
         let all_ended = async {
