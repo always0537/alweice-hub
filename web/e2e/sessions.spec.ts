@@ -262,6 +262,9 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
       },
     },
   })
+  // An ended conversation seen before comes back from the cache without being read again
+  // (PRD-14); a reload empties the cache, so opening it reads the new history.
+  await page.reload()
   await rowsOf(page).nth(1).click()
   await expect(rowsOf(page).getByTestId('session-title')).toHaveText(['Beta', 'Alpha again'])
   await page.reload()
@@ -295,6 +298,9 @@ test('unavailable, remove and errors', async ({ page }) => {
     existing,
     history: { [S_A]: { error: { kind: 'history_missing' } }, [S_B]: betaHistory },
   })
+  // Alpha was shown already: it would come back from the cache without being read again
+  // (PRD-14); a reload empties the cache, so opening it reads the history again.
+  await page.reload()
   await alpha().click()
   await expect(content.getByText("This conversation's history is no longer available.")).toBeVisible()
   writeScript(both)

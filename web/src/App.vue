@@ -8,6 +8,7 @@ import Sidebar from './components/sidebar/Sidebar.vue'
 import Btn from './components/ui/Btn.vue'
 import Icon from './components/ui/Icon.vue'
 import Tooltip from './components/ui/Tooltip.vue'
+import { startConversationCache } from './conversations'
 import { eventsState } from './events'
 import { session } from './session'
 import { sessionsState, watchSignIn } from './sessions'
@@ -57,6 +58,15 @@ watch(
   () => setDrawer(false),
 )
 watchSignIn()
+// The conversation cache starts every time the sign-in is ready: signing out stops it (in
+// `resetSessions()`), and App is not mounted again on signing back in (PRD-14).
+watch(
+  () => session.signedIn && session.phase === 'ready',
+  (ready) => {
+    if (ready) startConversationCache()
+  },
+  { immediate: true },
+)
 onMounted(async () => {
   await router.isReady()
   await loadState()

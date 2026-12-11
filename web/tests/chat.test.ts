@@ -284,14 +284,15 @@ const shown = () =>
   })
 
 describe('a live session', () => {
+  // The first read is the one this test answers: since PRD-14, coming back to a conversation
+  // does not read it again.
   it('live items follow events', async () => {
     const items = later()
-    await openLive('pending')
+    signedInWith(sessionOf('S1', { state: 'running' }), sessionOf('S2'))
     answer('GET /api/sessions/S1/items', items.reply)
-    // Opened again so that the snapshot is the one this test answers.
-    await router.push('/agents')
-    await settle()
-    await router.push('/sessions/S1')
+    await open('/sessions/S1')
+    lastSocket().serverOpen()
+    lastSocket().serverSend(hello)
     await settle()
     expect(wrapper.find('[data-test=items-loading]').exists()).toBe(true)
 

@@ -20,6 +20,7 @@ import {
   type SessionFolder,
   type SessionList,
 } from './api'
+import { resetConversationCache } from './conversations'
 import { onResync, onSessionEvent, startEvents, stopEvents, type SessionEvent } from './events'
 import { session } from './session'
 import { texts } from './texts'
@@ -106,7 +107,7 @@ export function registerTabSeq(id: string, seq: number): void {
   tabSeqs.set(id, known === undefined ? seq : Math.min(known, seq))
 }
 
-/** Forgets the lists and the events, as on signing out. */
+/** Forgets the lists, the events and the conversations kept, as on signing out. */
 export function resetSessions(): void {
   generation++
   stopEvents()
@@ -118,6 +119,7 @@ export function resetSessions(): void {
   sessionsState.sessions = null
   sessionsState.agents = null
   sessionsState.hasAgents = null
+  resetConversationCache()
 }
 
 function onListEvent(e: SessionEvent) {
