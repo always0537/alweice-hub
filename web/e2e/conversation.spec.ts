@@ -222,6 +222,18 @@ test('the reader keeps their place', async ({ page }) => {
   await expect(jump).toHaveCount(0)
 
   // 6. Scrolled up: what arrives does not move the reader; Jump to latest takes them down.
+  // A long conversation is drawn from its end, and reaching the top draws more above while
+  // keeping the reader's place (PRD-14), which moves `scrollTop`. So first scroll to the top
+  // until all of it is drawn (its first item shows); only then is `scrollTop` 0 a fixed place.
+  await expect
+    .poll(
+      async () => {
+        await scroller.evaluate((el) => (el.scrollTop = 0))
+        return contentOf(page).locator('[data-index="0"]').count()
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(1)
   await scroller.evaluate((el) => (el.scrollTop = 0))
   await expect(jump).toBeVisible()
   await say(page, 'One more')
