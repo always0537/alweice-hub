@@ -66,7 +66,7 @@ const s = (n: number, folder: SessionFolder, over: Partial<Session> = {}): Sessi
 
 const P: Prefs = { groupBy: 'project', sortBy: 'added', collapsed: [] }
 const S: Prefs = { groupBy: 'status', sortBy: 'added', collapsed: [] }
-const ALL: Filter = { status: 'all', query: '' }
+const ALL: Filter = { query: '' }
 
 const projects = (sessions: Session[], prefs = P, filter = ALL, open: string | null = null) =>
   buildTree(sessions, open, prefs, filter).groups as Project[]
@@ -183,7 +183,7 @@ describe('project mode', () => {
     expect([pb!.name, pb!.hint]).toEqual(['app', 'y'])
     expect(other!.hint).toBeNull()
 
-    const found = projects(list, P, { status: 'all', query: 'beta' })
+    const found = projects(list, P, { query: 'beta' })
     expect(found.map((p) => [p.key, p.hint])).toEqual([['pj:RB', 'y']])
 
     const n1 = plainFolder('/m/one/notes')
@@ -289,7 +289,7 @@ describe('pinned and filters', () => {
     expect(buildTree([s(1, MAIN)], null, P, ALL).pinned).toBeNull()
   })
 
-  it('filters and search apply before grouping', () => {
+  it('search applies before grouping', () => {
     const list = [
       s(6, MAIN, { state: 'waiting', pinnedAt: at(1) }),
       s(5, MAIN, { state: 'waiting' }),
@@ -298,35 +298,29 @@ describe('pinned and filters', () => {
       s(2, NOTES),
       s(1, WT1, { pinnedAt: at(2) }),
     ]
-    const waiting = buildTree(list, null, P, { status: 'waiting', query: '' })
-    expect(ids(waiting.pinned!.cards)).toEqual([ulid(6)])
-    const wp = waiting.groups as Project[]
-    expect(wp.map((p) => p.key)).toEqual(['pj:R1', 'pj:R2'])
+    const inMain = buildTree(list, null, P, { query: '/r/app' })
+    expect(ids(inMain.pinned!.cards)).toEqual([ulid(6)])
+    const mp = inMain.groups as Project[]
+    expect(mp.map((p) => p.key)).toEqual(['pj:R1'])
     // Only the main checkout is left in app: no workspace layer.
-    expect(wp[0]!.single!.key).toBe('ws:/r/app')
-    expect(ids(wp[0]!.single!.cards)).toEqual([ulid(5)])
+    expect(mp[0]!.single!.key).toBe('ws:/r/app')
+    expect(ids(mp[0]!.single!.cards)).toEqual([ulid(5)])
 
-    const working = buildTree(list, null, P, { status: 'working', query: '' })
-    expect(working.pinned).toBeNull()
-    expect((working.groups as Project[]).map((p) => p.single!.key)).toEqual(['ws:/w/app-feat-x'])
-
-    const byBranch = buildTree(list, null, P, { status: 'all', query: '  FEAT-X ' })
+    const byBranch = buildTree(list, null, P, { query: '  FEAT-X ' })
     expect(ids(byBranch.pinned!.cards)).toEqual([ulid(1)])
     expect((byBranch.groups as Project[]).map((p) => ids(p.single!.cards))).toEqual([[ulid(4)]])
     // The branch alone, not in the path.
     const elsewhere = s(9, repoFolder('/w/wt3', 'R1', 'app', 'worktree', 'feat-z'))
-    const onlyBranch = buildTree([elsewhere, ...list], null, P, { status: 'all', query: 'FEAT-Z' })
+    const onlyBranch = buildTree([elsewhere, ...list], null, P, { query: 'FEAT-Z' })
     expect((onlyBranch.groups as Project[]).map((p) => ids(p.single!.cards))).toEqual([[ulid(9)]])
 
     const q = (query: string) =>
-      buildTree(list, null, S, { status: 'all', query }).groups.flatMap((g) =>
-        ids((g as StatusGroup).cards),
-      )
+      buildTree(list, null, S, { query }).groups.flatMap((g) => ids((g as StatusGroup).cards))
     expect(q(`title ${ulid(3)}`.toUpperCase())).toEqual([ulid(3)])
     expect(q('/HOME/ME')).toEqual([ulid(2)])
     expect(q('work')).toHaveLength(4)
     expect(q('nothing like it')).toEqual([])
-    expect(buildTree(list, null, S, { status: 'all', query: 'nothing' }).pinned).toBeNull()
+    expect(buildTree(list, null, S, { query: 'nothing' }).pinned).toBeNull()
   })
 
   it('counts and worst status', () => {
@@ -347,7 +341,7 @@ describe('pinned and filters', () => {
     expect(wt).toMatchObject({ collapsed: true, count: 2, worst: 'failed' })
     expect(tree.pinned).toMatchObject({ collapsed: true, count: 2, worst: 'working' })
 
-    const filtered = buildTree(list, null, { ...P, collapsed }, { status: 'all', query: 'feat-x' })
+    const filtered = buildTree(list, null, { ...P, collapsed }, { query: 'feat-x' })
     expect((filtered.groups as Project[])[0]).toMatchObject({ count: 2, worst: 'failed' })
 
     const groups = buildTree(list, null, { ...S, collapsed: ['st:idle'] }, ALL)
@@ -407,11 +401,10 @@ describe('status mode', () => {
     const done = s(1, MAIN, { state: 'running', attention: 'done' })
     expect(statusGroups([done], S, ALL, ulid(1)).map((g) => g.key)).toEqual(['st:idle'])
     expect(statusGroups([done], S, ALL, ulid(9)).map((g) => g.key)).toEqual(['st:done'])
-    expect(buildTree([done], ulid(1), P, ALL).counts.idle).toBe(1)
   })
 })
 
-describe('order, keys and counts', () => {
+describe('order and keys', () => {
   const list = [
     s(7, MAIN, { state: 'waiting' }),
     s(6, NOTES, { state: 'waiting', pinnedAt: at(1) }),
@@ -422,7 +415,7 @@ describe('order, keys and counts', () => {
     s(1, OTHER, { state: 'ended' }),
   ]
 
-  it('order and keys ignore filters', () => {
+  it('order and keys ignore the search', () => {
     const tree = buildTree(list, null, P, ALL)
     expect(tree.order).toEqual([ulid(6), ulid(7), ulid(3), ulid(5), ulid(4), ulid(1), ulid(2)])
     expect(tree.keysOf).toEqual({
@@ -434,10 +427,7 @@ describe('order, keys and counts', () => {
       [ulid(1)]: ['pj:R2'],
       [ulid(2)]: ['pj:/home/me/notes'],
     })
-    for (const filter of [
-      { status: 'waiting', query: '' },
-      { status: 'working', query: 'tool' },
-    ] as Filter[]) {
+    for (const filter of [{ query: 'tool' }, { query: 'notes' }]) {
       const filtered = buildTree(list, null, P, filter)
       expect(filtered.order).toEqual(tree.order)
       expect(filtered.keysOf).toEqual(tree.keysOf)
@@ -445,35 +435,10 @@ describe('order, keys and counts', () => {
     // Collapsed groups are in the order all the same.
     expect(buildTree(list, null, { ...P, collapsed: ['pj:R1'] }, ALL).order).toEqual(tree.order)
 
-    const byStatus = buildTree(list, null, S, { status: 'working', query: '' })
+    const byStatus = buildTree(list, null, S, { query: '' })
     expect(byStatus.order).toEqual([ulid(6), ulid(7), ulid(4), ulid(2), ulid(5), ulid(3), ulid(1)])
     expect(byStatus.keysOf[ulid(6)]).toEqual(['pinned'])
     expect(byStatus.keysOf[ulid(4)]).toEqual(['st:waiting'])
     expect(byStatus.keysOf[ulid(1)]).toEqual(['st:ended'])
-  })
-
-  it('counts and waiting ignore filters', () => {
-    const four = [
-      s(4, MAIN, { state: 'waiting' }),
-      s(3, OTHER, { state: 'waiting', pinnedAt: at(1) }),
-      s(2, WT1, { turnRunning: true }),
-      s(1, NOTES),
-    ]
-    const expected = { waiting: 2, failed: 0, done: 0, working: 1, idle: 1, ended: 0 }
-    for (const filter of [
-      ALL,
-      { status: 'working', query: '' },
-      { status: 'all', query: 'notes' },
-    ] as Filter[]) {
-      const tree = buildTree(four, null, P, filter)
-      expect(tree.counts).toEqual(expected)
-      expect(tree.waiting).toEqual([ulid(3), ulid(4)])
-    }
-
-    const tree = buildTree(list, null, P, ALL)
-    expect(tree.waiting).toEqual([ulid(6), ulid(7), ulid(4)])
-    expect(tree.counts.done).toBe(1)
-    const opened = buildTree(list, ulid(2), P, ALL)
-    expect(opened.counts).toMatchObject({ done: 0, idle: 2 })
   })
 })

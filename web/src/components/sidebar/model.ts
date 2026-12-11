@@ -3,13 +3,13 @@
 // sidebar does not sort or group anything itself.
 //
 // Input: the sessions, the open conversation (`openId`, so a result shown there is not counted as
-// one to look at), the view preferences and the filters above the list. Each session's status is
-// worked out once, with `statusOf(s, openId)`; grouping, filtering and the lights use only that.
+// one to look at), the view preferences and the search above the list. Each session's status is
+// worked out once, with `statusOf(s, openId)`; grouping and the lights use only that.
 //
 // Two ways to group:
 // - by project: a project is a git repo (its main checkout and its worktrees together), or a
 //   folder not in git (or not known yet) on its own. Under it, a workspace is one working folder.
-//   A project with a single workspace (after filtering) has no workspace layer: `single` is it.
+//   A project with a single workspace (after the search) has no workspace layer: `single` is it.
 // - by status: one group per status, in `STATUS_ORDER`, empty ones left out.
 // Pinned conversations leave their group for the "Pinned" section on top, newest pin first.
 //
@@ -18,9 +18,8 @@
 // Newest first; equal keys by id, newest first. A workspace and a project sort by their first
 // card.
 //
-// The filters (status and search) apply before grouping, and `count` and `worst` describe what is
-// left. `order`, `keysOf`, `counts` and `waiting` ignore the filters: they are worked out from the
-// whole list.
+// The search (`query`) applies before grouping, and `count` and `worst` describe what is left.
+// `order` and `keysOf` ignore the search: they are worked out from the whole list.
 
 import type { Session, SessionFolder } from '../../api'
 import { STATUS_ORDER, statusOf, titleOf, type SessionStatus } from '../../sessions'
@@ -34,7 +33,6 @@ export interface Prefs {
   collapsed: string[]
 }
 export interface Filter {
-  status: 'all' | 'waiting' | 'working'
   query: string
 }
 
@@ -97,18 +95,14 @@ export interface Pinned {
 export interface Tree {
   pinned: Pinned | null
   groups: Project[] | StatusGroup[]
-  /** Every session id in the order shown, filters and search aside (the pinned ones first). */
+  /** Every session id in the order shown, the search aside (the pinned ones first). */
   order: string[]
-  /** The collapse keys each session id is under, outermost first, filters and search aside. */
+  /** The collapse keys each session id is under, outermost first, the search aside. */
   keysOf: Record<string, string[]>
-  /** How many sessions have each status, filters and search aside. */
-  counts: Record<SessionStatus, number>
-  /** The ids in `order` whose status is `waiting`, in that order. */
-  waiting: string[]
 }
 
 const PINNED_KEY = 'pinned'
-const NO_FILTER: Filter = { status: 'all', query: '' }
+const NO_FILTER: Filter = { query: '' }
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 
 /** The last part of a path, `/` and `\` both separating. */
@@ -182,7 +176,6 @@ function worstOf(cards: Card[]): SessionStatus {
 }
 
 function matches(card: Card, filter: Filter): boolean {
-  if (filter.status !== 'all' && card.status !== filter.status) return false
   const q = filter.query.trim().toLowerCase()
   if (!q) return true
   const s = card.session
@@ -275,7 +268,7 @@ function statusGroupsOf(cards: Card[], ctx: Context): StatusGroup[] {
   })
 }
 
-/** The pinned section and the groups, with the filter applied. */
+/** The pinned section and the groups, with the search applied. */
 function layout(ctx: Context, filter: Filter): Pick<Tree, 'pinned' | 'groups'> {
   const shown = ctx.cards.filter((c) => matches(c, filter))
   const pinnedCards = shown
@@ -345,12 +338,6 @@ export function buildTree(
     hints: hintsOf(sessions),
   }
 
-  const counts = Object.fromEntries(STATUS_ORDER.map((st) => [st, 0])) as Record<
-    SessionStatus,
-    number
-  >
-  for (const c of cards) counts[c.status]++
-
   const whole = walk(layout(ctx, NO_FILTER))
   const keysOf: Record<string, string[]> = {}
   for (const [c, keys] of whole) keysOf[c.session.id] = keys
@@ -359,7 +346,5 @@ export function buildTree(
     ...layout(ctx, filter),
     order: whole.map(([c]) => c.session.id),
     keysOf,
-    counts,
-    waiting: whole.filter(([c]) => c.status === 'waiting').map(([c]) => c.session.id),
   }
 }

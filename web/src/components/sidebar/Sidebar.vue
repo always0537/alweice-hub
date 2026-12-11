@@ -3,10 +3,9 @@
 // checkout and worktrees, or a folder not in git) and, inside a project, by workspace (one working
 // folder, shown with its branch), or by status, as the view options say; the pinned ones above
 // them all. A project with a single workspace has no workspace layer. The order, the grouping,
-// the counts, the status lights and which conversations need you all come from the tree
-// `buildTree` (model.ts) works out; the sidebar does not sort or count anything itself. Search
-// with the view options, the Needs you / Working filters and "next one that needs you" sit above
-// the list; Agent settings, the theme and Sign out below. The address is the only "selected": the
+// the counts and the status lights all come from the tree `buildTree` (model.ts) works out; the
+// sidebar does not sort or count anything itself. Search with the view options sits above the
+// list; Agent settings, the theme and Sign out below. The address is the only "selected": the
 // sidebar never keeps its own.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -19,12 +18,11 @@ import { openAgentSettings, openNewConversation } from '../../ui'
 import { clampWidth, SIDEBAR_WIDTH } from '../../useSidebarLayout'
 import markColor from '../../assets/alweice-mark-small.svg'
 import markWhite from '../../assets/alweice-mark-white.svg'
-import Btn from '../ui/Btn.vue'
 import Icon from '../ui/Icon.vue'
 import StatusMark from '../ui/StatusMark.vue'
 import DeleteConversation from './DeleteConversation.vue'
 import GroupRow from './GroupRow.vue'
-import { buildTree, type Filter, type Project, type StatusGroup } from './model'
+import { buildTree, type Project, type StatusGroup } from './model'
 import { usePrefs } from './prefs'
 import SessionCard from './SessionCard.vue'
 import ViewOptions from './ViewOptions.vue'
@@ -45,17 +43,14 @@ const now = ref(Date.now())
 const tick = setInterval(() => (now.value = Date.now()), 30_000)
 onBeforeUnmount(() => clearInterval(tick))
 
-const filter = ref<Filter['status']>('all')
 const query = ref('')
-const filtering = computed(() => filter.value !== 'all' || query.value.trim() !== '')
+const filtering = computed(() => query.value.trim() !== '')
 
 const all = computed(() => sessionsState.sessions ?? [])
 
 // The view preferences (grouping, sorting, which groups are collapsed), read once here.
 const { prefs, setGroupBy, setSortBy, toggle, expand, keepOnly } = usePrefs()
-const tree = computed(() =>
-  buildTree(all.value, openId.value, prefs.value, { status: filter.value, query: query.value }),
-)
+const tree = computed(() => buildTree(all.value, openId.value, prefs.value, { query: query.value }))
 // The tree's groups, typed by the grouping chosen.
 const projects = computed(() =>
   prefs.value.groupBy === 'project' ? (tree.value.groups as Project[]) : [],
@@ -63,34 +58,6 @@ const projects = computed(() =>
 const statusGroups = computed(() =>
   prefs.value.groupBy === 'status' ? (tree.value.groups as StatusGroup[]) : [],
 )
-
-const filters = computed(() => [
-  { key: 'waiting' as const, label: texts.needsYou, count: tree.value.counts.waiting },
-  { key: 'working' as const, label: texts.statusMark.working, count: tree.value.counts.working },
-])
-
-function filterClass(key: Filter['status'], count: number) {
-  if (filter.value === key) {
-    return key === 'waiting' ? 'bg-waiting-tint text-waiting-ink' : 'bg-rail-active text-rail-fg'
-  }
-  if (key === 'waiting' && count > 0) return 'text-waiting hover:bg-rail-raise'
-  return 'text-rail-muted hover:bg-rail-raise hover:text-rail-fg'
-}
-
-function resetFilters() {
-  filter.value = 'all'
-  query.value = ''
-}
-
-/** Goes to the next conversation that needs you after the selected one, in the order shown
- *  (filters aside), back to the first after the last. */
-function nextWaiting() {
-  const { order, waiting } = tree.value
-  const from = order.indexOf(selectedId.value)
-  const others = waiting.filter((id) => id !== selectedId.value)
-  const next = others.find((id) => order.indexOf(id) > from) ?? others[0]
-  if (next !== undefined) void router.push(`/sessions/${encodeURIComponent(next)}`)
-}
 
 /** The tooltip of a project's row: its folder's, or the repo's main checkout. */
 function projectTip(p: Project): string {
@@ -100,8 +67,8 @@ function projectTip(p: Project): string {
 }
 
 // Collapsed groups: remembered, dropped once a group is no longer on the list, and opened for
-// the selected conversation (from the address, "next", or one just started or added). The keys
-// on the list come from the whole list, filters aside, so filtering never drops one; and those of
+// the selected conversation (from the address, or one just started or added). The keys on the
+// list come from the whole list, search aside, so searching never drops one; and those of
 // the projects and workspaces from the list grouped by project, whatever the grouping shown, so
 // grouping by status for a while keeps them.
 const projectKeys = computed(
@@ -110,7 +77,7 @@ const projectKeys = computed(
       all.value,
       null,
       { groupBy: 'project', sortBy: 'added', collapsed: [] },
-      { status: 'all', query: '' },
+      { query: '' },
     ).keysOf,
 )
 watch(
@@ -255,31 +222,6 @@ const footBtn =
         </div>
         <ViewOptions :prefs="prefs" @group-by="setGroupBy" @sort-by="setSortBy" />
       </div>
-
-      <button
-        v-for="f in filters"
-        :key="f.key"
-        type="button"
-        class="flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] transition-colors duration-100 motion-reduce:transition-none"
-        :class="filterClass(f.key, f.count)"
-        :aria-pressed="filter === f.key"
-        :data-test="`filter-${f.key}`"
-        @click="filter = filter === f.key ? 'all' : f.key"
-      >
-        <StatusMark :status="f.key" />
-        <span class="flex-1">{{ f.label }}</span>
-        <span class="font-mono text-[11px] opacity-80" data-test="filter-count">{{ f.count }}</span>
-      </button>
-      <button
-        v-if="tree.counts.waiting > 0"
-        type="button"
-        class="flex h-7 items-center gap-1.5 rounded-lg px-2.5 pl-[30px] text-left text-xs text-waiting-ink hover:bg-rail-raise"
-        data-test="next-waiting"
-        @click="nextWaiting"
-      >
-        <span>{{ texts.nextNeedsYou }}</span>
-        <Icon name="chevron" :size="12" />
-      </button>
     </div>
 
     <div class="scroll-thin min-h-0 flex-1 overflow-y-auto px-2.5 pb-4">
@@ -307,8 +249,7 @@ const footBtn =
         class="px-3 py-6 text-center text-[13px] text-rail-muted"
         data-test="no-matching"
       >
-        <p class="mb-2">{{ texts.noMatching }}</p>
-        <Btn size="sm" data-test="reset-filters" @click="resetFilters">{{ texts.resetFilters }}</Btn>
+        <p>{{ texts.noMatching }}</p>
       </div>
 
       <section v-if="tree.pinned" class="mt-1.5" data-test="pinned">
