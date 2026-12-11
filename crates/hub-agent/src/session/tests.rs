@@ -536,7 +536,6 @@ fn live_items_serialize_as_designed() {
         (
             Item::Notice {
                 text: "Interrupted.".into(),
-                kind: None,
             },
             json!({"type": "notice", "text": "Interrupted."}),
         ),
@@ -758,11 +757,9 @@ fn folder_turns_turn_ends_into_notices() {
         [
             Item::Notice {
                 text: "Interrupted.".into(),
-                kind: None,
             },
             Item::Notice {
                 text: "This turn failed: boom".into(),
-                kind: None,
             },
         ]
     );
@@ -1270,46 +1267,6 @@ fn truncation_keeps_char_boundaries() {
         .unwrap();
     assert_eq!(diff.new_text.len(), MAX_NEW_TEXT_BYTES);
     assert!(cutter.truncated());
-}
-
-#[test]
-fn notice_kind_serializes() {
-    let resumed = Item::Notice {
-        text: "Resumed this conversation.".into(),
-        kind: Some(NoticeKind::Resumed),
-    };
-    let want = json!({"type": "notice", "text": "Resumed this conversation.", "kind": "resumed"});
-    assert_eq!(to_json(&resumed), want);
-    assert_eq!(serde_json::from_value::<Item>(want).unwrap(), resumed);
-
-    // Any other notice has no `kind` in its JSON, and one without it reads as none.
-    let mut folder = Folder::new();
-    folder.push_event(&SessionEvent::TurnEnded(TurnEnd::Interrupted));
-    folder.push_event(&SessionEvent::TurnEnded(TurnEnd::Error {
-        message: "boom".into(),
-    }));
-    assert_eq!(
-        folder.items().iter().map(to_json).collect::<Vec<_>>(),
-        [
-            json!({"type": "notice", "text": "Interrupted."}),
-            json!({"type": "notice", "text": "This turn failed: boom"}),
-        ]
-    );
-    assert_eq!(
-        serde_json::from_value::<Item>(json!({"type": "notice", "text": "x"})).unwrap(),
-        Item::Notice {
-            text: "x".into(),
-            kind: None,
-        }
-    );
-    assert_eq!(
-        serde_json::from_value::<Item>(json!({"type": "notice", "text": "x", "kind": null}))
-            .unwrap(),
-        Item::Notice {
-            text: "x".into(),
-            kind: None,
-        }
-    );
 }
 
 fn thinking(message_id: &str, delta: &str) -> SessionEvent {
