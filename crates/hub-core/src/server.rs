@@ -392,6 +392,7 @@ pub async fn serve(
     // No read starts on its own yet (PRD17-S3b): only the windows turns bring fill it.
     sessions.start_quotas(QuotaSettings {
         probe_dir: config.data_dir.join("quota-probe"),
+        reader_override: None,
     });
     // Before any request: the first list already holds each session's last known folder.
     sessions

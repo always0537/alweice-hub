@@ -4,16 +4,21 @@
 //! `agent.quota` when an entry changes (I3).
 //!
 //! The sessions talk to it through [`Quotas`] (I5): each call only puts a message in its
-//! channel. One task (started by `Sessions::start_quotas`) takes the messages one at a time.
+//! channel. One task (started by `Sessions::start_quotas`) takes the messages one at a time and
+//! runs the reads, at most one per agent at a time. When to read is not decided here yet
+//! (PRD17-S3b): only [`Quotas::read_now`] starts a read.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use hub_agent::quota::{MAIN_GROUP, Quota, QuotaGroup, QuotaReader, QuotaWindow};
-use hub_agent::{AgentEnv, AgentKind, adapters};
+use hub_agent::quota::{
+    BoxFuture, MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow,
+};
+use hub_agent::{AgentEnv, AgentKind, Status, adapters, dir_path};
 use serde::Serialize;
 use tokio::sync::{mpsc, watch};
+use tokio::task::{JoinError, JoinSet};
 use tokio::time::Instant;
 
 use crate::clock::Clock;
@@ -36,14 +41,49 @@ pub struct AgentQuotaView {
 }
 
 /// JSON: `{"kind":"not_signed_in","hint":"…"}`, `{"kind":"stale"}`, `{"kind":"unavailable","message":"…"}`.
-// Built by a later commit's reads.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum QuotaErrorView {
     NotSignedIn { hint: Option<String> },
     Stale,
     Unavailable { message: String },
+}
+
+/// What started a read; written in its log line.
+// PRD17-S3b starts the reads; until then only tests do.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Trigger {
+    Idle,
+    Turn,
+    Connect,
+    Start,
+    New,
+}
+
+impl Trigger {
+    /// The word in the log line.
+    fn name(self) -> &'static str {
+        match self {
+            Trigger::Idle => "idle",
+            Trigger::Turn => "turn",
+            Trigger::Connect => "connect",
+            Trigger::Start => "start",
+            Trigger::New => "new",
+        }
+    }
+}
+
+/// Reads an agent's quota in place of its `QuotaReader` (tests; PRD17-S3b's quota script).
+/// Called with the agent's id.
+pub(crate) type ReadOverride =
+    Arc<dyn Fn(String) -> BoxFuture<'static, Result<Quota, QuotaError>> + Send + Sync>;
+
+pub(crate) struct QuotaSettings {
+    /// `<data_dir>/quota-probe`, handed to `QuotaReader::read`.
+    pub probe_dir: PathBuf,
+    /// When set, every read goes through it instead of the agent's `QuotaReader`.
+    pub reader_override: Option<ReadOverride>,
 }
 
 /// An agent with a session in the list (`Sessions::agents_with_sessions`).
@@ -54,14 +94,7 @@ pub(crate) struct QuotaAgent {
     pub dir: Option<PathBuf>,
 }
 
-pub(crate) struct QuotaSettings {
-    /// `<data_dir>/quota-probe`, handed to `QuotaReader::read`.
-    // Read by a later commit's reads.
-    #[allow(dead_code)]
-    pub probe_dir: PathBuf,
-}
-
-/// What the sessions tell the service (I5).
+/// What the sessions (and the reads' starters) tell the service (I5).
 enum Message {
     /// A turn brought these windows (I1).
     Observe {
@@ -72,21 +105,26 @@ enum Message {
     TurnEnded { agent_id: String },
     /// A session was put in the list or taken off it.
     SessionsChanged,
+    /// Read the agent's quota once.
+    Read { agent_id: String, trigger: Trigger },
 }
 
 /// One tracked agent.
-// The kind, reader and folder are read by a later commit's reads; `last_at` by PRD17-S3b's
-// idle rule.
-#[allow(dead_code)]
 struct Entry {
     view: AgentQuotaView,
     kind: &'static dyn AgentKind,
     reader: &'static dyn QuotaReader,
     dir: Option<PathBuf>,
     /// When a read last started or a turn last brought windows.
+    // Read by PRD17-S3b's idle rule.
+    #[allow(dead_code)]
     last_at: Option<Instant>,
     /// When a turn last brought each window: (group id, window id) → when.
     turn_windows: HashMap<(String, String), Instant>,
+    /// The number of the read in progress (see [`State::reads`]); `None` when none runs.
+    reading: Option<u64>,
+    /// The read to run once the one in progress is over (the last trigger asked for).
+    again: Option<Trigger>,
 }
 
 /// What the service holds, behind its lock.
@@ -94,6 +132,9 @@ struct Entry {
 struct State {
     /// The tracked agents, by id (so a snapshot is in id order).
     entries: BTreeMap<String, Entry>,
+    /// How many reads were started: the number of the last one. A read's result is taken only
+    /// by the entry that started it (not by one made anew for the same agent meanwhile).
+    reads: u64,
 }
 
 /// The quota service. Lives in `Sessions` (`Sessions::quotas`); its task holds the sessions
@@ -102,8 +143,6 @@ pub(crate) struct Quotas {
     log: Log,
     clock: Arc<dyn Clock>,
     /// `None` when the home folder cannot be found.
-    // Read by a later commit's reads.
-    #[allow(dead_code)]
     env: Option<AgentEnv>,
     state: Mutex<State>,
     sender: mpsc::UnboundedSender<Message>,
@@ -114,6 +153,32 @@ pub(crate) struct Quotas {
     /// The agents of every `turn_ended` the task took, in order (tests of I5 only).
     #[cfg(test)]
     turn_ends: Mutex<Vec<String>>,
+}
+
+/// The reads in progress, owned by the service's task: dropping it (when the task ends)
+/// aborts them, which drops their futures (and kills a CLI a read runs).
+struct Reads {
+    tasks: JoinSet<Result<Quota, QuotaError>>,
+    started: HashMap<tokio::task::Id, Started>,
+    settings: QuotaSettings,
+}
+
+/// A read in progress.
+struct Started {
+    agent_id: String,
+    number: u64,
+    trigger: Trigger,
+    at: Instant,
+}
+
+/// What one read needs, taken from the entry when it starts.
+struct Job {
+    agent_id: String,
+    env: Option<AgentEnv>,
+    reader: &'static dyn QuotaReader,
+    dir: Option<PathBuf>,
+    probe_dir: PathBuf,
+    reader_override: Option<ReadOverride>,
 }
 
 impl Quotas {
@@ -161,7 +226,18 @@ impl Quotas {
         self.send(Message::SessionsChanged);
     }
 
-    /// Stops the task (the core stops).
+    /// Reads the agent's quota once: nothing for an agent not tracked; while a read of it
+    /// runs, once more after it (with the last trigger asked for).
+    // PRD17-S3b starts the reads; until then only tests do.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn read_now(&self, agent_id: &str, trigger: Trigger) {
+        self.send(Message::Read {
+            agent_id: agent_id.to_string(),
+            trigger,
+        });
+    }
+
+    /// Stops the task (the core stops); the reads in progress are dropped.
     pub(crate) fn shutdown(&self) {
         self.stop.send_replace(true);
     }
@@ -186,19 +262,21 @@ impl Quotas {
         )
     }
 
-    async fn handle(&self, sessions: &Sessions, message: Message) {
+    async fn handle(&self, sessions: &Sessions, message: Message, reads: &mut Reads) {
         match message {
             Message::SessionsChanged => self.reload(sessions).await,
             Message::Observe { agent_id, windows } => {
                 self.take_windows(sessions, &agent_id, &windows)
             }
             Message::TurnEnded { agent_id } => self.note_turn_end(&agent_id),
+            Message::Read { agent_id, trigger } => self.start_read(&agent_id, trigger, reads),
         }
     }
 
     /// Tracks the agents with a session in the list: a new one gets an empty entry, the entry
-    /// of one that has none any more goes (no message: the browsers follow the session list).
-    /// An agent of a kind this version lacks, or with no quota, is not tracked.
+    /// of one that has none any more goes (no message: the browsers follow the session list;
+    /// a read of it that is still running is not taken). An agent of a kind this version
+    /// lacks, or with no quota, is not tracked.
     async fn reload(&self, sessions: &Sessions) {
         let agents = match sessions.agents_with_sessions().await {
             Ok(agents) => agents,
@@ -233,6 +311,8 @@ impl Quotas {
                 dir: agent.dir,
                 last_at: None,
                 turn_windows: HashMap::new(),
+                reading: None,
+                again: None,
             };
             state.entries.insert(agent.id, entry);
         }
@@ -271,6 +351,160 @@ impl Quotas {
             .unwrap_or_else(|p| p.into_inner())
             .push(_agent_id.to_string());
     }
+
+    /// Starts a read of the agent's quota, unless one runs already (then it is read again
+    /// once that one is over).
+    fn start_read(&self, agent_id: &str, trigger: Trigger, reads: &mut Reads) {
+        let mut state = self.lock();
+        let number = state.reads + 1;
+        let Some(entry) = state.entries.get_mut(agent_id) else {
+            return;
+        };
+        if entry.reading.is_some() {
+            entry.again = Some(trigger);
+            return;
+        }
+        let at = Instant::now();
+        entry.reading = Some(number);
+        entry.last_at = Some(at);
+        let job = Job {
+            agent_id: agent_id.to_string(),
+            env: self.env.clone(),
+            reader: entry.reader,
+            dir: entry.dir.clone(),
+            probe_dir: reads.settings.probe_dir.clone(),
+            reader_override: reads.settings.reader_override.clone(),
+        };
+        state.reads = number;
+        let task = reads.tasks.spawn(outcome(job));
+        reads.started.insert(
+            task.id(),
+            Started {
+                agent_id: agent_id.to_string(),
+                number,
+                trigger,
+                at,
+            },
+        );
+    }
+
+    /// Takes the result of a read into the entry that started it (dropped when that entry is
+    /// gone), writes its log line, and starts the read asked for meanwhile.
+    fn finish_read(
+        &self,
+        sessions: &Sessions,
+        done: Result<(tokio::task::Id, Result<Quota, QuotaError>), JoinError>,
+        reads: &mut Reads,
+    ) {
+        let (id, result) = match done {
+            Ok((id, result)) => (id, Some(result)),
+            Err(e) => (e.id(), None),
+        };
+        let Some(read) = reads.started.remove(&id) else {
+            return;
+        };
+        let again = {
+            let mut state = self.lock();
+            let Some(entry) = state
+                .entries
+                .get_mut(&read.agent_id)
+                .filter(|e| e.reading == Some(read.number))
+            else {
+                return;
+            };
+            entry.reading = None;
+            match result {
+                Some(result) => self.take_result(sessions, entry, &read, result),
+                None => self.log.error(&format!(
+                    "Reading the quota of agent {} failed: the read panicked",
+                    read.agent_id
+                )),
+            }
+            entry.again.take()
+        };
+        if let Some(trigger) = again {
+            self.start_read(&read.agent_id, trigger, reads);
+        }
+    }
+
+    /// A read's result: a quota is merged in (the windows a turn brought after the read
+    /// started stay); an error leaves the last quota and its time. One log line; `agent.quota`
+    /// when the entry changed.
+    fn take_result(
+        &self,
+        sessions: &Sessions,
+        entry: &mut Entry,
+        read: &Started,
+        result: Result<Quota, QuotaError>,
+    ) {
+        let before = entry.view.clone();
+        let outcome = match result {
+            Ok(quota) => {
+                let merged = merge_query(
+                    entry.view.quota.as_ref(),
+                    quota,
+                    read.at,
+                    &entry.turn_windows,
+                );
+                entry.view.quota = Some(merged);
+                entry.view.updated_at = Some(self.clock.now());
+                entry.view.error = None;
+                "ok".to_string()
+            }
+            Err(QuotaError::NotSignedIn) => {
+                entry.view.error = Some(QuotaErrorView::NotSignedIn {
+                    hint: self.sign_in_hint(entry),
+                });
+                "not_signed_in".to_string()
+            }
+            Err(QuotaError::Stale) => {
+                entry.view.error = Some(QuotaErrorView::Stale);
+                "stale".to_string()
+            }
+            Err(QuotaError::Unavailable { message, .. }) => {
+                let outcome = if message.is_empty() {
+                    "unavailable".to_string()
+                } else {
+                    format!("unavailable: {message}")
+                };
+                entry.view.error = Some(QuotaErrorView::Unavailable { message });
+                outcome
+            }
+        };
+        self.log.info(&format!(
+            "quota {} {} {} {outcome}",
+            read.agent_id,
+            entry.kind.kind(),
+            read.trigger.name()
+        ));
+        if entry.view != before {
+            publish(sessions, &entry.view);
+        }
+    }
+
+    /// What to do to sign the agent in (its kind's `Not signed in` hint for its folder).
+    fn sign_in_hint(&self, entry: &Entry) -> Option<String> {
+        let env = self.env.as_ref()?;
+        let dir = dir_path(entry.kind, &env.home, entry.dir.as_deref());
+        entry
+            .kind
+            .hint(Status::NotSignedIn, &dir, entry.dir.is_none())
+    }
+}
+
+/// The result of one read. Without a home folder nothing is read.
+async fn outcome(job: Job) -> Result<Quota, QuotaError> {
+    let Some(env) = job.env else {
+        return Err(QuotaError::unavailable(hub_platform::NO_HOME_MESSAGE));
+    };
+    match job.reader_override {
+        Some(read) => read(job.agent_id).await,
+        None => {
+            job.reader
+                .read(&env, job.dir.as_deref(), &job.probe_dir)
+                .await
+        }
+    }
 }
 
 /// Sends `agent.quota` with the entry. Called with the service's lock held, so a snapshot's
@@ -280,8 +514,9 @@ fn publish(sessions: &Sessions, view: &AgentQuotaView) {
     sessions.publish("agent.quota", None, data);
 }
 
-/// Starts the service's task: it lists the agents, then takes the messages one at a time
-/// until the sessions are dropped or the core stops. Starting it again does nothing.
+/// Starts the service's task: it lists the agents, then takes the messages one at a time and
+/// the reads as they end, until the sessions are dropped or the core stops. Starting it again
+/// does nothing.
 pub(crate) fn spawn(sessions: &Arc<Sessions>, settings: QuotaSettings) {
     let quotas = sessions.quotas();
     let Some(receiver) = quotas
@@ -300,8 +535,13 @@ async fn run(
     weak: Weak<Sessions>,
     mut receiver: mpsc::UnboundedReceiver<Message>,
     mut stop: watch::Receiver<bool>,
-    _settings: QuotaSettings,
+    settings: QuotaSettings,
 ) {
+    let mut reads = Reads {
+        tasks: JoinSet::new(),
+        started: HashMap::new(),
+        settings,
+    };
     let work = async {
         {
             let Some(sessions) = weak.upgrade() else {
@@ -309,18 +549,27 @@ async fn run(
             };
             sessions.quotas().reload(&sessions).await;
         }
-        // One at a time: a `sessions_changed` is over before the windows sent after it.
-        while let Some(message) = receiver.recv().await {
-            let Some(sessions) = weak.upgrade() else {
-                return;
-            };
-            sessions.quotas().handle(&sessions, message).await;
+        loop {
+            tokio::select! {
+                // One at a time: a `sessions_changed` is over before the windows sent after it.
+                message = receiver.recv() => {
+                    let Some(message) = message else { return };
+                    let Some(sessions) = weak.upgrade() else { return };
+                    sessions.quotas().handle(&sessions, message, &mut reads).await;
+                }
+                Some(done) = reads.tasks.join_next_with_id() => {
+                    let Some(sessions) = weak.upgrade() else { return };
+                    sessions.quotas().finish_read(&sessions, done, &mut reads);
+                }
+            }
         }
     };
     tokio::select! {
         () = work => {}
         _ = stop.wait_for(|stop| *stop) => {}
     }
+    // Aborts the reads in progress: their futures are dropped, their results never taken.
+    drop(reads);
 }
 
 /// The windows of a turn (I1) merged into `quota`: into the [`MAIN_GROUP`] group, a window of
@@ -363,8 +612,6 @@ fn put_window(windows: &mut Vec<QuotaWindow>, window: QuotaWindow) {
 /// everything else is the result's. A kept window replaces the result's window of the same id
 /// or goes at the end of its group; the groups the result lacks go first, each with only its
 /// kept windows (and `current`'s label and title).
-// Used by a later commit's reads.
-#[allow(dead_code)]
 pub(crate) fn merge_query(
     current: Option<&Quota>,
     result: Quota,
