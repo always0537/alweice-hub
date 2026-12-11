@@ -1,13 +1,17 @@
 //! agy's tool calls as tool cards (DESIGN-07 I1): the kind, what the tool acts on, its input,
 //! output and diff, from ACP's `tool_call` and `tool_call_update`. The Hub's own rule; ACP has
-//! no tool cards.
+//! no tool cards. An `update_steps` call is agy's to-do list: it becomes a to-do update (kind
+//! `todos`, the whole list), as Claude's `TodoWrite` does (ADR-12-4).
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use serde_json::Value;
 
-use crate::session::{Cutter, SessionEvent, ToolDiff, ToolKind, input_json, target_text};
+use crate::session::{
+    Cutter, SessionEvent, TodoEntry, TodoOp, TodoStatus, ToolDiff, ToolKind, ToolTodos, input_json,
+    target_text,
+};
 
 /// What is known of a tool call that has not ended, from its `tool_call` and the
 /// `tool_call_update`s after it; each update replaces what it carries.
@@ -23,6 +27,9 @@ struct Call {
     diff: Option<ToolDiff>,
     /// The diff the `tool_call` event carried, so the result does not send it again.
     sent_diff: Option<ToolDiff>,
+    /// Whether the `tool_call` became a to-do update ([`todos_of_steps`]): its kind stays
+    /// `todos` whatever the updates after it say.
+    todos: bool,
 }
 
 impl Call {
@@ -62,10 +69,18 @@ impl Tools {
     /// A `tool_call`: a `tool_call` event with its title (empty when it has none), kind
     /// (`other` when it has none or one not in the set), target, diff, and input when there
     /// is no diff; then, when it carries a final `status` itself (a replay), its `tool_result`.
+    /// An `update_steps` call with steps is a to-do update instead: kind `todos` and the whole
+    /// list ([`todos_of_steps`]).
     pub(super) fn call(&mut self, id: &str, update: &Value) -> Vec<SessionEvent> {
+        let todos = todos_of_steps(update);
+        let kind = match todos {
+            Some(_) => ToolKind::Todos,
+            None => str_field(update, "kind").map_or(ToolKind::Other, ToolKind::from_name),
+        };
         let mut call = Call {
             title: Some(str_field(update, "title").unwrap_or_default().to_string()),
-            kind: Some(str_field(update, "kind").map_or(ToolKind::Other, ToolKind::from_name)),
+            kind: Some(kind),
+            todos: todos.is_some(),
             ..Call::default()
         };
         call.take(update);
@@ -81,7 +96,7 @@ impl Tools {
             target: target_of(&call, &self.cwd),
             input: cutter.input(input),
             diff: cutter.diff(call.diff.clone()),
-            todos: None,
+            todos,
             truncated: cutter.truncated(),
         };
         call.sent_diff = call.diff.clone();
@@ -91,14 +106,15 @@ impl Tools {
         events
     }
 
-    /// A `tool_call_update`: what it carries replaces what is known of the call; no event
-    /// until it carries a final `status`, then the `tool_result`.
+    /// A `tool_call_update`: what it carries replaces what is known of the call, except the
+    /// kind of a to-do update (agy's updates of `update_steps` say `other`); no event until it
+    /// carries a final `status`, then the `tool_result`.
     pub(super) fn update(&mut self, id: &str, update: &Value) -> Vec<SessionEvent> {
         let call = self.calls.entry(id.to_string()).or_default();
         if let Some(title) = str_field(update, "title") {
             call.title = Some(title.to_string());
         }
-        if let Some(kind) = str_field(update, "kind") {
+        if let Some(kind) = str_field(update, "kind").filter(|_| !call.todos) {
             call.kind = Some(ToolKind::from_name(kind));
         }
         call.take(update);
@@ -107,7 +123,8 @@ impl Tools {
 
     /// When `update` has a final `status` (`completed`, `failed`): the call's `tool_result`,
     /// with its output, the latest title, kind and target (always, DESIGN-07 K12), and its diff
-    /// when the `tool_call` did not carry that one. The call is then forgotten.
+    /// when the `tool_call` did not carry that one. The call is then forgotten. A to-do
+    /// update's result keeps the kind `todos` and carries no list: the call's list stays.
     fn end(&mut self, id: &str, update: &Value) -> Option<SessionEvent> {
         let ok = match str_field(update, "status") {
             Some("completed") => true,
@@ -133,6 +150,44 @@ impl Tools {
             truncated: cutter.truncated(),
         })
     }
+}
+
+/// The to-do list an `update_steps` call carries, as the whole list (`replace`): each of
+/// `args.steps` in order, its `title` trimmed as the text, its `status` (`pending`,
+/// `in_progress`, `done` or `completed`), no id. A step that is not an object, has a blank or
+/// non-string `title`, or another status is left out. `None` for any other tool, when
+/// `args.steps` is not an array, or when no step is left (an empty list would read as
+/// "Created 0 tasks").
+///
+/// The Hub's own rule (ADR-12-4): agy 1.5.27 reports its to-do list as the update_steps tool.
+fn todos_of_steps(update: &Value) -> Option<ToolTodos> {
+    if str_field(update, "name") != Some("update_steps") {
+        return None;
+    }
+    let items: Vec<TodoEntry> = update
+        .get("args")?
+        .get("steps")?
+        .as_array()?
+        .iter()
+        .filter_map(|step| {
+            let text = str_field(step, "title")?.trim();
+            let status = match str_field(step, "status")? {
+                "pending" => TodoStatus::Pending,
+                "in_progress" => TodoStatus::InProgress,
+                "done" | "completed" => TodoStatus::Completed,
+                _ => return None,
+            };
+            (!text.is_empty()).then(|| TodoEntry {
+                id: None,
+                text: Some(text.to_string()),
+                status: Some(status),
+            })
+        })
+        .collect();
+    (!items.is_empty()).then_some(ToolTodos {
+        op: TodoOp::Replace,
+        items,
+    })
 }
 
 fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
