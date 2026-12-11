@@ -10,6 +10,7 @@ Alweice Hub v3: a core (`alweice-hub serve`) with an HTTP API, a Vue web app it 
 | `crates/hub-platform` | Everything that differs between operating systems |
 | `crates/hub-agent` | Agent kinds (one adapter each in `src/adapters/`), folder and name rules, status, scan, the agents registry |
 | `crates/hub-client` | The CLI's way to the core: `core.json`, the token, the API, connection messages; version numbers, the latest version (`latest.json`), release downloads, `SHA256SUMS` and its signature, the web app archive, the install lock |
+| `crates/hub-http` | HTTPS requests to the outside: the TLS setup and the proxy rule, for `hub-client` and `hub-agent` |
 | `crates/hub-cli` | The `alweice-hub` executable |
 | `web/` | Vue 3 web app; builds to `web/dist`, shipped as `alweice-web/` next to the executable |
 | `scripts/` | Install script templates (`install.ps1.in`, `install.sh.in`); `cargo xtask render-scripts` fills them |
@@ -31,12 +32,12 @@ Run every check with `cargo xtask ci`, and the browser tests with `cargo xtask e
 2. **OS-specific code lives only in `crates/hub-platform`.** Each difference has three
    implementations: Windows, Linux and a fake for tests. (`xtask` is a build tool, not part of
    the product, and may check the OS itself.) `cargo xtask check-platform` (part of
-   `cargo xtask ci`) scans `hub-core`, `hub-agent`, `hub-client` and `hub-cli` for `cfg(windows)`,
-   `std::os::...`, OS crates and the like, and fails on any match. What does not ship is
-   skipped: unit test files named `tests.rs`, integration tests in `crates/<crate>/tests/` (put
-   tests that differ per OS there) and `build.rs` (which reads the target from
-   `CARGO_CFG_TARGET_OS`, not `cfg!`). Texts that differ per OS (the linger and "no systemd"
-   messages) come from `hub-platform`; the CLI only prints them.
+   `cargo xtask ci`) scans `hub-core`, `hub-agent`, `hub-client`, `hub-http` and `hub-cli` for
+   `cfg(windows)`, `std::os::...`, OS crates and the like, and fails on any match. What does
+   not ship is skipped: unit test files named `tests.rs`, integration tests in
+   `crates/<crate>/tests/` (put tests that differ per OS there) and `build.rs` (which reads the
+   target from `CARGO_CFG_TARGET_OS`, not `cfg!`). Texts that differ per OS (the linger and
+   "no systemd" messages) come from `hub-platform`; the CLI only prints them.
 3. **Test-only switches sit behind the `test-hooks` feature.** Their environment variables start
    with `HUB_TEST_`. Release builds do not include them.
 4. **Tests do not change their own process's environment variables.** Pass settings as arguments

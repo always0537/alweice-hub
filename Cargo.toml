@@ -5,6 +5,7 @@ members = [
     "crates/hub-platform",
     "crates/hub-agent",
     "crates/hub-client",
+    "crates/hub-http",
     "crates/hub-cli",
     "xtask",
 ]
@@ -18,6 +19,7 @@ license = "MIT"
 hub-agent = { path = "crates/hub-agent" }
 hub-client = { path = "crates/hub-client" }
 hub-core = { path = "crates/hub-core" }
+hub-http = { path = "crates/hub-http" }
 hub-platform = { path = "crates/hub-platform" }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 serde = { version = "1.0.229", features = ["derive"] }
