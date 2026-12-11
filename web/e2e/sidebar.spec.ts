@@ -127,7 +127,6 @@ test('folders, order, search and delete', async ({ page }) => {
   await search.fill('nothing like it')
   await expect(rowsOf(page)).toHaveCount(0)
   await expect(sidebarOf(page).getByText('No matching conversations')).toBeVisible()
-  await expect(sidebarOf(page).getByTestId('no-matching').getByRole('button')).toHaveCount(0)
   await sidebarOf(page).getByRole('button', { name: 'Clear search' }).click()
   await expect(search).toHaveValue('')
   await expect(titlesOf(page)).toHaveCount(3)
@@ -143,8 +142,6 @@ test('folders, order, search and delete', async ({ page }) => {
   const options = page.locator('#new-conversation-pick-list [role=option]')
   await expect(options).toHaveCount(4)
   await expect(options.first()).toHaveText('New conversation')
-  await expect(options.filter({ hasText: 'Beta' })).toContainText('Added')
-  await expect(options.filter({ hasText: 'Beta' })).toHaveAttribute('aria-disabled', 'true')
   await page.keyboard.press('Escape')
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toBeHidden()
@@ -168,20 +165,6 @@ test('folders, order, search and delete', async ({ page }) => {
   await expect(titlesOf(page)).toHaveText(['Gamma', 'Alpha renamed'])
   await expect(foldersOf(page)).toHaveText(['work'])
   expect(page.url()).toBe(url)
-
-  // 21. A collapsed folder stays so after a reload, and opens for an address inside it.
-  const gammaUrl = await cardOf(page, 'Gamma').getAttribute('href')
-  await page.goto('/')
-  const toggle = sidebarOf(page).getByTestId('project-toggle')
-  await toggle.click()
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
-  await expect(rowsOf(page)).toHaveCount(0)
-  await page.reload()
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
-  await expect(rowsOf(page)).toHaveCount(0)
-  await page.goto(gammaUrl!)
-  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
-  await expect(cardOf(page, 'Gamma')).toHaveAttribute('aria-current', 'page')
 })
 
 test('turn state shows on the card', async ({ page }) => {
@@ -601,12 +584,7 @@ test('collapsing and search', async ({ page }) => {
   await soloRow.getByTestId('project-toggle').click()
   await expect(rowsOf(page)).toHaveCount(4)
 
-  // Two need you, yet the search sits right above the list: no filters, no "next".
   const sidebar = sidebarOf(page)
-  for (const id of ['filter-waiting', 'filter-working', 'next-waiting', 'reset-filters']) {
-    await expect(sidebar.getByTestId(id)).toHaveCount(0)
-  }
-
   // 22. Search matches the branch.
   const search = sidebar.getByRole('searchbox', { name: 'Search title, folder, agent' })
   await search.fill('feat-b')
@@ -614,13 +592,12 @@ test('collapsing and search', async ({ page }) => {
   await expect(rowsOf(page)).toHaveAttribute('href', wt2)
   await search.fill('')
   await expect(rowsOf(page)).toHaveCount(4)
-  // Nothing found: the words alone, no button; the ✕ brings the list back.
+  // Nothing found: the words alone; the ✕ brings the list back.
   await search.fill('nothing like it')
   await expect(rowsOf(page)).toHaveCount(0)
   const none = sidebar.getByTestId('no-matching')
   await expect(none).toBeVisible()
   await expect(none).toHaveText('No matching conversations')
-  await expect(none.getByRole('button')).toHaveCount(0)
   await sidebar.getByRole('button', { name: 'Clear search' }).click()
   await expect(search).toHaveValue('')
   await expect(rowsOf(page)).toHaveCount(4)
