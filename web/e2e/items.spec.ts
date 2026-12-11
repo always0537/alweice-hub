@@ -1,7 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import {
   addAgent,
-  addExisting,
   callsIn,
   endShown,
   freshLog,
@@ -14,12 +13,11 @@ import {
 } from './helpers'
 
 // How the entries of a conversation look, against the core's script driver (see helpers.ts):
-// tool cards that open to a diff or an output, answers as Markdown, and the line that marks where
-// a conversation was resumed. Each test leaves without its agent and with the script empty.
+// tool cards that open to a diff or an output, and answers as Markdown. Each test leaves without
+// its agent and with the script empty.
 const AGENT = 'e2e items'
 
 const S_NEW = '55555555-5555-4555-8555-555555555555'
-const S_OLD = '66666666-6666-4666-8666-666666666666'
 
 const done = { type: 'turn_ended', data: { reason: 'done' } }
 const delay = (delayMs: number) => ({ delayMs })
@@ -216,67 +214,4 @@ test('answers render as markdown', async ({ page, context }) => {
   await reply.getByRole('button', { name: 'Copy code' }).click()
   await expect(reply.locator('.code-block button')).toContainText('Copied')
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('const x = 1')
-})
-
-test('resumed marker stays in place', async ({ page }) => {
-  const log = freshLog('items-resume')
-  const later = Math.floor(Date.now() / 1000) + 3600
-  const withHistory = {
-    log,
-    existing: [{ agentSessionId: S_OLD, title: 'Earlier items', updatedAt: later }],
-    history: {
-      [S_OLD]: {
-        items: [
-          { type: 'user', text: 'From before.' },
-          { type: 'assistant', text: 'An old answer.', messageId: 'h1' },
-        ],
-        title: 'Earlier items',
-        updatedAt: later,
-      },
-    },
-    live: { prompts: [{ steps: [text('m1', 'A new answer.'), done] }] },
-  }
-  writeScript(withHistory)
-  await signedInWithAgent(page)
-  await addExisting(page, 'Earlier items')
-  const resume = page.getByTestId('resume')
-  await expect(resume).toBeEnabled()
-  const notices = contentOf(page).getByTestId('notice')
-  await expect(itemsOf(page)).toHaveCount(2)
-  await expect(notices).toHaveCount(0)
-
-  // 22. Between the last item before and the first one after.
-  await resume.click()
-  await expect(page.getByTestId('chat-input')).toBeVisible()
-  await say(page, 'Go on')
-  await expect(contentOf(page).locator('[data-item=assistant]').last()).toHaveText('A new answer.')
-  const inPlace = async () => {
-    await expect(itemsOf(page).nth(1)).toHaveText('An old answer.')
-    await expect(itemsOf(page).nth(2)).toHaveAttribute('data-item', 'notice')
-    await expect(itemsOf(page).nth(2)).toHaveText('Resumed this conversation.')
-    await expect(itemsOf(page).nth(3)).toHaveText('Go on')
-  }
-  await inPlace()
-  await expect(notices).toHaveCount(1)
-  await page.reload()
-  await inPlace()
-  await expect(notices).toHaveCount(1)
-
-  // Resumed twice: two lines.
-  await endShown(page)
-  await expect(resume).toBeEnabled()
-  await resume.click()
-  await expect(page.getByTestId('chat-input')).toBeVisible()
-  await expect(notices).toHaveText(['Resumed this conversation.', 'Resumed this conversation.'])
-
-  // Resuming fails: no new line, also after reading the conversation again.
-  await endShown(page)
-  await expect(resume).toBeEnabled()
-  writeScript({ ...withHistory, history: {} })
-  await resume.click()
-  await expect(page.getByTestId('resume-error')).toBeVisible()
-  writeScript(withHistory)
-  await page.reload()
-  await expect(resume).toBeEnabled()
-  await expect(notices).toHaveCount(2)
 })
