@@ -296,13 +296,36 @@ pub fn files_under(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// A port nothing listens on right now (the OS picks it; always above 7800).
+/// A port nothing listens on right now, from 20000–32767 (above 7800, below the ports the OS
+/// hands out by itself); never the same one twice in this process.
+///
+/// The OS picks the port of a `bind` to port 0, and of every outgoing connection, from its own
+/// range (Linux's `ip_local_port_range`, 32768–60999 by default; Windows' dynamic ports,
+/// 49152–65535) and hands a port out again as soon as nothing holds it. A port the OS chose for
+/// this function and that was let go could so go to another test's fake Release server (or
+/// anything else binding port 0) before the install it was meant for binds it: "Port <n> is in
+/// use". Below both ranges no port is handed out by the OS. A counter keeps the tests of this
+/// process apart; its start depends on the process id, so that test processes running at the
+/// same time rarely meet. Each port is first bound on 127.0.0.1 and let go; one that cannot be
+/// bound (in use, or reserved, as Windows does with some ranges) is skipped.
 pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    const FIRST: u32 = 20000;
+    const COUNT: u32 = 32768 - FIRST;
+    // 63 starts 200 ports apart; one test process uses far fewer.
+    static START: OnceLock<u32> = OnceLock::new();
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let start = *START.get_or_init(|| std::process::id() % 63 * 200);
+    for _ in 0..COUNT {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let port = (FIRST + (start + n) % COUNT) as u16;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    panic!("no free port in {FIRST}-32767");
 }
 
 pub fn text(bytes: &[u8]) -> String {
