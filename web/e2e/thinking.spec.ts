@@ -182,13 +182,14 @@ test('thinking inside a group and gone once folded', async ({ page }) => {
   await group.click()
   expect(await shown(page)).toEqual(['0:user', 'G1', '1:tool', '2:thinking', '3:tool'])
 
-  // Ended at the bottom: folded, the same summary, and no thinking once opened.
+  // Ended at the bottom: folded, the same summary; opened, its one group is drawn as plain rows,
+  // with no thinking.
   const summary = turnSummaries(page)
   await expect(summary).toHaveAttribute('aria-expanded', 'false')
   await expect(summary.getByTestId('turn-text')).toHaveText('2 commands')
   await summary.click()
-  await expect(group).toHaveAttribute('aria-expanded', 'true')
-  expect(await shown(page)).toEqual(['0:user', 'S', 'G1', '1:tool', '3:tool', '4:assistant'])
+  await expect(group).toHaveCount(0)
+  expect(await shown(page)).toEqual(['0:user', 'S', '1:tool', '3:tool', '4:assistant'])
   await expect(toggles(page)).toHaveCount(0)
 })
 

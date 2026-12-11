@@ -9,7 +9,8 @@
 // with Jump to latest to go down. The items are drawn as turns (`layoutTurns`): a turn that ended
 // folds to the user's message, a summary row and the final answer, and consecutive tool calls
 // fold into a group; the reader opens them, and what they opened stays open until another
-// session is shown.
+// session is shown. Once a turn has folded, opening it again shows the cards of its group without
+// the group's row when that group is all its middle holds (PRD-16).
 import {
   computed,
   nextTick,
@@ -19,6 +20,7 @@ import {
   ref,
   useTemplateRef,
   watch,
+  watchEffect,
 } from 'vue'
 import { useRoute } from 'vue-router'
 import {
@@ -160,6 +162,9 @@ const openGroups = reactive(new Set<number>())
 // Turns that ended while the reader was scrolled up: they stay open until the reader is back at
 // the bottom, so what they read does not fold away.
 const foldLater = reactive(new Set<number>())
+// Turns that have folded, by their keys; kept and cleared as the above. Opened again, such a turn
+// whose middle is one group shows that group's items without the group's row (PRD-16).
+const foldedOnce = reactive(new Set<number>())
 
 /**
  * A turn folds once it ended, when it has a middle, the reader did not open it and it is not
@@ -173,6 +178,17 @@ function isFolded(turn: Turn): boolean {
     !foldLater.has(turn.key)
   )
 }
+
+// After the watchers (`flush: 'post'`): a turn that ends while the reader is scrolled up is put in
+// `foldLater` by one of them first, so it is not taken for a folded one.
+watchEffect(
+  () => {
+    for (const block of blocks.value) {
+      if (block.type === 'turn' && isFolded(block)) foldedOnce.add(block.key)
+    }
+  },
+  { flush: 'post' },
+)
 
 function toggleTurn(turn: Turn) {
   if (isFolded(turn)) {
@@ -424,6 +440,7 @@ watch(
     openTurns.clear()
     openGroups.clear()
     foldLater.clear()
+    foldedOnce.clear()
     read(sessionId)
   },
   { immediate: true },
@@ -498,6 +515,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
                   :folded="isFolded(block)"
                   :open-groups="openGroups"
                   :show-thinking="block.running || foldLater.has(block.key)"
+                  :flatten="!block.running && !foldLater.has(block.key) && foldedOnce.has(block.key)"
                   @toggle-turn="toggleTurn(block)"
                   @toggle-group="toggleGroup"
                 >
