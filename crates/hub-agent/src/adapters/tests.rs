@@ -199,9 +199,23 @@ async fn every_kind_has_a_session_driver() {
 
 #[test]
 fn every_kind_reads_quota() {
+    for kind in ALL {
+        assert!(kind.quota().is_some(), "{}", kind.kind());
+    }
     let home = Path::new("/home/someone");
-    let c = claude().quota().expect("claude reads its quota");
+    let c = claude().quota().unwrap();
     assert!(!c.needs_cli());
     assert!(!c.reads_after_turn());
     assert_eq!(c.sign_in_file(home), None);
+    let a = agy().quota().unwrap();
+    assert!(a.needs_cli());
+    assert!(a.reads_after_turn());
+    assert_eq!(
+        a.sign_in_file(home),
+        Some(
+            home.join(".gemini")
+                .join("antigravity-cli")
+                .join("antigravity-oauth-token")
+        )
+    );
 }

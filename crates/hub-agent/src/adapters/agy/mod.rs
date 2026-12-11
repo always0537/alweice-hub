@@ -4,6 +4,8 @@
 //! Signed in when `~/.gemini/antigravity-cli/antigravity-oauth-token` exists.
 //! (`~/.gemini/oauth_creds.json` belongs to Gemini CLI and says nothing about agy.) This check
 //! comes from the file's name and modification time; it was not tested by signing out and in.
+//!
+//! The account's quota is read with `agy -p /usage` in an empty folder (see `quota.rs`).
 
 use std::path::{Path, PathBuf};
 
@@ -12,6 +14,7 @@ use crate::{AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 
 mod acp;
 mod live;
+mod quota;
 mod sessions;
 mod tools;
 
@@ -22,6 +25,13 @@ pub struct Agy;
 
 const DIR_NAME: &str = ".gemini";
 const TOKEN_FILE: [&str; 2] = ["antigravity-cli", "antigravity-oauth-token"];
+
+/// The file that exists while agy is signed in (`~/.gemini/antigravity-cli/...`).
+fn token_file(home: &Path) -> PathBuf {
+    TOKEN_FILE
+        .iter()
+        .fold(Agy.default_dir(home), |p, part| p.join(part))
+}
 
 impl AgentKind for Agy {
     fn kind(&self) -> &'static str {
@@ -50,10 +60,7 @@ impl AgentKind for Agy {
     }
 
     fn signed_in(&self, home: &Path, _dir: Option<&Path>) -> bool {
-        TOKEN_FILE
-            .iter()
-            .fold(self.default_dir(home), |p, part| p.join(part))
-            .exists()
+        token_file(home).exists()
     }
 
     fn hint(&self, status: Status, dir_path: &Path, _is_default: bool) -> Option<String> {
@@ -70,6 +77,6 @@ impl AgentKind for Agy {
     }
 
     fn quota(&self) -> Option<&dyn crate::quota::QuotaReader> {
-        None
+        Some(&quota::AGY_QUOTA)
     }
 }
