@@ -1,0 +1,373 @@
+//! When the quota service reads an agent's quota (DESIGN-17 C3): a browser connecting, the
+//! start, an agent's first session, a turn of a kind whose turns bring no quota. Nothing here
+//! reads a real quota: every read goes through the quota script (`TestCore::quota_script`).
+
+#![cfg(feature = "test-hooks")]
+
+mod common;
+
+use std::fs;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use common::live::*;
+use common::{Socket, TestCore, next, origin, sign_in, try_connect};
+use hub_core::clock::Clock;
+use hub_platform::testing::write_fake_cli;
+use serde_json::{Value, json};
+
+/// How long a test waits to see that something does not happen.
+const QUIET: Duration = Duration::from_secs(1);
+
+fn quota_script_path(c: &TestCore) -> PathBuf {
+    c.dir.path().join("quotas.json")
+}
+
+/// Writes the quota script.
+fn write_quotas(c: &TestCore, script: Value) {
+    fs::write(quota_script_path(c), script.to_string()).unwrap();
+}
+
+/// [`core_with`] reading quotas from the quota script (empty at first), idle reads an hour
+/// apart, and every prompt ending its turn at once.
+fn quota_core(configure: impl FnOnce(&mut TestCore)) -> TestCore {
+    core_with(|c| {
+        write_script(c, live(json!({}), on_prompt(json!([turn_done()]))));
+        write_quotas(c, json!({}));
+        c.quota_script = Some(quota_script_path(c));
+        c.quota_idle = Some(Duration::from_secs(3600));
+        configure(c);
+    })
+}
+
+/// A quota with one 5h window used `used_bp`.
+fn quota(used_bp: u64) -> Value {
+    json!({"groups": [{"id": "main", "label": null, "title": null, "windows": [
+        {"id": "5h", "label": "5h", "usedBp": used_bp, "resetsAt": 1_796_979_600}
+    ]}]})
+}
+
+/// Connects to the event socket as a browser (with a new sign-in); its `hello` read.
+fn browser(c: &TestCore) -> Socket {
+    let cookie = sign_in(c);
+    let origin = origin(c);
+    let mut socket = try_connect(c, "since=0", &[("Cookie", &cookie), ("Origin", &origin)])
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(next(&mut socket)["type"], "hello");
+    socket
+}
+
+/// Connects to the event socket with the CLI's token; its `hello` read.
+fn cli(c: &TestCore) -> Socket {
+    let mut socket = try_connect(c, "since=0", &[("Authorization", &c.bearer())])
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(next(&mut socket)["type"], "hello");
+    socket
+}
+
+/// Closes the socket and waits a little for the core to count it gone.
+fn close(mut socket: Socket) {
+    let _ = socket.close(None);
+    while socket.read().is_ok() {}
+    std::thread::sleep(Duration::from_millis(300));
+}
+
+/// The messages up to and including the first for which `pick` holds.
+fn until(socket: &mut Socket, pick: impl Fn(&Value) -> bool) -> Vec<Value> {
+    let mut seen = Vec::new();
+    loop {
+        let event = next(socket);
+        let done = pick(&event);
+        seen.push(event);
+        if done {
+            return seen;
+        }
+    }
+}
+
+/// The `quota …` lines of the core's log, without their time and level.
+fn quota_lines(c: &TestCore) -> Vec<String> {
+    fs::read_to_string(c.data_dir().join("logs").join("core.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once(" INFO quota ").map(|(_, rest)| rest))
+        .map(|rest| format!("quota {rest}"))
+        .collect()
+}
+
+/// Waits until the log has `n` `quota` lines; they.
+fn wait_lines(c: &TestCore, n: usize) -> Vec<String> {
+    wait_until(&format!("{n} quota lines"), || quota_lines(c).len() >= n);
+    quota_lines(c)
+}
+
+/// The entry of `agent_id` in `GET /api/quotas`, if any.
+fn entry(c: &TestCore, agent_id: &str) -> Option<Value> {
+    let r = get(c, "/api/quotas");
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["quotas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["agentId"] == agent_id)
+        .cloned()
+}
+
+/// Starts a session of `agent_id` and waits until the quota service tracks the agent.
+fn first_session(c: &TestCore, agent_id: &str) -> Value {
+    let session = create(c, agent_id, "hi");
+    wait_until("the agent to be tracked", || entry(c, agent_id).is_some());
+    session
+}
+
+/// Makes `~/<folder>` a signed-in Claude Code folder.
+fn claude_folder(c: &TestCore, folder: &str) {
+    let dir = c.home().join(folder);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(".credentials.json"), "").unwrap();
+}
+
+/// The Antigravity sign-in file.
+fn agy_token(c: &TestCore) -> PathBuf {
+    c.home()
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("antigravity-oauth-token")
+}
+
+/// A signed-in Antigravity agent (a fake `agy` and its sign-in file). Returns its id.
+fn add_agy(c: &TestCore) -> String {
+    write_fake_cli(&c.bin(), "agy", "1.0").unwrap();
+    let token = agy_token(c);
+    fs::create_dir_all(token.parent().unwrap()).unwrap();
+    fs::write(&token, "token").unwrap();
+    let body = json!({ "kind": "agy", "dir": null, "name": "agy" }).to_string();
+    let r = send(c, "POST", "/api/agents", Some(&body));
+    assert_eq!(r.status, 201, "{}", r.body);
+    r.json()["id"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_browser_connecting_reads_quota() {
+    let c = quota_core(|_| {});
+    let agent = add_agent(&c, None, "work");
+    write_quotas(&c, json!({ &agent: {"quota": quota(1500)} }));
+    first_session(&c, &agent);
+
+    // No browser: nothing is read.
+    std::thread::sleep(QUIET);
+    assert_eq!(entry(&c, &agent).unwrap()["quota"], Value::Null);
+    assert!(quota_lines(&c).is_empty(), "{:?}", quota_lines(&c));
+
+    // A browser connects: read once.
+    let mut socket = browser(&c);
+    let sent = until(&mut socket, |e| e["type"] == "agent.quota")
+        .pop()
+        .unwrap();
+    assert_eq!(
+        sent["data"],
+        json!({"agentId": agent, "quota": quota(1500), "updatedAt": c.clock.now(),
+               "error": null})
+    );
+    assert_eq!(
+        wait_lines(&c, 1),
+        [format!("quota {agent} claude connect ok")]
+    );
+
+    // Each time again: a reload, a reconnect.
+    close(socket);
+    let _socket = browser(&c);
+    assert_eq!(
+        wait_lines(&c, 2),
+        [
+            format!("quota {agent} claude connect ok"),
+            format!("quota {agent} claude connect ok"),
+        ]
+    );
+}
+
+#[test]
+fn cli_sockets_are_not_browsers() {
+    let c = quota_core(|_| {});
+    let agent = add_agent(&c, None, "work");
+    write_quotas(&c, json!({ &agent: {"quota": quota(1500)} }));
+    first_session(&c, &agent);
+
+    let _socket = cli(&c);
+    std::thread::sleep(QUIET);
+    assert!(quota_lines(&c).is_empty(), "{:?}", quota_lines(&c));
+    assert_eq!(entry(&c, &agent).unwrap()["quota"], Value::Null);
+}
+
+#[test]
+fn starting_reads_when_browsers_are_there() {
+    let mut c = quota_core(|_| {});
+    let agent = add_agent(&c, None, "work");
+    write_quotas(&c, json!({ &agent: {"quota": quota(1500)} }));
+    first_session(&c, &agent);
+    let socket = browser(&c);
+    wait_lines(&c, 1);
+
+    // The core starts again: the browser comes back once it is up, so it is a connect.
+    c.restart();
+    drop(socket);
+    let _socket = browser(&c);
+    assert_eq!(
+        wait_lines(&c, 2),
+        [
+            format!("quota {agent} claude connect ok"),
+            format!("quota {agent} claude connect ok"),
+        ]
+    );
+    wait_until("the new core's entry", || {
+        entry(&c, &agent).is_some_and(|e| e["quota"] == quota(1500))
+    });
+}
+
+#[test]
+fn a_new_agent_is_read_at_once() {
+    let c = quota_core(|c| claude_folder(c, ".claude-two"));
+    let a = add_agent(&c, None, "work");
+    let b = add_agent(&c, Some("~/.claude-two"), "two");
+    write_quotas(
+        &c,
+        json!({ &a: {"quota": quota(1500)}, &b: {"quota": quota(2500)} }),
+    );
+
+    // A browser is there: the first session's agent is read at once.
+    let socket = browser(&c);
+    create(&c, &a, "hi");
+    assert_eq!(wait_lines(&c, 1), [format!("quota {a} claude new ok")]);
+
+    // No browser: not read until one connects.
+    close(socket);
+    first_session(&c, &b);
+    std::thread::sleep(QUIET);
+    assert_eq!(quota_lines(&c).len(), 1, "{:?}", quota_lines(&c));
+    let _socket = browser(&c);
+    let mut lines = wait_lines(&c, 3);
+    lines.sort();
+    let mut expected = vec![
+        format!("quota {a} claude connect ok"),
+        format!("quota {a} claude new ok"),
+        format!("quota {b} claude connect ok"),
+    ];
+    expected.sort();
+    assert_eq!(lines, expected);
+}
+
+#[test]
+fn agy_turns_read_quota() {
+    let c = quota_core(|_| {});
+    let claude = add_agent(&c, None, "work");
+    let agy = add_agy(&c);
+    write_quotas(
+        &c,
+        json!({ &claude: {"quota": quota(1500)}, &agy: {"quota": quota(2500)} }),
+    );
+    let mut socket = cli(&c);
+
+    // A Claude Code turn ends: its turns bring their quota, nothing is read.
+    create(&c, &claude, "hi");
+    until(&mut socket, |e| e["type"] == "session.turn_ended");
+    // An Antigravity turn ends: read, with no browser.
+    create(&c, &agy, "hi");
+    assert_eq!(wait_lines(&c, 1), [format!("quota {agy} agy turn ok")]);
+    std::thread::sleep(QUIET);
+    assert_eq!(quota_lines(&c).len(), 1, "{:?}", quota_lines(&c));
+    assert_eq!(entry(&c, &agy).unwrap()["quota"], quota(2500));
+    assert_eq!(entry(&c, &claude).unwrap()["quota"], Value::Null);
+}
+
+#[test]
+fn quota_script_entries() {
+    let c = quota_core(|_| {});
+    let agent = add_agent(&c, None, "work");
+    first_session(&c, &agent);
+    let no_entry = json!({"kind": "unavailable", "message": "no quota script entry"});
+
+    // Each read is a browser connecting; the script is read again each time.
+    let mut lines = 0;
+    let mut read = |script: Option<&str>| {
+        match script {
+            Some(text) => fs::write(quota_script_path(&c), text).unwrap(),
+            None => {
+                let _ = fs::remove_file(quota_script_path(&c));
+            }
+        }
+        let socket = browser(&c);
+        lines += 1;
+        wait_lines(&c, lines);
+        close(socket);
+        entry(&c, &agent).unwrap()
+    };
+
+    let unavailable =
+        json!({ &agent: {"error": {"kind": "unavailable", "message": "rate limited"}} });
+    let got = read(Some(&unavailable.to_string()));
+    assert_eq!(
+        got["error"],
+        json!({"kind": "unavailable", "message": "rate limited"})
+    );
+    let stale = json!({ &agent: {"error": {"kind": "stale"}} });
+    assert_eq!(
+        read(Some(&stale.to_string()))["error"],
+        json!({"kind": "stale"})
+    );
+    let signed_out = json!({ &agent: {"error": {"kind": "not_signed_in"}} });
+    assert_eq!(
+        read(Some(&signed_out.to_string()))["error"],
+        json!({"kind": "not_signed_in", "hint": "Run claude in a terminal to sign in"})
+    );
+    let ok = json!({ &agent: {"quota": quota(1500)} });
+    let got = read(Some(&ok.to_string()));
+    assert_eq!(got["quota"], quota(1500));
+    assert_eq!(got["error"], Value::Null);
+    assert_eq!(read(None)["error"], no_entry);
+    assert_eq!(read(Some("not json"))["error"], no_entry);
+    assert_eq!(
+        read(Some(
+            &json!({"someone-else": {"quota": quota(1)}}).to_string()
+        ))["error"],
+        no_entry
+    );
+    assert_eq!(
+        read(Some(&json!({ &agent: {"what": 1} }).to_string()))["error"],
+        no_entry
+    );
+}
+
+#[test]
+fn a_gone_agents_read_is_not_taken() {
+    let c = quota_core(|_| {});
+    let agent = add_agent(&c, None, "work");
+    write_quotas(
+        &c,
+        json!({ &agent: {"quota": quota(1500), "delayMs": 1500}}),
+    );
+    let _socket = browser(&c);
+
+    // The first session: a read starts. The session goes while it runs.
+    let first = create(&c, &agent, "hi");
+    wait_until("the agent to be tracked", || entry(&c, &agent).is_some());
+    let path = format!("/api/sessions/{}", first["id"].as_str().unwrap());
+    assert_eq!(send(&c, "DELETE", &path, None).status, 204);
+    wait_until("the agent to go", || entry(&c, &agent).is_none());
+
+    // A new first session: another read, done before the first.
+    write_quotas(&c, json!({ &agent: {"quota": quota(2500), "delayMs": 200}}));
+    write_script(
+        &c,
+        live(
+            json!({"agentSessionId": "8f1c2a4e-0000-4000-8000-000000000001"}),
+            on_prompt(json!([turn_done()])),
+        ),
+    );
+    create(&c, &agent, "hi");
+    assert_eq!(wait_lines(&c, 1), [format!("quota {agent} claude new ok")]);
+
+    // The first read ends too, for an entry that is gone: dropped, not logged.
+    std::thread::sleep(Duration::from_millis(2000));
+    assert_eq!(quota_lines(&c).len(), 1, "{:?}", quota_lines(&c));
+    assert_eq!(entry(&c, &agent).unwrap()["quota"], quota(2500));
+}

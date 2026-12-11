@@ -29,6 +29,10 @@ fn hooks() -> TestHooks {
             .map(std::time::Duration::from_millis),
         git: std::env::var_os("HUB_TEST_GIT").map(PathBuf::from),
         folders_poll: None,
+        quota_idle: None,
+        quota_script: std::env::var_os("HUB_TEST_QUOTA_SCRIPT")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
     }
 }
 

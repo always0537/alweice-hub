@@ -1,5 +1,5 @@
-//! A core served in-process on a free port, and a raw HTTP/1.1 client, so tests control every
-//! header (or leave Host out).
+//! A core served in-process on a free port, a raw HTTP/1.1 client, so tests control every
+//! header (or leave Host out), and a client of its event socket.
 
 #![allow(dead_code)]
 
@@ -14,6 +14,10 @@ use std::time::Duration;
 use hub_core::clock::ManualClock;
 use hub_core::server::{RunningServer, ServerConfig, TestHooks, serve};
 use hub_core::store;
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
+use tokio_tungstenite::tungstenite::{self, Message, WebSocket};
 
 pub const START: i64 = 1_800_000_000;
 
@@ -162,6 +166,12 @@ pub struct TestCore {
     /// `TestHooks::folders_poll` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub folders_poll: Option<Duration>,
+    /// `TestHooks::quota_idle` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub quota_idle: Option<Duration>,
+    /// `TestHooks::quota_script` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub quota_script: Option<PathBuf>,
 }
 
 impl TestCore {
@@ -195,6 +205,8 @@ impl TestCore {
             proxy_origins: vec![],
             git: None,
             folders_poll: None,
+            quota_idle: None,
+            quota_script: None,
         };
         core.serve();
         core
@@ -229,6 +241,8 @@ impl TestCore {
             events_ping: self.events_ping,
             git: self.git.clone(),
             folders_poll: self.folders_poll,
+            quota_idle: self.quota_idle,
+            quota_script: self.quota_script.clone(),
             ..TestHooks::default()
         }
     }
@@ -244,6 +258,13 @@ impl TestCore {
             self.rt.block_on(server.stop()).unwrap();
         }
         self.serve();
+    }
+
+    /// Ends the sessions as the core does when it stops (`Sessions::shutdown`); `restart()`
+    /// and dropping the core do not.
+    pub fn shutdown_sessions(&self) {
+        self.rt
+            .block_on(self.server.as_ref().unwrap().sessions().shutdown());
     }
 
     pub fn home(&self) -> PathBuf {
@@ -313,4 +334,72 @@ pub fn files_under(dir: &Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// A client's end of the event socket.
+pub type Socket = WebSocket<TcpStream>;
+
+/// Upgrades `/api/events?<query>` with these headers added (a `Host` here replaces the right
+/// one). The answer's status and body when the server refused.
+pub fn try_connect(
+    c: &TestCore,
+    query: &str,
+    headers: &[(&str, &str)],
+) -> Result<Socket, (u16, String)> {
+    let url = format!("ws://127.0.0.1:{}/api/events?{query}", c.port);
+    let mut request = url.into_client_request().unwrap();
+    for (k, v) in headers {
+        request.headers_mut().insert(
+            HeaderName::from_bytes(k.as_bytes()).unwrap(),
+            HeaderValue::from_str(v).unwrap(),
+        );
+    }
+    let stream = TcpStream::connect(("127.0.0.1", c.port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    match tungstenite::client::client(request, stream) {
+        Ok((socket, response)) => {
+            assert_eq!(response.status(), 101);
+            Ok(socket)
+        }
+        Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response))) => {
+            let body = response
+                .body()
+                .as_deref()
+                .map(|b| String::from_utf8_lossy(b).into_owned())
+                .unwrap_or_default();
+            Err((response.status().as_u16(), body))
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// The next message; pings and pongs are skipped.
+pub fn next(socket: &mut Socket) -> Value {
+    loop {
+        match socket.read().unwrap() {
+            Message::Text(text) => return serde_json::from_str(&text).unwrap(),
+            Message::Ping(_) | Message::Pong(_) => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+/// Signs in with the password ([`live::PASSWORD`]); the `Cookie` header value.
+pub fn sign_in(c: &TestCore) -> String {
+    let body = json!({ "password": live::PASSWORD }).to_string();
+    let r = c.req("POST", "/api/auth/login", &[JSON], Some(&body));
+    assert_eq!(r.status, 204, "{}", r.body);
+    r.header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+/// The `Origin` of the core's own pages.
+pub fn origin(c: &TestCore) -> String {
+    format!("http://127.0.0.1:{}", c.port)
 }

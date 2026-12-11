@@ -5,12 +5,16 @@
 //!
 //! The sessions talk to it through [`Quotas`] (I5): each call only puts a message in its
 //! channel. One task (started by `Sessions::start_quotas`) takes the messages one at a time and
-//! runs the reads, at most one per agent at a time. When to read is not decided here yet
-//! (PRD17-S3b): only [`Quotas::read_now`] starts a read.
+//! runs the reads, at most one per agent at a time. It reads an agent's quota when the first
+//! browser connects (or at the start, when one is connected already), when the agent's first
+//! session comes while a browser is connected, and after each turn of a kind whose turns bring
+//! no quota ([`QuotaReader::reads_after_turn`]). Only a browser's event socket counts
+//! (`AppState::browsers`), not the CLI's.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::Duration;
 
 use hub_agent::quota::{
     BoxFuture, MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow,
@@ -26,6 +30,8 @@ use crate::log::Log;
 use crate::sessions::Sessions;
 
 pub(crate) mod api;
+#[cfg(feature = "test-hooks")]
+pub(crate) mod script;
 
 #[cfg(test)]
 mod tests;
@@ -50,7 +56,7 @@ pub enum QuotaErrorView {
 }
 
 /// What started a read; written in its log line.
-// PRD17-S3b starts the reads; until then only tests do.
+// `Idle` is started by the idle rule (the last step of PRD17-S3b); until then only tests do.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Trigger {
@@ -79,11 +85,21 @@ impl Trigger {
 pub(crate) type ReadOverride =
     Arc<dyn Fn(String) -> BoxFuture<'static, Result<Quota, QuotaError>> + Send + Sync>;
 
+/// How long an agent idles before its quota is read again (PRD-17 decision 15).
+pub(crate) const IDLE_EVERY: Duration = Duration::from_secs(15 * 60);
+
 pub(crate) struct QuotaSettings {
     /// `<data_dir>/quota-probe`, handed to `QuotaReader::read`.
     pub probe_dir: PathBuf,
     /// When set, every read goes through it instead of the agent's `QuotaReader`.
     pub reader_override: Option<ReadOverride>,
+    /// How long an agent idles before its quota is read again ([`IDLE_EVERY`] but in tests).
+    // Read by the idle rule (the last step of PRD17-S3b).
+    #[allow(dead_code)]
+    pub idle: Duration,
+    /// How many browsers have an event socket open (`AppState::browsers`). The service ends
+    /// once its sender is gone.
+    pub browsers: watch::Receiver<usize>,
 }
 
 /// An agent with a session in the list (`Sessions::agents_with_sessions`).
@@ -160,7 +176,8 @@ pub(crate) struct Quotas {
 struct Reads {
     tasks: JoinSet<Result<Quota, QuotaError>>,
     started: HashMap<tokio::task::Id, Started>,
-    settings: QuotaSettings,
+    probe_dir: PathBuf,
+    reader_override: Option<ReadOverride>,
 }
 
 /// A read in progress.
@@ -262,33 +279,57 @@ impl Quotas {
         )
     }
 
-    async fn handle(&self, sessions: &Sessions, message: Message, reads: &mut Reads) {
+    /// Takes one message; `browsers` is how many browsers the task knows to be connected.
+    async fn handle(
+        &self,
+        sessions: &Sessions,
+        message: Message,
+        reads: &mut Reads,
+        browsers: usize,
+    ) {
         match message {
-            Message::SessionsChanged => self.reload(sessions).await,
+            Message::SessionsChanged => {
+                let new = self.reload(sessions).await;
+                // An agent's first session: read it now, while someone looks.
+                if browsers > 0 {
+                    for id in new {
+                        self.start_read(&id, Trigger::New, reads);
+                    }
+                }
+            }
             Message::Observe { agent_id, windows } => {
                 self.take_windows(sessions, &agent_id, &windows)
             }
-            Message::TurnEnded { agent_id } => self.note_turn_end(&agent_id),
+            Message::TurnEnded { agent_id } => self.note_turn_end(&agent_id, reads),
             Message::Read { agent_id, trigger } => self.start_read(&agent_id, trigger, reads),
+        }
+    }
+
+    /// Reads every tracked agent's quota.
+    fn read_all(&self, trigger: Trigger, reads: &mut Reads) {
+        let ids: Vec<String> = self.lock().entries.keys().cloned().collect();
+        for id in ids {
+            self.start_read(&id, trigger, reads);
         }
     }
 
     /// Tracks the agents with a session in the list: a new one gets an empty entry, the entry
     /// of one that has none any more goes (no message: the browsers follow the session list;
     /// a read of it that is still running is not taken). An agent of a kind this version
-    /// lacks, or with no quota, is not tracked.
-    async fn reload(&self, sessions: &Sessions) {
+    /// lacks, or with no quota, is not tracked. Returns the agents tracked anew.
+    async fn reload(&self, sessions: &Sessions) -> Vec<String> {
         let agents = match sessions.agents_with_sessions().await {
             Ok(agents) => agents,
             Err(e) => {
                 self.log
                     .error(&format!("Couldn't list the agents for their quotas: {e}"));
-                return;
+                return Vec::new();
             }
         };
         let mut state = self.lock();
         let ids: HashSet<&str> = agents.iter().map(|a| a.id.as_str()).collect();
         state.entries.retain(|id, _| ids.contains(id.as_str()));
+        let mut new = Vec::new();
         for agent in agents {
             if state.entries.contains_key(&agent.id) {
                 continue;
@@ -314,8 +355,10 @@ impl Quotas {
                 reading: None,
                 again: None,
             };
+            new.push(agent.id.clone());
             state.entries.insert(agent.id, entry);
         }
+        new
     }
 
     /// Merges a turn's windows into the agent's quota (not logged).
@@ -343,13 +386,22 @@ impl Quotas {
         }
     }
 
-    /// Nothing happens at the end of a turn yet (PRD17-S3b); tests see that it came.
-    fn note_turn_end(&self, _agent_id: &str) {
+    /// A turn ended: the quota of an agent whose turns bring none is read (whether or not a
+    /// browser is connected).
+    fn note_turn_end(&self, agent_id: &str, reads: &mut Reads) {
         #[cfg(test)]
         self.turn_ends
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .push(_agent_id.to_string());
+            .push(agent_id.to_string());
+        let after_turn = self
+            .lock()
+            .entries
+            .get(agent_id)
+            .is_some_and(|e| e.reader.reads_after_turn());
+        if after_turn {
+            self.start_read(agent_id, Trigger::Turn, reads);
+        }
     }
 
     /// Starts a read of the agent's quota, unless one runs already (then it is read again
@@ -372,8 +424,8 @@ impl Quotas {
             env: self.env.clone(),
             reader: entry.reader,
             dir: entry.dir.clone(),
-            probe_dir: reads.settings.probe_dir.clone(),
-            reader_override: reads.settings.reader_override.clone(),
+            probe_dir: reads.probe_dir.clone(),
+            reader_override: reads.reader_override.clone(),
         };
         state.reads = number;
         let task = reads.tasks.spawn(outcome(job));
@@ -514,9 +566,9 @@ fn publish(sessions: &Sessions, view: &AgentQuotaView) {
     sessions.publish("agent.quota", None, data);
 }
 
-/// Starts the service's task: it lists the agents, then takes the messages one at a time and
-/// the reads as they end, until the sessions are dropped or the core stops. Starting it again
-/// does nothing.
+/// Starts the service's task: it lists the agents, then takes the messages one at a time, the
+/// reads as they end and the changes of the number of browsers, until the sessions are dropped,
+/// the browsers' count is gone or the core stops. Starting it again does nothing.
 pub(crate) fn spawn(sessions: &Arc<Sessions>, settings: QuotaSettings) {
     let quotas = sessions.quotas();
     let Some(receiver) = quotas
@@ -537,17 +589,30 @@ async fn run(
     mut stop: watch::Receiver<bool>,
     settings: QuotaSettings,
 ) {
+    let QuotaSettings {
+        probe_dir,
+        reader_override,
+        idle: _,
+        mut browsers,
+    } = settings;
     let mut reads = Reads {
         tasks: JoinSet::new(),
         started: HashMap::new(),
-        settings,
+        probe_dir,
+        reader_override,
     };
     let work = async {
+        // The number of browsers as last seen; a read follows each change from none.
+        let mut seen = *browsers.borrow_and_update();
         {
             let Some(sessions) = weak.upgrade() else {
                 return;
             };
-            sessions.quotas().reload(&sessions).await;
+            let quotas = sessions.quotas();
+            quotas.reload(&sessions).await;
+            if seen > 0 {
+                quotas.read_all(Trigger::Start, &mut reads);
+            }
         }
         loop {
             tokio::select! {
@@ -555,7 +620,19 @@ async fn run(
                 message = receiver.recv() => {
                     let Some(message) = message else { return };
                     let Some(sessions) = weak.upgrade() else { return };
-                    sessions.quotas().handle(&sessions, message, &mut reads).await;
+                    sessions.quotas().handle(&sessions, message, &mut reads, seen).await;
+                }
+                changed = browsers.changed() => {
+                    // The count is gone only when the core stops.
+                    if changed.is_err() {
+                        return;
+                    }
+                    let now = *browsers.borrow_and_update();
+                    if seen == 0 && now > 0 {
+                        let Some(sessions) = weak.upgrade() else { return };
+                        sessions.quotas().read_all(Trigger::Connect, &mut reads);
+                    }
+                    seen = now;
                 }
                 Some(done) = reads.tasks.join_next_with_id() => {
                     let Some(sessions) = weak.upgrade() else { return };
