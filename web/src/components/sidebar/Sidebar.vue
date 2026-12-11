@@ -5,7 +5,8 @@
 // them all. A project with a single workspace has no workspace layer. The order, the grouping,
 // the counts and the status lights all come from the tree `buildTree` (model.ts) works out; the
 // sidebar does not sort or count anything itself. Search with the view options sits above the
-// list; Agent settings, the theme and Sign out below. The address is the only "selected": the
+// list; Agent settings, the theme and Sign out below, and the agents' quota (`UsagePanel`) sits
+// above the footer, outside the list's scrolling. The address is the only "selected": the
 // sidebar never keeps its own.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -25,6 +26,7 @@ import GroupRow from './GroupRow.vue'
 import { buildTree, type Project, type StatusGroup } from './model'
 import { usePrefs } from './prefs'
 import SessionCard from './SessionCard.vue'
+import UsagePanel from './UsagePanel.vue'
 import ViewOptions from './ViewOptions.vue'
 
 const width = defineModel<number>('width', { required: true })
@@ -369,6 +371,8 @@ const footBtn =
         </ul>
       </section>
     </div>
+
+    <UsagePanel />
 
     <div class="flex items-center gap-0.5 border-t border-rail-line px-2.5 py-2">
       <button
