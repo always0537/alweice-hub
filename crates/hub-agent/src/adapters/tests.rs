@@ -196,3 +196,12 @@ async fn every_kind_has_a_session_driver() {
             .await;
     }
 }
+
+#[test]
+fn every_kind_reads_quota() {
+    let home = Path::new("/home/someone");
+    let c = claude().quota().expect("claude reads its quota");
+    assert!(!c.needs_cli());
+    assert!(!c.reads_after_turn());
+    assert_eq!(c.sign_in_file(home), None);
+}
