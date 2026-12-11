@@ -1395,3 +1395,42 @@ fn usage_adds_no_item() {
     assert_eq!(fold(&with), fold(&without));
     assert_eq!(fold(&[usage(1)]), []);
 }
+
+/// The quota event of DESIGN-17 I1: one window that resets at a known time, one that does not.
+fn quota_event() -> SessionEvent {
+    SessionEvent::Quota {
+        windows: vec![
+            crate::quota::QuotaWindow {
+                id: "5h".into(),
+                label: "5h".into(),
+                used_bp: 1500,
+                resets_at: Some(1796979600),
+            },
+            crate::quota::QuotaWindow {
+                id: "7d".into(),
+                label: "7d".into(),
+                used_bp: 8600,
+                resets_at: None,
+            },
+        ],
+    }
+}
+
+#[test]
+fn quota_event_serializes_as_designed() {
+    let event = quota_event();
+    let json = json!({"type": "quota", "data": {"windows": [
+        {"id": "5h", "label": "5h", "usedBp": 1500, "resetsAt": 1796979600},
+        {"id": "7d", "label": "7d", "usedBp": 8600, "resetsAt": null},
+    ]}});
+    assert_eq!(to_json(&event), json);
+    assert_eq!(serde_json::from_value::<SessionEvent>(json).unwrap(), event);
+}
+
+#[test]
+fn quota_adds_no_item() {
+    let without = [text("m1", "a"), text("m1", "b")];
+    let with = [text("m1", "a"), quota_event(), text("m1", "b")];
+    assert_eq!(fold(&with), fold(&without));
+    assert_eq!(fold(&[quota_event()]), []);
+}
