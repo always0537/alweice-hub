@@ -375,10 +375,31 @@ pub fn try_connect(
     }
 }
 
+/// Reads one message from a socket made by [`try_connect`], reading again when a signal
+/// interrupted the read. Every other result, error or not, is the caller's to handle.
+///
+/// Why: that socket has a read timeout (`SO_RCVTIMEO`), and on Linux a `recv` on such a socket
+/// that a signal handler interrupts fails with EINTR (`ErrorKind::Interrupted`) instead of
+/// starting over, even when the handler has `SA_RESTART` (signal(7)). The signal comes from the
+/// test's own process: tokio installs a SIGCHLD handler for the child processes the core starts
+/// (git, agents), and any thread may take it. That is not a failure of the socket, so only that
+/// error is read again; tungstenite keeps what it has read so far when the stream fails, so
+/// nothing is lost or read twice. A timeout, a closed connection or any other error comes back
+/// unchanged. `src/startup/tests.rs` (`watch_events`) does the same in place: it cannot use
+/// this module.
+pub fn read_message(socket: &mut Socket) -> tungstenite::Result<Message> {
+    loop {
+        match socket.read() {
+            Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            result => return result,
+        }
+    }
+}
+
 /// The next message; pings and pongs are skipped.
 pub fn next(socket: &mut Socket) -> Value {
     loop {
-        match socket.read().unwrap() {
+        match read_message(socket).unwrap() {
             Message::Text(text) => return serde_json::from_str(&text).unwrap(),
             Message::Ping(_) | Message::Pong(_) => {}
             other => panic!("unexpected {other:?}"),

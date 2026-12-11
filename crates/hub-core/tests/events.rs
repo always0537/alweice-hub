@@ -9,7 +9,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::live::*;
-use common::{JSON, Socket, TestCore, next, origin, sign_in, try_connect};
+use common::{JSON, Socket, TestCore, next, origin, read_message, sign_in, try_connect};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -34,7 +34,7 @@ fn until_kind(socket: &mut Socket, kind: &str) -> Vec<Value> {
 /// Reads until the server closes; the close code.
 fn close_code(socket: &mut Socket) -> u16 {
     loop {
-        match socket.read() {
+        match read_message(socket) {
             Ok(Message::Close(frame)) => return frame.map_or(0, |f| f.code.into()),
             Ok(_) => {}
             Err(e) => panic!("no close frame: {e}"),
@@ -256,7 +256,7 @@ fn ping_within(socket: &mut Socket, within: Duration) {
     let deadline = Instant::now() + within;
     loop {
         assert!(Instant::now() < deadline, "no ping");
-        match socket.read().unwrap() {
+        match read_message(socket).unwrap() {
             Message::Ping(_) => return,
             Message::Close(frame) => panic!("closed: {frame:?}"),
             _ => {}

@@ -10,15 +10,13 @@ use std::fs;
 use std::net::TcpStream;
 use std::time::Duration;
 
-use common::TestCore;
 use common::live::*;
+use common::{Socket, TestCore, next};
 use hub_core::clock::Clock;
 use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
-use tokio_tungstenite::tungstenite::{self, Message, WebSocket};
-
-type Socket = WebSocket<TcpStream>;
 
 /// Another id for a new session of an agent that used [`AS`] already.
 const S1: &str = "8f1c2a4e-0000-4000-8000-000000000001";
@@ -37,17 +35,6 @@ fn connect(c: &TestCore) -> Socket {
     let (mut socket, _) = tungstenite::client::client(request, stream).unwrap();
     assert_eq!(next(&mut socket)["type"], "hello");
     socket
-}
-
-/// The next message; pings and pongs are skipped.
-fn next(socket: &mut Socket) -> Value {
-    loop {
-        match socket.read().unwrap() {
-            Message::Text(text) => return serde_json::from_str(&text).unwrap(),
-            Message::Ping(_) | Message::Pong(_) => {}
-            other => panic!("unexpected {other:?}"),
-        }
-    }
 }
 
 /// The messages up to and including the first for which `pick` holds.
