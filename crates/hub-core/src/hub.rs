@@ -34,6 +34,11 @@ pub(crate) async fn stop(State(state): State<Arc<AppState>>, req: Request) -> Re
     if !matches!(req.extensions().get::<Auth>(), Some(Auth::Bearer)) {
         return ApiError::token_required().into_response();
     }
+    // Read the body (`{}`) before answering. The core closes this connection as it stops, and
+    // on Windows closing a socket that still holds unread bytes sends a reset, which can make
+    // the client lose the 202 already sent; `stop` would then take the core for stuck and end
+    // it before it closed hub.db.
+    let _ = axum::body::to_bytes(req.into_body(), 64 * 1024).await;
     state.stop_requested.send_replace(true);
     (StatusCode::ACCEPTED, Json(json!({}))).into_response()
 }
