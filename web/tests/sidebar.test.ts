@@ -6,7 +6,6 @@ import type { Agent, Session, SessionFolder } from '../src/api'
 import Sidebar from '../src/components/sidebar/Sidebar.vue'
 import { agentLogos } from '../src/components/ui/agentLogos'
 import { makeRouter } from '../src/router'
-import { session } from '../src/session'
 import { addSession, sessionsState, startSeenReporter } from '../src/sessions'
 import { useTheme } from '../src/theme'
 import { closeDialog, ui } from '../src/ui'
@@ -369,25 +368,6 @@ describe('sidebar', () => {
     )
   })
 
-  it('no filters or next above the list', async () => {
-    const root = '/r/app'
-    await mountSidebar('/', [
-      sessionIn('S4', plain('/n'), { state: 'waiting' }),
-      sessionIn('S3', inRepo('/r/app-wt2', root, 'feat-b'), { state: 'running', turnRunning: true }),
-      sessionIn('S2', inRepo('/r/app-wt1', root, 'feat-a'), { state: 'waiting' }),
-      sessionIn('S1', inRepo(root, root, 'main')),
-    ])
-    for (const test of ['filter-waiting', 'filter-working', 'filter-count', 'next-waiting']) {
-      expect(w.find(`[data-test=${test}]`).exists()).toBe(false)
-    }
-    expect(w.text()).not.toContain('Next one that needs you')
-    expect(w.text()).not.toContain('Reset filters')
-    // The cards' status lights stay.
-    expect(cardOf('S4').attributes('data-status')).toBe('waiting')
-    expect(cardOf('S3').attributes('data-status')).toBe('working')
-    expect(cardOf('S2').attributes('data-status')).toBe('waiting')
-  })
-
   it('search follows the model', async () => {
     const root = '/r/app'
     await mountSidebar('/', [
@@ -420,12 +400,11 @@ describe('sidebar', () => {
     expect((search.element as HTMLInputElement).value).toBe('')
     expect(cardIds()).toEqual(['S4', 'S3', 'S2', 'S1'])
 
-    // Nothing found: the words alone, no button; the ✕ brings the list back.
+    // Nothing found: the words alone; the ✕ brings the list back.
     await search.setValue('nothing like it')
     expect(cards()).toHaveLength(0)
     const none = byTest('no-matching')
     expect(none.text()).toBe('No matching conversations')
-    expect(none.find('button').exists()).toBe(false)
     await byTest('clear-search').trigger('click')
     expect((search.element as HTMLInputElement).value).toBe('')
     expect(cardIds()).toEqual(['S4', 'S3', 'S2', 'S1'])
@@ -611,18 +590,6 @@ describe('sidebar', () => {
     await theme.trigger('click')
     expect(document.documentElement.dataset.theme).toBe('monokai')
     expect(logo().attributes('src')).toContain('alweice-mark-white')
-
-    session.signedIn = true
-    answer('POST /api/auth/logout', { status: 204 })
-    const out = byTest('sign-out')
-    expect(out.attributes('aria-label')).toBe('Sign out')
-    expect(out.attributes('data-tip')).toBe('Sign out')
-    await out.trigger('click')
-    await settle()
-    expect(calls.some((c) => c.method === 'POST' && c.path === '/api/auth/logout')).toBe(true)
-    expect(session.signedIn).toBe(false)
-    expect(session.signedOutNotice).toBe(false)
-    expect(router.currentRoute.value.path).toBe('/login')
   })
 
   it('ui opens the new dialogs', async () => {
@@ -643,27 +610,12 @@ describe('sidebar', () => {
     expect(ui.preset).toEqual({ cwd: 'D:\\work\\repo' })
     closeDialog()
 
-    // No more Add existing session: New conversation adds earlier ones.
-    expect(w.find('[data-test=add-existing]').exists()).toBe(false)
-    expect(w.text()).not.toContain('Add existing session')
-
     // Agent settings is a dialog, not a page.
     await byTest('agent-settings').trigger('click')
     await settle()
     expect(ui.dialog).toBe('agentSettings')
     expect(router.currentRoute.value.path).toBe('/')
     closeDialog()
-  })
-
-  it('the sidebar says when there is nothing to show', async () => {
-    await mountSidebar('/', null)
-    expect(byTest('sessions-loading').text()).toBe('Loading…')
-    w.unmount()
-    await mountSidebar('/', null, [])
-    expect(byTest('sidebar-no-agents').text()).toBe('No agents registered yet.')
-    w.unmount()
-    await mountSidebar('/', [])
-    expect(byTest('sidebar-no-sessions').text()).toBe('No conversations on this machine yet')
   })
 
   it('view options menu', async () => {

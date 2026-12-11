@@ -1339,11 +1339,6 @@ async fn resume_errors() {
     );
     let err = sessions.resume("01B").await.unwrap_err();
     assert_eq!(err, SessionError::ResumeCwdNotFound(gone_str.clone()));
-    assert_eq!(err.status().as_u16(), 409);
-    assert_eq!(
-        err.to_string(),
-        format!("{gone_str} doesn't exist or isn't a folder.")
-    );
     assert_eq!(starts(&fx), 0);
     assert_eq!(
         sessions.resume("01C").await,

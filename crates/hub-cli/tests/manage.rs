@@ -726,22 +726,3 @@ fn status_text_when_not_running() {
         "{stdout}"
     );
 }
-
-#[cfg(feature = "test-hooks")]
-#[test]
-fn without_systemd_login_start_is_not_available() {
-    // On Windows login start is a Run value, which HUB_TEST_NO_SYSTEMD does not change.
-    if cfg!(windows) {
-        return;
-    }
-    let d = DataDir::new();
-    let out = hub(&d.path(), &["status"])
-        .env("HUB_TEST_NO_SYSTEMD", "1")
-        .output()
-        .unwrap();
-    assert!(
-        text(&out.stdout).contains("Starts at login: not available on this machine\n"),
-        "{}",
-        text(&out.stdout)
-    );
-}

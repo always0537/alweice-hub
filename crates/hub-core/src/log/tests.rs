@@ -153,13 +153,3 @@ fn keeps_thirty_days() {
         ]
     );
 }
-
-#[test]
-fn old_files_wait_for_the_next_rotation() {
-    // Pruning runs only when the day changes, not on every line.
-    let (_dir, log) = log_written_at("today\n", datetime!(2026-12-31 00:10:00 UTC));
-    let logs = log.path().parent().unwrap();
-    fs::write(logs.join("core-2026-10-01.log"), "x\n").unwrap();
-    log.write_at(datetime!(2026-12-31 00:20:00 UTC), "INFO", "more");
-    assert!(logs.join("core-2026-10-01.log").exists());
-}

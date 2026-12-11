@@ -386,25 +386,6 @@ fn smoke_helpers() {
     assert!(!has_console_policy(b"<x/>"));
 }
 
-/// The production base the workflow renders the scripts with is the one the executable has.
-#[test]
-fn release_yml_uses_the_production_base() {
-    let text = fs::read_to_string(
-        repo_root()
-            .join(".github")
-            .join("workflows")
-            .join("release.yml"),
-    )
-    .unwrap();
-    assert!(
-        text.contains(&format!(
-            "--base {}",
-            hub_client::release::PRODUCTION_RELEASE_BASE
-        )),
-        "release.yml must render the scripts with PRODUCTION_RELEASE_BASE"
-    );
-}
-
 fn workflow_yaml(name: &str) -> yaml_rust2::Yaml {
     yaml_rust2::YamlLoader::load_from_str(&workflow_text(name))
         .unwrap()

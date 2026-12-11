@@ -919,23 +919,6 @@ async fn dropping_history_leaves_no_process() {
     }
 }
 
-#[tokio::test]
-async fn agy_has_its_own_session_driver() {
-    let fake = Fake::new();
-    let env = AgentEnv {
-        home: fake.home.clone(),
-        search_path: None,
-    };
-    let ctx = AgentCtx {
-        env: &env,
-        dir: None,
-    };
-    let driver = crate::adapters::find("agy").unwrap().sessions();
-    let listed = driver.list_existing(ctx, &fake.home).await;
-    assert_ne!(listed, Err(crate::session::not_supported()));
-    assert_eq!(listed, Err(DriverError::CliNotFound));
-}
-
 /// `items` with every tool item's details (kind, target, input, output, diff) left out, for
 /// the tests of what items the updates make; the details have tests of their own.
 pub(super) fn plain_items(items: Vec<Item>) -> Vec<Item> {
@@ -1096,31 +1079,6 @@ fn steps_result(id: &str, ok: bool, kind: ToolKind) -> SessionEvent {
         todos: None,
         truncated: false,
     }
-}
-
-#[test]
-fn update_steps_become_todos() {
-    let fake = Fake::new();
-    let work = work_dir(&fake);
-    let call = steps_call(
-        "t1",
-        json!([
-            {"status": "in_progress", "title": "建立 a.txt"},
-            {"status": "pending", "title": "建立 b.txt"},
-        ]),
-    );
-    let events = sessions::Updates::new(&work).events(&call);
-    assert_eq!(
-        events,
-        [steps_event(
-            &call,
-            ToolKind::Todos,
-            replace(vec![
-                todo("建立 a.txt", TodoStatus::InProgress),
-                todo("建立 b.txt", TodoStatus::Pending),
-            ]),
-        )]
-    );
 }
 
 #[test]

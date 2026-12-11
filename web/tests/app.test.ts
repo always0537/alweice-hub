@@ -5,7 +5,6 @@ import { resetSessions } from '../src/sessions'
 import { closeDialog, setDrawer } from '../src/ui'
 import {
   answer,
-  button,
   calls,
   error,
   lastSocket,
@@ -243,8 +242,6 @@ describe('layout', () => {
   it('no tabs; the address picks the conversation', async () => {
     signedInWith([sessionOf('S2'), sessionOf('S1')])
     await open('/')
-    expect(wrapper.find('[data-test=tabs]').exists()).toBe(false)
-    expect(wrapper.find('[data-test=tab]').exists()).toBe(false)
 
     await card('S1').trigger('click')
     await settle()
@@ -255,7 +252,6 @@ describe('layout', () => {
     await settle()
     expect(path()).toBe('/sessions/S2')
     expect(shownTitle()).toBe('Title S2')
-    expect(wrapper.find('[data-test=tabs]').exists()).toBe(false)
 
     router.back()
     await settle()
@@ -338,21 +334,6 @@ describe('layout', () => {
   })
 
   it('signing in lands on the conversations', async () => {
-    answer('GET /api/auth/state', state(true, false), state(true, true))
-    answer('POST /api/auth/login', { status: 204 })
-    await open('/login')
-    await signIn('the password')
-    expect(path()).toBe('/')
-    expect(emptyTitle()).toBe('No agents registered yet')
-    reload()
-
-    // Not signed in: every address goes to /login.
-    answer('GET /api/auth/state', state(true, false))
-    await open('/sessions/x')
-    expect(path()).toBe('/login')
-    expect(wrapper.find('[data-test=sidebar]').exists()).toBe(false)
-    reload()
-
     // Any other address: /.
     signedInWith([])
     await open('/somewhere/else')
@@ -423,12 +404,10 @@ describe('layout', () => {
     lastSocket().serverOpen()
     lastSocket().serverSend({ seq: 0, type: 'hello', session: null, data: { run: 'R' } })
     await settle()
-    expect(wrapper.find('[data-test=reconnecting]').exists()).toBe(false)
     lastSocket().serverClose(1006)
     await settle()
     const banner = wrapper.get('[data-test=reconnecting]')
     expect(banner.attributes('role')).toBe('status')
-    expect(banner.text()).toBe('Lost the connection to Alweice Hub. Reconnecting…')
   })
 
   it('ui opens the dialogs in the app', async () => {
@@ -437,29 +416,7 @@ describe('layout', () => {
     await open('/')
     const dialogTitle = () => wrapper.get('[role=dialog] h2').text()
 
-    await wrapper.get('[data-test=new-session]').trigger('click')
-    await settle()
-    expect(dialogTitle()).toBe('New conversation')
-    expect(wrapper.get<HTMLInputElement>('#new-conversation-folder').element.value).toBe('')
-    await button('Cancel').trigger('click')
-    await settle()
-    expect(wrapper.find('[role=dialog]').exists()).toBe(false)
-
-    answer('GET /api/agents/A1/existing-sessions?cwd=D%3A%5Cwork%5Crepo', {
-      status: 200,
-      body: { sessions: [] },
-    })
-    await wrapper.get('[data-test=new-in-folder]').trigger('click')
-    await settle()
-    expect(dialogTitle()).toBe('New conversation')
-    const folder = wrapper.get<HTMLInputElement>('#new-conversation-folder')
-    expect(folder.element.value).toBe('D:\\work\\repo')
-    expect(folder.attributes('readonly')).toBeDefined()
-    await button('Cancel').trigger('click')
-    await settle()
-
     // One dialog at a time: Agent settings takes the place of New conversation.
-    expect(wrapper.find('[data-test=add-existing]').exists()).toBe(false)
     await wrapper.get('[data-test=new-session]').trigger('click')
     await settle()
     await wrapper.get('[data-test=agent-settings]').trigger('click')

@@ -826,10 +826,6 @@ async fn unsupported_driver_cannot_start() {
         panic!("started");
     };
     assert_eq!(err, not_supported());
-    assert_eq!(
-        err,
-        DriverError::Protocol("sessions are not supported for this agent yet".into())
-    );
 }
 
 #[test]

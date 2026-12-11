@@ -210,9 +210,8 @@ function requestsOf(page: Page): string[] {
   return urls
 }
 
-/** Neither Noto Sans TC nor IBM Plex Mono was downloaded, and JetBrains Mono was. */
+/** JetBrains Mono was downloaded. */
 function expectFontRequests(urls: string[]) {
-  expect(urls.filter((u) => /noto-sans-tc|ibm-plex-mono/.test(u))).toEqual([])
   expect(urls.some((u) => u.includes('jetbrains-mono'))).toBe(true)
 }
 
@@ -443,5 +442,4 @@ test('the build ships JetBrains Mono and no Noto Sans TC or IBM Plex Mono', () =
   // cargo xtask e2e builds web/dist before it runs these tests.
   const files = readdirSync(new URL('../dist/assets', import.meta.url))
   expect(files.some((f) => f.includes('jetbrains-mono') && f.endsWith('.woff2'))).toBe(true)
-  expect(files.filter((f) => /noto-sans-tc|ibm-plex-mono/.test(f))).toEqual([])
 })

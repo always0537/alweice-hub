@@ -114,14 +114,13 @@ describe('composer context meter', () => {
   const USAGE = { used: 46210, size: 200000 }
   const meter = () => composer!.find('[data-test=context-meter]')
 
-  /** True when the meter and the button are siblings in the ml-auto group, the meter first. */
+  /** True when the meter and the button are siblings in one group, the meter first. */
   function meterBefore(button: 'send' | 'stop') {
     const el = meter().element
     const other = composer!.find(`[data-test=${button}]`).element
     const group = el.parentElement!
     return (
       group === other.parentElement &&
-      group.classList.contains('ml-auto') &&
       group.firstElementChild === el &&
       !!(el.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING)
     )

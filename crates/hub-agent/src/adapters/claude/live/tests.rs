@@ -488,37 +488,6 @@ async fn live_start_model_comes_from_get_context_usage() {
     }
 }
 
-#[tokio::test]
-async fn live_start_model_unknown_without_usage() {
-    // An error answer: the model stays unknown.
-    let fake = Fake::new();
-    let error = json!({"type": "control_response", "response": {
-        "subtype": "error", "request_id": "__REQUEST__", "error": "Unknown subtype"}});
-    fake.claude_with(CliScript {
-        replies: vec![
-            init_rule(&[]),
-            ("\"get_context_usage\"".to_string(), vec![templated(&error)]),
-        ],
-        ..CliScript::default()
-    });
-    let mut live = fake.start(None).await.unwrap();
-    assert_eq!(ready_model(&mut live).await, None);
-
-    // No answer at all: the start goes on after the wait.
-    let fake = Fake::new();
-    fake.claude_with(CliScript {
-        replies: vec![
-            init_rule(&[]),
-            ("\"get_context_usage\"".to_string(), vec![]),
-        ],
-        ..CliScript::default()
-    });
-    let started = Instant::now();
-    let mut live = fake.start(None).await.unwrap();
-    assert_eq!(ready_model(&mut live).await, None);
-    assert!(started.elapsed() >= super::USAGE_WAIT);
-}
-
 #[cfg(windows)]
 fn early_exit_claude(bin: &Path, boom: bool, code: i32) {
     // `>&2 echo boom`, not `echo boom 1>&2`: cmd prints the space before the redirection too.

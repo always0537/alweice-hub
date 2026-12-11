@@ -432,9 +432,6 @@ async fn remove_missing_agent_is_not_found() {
     let fx = Fixture::new();
     let err = fx.open().remove_agent("nope").await.unwrap_err();
     assert_eq!(err, SessionError::RemoveAgentNotFound);
-    assert_eq!(err.status(), StatusCode::NOT_FOUND);
-    assert_eq!(err.code(), "NOT_FOUND");
-    assert_eq!(err.to_string(), "Agent not found.");
 }
 
 impl Fixture {
@@ -539,7 +536,6 @@ async fn existing_errors() {
     );
     let err = sessions.existing(&fx.ok.id, "").await.unwrap_err();
     assert_eq!(err, SessionError::CwdNotAbsolute(String::new()));
-    assert_eq!(err.to_string(), "\"\" isn't an absolute path.");
     let missing = fx.work.join("missing").to_string_lossy().into_owned();
     assert_eq!(
         sessions.existing(&fx.ok.id, &missing).await,

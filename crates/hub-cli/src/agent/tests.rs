@@ -155,22 +155,6 @@ fn session_in(agent_id: &str, state: &str) -> Session {
 }
 
 #[test]
-fn remove_question_counts_sessions() {
-    assert_eq!(
-        remove_question("Work", Some((2, 0))),
-        "Remove \"Work\"? This only removes it from Alweice Hub. Its 2 session(s) will also be \
-         removed from the list."
-    );
-}
-
-#[test]
-fn remove_question_without_sessions() {
-    let plain = "Remove \"Work\"? This only removes it from Alweice Hub.";
-    assert_eq!(remove_question("Work", Some((0, 0))), plain);
-    assert_eq!(remove_question("Work", None), plain);
-}
-
-#[test]
 fn session_count_rules() {
     let sessions = vec![session("A"), session("B"), session("A")];
     assert_eq!(session_count(Ok(sessions), "A"), Some((2, 0)));

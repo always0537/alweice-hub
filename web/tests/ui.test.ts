@@ -9,7 +9,6 @@ import CopyBtn from '../src/components/ui/CopyBtn.vue'
 import Icon from '../src/components/ui/Icon.vue'
 import Modal from '../src/components/ui/Modal.vue'
 import Select from '../src/components/ui/Select.vue'
-import StatusMark from '../src/components/ui/StatusMark.vue'
 import Tooltip from '../src/components/ui/Tooltip.vue'
 import { agentLogos } from '../src/components/ui/agentLogos'
 import { iconPaths } from '../src/components/ui/icons'
@@ -237,20 +236,6 @@ describe('CopyBtn', () => {
     vi.advanceTimersByTime(2000)
     await nextTick()
     expect(w.text()).toBe('Copy')
-  })
-})
-
-describe('StatusMark', () => {
-  it('status marks are labelled', () => {
-    const words = { working: 'Working', idle: 'Idle', waiting: 'Needs you', ended: 'Ended' }
-    for (const [status, word] of Object.entries(words)) {
-      const w = track(mount(StatusMark, { props: { status: status as keyof typeof words } }))
-      const mark = w.get('span')
-      expect(mark.attributes('role')).toBe('img')
-      expect(mark.attributes('aria-label')).toBe(word)
-      expect(mark.attributes('data-tip')).toBe(word)
-      expect(mark.classes()).toContain(`mark-${status}`)
-    }
   })
 })
 

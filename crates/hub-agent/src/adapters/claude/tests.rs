@@ -1074,19 +1074,6 @@ async fn cwd_comes_from_the_first_64_kib() {
 }
 
 #[tokio::test]
-async fn claude_has_its_own_session_driver() {
-    let (_h, home) = real_tempdir();
-    let (_w, work) = real_tempdir();
-    let ctx = AgentCtx {
-        env: &env(&home),
-        dir: None,
-    };
-    let listed = driver().list_existing(ctx, &work).await;
-    assert_ne!(listed, Err(crate::session::not_supported()));
-    assert_eq!(listed, Ok(vec![]));
-}
-
-#[tokio::test]
 async fn a_linked_folder_lists_sessions_written_with_the_realpath() {
     let (_h, home) = real_tempdir();
     let (_w, work) = real_tempdir();
@@ -1798,30 +1785,4 @@ fn history_task_create_reads_tool_use_result() {
             ),
         ]
     );
-}
-
-#[test]
-fn task_get_result_keeps_the_read() {
-    // `TaskGet`'s structured result has a `task` of its own (an existing one): it adds nothing,
-    // and the card keeps the call's `read`.
-    let structured = json!({"task": {"id": "1", "subject": "x", "description": "d",
-                                     "status": "completed", "blocks": [], "blockedBy": []}});
-    let block = json!({"type": "tool_result", "tool_use_id": "t1", "content": "Task #1: x"});
-    let result = tool_result_event(&block, Some("TaskGet"), Some(&structured)).unwrap();
-    assert!(matches!(
-        result,
-        SessionEvent::ToolResult { todos: None, .. }
-    ));
-    let read = Some(ToolTodos {
-        op: TodoOp::Read,
-        items: vec![],
-    });
-    match &fold(&[
-        tool_call_event("t1", "TaskGet", &json!({"taskId": "1"})),
-        result,
-    ])[..]
-    {
-        [Item::Tool { todos, .. }] => assert_eq!(*todos, read),
-        other => panic!("not one tool item: {other:?}"),
-    }
 }

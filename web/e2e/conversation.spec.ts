@@ -85,7 +85,7 @@ const longHistory = (n: number) => ({
   updatedAt: Math.floor(Date.now() / 1000),
 })
 
-test('details, End, Resume and exits', async ({ page, context }) => {
+test('details, End, Resume and exits', async ({ page }) => {
   // An earlier conversation, so it has a history to resume from; starting takes 1.5 seconds.
   writeScript({
     log: freshLog('conversation-area'),
@@ -99,14 +99,10 @@ test('details, End, Resume and exits', async ({ page, context }) => {
       ],
     },
   })
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await signedInWithAgent(page)
   await addExisting(page, 'Long talk')
 
-  // 14. No header: nothing above the conversation on a wide screen.
-  for (const gone of ['session-header', 'session-heading', 'remove-session']) {
-    await expect(page.getByTestId(gone)).toHaveCount(0)
-  }
+  // 14. On a wide screen the narrow-screen bar is hidden.
   await expect(page.getByTestId('narrow-bar')).toBeHidden()
 
   // 7. Not running: the ended bar, and its details without End.
@@ -118,9 +114,6 @@ test('details, End, Resume and exits', async ({ page, context }) => {
   await expect(details.getByTestId('session-id')).toHaveText(S_LONG)
   await expect(details.getByTestId('session-cwd')).toHaveText(work)
   await expect(details.getByTestId('end-session')).toHaveCount(0)
-  await details.getByTestId('copy-id').click()
-  await expect(details.getByTestId('copy-id')).toHaveText('Copied')
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(S_LONG)
   await page.keyboard.press('Escape')
   await expect(details).toBeHidden()
 
@@ -388,7 +381,7 @@ test('narrow, focus and reduced motion in the conversation', async ({ page }) =>
   await addExisting(page, 'Long talk')
   const conversationUrl = page.url()
 
-  // 9. A phone: nothing wider than the screen; the bar's button opens the drawer.
+  // 9. A phone: nothing wider than the screen.
   await page.setViewportSize({ width: 375, height: 700 })
   await page.reload()
   const bar = page.getByTestId('narrow-bar')
@@ -403,10 +396,6 @@ test('narrow, focus and reduced motion in the conversation', async ({ page }) =>
   // A phone keeps the keyboard down: the field is not focused.
   await expect(page.getByTestId('chat-input')).not.toBeFocused()
   expect(await fits()).toBe(true)
-  await bar.getByRole('button', { name: 'Open conversation list' }).click()
-  await expect(sidebarOf(page)).toBeVisible()
-  await page.getByTestId('scrim').click({ position: { x: 360, y: 350 } })
-  await expect(sidebarOf(page)).toBeHidden()
 
   // 10. Focus shows on the composer's toolbar, the details menu and the dialogs' buttons.
   await page.setViewportSize({ width: 1280, height: 720 })

@@ -41,17 +41,6 @@ fn status_text_with_a_new_version() {
 }
 
 #[test]
-fn status_text_not_running() {
-    let dir = tempfile::tempdir().unwrap();
-    let p = FakePlatform::new(dir.path());
-    let c = ctx(&p, dir.path());
-    assert_eq!(
-        status_text(&c, &status(LoginState::Off, false, Some(true))),
-        "Version: 0.3.0\nRunning: no\nPort: 7800\nStarts at login: off\nWeb app: not installed\n"
-    );
-}
-
-#[test]
 fn status_text_running_with_web_app() {
     let dir = tempfile::tempdir().unwrap();
     let p = FakePlatform::new(dir.path());

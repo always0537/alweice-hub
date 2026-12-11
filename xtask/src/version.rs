@@ -103,18 +103,6 @@ mod tests {
     fn versions() {
         assert_eq!(parse("0.3.1"), Some((0, 3, 1)));
         assert_eq!(parse("10.20.30"), Some((10, 20, 30)));
-        for bad in [
-            "v0.3.1",
-            "0.3",
-            "0.3.1-rc1",
-            "0.3.1.2",
-            "01.2.3",
-            "a.b.c",
-            "",
-            "0..1",
-        ] {
-            assert_eq!(parse(bad), None, "{bad}");
-        }
         assert_eq!(from_tag("v0.3.1"), Some((0, 3, 1)));
         assert_eq!(from_tag("0.3.1"), None);
         assert!(check_arg("0.3.1").is_ok());

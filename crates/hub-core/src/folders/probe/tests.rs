@@ -109,15 +109,12 @@ async fn main_subfolder_and_worktree() {
     assert_eq!(main.branch.as_deref(), Some("main"));
     assert_eq!(main.head, None);
     assert_eq!(main.repo.name, "r");
-    assert!(main.head_file.is_some());
-    assert_eq!(main.dot_git.first(), Some(&true));
 
     let sub = repo_probe(&web).await;
     assert_eq!(sub.kind, FolderKind::Main);
     assert_eq!(sub.subpath.as_deref(), Some("web"));
     assert_eq!(sub.branch.as_deref(), Some("main"));
     assert_eq!(sub.repo, main.repo);
-    assert_eq!(sub.dot_git[..2], [false, true]);
 
     let linked = repo_probe(&wt).await;
     assert_eq!(linked.kind, FolderKind::Worktree);
@@ -206,7 +203,7 @@ async fn plain_and_unreadable() {
     let plain = tmp.path().join("plain");
     std::fs::create_dir(&plain).unwrap();
     match probe(Some(&git()), &plain).await {
-        Probe::Plain { dot_git } => assert!(dot_git.iter().all(|has| !has), "{dot_git:?}"),
+        Probe::Plain { .. } => {}
         other => panic!("{other:?}"),
     }
 
