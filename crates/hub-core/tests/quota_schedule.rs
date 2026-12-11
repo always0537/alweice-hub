@@ -147,6 +147,29 @@ fn add_agy(c: &TestCore) -> String {
     r.json()["id"].as_str().unwrap().to_string()
 }
 
+fn prompt(c: &TestCore, session: &Value, text: &str) {
+    let path = format!("/api/sessions/{}/prompts", session["id"].as_str().unwrap());
+    let r = send(c, "POST", &path, Some(&json!({ "text": text }).to_string()));
+    assert_eq!(r.status, 202, "{}", r.body);
+}
+
+/// Removes the fake CLI `name` from the core's PATH.
+fn remove_cli(c: &TestCore, name: &str) {
+    for file in fs::read_dir(c.bin()).unwrap() {
+        let path = file.unwrap().path();
+        if path.file_stem().is_some_and(|stem| stem == name) {
+            fs::remove_file(path).unwrap();
+        }
+    }
+}
+
+/// Reads on until `n` `session.turn_ended` have come.
+fn turns_ended(socket: &mut Socket, n: usize) {
+    for _ in 0..n {
+        until(socket, |e| e["type"] == "session.turn_ended");
+    }
+}
+
 #[test]
 fn a_browser_connecting_reads_quota() {
     let c = quota_core(|_| {});
@@ -370,4 +393,147 @@ fn a_gone_agents_read_is_not_taken() {
     std::thread::sleep(Duration::from_millis(2000));
     assert_eq!(quota_lines(&c).len(), 1, "{:?}", quota_lines(&c));
     assert_eq!(entry(&c, &agent).unwrap()["quota"], quota(2500));
+}
+
+#[test]
+fn status_comes_first() {
+    let c = quota_core(|_| {});
+    let agent = add_agent(&c, None, "work");
+    write_quotas(&c, json!({ &agent: {"quota": quota(1500)} }));
+    first_session(&c, &agent);
+    let mut lines = 0;
+    let mut connect = || {
+        let socket = browser(&c);
+        lines += 1;
+        let got = wait_lines(&c, lines);
+        close(socket);
+        (got.last().unwrap().clone(), entry(&c, &agent).unwrap())
+    };
+
+    // Not signed in: the script is not used.
+    let credentials = c.home().join(".claude").join(".credentials.json");
+    fs::remove_file(&credentials).unwrap();
+    let (line, got) = connect();
+    assert_eq!(line, format!("quota {agent} claude connect not_signed_in"));
+    assert_eq!(
+        got["error"],
+        json!({"kind": "not_signed_in", "hint": "Run claude in a terminal to sign in"})
+    );
+    assert_eq!(got["quota"], Value::Null);
+
+    // The folder is gone.
+    fs::write(&credentials, "").unwrap();
+    let folder = c.home().join(".claude");
+    let moved = c.home().join(".claude-moved");
+    fs::rename(&folder, &moved).unwrap();
+    let message = format!(
+        "{} no longer exists. Restore it, or remove this agent.",
+        folder.display()
+    );
+    let (line, got) = connect();
+    assert_eq!(
+        line,
+        format!("quota {agent} claude connect unavailable: {message}")
+    );
+    assert_eq!(
+        got["error"],
+        json!({"kind": "unavailable", "message": message})
+    );
+    assert_eq!(got["quota"], Value::Null);
+
+    // No CLI: reading Claude Code's quota does not need it.
+    fs::rename(&moved, &folder).unwrap();
+    remove_cli(&c, "claude");
+    let (line, got) = connect();
+    assert_eq!(line, format!("quota {agent} claude connect ok"));
+    assert_eq!(got["quota"], quota(1500));
+    assert_eq!(got["error"], Value::Null);
+
+    // Reading Antigravity's does: the script is not used.
+    let agy = add_agy(&c);
+    write_quotas(&c, json!({ &agy: {"quota": quota(2500)} }));
+    let mut socket = cli(&c);
+    let session = create(&c, &agy, "hi");
+    turns_ended(&mut socket, 1);
+    assert_eq!(
+        wait_lines(&c, lines + 1).last().unwrap(),
+        &format!("quota {agy} agy turn ok")
+    );
+    remove_cli(&c, "agy");
+    prompt(&c, &session, "again");
+    let message = "agy not found on PATH. Install it, then refresh.";
+    assert_eq!(
+        wait_lines(&c, lines + 2).last().unwrap(),
+        &format!("quota {agy} agy turn unavailable: {message}")
+    );
+    let got = entry(&c, &agy).unwrap();
+    assert_eq!(
+        got["error"],
+        json!({"kind": "unavailable", "message": message})
+    );
+    assert_eq!(got["quota"], quota(2500));
+}
+
+#[test]
+fn agy_sign_in_hold() {
+    let c = quota_core(|_| {});
+    let agy = add_agy(&c);
+    write_quotas(&c, json!({ &agy: {"error": {"kind": "not_signed_in"}} }));
+    let mut socket = cli(&c);
+
+    // Reading says it is not signed in.
+    let session = create(&c, &agy, "hi");
+    assert_eq!(
+        wait_lines(&c, 1),
+        [format!("quota {agy} agy turn not_signed_in")]
+    );
+    assert_eq!(
+        entry(&c, &agy).unwrap()["error"],
+        json!({"kind": "not_signed_in", "hint": "Run agy in a terminal to sign in"})
+    );
+    turns_ended(&mut socket, 1);
+
+    // Not read again (nor logged) while the sign-in file stays the same.
+    prompt(&c, &session, "two");
+    turns_ended(&mut socket, 1);
+    prompt(&c, &session, "three");
+    turns_ended(&mut socket, 1);
+    std::thread::sleep(QUIET);
+    assert_eq!(quota_lines(&c).len(), 1, "{:?}", quota_lines(&c));
+
+    // Signed in again: the file changed, read again.
+    std::thread::sleep(Duration::from_millis(1100));
+    fs::write(agy_token(&c), "another token").unwrap();
+    prompt(&c, &session, "four");
+    assert_eq!(
+        wait_lines(&c, 2),
+        [
+            format!("quota {agy} agy turn not_signed_in"),
+            format!("quota {agy} agy turn not_signed_in"),
+        ]
+    );
+}
+
+#[test]
+fn turns_while_reading_read_once_more() {
+    let c = quota_core(|_| {});
+    let agy = add_agy(&c);
+    write_quotas(&c, json!({ &agy: {"quota": quota(2500), "delayMs": 800} }));
+    let mut socket = cli(&c);
+
+    // Three turns end within the first read.
+    let session = create(&c, &agy, "one");
+    prompt(&c, &session, "two");
+    prompt(&c, &session, "three");
+    turns_ended(&mut socket, 3);
+    assert!(quota_lines(&c).is_empty(), "{:?}", quota_lines(&c));
+    assert_eq!(
+        wait_lines(&c, 2),
+        [
+            format!("quota {agy} agy turn ok"),
+            format!("quota {agy} agy turn ok"),
+        ]
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(quota_lines(&c).len(), 2, "{:?}", quota_lines(&c));
 }

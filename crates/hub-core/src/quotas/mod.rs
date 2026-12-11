@@ -10,11 +10,16 @@
 //! session comes while a browser is connected, and after each turn of a kind whose turns bring
 //! no quota ([`QuotaReader::reads_after_turn`]). Only a browser's event socket counts
 //! (`AppState::browsers`), not the CLI's.
+//!
+//! A read looks at the agent's status first (PRD-17 decision 16): a folder that is gone or an
+//! account not signed in is not read, nor an agent whose CLI is missing when reading needs it.
+//! Once reading says an agent with a sign-in file ([`QuotaReader::sign_in_file`]) is not signed
+//! in, it is not read again until that file changes.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use hub_agent::quota::{
     BoxFuture, MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow,
@@ -141,6 +146,9 @@ struct Entry {
     reading: Option<u64>,
     /// The read to run once the one in progress is over (the last trigger asked for).
     again: Option<Trigger>,
+    /// `Some` while reading waits for the sign-in file to change: the time it was last changed
+    /// when reading said the account is not signed in (`None` when there was no file).
+    hold: Option<Option<SystemTime>>,
 }
 
 /// What the service holds, behind its lock.
@@ -174,7 +182,7 @@ pub(crate) struct Quotas {
 /// The reads in progress, owned by the service's task: dropping it (when the task ends)
 /// aborts them, which drops their futures (and kills a CLI a read runs).
 struct Reads {
-    tasks: JoinSet<Result<Quota, QuotaError>>,
+    tasks: JoinSet<Outcome>,
     started: HashMap<tokio::task::Id, Started>,
     probe_dir: PathBuf,
     reader_override: Option<ReadOverride>,
@@ -192,6 +200,7 @@ struct Started {
 struct Job {
     agent_id: String,
     env: Option<AgentEnv>,
+    kind: &'static dyn AgentKind,
     reader: &'static dyn QuotaReader,
     dir: Option<PathBuf>,
     probe_dir: PathBuf,
@@ -354,6 +363,7 @@ impl Quotas {
                 turn_windows: HashMap::new(),
                 reading: None,
                 again: None,
+                hold: None,
             };
             new.push(agent.id.clone());
             state.entries.insert(agent.id, entry);
@@ -416,12 +426,20 @@ impl Quotas {
             entry.again = Some(trigger);
             return;
         }
+        // Not signed in: nothing until the account signs in again (not logged).
+        if let Some(held) = entry.hold {
+            if self.sign_in_time(entry.reader) == held {
+                return;
+            }
+            entry.hold = None;
+        }
         let at = Instant::now();
         entry.reading = Some(number);
         entry.last_at = Some(at);
         let job = Job {
             agent_id: agent_id.to_string(),
             env: self.env.clone(),
+            kind: entry.kind,
             reader: entry.reader,
             dir: entry.dir.clone(),
             probe_dir: reads.probe_dir.clone(),
@@ -445,7 +463,7 @@ impl Quotas {
     fn finish_read(
         &self,
         sessions: &Sessions,
-        done: Result<(tokio::task::Id, Result<Quota, QuotaError>), JoinError>,
+        done: Result<(tokio::task::Id, Outcome), JoinError>,
         reads: &mut Reads,
     ) {
         let (id, result) = match done {
@@ -481,14 +499,19 @@ impl Quotas {
 
     /// A read's result: a quota is merged in (the windows a turn brought after the read
     /// started stay); an error leaves the last quota and its time. One log line; `agent.quota`
-    /// when the entry changed.
-    fn take_result(
-        &self,
-        sessions: &Sessions,
-        entry: &mut Entry,
-        read: &Started,
-        result: Result<Quota, QuotaError>,
-    ) {
+    /// when the entry changed. Reading (not the status) saying the account is not signed in
+    /// holds the reads of an agent with a sign-in file.
+    fn take_result(&self, sessions: &Sessions, entry: &mut Entry, read: &Started, done: Outcome) {
+        let Outcome { result, read_done } = done;
+        if read_done && result == Err(QuotaError::NotSignedIn) {
+            let file = self
+                .env
+                .as_ref()
+                .and_then(|env| entry.reader.sign_in_file(&env.home));
+            if file.is_some() {
+                entry.hold = Some(self.sign_in_time(entry.reader));
+            }
+        }
         let before = entry.view.clone();
         let outcome = match result {
             Ok(quota) => {
@@ -534,6 +557,13 @@ impl Quotas {
         }
     }
 
+    /// When the reader's sign-in file was last changed; `None` without one (or without a home
+    /// folder). Only the file's metadata is read.
+    fn sign_in_time(&self, reader: &dyn QuotaReader) -> Option<SystemTime> {
+        let file = reader.sign_in_file(&self.env.as_ref()?.home)?;
+        std::fs::metadata(file).and_then(|m| m.modified()).ok()
+    }
+
     /// What to do to sign the agent in (its kind's `Not signed in` hint for its folder).
     fn sign_in_hint(&self, entry: &Entry) -> Option<String> {
         let env = self.env.as_ref()?;
@@ -544,18 +574,55 @@ impl Quotas {
     }
 }
 
-/// The result of one read. Without a home folder nothing is read.
-async fn outcome(job: Job) -> Result<Quota, QuotaError> {
-    let Some(env) = job.env else {
-        return Err(QuotaError::unavailable(hub_platform::NO_HOME_MESSAGE));
+/// The result of one read.
+struct Outcome {
+    result: Result<Quota, QuotaError>,
+    /// Whether the quota was read; `false` when the result came from the agent's status.
+    read_done: bool,
+}
+
+/// The result of one read. Without a home folder nothing is read; the agent's status comes
+/// first: a folder that is gone, an account not signed in, or a missing CLI the reader needs
+/// is the result (and nothing is read).
+async fn outcome(job: Job) -> Outcome {
+    let unread = |result| Outcome {
+        result,
+        read_done: false,
     };
-    match job.reader_override {
+    let Some(env) = job.env else {
+        return unread(Err(QuotaError::unavailable(hub_platform::NO_HOME_MESSAGE)));
+    };
+    let (kind, dir) = (job.kind, job.dir.clone());
+    let looked_at = env.clone();
+    // It looks at files and PATH: not on the runtime's threads.
+    let status =
+        tokio::task::spawn_blocking(move || hub_agent::status(kind, &looked_at, dir.as_deref()))
+            .await
+            .unwrap_or(Status::Ok);
+    let hint = || {
+        let path = dir_path(kind, &env.home, job.dir.as_deref());
+        kind.hint(status, &path, job.dir.is_none())
+            .unwrap_or_default()
+    };
+    match status {
+        Status::DirMissing => return unread(Err(QuotaError::unavailable(hint()))),
+        Status::NotSignedIn => return unread(Err(QuotaError::NotSignedIn)),
+        Status::CliNotFound if job.reader.needs_cli() => {
+            return unread(Err(QuotaError::unavailable(hint())));
+        }
+        Status::Ok | Status::CliNotFound => {}
+    }
+    let result = match job.reader_override {
         Some(read) => read(job.agent_id).await,
         None => {
             job.reader
                 .read(&env, job.dir.as_deref(), &job.probe_dir)
                 .await
         }
+    };
+    Outcome {
+        result,
+        read_done: true,
     }
 }
 
