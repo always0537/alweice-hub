@@ -1,9 +1,11 @@
 // What the session specs share. `cargo xtask e2e` gives the core a session script
 // (HUB_E2E_SESSION_SCRIPT) that it reads again on every call, so rewriting the file changes what
 // the agents' histories hold and how their live sessions answer; a home folder (HUB_E2E_HOME)
-// with a signed-in `.claude-e2e` next to the default `.claude`, which is not signed in; and an
-// empty working folder (HUB_E2E_WORK_DIR). The specs share one core, so each leaves no agent
-// behind and the script empty.
+// with a signed-in `.claude-e2e` next to the default `.claude`, which is not signed in; an
+// empty working folder (HUB_E2E_WORK_DIR); and a quota script (HUB_E2E_QUOTA_SCRIPT) the core
+// reads instead of the agents' real quota, again on every read: by agent id, a quota or an error
+// (an agent not in it reads as unavailable). The specs share one core, so each leaves no agent
+// behind and both scripts empty.
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { expect, request, type APIResponse, type Page } from '@playwright/test'
@@ -12,9 +14,25 @@ export const password = process.env.HUB_E2E_PASSWORD ?? ''
 export const scriptPath = process.env.HUB_E2E_SESSION_SCRIPT ?? ''
 export const work = process.env.HUB_E2E_WORK_DIR ?? ''
 export const home = process.env.HUB_E2E_HOME ?? ''
+export const quotaScriptPath = process.env.HUB_E2E_QUOTA_SCRIPT ?? ''
 
 export function writeScript(script: Record<string, unknown>) {
   writeFileSync(scriptPath, JSON.stringify(script))
+}
+
+/** Writes the quota script: `{"<agentId>": {"quota": …} | {"error": …}}`. */
+export function writeQuotaScript(script: Record<string, unknown>) {
+  writeFileSync(quotaScriptPath, JSON.stringify(script))
+}
+
+/** The id of the agent named `name`, asked with the page's own sign-in. */
+export async function agentIdOf(page: Page, name: string): Promise<string> {
+  const res = await page.request.get('/api/agents')
+  await expectOk(res, 'GET /api/agents')
+  const { agents } = (await res.json()) as { agents: { id: string; name: string }[] }
+  const agent = agents.find((a) => a.name === name)
+  if (!agent) throw new Error(`no agent named ${name}`)
+  return agent.id
 }
 
 /**

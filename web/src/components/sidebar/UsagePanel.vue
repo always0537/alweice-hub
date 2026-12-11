@@ -6,9 +6,11 @@
 // What a row looks like comes from the data only, never from the kind of agent. Each window is a
 // ring, the percent used and the time to its reset, which counts down here; the moment of the
 // reset on hover. Not read yet or not readable: a short word instead of the windows. Read before
-// but failing now: the last numbers with faded rings, and why on hover. It sits outside the
-// list's scrolling and never moves the scroll or the focus.
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+// but failing now: the last numbers with faded rings, and why on hover. When any line does not
+// fit, every window of the panel keeps only its name and ring, the percent and the countdown
+// moving to the hover; each line has an unseen copy as it shows in full, which is measured to
+// tell. It sits outside the list's scrolling and never moves the scroll or the focus.
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { AgentQuota, QuotaWindow } from '../../api'
 import { sessionsState } from '../../sessions'
 import { texts } from '../../texts'
@@ -62,6 +64,34 @@ interface ShownRow {
   shortTip: string | undefined
 }
 
+// Whether some line does not fit: then the whole panel shows rings only.
+const compact = ref(false)
+const panel = ref<HTMLElement | null>(null)
+const copies = ref<HTMLElement[]>([])
+
+/** Compares each line in full (its unseen copy) with the width the panel has inside. */
+function measure() {
+  const el = panel.value
+  if (!el) {
+    compact.value = false
+    return
+  }
+  const style = getComputedStyle(el)
+  const inner = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+  compact.value = copies.value.some((copy) => copy.scrollWidth > inner)
+}
+
+let observer: ResizeObserver | null = null
+watch(panel, (el) => {
+  observer?.disconnect()
+  observer = null
+  if (el && typeof ResizeObserver !== 'undefined') {
+    observer = new ResizeObserver(() => measure())
+    observer.observe(el)
+  }
+})
+onBeforeUnmount(() => observer?.disconnect())
+
 const COLORS = { error: 'text-error', caution: 'text-caution', normal: 'text-rail-muted' }
 
 function tipOf(parts: (string | null)[]): string | undefined {
@@ -78,7 +108,8 @@ function failedTip(q: AgentQuota): string[] {
 
 function shownWindow(w: QuotaWindow, failed: string[]): ShownWindow {
   const view = windowView(w, now.value)
-  return { ...view, color: COLORS[view.level], tip: tipOf([view.time, ...failed]) }
+  const shown = compact.value ? [view.percent, view.countdown, view.time] : [view.time]
+  return { ...view, color: COLORS[view.level], tip: tipOf([...shown, ...failed]) }
 }
 
 function shownRow(agentId: string, name: string): ShownRow {
@@ -118,21 +149,48 @@ function shownRow(agentId: string, name: string): ShownRow {
 }
 
 const shown = computed(() => rows.value.map((r) => shownRow(r.agentId, r.name)))
+// What the lines hold changes with the data and the time: measured again once drawn.
+watch(shown, () => nextTick(measure), { immediate: true })
 </script>
 
 <template>
   <section
     v-if="shown.length > 0"
+    ref="panel"
     data-test="usage-panel"
     :aria-label="texts.usagePanel"
-    class="shrink-0 border-t border-rail-line px-2.5 py-2"
+    :data-compact="String(compact)"
+    class="relative shrink-0 border-t border-rail-line px-2.5 py-2"
   >
+    <!-- Every line as it shows in full, unseen, unfocusable and out of the layout: measured to
+         tell whether the panel must fold to rings. -->
+    <div
+      aria-hidden="true"
+      class="pointer-events-none invisible absolute top-0 left-0 size-0 overflow-hidden"
+    >
+      <template v-for="row in shown" :key="row.agentId">
+        <div
+          v-for="line in row.lines ?? []"
+          :key="line.key"
+          ref="copies"
+          class="absolute flex items-center gap-2.5 text-[11.5px] whitespace-nowrap tabular-nums"
+        >
+          <span v-if="line.label !== null">{{ line.label }}</span>
+          <span v-for="w in line.windows" :key="w.id" class="inline-flex items-center gap-1">
+            <span>{{ w.label }}</span>
+            <span class="inline-block size-3.5 shrink-0" />
+            <span>{{ w.percent }}</span>
+            <span>{{ w.countdown }}</span>
+          </span>
+        </div>
+      </template>
+    </div>
     <div
       v-for="row in shown"
       :key="row.agentId"
       data-test="usage-row"
       :data-agent="row.agentId"
-      class="flex flex-col gap-0.5 px-2 py-1"
+      class="flex flex-col gap-0.5 py-1"
     >
       <div data-test="usage-name" class="truncate text-[12px] text-rail-fg" :data-tip="row.name">
         {{ row.name }}
@@ -164,8 +222,10 @@ const shown = computed(() => rows.value.map((r) => shownRow(r.agentId, r.name)))
           >
             <span data-test="usage-window-label">{{ w.label }}</span>
             <UsageRing data-test="usage-ring" :bp="w.bp" :faded="row.faded" />
-            <span data-test="usage-percent">{{ w.percent }}</span>
-            <span data-test="usage-reset">{{ w.countdown }}</span>
+            <template v-if="!compact">
+              <span data-test="usage-percent">{{ w.percent }}</span>
+              <span data-test="usage-reset">{{ w.countdown }}</span>
+            </template>
           </span>
         </div>
       </template>
