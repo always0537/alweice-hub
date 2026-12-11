@@ -82,23 +82,29 @@ struct FakeMachine {
     bin: PathBuf,
     /// The session script the core reads (`HUB_TEST_SESSION_SCRIPT`).
     script: PathBuf,
+    /// The quota script the core reads instead of the agents' real quota
+    /// (`HUB_TEST_QUOTA_SCRIPT`).
+    quota_script: PathBuf,
     /// An empty folder the session tests use as their working folder.
     work: PathBuf,
 }
 
 /// A home folder with an empty `.claude` and a signed-in `.claude-e2e`, a folder holding only
-/// a fake `claude` that prints a version, an empty working folder and an empty session script:
-/// the core sees these instead of this machine's, so real CLIs and histories never show up.
+/// a fake `claude` that prints a version, an empty working folder, an empty session script and
+/// an empty quota script: the core sees these instead of this machine's, so real CLIs, histories
+/// and accounts never show up, and no quota is read over the network.
 fn fake_machine(root: &Path) -> std::io::Result<FakeMachine> {
     let home = root.join("home");
     let bin = root.join("bin");
     let work = root.join("work");
     let script = root.join("session-script.json");
+    let quota_script = root.join("quota-script.json");
     std::fs::create_dir_all(home.join(".claude"))?;
     std::fs::create_dir_all(home.join(".claude-e2e"))?;
     std::fs::write(home.join(".claude-e2e").join(".credentials.json"), "{}")?;
     std::fs::create_dir_all(&work)?;
     std::fs::write(&script, "{}")?;
+    std::fs::write(&quota_script, "{}")?;
     std::fs::create_dir_all(&bin)?;
     if cfg!(windows) {
         std::fs::write(
@@ -114,6 +120,7 @@ fn fake_machine(root: &Path) -> std::io::Result<FakeMachine> {
         home,
         bin,
         script,
+        quota_script,
         work,
     })
 }
@@ -129,8 +136,8 @@ fn make_executable(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Starts the core on a free port, with the fake machine's home folder, PATH and session script
-/// (through the test hooks), and returns it with its address.
+/// Starts the core on a free port, with the fake machine's home folder, PATH, session script and
+/// quota script (through the test hooks), and returns it with its address.
 fn start_core(data: &Path, machine: &FakeMachine) -> Option<(Core, String)> {
     let web_dir = dist::profile_dir(true).join(WEB_DIR_NAME);
     let mut child = hub(data)
@@ -139,6 +146,7 @@ fn start_core(data: &Path, machine: &FakeMachine) -> Option<(Core, String)> {
         .env("HUB_TEST_HOME", &machine.home)
         .env("HUB_TEST_PATH", &machine.bin)
         .env("HUB_TEST_SESSION_SCRIPT", &machine.script)
+        .env("HUB_TEST_QUOTA_SCRIPT", &machine.quota_script)
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| eprintln!("cannot start the core: {e}"))
@@ -211,6 +219,7 @@ pub fn run() -> bool {
             .env("HUB_E2E_URL", &url)
             .env("HUB_E2E_PASSWORD", &password)
             .env("HUB_E2E_SESSION_SCRIPT", &machine.script)
+            .env("HUB_E2E_QUOTA_SCRIPT", &machine.quota_script)
             .env("HUB_E2E_WORK_DIR", &machine.work)
             .env("HUB_E2E_HOME", &machine.home)
             .current_dir(&web),

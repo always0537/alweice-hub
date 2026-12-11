@@ -275,4 +275,17 @@ export const texts = {
   sortBy: 'Sort by',
   sortByName: { added: 'Added', lastSent: 'Last sent' },
   viewOptions: 'View options',
+  // The agents' quota above the sidebar's footer (PRD-17).
+  usagePanel: 'Usage',
+  usageNotSignedIn: 'Not signed in',
+  usageUnavailable: 'Unavailable',
+  usageStale: 'updates when this account runs again',
+  usagePercent: (n: number) => `${n}%`,
+  usageNoReset: '—',
+  usageSoon: '<1m',
+  usageMinutes: (m: number) => `${m}m`,
+  usageHours: (h: number, m: number) => `${h}h ${m}m`,
+  usageDays: (d: number, h: number) => `${d}d ${h}h`,
+  usageUpdated: (time: string) => `Updated ${time}`,
+  usageTip: (parts: string[]) => parts.join(' · '),
 } as const

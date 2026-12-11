@@ -5,8 +5,9 @@
 // searchable: no data-find.
 import { computed } from 'vue'
 import type { ContextUsage } from '../../api'
-import { formatTokens, usageLevel, usagePercent } from '../../format'
+import { bpOf, formatTokens, levelOfBp, percentOfBp } from '../../format'
 import { texts } from '../../texts'
+import UsageRing from '../ui/UsageRing.vue'
 
 const props = defineProps<{ usage: ContextUsage | null }>()
 
@@ -15,15 +16,13 @@ const shown = computed(() => (props.usage && props.usage.size > 0 ? props.usage 
 const tip = computed(() =>
   shown.value ? texts.contextTokens(formatTokens(shown.value.used), formatTokens(shown.value.size)) : '',
 )
-const percent = computed(() => (shown.value ? usagePercent(shown.value.used, shown.value.size) : 0))
+const bp = computed(() => (shown.value ? bpOf(shown.value.used, shown.value.size) : 0))
+const percent = computed(() => percentOfBp(bp.value))
 const color = computed(() => {
   if (!shown.value) return ''
-  const level = usageLevel(shown.value.used, shown.value.size)
+  const level = levelOfBp(bp.value)
   return level === 'error' ? 'text-error' : level === 'caution' ? 'text-caution' : 'text-muted'
 })
-const dash = computed(() =>
-  shown.value ? `${Math.min(shown.value.used / shown.value.size, 1) * 100} 100` : '0 100',
-)
 </script>
 
 <template>
@@ -37,22 +36,7 @@ const dash = computed(() =>
     class="inline-flex items-center gap-1 rounded text-[12.5px] tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
     :class="color"
   >
-    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" class="shrink-0">
-      <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-opacity="0.25" stroke-width="2" />
-      <!-- From 12 o'clock, clockwise. -->
-      <circle
-        data-test="context-ring"
-        cx="8"
-        cy="8"
-        r="6"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-        pathLength="100"
-        :stroke-dasharray="dash"
-        transform="rotate(-90 8 8)"
-      />
-    </svg>
+    <UsageRing :bp="bp" />
     <span data-test="context-percent">{{ texts.contextPercent(percent) }}</span>
   </span>
 </template>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatTokens, usageLevel, usagePercent } from '../src/format'
+import { formatTokens, levelOfBp, percentOfBp, usageLevel, usagePercent } from '../src/format'
 
 describe('format', () => {
   it('token counts follow decision 15', () => {
@@ -41,5 +41,26 @@ describe('format', () => {
       expect(usagePercent(used, size), at).toBe(percent)
       expect(usageLevel(used, size), at).toBe(level)
     }
+  })
+
+  it('basis points follow decision 15', () => {
+    const levels: [number, 'normal' | 'caution' | 'error'][] = [
+      [7999, 'normal'],
+      [8000, 'caution'],
+      [9499, 'caution'],
+      [9500, 'error'],
+      [10350, 'error'],
+    ]
+    for (const [bp, level] of levels) expect(levelOfBp(bp), String(bp)).toBe(level)
+    const percents: [number, number][] = [
+      [0, 0],
+      [999, 9],
+      [1000, 10],
+      [2010, 20],
+      [8680, 86],
+      [9999, 99],
+      [10350, 103],
+    ]
+    for (const [bp, percent] of percents) expect(percentOfBp(bp), String(bp)).toBe(percent)
   })
 })
