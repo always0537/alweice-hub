@@ -22,6 +22,14 @@ const S_OLD = '99999999-9999-4999-8999-999999999991'
 const done = { type: 'turn_ended', data: { reason: 'done' } }
 const failed = (message: string) => ({ type: 'turn_ended', data: { reason: 'error', message } })
 const text = (messageId: string, delta: string) => ({ type: 'text', data: { messageId, delta } })
+const call = (toolCallId: string, target: string, kind = 'execute') => ({
+  type: 'tool_call',
+  data: { toolCallId, title: target, kind, target, input: null, diff: null, truncated: false },
+})
+const result = (toolCallId: string, ok = true, output = 'fine') => ({
+  type: 'tool_result',
+  data: { toolCallId, ok, output, diff: null, title: null, kind: null, target: null, truncated: false },
+})
 const permission = {
   type: 'request',
   data: {
@@ -308,4 +316,50 @@ test('find reaches answered requests and notices', async ({ page }) => {
     await find(page, query)
     await expect(countOf(page), query).toHaveText(count)
   }
+})
+
+// A turn whose middle is one group: a match in it opens the turn and shows it, with no group row
+// (PRD-16).
+test('find reaches a turn of one group', async ({ page }) => {
+  writeScript({
+    log: freshLog('find-one-group'),
+    live: {
+      prompts: [{ steps: [call('c1', 'cargo build'), result('c1'), permission] }],
+      answers: [{ match: 'allow', steps: [call('c2', 'cargo clippy'), result('c2'), done] }],
+    },
+  })
+  await signedInWithAgent(page)
+  await newSession(page, 'Build it')
+  const card = contentOf(page).getByTestId('request')
+  await card.getByRole('button', { name: 'Allow once' }).click()
+  await expect(card).toHaveCount(0)
+  // Ended with the reader at the bottom: folded.
+  await expect(page.getByTestId('working')).toHaveCount(0)
+  const summary = contentOf(page).getByTestId('turn-summary')
+  await expect(summary).toHaveAttribute('aria-expanded', 'false')
+  await expect(summary).toContainText('2 commands')
+  await expect(contentOf(page).getByTestId('tool')).toHaveCount(0)
+
+  await contentOf(page).getByTestId('item-text').first().click()
+  await page.keyboard.press('Control+F')
+  await expect(barOf(page)).toBeVisible()
+
+  // A tool's target.
+  await find(page, 'clippy')
+  await expect(countOf(page)).toHaveText('1/1')
+  await expect(summary).toHaveAttribute('aria-expanded', 'true')
+  await expect(contentOf(page).getByTestId('group-summary')).toHaveCount(0)
+  await expect(contentOf(page).getByText('cargo clippy', { exact: true }).first()).toBeVisible()
+
+  // An answered request between the calls, once the turn is folded again.
+  await page.keyboard.press('Escape')
+  await summary.click()
+  await expect(summary).toHaveAttribute('aria-expanded', 'false')
+  await expect(contentOf(page).getByTestId('tool')).toHaveCount(0)
+  await page.keyboard.press('Control+F')
+  await find(page, 'platypus')
+  await expect(countOf(page)).toHaveText('1/1')
+  await expect(summary).toHaveAttribute('aria-expanded', 'true')
+  await expect(contentOf(page).getByTestId('answered-request')).toBeVisible()
+  await expect(contentOf(page).getByTestId('group-summary')).toHaveCount(0)
 })

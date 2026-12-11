@@ -288,18 +288,16 @@ test('failures and interrupted turns', async ({ page }) => {
   await signedInWithAgent(page)
   await addExisting(page, 'Failing build')
 
-  // Counted in red; neither the turn nor the group opens.
+  // Counted in red; opening the turn shows the cards at once (its middle is one group), the
+  // failed ones open.
   const summary = turnSummaries(page)
   await expect(summary).toHaveAttribute('aria-expanded', 'false')
   await expect(summary.getByTestId('turn-failed')).toHaveText('· 2 failed')
   await expect(summary.getByTestId('turn-failed')).toHaveClass(/text-error/)
   await summary.click()
-  const group = groupSummaries(page)
-  await expect(group.getByTestId('group-failed')).toHaveText('· 2 failed')
-  await expect(group).toHaveAttribute('aria-expanded', 'false')
-  await expect(contentOf(page).getByTestId('tool')).toHaveCount(0)
-  // Opened: the failed cards are open.
-  await group.click()
+  await expect(groupSummaries(page)).toHaveCount(0)
+  await expect(contentOf(page).getByTestId('group')).toHaveCount(0)
+  expect(await shown(page)).toEqual(['0', 'S', '1', '2', '3', '4'])
   const failed = contentOf(page).locator('[data-test=tool][data-state=failed]')
   await expect(failed).toHaveCount(2)
   await expect(failed.getByTestId('tool-body')).toHaveCount(2)
