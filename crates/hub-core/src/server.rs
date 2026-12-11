@@ -36,6 +36,7 @@ use crate::events;
 use crate::guard;
 use crate::hub;
 use crate::log::Log;
+use crate::quotas;
 use crate::sessions::Sessions;
 use crate::sessions_api;
 use crate::web::WebFiles;
@@ -281,6 +282,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(agents::routes())
         .merge(dirs::routes())
         .merge(sessions_api::routes())
+        .merge(quotas::api::routes())
         .merge(events::routes())
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)

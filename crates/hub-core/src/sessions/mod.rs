@@ -24,6 +24,7 @@ use serde::Serialize;
 use crate::clock::Clock;
 use crate::folders::{FolderView, Folders};
 use crate::log::Log;
+use crate::quotas::Quotas;
 use crate::server::Db;
 
 mod actor;
@@ -356,6 +357,8 @@ pub struct Sessions {
     marks: Arc<tokio::sync::Mutex<()>>,
     /// The working folders of the sessions in the list, and what git says about them.
     folders: Arc<Folders>,
+    /// The latest quota of each agent with a session in the list (DESIGN-17 C3).
+    quotas: Arc<Quotas>,
 }
 
 impl Sessions {
@@ -377,6 +380,7 @@ impl Sessions {
             );
         });
         folders.set_log(log.clone());
+        let quotas = Arc::new(Quotas::new(log.clone(), clock.clone(), env.clone()));
         Sessions {
             db,
             log,
@@ -385,6 +389,7 @@ impl Sessions {
             driver_override,
             bus,
             folders,
+            quotas,
             live: Arc::default(),
             stopping: Arc::new(tokio::sync::watch::Sender::new(false)),
             marks: Arc::default(),
@@ -422,6 +427,11 @@ impl Sessions {
     /// The `seq` of the last message sent; `0` before any.
     pub fn seq(&self) -> u64 {
         self.bus.seq()
+    }
+
+    /// The quota service.
+    pub(crate) fn quotas(&self) -> &Arc<Quotas> {
+        &self.quotas
     }
 
     /// Sends a message to every subscriber and returns its `seq`.

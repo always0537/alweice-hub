@@ -12,6 +12,7 @@ mod folders;
 pub mod guard;
 pub mod hub;
 pub mod log;
+mod quotas;
 pub mod server;
 pub mod sessions;
 pub mod sessions_api;
