@@ -2,7 +2,7 @@
 // One entry of a conversation as V1 shows it: the user's own words as they were typed, the
 // agent's answer as Markdown (with a cursor while it is still coming), a tool card, a request
 // that ended with the answer picked, the agent's thinking as a folded row (ThinkingRow), and the
-// Hub's own notices (interrupted, failed, resumed) as one small centered line. Only answers go
+// Hub's own notices (interrupted, failed) as one small centered line. Only answers go
 // through Markdown; everything else is text.
 import type { Item } from '../../api'
 import { texts } from '../../texts'

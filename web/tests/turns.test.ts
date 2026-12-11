@@ -48,7 +48,6 @@ const t = (
 })
 const r = (): Item => ({ type: 'request', kind: 'permission', title: 'Allow?', label: 'Allow' })
 const n = (text = 'Note'): Item => ({ type: 'notice', text })
-const R = (): Item => ({ type: 'notice', text: 'Resumed this conversation.', kind: 'resumed' })
 const th = (text = 'Let me think.'): Item => ({ type: 'thinking', text, messageId: 'm1' })
 const td = (ok: boolean | null = true): Item =>
   t('todos', ok, {
@@ -95,40 +94,6 @@ describe('layoutTurns', () => {
     expect(turn.middle).toEqual([item(1), item(2)])
     expect(turn.answer).toEqual([3])
     expect(turn.summary).toEqual(summaryOf({ counts: { reads: 1 }, messages: 1 }))
-  })
-
-  it('resumed separates turns', () => {
-    const blocks = layout([u(), a(), R(), u(), a()])
-    expect(blocks.map((b) => b.type)).toEqual(['turn', 'separator', 'turn'])
-    expect(blocks[1]).toEqual({ type: 'separator', index: 2 })
-    expect(turns(blocks).map((x) => [x.key, x.user])).toEqual([
-      [0, 0],
-      [3, 3],
-    ])
-
-    const after = layout([u(), a(), R(), a()])
-    expect(after.map((b) => b.type)).toEqual(['turn', 'separator', 'turn'])
-    expect(after[2]).toMatchObject({ key: 3, user: null, answer: [3] })
-
-    const leading = layout([R(), u()])
-    expect(leading.map((b) => b.type)).toEqual(['separator', 'turn'])
-    expect(leading[1]).toMatchObject({ key: 1, user: 1 })
-
-    const twice = layout([u(), R(), R(), u()])
-    expect(twice.map((b) => b.type)).toEqual(['turn', 'separator', 'separator', 'turn'])
-
-    const all = turns(layout([u(), t(), R(), n(), t(), a()]))
-    for (const turn of all) {
-      expect(turn.notices).not.toContain(2)
-      expect(JSON.stringify(turn.middle)).not.toContain('"index":2')
-    }
-    expect(all[1]).toMatchObject({
-      key: 3,
-      user: null,
-      notices: [3],
-      middle: [item(4)],
-      answer: [5],
-    })
   })
 
   it('notices stay out of the middle', () => {
@@ -313,11 +278,6 @@ describe('layoutTurns', () => {
       },
     ])
 
-    // The running turn is the last turn, even after a separator.
-    const resumed = layout([u(), t(), t('read', null), R()], true)
-    expect(resumed.map((b) => b.type)).toEqual(['turn', 'separator'])
-    expect(resumed[0]).toMatchObject({ running: true, answer: [] })
-
     const stopped = turns(layout(items, false))
     expect(stopped.every((x) => !x.running)).toBe(true)
     expect(stopped[1].middle).toEqual([
@@ -410,7 +370,6 @@ describe('layoutTurns', () => {
       r(),
       t('execute', null),
       n(),
-      R(),
       u('x', false),
       a(),
       th(),

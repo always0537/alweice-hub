@@ -1,6 +1,6 @@
 // Applying a session's events to its conversation, the way the core folds them.
 import { describe, expect, it } from 'vitest'
-import type { Item, ItemsView, ToolTodos } from '../src/api'
+import type { ItemsView, ToolTodos } from '../src/api'
 import { applyEvent } from '../src/conversation'
 import type { SessionEvent } from '../src/events'
 import { texts } from '../src/texts'
@@ -164,7 +164,7 @@ describe('conversation', () => {
     expect(view.items[2]).toMatchObject({ todos: add })
   })
 
-  it('notices of an ended turn have no kind; a resumed one fits the items', () => {
+  it('notices of an ended turn', () => {
     const view = viewOf()
     applyEvent(view, ev('turn_ended', { reason: 'interrupted' }))
     applyEvent(view, ev('turn_ended', { reason: 'error', message: 'boom' }))
@@ -173,9 +173,6 @@ describe('conversation', () => {
       { type: 'notice', text: texts.interrupted },
       { type: 'notice', text: texts.turnError('boom') },
     ])
-    const resumed: Item = { type: 'notice', text: 'Resumed this conversation.', kind: 'resumed' }
-    view.items.unshift(resumed)
-    expect(view.items[0]).toEqual(resumed)
   })
 
   it('thinking folds like the core', () => {

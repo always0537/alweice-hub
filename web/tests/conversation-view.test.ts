@@ -1,6 +1,7 @@
 // The conversation area as in V1 (PRD-07): no header, the composer with one Send or Stop button,
 // the chips, and what shows while the conversation is read, empty or answered.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { RECONNECT_MS } from '../src/events'
 import type { Session } from '../src/api'
 import { sessionsState } from '../src/sessions'
 import { isScrolledUp } from '../src/components/conversation/scroll'
@@ -16,6 +17,7 @@ import {
   setScreenWidth,
   settle,
   state,
+  unfold,
   useFakeCore,
   wrapper,
 } from './harness'
@@ -537,6 +539,117 @@ describe('details, the ended bar and resuming', () => {
     await settle()
     expect(byTest('chat-input').exists()).toBe(true)
     expect(document.activeElement).not.toBe(byTest('chat-input').element)
+  })
+})
+
+// After Resume, a line at the end of the conversation on this screen only, until the next
+// message, the end, another session or a dropped connection (PRD-13).
+describe('the resumed line (PRD-13)', () => {
+  const ITEMS = [
+    { type: 'user', text: 'before' },
+    { type: 'assistant', text: 'old answer' },
+  ]
+
+  /** S1 ended with `items`, then resumed; the list and the items are read as running after. */
+  async function resumeS1(items: unknown[] = ITEMS) {
+    answer('POST /api/sessions/S1/resume', {
+      status: 200,
+      body: sessionOf('S1', { state: 'running' }),
+    })
+    await openS1(viewOf({ items }, { state: 'ended' }), { state: 'ended' })
+    expect(byTest('resumed-notice').exists()).toBe(false)
+    answer('GET /api/sessions/S1/items', { status: 200, body: viewOf({ items, seq: 20 }) })
+    answer('GET /api/sessions', {
+      status: 200,
+      body: { sessions: [sessionOf('S1', { state: 'running' })], seq: 0, run: 'R' },
+    })
+    await byTest('resume').trigger('click')
+    await settle()
+  }
+
+  it('the resumed line shows at the end', async () => {
+    await resumeS1()
+    const line = byTest('resumed-notice')
+    expect(line.text()).toBe('Resumed this conversation.')
+    expect(line.element).toBe(wrapper.find('[data-test=items]').element.lastElementChild)
+    expect(line.classes()).toEqual(expect.arrayContaining(['text-center', 'text-[12.5px]']))
+    expect(line.attributes('data-find')).toBeUndefined()
+    // It is not an item.
+    expect(wrapper.findAll('[data-test=item]').map((w) => w.attributes('data-index'))).toEqual([
+      '0',
+      '1',
+    ])
+  })
+
+  it('a reader at the bottom stays there when the line shows', async () => {
+    answer('POST /api/sessions/S1/resume', {
+      status: 200,
+      body: sessionOf('S1', { state: 'running' }),
+    })
+    await openS1(viewOf({ items: ITEMS }, { state: 'ended' }), { state: 'ended' })
+    // jsdom has no layout: what matters is that the last scroll down came with the line there.
+    const scroller = byTest('scroller').element as HTMLElement
+    const lineThen: boolean[] = []
+    scroller.scrollTo = (() =>
+      lineThen.push(scroller.querySelector('[data-test=resumed-notice]') !== null)) as never
+    answer('GET /api/sessions/S1/items', { status: 200, body: viewOf({ items: ITEMS, seq: 20 }) })
+    await byTest('resume').trigger('click')
+    await settle()
+    expect(byTest('resumed-notice').exists()).toBe(true)
+    expect(lineThen[lineThen.length - 1]).toBe(true)
+  })
+
+  it('a resumed empty conversation shows only the line', async () => {
+    answer('POST /api/sessions/S1/resume', {
+      status: 200,
+      body: sessionOf('S1', { state: 'running' }),
+    })
+    await openS1(viewOf({ items: [] }, { state: 'ended' }), { state: 'ended' })
+    expect(byTest('no-content').exists()).toBe(true)
+    answer('GET /api/sessions/S1/items', { status: 200, body: viewOf({ items: [], seq: 20 }) })
+    await byTest('resume').trigger('click')
+    await settle()
+    expect(byTest('no-content').exists()).toBe(false)
+    expect(byTest('resumed-notice').exists()).toBe(true)
+    expect(wrapper.findAll('[data-test=items] > li')).toHaveLength(1)
+  })
+
+  it('a dropped connection takes the line', async () => {
+    await resumeS1()
+    expect(byTest('resumed-notice').exists()).toBe(true)
+    lastSocket().serverClose(1006)
+    await settle()
+    expect(byTest('resumed-notice').exists()).toBe(false)
+
+    // Reconnected, the missed events sent again: no resync, and the line does not come back.
+    await new Promise((r) => setTimeout(r, RECONNECT_MS + 50))
+    await settle()
+    lastSocket().serverOpen()
+    lastSocket().serverSend({ machine: 'local', seq: 21, type: 'hello', session: null, data: { run: 'R' } })
+    await send(ev(22, 'usage', { used: 1, size: 10 }))
+    expect(byTest('resumed-notice').exists()).toBe(false)
+    expect(byTest('chat-input').exists()).toBe(true)
+  })
+
+  it('a resync takes the line', async () => {
+    await resumeS1()
+    expect(byTest('resumed-notice').exists()).toBe(true)
+    await send({ machine: 'local', seq: 30, type: 'resync', session: null, data: {} })
+    expect(byTest('resumed-notice').exists()).toBe(false)
+    expect(byTest('chat-input').exists()).toBe(true)
+  })
+
+  it('a message not sent takes the line', async () => {
+    await resumeS1()
+    expect(byTest('resumed-notice').exists()).toBe(true)
+    await send(
+      ev(21, 'prompt_queued', { queueId: 'p1', text: 'go' }),
+      ev(22, 'prompt_dropped', { queueId: 'p1' }),
+    )
+    expect(byTest('resumed-notice').exists()).toBe(false)
+    // The message not sent sits in the middle of the turn, which folded.
+    await unfold()
+    expect(byTest('not-sent').exists()).toBe(true)
   })
 })
 

@@ -5,10 +5,8 @@
 // The rules:
 // - Turns. Every user message that was sent (`sent !== false`) starts a new turn; a message that
 //   was not sent stays where it is, in the middle of the turn it falls in. Items before the first
-//   user message make a turn of their own with `user: null`. A notice of kind `resumed` ends the
-//   turn it falls in and becomes a separator; the next item starts a new stretch (a turn with
-//   `user: null` unless it is a user message). A stretch with no items makes no turn.
-// - Within a turn. The other notices go to `notices`, never to the middle. The final answer is
+//   user message make a turn of their own with `user: null`.
+// - Within a turn. Notices go to `notices`, never to the middle. The final answer is
 //   every assistant message after the turn's last call: a request, or a tool call that is not a
 //   to-do update (`kind` `todos`), so to-dos updated after the answer leave it out; with no such
 //   call, every assistant message of the turn. The rest goes to the middle, in order. The agent's
@@ -60,9 +58,7 @@ export type Entry =
   | { type: 'item'; index: number }
   /** `indexes` includes the requests and thinking between its tool calls. */
   | { type: 'group'; key: number; indexes: number[]; summary: Summary; current: number | null }
-/** The line between two turns: a notice of kind `resumed`. */
-export type Separator = { type: 'separator'; index: number }
-export type Block = ({ type: 'turn' } & Turn) | Separator
+export type Block = { type: 'turn' } & Turn
 /** The kinds a summary counts tool calls by, in the order a summary row lists them. */
 export type SummaryKind =
   | 'edits'
@@ -158,7 +154,6 @@ function changedFiles(items: Item[], stretch: number[]): ChangedFile[] {
 const emptySummary = (): Summary => ({ counts: {}, requests: 0, messages: 0, failed: 0 })
 
 const isStart = (item: Item): boolean => item.type === 'user' && item.sent !== false
-const isSeparator = (item: Item): boolean => item.type === 'notice' && item.kind === 'resumed'
 /** What a group takes after its first tool call. */
 const inGroup = (item: Item): boolean =>
   item.type === 'tool' || item.type === 'request' || item.type === 'thinking'
@@ -166,7 +161,7 @@ const inGroup = (item: Item): boolean =>
 const isCall = (item: Item): boolean =>
   item.type === 'request' || (item.type === 'tool' && item.kind !== 'todos')
 
-/** One turn from its items' positions (in order, none of them a separator). */
+/** One turn from its items' positions (in order). */
 function layoutTurn(items: Item[], stretch: number[], running: boolean): Turn {
   const user = isStart(items[stretch[0]]) ? stretch[0] : null
   const rest = user === null ? stretch : stretch.slice(1)
@@ -237,32 +232,25 @@ function layoutTurn(items: Item[], stretch: number[], running: boolean): Turn {
   }
 }
 
-/** The items as turns and the separators between them, in order. */
+/** The items as turns, in order. */
 export function layoutTurns(input: LayoutInput): Block[] {
   const { items } = input
-  const parts: (number[] | Separator)[] = []
+  const parts: number[][] = []
   let stretch: number[] = []
   const close = () => {
     if (stretch.length > 0) parts.push(stretch)
     stretch = []
   }
   items.forEach((item, i) => {
-    if (isSeparator(item)) {
-      close()
-      parts.push({ type: 'separator', index: i })
-      return
-    }
     if (isStart(item)) close()
     stretch.push(i)
   })
   close()
 
-  let lastTurn = -1
-  parts.forEach((part, at) => {
-    if (Array.isArray(part)) lastTurn = at
-  })
-  return parts.map((part, at): Block => {
-    if (!Array.isArray(part)) return part
-    return { type: 'turn', ...layoutTurn(items, part, input.running && at === lastTurn) }
-  })
+  return parts.map(
+    (part, at): Block => ({
+      type: 'turn',
+      ...layoutTurn(items, part, input.running && at === parts.length - 1),
+    }),
+  )
 }
