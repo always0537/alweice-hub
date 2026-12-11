@@ -629,13 +629,19 @@ describe('sidebar', () => {
     closeDialog()
 
     const theme = byTest('theme')
+    const logo = () => byTest('brand-logo')
     expect(theme.attributes('aria-label')).toBe('Color theme')
     expect(theme.attributes('data-tip')).toBe('Light')
+    // The white mark on the dark Monokai rail, the gradient one on Light; decorative either way.
+    expect(logo().attributes('src')).toContain('alweice-mark-white')
+    expect(logo().attributes('alt')).toBe('')
     await theme.trigger('click')
     expect(document.documentElement.dataset.theme).toBe('light')
     expect(theme.attributes('data-tip')).toBe('Monokai')
+    expect(logo().attributes('src')).toContain('alweice-mark-small')
     await theme.trigger('click')
     expect(document.documentElement.dataset.theme).toBe('monokai')
+    expect(logo().attributes('src')).toContain('alweice-mark-white')
 
     session.signedIn = true
     answer('POST /api/auth/logout', { status: 204 })

@@ -17,6 +17,8 @@ import { texts } from '../../texts'
 import { useTheme } from '../../theme'
 import { openAgentSettings, openNewConversation } from '../../ui'
 import { clampWidth, SIDEBAR_WIDTH } from '../../useSidebarLayout'
+import markColor from '../../assets/alweice-mark-small.svg'
+import markWhite from '../../assets/alweice-mark-white.svg'
 import Btn from '../ui/Btn.vue'
 import Icon from '../ui/Icon.vue'
 import StatusMark from '../ui/StatusMark.vue'
@@ -190,7 +192,16 @@ const footBtn =
     data-test="sidebar"
   >
     <div class="flex h-12 shrink-0 items-center gap-1 px-4">
-      <Icon name="brand" class="mr-1 text-accent" />
+      <!-- The Alweice mark; next to the app name, so it says nothing of its own. The gradient one
+           lacks contrast on the dark rail, so Monokai gets the white one. -->
+      <img
+        :src="theme === 'light' ? markColor : markWhite"
+        alt=""
+        width="18"
+        height="18"
+        class="mr-1 shrink-0"
+        data-test="brand-logo"
+      />
       <span class="min-w-0 flex-1 truncate text-[14px] font-semibold">{{ texts.appName }}</span>
       <button
         type="button"
