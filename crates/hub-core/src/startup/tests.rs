@@ -323,7 +323,16 @@ fn watch_events(
             .unwrap();
         let (mut socket, _) = tungstenite::client::client(request, stream).unwrap();
         loop {
-            match socket.read().unwrap() {
+            // A read on a socket with a timeout that a signal interrupts fails with EINTR
+            // instead of starting over; read again on that error only, as `read_message` in
+            // `tests/common/mod.rs` does for the integration tests (this file cannot use it).
+            let message = match socket.read() {
+                Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => {
+                    continue;
+                }
+                result => result.unwrap(),
+            };
+            match message {
                 Message::Text(text) if text.contains("\"hello\"") => hello.send(()).unwrap(),
                 Message::Close(frame) => return frame.map_or(0, |f| f.code.into()),
                 _ => {}
