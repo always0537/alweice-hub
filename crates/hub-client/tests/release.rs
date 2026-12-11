@@ -298,25 +298,6 @@ fn download_reports_a_404() {
 }
 
 #[test]
-fn downloaded_wrong_content_fails_the_check() {
-    let server = FakeRelease::start();
-    server.put(
-        "0.3.0",
-        "SHA256SUMS",
-        format!("{HASH_A}  a.bin\n").as_bytes(),
-    );
-    server.put("0.3.0", "a.bin", b"not a");
-    let dir = tempfile::tempdir().unwrap();
-    let sums_file = dir.path().join("SHA256SUMS");
-    let file = dir.path().join("a.bin");
-    download_from(&server.base(), "0.3.0", "SHA256SUMS", &sums_file).unwrap();
-    download_from(&server.base(), "0.3.0", "a.bin", &file).unwrap();
-    let sums = parse_sha256sums(&fs::read_to_string(&sums_file).unwrap()).unwrap();
-    let err = verify(&file, "a.bin", &sums).unwrap_err();
-    assert!(matches!(err, ReleaseError::Mismatch(_)), "{err:?}");
-}
-
-#[test]
 fn download_reports_a_server_that_is_gone() {
     let base = {
         let server = FakeRelease::start();

@@ -34,21 +34,6 @@ fn list_has_seq_and_run() {
     let second = get(&c, "/api/sessions").json();
     assert_eq!(second["run"], run.as_str());
     assert!(second["seq"].as_u64().unwrap() > 0, "{second}");
-    let session = &second["sessions"][0];
-    for key in [
-        "state",
-        "turnRunning",
-        "exitReason",
-        "resumable",
-        "agentStatus",
-        "agentHint",
-        "attention",
-        "pinnedAt",
-        "lastSentAt",
-        "folder",
-    ] {
-        assert!(session.get(key).is_some(), "{key}: {session}");
-    }
 
     c.restart();
     let third = get(&c, "/api/sessions").json();

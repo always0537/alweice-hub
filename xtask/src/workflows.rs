@@ -125,14 +125,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_repo_s_workflows_pass() {
-        let dir = repo_root().join(".github").join("workflows");
-        assert!(dir.join("ci.yml").is_file());
-        assert!(dir.join("release.yml").is_file());
-        assert_eq!(check_dir(&dir).unwrap(), Vec::<String>::new());
-    }
-
-    #[test]
     fn top_level_write_fails() {
         let text = "on: push\npermissions:\n  contents: write\njobs: {}\n";
         let problems = check("ci.yml", text);

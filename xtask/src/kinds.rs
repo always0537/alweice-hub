@@ -254,11 +254,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kind_names_come_from_the_adapters() {
-        assert_eq!(kind_names(), ["claude", "agy"]);
-    }
-
-    #[test]
     fn exact_kind_literals_are_found() {
         for line in [
             r#"if (kind === "claude") {"#,

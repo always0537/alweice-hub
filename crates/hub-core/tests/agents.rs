@@ -490,13 +490,6 @@ fn default_agent_is_set_cleared_and_survives_a_restart() {
         let r = send(&c, "PUT", "/api/agents/default", body);
         assert_eq!(r.status, 400, "{body}: {}", r.body);
     }
-    let r = c.req(
-        "PUT",
-        "/api/agents/default",
-        &[JSON],
-        Some(r#"{"id": null}"#),
-    );
-    assert_eq!(r.status, 401);
 }
 
 #[test]

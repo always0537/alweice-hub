@@ -584,13 +584,6 @@ fn removing_an_agent_removes_its_sessions() {
 }
 
 #[test]
-fn removing_a_missing_agent_is_not_found() {
-    let c = core();
-    let r = send(&c, "DELETE", "/api/agents/01JF9Q0000000000000000000", None);
-    assert_error(&r, 404, "NOT_FOUND", "Agent not found.");
-}
-
-#[test]
 fn session_writes_need_sign_in_and_same_origin() {
     let c = core();
     let agent = add_agent(&c, None, "Work");

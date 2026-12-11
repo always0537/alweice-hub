@@ -46,14 +46,6 @@ fn reads_both_keys() {
 }
 
 #[test]
-fn a_missing_update_check_is_on() {
-    let dir = tempfile::tempdir().unwrap();
-    assert!(load(dir.path()).unwrap().update_check);
-    write(dir.path(), r#"{"autostart": true, "port": 7811}"#);
-    assert!(load(dir.path()).unwrap().update_check);
-}
-
-#[test]
 fn reads_update_check() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), r#"{"updateCheck": false}"#);

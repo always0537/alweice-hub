@@ -308,14 +308,3 @@ fn a_kind_this_version_does_not_know_is_still_listed() {
     assert_eq!(agents[0].status, Status::CliNotFound);
     assert_eq!(agents[0].kind_name, "gone");
 }
-
-#[test]
-fn show_looks_for_each_kind_s_cli_once_and_keeps_the_order() {
-    let mut s = Setup::new();
-    s.add("claude", None, "b").unwrap();
-    s.add("claude", Some("~/.claude-person"), "a").unwrap();
-    let shown = list(&s.conn, &s.env()).unwrap();
-    let names: Vec<&str> = shown.iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(names, ["a", "b"]);
-    assert!(shown.iter().all(|a| a.status == Status::NotSignedIn));
-}

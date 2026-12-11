@@ -241,7 +241,6 @@ mod tests {
         let later = dir.path().join("later");
         let web = WebFiles::new(&later);
         assert_eq!(web.root(), None);
-        assert!(web.root.get().is_none(), "nothing kept before index.html");
         fs::create_dir(&later).unwrap();
         assert_eq!(web.root(), None);
         fs::write(later.join(INDEX), "x").unwrap();

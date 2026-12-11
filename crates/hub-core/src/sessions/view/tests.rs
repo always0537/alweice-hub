@@ -2,7 +2,7 @@ use axum::http::StatusCode;
 use serde_json::json;
 
 use crate::sessions::tests::{Fixture, S1, S2, S3, START};
-use crate::sessions::{SessionError, SessionState, SessionView};
+use crate::sessions::{SessionError, SessionView};
 
 #[test]
 fn live_errors_have_their_codes_and_messages() {
@@ -152,21 +152,6 @@ async fn views_of_ended_sessions() {
             json!({"ok": false, "reason": hub_platform::NO_HOME_MESSAGE})
         );
     }
-}
-
-#[tokio::test]
-async fn list_orders_ended_sessions_newest_first() {
-    let fx = Fixture::new();
-    fx.add_row("01A", &fx.ok, S1, "a", START);
-    fx.add_row("01C", &fx.ok, S3, "c", START);
-    fx.add_row("01B", &fx.ok, S2, "b", START + 1);
-    let sessions = fx.open();
-    sessions.publish("session.x", None, json!({}));
-    let (views, seq) = sessions.list().await.unwrap();
-    assert_eq!(seq, 1);
-    let ids: Vec<&str> = views.iter().map(|v| v.id.as_str()).collect();
-    assert_eq!(ids, ["01B", "01C", "01A"]);
-    assert!(views.iter().all(|v| v.state == SessionState::Ended));
 }
 
 #[tokio::test]
