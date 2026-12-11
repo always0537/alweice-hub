@@ -7,9 +7,10 @@
 //! channel. One task (started by `Sessions::start_quotas`) takes the messages one at a time and
 //! runs the reads, at most one per agent at a time. It reads an agent's quota when the first
 //! browser connects (or at the start, when one is connected already), when the agent's first
-//! session comes while a browser is connected, and after each turn of a kind whose turns bring
-//! no quota ([`QuotaReader::reads_after_turn`]). Only a browser's event socket counts
-//! (`AppState::browsers`), not the CLI's.
+//! session comes while a browser is connected, after each turn of a kind whose turns bring no
+//! quota ([`QuotaReader::reads_after_turn`]), and every [`IDLE_EVERY`] while a browser is
+//! connected and none of the agent's turns runs (not before the time a `retry_after` asked
+//! for). Only a browser's event socket counts (`AppState::browsers`), not the CLI's.
 //!
 //! A read looks at the agent's status first (PRD-17 decision 16): a folder that is gone or an
 //! account not signed in is not read, nor an agent whose CLI is missing when reading needs it.
@@ -28,7 +29,7 @@ use hub_agent::{AgentEnv, AgentKind, Status, adapters, dir_path};
 use serde::Serialize;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinError, JoinSet};
-use tokio::time::Instant;
+use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::clock::Clock;
 use crate::log::Log;
@@ -61,8 +62,6 @@ pub enum QuotaErrorView {
 }
 
 /// What started a read; written in its log line.
-// `Idle` is started by the idle rule (the last step of PRD17-S3b); until then only tests do.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Trigger {
     Idle,
@@ -93,14 +92,15 @@ pub(crate) type ReadOverride =
 /// How long an agent idles before its quota is read again (PRD-17 decision 15).
 pub(crate) const IDLE_EVERY: Duration = Duration::from_secs(15 * 60);
 
+/// The longest `retry_after` heeded, in seconds (a year).
+const LONGEST_WAIT: u64 = 365 * 24 * 60 * 60;
+
 pub(crate) struct QuotaSettings {
     /// `<data_dir>/quota-probe`, handed to `QuotaReader::read`.
     pub probe_dir: PathBuf,
     /// When set, every read goes through it instead of the agent's `QuotaReader`.
     pub reader_override: Option<ReadOverride>,
     /// How long an agent idles before its quota is read again ([`IDLE_EVERY`] but in tests).
-    // Read by the idle rule (the last step of PRD17-S3b).
-    #[allow(dead_code)]
     pub idle: Duration,
     /// How many browsers have an event socket open (`AppState::browsers`). The service ends
     /// once its sender is gone.
@@ -137,9 +137,9 @@ struct Entry {
     reader: &'static dyn QuotaReader,
     dir: Option<PathBuf>,
     /// When a read last started or a turn last brought windows.
-    // Read by PRD17-S3b's idle rule.
-    #[allow(dead_code)]
     last_at: Option<Instant>,
+    /// No idle read before this (a read asked to wait: `retry_after`).
+    retry_until: Option<Instant>,
     /// When a turn last brought each window: (group id, window id) → when.
     turn_windows: HashMap<(String, String), Instant>,
     /// The number of the read in progress (see [`State::reads`]); `None` when none runs.
@@ -314,6 +314,29 @@ impl Quotas {
         }
     }
 
+    /// Reads the quota of every agent idle for `idle`: no read of it runs or ran since, none
+    /// of its turns runs, and no read asked to wait longer.
+    fn read_idle(&self, sessions: &Sessions, idle: Duration, reads: &mut Reads) {
+        let now = Instant::now();
+        let due: Vec<String> = self
+            .lock()
+            .entries
+            .iter()
+            .filter(|(_, e)| {
+                e.reading.is_none()
+                    && e.retry_until.is_none_or(|until| until <= now)
+                    && e.last_at.is_none_or(|at| now.duration_since(at) >= idle)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            // Asked without the service's lock: it takes the sessions' own.
+            if !sessions.turn_running(&id) {
+                self.start_read(&id, Trigger::Idle, reads);
+            }
+        }
+    }
+
     /// Reads every tracked agent's quota.
     fn read_all(&self, trigger: Trigger, reads: &mut Reads) {
         let ids: Vec<String> = self.lock().entries.keys().cloned().collect();
@@ -360,6 +383,7 @@ impl Quotas {
                 reader,
                 dir: agent.dir,
                 last_at: None,
+                retry_until: None,
                 turn_windows: HashMap::new(),
                 reading: None,
                 again: None,
@@ -536,7 +560,15 @@ impl Quotas {
                 entry.view.error = Some(QuotaErrorView::Stale);
                 "stale".to_string()
             }
-            Err(QuotaError::Unavailable { message, .. }) => {
+            Err(QuotaError::Unavailable {
+                message,
+                retry_after,
+            }) => {
+                if let Some(seconds) = retry_after {
+                    // At most a year: far enough, and never past what an `Instant` holds.
+                    let wait = Duration::from_secs(seconds.min(LONGEST_WAIT));
+                    entry.retry_until = Some(Instant::now() + wait);
+                }
                 let outcome = if message.is_empty() {
                     "unavailable".to_string()
                 } else {
@@ -659,7 +691,7 @@ async fn run(
     let QuotaSettings {
         probe_dir,
         reader_override,
-        idle: _,
+        idle,
         mut browsers,
     } = settings;
     let mut reads = Reads {
@@ -668,6 +700,11 @@ async fn run(
         probe_dir,
         reader_override,
     };
+    // Often enough for an agent to be read about `idle` after its last read.
+    let mut tick = tokio::time::interval(
+        (idle / 10).clamp(Duration::from_millis(50), Duration::from_secs(10)),
+    );
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let work = async {
         // The number of browsers as last seen; a read follows each change from none.
         let mut seen = *browsers.borrow_and_update();
@@ -700,6 +737,13 @@ async fn run(
                         sessions.quotas().read_all(Trigger::Connect, &mut reads);
                     }
                     seen = now;
+                }
+                _ = tick.tick() => {
+                    // Idle reads only while someone looks.
+                    if seen > 0 {
+                        let Some(sessions) = weak.upgrade() else { return };
+                        sessions.quotas().read_idle(&sessions, idle, &mut reads);
+                    }
                 }
                 Some(done) = reads.tasks.join_next_with_id() => {
                     let Some(sessions) = weak.upgrade() else { return };

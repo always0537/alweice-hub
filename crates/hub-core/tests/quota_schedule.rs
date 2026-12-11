@@ -8,7 +8,7 @@ mod common;
 
 use std::fs;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::live::*;
 use common::{Socket, TestCore, next, origin, sign_in, try_connect};
@@ -536,4 +536,169 @@ fn turns_while_reading_read_once_more() {
     );
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(quota_lines(&c).len(), 2, "{:?}", quota_lines(&c));
+}
+
+/// The idle interval of the tests of idle reads.
+const IDLE: Duration = Duration::from_millis(300);
+
+/// The number of `idle` lines in the log.
+fn idle_lines(c: &TestCore) -> usize {
+    quota_lines(c)
+        .iter()
+        .filter(|l| l.split(' ').nth(3) == Some("idle"))
+        .count()
+}
+
+/// A core reading idle agents every [`IDLE`], with an agent whose quota the script gives
+/// (`answer`) and a session of it; the agent's id.
+fn idle_core(answer: impl FnOnce(&str) -> Value, script: Value) -> (TestCore, String) {
+    let c = quota_core(|c| {
+        write_script(c, script);
+        c.quota_idle = Some(IDLE);
+    });
+    let agent = add_agent(&c, None, "work");
+    write_quotas(&c, json!({ &agent: answer(&agent) }));
+    first_session(&c, &agent);
+    (c, agent)
+}
+
+fn every_turn_ends() -> Value {
+    live(json!({}), on_prompt(json!([turn_done()])))
+}
+
+#[test]
+fn idle_agents_are_read_every_interval() {
+    let (c, agent) = idle_core(|_| json!({"quota": quota(1500)}), every_turn_ends());
+    let _socket = browser(&c);
+    assert_eq!(
+        wait_lines(&c, 1),
+        [format!("quota {agent} claude connect ok")]
+    );
+
+    // Watch for 2 seconds: when each idle line appears.
+    let start = Instant::now();
+    let mut seen = Vec::new();
+    let mut count = 0;
+    while start.elapsed() < Duration::from_secs(2) {
+        let now = idle_lines(&c);
+        if now > count {
+            seen.push((Instant::now(), now - count));
+            count = now;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(count >= 2, "only {count} idle reads");
+    assert!(count <= 7, "{count} idle reads");
+    for (_, new) in &seen {
+        assert_eq!(*new, 1, "{seen:?}");
+    }
+    for pair in seen.windows(2) {
+        let apart = pair[1].0 - pair[0].0;
+        assert!(apart >= Duration::from_millis(250), "{apart:?} apart");
+    }
+    assert!(
+        quota_lines(&c)
+            .iter()
+            .skip(1)
+            .all(|l| *l == format!("quota {agent} claude idle ok")),
+        "{:?}",
+        quota_lines(&c)
+    );
+}
+
+#[test]
+fn running_turns_pause_idle_reads() {
+    let script = live(
+        json!({}),
+        json!({"prompts": [
+            {"match": "slow", "steps": [delay(2000), turn_done()]},
+            {"steps": [turn_done()]},
+        ]}),
+    );
+    let (c, _) = idle_core(|_| json!({"quota": quota(1500)}), script);
+    let mut socket = browser(&c);
+    wait_lines(&c, 1);
+    let session = list(&c)[0].clone();
+
+    // A turn runs: no idle read.
+    prompt(&c, &session, "slow");
+    until(&mut socket, |e| {
+        e["type"] == "session.state" && e["data"]["turnRunning"] == true
+    });
+    // A read that started just before is let finish.
+    std::thread::sleep(Duration::from_millis(100));
+    let before = idle_lines(&c);
+    std::thread::sleep(Duration::from_millis(1400));
+    assert_eq!(idle_lines(&c), before, "{:?}", quota_lines(&c));
+
+    // It ends: idle reads again within a second.
+    until(&mut socket, |e| e["type"] == "session.turn_ended");
+    let ended = Instant::now();
+    wait_until("an idle read", || idle_lines(&c) > before);
+    assert!(
+        ended.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        ended.elapsed()
+    );
+}
+
+#[test]
+fn idle_reads_need_a_browser() {
+    let (c, _) = idle_core(|_| json!({"quota": quota(1500)}), every_turn_ends());
+    let socket = browser(&c);
+    wait_lines(&c, 1);
+    close(socket);
+    let before = quota_lines(&c).len();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(quota_lines(&c).len(), before, "{:?}", quota_lines(&c));
+}
+
+#[test]
+fn retry_after_pauses_idle_reads() {
+    let error =
+        json!({"error": {"kind": "unavailable", "message": "rate limited", "retryAfter": 2}});
+    let (c, agent) = idle_core(|_| error, every_turn_ends());
+    let _socket = browser(&c);
+    assert_eq!(
+        wait_lines(&c, 1),
+        [format!(
+            "quota {agent} claude connect unavailable: rate limited"
+        )]
+    );
+    let read = Instant::now();
+
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(idle_lines(&c), 0, "{:?}", quota_lines(&c));
+    let until = read + Duration::from_millis(2500);
+    std::thread::sleep(until.saturating_duration_since(Instant::now()));
+    assert!(idle_lines(&c) >= 1, "{:?}", quota_lines(&c));
+}
+
+#[test]
+fn shutdown_drops_scripted_reads() {
+    let c = quota_core(|_| {});
+    let agent = add_agent(&c, None, "work");
+    write_quotas(
+        &c,
+        json!({ &agent: {"quota": quota(1500), "delayMs": 3000} }),
+    );
+    first_session(&c, &agent);
+
+    // The read starts as the browser connects.
+    let _socket = browser(&c);
+    let read = Instant::now();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(quota_lines(&c).is_empty(), "{:?}", quota_lines(&c));
+    let stopping = Instant::now();
+    c.shutdown_sessions();
+    assert!(
+        stopping.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        stopping.elapsed()
+    );
+
+    // The read is gone: never logged.
+    let after = read + Duration::from_secs(5);
+    std::thread::sleep(after.saturating_duration_since(Instant::now()));
+    assert!(quota_lines(&c).is_empty(), "{:?}", quota_lines(&c));
 }

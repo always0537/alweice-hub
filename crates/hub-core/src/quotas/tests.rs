@@ -5,7 +5,8 @@ use hub_agent::quota::{MAIN_GROUP, Quota, QuotaGroup, QuotaWindow};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::{merge_query, merge_turn};
+use super::{IDLE_EVERY, merge_query, merge_turn};
+use crate::server::TestHooks;
 
 fn window(id: &str, used_bp: u64) -> QuotaWindow {
     QuotaWindow {
@@ -156,4 +157,11 @@ fn query_result_keeps_newer_turn_windows() {
     let current = quota(vec![group(MAIN_GROUP, vec![window("7d", 1900)])]);
     let merged = merge_query(Some(&current), result(), t0, &at(after));
     assert_eq!(merged, result());
+}
+
+#[test]
+fn idle_is_fifteen_minutes() {
+    assert_eq!(IDLE_EVERY, Duration::from_secs(900));
+    // Without the hook (and in release builds) the idle reads are 15 minutes apart.
+    assert_eq!(TestHooks::default().quota_idle(), IDLE_EVERY);
 }
