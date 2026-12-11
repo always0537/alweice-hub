@@ -9,6 +9,7 @@ import { createMemoryHistory, type Router } from 'vue-router'
 import App from '../src/App.vue'
 import { makeRouter } from '../src/router'
 import type { Session } from '../src/api'
+import { resetConversationCache } from '../src/conversations'
 import { resetSession } from '../src/session'
 import { resetSessions } from '../src/sessions'
 import { closeDialog, setDrawer } from '../src/ui'
@@ -204,6 +205,9 @@ export let wrapper: VueWrapper
 export let router: Router
 
 export async function open(path: string) {
+  // Mounting the app again stands for loading the page again, which starts with an empty
+  // conversation cache: the cache lives only in the tab's memory (PRD-14).
+  resetConversationCache()
   router = makeRouter(createMemoryHistory())
   // Done before mounting: otherwise the router's own first navigation (to /) can win.
   await router.push(path)
