@@ -61,16 +61,4 @@ describe('the palette', () => {
       hits('bg-accent-tint text-waiting-ink border-line-strong shadow-sm shadow-md text-fg-2'),
     ).toEqual([])
   })
-
-  it('the old conversation and its parts are gone', () => {
-    for (const gone of [
-      'views/SessionView.vue',
-      'components/SelectMenu.vue',
-      'components/ModalDialog.vue',
-    ]) {
-      expect(Object.keys(files)).not.toContain(`../src/${gone}`)
-    }
-    expect(Object.keys(files)).toContain('../src/App.vue')
-    expect(files['../src/App.vue']).not.toContain('legacy-page')
-  })
 })

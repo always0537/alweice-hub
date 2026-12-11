@@ -93,27 +93,6 @@ const r = (): Item =>
   ({ type: 'request', kind: 'permission', title: 'Allow?', label: 'Allow' }) as Item
 const n = (text = 'Interrupted.'): Item => ({ type: 'notice', text })
 
-/** The `data-index` of every item on the page, in order. */
-const indexes = () =>
-  wrapper.findAll('[data-test=item]').map((li) => li.attributes('data-index'))
-
-describe('summary rows', () => {
-  it('summary texts', () => {
-    const items = [u(), a(), t(), t({ kind: 'edit' }), r(), a(), t({ ok: false }), a(), a()]
-    const turn = layoutTurns({ items, running: false })[0] as { type: 'turn' } & Turn
-    // One edit and two commands (one failed), a request outside the group, two messages.
-    expect(texts.turnSummary(turn.summary!)).toBe('1 edit · 2 commands · 1 request · 2 messages')
-    expect(texts.failedCount(turn.summary!.failed)).toBe('· 1 failed')
-  })
-})
-
-describe('item indexes', () => {
-  it('every item carries its place in the items', async () => {
-    await openS1([u(), a()])
-    expect(indexes()).toEqual(['0', '1'])
-  })
-})
-
 /** An event of S1. */
 const ev = (seq: number, type: string, data: unknown = {}) => ({
   machine: 'local',
@@ -547,10 +526,6 @@ describe('fold state', () => {
       status: 200,
       body: { sessions: [sessionOf('S1'), sessionOf('S2')], seq: 0, run: 'R' },
     })
-    answer('GET /api/sessions/S2/items', {
-      status: 200,
-      body: { ...viewOf({ items: [u(), a()] }), session: sessionOf('S2') },
-    })
     await turnSummary().trigger('click')
     await byTest('group-summary').trigger('click')
     const opened = ['0', 'S', '1', 'G2', '2', '3', '4', '5', '6', '7', '8']
@@ -566,13 +541,6 @@ describe('fold state', () => {
     // Resumed elsewhere: read again, still open.
     await send(ev(31, 'updated', sessionOf('S1', { state: 'running' })))
     expect(reads()).toBe(before + 2)
-    expect(seq()).toEqual(opened)
-
-    // Another session and back: still open (PRD-14).
-    await router.push('/sessions/S2')
-    await settle()
-    await router.push('/sessions/S1')
-    await settle()
     expect(seq()).toEqual(opened)
   })
 

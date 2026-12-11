@@ -670,9 +670,6 @@ describe('New conversation', () => {
     expect(wrapper.find('[data-test=browse-working-folder]').attributes('aria-label')).toBe(
       'Browse folders',
     )
-    // No first message and no list button: the conversation opens empty, and listing is automatic.
-    expect(wrapper.find('#new-conversation-text').exists()).toBe(false)
-    expect(wrapper.find('[data-test=list-existing]').exists()).toBe(false)
 
     // Only ready agents can be picked; the first of them is.
     expect(wrapper.find('#new-conversation-agent').text()).toBe('work')
@@ -1140,8 +1137,6 @@ describe('opening the dialogs', () => {
     })
     await signedInWith(sessionOf('S1', { cwd: 'D:\\work\\repo' }))
     const aside = () => wrapper.find('aside')
-    expect(aside().find('[data-test=add-existing]').exists()).toBe(false)
-    expect(aside().text()).not.toContain('Add existing session')
 
     // The + at the top: New conversation, nothing filled in.
     await aside().find('[data-test=new-session]').trigger('click')

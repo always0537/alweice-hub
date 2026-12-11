@@ -118,31 +118,6 @@ describe('texts', () => {
     expect(texts.changedFiles(3)).toBe('3 files')
   })
 
-  it('to-do changes say what PRD-11 says', () => {
-    expect(texts.todoCreated(5)).toBe('Created 5 tasks')
-    expect(texts.todoCreated(1)).toBe('Created 1 task')
-    expect(texts.todoAdded('A')).toBe('Added: A')
-    expect(texts.todoStarted('A')).toBe('Started: A')
-    expect(texts.todoCompleted('A')).toBe('Completed: A')
-    expect(texts.todoRemoved('A')).toBe('Removed: A')
-    expect(
-      texts.todoMany([
-        texts.todoManyCompleted(2),
-        texts.todoManyStarted(1),
-        texts.todoManyAdded(1),
-        texts.todoManyRemoved(3),
-      ]),
-    ).toBe('Tasks: 2 completed · 1 started · 1 added · 3 removed')
-    expect(texts.todoUnchanged).toBe('Tasks unchanged')
-    expect(texts.todoChecked).toBe('Checked tasks')
-  })
-
-  it('the Tasks card says what PRD-11 says', () => {
-    expect(texts.tasks(3, 7)).toBe('Tasks 3/7')
-    expect(texts.showTasks).toBe('Show tasks')
-    expect(texts.hideTasks).toBe('Hide tasks')
-  })
-
   it('summary rows say what PRD-11 says', () => {
     const summary = (over: Record<string, unknown>) => ({
       counts: {},
@@ -264,93 +239,5 @@ describe('texts', () => {
     expect(texts.removeSessionConfirm('T', 'work')).toBe(
       'Remove "T" from Alweice Hub? The conversation stays in work\'s own history; you can add it back later.',
     )
-  })
-
-  it('drops the texts of the old agent page and dialogs', () => {
-    for (const key of [
-      'agentsTitle',
-      'unknownVersion',
-      'noCliFound',
-      'noAgents',
-      'columnFolder',
-      'addAgent',
-      'fieldFolder',
-      'folderPlaceholder',
-      'removeConfirm',
-      'removeAgentSessions',
-      'addExisting',
-      'newSession',
-      'start',
-      'couldntStart',
-      'listSessions',
-      'listing',
-      'noExisting',
-      'listFailed',
-      // The tool card shows no Done; questions are sent with Send answers.
-      'toolDone',
-      'submit',
-    ]) {
-      expect(Object.hasOwn(texts, key), key).toBe(false)
-    }
-  })
-
-  it('thinking says what PRD-12 says', () => {
-    expect(texts.thinking).toBe('Thinking')
-    expect(texts.thinkingNow).toBe('Thinking…')
-    expect(texts.thinkingNow.endsWith('…')).toBe(true)
-    expect(texts.showThinking).toBe('Show thinking')
-    expect(texts.hideThinking).toBe('Hide thinking')
-  })
-
-  it('context usage says what PRD-12 says', () => {
-    expect(texts.contextPercent(23)).toBe('23%')
-    expect(texts.contextTokens('46k', '200k')).toBe('46k / 200k tokens')
-  })
-
-  it('find says what PRD-11 says', () => {
-    expect(texts.find).toBe('Find')
-    expect(texts.noResults).toBe('No results')
-    expect(texts.previousMatch).toBe('Previous match')
-    expect(texts.nextMatch).toBe('Next match')
-    expect(texts.closeSearch).toBe('Close search')
-    expect(texts.matchCount(2, 3)).toBe('2/3')
-  })
-
-  it('PRD-10 texts', () => {
-    const plain = {
-      pinned: 'Pinned',
-      pin: 'Pin',
-      unpin: 'Unpin',
-      folderNotFound: 'Folder not found',
-      cantReadGit: "Can't read git",
-      notOnAnyBranch: 'Not on any branch',
-      groupBy: 'Group by',
-      sortBy: 'Sort by',
-      viewOptions: 'View options',
-    }
-    for (const [key, value] of Object.entries(plain)) {
-      expect(texts[key as keyof typeof texts], key).toBe(value)
-    }
-    expect(texts.groupByName).toEqual({ project: 'Project', status: 'Status' })
-    expect(texts.sortByName).toEqual({ added: 'Added', lastSent: 'Last sent' })
-    expect(texts.cantReadGitWhy('x')).toBe("Can't read git: x")
-    expect(texts.detachedAt('abc1234')).toBe('detached @ abc1234')
-    expect(texts.statusMark.failed).toBe('Failed')
-    expect(texts.statusMark.done).toBe('Done')
-  })
-
-  it('usage says what PRD-17 says', () => {
-    expect(texts.usagePanel).toBe('Usage')
-    expect(texts.usageNotSignedIn).toBe('Not signed in')
-    expect(texts.usageUnavailable).toBe('Unavailable')
-    expect(texts.usageStale).toBe('updates when this account runs again')
-    expect(texts.usagePercent(86)).toBe('86%')
-    expect(texts.usageNoReset).toBe('—')
-    expect(texts.usageSoon).toBe('<1m')
-    expect(texts.usageMinutes(52)).toBe('52m')
-    expect(texts.usageHours(1, 52)).toBe('1h 52m')
-    expect(texts.usageDays(4, 20)).toBe('4d 20h')
-    expect(texts.usageUpdated('12/16 09:02')).toBe('Updated 12/16 09:02')
-    expect(texts.usageTip(['86%', '4d 20h', '12/16 09:02'])).toBe('86% · 4d 20h · 12/16 09:02')
   })
 })

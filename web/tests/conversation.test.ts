@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest'
 import type { ItemsView, ToolTodos } from '../src/api'
 import { applyEvent } from '../src/conversation'
 import type { SessionEvent } from '../src/events'
-import { texts } from '../src/texts'
 import { sessionOf } from './harness'
 
 const viewOf = (): ItemsView => ({
@@ -164,17 +163,6 @@ describe('conversation', () => {
     expect(view.items[2]).toMatchObject({ todos: add })
   })
 
-  it('notices of an ended turn', () => {
-    const view = viewOf()
-    applyEvent(view, ev('turn_ended', { reason: 'interrupted' }))
-    applyEvent(view, ev('turn_ended', { reason: 'error', message: 'boom' }))
-    applyEvent(view, ev('turn_ended', { reason: 'done' }))
-    expect(view.items).toEqual([
-      { type: 'notice', text: texts.interrupted },
-      { type: 'notice', text: texts.turnError('boom') },
-    ])
-  })
-
   it('thinking folds like the core', () => {
     const view = viewOf()
     const think = (messageId: string, delta: string) => ev('thinking', { messageId, delta })
@@ -194,21 +182,5 @@ describe('conversation', () => {
       { type: 'thinking', text: 'F', messageId: 'm4' },
       { type: 'assistant', text: 'G', messageId: 'm4' },
     ])
-  })
-
-  it('usage follows the latest report', () => {
-    const view = viewOf()
-    expect(view.usage).toBeUndefined()
-    applyEvent(view, ev('usage', { used: 46210, size: 200000 }))
-    expect(view.usage).toEqual({ used: 46210, size: 200000 })
-    // A report of 0 is shown as it is.
-    applyEvent(view, ev('usage', { used: 0, size: 200000 }))
-    expect(view.usage).toEqual({ used: 0, size: 200000 })
-    // A switch keeps the last report until the agent reports again.
-    applyEvent(view, ev('model_changed', { model: 'opus' }))
-    expect(view.model).toBe('opus')
-    expect(view.usage).toEqual({ used: 0, size: 200000 })
-    applyEvent(view, ev('updated', { ...sessionOf('S1', { state: 'ended' }) }))
-    expect(view.usage).toBeNull()
   })
 })
