@@ -9,16 +9,15 @@ publish = false
 # Reads HUB_TEST_RELEASE_BASE and the <executable>.test-update-key and
 # <executable>.test-latest-url files next to the executable, and builds `testing` (the fake
 # Release server, the test signer); never enabled in release builds. hub-cli's own
-# `test-hooks` turns it on.
-test-hooks = []
+# `test-hooks` turns it on. It also turns on hub-http's, which allows `http://` for the fake
+# Release server.
+test-hooks = ["hub-http/test-hooks"]
 
 [dependencies]
 base64 = "0.22.1"
 ed25519-dalek = { version = "3.0.0", default-features = false }
 flate2 = "1.1.11"
-# The crypto provider for TLS: ring, not ureq's default aws-lc-rs (that one needs cmake and nasm
-# to build).
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+hub-http.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11.3"

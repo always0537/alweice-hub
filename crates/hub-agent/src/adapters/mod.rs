@@ -4,6 +4,7 @@ use crate::AgentKind;
 
 mod agy;
 mod claude;
+mod rfc3339;
 
 #[cfg(test)]
 mod tests;

@@ -3,6 +3,9 @@
 //! Signed in when the folder has `.credentials.json`, or `.claude.json` has the key
 //! `oauthAccount`. The default account's `.claude.json` is in the home folder
 //! (`~/.claude.json`), not in `~/.claude/`; another folder has its own inside it.
+//!
+//! The account's quota is read from Anthropic's usage endpoint with the folder's access token
+//! (see `quota.rs`).
 
 use std::fmt;
 use std::fs;
@@ -16,6 +19,7 @@ use crate::{AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 
 mod live;
 mod paths;
+mod quota;
 mod sessions;
 mod title;
 mod tool_details;
@@ -127,5 +131,9 @@ impl AgentKind for Claude {
 
     fn sessions(&self) -> &dyn SessionDriver {
         &sessions::CLAUDE_SESSIONS
+    }
+
+    fn quota(&self) -> Option<&dyn crate::quota::QuotaReader> {
+        Some(&quota::CLAUDE_QUOTA)
     }
 }

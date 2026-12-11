@@ -692,6 +692,7 @@ name = "hub-agent"
 version = "0.6.0"
 dependencies = [
  "async-trait",
+ "hub-http",
  "hub-platform",
  "rusqlite",
  "serde",
@@ -727,7 +728,7 @@ dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
  "flate2",
- "rustls",
+ "hub-http",
  "serde",
  "serde_json",
  "sha2",
@@ -757,6 +758,14 @@ dependencies = [
  "tokio-tungstenite",
  "tower-http",
  "ulid",
+]
+
+[[package]]
+name = "hub-http"
+version = "0.6.0"
+dependencies = [
+ "rustls",
+ "ureq",
 ]
 
 [[package]]

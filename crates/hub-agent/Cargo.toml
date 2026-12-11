@@ -12,6 +12,7 @@ fake = []
 
 [dependencies]
 async-trait = "0.1.92"
+hub-http.workspace = true
 hub-platform = { workspace = true, features = ["process"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde.workspace = true
@@ -22,6 +23,8 @@ uuid = { version = "1.29.3", features = ["v4"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+# Allows `http://`: the quota tests talk to a local HTTP server.
+hub-http = { workspace = true, features = ["test-hooks"] }
 hub-platform = { workspace = true, features = ["fake"] }
 # The paused clock of the script driver tests.
 tokio = { workspace = true, features = ["test-util"] }
