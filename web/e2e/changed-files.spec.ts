@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test'
-import { addAgent, addExisting, freshLog, removeAgents, signIn, writeScript } from './helpers'
+import { expect, type Page } from '@playwright/test'
+import { addAgent, addExisting, freshLog, removeAgents, signIn, test, writeScript } from './helpers'
 
 // The card of the files a turn changed (PRD-11), against the core's script driver (see
 // helpers.ts). Each test leaves without its agent and with the script empty.

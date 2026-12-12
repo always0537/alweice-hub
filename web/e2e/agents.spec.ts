@@ -1,5 +1,5 @@
-import { expect, test } from '@playwright/test'
-import { openAgentSettings, sidebarOf, signIn } from './helpers'
+import { expect } from '@playwright/test'
+import { openAgentSettings, sidebarOf, signIn, test } from './helpers'
 
 // `cargo xtask e2e` gives the core a temporary home folder with an empty `.claude` and a PATH
 // holding only a fake `claude` that reports version 9.9.9.
