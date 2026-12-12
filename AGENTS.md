@@ -25,8 +25,8 @@ Run every check with `cargo xtask ci`, and the browser tests with `cargo xtask e
 
 1. **Never use the default data folder or port.** The defaults (`~/.alweice-hub`, port 7800) are
    the same as the older Alweice Hub already running on this machine. Tests and manual runs set
-   `HUB_DATA_DIR` to a new folder under the system temp folder and use port 7801 or above (tests
-   pick a free port). Never start the core with the defaults, and never touch `~/.alweice-hub`
+   `HUB_DATA_DIR` to a new folder under the system temp folder (`cargo xtask e2e` uses a new
+   folder under `<target>/e2e` instead) and use port 7801 or above (tests pick a free port). Never start the core with the defaults, and never touch `~/.alweice-hub`
    or port 7800. Run the executable you built by its full path (`target/debug/alweice-hub`);
    `alweice-hub` on PATH may be the older version.
 2. **OS-specific code lives only in `crates/hub-platform`.** Each difference has three
