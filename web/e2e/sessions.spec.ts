@@ -161,8 +161,8 @@ test('add, open, copy and reorder sessions', async ({ page, context, browser }) 
   // 5. The conversation, as text; the id, copied.
   const content = page.getByTestId('content')
   const items = content.getByTestId('item')
-  // The ended turn is folded: opened to see every item.
-  await expect(content.getByTestId('turn-summary')).toBeVisible()
+  // The ended turn's tool calls are a shut group: opened to see every item.
+  await expect(content.getByTestId('group-summary')).toBeVisible()
   await unfold(page)
   await expect(items).toHaveCount(5)
   await expect(items.nth(0)).toHaveText('Please refactor main.')
@@ -305,7 +305,7 @@ test('unavailable, remove and errors', async ({ page }) => {
   writeScript(both)
   await page.reload()
   await alpha().click()
-  await expect(content.getByTestId('turn-summary')).toBeVisible()
+  await expect(content.getByTestId('group-summary')).toBeVisible()
   await unfold(page)
   await expect(content.getByTestId('item')).toHaveCount(5)
 
@@ -325,7 +325,7 @@ test('unavailable, remove and errors', async ({ page }) => {
   await addExisting(page, 'Alpha')
   // Added again: it is the newest on the list now.
   await expect(rowsOf(page).getByTestId('session-title')).toHaveText(['Alpha', 'Beta'])
-  await expect(content.getByTestId('turn-summary')).toBeVisible()
+  await expect(content.getByTestId('group-summary')).toBeVisible()
   await unfold(page)
   await expect(content.getByTestId('item')).toHaveCount(5)
 

@@ -62,9 +62,8 @@ test('a turn lists the files it changed', async ({ page }) => {
   await addExisting(page, history.title)
   await expect(page.getByTestId('resume')).toBeVisible()
 
-  // Folded: the card is there, after the answer, the last thing of the turn.
+  // The card is there, after the answer, the last thing of the turn.
   const turn = contentOf(page).getByTestId('turn')
-  await expect(turn).toHaveAttribute('data-folded', 'true')
   const card = turn.getByTestId('changed-files')
   await expect(card).toBeVisible()
   const lastIsCard = () =>
@@ -94,15 +93,4 @@ test('a turn lists the files it changed', async ({ page }) => {
   await expect(body.locator('[data-row]')).toHaveText(['−old', '+new', '−new', '+newer', '+more'])
   await a.click()
   await expect(rows.nth(0).getByTestId('changed-file-body')).toHaveCount(0)
-
-  // Open and folded again, the card stays last.
-  const summary = turn.getByTestId('turn-summary')
-  await summary.click()
-  await expect(turn).toHaveAttribute('data-folded', 'false')
-  await expect(card).toBeVisible()
-  expect(await lastIsCard()).toBe('changed-files')
-  await summary.click()
-  await expect(turn).toHaveAttribute('data-folded', 'true')
-  await expect(card).toBeVisible()
-  expect(await lastIsCard()).toBe('changed-files')
 })

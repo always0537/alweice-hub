@@ -10,10 +10,10 @@ import {
   writeScript,
 } from './helpers'
 
-// The agent's thinking in a live conversation (PRD-12), against the core's script driver (see
-// helpers.ts): a folded `Thinking` row while the turn runs, kept inside a group of tool calls,
-// gone once the turn folds, skipped by find; and the final answer kept out of the fold when the
-// to-dos are updated after it. Each test leaves without its agent and with the script empty.
+// The agent's thinking in a live conversation (PRD-12, PRD-18), against the core's script driver
+// (see helpers.ts): a folded `Thinking` row while the turn runs, kept inside a group of tool calls,
+// gone once the turn ends, skipped by find. Each test leaves without its agent and with the script
+// empty.
 const AGENT = 'e2e thinking'
 
 // Steps of the script.
@@ -32,29 +32,6 @@ const result = (toolCallId: string, ok = true, output = 'fine') => ({
   type: 'tool_result',
   data: { toolCallId, ok, output, diff: null, title: null, kind: null, target: null, truncated: false },
 })
-const noChange = { output: null, diff: null, title: null, kind: null, target: null, truncated: false }
-type Todo = { id: string | null; text: string | null; status: string | null }
-const todos = (op: string, items: Todo[]) => ({ op, items })
-
-/** A to-do call and its result, as `task-dock.spec.ts` has them. */
-function todoCall(id: string, title: string, call: unknown, after: unknown = null) {
-  return [
-    {
-      type: 'tool_call',
-      data: {
-        toolCallId: id,
-        title,
-        kind: 'todos',
-        target: null,
-        input: `{\n  "tool": "${title}"\n}`,
-        diff: null,
-        todos: call,
-        truncated: false,
-      },
-    },
-    { type: 'tool_result', data: { toolCallId: id, ok: true, ...noChange, todos: after } },
-  ]
-}
 
 test.afterEach(async () => {
   writeScript({})
@@ -63,7 +40,6 @@ test.afterEach(async () => {
 
 const contentOf = (page: Page) => page.getByTestId('content')
 const toggles = (page: Page) => contentOf(page).getByTestId('thinking-toggle')
-const turnSummaries = (page: Page) => contentOf(page).getByTestId('turn-summary')
 const groupSummaries = (page: Page) => contentOf(page).getByTestId('group-summary')
 
 async function signedInWithAgent(page: Page) {
@@ -86,13 +62,9 @@ async function newSession(page: Page, first: string) {
 /** What the conversation shows, top to bottom (as `turns.spec.ts` has it, with the kinds). */
 function shown(page: Page): Promise<string[]> {
   return contentOf(page).evaluate((root) => {
-    const found = root.querySelectorAll(
-      '[data-test=item], [data-test=turn-summary], [data-test=group-summary]',
-    )
+    const found = root.querySelectorAll('[data-test=item], [data-test=group-summary]')
     return [...found].map((el) => {
-      const test = el.getAttribute('data-test')
-      if (test === 'turn-summary') return 'S'
-      if (test === 'group-summary') {
+      if (el.getAttribute('data-test') === 'group-summary') {
         return `G${el.closest('[data-test=group]')!.getAttribute('data-group-key')}`
       }
       return `${el.getAttribute('data-index') ?? '?'}:${el.getAttribute('data-item')}`
@@ -146,12 +118,12 @@ test('thinking shows while the turn runs', async ({ page }) => {
   await expect(toggles(page)).toHaveCount(1)
   await expect(toggles(page)).toHaveText('Thinking')
 
-  // The conversation ends: the turn folds and its thinking goes.
+  // The conversation ends: the turn ends and its thinking goes.
   await endShown(page)
   await expect(toggles(page)).toHaveCount(0)
 })
 
-test('thinking inside a group and gone once folded', async ({ page }) => {
+test('thinking inside a group and gone once the turn ends', async ({ page }) => {
   writeScript({
     log: freshLog('thinking-group'),
     live: {
@@ -182,15 +154,12 @@ test('thinking inside a group and gone once folded', async ({ page }) => {
   await group.click()
   expect(await shown(page)).toEqual(['0:user', 'G1', '1:tool', '2:thinking', '3:tool'])
 
-  // Ended at the bottom: folded, the same summary; opened, its one group is drawn as plain rows,
-  // with no thinking.
-  const summary = turnSummaries(page)
-  await expect(summary).toHaveAttribute('aria-expanded', 'false')
-  await expect(summary.getByTestId('turn-text')).toHaveText('2 commands')
-  await summary.click()
-  await expect(group).toHaveCount(0)
-  expect(await shown(page)).toEqual(['0:user', 'S', '1:tool', '3:tool', '4:assistant'])
+  // Ended at the bottom: the group stays open, the thinking is gone.
+  await expect(page.getByTestId('stop')).toHaveCount(0)
+  await expect(group).toHaveAttribute('aria-expanded', 'true')
+  expect(await shown(page)).toEqual(['0:user', 'G1', '1:tool', '3:tool', '4:assistant'])
   await expect(toggles(page)).toHaveCount(0)
+  await expect(contentOf(page).locator('[data-test=turn-summary]')).toHaveCount(0)
 })
 
 test('thinking waits for the reader to come back down', async ({ page }) => {
@@ -224,13 +193,11 @@ test('thinking waits for the reader to come back down', async ({ page }) => {
   const jump = page.getByTestId('jump-latest')
   await expect(jump).toBeVisible()
   await expect(page.getByTestId('stop')).toHaveCount(0, { timeout: 15_000 })
-  await expect(turnSummaries(page)).toHaveAttribute('aria-expanded', 'true')
   await expect(toggles(page)).toHaveCount(1)
   await expect(toggles(page)).toHaveText('Thinking')
 
-  // Back at the bottom: folded, the thinking gone.
+  // Back at the bottom: the thinking gone.
   await jump.click()
-  await expect(turnSummaries(page)).toHaveAttribute('aria-expanded', 'false')
   await expect(toggles(page)).toHaveCount(0)
 })
 
@@ -273,37 +240,4 @@ test('find skips thinking', async ({ page }) => {
 
   await page.keyboard.press('Escape')
   await endShown(page)
-})
-
-test('the answer stays out when to-dos update last', async ({ page }) => {
-  writeScript({
-    log: freshLog('thinking-todos'),
-    live: {
-      prompts: [
-        {
-          steps: [
-            text('m1', 'Here is the answer.'),
-            ...todoCall(
-              't1',
-              'TodoWrite',
-              todos('replace', [
-                { id: null, text: 'Write the answer', status: 'completed' },
-                { id: null, text: 'Check it', status: 'completed' },
-              ]),
-            ),
-            done,
-          ],
-        },
-      ],
-    },
-  })
-  await signedInWithAgent(page)
-  await newSession(page, 'Answer me')
-  await expect(page.getByTestId('stop')).toHaveCount(0)
-
-  const summary = turnSummaries(page)
-  await expect(summary).toHaveAttribute('aria-expanded', 'false')
-  await expect(summary.getByTestId('turn-text')).toHaveText('1 task update')
-  await expect(contentOf(page).getByText('Here is the answer.', { exact: true })).toBeVisible()
-  expect(await shown(page)).toEqual(['0:user', 'S', '1:assistant'])
 })

@@ -123,7 +123,7 @@ async function say(page: Page, words: string) {
 
 /** Both cards are closed, and open to the edit's diff and the command's output. */
 async function cardsOpen(page: Page) {
-  // The turn folds once it ended, the two calls into a group: opened.
+  // Once the turn ended, the two calls are a group: opened.
   await unfold(page)
   const tools = contentOf(page).getByTestId('tool')
   await expect(tools).toHaveCount(2)
