@@ -20,6 +20,7 @@ concurrency:
 
 jobs:
   check:
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -72,6 +73,7 @@ jobs:
           sudo bash scripts/ci/linux-nolinger.sh target/debug/alweice-hub
 
   e2e:
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -99,5 +101,86 @@ jobs:
         with:
           name: playwright-${{ matrix.os }}
           path: web/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # TEMPORARY (prd23-s2-runs only): one at a time vs parallel, same job, same commit.
+  e2e-measure:
+    if: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      WORKERS: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npx playwright install --with-deps chromium
+        working-directory: web
+      - name: e2e, --workers 1 then --workers N
+        shell: bash
+        run: |
+          mkdir -p measure
+          for w in 1 "$WORKERS"; do
+            echo "=== workers $w $(date -u +%FT%TZ)"
+            cargo xtask e2e --workers "$w" && echo "=== workers $w exit 0" || echo "=== workers $w exit $?"
+            cp target/e2e-report.json "measure/report-workers-$w.json" || true
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: measure
+          path: measure/
+
+  # TEMPORARY (prd23-s2-runs only): 20 runs per OS with N workers.
+  e2e-repeat:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+        job: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      WORKERS: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npx playwright install --with-deps chromium
+        working-directory: web
+      - name: e2e, twice
+        shell: bash
+        run: |
+          mkdir -p repeat
+          for i in 1 2; do
+            echo "=== round $i $(date -u +%FT%TZ)"
+            cargo xtask e2e --workers "$WORKERS" && echo "=== round $i exit 0" || echo "=== round $i exit $?"
+            cp target/e2e-report.json "repeat/report-$i.json" || true
+            cp -r web/test-results "repeat/test-results-$i" || true
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: repeat-${{ matrix.os }}-${{ matrix.job }}
+          path: repeat/
           retention-days: 7
           if-no-files-found: ignore

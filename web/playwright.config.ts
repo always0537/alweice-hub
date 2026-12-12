@@ -23,7 +23,7 @@ export default defineConfig({
   workers: cores.length,
   fullyParallel: false,
   retries: 0,
-  reporter: [['list']],
+  reporter: [['list'], ['json', { outputFile: '../target/e2e-report.json' }]],
   // The app marks elements for tests with data-test.
   use: { trace: 'retain-on-failure', testIdAttribute: 'data-test' },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
