@@ -30,6 +30,7 @@ pub const ITEMS_PATH: &str = "/api/sessions/{id}/items";
 pub const EXISTING_PATH: &str = "/api/agents/{id}/existing-sessions";
 pub const PROMPTS_PATH: &str = "/api/sessions/{id}/prompts";
 pub const INTERRUPT_PATH: &str = "/api/sessions/{id}/interrupt";
+pub const STOP_TASK_PATH: &str = "/api/sessions/{id}/background/{task_id}/stop";
 pub const REQUEST_PATH: &str = "/api/sessions/{id}/requests/{request_id}";
 pub const MODEL_PATH: &str = "/api/sessions/{id}/model";
 pub const MODE_PATH: &str = "/api/sessions/{id}/mode";
@@ -51,6 +52,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(EXISTING_PATH, get(existing))
         .route(PROMPTS_PATH, post(prompt))
         .route(INTERRUPT_PATH, post(interrupt))
+        .route(STOP_TASK_PATH, post(stop_task))
         .route(REQUEST_PATH, post(answer))
         .route(MODEL_PATH, put(set_model))
         .route(MODE_PATH, put(set_mode))
@@ -207,6 +209,22 @@ async fn interrupt(
     match state.sessions.interrupt(&id).await {
         Ok(()) => (StatusCode::ACCEPTED, Json(json!({}))).into_response(),
         Err(e) => state.session_error("interrupt session", e),
+    }
+}
+
+/// `POST /api/sessions/{id}/background/{taskId}/stop` with `{}`: answered once the agent took
+/// it; the work leaves the list with a later `session.state` (PRD-20 I3).
+async fn stop_task(
+    State(state): State<Arc<AppState>>,
+    Path((id, task_id)): Path<(String, String)>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if let Err(e) = object(body) {
+        return e.into_response();
+    }
+    match state.sessions.stop_task(&id, &task_id).await {
+        Ok(()) => (StatusCode::ACCEPTED, Json(json!({}))).into_response(),
+        Err(e) => state.session_error("stop background work", e),
     }
 }
 
