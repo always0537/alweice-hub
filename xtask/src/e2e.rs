@@ -48,6 +48,12 @@ fn e2e_root() -> PathBuf {
     dist::target_dir().join("e2e")
 }
 
+/// Playwright's JSON report (`web/playwright.config.ts` writes it): `target/e2e-report.json`
+/// under the repo root, like vitest's report, whatever `CARGO_TARGET_DIR` says.
+fn report_path() -> PathBuf {
+    repo_root().join("target").join("e2e-report.json")
+}
+
 /// Git stops looking for a repo at [`e2e_root`]: the target folder is inside this repo's
 /// checkout, and the tests' plain folders must not count as part of it.
 const GIT_CEILING: &str = "GIT_CEILING_DIRECTORIES";
@@ -317,6 +323,9 @@ pub fn run(workers: usize) -> bool {
     }
     let urls: Vec<&str> = infos.iter().map(|c| c.url.as_str()).collect();
     println!("==> playwright test against {}", urls.join(", "));
+    // A report left by an earlier run must not be read as this run's.
+    let report = report_path();
+    let _ = std::fs::remove_file(&report);
     let ok = status_ok(
         Command::new(npm_program("npx"))
             .args(["playwright", "test"])
