@@ -42,6 +42,18 @@ fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The `cargo build` arguments of `run`; `cargo xtask warm` builds with the same ones.
+pub(crate) fn build_args(debug: bool, test_hooks: bool) -> Vec<&'static str> {
+    let mut args = vec!["build", "-p", "hub-cli"];
+    if !debug {
+        args.push("--release");
+    }
+    if test_hooks {
+        args.extend(["--features", "test-hooks"]);
+    }
+    args
+}
+
 /// `test_hooks` builds with the `test-hooks` feature (for `cargo xtask e2e`); `dist` itself never
 /// does.
 pub fn run(debug: bool, test_hooks: bool) -> bool {
@@ -52,15 +64,11 @@ pub fn run(debug: bool, test_hooks: bool) -> bool {
         return false;
     }
     println!("==> cargo build");
-    let mut build = cargo_command();
-    build.args(["build", "-p", "hub-cli"]).current_dir(&root);
-    if !debug {
-        build.arg("--release");
-    }
-    if test_hooks {
-        build.args(["--features", "test-hooks"]);
-    }
-    if !status_ok(&mut build) {
+    if !status_ok(
+        cargo_command()
+            .args(build_args(debug, test_hooks))
+            .current_dir(&root),
+    ) {
         return false;
     }
     let out = profile_dir(debug).join(WEB_DIR_NAME);

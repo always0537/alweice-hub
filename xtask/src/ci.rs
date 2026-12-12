@@ -75,7 +75,22 @@ pub fn count_vitest_total(json: &str) -> Option<u64> {
 }
 
 /// Tests and clippy also cover the code behind the test-only switches.
-const TEST_FEATURES: &[&str] = &["--features", "hub-cli/test-hooks"];
+pub(crate) const TEST_FEATURES: &[&str] = &["--features", "hub-cli/test-hooks"];
+
+/// The `cargo clippy` step's arguments; `cargo xtask warm` builds with the same ones.
+pub(crate) fn clippy_args() -> Vec<&'static str> {
+    [
+        &["clippy", "--workspace", "--all-targets"][..],
+        TEST_FEATURES,
+        &["--", "-D", "warnings"],
+    ]
+    .concat()
+}
+
+/// The `cargo test` step's arguments after `test`; `cargo xtask warm` builds with the same ones.
+pub(crate) fn workspace_test_args() -> Vec<&'static str> {
+    [&["--workspace"][..], TEST_FEATURES].concat()
+}
 
 pub fn npm(web: &Path, args: &[&str]) -> bool {
     status_ok(Command::new(npm_program("npm")).args(args).current_dir(web))
@@ -84,7 +99,7 @@ pub fn npm(web: &Path, args: &[&str]) -> bool {
 /// The release build of `hub-client`, without `test-hooks`: the code behind
 /// `#[cfg(not(feature = "test-hooks"))]` and `tests/production.rs`, which the steps above (with
 /// `test-hooks` on for the whole workspace) never build.
-const RELEASE_CLIPPY: &[&str] = &[
+pub(crate) const RELEASE_CLIPPY: &[&str] = &[
     "clippy",
     "-p",
     "hub-client",
@@ -93,7 +108,7 @@ const RELEASE_CLIPPY: &[&str] = &[
     "-D",
     "warnings",
 ];
-const RELEASE_TEST: &[&str] = &["-p", "hub-client", "--test", "production"];
+pub(crate) const RELEASE_TEST: &[&str] = &["-p", "hub-client", "--test", "production"];
 
 /// `cargo test <args>`, its output shown; fails when cargo fails or no test ran.
 fn cargo_test(root: &Path, args: &[&str]) -> bool {
@@ -177,14 +192,8 @@ fn run_step(name: &str, root: &Path, web: &Path) -> bool {
                 .args(["fmt", "--all", "--check"])
                 .current_dir(root),
         ),
-        "cargo clippy" => status_ok(
-            cargo_command()
-                .args(["clippy", "--workspace", "--all-targets"])
-                .args(TEST_FEATURES)
-                .args(["--", "-D", "warnings"])
-                .current_dir(root),
-        ),
-        "cargo test" => cargo_test(root, &[&["--workspace"], TEST_FEATURES].concat()),
+        "cargo clippy" => status_ok(cargo_command().args(clippy_args()).current_dir(root)),
+        "cargo test" => cargo_test(root, &workspace_test_args()),
         "cargo test (release build)" => {
             status_ok(cargo_command().args(RELEASE_CLIPPY).current_dir(root))
                 && cargo_test(root, RELEASE_TEST)

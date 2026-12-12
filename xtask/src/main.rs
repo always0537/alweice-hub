@@ -9,6 +9,7 @@ mod release;
 mod scripts;
 mod smoke;
 mod version;
+mod warm;
 mod web_tarball;
 mod workflows;
 
@@ -38,6 +39,8 @@ const USAGE: &str = "Usage: cargo xtask <command>
                   for each Playwright worker, each on a temporary data folder and a free port
   smoke-scan      dist --debug, then `agent scan --json` against a core on a temporary data
                   folder and port 7801, with this machine's real home folder and PATH
+  warm            Build, without running anything, what ci and e2e compile (for CI's Rust
+                  cache)
 
 Release (used by .github/workflows/release.yml; versions are x.y.z, without v):
   render-scripts --version <x.y.z> --base <url> --out <folder> [--no-main]
@@ -88,6 +91,7 @@ fn main() -> ExitCode {
         ["check-workflows"] => workflows::run(),
         ["check-e2e-imports"] => e2e_imports::run(),
         ["smoke-scan"] => smoke::run(),
+        ["warm"] => warm::run(),
         ["dist"] => dist::run(false, false),
         ["dist", "--debug"] => dist::run(true, false),
         ["e2e", ..] => match e2e::parse_args(&args[1..]) {
