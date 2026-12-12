@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+import { expect, type BrowserContext, type Page } from '@playwright/test'
 import {
   addAgent,
   endShown,
@@ -11,6 +11,7 @@ import {
   sidebarOf,
   signIn,
   startConversation,
+  test,
   work,
   writeScript,
 } from './helpers'

@@ -8,7 +8,15 @@
 // behind and both scripts empty.
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { expect, request, type APIResponse, type Page } from '@playwright/test'
+import { test as base, expect, request, type APIResponse, type Page } from '@playwright/test'
+
+/** Playwright's `test` with `baseURL` set to the core's address; every spec takes `test` here. */
+export const test = base.extend({
+  baseURL: async ({}, use) => {
+    await use(process.env.HUB_E2E_URL ?? '')
+  },
+})
+export { expect }
 
 export const password = process.env.HUB_E2E_PASSWORD ?? ''
 export const scriptPath = process.env.HUB_E2E_SESSION_SCRIPT ?? ''

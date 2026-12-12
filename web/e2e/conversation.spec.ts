@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 import {
   addAgent,
   addExisting,
@@ -13,6 +13,7 @@ import {
   rowsOf,
   sidebarOf,
   signIn,
+  test,
   work,
   writeScript,
 } from './helpers'

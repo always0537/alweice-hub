@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
+import { expect, type Page, type WebSocketRoute } from '@playwright/test'
 import {
   addAgent,
   addExisting,
@@ -14,6 +14,7 @@ import {
   removeAgents,
   rowsOf,
   signIn,
+  test,
   unfold,
   work,
   writeScript,

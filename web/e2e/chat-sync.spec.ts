@@ -1,4 +1,4 @@
-import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+import { expect, type BrowserContext, type Page } from '@playwright/test'
 import {
   addAgent,
   endShown,
@@ -8,6 +8,7 @@ import {
   rowsOf,
   sidebarOf,
   signIn,
+  test,
   unfold,
   work,
   writeScript,

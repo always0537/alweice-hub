@@ -1,8 +1,7 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { expect, test, type Page } from '@playwright/test'
-
-const password = process.env.HUB_E2E_PASSWORD ?? ''
+import { expect, type Page } from '@playwright/test'
+import { password, test } from './helpers'
 
 async function signIn(page: Page) {
   await page.goto('/login')

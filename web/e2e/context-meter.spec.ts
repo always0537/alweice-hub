@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import {
   addAgent,
   endShown,
@@ -6,6 +6,7 @@ import {
   openNewConversation,
   removeAgents,
   signIn,
+  test,
   work,
   writeScript,
 } from './helpers'
