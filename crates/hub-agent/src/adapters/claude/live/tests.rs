@@ -2928,3 +2928,127 @@ async fn live_background_not_sent_when_unchanged() {
         "{events:?}"
     );
 }
+
+/// `n` turns done: `TurnStarted`, `TurnEnded(Done)`, `n` times.
+fn done_turns(n: usize) -> Vec<SessionEvent> {
+    (0..n)
+        .flat_map(|_| {
+            [
+                SessionEvent::TurnStarted {},
+                SessionEvent::TurnEnded(TurnEnd::Done),
+            ]
+        })
+        .collect()
+}
+
+/// The `TurnStarted` and `TurnEnded` among `events`, in order.
+fn turn_marks(events: &[SessionEvent]) -> Vec<SessionEvent> {
+    events
+        .iter()
+        .filter(|e| matches!(e, SessionEvent::TurnStarted {} | SessionEvent::TurnEnded(_)))
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn live_own_turns_start() {
+    let fake = Fake::new();
+    claude_on(
+        &fake,
+        vec![("go.".to_string(), live_lines("background_subagent.jsonl"))],
+    );
+    let mut live = started(&fake).await;
+    // Started, no prompt yet: no turn.
+    no_event(&mut live).await;
+    live.prompt("go.").await.unwrap();
+    let events = turns(&mut live, 4).await;
+    // The prompt's turn, then the three the CLI started by itself (their `init`s).
+    assert_eq!(turn_marks(&events), done_turns(4));
+    no_event(&mut live).await;
+}
+
+#[tokio::test]
+async fn live_own_turn_can_be_interrupted() {
+    let fake = Fake::new();
+    claude_on(
+        &fake,
+        vec![
+            (
+                "go.".to_string(),
+                live_lines("interrupt_own_turn_before.jsonl"),
+            ),
+            (
+                ON_INTERRUPT.to_string(),
+                answering(&live_lines("interrupt_own_turn_after.jsonl"), "int_1"),
+            ),
+        ],
+    );
+    let mut live = started(&fake).await;
+    live.prompt("go.").await.unwrap();
+    // Up to the second `TurnStarted`: the turn the CLI started by itself.
+    let mut before = Vec::new();
+    while before
+        .iter()
+        .filter(|e| matches!(e, SessionEvent::TurnStarted {}))
+        .count()
+        < 2
+    {
+        before.push(live.next_event().await.expect("an event"));
+    }
+    let last_list = before
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            SessionEvent::Background { items } => Some(items.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        last_list.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+        ["bjr69hlxz"]
+    );
+
+    let mut reply = live.interrupt().await.unwrap();
+    let own = turn(&mut live).await;
+    assert_eq!(
+        own.last(),
+        Some(&SessionEvent::TurnEnded(TurnEnd::Interrupted))
+    );
+    assert!(
+        !own.iter()
+            .any(|e| matches!(e, SessionEvent::Background { .. })),
+        "{own:?}"
+    );
+    assert_eq!(reply.try_recv(), Ok(Ok(())));
+
+    // The background shell goes on, ends and wakes the CLI for another turn.
+    let after = turn(&mut live).await;
+    let marks: Vec<&SessionEvent> = after
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                SessionEvent::TurnStarted {}
+                    | SessionEvent::TurnEnded(_)
+                    | SessionEvent::Background { .. }
+            )
+        })
+        .collect();
+    assert_eq!(
+        marks,
+        [
+            &SessionEvent::Background { items: vec![] },
+            &SessionEvent::TurnStarted {},
+            &SessionEvent::TurnEnded(TurnEnd::Done)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_prompt_racing_an_own_turn() {
+    let (_, second, _) = race().await;
+    // `raced.`'s `TurnStarted` stands for the turn the CLI started by itself (its `init` is
+    // not one more); its `result` ends it, and the `init` right after starts the Hub's turn.
+    // Then the wake-up turn.
+    assert_eq!(turn_marks(&second), done_turns(3));
+}

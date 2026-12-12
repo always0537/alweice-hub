@@ -311,7 +311,8 @@ impl ClaudeLive {
     /// 2.1.340 sends a `status` one whenever the mode changes, also when the agent leaves
     /// plan mode by itself), and `init` names the model in use (K14). `task_started`,
     /// `task_updated`, `task_notification` and `background_tasks_changed` feed the background
-    /// work list (DESIGN-19 D2).
+    /// work list (DESIGN-19 D2); an `init` while no turn runs is a turn the CLI started by
+    /// itself: `turn_started` (DESIGN-19 D1).
     fn take_system(&mut self, message: &Value) {
         self.work.take_system(message, background::now_ms());
         if let Some(mode) = message.get("permissionMode").and_then(Value::as_str)
@@ -324,6 +325,16 @@ impl ClaudeLive {
         }
         if message.get("subtype").and_then(Value::as_str) != Some("init") {
             return;
+        }
+        // An `init` while no turn runs: the CLI started a turn by itself (a background task
+        // that ended woke it). The Hub's own rule (DESIGN-19 D1): claude-agent-sdk 0.2.193
+        // _internal/query.py _on_session_state tells a run from `session_state_changed`
+        // (`running`, `idle`), but `running` does not always come and `idle` often comes
+        // after the `result`, when the core may have started the next turn; every turn has an
+        // `init`. Its end is still only its `result`.
+        if !self.in_turn {
+            self.in_turn = true;
+            self.queue.push_back(SessionEvent::TurnStarted {});
         }
         let Some(resolved) = message.get("model").and_then(Value::as_str) else {
             return;

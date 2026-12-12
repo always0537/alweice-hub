@@ -208,7 +208,8 @@ pub(super) struct ClaudeLive {
     /// The tool calls handed out (an `assistant` message may be repeated), each with its
     /// tool's name, which its result is read by.
     tool_calls: HashMap<String, String>,
-    /// A prompt was sent and its `result` has not come yet.
+    /// A turn runs: a prompt was sent, or the CLI started one by itself (its `init`), and its
+    /// `result` has not come yet.
     in_turn: bool,
     /// An interrupt was sent during this turn: its `result` ends it as interrupted.
     interrupted: bool,
