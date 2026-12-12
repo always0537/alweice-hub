@@ -3,6 +3,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import {
   addAgent,
   addExisting,
+  callsIn,
   endShown,
   freshLog,
   openAgentSettings,
@@ -29,6 +30,8 @@ const delay = (delayMs: number) => ({ delayMs })
 const done = { type: 'turn_ended', data: { reason: 'done' } }
 const exited = (reason: string | null) => ({ type: 'exited', data: { reason } })
 const longTurn = { steps: [text('m1', 'On it.'), delay(60_000), done] }
+/** A turn the agent starts by itself: `turn_started` with no prompt sent. */
+const ownTurn = { type: 'turn_started', data: {} }
 
 const models = {
   models: [
@@ -233,6 +236,120 @@ test('the reader keeps their place', async ({ page }) => {
   await expect(contentOf(page).locator('[data-item=assistant]').last()).toHaveText(
     'A late answer.',
   )
+  expect(await scroller.evaluate((el) => el.scrollTop)).toBe(0)
+  await jump.click()
+  await expect.poll(distance).toBeLessThanOrEqual(1)
+  await expect(jump).toHaveCount(0)
+})
+
+// A turn the agent starts by itself (`turn_started` with no prompt sent, PRD-19): the
+// conversation shows it as one the Hub sent (DESIGN-19 D12).
+test('a turn the agent starts itself: Stop, queued, Not sent', async ({ page }) => {
+  const log = freshLog('conversation-own-turn')
+  writeScript({
+    log,
+    live: {
+      prompts: [
+        {
+          steps: [
+            text('m1', 'Started.'),
+            done,
+            delay(1500),
+            ownTurn,
+            text('m2', 'Back on my own.'),
+            delay(60_000),
+            done,
+          ],
+        },
+      ],
+    },
+  })
+  await signedInWithAgent(page)
+  await newConversation(page, 'Start it')
+  const stop = page.getByTestId('stop')
+  const working = page.getByTestId('working')
+  const card = rowsOf(page).and(page.locator('[aria-current=page]'))
+  const soon = expect.configure({ timeout: 2000 })
+  // The first turn ends.
+  await expect(contentOf(page).getByText('Started.')).toBeVisible()
+  await expect(working).toHaveCount(0)
+
+  // The agent starts a turn: Stop, Working…, and the card works.
+  await expect(stop).toHaveAccessibleName('Stop')
+  await expect(page.getByTestId('send')).toHaveCount(0)
+  await expect(working).toHaveText('Working…')
+  await expect(contentOf(page).getByText('Back on my own.')).toBeVisible()
+  await expect(card).toHaveAttribute('data-status', 'working')
+
+  // A message waits in the queue.
+  await say(page, 'And then this')
+  const queued = contentOf(page).locator('[data-item=queued]')
+  await expect(queued.getByTestId('item-text')).toHaveText('And then this')
+  await expect(queued.getByTestId('queued')).toHaveText('Queued')
+
+  // Stopped: the queued message is not sent, and the card is idle.
+  await stop.click()
+  await expect(stop).toHaveCount(0)
+  await expect(contentOf(page).getByTestId('not-sent')).toHaveText('Not sent')
+  await expect(working).toHaveCount(0)
+  await soon(card).toHaveAttribute('data-status', 'idle')
+  const calls = callsIn(log)
+  expect(calls.filter((c) => c.call === 'prompt').map((c) => c.text)).toEqual(['Start it'])
+  expect(calls.filter((c) => c.call === 'interrupt')).toHaveLength(1)
+})
+
+test('the reader keeps their place when the agent starts a turn itself', async ({ page }) => {
+  writeScript({
+    log: freshLog('conversation-own-turn-scroll'),
+    existing: [{ agentSessionId: S_LONG, title: 'Long talk', updatedAt: 1765000000 }],
+    history: { [S_LONG]: longHistory(40) },
+    live: {
+      prompts: [
+        {
+          steps: [
+            text('m8', 'On it.'),
+            done,
+            delay(1500),
+            ownTurn,
+            text('m9', 'Back on my own.'),
+            delay(3000),
+            done,
+          ],
+        },
+      ],
+    },
+  })
+  await signedInWithAgent(page)
+  await addExisting(page, 'Long talk')
+  await page.getByRole('button', { name: 'Resume conversation' }).click()
+  await expect(page.getByTestId('chat-input')).toBeVisible()
+  const scroller = page.getByTestId('scroller')
+  const distance = () =>
+    scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
+  const jump = page.getByRole('button', { name: 'Jump to latest' })
+  const working = contentOf(page).getByTestId('working')
+
+  // Scrolled to the top until all of it is drawn, as in `the reader keeps their place`.
+  await expect
+    .poll(
+      async () => {
+        await scroller.evaluate((el) => (el.scrollTop = 0))
+        return contentOf(page).locator('[data-index="0"]').count()
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(1)
+  await scroller.evaluate((el) => (el.scrollTop = 0))
+  await expect(jump).toBeVisible()
+
+  // The turn the agent starts after this one does not move the reader.
+  await say(page, 'One more')
+  await expect(contentOf(page).locator('[data-item=assistant]').last()).toHaveText(
+    'Back on my own.',
+  )
+  await expect(working).toHaveCount(1)
+  expect(await scroller.evaluate((el) => el.scrollTop)).toBe(0)
+  await expect(working).toHaveCount(0)
   expect(await scroller.evaluate((el) => el.scrollTop)).toBe(0)
   await jump.click()
   await expect.poll(distance).toBeLessThanOrEqual(1)
