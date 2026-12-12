@@ -88,6 +88,15 @@ describe('searchable text', () => {
     expect(segmentsOf(req('Allow?', null), null)).toEqual([])
     expect(segmentsOf(n('Failed: out of memory'), null)).toEqual(['Failed: out of memory'])
   })
+
+  it('compaction is not searched', () => {
+    // A fixed text (PRD-21 decision 21); the instructions are searched in the message.
+    expect(segmentsOf({ type: 'compaction', trigger: 'manual' }, null)).toEqual([])
+    expect(segmentsOf({ type: 'compaction', trigger: 'auto', state: 'pending' }, null)).toEqual([])
+    expect(segmentsOf(u('/compact keep the API design'), null)).toEqual([
+      '/compact keep the API design',
+    ])
+  })
 })
 
 describe('matching', () => {

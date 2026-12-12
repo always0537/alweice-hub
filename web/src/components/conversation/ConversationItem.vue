@@ -60,6 +60,7 @@ const small = 'text-[12px] text-faint'
       :text="item.text"
       :streaming="streaming ?? false"
     />
+    <template v-else-if="item.type === 'compaction'" />
     <p
       v-else
       class="self-center text-center text-[12.5px] break-words whitespace-pre-wrap text-faint"

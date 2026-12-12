@@ -391,6 +391,11 @@ export type Item =
   /** A request that ended: `label` is the answer picked, `null` when it was cancelled. */
   | { type: 'request'; kind: RequestKind; title: string; label: string | null }
   | { type: 'notice'; text: string }
+  /**
+   * A compaction of the conversation (PRD-21): one that succeeded has no `state`; `pending` has
+   * not ended yet; `failed` did not succeed or was stopped, and is not shown.
+   */
+  | { type: 'compaction'; trigger: 'manual' | 'auto'; state?: 'pending' | 'failed' }
 
 /** A model or a mode an agent offers. */
 export interface Choice {
@@ -429,6 +434,24 @@ export type Answer = { optionId: string } | { answers: Record<string, string[]> 
 export interface QueuedPrompt {
   queueId: string
   text: string
+  /** Only for a Hub command (PRD-21): which one. */
+  command?: { name: string }
+}
+
+/**
+ * One of the Hub's commands, as `GET /api/commands` lists them. `description`, `label` and
+ * `noun` are English data the core gives (ADR-21-1: the list is defined once, in the core), so
+ * they are not in `texts.ts`.
+ */
+export interface CommandSpec {
+  /** For example `compact`. */
+  name: string
+  /** How its arguments read, for example `[instructions]`. */
+  args: string
+  description: string
+  label: string
+  noun: string
+  cancellable: boolean
 }
 
 /** The context a live session uses, as its agent last reported it: tokens used of `size`. */

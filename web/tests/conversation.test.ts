@@ -1,7 +1,8 @@
 // Applying a session's events to its conversation, the way the core folds them.
 import { describe, expect, it } from 'vitest'
-import type { ItemsView, ToolTodos } from '../src/api'
-import { applyEvent } from '../src/conversation'
+import type { Item, ItemsView, QueuedPrompt, ToolTodos } from '../src/api'
+import { applyEvent, compactionBusy } from '../src/conversation'
+import { texts } from '../src/texts'
 import type { SessionEvent } from '../src/events'
 import { sessionOf } from './harness'
 
@@ -182,5 +183,111 @@ describe('conversation', () => {
       { type: 'thinking', text: 'F', messageId: 'm4' },
       { type: 'assistant', text: 'G', messageId: 'm4' },
     ])
+  })
+})
+
+describe('compaction (PRD-21)', () => {
+  const C = (trigger: 'manual' | 'auto', state?: 'pending' | 'failed'): Item =>
+    state === undefined ? { type: 'compaction', trigger } : { type: 'compaction', trigger, state }
+
+  it('compaction events fold like the core', () => {
+    // Started, then ended well: the pending one loses its state.
+    const view = viewOf()
+    applyEvent(view, ev('compact_started', { trigger: 'manual' }))
+    expect(view.items).toEqual([C('manual', 'pending')])
+    applyEvent(view, ev('compact_ended', { ok: true }))
+    expect(view.items).toEqual([C('manual')])
+    expect('state' in view.items[0]!).toBe(false)
+
+    // Ended badly: failed.
+    const failed = viewOf()
+    applyEvent(failed, ev('compact_started', { trigger: 'manual' }))
+    applyEvent(failed, ev('compact_ended', { ok: false }))
+    expect(failed.items).toEqual([C('manual', 'failed')])
+
+    // Nothing pending: an end changes nothing.
+    const none = viewOf()
+    none.items = [C('auto'), C('manual', 'failed')]
+    applyEvent(none, ev('compact_ended', { ok: true }))
+    applyEvent(none, ev('compact_ended', { ok: false }))
+    expect(none.items).toEqual([C('auto'), C('manual', 'failed')])
+
+    // Two pending: only the last one ends.
+    const two = viewOf()
+    applyEvent(two, ev('compact_started', { trigger: 'auto' }))
+    applyEvent(two, ev('compact_started', { trigger: 'auto' }))
+    applyEvent(two, ev('compact_ended', { ok: true }))
+    expect(two.items).toEqual([C('auto', 'pending'), C('auto')])
+  })
+
+  it('compaction events fold like the core when the turn ends', () => {
+    const done = viewOf()
+    done.items = [C('auto', 'pending')]
+    applyEvent(done, ev('turn_ended', { reason: 'done' }))
+    expect(done.items).toEqual([C('auto', 'failed')])
+
+    const error = viewOf()
+    error.items = [C('manual'), C('manual', 'pending')]
+    applyEvent(error, ev('turn_ended', { reason: 'error', message: 'boom' }))
+    expect(error.items).toEqual([
+      C('manual'),
+      C('manual', 'failed'),
+      { type: 'notice', text: texts.turnError('boom') },
+    ])
+    expect(error.items[1]).toEqual({ type: 'compaction', trigger: 'manual', state: 'failed' })
+    expect(texts.turnError('boom')).toBe('This turn failed: boom')
+
+    const stopped = viewOf()
+    stopped.items = [C('manual', 'pending')]
+    applyEvent(stopped, ev('turn_ended', { reason: 'interrupted' }))
+    expect(stopped.items).toEqual([C('manual', 'failed'), { type: 'notice', text: texts.interrupted }])
+    expect(stopped.turnRunning).toBe(false)
+  })
+
+  it('compaction events fold like the core when the session ends', () => {
+    const view = viewOf()
+    view.items = [C('auto'), C('manual', 'pending')]
+    applyEvent(view, ev('updated', { ...sessionOf('S1', { state: 'ended' }) }))
+    expect(view.items).toEqual([C('auto'), C('manual', 'failed')])
+    expect(view.turnRunning).toBe(false)
+  })
+
+  it('dropped commands leave no not sent', () => {
+    const view = viewOf()
+    applyEvent(
+      view,
+      ev('prompt_queued', { queueId: 'p3', text: '/compact', command: { name: 'compact' } }),
+    )
+    applyEvent(view, ev('prompt_queued', { queueId: 'p4', text: 'later' }))
+    expect(view.queued).toEqual([
+      { queueId: 'p3', text: '/compact', command: { name: 'compact' } },
+      { queueId: 'p4', text: 'later' },
+    ])
+    expect('command' in view.queued[1]!).toBe(false)
+
+    applyEvent(view, ev('prompt_dropped', { queueId: 'p3' }))
+    expect(view.queued).toEqual([{ queueId: 'p4', text: 'later' }])
+    expect(view.items).toEqual([])
+
+    // A message is still marked Not sent.
+    applyEvent(view, ev('prompt_dropped', { queueId: 'p4' }))
+    expect(view.queued).toEqual([])
+    expect(view.items).toEqual([{ type: 'user', text: 'later', sent: false }])
+  })
+
+  it('compaction busy', () => {
+    const busy = (items: Item[], queued: QueuedPrompt[] = []) => {
+      const view = viewOf()
+      view.items = items
+      view.queued = queued
+      return compactionBusy(view)
+    }
+    expect(busy([], [{ queueId: 'p1', text: '/compact', command: { name: 'compact' } }])).toBe(true)
+    expect(busy([], [{ queueId: 'p1', text: '/compact' }])).toBe(false)
+    expect(busy([C('manual', 'pending')])).toBe(true)
+    expect(busy([C('auto', 'pending')])).toBe(false)
+    expect(busy([C('manual', 'failed')])).toBe(false)
+    expect(busy([C('manual')])).toBe(false)
+    expect(busy([])).toBe(false)
   })
 })

@@ -70,6 +70,9 @@ export function segmentsOf(item: Item, change: TodoChange | null): string[] {
       return [item.text]
     case 'thinking':
       return []
+    // A fixed text is not searched (PRD-21 decision 21); the instructions are in the message.
+    case 'compaction':
+      return []
   }
 }
 

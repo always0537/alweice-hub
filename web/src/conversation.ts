@@ -5,6 +5,9 @@
 // writes its `ok` and `output`, replaces the card's diff, title, kind, target and todos only
 // where it has one (so a result without todos keeps the call's), and keeps `truncated` once
 // either side set it; older events without these fields leave them `null` and `false`.
+// A compaction (PRD-21) is pushed `pending` when it starts; when it ends the last pending one
+// loses its `state` (it succeeded) or becomes `failed`, and one still pending when the turn ends
+// or the session ends becomes `failed`. A queued command that is dropped leaves no "Not sent".
 
 import type { Item, ItemsView, Request, Session } from './api'
 import type { SessionEvent } from './events'
@@ -88,8 +91,23 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
     case 'session.turn_started':
       view.turnRunning = true
       break
+    case 'session.compact_started':
+      items.push({
+        type: 'compaction',
+        trigger: d.trigger === 'auto' ? 'auto' : 'manual',
+        state: 'pending',
+      })
+      break
+    case 'session.compact_ended': {
+      const c = findLast(items, (i) => i.type === 'compaction' && i.state === 'pending')
+      if (c?.type !== 'compaction') break
+      if (d.ok === true) delete c.state
+      else c.state = 'failed'
+      break
+    }
     case 'session.turn_ended':
       view.turnRunning = false
+      failPending(items)
       if (d.reason === 'interrupted') items.push({ type: 'notice', text: texts.interrupted })
       else if (d.reason === 'error') {
         items.push({ type: 'notice', text: texts.turnError(String(d.message ?? '')) })
@@ -97,7 +115,11 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
       break
     case 'session.prompt_queued':
       if (!view.queued.some((q) => q.queueId === d.queueId)) {
-        view.queued.push({ queueId: d.queueId, text: d.text })
+        view.queued.push(
+          d.command
+            ? { queueId: d.queueId, text: d.text, command: { name: d.command.name } }
+            : { queueId: d.queueId, text: d.text },
+        )
       }
       break
     case 'session.user_message':
@@ -108,6 +130,8 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
       const queued = view.queued.find((q) => q.queueId === d.queueId)
       if (!queued) break
       view.queued = view.queued.filter((q) => q !== queued)
+      // A dropped command just goes away (PRD-21); only a message is marked "Not sent".
+      if (queued.command) break
       items.push({ type: 'user', text: queued.text, sent: false })
       break
     }
@@ -133,6 +157,8 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
       if (now.state === 'ended') {
         // What was on screen stays, marks included ("Not sent", "Cancelled"): not read again.
         view.turnRunning = false
+        // The core cannot fold the end of a session into a compaction still running.
+        failPending(items)
         view.pending = []
         view.queued = []
         view.models = null
@@ -147,6 +173,22 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
     }
   }
   return 'done'
+}
+
+/**
+ * Whether a compaction the compact button would start is under way: one is queued, or a manual
+ * one has not ended (PRD-21). An automatic one running does not count.
+ */
+export function compactionBusy(view: ItemsView): boolean {
+  return (
+    view.queued.some((q) => q.command?.name === 'compact') ||
+    view.items.some((i) => i.type === 'compaction' && i.trigger === 'manual' && i.state === 'pending')
+  )
+}
+
+/** Marks every compaction still pending as failed. */
+function failPending(items: Item[]): void {
+  for (const i of items) if (i.type === 'compaction' && i.state === 'pending') i.state = 'failed'
 }
 
 function findLast(items: Item[], test: (i: Item) => boolean): Item | undefined {
