@@ -185,3 +185,33 @@ describe('picture frame', () => {
     expect(none.check(10_000)).toBe('ok')
   })
 })
+
+// What `npm run build` ships for pictures (PRD-24 decision 9): the packages' own files, as they
+// are. Skipped before a build (no `dist`). This project has no Node types, hence the cast.
+const fs = (await import('node:fs' as string)) as {
+  existsSync(path: URL): boolean
+  readFileSync(path: URL): Uint8Array
+}
+// Node's own URL: the test environment's (jsdom) does not resolve `file:` URLs.
+const { URL: FileUrl } = (await import('node:url' as string)) as { URL: typeof URL }
+const dist = new FileUrl('../dist/', import.meta.url)
+
+describe.skipIf(!fs.existsSync(dist))('picture libraries', () => {
+  it('built-in libraries are in dist', () => {
+    const libs: [string, string][] = [
+      ['picture-lib/mermaid@11/mermaid.min.js', '../node_modules/mermaid/dist/mermaid.min.js'],
+      ['picture-lib/chart.js@4/chart.umd.min.js', '../node_modules/chart.js/dist/chart.umd.min.js'],
+    ]
+    for (const [shipped, from] of libs) {
+      const file = new FileUrl(shipped, dist)
+      expect(fs.existsSync(file), shipped).toBe(true)
+      const a = fs.readFileSync(file)
+      const b = fs.readFileSync(new FileUrl(from, import.meta.url))
+      expect(a.length, shipped).toBe(b.length)
+      expect(
+        a.every((byte, i) => byte === b[i]),
+        shipped,
+      ).toBe(true)
+    }
+  })
+})
