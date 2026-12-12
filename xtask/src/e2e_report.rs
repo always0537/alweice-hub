@@ -272,10 +272,11 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 }
 
 /// The time budget of the Linux e2e tests themselves ([`Report::e2e_ms`]), 4 minutes; over it,
-/// GitHub Actions gets a warning, and CI does not fail (PRD-23 decision 3). Where it comes from
-/// (PRD-23 decision 5): one worker took about 4.7 minutes for 87 tests; with the workers in
-/// parallel it should be under half of that, so 4 minutes leaves room for more tests while
-/// staying shorter than the slowest PR job without the Windows e2e (`check`, about 6 to 8
+/// GitHub Actions gets a warning, and CI does not fail (PRD-23 decision 3). Why 4 minutes
+/// (PRD-23 decision 5; the figures are those measured when it was decided, December 2026, and
+/// are not kept up to date): one worker then took about 4.7 minutes for 87 tests, and workers in
+/// parallel should take under half of that, so 4 minutes left room for more tests while staying
+/// shorter than the slowest PR job once the Windows e2e left it (`check`, then about 6 to 8
 /// minutes). Over it, the e2e tests are becoming the bottleneck again.
 pub const BUDGET_MS: u64 = 240_000;
 
