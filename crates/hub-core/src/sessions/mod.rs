@@ -15,12 +15,12 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use hub_agent::registry::{self, Record};
 use hub_agent::session::{
-    AgentCtx, BackgroundItem, Choice, DriverError, ExistingSession, Item, Request, SessionDriver,
-    UNSUPPORTED, valid_session_id,
+    AgentCtx, BackgroundItem, Choice, DriverError, ExistingSession, HubCommand, Item, Request,
+    SessionDriver, UNSUPPORTED, valid_session_id,
 };
 use hub_agent::{AgentEnv, AgentError, Status, adapters};
 use rusqlite::Connection;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use crate::clock::Clock;
 use crate::folders::{FolderView, Folders};
@@ -142,12 +142,32 @@ pub struct Resumable {
     pub reason: Option<String>,
 }
 
-/// A prompt waiting for the turn before it to end. JSON: `{"queueId":"p2","text":"…"}`.
+/// A prompt, or a Hub command (PRD-21), waiting for the turn before it to end. JSON:
+/// `{"queueId":"p2","text":"…"}`; a command also names itself:
+/// `{"queueId":"p7","text":"/compact keep x","command":{"name":"compact"}}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Queued {
     pub queue_id: String,
+    /// As typed; for a command, as the user would type it (`/compact keep x`).
     pub text: String,
+    /// The Hub command it is; `None` for a prompt, which has no `command` key.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "command_name"
+    )]
+    pub command: Option<HubCommand>,
+}
+
+/// A queued command as the API shows it: its name only, `{"name":"compact"}`.
+fn command_name<S: Serializer>(cmd: &Option<HubCommand>, s: S) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct Named {
+        name: &'static str,
+    }
+    cmd.as_ref()
+        .map(|cmd| Named { name: cmd.name() })
+        .serialize(s)
 }
 
 /// The context a live session uses, as its agent reported it last: `used` tokens of `size`.
@@ -235,6 +255,11 @@ pub enum SessionError {
     ResumeCwdNotFound(String),
     /// No such request in the session.
     RequestNotFound,
+    /// No Hub command of that name.
+    UnknownCommand,
+    /// An exclusive Hub command of the same name is queued or running; holds its noun
+    /// (`compaction`).
+    CommandPending(&'static str),
     /// Logged, never shown to the user.
     Internal(String),
 }
@@ -263,6 +288,8 @@ impl SessionError {
             SessionError::AgentRejected(_) => "AGENT_REJECTED",
             SessionError::AgentError(_) => "AGENT_ERROR",
             SessionError::RequestNotFound => "REQUEST_NOT_FOUND",
+            SessionError::UnknownCommand => "UNKNOWN_COMMAND",
+            SessionError::CommandPending(_) => "COMMAND_PENDING",
             SessionError::Internal(_) => "INTERNAL",
         }
     }
@@ -278,14 +305,16 @@ impl SessionError {
             | SessionError::AlreadyAdded
             | SessionError::SessionEnded
             | SessionError::AlreadyAnswered
-            | SessionError::ResumeCwdNotFound(_) => StatusCode::CONFLICT,
+            | SessionError::ResumeCwdNotFound(_)
+            | SessionError::CommandPending(_) => StatusCode::CONFLICT,
             SessionError::CwdNotAbsolute(_)
             | SessionError::CwdNotFound(_)
             | SessionError::BadSessionId
             | SessionError::BadAnswer
             | SessionError::UnknownModel
             | SessionError::UnknownMode
-            | SessionError::EmptyPrompt => StatusCode::BAD_REQUEST,
+            | SessionError::EmptyPrompt
+            | SessionError::UnknownCommand => StatusCode::BAD_REQUEST,
             SessionError::ListFailed(_)
             | SessionError::AgentStartFailed(_)
             | SessionError::AgentRejected(_)
@@ -322,6 +351,10 @@ impl fmt::Display for SessionError {
             SessionError::ShuttingDown => f.write_str("Alweice Hub is shutting down."),
             SessionError::EmptyPrompt => f.write_str("Type a message first."),
             SessionError::RequestNotFound => f.write_str("Request not found."),
+            SessionError::UnknownCommand => f.write_str("Unknown command."),
+            SessionError::CommandPending(noun) => {
+                write!(f, "A {noun} is already queued or running")
+            }
             SessionError::ListFailed(reason)
             | SessionError::AgentStartFailed(reason)
             | SessionError::AgentRejected(reason)

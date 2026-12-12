@@ -1,11 +1,11 @@
 use std::time::Duration;
 
-use hub_agent::session::Item;
 use hub_agent::session::script::ScriptCall;
+use hub_agent::session::{HubCommand, Item};
 use serde_json::{Value, json};
 
 use crate::sessions::tests::{Fixture, S1, S2, S3, START};
-use crate::sessions::{SessionError, SessionState, Sessions, Subscription};
+use crate::sessions::{Attention, SessionError, SessionState, Sessions, Subscription};
 
 /// The agent's id of a new session in these tests.
 pub(crate) const AS: &str = "aaaaaaaa-0000-0000-0000-000000000001";
@@ -2343,4 +2343,576 @@ async fn a_turn_the_agent_starts_takes_queue_and_stop() {
     let (views, _) = sessions.list().await.unwrap();
     assert_eq!(views[0].attention, None);
     assert_eq!(prompts_sent(&fx), ["go"]);
+}
+
+// Hub commands (PRD-21): queued and run as prompts are, by their `CommandSpec`.
+
+fn compact(instruction: Option<&str>) -> HubCommand {
+    HubCommand::Compact {
+        instruction: instruction.map(Into::into),
+    }
+}
+
+/// The Hub commands the driver got: name and arguments.
+fn commands_run(fx: &Fixture) -> Vec<(String, Option<String>)> {
+    fx.driver
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            ScriptCall::Command { name, args, .. } => Some((name, args)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the driver was sent, in order: `prompt <text>` or `command <text as typed>`.
+fn sent_in_order(fx: &Fixture) -> Vec<String> {
+    fx.driver
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            ScriptCall::Prompt { text, .. } => Some(format!("prompt {text}")),
+            ScriptCall::Command { name, args, .. } => Some(match args {
+                Some(args) => format!("command /{name} {args}"),
+                None => format!("command /{name}"),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `events` without the messages a turn sends besides its own (`session.state`,
+/// `session.patch`, `session.updated`).
+fn without_state(events: Vec<Value>) -> Vec<Value> {
+    events
+        .into_iter()
+        .filter(|e| {
+            !["session.state", "session.patch", "session.updated"]
+                .contains(&e["type"].as_str().unwrap())
+        })
+        .collect()
+}
+
+fn items_json(view: &crate::sessions::ItemsView) -> Vec<Value> {
+    view.items
+        .iter()
+        .map(|i| serde_json::to_value(i).unwrap())
+        .collect()
+}
+
+fn listed(views: Vec<crate::sessions::SessionView>, id: &str) -> crate::sessions::SessionView {
+    views.into_iter().find(|v| v.id == id).unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn commands_run_like_prompts() {
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({}),
+        json!({"prompts": [
+            {"match": "slow", "steps": [delay(1000), turn_done()]},
+            {"steps": [turn_done()]},
+        ]}),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    until_kind(&mut sub, "session.turn_ended").await;
+
+    // No turn runs: sent at once, as a turn of its own.
+    assert_eq!(
+        sessions.command(&id, compact(Some("keep x"))).await,
+        Ok("p2".to_string())
+    );
+    let events = without_state(until_kind(&mut sub, "session.turn_ended").await);
+    assert_eq!(
+        kinds(&events),
+        [
+            "session.prompt_queued",
+            "session.user_message",
+            "session.turn_started",
+            "session.compact_started",
+            "session.compact_ended",
+            "session.turn_ended",
+        ]
+    );
+    assert_eq!(
+        events[0]["data"],
+        json!({"queueId": "p2", "text": "/compact keep x", "command": {"name": "compact"}})
+    );
+    assert_eq!(
+        events[1]["data"],
+        json!({"queueId": "p2", "text": "/compact keep x"})
+    );
+    assert_eq!(events[3]["data"], json!({"trigger": "manual"}));
+    assert_eq!(events[4]["data"], json!({"ok": true}));
+    assert_eq!(events[5]["data"], json!({"reason": "done"}));
+    assert_eq!(
+        commands_run(&fx),
+        [("compact".to_string(), Some("keep x".to_string()))]
+    );
+    assert!(fx.driver.calls().contains(&ScriptCall::Command {
+        agent_session_id: AS.into(),
+        name: "compact".into(),
+        args: Some("keep x".into()),
+    }));
+    let view = sessions.items(&id).await.unwrap();
+    let items = items_json(&view);
+    assert_eq!(
+        items[items.len() - 2..],
+        [
+            json!({"type": "user", "text": "/compact keep x"}),
+            json!({"type": "compaction", "trigger": "manual"}),
+        ]
+    );
+
+    // A turn runs: queued, with the prompts, in their order.
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({}),
+        json!({"prompts": [
+            {"match": "slow", "steps": [delay(1000), turn_done()]},
+            {"steps": [turn_done()]},
+        ]}),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "slow").await;
+    until_kind(&mut sub, "session.turn_started").await;
+    assert_eq!(sessions.prompt(&id, "before").await, Ok("p2".to_string()));
+    assert_eq!(
+        sessions.command(&id, compact(None)).await,
+        Ok("p3".to_string())
+    );
+    let now = ready_now(&mut sub).await;
+    assert_eq!(
+        kinds(&now),
+        ["session.prompt_queued", "session.prompt_queued"]
+    );
+    assert_eq!(
+        now[1]["data"],
+        json!({"queueId": "p3", "text": "/compact", "command": {"name": "compact"}})
+    );
+    assert_eq!(sessions.prompt(&id, "after").await, Ok("p4".to_string()));
+    let view = sessions.items(&id).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&view.queued).unwrap(),
+        json!([
+            {"queueId": "p2", "text": "before"},
+            {"queueId": "p3", "text": "/compact", "command": {"name": "compact"}},
+            {"queueId": "p4", "text": "after"},
+        ])
+    );
+    assert!(commands_run(&fx).is_empty(), "not before the turn ended");
+
+    let events = until(&mut sub, "session.user_message", |e| {
+        e["data"]["queueId"] == "p4"
+    })
+    .await;
+    let sent: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "session.user_message")
+        .map(|e| &e["data"])
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            &json!({"queueId": "p2", "text": "before"}),
+            &json!({"queueId": "p3", "text": "/compact"}),
+            &json!({"queueId": "p4", "text": "after"}),
+        ]
+    );
+    assert_eq!(
+        sent_in_order(&fx),
+        [
+            "prompt slow",
+            "prompt before",
+            "command /compact",
+            "prompt after"
+        ]
+    );
+    assert_eq!(commands_run(&fx), [("compact".to_string(), None)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_compaction_at_a_time() {
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({}),
+        json!({
+            "prompts": [
+                {"match": "slow", "steps": [delay(1000), turn_done()]},
+                {"steps": [turn_done()]},
+            ],
+            "commands": [{"steps": [delay(1000), ev("compact_ended", json!({"ok": true})), turn_done()]}],
+        }),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    until_kind(&mut sub, "session.turn_ended").await;
+    let pending = Err(SessionError::CommandPending("compaction"));
+
+    // Handed to the agent, its turn not over.
+    assert_eq!(
+        sessions.command(&id, compact(None)).await,
+        Ok("p2".to_string())
+    );
+    until_kind(&mut sub, "session.compact_started").await;
+    assert_eq!(sessions.command(&id, compact(Some("again"))).await, pending);
+    assert!(ready_now(&mut sub).await.is_empty(), "nothing goes out");
+    // The number was not taken.
+    assert_eq!(sessions.prompt(&id, "hi").await, Ok("p3".to_string()));
+    assert_eq!(sessions.command(&id, compact(None)).await, pending);
+    // Once that turn ended (and the prompt behind it), it goes again.
+    until(&mut sub, "session.user_message", |e| {
+        e["data"]["queueId"] == "p3"
+    })
+    .await;
+    until_kind(&mut sub, "session.turn_ended").await;
+    assert_eq!(
+        sessions.command(&id, compact(None)).await,
+        Ok("p4".to_string())
+    );
+    until_kind(&mut sub, "session.turn_ended").await;
+
+    // Queued behind a turn.
+    assert_eq!(sessions.prompt(&id, "slow").await, Ok("p5".to_string()));
+    assert_eq!(
+        sessions.command(&id, compact(None)).await,
+        Ok("p6".to_string())
+    );
+    until(&mut sub, "session.prompt_queued", |e| {
+        e["data"]["queueId"] == "p6"
+    })
+    .await;
+    assert_eq!(sessions.command(&id, compact(None)).await, pending);
+    assert!(ready_now(&mut sub).await.is_empty(), "nothing goes out");
+    let view = sessions.items(&id).await.unwrap();
+    assert_eq!(view.queued.len(), 1);
+    until(&mut sub, "session.user_message", |e| {
+        e["data"]["queueId"] == "p6"
+    })
+    .await;
+    until_kind(&mut sub, "session.turn_ended").await;
+    assert_eq!(
+        sessions.command(&id, compact(None)).await,
+        Ok("p7".to_string())
+    );
+    assert_eq!(commands_run(&fx).len(), 4);
+}
+
+/// A compaction the agent starts by itself in a turn is not one of the Hub's: a manual one
+/// asked for meanwhile is queued and still runs (PRD acceptance 14).
+#[tokio::test(start_paused = true)]
+async fn an_automatic_compaction_does_not_count() {
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({}),
+        on_prompt(json!([
+            ev("compact_started", json!({"trigger": "auto"})),
+            delay(1000),
+            ev("compact_ended", json!({"ok": true})),
+            turn_done(),
+        ])),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    let events = until_kind(&mut sub, "session.compact_started").await;
+    assert_eq!(events.last().unwrap()["data"], json!({"trigger": "auto"}));
+    assert_eq!(
+        sessions.command(&id, compact(None)).await,
+        Ok("p2".to_string())
+    );
+    assert_eq!(sessions.items(&id).await.unwrap().queued.len(), 1);
+    let events = until(&mut sub, "session.compact_started", |e| {
+        e["data"]["trigger"] == "manual"
+    })
+    .await;
+    assert_eq!(
+        kinds(&without_state(events)),
+        [
+            "session.prompt_queued",
+            "session.compact_ended",
+            "session.turn_ended",
+            "session.user_message",
+            "session.turn_started",
+            "session.compact_started",
+        ]
+    );
+    until_kind(&mut sub, "session.turn_ended").await;
+    assert_eq!(
+        count_calls(&fx, |c| matches!(c, ScriptCall::Command { .. })),
+        1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn commands_do_not_title_a_session() {
+    let fx = Fixture::new();
+    fx.write_script(live(json!({}), json!({})));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "").await;
+    sessions.command(&id, compact(None)).await.unwrap();
+    until_kind(&mut sub, "session.turn_ended").await;
+    until_kind(&mut sub, "session.updated").await;
+    assert_eq!(listed(sessions.list().await.unwrap().0, &id).title, "");
+    sessions.prompt(&id, "hello").await.unwrap();
+    assert_eq!(listed(sessions.list().await.unwrap().0, &id).title, "hello");
+}
+
+#[tokio::test(start_paused = true)]
+async fn commands_count_as_sent() {
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({}),
+        json!({"prompts": [
+            {"match": "slow", "steps": [delay(1000), turn_done()]},
+            {"steps": [turn_done()]},
+        ]}),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "").await;
+    let last_sent = |views: Vec<crate::sessions::SessionView>| listed(views, &id).last_sent_at;
+    assert_eq!(last_sent(sessions.list().await.unwrap().0), None);
+    fx.clock.advance(60);
+    sessions.command(&id, compact(None)).await.unwrap();
+    assert_eq!(
+        last_sent(sessions.list().await.unwrap().0),
+        Some(START + 60)
+    );
+    until_kind(&mut sub, "session.turn_ended").await;
+
+    // Queued: not yet.
+    fx.clock.advance(60);
+    sessions.prompt(&id, "slow").await.unwrap();
+    fx.clock.advance(60);
+    assert_eq!(
+        sessions.command(&id, compact(None)).await,
+        Ok("p3".to_string())
+    );
+    assert_eq!(
+        last_sent(sessions.list().await.unwrap().0),
+        Some(START + 120)
+    );
+    // Sent once the turn ended.
+    until(&mut sub, "session.user_message", |e| {
+        e["data"]["queueId"] == "p3"
+    })
+    .await;
+    assert_eq!(
+        last_sent(sessions.list().await.unwrap().0),
+        Some(START + 180)
+    );
+}
+
+#[tokio::test]
+async fn dropped_commands_leave_no_not_sent() {
+    let fx = Fixture::new();
+    let rules = json!({"prompts": [
+        {"match": "quick", "steps": [turn_done()]},
+        {"steps": [delay(100_000_000)]},
+    ]});
+    fx.write_script(live(json!({}), rules));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "quick").await;
+    until_kind(&mut sub, "session.turn_ended").await;
+
+    // Stopped.
+    sessions.prompt(&id, "long").await.unwrap();
+    assert_eq!(sessions.prompt(&id, "three").await, Ok("p3".to_string()));
+    assert_eq!(
+        sessions.command(&id, compact(None)).await,
+        Ok("p4".to_string())
+    );
+    until(&mut sub, "session.prompt_queued", |e| {
+        e["data"]["queueId"] == "p4"
+    })
+    .await;
+    assert_eq!(sessions.interrupt(&id).await, Ok(()));
+    let events = until_kind(&mut sub, "session.turn_ended").await;
+    let dropped: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "session.prompt_dropped")
+        .map(|e| &e["data"])
+        .collect();
+    assert_eq!(
+        dropped,
+        [&json!({"queueId": "p3"}), &json!({"queueId": "p4"})]
+    );
+    let view = sessions.items(&id).await.unwrap();
+    assert!(view.queued.is_empty());
+    assert!(view.items.contains(&Item::User {
+        text: "three".into(),
+        sent: false
+    }));
+    assert!(
+        view.items
+            .iter()
+            .all(|i| !matches!(i, Item::User { text, .. } if text.starts_with("/compact"))),
+        "{:?}",
+        view.items
+    );
+    assert!(commands_run(&fx).is_empty());
+}
+
+/// The CLI ends with a command queued: dropped, then the session ends.
+#[tokio::test(start_paused = true)]
+async fn commands_are_dropped_when_the_agent_ends() {
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({}),
+        on_prompt(json!([delay(1000), exited(json!("boom"))])),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    until_kind(&mut sub, "session.turn_started").await;
+    assert_eq!(
+        sessions.command(&id, compact(None)).await,
+        Ok("p2".to_string())
+    );
+    let events = without_patches(until_ended(&mut sub, &id).await);
+    let tail: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] != "session.state")
+        .collect();
+    assert_eq!(tail.len(), 3, "{events:?}");
+    assert_eq!(tail[0]["type"], "session.prompt_queued");
+    assert_eq!(tail[1]["type"], "session.prompt_dropped");
+    assert_eq!(tail[1]["data"], json!({"queueId": "p2"}));
+    assert_eq!(tail[2]["type"], "session.updated");
+    assert_eq!(tail[2]["data"]["state"], "ended");
+    assert!(commands_run(&fx).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn refused_commands_are_dropped() {
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({}),
+        json!({"commands": [{"error": {"kind": "rejected", "message": "no"}}]}),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    until_kind(&mut sub, "session.turn_ended").await;
+    until_kind(&mut sub, "session.updated").await;
+    let refused = Err(SessionError::AgentRejected("no".into()));
+    assert_eq!(sessions.command(&id, compact(None)).await, refused);
+    let now = without_patches(ready_now(&mut sub).await);
+    assert_eq!(
+        kinds(&now),
+        ["session.prompt_queued", "session.prompt_dropped"]
+    );
+    assert_eq!(now[1]["data"], json!({"queueId": "p2"}));
+    let view = sessions.items(&id).await.unwrap();
+    assert!(view.queued.is_empty());
+    assert!(!view.turn_running);
+    assert!(
+        view.items
+            .iter()
+            .all(|i| !matches!(i, Item::User { text, .. } if text.starts_with("/compact"))),
+        "{:?}",
+        view.items
+    );
+    // Not counted as running: asked again, the agent gets it again.
+    assert_eq!(sessions.command(&id, compact(None)).await, refused);
+}
+
+#[tokio::test]
+async fn a_command_is_a_turn() {
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({"agentSessionId": null}),
+        json!({"commands": [
+            {"match": "fail", "steps": [
+                ev("compact_ended", json!({"ok": false})),
+                ev("turn_ended", json!({"reason": "error", "message": "Error: No messages to compact"})),
+            ]},
+            {"match": "stop", "steps": [delay(100_000_000)]},
+        ]}),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let attention =
+        |views: Vec<crate::sessions::SessionView>, id: &str| listed(views, id).attention;
+
+    // Done.
+    let id = fx.create(&sessions, "").await;
+    // The start's `session.state` says no turn runs.
+    until_kind(&mut sub, "session.state").await;
+    sessions.command(&id, compact(None)).await.unwrap();
+    let events = without_patches(until_turn_over(&mut sub).await);
+    assert_eq!(
+        kinds(&events),
+        [
+            "session.prompt_queued",
+            "session.user_message",
+            "session.state",
+            "session.turn_started",
+            "session.compact_started",
+            "session.compact_ended",
+            "session.turn_ended",
+            "session.state",
+        ]
+    );
+    assert_eq!(events[2]["data"]["turnRunning"], true);
+    assert!(!sessions.items(&id).await.unwrap().turn_running);
+    assert_eq!(
+        attention(sessions.list().await.unwrap().0, &id),
+        Some(Attention::Done)
+    );
+
+    // Failed.
+    let id = fx.create(&sessions, "").await;
+    // The start's `session.state` says no turn runs.
+    until_kind(&mut sub, "session.state").await;
+    sessions.command(&id, compact(Some("fail"))).await.unwrap();
+    until_turn_over(&mut sub).await;
+    assert_eq!(
+        attention(sessions.list().await.unwrap().0, &id),
+        Some(Attention::Failed)
+    );
+    let items = items_json(&sessions.items(&id).await.unwrap());
+    assert!(
+        items.contains(&json!({"type": "compaction", "trigger": "manual", "state": "failed"})),
+        "{items:?}"
+    );
+    assert!(
+        items.contains(
+            &json!({"type": "notice", "text": "This turn failed: Error: No messages to compact"})
+        ),
+        "{items:?}"
+    );
+
+    // Stopped.
+    let id = fx.create(&sessions, "").await;
+    // The start's `session.state` says no turn runs.
+    until_kind(&mut sub, "session.state").await;
+    sessions.command(&id, compact(Some("stop"))).await.unwrap();
+    until_kind(&mut sub, "session.compact_started").await;
+    assert!(sessions.items(&id).await.unwrap().turn_running);
+    assert_eq!(sessions.interrupt(&id).await, Ok(()));
+    let events = until_turn_over(&mut sub).await;
+    assert!(
+        events
+            .iter()
+            .any(|e| e["type"] == "session.turn_ended" && e["data"]["reason"] == "interrupted"),
+        "{events:?}"
+    );
+    assert_eq!(attention(sessions.list().await.unwrap().0, &id), None);
+    let items = items_json(&sessions.items(&id).await.unwrap());
+    assert!(
+        items.contains(&json!({"type": "compaction", "trigger": "manual", "state": "failed"})),
+        "{items:?}"
+    );
+    assert!(
+        items.contains(&json!({"type": "notice", "text": "Interrupted."})),
+        "{items:?}"
+    );
 }

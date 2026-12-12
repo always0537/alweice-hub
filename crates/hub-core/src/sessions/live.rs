@@ -9,7 +9,9 @@ use std::sync::MutexGuard;
 use std::time::Duration;
 
 use hub_agent::AgentEnv;
-use hub_agent::session::{AgentCtx, Answer, BackgroundItem, LiveSession, StartSpec, UNSUPPORTED};
+use hub_agent::session::{
+    AgentCtx, Answer, BackgroundItem, HubCommand, LiveSession, StartSpec, UNSUPPORTED,
+};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::actor::{self, Command, Snapshot};
@@ -431,6 +433,13 @@ impl Sessions {
         }
         let text = text.to_string();
         self.ask(id, |reply| Command::Prompt { text, reply }).await
+    }
+
+    /// Queues a Hub command in a running session as a prompt is (PRD-21, ADR-21-1); answers its
+    /// queue id (`p<n>`). Run with the agent's `run_command` once the turn before it ended;
+    /// an `exclusive` one already queued or running is `CommandPending`.
+    pub async fn command(&self, id: &str, cmd: HubCommand) -> Result<String, SessionError> {
+        self.ask(id, |reply| Command::Run { cmd, reply }).await
     }
 
     /// Stops the running turn and drops the queued prompts; answers once the agent did
