@@ -15,8 +15,8 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use hub_agent::registry::{self, Record};
 use hub_agent::session::{
-    AgentCtx, Choice, DriverError, ExistingSession, Item, Request, SessionDriver, UNSUPPORTED,
-    valid_session_id,
+    AgentCtx, BackgroundItem, Choice, DriverError, ExistingSession, Item, Request, SessionDriver,
+    UNSUPPORTED, valid_session_id,
 };
 use hub_agent::{AgentEnv, AgentError, Status, adapters};
 use rusqlite::Connection;
@@ -54,7 +54,7 @@ pub const TIMEOUT_REASON: &str = "No reply within 30 seconds.";
 /// A session in the list. JSON:
 /// `{"id":"01JF9Q…","agentId":"01JF7K…","agentName":"claude code work","kindName":"Claude Code",
 /// "agentSessionId":"8f1c2a4e-…","cwd":"D:\\work\\repo","title":"Refactor main.rs","updatedAt":1765180800,
-/// "state":"running","turnRunning":true,"exitReason":null,"resumable":{"ok":true,"reason":null},"agentStatus":"ok","agentHint":null,
+/// "state":"running","turnRunning":true,"background":[],"exitReason":null,"resumable":{"ok":true,"reason":null},"agentStatus":"ok","agentHint":null,
 /// "attention":"done","pinnedAt":1765180000,"lastSentAt":1765180790,
 /// "folder":{"key":"d:\\work\\repo","kind":"main","repo":{"key":"d:\\work\\repo\\.git","name":"repo",
 /// "root":"D:\\work\\repo"},"subpath":null,"branch":"main","head":null,"gitError":null,"missing":false}}`.
@@ -76,6 +76,10 @@ pub struct SessionView {
     pub state: SessionState,
     /// Whether a turn runs (the agent is answering); always `false` when `state` is `ended`.
     pub turn_running: bool,
+    /// The work running in the background of a live session, as its agent last reported it (in
+    /// the agent's order); always empty when `state` is `ended`, while it starts, and after a
+    /// restart. See [`BackgroundItem`].
+    pub background: Vec<BackgroundItem>,
     /// Why the agent's CLI ended by itself in this run of the core; `None` otherwise (ended by
     /// the user, exited with 0, imported, loaded from the database; K35).
     pub exit_reason: Option<String>,

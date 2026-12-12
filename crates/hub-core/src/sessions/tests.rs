@@ -340,6 +340,7 @@ async fn list_is_newest_first() {
             updated_at: START + 100,
             state: SessionState::Ended,
             turn_running: false,
+            background: Vec::new(),
             exit_reason: None,
             resumable: Resumable {
                 ok: true,
@@ -598,6 +599,7 @@ async fn import_adds_a_row() {
             updated_at: 123,
             state: SessionState::Ended,
             turn_running: false,
+            background: Vec::new(),
             exit_reason: None,
             resumable: Resumable {
                 ok: true,

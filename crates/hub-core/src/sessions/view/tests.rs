@@ -212,3 +212,76 @@ async fn view_has_turn_running() {
     assert_eq!(running["state"], "running");
     assert_eq!(running["turnRunning"], true);
 }
+
+#[tokio::test]
+async fn view_has_background() {
+    use crate::sessions::live::tests::{
+        background, bg_item, live, on_prompt, subscribe, turn_done, until,
+    };
+
+    let a = bg_item("a", 1);
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "ended", START);
+    fx.add_row("01B", &fx.ok, S2, "starting", START);
+    let sessions = fx.open();
+    // Ended: none.
+    let (views, _) = sessions.list().await.unwrap();
+    for view in &views {
+        let v = serde_json::to_value(view).unwrap();
+        assert_eq!(v["background"], json!([]), "{v}");
+    }
+
+    // Still starting: none.
+    let mut script = live(
+        json!({"agentSessionId": null, "delayMs": 100_000_000}),
+        on_prompt(json!([])),
+    );
+    script["history"] = json!({ S2: {"items": []} });
+    fx.write_script(script);
+    let _resuming = {
+        let sessions = sessions.clone();
+        tokio::spawn(async move { sessions.resume("01B").await })
+    };
+    while !fx
+        .driver
+        .calls()
+        .iter()
+        .any(|c| matches!(c, hub_agent::session::script::ScriptCall::Start { .. }))
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let (views, _) = sessions.list().await.unwrap();
+    let starting = serde_json::to_value(find(&views, "01B")).unwrap();
+    assert_eq!(starting["state"], "running");
+    assert_eq!(starting["background"], json!([]));
+    let ended = serde_json::to_value(find(&views, "01A")).unwrap();
+    assert_eq!(ended["background"], json!([]));
+
+    // Background work reported: in the list, and in `session.updated` (the turn's end).
+    fx.write_script(live(
+        json!({"agentSessionId": S3}),
+        on_prompt(json!([background(json!([a])), turn_done()])),
+    ));
+    let mut sub = subscribe(&sessions).await;
+    let id = sessions
+        .create(&fx.ok.id, &fx.work_str(), "go")
+        .await
+        .unwrap()
+        .id;
+    until(&mut sub, "session.turn_ended", |e| {
+        e["session"] == id.as_str()
+    })
+    .await;
+    let updated = until(&mut sub, "session.updated", |e| e["session"] == id.as_str()).await;
+    assert_eq!(updated.last().unwrap()["data"]["background"], json!([a]));
+    let (views, _) = sessions.list().await.unwrap();
+    let view = find(&views, &id);
+    assert_eq!(
+        view.background,
+        serde_json::from_value::<Vec<hub_agent::session::BackgroundItem>>(json!([a])).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(view).unwrap()["background"],
+        json!([a])
+    );
+}

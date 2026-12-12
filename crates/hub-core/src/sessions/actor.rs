@@ -11,8 +11,8 @@ use std::task::Poll;
 use std::time::Duration;
 
 use hub_agent::session::{
-    Answer, Choice, DriverError, Folder, Item, LiveSession, Reply, Request, RequestOutcome,
-    SessionEvent, TurnEnd,
+    Answer, BackgroundItem, Choice, DriverError, Folder, Item, LiveSession, Reply, Request,
+    RequestOutcome, SessionEvent, TurnEnd,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -136,6 +136,8 @@ pub(super) struct Actor {
     closed: HashSet<String>,
     queue: VecDeque<Queued>,
     turn_running: bool,
+    /// The work running in the background, as the agent reported it last.
+    background: Vec<BackgroundItem>,
     models: Vec<Choice>,
     modes: Vec<Choice>,
     model: Option<String>,
@@ -180,6 +182,7 @@ impl Actor {
             closed: HashSet::new(),
             queue: VecDeque::new(),
             turn_running: false,
+            background: Vec::new(),
             models: Vec::new(),
             modes: Vec::new(),
             model: None,
@@ -246,6 +249,7 @@ impl Actor {
             json!({
                 "state": self.state,
                 "turnRunning": self.turn_running,
+                "background": self.background,
                 "models": self.models,
                 "modes": self.modes,
                 "model": self.model,
@@ -263,6 +267,19 @@ impl Actor {
         self.turn_running = running;
         if let Some(Entry::Running(handle)) = self.sessions.live().entries.get_mut(&self.id) {
             handle.turn_running = running;
+        }
+        self.publish_state();
+    }
+
+    /// Sets the work running in the background; when it changed, writes it to the handle (for
+    /// the list) and sends `session.state`.
+    fn set_background(&mut self, items: Vec<BackgroundItem>) {
+        if items == self.background {
+            return;
+        }
+        self.background = items;
+        if let Some(Entry::Running(handle)) = self.sessions.live().entries.get_mut(&self.id) {
+            handle.background = self.background.clone();
         }
         self.publish_state();
     }
@@ -386,6 +403,9 @@ impl Actor {
                     .quotas()
                     .observe(&self.agent_id, windows.clone());
             }
+            // Kept and told through `session.state`, never forwarded as `session.background`
+            // (DESIGN-19 I2).
+            SessionEvent::Background { items } => self.set_background(items.clone()),
             SessionEvent::Title { title } => {
                 self.forward(&event);
                 self.touch(Some(title.clone())).await;
@@ -765,9 +785,13 @@ impl Actor {
             .await;
         let view = match row {
             Ok(Some(row)) => match self.sessions.facts_of(&row).await {
-                Ok(facts) => {
-                    Some(row.view(SessionState::Ended, false, exit_reason.clone(), &facts))
-                }
+                Ok(facts) => Some(row.view(
+                    SessionState::Ended,
+                    false,
+                    Vec::new(),
+                    exit_reason.clone(),
+                    &facts,
+                )),
                 Err(e) => {
                     self.sessions
                         .log

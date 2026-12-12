@@ -230,15 +230,15 @@ async fn create_starts_and_sends_the_first_prompt() {
     assert_eq!(events[0]["data"]["turnRunning"], false);
     assert_eq!(
         events[1]["data"],
-        json!({"state": "running", "turnRunning": false, "models": models(), "modes": modes(),
-               "model": "default", "mode": "default"})
+        json!({"state": "running", "turnRunning": false, "background": [], "models": models(),
+               "modes": modes(), "model": "default", "mode": "default"})
     );
     assert_eq!(events[2]["data"], json!({"queueId": "p1", "text": text}));
     assert_eq!(events[3]["data"], json!({"queueId": "p1", "text": text}));
     assert_eq!(
         events[4]["data"],
-        json!({"state": "running", "turnRunning": true, "models": models(), "modes": modes(),
-               "model": "default", "mode": "default"})
+        json!({"state": "running", "turnRunning": true, "background": [], "models": models(),
+               "modes": modes(), "model": "default", "mode": "default"})
     );
     assert_eq!(events[5]["data"], json!({}));
 
@@ -1626,7 +1626,7 @@ async fn after_a_restart_everything_is_ended() {
     }
 }
 
-/// The keys every `session.state` carries.
+/// The keys every `session.state` carries (`background` since DESIGN-19 I2).
 fn check_state_keys(events: &[Value]) {
     for e in events.iter().filter(|e| e["type"] == "session.state") {
         let mut keys: Vec<&str> = e["data"]
@@ -1638,7 +1638,15 @@ fn check_state_keys(events: &[Value]) {
         keys.sort_unstable();
         assert_eq!(
             keys,
-            ["mode", "model", "models", "modes", "state", "turnRunning"],
+            [
+                "background",
+                "mode",
+                "model",
+                "models",
+                "modes",
+                "state",
+                "turnRunning"
+            ],
             "{e}"
         );
     }
@@ -1680,8 +1688,8 @@ async fn turn_running_goes_out_as_session_state() {
     assert_eq!(events[7]["data"]["state"], "running");
     assert_eq!(
         events[7]["data"],
-        json!({"state": "running", "turnRunning": false, "models": models(), "modes": modes(),
-               "model": "default", "mode": "default"})
+        json!({"state": "running", "turnRunning": false, "background": [], "models": models(),
+               "modes": modes(), "model": "default", "mode": "default"})
     );
     check_state_keys(&events);
 }
@@ -2039,4 +2047,176 @@ async fn usage_is_null_once_ended() {
     assert!(!view.unavailable);
     assert_eq!(view.usage, None);
     assert_eq!(serde_json::to_value(&view).unwrap()["usage"], Value::Null);
+}
+
+/// A piece of background work (DESIGN-19 I1), as a script step writes it.
+pub(crate) fn bg_item(id: &str, started_at: i64) -> Value {
+    json!({"id": id, "kind": "shell", "description": format!("Run {id}"), "startedAt": started_at})
+}
+
+/// The `background` event with `items`.
+pub(crate) fn background(items: Value) -> Value {
+    ev("background", json!({ "items": items }))
+}
+
+/// The `background` of each `session.state` in `events`, with its `turnRunning`.
+fn backgrounds(events: &[Value]) -> Vec<(Value, Value)> {
+    events
+        .iter()
+        .filter(|e| e["type"] == "session.state")
+        .map(|e| {
+            (
+                e["data"]["turnRunning"].clone(),
+                e["data"]["background"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn background_goes_out_as_session_state() {
+    let (a, b) = (bg_item("a", 1), bg_item("b", 2));
+    let fx = Fixture::new();
+    let mut script = live(json!({}), json!({}));
+    script["live"]["prompts"] = json!([
+        {"match": "go", "steps": [
+            background(json!([a])),
+            background(json!([a])),
+            background(json!([a, b])),
+            background(json!([])),
+            turn_done()
+        ]},
+        {"match": "two", "steps": [background(json!([b, a])), delay(100_000_000)]}
+    ]);
+    fx.write_script(script);
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    // The first `session.state` (ready) has no background work.
+    let mut events = until_kind(&mut sub, "session.state").await;
+    assert_eq!(events.last().unwrap()["data"]["background"], json!([]));
+    events.extend(until_turn_over(&mut sub).await);
+    // Only a change goes out, with the turn state of the moment; never as its own message.
+    assert_eq!(
+        backgrounds(&events),
+        [
+            (json!(false), json!([])),
+            (json!(true), json!([])),
+            (json!(true), json!([a])),
+            (json!(true), json!([a, b])),
+            (json!(true), json!([])),
+            (json!(false), json!([])),
+        ]
+    );
+    assert!(
+        events.iter().all(|e| e["type"] != "session.background"),
+        "{events:?}"
+    );
+    assert!(events.iter().all(|e| e["session"] == id.as_str()));
+    check_state_keys(&events);
+
+    // In the order the agent gave, in `session.state` and in the list.
+    sessions.prompt(&id, "two").await.unwrap();
+    let events = until(&mut sub, "session.state", |e| {
+        e["data"]["background"]
+            .as_array()
+            .is_some_and(|b| b.len() == 2)
+    })
+    .await;
+    assert_eq!(events.last().unwrap()["data"]["background"], json!([b, a]));
+    assert!(
+        events.iter().all(|e| e["type"] != "session.background"),
+        "{events:?}"
+    );
+    check_state_keys(&events);
+    let (views, _) = sessions.list().await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&views[0].background).unwrap(),
+        json!([b, a])
+    );
+}
+
+#[tokio::test]
+async fn background_is_empty_after_a_restart() {
+    let a = bg_item("a", 1);
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({}),
+        on_prompt(json!([background(json!([a])), delay(100_000_000)])),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    until(&mut sub, "session.state", |e| {
+        e["data"]["background"] == json!([a])
+    })
+    .await;
+    assert_eq!(
+        serde_json::to_value(&sessions.list().await.unwrap().0[0].background).unwrap(),
+        json!([a])
+    );
+    sessions.shutdown().await;
+    drop(sessions);
+
+    let sessions = fx.open();
+    let (views, _) = sessions.list().await.unwrap();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].id, id);
+    assert_eq!(views[0].state, SessionState::Ended);
+    assert!(views[0].background.is_empty());
+}
+
+#[tokio::test]
+async fn background_ends_with_the_session() {
+    let a = bg_item("a", 1);
+    // No `session.state` with no background work comes before the ending `session.updated`.
+    let check = |events: &[Value]| {
+        assert_eq!(events.last().unwrap()["data"]["background"], json!([]));
+        assert!(
+            events
+                .iter()
+                .all(|e| !(e["type"] == "session.state" && e["data"]["background"] == json!([]))),
+            "{events:?}"
+        );
+    };
+
+    // The agent's CLI ends by itself.
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({}),
+        on_prompt(json!([
+            background(json!([a])),
+            delay(200),
+            exited(json!(null))
+        ])),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    until(&mut sub, "session.state", |e| {
+        e["data"]["background"] == json!([a])
+    })
+    .await;
+    check(&until_ended(&mut sub, &id).await);
+    let (views, _) = sessions.list().await.unwrap();
+    let view = views.iter().find(|v| v.id == id).unwrap();
+    assert_eq!(view.state, SessionState::Ended);
+    assert!(view.background.is_empty());
+
+    // Ended by the user.
+    fx.write_script(live(
+        json!({"agentSessionId": S3}),
+        on_prompt(json!([background(json!([a])), delay(100_000_000)])),
+    ));
+    let other = fx.create(&sessions, "go").await;
+    until(&mut sub, "session.state", |e| {
+        e["session"] == other.as_str() && e["data"]["background"] == json!([a])
+    })
+    .await;
+    sessions.end(&other).await.unwrap();
+    check(&until_ended(&mut sub, &other).await);
+    let (views, _) = sessions.list().await.unwrap();
+    let view = views.iter().find(|v| v.id == other).unwrap();
+    assert_eq!(view.state, SessionState::Ended);
+    assert!(view.background.is_empty());
 }
