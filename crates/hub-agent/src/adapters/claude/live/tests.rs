@@ -685,26 +685,35 @@ async fn live_stop_hook_is_answered_at_once() {
 
 #[tokio::test]
 async fn live_resume_sends_history_first() {
-    let fake = Fake::new();
-    let cli = fake.claude(&[]);
-    let content = fixture_in("compact.jsonl", &fake.work.to_string_lossy(), ID);
-    session_file(&fake.account(), &fake.work, ID, &content);
+    // The second: a manual compaction, its `/compact` bubble and its item (PRD-21).
+    for name in ["compact.jsonl", "compact_manual.jsonl"] {
+        let fake = Fake::new();
+        let cli = fake.claude(&[]);
+        let content = fixture_in(name, &fake.work.to_string_lossy(), ID);
+        session_file(&fake.account(), &fake.work, ID, &content);
 
-    let mut live = fake.start(Some(ID)).await.unwrap();
-    let items = transcript_items(&content);
-    assert!(!items.is_empty());
-    assert_eq!(
-        live.next_event().await,
-        Some(SessionEvent::History { items })
-    );
-    match live.next_event().await {
-        Some(SessionEvent::Ready {
-            agent_session_id, ..
-        }) => assert_eq!(agent_session_id, ID),
-        other => panic!("{other:?}"),
+        let mut live = fake.start(Some(ID)).await.unwrap();
+        let items = transcript_items(&content);
+        assert!(
+            items
+                .iter()
+                .any(|item| matches!(item, Item::Compaction { state: None, .. })),
+            "{name}: {items:?}"
+        );
+        assert_eq!(
+            live.next_event().await,
+            Some(SessionEvent::History { items }),
+            "{name}"
+        );
+        match live.next_event().await {
+            Some(SessionEvent::Ready {
+                agent_session_id, ..
+            }) => assert_eq!(agent_session_id, ID),
+            other => panic!("{other:?}"),
+        }
+        drop(live);
+        drop(cli);
     }
-    drop(live);
-    drop(cli);
 
     // No record, or an id that is not one: the CLI is not run.
     for (id, why) in [

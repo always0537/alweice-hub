@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 
 use super::tool_details::{tool_call_event, tool_result_event};
-use crate::session::{Folder, Item, SessionEvent};
+use crate::session::{Folder, Item, SessionEvent, Trigger};
 
 /// Whether `c` is whitespace to Python's `str.strip()` and `\s`: Unicode `White_Space` plus the
 /// four separators `\x1c`..`\x1f`, which Python counts and Rust does not.
@@ -60,6 +60,66 @@ pub(super) fn command_name(text: &str) -> Option<&str> {
         from = from + found + 1;
     }
     None
+}
+
+/// What is between the first `<command-args>` and the first `</command-args>` after it (across
+/// lines too), stripped as Python does it; `None` when there is none or it is blank.
+///
+/// The Hub's own rule (PRD-21): the SDK reads no command's arguments.
+fn command_args(text: &str) -> Option<&str> {
+    const OPEN: &str = "<command-args>";
+    const CLOSE: &str = "</command-args>";
+    let start = text.find(OPEN)? + OPEN.len();
+    let rest = &text[start..];
+    let args = py_strip(&rest[..rest.find(CLOSE)?]);
+    (!args.is_empty()).then_some(args)
+}
+
+/// The user's bubble of a `/compact` record (a user entry whose text, `content` as a string or
+/// its `text` blocks joined with `\n`, names the command `/compact`, compared like
+/// [`is_skipped_user_text`] does): `/compact`, or `/compact <args>`. `None` for any other
+/// entry.
+///
+/// The Hub's own rule (PRD-21): Claude Code writes the command the user ran as such a record;
+/// the Hub shows its own `/compact` as the user's message, as it was sent.
+fn compact_command_text(entry: &Value) -> Option<String> {
+    if type_of(entry) != Some("user") {
+        return None;
+    }
+    let text = match entry.get("message").and_then(|m| m.get("content"))? {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|block| block_type(block) == Some("text"))
+            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    if command_name(&text.replace('\n', " ")) != Some("/compact") {
+        return None;
+    }
+    Some(match command_args(&text) {
+        Some(args) => format!("/compact {args}"),
+        None => "/compact".to_string(),
+    })
+}
+
+/// The trigger a `compact_boundary` names in `compactMetadata.trigger`: `Some(Manual)` for
+/// `manual`, `Some(Auto)` for `auto` or a value not known, `None` when there is none.
+fn boundary_trigger(entry: &Value) -> Option<Trigger> {
+    match entry.get("compactMetadata")?.get("trigger")? {
+        Value::Null => None,
+        Value::String(t) if t == "manual" => Some(Trigger::Manual),
+        _ => Some(Trigger::Auto),
+    }
+}
+
+/// Adds a compaction that succeeded: `CompactStarted`, then `CompactEnded` ok, so the
+/// [`Folder`] makes the item as it does live.
+fn push_compaction(folder: &mut Folder, trigger: Trigger) {
+    folder.push_event(&SessionEvent::CompactStarted { trigger });
+    folder.push_event(&SessionEvent::CompactEnded { ok: true });
 }
 
 /// Whether `text` is one of the records Claude Code writes in the user's place, which are not
@@ -640,21 +700,56 @@ fn push_assistant_entry(folder: &mut Folder, names: &mut HashMap<String, String>
 /// Difference from the SDK, on purpose: compaction summaries (`isCompactSummary`) are left out.
 /// The SDK keeps them because it drops what came before a compaction; the Hub shows that part
 /// itself (see [`build_conversation_chain`]), so the summary would repeat it.
+///
+/// Also the Hub's own (PRD-21): a `/compact` record is a user item, `/compact` or
+/// `/compact <args>` ([`compact_command_text`]; other commands stay left out), and each
+/// `compact_boundary` a compaction item that succeeded (failed and cancelled ones write no
+/// boundary). A manual compaction writes its boundary, the summary and the caveat before its
+/// `/compact` record, so a boundary whose trigger is `manual` or missing waits: when the next
+/// visible entry is a `/compact` record, the item follows its bubble, as manual; else it goes
+/// where the boundary is, before that entry (or at the end), as its trigger says (missing:
+/// automatic). An automatic one (`auto`, or a trigger not known) goes where its boundary is:
+/// after the user's message and before the answer, as live.
 pub(super) fn transcript_items(content: &str) -> Vec<Item> {
     let entries = parse_transcript_entries(content);
     let mut folder = Folder::new();
     // The tool of each call seen so far, by its id: a result is read by its tool (ADR-11-1).
     let mut names = HashMap::new();
+    // A boundary waiting for its `/compact` record: the trigger it gets without one.
+    let mut waiting: Option<Trigger> = None;
     for i in build_conversation_chain(&entries) {
         let entry = &entries[i];
+        if is_compact_boundary(entry) {
+            if let Some(trigger) = waiting.take() {
+                push_compaction(&mut folder, trigger);
+            }
+            match boundary_trigger(entry) {
+                Some(Trigger::Manual) => waiting = Some(Trigger::Manual),
+                None => waiting = Some(Trigger::Auto),
+                Some(Trigger::Auto) => push_compaction(&mut folder, Trigger::Auto),
+            }
+        }
         if !is_visible_message(entry) || truthy(entry.get("isCompactSummary")) {
             continue;
+        }
+        if let Some(text) = compact_command_text(entry) {
+            folder.push_user(&text, true);
+            if waiting.take().is_some() {
+                push_compaction(&mut folder, Trigger::Manual);
+            }
+            continue;
+        }
+        if let Some(trigger) = waiting.take() {
+            push_compaction(&mut folder, trigger);
         }
         match type_of(entry) {
             Some("user") => push_user_entry(&mut folder, &names, entry),
             Some("assistant") => push_assistant_entry(&mut folder, &mut names, entry),
             _ => {}
         }
+    }
+    if let Some(trigger) = waiting {
+        push_compaction(&mut folder, trigger);
     }
     folder.items()
 }

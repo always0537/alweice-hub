@@ -16,7 +16,7 @@ use crate::AgentEnv;
 use crate::session::{
     AgentCtx, DriverError, ExistingSession, Item, MAX_INPUT_BYTES, MAX_NEW_TEXT_BYTES,
     MAX_OUTPUT_BYTES, SessionDriver, SessionEvent, TodoEntry, TodoOp, TodoStatus, ToolDiff,
-    ToolKind, ToolTodos, fold, input_json,
+    ToolKind, ToolTodos, Trigger, fold, input_json,
 };
 
 const ID: &str = "0b5c1e1a-2f3d-4c5b-9a8e-7f6d5c4b3a21";
@@ -366,6 +366,33 @@ fn assistant(text: &str, message_id: &str) -> Item {
     }
 }
 
+/// A compaction that succeeded.
+fn compaction(trigger: Trigger) -> Item {
+    Item::Compaction {
+        trigger,
+        state: None,
+    }
+}
+
+/// `items` as short labels: `user:<text>`, `assistant:<text>`, `tool`, and
+/// `compaction:<trigger>` for one that succeeded (`compaction:<trigger>:<state>` else).
+fn labels(items: &[Item]) -> Vec<String> {
+    items
+        .iter()
+        .map(|item| match item {
+            Item::User { text, .. } => format!("user:{text}"),
+            Item::Assistant { text, .. } => format!("assistant:{text}"),
+            Item::Tool { .. } => "tool".to_string(),
+            Item::Compaction {
+                trigger,
+                state: None,
+            } => format!("compaction:{trigger:?}"),
+            Item::Compaction { trigger, state } => format!("compaction:{trigger:?}:{state:?}"),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
 fn tool(title: &str, ok: Option<bool>, id: &str) -> Item {
     Item::plain_tool(title, ok, Some(id.to_string()))
 }
@@ -481,7 +508,8 @@ fn history_has_no_thinking() {
 #[test]
 fn history_keeps_everything_before_a_compaction() {
     // Cut from a real session (the first prompt and answers before a compaction, the
-    // `compact_boundary`, the summary, the next prompt and answer) and de-identified.
+    // `compact_boundary`, the summary, the next prompt and answer) and de-identified. Since
+    // PRD-21 the boundary is a compaction item; its trigger is `auto`.
     let items = transcript_items(&fixture("compact.jsonl"));
     assert_eq!(
         items,
@@ -489,6 +517,7 @@ fn history_keeps_everything_before_a_compaction() {
             user("User says 1"),
             assistant("Assistant says 1", "msg_fx01"),
             assistant("Assistant says 2", "msg_fx02"),
+            compaction(Trigger::Auto),
             user("User says 2"),
             assistant("Assistant says 3", "msg_fx03"),
         ]
@@ -1784,5 +1813,153 @@ fn history_task_create_reads_tool_use_result() {
                 })
             ),
         ]
+    );
+}
+
+#[test]
+fn history_shows_compactions() {
+    // probe/claude-manual-history.jsonl (Claude Code 2.1.345), de-identified: the boundary,
+    // the summary and the caveat come before the `/compact` record; the item follows it.
+    assert_eq!(
+        transcript_items(&fixture("compact_manual.jsonl")),
+        [
+            user("Say hi in one word"),
+            assistant("你好", "msg_011ChwYPGJVHnNiS9f3fikwL"),
+            user("/compact keep the greeting"),
+            compaction(Trigger::Manual),
+        ]
+    );
+
+    // probe/claude-empty-history.jsonl, de-identified: nothing to compact, no boundary.
+    assert_eq!(
+        transcript_items(&fixture("compact_empty.jsonl")),
+        [user("/compact")]
+    );
+
+    // probe/claude-interrupt-history.jsonl, de-identified: cancelled twice, no boundary.
+    let items = transcript_items(&fixture("compact_canceled.jsonl"));
+    assert_eq!(
+        labels(&items),
+        [
+            "user:Reply with OK only. Filler follows: <FILLER>\r\n",
+            "assistant:OK",
+            "user:/compact",
+            "user:/compact",
+            "user:Reply with OK only.",
+            "assistant:OK",
+        ]
+    );
+
+    // probe/claude-auto-history.jsonl, de-identified: after the user's message, before the
+    // answer, as live.
+    let items = labels(&transcript_items(&fixture("compact_auto.jsonl")));
+    let short: Vec<&str> = items
+        .iter()
+        .map(|l| match l.find(['…', '\n']) {
+            Some(cut) => &l[..cut],
+            None => l.as_str(),
+        })
+        .collect();
+    assert_eq!(items.len(), 7, "{items:?}");
+    assert!(items[0].starts_with("user:Part 0"), "{items:?}");
+    assert!(items[2].starts_with("user:Part 1") && items[2].contains('\n'));
+    assert_eq!(
+        [short[1], short[3], short[4], short[5], short[6]],
+        [
+            "assistant:OK",
+            "assistant:OK",
+            "user:Reply with OK only.",
+            "compaction:Auto",
+            "assistant:OK"
+        ]
+    );
+
+    // probe/hub-claude-auto-tools-history.jsonl, de-identified: three between tool calls.
+    assert_eq!(
+        labels(&transcript_items(&fixture("compact_auto_tools.jsonl")))
+            .iter()
+            .map(|l| if l.starts_with("user:") { "user" } else { l })
+            .collect::<Vec<_>>(),
+        [
+            "user",
+            "tool",
+            "tool",
+            "compaction:Auto",
+            "tool",
+            "compaction:Auto",
+            "tool",
+            "tool",
+            "compaction:Auto",
+            "assistant:DONE",
+        ]
+    );
+}
+
+#[test]
+fn history_pairs_manual_boundaries_with_compact() {
+    let row = |n: u32, parent: Option<u32>, fields: serde_json::Value| {
+        let uuid = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+        let mut row = json!({"uuid": uuid(n), "parentUuid": parent.map(uuid)});
+        for (key, value) in fields.as_object().unwrap() {
+            row[key] = value.clone();
+        }
+        row.to_string()
+    };
+    let say = |text: &str| json!({"type": "user", "message": {"role": "user", "content": text}});
+    let boundary = |metadata: serde_json::Value| {
+        json!({"type": "system", "subtype": "compact_boundary",
+               "logicalParentUuid": "00000000-0000-4000-8000-000000000001",
+               "compactMetadata": metadata})
+    };
+    let command = json!({"type": "user", "message": {"role": "user", "content": [
+        {"type": "text", "text": "<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args>  keep\nthis  </command-args>"}]}});
+    // The chain's leaf is a message: a file ending on a boundary ends on its summary.
+    let summary = json!({"type": "user", "isCompactSummary": true,
+                         "message": {"role": "user", "content": "Fixture compact summary"}});
+    let items = |rows: Vec<String>| labels(&transcript_items(&rows.join("\n")));
+    // A first message, then `second` (a boundary) and `third` after it.
+    let chain = |second: serde_json::Value, third: serde_json::Value| {
+        items(vec![
+            row(1, None, say("one")),
+            row(2, None, second),
+            row(3, Some(2), third),
+        ])
+    };
+
+    // A manual boundary paired with its `/compact` (args across lines, stripped).
+    assert_eq!(
+        chain(boundary(json!({"trigger": "manual"})), command.clone()),
+        ["user:one", "user:/compact keep\nthis", "compaction:Manual"]
+    );
+    // Not followed by `/compact`: where the boundary is, manual.
+    assert_eq!(
+        chain(boundary(json!({"trigger": "manual"})), say("two")),
+        ["user:one", "compaction:Manual", "user:two"]
+    );
+    // No trigger: paired, manual; else automatic. At the end of the file too.
+    assert_eq!(
+        chain(boundary(json!({})), command.clone()),
+        ["user:one", "user:/compact keep\nthis", "compaction:Manual"]
+    );
+    assert_eq!(
+        chain(boundary(json!({"preTokens": 5})), say("two")),
+        ["user:one", "compaction:Auto", "user:two"]
+    );
+    assert_eq!(
+        chain(boundary(json!({"trigger": "manual"})), summary.clone()),
+        ["user:one", "compaction:Manual"]
+    );
+    let no_metadata = json!({"type": "system", "subtype": "compact_boundary",
+                             "logicalParentUuid": "00000000-0000-4000-8000-000000000001"});
+    assert_eq!(chain(no_metadata, summary), ["user:one", "compaction:Auto"]);
+    // A trigger not known is automatic, where the boundary is, even before `/compact`.
+    assert_eq!(
+        chain(boundary(json!({"trigger": "later"})), command.clone()),
+        ["user:one", "compaction:Auto", "user:/compact keep\nthis"]
+    );
+    // `/compact` with no boundary: the bubble only.
+    assert_eq!(
+        items(vec![row(1, None, say("one")), row(2, Some(1), command)]),
+        ["user:one", "user:/compact keep\nthis"]
     );
 }
