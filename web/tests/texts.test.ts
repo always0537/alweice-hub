@@ -258,6 +258,11 @@ describe('texts', () => {
     expect(texts.compacted('auto')).toBe('Conversation compacted · auto')
   })
 
+  it('command entry texts say what PRD-21 says', () => {
+    expect(texts.queuedCommand('Compact', 'keep x')).toBe('Compact: keep x')
+    expect(texts.cancelQueued('compaction')).toBe('Cancel compaction')
+  })
+
   it('backgroundDetail', () => {
     const of = (...kinds: BackgroundKind[]) =>
       texts.backgroundDetail(kinds.map((kind) => ({ kind })))

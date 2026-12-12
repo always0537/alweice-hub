@@ -93,6 +93,11 @@ export const texts = {
   contextTokens: (used: string, size: string) => `${used} / ${size} tokens`,
   couldntStop: (why: string) => `Couldn't stop: ${why}`,
   queued: 'Queued',
+  // A queued Hub command (PRD-21 decision 22). `label` and `noun` come from the core's command
+  // list (ADR-21-1: English data defined once, in the core), so only how they are put together is
+  // here.
+  queuedCommand: (label: string, args: string) => `${label}: ${args}`,
+  cancelQueued: (noun: string) => `Cancel ${noun}`,
   notSent: 'Not sent',
   cancelled: 'Cancelled',
   modelLabel: 'Model',

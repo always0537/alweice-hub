@@ -558,3 +558,155 @@ describe('ending and resuming', () => {
     expect(calls.filter((c) => c.path === '/api/sessions/S1/items')).toHaveLength(reads)
   })
 })
+
+describe('Hub commands', () => {
+  const posts = (what: 'prompts' | 'commands') =>
+    calls.filter((c) => c.method === 'POST' && c.path === `/api/sessions/S1/${what}`)
+  const input = () => wrapper.find('[data-test=chat-input]')
+  const typed = () => (input().element as HTMLTextAreaElement).value
+  async function enter(text: string) {
+    await input().setValue(text)
+    await input().trigger('keydown', { key: 'Enter' })
+    await settle()
+  }
+
+  it('slash commands go to the command route: a message does not wait for the list', async () => {
+    answer('GET /api/commands', 'pending')
+    answer('POST /api/sessions/S1/prompts', { status: 202, body: { queueId: 'p1' } })
+    await openLive()
+    await enter('hello')
+    expect(posts('prompts').map((c) => JSON.parse(c.body!))).toEqual([{ text: 'hello' }])
+    expect(posts('commands')).toHaveLength(0)
+    expect(typed()).toBe('')
+  })
+
+  it('slash commands go to the command route', async () => {
+    answer('POST /api/sessions/S1/commands', { status: 202, body: { queueId: 'p3' } })
+    answer('POST /api/sessions/S1/prompts', { status: 202, body: { queueId: 'p4' } })
+    await openLive()
+
+    await enter('/compact keep the API design')
+    expect(posts('commands').map((c) => JSON.parse(c.body!))).toEqual([
+      { name: 'compact', args: 'keep the API design' },
+    ])
+    expect(posts('prompts')).toHaveLength(0)
+    expect(typed()).toBe('')
+
+    // Not on the list: a message, as typed.
+    await enter('/plan go')
+    expect(posts('prompts').map((c) => JSON.parse(c.body!))).toEqual([{ text: '/plan go' }])
+    expect(posts('commands')).toHaveLength(1)
+    expect(typed()).toBe('')
+
+    // Refused: the core's reason, and what was typed stays.
+    answer(
+      'POST /api/sessions/S1/commands',
+      error(409, 'COMMAND_PENDING', 'A compaction is already queued or running'),
+    )
+    await enter('/compact')
+    expect(posts('commands')).toHaveLength(2)
+    expect(JSON.parse(posts('commands')[1]!.body!)).toEqual({ name: 'compact' })
+    expect(wrapper.find('[data-test=send-error]').text()).toBe(
+      'A compaction is already queued or running',
+    )
+    expect(typed()).toBe('/compact')
+  })
+
+  it('slash commands go to the command route: without the list nothing is sent', async () => {
+    answer('GET /api/commands', error(400, 'BAD_REQUEST', 'No list'))
+    await openLive()
+    const reads = () => calls.filter((c) => c.path === '/api/commands')
+    expect(reads()).toHaveLength(1)
+    await enter('/compact')
+    // Read again, failed again: nothing sent, the reason shown, the text kept.
+    expect(reads()).toHaveLength(2)
+    expect(posts('prompts')).toHaveLength(0)
+    expect(posts('commands')).toHaveLength(0)
+    expect(wrapper.find('[data-test=send-error]').text()).toBe('No list')
+    expect(typed()).toBe('/compact')
+  })
+
+  it('slash commands go to the command route: an unreachable list shows Can\'t reach', async () => {
+    answer('GET /api/commands', { status: 500 })
+    await openLive()
+    // The read on signing in is quiet.
+    expect(wrapper.find('[data-test=unreachable]').exists()).toBe(false)
+    await enter('/compact')
+    expect(wrapper.find('[data-test=unreachable]').exists()).toBe(true)
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0)
+  })
+
+  const compactQueued = (queueId: string, text: string) => ({
+    queueId,
+    text,
+    command: { name: 'compact' },
+  })
+
+  it('a queued compaction shows as Compact with a cancel button', async () => {
+    await openLive(
+      liveView({
+        turnRunning: true,
+        items: [{ type: 'user', text: 'first' }],
+        queued: [
+          compactQueued('p3', '/compact keep x'),
+          { queueId: 'p4', text: '/compact as text' },
+          { queueId: 'p5', text: '/review', command: { name: 'review' } },
+        ],
+      }),
+    )
+    await send(ev(6, 'prompt_queued', compactQueued('p6', '/compact')))
+    expect(shown()).toEqual([
+      'user:first',
+      'queued:Compact: keep x:Queued',
+      'queued:/compact as text:Queued',
+      // A command the list does not have shows as typed.
+      'queued:/review:Queued',
+      'queued:Compact:Queued',
+    ])
+    const cancels = wrapper.findAll('[data-test=cancel-queued]')
+    expect(cancels).toHaveLength(2)
+    for (const c of cancels) {
+      expect(c.attributes('aria-label')).toBe('Cancel compaction')
+      expect(c.attributes('data-tip')).toBe('Cancel compaction')
+    }
+    const rows = wrapper.findAll('[data-item=queued]')
+    expect(rows[1]!.find('[data-test=cancel-queued]').exists()).toBe(false)
+    expect(rows[2]!.find('[data-test=cancel-queued]').exists()).toBe(false)
+
+    // Cancelled: the row goes once the core says it was dropped.
+    answer('DELETE /api/sessions/S1/queue/p3', { status: 204 })
+    await cancels[0]!.trigger('click')
+    await settle()
+    expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual([
+      '/api/sessions/S1/queue/p3',
+    ])
+    expect(document.activeElement?.id).toBe('chat-input')
+    expect(shown()).toHaveLength(5)
+    await send(ev(7, 'prompt_dropped', { queueId: 'p3' }))
+    expect(shown()).toEqual([
+      'user:first',
+      'queued:/compact as text:Queued',
+      'queued:/review:Queued',
+      'queued:Compact:Queued',
+    ])
+
+    // Started already: no error shown, the events tell.
+    answer('DELETE /api/sessions/S1/queue/p6', error(404, 'NOT_QUEUED', 'Not queued'))
+    await wrapper.find('[data-test=cancel-queued]').trigger('click')
+    await settle()
+    expect(calls.filter((c) => c.method === 'DELETE').at(-1)!.path).toBe(
+      '/api/sessions/S1/queue/p6',
+    )
+    expect(wrapper.find('[role=alert]').exists()).toBe(false)
+    expect(document.activeElement?.id).toBe('chat-input')
+  })
+
+  it('a queued compaction shows as Compact with a cancel button: as typed without the list', async () => {
+    answer('GET /api/commands', 'pending')
+    await openLive(
+      liveView({ turnRunning: true, queued: [compactQueued('p3', '/compact keep x')] }),
+    )
+    expect(shown()).toEqual(['queued:/compact keep x:Queued'])
+    expect(wrapper.find('[data-test=cancel-queued]').exists()).toBe(false)
+  })
+})
