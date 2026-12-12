@@ -57,6 +57,9 @@
 //! A step is the JSON of a [`super::SessionEvent`], or `{"delayMs": N}` (the next step comes N
 //! milliseconds later, on Tokio's clock). Missing keys take the values shown above, except
 //! that `start` has no models or modes (`[]`, `null`) and `prompts` and `answers` are `[]`.
+//! For example, a step can be `{"type":"background","data":{"items":[…]}}` or
+//! `{"type":"reply_arrived","data":{}}`; and a `turn_ended` followed by `{"delayMs": N}` and
+//! `{"type":"turn_started","data":{}}` is a turn the agent starts by itself.
 //!
 //! - `start`: an `error` is returned, `hang` never answers, `delayMs` waits first. Resuming
 //!   follows `history` as above and puts a `history` event first; a new session gets

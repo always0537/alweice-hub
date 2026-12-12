@@ -5,6 +5,7 @@ use serde_json::json;
 
 use super::*;
 use crate::AgentEnv;
+use crate::session::{BackgroundItem, BackgroundKind};
 
 const ID1: &str = "8f1c2a4e-0000-4000-8000-000000000001";
 const ID2: &str = "8f1c2a4e-0000-4000-8000-000000000002";
@@ -1281,4 +1282,59 @@ async fn script_steps_carry_todos() {
         SessionEvent::ToolCall { todos: Some(todos), .. } if todos == read()
     ));
     assert_eq!(next(&mut live).await, done());
+}
+
+#[tokio::test]
+async fn script_sends_background_and_reply_arrived() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    let background = json!({"type": "background", "data": {"items": [
+        {"id": "br20o1b8d", "kind": "shell", "description": "Wait 30 seconds then print done", "startedAt": 1796973435030_i64},
+        {"id": "a5200ea2cec6ebb4c", "kind": "subagent", "description": "wait", "startedAt": 1796973435260_i64},
+        {"id": "7b971670", "kind": "scheduled", "description": "reply woke", "startedAt": null}
+    ]}});
+    write(
+        &path,
+        &json!({"live": {
+            "start": {"events": [{"type": "background", "data": {"items": []}}]},
+            "prompts": [{"steps": [background, {"type": "reply_arrived", "data": {}}]}]
+        }}),
+    );
+    let driver = ScriptDriver::new(path);
+    let env = env(dir.path());
+    let mut live = ready(&driver, &env, dir.path()).await;
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::Background { items: vec![] }
+    );
+    live.prompt("go").await.unwrap();
+    assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
+    let item = |id: &str, kind, description: &str, started_at| BackgroundItem {
+        id: id.into(),
+        kind,
+        description: description.into(),
+        started_at,
+    };
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::Background {
+            items: vec![
+                item(
+                    "br20o1b8d",
+                    BackgroundKind::Shell,
+                    "Wait 30 seconds then print done",
+                    Some(1796973435030),
+                ),
+                item(
+                    "a5200ea2cec6ebb4c",
+                    BackgroundKind::Subagent,
+                    "wait",
+                    Some(1796973435260),
+                ),
+                item("7b971670", BackgroundKind::Scheduled, "reply woke", None),
+            ],
+        }
+    );
+    assert_eq!(next(&mut live).await, SessionEvent::ReplyArrived {});
+    quiet(&mut live).await;
 }
