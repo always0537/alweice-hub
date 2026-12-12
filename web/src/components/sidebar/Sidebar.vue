@@ -8,9 +8,10 @@
 // list; Agent settings, the theme and Sign out below, and the agents' quota (`UsagePanel`) sits
 // above the footer, outside the list's scrolling. The address is the only "selected": the
 // sidebar never keeps its own.
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { Session } from '../../api'
+import { useNow } from '../../now'
 import { openId, sessionsState, STATUS_ORDER } from '../../sessions'
 import { selectedSessionId } from '../../selected'
 import { signOut } from '../../signOut'
@@ -40,9 +41,7 @@ const theme = useTheme()
 const selectedId = computed(() => selectedSessionId(route) ?? '')
 
 // The cards' relative times count from this, moved on every 30 seconds.
-const now = ref(Date.now())
-const tick = setInterval(() => (now.value = Date.now()), 30_000)
-onBeforeUnmount(() => clearInterval(tick))
+const now = useNow(30_000)
 
 const query = ref('')
 const filtering = computed(() => query.value.trim() !== '')

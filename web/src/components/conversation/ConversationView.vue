@@ -71,6 +71,7 @@ import MoreMenu from './MoreMenu.vue'
 import QueuedItem from './QueuedItem.vue'
 import RequestCard from './RequestCard.vue'
 import { isScrolledUp } from './scroll'
+import { STOP_WAIT_MS } from './stop'
 import TaskDock from './TaskDock.vue'
 import { todoState, todoStateKey } from './todos'
 import TurnBlock from './TurnBlock.vue'
@@ -200,7 +201,6 @@ async function send() {
 }
 
 // Stopping: "Stopping…" until the turn ends, or for 10 seconds; then Stop can be pressed again.
-const STOP_WAIT_MS = 10_000
 const stopping = ref(false)
 const stopError = ref('')
 let stopTimer: ReturnType<typeof setTimeout> | undefined

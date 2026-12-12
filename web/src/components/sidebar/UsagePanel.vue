@@ -13,9 +13,10 @@
 // windows. Read before but failing now: the last numbers, the windows faded, and why on hover.
 // The panel takes at most half the sidebar's height and scrolls inside below its title row. It
 // sits outside the list's scrolling and never moves the scroll or the focus.
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { AgentQuota, QuotaWindow } from '../../api'
+import { useNow } from '../../now'
 import { selectedSessionId } from '../../selected'
 import { kindOf, sessionsState } from '../../sessions'
 import { texts } from '../../texts'
@@ -35,9 +36,7 @@ import AgentLogo from '../ui/AgentLogo.vue'
 import Icon from '../ui/Icon.vue'
 
 // The countdowns count from this, moved on every second.
-const now = ref(Date.now())
-const tick = setInterval(() => (now.value = Date.now()), 1000)
-onBeforeUnmount(() => clearInterval(tick))
+const now = useNow(1000)
 
 const rows = computed(() =>
   usageRows(sessionsState.sessions, sessionsState.agents, usageState.kinds),
