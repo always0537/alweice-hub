@@ -363,14 +363,14 @@ enum ScriptStep {
         #[serde(rename = "delayMs")]
         delay_ms: u64,
     },
-    Event(SessionEvent),
+    Event(Box<SessionEvent>),
 }
 
 impl From<ScriptStep> for Step {
     fn from(step: ScriptStep) -> Step {
         match step {
             ScriptStep::Delay { delay_ms } => Step::Delay(Duration::from_millis(delay_ms)),
-            ScriptStep::Event(event) => Step::Event(event),
+            ScriptStep::Event(event) => Step::Event(*event),
         }
     }
 }

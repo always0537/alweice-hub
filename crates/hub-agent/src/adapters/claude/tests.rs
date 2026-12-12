@@ -1159,9 +1159,11 @@ fn call_details(name: &str, input: serde_json::Value) -> CallDetails {
             input: input_text,
             diff,
             todos: _,
+            picture,
             truncated,
         } => {
             assert_eq!(tool_call_id, "t1");
+            assert_eq!(picture, None);
             assert_eq!(title, tool_title(name, &input));
             (kind, target, input_text, diff, truncated)
         }
@@ -1378,6 +1380,7 @@ fn result_details(block: serde_json::Value) -> (bool, Option<String>, bool) {
             kind,
             target,
             todos,
+            picture,
             truncated,
         } => {
             assert_eq!(tool_call_id, "t1");
@@ -1385,6 +1388,7 @@ fn result_details(block: serde_json::Value) -> (bool, Option<String>, bool) {
                 (diff, title, kind, target, todos),
                 (None, None, None, None, None)
             );
+            assert_eq!(picture, None);
             (ok, output, truncated)
         }
         other => panic!("not a tool result: {other:?}"),
@@ -1473,6 +1477,7 @@ pub(super) fn edit_item() -> Item {
             new_text: "fn b() {}\n".into(),
         }),
         todos: None,
+        picture: None,
         truncated: false,
     }
 }

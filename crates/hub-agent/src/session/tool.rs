@@ -24,6 +24,8 @@ pub enum ToolKind {
     Skill,
     Agent,
     Todos,
+    /// The Hub's own picture tool (`agent_mcp::RENDER_HTML`): the card shows the picture.
+    Picture,
     Other,
 }
 
@@ -44,6 +46,35 @@ pub struct ToolDiff {
     pub path: String,
     pub old_text: Option<String>,
     pub new_text: String,
+}
+
+/// The picture a picture tool's call shows, from its input. JSON:
+/// `{"path":"C:\\d\\flow.html","title":"Pinia vs composable"}`. `path` is the HTML file the
+/// agent gave (`""` when it gave none); `title` is the picture's title as the agent gave it,
+/// `null` (written, not left out) when it gave none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PictureCall {
+    pub path: String,
+    pub title: Option<String>,
+}
+
+/// The picture a picture tool's result says it showed (ADR-24-3), when the result's text is the
+/// tool's sentence (`agent_mcp::parse_picture_shown`). JSON:
+/// `{"id":"3b9e6c1d2a4f40b8a1c3e5f7091b2d4e"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PictureShown {
+    pub id: String,
+}
+
+/// The picture of a tool card, its call and its result folded together. JSON:
+/// `{"id":"3b9e6c1d2a4f40b8a1c3e5f7091b2d4e","path":"C:\\d\\flow.html","title":"Pinia vs composable"}`.
+/// `path` and `title` are the call's ([`PictureCall`]); `id` is the result's ([`PictureShown`]),
+/// `null` (written, not left out) when there is no result yet or it showed no picture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolPicture {
+    pub id: Option<String>,
+    pub path: String,
+    pub title: Option<String>,
 }
 
 /// The most bytes (UTF-8) of a tool's input the Hub keeps.

@@ -1285,6 +1285,7 @@ async fn live_tool_details() {
                 input: Some(serde_json::to_string_pretty(raw_input).unwrap()),
                 diff: None,
                 todos: None,
+                picture: None,
                 truncated: false,
             },
             SessionEvent::ToolResult {
@@ -1296,6 +1297,7 @@ async fn live_tool_details() {
                 kind: Some(ToolKind::Execute),
                 target: Some(command.into()),
                 todos: None,
+                picture: None,
                 truncated: false,
             },
         ]
@@ -1319,6 +1321,7 @@ async fn live_tool_details() {
                 input: Some(serde_json::to_string_pretty(raw_input).unwrap()),
                 diff: None,
                 todos: None,
+                picture: None,
                 truncated: false,
             },
             SessionEvent::ToolResult {
@@ -1334,6 +1337,7 @@ async fn live_tool_details() {
                 kind: Some(ToolKind::Edit),
                 target: Some("perm-fixture0.txt".into()),
                 todos: None,
+                picture: None,
                 truncated: false,
             },
         ]
@@ -1384,6 +1388,7 @@ fn updates_hold_until_final() {
             input: None,
             diff: None,
             todos: None,
+            picture: None,
             truncated: false,
         }]
     );
@@ -1406,6 +1411,7 @@ fn updates_hold_until_final() {
             kind: Some(ToolKind::Edit),
             target: Some("b.txt".into()),
             todos: None,
+            picture: None,
             truncated: false,
         }]
     );
@@ -1427,6 +1433,7 @@ fn updates_hold_until_final() {
             kind: Some(ToolKind::Execute),
             target: Some("ls".into()),
             todos: None,
+            picture: None,
             truncated: false,
         }]
     );

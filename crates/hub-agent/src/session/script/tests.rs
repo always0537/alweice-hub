@@ -1238,6 +1238,7 @@ async fn script_tool_events_carry_details() {
                 new_text: "b".into(),
             }),
             todos: None,
+            picture: None,
             truncated: false,
         }
     );

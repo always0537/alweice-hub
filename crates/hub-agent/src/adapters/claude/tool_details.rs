@@ -209,6 +209,7 @@ pub(super) fn tool_call_event(id: &str, name: &str, input: &Value) -> SessionEve
         input: input_text,
         diff,
         todos: todos_of_call(name, input),
+        picture: None,
         truncated: cutter.truncated(),
     }
 }
@@ -252,6 +253,7 @@ pub(super) fn tool_result_event(
         kind: None,
         target: None,
         todos: todos_of_result(name, structured),
+        picture: None,
         truncated: cutter.truncated(),
     })
 }

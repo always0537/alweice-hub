@@ -97,6 +97,7 @@ impl Tools {
             input: cutter.input(input),
             diff: cutter.diff(call.diff.clone()),
             todos,
+            picture: None,
             truncated: cutter.truncated(),
         };
         call.sent_diff = call.diff.clone();
@@ -147,6 +148,7 @@ impl Tools {
             title: call.title,
             kind: call.kind,
             todos: None,
+            picture: None,
             truncated: cutter.truncated(),
         })
     }

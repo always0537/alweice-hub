@@ -865,6 +865,7 @@ async fn live_turn_maps_stream_to_events() {
             input: Some(serde_json::to_string_pretty(&tool["input"]).unwrap()),
             diff: None,
             todos: None,
+            picture: None,
             truncated: false,
         })
     );
@@ -879,6 +880,7 @@ async fn live_turn_maps_stream_to_events() {
             kind: None,
             target: None,
             todos: None,
+            picture: None,
             truncated: false,
         })
     );

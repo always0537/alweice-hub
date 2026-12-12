@@ -967,6 +967,7 @@ async fn replay_tool_details() {
                 input: Some(input.clone()),
                 diff: None,
                 todos: None,
+                picture: None,
                 truncated: false,
             },
             SessionEvent::ToolResult {
@@ -978,6 +979,7 @@ async fn replay_tool_details() {
                 kind: Some(ToolKind::Execute),
                 target: Some(command.into()),
                 todos: None,
+                picture: None,
                 truncated: false,
             },
         ]
@@ -998,6 +1000,7 @@ async fn replay_tool_details() {
             output: Some(output.into()),
             diff: None,
             todos: None,
+            picture: None,
             truncated: false,
         }]
     );
@@ -1062,6 +1065,7 @@ fn steps_event(call: &Value, kind: ToolKind, todos: Option<ToolTodos>) -> Sessio
         input: input_json(&call["rawInput"]),
         diff: None,
         todos,
+        picture: None,
         truncated: false,
     }
 }
@@ -1077,6 +1081,7 @@ fn steps_result(id: &str, ok: bool, kind: ToolKind) -> SessionEvent {
         kind: Some(kind),
         target: Some(STEPS_TITLE.into()),
         todos: None,
+        picture: None,
         truncated: false,
     }
 }
@@ -1238,6 +1243,7 @@ async fn replay_update_steps() {
             output: None,
             diff: None,
             todos,
+            picture: None,
             truncated: false,
         }]
     );
@@ -1319,6 +1325,7 @@ async fn history_keeps_update_steps() {
             output: None,
             diff: None,
             todos,
+            picture: None,
             truncated: false,
         })
         .collect();

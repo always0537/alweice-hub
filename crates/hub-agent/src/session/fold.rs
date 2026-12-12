@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::{CompactionState, Item, RequestKind, SessionEvent, TurnEnd};
+use super::{CompactionState, Item, RequestKind, SessionEvent, ToolPicture, TurnEnd};
 
 /// The items of a conversation, built one event at a time:
 /// - `text` is added to the last item when that is the assistant's with the same message id,
@@ -15,7 +15,9 @@ use super::{CompactionState, Item, RequestKind, SessionEvent, TurnEnd};
 /// - `tool_result` goes into the latest tool item with its id (none: nothing changes): `ok` and
 ///   `output` are written as they are, `diff`, `title`, `kind`, `target` and `todos` replace the
 ///   item's when they are not `null` (a to-do change only the result knows, such as an id,
-///   wins over the call's), and the item is `truncated` when either was;
+///   wins over the call's), the item is `truncated` when either was, and a result's `picture`
+///   gives the item's picture its `id` (only when the item has a picture, from its call: a result
+///   never makes one);
 /// - `request` adds nothing yet; its `request_closed` adds a request item with the answer's
 ///   label (`None` when cancelled). A `request_closed` for a request never seen adds nothing;
 /// - `compact_started` adds a compaction item with its trigger, `pending`;
@@ -82,6 +84,7 @@ impl Folder {
                 input,
                 diff,
                 todos,
+                picture,
                 truncated,
             } => self.items.push(Item::Tool {
                 title: title.clone(),
@@ -93,6 +96,13 @@ impl Folder {
                 output: None,
                 diff: diff.clone(),
                 todos: todos.clone(),
+                picture: picture.as_ref().map(|picture| {
+                    Box::new(ToolPicture {
+                        id: None,
+                        path: picture.path.clone(),
+                        title: picture.title.clone(),
+                    })
+                }),
                 truncated: *truncated,
             }),
             SessionEvent::ToolResult {
@@ -104,6 +114,7 @@ impl Folder {
                 kind,
                 target,
                 todos,
+                picture,
                 truncated,
             } => {
                 let tool = self.items.iter_mut().rev().find(|item| {
@@ -117,6 +128,7 @@ impl Folder {
                     output: tool_output,
                     diff: tool_diff,
                     todos: tool_todos,
+                    picture: tool_picture,
                     truncated: tool_truncated,
                     ..
                 }) = tool
@@ -137,6 +149,9 @@ impl Folder {
                     }
                     if let Some(todos) = todos {
                         *tool_todos = Some(todos.clone());
+                    }
+                    if let (Some(shown), Some(tool_picture)) = (picture, tool_picture) {
+                        tool_picture.id = Some(shown.id.clone());
                     }
                     *tool_truncated |= *truncated;
                 }
