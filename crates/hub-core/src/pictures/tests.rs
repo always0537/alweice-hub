@@ -121,6 +121,10 @@ fn external_resources_are_found() {
             "<style>@font-face{src:url(https://f/x.woff2)}</style>",
             "https://f/x.woff2",
         ),
+        (
+            r#"<style>a{background:url("https://a/b(1).png")}</style>"#,
+            "https://a/b(1).png",
+        ),
         // Another named reference stays as it is: refused.
         (r#"<img src="&nbsp;data:x">"#, "&nbsp;data:x"),
         // Two: only the first.
@@ -163,6 +167,8 @@ fn inline_and_built_in_resources_pass() {
         r#"<a href="https://example.com">x</a>"#,
         "<style>a{background:url(data:image/svg+xml,%3Csvg%3E)}</style>",
         r##"<style>a{background:url("#g")}</style>"##,
+        "<style>a{background:url(\"data:image/svg+xml;utf8,<svg><circle fill='rgb(255,0,0)'/></svg>\")}</style>",
+        r#"<div style="background:url( 'data:image/svg+xml,<g transform=&quot;rotate(9)&quot;/>' )"></div>"#,
         r#"<div style="background:url(&quot;data:image/png;base64,AA&quot;)"></div>"#,
         r#"<img src=" DATA:image/png;base64,AA ">"#,
         "<!DOCTYPE html><html><head><title>x</title></head><body><h1>Hi</h1></body></html>",

@@ -150,8 +150,22 @@ fn first_external_css(css: &str) -> Option<String> {
         let rest = &lower[i..];
         if rest.starts_with("url(") {
             let start = i + 4;
-            let end = css[start..].find(')').map_or(css.len(), |e| start + e);
-            if let Some(v) = external_url(&css[start..end]) {
+            let inner = &css[start..];
+            let trimmed = inner.trim_start();
+            let (value, end) = match trimmed.chars().next() {
+                // A quoted URL ends at its closing quote: a `)` inside it (`rgb(...)` in an
+                // SVG data URL) is part of it.
+                Some(quote @ ('"' | '\'')) => {
+                    let from = start + (inner.len() - trimmed.len()) + 1;
+                    let close = css[from..].find(quote).map_or(css.len(), |e| from + e);
+                    (&css[from..close], close)
+                }
+                _ => {
+                    let close = inner.find(')').map_or(css.len(), |e| start + e);
+                    (&css[start..close], close)
+                }
+            };
+            if let Some(v) = external_url(value) {
                 return Some(v);
             }
             i = end;
