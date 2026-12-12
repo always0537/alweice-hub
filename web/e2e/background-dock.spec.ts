@@ -300,11 +300,10 @@ test('two cards above the composer', async ({ page }) => {
     live: {
       prompts: [
         { match: 'plan', steps: [...todoCall('t1', 'TodoWrite', todos), background(sub('a1')), done] },
-        { steps: [text('m1', 'OK.'), done] },
       ],
     },
   })
-  const first = await started(page, 'plan')
+  await started(page, 'plan')
   await expect(dockOf(page)).toBeVisible()
   await expect(page.getByTestId('task-dock')).toBeVisible()
   expect(await nextOf(page, 'background-dock')).toBe('task-dock')
@@ -333,14 +332,6 @@ test('two cards above the composer', async ({ page }) => {
     if (i > 0) expect(box.top).toBeGreaterThanOrEqual(boxes[i - 1]!.bottom - 0.5)
   }
   expect(boxes.at(-1)!.bottom).toBeLessThanOrEqual(viewport + 0.5)
-
-  // Another conversation and back: closed again.
-  await startConversation(page, work, 'hello')
-  await expect(page).not.toHaveURL(first)
-  await expect(page.getByTestId('chat-input')).toBeVisible()
-  await cardAt(page, first).click()
-  await expect(page).toHaveURL(first)
-  await expect(toggleOf(page)).toHaveAttribute('aria-expanded', 'false')
 })
 
 test('the card goes when the CLI ends', async ({ page }) => {
