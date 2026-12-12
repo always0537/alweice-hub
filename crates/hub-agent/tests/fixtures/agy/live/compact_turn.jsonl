@@ -1,0 +1,5 @@
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"5d0f3c2a-8b1e-4f6a-9c7d-2e4b6a8c0f13","update":{"sessionUpdate":"usage_update","used":124198,"size":1048576}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"5d0f3c2a-8b1e-4f6a-9c7d-2e4b6a8c0f13","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"確認內容已完成精簡並保留問候語。等待後續操作指令以繼續協助。\n\n"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"5d0f3c2a-8b1e-4f6a-9c7d-2e4b6a8c0f13","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"已完成對話壓縮，並保留先前的開場互動內容。接下來需要我協助什麼？"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"5d0f3c2a-8b1e-4f6a-9c7d-2e4b6a8c0f13","update":{"sessionUpdate":"usage_update","used":57240,"size":1048576}}}
+{"jsonrpc":"2.0","result":{"stopReason":"end_turn","usage":{"inputTokens":50130,"outputTokens":827,"cachedReadTokens":130481,"cachedWriteTokens":0,"thoughtTokens":301,"totalTokens":181438}},"id":3}

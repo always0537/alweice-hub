@@ -1336,3 +1336,49 @@ async fn history_keeps_update_steps() {
     assert_eq!(steps, expected);
     assert_eq!(transcript.items[0], user("Make the files."));
 }
+
+#[tokio::test]
+async fn history_replays_compact_as_a_message() {
+    // probe/agy-replay.jsonl lines 4-9 (agy 1.5.27): the replay of a conversation compacted
+    // with `/compact keep the greeting`, session id replaced. The replay cannot tell whether a
+    // compaction went well, so `/compact` stays a message and no divider is drawn (PRD-21
+    // decision 23).
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy/live/compact_replay.jsonl");
+    let replay: Vec<String> = std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    history_agy(
+        &fake,
+        json!([s1_entry(&work)]),
+        &replay,
+        &reply(LOAD_RESULT),
+    );
+
+    let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
+
+    assert!(
+        !transcript
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Compaction { .. })),
+        "{:#?}",
+        transcript.items
+    );
+    assert_eq!(
+        plain_items(transcript.items),
+        vec![
+            user("Reply with OK only. Filler follows: <FILLER>"),
+            assistant("OK", "m1"),
+            user("/compact keep the greeting"),
+            assistant(
+                "已完成對話壓縮，並保留先前的開場互動內容。接下來需要我協助什麼？",
+                "m2"
+            ),
+        ]
+    );
+}

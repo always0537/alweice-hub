@@ -13,8 +13,9 @@ use super::super::sessions::Updates;
 use super::super::tests::{INIT_RESULT, early_exit_agy, init_rule, plain_items, recorded};
 use super::super::tools::relative_to;
 use crate::session::{
-    AgentCtx, Answer, Choice, DriverError, Item, LiveSession, Request, RequestKind, RequestOption,
-    RequestOutcome, SessionDriver, SessionEvent, StartSpec, ToolDiff, ToolKind, TurnEnd,
+    AgentCtx, Answer, Choice, DriverError, HubCommand, Item, LiveSession, Request, RequestKind,
+    RequestOption, RequestOutcome, SessionDriver, SessionEvent, StartSpec, ToolDiff, ToolKind,
+    Trigger, TurnEnd,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -2136,4 +2137,220 @@ async fn live_reply_needs_text_and_usage() {
             "{after:?}: {events:#?}"
         );
     }
+}
+
+/// `/compact`, with `instruction` when given.
+fn compact(instruction: Option<&str>) -> HubCommand {
+    HubCommand::Compact {
+        instruction: instruction.map(str::to_string),
+    }
+}
+
+fn compact_started() -> SessionEvent {
+    SessionEvent::CompactStarted {
+        trigger: Trigger::Manual,
+    }
+}
+
+fn compact_ended(ok: bool) -> SessionEvent {
+    SessionEvent::CompactEnded { ok }
+}
+
+/// Whether `events` has a `CompactStarted` or a `CompactEnded`.
+fn has_compaction(events: &[SessionEvent]) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event,
+            SessionEvent::CompactStarted { .. } | SessionEvent::CompactEnded { .. }
+        )
+    })
+}
+
+#[tokio::test]
+async fn live_compact_sends_session_prompt() {
+    for (instruction, text) in [
+        (Some("keep the greeting"), "/compact keep the greeting"),
+        (None, "/compact"),
+    ] {
+        let fake = Fake::new();
+        let cli = fake.agy(vec![]);
+        let mut live = started(&fake).await;
+
+        live.run_command(&compact(instruction)).await.unwrap();
+        let sent = wait_sent(&cli, |line| line["method"] == "session/prompt").await;
+        assert_eq!(sent["id"], json!(3));
+        assert_eq!(
+            sent["params"],
+            json!({"sessionId": ID, "prompt": [{"type": "text", "text": text}]})
+        );
+        assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+        assert_eq!(live.next_event().await, Some(compact_started()));
+
+        // Once agy has ended, the command is not sent and puts nothing.
+        live.kill();
+        assert!(matches!(
+            live.next_event().await,
+            Some(SessionEvent::Exited { .. })
+        ));
+        assert_eq!(
+            live.run_command(&compact(instruction)).await,
+            Err(DriverError::Exited)
+        );
+        assert_eq!(live.next_event().await, None);
+    }
+}
+
+#[tokio::test]
+async fn live_compaction_ends_with_the_turn() {
+    // probe/agy-manual.jsonl lines 13-17 (agy 1.5.27): `/compact keep the greeting`; session
+    // id replaced, the response's id made 3.
+    let fake = Fake::new();
+    fake.agy(vec![on("session/prompt", fake.jsonl("compact_turn.jsonl"))]);
+    let mut live = started(&fake).await;
+    live.run_command(&compact(Some("keep the greeting")))
+        .await
+        .unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            compact_started(),
+            usage(124198, 1048576),
+            thinking(
+                "m1",
+                "確認內容已完成精簡並保留問候語。等待後續操作指令以繼續協助。\n\n"
+            ),
+            text(
+                "m2",
+                "已完成對話壓縮，並保留先前的開場互動內容。接下來需要我協助什麼？"
+            ),
+            usage(57240, 1048576),
+            compact_ended(true),
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+
+    // Interrupted: agy ends the turn `cancelled` (probe/agy-cancel.jsonl line 14).
+    let fake = Fake::new();
+    fake.agy(vec![
+        on("session/prompt", vec![]),
+        on(
+            "session/cancel",
+            vec![prompt_response(json!({"stopReason": "cancelled"}))],
+        ),
+    ]);
+    let mut live = started(&fake).await;
+    live.run_command(&compact(None)).await.unwrap();
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+    assert_eq!(live.next_event().await, Some(compact_started()));
+    let reply = live.interrupt().await.unwrap();
+    assert_eq!(reply.await, Ok(Ok(())));
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            compact_ended(false),
+            SessionEvent::TurnEnded(TurnEnd::Interrupted),
+        ]
+    );
+
+    // Any other end fails the compaction; the turn ends as any turn does.
+    let cases = [
+        (
+            result_of(&json!({"stopReason": "max_tokens"})),
+            TurnEnd::Error {
+                message: "stopped: max_tokens".to_string(),
+            },
+        ),
+        (
+            error_of("bad"),
+            TurnEnd::Error {
+                message: "bad".to_string(),
+            },
+        ),
+        (
+            result_of(&json!({})),
+            TurnEnd::Error {
+                message: "session/prompt response has no stopReason".to_string(),
+            },
+        ),
+    ];
+    for (response, end) in cases {
+        let fake = Fake::new();
+        fake.agy(vec![on("session/prompt", vec![response])]);
+        let mut live = started(&fake).await;
+        live.run_command(&compact(None)).await.unwrap();
+        assert_eq!(
+            turn(&mut live).await,
+            vec![
+                SessionEvent::TurnStarted {},
+                compact_started(),
+                compact_ended(false),
+                SessionEvent::TurnEnded(end),
+            ]
+        );
+    }
+
+    // The first message of a new conversation: agy hands `/compact` to the model, which ends
+    // the turn `end_turn`, so it counts as done (a misjudgment DESIGN-21 accepts).
+    // probe/agy-first-compact.jsonl lines 8-16 (agy 1.5.27), session id replaced.
+    let fake = Fake::new();
+    fake.agy(vec![on(
+        "session/prompt",
+        fake.jsonl("compact_first.jsonl"),
+    )]);
+    let mut live = started(&fake).await;
+    live.run_command(&compact(None)).await.unwrap();
+    let events = turn(&mut live).await;
+    assert!(
+        events.contains(&SessionEvent::Title {
+            title: "Compact Output Mode".to_string()
+        }),
+        "{events:#?}"
+    );
+    assert_eq!(
+        events[events.len() - 2..],
+        [compact_ended(true), SessionEvent::TurnEnded(TurnEnd::Done)]
+    );
+
+    // A prompt's turn has no compaction, also after one and also when its text is `/compact`
+    // (only `run_command` runs the Hub's command, ADR-21-1).
+    let fake = Fake::new();
+    fake.agy(vec![
+        ("/compact".to_string(), fake.jsonl("compact_turn.jsonl")),
+        on(
+            "session/prompt",
+            vec![result_of(&json!({"stopReason": "end_turn"}))],
+        ),
+    ]);
+    let mut live = started(&fake).await;
+    live.run_command(&compact(None)).await.unwrap();
+    assert!(has_compaction(&turn(&mut live).await));
+    live.prompt("hi").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+
+    let fake = Fake::new();
+    fake.agy(vec![on(
+        "session/prompt",
+        vec![result_of(&json!({"stopReason": "end_turn"}))],
+    )]);
+    let mut live = started(&fake).await;
+    live.prompt("hi").await.unwrap();
+    assert!(!has_compaction(&turn(&mut live).await));
+
+    let fake = Fake::new();
+    fake.agy(vec![(
+        "/compact".to_string(),
+        fake.jsonl("compact_turn.jsonl"),
+    )]);
+    let mut live = started(&fake).await;
+    live.prompt("/compact").await.unwrap();
+    let events = turn(&mut live).await;
+    assert!(!has_compaction(&events), "{events:#?}");
+    assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
 }
