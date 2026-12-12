@@ -77,6 +77,7 @@ impl OpenCalls {
                         kind,
                         description,
                         started_at: Some(started_at),
+                        stoppable: false,
                     },
                 );
             }

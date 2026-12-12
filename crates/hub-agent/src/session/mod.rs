@@ -217,8 +217,10 @@ pub enum BackgroundKind {
 }
 
 /// One piece of work still running in the background of a live session:
-/// `{"id":"br20o1b8d","kind":"shell","description":"Wait 30 seconds then print done","startedAt":1796973435030}`.
-/// `description` may be empty; `startedAt` is unix milliseconds, `null` when unknown.
+/// `{"id":"br20o1b8d","kind":"shell","description":"Wait 30 seconds then print done","startedAt":1796973435030,"stoppable":true}`.
+/// `description` may be empty; `startedAt` is unix milliseconds, `null` when unknown;
+/// `stoppable`: the adapter can stop this piece of work (`LiveSession::stop_task`); `false` when
+/// missing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundItem {
@@ -226,6 +228,8 @@ pub struct BackgroundItem {
     pub kind: BackgroundKind,
     pub description: String,
     pub started_at: Option<i64>,
+    #[serde(default)]
+    pub stoppable: bool,
 }
 
 impl SessionEvent {

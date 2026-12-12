@@ -291,6 +291,84 @@ fn interrupt_a_session() {
     assert_error(&r, 409, "SESSION_ENDED", "This session has ended.");
 }
 
+/// A piece of background work with every field, as a script step writes it.
+fn background_item(id: &str, kind: &str, stoppable: bool) -> Value {
+    json!({"id": id, "kind": kind, "description": format!("Run {id}"), "startedAt": 1,
+           "stoppable": stoppable})
+}
+
+/// The task ids of the stops the script driver logged for the agent's session `agent_session`.
+fn stopped(c: &TestCore, agent_session: &Value) -> Vec<String> {
+    calls(c)
+        .iter()
+        .filter(|call| call["call"] == "stop_task" && call["agentSessionId"] == *agent_session)
+        .map(|call| call["taskId"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn stop_a_background_task() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    let items = json!([
+        background_item("a", "shell", true),
+        background_item("s", "scheduled", false),
+        background_item("a b", "subagent", true),
+    ]);
+    let idle = json!([ev("background", json!({ "items": items })), turn_done()]);
+    write_script(&c, live(json!({"agentSessionId": null}), on_prompt(idle)));
+    let session = create(&c, &agent, "hi");
+    let id = id_of(&session);
+    let as_id = &session["agentSessionId"];
+    wait_until("the background work", || {
+        list(&c)
+            .iter()
+            .find(|s| s["id"] == id)
+            .is_some_and(|s| s["background"].as_array().unwrap().len() == 3)
+    });
+    let stop = |task: &str| path(&id, &format!("background/{task}/stop"));
+
+    let r = send(&c, "POST", &stop("a"), Some("{}"));
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert_eq!(r.json(), json!({}));
+    assert_eq!(stopped(&c, as_id), ["a"]);
+
+    // The task id is taken from the URL, decoded.
+    let r = send(&c, "POST", &stop("a%20b"), Some("{}"));
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert_eq!(stopped(&c, as_id), ["a", "a b"]);
+
+    // Work that cannot be stopped, and work no longer listed: not passed on.
+    let r = send(&c, "POST", &stop("s"), Some("{}"));
+    assert_error(&r, 409, "TASK_NOT_STOPPABLE", "This work can't be stopped.");
+    let r = send(&c, "POST", &stop("gone"), Some("{}"));
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert_eq!(r.json(), json!({}));
+    assert_eq!(stopped(&c, as_id), ["a", "a b"]);
+
+    // The agent refuses.
+    let mut script = live(json!({"agentSessionId": null}), json!({}));
+    script["live"]["stopTask"] = json!([{"reply": "reject", "message": "busy"}]);
+    write_script(&c, script);
+    let r = send(&c, "POST", &stop("a"), Some("{}"));
+    assert_error(&r, 502, "AGENT_ERROR", "busy");
+    assert_eq!(stopped(&c, as_id), ["a", "a b", "a"]);
+
+    let r = send(&c, "POST", &stop("a"), Some("[]"));
+    assert_error(&r, 400, "BAD_REQUEST", "The body must be a JSON object.");
+    let r = send(&c, "POST", &stop("a"), None);
+    assert_error(&r, 400, "BAD_REQUEST", "The body must be a JSON object.");
+    let r = send(&c, "POST", &path(MISSING, "background/a/stop"), Some("{}"));
+    assert_error(&r, 404, "SESSION_NOT_FOUND", "Session not found.");
+
+    let r = send(&c, "POST", &path(&id, "end"), Some("{}"));
+    assert_eq!(r.status, 202, "{}", r.body);
+    wait_ended(&c, &id);
+    let r = send(&c, "POST", &stop("a"), Some("{}"));
+    assert_error(&r, 409, "SESSION_ENDED", "This session has ended.");
+    assert_eq!(stopped(&c, as_id), ["a", "a b", "a"]);
+}
+
 /// The ids of the requests waiting in a session.
 fn pending(c: &TestCore, id: &str) -> Vec<String> {
     items(c, id)["pending"]
@@ -592,6 +670,7 @@ fn chat_writes_need_sign_in_and_same_origin() {
         ("POST", "/api/sessions".to_string(), create.as_str()),
         ("POST", path(MISSING, "prompts"), r#"{"text":"hi"}"#),
         ("POST", path(MISSING, "interrupt"), "{}"),
+        ("POST", path(MISSING, "background/t1/stop"), "{}"),
         (
             "POST",
             path(MISSING, "requests/g1-q1"),

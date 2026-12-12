@@ -2049,9 +2049,16 @@ async fn usage_is_null_once_ended() {
     assert_eq!(serde_json::to_value(&view).unwrap()["usage"], Value::Null);
 }
 
-/// A piece of background work (DESIGN-19 I1), as a script step writes it.
+/// A piece of background work (DESIGN-19 I1, PRD-20 I1), as a script step writes it; it cannot
+/// be stopped.
 pub(crate) fn bg_item(id: &str, started_at: i64) -> Value {
-    json!({"id": id, "kind": "shell", "description": format!("Run {id}"), "startedAt": started_at})
+    json!({
+        "id": id,
+        "kind": "shell",
+        "description": format!("Run {id}"),
+        "startedAt": started_at,
+        "stoppable": false
+    })
 }
 
 /// The `background` event with `items`.
@@ -2134,6 +2141,37 @@ async fn background_goes_out_as_session_state() {
         serde_json::to_value(&views[0].background).unwrap(),
         json!([b, a])
     );
+}
+
+#[tokio::test]
+async fn background_keeps_stoppable() {
+    let a = json!({"id": "a", "kind": "shell", "description": "Run a", "startedAt": 1,
+                   "stoppable": true});
+    let b = json!({"id": "b", "kind": "scheduled", "description": "Run b", "startedAt": null,
+                   "stoppable": false});
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({}),
+        on_prompt(json!([background(json!([a, b])), delay(100_000_000)])),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    fx.create(&sessions, "go").await;
+    let events = until(&mut sub, "session.state", |e| {
+        e["data"]["background"]
+            .as_array()
+            .is_some_and(|b| b.len() == 2)
+    })
+    .await;
+    let sent = &events.last().unwrap()["data"]["background"];
+    assert_eq!(sent, &json!([a, b]));
+    assert_eq!(sent[0]["stoppable"], json!(true));
+    assert_eq!(sent[1]["stoppable"], json!(false));
+    let (views, _) = sessions.list().await.unwrap();
+    let listed = &views[0].background;
+    assert_eq!(serde_json::to_value(listed).unwrap(), json!([a, b]));
+    assert!(listed[0].stoppable);
+    assert!(!listed[1].stoppable);
 }
 
 #[tokio::test]
@@ -3002,5 +3040,203 @@ async fn queued_commands_can_be_cancelled() {
     assert_eq!(
         sessions.cancel_queued("nope", "p1").await,
         Err(SessionError::SessionNotFound)
+    );
+}
+
+/// A piece of background work (PRD-20 I1) with every field, as a script step writes it.
+fn stoppable_item(id: &str, kind: &str, stoppable: bool) -> Value {
+    json!({
+        "id": id,
+        "kind": kind,
+        "description": format!("Run {id}"),
+        "startedAt": 1,
+        "stoppable": stoppable
+    })
+}
+
+/// The task ids of the stops passed on to the agent, in order.
+fn stops(fx: &Fixture) -> Vec<String> {
+    fx.driver
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            ScriptCall::StopTask { task_id, .. } => Some(task_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Waits until the background work of session `id` reached the core.
+async fn until_background(sub: &mut Subscription, id: &str) -> Vec<Value> {
+    until(sub, "session.state", |e| {
+        e["session"] == id
+            && e["data"]["background"]
+                .as_array()
+                .is_some_and(|b| !b.is_empty())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn stop_task_checks_the_list() {
+    let a = stoppable_item("a", "shell", true);
+    let s = stoppable_item("s", "scheduled", false);
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({}),
+        on_prompt(json!([background(json!([a, s])), turn_done()])),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    until_background(&mut sub, &id).await;
+
+    // No longer listed: done at once, and the agent is not asked.
+    assert_eq!(sessions.stop_task(&id, "gone").await, Ok(()));
+    assert!(stops(&fx).is_empty());
+    // Listed, but cannot be stopped.
+    assert_eq!(
+        sessions.stop_task(&id, "s").await,
+        Err(SessionError::TaskNotStoppable)
+    );
+    assert!(stops(&fx).is_empty());
+    // Passed on, each time it is asked.
+    assert_eq!(sessions.stop_task(&id, "a").await, Ok(()));
+    assert_eq!(stops(&fx), ["a"]);
+    assert!(fx.driver.calls().contains(&ScriptCall::StopTask {
+        agent_session_id: AS.to_string(),
+        task_id: "a".to_string(),
+    }));
+    assert_eq!(sessions.stop_task(&id, "a").await, Ok(()));
+    assert_eq!(stops(&fx), ["a", "a"]);
+
+    // A session that does not run.
+    sessions.end(&id).await.unwrap();
+    until_ended(&mut sub, &id).await;
+    assert_eq!(
+        sessions.stop_task(&id, "a").await,
+        Err(SessionError::SessionEnded)
+    );
+    assert_eq!(
+        sessions.stop_task("nope", "a").await,
+        Err(SessionError::SessionNotFound)
+    );
+    assert_eq!(stops(&fx), ["a", "a"]);
+}
+
+#[tokio::test]
+async fn stop_task_leaves_the_turn() {
+    let a = stoppable_item("a", "shell", true);
+    let fx = Fixture::new();
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+
+    // A turn runs, with nothing left to hand out.
+    fx.write_script(live(
+        json!({"agentSessionId": null}),
+        on_prompt(json!([background(json!([a]))])),
+    ));
+    let id = fx.create(&sessions, "go").await;
+    until_background(&mut sub, &id).await;
+    assert!(sessions.items(&id).await.unwrap().turn_running);
+    assert_eq!(sessions.stop_task(&id, "a").await, Ok(()));
+    assert!(sessions.items(&id).await.unwrap().turn_running);
+    let events = ready_now(&mut sub).await;
+    assert!(
+        events.iter().all(|e| e["type"] != "session.turn_ended"
+            && !(e["type"] == "session.state" && e["data"]["turnRunning"] == false)),
+        "{events:?}"
+    );
+
+    // No turn runs.
+    fx.write_script(live(
+        json!({"agentSessionId": null}),
+        on_prompt(json!([background(json!([a])), turn_done()])),
+    ));
+    let idle = fx.create(&sessions, "go").await;
+    until_background(&mut sub, &idle).await;
+    until(&mut sub, "session.state", |e| {
+        e["session"] == idle.as_str() && e["data"]["turnRunning"] == false
+    })
+    .await;
+    assert_eq!(sessions.stop_task(&idle, "a").await, Ok(()));
+    assert!(!sessions.items(&idle).await.unwrap().turn_running);
+    let events = ready_now(&mut sub).await;
+    assert!(
+        events.iter().all(|e| e["type"] != "session.turn_started"),
+        "{events:?}"
+    );
+    assert_eq!(stops(&fx), ["a", "a"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_task_reports_agent_errors() {
+    let a = stoppable_item("a", "shell", true);
+    let fx = Fixture::new();
+    let with_stop = |stop: Value, steps: Value| {
+        let mut rest = on_prompt(steps);
+        rest["stopTask"] = stop;
+        live(json!({"agentSessionId": null}), rest)
+    };
+    let idle = json!([background(json!([a])), turn_done()]);
+
+    // The agent refuses: its reason, as it gave it.
+    fx.write_script(with_stop(
+        json!([{"reply": "reject", "message": "busy"}]),
+        idle.clone(),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "one").await;
+    until_background(&mut sub, &id).await;
+    assert_eq!(
+        sessions.stop_task(&id, "a").await,
+        Err(SessionError::AgentError("busy".into()))
+    );
+
+    // No reply: 8 seconds, while events and other commands go on.
+    fx.write_script(with_stop(json!([{"reply": "hang"}]), idle.clone()));
+    let before = tokio::time::Instant::now();
+    let waiting = {
+        let (sessions, id) = (sessions.clone(), id.clone());
+        tokio::spawn(async move { sessions.stop_task(&id, "a").await })
+    };
+    tokio::task::yield_now().await;
+    assert_eq!(sessions.prompt(&id, "two").await, Ok("p2".to_string()));
+    until(&mut sub, "session.turn_ended", |e| {
+        e["session"] == id.as_str()
+    })
+    .await;
+    assert!(!waiting.is_finished());
+    assert_eq!(
+        waiting.await.unwrap(),
+        Err(SessionError::AgentError(
+            "no reply to stop within 8s".into()
+        ))
+    );
+    assert!(before.elapsed() >= Duration::from_secs(8));
+    assert!(before.elapsed() < Duration::from_secs(9));
+
+    // The CLI ends while the stop waits.
+    fx.write_script(with_stop(
+        json!([{"reply": "hang"}]),
+        json!([background(json!([a])), delay(3000), exited(json!("boom"))]),
+    ));
+    let other = fx.create(&sessions, "go").await;
+    until_background(&mut sub, &other).await;
+    assert_eq!(
+        sessions.stop_task(&other, "a").await,
+        Err(SessionError::SessionEnded)
+    );
+
+    // The stop cannot be sent: the script cannot be read.
+    fx.write_script(with_stop(json!([]), idle));
+    let third = fx.create(&sessions, "go").await;
+    until_background(&mut sub, &third).await;
+    std::fs::write(&fx.script, "not json").unwrap();
+    let got = sessions.stop_task(&third, "a").await;
+    assert!(
+        matches!(&got, Err(SessionError::AgentError(m)) if m.starts_with("script: ")),
+        "{got:?}"
     );
 }

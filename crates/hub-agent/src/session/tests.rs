@@ -1442,20 +1442,24 @@ fn background_item(
         kind,
         description: description.into(),
         started_at,
+        stoppable: false,
     }
 }
 
 /// The background event of DESIGN-19 I1: a shell, a subagent, and a scheduled reply whose start
-/// is not known.
+/// is not known. The shell can be stopped (PRD-20 I1).
 fn background_event() -> SessionEvent {
     SessionEvent::Background {
         items: vec![
-            background_item(
-                "br20o1b8d",
-                BackgroundKind::Shell,
-                "Wait 30 seconds then print done",
-                Some(1796973435030),
-            ),
+            BackgroundItem {
+                stoppable: true,
+                ..background_item(
+                    "br20o1b8d",
+                    BackgroundKind::Shell,
+                    "Wait 30 seconds then print done",
+                    Some(1796973435030),
+                )
+            },
             background_item(
                 "a5200ea2cec6ebb4c",
                 BackgroundKind::Subagent,
@@ -1472,9 +1476,9 @@ fn background_event_serializes_as_designed() {
     let event = background_event();
     let json: serde_json::Value = serde_json::from_str(
         r#"{"type":"background","data":{"items":[
-  {"id":"br20o1b8d","kind":"shell","description":"Wait 30 seconds then print done","startedAt":1796973435030},
-  {"id":"a5200ea2cec6ebb4c","kind":"subagent","description":"wait","startedAt":1796973435260},
-  {"id":"7b971670","kind":"scheduled","description":"reply woke","startedAt":null}
+  {"id":"br20o1b8d","kind":"shell","description":"Wait 30 seconds then print done","startedAt":1796973435030,"stoppable":true},
+  {"id":"a5200ea2cec6ebb4c","kind":"subagent","description":"wait","startedAt":1796973435260,"stoppable":false},
+  {"id":"7b971670","kind":"scheduled","description":"reply woke","startedAt":null,"stoppable":false}
 ]}}"#,
     )
     .unwrap();
@@ -1501,6 +1505,16 @@ fn background_event_serializes_as_designed() {
         .unwrap(),
         SessionEvent::Background { items: vec![] }
     );
+}
+
+#[test]
+fn background_item_without_stoppable_cannot_be_stopped() {
+    let item: BackgroundItem = serde_json::from_value(
+        json!({"id": "x", "kind": "shell", "description": "", "startedAt": null}),
+    )
+    .unwrap();
+    assert_eq!(item, background_item("x", BackgroundKind::Shell, "", None));
+    assert!(!item.stoppable);
 }
 
 #[test]
@@ -1631,6 +1645,17 @@ async fn run_command_is_not_supported_by_default() {
             .await,
         Err(DriverError::Rejected("compact is not supported".into()))
     );
+    let next = tokio::time::timeout(std::time::Duration::from_millis(20), live.next_event()).await;
+    assert!(next.is_err(), "an event came: {next:?}");
+}
+
+#[tokio::test]
+async fn stop_task_is_refused_by_default() {
+    let mut live = Bare;
+    assert!(matches!(
+        live.stop_task("b1").await,
+        Err(DriverError::Rejected(m)) if m == "this agent cannot stop a single task"
+    ));
     let next = tokio::time::timeout(std::time::Duration::from_millis(20), live.next_event()).await;
     assert!(next.is_err(), "an event came: {next:?}");
 }

@@ -276,6 +276,7 @@ impl Work {
                     kind: BackgroundKind::Scheduled,
                     description: text(cron, "prompt"),
                     started_at: None,
+                    stoppable: false,
                 })
             })
             .collect();
@@ -302,6 +303,7 @@ impl Work {
                     kind: known.kind,
                     description: known.description.clone(),
                     started_at: Some(known.started_at),
+                    stoppable: false,
                 })
             })
             .collect();
