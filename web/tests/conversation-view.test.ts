@@ -231,19 +231,19 @@ describe('the conversation area', () => {
     const percent = () => byTest('context-percent')
 
     await openS1(viewOf({ usage: { used: 46210, size: 200000 } }))
-    expect(percent().text()).toBe('23%')
+    expect(percent().text()).toBe('Ctx 23%')
     expect(meter().attributes('data-tip')).toBe('46k / 200k tokens')
     const el = meter().element
 
     // A report of 0 shows 0%, in the same element.
     await send(ev(6, 'usage', { used: 0, size: 200000 }))
-    expect(percent().text()).toBe('0%')
+    expect(percent().text()).toBe('Ctx 0%')
     expect(meter().element).toBe(el)
     expect(meter().attributes('data-tip')).toBe('0 / 200k tokens')
 
     // Another model keeps the last report.
     await send(ev(7, 'model_changed', { model: 'm2' }))
-    expect(percent().text()).toBe('0%')
+    expect(percent().text()).toBe('Ctx 0%')
     expect(meter().attributes('data-tip')).toBe('0 / 200k tokens')
 
     // Ended: the ended bar, no meter.
