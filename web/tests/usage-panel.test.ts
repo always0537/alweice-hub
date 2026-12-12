@@ -1,12 +1,14 @@
-// The usage panel in the sidebar: where it sits, the rows, the windows, the short words, the
-// faded rings, the countdowns and the hovers. The width (and so the narrow mode) is e2e's: jsdom
-// has no layout.
+// The usage panel in the sidebar: where it sits, the title row that folds and opens it, which
+// agents it draws for the address, the logos, the windows and their bars, the short words, the
+// faded windows, the countdowns and the hovers. Heights and widths are e2e's: jsdom has no
+// layout.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
-import { createMemoryHistory } from 'vue-router'
+import { createMemoryHistory, type Router } from 'vue-router'
 import type { Agent, AgentQuota, Quota, QuotaError, Session } from '../src/api'
 import Sidebar from '../src/components/sidebar/Sidebar.vue'
+import { agentLogos } from '../src/components/ui/agentLogos'
 import { makeRouter } from '../src/router'
 import { sessionsState } from '../src/sessions'
 import { formatClock, usageState } from '../src/usage'
@@ -16,6 +18,8 @@ useFakeCore()
 
 // 2026-12-11T06:00:00Z
 const NOW = 1796968800
+
+const KEY = 'alweice-hub-usage-panel'
 
 const agentOf = (id: string, kind: string, name: string): Agent => ({
   id,
@@ -70,7 +74,11 @@ const quotaOf = (
   updatedAt: number | null = quota ? NOW - 600 : null,
 ): AgentQuota => ({ agentId, quota, updatedAt, error })
 
+const S1 = () => sessionOf('S1')
+const S2 = () => sessionOf('S2', { agentId: 'A2', agentName: 'job' })
+
 let w: VueWrapper | undefined
+let router: Router
 
 afterEach(() => {
   w?.unmount()
@@ -82,15 +90,19 @@ async function settle() {
   for (let i = 0; i < 4; i++) await flushPromises()
 }
 
-/** The sidebar alone, with these sessions on the list and these quotas known. */
-async function mountSidebar(sessions: Session[] | null, quotas: AgentQuota[] = []) {
+/** The sidebar alone at `path`, with these sessions on the list and these quotas known. */
+async function mountSidebar(
+  sessions: Session[] | null,
+  quotas: AgentQuota[] = [],
+  path = '/agents',
+) {
   sessionsState.sessions = sessions
   sessionsState.agents = AGENTS
   sessionsState.hasAgents = true
   usageState.kinds = ['claude', 'other']
   usageState.quotas = Object.fromEntries(quotas.map((q) => [q.agentId, q]))
-  const router = makeRouter(createMemoryHistory())
-  await router.push('/agents')
+  router = makeRouter(createMemoryHistory())
+  await router.push(path)
   w = mount(Sidebar, {
     props: { width: 280 },
     global: { plugins: [router] },
@@ -99,12 +111,27 @@ async function mountSidebar(sessions: Session[] | null, quotas: AgentQuota[] = [
   await settle()
 }
 
+/** Goes to `path` and lets the sidebar follow. */
+async function go(path: string) {
+  await router.push(path)
+  await settle()
+}
+
+/** The panel open from the start, as this browser left it. */
+const leftOpen = () => localStorage.setItem(KEY, '{"expanded":true}')
+
 const panel = () => w!.find('[data-test=usage-panel]')
+const toggle = () => w!.get('[data-test=usage-toggle]')
 const rowOf = (agentId: string) => w!.get(`[data-test=usage-row][data-agent=${agentId}]`)
+const drawnAgents = () =>
+  w!.findAll('[data-test=usage-row]').map((r) => r.attributes('data-agent'))
 const textsIn = (el: { findAll: VueWrapper['findAll'] }, t: string) =>
   el.findAll(`[data-test=${t}]`).map((n) => n.text())
 const windowOf = (agentId: string, id: string) =>
   rowOf(agentId).get(`[data-test=usage-window][data-window="${id}"]`)
+const fillOf = (agentId: string, id: string) =>
+  windowOf(agentId, id).get('[data-test=usage-bar-fill]')
+const widthOf = (el: { element: Element }) => (el.element as HTMLElement).style.width
 
 function at(now: number) {
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
@@ -112,7 +139,7 @@ function at(now: number) {
 }
 
 describe('usage panel', () => {
-  it('the panel sits above the footer', async () => {
+  it('the title row folds and opens the panel', async () => {
     at(NOW)
     await mountSidebar([])
     expect(panel().exists()).toBe(false)
@@ -121,7 +148,7 @@ describe('usage panel', () => {
     expect(panel().exists()).toBe(false)
     w!.unmount()
 
-    await mountSidebar([sessionOf('S1')], [quotaOf('A1', CLAUDE)])
+    await mountSidebar([S1()], [quotaOf('A1', CLAUDE)])
     const aside = w!.get('[data-test=sidebar]').element
     const el = panel().element
     expect(el.parentElement).toBe(aside)
@@ -129,57 +156,187 @@ describe('usage panel', () => {
     expect(el.previousElementSibling!.classList.contains('overflow-y-auto')).toBe(true)
     expect(el.nextElementSibling!.querySelector('[data-test=agent-settings]')).not.toBeNull()
 
+    expect(toggle().element.tagName).toBe('BUTTON')
+    expect(toggle().text()).toBe('Usage')
+    expect(toggle().attributes('aria-expanded')).toBe('false')
+    expect(toggle().element.closest('[data-test=usage-body]')).toBeNull()
+    expect(toggle().findAll('svg')).toHaveLength(1)
+    const chevron = () => toggle().get('svg')
+    expect(chevron().classes()).not.toContain('rotate-90')
+    expect(drawnAgents()).toEqual([])
+
+    await toggle().trigger('click')
+    expect(toggle().attributes('aria-expanded')).toBe('true')
+    expect(chevron().classes()).toContain('rotate-90')
+    expect(localStorage.getItem(KEY)).toBe('{"expanded":true}')
+    expect(drawnAgents()).toEqual(['A1'])
+
+    await toggle().trigger('click')
+    expect(toggle().attributes('aria-expanded')).toBe('false')
+    expect(chevron().classes()).not.toContain('rotate-90')
+    expect(localStorage.getItem(KEY)).toBe('{"expanded":false}')
+    expect(drawnAgents()).toEqual([])
+    w!.unmount()
+
+    // Left open: open as soon as it is drawn.
+    leftOpen()
+    await mountSidebar([S1()], [quotaOf('A1', CLAUDE)])
+    expect(toggle().attributes('aria-expanded')).toBe('true')
+    expect(drawnAgents()).toEqual(['A1'])
+
     // The search does not take a row away.
     await w!.get('[data-test=search]').setValue('nothing like it')
     expect(w!.find('[data-test=no-matching]').exists()).toBe(true)
-    expect(w!.findAll('[data-test=usage-row]')).toHaveLength(1)
+    expect(drawnAgents()).toEqual(['A1'])
   })
 
-  it('a Claude row', async () => {
+  it("folded, the panel shows the conversation's agent", async () => {
     at(NOW)
-    await mountSidebar([sessionOf('S1')], [quotaOf('A1', CLAUDE)])
+    await mountSidebar([S1(), S2()], [quotaOf('A1', CLAUDE), quotaOf('A2', AGY)], '/sessions/S1')
+    expect(toggle().attributes('aria-expanded')).toBe('false')
+    expect(drawnAgents()).toEqual(['A1'])
+    await go('/sessions/S2')
+    expect(drawnAgents()).toEqual(['A2'])
+  })
+
+  it('folded with no conversation, only the title row', async () => {
+    at(NOW)
+    const quotas = [quotaOf('A1', CLAUDE), quotaOf('A2', AGY)]
+    for (const path of ['/', '/agents', '/sessions/nope']) {
+      await mountSidebar([S1(), S2()], quotas, path)
+      expect(panel().exists(), path).toBe(true)
+      expect(w!.find('[data-test=usage-toggle]').exists(), path).toBe(true)
+      expect(drawnAgents(), path).toEqual([])
+      w!.unmount()
+    }
+    await mountSidebar([S1(), S2()], quotas, '/')
+    await toggle().trigger('click')
+    expect(drawnAgents()).toEqual(['A1', 'A2'])
+  })
+
+  it('open, all agents and the current one', async () => {
+    at(NOW)
+    leftOpen()
+    await mountSidebar([S1(), S2()], [quotaOf('A1', CLAUDE), quotaOf('A2', AGY)], '/sessions/S2')
+    expect(drawnAgents()).toEqual(['A1', 'A2'])
+    const current = () => w!.findAll('[data-test=usage-current]')
+    expect(current()).toHaveLength(1)
+    expect(rowOf('A2').findAll('[data-test=usage-current]')).toHaveLength(1)
+    expect(current()[0]!.text()).toBe('Current')
+
+    await go('/')
+    expect(current()).toHaveLength(0)
+    await go('/sessions/nope')
+    expect(current()).toHaveLength(0)
+
+    await go('/sessions/S2')
+    expect(current()).toHaveLength(1)
+    await toggle().trigger('click')
+    expect(drawnAgents()).toEqual(['A2'])
+    expect(current()).toHaveLength(0)
+  })
+
+  it('each agent shows its logo and name', async () => {
+    at(NOW)
+    leftOpen()
+    await mountSidebar([S1(), S2()], [quotaOf('A1', CLAUDE), quotaOf('A2', AGY)])
+    const name = rowOf('A1').get('[data-test=usage-name]')
+    expect(name.text()).toBe('work')
+    expect(name.attributes('data-tip')).toBe('work')
+    expect(name.classes()).toContain('truncate')
+    const logo = name.element.previousElementSibling!
+    expect(logo.tagName.toLowerCase()).toBe('svg')
+    expect(logo.getAttribute('width')).toBe('13')
+    expect(logo.getAttribute('height')).toBe('13')
+    expect(logo.querySelector('path')!.getAttribute('fill')).toBe(agentLogos.claude!.color)
+
+    // A kind with no brand mark: the terminal icon.
+    const other = rowOf('A2').get('[data-test=usage-name]').element.previousElementSibling!
+    expect(other.tagName.toLowerCase()).toBe('svg')
+    expect(other.querySelector('path[fill]')).toBeNull()
+  })
+
+  it("a Claude agent's windows", async () => {
+    at(NOW)
+    await mountSidebar([S1()], [quotaOf('A1', CLAUDE)], '/sessions/S1')
     const row = rowOf('A1')
-    expect(row.get('[data-test=usage-name]').text()).toBe('work')
-    expect(row.findAll('[data-test=usage-line]')).toHaveLength(1)
-    const line = row.get('[data-test=usage-line]')
-    expect(textsIn(line, 'usage-window-label')).toEqual(['5h', '7d', 'Fable'])
-    expect(textsIn(line, 'usage-percent')).toEqual(['20%', '86%', '0%'])
-    expect(textsIn(line, 'usage-reset')).toEqual(['3h 0m', '1d 15h', '1d 15h'])
-    expect(windowOf('A1', '7d').classes()).toContain('text-caution')
-    expect(windowOf('A1', '5h').classes()).toContain('text-rail-muted')
-    expect(windowOf('A1', '5h').attributes('tabindex')).toBe('0')
+    expect(textsIn(row, 'usage-window-label')).toEqual(['5h', '7d', 'Fable'])
+    expect(textsIn(row, 'usage-percent')).toEqual(['20%', '86%', '0%'])
+    expect(textsIn(row, 'usage-reset')).toEqual(['3h 0m', '1d 15h', '1d 15h'])
+    expect(row.findAll('[data-test=usage-bar-fill]').map(widthOf)).toEqual(['20.1%', '86.8%', '0%'])
+    expect(windowOf('A1', '5h').get('[data-test=usage-percent]').classes()).toContain('text-rail-fg')
+    expect(fillOf('A1', '5h').classes()).toContain('bg-accent')
+    expect(windowOf('A1', '7d').get('[data-test=usage-percent]').classes()).toContain('text-caution')
+    expect(fillOf('A1', '7d').classes()).toContain('bg-caution')
+    for (const win of row.findAll('[data-test=usage-window]')) {
+      expect(win.attributes('tabindex')).toBe('0')
+      expect(win.classes()).not.toContain('opacity-45')
+    }
     expect(row.findAll('[data-test=usage-group-label]')).toHaveLength(0)
-    expect(row.findAll('[data-test=usage-ring]').every((r) => !r.classes('opacity-40'))).toBe(true)
     w!.unmount()
 
     // Only 5h and 7d: two windows, no empty third.
-    const two: Quota = { groups: [{ ...CLAUDE.groups[0]!, windows: CLAUDE.groups[0]!.windows.slice(0, 2) }] }
-    await mountSidebar([sessionOf('S1')], [quotaOf('A1', two)])
+    const two: Quota = {
+      groups: [{ ...CLAUDE.groups[0]!, windows: CLAUDE.groups[0]!.windows.slice(0, 2) }],
+    }
+    await mountSidebar([S1()], [quotaOf('A1', two)], '/sessions/S1')
     expect(rowOf('A1').findAll('[data-test=usage-window]')).toHaveLength(2)
   })
 
-  it('an agy row', async () => {
+  it('bars stay in their track', async () => {
     at(NOW)
-    const job = sessionOf('S2', { agentId: 'A2', agentName: 'job' })
-    await mountSidebar([job], [quotaOf('A2', AGY)])
-    const lines = rowOf('A2').findAll('[data-test=usage-line]')
-    expect(lines).toHaveLength(2)
-    const labels = lines.map((l) => l.get('[data-test=usage-group-label]'))
+    const quota: Quota = {
+      groups: [
+        {
+          id: 'main',
+          label: null,
+          title: null,
+          windows: [
+            { id: 'over', label: '5h', usedBp: 12000, resetsAt: NOW + 3600 },
+            { id: 'reset', label: '7d', usedBp: 9800, resetsAt: NOW - 1 },
+          ],
+        },
+      ],
+    }
+    await mountSidebar([S1()], [quotaOf('A1', quota)], '/sessions/S1')
+    const over = windowOf('A1', 'over')
+    expect(over.get('[data-test=usage-percent]').text()).toBe('120%')
+    expect(over.get('[data-test=usage-percent]').classes()).toContain('text-error')
+    expect(widthOf(fillOf('A1', 'over'))).toBe('100%')
+    expect(fillOf('A1', 'over').classes()).toContain('bg-error')
+
+    const reset = windowOf('A1', 'reset')
+    expect(reset.get('[data-test=usage-percent]').text()).toBe('0%')
+    expect(reset.get('[data-test=usage-reset]').text()).toBe('—')
+    expect(widthOf(fillOf('A1', 'reset'))).toBe('0%')
+    expect(fillOf('A1', 'reset').classes()).toContain('bg-accent')
+    expect(reset.get('[data-test=usage-percent]').classes()).toContain('text-rail-fg')
+  })
+
+  it("an agy agent's groups", async () => {
+    at(NOW)
+    await mountSidebar([S1(), S2()], [quotaOf('A2', AGY)], '/sessions/S2')
+    const row = rowOf('A2')
+    const labels = row.findAll('[data-test=usage-group-label]')
     expect(labels.map((l) => l.text())).toEqual(['Gemini', 'Claude/GPT'])
     expect(labels.map((l) => l.attributes('data-tip'))).toEqual([GEMINI.title, THIRD.title])
-    expect(textsIn(lines[0]!, 'usage-window-label')).toEqual(['5h', '7d'])
-    expect(textsIn(lines[0]!, 'usage-percent')).toEqual(['0%', '5%'])
-    expect(textsIn(lines[1]!, 'usage-window-label')).toEqual(['5h', '7d'])
-    expect(textsIn(lines[1]!, 'usage-percent')).toEqual(['0%', '0%'])
-    expect(textsIn(lines[1]!, 'usage-reset')).toEqual(['—', '—'])
+    expect(textsIn(row, 'usage-window-label')).toEqual(['5h', '7d', '5h', '7d'])
+    expect(textsIn(row, 'usage-percent')).toEqual(['0%', '5%', '0%', '0%'])
+    expect(textsIn(row, 'usage-reset').slice(2)).toEqual(['—', '—'])
+    // The windows follow their group's label, in the order they are in.
+    const order = row
+      .findAll('[data-test=usage-group-label], [data-test=usage-window]')
+      .map((n) => (n.attributes('data-test') === 'usage-window' ? 'w' : n.text()))
+    expect(order).toEqual(['Gemini', 'w', 'w', 'Claude/GPT', 'w', 'w'])
     w!.unmount()
 
-    await mountSidebar([job], [quotaOf('A2', { groups: [GEMINI] })])
-    expect(rowOf('A2').findAll('[data-test=usage-line]')).toHaveLength(1)
+    await mountSidebar([S1(), S2()], [quotaOf('A2', { groups: [GEMINI] })], '/sessions/S2')
+    expect(rowOf('A2').findAll('[data-test=usage-group-label]')).toHaveLength(1)
+    expect(rowOf('A2').findAll('[data-test=usage-window]')).toHaveLength(2)
     w!.unmount()
 
-    await mountSidebar([job], [quotaOf('A2', { groups: [] })])
-    expect(rowOf('A2').findAll('[data-test=usage-line]')).toHaveLength(0)
+    await mountSidebar([S1(), S2()], [quotaOf('A2', { groups: [] })], '/sessions/S2')
+    expect(rowOf('A2').findAll('[data-test=usage-window]')).toHaveLength(0)
     expect(rowOf('A2').get('[data-test=usage-short]').text()).toBe('Unavailable')
     expect(rowOf('A2').get('[data-test=usage-short]').attributes('data-tip')).toBeUndefined()
   })
@@ -195,50 +352,66 @@ describe('usage panel', () => {
         'Not signed in',
         'Run claude to sign in',
       ],
-      [[quotaOf('A1', null, { kind: 'unavailable', message: 'rate limited' })], 'Unavailable', 'rate limited'],
-      [[quotaOf('A1', null, { kind: 'stale' })], 'Unavailable', 'updates when this account runs again'],
+      [
+        [quotaOf('A1', null, { kind: 'unavailable', message: 'rate limited' })],
+        'Unavailable',
+        'rate limited',
+      ],
+      [
+        [quotaOf('A1', null, { kind: 'stale' })],
+        'Unavailable',
+        'updates when this account runs again',
+      ],
     ]
     for (const [quotas, text, tip] of cases) {
-      await mountSidebar([sessionOf('S1')], quotas)
+      await mountSidebar([S1()], quotas, '/sessions/S1')
       expect(short().text(), text).toBe(text)
       expect(short().attributes('data-tip'), text).toBe(tip)
       expect(short().classes()).toContain('text-rail-faint')
+      expect(short().attributes('tabindex')).toBe('0')
+      // Under the name, in the agent's block.
+      const children = [...rowOf('A1').element.children]
+      const nameAt = children.findIndex((c) => c.querySelector('[data-test=usage-name]'))
+      expect(children.indexOf(short().element)).toBeGreaterThan(nameAt)
+      expect(nameAt).toBeGreaterThanOrEqual(0)
       expect(rowOf('A1').findAll('[data-test=usage-window]')).toHaveLength(0)
       w!.unmount()
     }
   })
 
-  it('failed reads fade the rings', async () => {
+  it('failed reads fade the windows', async () => {
     at(NOW)
     const U = NOW - 1200
     await mountSidebar(
-      [sessionOf('S1')],
+      [S1()],
       [quotaOf('A1', CLAUDE, { kind: 'unavailable', message: 'rate limited' }, U)],
+      '/sessions/S1',
     )
     expect(textsIn(rowOf('A1'), 'usage-percent')).toEqual(['20%', '86%', '0%'])
-    const rings = rowOf('A1').findAll('[data-test=usage-ring]')
-    expect(rings).toHaveLength(3)
-    expect(rings.every((r) => r.classes('opacity-40'))).toBe(true)
-    for (const win of rowOf('A1').findAll('[data-test=usage-window]')) {
-      expect(win.attributes('data-tip')).toContain(`Updated ${formatClock(U)}`)
-      expect(win.attributes('data-tip')).toContain('rate limited')
-    }
+    expect(rowOf('A1').findAll('[data-test=usage-bar-fill]')).toHaveLength(3)
+    const windows = () => rowOf('A1').findAll('[data-test=usage-window]')
+    expect(windows()).toHaveLength(3)
+    expect(windows().every((x) => x.classes('opacity-45'))).toBe(true)
     expect(windowOf('A1', '5h').attributes('data-tip')).toBe(
       `${formatClock(1796979600)} · Updated ${formatClock(U)} · rate limited`,
     )
 
     usageState.quotas = { A1: quotaOf('A1', CLAUDE, { kind: 'stale' }, U) }
     await nextTick()
-    expect(windowOf('A1', '5h').attributes('data-tip')).toContain('updates when this account runs again')
+    expect(windowOf('A1', '5h').attributes('data-tip')).toContain(
+      'updates when this account runs again',
+    )
 
-    usageState.quotas = { A1: quotaOf('A1', CLAUDE, { kind: 'not_signed_in', hint: 'Run claude to sign in' }, U) }
+    usageState.quotas = {
+      A1: quotaOf('A1', CLAUDE, { kind: 'not_signed_in', hint: 'Run claude to sign in' }, U),
+    }
     await nextTick()
     expect(windowOf('A1', '5h').attributes('data-tip')).toContain('Run claude to sign in')
     expect(windowOf('A1', '5h').attributes('data-tip')).not.toContain('Not signed in')
 
     usageState.quotas = { A1: quotaOf('A1', CLAUDE, null, U) }
     await nextTick()
-    expect(rowOf('A1').findAll('[data-test=usage-ring]').some((r) => r.classes('opacity-40'))).toBe(false)
+    expect(w!.findAll('.opacity-45')).toHaveLength(0)
     expect(windowOf('A1', '5h').attributes('data-tip')).toBe(formatClock(1796979600))
   })
 
@@ -246,14 +419,20 @@ describe('usage panel', () => {
     at(NOW)
     const soon: Quota = {
       groups: [
-        { id: 'main', label: null, title: null, windows: [{ id: '5h', label: '5h', usedBp: 9800, resetsAt: NOW + 61 }] },
+        {
+          id: 'main',
+          label: null,
+          title: null,
+          windows: [{ id: '5h', label: '5h', usedBp: 9800, resetsAt: NOW + 61 }],
+        },
       ],
     }
-    await mountSidebar([sessionOf('S1')], [quotaOf('A1', soon)])
+    await mountSidebar([S1()], [quotaOf('A1', soon)], '/sessions/S1')
     const win = () => windowOf('A1', '5h')
+    const percent = () => win().get('[data-test=usage-percent]')
     expect(win().get('[data-test=usage-reset]').text()).toBe('1m')
-    expect(win().get('[data-test=usage-percent]').text()).toBe('98%')
-    expect(win().classes()).toContain('text-error')
+    expect(percent().text()).toBe('98%')
+    expect(percent().classes()).toContain('text-error')
 
     vi.advanceTimersByTime(2000)
     await nextTick()
@@ -262,36 +441,31 @@ describe('usage panel', () => {
     vi.advanceTimersByTime(60_000)
     await nextTick()
     expect(win().get('[data-test=usage-reset]').text()).toBe('—')
-    expect(win().get('[data-test=usage-percent]').text()).toBe('0%')
-    expect(win().classes()).not.toContain('text-error')
-    expect(win().classes()).not.toContain('text-caution')
-    expect(win().get('[data-test=usage-ring]').classes()).not.toContain('text-error')
+    expect(percent().text()).toBe('0%')
+    expect(percent().classes()).not.toContain('text-error')
+    expect(percent().classes()).not.toContain('text-caution')
+    expect(widthOf(fillOf('A1', '5h'))).toBe('0%')
     expect(win().attributes('data-tip')).toBeUndefined()
   })
 
   it('tips', async () => {
     at(NOW)
-    const job = sessionOf('S2', { agentId: 'A2', agentName: 'job' })
-    await mountSidebar([sessionOf('S1'), job], [quotaOf('A1', CLAUDE), quotaOf('A2', AGY)])
+    leftOpen()
+    await mountSidebar([S1(), S2()], [quotaOf('A1', CLAUDE), quotaOf('A2', AGY)])
     expect(windowOf('A1', '5h').attributes('data-tip')).toBe(formatClock(1796979600))
     expect(windowOf('A1', '7d').attributes('data-tip')).toBe(formatClock(1797109200))
     // No reset: no hover.
-    const third = rowOf('A2').findAll('[data-test=usage-line]')[1]!
-    expect(third.findAll('[data-test=usage-window]').map((x) => x.attributes('data-tip'))).toEqual([
-      undefined,
-      undefined,
-    ])
-    expect(rowOf('A1').get('[data-test=usage-name]').attributes('data-tip')).toBe('work')
-    expect(rowOf('A1').get('[data-test=usage-name]').classes()).toContain('truncate')
+    const third = rowOf('A2').findAll('[data-test=usage-window]').slice(2)
+    expect(third.map((x) => x.attributes('data-tip'))).toEqual([undefined, undefined])
     // Claude's kind first, then the other.
-    expect(w!.findAll('[data-test=usage-row]').map((r) => r.attributes('data-agent'))).toEqual(['A1', 'A2'])
+    expect(drawnAgents()).toEqual(['A1', 'A2'])
   })
 
   it('an agent with no conversation left forgets its quota', async () => {
     at(NOW)
-    const job = sessionOf('S2', { agentId: 'A2', agentName: 'job' })
-    await mountSidebar([sessionOf('S1'), job], [quotaOf('A1', CLAUDE), quotaOf('A2', AGY)])
-    sessionsState.sessions = [sessionOf('S1')]
+    leftOpen()
+    await mountSidebar([S1(), S2()], [quotaOf('A1', CLAUDE), quotaOf('A2', AGY)])
+    sessionsState.sessions = [S1()]
     await nextTick()
     expect(w!.findAll('[data-test=usage-row]')).toHaveLength(1)
     expect(Object.keys(usageState.quotas)).toEqual(['A1'])
@@ -300,5 +474,25 @@ describe('usage panel', () => {
     await nextTick()
     expect(Object.keys(usageState.quotas)).toEqual(['A1'])
     expect(panel().exists()).toBe(false)
+    w!.unmount()
+
+    // Folded, the agents not drawn keep their numbers.
+    localStorage.removeItem(KEY)
+    await mountSidebar([S1(), S2()], [quotaOf('A1', CLAUDE), quotaOf('A2', AGY)], '/')
+    expect(drawnAgents()).toEqual([])
+    expect(Object.keys(usageState.quotas).sort()).toEqual(['A1', 'A2'])
+  })
+
+  it('no narrow mode', async () => {
+    at(NOW)
+    leftOpen()
+    await mountSidebar([S1(), S2()], [quotaOf('A1', CLAUDE), quotaOf('A2', AGY)])
+    expect(panel().attributes('data-compact')).toBeUndefined()
+    const hidden = panel().findAll('[aria-hidden=true]')
+    expect(hidden.length).toBeGreaterThan(0)
+    expect(hidden.every((h) => h.element.tagName.toLowerCase() === 'svg')).toBe(true)
+    for (const win of panel().findAll('[data-test=usage-window]')) {
+      expect(win.findAll('[data-test=usage-percent]')).toHaveLength(1)
+    }
   })
 })

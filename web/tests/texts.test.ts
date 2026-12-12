@@ -241,4 +241,8 @@ describe('texts', () => {
       'Remove "T" from Alweice Hub? The conversation stays in work\'s own history; you can add it back later.',
     )
   })
+
+  it('PRD-22 texts', () => {
+    expect(texts.usageCurrent).toBe('Current')
+  })
 })
