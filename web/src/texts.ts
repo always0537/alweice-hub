@@ -14,6 +14,14 @@ const backgroundWords: [BackgroundKind, string, string][] = [
   ['scheduled', 'scheduled', 'scheduled'],
 ]
 
+// What the background card calls each kind of background work, one piece at a time.
+const backgroundKind: Record<BackgroundKind, string> = {
+  subagent: 'subagent',
+  shell: 'shell',
+  monitor: 'monitor',
+  scheduled: 'scheduled',
+}
+
 // What a summary row calls each kind of tool call, in the order it lists them.
 const summaryWords: [SummaryKind, string, string][] = [
   ['edits', 'edit', 'edits'],
@@ -158,6 +166,19 @@ export const texts = {
         return n > 0 ? [counted(n, one, many)] : []
       })
       .join(' · '),
+  // The background card above the composer (PRD-20): its open and close button, each piece of
+  // work's kind (also its name when it has no description), and how long it has run:
+  // `45s`, `3m`, `1h 5m` (PRD-20 decision 7).
+  showBackground: 'Show background tasks',
+  hideBackground: 'Hide background tasks',
+  backgroundKind,
+  elapsed: (ms: number) => {
+    const sec = Math.floor(Math.max(0, ms) / 1000)
+    if (sec < 60) return `${sec}s`
+    const min = Math.floor(sec / 60)
+    if (min < 60) return `${min}m`
+    return `${Math.floor(min / 60)}h ${min % 60}m`
+  },
   newConversation: 'New conversation',
   newConversationIn: (folder: string) => `New conversation in ${folder}`,
   startConversation: 'Start conversation',

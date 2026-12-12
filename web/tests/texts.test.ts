@@ -276,4 +276,30 @@ describe('texts', () => {
     expect(of('monitor', 'shell')).toBe('1 shell · 1 monitor')
     expect(of()).toBe('')
   })
+
+  it('background card texts say what PRD-20 says', () => {
+    expect(texts.showBackground).toBe('Show background tasks')
+    expect(texts.hideBackground).toBe('Hide background tasks')
+    expect(texts.backgroundKind).toEqual({
+      subagent: 'subagent',
+      shell: 'shell',
+      monitor: 'monitor',
+      scheduled: 'scheduled',
+    })
+  })
+
+  it('elapsed time', () => {
+    const cases: [number, string][] = [
+      [-5000, '0s'],
+      [0, '0s'],
+      [45_000, '45s'],
+      [59_999, '59s'],
+      [60_000, '1m'],
+      [3_599_999, '59m'],
+      [3_600_000, '1h 0m'],
+      [3_900_000, '1h 5m'],
+      [90_060_000, '25h 1m'],
+    ]
+    for (const [ms, shown] of cases) expect(texts.elapsed(ms), String(ms)).toBe(shown)
+  })
 })

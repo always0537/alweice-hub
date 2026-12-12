@@ -62,6 +62,7 @@ import { texts } from '../../texts'
 import { setDrawer } from '../../ui'
 import Icon from '../ui/Icon.vue'
 import StatusMark from '../ui/StatusMark.vue'
+import BackgroundDock from './BackgroundDock.vue'
 import ChangedFiles from './ChangedFiles.vue'
 import Composer from './Composer.vue'
 import EndedBar from './EndedBar.vue'
@@ -707,6 +708,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
       class="shrink-0 px-6 pt-1 pb-4 max-md:px-3 max-md:pb-3 [&>*]:mx-auto [&>*]:max-w-[780px]"
     >
       <!-- A new one for another session, so it starts closed there. -->
+      <BackgroundDock v-if="live" :key="id" :session-id="id" :items="current.background ?? []" />
       <TaskDock v-if="live" :key="id" />
       <Composer
         v-if="live"
