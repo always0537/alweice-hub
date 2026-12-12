@@ -230,6 +230,7 @@ describe('texts', () => {
     })
     expect(texts.removeAgentRunning(1)).toBe('1 of them are running and will be ended.')
     expect(texts.couldntStop('x')).toBe("Couldn't stop: x")
+    expect(texts.contextPercent(42)).toBe('Ctx 42%')
     expect(texts.couldntResume('x')).toBe("Couldn't resume: x")
     expect(texts.exited('work', 'x')).toBe('work exited: x')
     expect(texts.turnError('x')).toBe('This turn failed: x')

@@ -75,7 +75,18 @@ test('the context meter follows the agent', async ({ page }) => {
 
   // The first report, beside Send, the tokens on hover.
   await expect(meterOf(page)).toBeVisible()
-  await expect(percentOf(page)).toHaveText('23%')
+  await expect(percentOf(page)).toHaveText('Ctx 23%')
+  // A pill with a border; the ring in the accent color while under 80%.
+  await expect(meterOf(page)).toHaveCSS('border-top-width', '1px')
+  const accent = await page.evaluate(() => {
+    const probe = document.createElement('span')
+    probe.className = 'text-accent'
+    document.body.appendChild(probe)
+    const color = getComputedStyle(probe).color
+    probe.remove()
+    return color
+  })
+  await expect(meterOf(page).locator('svg')).toHaveCSS('color', accent)
   await expect(meterOf(page)).toHaveAttribute('data-tip', '46k / 200k tokens')
   await expect(meterOf(page)).toHaveClass(/text-muted/)
   await meterOf(page).hover()
@@ -84,17 +95,17 @@ test('the context meter follows the agent', async ({ page }) => {
   // Read again, the core still has the last report.
   await page.reload()
   await expect(page.getByTestId('chat-input')).toBeVisible()
-  await expect(percentOf(page)).toHaveText('23%')
+  await expect(percentOf(page)).toHaveText('Ctx 23%')
 
   // Each report of the turn; another model keeps the last one.
   await sendMessage(page, 'Look around')
-  await expect(percentOf(page)).toHaveText('80%')
+  await expect(percentOf(page)).toHaveText('Ctx 80%')
   await expect(meterOf(page)).toHaveClass(/text-caution/)
-  await expect(percentOf(page)).toHaveText('95%')
+  await expect(percentOf(page)).toHaveText('Ctx 95%')
   await expect(meterOf(page)).toHaveClass(/text-error/)
   await expect(page.getByTestId('working')).toHaveCount(0)
   await expect(meterOf(page)).toHaveAttribute('data-tip', '190k / 200k tokens')
-  await expect(percentOf(page)).toHaveText('95%')
+  await expect(percentOf(page)).toHaveText('Ctx 95%')
 
   // Find does not see the meter.
   const answer = contentOf(page).getByText('Looking around.', { exact: true })
