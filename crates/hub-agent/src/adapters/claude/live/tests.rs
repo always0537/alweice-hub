@@ -2842,6 +2842,13 @@ async fn live_stop_hook_crons() {
     let descriptions = descriptions(&events);
     assert_eq!(descriptions["7b971670"], "reply woke");
     assert_eq!(descriptions["f4a4a5e8"], "reply tick");
+    // The shell can be stopped, a schedule cannot (PRD-20 ADR-20-1).
+    for item in events.iter().flat_map(|e| match e {
+        SessionEvent::Background { items } => items.as_slice(),
+        _ => &[],
+    }) {
+        assert_eq!(item.stoppable, item.kind == Shell, "{item:?}");
+    }
     for id in [
         "60355cc5-e3fc-434b-926f-96b62c25a8cd",
         "0133e097-a301-462a-a428-db64a74829dc",
