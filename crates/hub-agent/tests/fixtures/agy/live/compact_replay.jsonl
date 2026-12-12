@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"11111111-1111-4111-8111-111111111111","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Reply with OK only. Filler follows: <FILLER>"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"11111111-1111-4111-8111-111111111111","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"OK"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"11111111-1111-4111-8111-111111111111","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"/compact"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"11111111-1111-4111-8111-111111111111","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":" keep the greeting"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"11111111-1111-4111-8111-111111111111","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"確認內容已完成精簡並保留問候語。等待後續操作指令以繼續協助。\n\n"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"11111111-1111-4111-8111-111111111111","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"已完成對話壓縮，並保留先前的開場互動內容。接下來需要我協助什麼？"}}}}
