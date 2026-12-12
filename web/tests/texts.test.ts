@@ -263,6 +263,8 @@ describe('texts', () => {
     expect(texts.compactionBusy).toBe('A compaction is already queued or running')
     expect(texts.queuedCommand('Compact', 'keep x')).toBe('Compact: keep x')
     expect(texts.cancelQueued('compaction')).toBe('Cancel compaction')
+    expect(texts.slashCommand('compact', '[instructions]')).toBe('/compact [instructions]')
+    expect(texts.slashCommand('plan', '')).toBe('/plan')
   })
 
   it('backgroundDetail', () => {

@@ -6,12 +6,17 @@
 // does the sending; this only shows it. Left of Send or Stop, the context the agent last said it
 // uses, once it has said, and the compact button (PRD-21): it compacts the conversation, also with
 // nothing typed, and cannot be pressed while a compaction is queued or running, or while sending.
-import { computed } from 'vue'
-import type { Choice, ContextUsage } from '../../api'
+// Typing `/` at the very start lists the Hub's commands whose names start with what follows it
+// (`SlashMenu`), while the caret is before the first space: the arrow keys select one, Enter or Tab
+// puts `/<name> ` in the field, Escape closes the list until the text changes. Nothing is selected
+// when it opens, so Enter sends what is typed unless one was selected.
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
+import type { Choice, CommandSpec, ContextUsage } from '../../api'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'
 import Select from '../ui/Select.vue'
 import ContextMeter from './ContextMeter.vue'
+import SlashMenu from './SlashMenu.vue'
 
 const props = defineProps<{
   turnRunning: boolean
@@ -30,6 +35,8 @@ const props = defineProps<{
   compactBusy: boolean
   // Something typed or a command is on its way to the core.
   sending: boolean
+  // The Hub's commands, as the core lists them; `null` until read.
+  commands: CommandSpec[] | null
 }>()
 const text = defineModel<string>({ required: true })
 const emit = defineEmits<{
@@ -38,6 +45,8 @@ const emit = defineEmits<{
   pickModel: [id: string]
   pickMode: [id: string]
   compact: []
+  // `/` was typed before the command list was read.
+  loadCommands: []
 }>()
 
 // A chip only shows once the agent has said what is in use: a guess would show the wrong
@@ -51,7 +60,95 @@ const asOptions = (list: Choice[] | null | undefined, current: string | null | u
 const modelOptions = computed(() => asOptions(props.models, props.model))
 const modeOptions = computed(() => asOptions(props.modes, props.mode))
 
+// The command list under `/`.
+const field = useTemplateRef<HTMLTextAreaElement>('field')
+const LIST_ID = 'slash-menu'
+const optionId = (spec: CommandSpec) => `slash-option-${spec.name}`
+// Where the caret is, read again as the field is typed in, clicked or selected in.
+const caret = ref(0)
+// The text the list was closed on with Escape: it stays closed until the text changes.
+const dismissed = ref<string | null>(null)
+// The selected command; -1 for none.
+const active = ref(-1)
+
+function readCaret() {
+  caret.value = field.value?.selectionStart ?? text.value.length
+}
+
+/** What is typed after `/` up to the first whitespace; `null` when no list is to show. */
+const typedName = computed(() => {
+  const t = text.value
+  if (!t.startsWith('/')) return null
+  const space = t.search(/\s/)
+  if (space !== -1 && caret.value > space) return null
+  return t.slice(1, space === -1 ? undefined : space)
+})
+const matches = computed(() => {
+  const name = typedName.value
+  if (name === null || !props.commands) return []
+  return props.commands.filter((c) => c.name.startsWith(name))
+})
+const menuOpen = computed(() => dismissed.value !== text.value && matches.value.length > 0)
+const activeId = computed(() => {
+  const spec = menuOpen.value ? matches.value[active.value] : undefined
+  return spec ? optionId(spec) : undefined
+})
+
+// What is typed changed: the list may open again, with nothing selected.
+watch(text, () => {
+  dismissed.value = null
+  if (field.value !== document.activeElement) caret.value = text.value.length
+})
+watch(typedName, (name) => {
+  active.value = -1
+  if (name !== null && props.commands === null) emit('loadCommands')
+})
+
+async function pick(spec: CommandSpec) {
+  const picked = `/${spec.name} `
+  // The caret goes to the end, after the space: the list closes.
+  caret.value = picked.length
+  text.value = picked
+  active.value = -1
+  await nextTick()
+  const el = field.value
+  if (!el) return
+  el.focus()
+  el.setSelectionRange(text.value.length, text.value.length)
+  readCaret()
+}
+
+/** The keys the open command list takes; answers whether it took this one. */
+function onMenuKey(e: KeyboardEvent): boolean {
+  if (!menuOpen.value || e.isComposing) return false
+  const count = matches.value.length
+  switch (e.key) {
+    case 'ArrowDown':
+      active.value = active.value + 1 >= count ? 0 : active.value + 1
+      return true
+    case 'ArrowUp':
+      active.value = active.value <= 0 ? count - 1 : active.value - 1
+      return true
+    case 'Escape':
+      dismissed.value = text.value
+      return true
+    case 'Enter':
+    case 'Tab': {
+      // Nothing selected: Enter sends, Tab moves the focus, as without the list.
+      const spec = matches.value[active.value]
+      if (!spec || e.shiftKey) return false
+      void pick(spec)
+      return true
+    }
+  }
+  return false
+}
+
 function onKey(e: KeyboardEvent) {
+  if (onMenuKey(e)) {
+    e.preventDefault()
+    return
+  }
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return
   e.preventDefault()
   emit('send')
@@ -68,17 +165,35 @@ const plain =
 <template>
   <div data-test="chat">
     <div
-      class="rounded-xl border border-line bg-surface shadow-sm transition-colors duration-150 focus-within:border-line-strong motion-reduce:transition-none"
+      class="relative rounded-xl border border-line bg-surface shadow-sm transition-colors duration-150 focus-within:border-line-strong motion-reduce:transition-none"
     >
+      <SlashMenu
+        v-if="menuOpen"
+        :commands="matches"
+        :active="active"
+        :list-id="LIST_ID"
+        :option-id="optionId"
+        @pick="pick"
+      />
       <textarea
         id="chat-input"
+        ref="field"
         v-model="text"
+        role="combobox"
+        aria-autocomplete="list"
+        :aria-expanded="menuOpen"
+        :aria-controls="LIST_ID"
+        :aria-activedescendant="activeId"
         rows="2"
         :aria-label="turnRunning ? texts.messagePlaceholderBusy : texts.messagePlaceholder"
         :placeholder="turnRunning ? texts.messagePlaceholderBusy : texts.messagePlaceholder"
         class="scroll-thin block max-h-[220px] min-h-14 w-full resize-none overflow-y-auto rounded-t-xl bg-transparent px-4 pt-3 pb-1 text-[14px] leading-[1.6] text-fg outline-none placeholder:text-faint"
         data-test="chat-input"
         @keydown="onKey"
+        @input="readCaret"
+        @keyup="readCaret"
+        @click="readCaret"
+        @select="readCaret"
       />
       <div class="flex min-w-0 items-center gap-1 px-2 pt-1 pb-2">
         <span id="session-model-label" class="sr-only">{{ texts.modelLabel }}</span>

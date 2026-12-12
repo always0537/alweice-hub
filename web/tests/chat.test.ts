@@ -464,6 +464,19 @@ describe('a live session', () => {
 describe('ending and resuming', () => {
   const ended = (over: Partial<Session> = {}) => sessionOf('S1', { state: 'ended', ...over })
 
+  it('the compact button only shows while the conversation runs', async () => {
+    await openLive()
+    const compact = () => wrapper.findAll('[data-test=compact]')
+    expect(compact()).toHaveLength(1)
+    await send(ev(6, 'updated', ended()))
+    expect(wrapper.find('[data-test=resume]').exists()).toBe(true)
+    expect(compact()).toHaveLength(0)
+    // Resumed: running again, the button back.
+    await send(ev(7, 'updated', sessionOf('S1', { state: 'running' })))
+    expect(wrapper.find('[data-test=chat-input]').exists()).toBe(true)
+    expect(compact()).toHaveLength(1)
+  })
+
   it('end, resume and ended notice', async () => {
     answer('POST /api/sessions/S1/end', { status: 202, body: {} })
     await openLive(
