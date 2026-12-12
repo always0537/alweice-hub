@@ -1,7 +1,7 @@
 // The Hub's command list (PRD-21): how text typed is read as a command by the list, and when the
 // list is read.
 import { describe, expect, it } from 'vitest'
-import type { CommandSpec } from '../src/api'
+import { Unreachable, type CommandSpec } from '../src/api'
 import { parseCommand, resetCommands, useCommands } from '../src/commands'
 import { answer, calls, COMPACT, later, open, state, useFakeCore, wrapper } from './harness'
 
@@ -93,5 +93,22 @@ describe('useCommands', () => {
     reply.give({ status: 200, body: { commands: [COMPACT] } })
     await read
     expect(commands.value).toBeNull()
+  })
+})
+
+describe('useCommands joining a quiet read', () => {
+  const reads = () => calls.filter((c) => c.path === '/api/commands')
+
+  it('the command list loads once signed in: a send joining a quiet read that fails reads again', async () => {
+    const { load } = useCommands()
+    const first = later()
+    answer('GET /api/commands', first.reply, { status: 200, body: { commands: [COMPACT] } })
+    const quiet = load({ quiet: true })
+    const loud = load()
+    expect(reads()).toHaveLength(1)
+    first.give({ status: 500 })
+    await expect(quiet).rejects.toBeInstanceOf(Unreachable)
+    expect(await loud).toEqual([COMPACT])
+    expect(reads()).toHaveLength(2)
   })
 })

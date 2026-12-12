@@ -11,11 +11,13 @@
 // since the core and the web app ship together; a read that failed is tried again when the
 // command list opens or text starting with `/` is sent.
 import { ref } from 'vue'
-import { getCommands, ApiError, type CommandSpec } from './api'
+import { getCommands, ApiError, Unreachable, type CommandSpec } from './api'
 
 const commands = ref<CommandSpec[] | null>(null)
 const error = ref('')
 let loading: Promise<CommandSpec[]> | null = null
+// Whether the read under way is quiet.
+let loadingQuiet = false
 // Bumped on reset: a read still under way then does not fill the list of the next sign-in.
 let generation = 0
 
@@ -24,11 +26,19 @@ const UNREACHABLE = 'The core could not be reached'
 
 /**
  * Reads the list unless it is there already; calls made while a read is under way share it.
- * `quiet`: failing to reach the core does not show "Can't reach". Rejects as the read did.
+ * `quiet`: failing to reach the core does not show "Can't reach". Rejects as the read did. A call
+ * that is not quiet joining a quiet read that could not reach the core reads once more, not
+ * quietly: what failed is then shown.
  */
 function load({ quiet = false }: { quiet?: boolean } = {}): Promise<CommandSpec[]> {
   if (commands.value !== null) return Promise.resolve(commands.value)
-  if (loading) return loading
+  if (loading) {
+    if (quiet || !loadingQuiet) return loading
+    return loading.catch((e: unknown) => {
+      if (e instanceof Unreachable) return load()
+      throw e
+    })
+  }
   const started = generation
   const read = (async () => {
     try {
@@ -46,6 +56,7 @@ function load({ quiet = false }: { quiet?: boolean } = {}): Promise<CommandSpec[
     }
   })()
   loading = read
+  loadingQuiet = quiet
   return read
 }
 
