@@ -1,6 +1,7 @@
-//! `/api/sessions*` and `/api/agents/{id}/existing-sessions`: thin HTTP wrappers around
-//! [`Sessions`](crate::sessions::Sessions). Every route sits behind the sign-in gate. Status
-//! codes, error codes and messages all come from [`SessionError`].
+//! `/api/sessions*`, `/api/agents/{id}/existing-sessions` and `/api/commands`: thin HTTP
+//! wrappers around [`Sessions`](crate::sessions::Sessions) and the Hub's command list. Every
+//! route sits behind the sign-in gate. Status codes, error codes and messages all come from
+//! [`SessionError`].
 
 use std::sync::Arc;
 
@@ -13,6 +14,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use hub_agent::session::Answer;
+use hub_agent::session::command::{self, COMMANDS};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -35,6 +37,9 @@ pub const END_PATH: &str = "/api/sessions/{id}/end";
 pub const RESUME_PATH: &str = "/api/sessions/{id}/resume";
 pub const PIN_PATH: &str = "/api/sessions/{id}/pin";
 pub const SEEN_PATH: &str = "/api/sessions/{id}/seen";
+pub const COMMANDS_PATH: &str = "/api/commands";
+pub const SESSION_COMMANDS_PATH: &str = "/api/sessions/{id}/commands";
+pub const QUEUE_PATH: &str = "/api/sessions/{id}/queue/{queue_id}";
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -53,6 +58,9 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(RESUME_PATH, post(resume))
         .route(PIN_PATH, put(set_pinned))
         .route(SEEN_PATH, post(seen))
+        .route(COMMANDS_PATH, get(list_commands))
+        .route(SESSION_COMMANDS_PATH, post(run_command))
+        .route(QUEUE_PATH, delete(cancel_queued))
 }
 
 impl AppState {
@@ -332,5 +340,76 @@ async fn seen(
     match state.sessions.mark_seen(&id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => state.session_error("mark session seen", e),
+    }
+}
+
+/// `GET /api/commands`: the Hub's commands, with the fields the web app uses (ADR-21-1).
+async fn list_commands() -> Response {
+    let commands: Vec<Value> = COMMANDS
+        .iter()
+        .map(|spec| {
+            json!({
+                "name": spec.name,
+                "args": spec.args,
+                "description": spec.description,
+                "label": spec.label,
+                "noun": spec.noun,
+                "cancellable": spec.cancellable,
+            })
+        })
+        .collect();
+    Json(json!({ "commands": commands })).into_response()
+}
+
+/// `"args"` of a command's body: missing, `null` or only white space is none; else the
+/// string trimmed.
+fn args_of(body: &Map<String, Value>) -> Result<Option<String>, ApiError> {
+    match body.get("args") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(args)) => {
+            let args = args.trim();
+            Ok((!args.is_empty()).then(|| args.to_string()))
+        }
+        Some(_) => Err(ApiError::bad_request("\"args\" must be a string.")),
+    }
+}
+
+/// `POST /api/sessions/{id}/commands` with `{"name": "compact", "args": "..."}`: made from the
+/// command list and queued as a prompt is, answered with its queue id. A name not in the list
+/// is a 400 whether the session exists or not.
+async fn run_command(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let fields = object(body).and_then(|body| {
+        let name = string_field(&body, "name")?.to_string();
+        let args = args_of(&body)?;
+        Ok((name, args))
+    });
+    let (name, args) = match fields {
+        Ok(f) => f,
+        Err(e) => return e.into_response(),
+    };
+    let Some(spec) = command::find(&name) else {
+        return state.session_error("run command", SessionError::UnknownCommand);
+    };
+    match state.sessions.command(&id, (spec.build)(args)).await {
+        Ok(queue_id) => {
+            (StatusCode::ACCEPTED, Json(json!({ "queueId": queue_id }))).into_response()
+        }
+        Err(e) => state.session_error("run command", e),
+    }
+}
+
+/// `DELETE /api/sessions/{id}/queue/{queueId}`: takes a queued command off the queue. The
+/// body is not read.
+async fn cancel_queued(
+    State(state): State<Arc<AppState>>,
+    Path((id, queue_id)): Path<(String, String)>,
+) -> Response {
+    match state.sessions.cancel_queued(&id, &queue_id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => state.session_error("cancel queued", e),
     }
 }
