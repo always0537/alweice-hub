@@ -1,28 +1,61 @@
-// What the session specs share. `cargo xtask e2e` gives the core a session script
-// (HUB_E2E_SESSION_SCRIPT) that it reads again on every call, so rewriting the file changes what
-// the agents' histories hold and how their live sessions answer; a home folder (HUB_E2E_HOME)
-// with a signed-in `.claude-e2e` next to the default `.claude`, which is not signed in; an
-// empty working folder (HUB_E2E_WORK_DIR); and a quota script (HUB_E2E_QUOTA_SCRIPT) the core
+// What the session specs share. `cargo xtask e2e` starts one core for each Playwright worker and
+// passes, in HUB_E2E_CORES, the path of a JSON array whose element i is the core of the worker
+// with parallelIndex i; the specs of a worker use its core alone, through what this file exports.
+// Each core has a session script (`sessionScript`) that it reads again on every call, so
+// rewriting the file changes what the agents' histories hold and how their live sessions answer;
+// a home folder (`home`) with a signed-in `.claude-e2e` next to the default `.claude`, which is
+// not signed in; an empty working folder (`workDir`); and a quota script (`quotaScript`) the core
 // reads instead of the agents' real quota, again on every read: by agent id, a quota or an error
-// (an agent not in it reads as unavailable). The specs share one core, so each leaves no agent
-// behind and both scripts empty.
+// (an agent not in it reads as unavailable). The specs of a worker share its core, so each leaves
+// no agent behind and both scripts empty.
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { test as base, expect, request, type APIResponse, type Page } from '@playwright/test'
 
-/** Playwright's `test` with `baseURL` set to the core's address; every spec takes `test` here. */
+/** One element of the cores file (`cargo xtask e2e` writes it). */
+interface Core {
+  url: string
+  password: string
+  sessionScript: string
+  quotaScript: string
+  workDir: string
+  home: string
+}
+
+/**
+ * The core of this worker: element `TEST_PARALLEL_INDEX` of the cores file. The main process
+ * loads this file too, to list the tests, without TEST_PARALLEL_INDEX; it takes element 0.
+ */
+function ownCore(): Core {
+  const file = process.env.HUB_E2E_CORES
+  if (!file) throw new Error('HUB_E2E_CORES is not set; run the end-to-end tests with cargo xtask e2e')
+  const index = Number(process.env.TEST_PARALLEL_INDEX ?? 0)
+  let cores: unknown
+  try {
+    cores = JSON.parse(readFileSync(file, 'utf8'))
+  } catch (e) {
+    throw new Error(`cannot read the cores file ${file} for worker ${index}: ${e}`)
+  }
+  if (!Array.isArray(cores)) throw new Error(`the cores file ${file} does not hold an array (worker ${index})`)
+  if (!(index < cores.length)) throw new Error(`the cores file ${file} has no core for worker ${index}`)
+  return cores[index] as Core
+}
+
+const core = ownCore()
+
+/** Playwright's `test` with `baseURL` set to this worker's core; every spec takes `test` here. */
 export const test = base.extend({
   baseURL: async ({}, use) => {
-    await use(process.env.HUB_E2E_URL ?? '')
+    await use(core.url)
   },
 })
 export { expect }
 
-export const password = process.env.HUB_E2E_PASSWORD ?? ''
-export const scriptPath = process.env.HUB_E2E_SESSION_SCRIPT ?? ''
-export const work = process.env.HUB_E2E_WORK_DIR ?? ''
-export const home = process.env.HUB_E2E_HOME ?? ''
-export const quotaScriptPath = process.env.HUB_E2E_QUOTA_SCRIPT ?? ''
+export const password = core.password
+export const scriptPath = core.sessionScript
+export const work = core.workDir
+export const home = core.home
+export const quotaScriptPath = core.quotaScript
 
 export function writeScript(script: Record<string, unknown>) {
   writeFileSync(scriptPath, JSON.stringify(script))
@@ -187,7 +220,7 @@ async function expectOk(res: APIResponse, what: string) {
  * throws, so a test fails here instead of leaving an agent behind.
  */
 export async function removeAgents(remove: (name: string) => boolean) {
-  const api = await request.newContext({ baseURL: process.env.HUB_E2E_URL })
+  const api = await request.newContext({ baseURL: core.url })
   try {
     await expectOk(
       await api.post('/api/auth/login', {

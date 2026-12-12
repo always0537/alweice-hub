@@ -1,15 +1,18 @@
-//! `cargo xtask e2e`: `dist --debug` with the test hooks, then a core on a temporary data folder
-//! and a free port with a password set, a temporary home folder and a PATH holding only a fake
-//! `claude`, then the Playwright tests in `web/e2e/` against it. Never touches the default data
-//! folder or port, or this machine's agent CLIs.
+//! `cargo xtask e2e [--workers N]`: `dist --debug` with the test hooks, then N cores (1 when not
+//! given), one for each Playwright worker, then the Playwright tests in `web/e2e/` against them.
+//! Each core `i` has a folder of its own, `w<i>/` in a temporary folder: its data folder with a
+//! password of its own, a free port, a home folder and a PATH holding only a fake `claude`.
+//! Never touches the default data folder or port, or this machine's agent CLIs.
 //!
-//! For the session tests the fake home also has `.claude-e2e`, an account folder that counts as
+//! For the session tests each fake home also has `.claude-e2e`, an account folder that counts as
 //! signed in (its `.credentials.json` holds `{}`, not a real credential), there is an empty
 //! working folder `work/`, and the core reads every agent's sessions from the script file
-//! `session-script.json` (`HUB_TEST_SESSION_SCRIPT`, starting as `{}`). Playwright gets the
-//! script's path in `HUB_E2E_SESSION_SCRIPT` (the tests rewrite it), the working folder's in
-//! `HUB_E2E_WORK_DIR` and the fake home's in `HUB_E2E_HOME` (a test takes the signed-in account's
-//! `.credentials.json` away to see the agent as not signed in, then puts it back).
+//! `session-script.json` (`HUB_TEST_SESSION_SCRIPT`, starting as `{}`) and their quota from
+//! `quota-script.json`. Playwright gets the path of `cores.json` in `HUB_E2E_CORES`: an array
+//! whose element `i` is for the worker with `parallelIndex` `i`, with the core's `url` and
+//! `password`, and the paths of its `sessionScript` (the tests rewrite it), `quotaScript`,
+//! `workDir` and `home` (a test takes the signed-in account's `.credentials.json` away to see the
+//! agent as not signed in, then puts it back).
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -182,7 +185,76 @@ fn start_core(data: &Path, machine: &FakeMachine) -> Option<(Core, String)> {
     }
 }
 
-pub fn run() -> bool {
+/// The number of cores (and Playwright workers) the arguments after `e2e` ask for: none is 1,
+/// `--workers <N>` is N when N is an integer of 1 or more. Anything else is `None`.
+pub fn parse_args(args: &[String]) -> Option<usize> {
+    match args {
+        [] => Some(1),
+        [flag, n] if flag == "--workers" && n.bytes().all(|b| b.is_ascii_digit()) => {
+            n.parse().ok().filter(|&n| n >= 1)
+        }
+        _ => None,
+    }
+}
+
+/// Starts `n` cores one after another with `start` (given the index). When one does not start,
+/// says which, drops (stops) the ones already started, starts no more, and answers its index.
+fn start_cores<C>(n: usize, mut start: impl FnMut(usize) -> Option<C>) -> Result<Vec<C>, usize> {
+    let mut cores = Vec::with_capacity(n);
+    for i in 0..n {
+        match start(i) {
+            Some(core) => cores.push(core),
+            None => {
+                eprintln!("core w{i} did not start");
+                return Err(i);
+            }
+        }
+    }
+    Ok(cores)
+}
+
+/// What the tests of one Playwright worker need about its core.
+struct CoreInfo {
+    url: String,
+    password: String,
+    session_script: PathBuf,
+    quota_script: PathBuf,
+    work: PathBuf,
+    home: PathBuf,
+}
+
+/// `cores.json`: element `i` for the worker with `parallelIndex` `i`.
+fn cores_json(cores: &[CoreInfo]) -> String {
+    let path = |p: &Path| serde_json::Value::String(p.to_string_lossy().into_owned());
+    let array: Vec<_> = cores
+        .iter()
+        .map(|c| {
+            serde_json::json!({
+                "url": c.url,
+                "password": c.password,
+                "sessionScript": path(&c.session_script),
+                "quotaScript": path(&c.quota_script),
+                "workDir": path(&c.work),
+                "home": path(&c.home),
+            })
+        })
+        .collect();
+    serde_json::to_string_pretty(&array).unwrap_or_default()
+}
+
+/// The data folder of core `i`'s folder `dir` set up with `password`, and its fake machine.
+fn prepare_worker(i: usize, dir: &Path, password: &str) -> Option<FakeMachine> {
+    if !set_password(&dir.join("data"), password) {
+        eprintln!("password set failed for w{i}");
+        return None;
+    }
+    fake_machine(dir)
+        .map_err(|e| eprintln!("cannot prepare the fake home and PATH of w{i}: {e}"))
+        .ok()
+}
+
+/// `cargo xtask e2e` with `workers` cores, one for each Playwright worker.
+pub fn run(workers: usize) -> bool {
     if !dist::run(true, true) {
         return false;
     }
@@ -207,39 +279,52 @@ pub fn run() -> bool {
     // apart.
     let root = e2e_root();
     let temp = TempDir(root.join(format!("alweice-e2e-{}-{stamp}", std::process::id())));
-    let data = temp.0.join("data");
-    let password = format!("e2e-{stamp:x}");
+    let dirs: Vec<PathBuf> = (0..workers).map(|i| temp.0.join(format!("w{i}"))).collect();
+    let passwords: Vec<String> = (0..workers)
+        .map(|i| format!("e2e-{stamp:x}-w{i}"))
+        .collect();
 
-    println!("==> password set");
-    if !set_password(&data, &password) {
-        eprintln!("password set failed");
+    println!("==> password set, fake machines ({workers})");
+    let mut machines = Vec::with_capacity(workers);
+    for (i, dir) in dirs.iter().enumerate() {
+        let Some(machine) = prepare_worker(i, dir, &passwords[i]) else {
+            return false;
+        };
+        machines.push(machine);
+    }
+    println!("==> serve ({workers})");
+    let started = start_cores(workers, |i| start_core(&dirs[i].join("data"), &machines[i]));
+    let Ok(cores) = started else {
+        return false;
+    };
+    let infos: Vec<CoreInfo> = cores
+        .iter()
+        .zip(machines)
+        .zip(passwords)
+        .map(|(((_, url), machine), password)| CoreInfo {
+            url: url.clone(),
+            password,
+            session_script: machine.script,
+            quota_script: machine.quota_script,
+            work: machine.work,
+            home: machine.home,
+        })
+        .collect();
+    let cores_file = temp.0.join("cores.json");
+    if let Err(e) = std::fs::write(&cores_file, cores_json(&infos)) {
+        eprintln!("cannot write {}: {e}", cores_file.display());
         return false;
     }
-    let machine = match fake_machine(&temp.0) {
-        Ok(machine) => machine,
-        Err(e) => {
-            eprintln!("cannot prepare the fake home and PATH: {e}");
-            return false;
-        }
-    };
-    println!("==> serve");
-    let Some((core, url)) = start_core(&data, &machine) else {
-        return false;
-    };
-    println!("==> playwright test against {url}");
+    let urls: Vec<&str> = infos.iter().map(|c| c.url.as_str()).collect();
+    println!("==> playwright test against {}", urls.join(", "));
     let ok = status_ok(
         Command::new(npm_program("npx"))
             .args(["playwright", "test"])
-            .env("HUB_E2E_URL", &url)
-            .env("HUB_E2E_PASSWORD", &password)
-            .env("HUB_E2E_SESSION_SCRIPT", &machine.script)
-            .env("HUB_E2E_QUOTA_SCRIPT", &machine.quota_script)
-            .env("HUB_E2E_WORK_DIR", &machine.work)
-            .env("HUB_E2E_HOME", &machine.home)
+            .env("HUB_E2E_CORES", &cores_file)
             .env(GIT_CEILING, &root)
             .current_dir(&web),
     );
-    drop(core);
+    drop(cores);
     drop(temp);
     if ok {
         println!("xtask e2e: passed");
@@ -247,4 +332,124 @@ pub fn run() -> bool {
         eprintln!("xtask e2e: failed");
     }
     ok
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn workers_default_to_one() {
+        assert_eq!(parse_args(&args(&[])), Some(1));
+    }
+
+    #[test]
+    fn workers_take_a_count() {
+        assert_eq!(parse_args(&args(&["--workers", "3"])), Some(3));
+        assert_eq!(parse_args(&args(&["--workers", "1"])), Some(1));
+    }
+
+    #[test]
+    fn bad_workers_arguments_are_refused() {
+        assert_eq!(parse_args(&args(&["--workers", "0"])), None);
+        assert_eq!(parse_args(&args(&["--workers", "abc"])), None);
+        assert_eq!(parse_args(&args(&["--workers"])), None);
+        assert_eq!(parse_args(&args(&["--workers", "-1"])), None);
+        assert_eq!(parse_args(&args(&["--workers", "+2"])), None);
+        assert_eq!(parse_args(&args(&["--workers", ""])), None);
+        assert_eq!(parse_args(&args(&["--workers", "2", "extra"])), None);
+        assert_eq!(
+            parse_args(&args(&["--workers", "2", "--workers", "3"])),
+            None
+        );
+        assert_eq!(parse_args(&args(&["--workers=2"])), None);
+        assert_eq!(parse_args(&args(&["--bogus"])), None);
+    }
+
+    /// A stand-in core that counts its drops.
+    struct Counted<'a>(&'a Cell<usize>);
+
+    impl Drop for Counted<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    #[test]
+    fn a_core_that_does_not_start_stops_the_started_ones() {
+        let dropped = Cell::new(0);
+        let calls = Cell::new(0);
+        let started = start_cores(3, |i| {
+            calls.set(calls.get() + 1);
+            (i == 0).then(|| Counted(&dropped))
+        });
+        assert_eq!(started.err(), Some(1));
+        assert_eq!(dropped.get(), 1, "w0 is stopped");
+        assert_eq!(calls.get(), 2, "w2 is not started");
+    }
+
+    #[test]
+    fn every_core_starts_in_order() {
+        let dropped = Cell::new(0);
+        let mut order = Vec::new();
+        let started = start_cores(3, |i| {
+            order.push(i);
+            Some(Counted(&dropped))
+        });
+        assert_eq!(started.map(|cores| cores.len()).ok(), Some(3));
+        assert_eq!(order, [0, 1, 2]);
+        assert_eq!(dropped.get(), 3);
+    }
+
+    #[test]
+    fn cores_json_has_one_element_per_worker() {
+        let infos: Vec<CoreInfo> = (0..2)
+            .map(|i| {
+                let dir = PathBuf::from("temp").join(format!("w{i}"));
+                CoreInfo {
+                    url: format!("http://127.0.0.1:{}", 5000 + i),
+                    password: format!("e2e-1f-w{i}"),
+                    session_script: dir.join("session-script.json"),
+                    quota_script: dir.join("quota-script.json"),
+                    work: dir.join("work"),
+                    home: dir.join("home"),
+                }
+            })
+            .collect();
+        let value: serde_json::Value = serde_json::from_str(&cores_json(&infos)).unwrap();
+        let array = value.as_array().expect("an array");
+        assert_eq!(array.len(), 2);
+        for (i, core) in array.iter().enumerate() {
+            let object = core.as_object().expect("an object");
+            let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+            keys.sort();
+            assert_eq!(
+                keys,
+                [
+                    "home",
+                    "password",
+                    "quotaScript",
+                    "sessionScript",
+                    "url",
+                    "workDir"
+                ]
+            );
+            assert!(object.values().all(serde_json::Value::is_string), "{core}");
+            let dir = PathBuf::from("temp").join(format!("w{i}"));
+            let field = |key: &str| PathBuf::from(object[key].as_str().unwrap());
+            assert_eq!(object["url"], format!("http://127.0.0.1:{}", 5000 + i));
+            assert_eq!(object["password"], format!("e2e-1f-w{i}"));
+            assert_eq!(field("sessionScript"), dir.join("session-script.json"));
+            assert_eq!(field("quotaScript"), dir.join("quota-script.json"));
+            assert_eq!(field("workDir"), dir.join("work"));
+            assert_eq!(field("home"), dir.join("home"));
+        }
+        assert_ne!(array[0]["password"], array[1]["password"]);
+    }
 }

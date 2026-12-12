@@ -32,8 +32,9 @@ const USAGE: &str = "Usage: cargo xtask <command>
                   @playwright/test (each Playwright worker has its own core)
   dist [--debug]  Build the web app and the executable into target/release (or target/debug),
                   with the web app in alweice-web/ next to the executable
-  e2e             dist --debug, then the Playwright tests against a core on a temporary
-                  data folder and a free port
+  e2e [--workers N]
+                  dist --debug, then the Playwright tests against N cores (default 1), one
+                  for each Playwright worker, each on a temporary data folder and a free port
   smoke-scan      dist --debug, then `agent scan --json` against a core on a temporary data
                   folder and port 7801, with this machine's real home folder and PATH
 
@@ -88,7 +89,13 @@ fn main() -> ExitCode {
         ["smoke-scan"] => smoke::run(),
         ["dist"] => dist::run(false, false),
         ["dist", "--debug"] => dist::run(true, false),
-        ["e2e"] => e2e::run(),
+        ["e2e", ..] => match e2e::parse_args(&args[1..]) {
+            Some(workers) => e2e::run(workers),
+            None => {
+                eprint!("{USAGE}");
+                false
+            }
+        },
         ["render-scripts", ..] => scripts::run(&args[1..]),
         ["release", ..] => release::run(&args[1..]),
         ["web-tarball", ..] => web_tarball::run(&args[1..]),
