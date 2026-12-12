@@ -279,10 +279,19 @@ impl ClaudeLive {
                 self.in_turn = false;
                 self.work.turn_ended();
                 // Whether the turn was done, interrupted or failed.
-                if let Some((used, size)) = usage_of_result(message, self.init_model.as_deref()) {
+                let usage = usage_of_result(message, self.init_model.as_deref());
+                if let Some((used, size)) = usage {
                     self.queue.push_back(SessionEvent::Usage { used, size });
                 }
                 self.queue.push_back(SessionEvent::TurnEnded(end));
+                // A compaction's `result` with no usage (a manual one's `iterations` is
+                // empty): the context left is asked for, so it comes after `TurnEnded`. After
+                // the `result`, as recorded (Claude Code 2.1.345); not from the boundary's
+                // `post_tokens`, which leave out the system prompt and tools (the Hub's own
+                // rule, PRD-21).
+                if std::mem::take(&mut self.usage_after_result) && usage.is_none() {
+                    self.ask_usage();
+                }
             }
             _ => {}
         }
@@ -417,7 +426,8 @@ impl ClaudeLive {
     /// - `compact_result` `success` or `failed`: the compaction that runs ends so (a manual
     ///   one keeps the `compact_error`);
     /// - `compact_boundary`: the compaction that runs, if the CLI did not say it ended,
-    ///   succeeded (a CLI that sends no `compact_result`).
+    ///   succeeded (a CLI that sends no `compact_result`); the context is asked for after the
+    ///   turn's `result` when that has no usage.
     ///
     /// The Hub's own rule: claude-agent-sdk 0.2.193 _internal/message_parser.py parse_message
     /// hands `system` `status` and `compact_boundary` on as plain SystemMessage.
@@ -443,6 +453,7 @@ impl ClaudeLive {
         }
         if field("subtype") == Some("compact_boundary") {
             self.compaction_ended(true, None);
+            self.usage_after_result = true;
         }
     }
 

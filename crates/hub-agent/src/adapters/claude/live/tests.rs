@@ -3622,6 +3622,8 @@ async fn prompted_compaction(name: &str) -> (Vec<String>, Vec<String>) {
     let mut live = started(&fake).await;
     live.prompt("Reply with OK only.").await.unwrap();
     let marks = compaction_marks(&turn(&mut live).await);
+    // A request asked for after the turn would be written by now.
+    no_event(&mut live).await;
     rest_after_close(&mut live).await;
     (marks, control_subtypes(&cli))
 }
@@ -3721,4 +3723,169 @@ async fn live_compacting_outside_a_turn_is_ignored() {
             "turn_ended:Done"
         ]
     );
+}
+
+/// The rule answering the `get_context_usage` after a manual compaction (`req_3_`: after
+/// `initialize` and the start's), before the rule answering the start's.
+fn usage_after_compaction_rule(out: Vec<String>) -> (String, Vec<String>) {
+    ("\"req_3_".to_string(), out)
+}
+
+#[tokio::test]
+async fn live_usage_after_a_manual_compaction() {
+    // probe/claude-manual-usage.jsonl: 255874 before, 46397 after.
+    let fake = Fake::new();
+    let (_, after) = usage_answer_rule(json!({"model": "claude-haiku-5-5",
+        "totalTokens": 46397, "maxTokens": 1000000, "rawMaxTokens": 1000000}));
+    let cli = fake.claude_with(CliScript {
+        replies: vec![
+            init_rule(&[]),
+            (
+                "\"type\":\"user\"".to_string(),
+                live_lines("compact_manual.jsonl"),
+            ),
+            usage_after_compaction_rule(after),
+            usage_rule_with("claude-haiku-5-5", 255874, 1000000),
+        ],
+        ..CliScript::default()
+    });
+    let mut live = started(&fake).await;
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Usage {
+            used: 255874,
+            size: 1000000
+        })
+    );
+    live.run_command(&compact(Some("keep the greeting")))
+        .await
+        .unwrap();
+    assert_eq!(
+        turn(&mut live).await.last(),
+        Some(&SessionEvent::TurnEnded(TurnEnd::Done))
+    );
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Usage {
+            used: 46397,
+            size: 1000000
+        })
+    );
+    rest_after_close(&mut live).await;
+    // The second `get_context_usage` after the user message.
+    let kinds: Vec<String> = sent(&cli)
+        .into_iter()
+        .filter_map(|l| match l["type"].as_str() {
+            Some("user") => Some("user".to_string()),
+            Some("control_request") => l["request"]["subtype"].as_str().map(str::to_string),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "initialize",
+            "get_context_usage",
+            "user",
+            "get_context_usage"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_no_usage_after_a_manual_compaction() {
+    // An error answer; and an answer without `rawMaxTokens` (`Fake::claude_with`'s, for the
+    // start's too): no `Usage`.
+    let error = json!({"type": "control_response", "response": {
+        "subtype": "error", "request_id": "__REQUEST__", "error": "no"}});
+    for rules in [
+        vec![
+            init_rule(&[]),
+            (
+                "\"type\":\"user\"".to_string(),
+                live_lines("compact_manual.jsonl"),
+            ),
+            usage_after_compaction_rule(vec![templated(&error)]),
+            usage_rule_with("claude-haiku-5-5", 255874, 1000000),
+        ],
+        vec![
+            init_rule(&[]),
+            (
+                "\"type\":\"user\"".to_string(),
+                live_lines("compact_manual.jsonl"),
+            ),
+        ],
+    ] {
+        let with_start = rules.len() == 4;
+        let fake = Fake::new();
+        let cli = fake.claude_with(CliScript {
+            replies: rules,
+            ..CliScript::default()
+        });
+        let mut live = started(&fake).await;
+        if with_start {
+            assert!(matches!(
+                live.next_event().await,
+                Some(SessionEvent::Usage { used: 255874, .. })
+            ));
+        }
+        live.run_command(&compact(None)).await.unwrap();
+        assert_eq!(
+            turn(&mut live).await.last(),
+            Some(&SessionEvent::TurnEnded(TurnEnd::Done))
+        );
+        // The request is written (the next `next_event` writes it), and its answer is none.
+        no_event(&mut live).await;
+        wait_sent(&cli, |l| {
+            l["request"]["subtype"] == "get_context_usage"
+                && l["request_id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("req_3_"))
+        })
+        .await;
+        assert_eq!(
+            rest_after_close(&mut live).await,
+            [SessionEvent::Exited { reason: None }]
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_no_usage_asked_after_other_compactions() {
+    // Nothing to compact, and interrupted: no boundary.
+    for (name, interrupt) in [
+        ("compact_empty.jsonl", false),
+        ("compact_interrupt.jsonl", true),
+    ] {
+        let fake = Fake::new();
+        let lines = live_lines(name);
+        let cli = if interrupt {
+            claude_on(
+                &fake,
+                vec![
+                    ("\"type\":\"user\"".to_string(), vec![lines[0].clone()]),
+                    (ON_INTERRUPT.to_string(), answering(&lines[1..], "h2")),
+                ],
+            )
+        } else {
+            fake.claude(&[on_prompt(lines)])
+        };
+        let mut live = started(&fake).await;
+        live.run_command(&compact(None)).await.unwrap();
+        if interrupt {
+            live.interrupt().await.unwrap();
+        }
+        turn(&mut live).await;
+        // A request asked for would be written by now.
+        no_event(&mut live).await;
+        rest_after_close(&mut live).await;
+        let usages = control_subtypes(&cli)
+            .iter()
+            .filter(|s| *s == "get_context_usage")
+            .count();
+        assert_eq!(usages, 1, "{name}");
+    }
+    // Automatic: its `result` has the usage (see `live_auto_compaction_events`).
+    let (_, requests) = prompted_compaction("compact_auto.jsonl").await;
+    assert_eq!(requests, ["initialize", "get_context_usage"]);
 }
