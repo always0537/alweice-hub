@@ -12,8 +12,8 @@
 // - another error: a failed tool line with the core's message (ToolCard), nothing to enlarge;
 // - the core not reached: the placeholder stays; the copy is checked again when the events
 //   connect again (or the page loads again);
-// - the picture navigated away (no `ready` within 200ms of its load, or a second load): one line,
-//   `Picture unavailable`; the iframe is taken off (PRD-24 decision 22).
+// - the picture navigated away (no `ready` answering the ping within 300ms of its load, or a
+//   second load): one line, `Picture unavailable`; the iframe is taken off (PRD-24 decision 22).
 //
 // Each height the card takes (the placeholder giving way to the picture, a picture growing, the
 // line that replaces it) keeps the reader's place: a reader at the bottom stays at the bottom; a
