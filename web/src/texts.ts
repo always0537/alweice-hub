@@ -277,6 +277,7 @@ export const texts = {
   viewOptions: 'View options',
   // The agents' quota above the sidebar's footer (PRD-17).
   usagePanel: 'Usage',
+  usageCurrent: 'Current',
   usageNotSignedIn: 'Not signed in',
   usageUnavailable: 'Unavailable',
   usageStale: 'updates when this account runs again',

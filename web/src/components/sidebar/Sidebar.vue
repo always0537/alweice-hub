@@ -12,6 +12,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { Session } from '../../api'
 import { openId, sessionsState, STATUS_ORDER } from '../../sessions'
+import { selectedSessionId } from '../../selected'
 import { signOut } from '../../signOut'
 import { texts } from '../../texts'
 import { useTheme } from '../../theme'
@@ -36,9 +37,7 @@ const route = useRoute()
 const router = useRouter()
 const theme = useTheme()
 
-const selectedId = computed(() =>
-  route.path.startsWith('/sessions/') ? String(route.params.id) : '',
-)
+const selectedId = computed(() => selectedSessionId(route) ?? '')
 
 // The cards' relative times count from this, moved on every 30 seconds.
 const now = ref(Date.now())

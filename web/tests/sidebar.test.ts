@@ -34,6 +34,7 @@ beforeEach(() => {
   localStorage.removeItem('alweice-hub-folders')
   localStorage.removeItem('alweice-hub-sidebar-view')
   localStorage.removeItem('alweice-hub-theme')
+  localStorage.removeItem('alweice-hub-usage-panel')
   useTheme().value = 'monokai'
   closeDialog()
 })

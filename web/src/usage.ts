@@ -7,6 +7,8 @@
 // it is already in it and is dropped. Events that come while a snapshot loads are applied at once
 // and kept; once the snapshot arrives it replaces everything, and those newer than it are applied
 // again, so none is lost.
+//
+// And whether the usage panel is open, kept in this browser's localStorage.
 
 import { reactive } from 'vue'
 import {
@@ -141,6 +143,19 @@ export function usageRows(
   return rows.map(({ agentId, name }) => ({ agentId, name }))
 }
 
+/**
+ * The rows the usage panel draws: all of them when expanded; folded, only the selected
+ * conversation's agent, none when there is no such agent on `rows`.
+ */
+export function panelAgents(
+  rows: readonly UsageRow[],
+  selectedAgentId: string | null,
+  expanded: boolean,
+): UsageRow[] {
+  if (expanded) return [...rows]
+  return rows.filter((r) => r.agentId === selectedAgentId)
+}
+
 /** What one window shows at a time. */
 export interface WindowView {
   id: string
@@ -205,5 +220,33 @@ export function reasonOf(error: QuotaError): string {
       return texts.usageStale
     case 'unavailable':
       return error.message
+  }
+}
+
+const PANEL_KEY = 'alweice-hub-usage-panel'
+
+/**
+ * Whether the usage panel was left open in this browser: anything but a saved `true` (nothing
+ * saved, broken JSON, another shape, storage unavailable) is folded.
+ */
+export function readPanelExpanded(): boolean {
+  let saved: unknown
+  try {
+    saved = JSON.parse(localStorage.getItem(PANEL_KEY) ?? 'null')
+  } catch {
+    // Nothing readable is saved (broken JSON, storage unavailable): folded, below.
+    saved = null
+  }
+  if (typeof saved !== 'object' || saved === null || Array.isArray(saved)) return false
+  const expanded = (saved as Record<string, unknown>).expanded
+  return typeof expanded === 'boolean' ? expanded : false
+}
+
+/** Keeps whether the usage panel is open in this browser, for the next time it is drawn. */
+export function savePanelExpanded(expanded: boolean): void {
+  try {
+    localStorage.setItem(PANEL_KEY, JSON.stringify({ expanded }))
+  } catch {
+    // Storage unavailable (private mode, quota): the panel stays as it is until the page closes.
   }
 }

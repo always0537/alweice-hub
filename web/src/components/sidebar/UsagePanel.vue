@@ -1,29 +1,38 @@
 <script setup lang="ts">
-// The agents' quota above the sidebar's footer (PRD-17): one row for each agent with a
-// conversation on Hub's list (not what the search shows), in the order `usageRows` gives; none
-// at all while there is no row. A row is the agent's name, then its windows: those of a group
-// with no label on one line, each labelled group on a line of its own that starts with the label.
-// What a row looks like comes from the data only, never from the kind of agent. Each window is a
-// ring, the percent used and the time to its reset, which counts down here; the moment of the
-// reset on hover. Not read yet or not readable: a short word instead of the windows. Read before
-// but failing now: the last numbers with faded rings, and why on hover. When any line does not
-// fit, every window of the panel keeps only its name and ring, the percent and the countdown
-// moving to the hover; each line has an unseen copy as it shows in full, which is measured to
-// tell. It sits outside the list's scrolling and never moves the scroll or the focus.
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+// The agents' quota above the sidebar's footer (PRD-17, PRD-22). On top, a `Usage` title row
+// that folds and opens the panel, kept in this browser; folded by default. Folded, it draws only
+// the agent of the conversation on the address, and nothing under the title row when there is
+// none (or it is not on the list); open, it draws one block for each agent with a conversation on
+// Hub's list (not what the search shows), in the order `usageRows` gives, the current
+// conversation's agent marked `Current`. No panel at all while no agent has a conversation.
+// A block is the agent's logo and name, then its windows: those of a group with no label right
+// under the name, each labelled group under its label. The logo comes from the kind of agent;
+// everything else from the data only. Each window is one line, its name on the left and the
+// percent used and the time to its reset (counting down here) on the right, over a bar; the
+// moment of the reset on hover. Not read yet or not readable: a short word instead of the
+// windows. Read before but failing now: the last numbers, the windows faded, and why on hover.
+// The panel takes at most half the sidebar's height and scrolls inside below its title row. It
+// sits outside the list's scrolling and never moves the scroll or the focus.
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import type { AgentQuota, QuotaWindow } from '../../api'
-import { sessionsState } from '../../sessions'
+import { selectedSessionId } from '../../selected'
+import { kindOf, sessionsState } from '../../sessions'
 import { texts } from '../../texts'
 import {
   formatClock,
   keepQuotasOf,
+  panelAgents,
+  readPanelExpanded,
   reasonOf,
+  savePanelExpanded,
   usageRows,
   usageState,
   windowView,
   type WindowView,
 } from '../../usage'
-import UsageRing from '../ui/UsageRing.vue'
+import AgentLogo from '../ui/AgentLogo.vue'
+import Icon from '../ui/Icon.vue'
 
 // The countdowns count from this, moved on every second.
 const now = ref(Date.now())
@@ -35,7 +44,8 @@ const rows = computed(() =>
 )
 
 // An agent with no conversation left: its numbers are forgotten, so they do not show again
-// before the core reads them anew. Not while the list loads, when no agent has a row.
+// before the core reads them anew. Not while the list loads, when no agent has a row. Every row
+// counts, drawn or not: folding forgets nothing.
 watch(
   () => (sessionsState.sessions === null ? null : rows.value.map((r) => r.agentId).join('\n')),
   (ids) => {
@@ -44,8 +54,21 @@ watch(
   { immediate: true },
 )
 
+// The agent of the conversation on the address; null when there is none or it is not listed.
+const route = useRoute()
+const selectedAgentId = computed(() => {
+  const id = selectedSessionId(route)
+  return id === null ? null : (sessionsState.sessions?.find((s) => s.id === id)?.agentId ?? null)
+})
+const expanded = ref(readPanelExpanded())
+const drawn = computed(() => panelAgents(rows.value, selectedAgentId.value, expanded.value))
+
+function toggle() {
+  expanded.value = !expanded.value
+  savePanelExpanded(expanded.value)
+}
+
 interface ShownWindow extends WindowView {
-  color: string
   tip: string | undefined
 }
 interface ShownLine {
@@ -58,41 +81,14 @@ interface ShownRow {
   agentId: string
   name: string
   faded: boolean
-  /** The lines of windows; `null` when the short word shows instead. */
+  /** The groups of windows; `null` when the short word shows instead. */
   lines: ShownLine[] | null
   short: string
   shortTip: string | undefined
 }
 
-// Whether some line does not fit: then the whole panel shows rings only.
-const compact = ref(false)
-const panel = ref<HTMLElement | null>(null)
-const copies = ref<HTMLElement[]>([])
-
-/** Compares each line in full (its unseen copy) with the width the panel has inside. */
-function measure() {
-  const el = panel.value
-  if (!el) {
-    compact.value = false
-    return
-  }
-  const style = getComputedStyle(el)
-  const inner = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
-  compact.value = copies.value.some((copy) => copy.scrollWidth > inner)
-}
-
-let observer: ResizeObserver | null = null
-watch(panel, (el) => {
-  observer?.disconnect()
-  observer = null
-  if (el && typeof ResizeObserver !== 'undefined') {
-    observer = new ResizeObserver(() => measure())
-    observer.observe(el)
-  }
-})
-onBeforeUnmount(() => observer?.disconnect())
-
-const COLORS = { error: 'text-error', caution: 'text-caution', normal: 'text-rail-muted' }
+const PERCENT_COLORS = { normal: 'text-rail-fg', caution: 'text-caution', error: 'text-error' }
+const FILL_COLORS = { normal: 'bg-accent', caution: 'bg-caution', error: 'bg-error' }
 
 function tipOf(parts: (string | null)[]): string | undefined {
   const shown = parts.filter((p): p is string => p !== null && p !== '')
@@ -108,8 +104,7 @@ function failedTip(q: AgentQuota): string[] {
 
 function shownWindow(w: QuotaWindow, failed: string[]): ShownWindow {
   const view = windowView(w, now.value)
-  const shown = compact.value ? [view.percent, view.countdown, view.time] : [view.time]
-  return { ...view, color: COLORS[view.level], tip: tipOf([...shown, ...failed]) }
+  return { ...view, tip: tipOf([view.time, ...failed]) }
 }
 
 function shownRow(agentId: string, name: string): ShownRow {
@@ -132,8 +127,8 @@ function shownRow(agentId: string, name: string): ShownRow {
   const faded = q.error !== null
   const failed = faded ? failedTip(q) : []
   const lines: ShownLine[] = []
-  // The windows of groups with no label share the line under the name; every other group has a
-  // line of its own.
+  // The windows of groups with no label come right under the name; every other group comes
+  // under its label.
   const unlabelled = q.quota.groups.filter((g) => g.label === null).flatMap((g) => g.windows)
   if (unlabelled.length > 0) {
     const windows = unlabelled.map((w) => shownWindow(w, failed))
@@ -148,96 +143,107 @@ function shownRow(agentId: string, name: string): ShownRow {
   return { ...row, faded, lines }
 }
 
-const shown = computed(() => rows.value.map((r) => shownRow(r.agentId, r.name)))
-// What the lines hold changes with the data and the time: measured again once drawn.
-watch(shown, () => nextTick(measure), { immediate: true })
+const shown = computed(() => drawn.value.map((r) => shownRow(r.agentId, r.name)))
 </script>
 
 <template>
   <section
-    v-if="shown.length > 0"
-    ref="panel"
+    v-if="rows.length > 0"
     data-test="usage-panel"
     :aria-label="texts.usagePanel"
-    :data-compact="String(compact)"
-    class="relative shrink-0 border-t border-rail-line px-2.5 py-2"
+    class="flex max-h-[50%] min-h-0 shrink-0 flex-col border-t border-rail-line pb-1.5"
   >
-    <!-- Every line as it shows in full, unseen, unfocusable and out of the layout: measured to
-         tell whether the panel must fold to rings. -->
-    <div
-      aria-hidden="true"
-      class="pointer-events-none invisible absolute top-0 left-0 size-0 overflow-hidden"
+    <button
+      type="button"
+      data-test="usage-toggle"
+      :aria-expanded="expanded"
+      class="flex w-full shrink-0 items-center justify-between px-2.5 pt-[7px] pb-1 text-[11px] font-medium tracking-[0.03em] text-rail-faint uppercase hover:text-rail-muted"
+      @click="toggle"
     >
-      <template v-for="row in shown" :key="row.agentId">
-        <div
-          v-for="line in row.lines ?? []"
-          :key="line.key"
-          ref="copies"
-          class="absolute flex items-center gap-2.5 text-[11.5px] whitespace-nowrap tabular-nums"
-        >
-          <span v-if="line.label !== null">{{ line.label }}</span>
-          <span v-for="w in line.windows" :key="w.id" class="inline-flex items-center gap-1">
-            <span>{{ w.label }}</span>
-            <span class="inline-block size-3.5 shrink-0" />
-            <span>{{ w.percent }}</span>
-            <span>{{ w.countdown }}</span>
-          </span>
-        </div>
-      </template>
-    </div>
-    <div
-      v-for="row in shown"
-      :key="row.agentId"
-      data-test="usage-row"
-      :data-agent="row.agentId"
-      class="flex flex-col gap-0.5 py-1"
-    >
-      <div data-test="usage-name" class="truncate text-[12px] text-rail-fg" :data-tip="row.name">
-        {{ row.name }}
-      </div>
-      <template v-if="row.lines">
-        <div
-          v-for="line in row.lines"
-          :key="line.key"
-          data-test="usage-line"
-          class="flex items-center gap-2.5 text-[11.5px] whitespace-nowrap tabular-nums"
-        >
-          <span
-            v-if="line.label !== null"
-            data-test="usage-group-label"
-            class="text-rail-muted"
-            :data-tip="line.title ?? line.label"
-          >
-            {{ line.label }}
-          </span>
-          <span
-            v-for="w in line.windows"
-            :key="w.id"
-            data-test="usage-window"
-            :data-window="w.id"
-            tabindex="0"
-            :data-tip="w.tip"
-            class="inline-flex items-center gap-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            :class="w.color"
-          >
-            <span data-test="usage-window-label">{{ w.label }}</span>
-            <UsageRing data-test="usage-ring" :bp="w.bp" :faded="row.faded" />
-            <template v-if="!compact">
-              <span data-test="usage-percent">{{ w.percent }}</span>
-              <span data-test="usage-reset">{{ w.countdown }}</span>
-            </template>
-          </span>
-        </div>
-      </template>
-      <span
-        v-else
-        data-test="usage-short"
-        class="self-start rounded text-[11.5px] text-rail-faint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-        tabindex="0"
-        :data-tip="row.shortTip"
+      <span>{{ texts.usagePanel }}</span>
+      <Icon
+        name="chevron"
+        :size="11"
+        class="shrink-0 transition-transform duration-150 motion-reduce:transition-none"
+        :class="expanded ? 'rotate-90' : ''"
+      />
+    </button>
+    <div v-if="shown.length > 0" data-test="usage-body" class="scroll-thin min-h-0 overflow-y-auto">
+      <div
+        v-for="(row, i) in shown"
+        :key="row.agentId"
+        data-test="usage-row"
+        :data-agent="row.agentId"
+        class="flex flex-col px-2.5 pt-[5px] pb-1.5"
+        :class="i > 0 ? 'border-t border-dashed border-rail-line' : ''"
       >
-        {{ row.short }}
-      </span>
+        <div class="mb-[5px] flex items-center gap-1.5 text-[12px] font-medium text-rail-fg">
+          <AgentLogo :kind="kindOf(row.agentId)" :size="13" />
+          <span data-test="usage-name" class="min-w-0 flex-1 truncate" :data-tip="row.name">
+            {{ row.name }}
+          </span>
+          <span
+            v-if="expanded && row.agentId === selectedAgentId"
+            data-test="usage-current"
+            class="shrink-0 rounded border border-rail-line bg-rail-raise px-[5px] py-px text-[10px] font-normal text-rail-muted"
+          >
+            {{ texts.usageCurrent }}
+          </span>
+        </div>
+        <template v-if="row.lines">
+          <template v-for="line in row.lines" :key="line.key">
+            <div
+              v-if="line.label !== null"
+              data-test="usage-group-label"
+              class="mt-[5px] mb-[3px] text-[11px] text-rail-muted"
+              :data-tip="line.title ?? line.label"
+            >
+              {{ line.label }}
+            </div>
+            <div
+              v-for="w in line.windows"
+              :key="w.id"
+              data-test="usage-window"
+              :data-window="w.id"
+              tabindex="0"
+              :data-tip="w.tip"
+              class="mb-1.5 flex flex-col gap-[3px] rounded last:mb-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              :class="row.faded ? 'opacity-45' : ''"
+            >
+              <div class="flex items-baseline justify-between gap-2 text-[11.5px]">
+                <span data-test="usage-window-label" class="min-w-0 truncate font-medium text-rail-muted">
+                  {{ w.label }}
+                </span>
+                <span class="flex shrink-0 items-baseline gap-1.5 whitespace-nowrap tabular-nums">
+                  <span data-test="usage-percent" class="font-medium" :class="PERCENT_COLORS[w.level]">
+                    {{ w.percent }}
+                  </span>
+                  <span data-test="usage-reset" class="text-[11px] text-rail-faint">
+                    {{ w.countdown }}
+                  </span>
+                </span>
+              </div>
+              <div class="h-[3.5px] w-full overflow-hidden rounded-full bg-rail-line">
+                <div
+                  data-test="usage-bar-fill"
+                  class="h-full rounded-full"
+                  :class="FILL_COLORS[w.level]"
+                  :style="{ width: `${Math.min(w.bp, 10000) / 100}%` }"
+                />
+              </div>
+            </div>
+          </template>
+        </template>
+        <span
+          v-else
+          data-test="usage-short"
+          class="self-start rounded text-[11.5px] text-rail-faint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          tabindex="0"
+          :data-tip="row.shortTip"
+        >
+          {{ row.short }}
+        </span>
+      </div>
     </div>
   </section>
 </template>
