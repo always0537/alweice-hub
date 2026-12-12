@@ -25,7 +25,7 @@ use std::process::Command;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use common::install_env::{ARCHIVE, Env, db_backups, real_os};
+use common::install_env::{ARCHIVE, Env, db_backups, real_os, wait_lock_let_go};
 use common::{VERSION, free_port, sidecar, text};
 
 fn http_root(port: u16) -> common::Resp {
@@ -458,36 +458,6 @@ fn without_systemd_it_installs_and_says_it_will_not_start_by_itself() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(!e.bin().exists());
     assert!(!e.on_path());
-}
-
-/// Waits up to 10 s for the lock this process held on `lock_file` to be gone once dropped.
-///
-/// On Linux the lock (`flock`) belongs to the open file, not to the process, and every child
-/// that another test's thread starts while the file is open gets a copy of it until it runs its
-/// program (the copy is close-on-exec). Under load that moment can outlast the drop, so the lock
-/// is still held when the next command asks for it. `/proc/locks` lists the lock (device and
-/// inode of the file) as long as any copy holds it. Elsewhere dropping lets go at once.
-fn wait_lock_let_go(lock_file: &Path) {
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let meta = fs::metadata(lock_file).unwrap();
-        let (dev, ino) = (meta.dev(), meta.ino());
-        // Major and minor as the kernel prints them (glibc's encoding of `dev_t`).
-        let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff);
-        let minor = (dev & 0xff) | ((dev >> 12) & !0xff);
-        let id = format!("{major:02x}:{minor:02x}:{ino}");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline {
-            let locks = fs::read_to_string("/proc/locks").unwrap();
-            if !locks.lines().any(|l| l.split_whitespace().any(|f| f == id)) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = lock_file;
 }
 
 /// `cleanup` leaves the folder alone while an install holds its lock.

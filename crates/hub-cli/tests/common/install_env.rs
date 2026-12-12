@@ -295,3 +295,33 @@ impl Drop for Env {
         // DataDir's own drop stops anything left with the plain executable.
     }
 }
+
+/// Waits up to 10 s for the lock this process held on `lock_file` to be gone once dropped.
+///
+/// On Linux the lock (`flock`) belongs to the open file, not to the process, and every child
+/// that another test's thread starts while the file is open gets a copy of it until it runs its
+/// program (the copy is close-on-exec). Under load that moment can outlast the drop, so the lock
+/// is still held when the next command asks for it. `/proc/locks` lists the lock (device and
+/// inode of the file) as long as any copy holds it. Elsewhere dropping lets go at once.
+pub fn wait_lock_let_go(lock_file: &Path) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(lock_file).unwrap();
+        let (dev, ino) = (meta.dev(), meta.ino());
+        // Major and minor as the kernel prints them (glibc's encoding of `dev_t`).
+        let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff);
+        let minor = (dev & 0xff) | ((dev >> 12) & !0xff);
+        let id = format!("{major:02x}:{minor:02x}:{ino}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            let locks = fs::read_to_string("/proc/locks").unwrap();
+            if !locks.lines().any(|l| l.split_whitespace().any(|f| f == id)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = lock_file;
+}
