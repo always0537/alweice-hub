@@ -4,6 +4,7 @@
 //! sign-in check (only Host, method and the body limit) and checks the key of the request itself
 //! (see `agent_mcp`).
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::future::Future;
 use std::io;
@@ -29,7 +30,7 @@ use tokio::task::JoinHandle;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use crate::agent_mcp::{self, AgentMcp};
+use crate::agent_mcp::{self, AgentMcp, AgentTool};
 use crate::agents;
 use crate::auth::{self, LoginLimiter};
 use crate::clock::Clock;
@@ -40,6 +41,7 @@ use crate::events;
 use crate::guard;
 use crate::hub;
 use crate::log::Log;
+use crate::pictures::{self, RenderHtml};
 use crate::quotas::{self, QuotaSettings, ReadOverride};
 use crate::sessions::Sessions;
 use crate::sessions_api;
@@ -128,12 +130,23 @@ pub struct TestHooks {
     /// agent, read again on every read.
     #[cfg(feature = "test-hooks")]
     pub quota_script: Option<PathBuf>,
+    /// `HUB_TEST_PICTURE_SAVE_FAIL=1`: `render_html` fails every time it saves a copy.
+    #[cfg(feature = "test-hooks")]
+    pub picture_save_fail: bool,
 }
 
 impl TestHooks {
     fn hang(&self) -> bool {
         #[cfg(feature = "test-hooks")]
         return self.hang;
+        #[cfg(not(feature = "test-hooks"))]
+        false
+    }
+
+    /// Whether `render_html` fails every time it saves a copy (`HUB_TEST_PICTURE_SAVE_FAIL`).
+    pub(crate) fn picture_save_fail(&self) -> bool {
+        #[cfg(feature = "test-hooks")]
+        return self.picture_save_fail;
         #[cfg(not(feature = "test-hooks"))]
         false
     }
@@ -321,13 +334,16 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(sessions_api::routes())
         .merge(quotas::api::routes())
         .merge(events::routes())
+        .merge(pictures::api::routes())
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(from_fn_with_state(state.clone(), auth::gate))
         .layer(RequestBodyLimitLayer::new(BODY_LIMIT))
         .layer(from_fn_with_state(state.clone(), guard::middleware))
         .layer(map_response(json_413))
-        .layer(SetResponseHeaderLayer::overriding(
+        // Only when the route set none: the picture page sets its own (ADR-24-4). Every other
+        // response gets this one.
+        .layer(SetResponseHeaderLayer::if_not_present(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(CSP),
         ))
@@ -420,14 +436,31 @@ pub async fn serve(
     let (stop_tx, stop_requested) = watch::channel(false);
     let log = Log::new(&config.data_dir);
     let db = Db::new(conn);
-    // No tool yet (the picture tool is PRD24-S2).
+    let render_html: Arc<dyn AgentTool> = Arc::new(RenderHtml::new(
+        db.clone(),
+        config.clock.clone(),
+        config.hooks.picture_save_fail(),
+    ));
     let agent_mcp = Arc::new(AgentMcp::new(
         config.data_dir.clone(),
         addr.port(),
         config.hooks.version().to_string(),
         log.clone(),
-        Vec::new(),
+        vec![render_html],
     ));
+    // Done before serving, when no agent runs yet, so it never races the first requests.
+    if let Err(e) =
+        pictures::cleanup_once(&db, &*config.clock, &config.data_dir, &HashSet::new()).await
+    {
+        log.error(&e);
+    }
+    pictures::start_cleanup(
+        db.clone(),
+        config.clock.clone(),
+        config.data_dir.clone(),
+        agent_mcp.clone(),
+        log.clone(),
+    );
     let mut sessions = Sessions::new(
         db.clone(),
         log.clone(),

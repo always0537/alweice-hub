@@ -33,6 +33,7 @@ fn hooks() -> TestHooks {
         quota_script: std::env::var_os("HUB_TEST_QUOTA_SCRIPT")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from),
+        picture_save_fail: std::env::var_os("HUB_TEST_PICTURE_SAVE_FAIL").is_some_and(|v| v == "1"),
     }
 }
 

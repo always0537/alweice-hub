@@ -7,7 +7,8 @@ publish = false
 
 [features]
 # HUB_TEST_HANG, HUB_TEST_SESSION_SCRIPT (the script session driver of hub-agent's fake
-# feature) and HUB_TEST_QUOTA_SCRIPT (quotas read from a file) through ServerConfig::hooks,
+# feature), HUB_TEST_QUOTA_SCRIPT (quotas read from a file) and HUB_TEST_PICTURE_SAVE_FAIL
+# (render_html cannot save) through ServerConfig::hooks,
 # and store::bump_version_for_test for hub-cli's <executable>.test-bump-db (hub-cli's
 # test-hooks turns this on); never enabled in release builds.
 test-hooks = ["hub-agent/fake"]
@@ -19,6 +20,7 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "toki
 base64 = "0.22.1"
 hub-agent.workspace = true
 hub-platform = { workspace = true, features = ["process"] }
+lol_html = "3.0.3"
 rand = "0.10.4"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde.workspace = true

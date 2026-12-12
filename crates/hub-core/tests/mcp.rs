@@ -137,7 +137,13 @@ fn mcp_answers_what_claude_and_agy_send() {
             match method {
                 "server/discover" => assert_eq!(answer["error"]["code"], -32601),
                 "initialize" => assert_eq!(answer["result"], initialize_result("2025-11-25")),
-                "tools/list" => assert_eq!(answer["result"], json!({"tools": []})),
+                "tools/list" => {
+                    // The tools themselves are checked in their own tests (`tests/pictures.rs`).
+                    let tools = answer["result"]["tools"].as_array().unwrap();
+                    let names: Vec<&str> =
+                        tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+                    assert_eq!(names, ["render_html"]);
+                }
                 other => panic!("not in the fixtures: {other}"),
             }
         }
