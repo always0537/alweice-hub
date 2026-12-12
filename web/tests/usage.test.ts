@@ -1,5 +1,5 @@
 // The agents' quota: the snapshot and agent.quota, the first connection's since, the order of
-// the rows and what a window shows at a given time.
+// the rows, what a window shows at a given time and whether the panel is open.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import type { Agent, AgentQuota, QuotaWindow, Session } from '../src/api'
@@ -9,6 +9,8 @@ import {
   formatClock,
   formatCountdown,
   loadQuotas,
+  readPanelExpanded,
+  savePanelExpanded,
   usageRows,
   usageState,
   windowView,
@@ -31,6 +33,7 @@ useFakeCore()
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 const url = (since: number, run: string) =>
@@ -256,5 +259,34 @@ describe('usage data', () => {
     expect(formatClock(1796979600)).toMatch(/^\d{1,2}\/\d{1,2} \d{2}:\d{2}$/)
     // At UTC+0 that is 12/11 09:00; elsewhere it differs by the offset.
     if (d.getTimezoneOffset() === 0) expect(formatClock(1796979600)).toBe('12/11 09:00')
+  })
+
+  it('the panel remembers whether it is open', () => {
+    const KEY = 'alweice-hub-usage-panel'
+    expect(readPanelExpanded()).toBe(false)
+    localStorage.setItem(KEY, '{"expanded":true}')
+    expect(readPanelExpanded()).toBe(true)
+    localStorage.setItem(KEY, '{"expanded":false}')
+    expect(readPanelExpanded()).toBe(false)
+    for (const broken of ['not json', 'null', 'true', '[]', '{}', '{"expanded":"yes"}', '{"expanded":1}']) {
+      localStorage.setItem(KEY, broken)
+      expect(readPanelExpanded(), broken).toBe(false)
+    }
+
+    savePanelExpanded(true)
+    expect(localStorage.getItem(KEY)).toBe('{"expanded":true}')
+    savePanelExpanded(false)
+    expect(localStorage.getItem(KEY)).toBe('{"expanded":false}')
+
+    localStorage.setItem(KEY, '{"expanded":true}')
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('blocked')
+    })
+    expect(readPanelExpanded()).toBe(false)
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota')
+    })
+    expect(() => savePanelExpanded(true)).not.toThrow()
+    vi.restoreAllMocks()
   })
 })
