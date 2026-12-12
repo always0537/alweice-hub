@@ -1,6 +1,7 @@
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import {
   addAgent,
+  addExisting,
   callsIn,
   freshLog,
   removeAgents,
@@ -14,7 +15,8 @@ import {
 // The background card above the composer (PRD-20), against the core's script driver (see
 // helpers.ts): the script sends what runs in the background and plays the agent's answer to
 // Stop; no real agent is needed. The card's title and rows, Stop and its answers, two cards
-// above the composer, other windows and reloads, its height. Each test leaves without its agent,
+// above the composer, other windows and reloads, its height, and the reader's place as the card
+// changes the conversation's height. Each test leaves without its agent,
 // with the script empty and its extra windows closed.
 const AGENT = 'e2e background'
 // Changes within 2 seconds (PRD-19 decision 27).
@@ -384,3 +386,188 @@ test('five rows fit, the sixth scrolls', async ({ page }) => {
   expect(six.scroll).toBeGreaterThan(six.client)
   expect(Math.abs(six.height - 148)).toBeLessThanOrEqual(0.5)
 })
+
+// The reader's place as the cards change the height of the conversation (DESIGN-20 D7).
+const S_LONG = '77777777-7777-4777-8777-777777777771'
+const S_A = '77777777-7777-4777-8777-77777777777a'
+const S_B = '77777777-7777-4777-8777-77777777777b'
+const later = Math.floor(Date.now() / 1000) + 3600
+
+/** A history of `n` exchanges, long enough to scroll (as in conversation.spec.ts). */
+const longHistory = (n: number, title = 'Long talk') => ({
+  items: Array.from({ length: n }, (_, i) => [
+    { type: 'user', text: `Question ${i + 1}` },
+    { type: 'assistant', text: `Answer ${i + 1}.\n\nWith a second paragraph.`, messageId: `h${i}` },
+  ]).flat(),
+  title,
+  updatedAt: later,
+})
+
+const scrollerOf = (page: Page) => page.getByTestId('scroller')
+/** The first turn whose bottom is below the top of the scroller, and how far its top is from it. */
+const topTurn = (page: Page) =>
+  scrollerOf(page).evaluate((el) => {
+    const top = el.getBoundingClientRect().top
+    const turn = [...el.querySelectorAll<HTMLElement>('[data-turn-key]')].find(
+      (t) => t.getBoundingClientRect().bottom > top,
+    )!
+    return { key: turn.dataset.turnKey!, offset: turn.getBoundingClientRect().top - top }
+  })
+const scrollTopOf = (page: Page) => scrollerOf(page).evaluate((el) => el.scrollTop)
+const distanceOf = (page: Page) =>
+  scrollerOf(page).evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
+/** The test id of the focused element, or its tag when it has none. */
+const focusedOf = (page: Page) =>
+  page.evaluate(() => {
+    const el = document.activeElement
+    return el?.getAttribute('data-test') ?? el?.id ?? el?.tagName ?? null
+  })
+
+/** Signed in with the agent and the earlier conversation titled `title` added and resumed. */
+async function resumed(page: Page, title: string) {
+  await addExisting(page, title)
+  await page.getByRole('button', { name: 'Resume conversation' }).click()
+  await expect(page.getByTestId('chat-input')).toBeVisible()
+  return new URL(page.url()).pathname
+}
+
+/** Scrolls to the top until all of a long conversation is drawn (its first item shows). */
+async function toTop(page: Page) {
+  const scroller = scrollerOf(page)
+  await expect
+    .poll(
+      async () => {
+        await scroller.evaluate((el) => (el.scrollTop = 0))
+        return page.getByTestId('content').locator('[data-index="0"]').count()
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(1)
+  await scroller.evaluate((el) => (el.scrollTop = 0))
+  await expect(page.getByTestId('jump-latest')).toBeVisible()
+}
+
+test('the reader keeps their place while the card changes', async ({ page }) => {
+  const [a1, b1] = [sub('a1'), sub('b1')]
+  writeScript({
+    log: freshLog('background-dock-place'),
+    existing: [{ agentSessionId: S_LONG, title: 'Long talk', updatedAt: later }],
+    history: { [S_LONG]: longHistory(40) },
+    live: {
+      prompts: [
+        {
+          steps: [
+            background(a1),
+            delay(3000),
+            background(a1, b1),
+            delay(3000),
+            background(b1),
+            delay(3000),
+            background(),
+            done,
+          ],
+        },
+      ],
+    },
+  })
+  await signIn(page)
+  await addAgent(page, '~/.claude-e2e', AGENT)
+  await resumed(page, 'Long talk')
+  await toTop(page)
+  await say(page, 'One more')
+  expect(await focusedOf(page)).toBe('chat-input')
+
+  // The card comes: nothing moves, the focus stays.
+  await expect(dockOf(page)).toBeVisible()
+  expect(await scrollTopOf(page)).toBe(0)
+  expect(await focusedOf(page)).toBe('chat-input')
+
+  // Opened by the reader (the focus on its button), then a row more and a row less.
+  await openCard(page)
+  expect(await focusedOf(page)).toBe('background-dock-toggle')
+  await expect(rowsIn(page)).toHaveCount(2, { timeout: 5000 })
+  expect(await scrollTopOf(page)).toBe(0)
+  expect(await focusedOf(page)).toBe('background-dock-toggle')
+  await expect(namesIn(page)).toHaveText(['wait b1'], { timeout: 5000 })
+  expect(await scrollTopOf(page)).toBe(0)
+  expect(await focusedOf(page)).toBe('background-dock-toggle')
+
+  // Back in the field, then the card goes: still nothing moves.
+  await page.getByTestId('chat-input').click()
+  expect(await focusedOf(page)).toBe('chat-input')
+  expect(await scrollTopOf(page)).toBe(0)
+  await expect(dockOf(page)).toHaveCount(0, { timeout: 5000 })
+  expect(await scrollTopOf(page)).toBe(0)
+  expect(await focusedOf(page)).toBe('chat-input')
+})
+
+test('a reader at the bottom stays there when the card opens', async ({ page }) => {
+  const items = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6'].map(sub)
+  writeScript({
+    log: freshLog('background-dock-bottom'),
+    existing: [{ agentSessionId: S_LONG, title: 'Long talk', updatedAt: later }],
+    history: { [S_LONG]: longHistory(40) },
+    live: { prompts: [{ steps: [delay(1000), background(...items), done] }] },
+  })
+  await signIn(page)
+  await addAgent(page, '~/.claude-e2e', AGENT)
+  await resumed(page, 'Long talk')
+  await expect.poll(() => distanceOf(page)).toBeLessThanOrEqual(1)
+  await say(page, 'One more')
+  await expect(dockOf(page)).toBeVisible()
+  await expect(page.getByTestId('working')).toHaveCount(0)
+  await expect.poll(() => distanceOf(page)).toBeLessThanOrEqual(1)
+  await openCard(page)
+  await expect(rowsIn(page)).toHaveCount(6)
+  await expect.poll(() => distanceOf(page)).toBeLessThanOrEqual(1)
+  await expect(page.getByTestId('jump-latest')).toHaveCount(0)
+})
+
+test('the place comes back when the card appeared meanwhile', async ({ page }) => {
+  writeScript({
+    log: freshLog('background-dock-switch'),
+    existing: [
+      { agentSessionId: S_A, title: 'Alpha', updatedAt: later },
+      { agentSessionId: S_B, title: 'Beta', updatedAt: later - 60 },
+    ],
+    history: { [S_A]: longHistory(30, 'Alpha'), [S_B]: longHistory(3, 'Beta') },
+    live: {
+      prompts: [
+        { match: 'later', steps: [done, delay(4000), background(sub('a1'))] },
+        { steps: [text('m1', 'OK.'), done] },
+      ],
+    },
+  })
+  await signIn(page)
+  await addAgent(page, '~/.claude-e2e', AGENT)
+  const a = await resumed(page, 'Alpha')
+  const b = await resumed(page, 'Beta')
+  await cardAt(page, a).click()
+  await expect(page).toHaveURL(a)
+  await expect(page.getByTestId('chat-input')).toBeVisible()
+
+  await say(page, 'later')
+  await expect(page.getByTestId('working')).toHaveCount(0)
+  await scrollerOf(page).evaluate((el) => {
+    el.scrollTop = el.scrollHeight / 2
+    el.dispatchEvent(new Event('scroll'))
+  })
+  await expect(page.getByTestId('jump-latest')).toBeVisible()
+  const place = await topTurn(page)
+  await cardAt(page, b).click()
+  await expect(page).toHaveURL(b)
+  await expect(dockOf(page)).toHaveCount(0)
+
+  // The card came in Alpha meanwhile: its place comes back all the same.
+  await expect(cardAt(page, a).getByTestId('background-count')).toHaveText('1', {
+    timeout: 10_000,
+  })
+  await cardAt(page, a).click()
+  await expect(page).toHaveURL(a)
+  await expect(dockOf(page)).toBeVisible()
+  await expect.poll(async () => (await topTurn(page)).key).toBe(place.key)
+  await expect
+    .poll(async () => Math.abs((await topTurn(page)).offset - place.offset))
+    .toBeLessThanOrEqual(1)
+})
+

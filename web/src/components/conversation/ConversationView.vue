@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // One conversation, as in V1: nothing on top (on a narrow screen a bar with the button that opens
 // the conversation list, the status mark and the title), the conversation, and below it the
-// composer while it runs (the Tasks card above it) or the ended bar while it doesn't. The
+// composer while it runs (the background card and the Tasks card above it) or the ended bar while
+// it doesn't. The
 // conversation comes from this tab's conversation cache (`conversations.ts`), which reads it and
 // applies its events; one the cache holds already shows without waiting (PRD-14). Reading it
 // again (a reconnect, Resume) happens in the background, with the conversation left on screen.
@@ -396,8 +397,9 @@ function changedInPlace(
 // scrollTop moves the page at once, but its scroll event comes only with the next frame: an event
 // that lands in between would otherwise find `scrolledUp` still false and take a reader who just
 // scrolled up back down. Before the page is updated, the scroll position is still the reader's
-// own. Only a moved position counts: a scrolled area that got shorter (the task list opened, the
-// window made smaller) leaves a reader who was at the bottom following, as before.
+// own. Only a moved position counts: a scrolled area that changed height (a card above the
+// composer came, went or opened, the window resized) is handled by the ResizeObserver below,
+// which keeps a reader at the bottom there and leaves a reader scrolled up where they are.
 watch(
   () => [id.value, view.value] as const,
   (now, before) => {
@@ -457,7 +459,37 @@ watch(scrolledUp, (up) => {
   if (!up) thinkingLater.clear()
 })
 
+// The scrolled area changing height (the cards above the composer coming, going, opening or
+// changing rows, the window resized): a reader at the bottom stays there, one scrolled up stays
+// where they are (DESIGN-20 D7). Whether they were at the bottom is `scrolledUp` as the last
+// scroll left it: worked out again here, an area 148px shorter would count a reader at the bottom
+// as scrolled up. The first report after observing only notes the height, and so does any while
+// `show` puts the conversation in place (it puts the reader at their anchor itself).
+let observedHeight: number | null = null
+let resizer: ResizeObserver | undefined
+
+function onResize(el: HTMLElement) {
+  const h = el.clientHeight
+  const before = observedHeight
+  observedHeight = h
+  if (before === null || h === before || !placedDone || scrolledUp.value) return
+  toBottom()
+}
+
+watch(
+  scroller,
+  (el) => {
+    resizer?.disconnect()
+    observedHeight = null
+    if (!el) return
+    resizer = new ResizeObserver(() => onResize(el))
+    resizer.observe(el)
+  },
+  { immediate: true },
+)
+
 onBeforeUnmount(() => {
+  resizer?.disconnect()
   clearTimeout(stopTimer)
   stopEvents()
   stopResync()
