@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 import {
   addAgent,
   addExisting as addEarlier,
@@ -10,6 +10,7 @@ import {
   sidebarOf,
   signIn,
   startConversation,
+  test,
   work,
   writeScript,
 } from './helpers'

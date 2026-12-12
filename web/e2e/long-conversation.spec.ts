@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test'
-import { addAgent, addExisting, freshLog, removeAgents, signIn, writeScript } from './helpers'
+import { expect, type Page } from '@playwright/test'
+import { addAgent, addExisting, freshLog, removeAgents, signIn, test, writeScript } from './helpers'
 
 // A long conversation is drawn from its last part, more is drawn above as the reader scrolls up
 // without moving their place, and find reaches what is not drawn yet (PRD-14), against the core's
