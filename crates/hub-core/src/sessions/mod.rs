@@ -260,6 +260,10 @@ pub enum SessionError {
     /// An exclusive Hub command of the same name is queued or running; holds its noun
     /// (`compaction`).
     CommandPending(&'static str),
+    /// Cancelling something not in the queue (sent, dropped, or never there).
+    NotQueued,
+    /// Cancelling a queued prompt, or a command its spec says cannot be cancelled.
+    NotCancellable,
     /// Logged, never shown to the user.
     Internal(String),
 }
@@ -290,6 +294,8 @@ impl SessionError {
             SessionError::RequestNotFound => "REQUEST_NOT_FOUND",
             SessionError::UnknownCommand => "UNKNOWN_COMMAND",
             SessionError::CommandPending(_) => "COMMAND_PENDING",
+            SessionError::NotQueued => "NOT_QUEUED",
+            SessionError::NotCancellable => "NOT_CANCELLABLE",
             SessionError::Internal(_) => "INTERNAL",
         }
     }
@@ -300,13 +306,15 @@ impl SessionError {
             | SessionError::AgentNotFound
             | SessionError::RemoveAgentNotFound
             | SessionError::SessionNotInFolder
-            | SessionError::RequestNotFound => StatusCode::NOT_FOUND,
+            | SessionError::RequestNotFound
+            | SessionError::NotQueued => StatusCode::NOT_FOUND,
             SessionError::AgentUnavailable(_)
             | SessionError::AlreadyAdded
             | SessionError::SessionEnded
             | SessionError::AlreadyAnswered
             | SessionError::ResumeCwdNotFound(_)
-            | SessionError::CommandPending(_) => StatusCode::CONFLICT,
+            | SessionError::CommandPending(_)
+            | SessionError::NotCancellable => StatusCode::CONFLICT,
             SessionError::CwdNotAbsolute(_)
             | SessionError::CwdNotFound(_)
             | SessionError::BadSessionId
@@ -352,6 +360,8 @@ impl fmt::Display for SessionError {
             SessionError::EmptyPrompt => f.write_str("Type a message first."),
             SessionError::RequestNotFound => f.write_str("Request not found."),
             SessionError::UnknownCommand => f.write_str("Unknown command."),
+            SessionError::NotQueued => f.write_str("Not in the queue."),
+            SessionError::NotCancellable => f.write_str("This can't be cancelled."),
             SessionError::CommandPending(noun) => {
                 write!(f, "A {noun} is already queued or running")
             }

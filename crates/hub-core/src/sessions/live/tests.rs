@@ -2916,3 +2916,91 @@ async fn a_command_is_a_turn() {
         "{items:?}"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn queued_commands_can_be_cancelled() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "ended", START);
+    fx.write_script(live(
+        json!({}),
+        json!({"prompts": [
+            {"match": "slow", "steps": [delay(1000), turn_done()]},
+            {"steps": [turn_done()]},
+        ]}),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "slow").await;
+    until_kind(&mut sub, "session.turn_started").await;
+    assert_eq!(sessions.prompt(&id, "before").await, Ok("p2".to_string()));
+    assert_eq!(
+        sessions.command(&id, compact(None)).await,
+        Ok("p3".to_string())
+    );
+    assert_eq!(sessions.prompt(&id, "after").await, Ok("p4".to_string()));
+    until(&mut sub, "session.prompt_queued", |e| {
+        e["data"]["queueId"] == "p4"
+    })
+    .await;
+
+    // A prompt cannot be cancelled: it stays.
+    assert_eq!(
+        sessions.cancel_queued(&id, "p2").await,
+        Err(SessionError::NotCancellable)
+    );
+    assert!(ready_now(&mut sub).await.is_empty());
+    // The command goes.
+    assert_eq!(sessions.cancel_queued(&id, "p3").await, Ok(()));
+    let now = ready_now(&mut sub).await;
+    assert_eq!(kinds(&now), ["session.prompt_dropped"]);
+    assert_eq!(now[0]["data"], json!({"queueId": "p3"}));
+    let view = sessions.items(&id).await.unwrap();
+    let queued: Vec<&str> = view.queued.iter().map(|q| q.queue_id.as_str()).collect();
+    assert_eq!(queued, ["p2", "p4"]);
+    // Not in the queue: cancelled already, or never there.
+    for gone in ["p3", "p99"] {
+        assert_eq!(
+            sessions.cancel_queued(&id, gone).await,
+            Err(SessionError::NotQueued),
+            "{gone}"
+        );
+    }
+
+    // The prompts around it go as before; the command never does.
+    until(&mut sub, "session.user_message", |e| {
+        e["data"]["queueId"] == "p4"
+    })
+    .await;
+    until_kind(&mut sub, "session.turn_ended").await;
+    assert_eq!(prompts_sent(&fx), ["slow", "before", "after"]);
+    assert!(commands_run(&fx).is_empty());
+    let view = sessions.items(&id).await.unwrap();
+    assert!(
+        view.items
+            .iter()
+            .all(|i| !matches!(i, Item::User { text, .. } if text.starts_with("/compact"))),
+        "{:?}",
+        view.items
+    );
+
+    // Sent already.
+    assert_eq!(
+        sessions.cancel_queued(&id, "p1").await,
+        Err(SessionError::NotQueued)
+    );
+    sessions.command(&id, compact(None)).await.unwrap();
+    assert_eq!(
+        sessions.cancel_queued(&id, "p5").await,
+        Err(SessionError::NotQueued)
+    );
+
+    // Not running.
+    assert_eq!(
+        sessions.cancel_queued("01A", "p1").await,
+        Err(SessionError::SessionEnded)
+    );
+    assert_eq!(
+        sessions.cancel_queued("nope", "p1").await,
+        Err(SessionError::SessionNotFound)
+    );
+}

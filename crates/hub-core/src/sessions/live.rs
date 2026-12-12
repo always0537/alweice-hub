@@ -442,6 +442,15 @@ impl Sessions {
         self.ask(id, |reply| Command::Run { cmd, reply }).await
     }
 
+    /// Takes a queued Hub command off a running session's queue, by its queue id: only one
+    /// whose spec is `cancellable` (`NotCancellable` otherwise, a prompt included); not in the
+    /// queue (sent, dropped, never there) is `NotQueued`.
+    pub async fn cancel_queued(&self, id: &str, queue_id: &str) -> Result<(), SessionError> {
+        let queue_id = queue_id.to_string();
+        self.ask(id, |reply| Command::Cancel { queue_id, reply })
+            .await
+    }
+
     /// Stops the running turn and drops the queued prompts; answers once the agent did
     /// (decision 17, K128). Nothing to stop is `Ok` at once.
     pub async fn interrupt(&self, id: &str) -> Result<(), SessionError> {

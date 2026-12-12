@@ -39,6 +39,11 @@ pub(super) enum Command {
         cmd: HubCommand,
         reply: oneshot::Sender<Result<String, SessionError>>,
     },
+    /// Takes a queued command off the queue, by its queue id, when its spec lets it.
+    Cancel {
+        queue_id: String,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
     /// Stops the turn and drops the queue; answers once the agent did (K128).
     Interrupt {
         reply: oneshot::Sender<Result<(), SessionError>>,
@@ -493,6 +498,9 @@ impl Actor {
             Command::Run { cmd, reply } => {
                 let _ = reply.send(self.run_command(cmd).await);
             }
+            Command::Cancel { queue_id, reply } => {
+                let _ = reply.send(self.cancel_queued(&queue_id));
+            }
             Command::Interrupt { reply } => self.interrupt(reply).await,
             Command::Answer {
                 request_id,
@@ -717,6 +725,26 @@ impl Actor {
             command: Some(cmd),
         };
         self.queue_or_send(queued).await
+    }
+
+    /// Takes a queued command off the queue (`session.prompt_dropped`, no item), when its spec
+    /// says it can be cancelled; a prompt cannot be.
+    fn cancel_queued(&mut self, queue_id: &str) -> Result<(), SessionError> {
+        let index = self
+            .queue
+            .iter()
+            .position(|queued| queued.queue_id == queue_id)
+            .ok_or(SessionError::NotQueued)?;
+        let cancellable = self.queue[index]
+            .command
+            .as_ref()
+            .is_some_and(|cmd| spec_of(cmd).cancellable);
+        if !cancellable {
+            return Err(SessionError::NotCancellable);
+        }
+        self.queue.remove(index);
+        self.publish("session.prompt_dropped", json!({"queueId": queue_id}));
+        Ok(())
     }
 
     /// Queues a prompt or command behind the running turn (or what is queued already), or
