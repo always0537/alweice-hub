@@ -15,9 +15,10 @@ import {
   writeScript,
 } from './helpers'
 
-// The agents' quota above the sidebar's footer (PRD-17), against the core's quota script and
-// session script (see helpers.ts). Each test leaves without its agents, with both scripts empty
-// and without the second config folder it makes.
+// The agents' quota above the sidebar's footer (PRD-17, PRD-22), against the core's quota script
+// and session script (see helpers.ts). Folded by default: on the address of a conversation it
+// shows that agent only. Each test leaves without its agents, with both scripts empty and
+// without the second config folder it makes.
 const AGENT = 'e2e usage'
 const AGENT2 = 'e2e usage two'
 const FOLDER2 = '.claude-e2e2'
@@ -43,6 +44,29 @@ const CLAUDE = {
   ],
 }
 const ONLY_5H = { groups: [{ id: 'main', label: null, title: null, windows: [window5h(1000)] }] }
+// Two labelled groups, as agy's quota comes: the panel looks at the data only.
+const GROUPS = {
+  groups: [
+    {
+      id: 'gemini',
+      label: 'Gemini',
+      title: 'Gemini Models',
+      windows: [
+        { id: '5h', label: '5h', usedBp: 30, resetsAt: R5 },
+        { id: '7d', label: '7d', usedBp: 514, resetsAt: R7 },
+      ],
+    },
+    {
+      id: '3p',
+      label: 'Claude/GPT',
+      title: 'Claude and GPT models',
+      windows: [
+        { id: '5h', label: '5h', usedBp: 0, resetsAt: null },
+        { id: '7d', label: '7d', usedBp: 0, resetsAt: null },
+      ],
+    },
+  ],
+}
 
 // Steps of the session script.
 const done = { type: 'turn_ended', data: { reason: 'done' } }
@@ -56,6 +80,9 @@ test.afterEach(async () => {
 })
 
 const panelOf = (page: Page) => sidebarOf(page).getByTestId('usage-panel')
+const toggleOf = (page: Page) => panelOf(page).getByTestId('usage-toggle')
+const bodyOf = (page: Page) => panelOf(page).getByTestId('usage-body')
+const rowsIn = (page: Page) => panelOf(page).getByTestId('usage-row')
 const rowOf = (page: Page, agentId: string) =>
   panelOf(page).locator(`[data-test=usage-row][data-agent="${agentId}"]`)
 const windowOf = (page: Page, agentId: string, id: string) =>
@@ -95,17 +122,6 @@ async function deleteSession(page: Page, id: string) {
   await expect(card).toHaveCount(0)
 }
 
-/**
- * Widens the sidebar all the way (480 px), with its handle's End: three windows on a line do
- * not fit the first width. Leaves the focus where it was.
- */
-async function widen(page: Page) {
-  const resize = sidebarOf(page).getByTestId('resize')
-  await resize.focus()
-  await page.keyboard.press('End')
-  await resize.evaluate((el) => (el as HTMLElement).blur())
-}
-
 /** The text of the tooltip shown on hovering `target`. */
 async function tipOn(page: Page, target: ReturnType<Page['locator']>) {
   await target.hover()
@@ -120,7 +136,6 @@ test('usage rows follow the conversations', async ({ page }) => {
   })
   await signIn(page)
   await addAgent(page, '~/.claude-e2e', AGENT)
-  await widen(page)
   const id = await agentIdOf(page, AGENT)
   writeQuotaScript({ [id]: { quota: CLAUDE } })
 
@@ -128,15 +143,19 @@ test('usage rows follow the conversations', async ({ page }) => {
   await expect(sidebarOf(page).getByTestId('agent-settings')).toBeVisible()
   await expect(panelOf(page)).toHaveCount(0)
 
-  // A conversation: its row, read as soon as it appears.
+  // A conversation, on the address: folded, its agent's row, read as soon as it appears.
   const first = await newSession(page)
+  await expect(toggleOf(page)).toHaveAttribute('aria-expanded', 'false')
+  await expect(toggleOf(page)).toHaveText('Usage')
   const row = rowOf(page, id)
+  await expect(rowsIn(page)).toHaveCount(1)
+  await expect(row).toHaveCount(1)
   await expect(row.getByTestId('usage-name')).toHaveText(AGENT)
   await expect(row.getByTestId('usage-window-label')).toHaveText(['5h', '7d', 'Fable'])
   await expect(row.getByTestId('usage-percent')).toHaveText(['20%', '86%', '0%'])
   await expect(windowOf(page, id, '5h').getByTestId('usage-reset')).toHaveText(/^3h [01]m$/)
   await expect(windowOf(page, id, '7d').getByTestId('usage-reset')).toHaveText(/^4d 20h$/)
-  await expect(windowOf(page, id, '7d')).toHaveClass(/text-caution/)
+  await expect(windowOf(page, id, '7d').getByTestId('usage-percent')).toHaveClass(/text-caution/)
 
   // Right above the footer, outside the list's scrolling.
   const place = await panelOf(page).evaluate((el) => ({
@@ -162,44 +181,34 @@ test('usage rows follow the conversations', async ({ page }) => {
   await expect(windowOf(page, id, '7d').getByTestId('usage-percent')).toHaveText('86%')
   await expect(windowOf(page, id, 'model:Fable').getByTestId('usage-percent')).toHaveText('0%')
 
-  // Narrow: every window keeps only its name and ring, the rest on hover.
-  const resize = sidebarOf(page).getByTestId('resize')
-  await resize.focus()
-  await page.keyboard.press('Home')
-  await expect(panelOf(page)).toHaveAttribute('data-compact', 'true')
-  await expect(row.getByTestId('usage-percent')).toHaveCount(0)
-  await expect(row.getByTestId('usage-reset')).toHaveCount(0)
-  await expect(row.getByTestId('usage-window-label')).toHaveText(['5h', '7d', 'Fable'])
-  await expect(row.getByTestId('usage-ring')).toHaveCount(3)
-  // The handle's own hover would show while it keeps the focus.
-  await resize.evaluate((el) => (el as HTMLElement).blur())
-  const tip = await tipOn(page, windowOf(page, id, '7d'))
-  await expect(tip).toContainText('86%')
-  await expect(tip).toContainText('4d 20h')
-  await resize.focus()
-  await page.keyboard.press('End')
-  await expect(panelOf(page)).toHaveAttribute('data-compact', 'false')
-  await expect(row.getByTestId('usage-percent')).toHaveText(['42%', '86%', '0%'])
-
-  // The whole panel folds at once, the short row too.
+  // The second agent's conversation: folded, only its row.
   secondFolder()
   await addAgent(page, `~/${FOLDER2}`, AGENT2)
   const id2 = await agentIdOf(page, AGENT2)
   writeQuotaScript({ [id]: { quota: CLAUDE }, [id2]: { quota: ONLY_5H } })
   const second = await newSession(page, AGENT2)
   const row2 = rowOf(page, id2)
+  await expect(rowsIn(page)).toHaveCount(1)
   await expect(row2.getByTestId('usage-percent')).toHaveText(['10%'])
-  await resize.focus()
-  await page.keyboard.press('Home')
-  await expect(panelOf(page)).toHaveAttribute('data-compact', 'true')
-  await expect(row.getByTestId('usage-percent')).toHaveCount(0)
-  await expect(row2.getByTestId('usage-percent')).toHaveCount(0)
-  await expect(row2.getByTestId('usage-ring')).toHaveCount(1)
-  await resize.focus()
-  await page.keyboard.press('End')
-  await expect(panelOf(page)).toHaveAttribute('data-compact', 'false')
-  await expect(row.getByTestId('usage-percent')).toHaveCount(3)
-  await expect(row2.getByTestId('usage-percent')).toHaveCount(1)
+
+  // Back on the first conversation: its row.
+  await rowsOf(page).and(page.locator(`[href="/sessions/${first}"]`)).click()
+  await expect(page).toHaveURL(new RegExp(`/sessions/${first}$`))
+  await expect(rowsIn(page)).toHaveCount(1)
+  await expect(row).toHaveCount(1)
+
+  // No conversation on the address (or one not on the list): the title row only.
+  await page.goto('/')
+  await expect(toggleOf(page)).toBeVisible()
+  await expect(rowsIn(page)).toHaveCount(0)
+  await page.goto('/sessions/nope')
+  await expect(toggleOf(page)).toBeVisible()
+  await expect(rowsIn(page)).toHaveCount(0)
+
+  // Open: both.
+  await page.goto('/')
+  await toggleOf(page).click()
+  await expect(rowsIn(page)).toHaveCount(2)
 
   // Removing an agent's last conversation takes its row away; the last row, the panel.
   await deleteSession(page, first)
@@ -213,7 +222,6 @@ test('usage shows reading failures', async ({ page }) => {
   writeScript({ live: { prompts: [] } })
   await signIn(page)
   await addAgent(page, '~/.claude-e2e', AGENT)
-  await widen(page)
   const id = await agentIdOf(page, AGENT)
 
   // Never read: the short word, why on hover.
@@ -230,7 +238,7 @@ test('usage shows reading failures', async ({ page }) => {
   await expect(panelOf(page)).toHaveCount(0)
   await newSession(page)
   await expect(rowOf(page, id).getByTestId('usage-percent')).toHaveText(['20%', '86%', '0%'])
-  await expect(rowOf(page, id).getByTestId('usage-ring').first()).not.toHaveClass(/opacity-40/)
+  await expect(rowOf(page, id).getByTestId('usage-window').first()).not.toHaveClass(/opacity-45/)
 
   // Failing after that, read again as the browser connects anew: the last numbers, faded.
   writeQuotaScript({ [id]: { error: { kind: 'unavailable', message: 'rate limited' } } })
@@ -238,10 +246,10 @@ test('usage shows reading failures', async ({ page }) => {
   await page.close()
   const next = await context.newPage()
   await next.goto('/')
-  await widen(next)
-  const rings = rowOf(next, id).getByTestId('usage-ring')
-  await expect(rings).toHaveCount(3)
-  for (let i = 0; i < 3; i++) await expect(rings.nth(i)).toHaveClass(/opacity-40/)
+  await toggleOf(next).click()
+  const windows = rowOf(next, id).getByTestId('usage-window')
+  await expect(windows).toHaveCount(3)
+  for (let i = 0; i < 3; i++) await expect(windows.nth(i)).toHaveClass(/opacity-45/)
   await expect(rowOf(next, id).getByTestId('usage-percent')).toHaveText(['20%', '86%', '0%'])
   const tip = await tipOn(next, windowOf(next, id, '5h'))
   await expect(tip).toContainText('rate limited')
@@ -255,7 +263,6 @@ test('the panel moves neither the list nor the focus', async ({ page }) => {
   await addAgent(page, '~/.claude-e2e', AGENT)
   secondFolder()
   await addAgent(page, `~/${FOLDER2}`, AGENT2)
-  await widen(page)
   const id = await agentIdOf(page, AGENT)
   const id2 = await agentIdOf(page, AGENT2)
   writeQuotaScript({ [id]: { quota: CLAUDE }, [id2]: { quota: ONLY_5H } })
@@ -276,6 +283,8 @@ test('the panel moves neither the list nor the focus', async ({ page }) => {
   }
   for (let i = 0; i < 14; i++) await create(id, mine)
   await expect(rowsOf(page)).toHaveCount(14)
+  // On / the panel is folded to its title row: opened, to see the rows.
+  await toggleOf(page).click()
   await expect(rowOf(page, id)).toHaveCount(1)
   await sidebarOf(page).getByTestId('search').fill('usage-mine')
 
@@ -300,4 +309,120 @@ test('the panel moves neither the list nor the focus', async ({ page }) => {
   await expect(card).toBeFocused()
   const inPanel = await panelOf(page).evaluate((el) => el.contains(document.activeElement))
   expect(inPanel).toBe(false)
+
+  // Folding and opening, by keyboard or pointer: the list keeps its place, the title row the
+  // focus.
+  const toggle = toggleOf(page)
+  await toggle.focus()
+  const before = await list.evaluate((el) => el.scrollTop)
+  expect(before).toBeGreaterThan(0)
+  const steps: [() => Promise<void>, string][] = [
+    [() => page.keyboard.press('Enter'), 'false'],
+    [() => page.keyboard.press(' '), 'true'],
+    [() => toggle.click(), 'false'],
+  ]
+  for (const [step, expanded] of steps) {
+    await step()
+    await expect(toggle).toHaveAttribute('aria-expanded', expanded)
+    expect(await list.evaluate((el) => el.scrollTop)).toBe(before)
+    expect(await toggle.evaluate((el) => el === document.activeElement)).toBe(true)
+  }
+})
+
+test('the open panel keeps to half the sidebar', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 400 })
+  writeScript({ live: { prompts: [] } })
+  await signIn(page)
+  await addAgent(page, '~/.claude-e2e', AGENT)
+  secondFolder()
+  await addAgent(page, `~/${FOLDER2}`, AGENT2)
+  const id = await agentIdOf(page, AGENT)
+  const id2 = await agentIdOf(page, AGENT2)
+  writeQuotaScript({ [id]: { quota: CLAUDE }, [id2]: { quota: GROUPS } })
+  await newSession(page)
+  await newSession(page, AGENT2)
+
+  // Open on the second agent's conversation: both, the second marked current.
+  await toggleOf(page).click()
+  await expect(rowOf(page, id).getByTestId('usage-percent')).toHaveCount(3)
+  await expect(rowOf(page, id2).getByTestId('usage-percent')).toHaveCount(4)
+  await expect(panelOf(page).getByTestId('usage-current')).toHaveCount(1)
+  await expect(rowOf(page, id2).getByTestId('usage-current')).toHaveText('Current')
+
+  // At most half the sidebar; the rest scrolls inside, under a title row that stays.
+  const panelHeight = await panelOf(page).evaluate((el) => el.getBoundingClientRect().height)
+  const asideHeight = await sidebarOf(page).evaluate((el) => el.getBoundingClientRect().height)
+  expect(panelHeight).toBeLessThanOrEqual(asideHeight / 2 + 1)
+  const overflows = await bodyOf(page).evaluate((el) => el.scrollHeight > el.clientHeight)
+  expect(overflows).toBe(true)
+  const y = (await toggleOf(page).boundingBox())!.y
+  await bodyOf(page).evaluate((el) => (el.scrollTop = el.scrollHeight))
+  expect((await toggleOf(page).boundingBox())!.y).toBe(y)
+  await expect(toggleOf(page)).toBeVisible()
+
+  // No conversation on the address: no current one, still open.
+  await page.goto('/')
+  await expect(toggleOf(page)).toHaveAttribute('aria-expanded', 'true')
+  await expect(rowsIn(page)).toHaveCount(2)
+  await expect(panelOf(page).getByTestId('usage-current')).toHaveCount(0)
+})
+
+test('the panel stays as it was left', async ({ page }) => {
+  writeScript({ live: { prompts: [] } })
+  await signIn(page)
+  await addAgent(page, '~/.claude-e2e', AGENT)
+  const id = await agentIdOf(page, AGENT)
+  writeQuotaScript({ [id]: { quota: CLAUDE } })
+  await newSession(page)
+  await page.goto('/')
+
+  await toggleOf(page).click()
+  await expect(toggleOf(page)).toHaveAttribute('aria-expanded', 'true')
+  await page.reload()
+  await expect(toggleOf(page)).toHaveAttribute('aria-expanded', 'true')
+  await expect(rowOf(page, id)).toHaveCount(1)
+
+  await toggleOf(page).click()
+  await expect(toggleOf(page)).toHaveAttribute('aria-expanded', 'false')
+  await page.reload()
+  await expect(toggleOf(page)).toHaveAttribute('aria-expanded', 'false')
+  await expect(rowsIn(page)).toHaveCount(0)
+})
+
+test('the narrowest sidebar still shows every number', async ({ page }) => {
+  writeScript({ live: { prompts: [] } })
+  await signIn(page)
+  await addAgent(page, '~/.claude-e2e', AGENT)
+  const id = await agentIdOf(page, AGENT)
+  writeQuotaScript({ [id]: { quota: CLAUDE } })
+  await newSession(page)
+  await expect(rowOf(page, id).getByTestId('usage-percent')).toHaveText(['20%', '86%', '0%'])
+
+  // The narrowest the handle allows (220 px).
+  const resize = sidebarOf(page).getByTestId('resize')
+  await resize.focus()
+  await page.keyboard.press('Home')
+  await expect
+    .poll(() => sidebarOf(page).evaluate((el) => el.getBoundingClientRect().width))
+    .toBeLessThan(230)
+
+  const windows = rowOf(page, id).getByTestId('usage-window')
+  await expect(windows).toHaveCount(3)
+  for (let i = 0; i < 3; i++) {
+    const win = windows.nth(i)
+    const fits = await win.evaluate((el) => el.scrollWidth <= el.clientWidth)
+    expect(fits).toBe(true)
+    const percent = win.getByTestId('usage-percent')
+    const reset = win.getByTestId('usage-reset')
+    await expect(percent).toBeVisible()
+    await expect(reset).toBeVisible()
+    const winBox = (await win.boundingBox())!
+    const percentBox = (await percent.boundingBox())!
+    const resetBox = (await reset.boundingBox())!
+    expect(resetBox.x + resetBox.width).toBeLessThanOrEqual(winBox.x + winBox.width + 0.5)
+    expect(Math.abs(percentBox.y - resetBox.y)).toBeLessThan(2)
+  }
+  for (const el of [bodyOf(page), panelOf(page)]) {
+    expect(await el.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true)
+  }
 })
