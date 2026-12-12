@@ -8,12 +8,12 @@
 // Whether it runs and can be resumed is read from the list, which
 // the events keep current; whether a turn runs is read from the conversation. Requests the agent
 // waits on are cards at the end. A reader scrolled up stays where they are when content arrives,
-// with Jump to latest to go down. The items are drawn as turns (`layoutTurns`): a turn that ended
-// folds to the user's message, a summary row and the final answer, and consecutive tool calls
-// fold into a group; the reader opens them, and what they opened stays open, also across switching
+// with Jump to latest to go down. The items are drawn as turns (`layoutTurns`): a turn shows
+// everything in the order it came, also once it ended (PRD-18), and consecutive tool calls fold
+// into a group; the reader opens groups, and what they opened stays open, also across switching
 // to another session and back (kept in the cache, PRD-14), until the page is loaded again. Where
-// the reader was scrolled to comes back with it. Once a turn has folded, opening it again shows the cards of its group without
-// the group's row when that group is all its middle holds (PRD-16). After Resume, only this screen
+// the reader was scrolled to comes back with it. The thinking of a turn that ended goes once the
+// reader is at the bottom (PRD-18 decision 3). After Resume, only this screen
 // shows a line at the end of the conversation saying it was resumed; it goes once a message is
 // sent, the conversation ends, another session is shown or the connection drops, and lives only in
 // memory (PRD-13). A long conversation is drawn from its last part (or from where the reader was),
@@ -29,7 +29,6 @@ import {
   toRaw,
   useTemplateRef,
   watch,
-  watchEffect,
 } from 'vue'
 import { useRoute } from 'vue-router'
 import {
@@ -74,7 +73,7 @@ import { isScrolledUp } from './scroll'
 import TaskDock from './TaskDock.vue'
 import { todoState, todoStateKey } from './todos'
 import TurnBlock from './TurnBlock.vue'
-import { layoutTurns, type Turn } from './turns'
+import { layoutTurns } from './turns'
 import { useProgressiveBlocks } from './useProgressiveBlocks'
 
 const route = useRoute()
@@ -134,72 +133,31 @@ const streamingIndex = computed(() =>
   turnRunning.value && view.value ? view.value.items.length - 1 : null,
 )
 
-// What the reader opened: turns and groups, by their keys (where their first item is). Kept when
-// the same session is read again (a reconnect, read-again); when another one is shown, stored in
-// the conversation cache and put back on coming back (PRD-14).
-const openTurns = reactive(new Set<number>())
+// What the reader opened: groups, by their keys (where their first item is). Kept when the same
+// session is read again (a reconnect, read-again); when another one is shown, stored in the
+// conversation cache and put back on coming back (PRD-14).
 const openGroups = reactive(new Set<number>())
-// Turns that ended while the reader was scrolled up: they stay open until the reader is back at
-// the bottom, so what they read does not fold away.
-const foldLater = reactive(new Set<number>())
-// Turns that have folded, by their keys; kept, stored and put back as the above. Opened again, such a turn
-// whose middle is one group shows that group's items without the group's row (PRD-16).
-const foldedOnce = reactive(new Set<number>())
-
-/**
- * A turn folds once it ended, when it has a middle, the reader did not open it and it is not
- * waiting for the reader to come back down.
- */
-function isFolded(turn: Turn): boolean {
-  return (
-    !turn.running &&
-    turn.summary !== null &&
-    !openTurns.has(turn.key) &&
-    !foldLater.has(turn.key)
-  )
-}
-
-// After the watchers (`flush: 'post'`): a turn that ends while the reader is scrolled up is put in
-// `foldLater` by one of them first, so it is not taken for a folded one.
-watchEffect(
-  () => {
-    for (const block of blocks.value) {
-      if (isFolded(block)) foldedOnce.add(block.key)
-    }
-  },
-  { flush: 'post' },
-)
-
-function toggleTurn(turn: Turn) {
-  if (isFolded(turn)) {
-    openTurns.add(turn.key)
-  } else {
-    openTurns.delete(turn.key)
-    foldLater.delete(turn.key)
-  }
-}
+// Turns that ended while the reader was scrolled up: their thinking stays until the reader is back
+// at the bottom.
+const thinkingLater = reactive(new Set<number>())
 
 function toggleGroup(key: number) {
   if (openGroups.has(key)) openGroups.delete(key)
   else openGroups.add(key)
 }
 
-// Other parts (search) make an item visible through this: its turn and group open as if the
-// reader had opened them, and stay open. Tool cards and the scroll position are left alone.
+// Other parts (search) make an item visible through this: the group it is in opens as if the
+// reader had opened it, and stays open. Tool cards and the scroll position are left alone.
 const foldControl: FoldControl = {
   async reveal(index) {
     // Not drawn yet: draw from it to the end first.
     await progressive.ensureIndex(index)
     for (const block of blocks.value) {
-      const entry = block.middle.find((e) =>
-        e.type === 'item' ? e.index === index : e.indexes.includes(index),
-      )
-      if (!entry) continue
-      // A turn that has ended folds unless opened (also one waiting for the reader to come
-      // down); the running one never folds.
-      if (!block.running && block.summary !== null) openTurns.add(block.key)
-      if (entry.type === 'group') openGroups.add(entry.key)
-      break
+      const group = block.entries.find((e) => e.type === 'group' && e.indexes.includes(index))
+      if (group?.type === 'group') {
+        openGroups.add(group.key)
+        break
+      }
     }
     await nextTick()
   },
@@ -460,24 +418,35 @@ watch(
   { flush: 'post' },
 )
 
-// A turn that ends (normally, or as the session ends) while the reader is scrolled up waits to
-// fold until they are back at the bottom. Only a turn of the conversation shown, ending in its
-// content, counts: showing another conversation, or its content replaced as a whole by a read in
-// the background, ends nothing.
+// A turn that ends (normally, or as the session ends) while the reader is scrolled up keeps its
+// thinking until they are back at the bottom. Only a turn of the conversation shown counts:
+// showing another conversation ends nothing. Content replaced as a whole by a read in the
+// background while a turn ends counts for the thinking only (scrolling stays as PRD-14 says); by
+// then `blocks` is the new content's, so the turn is the last one of the content before
+// (`before.last`).
 watch(
   () =>
     view.value === null
       ? null
-      : { id: id.value, view: toRaw(view.value), running: turnRunning.value },
+      : {
+          id: id.value,
+          view: toRaw(view.value),
+          running: turnRunning.value,
+          last: blocks.value.at(-1)?.key ?? null,
+        },
   (now, before) => {
-    if (before === null || now === null || now.id !== before.id || now.view !== before.view) return
+    if (before === null || now === null || now.id !== before.id) return
     if (before.running !== true || now.running !== false || !scrolledUp.value) return
+    if (now.view !== before.view) {
+      if (before.last !== null) thinkingLater.add(before.last)
+      return
+    }
     const last = blocks.value[blocks.value.length - 1]
-    if (last) foldLater.add(last.key)
+    if (last) thinkingLater.add(last.key)
   },
 )
 watch(scrolledUp, (up) => {
-  if (!up) foldLater.clear()
+  if (!up) thinkingLater.clear()
 })
 
 onBeforeUnmount(() => {
@@ -521,10 +490,8 @@ function keepUi() {
   if (!old || !placedDone) return
   old.ui = {
     anchor: anchorNow(),
-    openTurns: [...openTurns],
     openGroups: [...openGroups],
-    foldLater: [...foldLater],
-    foldedOnce: [...foldedOnce],
+    thinkingLater: [...thinkingLater],
     runningTurnAtLeave: old.view?.turnRunning ? (blocks.value.at(-1)?.key ?? null) : null,
   }
 }
@@ -544,20 +511,17 @@ async function show(target: CachedConversation) {
   placedDone = false
   const ui = target.ui
   if (ui !== null) {
-    refill(openTurns, ui.openTurns)
     refill(openGroups, ui.openGroups)
-    refill(foldLater, ui.foldLater)
-    // Cleared first: the turns folded by default may have been noted since the switch.
-    refill(foldedOnce, ui.foldedOnce)
-    // The turn running when the reader left mid-way has ended since: it waits for them to come
-    // down before it folds (PRD-11 decision 7).
+    refill(thinkingLater, ui.thinkingLater)
+    // The turn running when the reader left mid-way has ended since: it keeps its thinking until
+    // they come down (PRD-18 decision 3).
     const ran = ui.runningTurnAtLeave
     if (
       ui.anchor !== null &&
       ran !== null &&
       !blocks.value.some((b) => b.key === ran && b.running)
     ) {
-      foldLater.add(ran)
+      thinkingLater.add(ran)
     }
   }
   // Started at once, so the frame that shows it draws only its last part (or from the anchor on).
@@ -593,10 +557,8 @@ watch(
       return
     }
     resetPage()
-    openTurns.clear()
     openGroups.clear()
-    foldLater.clear()
-    foldedOnce.clear()
+    thinkingLater.clear()
     const target = openConversation(sessionId)
     entry.value = target
     placed = false
@@ -672,11 +634,8 @@ const notice = 'self-center text-center text-[13px] text-faint'
                   :items="view.items"
                   :live="live"
                   :streaming-index="streamingIndex"
-                  :folded="isFolded(block)"
                   :open-groups="openGroups"
-                  :show-thinking="block.running || foldLater.has(block.key)"
-                  :flatten="!block.running && !foldLater.has(block.key) && foldedOnce.has(block.key)"
-                  @toggle-turn="toggleTurn(block)"
+                  :show-thinking="block.running || thinkingLater.has(block.key)"
                   @toggle-group="toggleGroup"
                 >
                   <template #end="{ turn }">

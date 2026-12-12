@@ -172,7 +172,7 @@ test('a new session answers piece by piece', async ({ page }) => {
   const tool = contentOf(page).getByTestId('tool')
   await expect(tool.getByTestId('tool-title')).toHaveText('Read a.txt')
   await expect(tool).toHaveAttribute('data-state', 'running')
-  // The turn ends and folds: opened to see the card and the first part.
+  // The turn ends: any group of tool calls opened to see the card and the first part.
   await unfold(page)
   await expect(tool).toHaveAttribute('data-state', 'done')
   await expect(assistant).toHaveText(['First part.', 'Second part.'])

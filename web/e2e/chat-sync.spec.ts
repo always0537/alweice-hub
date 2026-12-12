@@ -128,7 +128,7 @@ test('what is said shows in both windows', async ({ browser }) => {
     await (p === a ? expect : soon)(p.locator('[data-item=assistant]').last()).toHaveText(
       'Done thinking.',
     )
-    // The turn ended and folded: opened to see the tool card.
+    // The turn ended: any group of tool calls opened to see the tool card.
     await unfold(p)
     await soon(p.getByTestId('tool-title')).toHaveText('Read b.txt')
     await soon(p.getByTestId('tool')).toHaveAttribute('data-state', 'done')

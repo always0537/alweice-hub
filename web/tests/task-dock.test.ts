@@ -89,12 +89,10 @@ async function send(...events: unknown[]) {
 const byTest = (name: string) => wrapper.find(`[data-test=${name}]`)
 const allByTest = (name: string) => wrapper.findAll(`[data-test=${name}]`)
 
-/** Opens every folded turn, then every folded group of tool calls. */
+/** Opens every folded group of tool calls. */
 async function unfold() {
-  for (const name of ['turn-summary', 'group-summary']) {
-    for (const row of allByTest(name)) {
-      if (row.attributes('aria-expanded') === 'false') await row.trigger('click')
-    }
+  for (const row of allByTest('group-summary')) {
+    if (row.attributes('aria-expanded') === 'false') await row.trigger('click')
   }
 }
 
@@ -185,10 +183,9 @@ describe('to-do calls', () => {
       check(),
     ]
     await openS1(viewOf({ items }))
-    // The turn ended: folded, and the three calls are its only group, so opening the turn shows
-    // the cards at once.
+    // The turn ended: the three calls are a group: opened, it shows the cards.
     expect(byTest('tool').exists()).toBe(false)
-    await byTest('turn-summary').trigger('click')
+    await byTest('group-summary').trigger('click')
     const cards = allByTest('tool')
     expect(cards).toHaveLength(3)
     expect(cards.map((c) => c.get('[data-test=todo-change]').text())).toEqual([

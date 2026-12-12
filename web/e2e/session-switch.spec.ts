@@ -27,6 +27,10 @@ const later = Math.floor(Date.now() / 1000) + 3600
 const done = { type: 'turn_ended', data: { reason: 'done' } }
 const delay = (delayMs: number) => ({ delayMs })
 const text = (messageId: string, delta: string) => ({ type: 'text', data: { messageId, delta } })
+const thinking = (messageId: string, delta: string) => ({
+  type: 'thinking',
+  data: { messageId, delta },
+})
 const call = (toolCallId: string, target: string, kind = 'execute') => ({
   type: 'tool_call',
   data: { toolCallId, title: target, kind, target, input: null, diff: null, truncated: false },
@@ -204,7 +208,7 @@ test('an ended conversation seen before comes back at once', async ({ page }) =>
   expect(await seen()).toBe(false)
 })
 
-test('the place and the open turns stay across a switch', async ({ page }) => {
+test('the place and the open groups stay across a switch', async ({ page }) => {
   const log = freshLog('switch-place')
   writeScript(script(log))
   await signedInWithAgent(page)
@@ -215,7 +219,7 @@ test('the place and the open turns stay across a switch', async ({ page }) => {
 
   await toMiddle(page)
   const before = await topTurn(page)
-  const summary = contentOf(page).locator(`[data-turn-key="${before.key}"] [data-test=turn-summary]`)
+  const summary = contentOf(page).locator(`[data-turn-key="${before.key}"] [data-test=group-summary]`)
   await summary.click()
   await expect(summary).toHaveAttribute('aria-expanded', 'true')
   const place = await topTurn(page)
@@ -229,14 +233,14 @@ test('the place and the open turns stay across a switch', async ({ page }) => {
   expect(Math.abs(back.offset - place.offset)).toBeLessThanOrEqual(2)
   await expect(page.getByTestId('jump-latest')).toBeVisible()
 
-  // Reloaded: at the bottom, folded again (shown for the first time).
+  // Reloaded: at the bottom, the group shut again (shown for the first time).
   await page.reload()
   await expect(contentOf(page).getByText('alpha answer 29', { exact: true })).toBeVisible()
   await expect(page.getByTestId('jump-latest')).toHaveCount(0)
   await expect(summary).toHaveAttribute('aria-expanded', 'false')
 })
 
-test('a turn that ended while away folds once the reader is back down', async ({ page }) => {
+test('a turn that ended while away keeps its thinking until the reader is back down', async ({ page }) => {
   const log = freshLog('switch-fold-later')
   writeScript(
     script(log, {
@@ -244,6 +248,7 @@ test('a turn that ended while away folds once the reader is back down', async ({
         prompts: [
           {
             steps: [
+              thinking('w0', 'Taking it slow.'),
               call('w1', 'slow one'),
               result('w1'),
               call('w2', 'slow two'),
@@ -274,10 +279,10 @@ test('a turn that ended while away folds once the reader is back down', async ({
   await expect(rowOf(page, 'Alpha')).not.toHaveAttribute('data-status', 'working', { timeout: 15_000 })
 
   await rowOf(page, 'Alpha').click()
-  const last = contentOf(page).locator('[data-test=turn]').last()
-  await expect(last).toHaveAttribute('data-folded', 'false')
+  const thinkingRow = contentOf(page).locator('[data-test=turn]').last().getByTestId('thinking-toggle')
+  await expect(thinkingRow).toHaveCount(1)
   await page.getByTestId('jump-latest').click()
-  await expect(last).toHaveAttribute('data-folded', 'true')
+  await expect(thinkingRow).toHaveCount(0)
 })
 
 test('ending, resuming and removing elsewhere show on coming back', async ({ page, context }) => {

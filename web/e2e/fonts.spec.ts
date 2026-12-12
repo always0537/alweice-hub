@@ -377,8 +377,8 @@ test.describe('in the browser', () => {
     await addAgent(page, '~/.claude-e2e', AGENT)
     await newSession(page, 'go')
 
-    // The answer, once all of it is shown (the turn folds as it ends: opened).
-    await expect(contentOf(page).getByTestId('turn-summary')).toBeVisible()
+    // The answer, once all of it is shown (the changed files card comes once the turn ended).
+    await expect(contentOf(page).getByTestId('changed-files')).toBeVisible()
     await unfold(page)
     const reply = contentOf(page).locator('[data-item=assistant]')
     const english = reply.locator('p').filter({ hasText: 'Plain English words.' })

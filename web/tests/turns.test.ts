@@ -65,8 +65,6 @@ const only = (items: Item[], running = false): Turn => {
 const item = (index: number) => ({ type: 'item', index })
 const summaryOf = (s: Partial<Summary>): Summary => ({
   counts: {},
-  requests: 0,
-  messages: 0,
   failed: 0,
   ...s,
 })
@@ -79,68 +77,59 @@ describe('layoutTurns', () => {
       [0, 0],
       [2, 2],
     ])
-    expect(turns(blocks).map((x) => x.answer)).toEqual([[1], [3]])
+    expect(turns(blocks).map((x) => x.entries)).toEqual([[item(1)], [item(3)]])
 
     expect(layout([])).toEqual([])
 
     const [first, second] = turns(layout([a(), u(), a()]))
-    expect(first).toMatchObject({ key: 0, user: null, answer: [0], middle: [], summary: null })
-    expect(second).toMatchObject({ key: 1, user: 1, answer: [2] })
+    expect(first).toMatchObject({ key: 0, user: null, entries: [item(0)] })
+    expect(second).toMatchObject({ key: 1, user: 1, entries: [item(2)] })
+  })
+
+  it('a turn lists what follows the user message in order', () => {
+    const blocks = layout([u(), a(), t(), t(), a(), t(), a(), n()])
+    expect(blocks).toEqual([
+      {
+        type: 'turn',
+        key: 0,
+        user: 0,
+        entries: [
+          item(1),
+          {
+            type: 'group',
+            key: 2,
+            indexes: [2, 3],
+            summary: summaryOf({ counts: { reads: 2 } }),
+            current: null,
+          },
+          item(4),
+          item(5),
+          item(6),
+          item(7),
+        ],
+        running: false,
+        changedFiles: [],
+      },
+    ])
   })
 
   it('not sent stays in the turn', () => {
     const turn = only([u(), t(), u('again', false), a()])
     expect(turn.user).toBe(0)
-    expect(turn.middle).toEqual([item(1), item(2)])
-    expect(turn.answer).toEqual([3])
-    expect(turn.summary).toEqual(summaryOf({ counts: { reads: 1 }, messages: 1 }))
-  })
-
-  it('notices stay out of the middle', () => {
-    const turn = only([u(), t(), t(), n(), a()])
-    expect(turn.notices).toEqual([3])
-    expect(turn.middle).toEqual([
-      {
-        type: 'group',
-        key: 1,
-        indexes: [1, 2],
-        summary: summaryOf({ counts: { reads: 2 } }),
-        current: null,
-      },
-    ])
-    expect(turn.answer).toEqual([4])
-
-    const split = only([u(), t(), n(), t(), a()])
-    expect(split.middle).toEqual([item(1), item(3)])
-    expect(split.notices).toEqual([2])
-
-    // A notice alone does not make a middle.
-    const quiet = only([u(), n(), a()])
-    expect(quiet).toMatchObject({ middle: [], notices: [1], answer: [2], summary: null })
-  })
-
-  it('the answer is what follows the last tool or request', () => {
-    const turn = only([u(), a(), t(), a(), a()])
-    expect(turn.answer).toEqual([3, 4])
-    expect(turn.middle).toEqual([item(1), item(2)])
-
-    expect(only([u(), a(), t()]).answer).toEqual([])
-    expect(only([u(), a(), r()]).answer).toEqual([])
-
-    const plain = only([u(), a(), a()])
-    expect(plain).toMatchObject({ answer: [1, 2], middle: [], summary: null })
+    expect(turn.entries).toEqual([item(1), item(2), item(3)])
   })
 
   it('consecutive tools group', () => {
     const tools = summaryOf({ counts: { reads: 3 } })
-    expect(only([u(), t(), t(), t(), a()]).middle).toEqual([
+    expect(only([u(), t(), t(), t(), a()]).entries).toEqual([
       { type: 'group', key: 1, indexes: [1, 2, 3], summary: tools, current: null },
+      item(4),
     ])
 
-    expect(only([u(), t(), a()]).middle).toEqual([item(1)])
+    expect(only([u(), t(), a()]).entries).toEqual([item(1), item(2)])
 
     const withRequest = only([u(), t(), r(), t(), a()])
-    expect(withRequest.middle).toEqual([
+    expect(withRequest.entries).toEqual([
       {
         type: 'group',
         key: 1,
@@ -148,11 +137,11 @@ describe('layoutTurns', () => {
         summary: summaryOf({ counts: { reads: 2 } }),
         current: null,
       },
+      item(4),
     ])
-    expect(withRequest.summary).toEqual(summaryOf({ counts: { reads: 2 } }))
 
     const trailing = only([u(), t(), t(), r(), a()])
-    expect(trailing.middle).toEqual([
+    expect(trailing.entries).toEqual([
       {
         type: 'group',
         key: 1,
@@ -161,10 +150,11 @@ describe('layoutTurns', () => {
         current: null,
       },
       item(3),
+      item(4),
     ])
 
     const leading = only([u(), r(), t(), t(), a()])
-    expect(leading.middle).toEqual([
+    expect(leading.entries).toEqual([
       item(1),
       {
         type: 'group',
@@ -173,16 +163,35 @@ describe('layoutTurns', () => {
         summary: summaryOf({ counts: { reads: 2 } }),
         current: null,
       },
+      item(4),
     ])
 
-    expect(only([u(), t(), r(), a()]).middle).toEqual([item(1), item(2)])
+    expect(only([u(), t(), r(), a()]).entries).toEqual([item(1), item(2), item(3)])
 
-    // Text and unsent messages end a group too.
-    expect(only([u(), t(), a(), t(), a()]).middle).toEqual([item(1), item(2), item(3)])
-    expect(only([u(), t(), u('x', false), t(), a()]).middle).toEqual([item(1), item(2), item(3)])
+    // Text, unsent messages and notices end a group too.
+    expect(only([u(), t(), a(), t(), a()]).entries).toEqual([item(1), item(2), item(3), item(4)])
+    expect(only([u(), t(), u('x', false), t(), a()]).entries).toEqual([
+      item(1),
+      item(2),
+      item(3),
+      item(4),
+    ])
+    expect(only([u(), t(), n(), t(), a()]).entries).toEqual([item(1), item(2), item(3), item(4)])
+
+    // A to-do update is a tool call: it joins a group.
+    expect(only([u(), t('execute'), td(), a()]).entries).toEqual([
+      {
+        type: 'group',
+        key: 1,
+        indexes: [1, 2],
+        summary: summaryOf({ counts: { commands: 1, taskUpdates: 1 } }),
+        current: null,
+      },
+      item(3),
+    ])
   })
 
-  it('summaries count calls, requests and messages', () => {
+  it('group summaries count calls by kind', () => {
     const kinds: [ToolKind | null | undefined, keyof Summary['counts']][] = [
       ['edit', 'edits'],
       ['write', 'edits'],
@@ -203,58 +212,30 @@ describe('layoutTurns', () => {
       [undefined, 'tools'],
     ]
     for (const [kind, key] of kinds) {
-      const tool: Item = { type: 'tool', title: 'Tool', ok: true }
-      if (kind !== undefined) tool.kind = kind
-      expect(only([u(), tool, a()]).summary).toEqual(summaryOf({ counts: { [key]: 1 } }))
+      const tool = (): Item => {
+        const made: Item = { type: 'tool', title: 'Tool', ok: true }
+        if (kind !== undefined) made.kind = kind
+        return made
+      }
+      const entry = only([u(), tool(), tool(), a()]).entries[0]
+      expect(entry).toMatchObject({ type: 'group', summary: summaryOf({ counts: { [key]: 2 } }) })
     }
 
-    const turn = only([
-      u(),
-      a(), // 1: message
-      t('edit'), // 2
-      r(), // 3: inside the group
-      t('write', false), // 4
-      t('execute'), // 5
-      a(), // 6: message
-      r(), // 7: a request on its own
-      t('read', false), // 8
-      u('x', false), // 9: message
-      t('think'), // 10
-      a(), // 11: answer
-    ])
-    expect(turn.middle).toEqual([
-      item(1),
-      {
-        type: 'group',
-        key: 2,
-        indexes: [2, 3, 4, 5],
-        summary: summaryOf({ counts: { edits: 2, commands: 1 }, failed: 1 }),
-        current: null,
-      },
-      item(6),
-      item(7),
-      item(8),
-      item(9),
-      item(10),
-    ])
-    expect(turn.answer).toEqual([11])
-    expect(turn.summary).toEqual({
-      counts: { edits: 2, commands: 1, reads: 1, tools: 1 },
-      requests: 1,
-      messages: 3,
-      failed: 2,
+    // Failed calls are counted; requests in the group are not.
+    const failed = only([u(), t('edit'), r(), t('write', false), t('execute', false), a()])
+    expect(failed.entries[0]).toMatchObject({
+      type: 'group',
+      summary: summaryOf({ counts: { edits: 2, commands: 1 }, failed: 2 }),
     })
-    expect(Object.keys(turn.summary!.counts)).not.toContain('deletions')
   })
 
   it('the running turn keeps its text and shows the current call', () => {
     const items = [u(), t(), a(), u(), a(), t(), t('read', null), a()]
     const [done, live] = turns(layout(items, true))
-    expect(done).toMatchObject({ running: false, answer: [2] })
+    expect(done).toMatchObject({ running: false, entries: [item(1), item(2)] })
     expect(live.running).toBe(true)
-    expect(live.answer).toEqual([])
     expect(live.changedFiles).toEqual([])
-    expect(live.middle).toEqual([
+    expect(live.entries).toEqual([
       item(4),
       {
         type: 'group',
@@ -265,10 +246,9 @@ describe('layoutTurns', () => {
       },
       item(7),
     ])
-    expect(live.summary).toEqual(summaryOf({ counts: { reads: 2 }, messages: 2 }))
 
     const finished = only([u(), t(), t('read', false)], true)
-    expect(finished.middle).toEqual([
+    expect(finished.entries).toEqual([
       {
         type: 'group',
         key: 1,
@@ -280,7 +260,7 @@ describe('layoutTurns', () => {
 
     const stopped = turns(layout(items, false))
     expect(stopped.every((x) => !x.running)).toBe(true)
-    expect(stopped[1].middle).toEqual([
+    expect(stopped[1].entries).toEqual([
       item(4),
       {
         type: 'group',
@@ -289,8 +269,8 @@ describe('layoutTurns', () => {
         summary: summaryOf({ counts: { reads: 2 } }),
         current: null,
       },
+      item(7),
     ])
-    expect(stopped[1].answer).toEqual([7])
   })
 
   it('changed files of a turn', () => {
@@ -389,7 +369,7 @@ describe('layoutTurns', () => {
 
   it('thinking stays inside a group', () => {
     const turn = only([u(), t('execute'), th(), t('execute'), a()])
-    expect(turn.middle).toEqual([
+    expect(turn.entries).toEqual([
       {
         type: 'group',
         key: 1,
@@ -397,9 +377,8 @@ describe('layoutTurns', () => {
         summary: summaryOf({ counts: { commands: 2 } }),
         current: null,
       },
+      item(4),
     ])
-    expect(turn.summary).toEqual(summaryOf({ counts: { commands: 2 } }))
-    expect(turn.answer).toEqual([4])
   })
 
   it('trailing thinking leaves the group', () => {
@@ -411,66 +390,14 @@ describe('layoutTurns', () => {
       current,
     })
     const done = only([u(), t('execute'), t('execute'), th(), a()])
-    expect(done.middle).toEqual([group(null), item(3)])
-    expect(done.answer).toEqual([4])
+    expect(done.entries).toEqual([group(null), item(3), item(4)])
 
     const live = only([u(), t('execute'), t('execute', null), th(), a()], true)
-    expect(live.middle).toEqual([group(2), item(3), item(4)])
-  })
-
-  it('thinking is never counted', () => {
-    const alone = only([u(), th(), a()])
-    expect(alone).toMatchObject({ summary: null, middle: [item(1)], answer: [2] })
-
-    const between = only([u(), th(), a(), th(), a()])
-    expect(between).toMatchObject({ summary: null, middle: [item(1), item(3)], answer: [2, 4] })
-
-    const withTool = only([u(), th(), t('execute'), a()])
-    expect(withTool.summary).toEqual({
-      counts: { commands: 1 },
-      requests: 0,
-      messages: 0,
-      failed: 0,
-    })
+    expect(live.entries).toEqual([group(2), item(3), item(4)])
   })
 
   it('thinking around a single tool', () => {
     const turn = only([u(), th(), t('execute'), th(), a()])
-    expect(turn.middle).toEqual([item(1), item(2), item(3)])
-    expect(turn.summary).toEqual(summaryOf({ counts: { commands: 1 } }))
-    expect(turn.answer).toEqual([4])
-  })
-
-  it('to-do updates do not end the answer', () => {
-    const after = only([u(), t('execute'), a(), td()])
-    expect(after.answer).toEqual([2])
-    expect(after.middle).toEqual([item(1), item(3)])
-    expect(after.summary?.counts).toEqual({ commands: 1, taskUpdates: 1 })
-
-    const onlyTodos = only([u(), a(), td()])
-    expect(onlyTodos.answer).toEqual([1])
-    expect(onlyTodos.middle).toEqual([item(2)])
-    expect(onlyTodos.summary?.counts).toEqual({ taskUpdates: 1 })
-
-    // Groups still take a to-do update as a tool call.
-    const grouped = only([u(), t('execute'), td(), a()])
-    expect(grouped.middle).toEqual([
-      {
-        type: 'group',
-        key: 1,
-        indexes: [1, 2],
-        summary: summaryOf({ counts: { commands: 1, taskUpdates: 1 } }),
-        current: null,
-      },
-    ])
-    expect(grouped.answer).toEqual([3])
-
-    // A request is still a call.
-    expect(only([u(), a(), r(), td()]).answer).toEqual([])
-
-    // A failed to-do update is not a call either.
-    const failed = only([u(), a(), td(false)])
-    expect(failed.answer).toEqual([1])
-    expect(failed.summary).toEqual(summaryOf({ counts: { taskUpdates: 1 }, failed: 1 }))
+    expect(turn.entries).toEqual([item(1), item(2), item(3), item(4)])
   })
 })

@@ -1,29 +1,25 @@
-// A conversation's items laid out as turns, groups of tool calls and final answers. A plain
-// function of the items: it reads no DOM, no clock and no state, and every position it gives is
-// the item's index in `input.items`.
+// A conversation's items laid out as turns and groups of tool calls. A plain function of the
+// items: it reads no DOM, no clock and no state, and every position it gives is the item's index
+// in `input.items`.
 //
 // The rules:
 // - Turns. Every user message that was sent (`sent !== false`) starts a new turn; a message that
-//   was not sent stays where it is, in the middle of the turn it falls in. Items before the first
-//   user message make a turn of their own with `user: null`.
-// - Within a turn. Notices go to `notices`, never to the middle. The final answer is
-//   every assistant message after the turn's last call: a request, or a tool call that is not a
-//   to-do update (`kind` `todos`), so to-dos updated after the answer leave it out; with no such
-//   call, every assistant message of the turn. The rest goes to the middle, in order. The agent's
-//   thinking is never a call: between answers it goes to the middle.
-// - Groups. Read in the turn's own order (notices, assistant messages and unsent user messages
-//   included): a group starts at a tool call (a to-do update too) and takes the tool calls,
-//   requests and thinking that follow, up to the first item of another type; requests and
-//   thinking at its end are given back. With two tool calls or more it is a group (the requests
-//   and thinking inside it included), otherwise each item stands alone. The groups are the same
-//   while the turn runs and after it ended; whether thinking is shown is the components' call.
-// - The running turn is the last turn when `input.running`: its answer is empty (the text that
-//   is still coming stays in the middle), its summary is worked out all the same, it lists no
-//   changed files, and a group whose last call has no result yet points at that call (`current`).
-// - Summaries count tool calls by kind (only kinds with at least one call), the calls that failed
-//   (`ok === false`), the requests in the middle outside groups and the messages in the middle
-//   (assistant messages and unsent user messages); thinking is never counted. A group's summary
-//   counts only its tool calls. A turn whose middle holds nothing but thinking has no summary.
+//   was not sent stays where it is, in the turn it falls in. Items before the first user message
+//   make a turn of their own with `user: null`.
+// - Within a turn. A turn is its user message and then `entries`: everything else, in the order
+//   it came (text, unsent messages, requests, thinking, notices, tool calls alone and groups of
+//   tool calls). Notices are entries like any other item. Nothing is folded away when the turn
+//   ends (PRD-18 decision 1).
+// - Groups. Read in the turn's own order: a group starts at a tool call (a to-do update too) and
+//   takes the tool calls, requests and thinking that follow, up to the first item of another type
+//   (a notice, an assistant message, an unsent user message); requests and thinking at its end
+//   are given back. With two tool calls or more it is a group (the requests and thinking inside it
+//   included), otherwise each item stands alone. The groups are the same while the turn runs and
+//   after it ended; whether thinking is shown is the components' call.
+// - The running turn is the last turn when `input.running`: it lists no changed files, and a
+//   group whose last call has no result yet points at that call (`current`).
+// - A group's summary counts its tool calls by kind (only kinds with at least one call) and the
+//   calls that failed (`ok === false`); requests and thinking in it are never counted.
 // - Changed files are the turn's edit, write, delete and move calls that succeeded (`ok === true`),
 //   by the diff's path or else the call's target (a call with neither is left out). Calls on the
 //   same path are merged, in the order the paths first appear: lines added and removed are the
@@ -41,25 +37,22 @@ export type Turn = {
   key: number
   /** Where the user message is; `null` for a turn that does not start with one. */
   user: number | null
-  /** What is hidden while the turn is folded. */
-  middle: Entry[]
-  /** Where the notices are. */
-  notices: number[]
-  /** The final answer (one message or more). */
-  answer: number[]
+  /**
+   * Everything but the user message, in order: text, unsent messages, requests, thinking,
+   * notices, tool calls on their own and groups of tool calls.
+   */
+  entries: Entry[]
   running: boolean
-  /** `null` when the middle holds nothing but thinking (no summary row). */
-  summary: Summary | null
   /** Always empty while the turn is running. */
   changedFiles: ChangedFile[]
 }
 export type Entry =
-  /** Text, a request, an unsent message, thinking, a tool call on its own. */
+  /** Text, a request, an unsent message, thinking, a notice, a tool call on its own. */
   | { type: 'item'; index: number }
   /** `indexes` includes the requests and thinking between its tool calls. */
   | { type: 'group'; key: number; indexes: number[]; summary: Summary; current: number | null }
 export type Block = { type: 'turn' } & Turn
-/** The kinds a summary counts tool calls by, in the order a summary row lists them. */
+/** The kinds a group's summary counts tool calls by, in the order its row lists them. */
 export type SummaryKind =
   | 'edits'
   | 'deletions'
@@ -76,10 +69,6 @@ export type SummaryKind =
 export interface Summary {
   /** Tool calls only; a kind with no calls has no key. */
   counts: Partial<Record<SummaryKind, number>>
-  /** Requests in the middle outside groups. */
-  requests: number
-  /** Assistant messages and unsent user messages in the middle. */
-  messages: number
   failed: number
 }
 export interface ChangedFile {
@@ -151,83 +140,48 @@ function changedFiles(items: Item[], stretch: number[]): ChangedFile[] {
   return [...files.values()]
 }
 
-const emptySummary = (): Summary => ({ counts: {}, requests: 0, messages: 0, failed: 0 })
+const emptySummary = (): Summary => ({ counts: {}, failed: 0 })
 
 const isStart = (item: Item): boolean => item.type === 'user' && item.sent !== false
 /** What a group takes after its first tool call. */
 const inGroup = (item: Item): boolean =>
   item.type === 'tool' || item.type === 'request' || item.type === 'thinking'
-/** What the final answer follows: to-do updates and thinking are not calls. */
-const isCall = (item: Item): boolean =>
-  item.type === 'request' || (item.type === 'tool' && item.kind !== 'todos')
 
 /** One turn from its items' positions (in order). */
 function layoutTurn(items: Item[], stretch: number[], running: boolean): Turn {
   const user = isStart(items[stretch[0]]) ? stretch[0] : null
   const rest = user === null ? stretch : stretch.slice(1)
 
-  let lastCall = -1
-  rest.forEach((i, at) => {
-    if (isCall(items[i])) lastCall = at
-  })
-  const answer = running
-    ? []
-    : rest.filter((i, at) => at > lastCall && items[i].type === 'assistant')
-  const inAnswer = new Set(answer)
-
-  const middle: Entry[] = []
-  const notices: number[] = []
-  const summary = emptySummary()
+  const entries: Entry[] = []
   for (let at = 0; at < rest.length;) {
     const i = rest[at]
-    const item = items[i]
-    if (item.type === 'notice') {
-      notices.push(i)
+    if (items[i].type !== 'tool') {
+      entries.push({ type: 'item', index: i })
       at += 1
       continue
     }
-    if (inAnswer.has(i)) {
-      at += 1
-      continue
-    }
-    if (item.type === 'tool') {
-      let end = at
-      while (end + 1 < rest.length && inGroup(items[rest[end + 1]])) end += 1
-      while (items[rest[end]].type !== 'tool') end -= 1
-      const run = rest.slice(at, end + 1)
+    let end = at
+    while (end + 1 < rest.length && inGroup(items[rest[end + 1]])) end += 1
+    while (items[rest[end]].type !== 'tool') end -= 1
+    const run = rest.slice(at, end + 1)
+    if (run.filter((r) => items[r].type === 'tool').length >= 2) {
+      const summary = emptySummary()
       countTools(items, run, summary)
-      if (run.filter((r) => items[r].type === 'tool').length >= 2) {
-        const groupSummary = emptySummary()
-        countTools(items, run, groupSummary)
-        const last = run[run.length - 1]
-        const lastItem = items[last]
-        const current = running && lastItem.type === 'tool' && lastItem.ok === null ? last : null
-        middle.push({ type: 'group', key: run[0], indexes: run, summary: groupSummary, current })
-      } else {
-        for (const r of run) {
-          middle.push({ type: 'item', index: r })
-          if (items[r].type === 'request') summary.requests += 1
-        }
-      }
-      at = end + 1
-      continue
+      const last = run[run.length - 1]
+      const lastItem = items[last]
+      const current = running && lastItem.type === 'tool' && lastItem.ok === null ? last : null
+      entries.push({ type: 'group', key: run[0], indexes: run, summary, current })
+    } else {
+      for (const r of run) entries.push({ type: 'item', index: r })
     }
-    middle.push({ type: 'item', index: i })
-    if (item.type === 'request') summary.requests += 1
-    else if (item.type === 'assistant' || item.type === 'user') summary.messages += 1
-    at += 1
+    at = end + 1
   }
 
   return {
     key: stretch[0],
     user,
-    middle,
-    notices,
-    answer,
+    entries,
     running,
-    summary: middle.some((e) => e.type === 'group' || items[e.index].type !== 'thinking')
-      ? summary
-      : null,
     changedFiles: running ? [] : changedFiles(items, stretch),
   }
 }

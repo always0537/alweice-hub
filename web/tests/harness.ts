@@ -229,14 +229,12 @@ export async function signIn(password: string) {
 }
 
 /**
- * Opens every folded turn and group of tool calls in the conversation shown, so that every item
- * is on the page (an ended turn folds to its summary row, PRD-11).
+ * Opens every folded group of tool calls in the conversation shown, so that every item is on the
+ * page (consecutive tool calls fold into a group, PRD-11).
  */
 export async function unfold() {
   for (;;) {
-    const folded = wrapper.find(
-      '[data-test=turn-summary][aria-expanded=false], [data-test=group-summary][aria-expanded=false]',
-    )
+    const folded = wrapper.find('[data-test=group-summary][aria-expanded=false]')
     if (!folded.exists()) return
     await folded.trigger('click')
     await settle()

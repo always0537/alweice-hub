@@ -11,9 +11,9 @@ import {
   writeScript,
 } from './helpers'
 
-// Turns folded to their summary rows and tool calls folded into groups (PRD-11), against the
-// core's script driver (see helpers.ts). Each test leaves without its agent and with the script
-// empty.
+// Ended turns that stay open, with consecutive tool calls folded into groups (PRD-11, PRD-18),
+// against the core's script driver (see helpers.ts). Each test leaves without its agent and with
+// the script empty.
 const AGENT = 'e2e turns'
 
 const S_OLD = '77777777-7777-4777-8777-777777777777'
@@ -55,7 +55,6 @@ test.afterEach(async () => {
 })
 
 const contentOf = (page: Page) => page.getByTestId('content')
-const turnSummaries = (page: Page) => contentOf(page).getByTestId('turn-summary')
 const groupSummaries = (page: Page) => contentOf(page).getByTestId('group-summary')
 
 async function signedInWithAgent(page: Page) {
@@ -77,17 +76,13 @@ async function newSession(page: Page, first: string) {
 
 /**
  * What the conversation shows, top to bottom: each item's `data-index` (with its `data-item`
- * when `kinds`), `S` for a turn's summary row, `G<key>` for a group's.
+ * when `kinds`), `G<key>` for a group's summary row.
  */
 function shown(page: Page, kinds = false): Promise<string[]> {
   return contentOf(page).evaluate((root, kinds) => {
-    const found = root.querySelectorAll(
-      '[data-test=item], [data-test=turn-summary], [data-test=group-summary]',
-    )
+    const found = root.querySelectorAll('[data-test=item], [data-test=group-summary]')
     return [...found].map((el) => {
-      const test = el.getAttribute('data-test')
-      if (test === 'turn-summary') return 'S'
-      if (test === 'group-summary') {
+      if (el.getAttribute('data-test') === 'group-summary') {
         return `G${el.closest('[data-test=group]')!.getAttribute('data-group-key')}`
       }
       const index = el.getAttribute('data-index') ?? '?'
@@ -109,7 +104,7 @@ const oldItems = [
   assistant('Fixed.', 'h2'),
 ]
 
-test('ended turns fold', async ({ page }) => {
+test('ended turns stay open', async ({ page }) => {
   const later = Math.floor(Date.now() / 1000) + 3600
   writeScript({
     log: freshLog('turns-ended'),
@@ -120,38 +115,29 @@ test('ended turns fold', async ({ page }) => {
   await addExisting(page, 'Earlier build')
   await expect(page.getByTestId('resume')).toBeVisible()
 
-  // Folded: the user's message, the summary row, the answer.
-  const summary = turnSummaries(page)
-  await expect(summary).toHaveAttribute('aria-expanded', 'false')
-  expect(await shown(page)).toEqual(['0', 'S', '7'])
-  await expect(summary).toHaveText('2 commands · 1 read · 1 request · 2 messages')
-  await expect(contentOf(page).getByTestId('tool')).toHaveCount(0)
-
-  // Open: everything in order, the two calls in a row as a shut group.
-  await summary.click()
-  await expect(summary).toHaveAttribute('aria-expanded', 'true')
-  expect(await shown(page)).toEqual(['0', 'S', '1', 'G2', '4', '5', '6', '7'])
-  await expect(contentOf(page).getByTestId('not-sent')).toHaveText('Not sent')
+  // Everything in order, the two calls in a row as a shut group.
   const group = groupSummaries(page)
-  await expect(group).toHaveText('1 command · 1 read')
   await expect(group).toHaveAttribute('aria-expanded', 'false')
+  expect(await shown(page)).toEqual(['0', '1', 'G2', '4', '5', '6', '7'])
+  await expect(contentOf(page).locator('[data-test=turn-summary]')).toHaveCount(0)
+  await expect(contentOf(page).getByTestId('not-sent')).toHaveText('Not sent')
+  await expect(group).toHaveText('1 command · 1 read')
   await group.click()
   await expect(group).toHaveAttribute('aria-expanded', 'true')
-  expect(await shown(page)).toEqual(['0', 'S', '1', 'G2', '2', '3', '4', '5', '6', '7'])
+  expect(await shown(page)).toEqual(['0', '1', 'G2', '2', '3', '4', '5', '6', '7'])
   await group.click()
-  expect(await shown(page)).toEqual(['0', 'S', '1', 'G2', '4', '5', '6', '7'])
+  await expect(group).toHaveAttribute('aria-expanded', 'false')
+  expect(await shown(page)).toEqual(['0', '1', 'G2', '4', '5', '6', '7'])
 
-  // Folded again; and again after a reload (nothing is kept).
+  // The same after a reload, the group shut (nothing is kept).
   await group.click()
-  await summary.click()
-  expect(await shown(page)).toEqual(['0', 'S', '7'])
-  await summary.click()
   await page.reload()
-  await expect(turnSummaries(page)).toHaveAttribute('aria-expanded', 'false')
-  expect(await shown(page)).toEqual(['0', 'S', '7'])
+  await expect(page.getByTestId('resume')).toBeVisible()
+  await expect(groupSummaries(page)).toHaveAttribute('aria-expanded', 'false')
+  expect(await shown(page)).toEqual(['0', '1', 'G2', '4', '5', '6', '7'])
 })
 
-test('live and reopened fold the same', async ({ page }) => {
+test('live and reopened show the same', async ({ page }) => {
   // The same conversation, run live, then read from the history once it has ended.
   const items = [
     user('Build it'),
@@ -188,22 +174,17 @@ test('live and reopened fold the same', async ({ page }) => {
   await signedInWithAgent(page)
   await newSession(page, 'Build it')
   await expect(page.getByTestId('stop')).toHaveCount(0)
-  const summary = turnSummaries(page)
-  await expect(summary).toHaveAttribute('aria-expanded', 'false')
+  // The changed files card comes only once the turn has ended.
+  await expect(contentOf(page).getByTestId('changed-files')).toBeVisible()
   const live = await shown(page, true)
-  const liveText = await summary.textContent()
-  await summary.click()
-  const liveOpen = await shown(page, true)
-  expect(live).toEqual(['0:user', 'S', '6:assistant'])
+  expect(live).toEqual(['0:user', '1:assistant', 'G2', '4:assistant', '5:tool', '6:assistant'])
+  await expect(contentOf(page).locator('[data-test=turn-summary]')).toHaveCount(0)
 
   await endShown(page)
   await page.reload()
   await expect(page.getByTestId('resume')).toBeVisible()
-  await expect(turnSummaries(page)).toHaveAttribute('aria-expanded', 'false')
+  await expect(contentOf(page).getByTestId('changed-files')).toBeVisible()
   expect(await shown(page, true)).toEqual(live)
-  await expect(turnSummaries(page)).toHaveText(liveText!)
-  await turnSummaries(page).click()
-  expect(await shown(page, true)).toEqual(liveOpen)
 })
 
 test('the running turn and scrolling up', async ({ page }) => {
@@ -234,32 +215,29 @@ test('the running turn and scrolling up', async ({ page }) => {
   await signedInWithAgent(page)
   await newSession(page, 'Check everything')
 
-  // Running: not folded, the calls in a group whose count grows, the running call on the right.
+  // Running: the calls in a group whose count grows, the running call on the right.
   const group = groupSummaries(page)
   const current = contentOf(page).getByTestId('group-current')
   await expect(current).toHaveText('Run cargo test')
   await expect(current.locator('.mark-working')).toHaveAttribute('aria-label', 'Running')
   await expect(group).toContainText('2 commands')
-  await expect(turnSummaries(page)).toHaveCount(0)
   await expect(current).toHaveText('Run cargo clippy')
   await expect(group).toContainText('3 commands')
-  await expect(turnSummaries(page)).toHaveCount(0)
 
-  // Scrolled up as it ends: it stays open and Jump to latest shows.
+  // Scrolled up as it ends: what is on screen stays, and Jump to latest shows.
   const scroller = page.getByTestId('scroller')
   await scroller.evaluate((el) => el.scrollTo({ top: 0 }))
   const jump = page.getByTestId('jump-latest')
   await expect(jump).toBeVisible()
   await expect(page.getByTestId('stop')).toHaveCount(0, { timeout: 15_000 })
   await expect(current).toHaveCount(0)
-  const summary = turnSummaries(page)
-  await expect(summary).toHaveAttribute('aria-expanded', 'true')
   await expect(contentOf(page).getByText('Paragraph 1.', { exact: true })).toBeVisible()
+  await expect(group).toBeAttached()
 
-  // Jump to latest folds it.
+  // Jump to latest: everything still there, in order.
   await jump.click()
-  await expect(summary).toHaveAttribute('aria-expanded', 'false')
-  expect(await shown(page)).toEqual(['0', 'S', '5'])
+  await expect(jump).toBeHidden()
+  expect(await shown(page)).toEqual(['0', '1', 'G2', '5'])
 })
 
 test('failures and interrupted turns', async ({ page }) => {
@@ -288,31 +266,31 @@ test('failures and interrupted turns', async ({ page }) => {
   await signedInWithAgent(page)
   await addExisting(page, 'Failing build')
 
-  // Counted in red; opening the turn shows the cards at once (its middle is one group), the
-  // failed ones open.
-  const summary = turnSummaries(page)
-  await expect(summary).toHaveAttribute('aria-expanded', 'false')
-  await expect(summary.getByTestId('turn-failed')).toHaveText('· 2 failed')
-  await expect(summary.getByTestId('turn-failed')).toHaveClass(/text-error/)
-  await summary.click()
-  await expect(groupSummaries(page)).toHaveCount(0)
-  await expect(contentOf(page).getByTestId('group')).toHaveCount(0)
-  expect(await shown(page)).toEqual(['0', 'S', '1', '2', '3', '4'])
+  // A turn of one group has its group row (PRD-18 decision 5): counted in red, shut; opened, the
+  // failed cards are open.
+  const group = groupSummaries(page)
+  await expect(group).toHaveAttribute('aria-expanded', 'false')
+  await expect(group.getByTestId('group-failed')).toHaveText('· 2 failed')
+  await expect(group.getByTestId('group-failed')).toHaveClass(/text-error/)
+  expect(await shown(page)).toEqual(['0', 'G1', '4'])
+  await group.click()
+  await expect(group).toHaveAttribute('aria-expanded', 'true')
+  expect(await shown(page)).toEqual(['0', 'G1', '1', '2', '3', '4'])
   const failed = contentOf(page).locator('[data-test=tool][data-state=failed]')
   await expect(failed).toHaveCount(2)
   await expect(failed.getByTestId('tool-body')).toHaveCount(2)
   await expect(failed.first().getByTestId('tool-body')).toContainText('error: boom')
 
-  // Stopped live: Interrupted. right after the summary row.
+  // Stopped live: Interrupted. right after the group.
   await newSession(page, 'List things')
   await expect(groupSummaries(page)).toContainText('2 commands')
   await page.getByTestId('stop').click()
   await expect(contentOf(page).getByTestId('notice')).toHaveText('Interrupted.')
-  await expect(turnSummaries(page)).toHaveAttribute('aria-expanded', 'false')
-  expect(await shown(page, true)).toEqual(['0:user', 'S', '3:notice'])
+  expect(await shown(page, true)).toEqual(['0:user', 'G1', '3:notice'])
+  await expect(contentOf(page).locator('[data-test=turn-summary]')).toHaveCount(0)
 })
 
-test('ending mid-turn folds it at once', async ({ page }) => {
+test('ending mid-turn keeps the turn as it was', async ({ page }) => {
   writeScript({
     log: freshLog('turns-end'),
     live: {
@@ -322,10 +300,11 @@ test('ending mid-turn folds it at once', async ({ page }) => {
   await signedInWithAgent(page)
   await newSession(page, 'Look around')
   await expect(groupSummaries(page)).toContainText('2 commands')
-  await expect(turnSummaries(page)).toHaveCount(0)
 
   await endShown(page)
-  await expect(turnSummaries(page)).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.getByTestId('ended')).toBeVisible()
+  expect(await shown(page)).toEqual(['0', 'G1'])
+  await expect(groupSummaries(page)).toHaveAttribute('aria-expanded', 'false')
+  await expect(contentOf(page).locator('[data-test=turn-summary]')).toHaveCount(0)
   await expect(contentOf(page).getByTestId('tool')).toHaveCount(0)
-  expect(await shown(page)).toEqual(['0', 'S'])
 })

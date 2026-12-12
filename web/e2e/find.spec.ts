@@ -226,10 +226,9 @@ test('cmd+f on a mac', async ({ page }) => {
   await expect(countOf(page)).toHaveText('1/1')
 })
 
-test('find reaches folded text and skips what it should', async ({ page }) => {
-  // One ended turn: a message in the middle, a command with output, an edit with a diff, and a
-  // final answer with Markdown, a link and a code block. Folded to the user's message, the
-  // summary row and the answer.
+test('find reaches text in a shut group and skips what it should', async ({ page }) => {
+  // One ended turn: a message, a command with output and an edit with a diff (a shut group), and
+  // a final answer with Markdown, a link and a code block.
   const later = Math.floor(Date.now() / 1000) + 3600
   const items = [
     user('Look at the zebrafish'),
@@ -248,34 +247,33 @@ test('find reaches folded text and skips what it should', async ({ page }) => {
   })
   await signedInWithAgent(page)
   await addExisting(page, 'Zebrafish')
-  const summary = contentOf(page).getByTestId('turn-summary')
-  await expect(summary).toHaveAttribute('aria-expanded', 'false')
+  const group = contentOf(page).getByTestId('group-summary')
+  await expect(group).toHaveAttribute('aria-expanded', 'false')
 
   await page.getByTestId('content').getByTestId('item-text').first().click()
   await page.keyboard.press('Control+F')
   await expect(barOf(page)).toBeVisible()
 
-  // Three, one of them folded away; the first is on the page, so nothing opens yet.
+  // Three, all on the page: nothing opens.
   await find(page, 'zebrafish')
   await expect(countOf(page)).toHaveText('1/3')
-  await expect(summary).toHaveAttribute('aria-expanded', 'false')
-  expect(await onPage(page, 'zebrafish')).toBe(2)
-  await expect.poll(() => highlighted(page, 'find-all')).toBe(2)
-  await expect.poll(() => highlighted(page, 'find-current')).toBe(1)
-
-  // The next one is in the folded middle: the turn opens to show it.
-  await page.keyboard.press('Enter')
-  await expect(countOf(page)).toHaveText('2/3')
-  await expect(summary).toHaveAttribute('aria-expanded', 'true')
   expect(await onPage(page, 'zebrafish')).toBe(3)
   await expect.poll(() => highlighted(page, 'find-all')).toBe(3)
   await expect.poll(() => highlighted(page, 'find-current')).toBe(1)
-  await expect(contentOf(page).getByText('Reading the zebrafish module first.')).toBeInViewport()
 
-  // A tool's target and a code block's text are found; a command's output, a diff and the
-  // Markdown itself (its marks, a link's address, the code block's head) are not.
+  // The next one.
+  await page.keyboard.press('Enter')
+  await expect(countOf(page)).toHaveText('2/3')
+  await expect(contentOf(page).getByText('Reading the zebrafish module first.')).toBeInViewport()
+  await expect(group).toHaveAttribute('aria-expanded', 'false')
+
+  // A tool's target in the shut group: the group opens to show it. A code block's text is found;
+  // a command's output, a diff and the Markdown itself (its marks, a link's address, the code
+  // block's head) are not.
   await find(page, 'release')
   await expect(countOf(page)).toHaveText('1/1')
+  await expect(group).toHaveAttribute('aria-expanded', 'true')
+  await expect(contentOf(page).getByText('cargo build --release', { exact: true }).first()).toBeVisible()
   await find(page, 'codeword')
   await expect(countOf(page)).toHaveText('1/1')
   for (const skipped of ['quokka', 'wombat', '**', 'linkonly', 'Copy code', 'Run', 'command', 'edit']) {
@@ -285,7 +283,7 @@ test('find reaches folded text and skips what it should', async ({ page }) => {
 
   // Closed: what it opened stays open.
   await page.keyboard.press('Escape')
-  await expect(summary).toHaveAttribute('aria-expanded', 'true')
+  await expect(group).toHaveAttribute('aria-expanded', 'true')
 })
 
 test('find reaches answered requests and notices', async ({ page }) => {
@@ -318,9 +316,9 @@ test('find reaches answered requests and notices', async ({ page }) => {
   }
 })
 
-// A turn whose middle is one group: a match in it opens the turn and shows it, with no group row
-// (PRD-16).
-test('find reaches a turn of one group', async ({ page }) => {
+// A turn whose middle is one group has its group row (PRD-18 decision 5): a match in it opens
+// the group and shows it.
+test('find opens a shut group to reach a match', async ({ page }) => {
   writeScript({
     log: freshLog('find-one-group'),
     live: {
@@ -333,11 +331,11 @@ test('find reaches a turn of one group', async ({ page }) => {
   const card = contentOf(page).getByTestId('request')
   await card.getByRole('button', { name: 'Allow once' }).click()
   await expect(card).toHaveCount(0)
-  // Ended with the reader at the bottom: folded.
+  // Ended with the reader at the bottom: the group shut.
   await expect(page.getByTestId('working')).toHaveCount(0)
-  const summary = contentOf(page).getByTestId('turn-summary')
-  await expect(summary).toHaveAttribute('aria-expanded', 'false')
-  await expect(summary).toContainText('2 commands')
+  const group = contentOf(page).getByTestId('group-summary')
+  await expect(group).toHaveAttribute('aria-expanded', 'false')
+  await expect(group).toContainText('2 commands')
   await expect(contentOf(page).getByTestId('tool')).toHaveCount(0)
 
   await contentOf(page).getByTestId('item-text').first().click()
@@ -347,19 +345,17 @@ test('find reaches a turn of one group', async ({ page }) => {
   // A tool's target.
   await find(page, 'clippy')
   await expect(countOf(page)).toHaveText('1/1')
-  await expect(summary).toHaveAttribute('aria-expanded', 'true')
-  await expect(contentOf(page).getByTestId('group-summary')).toHaveCount(0)
+  await expect(group).toHaveAttribute('aria-expanded', 'true')
   await expect(contentOf(page).getByText('cargo clippy', { exact: true }).first()).toBeVisible()
 
-  // An answered request between the calls, once the turn is folded again.
+  // An answered request between the calls, once the group is shut again.
   await page.keyboard.press('Escape')
-  await summary.click()
-  await expect(summary).toHaveAttribute('aria-expanded', 'false')
+  await group.click()
+  await expect(group).toHaveAttribute('aria-expanded', 'false')
   await expect(contentOf(page).getByTestId('tool')).toHaveCount(0)
   await page.keyboard.press('Control+F')
   await find(page, 'platypus')
   await expect(countOf(page)).toHaveText('1/1')
-  await expect(summary).toHaveAttribute('aria-expanded', 'true')
+  await expect(group).toHaveAttribute('aria-expanded', 'true')
   await expect(contentOf(page).getByTestId('answered-request')).toBeVisible()
-  await expect(contentOf(page).getByTestId('group-summary')).toHaveCount(0)
 })
