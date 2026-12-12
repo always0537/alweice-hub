@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { BackgroundKind } from '../src/api'
 import { texts } from '../src/texts'
 
 describe('texts', () => {
@@ -68,12 +69,24 @@ describe('texts', () => {
 
     expect(texts.statusMark).toEqual({
       working: 'Working',
+      background: 'Background tasks running',
       idle: 'Idle',
       waiting: 'Needs you',
       ended: 'Ended',
       failed: 'Failed',
       done: 'Done',
     })
+    // The group names: the marks' words, but Background for background work.
+    expect(texts.statusGroup).toEqual({
+      working: 'Working',
+      background: 'Background',
+      idle: 'Idle',
+      waiting: 'Needs you',
+      ended: 'Ended',
+      failed: 'Failed',
+      done: 'Done',
+    })
+    expect(texts.statusGroup).toEqual({ ...texts.statusMark, background: 'Background' })
     expect(texts.themeName).toEqual({ monokai: 'Monokai', light: 'Light' })
     expect(texts.toolVerb).toEqual({
       read: 'Read',
@@ -237,5 +250,24 @@ describe('texts', () => {
 
   it('PRD-22 texts', () => {
     expect(texts.usageCurrent).toBe('Current')
+  })
+
+  it('backgroundDetail', () => {
+    const of = (...kinds: BackgroundKind[]) =>
+      texts.backgroundDetail(kinds.map((kind) => ({ kind })))
+    expect(of('subagent')).toBe('1 subagent')
+    expect(of('subagent', 'subagent')).toBe('2 subagents')
+    expect(of('shell')).toBe('1 shell')
+    expect(of('shell', 'shell')).toBe('2 shells')
+    expect(of('monitor')).toBe('1 monitor')
+    expect(of('monitor', 'monitor')).toBe('2 monitors')
+    expect(of('scheduled')).toBe('1 scheduled')
+    expect(of('scheduled', 'scheduled', 'scheduled')).toBe('3 scheduled')
+    // By kind in a fixed order, whatever order they come in; kinds with none left out.
+    expect(of('scheduled', 'shell', 'subagent', 'subagent')).toBe(
+      '2 subagents \u00b7 1 shell \u00b7 1 scheduled',
+    )
+    expect(of('monitor', 'shell')).toBe('1 shell · 1 monitor')
+    expect(of()).toBe('')
   })
 })

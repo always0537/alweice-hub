@@ -362,7 +362,7 @@ const footBtn =
       >
         <GroupRow
           kind="status-group"
-          :label="texts.statusMark[g.status]"
+          :label="texts.statusGroup[g.status]"
           :workspace="null"
           :collapsed="g.collapsed"
           :count="g.count"

@@ -298,6 +298,10 @@
     border-radius: 2px;
     transform: rotate(45deg);
   }
+  /* Background work between turns: the working color, dashed, still */
+  .mark-background {
+    border: 2px dashed var(--working);
+  }
   .mark-idle {
     border: 2px solid var(--idle);
   }

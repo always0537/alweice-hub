@@ -161,7 +161,14 @@ function onListEvent(e: SessionEvent) {
     }
     case 'session.state': {
       const old = sessionsState.sessions.find((s) => s.id === e.session)
-      if (old) replaceSession({ ...old, state: e.data.state, turnRunning: e.data.turnRunning ?? false })
+      if (old) {
+        replaceSession({
+          ...old,
+          state: e.data.state,
+          turnRunning: e.data.turnRunning ?? false,
+          background: e.data.background ?? [],
+        })
+      }
       break
     }
   }
@@ -198,12 +205,13 @@ export function removeSessions(ids: string[]): void {
 
 /**
  * A session as the core sent it, with what an older core leaves out filled in: `turnRunning` as
- * `false`, the marks as `null`, the folder as one not known yet.
+ * `false`, the background work as none, the marks as `null`, the folder as one not known yet.
  */
 function filled(s: Session): Session {
   return {
     ...s,
     turnRunning: typeof s.turnRunning === 'boolean' ? s.turnRunning : false,
+    background: Array.isArray(s.background) ? s.background : [],
     attention: s.attention ?? null,
     pinnedAt: s.pinnedAt ?? null,
     lastSentAt: s.lastSentAt ?? null,
@@ -237,6 +245,7 @@ const PATCHABLE: Record<Exclude<keyof Session, 'id'>, true> = {
   updatedAt: true,
   state: true,
   turnRunning: true,
+  background: true,
   exitReason: true,
   resumable: true,
   agentStatus: true,
@@ -324,7 +333,14 @@ export function kindOf(agentId: string): string {
 }
 
 /** What a session's status mark shows. */
-export type SessionStatus = 'waiting' | 'failed' | 'done' | 'working' | 'idle' | 'ended'
+export type SessionStatus =
+  | 'waiting'
+  | 'failed'
+  | 'done'
+  | 'working'
+  | 'background'
+  | 'idle'
+  | 'ended'
 
 /** Every status, the one that most needs you first. */
 export const STATUS_ORDER: readonly SessionStatus[] = [
@@ -332,6 +348,7 @@ export const STATUS_ORDER: readonly SessionStatus[] = [
   'failed',
   'done',
   'working',
+  'background',
   'idle',
   'ended',
 ]
@@ -345,8 +362,9 @@ export const openId: Readonly<Ref<string | null>> = readonly(open)
 
 /**
  * A session's status: waiting for an answer; a result not seen yet (failed or done), unless its
- * conversation is the one `open`, where it is seen right away; else working on a turn, idle
- * between turns, or ended. `open` is the open conversation now unless given.
+ * conversation is the one `open`, where it is seen right away; else ended, or working on a turn,
+ * background work running between turns, idle. `open` is the open conversation now unless
+ * given.
  */
 export function statusOf(s: Session, open: string | null = openId.value): SessionStatus {
   if (s.state === 'waiting') return 'waiting'
@@ -355,7 +373,8 @@ export function statusOf(s: Session, open: string | null = openId.value): Sessio
     if (s.attention === 'done') return 'done'
   }
   if (s.state === 'ended') return 'ended'
-  return s.turnRunning ? 'working' : 'idle'
+  if (s.turnRunning) return 'working'
+  return (s.background ?? []).length > 0 ? 'background' : 'idle'
 }
 
 /**

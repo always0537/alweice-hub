@@ -18,7 +18,7 @@ import {
   titleOf,
   watchSignIn,
 } from '../src/sessions'
-import type { Session } from '../src/api'
+import type { BackgroundItem, Session } from '../src/api'
 import {
   answer,
   button,
@@ -466,23 +466,39 @@ describe('live list', () => {
     missing: false,
     ...over,
   })
-  /** A session as an older core sends it: without the marks and the folder. */
+  /** A session as an older core sends it: without the marks, the folder and background work. */
   function older(s: Session): Session {
-    const { attention: _a, pinnedAt: _p, lastSentAt: _l, folder: _f, ...rest } = s
+    const {
+      attention: _a,
+      pinnedAt: _p,
+      lastSentAt: _l,
+      folder: _f,
+      background: _b,
+      ...rest
+    } = s
     return rest as Session
   }
 
   it('new fields default when the core leaves them out', async () => {
-    await connected(older(sessionOf('S1', { cwd: 'D:\\w' })))
+    const work: BackgroundItem[] = [
+      { id: 'b1', kind: 'shell', description: '', startedAt: null },
+      { id: 'a1', kind: 'subagent', description: 'wait', startedAt: 1796973435030 },
+    ]
+    await connected(older(sessionOf('S1', { cwd: 'D:\\w' })), sessionOf('S3', { background: work }))
     expect(of('S1')).toMatchObject({
+      background: [],
       attention: null,
       pinnedAt: null,
       lastSentAt: null,
       folder: folderOf('D:\\w'),
     })
 
+    // Sent: taken as it is, in its order.
+    expect(of('S3').background).toEqual(work)
+
     await send(ev(11, 'session.added', 'S2', older(sessionOf('S2', { cwd: '/x' }))))
     expect(of('S2')).toMatchObject({
+      background: [],
       attention: null,
       pinnedAt: null,
       lastSentAt: null,
@@ -524,15 +540,20 @@ describe('live list', () => {
     await send(ev(15, 'session.patch', 'S1', { folder }))
     expect(of('S1').folder).toEqual(folder)
 
+    // So is the background work.
+    const background = [{ id: 'c1', kind: 'scheduled', description: 'tick', startedAt: null }]
+    await send(ev(16, 'session.patch', 'S1', { background }))
+    expect(of('S1').background).toEqual(background)
+
     // Keys that are not a session's fields are ignored.
     const now = { ...of('S1') }
-    await send(ev(16, 'session.patch', 'S1', { bogus: 1 }))
+    await send(ev(17, 'session.patch', 'S1', { bogus: 1 }))
     expect(of('S1')).toEqual(now)
     expect('bogus' in of('S1')).toBe(false)
 
     // A session not on the list: nothing changes.
     const list = JSON.stringify(sessionsState.sessions)
-    await send(ev(17, 'session.patch', 'S9', { attention: 'done' }))
+    await send(ev(18, 'session.patch', 'S9', { attention: 'done' }))
     expect(JSON.stringify(sessionsState.sessions)).toBe(list)
     expect(ids()).toEqual(['S2', 'S1'])
 
@@ -716,6 +737,32 @@ describe('live list', () => {
     expect(ids()).toEqual(['S3', 'S2', 'S1'])
   })
 
+  it('background follows session.state', async () => {
+    await connected(sessionOf('S1', { state: 'running' }), sessionOf('S2', { state: 'running' }))
+    const work: BackgroundItem[] = [
+      { id: 'br20o1b8d', kind: 'shell', description: 'Wait 30 seconds', startedAt: 1796973435030 },
+    ]
+    await send(
+      ev(11, 'session.state', 'S1', {
+        state: 'running',
+        turnRunning: false,
+        background: work,
+        models: [],
+        modes: [],
+      }),
+    )
+    expect(of('S1').background).toEqual(work)
+    expect(statusOf(of('S1'))).toBe('background')
+    expect(of('S2').background).toEqual([])
+
+    // An event without the field: none.
+    await send(
+      ev(12, 'session.state', 'S1', { state: 'running', turnRunning: false, models: [], modes: [] }),
+    )
+    expect(of('S1').background).toEqual([])
+    expect(statusOf(of('S1'))).toBe('idle')
+  })
+
   it('statusOf and titleOf', () => {
     expect(titleOf(sessionOf('S1', { title: '' }))).toBe('New conversation')
     expect(titleOf(sessionOf('S1', { title: 'Fix the build' }))).toBe('Fix the build')
@@ -739,8 +786,16 @@ describe('live list', () => {
       setVisibility('visible')
     })
 
-    it('statusOf has six statuses', async () => {
-      expect(STATUS_ORDER).toEqual(['waiting', 'failed', 'done', 'working', 'idle', 'ended'])
+    it('statusOf has seven statuses', async () => {
+      expect(STATUS_ORDER).toEqual([
+        'waiting',
+        'failed',
+        'done',
+        'working',
+        'background',
+        'idle',
+        'ended',
+      ])
       const status = (over: Partial<Session>, open: string | null = null) =>
         statusOf(sessionOf('S1', over), open)
 
@@ -762,6 +817,22 @@ describe('live list', () => {
       expect(status({ state: 'waiting' })).toBe('waiting')
       expect(status({ state: 'running', turnRunning: true })).toBe('working')
       expect(status({ state: 'running' })).toBe('idle')
+
+      // Background work between turns; a turn under way is working with or without it.
+      const work: BackgroundItem[] = [
+        { id: 'a1', kind: 'subagent', description: '', startedAt: null },
+      ]
+      expect(status({ state: 'running', background: work })).toBe('background')
+      expect(status({ state: 'running', turnRunning: true, background: work })).toBe('working')
+      expect(status({ state: 'running', background: [] })).toBe('idle')
+      expect(status({ state: 'running', background: undefined })).toBe('idle')
+      // Waiting, a result not seen yet and ended come before it.
+      expect(status({ state: 'waiting', background: work })).toBe('waiting')
+      expect(status({ state: 'running', attention: 'done', background: work })).toBe('done')
+      expect(status({ state: 'running', attention: 'done', background: work }, 'S1')).toBe(
+        'background',
+      )
+      expect(status({ state: 'ended', background: work })).toBe('ended')
 
       // Left out, `open` is the open conversation now: none until the reporter starts.
       const s1 = sessionOf('S1', { state: 'running', attention: 'done' })

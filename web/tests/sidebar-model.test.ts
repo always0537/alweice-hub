@@ -353,6 +353,28 @@ describe('pinned and filters', () => {
       ['st:ended', 1, false],
     ])
   })
+
+  it('background sits between working and idle', () => {
+    const work = [{ id: 'a1', kind: 'subagent' as const, description: '', startedAt: null }]
+    const idle = s(3, MAIN)
+    const bg = s(2, MAIN, { background: work })
+    const busy = s(1, OTHER, { turnRunning: true, background: work })
+    expect(ids(statusGroups([idle, bg, busy]).flatMap((g) => g.cards))).toEqual([
+      ulid(1),
+      ulid(2),
+      ulid(3),
+    ])
+    expect(statusGroups([idle, bg, busy]).map((g) => g.status)).toEqual([
+      'working',
+      'background',
+      'idle',
+    ])
+
+    // The worst of a project: background over idle, working over background.
+    expect(projects([idle, bg])[0]).toMatchObject({ worst: 'background' })
+    const both = [s(5, MAIN, { turnRunning: true }), s(4, MAIN, { background: work })]
+    expect(projects(both)[0]).toMatchObject({ worst: 'working' })
+  })
 })
 
 describe('status mode', () => {

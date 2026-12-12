@@ -272,6 +272,7 @@ export const sessionOf = (id: string, over: Partial<Session> = {}): Session => {
     updatedAt: 1765000000,
     state: 'ended',
     turnRunning: false,
+    background: [],
     exitReason: null,
     resumable: { ok: true, reason: null },
     agentStatus: 'ok',

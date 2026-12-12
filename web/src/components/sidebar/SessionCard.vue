@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // One conversation in the sidebar: its status mark, title and time, then its agent's icon and
-// name, or, out of its project (grouped by status, or pinned), its icon and where it is. The
+// name, or, out of its project (grouped by status, or pinned), its icon and where it is, and,
+// last, how much runs in the background. The
 // delete and pin buttons sit beside the card's link, not inside it, so pressing them never opens
 // the conversation. They show on hover or when focus is in the card, and can always be reached
 // with Tab; the pin of a pinned card (filled, Unpin) always shows. Pinning waits for the core's
@@ -11,6 +12,7 @@ import { kindOf, titleOf, type SessionStatus } from '../../sessions'
 import { texts } from '../../texts'
 import { ago } from '../../time'
 import AgentLogo from '../ui/AgentLogo.vue'
+import BackgroundCount from './BackgroundCount.vue'
 import Icon from '../ui/Icon.vue'
 import StatusMark from '../ui/StatusMark.vue'
 
@@ -110,6 +112,7 @@ const onHover =
         <span v-else class="min-w-0 truncate" data-test="session-agent">{{
           session.agentName
         }}</span>
+        <BackgroundCount :items="session.background ?? []" />
       </span>
     </RouterLink>
     <button
