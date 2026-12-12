@@ -62,6 +62,10 @@ describe('texts', () => {
       toolRunning: 'Running',
       copyEditedCode: 'Copy the edited code',
       copyToolOutput: 'Copy tool output',
+      pictureExpired: 'Picture expired',
+      pictureUnavailable: 'Picture unavailable',
+      pictureEnlarge: 'Enlarge',
+      pictureOpenInNewTab: 'Open in new tab',
     }
     for (const [key, value] of Object.entries(plain)) {
       expect(texts[key as keyof typeof texts], key).toBe(value)

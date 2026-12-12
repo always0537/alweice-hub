@@ -80,7 +80,7 @@ import { foldControlKey, type FoldControl } from './fold'
 import MoreMenu from './MoreMenu.vue'
 import QueuedItem from './QueuedItem.vue'
 import RequestCard from './RequestCard.vue'
-import { isScrolledUp } from './scroll'
+import { isScrolledUp, pictureScrollKey } from './scroll'
 import { STOP_WAIT_MS } from './stop'
 import TaskDock from './TaskDock.vue'
 import { todoState, todoStateKey } from './todos'
@@ -419,6 +419,9 @@ const root = useTemplateRef<HTMLElement>('root')
 // Where the reader is. Content that arrives scrolls along only for a reader at the bottom.
 const scroller = useTemplateRef<HTMLDivElement>('scroller')
 const scrolledUp = ref(false)
+
+// A picture card keeps the reader's place when its height changes (PRD-24).
+provide(pictureScrollKey, { scroller, scrolledUp, toBottom: () => toBottom() })
 
 // The blocks drawn: the last part first, more above as the reader nears the top (PRD-14).
 const progressive = useProgressiveBlocks({ blocks, scroller, keyOf: (b) => String(b.key) })

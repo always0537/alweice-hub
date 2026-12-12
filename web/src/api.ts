@@ -726,3 +726,20 @@ export async function importSession(
   )
   return (await res.json()) as Session
 }
+
+/**
+ * Whether a picture's copy is still there (PRD-24 I3): `present`, or `expired` when the core
+ * answers 404 (gone, or older than 30 days). Any other answer throws its ApiError; a core that
+ * cannot be reached throws `Unreachable` without the app's "Can't reach" (`quiet`).
+ */
+export async function getPicture(id: string): Promise<'present' | 'expired'> {
+  try {
+    await request('GET', `/api/pictures/${encodeURIComponent(id)}`, undefined, TIMEOUT_MS, {
+      quiet: true,
+    })
+    return 'present'
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return 'expired'
+    throw e
+  }
+}

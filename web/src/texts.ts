@@ -285,6 +285,12 @@ export const texts = {
   toolRunning: 'Running',
   copyEditedCode: 'Copy the edited code',
   copyToolOutput: 'Copy tool output',
+
+  // A picture an agent showed (PRD-24).
+  pictureExpired: 'Picture expired',
+  pictureUnavailable: 'Picture unavailable',
+  pictureEnlarge: 'Enlarge',
+  pictureOpenInNewTab: 'Open in new tab',
   diffStat: (added: number, removed: number) => `${added} lines added, ${removed} removed`,
   // The title of the card of the files a turn changed (PRD-11), before its lines added and removed.
   changedFiles: (count: number) => (count === 1 ? '1 file' : `${count} files`),
