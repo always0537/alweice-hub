@@ -67,7 +67,7 @@ const enlarged = ref(false)
 /**
  * Changes what the card shows (`change`), keeping the reader's place: measured before, applied,
  * then a reader at the bottom is taken back there, and a card above what is seen moves the scroll
- * position by as much as it grew.
+ * position so that what follows it does not move.
  */
 async function relayout(change: () => void) {
   const el = card.value
@@ -78,7 +78,9 @@ async function relayout(change: () => void) {
   await nextTick()
   if (!scroll || !area || !el || !before) return
   if (!scroll.scrolledUp.value) scroll.toBottom()
-  else if (above) area.scrollTop += el.getBoundingClientRect().height - before.height
+  // What follows the card stays where it was on screen. Chromium may already have kept it there
+  // (scroll anchoring); WebKit does not: moving by how far the card's bottom moved does both.
+  else if (above) area.scrollTop += el.getBoundingClientRect().bottom - before.bottom
 }
 
 async function check() {
@@ -129,6 +131,7 @@ const failedTool = computed<ToolItem>(() => ({
 }))
 
 async function closeEnlarged() {
+  if (!enlarged.value) return
   enlarged.value = false
   await nextTick()
   enlargeBtn.value?.focus({ preventScroll: true })

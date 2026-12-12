@@ -30,6 +30,7 @@ onMounted(() => dialogEl.value?.showModal())
     :aria-label="title"
     data-test="picture-enlarged"
     @cancel.prevent="emit('close')"
+    @close="emit('close')"
   >
     <button
       type="button"
