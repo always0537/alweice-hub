@@ -401,3 +401,63 @@ describe('layoutTurns', () => {
     expect(turn.entries).toEqual([item(1), item(2), item(3), item(4)])
   })
 })
+
+describe('compaction (PRD-21)', () => {
+  const c = (trigger: 'manual' | 'auto' = 'manual', state?: 'pending' | 'failed'): Item =>
+    state === undefined ? { type: 'compaction', trigger } : { type: 'compaction', trigger, state }
+  const indexesOf = (turn: Turn): number[] =>
+    turn.entries.flatMap((e) => (e.type === 'item' ? [e.index] : e.indexes))
+
+  it('compactions with a state make no entry', () => {
+    expect(only([u(), a(), c('manual', 'pending')], true).entries).toEqual([item(1)])
+    // One that succeeded is an entry of the turn its message started.
+    expect(only([u('/compact'), c('manual')]).entries).toEqual([item(1)])
+    const failed = only([u(), c('auto', 'failed'), a()])
+    expect(failed.entries).toEqual([item(2)])
+    expect(indexesOf(failed)).not.toContain(1)
+
+    // A compaction never starts a turn.
+    const all = turns(layout([u('/compact'), c('manual'), u('next'), c('auto', 'failed'), a()]))
+    expect(all.map((turn) => [turn.key, turn.user])).toEqual([
+      [0, 0],
+      [2, 2],
+    ])
+    expect(all[1].entries).toEqual([item(4)])
+    const seen = all.flatMap(indexesOf)
+    expect(new Set(seen).size).toBe(seen.length)
+  })
+
+  it('hidden compactions do not split a group', () => {
+    const three = summaryOf({ counts: { reads: 3 } })
+    expect(only([u(), t(), t(), c('auto', 'failed'), t(), a()]).entries).toEqual([
+      { type: 'group', key: 1, indexes: [1, 2, 4], summary: three, current: null },
+      item(5),
+    ])
+    // While it runs.
+    expect(only([u(), t(), t(), c('auto', 'pending'), t('read', null)], true).entries).toEqual([
+      { type: 'group', key: 1, indexes: [1, 2, 4], summary: three, current: 4 },
+    ])
+    // One that succeeded splits the group where it is.
+    expect(only([u(), t(), t(), c('auto'), t(), a()]).entries).toEqual([
+      {
+        type: 'group',
+        key: 1,
+        indexes: [1, 2],
+        summary: summaryOf({ counts: { reads: 2 } }),
+        current: null,
+      },
+      item(3),
+      item(4),
+      item(5),
+    ])
+    expect(only([u(), t(), c('auto', 'failed'), t()]).entries).toEqual([
+      {
+        type: 'group',
+        key: 1,
+        indexes: [1, 3],
+        summary: summaryOf({ counts: { reads: 2 } }),
+        current: null,
+      },
+    ])
+  })
+})

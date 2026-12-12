@@ -194,6 +194,9 @@ export const texts = {
   readingConversation: (agentName: string) => `Reading the conversation from ${agentName}…`,
   conversationEnded: 'This conversation has ended.',
   agentWorking: 'Working…',
+  // PRD-21 decision 22: while a compaction runs, and the divider one leaves.
+  compacting: 'Compacting conversation…',
+  compacted: (trigger: 'manual' | 'auto') => `Conversation compacted · ${trigger}`,
   noContent: 'This conversation has no content.',
   conversationUnavailable: "This conversation's history is no longer available.",
   messagePlaceholder: 'Type a message',

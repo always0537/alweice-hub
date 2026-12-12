@@ -2,11 +2,12 @@
 // One entry of a conversation as V1 shows it: the user's own words as they were typed, the
 // agent's answer as Markdown (with a cursor while it is still coming), a tool card, a request
 // that ended with the answer picked, the agent's thinking as a folded row (ThinkingRow), and the
-// Hub's own notices (interrupted, failed) as one small centered line. Only answers go
-// through Markdown; everything else is text.
+// Hub's own notices (interrupted, failed) as one small centered line, and a compaction as a
+// divider (PRD-21). Only answers go through Markdown; everything else is text.
 import type { Item } from '../../api'
 import { texts } from '../../texts'
 import Markdown from '../ui/Markdown.vue'
+import CompactionDivider from './CompactionDivider.vue'
 import ThinkingRow from './ThinkingRow.vue'
 import ToolCard from './ToolCard.vue'
 
@@ -60,6 +61,7 @@ const small = 'text-[12px] text-faint'
       :text="item.text"
       :streaming="streaming ?? false"
     />
+    <CompactionDivider v-else-if="item.type === 'compaction'" :trigger="item.trigger" />
     <p
       v-else
       class="self-center text-center text-[12.5px] break-words whitespace-pre-wrap text-faint"

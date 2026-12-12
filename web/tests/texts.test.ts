@@ -252,6 +252,12 @@ describe('texts', () => {
     expect(texts.usageCurrent).toBe('Current')
   })
 
+  it('compaction texts say what PRD-21 says', () => {
+    expect(texts.compacting).toBe('Compacting conversation…')
+    expect(texts.compacted('manual')).toBe('Conversation compacted · manual')
+    expect(texts.compacted('auto')).toBe('Conversation compacted · auto')
+  })
+
   it('backgroundDetail', () => {
     const of = (...kinds: BackgroundKind[]) =>
       texts.backgroundDetail(kinds.map((kind) => ({ kind })))
