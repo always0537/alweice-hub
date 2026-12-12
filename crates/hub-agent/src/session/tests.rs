@@ -1634,3 +1634,175 @@ async fn run_command_is_not_supported_by_default() {
     let next = tokio::time::timeout(std::time::Duration::from_millis(20), live.next_event()).await;
     assert!(next.is_err(), "an event came: {next:?}");
 }
+
+fn compaction(trigger: Trigger, state: Option<CompactionState>) -> Item {
+    Item::Compaction { trigger, state }
+}
+
+#[test]
+fn compaction_events_serialize_as_designed() {
+    let cases = [
+        (
+            SessionEvent::CompactStarted {
+                trigger: Trigger::Manual,
+            },
+            json!({"type": "compact_started", "data": {"trigger": "manual"}}),
+        ),
+        (
+            SessionEvent::CompactStarted {
+                trigger: Trigger::Auto,
+            },
+            json!({"type": "compact_started", "data": {"trigger": "auto"}}),
+        ),
+        (
+            SessionEvent::CompactEnded { ok: true },
+            json!({"type": "compact_ended", "data": {"ok": true}}),
+        ),
+        (
+            SessionEvent::CompactEnded { ok: false },
+            json!({"type": "compact_ended", "data": {"ok": false}}),
+        ),
+    ];
+    for (event, want) in cases {
+        assert_eq!(to_json(&event), want);
+        assert_eq!(serde_json::from_value::<SessionEvent>(want).unwrap(), event);
+    }
+}
+
+#[test]
+fn compaction_items_serialize_as_designed() {
+    let cases = [
+        (
+            compaction(Trigger::Manual, Some(CompactionState::Pending)),
+            json!({"type": "compaction", "trigger": "manual", "state": "pending"}),
+        ),
+        (
+            compaction(Trigger::Manual, Some(CompactionState::Failed)),
+            json!({"type": "compaction", "trigger": "manual", "state": "failed"}),
+        ),
+        (
+            compaction(Trigger::Auto, None),
+            json!({"type": "compaction", "trigger": "auto"}),
+        ),
+    ];
+    for (item, want) in cases {
+        assert_eq!(to_json(&item), want);
+        assert_eq!(serde_json::from_value::<Item>(want).unwrap(), item);
+    }
+}
+
+#[test]
+fn folder_marks_compactions() {
+    let started = |trigger| SessionEvent::CompactStarted { trigger };
+    let ended = |ok| SessionEvent::CompactEnded { ok };
+    let pending = Some(CompactionState::Pending);
+    let failed = Some(CompactionState::Failed);
+
+    let mut folder = Folder::new();
+    folder.push_event(&started(Trigger::Manual));
+    assert_eq!(folder.items(), [compaction(Trigger::Manual, pending)]);
+    folder.push_event(&ended(true));
+    assert_eq!(folder.items(), [compaction(Trigger::Manual, None)]);
+
+    assert_eq!(
+        fold(&[started(Trigger::Manual), ended(false)]),
+        [compaction(Trigger::Manual, failed)]
+    );
+
+    // None pending: nothing changes.
+    assert_eq!(fold(&[ended(true)]), []);
+    assert_eq!(
+        fold(&[started(Trigger::Auto), ended(true), ended(false)]),
+        [compaction(Trigger::Auto, None)]
+    );
+
+    // Two pending: only the last one.
+    assert_eq!(
+        fold(&[started(Trigger::Auto), started(Trigger::Auto), ended(true)]),
+        [
+            compaction(Trigger::Auto, pending),
+            compaction(Trigger::Auto, None)
+        ]
+    );
+}
+
+#[test]
+fn folder_fails_compactions_left_open_at_turn_end() {
+    let failed = Some(CompactionState::Failed);
+    assert_eq!(
+        fold(&[
+            SessionEvent::CompactStarted {
+                trigger: Trigger::Auto
+            },
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]),
+        [compaction(Trigger::Auto, failed)]
+    );
+    assert_eq!(
+        fold(&[
+            SessionEvent::CompactStarted {
+                trigger: Trigger::Manual
+            },
+            SessionEvent::TurnEnded(TurnEnd::Error {
+                message: "boom".into(),
+            }),
+        ]),
+        [
+            compaction(Trigger::Manual, failed),
+            Item::Notice {
+                text: "This turn failed: boom".into(),
+            },
+        ]
+    );
+    assert_eq!(
+        fold(&[
+            SessionEvent::CompactStarted {
+                trigger: Trigger::Manual
+            },
+            SessionEvent::TurnEnded(TurnEnd::Interrupted),
+        ]),
+        [
+            compaction(Trigger::Manual, failed),
+            Item::Notice {
+                text: "Interrupted.".into(),
+            },
+        ]
+    );
+    // One that already succeeded stays so.
+    assert_eq!(
+        fold(&[
+            SessionEvent::CompactStarted {
+                trigger: Trigger::Auto
+            },
+            SessionEvent::CompactEnded { ok: true },
+            SessionEvent::CompactStarted {
+                trigger: Trigger::Auto
+            },
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]),
+        [
+            compaction(Trigger::Auto, None),
+            compaction(Trigger::Auto, failed)
+        ]
+    );
+}
+
+#[test]
+fn folder_keeps_compactions_in_place() {
+    assert_eq!(
+        fold(&[
+            tool_call("t1", "Read a"),
+            tool_result("t1", true),
+            SessionEvent::CompactStarted {
+                trigger: Trigger::Auto
+            },
+            SessionEvent::CompactEnded { ok: true },
+            tool_call("t2", "Read b"),
+        ]),
+        [
+            tool("Read a", Some(true), "t1"),
+            compaction(Trigger::Auto, None),
+            tool("Read b", None, "t2"),
+        ]
+    );
+}
