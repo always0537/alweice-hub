@@ -3271,7 +3271,7 @@ impl crate::agent_mcp::AgentTool for DraftTool {
     ) -> Result<crate::agent_mcp::ToolPrep, crate::agent_mcp::ToolError> {
         Ok(crate::agent_mcp::ToolPrep {
             extra_dirs: vec![ctx.data_dir.join("drafts").join(&ctx.session)],
-            guide: "## Fake".to_string(),
+            guide: Some("## Fake".to_string()),
         })
     }
 

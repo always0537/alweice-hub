@@ -9,6 +9,8 @@ use super::*;
 struct FakeTool {
     name: &'static str,
     auto_allow: bool,
+    /// Gives a part of the guide.
+    has_guide: bool,
     /// `Err` makes `prepare` fail with that reason.
     prepare: Result<PathBuf, String>,
     outcome: Mutex<ToolOutcome>,
@@ -21,6 +23,7 @@ impl FakeTool {
         FakeTool {
             name,
             auto_allow: true,
+            has_guide: true,
             prepare: Ok(PathBuf::from(format!("/drafts/{name}"))),
             outcome: Mutex::new(ToolOutcome::Ok("done".to_string())),
             prepared: Mutex::default(),
@@ -56,7 +59,7 @@ impl AgentTool for FakeTool {
         match &self.prepare {
             Ok(dir) => Ok(ToolPrep {
                 extra_dirs: vec![dir.clone()],
-                guide: FakeTool::guide(self.name),
+                guide: self.has_guide.then(|| FakeTool::guide(self.name)),
             }),
             Err(reason) => Err(ToolError(reason.clone())),
         }
@@ -147,8 +150,8 @@ fn prepare_launch_gives_a_ticket() {
         );
         assert!(ticket.guide_text.starts_with(
             "# Alweice Hub\n\nThis session runs inside Alweice Hub, and the user often reads the \
-             conversation on a phone. The\nalweice-hub MCP server gives you the tools below. Use \
-             them as described here.\n\n"
+             conversation on a phone. The\nalweice-hub MCP server gives you tools; how to use each \
+             one is in its description. When to use\nthem without being asked is below.\n\n"
         ));
         assert_eq!(ticket.extra_dirs, vec![PathBuf::from("/drafts/fake_tool")]);
         assert_eq!(ticket.tools, vec!["fake_tool".to_string()]);
@@ -216,6 +219,47 @@ fn a_tool_that_fails_to_prepare_is_left_out() {
     );
     assert!(!log.contains(&ticket.key));
     assert!(m.active_sessions().contains("S1"));
+}
+
+#[test]
+fn a_tool_without_a_guide_part_is_mounted_without_one() {
+    let s = setup();
+    let mut quiet = FakeTool::new("quiet_tool");
+    quiet.has_guide = false;
+    let m = mcp(
+        &s,
+        vec![Arc::new(quiet), Arc::new(FakeTool::new("fake_tool"))],
+    );
+    let ticket = m.prepare_launch("S1", &s.cwd);
+
+    assert_eq!(
+        ticket.tools,
+        vec!["quiet_tool".to_string(), "fake_tool".to_string()]
+    );
+    assert_eq!(
+        ticket.extra_dirs,
+        vec![
+            PathBuf::from("/drafts/quiet_tool"),
+            PathBuf::from("/drafts/fake_tool")
+        ]
+    );
+    assert_eq!(
+        ticket.guide_text,
+        format!("{GUIDE_HEADER}\n\n{}\n", FakeTool::guide("fake_tool"))
+    );
+
+    // Only tools without a part: the guide is the header alone, and still given.
+    let s = setup();
+    let mut quiet = FakeTool::new("quiet_tool");
+    quiet.has_guide = false;
+    let m = mcp(&s, vec![Arc::new(quiet)]);
+    let ticket = m.prepare_launch("S1", &s.cwd);
+    assert_eq!(ticket.tools, vec!["quiet_tool".to_string()]);
+    assert_eq!(ticket.guide_text, format!("{GUIDE_HEADER}\n"));
+    assert_eq!(
+        std::fs::read_to_string(&ticket.guide_file).unwrap(),
+        ticket.guide_text
+    );
 }
 
 #[test]

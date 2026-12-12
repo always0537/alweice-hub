@@ -22,7 +22,7 @@ pub const MCP_PATH: &str = "/mcp";
 /// The protocol versions answered as asked, newest first; any other gets the first.
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
-const INSTRUCTIONS: &str = "Tools of Alweice Hub. How and when to use them is in the Alweice Hub guide in your instructions.";
+const INSTRUCTIONS: &str = "Tools of Alweice Hub. When to use them without being asked is in the Alweice Hub guide in your instructions; how to use each one is in its description.";
 
 const NOT_STARTED_BY_HUB: i64 = -32001;
 const PARSE_ERROR: i64 = -32700;

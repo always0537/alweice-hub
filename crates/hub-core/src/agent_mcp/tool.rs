@@ -8,13 +8,16 @@ use std::path::PathBuf;
 pub trait AgentTool: Send + Sync {
     /// The name the agent calls the tool by.
     fn name(&self) -> &'static str;
+    /// What the tool does and how to use it, with every rule the agent must follow. The agent
+    /// reads it each launch (`tools/list`), so a change reaches every conversation; the guide
+    /// does not, it stays with the conversation (ADR-24-2).
     fn description(&self) -> &'static str;
     /// The JSON Schema of the tool's arguments.
     fn input_schema(&self) -> serde_json::Value;
     /// Allowed when the Hub starts the agent, without asking the user.
     fn auto_allow(&self) -> bool;
     /// Runs before an agent starts; returns the extra folders this tool needs and its part of
-    /// the guide. On an error the tool is left out of that launch.
+    /// the guide, if any. On an error the tool is left out of that launch.
     fn prepare(&self, ctx: &ToolContext) -> Result<ToolPrep, ToolError>;
     /// One call; the MCP result (a text, or an error text the agent sees with `isError`).
     async fn call(&self, ctx: &ToolContext, args: serde_json::Value) -> ToolOutcome;
@@ -35,8 +38,12 @@ pub struct ToolContext {
 pub struct ToolPrep {
     /// Folders the agent must be able to write to besides its own.
     pub extra_dirs: Vec<PathBuf>,
-    /// The tool's part of the guide: how and when the agent uses it.
-    pub guide: String,
+    /// The tool's part of the guide: only what changes how the agent behaves without being
+    /// asked (for example, drawing a picture where it would answer in text), and what is only
+    /// known at launch (for example, a folder's path). How to use the tool belongs in its
+    /// description. `None` for a tool the agent picks up by itself when a task needs it: its
+    /// description is enough.
+    pub guide: Option<String>,
 }
 
 /// The result of one call: `Err` is sent with `isError: true`.

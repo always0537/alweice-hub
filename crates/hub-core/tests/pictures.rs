@@ -55,19 +55,35 @@ fn render_html_through_mcp() {
     assert_eq!(t.extra_dirs, vec![drafts(&core, "S1")]);
     assert!(t.guide_text.contains("## Drawing pictures (render_html)"));
 
-    let list = mcp(
+    // The guide says when to draw and where; the rules are in the description (word for word
+    // in the unit tests).
+    assert!(!t.guide_text.contains("Rules ("));
+    assert!(t.guide_text.contains(&path_str(&drafts(&core, "S1"))));
+
+    let mut list = mcp(
         &core,
         &t.key,
         &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+    )
+    .json();
+    let description = list["result"]["tools"][0]["description"].take();
+    let description = description.as_str().unwrap();
+    assert!(
+        description.starts_with(
+            "Show a self-contained .html file as a picture in the Alweice Hub conversation."
+        ),
+        "{description}"
+    );
+    assert!(description.contains("\nRules ("), "{description}");
+    assert!(
+        description.ends_with("keep it\n  compact."),
+        "{description}"
     );
     assert_eq!(
-        list.json()["result"],
+        list["result"],
         json!({"tools": [{
             "name": "render_html",
-            "description": "Show a self-contained .html file as a picture in the Alweice Hub \
-                conversation. Write the file in your drafts folder first (see the Alweice Hub \
-                guide). The picture is saved when you call this; call again after changing the \
-                file to show the new version.",
+            "description": null,
             "inputSchema": {
                 "type": "object",
                 "properties": {
