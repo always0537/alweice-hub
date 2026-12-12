@@ -270,6 +270,30 @@ fn errors_have_their_codes_and_messages() {
             "The CLI wasn't found on PATH.",
         ),
         (
+            SessionError::UnknownCommand,
+            400,
+            "UNKNOWN_COMMAND",
+            "Unknown command.",
+        ),
+        (
+            SessionError::CommandPending("compaction"),
+            409,
+            "COMMAND_PENDING",
+            "A compaction is already queued or running",
+        ),
+        (
+            SessionError::NotQueued,
+            404,
+            "NOT_QUEUED",
+            "Not in the queue.",
+        ),
+        (
+            SessionError::NotCancellable,
+            409,
+            "NOT_CANCELLABLE",
+            "This can't be cancelled.",
+        ),
+        (
             SessionError::Internal("disk I/O error".into()),
             500,
             "INTERNAL",

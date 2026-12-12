@@ -601,6 +601,8 @@ fn chat_writes_need_sign_in_and_same_origin() {
         ("PUT", path(MISSING, "mode"), r#"{"mode":"plan"}"#),
         ("POST", path(MISSING, "end"), "{}"),
         ("POST", path(MISSING, "resume"), "{}"),
+        ("POST", path(MISSING, "commands"), r#"{"name":"compact"}"#),
+        ("DELETE", path(MISSING, "queue/p1"), "{}"),
     ];
     for (method, path, body) in &writes {
         let r = c.req(method, path, &[JSON], Some(body));
@@ -622,8 +624,216 @@ fn chat_writes_need_sign_in_and_same_origin() {
     // Nothing got through.
     let names = call_names(&c);
     assert!(
-        !names.iter().any(|n| n == "start" || n == "prompt"),
+        !names
+            .iter()
+            .any(|n| n == "start" || n == "prompt" || n == "command"),
         "{names:?}"
     );
     assert!(list(&c).is_empty());
+}
+
+#[test]
+fn commands_are_listed() {
+    let c = core();
+    let r = get(&c, "/api/commands");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        r.json(),
+        json!({"commands": [{
+            "name": "compact",
+            "args": "[instructions]",
+            "description": "Summarize the conversation to free up context",
+            "label": "Compact",
+            "noun": "compaction",
+            "cancellable": true,
+        }]})
+    );
+    let r = c.get("/api/commands");
+    assert_eq!(r.status, 401, "{}", r.body);
+    assert_eq!(r.code(), "UNAUTHORIZED");
+}
+
+/// The Hub commands the script driver got for the agent's session, as logged.
+fn commands_logged(c: &TestCore, agent_session: &Value) -> Vec<Value> {
+    calls(c)
+        .into_iter()
+        .filter(|call| call["call"] == "command" && call["agentSessionId"] == *agent_session)
+        .collect()
+}
+
+/// Whether the session shows the user's message `text`.
+fn shows_user(c: &TestCore, id: &str, text: &str) -> bool {
+    items(c, id)["items"]
+        .as_array()
+        .unwrap()
+        .contains(&json!({"type": "user", "text": text}))
+}
+
+#[test]
+fn run_a_command() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    let mut script = live(json!({}), json!({}));
+    script["live"]["commands"] = json!([{"match": "hold", "steps": [delay(1_000_000)]}]);
+    write_script(&c, script);
+    let session = create(&c, &agent, "hi");
+    let id = id_of(&session);
+    let as_id = &session["agentSessionId"];
+    let commands = path(&id, "commands");
+    wait_turn(&c, &id, false);
+
+    let r = send(
+        &c,
+        "POST",
+        &commands,
+        Some(r#"{"name":"compact","args":"keep x"}"#),
+    );
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert_eq!(r.json(), json!({"queueId": "p2"}));
+    wait_turn(&c, &id, false);
+    let logged = commands_logged(&c, as_id);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(logged[0]["name"], "compact");
+    assert_eq!(logged[0]["args"], "keep x");
+    assert!(shows_user(&c, &id, "/compact keep x"));
+
+    // No arguments, however given; arguments trimmed.
+    let bodies = [
+        (r#"{"name":"compact"}"#, Value::Null, "/compact"),
+        (r#"{"name":"compact","args":null}"#, Value::Null, "/compact"),
+        (
+            r#"{"name":"compact","args":"   "}"#,
+            Value::Null,
+            "/compact",
+        ),
+        (
+            r#"{"name":"compact","args":"  keep x  "}"#,
+            json!("keep x"),
+            "/compact keep x",
+        ),
+    ];
+    for (n, (body, args, text)) in bodies.into_iter().enumerate() {
+        let r = send(&c, "POST", &commands, Some(body));
+        assert_eq!(r.status, 202, "{body}: {}", r.body);
+        assert_eq!(
+            r.json(),
+            json!({"queueId": format!("p{}", n + 3)}),
+            "{body}"
+        );
+        wait_turn(&c, &id, false);
+        let logged = commands_logged(&c, as_id);
+        assert_eq!(logged.len(), n + 2, "{body}: {logged:?}");
+        assert_eq!(logged[n + 1]["args"], args, "{body}");
+        assert!(shows_user(&c, &id, text), "{body}");
+    }
+
+    // `POST /prompts` is unchanged: `/compact` goes to the agent as typed.
+    let r = send(
+        &c,
+        "POST",
+        &path(&id, "prompts"),
+        Some(r#"{"text":"/compact"}"#),
+    );
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert_eq!(r.json(), json!({"queueId": "p7"}));
+    wait_until("the prompt", || count(&c, "prompt", as_id) == 2);
+    let last = calls(&c).last().unwrap().clone();
+    assert_eq!(last["call"], "prompt");
+    assert_eq!(last["text"], "/compact");
+    assert_eq!(commands_logged(&c, as_id).len(), 5);
+    wait_turn(&c, &id, false);
+
+    // Errors.
+    let post = |body: &str| send(&c, "POST", &commands, Some(body));
+    let r = post(r#"{"name":"plan"}"#);
+    assert_error(&r, 400, "UNKNOWN_COMMAND", "Unknown command.");
+    let r = send(
+        &c,
+        "POST",
+        &path(MISSING, "commands"),
+        Some(r#"{"name":"plan"}"#),
+    );
+    assert_error(&r, 400, "UNKNOWN_COMMAND", "Unknown command.");
+    let r = post("{}");
+    assert_error(&r, 400, "BAD_REQUEST", "\"name\" must be a string.");
+    let r = post(r#"{"name":"compact","args":3}"#);
+    assert_error(&r, 400, "BAD_REQUEST", "\"args\" must be a string.");
+    let r = post("[]");
+    assert_error(&r, 400, "BAD_REQUEST", "The body must be a JSON object.");
+    assert_eq!(commands_logged(&c, as_id).len(), 5);
+
+    // One compaction at a time.
+    let r = post(r#"{"name":"compact","args":"hold"}"#);
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert_eq!(r.json(), json!({"queueId": "p8"}));
+    let r = post(r#"{"name":"compact"}"#);
+    assert_error(
+        &r,
+        409,
+        "COMMAND_PENDING",
+        "A compaction is already queued or running",
+    );
+    assert_eq!(commands_logged(&c, as_id).len(), 6);
+
+    let r = send(
+        &c,
+        "POST",
+        &path(MISSING, "commands"),
+        Some(r#"{"name":"compact"}"#),
+    );
+    assert_error(&r, 404, "SESSION_NOT_FOUND", "Session not found.");
+    let r = send(&c, "POST", &path(&id, "end"), Some("{}"));
+    assert_eq!(r.status, 202, "{}", r.body);
+    wait_ended(&c, &id);
+    let r = post(r#"{"name":"compact"}"#);
+    assert_error(&r, 409, "SESSION_ENDED", "This session has ended.");
+}
+
+#[test]
+fn cancel_a_queued_command() {
+    let c = core();
+    let agent = add_agent(&c, None, "Work");
+    // Turns that run until the session ends.
+    write_script(&c, live(json!({}), on_prompt(json!([delay(1_000_000)]))));
+    let session = create(&c, &agent, "hi");
+    let id = id_of(&session);
+    let as_id = &session["agentSessionId"];
+    wait_turn(&c, &id, true);
+    let r = send(&c, "POST", &path(&id, "prompts"), Some(r#"{"text":"two"}"#));
+    assert_eq!(r.json(), json!({"queueId": "p2"}));
+    let r = send(
+        &c,
+        "POST",
+        &path(&id, "commands"),
+        Some(r#"{"name":"compact"}"#),
+    );
+    assert_eq!(r.json(), json!({"queueId": "p3"}));
+    assert_eq!(
+        items(&c, &id)["queued"],
+        json!([
+            {"queueId": "p2", "text": "two"},
+            {"queueId": "p3", "text": "/compact", "command": {"name": "compact"}},
+        ])
+    );
+
+    let r = send(&c, "DELETE", &path(&id, "queue/p3"), None);
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_eq!(r.body, "");
+    assert_eq!(
+        items(&c, &id)["queued"],
+        json!([{"queueId": "p2", "text": "two"}])
+    );
+    let r = send(&c, "DELETE", &path(&id, "queue/p3"), None);
+    assert_error(&r, 404, "NOT_QUEUED", "Not in the queue.");
+    let r = send(&c, "DELETE", &path(&id, "queue/p2"), None);
+    assert_error(&r, 409, "NOT_CANCELLABLE", "This can't be cancelled.");
+    let r = send(&c, "DELETE", &path(MISSING, "queue/p2"), None);
+    assert_error(&r, 404, "SESSION_NOT_FOUND", "Session not found.");
+
+    let r = send(&c, "POST", &path(&id, "end"), Some("{}"));
+    assert_eq!(r.status, 202, "{}", r.body);
+    wait_ended(&c, &id);
+    let r = send(&c, "DELETE", &path(&id, "queue/p2"), None);
+    assert_error(&r, 409, "SESSION_ENDED", "This session has ended.");
+    assert!(commands_logged(&c, as_id).is_empty());
 }

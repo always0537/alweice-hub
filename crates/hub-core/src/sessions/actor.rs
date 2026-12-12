@@ -3,6 +3,11 @@
 //! the conversation it keeps in memory, and sends them as `session.*` messages. Commands are
 //! handled one at a time, in the order they come; waiting for the agent's answer to one never
 //! stops the events.
+//!
+//! The Hub's own commands (PRD-21) share the prompts' queue and their turn: they differ only in
+//! how they are sent (`run_command`), in leaving no `Not sent` item when dropped, in never
+//! titling a session, and in the 409 of an `exclusive` one; all of it follows the command's
+//! `CommandSpec`, never its name.
 
 use std::collections::{HashSet, VecDeque};
 use std::future::Future;
@@ -10,9 +15,10 @@ use std::pin::Pin;
 use std::task::Poll;
 use std::time::Duration;
 
+use hub_agent::session::command::{spec_of, text_of};
 use hub_agent::session::{
-    Answer, BackgroundItem, Choice, DriverError, Folder, Item, LiveSession, Reply, Request,
-    RequestOutcome, SessionEvent, TurnEnd,
+    Answer, BackgroundItem, Choice, DriverError, Folder, HubCommand, Item, LiveSession, Reply,
+    Request, RequestOutcome, SessionEvent, TurnEnd,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -27,6 +33,16 @@ pub(super) enum Command {
     Prompt {
         text: String,
         reply: oneshot::Sender<Result<String, SessionError>>,
+    },
+    /// Queues a Hub command (PRD-21); answers its queue id.
+    Run {
+        cmd: HubCommand,
+        reply: oneshot::Sender<Result<String, SessionError>>,
+    },
+    /// Takes a queued command off the queue, by its queue id, when its spec lets it.
+    Cancel {
+        queue_id: String,
+        reply: oneshot::Sender<Result<(), SessionError>>,
     },
     /// Stops the turn and drops the queue; answers once the agent did (K128).
     Interrupt {
@@ -136,6 +152,9 @@ pub(super) struct Actor {
     closed: HashSet<String>,
     queue: VecDeque<Queued>,
     turn_running: bool,
+    /// The names of the `exclusive` commands handed to the agent in the turn running now
+    /// (cleared when it ends).
+    in_flight: HashSet<&'static str>,
     /// The work running in the background, as the agent reported it last.
     background: Vec<BackgroundItem>,
     models: Vec<Choice>,
@@ -182,6 +201,7 @@ impl Actor {
             closed: HashSet::new(),
             queue: VecDeque::new(),
             turn_running: false,
+            in_flight: HashSet::new(),
             background: Vec::new(),
             models: Vec::new(),
             modes: Vec::new(),
@@ -377,6 +397,7 @@ impl Actor {
                     TurnEnd::Interrupted => {}
                 }
                 self.set_turn_running(false);
+                self.in_flight.clear();
                 self.sessions.quotas().turn_ended(&self.agent_id);
                 self.update_state();
                 self.touch(None).await;
@@ -473,6 +494,12 @@ impl Actor {
             Command::End { grace } => self.end(grace).await,
             Command::Prompt { text, reply } => {
                 let _ = reply.send(self.prompt(text).await);
+            }
+            Command::Run { cmd, reply } => {
+                let _ = reply.send(self.run_command(cmd).await);
+            }
+            Command::Cancel { queue_id, reply } => {
+                let _ = reply.send(self.cancel_queued(&queue_id));
             }
             Command::Interrupt { reply } => self.interrupt(reply).await,
             Command::Answer {
@@ -664,7 +691,66 @@ impl Actor {
         let queued = Queued {
             queue_id: queue_id.clone(),
             text,
+            command: None,
         };
+        self.queue_or_send(queued).await
+    }
+
+    /// Queues a Hub command as a prompt is (PRD-21): same numbering, same queue. An `exclusive`
+    /// one already queued or handed to the agent in this turn is refused, with nothing queued
+    /// or sent out. Never titles the session.
+    async fn run_command(&mut self, cmd: HubCommand) -> Result<String, SessionError> {
+        let spec = spec_of(&cmd);
+        if spec.exclusive {
+            let queued = self.queue.iter().any(|queued| {
+                queued
+                    .command
+                    .as_ref()
+                    .is_some_and(|other| other.name() == cmd.name())
+            });
+            if queued || self.in_flight.contains(cmd.name()) {
+                return Err(SessionError::CommandPending(spec.noun));
+            }
+        }
+        self.prompts += 1;
+        let queue_id = format!("p{}", self.prompts);
+        let text = text_of(&cmd);
+        self.publish(
+            "session.prompt_queued",
+            json!({"queueId": queue_id, "text": text, "command": {"name": cmd.name()}}),
+        );
+        let queued = Queued {
+            queue_id: queue_id.clone(),
+            text,
+            command: Some(cmd),
+        };
+        self.queue_or_send(queued).await
+    }
+
+    /// Takes a queued command off the queue (`session.prompt_dropped`, no item), when its spec
+    /// says it can be cancelled; a prompt cannot be.
+    fn cancel_queued(&mut self, queue_id: &str) -> Result<(), SessionError> {
+        let index = self
+            .queue
+            .iter()
+            .position(|queued| queued.queue_id == queue_id)
+            .ok_or(SessionError::NotQueued)?;
+        let cancellable = self.queue[index]
+            .command
+            .as_ref()
+            .is_some_and(|cmd| spec_of(cmd).cancellable);
+        if !cancellable {
+            return Err(SessionError::NotCancellable);
+        }
+        self.queue.remove(index);
+        self.publish("session.prompt_dropped", json!({"queueId": queue_id}));
+        Ok(())
+    }
+
+    /// Queues a prompt or command behind the running turn (or what is queued already), or
+    /// sends it at once; answers its queue id.
+    async fn queue_or_send(&mut self, queued: Queued) -> Result<String, SessionError> {
+        let queue_id = queued.queue_id.clone();
         if self.turn_running || !self.queue.is_empty() {
             self.queue.push_back(queued);
             return Ok(queue_id);
@@ -684,10 +770,16 @@ impl Actor {
         }
     }
 
-    /// Sends a prompt to the agent, as it was typed. When the CLI has ended it stays in the queue
-    /// (the end drops it); when the agent refuses it, it is dropped now.
+    /// Sends a prompt to the agent, as it was typed, or a Hub command with `run_command`; either
+    /// shows as the user's message once sent. When the CLI has ended it stays in the queue (the
+    /// end drops it); when the agent refuses it, it is dropped now (a command leaving no
+    /// `Not sent` item).
     async fn send(&mut self, queued: Queued) -> Result<(), SessionError> {
-        match self.live.prompt(&queued.text).await {
+        let sent = match &queued.command {
+            Some(cmd) => self.live.run_command(cmd).await,
+            None => self.live.prompt(&queued.text).await,
+        };
+        match sent {
             Ok(()) => {
                 self.publish(
                     "session.user_message",
@@ -696,6 +788,11 @@ impl Actor {
                 self.sessions.sent(&self.id).await;
                 self.folder.push_user(&queued.text, true);
                 self.set_turn_running(true);
+                if let Some(cmd) = &queued.command
+                    && spec_of(cmd).exclusive
+                {
+                    self.in_flight.insert(cmd.name());
+                }
                 Ok(())
             }
             Err(DriverError::Exited) => {
@@ -709,12 +806,16 @@ impl Actor {
         }
     }
 
+    /// Drops a prompt or command not sent: `session.prompt_dropped`, and for a prompt a
+    /// `Not sent` item. A dropped command just goes (PRD-21 decision 17).
     fn drop_prompt(&mut self, queued: Queued) {
         self.publish(
             "session.prompt_dropped",
             json!({"queueId": queued.queue_id}),
         );
-        self.folder.push_user(&queued.text, false);
+        if queued.command.is_none() {
+            self.folder.push_user(&queued.text, false);
+        }
     }
 
     /// A driver error of a command after the start (K34).
@@ -759,9 +860,9 @@ impl Actor {
         }
     }
 
-    /// The end of the CLI, whatever ended it (K22): the prompts not sent are dropped, the
-    /// requests still open are cancelled, then the session is ended and `session.updated` says
-    /// so.
+    /// The end of the CLI, whatever ended it (K22): the prompts and commands not sent are
+    /// dropped (a command with `session.prompt_dropped` only), the requests still open are
+    /// cancelled, then the session is ended and `session.updated` says so.
     async fn finish(mut self, reason: Option<String>) {
         // The CLI ended during a turn: that turn is over too (I5).
         if self.turn_running {
