@@ -9,6 +9,7 @@ import {
   formatClock,
   formatCountdown,
   loadQuotas,
+  panelAgents,
   readPanelExpanded,
   savePanelExpanded,
   usageRows,
@@ -288,5 +289,25 @@ describe('usage data', () => {
     })
     expect(() => savePanelExpanded(true)).not.toThrow()
     vi.restoreAllMocks()
+  })
+
+  it('the panel draws the selected agent folded, all open', () => {
+    const a = { agentId: 'a', name: 'A' }
+    const b = { agentId: 'b', name: 'B' }
+    const rows = [a, b]
+    expect(panelAgents(rows, 'b', false)).toEqual([b])
+    expect(panelAgents(rows, 'b', true)).toEqual([a, b])
+    expect(panelAgents(rows, null, false)).toEqual([])
+    expect(panelAgents(rows, null, true)).toEqual([a, b])
+    expect(panelAgents(rows, 'x', false)).toEqual([])
+    expect(panelAgents(rows, 'x', true)).toEqual([a, b])
+    for (const [id, expanded] of [['b', false], ['b', true], [null, false], [null, true]] as const) {
+      expect(panelAgents([], id, expanded), `${id} ${expanded}`).toEqual([])
+    }
+    // A new array: changing it leaves the rows as they are.
+    const drawn = panelAgents(rows, null, true)
+    expect(drawn).not.toBe(rows)
+    drawn.pop()
+    expect(rows).toEqual([a, b])
   })
 })
