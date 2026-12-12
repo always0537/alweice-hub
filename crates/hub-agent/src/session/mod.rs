@@ -119,7 +119,8 @@ pub enum SessionEvent {
     History {
         items: Vec<Item>,
     },
-    /// The agent started on a prompt. A struct variant, so its JSON has `"data":{}`.
+    /// A turn started: on a prompt the Hub sent, or one the agent started itself. A struct
+    /// variant, so its JSON has `"data":{}`.
     TurnStarted {},
     /// The agent waits for an answer.
     Request(Request),
@@ -152,6 +153,15 @@ pub enum SessionEvent {
     Quota {
         windows: Vec<QuotaWindow>,
     },
+    /// The work still running in the background, all of it, replacing the list sent before (an
+    /// empty list: none): `{"type":"background","data":{"items":[…]}}` (see [`BackgroundItem`]).
+    /// Adds no item; in the order the adapter gives. Only a live session sends it.
+    Background {
+        items: Vec<BackgroundItem>,
+    },
+    /// A reply the agent sent by itself while no turn ran has been sent in full; its text came
+    /// as `text` events. `{"type":"reply_arrived","data":{}}`. Adds no item.
+    ReplyArrived {},
     /// The agent's title for the session.
     Title {
         title: String,
@@ -161,6 +171,29 @@ pub enum SessionEvent {
     Exited {
         reason: Option<String>,
     },
+}
+
+/// What kind of background work an item is (PRD-19 decision 5). JSON: `"subagent"`,
+/// `"shell"`, `"monitor"`, `"scheduled"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundKind {
+    Subagent,
+    Shell,
+    Monitor,
+    Scheduled,
+}
+
+/// One piece of work still running in the background of a live session:
+/// `{"id":"br20o1b8d","kind":"shell","description":"Wait 30 seconds then print done","startedAt":1796973435030}`.
+/// `description` may be empty; `startedAt` is unix milliseconds, `null` when unknown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundItem {
+    pub id: String,
+    pub kind: BackgroundKind,
+    pub description: String,
+    pub started_at: Option<i64>,
 }
 
 impl SessionEvent {

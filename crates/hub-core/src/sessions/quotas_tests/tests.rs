@@ -520,3 +520,30 @@ async fn starting_reads_when_browsers_are_there() {
     );
     assert_eq!(double.calls(), [fx.ok.id.as_str()]);
 }
+
+#[tokio::test]
+async fn reply_arrived_is_not_a_turn_end() {
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({}),
+        json!({"prompts": [
+            {"steps": [turn_done(), ev("reply_arrived", json!({}))]},
+        ]}),
+    ));
+    let (sessions, _browsers) = open(&fx);
+    let mut sub = subscribe(&sessions).await;
+    let ok = fx.ok.id.clone();
+
+    let id = fx.create(&sessions, "one").await;
+    until_kind(&mut sub, "session.turn_ended").await;
+    // The reply's mark is the second `done` after the turn's end (each sends a patch).
+    for _ in 0..2 {
+        until(&mut sub, "session.patch", |e| {
+            e["session"] == id.as_str() && e["data"]["attention"] == "done"
+        })
+        .await;
+    }
+    until(&mut sub, "session.updated", |e| e["session"] == id.as_str()).await;
+    settle(&sessions, "m1").await;
+    assert_eq!(sessions.quotas().turn_ends(), [ok.as_str(), "m1"]);
+}

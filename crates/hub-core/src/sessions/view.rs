@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use hub_agent::registry::{self, Record};
+use hub_agent::session::BackgroundItem;
 use hub_agent::{AgentEnv, Status};
 
 use crate::folders::{FolderView, Folders};
@@ -99,8 +100,8 @@ impl Sessions {
             .iter()
             .zip(&facts)
             .map(|(row, facts)| {
-                let (state, turn_running, exit_reason) = self.state_of(&row.id);
-                row.view(state, turn_running, exit_reason, facts)
+                let (state, turn_running, background, exit_reason) = self.state_of(&row.id);
+                row.view(state, turn_running, background, exit_reason, facts)
             })
             .collect())
     }
@@ -124,6 +125,7 @@ impl Row {
         &self,
         state: SessionState,
         turn_running: bool,
+        background: Vec<BackgroundItem>,
         exit_reason: Option<String>,
         facts: &Facts,
     ) -> SessionView {
@@ -139,6 +141,7 @@ impl Row {
             updated_at: self.updated_at,
             state,
             turn_running,
+            background,
             exit_reason,
             resumable: facts.resumable(&self.cwd),
             agent_status: facts.status,

@@ -234,6 +234,7 @@ fn list_sessions() {
                 "agentSessionId",
                 "agentStatus",
                 "attention",
+                "background",
                 "cwd",
                 "exitReason",
                 "folder",

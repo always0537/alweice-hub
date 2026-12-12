@@ -9,7 +9,7 @@ use std::sync::MutexGuard;
 use std::time::Duration;
 
 use hub_agent::AgentEnv;
-use hub_agent::session::{AgentCtx, Answer, LiveSession, StartSpec, UNSUPPORTED};
+use hub_agent::session::{AgentCtx, Answer, BackgroundItem, LiveSession, StartSpec, UNSUPPORTED};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::actor::{self, Command, Snapshot};
@@ -70,6 +70,8 @@ pub(super) struct Handle {
     pub state: SessionState,
     /// Whether a turn runs; set by the actor.
     pub turn_running: bool,
+    /// The work running in the background; set by the actor.
+    pub background: Vec<BackgroundItem>,
     /// Asked to end (End, delete, removing its agent, shutdown).
     pub ending: bool,
     /// The actor holds the sender; it is dropped once the actor is done.
@@ -132,16 +134,25 @@ impl Sessions {
         self.live.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Whether the session runs, whether a turn of it runs, and why it ended when its CLI ended
-    /// by itself.
-    pub(super) fn state_of(&self, id: &str) -> (SessionState, bool, Option<String>) {
+    /// Whether the session runs, whether a turn of it runs, the work running in its background,
+    /// and why it ended when its CLI ended by itself.
+    pub(super) fn state_of(
+        &self,
+        id: &str,
+    ) -> (SessionState, bool, Vec<BackgroundItem>, Option<String>) {
         let live = self.live();
         match live.entries.get(id) {
-            Some(Entry::Running(handle)) => (handle.state, handle.turn_running, None),
-            Some(Entry::Starting { .. }) => (SessionState::Running, false, None),
+            Some(Entry::Running(handle)) => (
+                handle.state,
+                handle.turn_running,
+                handle.background.clone(),
+                None,
+            ),
+            Some(Entry::Starting { .. }) => (SessionState::Running, false, Vec::new(), None),
             None => (
                 SessionState::Ended,
                 false,
+                Vec::new(),
                 live.ended
                     .get(id)
                     .filter(|e| e.by == EndedBy::Agent)
@@ -261,6 +272,7 @@ impl Sessions {
                     commands: commands.clone(),
                     state: SessionState::Running,
                     turn_running: false,
+                    background: Vec::new(),
                     ending: false,
                     ended: ended_rx,
                 }),
@@ -357,7 +369,7 @@ impl Sessions {
         // Before the actor runs: a turn's windows it sends must find the agent tracked.
         self.quotas.sessions_changed();
         let facts = self.facts_of(&row).await?;
-        let view = row.view(SessionState::Running, false, None, &facts);
+        let view = row.view(SessionState::Running, false, Vec::new(), None, &facts);
         let commands = self.run_actor(guard, &agent.id, live, "session.added", &view);
         // After `session.added`: its folder's first `session.patch` must not come before it.
         self.folders.track(&view.id, &folder);
@@ -627,7 +639,7 @@ impl Sessions {
                 return Err(e);
             }
             self.folders.track(&row.id, Path::new(&row.cwd));
-            let view = row.view(SessionState::Running, false, None, &facts);
+            let view = row.view(SessionState::Running, false, Vec::new(), None, &facts);
             self.run_actor(guard, &row.agent_id, live, "session.updated", &view);
             return Ok(view);
         }

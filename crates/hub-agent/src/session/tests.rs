@@ -1430,3 +1430,100 @@ fn quota_adds_no_item() {
     assert_eq!(fold(&with), fold(&without));
     assert_eq!(fold(&[quota_event()]), []);
 }
+
+fn background_item(
+    id: &str,
+    kind: BackgroundKind,
+    description: &str,
+    started_at: Option<i64>,
+) -> BackgroundItem {
+    BackgroundItem {
+        id: id.into(),
+        kind,
+        description: description.into(),
+        started_at,
+    }
+}
+
+/// The background event of DESIGN-19 I1: a shell, a subagent, and a scheduled reply whose start
+/// is not known.
+fn background_event() -> SessionEvent {
+    SessionEvent::Background {
+        items: vec![
+            background_item(
+                "br20o1b8d",
+                BackgroundKind::Shell,
+                "Wait 30 seconds then print done",
+                Some(1796973435030),
+            ),
+            background_item(
+                "a5200ea2cec6ebb4c",
+                BackgroundKind::Subagent,
+                "wait",
+                Some(1796973435260),
+            ),
+            background_item("7b971670", BackgroundKind::Scheduled, "reply woke", None),
+        ],
+    }
+}
+
+#[test]
+fn background_event_serializes_as_designed() {
+    let event = background_event();
+    let json: serde_json::Value = serde_json::from_str(
+        r#"{"type":"background","data":{"items":[
+  {"id":"br20o1b8d","kind":"shell","description":"Wait 30 seconds then print done","startedAt":1796973435030},
+  {"id":"a5200ea2cec6ebb4c","kind":"subagent","description":"wait","startedAt":1796973435260},
+  {"id":"7b971670","kind":"scheduled","description":"reply woke","startedAt":null}
+]}}"#,
+    )
+    .unwrap();
+    assert_eq!(to_json(&event), json);
+    assert_eq!(serde_json::from_value::<SessionEvent>(json).unwrap(), event);
+
+    let kinds = [
+        (BackgroundKind::Subagent, "subagent"),
+        (BackgroundKind::Shell, "shell"),
+        (BackgroundKind::Monitor, "monitor"),
+        (BackgroundKind::Scheduled, "scheduled"),
+    ];
+    for (kind, name) in kinds {
+        assert_eq!(to_json(&kind), json!(name));
+        assert_eq!(
+            serde_json::from_value::<BackgroundKind>(json!(name)).unwrap(),
+            kind
+        );
+    }
+    assert_eq!(
+        serde_json::from_value::<SessionEvent>(
+            json!({"type": "background", "data": {"items": []}})
+        )
+        .unwrap(),
+        SessionEvent::Background { items: vec![] }
+    );
+}
+
+#[test]
+fn reply_arrived_event_serializes_as_designed() {
+    let event = SessionEvent::ReplyArrived {};
+    let json = json!({"type": "reply_arrived", "data": {}});
+    assert_eq!(to_json(&event), json);
+    assert_eq!(serde_json::from_value::<SessionEvent>(json).unwrap(), event);
+}
+
+#[test]
+fn background_and_reply_arrived_add_no_item() {
+    let without = [text("m1", "a"), text("m1", "b")];
+    let with = [
+        text("m1", "a"),
+        background_event(),
+        SessionEvent::ReplyArrived {},
+        text("m1", "b"),
+    ];
+    assert_eq!(fold(&with), fold(&without));
+    assert_eq!(fold(&with), [assistant("ab", "m1")]);
+    assert_eq!(
+        fold(&[background_event(), SessionEvent::ReplyArrived {}]),
+        []
+    );
+}
