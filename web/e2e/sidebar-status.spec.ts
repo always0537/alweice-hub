@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 import {
   addAgent,
+  endShown,
   home,
   removeAgents,
   rowsOf,
@@ -599,4 +600,189 @@ test('status groups collapse', async ({ page }) => {
   await expect(idleToggle).toHaveAttribute('aria-expanded', 'true')
   await expect(cardAt(page, idle)).toHaveAttribute('aria-current', 'page')
   await expect(pinnedToggle).toHaveAttribute('aria-expanded', 'false')
+})
+
+// Background work (PRD-19): the script sends what runs in the background and replies that come
+// outside a turn; no real agent is needed.
+const item = (id: string, kind: string, description: string) => ({
+  id,
+  kind,
+  description,
+  startedAt: 1796973435030,
+})
+const sub = (id: string) => item(id, 'subagent', 'wait')
+const shell = (id: string) => item(id, 'shell', 'sleep 30')
+const sched = (id: string) => ({ id, kind: 'scheduled', description: 'reply tick', startedAt: null })
+const background = (...items: object[]) => ({ type: 'background', data: { items } })
+const replyArrived = { type: 'reply_arrived', data: {} }
+// None of the words is part of another.
+const bgLive = {
+  prompts: [
+    { match: 'three subs', steps: [background(sub('a1'), sub('a2'), sub('a3')), done] },
+    { match: 'two subs', steps: [background(sub('a1'), sub('a2')), done] },
+    {
+      match: 'mixed work',
+      steps: [background(sub('a1'), sub('a2'), shell('b1'), sched('c1')), done],
+    },
+    { match: 'all done', steps: [background(), done] },
+    { match: 'one sub', steps: [background(sub('a1')), done] },
+    { match: 'sub while busy', steps: [background(sub('a1')), delay(3000), done] },
+    {
+      match: 'tick later',
+      steps: [background(sched('c1')), done, delay(4000), text('m2', 'tick'), replyArrived],
+    },
+    { match: 'timer', steps: [background(sched('c1')), delay(60_000), done] },
+    { steps: [text('m1', 'OK.'), done] },
+  ],
+}
+/** The background count on the card of the conversation at `url`. */
+const countOf = (page: Page, url: string) => cardAt(page, url).getByTestId('background-count')
+const heightOf = async (page: Page, url: string) => (await cardAt(page, url).boundingBox())!.height
+
+test('background work on the cards', async ({ page, browser }) => {
+  test.setTimeout(120_000)
+  writeScript({ live: bgLive })
+  await signIn(page)
+  await addAgent(page, '~/.claude-e2e', AGENT)
+
+  // A turn ends with three subagents running: background, with their count; not running, so
+  // the conversation offers Send, not Stop.
+  const url = await start(page, root, 'three subs', 'background')
+  await expect(cardAt(page, url).getByRole('img', { name: 'Background tasks running' })).toBeVisible()
+  await expect(countOf(page, url)).toHaveText('3')
+  await expect(countOf(page, url)).toHaveAttribute('data-tip', '3 subagents')
+  await expect(countOf(page, url)).toHaveAttribute('aria-label', '3 subagents')
+  await expect(page.getByTestId('send')).toBeVisible()
+  await expect(page.getByTestId('stop')).toHaveCount(0)
+  const withCount = await heightOf(page, url)
+
+  // In another browser too, and both follow a change within 2 seconds.
+  const b = await otherWindow(browser)
+  await soon(countOf(b, url)).toHaveText('3')
+  await say(page, 'two subs')
+  for (const p of [page, b]) {
+    await soon(countOf(p, url)).toHaveText('2')
+    await soon(countOf(p, url)).toHaveAttribute('data-tip', '2 subagents')
+  }
+  await seenByCore(page, url)
+  await page.reload()
+  await expect(cardAt(page, url)).toHaveAttribute('data-status', 'background')
+  await expect(countOf(page, url)).toHaveText('2')
+
+  // Each kind counted.
+  await say(page, 'mixed work')
+  await soon(countOf(page, url)).toHaveText('4')
+  await soon(countOf(page, url)).toHaveAttribute('data-tip', '2 subagents · 1 shell · 1 scheduled')
+
+  // None left: no count (not 0), idle, and the card as high as with one.
+  await say(page, 'all done')
+  await soon(countOf(page, url)).toHaveCount(0)
+  await soon(cardAt(page, url)).toHaveAttribute('data-status', 'idle')
+  expect(Math.abs(withCount - (await heightOf(page, url)))).toBeLessThanOrEqual(0.5)
+
+  // Ended: no count, also after a reload.
+  await say(page, 'one sub')
+  await soon(countOf(page, url)).toHaveText('1')
+  await endShown(page)
+  await expect(cardAt(page, url)).toHaveAttribute('data-status', 'ended')
+  await expect(countOf(page, url)).toHaveCount(0)
+  await seenByCore(page, url)
+  await page.reload()
+  await expect(cardAt(page, url)).toHaveAttribute('data-status', 'ended')
+  await expect(countOf(page, url)).toHaveCount(0)
+})
+
+test('a result to see while background work runs', async ({ page }) => {
+  test.setTimeout(120_000)
+  writeScript({ live: bgLive })
+  await signIn(page)
+  await addAgent(page, '~/.claude-e2e', AGENT)
+
+  // Counted while a turn runs too; the turn ends while not open: Done, the count kept; seen,
+  // background.
+  const busy = await start(page, root, 'sub while busy', 'working')
+  await expect(countOf(page, busy)).toHaveText('1')
+  await expect(countOf(page, busy)).toHaveAttribute('data-tip', '1 subagent')
+  await page.goto('/')
+  await expect(cardAt(page, busy)).toHaveAttribute('data-status', 'done', { timeout: 5000 })
+  await expect(countOf(page, busy)).toHaveText('1')
+  await cardAt(page, busy).click()
+  await soon(cardAt(page, busy)).toHaveAttribute('data-status', 'background')
+  await seenByCore(page, busy)
+
+  // A reply that comes outside a turn while not open: Done, the count kept; seen, background.
+  await say(page, 'tick later')
+  await expect(cardAt(page, busy)).toHaveAttribute('data-status', 'background')
+  await expect(countOf(page, busy)).toHaveText('1')
+  await expect(countOf(page, busy)).toHaveAttribute('data-tip', '1 scheduled')
+  await seenByCore(page, busy)
+  await page.goto('/')
+  await expect(cardAt(page, busy)).toHaveAttribute('data-status', 'done', { timeout: 8000 })
+  await expect(countOf(page, busy)).toHaveText('1')
+  await cardAt(page, busy).click()
+  await soon(cardAt(page, busy)).toHaveAttribute('data-status', 'background')
+  await expect(countOf(page, busy)).toHaveText('1')
+  await seenByCore(page, busy)
+
+  // Something scheduled while a turn runs: working, counted.
+  await say(page, 'timer')
+  await expect(cardAt(page, busy)).toHaveAttribute('data-status', 'working')
+  await expect(countOf(page, busy)).toHaveText('1')
+  await expect(countOf(page, busy)).toHaveAttribute('data-tip', '1 scheduled')
+})
+
+test('background in the groups', async ({ page }) => {
+  test.setTimeout(120_000)
+  writeScript({ live: bgLive })
+  await signIn(page)
+  await addAgent(page, '~/.claude-e2e', AGENT)
+  const idle = await start(page, root, 'hello', 'idle')
+  const bg = await start(page, root, 'one sub', 'background')
+  await seenByCore(page, bg)
+  await page.goto('/')
+
+  // Collapsed, a project with a background card and an idle one shows background.
+  const project = sidebarOf(page).locator('[data-test=project]', {
+    has: page.getByTestId('project-toggle').filter({ hasText: 'status-e2e' }),
+  })
+  const toggle = project.getByTestId('project-toggle')
+  await toggle.click()
+  await expect(project.getByTestId('group-worst')).toHaveAttribute(
+    'aria-label',
+    'Background tasks running',
+  )
+  await toggle.click()
+  await expect(cardAt(page, idle)).toBeVisible()
+
+  // The mark: dashed, still.
+  const styleOf = (mark: ReturnType<Page['locator']>) =>
+    mark.evaluate((el) => {
+      const s = getComputedStyle(el)
+      return { style: s.borderTopStyle, color: s.borderTopColor, animation: s.animationName }
+    })
+  const bgMark = cardAt(page, bg).locator('.mark-background')
+  expect(await styleOf(bgMark)).toMatchObject({ style: 'dashed', animation: 'none' })
+
+  // Grouped by status: between working and idle, named Background.
+  const busy = await start(page, root, 'timer', 'working')
+  await page.goto('/')
+  await viewOption(page, 'group-by-status')
+  await expect
+    .poll(() =>
+      sidebarOf(page)
+        .locator('[data-test=status-group]')
+        .evaluateAll((gs) => gs.map((g) => g.getAttribute('data-status'))),
+    )
+    .toEqual(['working', 'background', 'idle'])
+  await expect(statusGroupOf(page, 'background').getByTestId('status-group-label')).toHaveText(
+    'Background',
+  )
+
+  // The working color; with less motion, working is a still solid circle, background dashed.
+  const workingMark = cardAt(page, busy).locator('.mark-working')
+  expect((await styleOf(bgMark)).color).toBe((await styleOf(workingMark)).color)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  expect(await styleOf(workingMark)).toMatchObject({ style: 'solid', animation: 'none' })
+  expect(await styleOf(bgMark)).toMatchObject({ style: 'dashed' })
+  await page.emulateMedia({ reducedMotion: null })
 })
