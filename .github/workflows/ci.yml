@@ -3,8 +3,10 @@ name: CI
 on:
   push:
     # PR branches are checked by pull_request only; a push run there would test the same commit twice.
-    # A `*-runs` branch is a throwaway push that borrows the runners (repeat runs, OS-level tests)
-    # and is never opened as a PR.
+    # master (after a merge) runs only what its PR did not, the Windows e2e tests, and the cache
+    # job that saves the Rust cache every other run restores. A `*-runs` branch is a throwaway
+    # push that borrows the runners (repeat runs, OS-level tests) and is never opened as a PR; it
+    # runs every job a PR runs plus the Windows e2e tests, as a release does.
     branches: [master, '*-runs']
   pull_request:
     branches: [master]
@@ -14,16 +16,24 @@ on:
 permissions:
   contents: read
 
+# Each master commit has its own group and runs to the end (every merge gets its Windows e2e
+# run); a newer push to a PR or a `*-runs` branch cancels the older run.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
+# Which jobs run: a pull request runs check, real-os and the Linux e2e tests; a push to master runs
+# cache and the Windows e2e tests; anything else (a `*-runs` branch, a release) runs check,
+# real-os and the e2e tests on both.
+#
+# Rust cache: one per OS (shared-key: hub), saved only by the cache job on master; every other job
+# only restores it.
 jobs:
   check:
+    if: github.event_name != 'push' || github.ref != 'refs/heads/master'
     strategy:
       fail-fast: false
       matrix:
-        # Pinned: the linger tests depend on Ubuntu 24.04's polkit.
         os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -33,6 +43,9 @@ jobs:
           persist-credentials: false
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: hub
+          save-if: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -53,29 +66,52 @@ jobs:
           "$RUNNER_TEMP/actionlint" -color
       - run: cargo xtask ci
       # Tests that change real OS settings (Run value, StartupApproved, a core started like
-      # Explorer starts it; systemd user service and linger), under test names only.
+      # Explorer starts it), under test names only. Linux runs its own in real-os.
+      - name: Real OS tests (--ignored)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          HUB_TEST_REAL_OS: '1'
+        run: cargo test --workspace --features hub-cli/test-hooks -- --ignored
+
+  # The Linux real OS tests, in their own job so they run next to check, not after it.
+  real-os:
+    if: github.event_name != 'push' || github.ref != 'refs/heads/master'
+    # Pinned: the linger tests depend on Ubuntu 24.04's polkit.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: hub
+          save-if: false
+      # Tests that change real OS settings (systemd user service and linger), under test names
+      # only.
       - name: Real OS tests (--ignored)
         shell: bash
         env:
           HUB_TEST_REAL_OS: '1'
         run: |
-          if [ "$RUNNER_OS" = Linux ]; then
-            uid=$(id -u)
-            export XDG_RUNTIME_DIR="/run/user/$uid"
-            export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-          fi
+          uid=$(id -u)
+          export XDG_RUNTIME_DIR="/run/user/$uid"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           cargo test --workspace --features hub-cli/test-hooks -- --ignored
       - name: Linux user without linger
-        if: runner.os == 'Linux'
         run: |
           cargo build -p hub-cli --features test-hooks
           sudo bash scripts/ci/linux-nolinger.sh target/debug/alweice-hub
 
-  e2e:
+  # Builds, without running anything, what check and e2e compile, and saves the Rust cache.
+  cache:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -84,6 +120,29 @@ jobs:
           persist-credentials: false
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: hub
+          save-if: true
+      - run: cargo xtask warm
+
+  # Only os in the matrix: an include or a second dimension would add a job to a PR or rename
+  # the jobs.
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || (github.ref == 'refs/heads/master' && '["windows-latest"]' || '["ubuntu-24.04","windows-latest"]')) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: hub
+          save-if: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -93,7 +152,8 @@ jobs:
         working-directory: web
       - run: npx playwright install --with-deps chromium
         working-directory: web
-      - run: cargo xtask e2e
+      # Playwright workers (one core each): Linux 3, Windows 1, as measured in PRD23-S2 (#125).
+      - run: cargo xtask e2e --workers ${{ matrix.os == 'windows-latest' && 1 || 3 }}
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
