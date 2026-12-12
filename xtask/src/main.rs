@@ -2,6 +2,7 @@ mod ci;
 mod dist;
 mod e2e;
 mod e2e_imports;
+mod e2e_report;
 mod kinds;
 mod platform;
 mod release;
