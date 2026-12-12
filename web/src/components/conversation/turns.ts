@@ -16,6 +16,9 @@
 //   are given back. With two tool calls or more it is a group (the requests and thinking inside it
 //   included), otherwise each item stands alone. The groups are the same while the turn runs and
 //   after it ended; whether thinking is shown is the components' call.
+// - A compaction with a `state` (pending or failed) is as if it were not there: it makes no entry
+//   and does not split a group; a compaction that succeeded splits a group like any item that is
+//   not a call (PRD-21).
 // - The running turn is the last turn when `input.running`: it lists no changed files, and a
 //   group whose last call has no result yet points at that call (`current`).
 // - A group's summary counts its tool calls by kind (only kinds with at least one call) and the
@@ -143,6 +146,8 @@ function changedFiles(items: Item[], stretch: number[]): ChangedFile[] {
 const emptySummary = (): Summary => ({ counts: {}, failed: 0 })
 
 const isStart = (item: Item): boolean => item.type === 'user' && item.sent !== false
+/** A compaction that is still running or failed: nothing shows it (PRD-21). */
+const hidden = (item: Item): boolean => item.type === 'compaction' && item.state !== undefined
 /** What a group takes after its first tool call. */
 const inGroup = (item: Item): boolean =>
   item.type === 'tool' || item.type === 'request' || item.type === 'thinking'
@@ -150,7 +155,8 @@ const inGroup = (item: Item): boolean =>
 /** One turn from its items' positions (in order). */
 function layoutTurn(items: Item[], stretch: number[], running: boolean): Turn {
   const user = isStart(items[stretch[0]]) ? stretch[0] : null
-  const rest = user === null ? stretch : stretch.slice(1)
+  // A compaction with a state (pending or failed) is as if it were not there.
+  const rest = (user === null ? stretch : stretch.slice(1)).filter((i) => !hidden(items[i]))
 
   const entries: Entry[] = []
   for (let at = 0; at < rest.length;) {

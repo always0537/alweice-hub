@@ -635,3 +635,64 @@ describe('thinking', () => {
     expect(wrapper.find('[data-index="2"]').text()).toBe('The answer.')
   })
 })
+
+describe('compaction (PRD-21)', () => {
+  const c = (trigger: 'manual' | 'auto' = 'manual', state?: 'pending' | 'failed'): Item =>
+    state === undefined ? { type: 'compaction', trigger } : { type: 'compaction', trigger, state }
+
+  it('a compaction is a divider', async () => {
+    await openS1([u('/compact keep the API design'), c('manual'), u('next'), a('ok')])
+    expect(seq()).toEqual(['0', '1', '2', '3'])
+    const li = wrapper.findAll('[data-item=compaction]')
+    expect(li).toHaveLength(1)
+    expect(li[0]!.attributes('data-index')).toBe('1')
+    const divider = li[0]!.find('[data-test=compaction-divider]')
+    expect(divider.text()).toBe('Conversation compacted · manual')
+    expect(divider.attributes('role')).toBe('separator')
+    // Not searched: neither it nor anything in it is marked.
+    expect(li[0]!.attributes('data-find')).toBeUndefined()
+    expect(li[0]!.findAll('[data-find]')).toHaveLength(0)
+    expect(allByTest('notice')).toHaveLength(0)
+  })
+
+  it('a compaction is a divider that says auto', async () => {
+    await openS1([u(), a('one'), c('auto'), a('two')])
+    expect(byTest('compaction-divider').text()).toBe('Conversation compacted · auto')
+  })
+
+  it('a compaction is a divider only once it succeeded', async () => {
+    for (const state of ['pending', 'failed'] as const) {
+      await openS1([u('/compact'), c('manual', state), n('This turn failed: boom')])
+      expect(wrapper.findAll('[data-item=compaction]')).toHaveLength(0)
+      expect(allByTest('compaction-divider')).toHaveLength(0)
+      expect(allByTest('notice').map((el) => el.text())).toEqual(['This turn failed: boom'])
+      wrapper.unmount()
+    }
+  })
+
+  it('working says compacting while a compaction runs', async () => {
+    const running = { state: 'running' as const }
+    await openS1([u('/compact'), c('manual', 'pending')], running, { turnRunning: true })
+    expect(byTest('working').text()).toBe('Compacting conversation…')
+    expect(allByTest('compaction-divider')).toHaveLength(0)
+
+    await send(ev(6, 'compact_ended', { ok: true }), ev(7, 'turn_ended', { reason: 'done' }))
+    expect(byTest('working').exists()).toBe(false)
+    expect(byTest('compaction-divider').text()).toBe('Conversation compacted · manual')
+  })
+
+  it('working says compacting while a compaction runs, also mid-turn', async () => {
+    const running = { state: 'running' as const }
+    await openS1([u(), a('Before.')], running, { turnRunning: true })
+    expect(byTest('working').text()).toBe('Working…')
+
+    await send(ev(6, 'compact_started', { trigger: 'auto' }))
+    expect(byTest('working').text()).toBe('Compacting conversation…')
+    expect(allByTest('compaction-divider')).toHaveLength(0)
+
+    await send(ev(7, 'compact_ended', { ok: true }))
+    expect(byTest('working').text()).toBe('Working…')
+    expect(byTest('compaction-divider').text()).toBe('Conversation compacted · auto')
+    expect(seq()).toEqual(['0', '1', '2'])
+  })
+})

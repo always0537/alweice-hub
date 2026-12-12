@@ -17,7 +17,8 @@
 // shows a line at the end of the conversation saying it was resumed; it goes once a message is
 // sent, the conversation ends, another session is shown or the connection drops, and lives only in
 // memory (PRD-13). A long conversation is drawn from its last part (or from where the reader was),
-// with more drawn above as the reader scrolls near the top (PRD-14).
+// with more drawn above as the reader scrolls near the top (PRD-14). While a compaction runs the
+// Working line says "Compacting conversation…" (PRD-21).
 import {
   computed,
   nextTick,
@@ -118,6 +119,12 @@ const empty = computed(
     view.value.pending.length === 0,
 )
 const turnRunning = computed(() => live.value && view.value !== null && view.value.turnRunning)
+// A compaction runs (manual or automatic): the Working line says so (PRD-21 decision 8).
+const compacting = computed(
+  () =>
+    view.value !== null &&
+    view.value.items.some((i) => i.type === 'compaction' && i.state === 'pending'),
+)
 
 // The conversation as turns and groups of tool calls.
 const blocks = computed(() =>
@@ -661,7 +668,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
               data-test="working"
             >
               <span class="mark mark-working" aria-hidden="true" />
-              <span>{{ texts.agentWorking }}</span>
+              <span>{{ compacting ? texts.compacting : texts.agentWorking }}</span>
             </div>
             <template v-if="live">
               <RequestCard
