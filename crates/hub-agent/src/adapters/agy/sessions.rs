@@ -413,7 +413,7 @@ impl Updates {
 }
 
 /// The text of an update's `content`, when that is a text block.
-fn text_of(update: &Value) -> Option<&str> {
+pub(super) fn text_of(update: &Value) -> Option<&str> {
     let content = update.get("content")?;
     if content.get("type")?.as_str()? != "text" {
         return None;

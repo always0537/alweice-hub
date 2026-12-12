@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::Agy;
 use super::acp::{AcpClient, AcpMessage, METHOD_NOT_FOUND, MessageOrExit, RpcError};
 use super::background::OpenCalls;
-use super::sessions::{Replay, Updates, check_initialized, initialize_params, spawn_acp};
+use super::sessions::{Replay, Updates, check_initialized, initialize_params, spawn_acp, text_of};
 use crate::session::{
     Answer, Choice, DriverError, LiveSession, Reply, Request, RequestKind, RequestOption,
     RequestOutcome, SessionEvent, StartSpec, TurnEnd, valid_session_id,
@@ -23,6 +23,8 @@ use crate::{AgentEnv, AgentKind};
 mod tests;
 
 /// A running `agy acp` with one session. See the module documentation.
+/// A reply agy sends by itself between turns is told with `ReplyArrived`, not as a turn: agy
+/// sends no sign when it starts one.
 pub(super) struct AgyLive {
     client: AcpClient,
     session_id: String,
@@ -38,6 +40,9 @@ pub(super) struct AgyLive {
     /// The tool calls still open that are background work, and the list last handed out
     /// (DESIGN-19 D13, D14). Fed only after the replay of a `session/load`.
     open: OpenCalls,
+    /// agy sent reply text by itself while no turn ran, and the `usage_update` that ends such a
+    /// reply has not come yet (DESIGN-19 D15). agy sends no sign when it starts one.
+    reply_pending: bool,
     /// agy's `session/request_permission` requests waiting for an answer, oldest first.
     requests: Vec<Asked>,
     /// How many requests have been handed out (`q1`, `q2`, ...).
@@ -173,6 +178,7 @@ impl AgyLive {
             updates: Updates::new(cwd),
             prompt_id: None,
             open: OpenCalls::default(),
+            reply_pending: false,
             requests: Vec::new(),
             asked: 0,
             pending: HashMap::new(),
@@ -320,7 +326,8 @@ impl AgyLive {
 
     /// Queues the events of one of this session's updates. `user_message_chunk` makes none (the
     /// caller already has the prompt, K19), nor do plans and commands. A tool call that changes
-    /// the background work queues `Background` after its own events.
+    /// the background work queues `Background` after its own events. Reply text while no turn
+    /// runs, then a `usage_update`, queues `ReplyArrived` after that update's `Usage`.
     fn take_update(&mut self, update: &Value) {
         let field = |key: &str| update.get(key).and_then(Value::as_str);
         match field("sessionUpdate") {
@@ -354,6 +361,18 @@ impl AgyLive {
         self.open.take(update, now_ms());
         if let Some(items) = self.open.changed() {
             self.queue.push_back(SessionEvent::Background { items });
+        }
+        match field("sessionUpdate") {
+            Some("agent_message_chunk")
+                if self.prompt_id.is_none() && text_of(update).is_some_and(|t| !t.is_empty()) =>
+            {
+                self.reply_pending = true;
+            }
+            Some("usage_update") if self.reply_pending => {
+                self.reply_pending = false;
+                self.queue.push_back(SessionEvent::ReplyArrived {});
+            }
+            _ => {}
         }
     }
 
@@ -531,6 +550,9 @@ impl LiveSession for AgyLive {
         });
         let id = self.client.send_request("session/prompt", params).await?;
         self.prompt_id = Some(id);
+        // Reply text whose `usage_update` has not come yet belongs to this turn now: its end
+        // tells the reply is in.
+        self.reply_pending = false;
         // The turn's text is a new message, also when it follows the last one's at once.
         self.updates.end_message();
         self.queue.push_back(SessionEvent::TurnStarted {});
