@@ -229,6 +229,46 @@ describe('layoutTurns', () => {
     })
   })
 
+  it('a picture card stands alone', () => {
+    const id = '0'.repeat(32)
+    const pic = (ok: boolean | null = true, shown: string | null = id): Item =>
+      t('picture', ok, { picture: { id: shown, path: 'C:\\d\\flow.html', title: 'Flow' } })
+    const reads = (key: number, indexes: number[]) => ({
+      type: 'group',
+      key,
+      indexes,
+      summary: summaryOf({ counts: { reads: 2 } }),
+      current: null,
+    })
+
+    // The write before it and the reads after it are grouped by the usual rules.
+    expect(only([u(), t('write'), pic(), t('read'), t('read')]).entries).toEqual([
+      item(1),
+      item(2),
+      reads(3, [3, 4]),
+    ])
+    expect(only([u(), t('read'), t('read'), pic()]).entries).toEqual([reads(1, [1, 2]), item(3)])
+    // Thinking between two pictures stands alone too.
+    expect(only([u(), pic(), th(), pic()]).entries).toEqual([item(1), item(2), item(3)])
+    // Whatever its state: failed, without an id, running.
+    for (const other of [pic(false, null), pic(true, null), pic(null, null)]) {
+      expect(only([u(), t('read'), other, t('read')]).entries).toEqual([
+        item(1),
+        item(2),
+        item(3),
+      ])
+      expect(only([u(), t('read'), t('read'), other, t('read'), t('read')]).entries).toEqual([
+        reads(1, [1, 2]),
+        item(3),
+        reads(4, [4, 5]),
+      ])
+    }
+    // A group's summary never counts a picture.
+    for (const entry of only([u(), t('read'), r(), t('read'), pic(), t('edit')]).entries) {
+      if (entry.type === 'group') expect(entry.summary).toEqual(summaryOf({ counts: { reads: 2 } }))
+    }
+  })
+
   it('the running turn keeps its text and shows the current call', () => {
     const items = [u(), t(), a(), u(), a(), t(), t('read', null), a()]
     const [done, live] = turns(layout(items, true))

@@ -19,6 +19,10 @@
 // - A compaction with a `state` (pending or failed) is as if it were not there: it makes no entry
 //   and does not split a group; a compaction that succeeded splits a group like any item that is
 //   not a call (PRD-21).
+// - A picture card (a tool call of kind `picture`, whatever its state) always stands alone: it is
+//   never taken into a group and splits one like any item that is not a call, so the calls before
+//   and after it are grouped by the rules above (PRD-24 decision 12: the agent writes the file
+//   just before, and a folded group would hide the picture). A group's summary never counts it.
 // - The running turn is the last turn when `input.running`: it lists no changed files, and a
 //   group whose last call has no result yet points at that call (`current`).
 // - A group's summary counts its tool calls by kind (only kinds with at least one call) and the
@@ -148,9 +152,13 @@ const emptySummary = (): Summary => ({ counts: {}, failed: 0 })
 const isStart = (item: Item): boolean => item.type === 'user' && item.sent !== false
 /** A compaction that is still running or failed: nothing shows it (PRD-21). */
 const hidden = (item: Item): boolean => item.type === 'compaction' && item.state !== undefined
+/** A picture card (PRD-24 I8), whatever its state. */
+export const isPicture = (item: Item): boolean => item.type === 'tool' && item.kind === 'picture'
+/** A tool call a group can take: any but a picture card. */
+const isGroupable = (item: Item): boolean => item.type === 'tool' && !isPicture(item)
 /** What a group takes after its first tool call. */
 const inGroup = (item: Item): boolean =>
-  item.type === 'tool' || item.type === 'request' || item.type === 'thinking'
+  isGroupable(item) || item.type === 'request' || item.type === 'thinking'
 
 /** One turn from its items' positions (in order). */
 function layoutTurn(items: Item[], stretch: number[], running: boolean): Turn {
@@ -161,14 +169,14 @@ function layoutTurn(items: Item[], stretch: number[], running: boolean): Turn {
   const entries: Entry[] = []
   for (let at = 0; at < rest.length;) {
     const i = rest[at]
-    if (items[i].type !== 'tool') {
+    if (!isGroupable(items[i])) {
       entries.push({ type: 'item', index: i })
       at += 1
       continue
     }
     let end = at
     while (end + 1 < rest.length && inGroup(items[rest[end + 1]])) end += 1
-    while (items[rest[end]].type !== 'tool') end -= 1
+    while (!isGroupable(items[rest[end]])) end -= 1
     const run = rest.slice(at, end + 1)
     if (run.filter((r) => items[r].type === 'tool').length >= 2) {
       const summary = emptySummary()

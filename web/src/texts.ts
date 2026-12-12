@@ -279,6 +279,7 @@ export const texts = {
     skill: 'Use skill',
     agent: 'Delegate',
     todos: 'Check to-dos',
+    picture: 'Show picture',
     other: 'Use tool',
   },
   toolRunning: 'Running',
