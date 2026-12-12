@@ -1,6 +1,7 @@
 //! The live Claude session against a fake `claude` (`write_recording_cli`), its answers taken
 //! from what Claude Code 2.1.340 printed (`tests/fixtures/claude/live/`).
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -14,8 +15,9 @@ use super::super::tests::{edit_item, fixture, fixture_in, real_tempdir, session_
 use super::super::transcript::transcript_items;
 use super::{ChildEnv, child_env};
 use crate::session::{
-    AgentCtx, Choice, DriverError, Item, LiveSession, SessionDriver, SessionEvent, StartSpec,
-    TodoEntry, TodoOp, TodoStatus, ToolKind, ToolTodos, TurnEnd, fold, valid_session_id,
+    AgentCtx, BackgroundItem, BackgroundKind, Choice, DriverError, Item, LiveSession,
+    SessionDriver, SessionEvent, StartSpec, TodoEntry, TodoOp, TodoStatus, ToolKind, ToolTodos,
+    TurnEnd, fold, valid_session_id,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -2642,6 +2644,287 @@ async fn live_turn_reports_quota() {
         between
             .iter()
             .all(|e| matches!(e, SessionEvent::Usage { .. })),
+        "{events:?}"
+    );
+}
+
+/// Events until (and with) the `n`-th `TurnEnded`.
+async fn turns(live: &mut Box<dyn LiveSession>, n: usize) -> Vec<SessionEvent> {
+    let mut events = Vec::new();
+    for _ in 0..n {
+        events.extend(turn(live).await);
+    }
+    events
+}
+
+/// One item of a `Background` list as compared: its start is `None` when it lies in
+/// `now` (a start the Hub took as the time it read the task), as a schedule's is.
+type Work = (String, BackgroundKind, Option<i64>);
+
+/// The `Background` lists among `events`, read between `now.start` and `now.end` (Unix
+/// milliseconds).
+fn backgrounds(events: &[SessionEvent], now: std::ops::RangeInclusive<i64>) -> Vec<Vec<Work>> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            SessionEvent::Background { items } => Some(work_of(items, &now)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn work_of(items: &[BackgroundItem], now: &std::ops::RangeInclusive<i64>) -> Vec<Work> {
+    items
+        .iter()
+        .map(|i| {
+            let started = i.started_at.filter(|at| !now.contains(at));
+            (i.id.clone(), i.kind, started)
+        })
+        .collect()
+}
+
+/// `(id, kind, start)` written short.
+fn w(id: &str, kind: BackgroundKind, started_at: Option<i64>) -> Work {
+    (id.to_string(), kind, started_at)
+}
+
+/// The descriptions of the work in `events`, by id (the last one given).
+fn descriptions(events: &[SessionEvent]) -> HashMap<String, String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            SessionEvent::Background { items } => Some(items),
+            _ => None,
+        })
+        .flatten()
+        .map(|i| (i.id.clone(), i.description.clone()))
+        .collect()
+}
+
+/// The index of the first `TurnEnded` in `events`.
+fn first_end(events: &[SessionEvent]) -> usize {
+    events
+        .iter()
+        .position(|e| matches!(e, SessionEvent::TurnEnded(_)))
+        .unwrap()
+}
+
+/// The fixture's lines printed on the prompt `go.`, read up to its `n`-th `TurnEnded`; with
+/// the time the reading took, in Unix milliseconds.
+async fn printed(name: &str, n: usize) -> (Vec<SessionEvent>, std::ops::RangeInclusive<i64>) {
+    let fake = Fake::new();
+    claude_on(&fake, vec![("go.".to_string(), live_lines(name))]);
+    let mut live = started(&fake).await;
+    let from = super::background::now_ms();
+    live.prompt("go.").await.unwrap();
+    let events = turns(&mut live, n).await;
+    (events, from..=super::background::now_ms())
+}
+
+#[tokio::test]
+async fn live_background_shell_and_subagent() {
+    use BackgroundKind::{Shell, Subagent};
+    let (events, now) = printed("background_subagent.jsonl", 4).await;
+    let shell = w("br20o1b8d", Shell, Some(1796973435030));
+    let agent = w("a5200ea2cec6ebb4c", Subagent, Some(1796973435260));
+    let child = w("b29xzjwdi", Shell, Some(1796973437268));
+    assert_eq!(
+        backgrounds(&events, now.clone()),
+        [
+            vec![shell.clone()],
+            vec![shell.clone(), agent.clone()],
+            vec![shell.clone(), agent.clone(), child.clone()],
+            vec![agent.clone(), child.clone()],
+            vec![agent.clone()],
+            vec![],
+        ]
+    );
+    let end = first_end(&events);
+    assert_eq!(backgrounds(&events[..end], now.clone()).len(), 2);
+    let descriptions = descriptions(&events);
+    assert_eq!(descriptions["br20o1b8d"], "Wait 30 seconds then print done");
+    assert_eq!(descriptions["a5200ea2cec6ebb4c"], "wait");
+    assert_eq!(descriptions["b29xzjwdi"], "Wait 60 seconds");
+}
+
+#[tokio::test]
+async fn live_monitor_and_foreground_subagents() {
+    use BackgroundKind::{Monitor, Shell, Subagent};
+    let (events, now) = printed("foreground_subagents.jsonl", 2).await;
+    let monitor = w("b768tmtyv", Monitor, Some(1796973983338));
+    let a = w("a6bcaf5654a5aeba3", Subagent, None);
+    let b = w("a9d2b3de572d56251", Subagent, None);
+    assert_eq!(
+        backgrounds(&events, now.clone()),
+        [
+            vec![w("b768tmtyv", Shell, Some(1796973983338))],
+            vec![monitor.clone()],
+            vec![monitor.clone(), a.clone()],
+            vec![monitor.clone(), a.clone(), b.clone()],
+            vec![monitor.clone(), b.clone()],
+            vec![monitor.clone()],
+            vec![],
+        ]
+    );
+    // The foreground sub-agents' starts are when they were read.
+    let starts: Vec<Option<i64>> = events
+        .iter()
+        .filter_map(|e| match e {
+            SessionEvent::Background { items } => Some(items),
+            _ => None,
+        })
+        .flatten()
+        .filter(|i| i.kind == Subagent)
+        .map(|i| i.started_at)
+        .collect();
+    assert!(!starts.is_empty());
+    assert!(
+        starts
+            .iter()
+            .all(|at| at.is_some_and(|at| now.contains(&at))),
+        "{starts:?}"
+    );
+    let end = first_end(&events);
+    assert_eq!(
+        backgrounds(&events[end..], now.clone()),
+        [Vec::<Work>::new()]
+    );
+    let descriptions = descriptions(&events);
+    assert_eq!(descriptions["b768tmtyv"], "probe");
+    assert_eq!(descriptions["a6bcaf5654a5aeba3"], "a");
+    assert_eq!(descriptions["a9d2b3de572d56251"], "b");
+}
+
+#[tokio::test]
+async fn live_foreground_bash_is_not_background() {
+    use BackgroundKind::{Shell, Subagent};
+    let (events, now) = printed("foreground_bash.jsonl", 3).await;
+    let shell = w("bcc9g0xog", Shell, Some(1796974757482));
+    let agent = w("a68ab8caa4b616f64", Subagent, Some(1796974758186));
+    let lists = backgrounds(&events, now);
+    assert!(lists.iter().flatten().all(|(id, _, _)| id != "bly62d6wf"));
+    assert_eq!(
+        lists,
+        [
+            vec![shell.clone()],
+            vec![shell.clone(), agent],
+            vec![shell],
+            vec![],
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_stop_hook_crons() {
+    use BackgroundKind::{Scheduled, Shell};
+    let fake = Fake::new();
+    let cli = claude_on(
+        &fake,
+        vec![("go.".to_string(), live_lines("stop_hook_crons.jsonl"))],
+    );
+    let mut live = started(&fake).await;
+    let from = super::background::now_ms();
+    live.prompt("go.").await.unwrap();
+    let events = turns(&mut live, 3).await;
+    let now = from..=super::background::now_ms();
+    let shell = w("bsf3vgrfm", Shell, Some(1796973846729));
+    let woke = w("7b971670", Scheduled, None);
+    let tick = w("f4a4a5e8", Scheduled, None);
+    assert_eq!(
+        backgrounds(&events, now),
+        [
+            vec![shell.clone()],
+            vec![shell.clone(), woke.clone(), tick],
+            vec![shell, woke.clone()],
+            vec![woke],
+        ]
+    );
+    let descriptions = descriptions(&events);
+    assert_eq!(descriptions["7b971670"], "reply woke");
+    assert_eq!(descriptions["f4a4a5e8"], "reply tick");
+    for id in [
+        "60355cc5-e3fc-434b-926f-96b62c25a8cd",
+        "0133e097-a301-462a-a428-db64a74829dc",
+        "d853bc90-65ed-4ccf-a814-f7bff28b291b",
+    ] {
+        assert_eq!(
+            response_to(&cli, id).await,
+            json!({"subtype": "success", "request_id": id, "response": {}})
+        );
+    }
+}
+
+/// The two prompts of the race recording: `go.` (its first part), then, once that turn has
+/// ended, `raced.` (the rest). Returns the events after `raced.`, up to the wake-up turn's
+/// end, and the time they were read in.
+async fn race() -> (
+    Vec<SessionEvent>,
+    Vec<SessionEvent>,
+    std::ops::RangeInclusive<i64>,
+) {
+    let fake = Fake::new();
+    claude_on(
+        &fake,
+        vec![
+            ("raced.".to_string(), live_lines("race_second.jsonl")),
+            ("go.".to_string(), live_lines("race_first.jsonl")),
+        ],
+    );
+    let mut live = started(&fake).await;
+    let from = super::background::now_ms();
+    live.prompt("go.").await.unwrap();
+    let first = turn(&mut live).await;
+    live.prompt("raced.").await.unwrap();
+    let second = turns(&mut live, 3).await;
+    (first, second, from..=super::background::now_ms())
+}
+
+#[tokio::test]
+async fn live_one_shot_wakeup_leaves() {
+    use BackgroundKind::{Scheduled, Shell};
+    let (first, second, now) = race().await;
+    let shell = w("b2t52zf74", Shell, Some(1796974758412));
+    let wakeup = w("5ae143a7", Scheduled, None);
+    let mut lists = backgrounds(&first, now.clone());
+    lists.extend(backgrounds(&second, now));
+    assert_eq!(
+        lists,
+        [
+            vec![shell.clone()],
+            vec![shell, wakeup.clone()],
+            vec![wakeup],
+            vec![],
+        ]
+    );
+    // The last one in the wake-up turn, before its end, from its Stop hook.
+    let ends: Vec<usize> = second
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| matches!(e, SessionEvent::TurnEnded(_)))
+        .map(|(i, _)| i)
+        .collect();
+    let last = second
+        .iter()
+        .rposition(|e| matches!(e, SessionEvent::Background { .. }))
+        .unwrap();
+    assert!(ends[1] < last && last < ends[2], "{second:?}");
+}
+
+#[tokio::test]
+async fn live_background_not_sent_when_unchanged() {
+    let fake = Fake::new();
+    claude_on(
+        &fake,
+        vec![("go.".to_string(), live_lines("turn_tool.jsonl"))],
+    );
+    let mut live = started(&fake).await;
+    no_event(&mut live).await;
+    live.prompt("go.").await.unwrap();
+    let events = turn(&mut live).await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, SessionEvent::Background { .. })),
         "{events:?}"
     );
 }

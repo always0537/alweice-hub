@@ -2,8 +2,8 @@
 
 use serde_json::{Map, Value};
 
-use super::ClaudeLive;
 use super::control::py_truthy;
+use super::{ClaudeLive, background};
 use crate::adapters::claude::tool_details::{tool_call_event, tool_result_event};
 use crate::adapters::claude::transcript::py_strip;
 use crate::quota::QuotaWindow;
@@ -140,8 +140,9 @@ pub(super) fn error_result_text(message: &Value) -> String {
     }
 }
 
-/// Whether a message comes from a sub-agent (its `parent_tool_use_id` is set): those are
-/// skipped, as `history()` skips them.
+/// Whether a message comes from a sub-agent (its `parent_tool_use_id` is set): its text,
+/// thinking and tool cards are skipped, as `history()` skips them; only the names of its tool
+/// calls are read, to tell monitors apart (DESIGN-19 D2).
 fn from_subagent(message: &Value) -> bool {
     !matches!(message.get("parent_tool_use_id"), None | Some(Value::Null))
 }
@@ -158,6 +159,10 @@ fn blocks(message: &Value) -> &[Value] {
 impl ClaudeLive {
     /// Queues the events of a message of stdout that is not a control message.
     pub(super) fn take_message(&mut self, kind: &str, message: &Value) {
+        if kind == "assistant" {
+            // A sub-agent's too: a monitor it starts is told apart by its tool call.
+            self.work.take_assistant(message);
+        }
         match kind {
             "stream_event" if !from_subagent(message) => self.take_stream_event(message),
             "assistant" if !from_subagent(message) => {
@@ -228,6 +233,7 @@ impl ClaudeLive {
                 };
                 self.interrupted = false;
                 self.in_turn = false;
+                self.work.turn_ended();
                 // Whether the turn was done, interrupted or failed.
                 if let Some((used, size)) = usage_of_result(message, self.init_model.as_deref()) {
                     self.queue.push_back(SessionEvent::Usage { used, size });
@@ -303,8 +309,11 @@ impl ClaudeLive {
 
     /// A `system` message: one with `permissionMode` names the mode in use (Claude Code
     /// 2.1.340 sends a `status` one whenever the mode changes, also when the agent leaves
-    /// plan mode by itself), and `init` names the model in use (K14).
+    /// plan mode by itself), and `init` names the model in use (K14). `task_started`,
+    /// `task_updated`, `task_notification` and `background_tasks_changed` feed the background
+    /// work list (DESIGN-19 D2).
     fn take_system(&mut self, message: &Value) {
+        self.work.take_system(message, background::now_ms());
         if let Some(mode) = message.get("permissionMode").and_then(Value::as_str)
             && self.mode.as_deref() != Some(mode)
         {
