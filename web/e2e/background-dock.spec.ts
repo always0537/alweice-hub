@@ -298,6 +298,22 @@ test('two cards above the composer', async ({ page }) => {
   await tasksToggle.click()
   await expect(tasksToggle).toHaveAttribute('aria-expanded', 'true')
   await expect(toggleOf(page)).toHaveAttribute('aria-expanded', 'true')
+  // Both open, laid out on screen as stacked boxes: the background card, then the Tasks card,
+  // then the composer, none over another, all in the window, the conversation still above them.
+  await expect(rowsIn(page)).toHaveCount(1)
+  await expect(page.getByTestId('task-item')).toHaveCount(2)
+  const boxes = await page.evaluate(() =>
+    ['scroller', 'background-dock', 'task-dock', 'chat'].map((id) => {
+      const r = document.querySelector(`[data-test=${id}]`)!.getBoundingClientRect()
+      return { top: r.top, bottom: r.bottom, height: r.height }
+    }),
+  )
+  const viewport = page.viewportSize()!.height
+  for (const [i, box] of boxes.entries()) {
+    expect(box.height).toBeGreaterThan(0)
+    if (i > 0) expect(box.top).toBeGreaterThanOrEqual(boxes[i - 1]!.bottom - 0.5)
+  }
+  expect(boxes.at(-1)!.bottom).toBeLessThanOrEqual(viewport + 0.5)
 
   // Another conversation and back: closed again.
   await startConversation(page, work, 'hello')
