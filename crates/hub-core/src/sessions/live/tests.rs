@@ -2270,3 +2270,77 @@ async fn reply_arrived_leaves_the_turn_and_the_queue() {
     assert_eq!(after.last().unwrap()["data"]["text"], "later");
     assert_eq!(prompts_sent(&fx), ["go", "later"]);
 }
+
+/// A turn the agent starts by itself (`turn_started` with no prompt sent) queues prompts and is
+/// stopped as one the Hub sent: the behaviour PRD-19 relies on.
+#[tokio::test]
+async fn a_turn_the_agent_starts_takes_queue_and_stop() {
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({}),
+        on_prompt(json!([
+            ev("turn_ended", json!({"reason": "interrupted"})),
+            ev("turn_started", json!({})),
+            delay(100_000_000)
+        ])),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    let mut events = until_kind(&mut sub, "session.turn_started").await;
+    events.extend(until_kind(&mut sub, "session.turn_started").await);
+    events.extend(
+        until(&mut sub, "session.state", |e| {
+            e["data"]["turnRunning"] == true
+        })
+        .await,
+    );
+    assert_eq!(
+        count_calls(&fx, |c| matches!(c, ScriptCall::Prompt { .. })),
+        1
+    );
+
+    // A prompt waits in the queue.
+    sessions.prompt(&id, "later").await.unwrap();
+    let queued = until_kind(&mut sub, "session.prompt_queued").await;
+    assert!(
+        queued.iter().all(|e| e["type"] != "session.user_message"),
+        "{queued:?}"
+    );
+    events.extend(queued);
+    assert_eq!(
+        count_calls(&fx, |c| matches!(c, ScriptCall::Prompt { .. })),
+        1
+    );
+
+    // Stop reaches the agent and drops the queued prompt.
+    assert_eq!(sessions.interrupt(&id).await, Ok(()));
+    assert_eq!(
+        count_calls(&fx, |c| matches!(c, ScriptCall::Interrupt { .. })),
+        1
+    );
+    let stopped = until_kind(&mut sub, "session.turn_ended").await;
+    assert!(
+        stopped
+            .iter()
+            .any(|e| e["type"] == "session.prompt_dropped"),
+        "{stopped:?}"
+    );
+    assert_eq!(
+        stopped.last().unwrap()["data"],
+        json!({"reason": "interrupted"})
+    );
+    events.extend(stopped);
+    events.extend(until_kind(&mut sub, "session.updated").await);
+    events.extend(ready_now(&mut sub).await);
+    // Neither interrupted turn is a result to see.
+    assert!(
+        events
+            .iter()
+            .all(|e| !(e["type"] == "session.patch" && e["data"].get("attention").is_some())),
+        "{events:?}"
+    );
+    let (views, _) = sessions.list().await.unwrap();
+    assert_eq!(views[0].attention, None);
+    assert_eq!(prompts_sent(&fx), ["go"]);
+}

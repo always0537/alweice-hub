@@ -626,3 +626,24 @@ async fn reply_arrived_keeps_failed() {
     until_kind(&mut sub, "session.updated").await;
     assert_eq!(attention_of(&sessions, &id).await, Some(Attention::Failed));
 }
+
+/// A turn the agent starts by itself and ends well is a result to see, as one the Hub sent.
+#[tokio::test(start_paused = true)]
+async fn a_turn_the_agent_starts_sets_done() {
+    let fx = Fixture::new();
+    fx.write_script(script(on_prompt(json!([
+        ev("turn_ended", json!({"reason": "interrupted"})),
+        ev("turn_started", json!({})),
+        turn_done()
+    ]))));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    let mut before = until_kind(&mut sub, "session.turn_started").await;
+    before.extend(until_kind(&mut sub, "session.turn_started").await);
+    assert!(patches(&before, "attention").is_empty(), "{before:?}");
+    let patch = patch_of(&fx, &mut sub, "attention").await;
+    assert_eq!(patch["session"], id.as_str());
+    assert_eq!(patch["data"], json!({"attention": "done"}));
+    assert_eq!(attention_of(&sessions, &id).await, Some(Attention::Done));
+}
