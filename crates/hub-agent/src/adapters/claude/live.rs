@@ -20,8 +20,8 @@ use super::sessions::{account_dir, read_history};
 use super::title::{agent_title_of, head_and_tail};
 use crate::AgentKind;
 use crate::session::{
-    AgentCtx, Answer, Choice, DriverError, LineOrExit, LiveSession, Reply, RequestOutcome,
-    SessionEvent, StartSpec, StdioProcess, valid_session_id,
+    AgentCtx, Answer, Choice, DriverError, HubCommand, LineOrExit, LiveSession, Reply,
+    RequestOutcome, SessionEvent, StartSpec, StdioProcess, Trigger, command, valid_session_id,
 };
 
 mod background;
@@ -161,6 +161,20 @@ enum Pending {
     StopTask(tokio::sync::oneshot::Sender<Result<(), DriverError>>),
 }
 
+/// A manual compaction (`/compact`, sent by [`LiveSession::run_command`]) of the turn that
+/// runs: what the CLI said of it so far (PRD-21).
+#[derive(Debug, Default)]
+struct Manual {
+    /// Its `CompactEnded` has been queued.
+    ended: bool,
+    /// The CLI said it succeeded (`compact_result` `success`, or a `compact_boundary`).
+    ok: bool,
+    /// The CLI's `compact_error`, when it failed.
+    error: Option<String>,
+    /// The text of the `<synthetic>` message the CLI sent during it (why it failed).
+    synthetic: Option<String>,
+}
+
 /// One model `initialize` offered.
 #[derive(Debug, Clone)]
 struct Model {
@@ -209,11 +223,15 @@ pub(super) struct ClaudeLive {
     /// The tool calls handed out (an `assistant` message may be repeated), each with its
     /// tool's name, which its result is read by.
     tool_calls: HashMap<String, String>,
-    /// A turn runs: a prompt was sent, or the CLI started one by itself (its `init`), and its
-    /// `result` has not come yet.
+    /// A turn runs: a prompt or a Hub command (`run_command`) was sent, or the CLI started one
+    /// by itself (its `init`), and its `result` has not come yet.
     in_turn: bool,
     /// An interrupt was sent during this turn: its `result` ends it as interrupted.
     interrupted: bool,
+    /// The manual compaction of this turn, from `run_command` to its `result`.
+    manual: Option<Manual>,
+    /// An automatic compaction of this turn started (`status` `compacting`) and has not ended.
+    auto_running: bool,
     /// The background work, handed out whenever it changes (DESIGN-19 D2–D4).
     work: background::Work,
     /// `Exited` has been handed out.
@@ -248,6 +266,8 @@ impl ClaudeLive {
             tool_calls: HashMap::new(),
             in_turn: false,
             interrupted: false,
+            manual: None,
+            auto_running: false,
             work: background::Work::default(),
             exited: false,
         }
@@ -261,6 +281,23 @@ impl ClaudeLive {
         self.sent += 1;
         let random = uuid::Uuid::new_v4().simple().to_string();
         format!("req_{}_{}", self.sent, &random[..8])
+    }
+
+    /// Writes the user message `text` (a prompt, or a Hub command as the user would type it).
+    /// The text is a JSON string value, as it is.
+    ///
+    /// ported from claude-agent-sdk 0.2.190 client.py ClaudeSDKClient.query (the user
+    /// message it writes for a string prompt, with its default `session_id`). Checked against
+    /// 0.2.193: it passes the message through _internal/query.py stamp_user_message, which
+    /// changes nothing unless the `verbatim_prompts` option is set; the Hub does not set it.
+    async fn send_user(&mut self, text: &str) -> Result<(), DriverError> {
+        let message = json!({
+            "type": "user",
+            "message": {"role": "user", "content": text},
+            "parent_tool_use_id": null,
+            "session_id": "default",
+        });
+        self.process.send_line(&message).await
     }
 
     /// Writes a control request; returns its id.
@@ -690,19 +727,36 @@ impl LiveSession for ClaudeLive {
         }
     }
 
-    /// ported from claude-agent-sdk 0.2.190 client.py ClaudeSDKClient.query (the user
-    /// message it writes for a string prompt, with its default `session_id`)
+    /// ported from claude-agent-sdk 0.2.190 client.py ClaudeSDKClient.query (see
+    /// [`ClaudeLive::send_user`])
     async fn prompt(&mut self, text: &str) -> Result<(), DriverError> {
-        let message = json!({
-            "type": "user",
-            "message": {"role": "user", "content": text},
-            "parent_tool_use_id": null,
-            "session_id": "default",
-        });
-        self.process.send_line(&message).await?;
+        self.send_user(text).await?;
         self.in_turn = true;
         self.queue.push_back(SessionEvent::TurnStarted {});
         Ok(())
+    }
+
+    /// `compact`: the user message `/compact` or `/compact <instruction>`, which Claude Code
+    /// runs as its own command (it summarizes the conversation, then ends the turn with a
+    /// `result`). Then `TurnStarted` and `CompactStarted` manual; the CLI's signals of the
+    /// compaction become its end ([`ClaudeLive::take_system`], `result`).
+    ///
+    /// ported from claude-agent-sdk 0.2.190 client.py ClaudeSDKClient.query (see
+    /// [`ClaudeLive::send_user`]): the command is a plain user message; telling it apart is
+    /// the Hub's own (ADR-21-1).
+    async fn run_command(&mut self, cmd: &HubCommand) -> Result<(), DriverError> {
+        match cmd {
+            HubCommand::Compact { .. } => {
+                self.send_user(&command::text_of(cmd)).await?;
+                self.in_turn = true;
+                self.manual = Some(Manual::default());
+                self.queue.push_back(SessionEvent::TurnStarted {});
+                self.queue.push_back(SessionEvent::CompactStarted {
+                    trigger: Trigger::Manual,
+                });
+                Ok(())
+            }
+        }
     }
 
     /// The requests still waiting are not refused by the Hub: the CLI cancels them
