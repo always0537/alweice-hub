@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ci::{npm_program, status_ok};
 use crate::dist::{self, WEB_DIR_NAME};
-use crate::repo_root;
+use crate::{e2e_report, repo_root};
 
 const URL_PREFIX: &str = "Alweice Hub is running at ";
 
@@ -46,6 +46,12 @@ impl Drop for Core {
 /// The folder each run's temporary folder is made in: `<target>/e2e`.
 fn e2e_root() -> PathBuf {
     dist::target_dir().join("e2e")
+}
+
+/// Playwright's JSON report (`web/playwright.config.ts` writes it): `target/e2e-report.json`
+/// under the repo root, like vitest's report, whatever `CARGO_TARGET_DIR` says.
+fn report_path() -> PathBuf {
+    repo_root().join("target").join("e2e-report.json")
 }
 
 /// Git stops looking for a repo at [`e2e_root`]: the target folder is inside this repo's
@@ -317,6 +323,9 @@ pub fn run(workers: usize) -> bool {
     }
     let urls: Vec<&str> = infos.iter().map(|c| c.url.as_str()).collect();
     println!("==> playwright test against {}", urls.join(", "));
+    // A report left by an earlier run must not be read as this run's.
+    let report = report_path();
+    let _ = std::fs::remove_file(&report);
     let ok = status_ok(
         Command::new(npm_program("npx"))
             .args(["playwright", "test"])
@@ -324,6 +333,17 @@ pub fn run(workers: usize) -> bool {
             .env(GIT_CEILING, &root)
             .current_dir(&web),
     );
+    // The report, passed or not, before the cores stop; it never changes the result. The only
+    // place the report's environment is read.
+    let env = e2e_report::Env {
+        github_actions: std::env::var("GITHUB_ACTIONS").ok(),
+        runner_os: std::env::var("RUNNER_OS").ok(),
+        os: std::env::consts::OS,
+    };
+    let summary = std::env::var_os("GITHUB_STEP_SUMMARY")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
+    e2e_report::show(&report, ok, &env, summary.as_deref());
     drop(cores);
     drop(temp);
     if ok {

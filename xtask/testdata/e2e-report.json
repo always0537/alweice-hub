@@ -1,0 +1,1974 @@
+{
+ "stats": {
+  "startTime": "2026-12-12T18:26:11.182Z",
+  "duration": 262806.617,
+  "expected": 112,
+  "unexpected": 0,
+  "flaky": 0,
+  "skipped": 0
+ },
+ "suites": [
+  {
+   "title": "agents.spec.ts",
+   "file": "agents.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "scan, add, rename and remove an agent",
+     "file": "agents.spec.ts",
+     "line": 7,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:26:13.468Z",
+         "duration": 2466
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "the old agents address opens Agent settings",
+     "file": "agents.spec.ts",
+     "line": 88,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:26:16.174Z",
+         "duration": 607
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "background-dock.spec.ts",
+   "file": "background-dock.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "background work above the composer",
+     "file": "background-dock.spec.ts",
+     "line": 99,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:26:13.475Z",
+         "duration": 6255
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "stopping one piece of work",
+     "file": "background-dock.spec.ts",
+     "line": 186,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:26:19.985Z",
+         "duration": 21284
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "stopping a foreground subagent leaves the turn",
+     "file": "background-dock.spec.ts",
+     "line": 249,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:26:41.312Z",
+         "duration": 4036
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "two cards above the composer",
+     "file": "background-dock.spec.ts",
+     "line": 291,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:26:45.391Z",
+         "duration": 3939
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "the card goes when the CLI ends",
+     "file": "background-dock.spec.ts",
+     "line": 338,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:26:49.351Z",
+         "duration": 5853
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "the card follows other windows and reloads",
+     "file": "background-dock.spec.ts",
+     "line": 349,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:26:55.278Z",
+         "duration": 5700
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "five rows fit, the sixth scrolls",
+     "file": "background-dock.spec.ts",
+     "line": 381,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:01.046Z",
+         "duration": 3311
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "the reader keeps their place while the card changes",
+     "file": "background-dock.spec.ts",
+     "line": 477,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:04.413Z",
+         "duration": 12084
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "a reader at the bottom stays there when the card opens",
+     "file": "background-dock.spec.ts",
+     "line": 531,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:16.530Z",
+         "duration": 3113
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "the place comes back when the card appeared meanwhile",
+     "file": "background-dock.spec.ts",
+     "line": 553,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:19.665Z",
+         "duration": 7579
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "changed-files.spec.ts",
+   "file": "changed-files.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "a turn lists the files it changed",
+     "file": "changed-files.spec.ts",
+     "line": 54,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:26:16.815Z",
+         "duration": 2710
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "chat-sync.spec.ts",
+   "file": "chat-sync.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "what is said shows in both windows",
+     "file": "chat-sync.spec.ts",
+     "line": 118,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:26:19.700Z",
+         "duration": 4729
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "sent at the same time: one after the other, in the same order",
+     "file": "chat-sync.spec.ts",
+     "line": 139,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:26:24.529Z",
+         "duration": 2040
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "the first answer counts",
+     "file": "chat-sync.spec.ts",
+     "line": 161,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:26:26.580Z",
+         "duration": 1787
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Stop, the menus and End show in both windows",
+     "file": "chat-sync.spec.ts",
+     "line": 201,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:26:28.388Z",
+         "duration": 1874
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "removing in one window closes it in the other",
+     "file": "chat-sync.spec.ts",
+     "line": 223,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:26:30.273Z",
+         "duration": 1458
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "chat.spec.ts",
+   "file": "chat.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "a new session answers piece by piece",
+     "file": "chat.spec.ts",
+     "line": 136,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:26:31.768Z",
+         "duration": 5622
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "starting a session: the form and its errors",
+     "file": "chat.spec.ts",
+     "line": 190,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:26:37.432Z",
+         "duration": 4923
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "requests wait for an answer",
+     "file": "chat.spec.ts",
+     "line": 235,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:26:42.383Z",
+         "duration": 2993
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "stopping a turn",
+     "file": "chat.spec.ts",
+     "line": 278,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:26:45.426Z",
+         "duration": 4702
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Stop can be pressed again after 10 seconds",
+     "file": "chat.spec.ts",
+     "line": 308,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:26:50.172Z",
+         "duration": 3819
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "a Stop the agent refuses",
+     "file": "chat.spec.ts",
+     "line": 327,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:26:54.035Z",
+         "duration": 3171
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "model and mode menus",
+     "file": "chat.spec.ts",
+     "line": 348,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:26:57.234Z",
+         "duration": 5171
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "end and resume",
+     "file": "chat.spec.ts",
+     "line": 401,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:02.466Z",
+         "duration": 12279
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "when the agent exits",
+     "file": "chat.spec.ts",
+     "line": 480,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:14.785Z",
+         "duration": 5342
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "removing a running session or its agent says it ends",
+     "file": "chat.spec.ts",
+     "line": 515,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:20.156Z",
+         "duration": 2178
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Resume cannot be pressed when it would not work",
+     "file": "chat.spec.ts",
+     "line": 561,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:22.367Z",
+         "duration": 2101
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "switching to another conversation leaves the first running",
+     "file": "chat.spec.ts",
+     "line": 605,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:24.492Z",
+         "duration": 3982
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "Reconnecting… while the live connection is down",
+     "file": "chat.spec.ts",
+     "line": 626,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:28.517Z",
+         "duration": 4925
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "compaction.spec.ts",
+   "file": "compaction.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "a manual compaction draws a divider below its message",
+     "file": "compaction.spec.ts",
+     "line": 117,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:27.356Z",
+         "duration": 7085
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "an automatic compaction mid-turn draws a divider in place",
+     "file": "compaction.spec.ts",
+     "line": 165,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:34.471Z",
+         "duration": 5846
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "stopping a compaction leaves no divider",
+     "file": "compaction.spec.ts",
+     "line": 205,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:40.405Z",
+         "duration": 2153
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "a failed compaction reads the same in both windows",
+     "file": "compaction.spec.ts",
+     "line": 228,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:42.610Z",
+         "duration": 7449
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "find skips the divider and reaches the instruction",
+     "file": "compaction.spec.ts",
+     "line": 261,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:50.132Z",
+         "duration": 4033
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "a divider above the reply keeps the reader's place",
+     "file": "compaction.spec.ts",
+     "line": 281,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:54.181Z",
+         "duration": 4433
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "stop drops a queued compaction without not sent",
+     "file": "compaction.spec.ts",
+     "line": 312,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:58.625Z",
+         "duration": 911
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "context-meter.spec.ts",
+   "file": "context-meter.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "the context meter follows the agent",
+     "file": "context-meter.spec.ts",
+     "line": 55,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:33.507Z",
+         "duration": 8123
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "no meter before the agent reports",
+     "file": "context-meter.spec.ts",
+     "line": 134,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:41.643Z",
+         "duration": 2305
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "conversation.spec.ts",
+   "file": "conversation.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "details, End, Resume and exits",
+     "file": "conversation.spec.ts",
+     "line": 92,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:44.054Z",
+         "duration": 9140
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "one Send or Stop, and queued while the agent works",
+     "file": "conversation.spec.ts",
+     "line": 167,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:53.266Z",
+         "duration": 1077
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "the reader keeps their place",
+     "file": "conversation.spec.ts",
+     "line": 202,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:54.355Z",
+         "duration": 5324
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "a turn the agent starts itself: Stop, queued, Not sent",
+     "file": "conversation.spec.ts",
+     "line": 248,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:59.692Z",
+         "duration": 3016
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "the reader keeps their place when the agent starts a turn itself",
+     "file": "conversation.spec.ts",
+     "line": 302,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:02.719Z",
+         "duration": 8183
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "both themes use V1 colors everywhere",
+     "file": "conversation.spec.ts",
+     "line": 412,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:10.912Z",
+         "duration": 3419
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "narrow, focus and reduced motion in the conversation",
+     "file": "conversation.spec.ts",
+     "line": 492,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:14.347Z",
+         "duration": 6425
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "find.spec.ts",
+   "file": "find.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "ctrl+f opens the find bar",
+     "file": "find.spec.ts",
+     "line": 141,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:27:59.562Z",
+         "duration": 1450
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "cmd+f on a mac",
+     "file": "find.spec.ts",
+     "line": 208,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:01.024Z",
+         "duration": 870
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "find reaches text in a shut group and skips what it should",
+     "file": "find.spec.ts",
+     "line": 230,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:01.906Z",
+         "duration": 1249
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "find reaches answered requests and notices",
+     "file": "find.spec.ts",
+     "line": 290,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:03.170Z",
+         "duration": 1036
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "find opens a shut group to reach a match",
+     "file": "find.spec.ts",
+     "line": 322,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:04.218Z",
+         "duration": 1000
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "fonts.spec.ts",
+   "file": "fonts.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "the build ships JetBrains Mono and no Noto Sans TC or IBM Plex Mono",
+     "file": "fonts.spec.ts",
+     "line": 442,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:11.871Z",
+         "duration": 1
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "suites": [
+    {
+     "title": "in the browser",
+     "file": "fonts.spec.ts",
+     "line": 241,
+     "specs": [
+      {
+       "title": "Chinese in the sidebar, requests and dialogs uses the system font",
+       "file": "fonts.spec.ts",
+       "line": 255,
+       "tests": [
+        {
+         "results": [
+          {
+           "status": "passed",
+           "startTime": "2026-12-12T18:28:05.246Z",
+           "duration": 3172
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "title": "Chinese in answers, code and tool cards",
+       "file": "fonts.spec.ts",
+       "line": 372,
+       "tests": [
+        {
+         "results": [
+          {
+           "status": "passed",
+           "startTime": "2026-12-12T18:28:08.428Z",
+           "duration": 2296
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "title": "code falls back to a system monospace font without JetBrains Mono",
+       "file": "fonts.spec.ts",
+       "line": 419,
+       "tests": [
+        {
+         "results": [
+          {
+           "status": "passed",
+           "startTime": "2026-12-12T18:28:10.735Z",
+           "duration": 1125
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "items.spec.ts",
+   "file": "items.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "tool cards open to diffs and output",
+     "file": "items.spec.ts",
+     "line": 147,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:11.900Z",
+         "duration": 4187
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "answers render as markdown",
+     "file": "items.spec.ts",
+     "line": 180,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:16.100Z",
+         "duration": 1018
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "long-conversation.spec.ts",
+   "file": "long-conversation.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "scrolling up draws more without moving the place",
+     "file": "long-conversation.spec.ts",
+     "line": 53,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:17.144Z",
+         "duration": 7386
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "find reaches the top of a long conversation at once",
+     "file": "long-conversation.spec.ts",
+     "line": 87,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:24.539Z",
+         "duration": 1143
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "plan-tasks.spec.ts",
+   "file": "plan-tasks.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "agent steps drive the tasks card",
+     "file": "plan-tasks.spec.ts",
+     "line": 89,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:20.794Z",
+         "duration": 5192
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "steps in history show what changed",
+     "file": "plan-tasks.spec.ts",
+     "line": 136,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:26.005Z",
+         "duration": 995
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "resumed-notice.spec.ts",
+   "file": "resumed-notice.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "the line shows after a resume and goes once a message is sent",
+     "file": "resumed-notice.spec.ts",
+     "line": 78,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:25.710Z",
+         "duration": 1594
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "no line when resuming fails; gone when sending fails",
+     "file": "resumed-notice.spec.ts",
+     "line": 123,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:27.314Z",
+         "duration": 1355
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "switching away, ending and an empty conversation",
+     "file": "resumed-notice.spec.ts",
+     "line": 155,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:28.682Z",
+         "duration": 2200
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "the agent ending by itself takes the line",
+     "file": "resumed-notice.spec.ts",
+     "line": 190,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:30.896Z",
+         "duration": 4752
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "only the window that resumed shows the line",
+     "file": "resumed-notice.spec.ts",
+     "line": 206,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:35.660Z",
+         "duration": 1238
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "session-switch.spec.ts",
+   "file": "session-switch.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "switching between live conversations never shows reading",
+     "file": "session-switch.spec.ts",
+     "line": 153,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:27.046Z",
+         "duration": 2887
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "an ended conversation seen before comes back at once",
+     "file": "session-switch.spec.ts",
+     "line": 198,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:29.945Z",
+         "duration": 1480
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "the place and the open groups stay across a switch",
+     "file": "session-switch.spec.ts",
+     "line": 212,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:31.440Z",
+         "duration": 1889
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "a turn that ended while away keeps its thinking until the reader is back down",
+     "file": "session-switch.spec.ts",
+     "line": 244,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:33.344Z",
+         "duration": 6486
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "ending, resuming and removing elsewhere show on coming back",
+     "file": "session-switch.spec.ts",
+     "line": 289,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:39.852Z",
+         "duration": 5730
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "resuming keeps the conversation and the place",
+     "file": "session-switch.spec.ts",
+     "line": 331,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:45.612Z",
+         "duration": 2244
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "sessions.spec.ts",
+   "file": "sessions.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "add, open, copy and reorder sessions",
+     "file": "sessions.spec.ts",
+     "line": 69,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:36.927Z",
+         "duration": 13539
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "unavailable, remove and errors",
+     "file": "sessions.spec.ts",
+     "line": 275,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:50.491Z",
+         "duration": 3473
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "sidebar-status.spec.ts",
+   "file": "sidebar-status.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "statuses on the cards",
+     "file": "sidebar-status.spec.ts",
+     "line": 187,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:47.929Z",
+         "duration": 36597
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "modes and sorting: grouped by status, kept per browser",
+     "file": "sidebar-status.spec.ts",
+     "line": 354,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:29:24.594Z",
+         "duration": 10645
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "modes and sorting: by added and by last sent",
+     "file": "sidebar-status.spec.ts",
+     "line": 423,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:29:35.293Z",
+         "duration": 10413
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "modes and sorting: grouped by status, by when added",
+     "file": "sidebar-status.spec.ts",
+     "line": 473,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:29:45.735Z",
+         "duration": 11154
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "pins",
+     "file": "sidebar-status.spec.ts",
+     "line": 494,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:29:56.960Z",
+         "duration": 7247
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "status groups collapse",
+     "file": "sidebar-status.spec.ts",
+     "line": 567,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:30:04.271Z",
+         "duration": 2093
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "background work on the cards",
+     "file": "sidebar-status.spec.ts",
+     "line": 643,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:30:06.374Z",
+         "duration": 2967
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "a result to see while background work runs",
+     "file": "sidebar-status.spec.ts",
+     "line": 696,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:30:09.355Z",
+         "duration": 10649
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "background in the groups",
+     "file": "sidebar-status.spec.ts",
+     "line": 735,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:30:20.050Z",
+         "duration": 3190
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "sidebar.spec.ts",
+   "file": "sidebar.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "folders, order, search and delete",
+     "file": "sidebar.spec.ts",
+     "line": 76,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:53.990Z",
+         "duration": 2203
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "turn state shows on the card",
+     "file": "sidebar.spec.ts",
+     "line": 171,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:28:56.204Z",
+         "duration": 11304
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "theme is kept",
+     "file": "sidebar.spec.ts",
+     "line": 200,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:29:07.517Z",
+         "duration": 847
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "narrow screens use a drawer",
+     "file": "sidebar.spec.ts",
+     "line": 230,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:29:08.376Z",
+         "duration": 2861
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "focus is visible and nothing moves when asked",
+     "file": "sidebar.spec.ts",
+     "line": 261,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:29:11.251Z",
+         "duration": 2437
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "signing out stays signed out on back",
+     "file": "sidebar.spec.ts",
+     "line": 318,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:29:13.719Z",
+         "duration": 1073
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "projects and workspaces follow git",
+     "file": "sidebar.spec.ts",
+     "line": 410,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:29:14.818Z",
+         "duration": 17057
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "collapsing and search",
+     "file": "sidebar.spec.ts",
+     "line": 532,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:29:31.908Z",
+         "duration": 4908
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "indents are narrow and have guide lines",
+     "file": "sidebar.spec.ts",
+     "line": 652,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:29:36.884Z",
+         "duration": 4815
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "signin.spec.ts",
+   "file": "signin.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "sign in, stay signed in across reloads and browser restarts, sign out",
+     "file": "signin.spec.ts",
+     "line": 20,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:29:41.761Z",
+         "duration": 1941
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "a wrong password says so",
+     "file": "signin.spec.ts",
+     "line": 51,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:29:43.753Z",
+         "duration": 570
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "a page on another site cannot sign the user out",
+     "file": "signin.spec.ts",
+     "line": 59,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:29:44.348Z",
+         "duration": 968
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "task-dock.spec.ts",
+   "file": "task-dock.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "tasks dock and todo changes",
+     "file": "task-dock.spec.ts",
+     "line": 83,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:29:45.369Z",
+         "duration": 8389
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "thinking.spec.ts",
+   "file": "thinking.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "thinking shows while the turn runs",
+     "file": "thinking.spec.ts",
+     "line": 76,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:29:53.833Z",
+         "duration": 6052
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "thinking inside a group and gone once the turn ends",
+     "file": "thinking.spec.ts",
+     "line": 127,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:29:59.922Z",
+         "duration": 3672
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "thinking waits for the reader to come back down",
+     "file": "thinking.spec.ts",
+     "line": 166,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:30:03.613Z",
+         "duration": 4504
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "find skips thinking",
+     "file": "thinking.spec.ts",
+     "line": 205,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:30:08.131Z",
+         "duration": 4002
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "turns.spec.ts",
+   "file": "turns.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "ended turns stay open",
+     "file": "turns.spec.ts",
+     "line": 108,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:30:12.186Z",
+         "duration": 3510
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "live and reopened show the same",
+     "file": "turns.spec.ts",
+     "line": 141,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:30:15.783Z",
+         "duration": 2484
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "the running turn and scrolling up",
+     "file": "turns.spec.ts",
+     "line": 191,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:30:18.325Z",
+         "duration": 6586
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "failures and interrupted turns",
+     "file": "turns.spec.ts",
+     "line": 244,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:30:24.928Z",
+         "duration": 2399
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "ending mid-turn keeps the turn as it was",
+     "file": "turns.spec.ts",
+     "line": 294,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:30:27.336Z",
+         "duration": 1016
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "usage.spec.ts",
+   "file": "usage.spec.ts",
+   "line": 0,
+   "specs": [
+    {
+     "title": "usage rows follow the conversations",
+     "file": "usage.spec.ts",
+     "line": 134,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:30:23.340Z",
+         "duration": 2466
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "usage shows reading failures",
+     "file": "usage.spec.ts",
+     "line": 222,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:30:25.819Z",
+         "duration": 3163
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "the panel moves neither the list nor the focus",
+     "file": "usage.spec.ts",
+     "line": 260,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:30:28.997Z",
+         "duration": 1163
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "the open panel keeps to half the sidebar",
+     "file": "usage.spec.ts",
+     "line": 333,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:30:30.169Z",
+         "duration": 1298
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "the panel stays as it was left",
+     "file": "usage.spec.ts",
+     "line": 371,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:30:31.476Z",
+         "duration": 1168
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "the narrowest sidebar still shows every number",
+     "file": "usage.spec.ts",
+     "line": 393,
+     "tests": [
+      {
+       "results": [
+        {
+         "status": "passed",
+         "startTime": "2026-12-12T18:30:32.654Z",
+         "duration": 808
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
