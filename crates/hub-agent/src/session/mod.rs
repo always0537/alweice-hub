@@ -12,12 +12,14 @@ use serde::{Deserialize, Serialize};
 use crate::AgentEnv;
 use crate::quota::QuotaWindow;
 
+pub mod command;
 mod fold;
 mod live;
 mod process;
 mod request;
 mod tool;
 
+pub use command::HubCommand;
 pub use fold::{Folder, fold};
 pub use live::{LiveSession, Reply, StartSpec};
 pub use process::{ExitInfo, LineOrExit, StdioProcess};

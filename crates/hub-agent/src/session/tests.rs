@@ -1527,3 +1527,110 @@ fn background_and_reply_arrived_add_no_item() {
         []
     );
 }
+
+#[test]
+fn hub_commands_name_their_text() {
+    let bare = HubCommand::Compact { instruction: None };
+    assert_eq!(bare.name(), "compact");
+    assert_eq!(bare.args(), None);
+    assert_eq!(command::text_of(&bare), "/compact");
+    let told = HubCommand::Compact {
+        instruction: Some("keep the API design".into()),
+    };
+    assert_eq!(told.name(), "compact");
+    assert_eq!(told.args(), Some("keep the API design"));
+    assert_eq!(command::text_of(&told), "/compact keep the API design");
+}
+
+#[test]
+fn commands_list_compact() {
+    let spec = command::find("compact").unwrap();
+    assert_eq!(spec.name, "compact");
+    assert_eq!(spec.args, "[instructions]");
+    assert_eq!(
+        spec.description,
+        "Summarize the conversation to free up context"
+    );
+    assert_eq!(spec.label, "Compact");
+    assert_eq!(spec.noun, "compaction");
+    assert!(spec.cancellable);
+    assert!(spec.exclusive);
+    assert_eq!(
+        (spec.build)(None),
+        HubCommand::Compact { instruction: None }
+    );
+    assert_eq!(
+        (spec.build)(Some("x".into())),
+        HubCommand::Compact {
+            instruction: Some("x".into())
+        }
+    );
+    for name in ["Compact", "compactx", "plan", ""] {
+        assert!(command::find(name).is_none(), "{name:?}");
+    }
+}
+
+#[test]
+fn every_hub_command_has_a_spec() {
+    // One example of each variant; a new variant must be added here.
+    let examples = [
+        HubCommand::Compact { instruction: None },
+        HubCommand::Compact {
+            instruction: Some("keep x".into()),
+        },
+    ];
+    for cmd in &examples {
+        match cmd {
+            HubCommand::Compact { .. } => {}
+        }
+        let spec = command::spec_of(cmd);
+        assert_eq!(spec.name, cmd.name());
+        assert_eq!((spec.build)(cmd.args().map(String::from)), *cmd);
+    }
+    let mut names: Vec<_> = command::COMMANDS.iter().map(|spec| spec.name).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), command::COMMANDS.len());
+}
+
+/// A live session that overrides nothing it need not.
+struct Bare;
+
+#[async_trait::async_trait]
+impl LiveSession for Bare {
+    fn agent_session_id(&self) -> &str {
+        "8f1c"
+    }
+    async fn next_event(&mut self) -> Option<SessionEvent> {
+        std::future::pending().await
+    }
+    async fn prompt(&mut self, _text: &str) -> Result<(), DriverError> {
+        Ok(())
+    }
+    async fn interrupt(&mut self) -> Result<Reply, DriverError> {
+        Err(DriverError::Exited)
+    }
+    async fn answer(&mut self, _request_id: &str, _answer: Answer) -> Result<(), DriverError> {
+        Ok(())
+    }
+    async fn set_model(&mut self, _model: &str) -> Result<Reply, DriverError> {
+        Err(DriverError::Exited)
+    }
+    async fn set_mode(&mut self, _mode: &str) -> Result<Reply, DriverError> {
+        Err(DriverError::Exited)
+    }
+    async fn close(&mut self) {}
+    fn kill(&mut self) {}
+}
+
+#[tokio::test]
+async fn run_command_is_not_supported_by_default() {
+    let mut live = Bare;
+    assert_eq!(
+        live.run_command(&HubCommand::Compact { instruction: None })
+            .await,
+        Err(DriverError::Rejected("compact is not supported".into()))
+    );
+    let next = tokio::time::timeout(std::time::Duration::from_millis(20), live.next_event()).await;
+    assert!(next.is_err(), "an event came: {next:?}");
+}
