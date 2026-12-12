@@ -12,6 +12,7 @@ import { startConversationCache } from './conversations'
 import { eventsState } from './events'
 import { session } from './session'
 import { sessionsState, watchSignIn } from './sessions'
+import { selectedSessionId } from './selected'
 import { loadState } from './state'
 import { texts } from './texts'
 import { closeDialog, setDrawer, ui } from './ui'
@@ -34,9 +35,7 @@ const workspace = computed(
   () => session.phase === 'ready' && session.signedIn && route.path !== '/login',
 )
 
-const sessionId = computed(() =>
-  route.path.startsWith('/sessions/') ? String(route.params.id) : null,
-)
+const sessionId = computed(() => selectedSessionId(route))
 
 /**
  * What the conversation area shows: the empty state on / and for an address whose conversation
