@@ -1,6 +1,7 @@
 mod ci;
 mod dist;
 mod e2e;
+mod e2e_imports;
 mod kinds;
 mod platform;
 mod release;
@@ -16,7 +17,8 @@ use std::process::ExitCode;
 const USAGE: &str = "Usage: cargo xtask <command>
 
   ci              Run every check: fmt, clippy, tests, check-platform, check-kinds,
-                  check-cli-core, check-versions, check-workflows, web build and tests
+                  check-cli-core, check-versions, check-workflows, check-e2e-imports, web build
+                  and tests
   check-platform  Check that OS-specific code stays in hub-platform (integration tests in
                   crates/*/tests/, tests.rs files and build.rs are not checked)
   check-kinds     Check that only the agent adapters name an agent kind
@@ -25,6 +27,9 @@ const USAGE: &str = "Usage: cargo xtask <command>
   check-versions  Check that the Cargo workspace and web/package.json have the same version
   check-workflows Check that only release.yml's publish and pages jobs may write with the
                   GitHub token
+  check-e2e-imports
+                  Check that every web/e2e/*.spec.ts takes test from ./helpers, not
+                  @playwright/test (each Playwright worker has its own core)
   dist [--debug]  Build the web app and the executable into target/release (or target/debug),
                   with the web app in alweice-web/ next to the executable
   e2e             dist --debug, then the Playwright tests against a core on a temporary
@@ -79,6 +84,7 @@ fn main() -> ExitCode {
         ["check-cli-core"] => kinds::run_cli_core(),
         ["check-versions"] => version::run_check_versions(),
         ["check-workflows"] => workflows::run(),
+        ["check-e2e-imports"] => e2e_imports::run(),
         ["smoke-scan"] => smoke::run(),
         ["dist"] => dist::run(false, false),
         ["dist", "--debug"] => dist::run(true, false),
