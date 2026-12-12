@@ -184,6 +184,60 @@ describe('conversation', () => {
       { type: 'assistant', text: 'G', messageId: 'm4' },
     ])
   })
+
+  it('merges a picture card', () => {
+    const view = viewOf()
+    const id = '3b9e'.padEnd(32, '0')
+    const call = (toolCallId: string, extra: Record<string, unknown> = {}) =>
+      ev('tool_call', {
+        toolCallId,
+        title: 'Flow',
+        kind: 'picture',
+        target: 'Flow',
+        ...extra,
+      })
+    applyEvent(view, call('p1', { picture: { path: 'C:\\d\\flow.html', title: 'Flow' } }))
+    expect(view.items[0]).toMatchObject({
+      kind: 'picture',
+      picture: { id: null, path: 'C:\\d\\flow.html', title: 'Flow' },
+    })
+    // The result gives the id only; its null title and target do not replace the call's.
+    applyEvent(
+      view,
+      ev('tool_result', {
+        toolCallId: 'p1',
+        ok: true,
+        title: null,
+        kind: 'picture',
+        target: null,
+        output: `Shown in the conversation as picture ${id}.`,
+        picture: { id },
+      }),
+    )
+    expect(view.items[0]).toMatchObject({
+      ok: true,
+      title: 'Flow',
+      target: 'Flow',
+      picture: { id, path: 'C:\\d\\flow.html', title: 'Flow' },
+    })
+
+    // A call without a title gives `null`; a failed result has no picture and leaves the id null.
+    applyEvent(view, call('p2', { picture: { path: 'C:\\d\\x.html' } }))
+    applyEvent(
+      view,
+      ev('tool_result', { toolCallId: 'p2', ok: false, output: 'File not found: x.html' }),
+    )
+    expect(view.items[1]).toMatchObject({
+      ok: false,
+      output: 'File not found: x.html',
+      picture: { id: null, path: 'C:\\d\\x.html', title: null },
+    })
+
+    // Any other tool has no picture, as before.
+    applyEvent(view, ev('tool_call', { toolCallId: 't1', title: 'Read', kind: 'read' }))
+    applyEvent(view, ev('tool_result', { toolCallId: 't1', ok: true, picture: { id } }))
+    expect(view.items[2]).not.toHaveProperty('picture')
+  })
 })
 
 describe('compaction (PRD-21)', () => {

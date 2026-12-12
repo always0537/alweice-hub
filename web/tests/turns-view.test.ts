@@ -208,6 +208,38 @@ describe('turns', () => {
     expect(byTest('group').findAll('[data-test=tool]')).toHaveLength(0)
   })
 
+  it('a picture card is never folded into a group', async () => {
+    const id = '0'.repeat(32)
+    answer(`GET /api/pictures/${id}`, 'pending')
+    const pic = t({
+      kind: 'picture',
+      title: 'Flow',
+      target: 'Flow',
+      output: `Shown in the conversation as picture ${id}.`,
+      picture: { id, path: 'C:\\d\\flow.html', title: 'Flow' },
+    })
+    const write = t({ kind: 'write', target: 'flow.html' })
+    const read = () => t({ kind: 'read', target: 'a.txt' })
+    await openS1([u(), write, pic, read(), read()])
+    // Without unfolding: the write alone, the picture alone, the reads folded into one group.
+    expect(seq()).toEqual(['0', '1', '2', 'G3'])
+    expect(allByTest('group-summary')).toHaveLength(1)
+    expect(byTest('group-text').text()).toBe('2 reads')
+    const card = byTest('picture-card')
+    expect(card.exists()).toBe(true)
+    expect(card.element.closest('[data-test=group]')).toBeNull()
+    expect(card.element.closest('[data-test=item]')!.getAttribute('data-index')).toBe('2')
+    const single = wrapper.find('[data-index="1"]')
+    expect(single.find('[data-test=tool]').exists()).toBe(true)
+    expect(single.element.closest('[data-test=group]')).toBeNull()
+    wrapper.unmount()
+
+    await openS1([u(), write, pic])
+    expect(seq()).toEqual(['0', '1', '2'])
+    expect(allByTest('group-summary')).toHaveLength(0)
+    expect(byTest('picture-card').exists()).toBe(true)
+  })
+
   it('failures are counted, not opened', async () => {
     const failed = { ok: false, output: 'boom' }
     await openS1([u(), t(failed), t(failed), a(), t(failed), a()])

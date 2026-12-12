@@ -23,7 +23,9 @@
     var h = Math.ceil(document.documentElement.scrollHeight);
     if (h !== last) { last = h; send({ height: h }); }
   }
-  function later() { if (!queued) { queued = true; requestAnimationFrame(report); } }
+  // A timer, not requestAnimationFrame: Chromium stops animation frames in a cross-origin frame
+  // that is off screen, and a picture must report its height there too.
+  function later() { if (!queued) { queued = true; setTimeout(report, 16); } }
   if (window.ResizeObserver) new ResizeObserver(later).observe(document.documentElement);
   new MutationObserver(later).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
   function loaded() { report(); if (T) send({ ready: T }); }

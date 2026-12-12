@@ -4,12 +4,13 @@
 // tool card's result on its card, a closed request kept as an entry). A tool result
 // writes its `ok` and `output`, replaces the card's diff, title, kind, target and todos only
 // where it has one (so a result without todos keeps the call's), and keeps `truncated` once
-// either side set it; older events without these fields leave them `null` and `false`.
+// either side set it; older events without these fields leave them `null` and `false`. A picture
+// card (PRD-24 I8) takes its picture's path and title from the call and its id from the result.
 // A compaction (PRD-21) is pushed `pending` when it starts; when it ends the last pending one
 // loses its `state` (it succeeded) or becomes `failed`, and one still pending when the turn ends
 // or the session ends becomes `failed`. A queued command that is dropped leaves no "Not sent".
 
-import type { Item, ItemsView, Request, Session } from './api'
+import type { Item, ItemsView, Request, Session, ToolItem } from './api'
 import type { SessionEvent } from './events'
 import { texts } from './texts'
 
@@ -43,8 +44,8 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
       } else items.push({ type: 'thinking', text: d.delta, messageId: d.messageId })
       break
     }
-    case 'session.tool_call':
-      items.push({
+    case 'session.tool_call': {
+      const card: ToolItem = {
         type: 'tool',
         title: d.title,
         ok: null,
@@ -56,8 +57,13 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
         diff: d.diff ?? null,
         todos: d.todos ?? null,
         truncated: d.truncated ?? false,
-      })
+      }
+      // A picture card (PRD-24 I8): the path and title come from the call, the id from the result.
+      if (d.picture != null)
+        card.picture = { id: null, path: d.picture.path, title: d.picture.title ?? null }
+      items.push(card)
       break
+    }
     case 'session.tool_result': {
       const card = findLast(items, (i) => i.type === 'tool' && i.toolCallId === d.toolCallId)
       if (card?.type !== 'tool') break
@@ -68,6 +74,7 @@ export function applyEvent(view: ItemsView, e: SessionEvent): Applied {
       if (d.kind != null) card.kind = d.kind
       if (d.target != null) card.target = d.target
       if (d.todos != null) card.todos = d.todos
+      if (d.picture != null && card.picture) card.picture.id = d.picture.id
       card.truncated = (card.truncated ?? false) || (d.truncated ?? false)
       break
     }

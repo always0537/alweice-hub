@@ -3,15 +3,19 @@
 // agent's answer as Markdown (with a cursor while it is still coming), a tool card, a request
 // that ended with the answer picked, the agent's thinking as a folded row (ThinkingRow), and the
 // Hub's own notices (interrupted, failed) as one small centered line, and a compaction as a
-// divider (PRD-21). Only answers go through Markdown; everything else is text.
-import type { Item } from '../../api'
+// divider (PRD-21). A picture an agent showed (a picture card that succeeded with an id, PRD-24)
+// is a PictureCard; a running, failed or id-less one is a tool card like any other. Only answers
+// go through Markdown; everything else is text.
+import { computed } from 'vue'
+import type { Item, ToolItem } from '../../api'
 import { texts } from '../../texts'
 import Markdown from '../ui/Markdown.vue'
 import CompactionDivider from './CompactionDivider.vue'
 import ThinkingRow from './ThinkingRow.vue'
+import PictureCard from './PictureCard.vue'
 import ToolCard from './ToolCard.vue'
 
-defineProps<{
+const props = defineProps<{
   item: Item
   /** Whether the conversation runs. */
   live: boolean
@@ -22,6 +26,14 @@ defineProps<{
 }>()
 
 const small = 'text-[12px] text-faint'
+
+type Shown = ToolItem & { picture: { id: string; path: string; title: string | null } }
+/** The picture to show: a picture card that succeeded with an id; `null` for anything else. */
+const picture = computed<Shown | null>(() => {
+  const item = props.item
+  if (item.type !== 'tool' || item.kind !== 'picture' || item.ok !== true) return null
+  return typeof item.picture?.id === 'string' ? (item as Shown) : null
+})
 </script>
 
 <template>
@@ -45,6 +57,13 @@ const small = 'text-[12px] text-faint'
     >
       <Markdown :text="item.text" :streaming="streaming" />
     </div>
+    <PictureCard
+      v-else-if="picture"
+      :key="picture.picture.id"
+      :tool="picture"
+      :index="index"
+      :live="live"
+    />
     <ToolCard v-else-if="item.type === 'tool'" :tool="item" :index="index" :live="live" />
     <div
       v-else-if="item.type === 'request'"

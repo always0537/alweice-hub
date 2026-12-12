@@ -340,6 +340,7 @@ export type ToolKind =
   | 'skill'
   | 'agent'
   | 'todos'
+  | 'picture'
   | 'other'
 
 /** A file edit: the text before (`null` for a new file) and after. */
@@ -380,6 +381,11 @@ export interface ToolItem {
   diff?: ToolDiff | null
   todos?: ToolTodos | null
   truncated?: boolean
+  /**
+   * The picture the Hub's picture tool shows (PRD-24 I8); only a picture card has it: `path` and
+   * `title` from the call, `id` from the result (`null` until a result showed the picture).
+   */
+  picture?: { id: string | null; path: string; title: string | null }
 }
 
 /** One entry of a conversation. */
@@ -719,4 +725,21 @@ export async function importSession(
     SLOW_TIMEOUT_MS,
   )
   return (await res.json()) as Session
+}
+
+/**
+ * Whether a picture's copy is still there (PRD-24 I3): `present`, or `expired` when the core
+ * answers 404 (gone, or older than 30 days). Any other answer throws its ApiError; a core that
+ * cannot be reached throws `Unreachable` without the app's "Can't reach" (`quiet`).
+ */
+export async function getPicture(id: string): Promise<'present' | 'expired'> {
+  try {
+    await request('GET', `/api/pictures/${encodeURIComponent(id)}`, undefined, TIMEOUT_MS, {
+      quiet: true,
+    })
+    return 'present'
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return 'expired'
+    throw e
+  }
 }
