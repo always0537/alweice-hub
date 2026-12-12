@@ -306,9 +306,11 @@ impl ClaudeLive {
             "control_response" => self.take_response(line),
             "control_request" => {
                 // The Stop hook's input, `{}` when there is none (the SDK hands the callback
-                // `request.get("input")`): the schedules (DESIGN-19 D2). It is answered below.
+                // `request.get("input")`, and calls it only for a request with a
+                // `request_id`): the schedules (DESIGN-19 D2). It is answered below.
                 let request = line.get("request").unwrap_or(&Value::Null);
-                if request.get("subtype").and_then(Value::as_str) == Some("hook_callback")
+                if line.get("request_id").is_some()
+                    && request.get("subtype").and_then(Value::as_str) == Some("hook_callback")
                     && request.get("callback_id").and_then(Value::as_str)
                         == Some(control::STOP_HOOK)
                 {
