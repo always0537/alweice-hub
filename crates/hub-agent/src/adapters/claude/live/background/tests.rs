@@ -35,7 +35,7 @@ fn item(id: &str, kind: BackgroundKind, started_at: Option<i64>) -> BackgroundIt
         kind,
         description: format!("d-{id}"),
         started_at,
-        stoppable: false,
+        stoppable: kind != BackgroundKind::Scheduled,
     }
 }
 
@@ -246,7 +246,7 @@ fn work_rules_task_started_again() {
             kind: BackgroundKind::Subagent,
             description: "new".to_string(),
             started_at: Some(5),
-            stoppable: false,
+            stoppable: true,
         }]
     );
     // A snapshot of a known task only moves its start.
@@ -276,7 +276,7 @@ fn work_rules_task_started_again() {
             kind: BackgroundKind::Subagent,
             description: String::new(),
             started_at: Some(NOW),
-            stoppable: false,
+            stoppable: true,
         }]
     );
 }
@@ -317,4 +317,45 @@ fn work_rules_monitor() {
     );
     // The call is matched once: it is not waited for any more.
     assert!(work.monitor_calls.is_empty());
+}
+
+#[test]
+fn work_rules_stoppable() {
+    // ⑩ Every task is stoppable (a background shell, a background sub-agent, a workflow, a
+    // monitor, a foreground sub-agent); a schedule is not. Looked at before the turn's
+    // `result`, while the foreground sub-agent runs.
+    let mut work = Work::default();
+    work.take_assistant(&json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "toolu_m", "name": "Monitor", "input": {}}]}}));
+    work.take_system(
+        &changed(
+            json!([
+                task("s", "local_bash", 1),
+                task("a", "local_agent", 2),
+                task("w", "local_workflow", 3),
+                task("m", "local_bash", 4)
+            ]),
+            json!([]),
+        ),
+        NOW,
+    );
+    work.take_system(&started("m", "local_bash", true), NOW);
+    work.take_system(&started("f", "local_agent", false), NOW);
+    work.take_stop_hook(&json!({"session_crons": [{"id": "c", "prompt": "d-c"}]}));
+    let list = work.list();
+    let kinds: Vec<_> = list
+        .iter()
+        .map(|i| (i.id.as_str(), i.kind, i.stoppable))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("s", BackgroundKind::Shell, true),
+            ("a", BackgroundKind::Subagent, true),
+            ("w", BackgroundKind::Subagent, true),
+            ("m", BackgroundKind::Monitor, true),
+            ("f", BackgroundKind::Subagent, true),
+            ("c", BackgroundKind::Scheduled, false),
+        ]
+    );
 }

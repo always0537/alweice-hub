@@ -1,6 +1,6 @@
 //! A live Claude Code session: `claude` kept running, driven over stream-json on stdin and
 //! stdout and the control protocol (`initialize`, `can_use_tool`, `hook_callback`, `interrupt`,
-//! `set_model`, `set_permission_mode`).
+//! `set_model`, `set_permission_mode`, `stop_task`).
 //!
 //! The official Claude Agent SDK (Python) is the only description of that protocol, so what it
 //! does is ported from it; each ported function names its source and the SDK version, and
@@ -158,6 +158,7 @@ enum Pending {
         tokio::sync::oneshot::Sender<Result<(), DriverError>>,
         String,
     ),
+    StopTask(tokio::sync::oneshot::Sender<Result<(), DriverError>>),
 }
 
 /// One model `initialize` offered.
@@ -346,8 +347,10 @@ impl ClaudeLive {
         }
     }
 
-    /// The CLI's answer to an interrupt or a switch: hands it to the waiting [`Reply`], and a
-    /// switch that took effect becomes an event. An answer nothing waits for is skipped.
+    /// The CLI's answer to an interrupt, a switch or a stop: hands it to the waiting [`Reply`],
+    /// and a switch that took effect becomes an event. A stop does not: the task's end comes
+    /// later in the stream (`task_updated`, `background_tasks_changed`). An answer nothing
+    /// waits for is skipped.
     ///
     /// ported from claude-agent-sdk 0.2.190 _internal/query.py _read_messages (an `error`
     /// answer is the error, its text `error` or `Unknown error`) and _send_control_request
@@ -386,6 +389,9 @@ impl ClaudeLive {
                     self.mode = Some(mode.clone());
                     self.queue.push_back(SessionEvent::ModeChanged { mode });
                 }
+            }
+            Pending::StopTask(reply) => {
+                let _ = reply.send(result);
             }
         }
     }
@@ -712,6 +718,20 @@ impl LiveSession for ClaudeLive {
             self.interrupted = true;
         }
         Ok(reply)
+    }
+
+    /// ported from claude-agent-sdk 0.2.193 _internal/query.py Query.stop_task (the request; the
+    /// wait for its answer is the caller's, as for `interrupt`: the SDK's
+    /// `_send_control_request` waits itself, 60 seconds by default, while the Hub returns the
+    /// [`Reply`] and the core waits up to 8 seconds, as no method here keeps a timer). The turn
+    /// goes on: stopping one task is not an interrupt (`in_turn` and `interrupted` stay as they
+    /// are).
+    async fn stop_task(&mut self, task_id: &str) -> Result<Reply, DriverError> {
+        self.send_pending(
+            json!({"subtype": "stop_task", "task_id": task_id}),
+            Pending::StopTask,
+        )
+        .await
     }
 
     async fn answer(&mut self, request_id: &str, answer: Answer) -> Result<(), DriverError> {

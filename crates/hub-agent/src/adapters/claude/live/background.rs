@@ -11,6 +11,11 @@
 //! - a monitor is a `local_bash` task too: only its `task_started`'s `tool_use_id`, the id of
 //!   a `Monitor` tool call, tells it apart;
 //! - the schedules only in the Stop hook's input, `session_crons`.
+//!
+//! Every task listed can be stopped (`stop_task`): Claude Code 2.1.345 stopped background
+//! shells, monitors, background and foreground sub-agents and a sub-agent's own shells (the
+//! PRD-20 recordings); `local_workflow` was not recorded and is taken as a sub-agent. A
+//! schedule cannot: no control request removes one.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -261,6 +266,10 @@ impl Work {
     /// callback as it is (_internal/query.py _handle_control_request, claude-agent-sdk
     /// 0.2.193) and has no type for `session_crons`; the fields (`id`, `prompt`) are the
     /// Claude Code 2.1.345 recording's. A schedule's start is not known.
+    ///
+    /// A schedule is not `stoppable`, also the Hub's own rule (PRD-20 ADR-20-1: the adapter
+    /// tells, item by item, what can be stopped; the SDK has no such notion): no control
+    /// request removes a schedule.
     pub(super) fn take_stop_hook(&mut self, input: &Value) {
         let crons = match input.get("session_crons") {
             None => &[][..],
@@ -276,6 +285,7 @@ impl Work {
                     kind: BackgroundKind::Scheduled,
                     description: text(cron, "prompt"),
                     started_at: None,
+                    // A schedule cannot be stopped (see above).
                     stoppable: false,
                 })
             })
@@ -289,6 +299,12 @@ impl Work {
 
     /// The work now (DESIGN-19 D4): the background and foreground tasks, each once, by start
     /// then id; then the schedules by id.
+    ///
+    /// Every task is `stoppable`, the Hub's own rule (PRD-20 ADR-20-1: the adapter tells, item
+    /// by item, what can be stopped; the SDK has no such notion): only sub-agents, shells and
+    /// monitors are listed here ([`Self::kind_of`]), and Claude Code 2.1.345 stopped each of
+    /// them with `stop_task` (the PRD-20 recordings). `local_workflow` was not recorded and is
+    /// taken as a sub-agent.
     fn list(&self) -> Vec<BackgroundItem> {
         let mut seen = HashSet::new();
         let mut tasks: Vec<BackgroundItem> = self
@@ -303,7 +319,7 @@ impl Work {
                     kind: known.kind,
                     description: known.description.clone(),
                     started_at: Some(known.started_at),
-                    stoppable: false,
+                    stoppable: true,
                 })
             })
             .collect();
