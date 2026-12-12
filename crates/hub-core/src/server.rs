@@ -1,5 +1,8 @@
 //! The HTTP server: the request checks in order (Host → method → Origin → Content-Type → body
 //! limit → sign-in → routes), the routes, and the response headers every answer carries.
+//! `/mcp`, the agents' MCP endpoint, is outside `/api`: it gets no Origin, Content-Type or
+//! sign-in check (only Host, method and the body limit) and checks the key of the request itself
+//! (see `agent_mcp`).
 
 use std::ffi::OsString;
 use std::future::Future;
@@ -26,6 +29,7 @@ use tokio::task::JoinHandle;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 
+use crate::agent_mcp::{self, AgentMcp};
 use crate::agents;
 use crate::auth::{self, LoginLimiter};
 use crate::clock::Clock;
@@ -244,6 +248,8 @@ pub struct AppState {
     pub(crate) login_limiter: tokio::sync::Mutex<LoginLimiter>,
     /// Set to true by `POST /api/hub/stop`; the core then stops as on Ctrl+C.
     pub(crate) stop_requested: watch::Sender<bool>,
+    /// The agents' MCP endpoint: its tools and the key of each running launch.
+    pub(crate) agent_mcp: Arc<AgentMcp>,
     /// The session list.
     pub(crate) sessions: Arc<Sessions>,
     /// Turns true when the server stops; the event sockets then close (they outlive the HTTP
@@ -309,6 +315,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .route(auth::LOGOUT_PATH, post(auth::logout))
         .route(hub::HUB_PATH, get(hub::info))
         .route(hub::STOP_PATH, post(hub::stop))
+        .route(agent_mcp::MCP_PATH, post(agent_mcp::handle))
         .merge(agents::routes())
         .merge(dirs::routes())
         .merge(sessions_api::routes())
@@ -338,6 +345,7 @@ pub struct RunningServer {
     /// How many event sockets are open.
     sockets: watch::Receiver<usize>,
     sessions: Arc<Sessions>,
+    agent_mcp: Arc<AgentMcp>,
     task: JoinHandle<io::Result<()>>,
 }
 
@@ -363,6 +371,11 @@ impl RunningServer {
     /// The sessions the routes use, so they can be ended together with the server (K24).
     pub fn sessions(&self) -> Arc<Sessions> {
         self.sessions.clone()
+    }
+
+    /// The agents' MCP endpoint, so tests can get a key for it.
+    pub fn agent_mcp(&self) -> Arc<AgentMcp> {
+        self.agent_mcp.clone()
     }
 
     /// Stops accepting, closes the event sockets, lets open requests finish and the sockets
@@ -407,6 +420,14 @@ pub async fn serve(
     let (stop_tx, stop_requested) = watch::channel(false);
     let log = Log::new(&config.data_dir);
     let db = Db::new(conn);
+    // No tool yet (the picture tool is PRD24-S2).
+    let agent_mcp = Arc::new(AgentMcp::new(
+        config.data_dir.clone(),
+        addr.port(),
+        config.hooks.version().to_string(),
+        log.clone(),
+        Vec::new(),
+    ));
     let mut sessions = Sessions::new(
         db.clone(),
         log.clone(),
@@ -438,6 +459,7 @@ pub async fn serve(
         log,
         db,
         sessions: sessions.clone(),
+        agent_mcp: agent_mcp.clone(),
         web,
         config,
         login_limiter: tokio::sync::Mutex::default(),
@@ -463,6 +485,7 @@ pub async fn serve(
         closing,
         sockets,
         sessions,
+        agent_mcp,
         task,
     })
 }

@@ -1,0 +1,341 @@
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+
+use super::*;
+
+/// A tool for the tests: what `prepare` and `call` answer is set, and what they got is kept.
+struct FakeTool {
+    name: &'static str,
+    auto_allow: bool,
+    /// `Err` makes `prepare` fail with that reason.
+    prepare: Result<PathBuf, String>,
+    outcome: Mutex<ToolOutcome>,
+    prepared: Mutex<Vec<ToolContext>>,
+    calls: Mutex<Vec<(ToolContext, Value)>>,
+}
+
+impl FakeTool {
+    fn new(name: &'static str) -> FakeTool {
+        FakeTool {
+            name,
+            auto_allow: true,
+            prepare: Ok(PathBuf::from(format!("/drafts/{name}"))),
+            outcome: Mutex::new(ToolOutcome::Ok("done".to_string())),
+            prepared: Mutex::default(),
+            calls: Mutex::default(),
+        }
+    }
+
+    fn guide(name: &str) -> String {
+        format!("## {name}\n\nUse {name} when asked.")
+    }
+}
+
+#[async_trait::async_trait]
+impl AgentTool for FakeTool {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn description(&self) -> &'static str {
+        "A tool for the tests."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({"type": "object", "properties": {"a": {"type": "number"}}})
+    }
+
+    fn auto_allow(&self) -> bool {
+        self.auto_allow
+    }
+
+    fn prepare(&self, ctx: &ToolContext) -> Result<ToolPrep, ToolError> {
+        self.prepared.lock().unwrap().push(ctx.clone());
+        match &self.prepare {
+            Ok(dir) => Ok(ToolPrep {
+                extra_dirs: vec![dir.clone()],
+                guide: FakeTool::guide(self.name),
+            }),
+            Err(reason) => Err(ToolError(reason.clone())),
+        }
+    }
+
+    async fn call(&self, ctx: &ToolContext, args: Value) -> ToolOutcome {
+        self.calls.lock().unwrap().push((ctx.clone(), args));
+        self.outcome.lock().unwrap().clone()
+    }
+}
+
+struct Setup {
+    _dir: tempfile::TempDir,
+    data: PathBuf,
+    cwd: PathBuf,
+    log: Log,
+}
+
+fn setup() -> Setup {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let cwd = dir.path().join("work");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let log = Log::new(&data);
+    Setup {
+        _dir: dir,
+        data,
+        cwd,
+        log,
+    }
+}
+
+fn mcp(s: &Setup, tools: Vec<Arc<dyn AgentTool>>) -> AgentMcp {
+    AgentMcp::new(
+        s.data.clone(),
+        7801,
+        "9.9.9".to_string(),
+        s.log.clone(),
+        tools,
+    )
+}
+
+fn log_text(log: &Log) -> String {
+    std::fs::read_to_string(log.path()).unwrap_or_default()
+}
+
+fn ctx(s: &Setup, session: &str) -> ToolContext {
+    ToolContext {
+        session: session.to_string(),
+        cwd: s.cwd.clone(),
+        data_dir: s.data.clone(),
+    }
+}
+
+fn guide_path(data: &Path, session: &str) -> PathBuf {
+    data.join("agent-guides").join(format!("{session}.md"))
+}
+
+#[test]
+fn prepare_launch_gives_a_ticket() {
+    for auto_allow in [true, false] {
+        let s = setup();
+        let mut fake = FakeTool::new("fake_tool");
+        fake.auto_allow = auto_allow;
+        let fake = Arc::new(fake);
+        let m = mcp(&s, vec![fake.clone()]);
+        let ticket = m.prepare_launch("S1", &s.cwd);
+
+        assert_eq!(ticket.key.len(), 64);
+        assert!(
+            ticket
+                .key
+                .chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
+            "{}",
+            ticket.key
+        );
+        assert_eq!(ticket.mcp_url, "http://127.0.0.1:7801/mcp");
+        assert_eq!(ticket.guide_file, guide_path(&s.data, "S1"));
+        assert_eq!(
+            std::fs::read_to_string(&ticket.guide_file).unwrap(),
+            ticket.guide_text
+        );
+        assert_eq!(
+            ticket.guide_text,
+            format!("{GUIDE_HEADER}\n\n{}\n", FakeTool::guide("fake_tool"))
+        );
+        assert!(ticket.guide_text.starts_with(
+            "# Alweice Hub\n\nThis session runs inside Alweice Hub, and the user often reads the \
+             conversation on a phone. The\nalweice-hub MCP server gives you the tools below. Use \
+             them as described here.\n\n"
+        ));
+        assert_eq!(ticket.extra_dirs, vec![PathBuf::from("/drafts/fake_tool")]);
+        assert_eq!(ticket.tools, vec!["fake_tool".to_string()]);
+        let expected_allow: Vec<String> = if auto_allow {
+            vec!["fake_tool".to_string()]
+        } else {
+            vec![]
+        };
+        assert_eq!(ticket.auto_allow, expected_allow);
+        assert!(m.active_sessions().contains("S1"));
+        assert_eq!(*fake.prepared.lock().unwrap(), vec![ctx(&s, "S1")]);
+        // The key never shows in the ticket's Debug.
+        assert!(!format!("{ticket:?}").contains(&ticket.key));
+    }
+}
+
+#[test]
+fn an_old_ticket_does_not_revoke_a_new_one() {
+    let s = setup();
+    let m = mcp(&s, vec![Arc::new(FakeTool::new("fake_tool"))]);
+    let first = m.prepare_launch("S1", &s.cwd);
+    std::fs::write(&first.guide_file, "written by the first launch").unwrap();
+    let second = m.prepare_launch("S1", &s.cwd);
+    assert_ne!(first.key, second.key);
+
+    drop(first);
+    assert_eq!(
+        std::fs::read_to_string(guide_path(&s.data, "S1")).unwrap(),
+        second.guide_text
+    );
+    assert!(m.active_sessions().contains("S1"));
+
+    drop(second);
+    assert!(!guide_path(&s.data, "S1").exists());
+    assert!(!m.active_sessions().contains("S1"));
+}
+
+#[test]
+fn a_tool_that_fails_to_prepare_is_left_out() {
+    let s = setup();
+    let mut broken = FakeTool::new("broken_tool");
+    broken.prepare = Err("no drafts folder".to_string());
+    let m = mcp(
+        &s,
+        vec![Arc::new(broken), Arc::new(FakeTool::new("fake_tool"))],
+    );
+    let before = log_text(&s.log).lines().count();
+    let ticket = m.prepare_launch("S1", &s.cwd);
+
+    assert_eq!(ticket.tools, vec!["fake_tool".to_string()]);
+    assert_eq!(ticket.auto_allow, vec!["fake_tool".to_string()]);
+    assert_eq!(ticket.extra_dirs, vec![PathBuf::from("/drafts/fake_tool")]);
+    assert_eq!(
+        ticket.guide_text,
+        format!("{GUIDE_HEADER}\n\n{}\n", FakeTool::guide("fake_tool"))
+    );
+    assert!(!ticket.guide_text.contains("broken_tool"));
+    let log = log_text(&s.log);
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), before + 1, "{log}");
+    let line = lines.last().unwrap();
+    assert!(
+        line.contains("broken_tool") && line.contains("no drafts folder"),
+        "{line}"
+    );
+    assert!(!log.contains(&ticket.key));
+    assert!(m.active_sessions().contains("S1"));
+}
+
+#[test]
+fn a_guide_that_cannot_be_written_mounts_nothing() {
+    let s = setup();
+    let m = mcp(&s, vec![Arc::new(FakeTool::new("fake_tool"))]);
+    // After `new`, which deletes `agent-guides`: a file where the folder should be.
+    std::fs::write(s.data.join("agent-guides"), "in the way").unwrap();
+    let before = log_text(&s.log).lines().count();
+    let ticket = m.prepare_launch("S1", &s.cwd);
+
+    assert!(ticket.tools.is_empty());
+    assert!(ticket.extra_dirs.is_empty());
+    assert!(ticket.auto_allow.is_empty());
+    assert_eq!(ticket.guide_text, "");
+    let log = log_text(&s.log);
+    assert_eq!(log.lines().count(), before + 1, "{log}");
+    assert!(!log.contains(&ticket.key));
+    assert!(m.active_sessions().contains("S1"));
+}
+
+#[test]
+fn new_removes_old_guides() {
+    let s = setup();
+    let guides = s.data.join("agent-guides");
+    std::fs::create_dir_all(&guides).unwrap();
+    std::fs::write(guides.join("old.md"), "an old guide").unwrap();
+    let _m = mcp(&s, vec![Arc::new(FakeTool::new("fake_tool"))]);
+    assert!(!guides.exists());
+}
+
+#[test]
+fn no_tools_mount_nothing() {
+    let s = setup();
+    let m = mcp(&s, Vec::new());
+    let ticket = m.prepare_launch("S1", &s.cwd);
+
+    assert!(ticket.tools.is_empty());
+    assert!(ticket.extra_dirs.is_empty());
+    assert!(ticket.auto_allow.is_empty());
+    assert_eq!(ticket.guide_text, "");
+    assert!(!ticket.guide_file.exists());
+    assert!(m.active_sessions().contains("S1"));
+}
+
+fn request(method: &str, params: Value) -> Vec<u8> {
+    json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+        .to_string()
+        .into_bytes()
+}
+
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(f)
+}
+
+#[test]
+fn tools_are_listed_and_called() {
+    let s = setup();
+    let fake = Arc::new(FakeTool::new("fake_tool"));
+    let mut broken = FakeTool::new("broken_tool");
+    broken.prepare = Err("no drafts folder".to_string());
+    let m = mcp(&s, vec![fake.clone(), Arc::new(broken)]);
+    let ticket = m.prepare_launch("S1", &s.cwd);
+    let key = Some(ticket.key.as_str());
+
+    let (status, body) = block_on(m.answer(key, &request("tools/list", json!({}))));
+    assert_eq!(status, 200);
+    assert_eq!(
+        body.unwrap()["result"],
+        json!({"tools": [{
+            "name": "fake_tool",
+            "description": "A tool for the tests.",
+            "inputSchema": {"type": "object", "properties": {"a": {"type": "number"}}},
+        }]})
+    );
+
+    let call = request(
+        "tools/call",
+        json!({"name": "fake_tool", "arguments": {"a": 1}}),
+    );
+    let (status, body) = block_on(m.answer(key, &call));
+    assert_eq!(status, 200);
+    assert_eq!(
+        body.unwrap()["result"],
+        json!({"content": [{"type": "text", "text": "done"}]})
+    );
+    assert_eq!(
+        *fake.calls.lock().unwrap(),
+        vec![(ctx(&s, "S1"), json!({"a": 1}))]
+    );
+
+    *fake.outcome.lock().unwrap() = ToolOutcome::Err("bad".to_string());
+    let (_, body) = block_on(m.answer(key, &call));
+    assert_eq!(
+        body.unwrap()["result"],
+        json!({"content": [{"type": "text", "text": "bad"}], "isError": true})
+    );
+
+    // No arguments: the tool gets an empty object.
+    let (_, _) = block_on(m.answer(key, &request("tools/call", json!({"name": "fake_tool"}))));
+    assert_eq!(fake.calls.lock().unwrap().last().unwrap().1, json!({}));
+
+    for name in ["nope", "broken_tool"] {
+        let (status, body) = block_on(m.answer(key, &request("tools/call", json!({"name": name}))));
+        assert_eq!(status, 200);
+        assert_eq!(
+            body.unwrap()["result"],
+            json!({"content": [{"type": "text", "text": format!("Unknown tool: {name}")}], "isError": true}),
+            "{name}"
+        );
+    }
+
+    // A new launch of S1 replaces the key; dropping the first ticket leaves the second working.
+    let ping = request("ping", json!({}));
+    let second = m.prepare_launch("S1", &s.cwd);
+    assert_eq!(block_on(m.answer(key, &ping)).0, 401);
+    assert_eq!(block_on(m.answer(Some(&second.key), &ping)).0, 200);
+    drop(ticket);
+    assert_eq!(block_on(m.answer(Some(&second.key), &ping)).0, 200);
+}
