@@ -12,7 +12,7 @@ pub const WEB_DIR_NAME: &str = "alweice-web";
 
 /// Where cargo puts its output: `CARGO_TARGET_DIR` when set (relative to the repo root), else
 /// `<repo>/target`.
-fn target_dir() -> PathBuf {
+pub fn target_dir() -> PathBuf {
     match std::env::var_os("CARGO_TARGET_DIR").filter(|v| !v.is_empty()) {
         Some(dir) => repo_root().join(dir),
         None => repo_root().join("target"),
