@@ -10,6 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+use common::install_env::wait_lock_let_go;
 use common::update_env::{self, ARCHIVE};
 use common::{DataDir, files_under, hub_at, installed_exe, put_installed, sidecar, text};
 use hub_client::testing::fake_release::FakeRelease;
@@ -447,6 +448,7 @@ fn cleanup_of_a_file_in_bin_waits_for_the_folder_lock() {
 
     // Let go: deleted, and only the file.
     drop(held);
+    wait_lock_let_go(&data.join("install.lock"));
     let out = cleanup();
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(!old.exists());
