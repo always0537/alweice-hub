@@ -682,4 +682,21 @@ describe('the reader’s place', () => {
     expect(scroller.scrollTop).toBe(10)
     expect(byTest('jump-latest').exists()).toBe(true)
   })
+
+  it('a reader at the bottom keeps following when the scrolled area gets shorter', async () => {
+    // The task list opening or the window made smaller moves nothing and sends no scroll event.
+    await openS1(viewOf({ items: [{ type: 'user', text: 'hi' }] }))
+    const scroller = byTest('scroller').element as HTMLElement
+    const scrollTo = vi.fn()
+    scroller.scrollTo = scrollTo as never
+    Object.defineProperty(scroller, 'scrollHeight', { value: 1000, configurable: true })
+    Object.defineProperty(scroller, 'clientHeight', { value: 500, configurable: true })
+    scroller.scrollTop = 500
+    await byTest('scroller').trigger('scroll')
+
+    Object.defineProperty(scroller, 'clientHeight', { value: 300, configurable: true })
+    await send(ev(6, 'text', { messageId: 'm1', delta: 'more' }))
+    expect(scrollTo).toHaveBeenCalledWith({ top: 1000, behavior: 'auto' })
+    expect(byTest('jump-latest').exists()).toBe(false)
+  })
 })

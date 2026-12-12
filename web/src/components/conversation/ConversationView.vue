@@ -400,8 +400,13 @@ const scrolledUp = ref(false)
 const progressive = useProgressiveBlocks({ blocks, scroller, keyOf: (b) => String(b.key) })
 const visible = progressive.visible
 
+// The scroll position `scrolledUp` was last worked out at.
+let placeTop = 0
+
 function onScroll() {
-  if (scroller.value) scrolledUp.value = isScrolledUp(scroller.value)
+  if (!scroller.value) return
+  scrolledUp.value = isScrolledUp(scroller.value)
+  placeTop = scroller.value.scrollTop
 }
 
 function toBottom(smooth = false) {
@@ -410,6 +415,7 @@ function toBottom(smooth = false) {
   const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches
   el.scrollTo({ top: el.scrollHeight, behavior: smooth && !still ? 'smooth' : 'auto' })
   scrolledUp.value = false
+  placeTop = el.scrollTop
 }
 
 /** The conversation shown, its content changed in place (not another one, not read again). */
@@ -420,14 +426,16 @@ function changedInPlace(
   return now !== null && before !== null && nowId === beforeId && toRaw(now) === toRaw(before)
 }
 
-// Where the reader is, read again before the change is drawn. Setting scrollTop moves the page at
-// once, but its scroll event comes only with the next frame: an event that lands in between
-// would otherwise find `scrolledUp` still false and take a reader who just scrolled up back down.
-// Before the page is updated, the scroll position is still the reader's own.
+// Where the reader is, read again before the change is drawn when they have moved since. Setting
+// scrollTop moves the page at once, but its scroll event comes only with the next frame: an event
+// that lands in between would otherwise find `scrolledUp` still false and take a reader who just
+// scrolled up back down. Before the page is updated, the scroll position is still the reader's
+// own. Only a moved position counts: a scrolled area that got shorter (the task list opened, the
+// window made smaller) leaves a reader who was at the bottom following, as before.
 watch(
   () => [id.value, view.value] as const,
   (now, before) => {
-    if (changedInPlace(now, before)) onScroll()
+    if (changedInPlace(now, before) && scroller.value?.scrollTop !== placeTop) onScroll()
   },
   { deep: true, flush: 'pre' },
 )
