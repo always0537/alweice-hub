@@ -1689,3 +1689,451 @@ async fn live_update_steps_become_todos() {
         }
     }
 }
+
+/// Asserts no event comes within a second.
+async fn no_event(live: &mut Box<dyn LiveSession>) {
+    let got = tokio::time::timeout(Duration::from_secs(1), live.next_event()).await;
+    assert!(got.is_err(), "{got:?}");
+}
+
+/// The events up to and with the `n`th `Usage`.
+async fn until_usages(live: &mut Box<dyn LiveSession>, n: usize) -> Vec<SessionEvent> {
+    let mut events = Vec::new();
+    let mut seen = 0;
+    while seen < n {
+        let event = live.next_event().await.unwrap();
+        if matches!(event, SessionEvent::Usage { .. }) {
+            seen += 1;
+        }
+        events.push(event);
+    }
+    events
+}
+
+/// Now, in Unix milliseconds.
+fn now_ms() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}
+
+/// The turn markers of `events`, in order: `start`, `end <how>`, `reply`, `text <delta>` and
+/// `bg [<id> <kind>, ...]`. Asserts each background item's `startedAt` is within
+/// `from..=to`, and returns the descriptions of the items, by id.
+fn marks(events: &[SessionEvent], from: i64, to: i64) -> (Vec<String>, Vec<(String, String)>) {
+    let mut marks = Vec::new();
+    let mut descriptions = Vec::new();
+    for event in events {
+        match event {
+            SessionEvent::TurnStarted {} => marks.push("start".to_string()),
+            SessionEvent::TurnEnded(end) => marks.push(format!("end {end:?}")),
+            SessionEvent::ReplyArrived {} => marks.push("reply".to_string()),
+            SessionEvent::Text { delta, .. } => marks.push(format!("text {delta}")),
+            SessionEvent::Background { items } => {
+                let list: Vec<String> = items
+                    .iter()
+                    .map(|item| {
+                        let at = item.started_at.expect("startedAt");
+                        assert!(from <= at && at <= to, "{item:?} not in {from}..={to}");
+                        descriptions.push((item.id.clone(), item.description.clone()));
+                        let kind = serde_json::to_value(item.kind).unwrap();
+                        format!("{} {}", item.id, kind.as_str().unwrap())
+                    })
+                    .collect();
+                marks.push(format!("bg [{}]", list.join(", ")));
+            }
+            _ => {}
+        }
+    }
+    (marks, descriptions)
+}
+
+/// Only the `bg` markers of `marks`.
+fn bg_marks(marks: &[String]) -> Vec<&str> {
+    marks
+        .iter()
+        .filter(|m| m.starts_with("bg "))
+        .map(String::as_str)
+        .collect()
+}
+
+#[tokio::test]
+async fn live_daemon_command_is_background() {
+    // What agy 1.5.27 printed for a daemon command (`agy5.jsonl`): the turn ends while the
+    // command runs; it completes later and agy replies by itself.
+    let fake = Fake::new();
+    fake.agy(vec![on("session/prompt", fake.jsonl("turn_daemon.jsonl"))]);
+    let mut live = started(&fake).await;
+    let from = now_ms();
+
+    live.prompt("run a daemon").await.unwrap();
+    let mut events = turn(&mut live).await;
+    events.extend(until_usages(&mut live, 1).await);
+    let (marks, descriptions) = marks(&events, from, now_ms());
+    let daemon = "call_13660987548533993760";
+    let ended = marks.iter().position(|m| m == "end Done").unwrap();
+    let bg: Vec<(usize, &String)> = marks
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.starts_with("bg "))
+        .collect();
+    assert_eq!(
+        bg.iter().map(|(_, m)| m.as_str()).collect::<Vec<_>>(),
+        vec![format!("bg [{daemon} shell]").as_str(), "bg []"],
+        "{marks:?}"
+    );
+    assert!(bg[0].0 < ended && ended < bg[1].0, "{marks:?}");
+    assert_eq!(
+        descriptions,
+        vec![(daemon.to_string(), "sleep 30; echo agy-done".to_string())]
+    );
+}
+
+#[tokio::test]
+async fn live_schedule_is_background_until_deleted() {
+    // What agy 1.5.27 printed for a recurring schedule, its two ticks, and its deletion
+    // (`agy3.jsonl`).
+    let fake = Fake::new();
+    fake.agy(vec![
+        (
+            "delete it".to_string(),
+            fake.jsonl("turn_schedule_delete.jsonl"),
+        ),
+        on("session/prompt", fake.jsonl("turn_schedule.jsonl")),
+    ]);
+    let mut live = started(&fake).await;
+    let from = now_ms();
+    let schedule = "call_16896827671335451197";
+
+    live.prompt("make a schedule").await.unwrap();
+    let first = turn(&mut live).await;
+    let (first_marks, descriptions) = marks(&first, from, now_ms());
+    assert_eq!(
+        bg_marks(&first_marks),
+        vec![format!("bg [{schedule} scheduled]").as_str()],
+        "{first_marks:?}"
+    );
+    assert_eq!(
+        descriptions,
+        vec![(schedule.to_string(), "reply with the word tick".to_string())]
+    );
+    // The two ticks, up to the recording's last `usage_update`.
+    let ticks = until_usages(&mut live, 2).await;
+    assert_eq!(
+        bg_marks(&marks(&ticks, from, now_ms()).0),
+        Vec::<&str>::new()
+    );
+
+    live.prompt("delete it").await.unwrap();
+    let second = turn(&mut live).await;
+    let (second_marks, _) = marks(&second, from, now_ms());
+    assert_eq!(bg_marks(&second_marks), vec!["bg []"], "{second_marks:?}");
+    no_event(&mut live).await;
+}
+
+#[tokio::test]
+async fn live_timer_counts_within_the_turn() {
+    // What agy 1.5.27 printed for a one-shot timer (`agy2.jsonl`): agy holds the turn until
+    // it goes off.
+    let fake = Fake::new();
+    fake.agy(vec![on("session/prompt", fake.jsonl("turn_timer.jsonl"))]);
+    let mut live = started(&fake).await;
+    let from = now_ms();
+
+    live.prompt("set a timer").await.unwrap();
+    let events = turn(&mut live).await;
+    let (marks, descriptions) = marks(&events, from, now_ms());
+    let timer = "call_15010989711241521466";
+    assert_eq!(
+        bg_marks(&marks),
+        vec![format!("bg [{timer} scheduled]").as_str(), "bg []"],
+        "{marks:?}"
+    );
+    assert_eq!(marks.last().map(String::as_str), Some("end Done"));
+    assert_eq!(
+        descriptions,
+        vec![(timer.to_string(), "reply with the word woke".to_string())]
+    );
+}
+
+#[tokio::test]
+async fn live_timer_leaves_on_stop() {
+    // What agy 1.5.27 printed when stopped during a one-shot timer (`agy7.jsonl`).
+    let fake = Fake::new();
+    fake.agy(vec![
+        on("session/cancel", fake.jsonl("turn_timer_cancelled.jsonl")),
+        on("session/prompt", fake.jsonl("turn_timer_stop.jsonl")),
+    ]);
+    let mut live = started(&fake).await;
+    let from = now_ms();
+    let timer = "call_4099927676238253630";
+
+    live.prompt("set a timer").await.unwrap();
+    let mut before = Vec::new();
+    loop {
+        let event = live.next_event().await.unwrap();
+        let listed = matches!(&event, SessionEvent::Background { items } if !items.is_empty());
+        before.push(event);
+        if listed {
+            break;
+        }
+    }
+    let (before_marks, _) = marks(&before, from, now_ms());
+    assert_eq!(
+        bg_marks(&before_marks),
+        vec![format!("bg [{timer} scheduled]").as_str()]
+    );
+
+    live.interrupt().await.unwrap().await.unwrap().unwrap();
+    let after = turn(&mut live).await;
+    let (after_marks, _) = marks(&after, from, now_ms());
+    let after_marks: Vec<&str> = after_marks
+        .iter()
+        .map(String::as_str)
+        .filter(|m| m.starts_with("bg ") || m.starts_with("end "))
+        .collect();
+    assert_eq!(after_marks, vec!["bg []", "end Interrupted"]);
+}
+
+#[tokio::test]
+async fn live_plain_commands_and_subagents_are_not_background() {
+    // What agy 1.5.27 printed for a background command and a subagent (`agy1.jsonl`), and for
+    // a command it was told not to wait for (`agy9.jsonl`): agy holds the turn for both.
+    for fixture in [
+        "turn_background_command.jsonl",
+        "turn_background_no_wait.jsonl",
+    ] {
+        let fake = Fake::new();
+        fake.agy(vec![on("session/prompt", fake.jsonl(fixture))]);
+        let mut live = started(&fake).await;
+        live.prompt("run it").await.unwrap();
+        let events = turn(&mut live).await;
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, SessionEvent::Background { .. })),
+            "{fixture}: {events:#?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_replayed_calls_are_not_background() {
+    // A resumed session replays a schedule still in progress: the old process's, ended with it.
+    let fake = Fake::new();
+    let replayed = update(json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call_old",
+        "name": "schedule",
+        "rawInput": {"CronExpression": "* * * * *", "Prompt": "tick"},
+        "status": "in_progress",
+    }));
+    fake.agy(vec![
+        on(
+            "session/load",
+            vec![
+                replayed,
+                result_of(&in_auto(fake.json("session_load.json"))),
+            ],
+        ),
+        on("session/prompt", fake.jsonl("turn_list.jsonl")),
+    ]);
+    let mut live = fake.start(Some(ID)).await.unwrap();
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::History { .. })
+    ));
+    assert_eq!(live.next_event().await, Some(fixture_ready()));
+    no_event(&mut live).await;
+
+    live.prompt("hi").await.unwrap();
+    let events = turn(&mut live).await;
+    assert_eq!(events.first(), Some(&SessionEvent::TurnStarted {}));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, SessionEvent::Background { .. })),
+        "{events:#?}"
+    );
+}
+
+/// The next event, which must come within 5 seconds.
+async fn next_soon(live: &mut Box<dyn LiveSession>) -> SessionEvent {
+    tokio::time::timeout(Duration::from_secs(5), live.next_event())
+        .await
+        .expect("no event")
+        .unwrap()
+}
+
+/// Only the `start`, `end`, `reply` and `text` markers of `events`.
+fn reply_marks(events: &[SessionEvent]) -> Vec<String> {
+    marks(events, i64::MIN, i64::MAX)
+        .0
+        .into_iter()
+        .filter(|m| !m.starts_with("bg "))
+        .collect()
+}
+
+#[tokio::test]
+async fn live_reply_after_a_daemon_command() {
+    let fake = Fake::new();
+    fake.agy(vec![on("session/prompt", fake.jsonl("turn_daemon.jsonl"))]);
+    let mut live = started(&fake).await;
+
+    live.prompt("run a daemon").await.unwrap();
+    let mut events = turn(&mut live).await;
+    events.extend(until_usages(&mut live, 1).await);
+    events.push(next_soon(&mut live).await);
+    let marks = reply_marks(&events);
+    assert_eq!(
+        marks[marks.len() - 3..],
+        [
+            "end Done".to_string(),
+            "text \n\n已完成，輸出為 agy-done。".to_string(),
+            "reply".to_string(),
+        ][..],
+        "{marks:?}"
+    );
+    assert_eq!(marks.iter().filter(|m| *m == "start").count(), 1);
+    assert_eq!(marks.iter().filter(|m| *m == "reply").count(), 1);
+    // After the `Usage` of agy's last update.
+    assert_eq!(events.last(), Some(&SessionEvent::ReplyArrived {}));
+    assert!(matches!(
+        events[events.len() - 2],
+        SessionEvent::Usage { .. }
+    ));
+    no_event(&mut live).await;
+}
+
+#[tokio::test]
+async fn live_reply_on_each_scheduled_tick() {
+    let fake = Fake::new();
+    fake.agy(vec![
+        (
+            "delete it".to_string(),
+            fake.jsonl("turn_schedule_delete.jsonl"),
+        ),
+        on("session/prompt", fake.jsonl("turn_schedule.jsonl")),
+    ]);
+    let mut live = started(&fake).await;
+
+    live.prompt("make a schedule").await.unwrap();
+    let first = turn(&mut live).await;
+    assert!(!reply_marks(&first).contains(&"reply".to_string()));
+    let mut ticks = until_usages(&mut live, 2).await;
+    ticks.push(next_soon(&mut live).await);
+    assert_eq!(
+        reply_marks(&ticks),
+        ["text \n\ntick", "reply", "text \n\ntick", "reply"],
+    );
+
+    live.prompt("delete it").await.unwrap();
+    let second = turn(&mut live).await;
+    assert!(!reply_marks(&second).contains(&"reply".to_string()));
+    no_event(&mut live).await;
+}
+
+#[tokio::test]
+async fn live_reply_within_a_turn_is_not_flagged() {
+    for fixture in [
+        "turn_timer.jsonl",
+        "turn_background_command.jsonl",
+        "turn_background_no_wait.jsonl",
+        "turn_list.jsonl",
+    ] {
+        let fake = Fake::new();
+        fake.agy(vec![on("session/prompt", fake.jsonl(fixture))]);
+        let mut live = started(&fake).await;
+        live.prompt("hi").await.unwrap();
+        let events = turn(&mut live).await;
+        assert!(
+            !events.contains(&SessionEvent::ReplyArrived {}),
+            "{fixture}: {events:#?}"
+        );
+        no_event(&mut live).await;
+    }
+}
+
+#[tokio::test]
+async fn live_reply_racing_a_prompt_is_not_flagged() {
+    // Reply text comes after the turn ended, and its `usage_update` after the next prompt.
+    let fake = Fake::new();
+    fake.agy(vec![
+        (
+            "again".to_string(),
+            vec![
+                update(json!({"sessionUpdate": "usage_update", "used": 1, "size": 100})),
+                json!({"jsonrpc": "2.0", "id": 4, "result": {"stopReason": "end_turn"}})
+                    .to_string(),
+            ],
+        ),
+        on(
+            "session/prompt",
+            vec![
+                prompt_response(json!({"stopReason": "end_turn"})),
+                update(chunk("late", None)),
+            ],
+        ),
+    ]);
+    let mut live = started(&fake).await;
+
+    live.prompt("hi").await.unwrap();
+    let mut events = turn(&mut live).await;
+    loop {
+        let event = live.next_event().await.unwrap();
+        let late = matches!(&event, SessionEvent::Text { delta, .. } if delta == "late");
+        events.push(event);
+        if late {
+            break;
+        }
+    }
+    live.prompt("again").await.unwrap();
+    events.extend(turn(&mut live).await);
+    assert!(events.contains(&usage(1, 100)), "{events:#?}");
+    assert!(
+        !events.contains(&SessionEvent::ReplyArrived {}),
+        "{events:#?}"
+    );
+    no_event(&mut live).await;
+}
+
+#[tokio::test]
+async fn live_reply_needs_text_and_usage() {
+    let usage_update = || update(json!({"sessionUpdate": "usage_update", "used": 1, "size": 100}));
+    let cases = [
+        // Only a `usage_update`.
+        vec![usage_update()],
+        // An empty chunk, then a `usage_update`.
+        vec![update(chunk("", None)), usage_update()],
+        // Text, and no `usage_update`.
+        vec![update(chunk("late", None))],
+    ];
+    for after in cases {
+        let fake = Fake::new();
+        let mut lines = vec![prompt_response(json!({"stopReason": "end_turn"}))];
+        lines.extend(after.clone());
+        fake.agy(vec![on("session/prompt", lines)]);
+        let mut live = started(&fake).await;
+        live.prompt("hi").await.unwrap();
+        assert_eq!(
+            turn(&mut live).await,
+            vec![
+                SessionEvent::TurnStarted {},
+                SessionEvent::TurnEnded(TurnEnd::Done)
+            ]
+        );
+        let mut events = Vec::new();
+        while let Ok(event) = tokio::time::timeout(Duration::from_secs(1), live.next_event()).await
+        {
+            events.push(event.unwrap());
+        }
+        assert!(
+            !events.contains(&SessionEvent::ReplyArrived {}),
+            "{after:?}: {events:#?}"
+        );
+    }
+}
