@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   answerRequest,
+  cancelQueued,
   ApiError,
   createSession,
   deleteSession,
   endSession,
   interruptSession,
+  getCommands,
   getItems,
   importSession,
   listAgents,
@@ -14,6 +16,7 @@ import {
   markSeen,
   removeAgent,
   resumeSession,
+  sendCommand,
   sendPrompt,
   setMode,
   setModel,
@@ -24,7 +27,7 @@ import {
 } from '../src/api'
 import { session } from '../src/session'
 import { sessionsState } from '../src/sessions'
-import { answer, calls, error, sessionOf, useFakeCore } from './harness'
+import { answer, calls, COMPACT, error, sessionOf, useFakeCore } from './harness'
 
 useFakeCore()
 
@@ -367,5 +370,59 @@ describe('chat calls', () => {
     await timesOutAfter(() => setModel('S/1', 'x'), 10_000)
     await timesOutAfter(() => setMode('S/1', 'x'), 10_000)
     await timesOutAfter(() => endSession('S/1'), 10_000)
+  })
+})
+
+describe('command calls', () => {
+  it('command calls', async () => {
+    const last = () => {
+      const c = calls.at(-1)!
+      expect(c.headers['Content-Type']).toBe(c.method === 'GET' ? undefined : 'application/json')
+      return { method: c.method, path: c.path, body: c.body && JSON.parse(c.body) }
+    }
+
+    answer('GET /api/commands', { status: 200, body: { commands: [COMPACT] } })
+    expect(await getCommands()).toEqual([COMPACT])
+    expect(last()).toEqual({ method: 'GET', path: '/api/commands', body: undefined })
+
+    answer('POST /api/sessions/S1/commands', { status: 202, body: { queueId: 'p7' } })
+    expect(await sendCommand('S1', { name: 'compact', args: 'x' })).toBe('p7')
+    expect(last()).toEqual({
+      method: 'POST',
+      path: '/api/sessions/S1/commands',
+      body: { name: 'compact', args: 'x' },
+    })
+    // No args: no args key.
+    await sendCommand('S1', { name: 'compact' })
+    expect(calls.at(-1)!.body).toBe('{"name":"compact"}')
+
+    answer('DELETE /api/sessions/S1/queue/p3', { status: 204 })
+    await expect(cancelQueued('S1', 'p3')).resolves.toBeUndefined()
+    expect(last()).toEqual({ method: 'DELETE', path: '/api/sessions/S1/queue/p3', body: undefined })
+    // The queue id is one part of the path.
+    answer('DELETE /api/sessions/S%2F1/queue/p%2F3', { status: 204 })
+    await cancelQueued('S/1', 'p/3')
+    expect(last().path).toBe('/api/sessions/S%2F1/queue/p%2F3')
+
+    // 4xx: the core's code and message.
+    answer(
+      'POST /api/sessions/S1/commands',
+      error(409, 'COMMAND_PENDING', 'A compaction is already queued or running'),
+    )
+    const refused = await sendCommand('S1', { name: 'compact' }).catch((e: unknown) => e)
+    expect(refused).toBeInstanceOf(ApiError)
+    expect(refused).toMatchObject({
+      status: 409,
+      code: 'COMMAND_PENDING',
+      message: 'A compaction is already queued or running',
+    })
+    answer('DELETE /api/sessions/S1/queue/p3', error(404, 'NOT_QUEUED', 'Not queued'))
+    const gone = await cancelQueued('S1', 'p3').catch((e: unknown) => e)
+    expect(gone).toBeInstanceOf(ApiError)
+    expect(gone).toMatchObject({ status: 404, code: 'NOT_QUEUED', message: 'Not queued' })
+    answer('GET /api/commands', error(400, 'BAD_REQUEST', 'No list'))
+    const noList = await getCommands().catch((e: unknown) => e)
+    expect(noList).toBeInstanceOf(ApiError)
+    expect(noList).toMatchObject({ status: 400, code: 'BAD_REQUEST', message: 'No list' })
   })
 })

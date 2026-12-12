@@ -19,7 +19,9 @@
 // sent, the conversation ends, another session is shown or the connection drops, and lives only in
 // memory (PRD-13). A long conversation is drawn from its last part (or from where the reader was),
 // with more drawn above as the reader scrolls near the top (PRD-14). While a compaction runs the
-// Working line says "Compacting conversation…" (PRD-21).
+// Working line says "Compacting conversation…" (PRD-21). Text sent that starts with `/` and names one of
+// the Hub's commands (by the core's list, `commands.ts`) goes to the core as that command, anything
+// else as a message; a queued command shows as the list says, with a button that cancels it.
 import {
   computed,
   nextTick,
@@ -35,14 +37,19 @@ import {
 import { useRoute } from 'vue-router'
 import {
   ApiError,
+  cancelQueued,
   endSession,
   interruptSession,
   resumeSession,
+  sendCommand,
   sendPrompt,
   setMode,
   setModel,
+  type CommandSpec,
   type ItemsView,
+  type QueuedPrompt,
 } from '../../api'
+import { parseCommand, useCommands } from '../../commands'
 import {
   markShown,
   openConversation,
@@ -51,6 +58,7 @@ import {
   type CachedConversation,
   type ConversationUi,
 } from '../../conversations'
+import { compactionBusy } from '../../conversation'
 import { eventsState, onResync, onSessionEvent } from '../../events'
 import {
   removeSessions,
@@ -181,6 +189,8 @@ provide(foldControlKey, foldControl)
 const text = ref('')
 const sending = ref(false)
 const sendError = ref('')
+// The Hub's commands, as the core lists them (PRD-21).
+const { commands, load } = useCommands()
 // While a turn runs there is no Send button, yet Enter sends: the core queues it.
 const canSend = computed(() => !sending.value && text.value.trim() !== '')
 
@@ -190,9 +200,17 @@ async function send() {
   const sessionId = id.value
   sending.value = true
   sendError.value = ''
+  const typed = text.value
   try {
-    // Sent as it was typed.
-    await sendPrompt(sessionId, text.value)
+    // Only text starting with `/` can be a command: anything else goes at once, list or not.
+    // Without the list (not read yet, or the read failed) it is read first; failing, nothing is
+    // sent, so a command is never sent as a message.
+    const command = typed.startsWith('/')
+      ? parseCommand(typed, commands.value ?? (await load()))
+      : null
+    // A message is sent as it was typed.
+    if (command) await sendCommand(sessionId, command)
+    else await sendPrompt(sessionId, typed)
     if (sessionId === id.value) text.value = ''
   } catch (e) {
     // What was typed stays.
@@ -200,6 +218,45 @@ async function send() {
   } finally {
     sending.value = false
   }
+}
+
+/** The command list's entry of a queued command; `null` for a prompt or a command it lacks. */
+function specOf(q: QueuedPrompt): CommandSpec | null {
+  const name = q.command?.name
+  if (name === undefined) return null
+  return commands.value?.find((c) => c.name === name) ?? null
+}
+
+/**
+ * Takes a queued command off the queue. The row goes when the core says it was dropped (an
+ * event); a failure (it has started already) shows nothing, the events tell what happened.
+ */
+function cancel(q: QueuedPrompt) {
+  cancelQueued(id.value, q.queueId).catch(() => {})
+  // The row and its button go: the field to write in takes the focus.
+  document.getElementById('chat-input')?.focus()
+}
+
+/**
+ * Compacts the conversation (PRD-21). The button is the compact command's own, so it names it
+ * here; any other command only goes through `/`. What is typed is left as it is, also when empty.
+ */
+async function compact() {
+  if (sending.value) return
+  resumedNotice.value = null
+  const sessionId = id.value
+  sending.value = true
+  sendError.value = ''
+  try {
+    await sendCommand(sessionId, { name: 'compact' })
+  } catch (e) {
+    if (e instanceof ApiError && sessionId === id.value) sendError.value = e.message
+  } finally {
+    sending.value = false
+  }
+  // The button cannot be pressed now: the focus goes back to the field to write in.
+  await nextTick()
+  if (sessionId === id.value) document.getElementById('chat-input')?.focus()
 }
 
 // Stopping: "Stopping…" until the turn ends, or for 10 seconds; then Stop can be pressed again.
@@ -687,7 +744,13 @@ const notice = 'self-center text-center text-[13px] text-faint'
                   </template>
                 </TurnBlock>
               </template>
-              <QueuedItem v-for="q in view.queued" :key="q.queueId" :text="q.text" />
+              <QueuedItem
+                v-for="q in view.queued"
+                :key="q.queueId"
+                :text="q.text"
+                :spec="specOf(q)"
+                @cancel="cancel(q)"
+              />
               <li
                 v-if="showResumed"
                 class="self-center text-center text-[12.5px] break-words whitespace-pre-wrap text-faint"
@@ -756,7 +819,12 @@ const notice = 'self-center text-center text-[13px] text-faint'
         :stop-error="stopError"
         :switch-error="switchError"
         :usage="view.usage ?? null"
+        :compact-busy="compactionBusy(view)"
+        :sending="sending"
+        :commands="commands"
         @send="send"
+        @load-commands="load().catch(() => {})"
+        @compact="compact"
         @stop="stop"
         @pick-model="pickModel"
         @pick-mode="pickMode"

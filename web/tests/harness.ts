@@ -8,7 +8,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, type Router } from 'vue-router'
 import App from '../src/App.vue'
 import { makeRouter } from '../src/router'
-import type { Session } from '../src/api'
+import type { CommandSpec, Session } from '../src/api'
 import { resetConversationCache } from '../src/conversations'
 import { resetSession } from '../src/session'
 import { resetSessions } from '../src/sessions'
@@ -302,6 +302,16 @@ export const sessionOf = (id: string, over: Partial<Session> = {}): Session => {
   }
 }
 
+/** The compact command as the core lists it (`GET /api/commands`). */
+export const COMPACT: CommandSpec = {
+  name: 'compact',
+  args: '[instructions]',
+  description: 'Summarize the conversation to free up context',
+  label: 'Compact',
+  noun: 'compaction',
+  cancellable: true,
+}
+
 /** Installs the fake `fetch` around every test, with what the signed-in app asks for. */
 export function useFakeCore() {
   beforeEach(() => {
@@ -324,6 +334,8 @@ export function useFakeCore() {
     answer('GET /api/agents/scan', { status: 200, body: { clis: [], candidates: [] } })
     answer('GET /api/sessions', { status: 200, body: { sessions: [], seq: 0, run: 'R' } })
     answer('GET /api/quotas', { status: 200, body: { seq: 0, quotas: [] } })
+    // The Hub's command list, read once signed in (PRD-21).
+    answer('GET /api/commands', { status: 200, body: { commands: [COMPACT] } })
   })
 
   afterEach(() => {

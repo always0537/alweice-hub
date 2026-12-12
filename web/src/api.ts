@@ -603,6 +603,41 @@ export async function sendPrompt(id: string, text: string): Promise<string> {
   return ((await res.json()) as { queueId: string }).queueId
 }
 
+/**
+ * The Hub's own commands (PRD-21, ADR-21-1: the list is defined once, in the core). `quiet` (for
+ * the read on signing in): failing to reach the core, a timeout or a 5xx only throws
+ * `Unreachable`, without showing "Can't reach".
+ */
+export async function getCommands({ quiet = false }: { quiet?: boolean } = {}): Promise<
+  CommandSpec[]
+> {
+  const res = await request('GET', '/api/commands', undefined, TIMEOUT_MS, { quiet })
+  return ((await res.json()) as { commands: CommandSpec[] }).commands
+}
+
+/**
+ * Sends one of the Hub's commands (queued like a prompt while a turn runs); answers its queue id.
+ * Without `args` the body has no `args` key. A command of the same name already queued or
+ * running is refused (409 `COMMAND_PENDING`).
+ */
+export async function sendCommand(
+  id: string,
+  { name, args }: { name: string; args?: string },
+): Promise<string> {
+  const body: { name: string; args?: string } = { name }
+  if (args !== undefined) body.args = args
+  const res = await request('POST', sessionPath(id, 'commands'), body)
+  return ((await res.json()) as { queueId: string }).queueId
+}
+
+/**
+ * Takes a queued command off the queue (204). Not queued any more → 404 `NOT_QUEUED`; a prompt,
+ * or a command that cannot be cancelled → 409 `NOT_CANCELLABLE`.
+ */
+export async function cancelQueued(id: string, queueId: string): Promise<void> {
+  await request('DELETE', sessionPath(id, `queue/${encodeURIComponent(queueId)}`))
+}
+
 /** Asks the agent to stop the turn; answered once it did. */
 export async function interruptSession(id: string): Promise<void> {
   await request('POST', sessionPath(id, 'interrupt'), {})

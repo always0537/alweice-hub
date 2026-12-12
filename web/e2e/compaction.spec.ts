@@ -14,7 +14,7 @@ import {
 // Compacting a conversation (PRD-21), against the core's script driver (see helpers.ts): the
 // divider where a compaction succeeded, "Compacting conversation…" while it runs, nothing when it
 // fails or is stopped, and a queued compaction that is dropped. The compaction is started through
-// the API (`POST /api/sessions/{id}/commands`); the button comes with PRD21-S6. No text of the
+// the API (`POST /api/sessions/{id}/commands`); the button is in command-entry.spec.ts. No text of the
 // scripts or of the messages holds "compacted", "manual" or "API design" except the instructions
 // of the one compaction that asks for them. Each test leaves without its agent and with the
 // script empty.
@@ -72,7 +72,7 @@ async function sendMessage(page: Page, message: string) {
   await page.getByTestId('chat-input').press('Enter')
 }
 
-/** Asks the core to compact the open conversation (the button comes with PRD21-S6). */
+/** Asks the core to compact the open conversation, without the button. */
 async function compact(page: Page, args?: string) {
   const id = decodeURIComponent(new URL(page.url()).pathname.split('/').pop()!)
   const res = await page.request.post(`/api/sessions/${id}/commands`, {
@@ -323,7 +323,8 @@ test('stop drops a queued compaction without not sent', async ({ page }) => {
   await sendMessage(page, 'later')
   const queued = contentOf(page).locator('[data-item=queued]')
   await expect(queued).toHaveCount(2)
-  await expect(queued.getByTestId('item-text')).toHaveText(['/compact', 'later'])
+  // A queued command shows as the command list says (PRD21-S6).
+  await expect(queued.getByTestId('item-text')).toHaveText(['Compact', 'later'])
 
   await page.getByTestId('stop').click()
   await expect(contentOf(page).getByTestId('notice')).toHaveText('Interrupted.')

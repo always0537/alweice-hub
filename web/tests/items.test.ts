@@ -269,7 +269,7 @@ describe('items', () => {
     w = item({ type: 'user', text: 'sent' })
     expect(w.find('[data-test=not-sent]').exists()).toBe(false)
 
-    const queued = track(mount(QueuedItem, { props: { text: 'next **one**' } }))
+    const queued = track(mount(QueuedItem, { props: { text: 'next **one**', spec: null } }))
     expect(queued.attributes('data-item')).toBe('queued')
     expect(queued.get('[data-test=item-text]').text()).toBe('next **one**')
     expect(queued.get('[data-test=queued]').text()).toBe('Queued')

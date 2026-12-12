@@ -93,6 +93,18 @@ export const texts = {
   contextTokens: (used: string, size: string) => `${used} / ${size} tokens`,
   couldntStop: (why: string) => `Couldn't stop: ${why}`,
   queued: 'Queued',
+  // The compact button beside the context meter (PRD-21 decision 22).
+  compactConversation: 'Compact conversation',
+  compactionBusy: 'A compaction is already queued or running',
+  // The command list shown while `/` is typed: a command as `/<name> <args>` (both from the core's
+  // list, ADR-21-1), and the list's accessible name.
+  slashCommand: (name: string, args: string) => (args ? `/${name} ${args}` : `/${name}`),
+  slashCommands: 'Commands',
+  // A queued Hub command (PRD-21 decision 22). `label` and `noun` come from the core's command
+  // list (ADR-21-1: English data defined once, in the core), so only how they are put together is
+  // here.
+  queuedCommand: (label: string, args: string) => `${label}: ${args}`,
+  cancelQueued: (noun: string) => `Cancel ${noun}`,
   notSent: 'Not sent',
   cancelled: 'Cancelled',
   modelLabel: 'Model',

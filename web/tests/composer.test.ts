@@ -1,5 +1,5 @@
 // The composer, mounted on its own: when its model and mode menus show, and what they offer.
-import './harness'
+import { COMPACT } from './harness'
 import { afterEach, describe, expect, it } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import Composer from '../src/components/conversation/Composer.vue'
@@ -33,6 +33,9 @@ function mountComposer(over: Record<string, unknown> = {}) {
       sendError: '',
       stopError: '',
       switchError: '',
+      compactBusy: false,
+      sending: false,
+      commands: [COMPACT],
       ...over,
     },
     attachTo: document.body,
@@ -140,5 +143,208 @@ describe('composer context meter', () => {
 
     mountComposer()
     expect(meter().exists()).toBe(false)
+  })
+})
+
+describe('composer compact button', () => {
+  const USAGE = { used: 46210, size: 200000 }
+  const compact = () => composer!.find('[data-test=compact]')
+  /** Where each of these is among the children of the compact button's group (-1: not there). */
+  const places = (...names: string[]) => {
+    const children = [...compact().element.parentElement!.children]
+    return names.map((n) => children.findIndex((c) => c.getAttribute('data-test') === n))
+  }
+
+  it('the compact button sits between ctx and send', async () => {
+    mountComposer({ usage: USAGE })
+    const [meterAt, compactAt, sendAt] = places('context-meter', 'compact', 'send')
+    expect(meterAt).toBeGreaterThanOrEqual(0)
+    expect(compactAt).toBe(meterAt! + 1)
+    expect(sendAt).toBeGreaterThan(compactAt!)
+    expect(compact().attributes('aria-label')).toBe('Compact conversation')
+    expect(compact().attributes('data-tip')).toBe('Compact conversation')
+    expect(compact().attributes('disabled')).toBeUndefined()
+
+    await composer!.setProps({ turnRunning: true })
+    const [compactNow, stopAt] = places('compact', 'stop')
+    expect(stopAt).toBeGreaterThan(compactNow!)
+
+    // Without a meter it is there all the same.
+    await composer!.setProps({ usage: null, turnRunning: false })
+    expect(places('context-meter', 'compact')).toEqual([-1, 0])
+  })
+
+  it('the compact button sits between ctx and send: when it can be pressed', async () => {
+    // Nothing typed (Send cannot be pressed): it can.
+    mountComposer({ canSend: false, modelValue: '' })
+    expect(compact().attributes('disabled')).toBeUndefined()
+    await compact().trigger('click')
+    expect(composer!.emitted('compact')).toEqual([[]])
+    expect(composer!.emitted('send')).toBeUndefined()
+
+    await composer!.setProps({ compactBusy: true })
+    expect(compact().attributes('disabled')).toBeDefined()
+    expect(compact().attributes('data-tip')).toBe('A compaction is already queued or running')
+    expect(compact().attributes('aria-label')).toBe('Compact conversation')
+
+    await composer!.setProps({ compactBusy: false, sending: true })
+    expect(compact().attributes('disabled')).toBeDefined()
+    expect(compact().attributes('data-tip')).toBe('Compact conversation')
+  })
+})
+
+describe('composer command list', () => {
+  const field = () => composer!.find('[data-test=chat-input]')
+  const area = () => field().element as HTMLTextAreaElement
+  const menu = () => composer!.find('[data-test=slash-menu]')
+  const options = () => composer!.findAll('[data-test=slash-option]')
+
+  /** Mounted with the text kept in step, as `v-model` keeps it in the view. */
+  function mountTyping(over: Record<string, unknown> = {}) {
+    const w = mountComposer({
+      'onUpdate:modelValue': (v: string) => w.setProps({ modelValue: v }),
+      ...over,
+    })
+    return w
+  }
+
+  /** Types `text` with the caret at `at` (the end unless given). */
+  async function type(text: string, at = text.length) {
+    area().value = text
+    area().setSelectionRange(at, at)
+    await field().trigger('input')
+    await flushPromises()
+  }
+
+  async function key(name: string, init: Record<string, unknown> = {}) {
+    await field().trigger('keydown', { key: name, ...init })
+    await flushPromises()
+  }
+
+  it('slash shows the command list', async () => {
+    mountTyping()
+    expect(field().attributes('role')).toBe('combobox')
+    expect(field().attributes('aria-controls')).toBe('slash-menu')
+    expect(field().attributes('aria-expanded')).toBe('false')
+
+    await type('/')
+    expect(menu().exists()).toBe(true)
+    expect(menu().attributes('role')).toBe('listbox')
+    expect(menu().attributes('id')).toBe('slash-menu')
+    expect(field().attributes('aria-expanded')).toBe('true')
+    expect(options()).toHaveLength(1)
+    expect(options()[0]!.attributes('role')).toBe('option')
+    expect(options()[0]!.attributes('data-name')).toBe('compact')
+    const [usage, description] = options()[0]!.findAll('span').map((s) => s.text())
+    expect(usage).toBe('/compact [instructions]')
+    expect(description).toBe('Summarize the conversation to free up context')
+
+    await type('/c')
+    expect(options()).toHaveLength(1)
+    // The same case only.
+    await type('/C')
+    expect(menu().exists()).toBe(false)
+    await type('/x')
+    expect(menu().exists()).toBe(false)
+    expect(field().attributes('aria-expanded')).toBe('false')
+
+    // The caret past the first space: closed; back on the name: open.
+    await type('/compact keep')
+    expect(menu().exists()).toBe(false)
+    area().setSelectionRange(3, 3)
+    await field().trigger('keyup', { key: 'ArrowLeft' })
+    expect(menu().exists()).toBe(true)
+    await type('/compact keep')
+    expect(menu().exists()).toBe(false)
+
+    // Only at the very start.
+    await type('a /b')
+    expect(menu().exists()).toBe(false)
+    await type(' /')
+    expect(menu().exists()).toBe(false)
+
+    // Escape closes it until the text changes.
+    await type('/')
+    await key('Escape')
+    expect(menu().exists()).toBe(false)
+    await field().trigger('keyup', { key: 'Escape' })
+    expect(menu().exists()).toBe(false)
+    await type('/c')
+    expect(menu().exists()).toBe(true)
+
+    // The `/` deleted: closed.
+    await type('')
+    expect(menu().exists()).toBe(false)
+  })
+
+  it('slash shows the command list: picking one', async () => {
+    mountTyping()
+    // Nothing selected: Enter sends what is typed.
+    await type('/')
+    await key('Enter')
+    expect(composer!.emitted('send')).toHaveLength(1)
+
+    await key('ArrowDown')
+    const option = options()[0]!
+    expect(option.attributes('aria-selected')).toBe('true')
+    expect(option.attributes('id')).toBeTruthy()
+    expect(field().attributes('aria-activedescendant')).toBe(option.attributes('id'))
+    await key('Enter')
+    expect(area().value).toBe('/compact ')
+    expect(area().selectionStart).toBe(9)
+    expect(menu().exists()).toBe(false)
+    expect(field().attributes('aria-activedescendant')).toBeUndefined()
+    expect(composer!.emitted('send')).toHaveLength(1)
+
+    // Tab picks the selected one too.
+    await type('/c')
+    await key('ArrowDown')
+    await key('Tab')
+    expect(area().value).toBe('/compact ')
+    expect(menu().exists()).toBe(false)
+
+    // A click picks it and leaves the focus in the field.
+    area().focus()
+    await type('/')
+    await options()[0]!.trigger('mousedown')
+    await flushPromises()
+    expect(area().value).toBe('/compact ')
+    expect(area().selectionStart).toBe(9)
+    expect(menu().exists()).toBe(false)
+    expect(document.activeElement).toBe(area())
+    expect(composer!.emitted('send')).toHaveLength(1)
+  })
+
+  it('slash shows the command list: the arrow keys go round', async () => {
+    const plan = { ...COMPACT, name: 'plan', args: '', description: 'Plan' }
+    mountTyping({ commands: [COMPACT, plan] })
+    await type('/')
+    const selected = () => options().map((o) => o.attributes('aria-selected'))
+    expect(selected()).toEqual(['false', 'false'])
+    await key('ArrowUp')
+    expect(selected()).toEqual(['false', 'true'])
+    await key('ArrowDown')
+    expect(selected()).toEqual(['true', 'false'])
+    await key('ArrowUp')
+    expect(selected()).toEqual(['false', 'true'])
+    expect(options()[1]!.findAll('span')[0]!.text()).toBe('/plan')
+    // Filtering again starts with nothing selected.
+    await type('/p')
+    expect(selected()).toEqual(['false'])
+    // Nothing selected: Tab is left to the browser.
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', cancelable: true })
+    area().dispatchEvent(tab)
+    expect(tab.defaultPrevented).toBe(false)
+  })
+
+  it('slash shows the command list: read when it is not there yet', async () => {
+    mountTyping({ commands: null })
+    await type('hello')
+    expect(composer!.emitted('loadCommands')).toBeUndefined()
+    await type('/')
+    expect(composer!.emitted('loadCommands')).toHaveLength(1)
+    expect(menu().exists()).toBe(false)
+    await composer!.setProps({ commands: [COMPACT] })
+    expect(menu().exists()).toBe(true)
   })
 })
