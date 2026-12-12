@@ -2842,6 +2842,13 @@ async fn live_stop_hook_crons() {
     let descriptions = descriptions(&events);
     assert_eq!(descriptions["7b971670"], "reply woke");
     assert_eq!(descriptions["f4a4a5e8"], "reply tick");
+    // The shell can be stopped, a schedule cannot (PRD-20 ADR-20-1).
+    for item in events.iter().flat_map(|e| match e {
+        SessionEvent::Background { items } => items.as_slice(),
+        _ => &[],
+    }) {
+        assert_eq!(item.stoppable, item.kind == Shell, "{item:?}");
+    }
     for id in [
         "60355cc5-e3fc-434b-926f-96b62c25a8cd",
         "0133e097-a301-462a-a428-db64a74829dc",
@@ -3051,4 +3058,378 @@ async fn live_prompt_racing_an_own_turn() {
     // not one more); its `result` ends it, and the `init` right after starts the Hub's turn.
     // Then the wake-up turn.
     assert_eq!(turn_marks(&second), done_turns(3));
+}
+
+const ON_STOP: &str = "\"subtype\":\"stop_task\"";
+
+/// A rule printing `lines` when the fake reads the `stop_task` of `task_id`.
+fn on_stop(task_id: &str, lines: Vec<String>) -> (String, Vec<String>) {
+    (format!("\"task_id\":\"{task_id}\""), lines)
+}
+
+/// Asserts every item of every `Background` among `events` can be stopped.
+fn assert_all_stoppable(events: &[SessionEvent]) {
+    for event in events {
+        if let SessionEvent::Background { items } = event {
+            assert!(items.iter().all(|i| i.stoppable), "{items:?}");
+        }
+    }
+}
+
+/// Events up to and with the next `Background` (more if none comes: the test then fails).
+async fn until_background(live: &mut Box<dyn LiveSession>) -> Vec<SessionEvent> {
+    let mut events = Vec::new();
+    loop {
+        let event = live.next_event().await.expect("an event");
+        let end = matches!(event, SessionEvent::Background { .. });
+        events.push(event);
+        if end {
+            return events;
+        }
+    }
+}
+
+/// Events up to and with the first one `last` accepts.
+async fn until_event(
+    live: &mut Box<dyn LiveSession>,
+    last: impl Fn(&SessionEvent) -> bool,
+) -> Vec<SessionEvent> {
+    let mut events = Vec::new();
+    loop {
+        let event = live.next_event().await.expect("an event");
+        let end = last(&event);
+        events.push(event);
+        if end {
+            return events;
+        }
+    }
+}
+
+#[tokio::test]
+async fn live_stop_task_stops_background_work() {
+    // `bgstop`: a background shell, a background sub-agent (with its own shell and monitor)
+    // and a monitor, stopped one by one (Claude Code 2.1.345).
+    use BackgroundKind::{Monitor, Shell, Subagent};
+    let fake = Fake::new();
+    let cli = claude_on(
+        &fake,
+        vec![
+            ("go.".to_string(), live_lines("stop_background.jsonl")),
+            on_stop(
+                "b1pk0n6hl",
+                answering(&live_lines("stop_background_shell.jsonl"), "stop_1"),
+            ),
+            on_stop(
+                "af58ef03f751966d9",
+                answering(&live_lines("stop_background_subagent.jsonl"), "stop_2"),
+            ),
+            on_stop(
+                "b7mankyh9",
+                answering(&live_lines("stop_background_monitor.jsonl"), "stop_3"),
+            ),
+        ],
+    );
+    let mut live = started(&fake).await;
+    // Every start is the recording's `start_time`: none lies in the test's time.
+    let now = 0..=0;
+    let b = w("b1pk0n6hl", Shell, Some(1797086470599));
+    let a = w("af58ef03f751966d9", Subagent, Some(1797086471200));
+    let m = w("b7mankyh9", Monitor, Some(1797086472432));
+    let c = w("bl8pbdwk0", Shell, Some(1797086472627));
+    let n = w("btz2biejt", Monitor, Some(1797086476595));
+    let as_shell = |(id, _, at): &Work| (id.clone(), Shell, *at);
+
+    live.prompt("go.").await.unwrap();
+    let mut events = turn(&mut live).await;
+    assert_eq!(
+        backgrounds(&events, now.clone()),
+        [
+            vec![b.clone()],
+            vec![b.clone(), a.clone()],
+            vec![b.clone(), a.clone(), as_shell(&m)],
+            vec![b.clone(), a.clone(), m.clone()],
+            vec![b.clone(), a.clone(), m.clone(), c.clone()],
+        ]
+    );
+    let after = until_event(&mut live, |e| match e {
+        SessionEvent::Background { items } => items
+            .iter()
+            .any(|i| i.id == "btz2biejt" && i.kind == Monitor),
+        _ => false,
+    })
+    .await;
+    assert_eq!(
+        backgrounds(&after, now.clone()),
+        [
+            vec![b.clone(), a.clone(), m.clone(), c.clone(), as_shell(&n)],
+            vec![b, a.clone(), m.clone(), c.clone(), n.clone()],
+        ]
+    );
+    events.extend(after);
+
+    // The shell: the request is the SDK's, two fields.
+    let mut reply = live.stop_task("b1pk0n6hl").await.unwrap();
+    let line = wait_sent(&cli, |l| l["request"]["subtype"] == "stop_task").await;
+    assert_eq!(line["type"], "control_request");
+    assert_eq!(
+        line["request"],
+        json!({"subtype": "stop_task", "task_id": "b1pk0n6hl"})
+    );
+    let id = line["request_id"].as_str().unwrap().to_string();
+    assert!(id.starts_with("req_"), "{id}");
+    let others: Vec<Value> = sent(&cli)
+        .into_iter()
+        .filter(|l| l["type"] == "control_request" && l["request"]["subtype"] != "stop_task")
+        .map(|l| l["request_id"].clone())
+        .collect();
+    assert!(!others.is_empty());
+    assert!(!others.contains(&json!(id)), "{others:?}");
+    let shell = live.next_event().await.unwrap();
+    assert_eq!(
+        backgrounds(std::slice::from_ref(&shell), now.clone()),
+        [vec![a.clone(), m.clone(), c.clone(), n.clone()]]
+    );
+    events.push(shell);
+    no_event(&mut live).await;
+    assert_eq!(reply.try_recv(), Ok(Ok(())));
+
+    // The sub-agent: its own shell and monitor end with it; the CLI then starts a turn by
+    // itself, which shows the stop left the Hub's turn state alone.
+    let mut reply = live.stop_task("af58ef03f751966d9").await.unwrap();
+    let agent = until_event(&mut live, |e| *e == SessionEvent::TurnStarted {}).await;
+    assert_eq!(
+        backgrounds(&agent, now.clone()),
+        [
+            vec![m.clone(), c, n.clone()],
+            vec![m.clone(), n],
+            vec![m.clone()],
+        ]
+    );
+    assert_eq!(
+        agent
+            .iter()
+            .filter(|e| !matches!(e, SessionEvent::Background { .. }))
+            .collect::<Vec<_>>(),
+        [&SessionEvent::TurnStarted {}]
+    );
+    assert_eq!(reply.try_recv(), Ok(Ok(())));
+    events.extend(agent);
+
+    // The monitor: the list is empty before that turn ends.
+    let mut reply = live.stop_task("b7mankyh9").await.unwrap();
+    let rest = turn(&mut live).await;
+    let empty = rest
+        .iter()
+        .position(|e| *e == SessionEvent::Background { items: vec![] })
+        .expect("an empty list");
+    assert!(empty < rest.len() - 1);
+    assert_eq!(rest.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
+    assert_eq!(reply.try_recv(), Ok(Ok(())));
+    events.extend(rest);
+    assert_all_stoppable(&events);
+}
+
+/// The `Background` lists among `events`, each as its `(id, kind)` sorted by id.
+fn sorted_backgrounds(events: &[SessionEvent]) -> Vec<Vec<(String, BackgroundKind)>> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            SessionEvent::Background { items } => {
+                let mut list: Vec<_> = items.iter().map(|i| (i.id.clone(), i.kind)).collect();
+                list.sort_by(|a, b| a.0.cmp(&b.0));
+                Some(list)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `(id, kind)` written short.
+fn k(id: &str, kind: BackgroundKind) -> (String, BackgroundKind) {
+    (id.to_string(), kind)
+}
+
+#[tokio::test]
+async fn live_stop_task_leaves_the_turn() {
+    // `fgstop`: two foreground sub-agents in one turn, each with its own background shell;
+    // stopping both lets the turn end as it would (Claude Code 2.1.345).
+    use BackgroundKind::{Shell, Subagent};
+    let fake = Fake::new();
+    claude_on(
+        &fake,
+        vec![
+            ("go.".to_string(), live_lines("stop_foreground.jsonl")),
+            on_stop(
+                "a20495f7266745d9a",
+                answering(&live_lines("stop_foreground_one.jsonl"), "stop_1"),
+            ),
+            on_stop(
+                "a10d0f2d9a16b93d4",
+                answering(&live_lines("stop_foreground_two.jsonl"), "stop_2"),
+            ),
+        ],
+    );
+    let mut live = started(&fake).await;
+    let one = k("a10d0f2d9a16b93d4", Subagent);
+    let two = k("a20495f7266745d9a", Subagent);
+    let one_shell = k("bckrw1u5t", Shell);
+    let two_shell = k("bgkk11zq0", Shell);
+
+    live.prompt("go.").await.unwrap();
+    let mut events = until_event(&mut live, |e| match e {
+        SessionEvent::Background { items } => items.len() == 4,
+        _ => false,
+    })
+    .await;
+    assert_eq!(
+        sorted_backgrounds(&events).last().unwrap(),
+        &vec![one.clone(), two, one_shell.clone(), two_shell.clone()]
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, SessionEvent::TurnEnded(_))),
+        "{events:?}"
+    );
+
+    let mut reply = live.stop_task("a20495f7266745d9a").await.unwrap();
+    let mut first = until_background(&mut live).await;
+    first.extend(until_background(&mut live).await);
+    assert_eq!(
+        sorted_backgrounds(&first),
+        [
+            vec![one.clone(), one_shell, two_shell.clone()],
+            vec![one, two_shell.clone()],
+        ]
+    );
+    assert_eq!(reply.try_recv(), Ok(Ok(())));
+    events.extend(first);
+
+    let mut reply = live.stop_task("a10d0f2d9a16b93d4").await.unwrap();
+    let rest = turn(&mut live).await;
+    assert_eq!(sorted_backgrounds(&rest), [vec![two_shell], vec![]]);
+    assert_eq!(rest.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
+    assert_eq!(reply.try_recv(), Ok(Ok(())));
+    events.extend(rest);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| **e == SessionEvent::TurnStarted {})
+            .count(),
+        1,
+        "{events:?}"
+    );
+    assert_all_stoppable(&events);
+}
+
+#[tokio::test]
+async fn live_stop_task_of_a_subagents_shell() {
+    // `owned`: a background sub-agent waits for its two shells; one shell is stopped alone,
+    // then the sub-agent, and the other shell with it (Claude Code 2.1.345).
+    use BackgroundKind::{Shell, Subagent};
+    let fake = Fake::new();
+    claude_on(
+        &fake,
+        vec![
+            ("go.".to_string(), live_lines("stop_owned.jsonl")),
+            on_stop(
+                "bhk60hcj3",
+                answering(&live_lines("stop_owned_child.jsonl"), "stop_1"),
+            ),
+            on_stop(
+                "a46e2779ccc8bb636",
+                answering(&live_lines("stop_owned_agent.jsonl"), "stop_2"),
+            ),
+        ],
+    );
+    let mut live = started(&fake).await;
+    let now = 0..=0;
+
+    live.prompt("go.").await.unwrap();
+    let mut events = turns(&mut live, 2).await;
+    let got = backgrounds(&events, now.clone());
+    let agent = got[0][0].clone();
+    assert_eq!(agent.0, "a46e2779ccc8bb636");
+    assert_eq!(agent.1, Subagent);
+    let child = got[1][1].clone();
+    let other = got[2][2].clone();
+    assert_eq!((child.0.as_str(), child.1), ("bhk60hcj3", Shell));
+    assert_eq!((other.0.as_str(), other.1), ("bdlsbhbb2", Shell));
+    assert_eq!(
+        got,
+        [
+            vec![agent.clone()],
+            vec![agent.clone(), child.clone()],
+            vec![agent.clone(), child, other.clone()],
+        ]
+    );
+
+    let mut reply = live.stop_task("bhk60hcj3").await.unwrap();
+    let stopped = until_background(&mut live).await;
+    assert_eq!(
+        backgrounds(&stopped, now.clone()),
+        [vec![agent, other.clone()]]
+    );
+    events.extend(stopped);
+    no_event(&mut live).await;
+    assert_eq!(reply.try_recv(), Ok(Ok(())));
+
+    let mut reply = live.stop_task("a46e2779ccc8bb636").await.unwrap();
+    let rest = turn(&mut live).await;
+    // In order: the two lists, then the turn the CLI starts by itself, then its end.
+    let marks: Vec<SessionEvent> = rest
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                SessionEvent::Background { .. }
+                    | SessionEvent::TurnStarted {}
+                    | SessionEvent::TurnEnded(_)
+            )
+        })
+        .cloned()
+        .collect();
+    assert_eq!(backgrounds(&marks, now.clone()), [vec![other], vec![]]);
+    assert_eq!(
+        marks[2..],
+        [
+            SessionEvent::TurnStarted {},
+            SessionEvent::TurnEnded(TurnEnd::Done)
+        ]
+    );
+    assert_eq!(reply.try_recv(), Ok(Ok(())));
+    events.extend(rest);
+    assert_all_stoppable(&events);
+}
+
+#[tokio::test]
+async fn live_stop_task_errors() {
+    // The CLI refuses: the error's text.
+    let fake = Fake::new();
+    let refused = json!({"type": "control_response", "response": {
+        "subtype": "error", "request_id": "__REQUEST__", "error": "cannot"}});
+    claude_on(
+        &fake,
+        vec![(ON_STOP.to_string(), vec![templated(&refused)])],
+    );
+    let mut live = started(&fake).await;
+    let mut reply = live.stop_task("x").await.unwrap();
+    no_event(&mut live).await;
+    assert_eq!(
+        reply.try_recv(),
+        Ok(Err(DriverError::Rejected("cannot".to_string())))
+    );
+
+    // The CLI ends first: the sender is dropped; after it, nothing is sent.
+    let fake = Fake::new();
+    fake.claude(&[]);
+    let mut live = started(&fake).await;
+    let reply = live.stop_task("x").await.unwrap();
+    live.close().await;
+    until_exited(&mut live).await;
+    assert!(reply.await.is_err());
+    assert!(matches!(
+        live.stop_task("x").await,
+        Err(DriverError::Exited)
+    ));
 }
