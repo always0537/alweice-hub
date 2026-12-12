@@ -820,6 +820,7 @@ async fn unsupported_driver_cannot_start() {
     let spec = StartSpec {
         cwd: home.path().to_path_buf(),
         resume: None,
+        agent_mcp: None,
     };
     let driver: &dyn SessionDriver = &UNSUPPORTED;
     let Err(err) = driver.start(ctx, spec).await else {

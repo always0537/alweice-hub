@@ -112,6 +112,9 @@
 //! [`ScriptCall`], its fields in camelCase). `kill` reads no script: it uses the path the
 //! session read last. It lets a test in another process (the core run by the browser tests)
 //! see which calls were made.
+//! A `start` given the Hub's MCP endpoint ([`super::AgentMcpSpec`]) logs it under `agentMcp`:
+//! `{"mcpUrl", "key", "guideFile", "extraDirs", "autoAllow"}` (no guide text; the key on purpose,
+//! so a test can see the key the core gave); without one the line has no `agentMcp`.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
@@ -122,8 +125,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AgentCtx, Answer, Choice, DriverError, ExistingSession, Item, LiveSession, SessionDriver,
-    SessionEvent, StartSpec, Transcript,
+    AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, Item, LiveSession,
+    SessionDriver, SessionEvent, StartSpec, Transcript,
 };
 
 mod live;
@@ -155,6 +158,8 @@ pub enum ScriptCall {
         cwd: PathBuf,
         resume: Option<String>,
         dir: Option<PathBuf>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        agent_mcp: Option<ScriptMcp>,
     },
     Prompt {
         agent_session_id: String,
@@ -194,6 +199,31 @@ pub enum ScriptCall {
     Kill {
         agent_session_id: String,
     },
+}
+
+/// The Hub's MCP endpoint a `start` was given ([`super::AgentMcpSpec`]), as logged: without the
+/// guide text (the guide file holds it). The key is logged on purpose: this driver is for tests
+/// only, and a test needs to see the key the core gave.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptMcp {
+    pub mcp_url: String,
+    pub key: String,
+    pub guide_file: PathBuf,
+    pub extra_dirs: Vec<PathBuf>,
+    pub auto_allow: Vec<String>,
+}
+
+impl From<&AgentMcpSpec> for ScriptMcp {
+    fn from(spec: &AgentMcpSpec) -> ScriptMcp {
+        ScriptMcp {
+            mcp_url: spec.mcp_url.clone(),
+            key: spec.key.clone(),
+            guide_file: spec.guide_file.clone(),
+            extra_dirs: spec.extra_dirs.clone(),
+            auto_allow: spec.auto_allow.clone(),
+        }
+    }
 }
 
 /// Where calls are recorded; shared by a [`ScriptDriver`] and the live sessions it starts.
@@ -573,6 +603,7 @@ impl SessionDriver for ScriptDriver {
             cwd: spec.cwd.clone(),
             resume: spec.resume.clone(),
             dir: ctx.dir.map(Path::to_path_buf),
+            agent_mcp: spec.agent_mcp.as_ref().map(ScriptMcp::from),
         })?;
         let start = std::mem::take(&mut script.live.start);
         if let Some(error) = &start.error {

@@ -13,9 +13,10 @@ use super::Agy;
 use super::acp::{AcpClient, AcpMessage, METHOD_NOT_FOUND, MessageOrExit, RpcError};
 use super::background::OpenCalls;
 use super::sessions::{Replay, Updates, check_initialized, initialize_params, spawn_acp, text_of};
+use crate::agent_mcp::SERVER_NAME;
 use crate::session::{
-    Answer, Choice, DriverError, HubCommand, LiveSession, Reply, Request, RequestKind,
-    RequestOption, RequestOutcome, SessionEvent, StartSpec, Trigger, TurnEnd, command,
+    AgentMcpSpec, Answer, Choice, DriverError, HubCommand, LiveSession, Reply, Request,
+    RequestKind, RequestOption, RequestOutcome, SessionEvent, StartSpec, Trigger, TurnEnd, command,
     valid_session_id,
 };
 use crate::{AgentEnv, AgentKind};
@@ -472,10 +473,11 @@ pub(super) async fn start(
         .await?
         .map_err(|e| DriverError::Protocol(e.message))?;
     check_initialized(&result)?;
+    let mount = Mount::of(spec.agent_mcp.as_ref(), McpCapabilities::of(&result));
     let (session_id, result) = match spec.resume {
-        None => new_session(&mut live, &spec.cwd).await?,
+        None => new_session(&mut live, &spec.cwd, mount.as_ref()).await?,
         Some(id) => {
-            let (result, items) = load_session(&mut live, &id, &spec.cwd).await?;
+            let (result, items) = load_session(&mut live, &id, &spec.cwd, mount.as_ref()).await?;
             live.queue.push_back(SessionEvent::History { items });
             (id, result)
         }
@@ -503,9 +505,89 @@ pub(super) async fn start(
     Ok(Box::new(live))
 }
 
-/// `session/new`: the new session's id and the result.
-async fn new_session(live: &mut AgyLive, cwd: &Path) -> Result<(String, Value), DriverError> {
-    let params = json!({"cwd": cwd.to_string_lossy(), "mcpServers": []});
+/// What agy's `initialize` declares it takes for the Hub's MCP endpoint (its
+/// `agentCapabilities`, camelCase keys only; agy 1.5.27 also sends snake_case copies).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct McpCapabilities {
+    /// `mcpCapabilities.http` is `true`: agy takes an MCP server over HTTP.
+    http: bool,
+    /// `sessionCapabilities` has `additionalDirectories` (whatever its value).
+    dirs: bool,
+    /// `_meta.antigravity.systemPrompt.append` is `true`.
+    guide: bool,
+}
+
+impl McpCapabilities {
+    /// Read from the `initialize` result.
+    fn of(initialize: &Value) -> McpCapabilities {
+        let caps = &initialize["agentCapabilities"];
+        McpCapabilities {
+            http: caps["mcpCapabilities"]["http"] == Value::Bool(true),
+            dirs: caps["sessionCapabilities"]
+                .as_object()
+                .is_some_and(|session| session.contains_key("additionalDirectories")),
+            guide: caps["_meta"]["antigravity"]["systemPrompt"]["append"] == Value::Bool(true),
+        }
+    }
+}
+
+/// The Hub's MCP endpoint as this agy takes it: what `session/new` and `session/load` add.
+///
+/// - Only when `initialize` declares an MCP server over HTTP (ADR-24-7); without it nothing is
+///   added at all (no server, no guide, no folders), silently: `hub-agent` has no log.
+/// - The draft folders go in `additionalDirectories` when declared (ADR-24-8), not as
+///   `agy acp --add-dir`: the process is spawned before `initialize`, and a version that does
+///   not know the flag would not start at all.
+/// - The guide goes in `session/new`'s `_meta.antigravity.systemPrompt.append` when declared;
+///   `session/load` does not send it: agy keeps it with the session (ADR-24-2).
+/// - The server is added to the user's own MCP servers, which stay.
+struct Mount<'a> {
+    mcp: &'a AgentMcpSpec,
+    caps: McpCapabilities,
+}
+
+impl<'a> Mount<'a> {
+    /// `None` when the Hub gave no endpoint or agy takes no MCP server over HTTP.
+    fn of(mcp: Option<&'a AgentMcpSpec>, caps: McpCapabilities) -> Option<Mount<'a>> {
+        mcp.filter(|_| caps.http).map(|mcp| Mount { mcp, caps })
+    }
+
+    /// `"mcpServers"` (and `"additionalDirectories"`, and with `guide` the `"_meta"`) into
+    /// `params`.
+    fn add_to(&self, params: &mut Value, guide: bool) {
+        params["mcpServers"] = json!([{
+            "type": "http",
+            "name": SERVER_NAME,
+            "url": self.mcp.mcp_url,
+            "headers": [{"name": "Authorization", "value": format!("Bearer {}", self.mcp.key)}],
+        }]);
+        if self.caps.dirs {
+            let dirs: Vec<String> = self
+                .mcp
+                .extra_dirs
+                .iter()
+                .map(|dir| dir.to_string_lossy().into_owned())
+                .collect();
+            params["additionalDirectories"] = json!(dirs);
+        }
+        if guide && self.caps.guide {
+            params["_meta"] =
+                json!({"antigravity": {"systemPrompt": {"append": self.mcp.guide_text}}});
+        }
+    }
+}
+
+/// `session/new`, with the Hub's MCP endpoint and guide when `mount`: the new session's id and
+/// the result.
+async fn new_session(
+    live: &mut AgyLive,
+    cwd: &Path,
+    mount: Option<&Mount<'_>>,
+) -> Result<(String, Value), DriverError> {
+    let mut params = json!({"cwd": cwd.to_string_lossy(), "mcpServers": []});
+    if let Some(mount) = mount {
+        mount.add_to(&mut params, true);
+    }
     let result = live
         .call("session/new", params, &mut |_| {})
         .await?
@@ -518,14 +600,19 @@ async fn new_session(live: &mut AgyLive, cwd: &Path) -> Result<(String, Value), 
     Ok((id.to_string(), result))
 }
 
-/// `session/load`: the result, and the replay of this session folded into items.
+/// `session/load`, with the Hub's MCP endpoint (not the guide) when `mount`: the result, and the
+/// replay of this session folded into items.
 async fn load_session(
     live: &mut AgyLive,
     id: &str,
     cwd: &Path,
+    mount: Option<&Mount<'_>>,
 ) -> Result<(Value, Vec<crate::session::Item>), DriverError> {
     let mut replay = Replay::new(cwd);
-    let params = json!({"sessionId": id, "cwd": cwd.to_string_lossy(), "mcpServers": []});
+    let mut params = json!({"sessionId": id, "cwd": cwd.to_string_lossy(), "mcpServers": []});
+    if let Some(mount) = mount {
+        mount.add_to(&mut params, false);
+    }
     let result = live
         .call("session/load", params, &mut |params| {
             if params.get("sessionId").and_then(Value::as_str) == Some(id)

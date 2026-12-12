@@ -16,9 +16,9 @@ use super::super::tests::{
 };
 use super::super::tools::relative_to;
 use crate::session::{
-    AgentCtx, Answer, Choice, DriverError, HubCommand, Item, LiveSession, PictureCall,
-    PictureShown, Request, RequestKind, RequestOption, RequestOutcome, SessionDriver, SessionEvent,
-    StartSpec, ToolDiff, ToolKind, Trigger, TurnEnd,
+    AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, HubCommand, Item, LiveSession,
+    PictureCall, PictureShown, Request, RequestKind, RequestOption, RequestOutcome, SessionDriver,
+    SessionEvent, StartSpec, ToolDiff, ToolKind, Trigger, TurnEnd,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -91,6 +91,15 @@ impl Fake {
     }
 
     async fn start(&self, resume: Option<&str>) -> Result<Box<dyn LiveSession>, DriverError> {
+        self.start_with(resume, None).await
+    }
+
+    /// `start` given the Hub's MCP endpoint `agent_mcp`.
+    async fn start_with(
+        &self,
+        resume: Option<&str>,
+        agent_mcp: Option<AgentMcpSpec>,
+    ) -> Result<Box<dyn LiveSession>, DriverError> {
         let env = self.env();
         let ctx = AgentCtx {
             env: &env,
@@ -99,6 +108,7 @@ impl Fake {
         let spec = StartSpec {
             cwd: self.work.clone(),
             resume: resume.map(str::to_string),
+            agent_mcp,
         };
         driver().start(ctx, spec).await
     }
@@ -2576,4 +2586,155 @@ async fn live_other_mcp_tool_is_plain() {
             "{call}"
         );
     }
+}
+
+/// The `AgentMcpSpec` of the PRD-24 tests, its guide file and draft folder under `root`.
+fn agent_mcp(root: &Path) -> AgentMcpSpec {
+    AgentMcpSpec {
+        mcp_url: "http://127.0.0.1:7801/mcp".into(),
+        key: format!("9f2c{}", "0".repeat(60)),
+        guide_text: "# Alweice Hub\n\nline two\n".into(),
+        guide_file: root.join("agent-guides").join("S1.md"),
+        extra_dirs: vec![root.join("drafts").join("S1")],
+        auto_allow: vec!["render_html".into()],
+    }
+}
+
+/// The `initialize` result agy really sends, every capability declared.
+fn capable_init(fake: &Fake) -> Value {
+    // probe/agy-probe1.jsonl line 2 (agy 1.5.27): the initialize result agy really sends
+    fake.json("initialize_capable.json")
+}
+
+/// The `mcpServers` of `mcp`.
+fn mcp_servers(mcp: &AgentMcpSpec) -> Value {
+    json!([{
+        "type": "http",
+        "name": "alweice-hub",
+        "url": "http://127.0.0.1:7801/mcp",
+        "headers": [{"name": "Authorization", "value": format!("Bearer {}", mcp.key)}],
+    }])
+}
+
+/// A fake `agy` answering `initialize` with `init`; started with `agent_mcp` (going on with
+/// [`ID`] when `resume`); its `Ready` (after the history) taken. The params of the
+/// `session/new` or `session/load` it was sent.
+async fn mount_params(init: &Value, agent_mcp: Option<AgentMcpSpec>, resume: bool) -> Value {
+    let fake = Fake::new();
+    let cli = fake.agy(vec![init_rule(&init.to_string())]);
+    let mut live = fake
+        .start_with(resume.then_some(ID), agent_mcp)
+        .await
+        .unwrap();
+    if resume {
+        assert!(matches!(
+            live.next_event().await,
+            Some(SessionEvent::History { .. })
+        ));
+    }
+    assert_eq!(live.next_event().await, Some(fixture_ready()));
+    let method = if resume {
+        "session/load"
+    } else {
+        "session/new"
+    };
+    wait_sent(&cli, |l| l["method"] == method).await["params"].clone()
+}
+
+#[tokio::test]
+async fn live_new_session_mounts_the_agent_mcp() {
+    let fake = Fake::new();
+    let mcp = agent_mcp(&fake.work.join("hub data"));
+    let cli = fake.agy(vec![init_rule(&capable_init(&fake).to_string())]);
+    let mut live = fake.start_with(None, Some(mcp.clone())).await.unwrap();
+    assert_eq!(live.next_event().await, Some(fixture_ready()));
+    let sent = wait_sent(&cli, |l| l["method"] == "session/new").await;
+    assert_eq!(
+        sent["params"],
+        json!({
+            "cwd": fake.cwd(),
+            "mcpServers": mcp_servers(&mcp),
+            "additionalDirectories": [mcp.extra_dirs[0].to_string_lossy()],
+            "_meta": {"antigravity": {"systemPrompt": {"append": "# Alweice Hub\n\nline two\n"}}},
+        })
+    );
+}
+
+#[tokio::test]
+async fn live_load_session_mounts_the_agent_mcp() {
+    let fake = Fake::new();
+    let mcp = agent_mcp(&fake.work.join("hub data"));
+    let cli = fake.agy(vec![init_rule(&capable_init(&fake).to_string())]);
+    let mut live = fake.start_with(Some(ID), Some(mcp.clone())).await.unwrap();
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::History { .. })
+    ));
+    assert_eq!(live.next_event().await, Some(fixture_ready()));
+    let sent = wait_sent(&cli, |l| l["method"] == "session/load").await;
+    // No guide: agy keeps it with the session.
+    assert_eq!(
+        sent["params"],
+        json!({
+            "sessionId": ID,
+            "cwd": fake.cwd(),
+            "mcpServers": mcp_servers(&mcp),
+            "additionalDirectories": [mcp.extra_dirs[0].to_string_lossy()],
+        })
+    );
+}
+
+#[tokio::test]
+async fn live_agent_mcp_follows_the_capabilities() {
+    let root = tempfile::tempdir().unwrap();
+    let mcp = agent_mcp(root.path());
+    let capable = capable_init(&Fake::new());
+    let keys = |params: &Value| -> Vec<String> {
+        let mut keys: Vec<String> = params.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        keys
+    };
+
+    // MCP over HTTP only: only `mcpServers`.
+    let mut http_only = capable.clone();
+    let caps = &mut http_only["agentCapabilities"];
+    caps["sessionCapabilities"]
+        .as_object_mut()
+        .unwrap()
+        .remove("additionalDirectories");
+    caps.as_object_mut().unwrap().remove("_meta");
+    let params = mount_params(&http_only, Some(mcp.clone()), false).await;
+    assert_eq!(keys(&params), ["cwd", "mcpServers"]);
+    assert_eq!(params["mcpServers"], mcp_servers(&mcp));
+
+    // MCP over HTTP and the guide, no folders: `mcpServers` and `_meta`.
+    let mut with_guide = capable.clone();
+    with_guide["agentCapabilities"]["sessionCapabilities"]
+        .as_object_mut()
+        .unwrap()
+        .remove("additionalDirectories");
+    let params = mount_params(&with_guide, Some(mcp.clone()), false).await;
+    assert_eq!(keys(&params), ["_meta", "cwd", "mcpServers"]);
+    assert_eq!(
+        params["_meta"],
+        json!({"antigravity": {"systemPrompt": {"append": mcp.guide_text}}})
+    );
+
+    // No MCP over HTTP (`false`, or not declared as in INIT_RESULT): nothing, as before.
+    let mut http_false = capable.clone();
+    http_false["agentCapabilities"]["mcpCapabilities"]["http"] = json!(false);
+    let init_result: Value = serde_json::from_str(INIT_RESULT).unwrap();
+    for init in [&http_false, &init_result] {
+        let params = mount_params(init, Some(mcp.clone()), false).await;
+        assert_eq!(params["mcpServers"], json!([]));
+        assert_eq!(keys(&params), ["cwd", "mcpServers"]);
+    }
+
+    // No `agent_mcp`, every capability declared: new and load as before.
+    let params = mount_params(&capable, None, false).await;
+    assert_eq!(keys(&params), ["cwd", "mcpServers"]);
+    assert_eq!(params["mcpServers"], json!([]));
+    let params = mount_params(&capable, None, true).await;
+    assert_eq!(keys(&params), ["cwd", "mcpServers", "sessionId"]);
+    assert_eq!(params["mcpServers"], json!([]));
 }

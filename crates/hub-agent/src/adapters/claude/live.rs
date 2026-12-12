@@ -21,9 +21,11 @@ use super::paths::read_session_file;
 use super::sessions::{account_dir, read_history};
 use super::title::{agent_title_of, head_and_tail};
 use crate::AgentKind;
+use crate::agent_mcp::SERVER_NAME;
 use crate::session::{
-    AgentCtx, Answer, Choice, DriverError, HubCommand, LineOrExit, LiveSession, Reply,
-    RequestOutcome, SessionEvent, StartSpec, StdioProcess, Trigger, command, valid_session_id,
+    AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, HubCommand, LineOrExit, LiveSession,
+    Reply, RequestOutcome, SessionEvent, StartSpec, StdioProcess, Trigger, command,
+    valid_session_id,
 };
 
 mod background;
@@ -60,43 +62,106 @@ pub(super) enum Launch<'a> {
 
 /// The arguments `claude` is run with.
 ///
-/// ported from claude-agent-sdk 0.2.190 _internal/transport/subprocess_cli.py _build_command
+/// ported from claude-agent-sdk 0.2.193 _internal/transport/subprocess_cli.py _build_command
 /// (the order it writes them in; a value flag is one `--flag=value` argument, except
 /// `--settings`, which the SDK writes as two (`--settings`, the value) because Claude Code
 /// 2.0.69 and older do not read `--settings=<value>`; the fixed `stream-json` values are
 /// separate). The options the Hub uses, as SDK options:
-/// - `system_prompt={"type": "preset", "preset": "claude_code"}`: no `--system-prompt`;
+/// - `system_prompt={"type": "preset", "preset": "claude_code"}`: no `--system-prompt`; with
+///   `agent_mcp`, `"append"` is the Hub's guide (written as a file, see below);
+/// - `allowed_tools=["mcp__alweice-hub__<tool>", …]`: the Hub's tools in `auto_allow`, only
+///   with `agent_mcp`;
 /// - `permission_prompt_tool_name="stdio"` (what the SDK sets when `can_use_tool` is given);
 /// - `resume` or `session_id`;
 /// - `settings='{"showThinkingSummaries":true}'`: the thinking streams as summaries instead of
 ///   empty pieces (PRD-12 decision 20);
+/// - `add_dirs=[…]`: the folders in `extra_dirs`, only with `agent_mcp`;
+/// - `mcp_servers={"alweice-hub": {"type": "http", "url": …, "headers": {"Authorization":
+///   "Bearer …"}}}`: the Hub's own MCP endpoint, only with `agent_mcp` (no
+///   `--strict-mcp-config`: the user's own MCP servers stay, PRD-24 acceptance 13);
 /// - `include_partial_messages=True`;
 /// - `permission_mode="auto"`: every session starts in auto mode;
 /// - `setting_sources` and `model` not set: no `--setting-sources` or `--model`, so the CLI
 ///   picks the model from its own settings (the Hub asks it which with `get_context_usage`).
-pub(super) fn args(launch: Launch<'_>) -> Vec<String> {
+///
+/// Where it differs from the SDK, and why:
+/// - The guide goes out as `--append-system-prompt-file=<file>`, where the SDK writes the
+///   preset's `append` as `--append-system-prompt=<text>`. The guide is several lines, and
+///   npm's `claude.cmd` cannot take an argument with a line break: Rust's std refuses `\r` and
+///   `\n` in the arguments of a batch file. The SDK refuses a `.cmd` CLI outright
+///   (`_reject_windows_batch_cli`), so it never meets this (ADR-24-2; tried with Claude Code
+///   2.1.345, PRD-24 `probe/claude-probe4.jsonl`).
+/// - `mcp_servers` goes out as one `--mcp-config=<JSON>` argument, where the SDK writes two
+///   (`--mcp-config`, the JSON). One argument, like every other value flag here (the SDK's own
+///   `_flag_with_value` says all after `=` is the value), keeps the end of the value clear:
+///   `--mcp-config <configs...>` takes any number of values. Tried with Claude Code 2.1.345
+///   (PRD-24 `probe/claude-probe4.jsonl`).
+pub(super) fn args(launch: Launch<'_>, agent_mcp: Option<&AgentMcpSpec>) -> Vec<String> {
     let session = match launch {
         Launch::New(id) => format!("--session-id={id}"),
         Launch::Resume(id) => format!("--resume={id}"),
     };
-    [
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--permission-prompt-tool=stdio",
-        // Every session starts in auto mode, whatever the settings say.
-        "--permission-mode=auto",
-        &session,
-        "--settings",
-        // A constant: no user input goes into it.
-        "{\"showThinkingSummaries\":true}",
-        "--include-partial-messages",
-        "--input-format",
-        "stream-json",
-    ]
-    .iter()
-    .map(|arg| arg.to_string())
-    .collect()
+    let mut out: Vec<String> = ["--output-format", "stream-json", "--verbose"]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+    if let Some(mcp) = agent_mcp {
+        // One argument each: std quotes the path if it needs to (it may hold spaces).
+        out.push(format!(
+            "--append-system-prompt-file={}",
+            mcp.guide_file.display()
+        ));
+        if !mcp.auto_allow.is_empty() {
+            let tools: Vec<String> = mcp
+                .auto_allow
+                .iter()
+                .map(|tool| format!("mcp__{SERVER_NAME}__{tool}"))
+                .collect();
+            out.push(format!("--allowedTools={}", tools.join(",")));
+        }
+    }
+    out.extend(
+        [
+            "--permission-prompt-tool=stdio",
+            // Every session starts in auto mode, whatever the settings say.
+            "--permission-mode=auto",
+            &session,
+            "--settings",
+            // A constant: no user input goes into it.
+            "{\"showThinkingSummaries\":true}",
+        ]
+        .iter()
+        .map(|arg| arg.to_string()),
+    );
+    if let Some(mcp) = agent_mcp {
+        // `--add-dir <directories...>` takes any number of values: one `=` argument each.
+        out.extend(
+            mcp.extra_dirs
+                .iter()
+                .map(|dir| format!("--add-dir={}", dir.display())),
+        );
+        out.push(format!("--mcp-config={}", mcp_config(mcp)));
+    }
+    out.extend(
+        [
+            "--include-partial-messages",
+            "--input-format",
+            "stream-json",
+        ]
+        .iter()
+        .map(|arg| arg.to_string()),
+    );
+    out
+}
+
+/// The value of `--mcp-config`: the Hub's own MCP endpoint over HTTP, with this launch's key.
+fn mcp_config(mcp: &AgentMcpSpec) -> String {
+    json!({"mcpServers": {SERVER_NAME: {
+        "type": "http",
+        "url": mcp.mcp_url,
+        "headers": {"Authorization": format!("Bearer {}", mcp.key)},
+    }}})
+    .to_string()
 }
 
 /// What is changed in the inherited environment for `claude`: set, then removed.
@@ -683,7 +748,8 @@ pub(super) async fn start(
         None => Launch::New(&session_id),
     };
     let mut cmd = Command::new(exe);
-    cmd.args(args(launch)).current_dir(&spec.cwd);
+    cmd.args(args(launch, spec.agent_mcp.as_ref()))
+        .current_dir(&spec.cwd);
     let inherited: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     let env = child_env(&inherited, ctx.dir, &spec.cwd);
     for key in &env.remove {

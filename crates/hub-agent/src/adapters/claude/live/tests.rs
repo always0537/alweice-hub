@@ -15,11 +15,11 @@ use super::super::tests::{
     edit_item, fixture, fixture_in, picture_items, real_tempdir, session_file,
 };
 use super::super::transcript::transcript_items;
-use super::{ChildEnv, child_env};
+use super::{ChildEnv, Launch, args, child_env};
 use crate::session::{
-    AgentCtx, BackgroundItem, BackgroundKind, Choice, DriverError, HubCommand, Item, LiveSession,
-    SessionDriver, SessionEvent, StartSpec, TodoEntry, TodoOp, TodoStatus, ToolKind, ToolTodos,
-    Trigger, TurnEnd, fold, valid_session_id,
+    AgentCtx, AgentMcpSpec, BackgroundItem, BackgroundKind, Choice, DriverError, HubCommand, Item,
+    LiveSession, SessionDriver, SessionEvent, StartSpec, TodoEntry, TodoOp, TodoStatus, ToolKind,
+    ToolTodos, Trigger, TurnEnd, fold, valid_session_id,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -92,11 +92,22 @@ impl Fake {
         dir: Option<&Path>,
         resume: Option<&str>,
     ) -> Result<Box<dyn LiveSession>, DriverError> {
+        self.start_with(dir, resume, None).await
+    }
+
+    /// `start` given the Hub's MCP endpoint `agent_mcp`.
+    async fn start_with(
+        &self,
+        dir: Option<&Path>,
+        resume: Option<&str>,
+        agent_mcp: Option<AgentMcpSpec>,
+    ) -> Result<Box<dyn LiveSession>, DriverError> {
         let env = self.env();
         let ctx = AgentCtx { env: &env, dir };
         let spec = StartSpec {
             cwd: self.work.clone(),
             resume: resume.map(str::to_string),
+            agent_mcp,
         };
         driver().start(ctx, spec).await
     }
@@ -3924,4 +3935,145 @@ async fn live_picture_matches_history() {
         .filter(|item| matches!(item, Item::Tool { .. }))
         .collect();
     assert_eq!(live_tools, history_tools);
+}
+
+/// The `AgentMcpSpec` of the PRD-24 tests, its guide file and draft folder under `root`.
+fn agent_mcp(root: &Path) -> AgentMcpSpec {
+    AgentMcpSpec {
+        mcp_url: "http://127.0.0.1:7801/mcp".into(),
+        key: format!("9f2c{}", "0".repeat(60)),
+        guide_text: "# Alweice Hub\n\nline two\n".into(),
+        guide_file: root.join("agent-guides").join("S1.md"),
+        extra_dirs: vec![root.join("drafts").join("S1")],
+        auto_allow: vec!["render_html".into()],
+    }
+}
+
+/// `args` with the `--mcp-config=` value parsed: the arguments with that value taken out, and
+/// the value.
+fn split_mcp_config(args: &[String]) -> (Vec<String>, Value) {
+    let mut config = Value::Null;
+    let rest = args
+        .iter()
+        .map(|arg| match arg.strip_prefix("--mcp-config=") {
+            Some(json) => {
+                config = serde_json::from_str(json).unwrap();
+                "--mcp-config=".to_string()
+            }
+            None => arg.clone(),
+        })
+        .collect();
+    (rest, config)
+}
+
+/// The `--mcp-config` value for `mcp`.
+fn expected_mcp_config(mcp: &AgentMcpSpec) -> Value {
+    json!({"mcpServers": {"alweice-hub": {
+        "type": "http",
+        "url": "http://127.0.0.1:7801/mcp",
+        "headers": {"Authorization": format!("Bearer {}", mcp.key)},
+    }}})
+}
+
+/// The arguments of a new session `id` started with `mcp`, the `--mcp-config=` value taken out.
+fn new_args_with(id: &str, mcp: &AgentMcpSpec) -> Vec<String> {
+    [
+        "--output-format".to_string(),
+        "stream-json".into(),
+        "--verbose".into(),
+        format!("--append-system-prompt-file={}", mcp.guide_file.display()),
+        "--allowedTools=mcp__alweice-hub__render_html".into(),
+        "--permission-prompt-tool=stdio".into(),
+        "--permission-mode=auto".into(),
+        format!("--session-id={id}"),
+        "--settings".into(),
+        "{\"showThinkingSummaries\":true}".into(),
+        format!("--add-dir={}", mcp.extra_dirs[0].display()),
+        "--mcp-config=".into(),
+        "--include-partial-messages".into(),
+        "--input-format".into(),
+        "stream-json".into(),
+    ]
+    .to_vec()
+}
+
+#[tokio::test]
+async fn live_start_args_with_agent_mcp() {
+    let root = PathBuf::from("C:/hub data");
+    let mcp = agent_mcp(&root);
+
+    // A new session.
+    let new = args(Launch::New(ID), Some(&mcp));
+    let (rest, config) = split_mcp_config(&new);
+    assert_eq!(rest, new_args_with(ID, &mcp));
+    assert_eq!(config, expected_mcp_config(&mcp));
+    assert!(!new.iter().any(|a| a.starts_with("--strict-mcp-config")));
+    // Without it, nothing changes.
+    assert!(
+        !args(Launch::New(ID), None)
+            .iter()
+            .any(|a| a.contains("mcp") || a.contains("add-dir") || a.contains("allowedTools"))
+    );
+
+    // Going on with a session: the same four, `--resume` for `--session-id`.
+    let (rest, config) = split_mcp_config(&args(Launch::Resume(ID), Some(&mcp)));
+    let mut expected = new_args_with(ID, &mcp);
+    expected[7] = format!("--resume={ID}");
+    assert_eq!(rest, expected);
+    assert_eq!(config, expected_mcp_config(&mcp));
+
+    // Two tools: one argument, joined with commas. Two folders: one argument each, in order.
+    let two = AgentMcpSpec {
+        auto_allow: vec!["a".into(), "b".into()],
+        extra_dirs: vec![root.join("d1"), root.join("d2")],
+        ..mcp.clone()
+    };
+    let got = args(Launch::New(ID), Some(&two));
+    assert_eq!(
+        got[4],
+        "--allowedTools=mcp__alweice-hub__a,mcp__alweice-hub__b"
+    );
+    let dirs: Vec<&String> = got.iter().filter(|a| a.starts_with("--add-dir")).collect();
+    assert_eq!(
+        dirs,
+        [
+            &format!("--add-dir={}", root.join("d1").display()),
+            &format!("--add-dir={}", root.join("d2").display()),
+        ]
+    );
+
+    // None to allow, no folders: no `--allowedTools`, no `--add-dir`.
+    let none = AgentMcpSpec {
+        auto_allow: Vec::new(),
+        extra_dirs: Vec::new(),
+        ..mcp.clone()
+    };
+    let got = args(Launch::New(ID), Some(&none));
+    assert!(
+        !got.iter().any(|a| a.starts_with("--allowedTools")),
+        "{got:?}"
+    );
+    assert!(!got.iter().any(|a| a.starts_with("--add-dir")), "{got:?}");
+    assert!(
+        got.iter()
+            .any(|a| a.starts_with("--append-system-prompt-file="))
+    );
+    assert!(got.iter().any(|a| a.starts_with("--mcp-config=")));
+
+    // Through the fake `claude` (a `.cmd` on Windows): the same arguments, the JSON intact.
+    let fake = Fake::new();
+    let cli = fake.claude(&[]);
+    let mcp = agent_mcp(&fake.work.join("hub data"));
+    let mut live = fake
+        .start_with(None, None, Some(mcp.clone()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Ready { .. })
+    ));
+    let id = live.agent_session_id().to_string();
+    let (rest, config) = split_mcp_config(&read_recording(&cli).unwrap().args);
+    assert_eq!(rest, new_args_with(&id, &mcp));
+    assert_eq!(config, expected_mcp_config(&mcp));
 }

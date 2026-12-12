@@ -435,7 +435,9 @@ pub async fn serve(
         config.agent_env(),
         config.hooks.session_driver(),
         config.hooks.git(),
-    );
+    )
+    // Every start of an agent gets a launch ticket: its key for `/mcp`, and the guide.
+    .with_agent_mcp(agent_mcp.clone());
     if let Some(capacity) = config.hooks.events_capacity() {
         sessions = sessions.with_bus_capacity(capacity);
     }

@@ -326,6 +326,7 @@ fn spec(cwd: &Path, resume: Option<&str>) -> StartSpec {
     StartSpec {
         cwd: cwd.to_path_buf(),
         resume: resume.map(str::to_string),
+        agent_mcp: None,
     }
 }
 
@@ -465,6 +466,7 @@ async fn script_starts_a_new_session() {
             cwd,
             resume: None,
             dir: None,
+            agent_mcp: None,
         }
     );
 }
@@ -522,6 +524,7 @@ async fn script_resumes_with_history_first() {
             cwd: dir.path().to_path_buf(),
             resume: Some(ID1.into()),
             dir: None,
+            agent_mcp: None,
         }
     );
 }
@@ -1695,4 +1698,82 @@ async fn script_sends_picture_cards() {
         }
     );
     assert_eq!(next(&mut live).await, done());
+}
+
+#[tokio::test]
+async fn script_logs_the_agent_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    let log = dir.path().join("calls.jsonl");
+    write(&path, &json!({"log": log}));
+    let driver = ScriptDriver::new(path);
+    let env = env(dir.path());
+    let cwd = dir.path().join("work");
+    let key = format!("9f2c{}", "0".repeat(60));
+    let guide_file = dir.path().join("agent-guides").join("S1.md");
+    let draft = dir.path().join("drafts").join("S1");
+    let mcp = AgentMcpSpec {
+        mcp_url: "http://127.0.0.1:7801/mcp".into(),
+        key: key.clone(),
+        guide_text: "# Alweice Hub\n\nline two\n".into(),
+        guide_file: guide_file.clone(),
+        extra_dirs: vec![draft.clone()],
+        auto_allow: vec!["render_html".into()],
+    };
+    let with = StartSpec {
+        agent_mcp: Some(mcp.clone()),
+        ..spec(&cwd, None)
+    };
+    start(&driver, &env, with).await.kill();
+    start(&driver, &env, spec(&cwd, None)).await.kill();
+
+    let starts: Vec<_> = log_lines(&log)
+        .into_iter()
+        .filter(|line| line["call"] == "start")
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            json!({"call": "start", "cwd": cwd, "resume": null, "dir": null, "agentMcp": {
+                "mcpUrl": "http://127.0.0.1:7801/mcp",
+                "key": key,
+                "guideFile": guide_file,
+                "extraDirs": [draft],
+                "autoAllow": ["render_html"],
+            }}),
+            // Without one, the line is as it always was.
+            json!({"call": "start", "cwd": cwd, "resume": null, "dir": null}),
+        ]
+    );
+    assert_eq!(
+        driver.calls()[0],
+        ScriptCall::Start {
+            cwd: cwd.clone(),
+            resume: None,
+            dir: None,
+            agent_mcp: Some(ScriptMcp::from(&mcp)),
+        }
+    );
+}
+
+#[test]
+fn agent_mcp_spec_debug_hides_the_key() {
+    let mcp = AgentMcpSpec {
+        mcp_url: "http://127.0.0.1:7801/mcp".into(),
+        key: "secret-key-9f2c".into(),
+        guide_text: String::new(),
+        guide_file: PathBuf::from("g.md"),
+        extra_dirs: Vec::new(),
+        auto_allow: Vec::new(),
+    };
+    let shown = format!(
+        "{:?}",
+        StartSpec {
+            cwd: PathBuf::from("w"),
+            resume: None,
+            agent_mcp: Some(mcp),
+        }
+    );
+    assert!(!shown.contains("secret-key-9f2c"), "{shown}");
+    assert!(shown.contains("<redacted>"), "{shown}");
 }
