@@ -44,8 +44,14 @@ Rules (files that break the first three are refused with the reason):
 - Nothing may be loaded from outside: no http(s) or relative URLs in src, href of <link> or SVG
   <image>/<use>, url() or @import. Use data: URLs for images and fonts.
 - Built-in libraries: <script src=\"/picture-lib/mermaid@11/mermaid.min.js\"></script> (global `mermaid`; call
-  mermaid.initialize({startOnLoad: true})) and <script src=\"/picture-lib/chart.js@4/chart.umd.min.js\"></script>
-  (global `Chart`). Anything else must be inline.
+  mermaid.initialize({startOnLoad: true, flowchart: {useMaxWidth: false}, sequence: {useMaxWidth: false},
+  state: {useMaxWidth: false}, class: {useMaxWidth: false}, er: {useMaxWidth: false}, gantt: {useMaxWidth:
+  false}})) and <script src=\"/picture-lib/chart.js@4/chart.umd.min.js\"></script> (global `Chart`). Anything
+  else must be inline.
+- Mermaid otherwise shrinks a diagram to the width it is given, which makes its text unreadable on a
+  phone. Also add .mermaid svg{max-width:none !important} to your CSS, put the diagram in
+  <div style=\"overflow-x:auto\">, and never put it in a flex row. Keep diagrams narrow (top-down, at most
+  two boxes side by side, short labels) so they seldom need to scroll.
 - At most 1 MB. Scripts run, but the picture cannot reach the network or Alweice Hub, links do not
   open, and clicks cannot reply to you.
 - Width: about 732 px on a desktop and about 330 px on a phone. Use fluid widths (%, max-width,
