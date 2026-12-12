@@ -63,18 +63,18 @@ async function stop(id: string) {
   rows.set(id, row)
   // Stays "Stopping…" until the row goes; back to Stop after the wait in any case.
   row.timer = setTimeout(() => {
-    const now = stillOf(id, row)
-    if (now) now.stopping = false
+    const current = stillOf(id, row)
+    if (current) current.stopping = false
   }, STOP_WAIT_MS)
   try {
     await stopBackgroundTask(props.sessionId, id)
   } catch (e) {
     // Not reached (the app shows that) leaves Stopping to the wait.
-    const now = stillOf(id, row)
-    if (!(e instanceof ApiError) || !now) return
-    clearTimeout(now.timer)
-    now.stopping = false
-    now.error = texts.couldntStop(e.message)
+    const current = stillOf(id, row)
+    if (!(e instanceof ApiError) || !current) return
+    clearTimeout(current.timer)
+    current.stopping = false
+    current.error = texts.couldntStop(e.message)
   }
 }
 </script>
