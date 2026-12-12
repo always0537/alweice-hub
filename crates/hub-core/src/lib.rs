@@ -13,6 +13,7 @@ mod folders;
 pub mod guard;
 pub mod hub;
 pub mod log;
+mod pictures;
 mod quotas;
 pub mod server;
 pub mod sessions;

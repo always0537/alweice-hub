@@ -1,0 +1,534 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+
+use super::RenderHtml;
+use super::check::first_external;
+use crate::agent_mcp::{AgentTool, ToolContext, ToolOutcome};
+use crate::clock::ManualClock;
+use crate::server::Db;
+use crate::store;
+
+const NOW: i64 = 1_800_000_000;
+
+const OUTSIDE: &str = "Use /picture-lib/mermaid@11/mermaid.min.js or \
+/picture-lib/chart.js@4/chart.umd.min.js, or put it inline (data: URLs).";
+
+/// I7 as DESIGN has it, with `{drafts}` left in.
+const GUIDE: &str = "## Drawing pictures (render_html)
+
+The conversation view can show HTML pictures. When the user is weighing options, or an explanation
+involves structure, flow or relations (architecture, data flow, sequences, states, UI layouts,
+comparisons), draw a picture in addition to your text answer. Do not ask first; a picture is cheap.
+
+How: write one self-contained .html file in {drafts} (not in the working folder), then call
+render_html with its path and a short title. To change a picture, edit the file and call
+render_html again; the earlier picture stays as it was.
+
+Where it shows: the picture appears in the conversation where you call render_html. Text you wrote
+before the call is above it, text after the call is below. Write a one-line lead-in first, call
+render_html, then explain the picture.
+
+Rules (files that break the first three are refused with the reason):
+- Nothing may be loaded from outside: no http(s) or relative URLs in src, href of <link> or SVG
+  <image>/<use>, url() or @import. Use data: URLs for images and fonts.
+- Built-in libraries: <script src=\"/picture-lib/mermaid@11/mermaid.min.js\"></script> (global `mermaid`; call
+  mermaid.initialize({startOnLoad: true})) and <script src=\"/picture-lib/chart.js@4/chart.umd.min.js\"></script>
+  (global `Chart`). Anything else must be inline.
+- At most 1 MB. Scripts run, but the picture cannot reach the network or Alweice Hub, links do not
+  open, and clicks cannot reply to you.
+- Width: about 732 px on a desktop and about 330 px on a phone. Use fluid widths (%, max-width,
+  flex-wrap, grid with auto-fit), never a fixed width wider than the screen. At 320 px the whole
+  picture must be readable without scrolling sideways; only an inherently wide diagram (for example
+  a long sequence diagram) may scroll sideways inside itself.
+- Text at least 14 px. On narrow screens stack things vertically: Mermaid flowcharts top-down
+  (flowchart TD), comparisons as one block per option instead of a wide table.
+- Set your own background and text colours on <body>; the conversation may use a dark or a light
+  theme. Include <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">.
+- Height follows the content: never size anything with vh or 100%-of-viewport heights; keep it
+  compact.";
+
+#[test]
+fn external_resources_are_found() {
+    let cases = [
+        (
+            r#"<script src="https://cdn.example/x.js"></script>"#,
+            "https://cdn.example/x.js",
+        ),
+        ("<img src=https://y/b.png>", "https://y/b.png"),
+        // The first candidate is a relative URL, which is from outside too.
+        (r#"<img srcset="a.png 1x, https://z/c.png 2x">"#, "a.png"),
+        (
+            r#"<img srcset="data:image/png;base64,AA 1x, https://z/c.png 2x">"#,
+            "https://z/c.png",
+        ),
+        (
+            r#"<video poster="https://p/q.png"></video>"#,
+            "https://p/q.png",
+        ),
+        (r#"<object data="https://o/x"></object>"#, "https://o/x"),
+        (
+            r#"<link rel="stylesheet" href="https://s/x.css">"#,
+            "https://s/x.css",
+        ),
+        (r#"<link rel="icon" href="x.ico">"#, "x.ico"),
+        (r#"<svg><image href="https://i/x"/></svg>"#, "https://i/x"),
+        (
+            r#"<svg><use xlink:href="https://u/x#a"/></svg>"#,
+            "https://u/x#a",
+        ),
+        (r#"<svg><feImage href="https://f/x"/></svg>"#, "https://f/x"),
+        (
+            r#"<style>@import url("https://w/d.css")</style>"#,
+            "https://w/d.css",
+        ),
+        (
+            "<style>@import 'https://w/e.css';</style>",
+            "https://w/e.css",
+        ),
+        (
+            "<style>@import/* c */\"https://w/f.css\";</style>",
+            "https://w/f.css",
+        ),
+        (
+            "<style>a{background:url(https://v/x)}</style>",
+            "https://v/x",
+        ),
+        (
+            r"<style>a{background:u\72l(https://v/y)}</style>",
+            "https://v/y",
+        ),
+        (
+            r#"<div style="background:url(&quot;https://s/e&quot;)"></div>"#,
+            "https://s/e",
+        ),
+        (r#"<img src="&#104;ttps://x/a.png">"#, "https://x/a.png"),
+        (r#"<img src="&#x68;ttps://x/b.png">"#, "https://x/b.png"),
+        (
+            r#"<iframe src="//evil.example/x"></iframe>"#,
+            "//evil.example/x",
+        ),
+        (r#"<embed src="x.swf">"#, "x.swf"),
+        (r#"<audio src="a.mp3"></audio>"#, "a.mp3"),
+        (
+            r#"<video><source src="https://m/x.mp4"></video>"#,
+            "https://m/x.mp4",
+        ),
+        (r#"<video><track src="t.vtt"></video>"#, "t.vtt"),
+        (
+            "<style>@font-face{src:url(https://f/x.woff2)}</style>",
+            "https://f/x.woff2",
+        ),
+        // Another named reference stays as it is: refused.
+        (r#"<img src="&nbsp;data:x">"#, "&nbsp;data:x"),
+        // Two: only the first.
+        (
+            r#"<img src="https://one/a.png"><img src="https://two/b.png">"#,
+            "https://one/a.png",
+        ),
+        (
+            r#"<style>a{background:url(https://one/a)}</style><img src="https://two/b">"#,
+            "https://one/a",
+        ),
+    ];
+    for (html, url) in cases {
+        assert_eq!(first_external(html).as_deref(), Some(url), "{html}");
+    }
+    // A style in two chunks is checked whole.
+    let long = format!(
+        "<style>{}a{{background:url(https://v/long)}}</style>",
+        "b{color:red}".repeat(2000)
+    );
+    assert_eq!(first_external(&long).as_deref(), Some("https://v/long"));
+    // After markup lol_html's strict mode gives up on, the rest is still checked.
+    let ambiguous = r#"<select><xmp>x</xmp></select><img src="https://x/y.png">"#;
+    assert_eq!(super::check::scan(ambiguous, true), (None, false));
+    assert_eq!(
+        first_external(ambiguous).as_deref(),
+        Some("https://x/y.png")
+    );
+}
+
+#[test]
+fn inline_and_built_in_resources_pass() {
+    let cases = [
+        r#"<script src="/picture-lib/mermaid@11/mermaid.min.js"></script>"#,
+        r#"<script src="/picture-lib/chart.js@4/chart.umd.min.js"></script>"#,
+        r#"<img src="data:image/png;base64,iVBORw0KGgo=">"#,
+        r#"<img srcset="data:image/png;base64,AAAA 1x, data:image/png;base64,BBBB 2x">"#,
+        r#"<img src="blob:x">"#,
+        r##"<svg><use href="#a"/></svg>"##,
+        r#"<a href="https://example.com">x</a>"#,
+        "<style>a{background:url(data:image/svg+xml,%3Csvg%3E)}</style>",
+        r##"<style>a{background:url("#g")}</style>"##,
+        r#"<div style="background:url(&quot;data:image/png;base64,AA&quot;)"></div>"#,
+        r#"<img src=" DATA:image/png;base64,AA ">"#,
+        "<!DOCTYPE html><html><head><title>x</title></head><body><h1>Hi</h1></body></html>",
+        "<script>document.body.append('https://not/loaded')</script>\
+         <style>body{color:red}</style><p>x</p>",
+    ];
+    for html in cases {
+        assert_eq!(first_external(html), None, "{html}");
+    }
+}
+
+/// A data folder with a database, a working folder (`<tmp>/work`, so `..` is still in the
+/// temporary folder) and the tool.
+struct Env {
+    tmp: tempfile::TempDir,
+    db: Db,
+    clock: Arc<ManualClock>,
+    tool: RenderHtml,
+    ctx: ToolContext,
+}
+
+impl Env {
+    fn new() -> Env {
+        Env::with_save_fail(false)
+    }
+
+    fn with_save_fail(save_fail: bool) -> Env {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let work = tmp.path().join("work");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        let db = Db::new(store::open(&data).unwrap());
+        let clock = Arc::new(ManualClock::new(NOW));
+        let tool = RenderHtml::new(db.clone(), clock.clone(), save_fail);
+        let ctx = ToolContext {
+            session: "S1".to_string(),
+            cwd: work,
+            data_dir: data,
+        };
+        Env {
+            tmp,
+            db,
+            clock,
+            tool,
+            ctx,
+        }
+    }
+
+    fn drafts(&self) -> PathBuf {
+        self.ctx.data_dir.join("drafts").join("S1")
+    }
+
+    fn work(&self) -> PathBuf {
+        self.ctx.cwd.clone()
+    }
+
+    async fn call(&self, args: Value) -> ToolOutcome {
+        self.tool.call(&self.ctx, args).await
+    }
+
+    async fn show(&self, path: &Path) -> ToolOutcome {
+        self.call(json!({"path": path.to_str().unwrap()})).await
+    }
+
+    async fn rows(&self) -> Vec<Row> {
+        self.db
+            .call(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, session, title, path, html, created_at FROM pictures
+                     ORDER BY rowid",
+                )?;
+                stmt.query_map([], |r| {
+                    Ok(Row {
+                        id: r.get(0)?,
+                        session: r.get(1)?,
+                        title: r.get(2)?,
+                        path: r.get(3)?,
+                        html: r.get(4)?,
+                        created_at: r.get(5)?,
+                    })
+                })?
+                .collect()
+            })
+            .await
+            .unwrap()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Row {
+    id: String,
+    session: String,
+    title: Option<String>,
+    path: String,
+    html: Vec<u8>,
+    created_at: i64,
+}
+
+fn write(path: &Path, content: impl AsRef<[u8]>) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+/// The id in a success, which must be exactly the sentence.
+fn shown_id(outcome: &ToolOutcome) -> String {
+    let ToolOutcome::Ok(text) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let id = text
+        .strip_prefix("Shown in the conversation as picture ")
+        .and_then(|t| t.strip_suffix('.'))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(id.len(), 32, "{text}");
+    assert!(
+        id.chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
+        "{text}"
+    );
+    id.to_string()
+}
+
+#[cfg(unix)]
+fn symlink_dir(target: &Path, link: &Path) -> bool {
+    std::os::unix::fs::symlink(target, link).is_ok()
+}
+
+#[cfg(windows)]
+fn symlink_dir(target: &Path, link: &Path) -> bool {
+    std::os::windows::fs::symlink_dir(target, link).is_ok()
+}
+
+#[cfg(unix)]
+fn symlink_file(target: &Path, link: &Path) -> bool {
+    std::os::unix::fs::symlink(target, link).is_ok()
+}
+
+#[cfg(windows)]
+fn symlink_file(target: &Path, link: &Path) -> bool {
+    std::os::windows::fs::symlink_file(target, link).is_ok()
+}
+
+#[test]
+fn prepare_makes_and_cleans_the_drafts_folder() {
+    let env = Env::new();
+    let drafts = env.drafts();
+    assert!(!drafts.exists());
+
+    let prep = env.tool.prepare(&env.ctx).unwrap();
+    assert!(drafts.is_dir());
+    assert_eq!(prep.extra_dirs, vec![drafts.clone()]);
+    assert_eq!(
+        prep.guide,
+        GUIDE.replace("{drafts}", &drafts.display().to_string())
+    );
+    assert!(drafts.is_absolute());
+
+    // Kept: pictures and anything below the top level, and other files.
+    let kept = ["flow.html", "sub/a.html", "sub/AGENTS.md", "notes.txt"];
+    for f in kept {
+        write(&drafts.join(f), "x");
+    }
+    let deleted_files = [
+        "AGENTS.md",
+        "GEMINI.md",
+        "CLAUDE.md",
+        "CLAUDE.local.md",
+        "x.md",
+        "README.MD",
+        ".claude/settings.json",
+        ".mcp.json",
+        ".hidden.html",
+    ];
+    for f in deleted_files {
+        write(&drafts.join(f), "x");
+    }
+    fs::create_dir_all(drafts.join(".agents")).unwrap();
+    fs::create_dir_all(drafts.join(".gemini")).unwrap();
+    // A link to a folder outside: only the link goes.
+    let outside = env.tmp.path().join("outside");
+    write(&outside.join("keep.txt"), "x");
+    let linked = symlink_dir(&outside, &drafts.join(".link"));
+
+    let again = env.tool.prepare(&env.ctx).unwrap();
+    assert_eq!(again, prep);
+    for f in kept {
+        assert!(drafts.join(f).is_file(), "{f}");
+    }
+    for f in deleted_files {
+        assert!(!drafts.join(f).exists(), "{f}");
+    }
+    for d in [".claude", ".agents", ".gemini"] {
+        assert!(!drafts.join(d).exists(), "{d}");
+    }
+    if linked {
+        assert!(fs::symlink_metadata(drafts.join(".link")).is_err());
+        assert!(outside.join("keep.txt").is_file());
+    }
+}
+
+#[tokio::test]
+async fn render_html_saves_a_copy() {
+    let env = Env::new();
+    env.tool.prepare(&env.ctx).unwrap();
+    let flow = env.drafts().join("flow.html");
+    write(&flow, "<h1>Hi</h1>");
+    let path = flow.to_str().unwrap().to_string();
+
+    let outcome = env
+        .call(json!({"path": path, "title": "Pinia vs composable"}))
+        .await;
+    let id = shown_id(&outcome);
+    let first = Row {
+        id: id.clone(),
+        session: "S1".to_string(),
+        title: Some("Pinia vs composable".to_string()),
+        path: path.clone(),
+        html: b"<h1>Hi</h1>".to_vec(),
+        created_at: NOW * 1000,
+    };
+    assert_eq!(env.rows().await, vec![first.clone()]);
+
+    // The same file again: another picture.
+    env.clock.advance(5);
+    let id2 = shown_id(&env.call(json!({"path": path})).await);
+    assert_ne!(id2, id);
+    // A changed file: the new picture has the new content, the old one stays.
+    write(&flow, "<h1>Bye</h1>");
+    let id3 = shown_id(&env.call(json!({"path": path})).await);
+    let rows = env.rows().await;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0], first);
+    assert_eq!(rows[1].id, id2);
+    assert_eq!(rows[1].html, b"<h1>Hi</h1>");
+    assert_eq!(rows[1].created_at, (NOW + 5) * 1000);
+    assert_eq!(rows[2].id, id3);
+    assert_eq!(rows[2].html, b"<h1>Bye</h1>");
+
+    // In the working folder; relative to it; .HTM.
+    write(&env.work().join("w.html"), "<p>w</p>");
+    shown_id(&env.show(&env.work().join("w.html")).await);
+    write(&env.work().join("sub/flow.html"), "<p>s</p>");
+    shown_id(&env.call(json!({"path": "sub/flow.html"})).await);
+    assert_eq!(env.rows().await.last().unwrap().path, "sub/flow.html");
+    write(&env.drafts().join("UP.HTM"), "<p>u</p>");
+    shown_id(&env.show(&env.drafts().join("UP.HTM")).await);
+    assert_eq!(env.rows().await.len(), 6);
+
+    // Titles: none, empty, too long (counted in characters).
+    for (title, saved) in [
+        (None, None),
+        (Some("".to_string()), None),
+        (Some("é".repeat(250)), Some("é".repeat(200))),
+        (Some("t".repeat(200)), Some("t".repeat(200))),
+    ] {
+        let mut args = json!({"path": path});
+        if let Some(t) = title {
+            args["title"] = json!(t);
+        }
+        shown_id(&env.call(args).await);
+        assert_eq!(env.rows().await.last().unwrap().title, saved);
+    }
+}
+
+#[tokio::test]
+async fn render_html_refuses_bad_files() {
+    let env = Env::new();
+    env.tool.prepare(&env.ctx).unwrap();
+    let drafts = env.drafts();
+    let drafts_shown = drafts.display().to_string();
+    let p = |f: &Path| f.to_str().unwrap().to_string();
+
+    let mut cases: Vec<(Value, String)> = vec![
+        (json!({}), "render_html needs a path.".into()),
+        (json!({"path": 3}), "render_html needs a path.".into()),
+        (json!({"path": ""}), "render_html needs a path.".into()),
+    ];
+
+    let missing = p(&drafts.join("missing.html"));
+    cases.push((
+        json!({"path": missing}),
+        format!("File not found: {missing}"),
+    ));
+    let folder = drafts.join("folder.html");
+    fs::create_dir_all(&folder).unwrap();
+    let folder = p(&folder);
+    cases.push((json!({"path": folder}), format!("File not found: {folder}")));
+
+    let above = env.tmp.path().join("x.html");
+    write(&above, "<p>x</p>");
+    let outside = |path: &str| {
+        format!("Only .html files in the working folder or in {drafts_shown} are accepted: {path}")
+    };
+    cases.push((json!({"path": p(&above)}), outside(&p(&above))));
+    cases.push((json!({"path": "../x.html"}), outside("../x.html")));
+    if symlink_file(&above, &drafts.join("link.html")) {
+        let link = p(&drafts.join("link.html"));
+        cases.push((json!({"path": link}), outside(&link)));
+    }
+
+    let notes = drafts.join("notes.txt");
+    write(&notes, "<p>x</p>");
+    let notes = p(&notes);
+    cases.push((
+        json!({"path": notes}),
+        format!("Not an .html file: {notes}"),
+    ));
+
+    let empty = drafts.join("empty.html");
+    write(&empty, "");
+    let empty = p(&empty);
+    cases.push((
+        json!({"path": empty}),
+        format!("The file is empty: {empty}"),
+    ));
+
+    let big = drafts.join("big.html");
+    write(&big, vec![b'a'; 1_048_577]);
+    let big = p(&big);
+    cases.push((
+        json!({"path": big}),
+        format!("{big} is 1048577 bytes; the limit is 1 MB."),
+    ));
+
+    let binary = drafts.join("binary.html");
+    write(&binary, b"<p>\xFF</p>");
+    let binary = p(&binary);
+    cases.push((
+        json!({"path": binary}),
+        format!("The file is not UTF-8 text: {binary}"),
+    ));
+
+    let cdn = drafts.join("cdn.html");
+    write(&cdn, r#"<script src="https://cdn.example/x.js"></script>"#);
+    cases.push((
+        json!({"path": p(&cdn)}),
+        format!("Pictures cannot load anything from outside: https://cdn.example/x.js. {OUTSIDE}"),
+    ));
+
+    for (args, message) in cases {
+        assert_eq!(
+            env.call(args.clone()).await,
+            ToolOutcome::Err(message),
+            "{args}"
+        );
+    }
+    assert!(env.rows().await.is_empty());
+
+    // Exactly 1 MB is fine.
+    let max = drafts.join("max.html");
+    write(&max, vec![b'a'; 1_048_576]);
+    shown_id(&env.show(&max).await);
+}
+
+#[tokio::test]
+async fn a_failed_save_is_an_error() {
+    let env = Env::with_save_fail(true);
+    env.tool.prepare(&env.ctx).unwrap();
+    let flow = env.drafts().join("flow.html");
+    write(&flow, "<h1>Hi</h1>");
+    let ToolOutcome::Err(message) = env.show(&flow).await else {
+        panic!("saved");
+    };
+    assert!(
+        message.starts_with("Alweice Hub could not save the picture: "),
+        "{message}"
+    );
+    assert!(env.rows().await.is_empty());
+}
