@@ -1,4 +1,4 @@
-import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test'
+import { expect, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import {
   addAgent,
   freshLog,
@@ -6,6 +6,7 @@ import {
   removeAgents,
   rowsOf,
   signIn,
+  test,
   work,
   writeScript,
 } from './helpers'
