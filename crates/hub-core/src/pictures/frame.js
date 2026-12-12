@@ -29,5 +29,10 @@
   if (window.ResizeObserver) new ResizeObserver(later).observe(document.documentElement);
   new MutationObserver(later).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
   function loaded() { report(); if (T) send({ ready: T }); }
+  // The card pings after each load of its frame: a ready sent before a navigation would not
+  // tell it which page is there now, an answer from this page does.
+  window.addEventListener("message", function (e) {
+    if (T && e.source === window.parent && e.data && e.data.type === "alweice-picture-ping") send({ ready: T });
+  });
   if (document.readyState === "complete") loaded(); else window.addEventListener("load", loaded);
 })();

@@ -7,6 +7,7 @@ import {
   MIN_HEIGHT_PX,
   NavigationWatch,
   newToken,
+  READY_WAIT_MS,
   readMessage,
 } from '../src/components/conversation/picture'
 
@@ -147,37 +148,50 @@ describe('picture frame', () => {
   })
 
   it('navigation is detected', () => {
-    // No ready within 200ms of the load.
+    expect(READY_WAIT_MS).toBe(300)
+
+    // The ping after the load not answered within 300ms.
     const late = new NavigationWatch()
     late.onLoad(1000)
-    expect(late.deadline()).toBe(1200)
-    expect(late.check(1199)).toBe('ok')
-    expect(late.check(1200)).toBe('navigated')
-    late.onReady(1250)
+    expect(late.deadline()).toBe(1300)
+    expect(late.check(1299)).toBe('ok')
     expect(late.check(1300)).toBe('navigated')
+    expect(late.onReady(1350)).toBe(false)
+    expect(late.check(1400)).toBe('navigated')
 
-    // Ready after the load, within 200ms.
+    // The ping answered within 300ms: not navigated.
     const after = new NavigationWatch()
     after.onLoad(1000)
-    after.onReady(1150)
+    expect(after.onReady(1250)).toBe(true)
     expect(after.deadline()).toBeNull()
     expect(after.check(5000)).toBe('ok')
 
-    // Ready before the load.
+    // A ready before the load does not count: the first page sent it, then navigated before
+    // the frame's only load, and the ping after it is not answered.
     const before = new NavigationWatch()
-    before.onReady(900)
+    expect(before.onReady(900)).toBe(false)
     expect(before.check(950)).toBe('ok')
     before.onLoad(1000)
-    expect(before.deadline()).toBeNull()
-    expect(before.check(5000)).toBe('ok')
+    expect(before.deadline()).toBe(1300)
+    expect(before.check(1299)).toBe('ok')
+    expect(before.check(1300)).toBe('navigated')
 
-    // A second load of the same frame.
+    // A ready before the load and the ping answered after it: not navigated.
+    const both = new NavigationWatch()
+    both.onReady(900)
+    both.onLoad(1000)
+    expect(both.onReady(1010)).toBe(true)
+    expect(both.check(5000)).toBe('ok')
+
+    // A second load of the same frame, even with every ping answered.
     const twice = new NavigationWatch()
     twice.onLoad(1000)
     twice.onReady(1010)
     expect(twice.check(1100)).toBe('ok')
     twice.onLoad(2000)
     expect(twice.check(2000)).toBe('navigated')
+    expect(twice.onReady(2010)).toBe(false)
+    expect(twice.check(2100)).toBe('navigated')
 
     // Nothing loaded yet: nothing to say.
     const none = new NavigationWatch()

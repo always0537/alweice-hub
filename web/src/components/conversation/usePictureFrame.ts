@@ -1,15 +1,16 @@
 // One mount of a picture's iframe (PRD-24 I5), wired to the rules in `picture.ts`: its own token
-// and `src`, the messages of that frame only (listened to on `window`), its `load` events and the
-// 200ms wait for `ready`, and its height through a HeightGovernor. A frame that navigated is put
-// away by the caller (`onNavigated`); the listener and timers are gone before that, so nothing of
-// the old frame is heard again. A frame can only be mounted once: a new mount is a new call, with
-// a new token.
+// and `src`, the messages of that frame only (listened to on `window`), its `load` events, the
+// ping after each of them and the wait for the `ready` that answers it, and its height through a
+// HeightGovernor. A frame that navigated is put away by the caller (`onNavigated`); the listener
+// and timers are gone before that, so nothing of the old frame is heard again. A frame can only
+// be mounted once: a new mount is a new call, with a new token.
 import { onBeforeUnmount, ref, type Ref } from 'vue'
 import {
   closesView,
   HeightGovernor,
   NavigationWatch,
   newToken,
+  PING,
   readMessage,
 } from './picture'
 
@@ -57,6 +58,23 @@ export function usePictureFrame(options: PictureFrameOptions) {
     options.onNavigated()
   }
 
+  /**
+   * Waits for the `ready` that answers the ping, up to the watch's deadline. A timer can fire a
+   * little before `performance.now()` reaches the deadline, so it waits on until it has.
+   */
+  function waitForReady() {
+    clearTimeout(readyTimer)
+    const deadline = watch.deadline()
+    if (stopped || deadline === null) return
+    readyTimer = setTimeout(
+      () => {
+        check()
+        waitForReady()
+      },
+      Math.max(0, deadline - now()),
+    )
+  }
+
   /** Applies a height kept back by the governor once it is allowed. */
   function later() {
     clearTimeout(heightTimer)
@@ -78,7 +96,7 @@ export function usePictureFrame(options: PictureFrameOptions) {
     const message = readMessage(e, options.frame.value?.contentWindow, token)
     if (message === null) return
     if (message.kind === 'ready') {
-      watch.onReady(now())
+      if (!watch.onReady(now())) return
       clearTimeout(readyTimer)
       if (!ready.value) {
         ready.value = true
@@ -98,9 +116,13 @@ export function usePictureFrame(options: PictureFrameOptions) {
     if (stopped) return
     watch.onLoad(now())
     check()
-    const deadline = watch.deadline()
-    clearTimeout(readyTimer)
-    if (deadline !== null) readyTimer = setTimeout(check, Math.max(0, deadline - now()))
+    if (stopped) return
+    try {
+      options.frame.value?.contentWindow?.postMessage(PING, '*')
+    } catch {
+      // A frame that cannot be posted to does not answer: the wait below sees it as navigated.
+    }
+    waitForReady()
   }
 
   window.addEventListener('message', onMessage)

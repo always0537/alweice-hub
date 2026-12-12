@@ -14,8 +14,8 @@ export const MIN_HEIGHT_PX = 80
 export const MAX_HEIGHT_PART = 0.8
 /** The blank placeholder's height while the picture is checked and drawn (this SPEC's choice). */
 export const PLACEHOLDER_PX = 160
-/** How long after the frame's `load` its `ready` may come before it counts as navigated. */
-export const READY_WAIT_MS = 200
+/** How long after the frame's `load` and ping its `ready` may come before it counts as navigated. */
+export const READY_WAIT_MS = 300
 /** At most this many heights are applied per second; of the rest only the last is kept. */
 export const HEIGHTS_PER_SECOND = 20
 /** This many growths in a row by the same amount is a page growing with its frame. */
@@ -72,9 +72,18 @@ export function closesView(message: PictureMessage | null, enlarged: boolean): b
 }
 
 /**
- * Whether a frame's page navigated away (PRD-24 decision 22): its `ready` did not come within
- * READY_WAIT_MS of its `load`, or the frame loaded a second time. A `ready` that came before the
- * `load` counts as well. Once navigated it stays so.
+ * What the card sends the frame's page (`contentWindow`, target origin `"*"`) after each of the
+ * frame's `load` events; the page's script answers with this mount's `ready`.
+ */
+export const PING = Object.freeze({ type: 'alweice-picture-ping' })
+
+/**
+ * Whether a frame's page navigated away (PRD-24 decision 22, I5): after the frame's `load` the
+ * card pings the page (PING), and no `ready` within READY_WAIT_MS of that `load`, or a second
+ * `load` of the same frame, is a navigation. A `ready` that came before the `load` does not
+ * count: a page can send it and navigate at once (`<meta http-equiv=refresh content=0>`, a
+ * synchronous navigation in `<head>`), and the frame then fires its only `load` for the page it
+ * went to, which does not answer the ping. Once navigated it stays so.
  */
 export class NavigationWatch {
   private loads = 0
@@ -85,11 +94,17 @@ export class NavigationWatch {
   onLoad(now: number): void {
     this.loads += 1
     this.loadedAt = now
+    this.ready = false
   }
 
-  /** This mount's `ready` came (`readMessage` checked the token). */
-  onReady(_now: number): void {
+  /**
+   * This mount's `ready` came (`readMessage` checked the token). Whether it counts: only after
+   * the frame's first `load` and before it navigated.
+   */
+  onReady(now: number): boolean {
+    if (this.check(now) === 'navigated' || this.loads !== 1) return false
     this.ready = true
+    return true
   }
 
   check(now: number): 'ok' | 'navigated' {

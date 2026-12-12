@@ -220,6 +220,8 @@ fn picture_page_is_sandboxed() {
     let (script, rest) = split_page(&r.body);
     assert_eq!(ready_token(script), TOKEN);
     assert!(script.contains("alweice-picture"));
+    // It answers the card's ping after each load (I5); web/tests/picture-frame.test.ts runs it.
+    assert!(script.contains(r#""alweice-picture-ping""#));
     assert_eq!(rest, format!("{VIEWPORT}{html}"));
 }
 
