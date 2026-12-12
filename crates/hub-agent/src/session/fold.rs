@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::{Item, RequestKind, SessionEvent, TurnEnd};
+use super::{CompactionState, Item, RequestKind, SessionEvent, TurnEnd};
 
 /// The items of a conversation, built one event at a time:
 /// - `text` is added to the last item when that is the assistant's with the same message id,
@@ -18,8 +18,12 @@ use super::{Item, RequestKind, SessionEvent, TurnEnd};
 ///   wins over the call's), and the item is `truncated` when either was;
 /// - `request` adds nothing yet; its `request_closed` adds a request item with the answer's
 ///   label (`None` when cancelled). A `request_closed` for a request never seen adds nothing;
-/// - `turn_ended` adds a notice when the turn was interrupted (`Interrupted.`) or failed
-///   (`This turn failed: <message>`), nothing when it was done;
+/// - `compact_started` adds a compaction item with its trigger, `pending`;
+/// - `compact_ended` marks the last `pending` compaction item: succeeded (no state) when `ok`,
+///   else `failed`. With none `pending`, nothing changes;
+/// - `turn_ended` first marks every compaction item still `pending` as `failed` (in case the
+///   adapter missed its `compact_ended`), then adds a notice when the turn was interrupted
+///   (`Interrupted.`) or failed (`This turn failed: <message>`), nothing when it was done;
 /// - the other events (`ready`, `history`, `turn_started`, `model_changed`, `mode_changed`,
 ///   `usage`, `quota`, `background`, `reply_arrived`, `title`, `exited`) add nothing;
 /// - [`Folder::push_user`] adds a user item.
@@ -154,7 +158,33 @@ impl Folder {
                     });
                 }
             }
+            SessionEvent::CompactStarted { trigger } => self.items.push(Item::Compaction {
+                trigger: *trigger,
+                state: Some(CompactionState::Pending),
+            }),
+            SessionEvent::CompactEnded { ok } => {
+                let pending = self.items.iter_mut().rev().find_map(|item| match item {
+                    Item::Compaction { state, .. } if *state == Some(CompactionState::Pending) => {
+                        Some(state)
+                    }
+                    _ => None,
+                });
+                if let Some(state) = pending {
+                    *state = if *ok {
+                        None
+                    } else {
+                        Some(CompactionState::Failed)
+                    };
+                }
+            }
             SessionEvent::TurnEnded(end) => {
+                for item in &mut self.items {
+                    if let Item::Compaction { state, .. } = item
+                        && *state == Some(CompactionState::Pending)
+                    {
+                        *state = Some(CompactionState::Failed);
+                    }
+                }
                 let text = match end {
                     TurnEnd::Done => return,
                     TurnEnd::Interrupted => "Interrupted.".to_string(),

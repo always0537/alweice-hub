@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use super::{Answer, DriverError, SessionEvent};
+use super::{Answer, DriverError, HubCommand, SessionEvent};
 
 /// What [`super::SessionDriver::start`] starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,7 +29,7 @@ pub type Reply = tokio::sync::oneshot::Receiver<Result<(), DriverError>>;
 /// `next_event` still gets whole events after another branch of a `select!` won.
 ///
 /// No method keeps a timer: the caller bounds the waits (the 8 seconds of `set_*` and
-/// `interrupt` are the caller's). `prompt` and `answer` only send.
+/// `interrupt` are the caller's). `prompt`, `run_command` and `answer` only send.
 #[async_trait::async_trait]
 pub trait LiveSession: Send {
     /// The agent's id for this session.
@@ -41,6 +41,19 @@ pub trait LiveSession: Send {
 
     /// Sends a prompt. `Err(DriverError::Exited)` once the CLI has ended.
     async fn prompt(&mut self, text: &str) -> Result<(), DriverError>;
+
+    /// Runs one of the Hub's commands (see [`super::command`]). Like `prompt` it only sends.
+    /// Every command is a turn: once this returns `Ok`, the adapter hands out `turn_started`
+    /// first and `turn_ended` last. For [`HubCommand::Compact`], `turn_started` is followed by
+    /// `compact_started` (`manual`), and that turn's `compact_ended` comes before its
+    /// `turn_ended`. On `Err` the adapter hands out no event for it. The default refuses every
+    /// command: `Rejected("<name> is not supported")`.
+    async fn run_command(&mut self, cmd: &HubCommand) -> Result<(), DriverError> {
+        Err(DriverError::Rejected(format!(
+            "{} is not supported",
+            cmd.name()
+        )))
+    }
 
     /// Interrupts the turn. The adapter refuses or cancels the requests still waiting, the way
     /// its protocol does, and reports each as `request_closed` (cancelled). It sends the

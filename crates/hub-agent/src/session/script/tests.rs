@@ -1338,3 +1338,157 @@ async fn script_sends_background_and_reply_arrived() {
     assert_eq!(next(&mut live).await, SessionEvent::ReplyArrived {});
     quiet(&mut live).await;
 }
+
+fn compact(instruction: Option<&str>) -> crate::session::HubCommand {
+    crate::session::HubCommand::Compact {
+        instruction: instruction.map(String::from),
+    }
+}
+
+fn compact_started() -> SessionEvent {
+    SessionEvent::CompactStarted {
+        trigger: crate::session::Trigger::Manual,
+    }
+}
+
+fn compact_ended(ok: bool) -> SessionEvent {
+    SessionEvent::CompactEnded { ok }
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_command_follows_the_first_matching_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    let log = dir.path().join("calls.jsonl");
+
+    // No rule: the whole compaction, done.
+    write(&path, &json!({"log": log}));
+    let driver = ScriptDriver::new(path.clone());
+    let env = env(dir.path());
+    let mut live = ready(&driver, &env, dir.path()).await;
+    let id = live.agent_session_id().to_string();
+    live.run_command(&compact(None)).await.unwrap();
+    assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
+    assert_eq!(next(&mut live).await, compact_started());
+    assert_eq!(next(&mut live).await, compact_ended(true));
+    assert_eq!(next(&mut live).await, done());
+    quiet(&mut live).await;
+
+    // The first rule whose match is in the text, or with no match.
+    write(
+        &path,
+        &json!({"log": log, "live": {"commands": [
+            {"match": "keep", "steps": [
+                {"delayMs": 50},
+                {"type": "compact_ended", "data": {"ok": false}},
+                {"type": "turn_ended", "data": {"reason": "done"}}
+            ]},
+            {"match": "keep", "steps": [text_step("second rule")]},
+            {"steps": [text_step("any")]}
+        ]}}),
+    );
+    live.run_command(&compact(Some("keep x"))).await.unwrap();
+    assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
+    assert_eq!(next(&mut live).await, compact_started());
+    let before = tokio::time::Instant::now();
+    assert_eq!(next(&mut live).await, compact_ended(false));
+    assert!(before.elapsed() >= Duration::from_millis(50));
+    assert_eq!(next(&mut live).await, done());
+    quiet(&mut live).await;
+
+    live.run_command(&compact(None)).await.unwrap();
+    assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
+    assert_eq!(next(&mut live).await, compact_started());
+    assert_eq!(next(&mut live).await, text("m1", "any"));
+    quiet(&mut live).await;
+
+    let commands: Vec<_> = driver
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, ScriptCall::Command { .. }))
+        .collect();
+    let call = |args: Option<&str>| ScriptCall::Command {
+        agent_session_id: id.clone(),
+        name: "compact".into(),
+        args: args.map(String::from),
+    };
+    assert_eq!(commands, [call(None), call(Some("keep x")), call(None)]);
+    assert_eq!(
+        log_lines(&log)[1..],
+        [
+            json!({"call": "command", "agentSessionId": id, "name": "compact", "args": null}),
+            json!({"call": "command", "agentSessionId": id, "name": "compact", "args": "keep x"}),
+            json!({"call": "command", "agentSessionId": id, "name": "compact", "args": null}),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_command_can_be_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    write(
+        &path,
+        &json!({"live": {"commands": [
+            {"match": "refuse", "error": {"kind": "rejected", "message": "no"}}
+        ]}}),
+    );
+    let driver = ScriptDriver::new(path.clone());
+    let env = env(dir.path());
+    let mut live = ready(&driver, &env, dir.path()).await;
+    let id = live.agent_session_id().to_string();
+    assert_eq!(
+        live.run_command(&compact(Some("refuse"))).await,
+        Err(DriverError::Rejected("no".into()))
+    );
+    quiet(&mut live).await;
+    assert!(driver.calls().contains(&ScriptCall::Command {
+        agent_session_id: id,
+        name: "compact".into(),
+        args: Some("refuse".into()),
+    }));
+
+    // A script that cannot be read: a protocol error, and no event.
+    std::fs::write(&path, "not json").unwrap();
+    assert!(matches!(
+        live.run_command(&compact(None)).await,
+        Err(DriverError::Protocol(m)) if m.starts_with("script: ")
+    ));
+    quiet(&mut live).await;
+
+    // Once `exited` was handed out: exited.
+    write(&path, &json!({}));
+    live.kill();
+    assert!(matches!(next(&mut live).await, SessionEvent::Exited { .. }));
+    assert_eq!(
+        live.run_command(&compact(None)).await,
+        Err(DriverError::Exited)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_command_can_be_interrupted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    write(
+        &path,
+        &json!({"live": {"commands": [{"steps": [
+            {"delayMs": 3_600_000},
+            {"type": "compact_ended", "data": {"ok": true}},
+            {"type": "turn_ended", "data": {"reason": "done"}}
+        ]}]}}),
+    );
+    let driver = ScriptDriver::new(path);
+    let env = env(dir.path());
+    let mut live = ready(&driver, &env, dir.path()).await;
+    live.run_command(&compact(None)).await.unwrap();
+    assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
+    assert_eq!(next(&mut live).await, compact_started());
+    let reply = live.interrupt().await.unwrap();
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::TurnEnded(TurnEnd::Interrupted)
+    );
+    assert_eq!(reply.await, Ok(Ok(())));
+    quiet(&mut live).await;
+}

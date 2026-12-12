@@ -46,6 +46,15 @@
 //!       {"steps": [{"type": "turn_ended", "data": {"reason": "done"}}]}
 //!     ],
 //!     "answers": [{"match": "allow", "steps": [{"type": "turn_ended", "data": {"reason": "done"}}]}],
+//!     "commands": [
+//!       {"match": "keep", "steps": [
+//!         {"delayMs": 1500},
+//!         {"type": "compact_ended", "data": {"ok": true}},
+//!         {"type": "turn_ended", "data": {"reason": "done"}}
+//!       ]},
+//!       {"match": "refuse", "error": {"kind": "rejected", "message": "no"}},
+//!       {"steps": []}
+//!     ],
 //!     "interrupt": {"reply": "ok", "message": "", "delayMs": 0, "endTurn": true, "steps": []},
 //!     "setModel": {"reply": "ok", "message": "", "delayMs": 0},
 //!     "setMode": {"reply": "ok", "message": "", "delayMs": 0},
@@ -56,7 +65,8 @@
 //!
 //! A step is the JSON of a [`super::SessionEvent`], or `{"delayMs": N}` (the next step comes N
 //! milliseconds later, on Tokio's clock). Missing keys take the values shown above, except
-//! that `start` has no models or modes (`[]`, `null`) and `prompts` and `answers` are `[]`.
+//! that `start` has no models or modes (`[]`, `null`) and `prompts`, `answers` and `commands`
+//! are `[]`.
 //! For example, a step can be `{"type":"background","data":{"items":[…]}}` or
 //! `{"type":"reply_arrived","data":{}}`; and a `turn_ended` followed by `{"delayMs": N}` and
 //! `{"type":"turn_started","data":{}}` is a turn the agent starts by itself.
@@ -69,6 +79,12 @@
 //! - An answer to a request handed out and not closed puts `request_closed` (answered, with the
 //!   labels of the options picked), then the steps of the first rule of `answers` with no
 //!   `match` or whose `match` is in the answer's JSON.
+//! - A Hub command (`run_command`) takes the first rule of `commands` with no `match` or whose
+//!   `match` is in the command's text (`/compact keep x`). A rule with an `error` returns it
+//!   and puts nothing. Else it puts `turn_started`, then what the command starts with
+//!   (`compact_started` manual for `compact`), then the rule's `steps`; with no rule,
+//!   `compact_ended` ok and `turn_ended` done. An interrupt does not add `compact_ended`: to
+//!   play a CLI reporting the compaction failed, put it in `interrupt.steps`.
 //! - `interrupt`, `setModel`, `setMode` return a [`super::Reply`] at once; `reply` says what it
 //!   gets (`ok`, `reject` with `message`, or `hang`: never), `delayMs` after the steps before
 //!   it. An interrupt that is `ok` drops the steps not handed out yet, cancels the open
@@ -129,6 +145,12 @@ pub enum ScriptCall {
     Prompt {
         agent_session_id: String,
         text: String,
+    },
+    /// A Hub command: `{"call":"command","agentSessionId":"8f1c...","name":"compact","args":null}`.
+    Command {
+        agent_session_id: String,
+        name: String,
+        args: Option<String>,
     },
     Interrupt {
         agent_session_id: String,
@@ -256,6 +278,7 @@ struct LiveScript {
     start: StartScript,
     prompts: Vec<Rule>,
     answers: Vec<Rule>,
+    commands: Vec<CommandRule>,
     interrupt: InterruptScript,
     set_model: SwitchScript,
     set_mode: SwitchScript,
@@ -297,6 +320,25 @@ fn first_match(rules: Vec<Rule>, text: &str) -> Option<Vec<ScriptStep>> {
         .into_iter()
         .find(|rule| rule.matches(text))
         .map(|rule| rule.steps)
+}
+
+/// What a Hub command gets when its text contains `match` (always, without one): `error`
+/// refuses it, else `steps` follow the events it starts with.
+#[derive(Debug, Deserialize)]
+struct CommandRule {
+    #[serde(default, rename = "match")]
+    pattern: Option<String>,
+    #[serde(default)]
+    steps: Vec<ScriptStep>,
+    #[serde(default)]
+    error: Option<ScriptError>,
+}
+
+/// The first rule of `rules` that matches `text`.
+fn first_command_match(rules: Vec<CommandRule>, text: &str) -> Option<CommandRule> {
+    rules
+        .into_iter()
+        .find(|rule| rule.pattern.as_deref().is_none_or(|p| text.contains(p)))
 }
 
 /// One step of a script: wait, or hand out an event.

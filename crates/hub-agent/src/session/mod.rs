@@ -12,12 +12,14 @@ use serde::{Deserialize, Serialize};
 use crate::AgentEnv;
 use crate::quota::QuotaWindow;
 
+pub mod command;
 mod fold;
 mod live;
 mod process;
 mod request;
 mod tool;
 
+pub use command::HubCommand;
 pub use fold::{Folder, fold};
 pub use live::{LiveSession, Reply, StartSpec};
 pub use process::{ExitInfo, LineOrExit, StdioProcess};
@@ -133,6 +135,18 @@ pub enum SessionEvent {
     },
     /// The agent finished with a prompt.
     TurnEnded(TurnEnd),
+    /// The agent started to compact the conversation:
+    /// `{"type":"compact_started","data":{"trigger":"manual"}}`. Inside a turn; a turn may have
+    /// one manual compaction or one or more automatic ones. An instruction is not in it (it is
+    /// in the text of the `/compact …` user message).
+    CompactStarted {
+        trigger: Trigger,
+    },
+    /// The compaction started last ended: `{"type":"compact_ended","data":{"ok":true}}`
+    /// (`false`: it did not succeed). Always after the `compact_started` of the same turn.
+    CompactEnded {
+        ok: bool,
+    },
     ModelChanged {
         model: String,
     },
@@ -171,6 +185,24 @@ pub enum SessionEvent {
     Exited {
         reason: Option<String>,
     },
+}
+
+/// Who started a compaction. JSON: `"manual"` (a `/compact` sent from the Hub or typed in the
+/// terminal), `"auto"` (the agent did it by itself).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Trigger {
+    Manual,
+    Auto,
+}
+
+/// How a compaction item stands when it has not succeeded. JSON: `"pending"` (not ended yet),
+/// `"failed"` (did not succeed, or was stopped).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionState {
+    Pending,
+    Failed,
 }
 
 /// What kind of background work an item is (PRD-19 decision 5). JSON: `"subagent"`,
@@ -322,6 +354,17 @@ pub enum Item {
     /// Something that happened to the conversation, such as `Interrupted.`:
     /// `{"type":"notice","text":"Interrupted."}`.
     Notice { text: String },
+    /// A compaction of the conversation, where it happened (see [`Folder`]):
+    /// `{"type":"compaction","trigger":"manual","state":"pending"}` while it runs,
+    /// `{"type":"compaction","trigger":"manual","state":"failed"}` when it did not succeed or
+    /// was stopped, `{"type":"compaction","trigger":"auto"}` (no `state`) when it succeeded. It
+    /// changes in place and is never removed: items are only ever added, since the web app keys
+    /// items by their index.
+    Compaction {
+        trigger: Trigger,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<CompactionState>,
+    },
 }
 
 /// Where an agent's CLI runs: the home folder and PATH, and the account's folder.
