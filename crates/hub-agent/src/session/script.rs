@@ -71,6 +71,13 @@
 //! For example, a step can be `{"type":"background","data":{"items":[…]}}` or
 //! `{"type":"reply_arrived","data":{}}`; and a `turn_ended` followed by `{"delayMs": N}` and
 //! `{"type":"turn_started","data":{}}` is a turn the agent starts by itself.
+//! A picture card (the Hub's own picture tool) is a `tool_call` of kind `picture` with its
+//! `picture`, and a `tool_result` with the picture it showed:
+//!
+//! ```json
+//! {"type": "tool_call", "data": {"toolCallId": "p1", "title": "Flow", "kind": "picture", "target": "Flow", "picture": {"path": "C:\\d\\flow.html", "title": "Flow"}}},
+//! {"type": "tool_result", "data": {"toolCallId": "p1", "ok": true, "output": "Shown in the conversation as picture 3b9e6c1d2a4f40b8a1c3e5f7091b2d4e.", "picture": {"id": "3b9e6c1d2a4f40b8a1c3e5f7091b2d4e"}}}
+//! ```
 //!
 //! - `start`: an `error` is returned, `hang` never answers, `delayMs` waits first. Resuming
 //!   follows `history` as above and puts a `history` event first; a new session gets
@@ -363,14 +370,14 @@ enum ScriptStep {
         #[serde(rename = "delayMs")]
         delay_ms: u64,
     },
-    Event(SessionEvent),
+    Event(Box<SessionEvent>),
 }
 
 impl From<ScriptStep> for Step {
     fn from(step: ScriptStep) -> Step {
         match step {
             ScriptStep::Delay { delay_ms } => Step::Delay(Duration::from_millis(delay_ms)),
-            ScriptStep::Event(event) => Step::Event(event),
+            ScriptStep::Event(event) => Step::Event(*event),
         }
     }
 }

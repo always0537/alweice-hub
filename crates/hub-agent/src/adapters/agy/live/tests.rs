@@ -10,12 +10,15 @@ use tempfile::TempDir;
 
 use super::super::Agy;
 use super::super::sessions::Updates;
-use super::super::tests::{INIT_RESULT, early_exit_agy, init_rule, plain_items, recorded};
+use super::super::tests::{
+    INIT_RESULT, PICTURE_ID, PICTURE_PATH, PICTURE_REFUSED, PICTURE_TITLE, agy_picture_items,
+    early_exit_agy, init_rule, plain_items, recorded,
+};
 use super::super::tools::relative_to;
 use crate::session::{
-    AgentCtx, Answer, Choice, DriverError, HubCommand, Item, LiveSession, Request, RequestKind,
-    RequestOption, RequestOutcome, SessionDriver, SessionEvent, StartSpec, ToolDiff, ToolKind,
-    Trigger, TurnEnd,
+    AgentCtx, Answer, Choice, DriverError, HubCommand, Item, LiveSession, PictureCall,
+    PictureShown, Request, RequestKind, RequestOption, RequestOutcome, SessionDriver, SessionEvent,
+    StartSpec, ToolDiff, ToolKind, Trigger, TurnEnd,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -1285,6 +1288,7 @@ async fn live_tool_details() {
                 input: Some(serde_json::to_string_pretty(raw_input).unwrap()),
                 diff: None,
                 todos: None,
+                picture: None,
                 truncated: false,
             },
             SessionEvent::ToolResult {
@@ -1296,6 +1300,7 @@ async fn live_tool_details() {
                 kind: Some(ToolKind::Execute),
                 target: Some(command.into()),
                 todos: None,
+                picture: None,
                 truncated: false,
             },
         ]
@@ -1319,6 +1324,7 @@ async fn live_tool_details() {
                 input: Some(serde_json::to_string_pretty(raw_input).unwrap()),
                 diff: None,
                 todos: None,
+                picture: None,
                 truncated: false,
             },
             SessionEvent::ToolResult {
@@ -1334,6 +1340,7 @@ async fn live_tool_details() {
                 kind: Some(ToolKind::Edit),
                 target: Some("perm-fixture0.txt".into()),
                 todos: None,
+                picture: None,
                 truncated: false,
             },
         ]
@@ -1384,6 +1391,7 @@ fn updates_hold_until_final() {
             input: None,
             diff: None,
             todos: None,
+            picture: None,
             truncated: false,
         }]
     );
@@ -1406,6 +1414,7 @@ fn updates_hold_until_final() {
             kind: Some(ToolKind::Edit),
             target: Some("b.txt".into()),
             todos: None,
+            picture: None,
             truncated: false,
         }]
     );
@@ -1427,6 +1436,7 @@ fn updates_hold_until_final() {
             kind: Some(ToolKind::Execute),
             target: Some("ls".into()),
             todos: None,
+            picture: None,
             truncated: false,
         }]
     );
@@ -2353,4 +2363,217 @@ async fn live_compaction_ends_with_the_turn() {
     let events = turn(&mut live).await;
     assert!(!has_compaction(&events), "{events:#?}");
     assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
+}
+
+/// The picture call `id` as agy 1.5.27 printed it (`turn_picture.jsonl`), its call and result.
+fn picture_events(id: &str, ok: bool, output: String, shown: Option<&str>) -> [SessionEvent; 2] {
+    let input = json!({
+        "Arguments": {"path": PICTURE_PATH, "title": PICTURE_TITLE},
+        "ServerName": "alweice-hub",
+        "ToolName": "render_html"
+    });
+    [
+        SessionEvent::ToolCall {
+            tool_call_id: id.into(),
+            title: PICTURE_TITLE.into(),
+            kind: Some(ToolKind::Picture),
+            target: Some(PICTURE_TITLE.into()),
+            input: crate::session::input_json(&input),
+            diff: None,
+            todos: None,
+            picture: Some(Box::new(PictureCall {
+                path: PICTURE_PATH.into(),
+                title: Some(PICTURE_TITLE.into()),
+            })),
+            truncated: false,
+        },
+        SessionEvent::ToolResult {
+            tool_call_id: id.into(),
+            ok,
+            output: Some(output),
+            diff: None,
+            title: Some(PICTURE_TITLE.into()),
+            kind: Some(ToolKind::Picture),
+            target: Some(PICTURE_TITLE.into()),
+            todos: None,
+            picture: shown.map(|id| Box::new(PictureShown { id: id.into() })),
+            truncated: false,
+        },
+    ]
+}
+
+fn has_picture(event: &SessionEvent) -> bool {
+    matches!(
+        event,
+        SessionEvent::ToolCall {
+            picture: Some(_),
+            ..
+        } | SessionEvent::ToolResult {
+            picture: Some(_),
+            ..
+        }
+    )
+}
+
+fn picture_card_events(events: &[SessionEvent], id: &str) -> Vec<SessionEvent> {
+    events
+        .iter()
+        .filter(|event| match event {
+            SessionEvent::ToolCall { tool_call_id, .. }
+            | SessionEvent::ToolResult { tool_call_id, .. } => tool_call_id == id,
+            _ => false,
+        })
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn live_picture_calls() {
+    // probe/agy-probe9.jsonl lines 7-51 (agy 1.5.27), session id replaced: the picture tool
+    // refused the first call and showed the picture on the second; the turn also writes and
+    // reads files.
+    let fake = Fake::new();
+    fake.agy(vec![on("session/prompt", fake.jsonl("turn_picture.jsonl"))]);
+    let mut live = started(&fake).await;
+    live.prompt("請畫一張使用者登入流程圖").await.unwrap();
+    let events = turn(&mut live).await;
+
+    let failed = "call_1531491226780995126";
+    let shown = "call_16205888105525964463";
+    assert_eq!(
+        picture_card_events(&events, failed),
+        picture_events(failed, false, PICTURE_REFUSED.into(), None)
+    );
+    assert_eq!(
+        picture_card_events(&events, shown),
+        picture_events(
+            shown,
+            true,
+            format!("Shown in the conversation as picture {PICTURE_ID}."),
+            Some(PICTURE_ID)
+        )
+    );
+    // Every other event is as before: no picture, and other tools are not picture cards.
+    let others: Vec<&SessionEvent> = events
+        .iter()
+        .filter(|event| {
+            picture_card_events(std::slice::from_ref(event), failed).is_empty()
+                && picture_card_events(std::slice::from_ref(event), shown).is_empty()
+        })
+        .collect();
+    assert!(
+        others
+            .iter()
+            .any(|event| matches!(event, SessionEvent::ToolCall { .. })),
+        "{others:#?}"
+    );
+    for event in others {
+        assert!(!has_picture(event), "{event:?}");
+        assert!(
+            !matches!(
+                event,
+                SessionEvent::ToolCall {
+                    kind: Some(ToolKind::Picture),
+                    ..
+                } | SessionEvent::ToolResult {
+                    kind: Some(ToolKind::Picture),
+                    ..
+                }
+            ),
+            "{event:?}"
+        );
+    }
+
+    // Folded, the same items as the history's replay of the same session.
+    let pictures: Vec<Item> = crate::session::fold(&events)
+        .into_iter()
+        .filter(|item| {
+            matches!(
+                item,
+                Item::Tool {
+                    picture: Some(_),
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert_eq!(pictures, agy_picture_items());
+}
+
+#[tokio::test]
+async fn live_other_mcp_tool_is_plain() {
+    // The picture call of `turn_picture.jsonl` (line 22), but for another server or tool.
+    let fake = Fake::new();
+    let lines = fake.jsonl("turn_picture.jsonl");
+    let mut call: Value = serde_json::from_str(&lines[21]).unwrap();
+    assert_eq!(call["params"]["update"]["name"], "call_mcp_tool");
+    let mut end: Value = serde_json::from_str(&lines[22]).unwrap();
+    assert_eq!(end["params"]["update"]["status"], "failed");
+    let mut cases = Vec::new();
+    for (key, value) in [("ServerName", "other"), ("ToolName", "other")] {
+        for line in [&mut call, &mut end] {
+            for field in ["rawInput", "args"] {
+                line["params"]["update"][field][key] = json!(value);
+            }
+        }
+        cases.push((call.clone(), end.clone()));
+        for line in [&mut call, &mut end] {
+            for field in ["rawInput", "args"] {
+                line["params"]["update"][field]["ServerName"] = json!("alweice-hub");
+                line["params"]["update"][field]["ToolName"] = json!("render_html");
+            }
+        }
+    }
+    let turn_end = lines.last().unwrap().clone();
+    for (call, end) in cases {
+        let fake = Fake::new();
+        fake.agy(vec![on(
+            "session/prompt",
+            vec![call.to_string(), end.to_string(), turn_end.clone()],
+        )]);
+        let mut live = started(&fake).await;
+        live.prompt("hi").await.unwrap();
+        let events: Vec<SessionEvent> = turn(&mut live)
+            .await
+            .into_iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    SessionEvent::ToolCall { .. } | SessionEvent::ToolResult { .. }
+                )
+            })
+            .collect();
+        let title = "MCP Tool render_html";
+        let input = crate::session::input_json(&call["params"]["update"]["rawInput"]);
+        let id = "call_1531491226780995126";
+        assert_eq!(
+            events,
+            [
+                SessionEvent::ToolCall {
+                    tool_call_id: id.into(),
+                    title: title.into(),
+                    kind: Some(ToolKind::Execute),
+                    target: Some(title.into()),
+                    input,
+                    diff: None,
+                    todos: None,
+                    picture: None,
+                    truncated: false,
+                },
+                SessionEvent::ToolResult {
+                    tool_call_id: id.into(),
+                    ok: false,
+                    output: Some(PICTURE_REFUSED.into()),
+                    diff: None,
+                    title: Some(title.into()),
+                    kind: Some(ToolKind::Execute),
+                    target: Some(title.into()),
+                    todos: None,
+                    picture: None,
+                    truncated: false,
+                },
+            ],
+            "{call}"
+        );
+    }
 }

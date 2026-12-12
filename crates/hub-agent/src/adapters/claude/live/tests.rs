@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::super::Claude;
-use super::super::tests::{edit_item, fixture, fixture_in, real_tempdir, session_file};
+use super::super::tests::{
+    edit_item, fixture, fixture_in, picture_items, real_tempdir, session_file,
+};
 use super::super::transcript::transcript_items;
 use super::{ChildEnv, child_env};
 use crate::session::{
@@ -865,6 +867,7 @@ async fn live_turn_maps_stream_to_events() {
             input: Some(serde_json::to_string_pretty(&tool["input"]).unwrap()),
             diff: None,
             todos: None,
+            picture: None,
             truncated: false,
         })
     );
@@ -879,6 +882,7 @@ async fn live_turn_maps_stream_to_events() {
             kind: None,
             target: None,
             todos: None,
+            picture: None,
             truncated: false,
         })
     );
@@ -3897,4 +3901,27 @@ async fn live_no_usage_asked_after_other_compactions() {
     // Automatic: its `result` has the usage (see `live_auto_compaction_events`).
     let (_, requests) = prompted_compaction("compact_auto.jsonl").await;
     assert_eq!(requests, ["initialize", "get_context_usage"]);
+}
+
+#[tokio::test]
+async fn live_picture_matches_history() {
+    // probe/claude-probe11.jsonl lines 202, 204, 251, 253, 269 (Claude Code 2.1.345), session id
+    // replaced
+    let fake = Fake::new();
+    fake.claude(&[on_prompt(live_lines("turn_picture.jsonl"))]);
+    let mut live = started(&fake).await;
+
+    live.prompt("請畫一張使用者登入流程圖").await.unwrap();
+    let events = turn(&mut live).await;
+    let live_tools: Vec<Item> = crate::session::fold(&events)
+        .into_iter()
+        .filter(|item| matches!(item, Item::Tool { .. }))
+        .collect();
+    assert_eq!(live_tools, picture_items());
+
+    let history_tools: Vec<Item> = transcript_items(&fixture("picture.jsonl"))
+        .into_iter()
+        .filter(|item| matches!(item, Item::Tool { .. }))
+        .collect();
+    assert_eq!(live_tools, history_tools);
 }

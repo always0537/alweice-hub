@@ -24,6 +24,8 @@ pub enum ToolKind {
     Skill,
     Agent,
     Todos,
+    /// The Hub's own picture tool (`agent_mcp::RENDER_HTML`): the card shows the picture.
+    Picture,
     Other,
 }
 
@@ -44,6 +46,35 @@ pub struct ToolDiff {
     pub path: String,
     pub old_text: Option<String>,
     pub new_text: String,
+}
+
+/// The picture a picture tool's call shows, from its input. JSON:
+/// `{"path":"C:\\d\\flow.html","title":"Pinia vs composable"}`. `path` is the HTML file the
+/// agent gave (`""` when it gave none); `title` is the picture's title as the agent gave it,
+/// `null` (written, not left out) when it gave none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PictureCall {
+    pub path: String,
+    pub title: Option<String>,
+}
+
+/// The picture a picture tool's result says it showed (ADR-24-3), when the result's text is the
+/// tool's sentence (`agent_mcp::parse_picture_shown`). JSON:
+/// `{"id":"3b9e6c1d2a4f40b8a1c3e5f7091b2d4e"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PictureShown {
+    pub id: String,
+}
+
+/// The picture of a tool card, its call and its result folded together. JSON:
+/// `{"id":"3b9e6c1d2a4f40b8a1c3e5f7091b2d4e","path":"C:\\d\\flow.html","title":"Pinia vs composable"}`.
+/// `path` and `title` are the call's ([`PictureCall`]); `id` is the result's ([`PictureShown`]),
+/// `null` (written, not left out) when there is no result yet or it showed no picture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolPicture {
+    pub id: Option<String>,
+    pub path: String,
+    pub title: Option<String>,
 }
 
 /// The most bytes (UTF-8) of a tool's input the Hub keeps.
@@ -119,6 +150,42 @@ pub fn target_text(value: &str) -> Option<String> {
     let line = line.strip_suffix('\r').unwrap_or(line);
     let cut: String = line.chars().take(MAX_TARGET_CHARS).collect();
     (!cut.is_empty()).then_some(cut)
+}
+
+/// The card title and the picture of a call to the Hub's picture tool
+/// (`agent_mcp::RENDER_HTML`), from the tool's arguments (`{"path":…,"title":…}`), the same for
+/// every adapter. The card title (also what the card says it acts on) is the `title` argument
+/// ([`target_text`]); without one, the file name of `path` (the part after the last `/` or `\`,
+/// on any system); without that, the tool's name. The picture's `path` is the `path` argument
+/// (`""` when it is missing or not a string: the card still is a picture card, which the tool
+/// fails), its `title` the `title` argument as it is (`None` when missing or empty).
+pub fn picture_card(arguments: &Value) -> (String, PictureCall) {
+    let title = arguments
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|title| !title.is_empty());
+    let path = arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let file_name = path.split(['/', '\\']).rfind(|part| !part.is_empty());
+    let card_title = title
+        .and_then(target_text)
+        .or_else(|| file_name.and_then(target_text))
+        .unwrap_or_else(|| crate::agent_mcp::RENDER_HTML.to_string());
+    let picture = PictureCall {
+        path: path.to_string(),
+        title: title.map(str::to_string),
+    };
+    (card_title, picture)
+}
+
+/// The picture a picture tool's result showed: its id when the call succeeded and `output`
+/// (before it is cut to its limit) is the tool's sentence (`agent_mcp::parse_picture_shown`);
+/// `None` otherwise.
+pub fn shown_picture(ok: bool, output: Option<&str>) -> Option<PictureShown> {
+    let id = crate::agent_mcp::parse_picture_shown(output.filter(|_| ok)?)?;
+    Some(PictureShown { id: id.to_string() })
 }
 
 /// A tool's input as the card shows it: its JSON, indented by 2 (keys in alphabetical order).

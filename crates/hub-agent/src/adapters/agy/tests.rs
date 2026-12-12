@@ -14,7 +14,7 @@ use super::sessions::{self, ShortLived};
 use crate::adapters::rfc3339;
 use crate::session::{
     AgentCtx, DriverError, ExistingSession, Item, SessionEvent, StdioProcess, TodoEntry, TodoOp,
-    TodoStatus, ToolKind, ToolTodos, input_json,
+    TodoStatus, ToolKind, ToolPicture, ToolTodos, input_json,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -967,6 +967,7 @@ async fn replay_tool_details() {
                 input: Some(input.clone()),
                 diff: None,
                 todos: None,
+                picture: None,
                 truncated: false,
             },
             SessionEvent::ToolResult {
@@ -978,6 +979,7 @@ async fn replay_tool_details() {
                 kind: Some(ToolKind::Execute),
                 target: Some(command.into()),
                 todos: None,
+                picture: None,
                 truncated: false,
             },
         ]
@@ -998,6 +1000,7 @@ async fn replay_tool_details() {
             output: Some(output.into()),
             diff: None,
             todos: None,
+            picture: None,
             truncated: false,
         }]
     );
@@ -1062,6 +1065,7 @@ fn steps_event(call: &Value, kind: ToolKind, todos: Option<ToolTodos>) -> Sessio
         input: input_json(&call["rawInput"]),
         diff: None,
         todos,
+        picture: None,
         truncated: false,
     }
 }
@@ -1077,6 +1081,7 @@ fn steps_result(id: &str, ok: bool, kind: ToolKind) -> SessionEvent {
         kind: Some(kind),
         target: Some(STEPS_TITLE.into()),
         todos: None,
+        picture: None,
         truncated: false,
     }
 }
@@ -1238,6 +1243,7 @@ async fn replay_update_steps() {
             output: None,
             diff: None,
             todos,
+            picture: None,
             truncated: false,
         }]
     );
@@ -1319,6 +1325,7 @@ async fn history_keeps_update_steps() {
             output: None,
             diff: None,
             todos,
+            picture: None,
             truncated: false,
         })
         .collect();
@@ -1381,4 +1388,97 @@ async fn history_replays_compact_as_a_message() {
             ),
         ]
     );
+}
+
+/// The picture an agy fixture asks for (`live/turn_picture.jsonl`, `live/picture_replay.jsonl`).
+pub(super) const PICTURE_PATH: &str =
+    "C:\\Users\\alway\\AppData\\Local\\Temp\\tmp.XYxSnBETMQ\\user-login-flow.html";
+pub(super) const PICTURE_TITLE: &str = "使用者登入流程圖";
+pub(super) const PICTURE_ID: &str = "3b9e6c1d2a4f40b8a1c3e5f7091b2d4e";
+pub(super) const PICTURE_REFUSED: &str = "Pictures cannot load anything from outside: https://cdn.example/x.js. Use /picture-lib/... or put it inline.";
+
+/// The two picture tool items of agy 1.5.27's picture fixtures: the first failed, the second
+/// showed the picture.
+pub(super) fn agy_picture_items() -> [Item; 2] {
+    let input = json!({
+        "Arguments": {"path": PICTURE_PATH, "title": PICTURE_TITLE},
+        "ServerName": "alweice-hub",
+        "ToolName": "render_html"
+    });
+    let item = |id: &str, ok: bool, output: String, shown: Option<&str>| Item::Tool {
+        title: PICTURE_TITLE.into(),
+        ok: Some(ok),
+        tool_call_id: Some(id.into()),
+        kind: Some(ToolKind::Picture),
+        target: Some(PICTURE_TITLE.into()),
+        input: input_json(&input),
+        output: Some(output),
+        diff: None,
+        todos: None,
+        picture: Some(Box::new(ToolPicture {
+            id: shown.map(Into::into),
+            path: PICTURE_PATH.into(),
+            title: Some(PICTURE_TITLE.into()),
+        })),
+        truncated: false,
+    };
+    [
+        item(
+            "call_1531491226780995126",
+            false,
+            PICTURE_REFUSED.into(),
+            None,
+        ),
+        item(
+            "call_16205888105525964463",
+            true,
+            format!("Shown in the conversation as picture {PICTURE_ID}."),
+            Some(PICTURE_ID),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn history_replays_picture_calls() {
+    // probe/agy-probe10.jsonl lines 4-19 (agy 1.5.27), session id replaced: the failed call
+    // replays as one `tool_call` with `status: "failed"`, the other as one with `"completed"`.
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy/live/picture_replay.jsonl");
+    let replay: Vec<String> = std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    history_agy(
+        &fake,
+        json!([s1_entry(&work)]),
+        &replay,
+        &reply(LOAD_RESULT),
+    );
+    let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
+    let tools: Vec<Item> = transcript
+        .items
+        .into_iter()
+        .filter(|item| matches!(item, Item::Tool { .. }))
+        .collect();
+    let pictures: Vec<&Item> = tools
+        .iter()
+        .filter(|item| {
+            matches!(
+                item,
+                Item::Tool {
+                    picture: Some(_),
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert_eq!(pictures, agy_picture_items().iter().collect::<Vec<_>>());
+    // The other tools of the replay have no picture, and no picture card is left over.
+    assert!(tools.iter().all(|item| match item {
+        Item::Tool { kind, picture, .. } => picture.is_some() == (*kind == Some(ToolKind::Picture)),
+        _ => true,
+    }));
 }

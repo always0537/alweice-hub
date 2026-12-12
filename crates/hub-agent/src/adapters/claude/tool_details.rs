@@ -6,9 +6,10 @@ use serde_json::Value;
 
 use super::tool_title::{first_string_field, tool_title};
 use super::transcript::truthy;
+use crate::agent_mcp::{RENDER_HTML, SERVER_NAME};
 use crate::session::{
     Cutter, SessionEvent, TodoEntry, TodoOp, TodoStatus, ToolDiff, ToolKind, ToolTodos, input_json,
-    target_text,
+    picture_card, shown_picture, target_text,
 };
 
 /// The kind of the tool `name`, and the field of its input that says what it acts on (`None`:
@@ -27,9 +28,11 @@ use crate::session::{
 /// | `Skill` | `skill` | `skill` |
 /// | `Task`, `Agent` | `agent` | `description` |
 /// | `TodoWrite`, `TaskCreate`, `TaskUpdate`, `TaskGet`, `TaskList` | `todos` | nothing |
+/// | `mcp__alweice-hub__render_html` ([`is_picture_tool`]) | `picture` | its title, else its file |
 /// | any other | `other` | the first string field |
 fn kind_of(name: &str) -> (ToolKind, Option<&'static str>) {
     match name {
+        name if is_picture_tool(name) => (ToolKind::Picture, None),
         "Bash" | "PowerShell" => (ToolKind::Execute, Some("command")),
         "Read" => (ToolKind::Read, Some("file_path")),
         "Edit" | "MultiEdit" => (ToolKind::Edit, Some("file_path")),
@@ -45,6 +48,14 @@ fn kind_of(name: &str) -> (ToolKind, Option<&'static str>) {
         }
         _ => (ToolKind::Other, None),
     }
+}
+
+/// Whether `name` is the Hub's own picture tool, as Claude names an MCP tool:
+/// `mcp__<server>__<tool>`, here `mcp__alweice-hub__render_html` (from [`SERVER_NAME`] and
+/// [`RENDER_HTML`]). The Hub's own rule (ADR-24-3): its card shows the picture; the SDK has no
+/// tool cards.
+fn is_picture_tool(name: &str) -> bool {
+    name == format!("mcp__{SERVER_NAME}__{RENDER_HTML}")
 }
 
 /// What a call to `name` with `input` acts on, by [`kind_of`]; each value is shown by
@@ -189,7 +200,10 @@ fn todo_status(name: &str) -> Option<TodoStatus> {
 /// The `tool_call` of a `tool_use` block with `id`, `name` and `input`: the title
 /// ([`tool_title`]), kind and target ([`kind_of`]), the diff ([`diff_of`]), the to-do change
 /// ([`todos_of_call`], from the raw input, so cutting the input text never touches it), and the
-/// input's JSON when there is no diff (the diff shows the same text). Cut to the limits.
+/// input's JSON when there is no diff (the diff shows the same text). Cut to the limits. A call
+/// to the picture tool ([`is_picture_tool`]; the Hub's own rule, ADR-24-3) is a picture card:
+/// its title and target are the picture's ([`picture_card`], from `input`) and it has the
+/// picture's `path` and `title`.
 pub(super) fn tool_call_event(id: &str, name: &str, input: &Value) -> SessionEvent {
     let (kind, _) = kind_of(name);
     let diff = diff_of(name, input);
@@ -201,14 +215,21 @@ pub(super) fn tool_call_event(id: &str, name: &str, input: &Value) -> SessionEve
     let mut cutter = Cutter::new();
     let diff = cutter.diff(diff);
     let input_text = cutter.input(input_text);
+    let (title, target, picture) = if is_picture_tool(name) {
+        let (title, picture) = picture_card(input);
+        (title.clone(), Some(title), Some(Box::new(picture)))
+    } else {
+        (tool_title(name, input), target_of(name, input), None)
+    };
     SessionEvent::ToolCall {
         tool_call_id: id.to_string(),
-        title: tool_title(name, input),
+        title,
         kind: Some(kind),
-        target: target_of(name, input),
+        target,
         input: input_text,
         diff,
         todos: todos_of_call(name, input),
+        picture,
         truncated: cutter.truncated(),
     }
 }
@@ -234,24 +255,36 @@ fn output_of(content: Option<&Value>) -> Option<String> {
 /// output ([`output_of`]) cut to the limit, and the to-do change ([`todos_of_result`]) of
 /// `structured`, the structured result when the caller can tell it is this block's, read by
 /// `name`, the tool of the call it answers (`None` when that call was not seen). `None`
-/// without a `tool_use_id`.
+/// without a `tool_use_id`. When `name` is the picture tool ([`is_picture_tool`]; the Hub's own
+/// rule, ADR-24-3) its kind is `picture`, and it has the picture it showed when it succeeded
+/// with the tool's sentence ([`shown_picture`], read before the output is cut). Its title and
+/// target stay `None`: the result does not have the call's input, and the call's stay.
 pub(super) fn tool_result_event(
     block: &Value,
     name: Option<&str>,
     structured: Option<&Value>,
 ) -> Option<SessionEvent> {
     let id = str_field(block, "tool_use_id")?;
+    let ok = !truthy(block.get("is_error"));
+    let full_output = output_of(block.get("content"));
+    let (kind, picture) = if name.is_some_and(is_picture_tool) {
+        let shown = shown_picture(ok, full_output.as_deref());
+        (Some(ToolKind::Picture), shown.map(Box::new))
+    } else {
+        (None, None)
+    };
     let mut cutter = Cutter::new();
-    let output = cutter.output(output_of(block.get("content")));
+    let output = cutter.output(full_output);
     Some(SessionEvent::ToolResult {
         tool_call_id: id.to_string(),
-        ok: !truthy(block.get("is_error")),
+        ok,
         output,
         diff: None,
         title: None,
-        kind: None,
+        kind,
         target: None,
         todos: todos_of_result(name, structured),
+        picture,
         truncated: cutter.truncated(),
     })
 }

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 pub mod adapters;
+pub mod agent_mcp;
 mod error;
 pub mod quota;
 pub mod registry;

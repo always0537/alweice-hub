@@ -5,7 +5,7 @@ use serde_json::json;
 
 use super::*;
 use crate::AgentEnv;
-use crate::session::{BackgroundItem, BackgroundKind};
+use crate::session::{BackgroundItem, BackgroundKind, PictureCall, PictureShown, ToolKind};
 
 const ID1: &str = "8f1c2a4e-0000-4000-8000-000000000001";
 const ID2: &str = "8f1c2a4e-0000-4000-8000-000000000002";
@@ -1238,6 +1238,7 @@ async fn script_tool_events_carry_details() {
                 new_text: "b".into(),
             }),
             todos: None,
+            picture: None,
             truncated: false,
         }
     );
@@ -1640,4 +1641,58 @@ async fn script_stop_task_leaves_the_turn() {
     assert!(rx.try_recv().is_err(), "replied before the steps before it");
     quiet(&mut live).await;
     assert_eq!(rx.try_recv(), Ok(Ok(())));
+}
+
+#[tokio::test]
+async fn script_sends_picture_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    let id = "3b9e6c1d2a4f40b8a1c3e5f7091b2d4e";
+    let shown = format!("Shown in the conversation as picture {id}.");
+    write(
+        &path,
+        &json!({"live": {"prompts": [{"steps": [
+            {"type": "tool_call", "data": {"toolCallId": "p1", "title": "Flow", "kind": "picture", "target": "Flow", "picture": {"path": "C:\\d\\flow.html", "title": "Flow"}}},
+            {"type": "tool_result", "data": {"toolCallId": "p1", "ok": true, "output": shown, "picture": {"id": id}}},
+            {"type": "turn_ended", "data": {"reason": "done"}}
+        ]}]}}),
+    );
+    let driver = ScriptDriver::new(path);
+    let env = env(dir.path());
+    let mut live = ready(&driver, &env, dir.path()).await;
+    live.prompt("draw").await.unwrap();
+    assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::ToolCall {
+            tool_call_id: "p1".into(),
+            title: "Flow".into(),
+            kind: Some(ToolKind::Picture),
+            target: Some("Flow".into()),
+            input: None,
+            diff: None,
+            todos: None,
+            picture: Some(Box::new(PictureCall {
+                path: "C:\\d\\flow.html".into(),
+                title: Some("Flow".into()),
+            })),
+            truncated: false,
+        }
+    );
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::ToolResult {
+            tool_call_id: "p1".into(),
+            ok: true,
+            output: Some(shown),
+            diff: None,
+            title: None,
+            kind: None,
+            target: None,
+            todos: None,
+            picture: Some(Box::new(PictureShown { id: id.into() })),
+            truncated: false,
+        }
+    );
+    assert_eq!(next(&mut live).await, done());
 }

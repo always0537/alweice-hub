@@ -28,8 +28,9 @@ pub use request::{
     TurnEnd,
 };
 pub use tool::{
-    Cutter, MAX_INPUT_BYTES, MAX_NEW_TEXT_BYTES, MAX_OLD_TEXT_BYTES, MAX_OUTPUT_BYTES, TodoEntry,
-    TodoOp, TodoStatus, ToolDiff, ToolKind, ToolTodos, input_json, target_text, truncate,
+    Cutter, MAX_INPUT_BYTES, MAX_NEW_TEXT_BYTES, MAX_OLD_TEXT_BYTES, MAX_OUTPUT_BYTES, PictureCall,
+    PictureShown, TodoEntry, TodoOp, TodoStatus, ToolDiff, ToolKind, ToolPicture, ToolTodos,
+    input_json, picture_card, shown_picture, target_text, truncate,
 };
 
 #[cfg(any(test, feature = "fake"))]
@@ -64,12 +65,15 @@ pub enum SessionEvent {
         delta: String,
     },
     /// A tool card appears. `title` is a verb and what it acts on (`Read src/main.rs`), made by
-    /// the adapter. The details (DESIGN-07 I1) are always written, `null` when unknown (an
-    /// older script without them reads as `null` and `false`):
+    /// the adapter. The details (DESIGN-07 I1) other than `picture` are always written, `null`
+    /// when unknown (an older script without them reads as `null` and `false`):
     /// `{"type":"tool_call","data":{"toolCallId":"t1","title":"Edit src/main.rs","kind":"edit","target":"src/main.rs","input":null,"diff":{"path":"src/main.rs","oldText":"fn a() {}\n","newText":"fn b() {}\n"},"todos":null,"truncated":false}}`.
     /// `input` is the tool's input as JSON, `null` when there is a diff (it shows the same
     /// text); `todos` is the to-do change of a to-do tool ([`ToolTodos`]), `null` for any other
     /// tool or when it cannot be read; `truncated` is whether a detail was cut to its limit.
+    /// `picture` is the picture the Hub's own picture tool shows ([`PictureCall`]); unlike the
+    /// other details it is left out of the JSON for any other tool (only a picture card has it):
+    /// `"kind":"picture","title":"Pinia vs composable","picture":{"path":"C:\\d\\flow.html","title":"Pinia vs composable"}`.
     ToolCall {
         tool_call_id: String,
         title: String,
@@ -83,13 +87,19 @@ pub enum SessionEvent {
         diff: Option<ToolDiff>,
         #[serde(default)]
         todos: Option<ToolTodos>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        picture: Option<Box<PictureCall>>,
         #[serde(default)]
         truncated: bool,
     },
-    /// The tool card's call succeeded or failed, with its output:
+    /// The tool card's call succeeded or failed, with its output (the details other than
+    /// `picture` are always written):
     /// `{"type":"tool_result","data":{"toolCallId":"t2","ok":true,"output":"test result: ok. 12 passed","diff":null,"title":null,"kind":null,"target":null,"todos":null,"truncated":false}}`.
     /// `diff`, `title`, `kind`, `target` and `todos` are not `null` only when they replace the
     /// call's.
+    /// `picture` is the picture a picture card's result showed ([`PictureShown`]); left out of the
+    /// JSON when there is none (any other tool, or a result that showed no picture):
+    /// `"ok":true,"output":"Shown in the conversation as picture 3b9e….","picture":{"id":"3b9e…"}`.
     ToolResult {
         tool_call_id: String,
         ok: bool,
@@ -105,6 +115,8 @@ pub enum SessionEvent {
         target: Option<String>,
         #[serde(default)]
         todos: Option<ToolTodos>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        picture: Option<Box<PictureShown>>,
         #[serde(default)]
         truncated: bool,
     },
@@ -243,6 +255,7 @@ impl SessionEvent {
             input: None,
             diff: None,
             todos: None,
+            picture: None,
             truncated: false,
         }
     }
@@ -258,6 +271,7 @@ impl SessionEvent {
             kind: None,
             target: None,
             todos: None,
+            picture: None,
             truncated: false,
         }
     }
@@ -280,6 +294,7 @@ impl Item {
             output: None,
             diff: None,
             todos: None,
+            picture: None,
             truncated: false,
         }
     }
@@ -322,10 +337,13 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message_id: Option<String>,
     },
-    /// A tool card: its call and its result folded together (see [`Folder`]). The details are
-    /// always written, `null` or `false` when unknown:
+    /// A tool card: its call and its result folded together (see [`Folder`]). The details other
+    /// than `picture` are always written, `null` or `false` when unknown:
     /// `{"type":"tool","title":"Run cargo test","ok":true,"toolCallId":"t2","kind":"execute","target":"cargo test","input":"{\n  \"command\": \"cargo test\"\n}","output":"test result: ok. 12 passed","diff":null,"todos":null,"truncated":false}`.
-    /// `todos` is the call's, or the result's when it had one (see [`Folder`]).
+    /// `todos` is the call's, or the result's when it had one (see [`Folder`]). `picture` is the
+    /// picture of a picture card ([`ToolPicture`]); unlike the other details it is left out of
+    /// the JSON for any other tool:
+    /// `"kind":"picture","picture":{"id":"3b9e…","path":"C:\\d\\flow.html","title":"Pinia vs composable"}`.
     Tool {
         title: String,
         /// `None` when the call never got a result (the session was cut off); written as
@@ -345,6 +363,8 @@ pub enum Item {
         diff: Option<ToolDiff>,
         #[serde(default)]
         todos: Option<ToolTodos>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        picture: Option<Box<ToolPicture>>,
         #[serde(default)]
         truncated: bool,
     },

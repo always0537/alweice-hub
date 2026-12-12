@@ -857,6 +857,7 @@ fn tool_events_serialize_with_details() {
                 input: None,
                 diff: Some(edit_diff()),
                 todos: None,
+                picture: None,
                 truncated: false,
             },
             json!({"type":"tool_call","data":{"toolCallId":"t1","title":"Edit src/main.rs","kind":"edit","target":"src/main.rs","input":null,"diff":{"path":"src/main.rs","oldText":"fn a() {}\n","newText":"fn b() {}\n"},"todos":null,"truncated":false}}),
@@ -874,6 +875,7 @@ fn tool_events_serialize_with_details() {
                 input: Some("{\n  \"command\": \"cargo test\"\n}".into()),
                 diff: None,
                 todos: None,
+                picture: None,
                 truncated: false,
             },
             json!({"type":"tool_call","data":{"toolCallId":"t2","title":"Run cargo test","kind":"execute","target":"cargo test","input":"{\n  \"command\": \"cargo test\"\n}","diff":null,"todos":null,"truncated":false}}),
@@ -888,6 +890,7 @@ fn tool_events_serialize_with_details() {
                 kind: None,
                 target: None,
                 todos: None,
+                picture: None,
                 truncated: false,
             },
             json!({"type":"tool_result","data":{"toolCallId":"t2","ok":true,"output":"test result: ok. 12 passed","diff":null,"title":null,"kind":null,"target":null,"todos":null,"truncated":false}}),
@@ -901,6 +904,7 @@ fn tool_events_serialize_with_details() {
                 input: None,
                 diff: None,
                 todos: Some(todos(TodoOp::Remove, Some("1"), None, None)),
+                picture: None,
                 truncated: false,
             },
             json!({"type":"tool_call","data":{"toolCallId":"t3","title":"TaskUpdate","kind":"todos","target":null,"input":null,"diff":null,"todos":{"op":"remove","items":[{"id":"1","text":null,"status":null}]},"truncated":false}}),
@@ -920,6 +924,7 @@ fn tool_events_serialize_with_details() {
                     Some("回答"),
                     Some(TodoStatus::Pending),
                 )),
+                picture: None,
                 truncated: false,
             },
             json!({"type":"tool_result","data":{"toolCallId":"t4","ok":true,"output":null,"diff":null,"title":null,"kind":null,"target":null,"todos":{"op":"add","items":[{"id":"3","text":"回答","status":"pending"}]},"truncated":false}}),
@@ -945,6 +950,7 @@ fn tool_events_serialize_with_details() {
         (ToolKind::Skill, "skill"),
         (ToolKind::Agent, "agent"),
         (ToolKind::Todos, "todos"),
+        (ToolKind::Picture, "picture"),
         (ToolKind::Other, "other"),
     ];
     for (kind, name) in names {
@@ -1009,6 +1015,7 @@ fn fold_merges_tool_details() {
         input: None,
         diff: Some(edit_diff()),
         todos: None,
+        picture: None,
         truncated: true,
     };
     let merged = Item::Tool {
@@ -1021,6 +1028,7 @@ fn fold_merges_tool_details() {
         output: None,
         diff: Some(edit_diff()),
         todos: None,
+        picture: None,
         truncated: true,
     };
     // A result with no details keeps the call's; `truncated` stays true (OR).
@@ -1044,6 +1052,7 @@ fn fold_merges_tool_details() {
         kind: Some(ToolKind::Write),
         target: Some("src/lib.rs".into()),
         todos: None,
+        picture: None,
         truncated: false,
     };
     assert_eq!(
@@ -1058,6 +1067,7 @@ fn fold_merges_tool_details() {
             output: Some("denied".into()),
             diff: Some(new_diff),
             todos: None,
+            picture: None,
             truncated: true,
         }]
     );
@@ -1073,6 +1083,7 @@ fn fold_merges_tool_details() {
         kind: None,
         target: None,
         todos: None,
+        picture: None,
         truncated: true,
     };
     let items = fold(&[plain_call, cut_result]);
@@ -1172,6 +1183,7 @@ fn fold_merges_tool_todos() {
         input: None,
         diff: None,
         todos,
+        picture: None,
         truncated: false,
     };
     let result = |todos: Option<ToolTodos>| SessionEvent::ToolResult {
@@ -1183,6 +1195,7 @@ fn fold_merges_tool_todos() {
         kind: None,
         target: None,
         todos,
+        picture: None,
         truncated: false,
     };
     let folded_todos = |events: &[SessionEvent]| match &fold(events)[..] {
@@ -1829,5 +1842,189 @@ fn folder_keeps_compactions_in_place() {
             compaction(Trigger::Auto, None),
             tool("Read b", None, "t2"),
         ]
+    );
+}
+
+const PICTURE_ID: &str = "3b9e6c1d2a4f40b8a1c3e5f7091b2d4e";
+
+fn picture_call(id: &str, title: Option<&str>) -> SessionEvent {
+    SessionEvent::ToolCall {
+        tool_call_id: id.into(),
+        title: title.unwrap_or("flow.html").into(),
+        kind: Some(ToolKind::Picture),
+        target: Some(title.unwrap_or("flow.html").into()),
+        input: Some("{\n  \"path\": \"C:\\\\d\\\\flow.html\"\n}".into()),
+        diff: None,
+        todos: None,
+        picture: Some(Box::new(PictureCall {
+            path: "C:\\d\\flow.html".into(),
+            title: title.map(Into::into),
+        })),
+        truncated: false,
+    }
+}
+
+fn picture_result(id: &str, ok: bool, output: &str, shown: Option<&str>) -> SessionEvent {
+    SessionEvent::ToolResult {
+        tool_call_id: id.into(),
+        ok,
+        output: Some(output.into()),
+        diff: None,
+        title: None,
+        kind: Some(ToolKind::Picture),
+        target: None,
+        todos: None,
+        picture: shown.map(|id| Box::new(PictureShown { id: id.into() })),
+        truncated: false,
+    }
+}
+
+#[test]
+fn picture_json_shapes() {
+    let shown = agent_mcp_sentence();
+    let call = picture_call("toolu_01", Some("Pinia vs composable"));
+    assert_eq!(
+        to_json(&call),
+        json!({"type":"tool_call","data":{"toolCallId":"toolu_01","title":"Pinia vs composable","kind":"picture","target":"Pinia vs composable","input":"{\n  \"path\": \"C:\\\\d\\\\flow.html\"\n}","diff":null,"todos":null,"picture":{"path":"C:\\d\\flow.html","title":"Pinia vs composable"},"truncated":false}})
+    );
+    // A picture without a title: `title` is written as null, not left out.
+    assert_eq!(
+        to_json(&picture_call("toolu_02", None))["data"]["picture"],
+        json!({"path":"C:\\d\\flow.html","title":null})
+    );
+    let result = picture_result("toolu_01", true, &shown, Some(PICTURE_ID));
+    assert_eq!(
+        to_json(&result),
+        json!({"type":"tool_result","data":{"toolCallId":"toolu_01","ok":true,"output":shown,"diff":null,"title":null,"kind":"picture","target":null,"todos":null,"picture":{"id":PICTURE_ID},"truncated":false}})
+    );
+    let item = fold(&[call.clone(), result.clone()]);
+    assert_eq!(
+        to_json(&item[0])["picture"],
+        json!({"id":PICTURE_ID,"path":"C:\\d\\flow.html","title":"Pinia vs composable"})
+    );
+    let pending = fold(&[picture_call("toolu_02", None)]);
+    assert_eq!(
+        to_json(&pending[0])["picture"],
+        json!({"id":null,"path":"C:\\d\\flow.html","title":null})
+    );
+    // And back.
+    for event in [call, result] {
+        assert_eq!(
+            serde_json::from_value::<SessionEvent>(to_json(&event)).unwrap(),
+            event
+        );
+    }
+    for item in [&item[0], &pending[0]] {
+        assert_eq!(
+            &serde_json::from_value::<Item>(to_json(item)).unwrap(),
+            item
+        );
+    }
+    // Without a picture there is no `picture` key at all.
+    assert!(
+        to_json(&SessionEvent::plain_tool_call("t1", "Read a.rs"))["data"]
+            .get("picture")
+            .is_none()
+    );
+    assert!(
+        to_json(&SessionEvent::plain_tool_result("t1", true))["data"]
+            .get("picture")
+            .is_none()
+    );
+    assert!(
+        to_json(&Item::plain_tool(
+            "Read a.rs",
+            Some(true),
+            Some("t1".into())
+        ))
+        .get("picture")
+        .is_none()
+    );
+    // Older JSON without it reads as none.
+    assert!(matches!(
+        serde_json::from_value::<SessionEvent>(
+            json!({"type": "tool_call", "data": {"toolCallId": "t1", "title": "Read a.rs", "kind": "read"}})
+        )
+        .unwrap(),
+        SessionEvent::ToolCall { picture: None, .. }
+    ));
+    assert!(matches!(
+        serde_json::from_value::<SessionEvent>(
+            json!({"type": "tool_result", "data": {"toolCallId": "t1", "ok": true}})
+        )
+        .unwrap(),
+        SessionEvent::ToolResult { picture: None, .. }
+    ));
+    assert!(matches!(
+        serde_json::from_value::<Item>(json!({"type": "tool", "title": "Read a.rs", "ok": true}))
+            .unwrap(),
+        Item::Tool { picture: None, .. }
+    ));
+}
+
+fn agent_mcp_sentence() -> String {
+    crate::agent_mcp::picture_shown(PICTURE_ID)
+}
+
+fn picture_of(item: &Item) -> (Option<bool>, Option<String>, Option<ToolPicture>) {
+    match item {
+        Item::Tool {
+            ok,
+            output,
+            picture,
+            ..
+        } => (*ok, output.clone(), picture.as_deref().cloned()),
+        other => panic!("not a tool item: {other:?}"),
+    }
+}
+
+#[test]
+fn folder_merges_picture() {
+    let titled = |id: Option<&str>| ToolPicture {
+        id: id.map(Into::into),
+        path: "C:\\d\\flow.html".into(),
+        title: Some("Pinia vs composable".into()),
+    };
+    let call = picture_call("toolu_01", Some("Pinia vs composable"));
+    // A call and its picture.
+    let items = fold(&[
+        call.clone(),
+        picture_result("toolu_01", true, &agent_mcp_sentence(), Some(PICTURE_ID)),
+    ]);
+    assert_eq!(
+        picture_of(&items[0]),
+        (
+            Some(true),
+            Some(agent_mcp_sentence()),
+            Some(titled(Some(PICTURE_ID)))
+        )
+    );
+    // The result's null title and target keep the call's.
+    assert!(matches!(
+        &items[0],
+        Item::Tool { title, kind: Some(ToolKind::Picture), target: Some(target), .. }
+            if title == "Pinia vs composable" && target == "Pinia vs composable"
+    ));
+    // A failed call: no id, the reason is the output.
+    let reason = "Pictures cannot load anything from outside: https://cdn.example/x.js. Use /picture-lib/... or put it inline.";
+    let items = fold(&[
+        call.clone(),
+        picture_result("toolu_01", false, reason, None),
+    ]);
+    assert_eq!(
+        picture_of(&items[0]),
+        (Some(false), Some(reason.into()), Some(titled(None)))
+    );
+    // A call alone.
+    let items = fold(std::slice::from_ref(&call));
+    assert_eq!(picture_of(&items[0]), (None, None, Some(titled(None))));
+    // A result with a picture never makes one for a call that had none.
+    let items = fold(&[
+        SessionEvent::plain_tool_call("t1", "Read a.rs"),
+        picture_result("t1", true, &agent_mcp_sentence(), Some(PICTURE_ID)),
+    ]);
+    assert_eq!(
+        picture_of(&items[0]),
+        (Some(true), Some(agent_mcp_sentence()), None)
     );
 }
