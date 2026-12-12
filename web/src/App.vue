@@ -8,6 +8,7 @@ import Sidebar from './components/sidebar/Sidebar.vue'
 import Btn from './components/ui/Btn.vue'
 import Icon from './components/ui/Icon.vue'
 import Tooltip from './components/ui/Tooltip.vue'
+import { useCommands } from './commands'
 import { startConversationCache } from './conversations'
 import { eventsState } from './events'
 import { session } from './session'
@@ -58,11 +59,17 @@ watch(
 )
 watchSignIn()
 // The conversation cache starts every time the sign-in is ready: signing out stops it (in
-// `resetSessions()`), and App is not mounted again on signing back in (PRD-14).
+// `resetSessions()`), and App is not mounted again on signing back in (PRD-14). The Hub's command
+// list is read then too (only once signed in: a 401 would sign out), quietly: a read that failed
+// is tried again when a command is typed (PRD-21).
 watch(
   () => session.signedIn && session.phase === 'ready',
   (ready) => {
-    if (ready) startConversationCache()
+    if (!ready) return
+    startConversationCache()
+    useCommands()
+      .load({ quiet: true })
+      .catch(() => {})
   },
   { immediate: true },
 )

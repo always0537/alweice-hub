@@ -20,6 +20,7 @@ import {
   type SessionFolder,
   type SessionList,
 } from './api'
+import { resetCommands } from './commands'
 import { resetConversationCache } from './conversations'
 import { onResync, onSessionEvent, startEvents, stopEvents, type SessionEvent } from './events'
 import { session } from './session'
@@ -117,7 +118,10 @@ export function registerTabSeq(id: string, seq: number): void {
   tabSeqs.set(id, known === undefined ? seq : Math.min(known, seq))
 }
 
-/** Forgets the lists, the events and the conversations kept, as on signing out. */
+/**
+ * Forgets the lists, the events, the conversations and the Hub's command list kept, as on signing
+ * out.
+ */
 export function resetSessions(): void {
   generation++
   stopEvents()
@@ -131,6 +135,7 @@ export function resetSessions(): void {
   sessionsState.agents = null
   sessionsState.hasAgents = null
   resetConversationCache()
+  resetCommands()
   resetUsage()
 }
 

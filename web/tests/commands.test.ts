@@ -1,0 +1,97 @@
+// The Hub's command list (PRD-21): how text typed is read as a command by the list, and when the
+// list is read.
+import { describe, expect, it } from 'vitest'
+import type { CommandSpec } from '../src/api'
+import { parseCommand, resetCommands, useCommands } from '../src/commands'
+import { answer, calls, COMPACT, later, open, state, useFakeCore, wrapper } from './harness'
+
+useFakeCore()
+
+describe('parseCommand', () => {
+  it('parse commands by the list', () => {
+    const list = [COMPACT]
+    expect(parseCommand('/compact', list)).toStrictEqual({ name: 'compact' })
+    expect(parseCommand('/compact  keep the API design\n', list)).toStrictEqual({
+      name: 'compact',
+      args: 'keep the API design',
+    })
+    expect(parseCommand('/compact\nkeep x', list)).toStrictEqual({ name: 'compact', args: 'keep x' })
+    expect(parseCommand('/compact\tkeep x', list)).toStrictEqual({ name: 'compact', args: 'keep x' })
+    expect(parseCommand('/compact   ', list)).toStrictEqual({ name: 'compact' })
+    for (const text of [' /compact', '/Compact', '/compactx', '/plan', 'compact', '', '/']) {
+      expect(parseCommand(text, list), text).toBeNull()
+    }
+    expect(parseCommand('/compact', [])).toBeNull()
+    expect(parseCommand('/compact', null)).toBeNull()
+
+    // The rule is the list's, not any one command's.
+    const plan: CommandSpec = { ...COMPACT, name: 'plan', label: 'Plan', noun: 'plan' }
+    expect(parseCommand('/plan x', [plan])).toStrictEqual({ name: 'plan', args: 'x' })
+    expect(parseCommand('/compact x', [plan])).toBeNull()
+  })
+})
+
+describe('useCommands', () => {
+  const reads = () => calls.filter((c) => c.path === '/api/commands')
+
+  it('the command list loads once signed in', async () => {
+    const { commands, error, load } = useCommands()
+    answer('GET /api/auth/state', state(true, true))
+    await open('/')
+    expect(reads()).toHaveLength(1)
+    expect(reads()[0]!.method).toBe('GET')
+    expect(commands.value).toEqual([COMPACT])
+    expect(error.value).toBe('')
+    // Kept: not read again.
+    expect(await load()).toEqual([COMPACT])
+    expect(reads()).toHaveLength(1)
+
+    resetCommands()
+    expect(commands.value).toBeNull()
+    expect(error.value).toBe('')
+  })
+
+  for (const failure of [{ status: 500 }, 'network-error'] as const) {
+    it(`the command list loads once signed in: a failed read (${JSON.stringify(failure)}) is tried again`, async () => {
+      const { commands, error, load } = useCommands()
+      answer('GET /api/auth/state', state(true, true))
+      answer('GET /api/commands', failure, { status: 200, body: { commands: [COMPACT] } })
+      await open('/')
+      expect(reads()).toHaveLength(1)
+      expect(commands.value).toBeNull()
+      expect(error.value).not.toBe('')
+      // Read quietly: the app does not show "Can't reach".
+      expect(wrapper.find('[data-test=unreachable]').exists()).toBe(false)
+
+      expect(await load()).toEqual([COMPACT])
+      expect(reads()).toHaveLength(2)
+      expect(commands.value).toEqual([COMPACT])
+      expect(error.value).toBe('')
+    })
+  }
+
+  it('the command list loads once signed in: two loads at once share one read', async () => {
+    const { commands, load } = useCommands()
+    const reply = later()
+    answer('GET /api/commands', reply.reply)
+    const one = load()
+    const two = load()
+    expect(reads()).toHaveLength(1)
+    reply.give({ status: 200, body: { commands: [COMPACT] } })
+    expect(await one).toEqual([COMPACT])
+    expect(await two).toEqual([COMPACT])
+    expect(reads()).toHaveLength(1)
+    expect(commands.value).toEqual([COMPACT])
+  })
+
+  it('the command list loads once signed in: a read under way when signed out is not kept', async () => {
+    const { commands, load } = useCommands()
+    const reply = later()
+    answer('GET /api/commands', reply.reply)
+    const read = load()
+    resetCommands()
+    reply.give({ status: 200, body: { commands: [COMPACT] } })
+    await read
+    expect(commands.value).toBeNull()
+  })
+})
