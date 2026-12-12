@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { effectScope } from 'vue'
 import { createMemoryHistory, type Router } from 'vue-router'
-import type { Agent, Session, SessionFolder } from '../src/api'
+import type { Agent, BackgroundItem, Session, SessionFolder } from '../src/api'
 import Sidebar from '../src/components/sidebar/Sidebar.vue'
 import { agentLogos } from '../src/components/ui/agentLogos'
 import { makeRouter } from '../src/router'
@@ -856,6 +856,43 @@ describe('sidebar', () => {
     await settle()
     expect(w.find('[data-test=session-where]').exists()).toBe(false)
     expect(textsOf('session-agent')).toEqual(['work', 'job'])
+  })
+  it('cards show how much runs in the background', async () => {
+    const work: BackgroundItem[] = [
+      { id: 'a1', kind: 'subagent', description: 'wait', startedAt: null },
+      { id: 'b1', kind: 'shell', description: 'sleep 30', startedAt: 1796973435030 },
+    ]
+    const { background: _, ...older } = sessionOf('S1', { state: 'running' })
+    await mountSidebar('/', [
+      sessionOf('S5', { state: 'running', background: work }),
+      sessionOf('S4', { state: 'running', background: [] }),
+      sessionOf('S3', { state: 'running', turnRunning: true, background: work }),
+      sessionOf('S2', { state: 'running', attention: 'done', background: work }),
+      older as Session,
+    ])
+    const countOf = (id: string) => cardOf(id).find('[data-test=background-count]')
+    // Last on the second line, after the agent's name.
+    const line = cardOf('S5').get('[data-test=session-agent]').element.parentElement!
+    expect(line.lastElementChild).toBe(countOf('S5').element)
+    expect(countOf('S5').text()).toBe('2')
+    expect(countOf('S5').attributes('data-tip')).toBe('1 subagent · 1 shell')
+    // None: no count, also from an older core.
+    expect(countOf('S4').exists()).toBe(false)
+    expect(countOf('S1').exists()).toBe(false)
+    // Whatever the status.
+    expect(cardOf('S3').attributes('data-status')).toBe('working')
+    expect(countOf('S3').text()).toBe('2')
+    expect(cardOf('S2').attributes('data-status')).toBe('done')
+    expect(countOf('S2').text()).toBe('2')
+
+    // Grouped by status: after where it is.
+    await byTest('view-options').trigger('click')
+    await settle()
+    await byTest('group-by-status').trigger('click')
+    await settle()
+    expect(cardOf('S5').attributes('data-status')).toBe('background')
+    const whereLine = cardOf('S5').get('[data-test=session-where]').element.parentElement!
+    expect(whereLine.lastElementChild).toBe(countOf('S5').element)
   })
   it('pinned section', async () => {
     const root = '/r/app'

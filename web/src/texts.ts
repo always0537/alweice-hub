@@ -1,9 +1,18 @@
 // Every text the web app shows. Error messages and hints from the core are shown as the core
 // sent them.
+import type { BackgroundKind } from './api'
 import type { Summary, SummaryKind } from './components/conversation/turns'
 
 /** `1 edit`, `2 edits`. */
 const counted = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+
+// What a card's background count calls each kind of background work, in the order it lists them.
+const backgroundWords: [BackgroundKind, string, string][] = [
+  ['subagent', 'subagent', 'subagents'],
+  ['shell', 'shell', 'shells'],
+  ['monitor', 'monitor', 'monitors'],
+  ['scheduled', 'scheduled', 'scheduled'],
+]
 
 // What a summary row calls each kind of tool call, in the order it lists them.
 const summaryWords: [SummaryKind, string, string][] = [
@@ -138,6 +147,17 @@ export const texts = {
     failed: 'Failed',
     done: 'Done',
   },
+  /**
+   * What runs in the background, by kind: `2 subagents · 1 shell · 1 scheduled` (PRD-19
+   * decision 5).
+   */
+  backgroundDetail: (items: readonly { kind: BackgroundKind }[]) =>
+    backgroundWords
+      .flatMap(([kind, one, many]) => {
+        const n = items.filter((i) => i.kind === kind).length
+        return n > 0 ? [counted(n, one, many)] : []
+      })
+      .join(' · '),
   newConversation: 'New conversation',
   newConversationIn: (folder: string) => `New conversation in ${folder}`,
   startConversation: 'Start conversation',
