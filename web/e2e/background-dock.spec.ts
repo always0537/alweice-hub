@@ -103,12 +103,15 @@ test('background work above the composer', async ({ page }) => {
     bg('c1', 'scheduled', 'reply tick', null, false),
     bg('d1', 'shell', 'sleep 60; echo done', ago(10_000), false),
   ]
+  // A name far wider than the card, on two lines.
+  const wordy = bg('w1', 'shell', `${'build every package '.repeat(12)}\nthen test`, ago(1000), true)
   writeScript({
     log: freshLog('background-dock'),
     live: {
       prompts: [
         { match: 'mixed', steps: [background(...mixed), done] },
         { match: 'less', steps: [background(mixed[1]!), done] },
+        { match: 'wordy', steps: [background(wordy), done] },
         { match: 'none', steps: [background(), done] },
       ],
     },
@@ -157,6 +160,22 @@ test('background work above the composer', async ({ page }) => {
   await say(page, 'less')
   await expect(namesIn(page)).toHaveText(['sleep 120'])
   await expect(titleOf(page)).toHaveText('1 shell')
+
+  // A long name: cut to one line in the row, the whole of it (its line break a space) on hover.
+  await say(page, 'wordy')
+  const name = namesIn(page)
+  await expect(name).toHaveCount(1)
+  await expect(name).toHaveAttribute('data-tip', wordy.description)
+  const fit = await name.evaluate((el) => ({
+    cut: el.scrollWidth > el.clientWidth,
+    height: el.getBoundingClientRect().height,
+    row: el.closest('[data-test=background-item]')!.getBoundingClientRect().height,
+  }))
+  expect(fit.cut).toBe(true)
+  expect(fit.height).toBeLessThan(28)
+  expect(Math.abs(fit.row - 28)).toBeLessThanOrEqual(0.5)
+  await name.hover()
+  await expect(page.getByRole('tooltip')).toHaveText(wordy.description.replace('\n', ' ').trim())
 
   // None: no card.
   await say(page, 'none')
