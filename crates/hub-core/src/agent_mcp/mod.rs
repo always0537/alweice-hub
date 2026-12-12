@@ -1,7 +1,227 @@
 //! The MCP endpoint the Hub gives the agents it starts: the one way in for every core ability an
 //! agent may use (PRD-24 decision 25). The endpoint owns the protocol, the keys, the tool list
 //! and the guide; each ability is an [`AgentTool`] (ADR-24-9).
+//!
+//! Every launch of an agent gets a key of its own (ADR-24-6): only its SHA-256 is kept, a new
+//! launch of the same conversation replaces it, and it stops working as soon as the
+//! [`LaunchTicket`] is dropped.
 
 mod tool;
 
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
 pub use tool::{AgentTool, ToolContext, ToolError, ToolOutcome, ToolPrep};
+
+use crate::auth::sha256_hex;
+use crate::log::Log;
+
+/// The folder under the data folder that holds one guide per running launch. No agent can
+/// write to it; the core empties it when it starts.
+pub const GUIDES_DIR: &str = "agent-guides";
+
+/// The start of every guide (I7); each mounted tool's part follows.
+pub const GUIDE_HEADER: &str = "# Alweice Hub
+
+This session runs inside Alweice Hub, and the user often reads the conversation on a phone. The
+alweice-hub MCP server gives you the tools below. Use them as described here.";
+
+/// The key of the running launch of each conversation: session → the key's SHA-256.
+type Registry = Mutex<HashMap<String, String>>;
+
+fn lock(registry: &Registry) -> MutexGuard<'_, HashMap<String, String>> {
+    registry.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The agent MCP endpoint's state: the tools, and the key of each running launch.
+pub struct AgentMcp {
+    data_dir: PathBuf,
+    mcp_url: String,
+    // Read by `/mcp`'s `initialize` (next commit).
+    #[allow(dead_code)]
+    version: String,
+    log: Log,
+    tools: Vec<Arc<dyn AgentTool>>,
+    registry: Arc<Registry>,
+}
+
+/// What a launch of an agent gets: the key for `/mcp` and the guide. Dropping it ends the
+/// launch: the key stops working and the guide file is deleted (unless a newer launch of the
+/// same conversation replaced it already).
+///
+/// Its `Debug` is written by hand and shows the key as `<hidden>`: the key must never reach a
+/// log.
+pub struct LaunchTicket {
+    /// The Bearer token for `/mcp`: 64 lowercase hexadecimal characters.
+    pub key: String,
+    /// `http://127.0.0.1:<port>/mcp`.
+    pub mcp_url: String,
+    /// The guide; `""` when no tool is mounted.
+    pub guide_text: String,
+    /// `<data>/agent-guides/<session>.md`; holds `guide_text` while the launch runs (no file when
+    /// no tool is mounted).
+    pub guide_file: PathBuf,
+    /// The folders the mounted tools need.
+    pub extra_dirs: Vec<PathBuf>,
+    /// The mounted tools allowed without asking the user (names without any prefix).
+    pub auto_allow: Vec<String>,
+    /// The mounted tools, in the order of the tool list. Empty: mount no MCP server and add no
+    /// guide or folder.
+    pub tools: Vec<String>,
+    registry: Weak<Registry>,
+    hash: String,
+    session: String,
+}
+
+impl AgentMcp {
+    /// Deletes the guides a previous run left behind: no launch is running yet.
+    pub fn new(
+        data_dir: PathBuf,
+        port: u16,
+        version: String,
+        log: Log,
+        tools: Vec<Arc<dyn AgentTool>>,
+    ) -> AgentMcp {
+        match fs::remove_dir_all(data_dir.join(GUIDES_DIR)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                log.error(&format!("Could not delete the old agent guides: {e}"));
+            }
+            _ => {}
+        }
+        AgentMcp {
+            data_dir,
+            mcp_url: format!("http://127.0.0.1:{port}/mcp"),
+            version,
+            log,
+            tools,
+            registry: Arc::default(),
+        }
+    }
+
+    /// A new key and guide for a launch of the agent of `session` in `cwd`. The previous key of
+    /// that conversation stops working. A tool whose `prepare` fails is left out; when the
+    /// guide cannot be written no tool is mounted. Either way the key works.
+    pub fn prepare_launch(&self, session: &str, cwd: &Path) -> LaunchTicket {
+        let key = new_key();
+        let hash = sha256_hex(&key);
+        let ctx = ToolContext {
+            session: session.to_string(),
+            cwd: cwd.to_path_buf(),
+            data_dir: self.data_dir.clone(),
+        };
+        let mut mounted = Vec::new();
+        let mut guide = String::from(GUIDE_HEADER);
+        let mut extra_dirs = Vec::new();
+        for tool in &self.tools {
+            match tool.prepare(&ctx) {
+                Ok(prep) => {
+                    guide.push_str("\n\n");
+                    guide.push_str(&prep.guide);
+                    extra_dirs.extend(prep.extra_dirs);
+                    mounted.push(tool.clone());
+                }
+                Err(e) => self.log.error(&format!(
+                    "The agent tool {} is left out of session {session}: {e}",
+                    tool.name()
+                )),
+            }
+        }
+        guide.push('\n');
+        let guide_file = self.guide_file(session);
+        // Held while the guide is written: an older launch of this conversation that ends now
+        // must not delete the new guide (see `LaunchTicket`'s `drop`).
+        let mut keys = lock(&self.registry);
+        if mounted.is_empty() {
+            let _ = fs::remove_file(&guide_file);
+        } else if let Err(e) = write_guide(&guide_file, &guide) {
+            self.log.error(&format!(
+                "The agent guide of session {session} could not be written, so no tool is \
+                 mounted: {e}"
+            ));
+            let _ = fs::remove_file(&guide_file);
+            mounted.clear();
+        }
+        if mounted.is_empty() {
+            guide.clear();
+            extra_dirs.clear();
+        }
+        keys.insert(session.to_string(), hash.clone());
+        drop(keys);
+        LaunchTicket {
+            key,
+            mcp_url: self.mcp_url.clone(),
+            guide_text: guide,
+            guide_file,
+            extra_dirs,
+            auto_allow: mounted
+                .iter()
+                .filter(|t| t.auto_allow())
+                .map(|t| t.name().to_string())
+                .collect(),
+            tools: mounted.iter().map(|t| t.name().to_string()).collect(),
+            registry: Arc::downgrade(&self.registry),
+            hash,
+            session: session.to_string(),
+        }
+    }
+
+    /// The conversations whose launch holds a working key.
+    pub fn active_sessions(&self) -> HashSet<String> {
+        lock(&self.registry).keys().cloned().collect()
+    }
+
+    fn guide_file(&self, session: &str) -> PathBuf {
+        self.data_dir.join(GUIDES_DIR).join(format!("{session}.md"))
+    }
+}
+
+impl Drop for LaunchTicket {
+    fn drop(&mut self) {
+        let Some(registry) = self.registry.upgrade() else {
+            return;
+        };
+        let mut keys = lock(&registry);
+        if keys.get(&self.session) == Some(&self.hash) {
+            keys.remove(&self.session);
+            // Under the lock: a new launch of this conversation writes its guide under it too,
+            // so it cannot come between the check and the delete.
+            let _ = fs::remove_file(&self.guide_file);
+        }
+    }
+}
+
+impl fmt::Debug for LaunchTicket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LaunchTicket")
+            .field("key", &"<hidden>")
+            .field("mcp_url", &self.mcp_url)
+            .field("guide_file", &self.guide_file)
+            .field("extra_dirs", &self.extra_dirs)
+            .field("auto_allow", &self.auto_allow)
+            .field("tools", &self.tools)
+            .field("session", &self.session)
+            .finish_non_exhaustive()
+    }
+}
+
+/// 32 random bytes as 64 lowercase hexadecimal characters.
+fn new_key() -> String {
+    rand::random::<[u8; 32]>()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn write_guide(file: &Path, text: &str) -> io::Result<()> {
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(file, text)
+}
+
+#[cfg(test)]
+mod tests;
