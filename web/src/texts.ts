@@ -120,6 +120,7 @@ export const texts = {
   needsYou: 'Needs you',
   statusMark: {
     working: 'Working',
+    background: 'Background tasks running',
     idle: 'Idle',
     waiting: 'Needs you',
     ended: 'Ended',

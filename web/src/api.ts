@@ -226,6 +226,19 @@ export async function removeAgent(id: string): Promise<void> {
   await request('DELETE', `/api/agents/${encodeURIComponent(id)}`, undefined, LONG_TIMEOUT_MS)
 }
 
+/** What kind of background work an item is. */
+export type BackgroundKind = 'subagent' | 'shell' | 'monitor' | 'scheduled'
+
+/** One piece of work still running in the background of a live session. */
+export interface BackgroundItem {
+  id: string
+  kind: BackgroundKind
+  /** May be empty. */
+  description: string
+  /** Unix milliseconds; `null` when unknown. */
+  startedAt: number | null
+}
+
 /** A session on Hub's list. `title` may be empty; `updatedAt` is in unix seconds. */
 export interface Session {
   id: string
@@ -243,6 +256,12 @@ export interface Session {
    * core does not send it, and the web app then takes it as `false`.
    */
   turnRunning: boolean
+  /**
+   * The work running in the background, as its agent last reported it; empty when none, when it
+   * is not running, and missing from an older core. Read it as `s.background ?? []`: not every
+   * copy on the list goes through `filled`.
+   */
+  background?: BackgroundItem[]
   /** Why the CLI ended by itself in this run of the core; `null` otherwise. */
   exitReason: string | null
   /** Whether it could be resumed now, and why not. */

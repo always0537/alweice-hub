@@ -68,6 +68,7 @@ describe('texts', () => {
 
     expect(texts.statusMark).toEqual({
       working: 'Working',
+      background: 'Background tasks running',
       idle: 'Idle',
       waiting: 'Needs you',
       ended: 'Ended',

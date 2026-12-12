@@ -4,12 +4,13 @@ import StatusMark from '../src/components/ui/StatusMark.vue'
 import { STATUS_ORDER } from '../src/sessions'
 
 describe('StatusMark', () => {
-  it('six marks', () => {
+  it('seven marks', () => {
     const words = {
       waiting: 'Needs you',
       failed: 'Failed',
       done: 'Done',
       working: 'Working',
+      background: 'Background tasks running',
       idle: 'Idle',
       ended: 'Ended',
     }
