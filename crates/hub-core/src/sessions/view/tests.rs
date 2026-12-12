@@ -8,6 +8,12 @@ use crate::sessions::{SessionError, SessionView};
 fn live_errors_have_their_codes_and_messages() {
     let cases = [
         (
+            SessionError::TaskNotStoppable,
+            409,
+            "TASK_NOT_STOPPABLE",
+            "This work can't be stopped.",
+        ),
+        (
             SessionError::SessionEnded,
             409,
             "SESSION_ENDED",

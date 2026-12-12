@@ -457,6 +457,15 @@ impl Sessions {
         self.ask(id, |reply| Command::Interrupt { reply }).await
     }
 
+    /// Stops one piece of background work by its id (PRD-20 I3): work no longer listed is `Ok`
+    /// at once, work that cannot be stopped is `TaskNotStoppable`; otherwise answers once the
+    /// agent took it, within 8 seconds.
+    pub async fn stop_task(&self, id: &str, task_id: &str) -> Result<(), SessionError> {
+        let task_id = task_id.to_string();
+        self.ask(id, |reply| Command::StopTask { task_id, reply })
+            .await
+    }
+
     /// Answers a request of the agent; `request_id` is the one the API shows (K21, K105).
     pub async fn answer(
         &self,

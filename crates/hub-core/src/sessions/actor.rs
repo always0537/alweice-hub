@@ -48,6 +48,12 @@ pub(super) enum Command {
     Interrupt {
         reply: oneshot::Sender<Result<(), SessionError>>,
     },
+    /// Stops one piece of background work, by its id; answers once the agent took it (PRD-20
+    /// I3).
+    StopTask {
+        task_id: String,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    },
     /// Answers a request, by the id the API shows (`g<n>-<agent's id>`).
     Answer {
         request_id: String,
@@ -70,7 +76,7 @@ pub(super) enum Command {
     Items { reply: oneshot::Sender<Snapshot> },
 }
 
-/// How long the agent has to answer an interrupt or a switch (K32).
+/// How long the agent has to answer an interrupt, a switch or a stop (K32).
 const REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// A command waiting for the agent's [`Reply`], with its deadline.
@@ -83,6 +89,8 @@ struct Wait {
 /// What a [`Wait`] answers once it is over.
 enum Then {
     Interrupt(oneshot::Sender<Result<(), SessionError>>),
+    /// A stop of one piece of background work.
+    StopTask(oneshot::Sender<Result<(), SessionError>>),
     /// What was asked for, and the switch it was (`set_model`, `set_mode`).
     Switch(
         String,
@@ -502,6 +510,7 @@ impl Actor {
                 let _ = reply.send(self.cancel_queued(&queue_id));
             }
             Command::Interrupt { reply } => self.interrupt(reply).await,
+            Command::StopTask { task_id, reply } => self.stop_task(task_id, reply).await,
             Command::Answer {
                 request_id,
                 answer,
@@ -605,6 +614,35 @@ impl Actor {
         }
     }
 
+    /// Stops one piece of background work (PRD-20 I3): work no longer listed answers `Ok` at
+    /// once and is not passed on; work that cannot be stopped is `TaskNotStoppable`; otherwise
+    /// the agent is asked, and the answer comes once it replied (or did not within
+    /// [`REPLY_TIMEOUT`]). Leaves the turn and the queue alone.
+    async fn stop_task(
+        &mut self,
+        task_id: String,
+        reply: oneshot::Sender<Result<(), SessionError>>,
+    ) {
+        let Some(item) = self.background.iter().find(|item| item.id == task_id) else {
+            let _ = reply.send(Ok(()));
+            return;
+        };
+        if !item.stoppable {
+            let _ = reply.send(Err(SessionError::TaskNotStoppable));
+            return;
+        }
+        match self.live.stop_task(&task_id).await {
+            Ok(answer) => self.waits.push(Wait {
+                reply: answer,
+                deadline: Box::pin(tokio::time::sleep(REPLY_TIMEOUT)),
+                then: Then::StopTask(reply),
+            }),
+            Err(e) => {
+                let _ = reply.send(Err(interrupt_error(e)));
+            }
+        }
+    }
+
     /// Answers a request (K21, K105): the id must be of this generation and open; the answer
     /// is checked against the request the agent sent before the agent gets it.
     async fn answer(&mut self, request_id: &str, answer: Answer) -> Result<(), SessionError> {
@@ -648,6 +686,16 @@ impl Actor {
                 let result = match result {
                     None => Err(SessionError::AgentError(
                         "no reply to interrupt within 8s".to_string(),
+                    )),
+                    Some(Ok(())) => Ok(()),
+                    Some(Err(e)) => Err(interrupt_error(e)),
+                };
+                let _ = reply.send(result);
+            }
+            Then::StopTask(reply) => {
+                let result = match result {
+                    None => Err(SessionError::AgentError(
+                        "no reply to stop within 8s".to_string(),
                     )),
                     Some(Ok(())) => Ok(()),
                     Some(Err(e)) => Err(interrupt_error(e)),
@@ -933,8 +981,8 @@ impl Actor {
     }
 }
 
-/// The error of an interrupt the agent did not take (K128): `SessionEnded` once its CLI ended,
-/// else `AgentError` with the agent's reason.
+/// The error of an interrupt or a stop the agent did not take (K128): `SessionEnded` once its
+/// CLI ended, else `AgentError` with the agent's reason.
 fn interrupt_error(err: DriverError) -> SessionError {
     match err {
         DriverError::Exited => SessionError::SessionEnded,

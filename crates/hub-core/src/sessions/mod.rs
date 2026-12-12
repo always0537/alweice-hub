@@ -248,8 +248,8 @@ pub enum SessionError {
     AgentStartFailed(String),
     /// The agent refused a command, or did not answer it in time; holds the reason.
     AgentRejected(String),
-    /// The agent answered an interrupt with an error, or did not answer it in time; holds the
-    /// reason (DESIGN-05 K128).
+    /// The agent answered an interrupt or a stop with an error, or did not answer it in time;
+    /// holds the reason (DESIGN-05 K128).
     AgentError(String),
     /// Resuming in a working folder that is gone; holds the stored folder.
     ResumeCwdNotFound(String),
@@ -264,6 +264,8 @@ pub enum SessionError {
     NotQueued,
     /// Cancelling a queued prompt, or a command its spec says cannot be cancelled.
     NotCancellable,
+    /// The background work asked to stop is one the agent cannot stop (`stoppable` false).
+    TaskNotStoppable,
     /// Logged, never shown to the user.
     Internal(String),
 }
@@ -296,6 +298,7 @@ impl SessionError {
             SessionError::CommandPending(_) => "COMMAND_PENDING",
             SessionError::NotQueued => "NOT_QUEUED",
             SessionError::NotCancellable => "NOT_CANCELLABLE",
+            SessionError::TaskNotStoppable => "TASK_NOT_STOPPABLE",
             SessionError::Internal(_) => "INTERNAL",
         }
     }
@@ -314,7 +317,8 @@ impl SessionError {
             | SessionError::AlreadyAnswered
             | SessionError::ResumeCwdNotFound(_)
             | SessionError::CommandPending(_)
-            | SessionError::NotCancellable => StatusCode::CONFLICT,
+            | SessionError::NotCancellable
+            | SessionError::TaskNotStoppable => StatusCode::CONFLICT,
             SessionError::CwdNotAbsolute(_)
             | SessionError::CwdNotFound(_)
             | SessionError::BadSessionId
@@ -365,6 +369,7 @@ impl fmt::Display for SessionError {
             SessionError::CommandPending(noun) => {
                 write!(f, "A {noun} is already queued or running")
             }
+            SessionError::TaskNotStoppable => f.write_str("This work can't be stopped."),
             SessionError::ListFailed(reason)
             | SessionError::AgentStartFailed(reason)
             | SessionError::AgentRejected(reason)
