@@ -250,6 +250,7 @@ async fn create_starts_and_sends_the_first_prompt() {
                 cwd: fx.work.clone(),
                 resume: None,
                 dir: None,
+                agent_mcp: None,
             },
             ScriptCall::Prompt {
                 agent_session_id: AS.into(),
@@ -1287,6 +1288,7 @@ async fn resume_starts_once() {
             cwd: fx.work.clone(),
             resume: Some(S1.into()),
             dir: None,
+            agent_mcp: None,
         }
     );
     let events = until_kind(&mut sub, "session.updated").await;

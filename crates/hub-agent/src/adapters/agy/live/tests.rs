@@ -99,6 +99,7 @@ impl Fake {
         let spec = StartSpec {
             cwd: self.work.clone(),
             resume: resume.map(str::to_string),
+            agent_mcp: None,
         };
         driver().start(ctx, spec).await
     }

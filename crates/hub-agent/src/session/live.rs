@@ -11,6 +11,41 @@ pub struct StartSpec {
     pub cwd: PathBuf,
     /// The agent's id of the session to go on with; `None` starts a new one.
     pub resume: Option<String>,
+    /// The Hub's MCP endpoint and guide for this launch; `None` starts the agent as before.
+    pub agent_mcp: Option<AgentMcpSpec>,
+}
+
+/// The MCP endpoint and the guide the Hub gives one launch of an agent (PRD-24 I6), so the
+/// agent can call the Hub's own tools. Copied from the core's launch ticket.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AgentMcpSpec {
+    /// The endpoint, `http://127.0.0.1:<port>/mcp`.
+    pub mcp_url: String,
+    /// The key of this launch, sent as `Authorization: Bearer <key>`.
+    pub key: String,
+    /// The guide for the agent, as text.
+    pub guide_text: String,
+    /// The same guide, as a file.
+    pub guide_file: PathBuf,
+    /// Folders the agent may use besides its own.
+    pub extra_dirs: Vec<PathBuf>,
+    /// The tools the agent may call without asking: tool names without any prefix
+    /// (`render_html`).
+    pub auto_allow: Vec<String>,
+}
+
+/// The key is a secret: `{:?}` shows `"<redacted>"` in its place.
+impl std::fmt::Debug for AgentMcpSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentMcpSpec")
+            .field("mcp_url", &self.mcp_url)
+            .field("key", &"<redacted>")
+            .field("guide_text", &self.guide_text)
+            .field("guide_file", &self.guide_file)
+            .field("extra_dirs", &self.extra_dirs)
+            .field("auto_allow", &self.auto_allow)
+            .finish()
+    }
 }
 
 /// The answer of the agent to [`LiveSession::interrupt`], [`LiveSession::stop_task`],

@@ -335,6 +335,7 @@ impl Sessions {
         let spec = StartSpec {
             cwd: folder.clone(),
             resume: None,
+            agent_mcp: None,
         };
         let mut live = self
             .start_live(env, &agent.kind, agent.dir.as_deref(), spec)
@@ -656,6 +657,7 @@ impl Sessions {
             let spec = StartSpec {
                 cwd: PathBuf::from(&row.cwd),
                 resume: Some(row.agent_session_id.clone()),
+                agent_mcp: None,
             };
             let mut live = self
                 .start_live(env, &row.kind, row.dir.as_deref(), spec)
