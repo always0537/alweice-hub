@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ci::{npm_program, status_ok};
 use crate::dist::{self, WEB_DIR_NAME};
-use crate::repo_root;
+use crate::{e2e_report, repo_root};
 
 const URL_PREFIX: &str = "Alweice Hub is running at ";
 
@@ -333,6 +333,17 @@ pub fn run(workers: usize) -> bool {
             .env(GIT_CEILING, &root)
             .current_dir(&web),
     );
+    // The report, passed or not, before the cores stop; it never changes the result. The only
+    // place the report's environment is read.
+    let env = e2e_report::Env {
+        github_actions: std::env::var("GITHUB_ACTIONS").ok(),
+        runner_os: std::env::var("RUNNER_OS").ok(),
+        os: std::env::consts::OS,
+    };
+    let summary = std::env::var_os("GITHUB_STEP_SUMMARY")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
+    e2e_report::show(&report, ok, &env, summary.as_deref());
     drop(cores);
     drop(temp);
     if ok {

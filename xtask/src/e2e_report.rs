@@ -8,9 +8,13 @@
 //! the `suites` tree each suite's `title`, `specs` and `suites`, each spec's `title`, `file`,
 //! `line` and `tests[].results[]`, and each result's `status`, `startTime` and `duration`. A
 //! missing field or one of the wrong type makes the report unreadable, with the field named.
+//!
+//! After Playwright, [`show`] prints the slowest tests, appends them to the GitHub Actions run
+//! summary (`GITHUB_STEP_SUMMARY`) and warns when the Linux e2e took longer than [`BUDGET_MS`].
+//! None of it changes whether `cargo xtask e2e` passes.
 
-// Nothing calls this module outside its tests until it is hooked up to `cargo xtask e2e`.
-#![cfg_attr(not(test), allow(dead_code))]
+use std::io::Write;
+use std::path::Path;
 
 use serde_json::Value;
 
@@ -265,6 +269,177 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let day_of_year = (153 * month_from_march + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era * 146_097 + day_of_era - 719_468
+}
+
+/// The time budget of the Linux e2e tests themselves ([`Report::e2e_ms`]), 4 minutes; over it,
+/// GitHub Actions gets a warning, and CI does not fail (PRD-23 decision 3). Where it comes from
+/// (PRD-23 decision 5): one worker took about 4.7 minutes for 87 tests; with the workers in
+/// parallel it should be under half of that, so 4 minutes leaves room for more tests while
+/// staying shorter than the slowest PR job without the Windows e2e (`check`, about 6 to 8
+/// minutes). Over it, the e2e tests are becoming the bottleneck again.
+pub const BUDGET_MS: u64 = 240_000;
+
+/// What `cargo xtask e2e` reads from its environment for the report, once, in `run()`.
+#[derive(Debug, Clone)]
+pub struct Env {
+    /// `GITHUB_ACTIONS`: `true` on GitHub Actions.
+    pub github_actions: Option<String>,
+    /// `RUNNER_OS` (`Linux`, `Windows`, `macOS` on GitHub Actions).
+    pub runner_os: Option<String>,
+    /// The OS used when `RUNNER_OS` is not set: `std::env::consts::OS`.
+    pub os: &'static str,
+}
+
+impl Env {
+    /// The OS named in the summary's title.
+    fn os_name(&self) -> &str {
+        self.runner_os.as_deref().unwrap_or(self.os)
+    }
+
+    fn is_linux(&self) -> bool {
+        match &self.runner_os {
+            Some(os) => os == "Linux",
+            None => self.os == "linux",
+        }
+    }
+}
+
+/// What the report shows of one run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Output {
+    /// The lines for stdout.
+    pub stdout: Vec<String>,
+    /// The Markdown appended to the run summary, with an empty line before and after.
+    pub markdown: String,
+    /// The `::warning` line, when the Linux e2e on GitHub Actions went over the budget.
+    pub warning: Option<String>,
+}
+
+/// The e2e time and the budget: whole minutes and seconds, the seconds rounded down
+/// (125,999 ms is `2m05s`).
+pub fn e2e_time(ms: u64) -> String {
+    let seconds = ms / 1000;
+    format!("{}m{:02}s", seconds / 60, seconds % 60)
+}
+
+/// A test's time in seconds with one decimal, rounded on whole milliseconds (75,250 ms is
+/// `75.3s`; floating point would make it `75.2s`).
+pub fn test_time(ms: u64) -> String {
+    let tenths = (ms + 50) / 100;
+    format!("{}.{}s", tenths / 10, tenths % 10)
+}
+
+/// The stdout lines, the summary's Markdown and the warning of a report; `complete` is whether
+/// Playwright passed.
+pub fn render(report: &Report, complete: bool, env: &Env) -> Output {
+    let slowest = report.slowest();
+    let k = slowest.len();
+    let finished = report.finished.len();
+    let total = report.total;
+    let time = e2e_time(report.e2e_ms);
+    let budget = e2e_time(BUDGET_MS);
+
+    let mut stdout = vec![if complete {
+        format!("e2e report: {total} tests, {time} (budget {budget}), slowest {k}:")
+    } else {
+        format!(
+            "e2e report: incomplete (some tests failed), {finished} of {total} finished, slowest {k} of them:"
+        )
+    }];
+    stdout.extend(
+        slowest
+            .iter()
+            .map(|t| format!("  {}  {}  {}", test_time(t.ms), t.location, t.name)),
+    );
+
+    let mut markdown = format!("\n### e2e：最慢的 {k} 個測試（{}）\n\n", env.os_name());
+    if complete {
+        markdown.push_str(&format!(
+            "{total} 個測試，e2e 本身 {time}（預算 {budget}）\n"
+        ));
+    } else {
+        markdown.push_str(&format!(
+            "有測試失敗，{total} 個裡跑完 {finished} 個，只列跑完的\n"
+        ));
+    }
+    markdown.push_str("\n| # | 時間 | 測試 | 位置 |\n| ---: | ---: | :--- | :--- |\n");
+    for (i, t) in slowest.iter().enumerate() {
+        markdown.push_str(&format!(
+            "| {} | {} | {} | {} |\n",
+            i + 1,
+            test_time(t.ms),
+            cell(&t.name),
+            cell(&t.location)
+        ));
+    }
+    markdown.push('\n');
+
+    let over = env.github_actions.as_deref() == Some("true")
+        && env.is_linux()
+        && complete
+        && report.e2e_ms > BUDGET_MS;
+    let warning = over.then(|| {
+        format!("::warning title=e2e over budget::Linux e2e took {time}, budget {budget}")
+    });
+    Output {
+        stdout,
+        markdown,
+        warning,
+    }
+}
+
+/// Text for a Markdown table cell: a `|` would end the cell.
+fn cell(text: &str) -> String {
+    text.replace('|', "\\|")
+}
+
+/// Appends `markdown` to the run summary file when there is one (`GITHUB_STEP_SUMMARY`); answers
+/// whether it wrote, or why it could not.
+pub fn write_summary(markdown: &str, summary: Option<&Path>) -> Result<bool, String> {
+    let Some(path) = summary else {
+        return Ok(false);
+    };
+    // Appended: other steps of the job may have written to it already.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(markdown.as_bytes()))
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// The lines [`show`] prints for the report at `path`, after writing the run summary when there
+/// is one: `e2e report: no report` when Playwright wrote none, `e2e report: cannot read ...`
+/// when it cannot be read; neither writes the summary or warns.
+pub fn lines(path: &Path, complete: bool, env: &Env, summary: Option<&Path>) -> Vec<String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return vec!["e2e report: no report".to_string()];
+        }
+        Err(e) => return vec![format!("e2e report: cannot read {}: {e}", path.display())],
+    };
+    let report = match parse(&text) {
+        Ok(report) => report,
+        Err(e) => return vec![format!("e2e report: cannot read {}: {e}", path.display())],
+    };
+    let output = render(&report, complete, env);
+    let mut lines = output.stdout;
+    if let Err(e) = write_summary(&output.markdown, summary) {
+        lines.push(format!("e2e report: cannot write the step summary: {e}"));
+    }
+    // GitHub reads a workflow command only on a line of its own.
+    lines.extend(output.warning);
+    lines
+}
+
+/// Prints the report of the run (see [`lines`]). Whatever happens, `cargo xtask e2e`'s result
+/// stays Playwright's.
+pub fn show(path: &Path, complete: bool, env: &Env, summary: Option<&Path>) {
+    for line in lines(path, complete, env, summary) {
+        println!("{line}");
+    }
 }
 
 #[cfg(test)]
