@@ -32,10 +32,11 @@ export interface ConversationUi {
    */
   anchor: { block: string; offset: number } | null
   openGroups: number[]
-  foldLater: number[]
+  /** Turns that ended with their thinking still shown, waiting for the reader to come back down. */
+  thinkingLater: number[]
   /**
    * The key of the turn running when it was left; if that turn has ended on coming back and
-   * `anchor` is not `null`, it is added to `foldLater` (PRD-11 decision 7, PRD-14 decision 5).
+   * `anchor` is not `null`, it is added to `thinkingLater` (PRD-18 decision 3, PRD-14 decision 5).
    */
   runningTurnAtLeave: number | null
 }

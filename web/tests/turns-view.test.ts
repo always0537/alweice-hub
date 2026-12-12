@@ -90,6 +90,7 @@ const t = (over: Record<string, unknown> = {}): Item =>
 const r = (): Item =>
   ({ type: 'request', kind: 'permission', title: 'Allow?', label: 'Allow' }) as Item
 const n = (text = 'Interrupted.'): Item => ({ type: 'notice', text })
+const th = (text = 'Let me think.'): Item => ({ type: 'thinking', text, messageId: 'm0' })
 
 /** An event of S1. */
 const ev = (seq: number, type: string, data: unknown = {}) => ({
@@ -459,19 +460,35 @@ describe('fold state', () => {
     for (const id of ['b', 'c', 'd']) expect(shown).toContain(`Seen ${id}.`)
   })
 
-  it('a re-read does not count as a turn ending', async () => {
+  it('a re-read that ends the turn keeps its thinking while scrolled up', async () => {
     const running = { state: 'running' as const }
-    await openS1([u(), t({ toolCallId: 'c1' }), t({ toolCallId: 'c2' })], running, {
-      turnRunning: true,
-    })
+    const list = () => [u(), th(), t({ toolCallId: 'c1' }), t({ toolCallId: 'c2' })]
+    /** Read again (missed too much); the turn ended meanwhile. */
+    async function reread() {
+      answer('GET /api/sessions/S1/items', {
+        status: 200,
+        body: viewOf({ items: [u(), th(), t(), t()], seq: 40 }, running),
+      })
+      await send({ machine: 'local', seq: 30, type: 'resync', session: null, data: {} })
+    }
+
+    await openS1(list(), running, { turnRunning: true })
+    expect(toggles()).toHaveLength(1)
+    // Scrolled up: the thinking stays, nothing else changes, until the reader is back down.
     await up()
-    // Read again (missed too much) while scrolled up; the turn ended meanwhile.
-    answer('GET /api/sessions/S1/items', {
-      status: 200,
-      body: viewOf({ items: [u(), t(), t()], seq: 40 }, running),
-    })
-    await send({ machine: 'local', seq: 30, type: 'resync', session: null, data: {} })
-    expect(seq()).toEqual(['0', 'G1'])
+    await reread()
+    expect(toggles()).toHaveLength(1)
+    expect(seq()).toEqual(['0', '1', 'G2'])
+    await down()
+    expect(toggles()).toHaveLength(0)
+    wrapper.unmount()
+
+    // At the bottom: it goes at once.
+    sessionsState.sessions = null
+    await openS1(list(), running, { turnRunning: true })
+    expect(toggles()).toHaveLength(1)
+    await reread()
+    expect(toggles()).toHaveLength(0)
   })
 
   it('fold state survives a re-read and a switch', async () => {
@@ -562,8 +579,6 @@ describe('fold control', () => {
     expect(fold.elementOf(5)).toBeNull()
   })
 })
-
-const th = (text = 'Let me think.'): Item => ({ type: 'thinking', text, messageId: 'm0' })
 
 describe('thinking', () => {
   const toggles = () => allByTest('thinking-toggle')

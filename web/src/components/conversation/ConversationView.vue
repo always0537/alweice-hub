@@ -139,7 +139,7 @@ const streamingIndex = computed(() =>
 const openGroups = reactive(new Set<number>())
 // Turns that ended while the reader was scrolled up: their thinking stays until the reader is back
 // at the bottom.
-const foldLater = reactive(new Set<number>())
+const thinkingLater = reactive(new Set<number>())
 
 function toggleGroup(key: number) {
   if (openGroups.has(key)) openGroups.delete(key)
@@ -419,23 +419,34 @@ watch(
 )
 
 // A turn that ends (normally, or as the session ends) while the reader is scrolled up keeps its
-// thinking until they are back at the bottom. Only a turn of the conversation shown, ending in its
-// content, counts: showing another conversation, or its content replaced as a whole by a read in
-// the background, ends nothing.
+// thinking until they are back at the bottom. Only a turn of the conversation shown counts:
+// showing another conversation ends nothing. Content replaced as a whole by a read in the
+// background while a turn ends counts for the thinking only (scrolling stays as PRD-14 says); by
+// then `blocks` is the new content's, so the turn is the last one of the content before
+// (`before.last`).
 watch(
   () =>
     view.value === null
       ? null
-      : { id: id.value, view: toRaw(view.value), running: turnRunning.value },
+      : {
+          id: id.value,
+          view: toRaw(view.value),
+          running: turnRunning.value,
+          last: blocks.value.at(-1)?.key ?? null,
+        },
   (now, before) => {
-    if (before === null || now === null || now.id !== before.id || now.view !== before.view) return
+    if (before === null || now === null || now.id !== before.id) return
     if (before.running !== true || now.running !== false || !scrolledUp.value) return
+    if (now.view !== before.view) {
+      if (before.last !== null) thinkingLater.add(before.last)
+      return
+    }
     const last = blocks.value[blocks.value.length - 1]
-    if (last) foldLater.add(last.key)
+    if (last) thinkingLater.add(last.key)
   },
 )
 watch(scrolledUp, (up) => {
-  if (!up) foldLater.clear()
+  if (!up) thinkingLater.clear()
 })
 
 onBeforeUnmount(() => {
@@ -480,7 +491,7 @@ function keepUi() {
   old.ui = {
     anchor: anchorNow(),
     openGroups: [...openGroups],
-    foldLater: [...foldLater],
+    thinkingLater: [...thinkingLater],
     runningTurnAtLeave: old.view?.turnRunning ? (blocks.value.at(-1)?.key ?? null) : null,
   }
 }
@@ -501,7 +512,7 @@ async function show(target: CachedConversation) {
   const ui = target.ui
   if (ui !== null) {
     refill(openGroups, ui.openGroups)
-    refill(foldLater, ui.foldLater)
+    refill(thinkingLater, ui.thinkingLater)
     // The turn running when the reader left mid-way has ended since: it keeps its thinking until
     // they come down (PRD-18 decision 3).
     const ran = ui.runningTurnAtLeave
@@ -510,7 +521,7 @@ async function show(target: CachedConversation) {
       ran !== null &&
       !blocks.value.some((b) => b.key === ran && b.running)
     ) {
-      foldLater.add(ran)
+      thinkingLater.add(ran)
     }
   }
   // Started at once, so the frame that shows it draws only its last part (or from the anchor on).
@@ -547,7 +558,7 @@ watch(
     }
     resetPage()
     openGroups.clear()
-    foldLater.clear()
+    thinkingLater.clear()
     const target = openConversation(sessionId)
     entry.value = target
     placed = false
@@ -624,7 +635,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
                   :live="live"
                   :streaming-index="streamingIndex"
                   :open-groups="openGroups"
-                  :show-thinking="block.running || foldLater.has(block.key)"
+                  :show-thinking="block.running || thinkingLater.has(block.key)"
                   @toggle-group="toggleGroup"
                 >
                   <template #end="{ turn }">
