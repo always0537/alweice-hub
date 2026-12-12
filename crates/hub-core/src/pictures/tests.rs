@@ -532,3 +532,98 @@ async fn a_failed_save_is_an_error() {
     );
     assert!(env.rows().await.is_empty());
 }
+
+const DAY: i64 = 86_400;
+
+async fn insert(db: &Db, id: &str, created_at: i64) {
+    let id = id.to_string();
+    db.call(move |conn| {
+        conn.execute(
+            "INSERT INTO pictures (id, session, title, path, html, created_at)
+             VALUES (?1, 'S1', NULL, 'p.html', X'00', ?2)",
+            rusqlite::params![id, created_at],
+        )
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn cleanup_drops_old_pictures() {
+    let env = Env::new();
+    insert(&env.db, "old", (NOW - 31 * DAY) * 1000).await;
+    insert(&env.db, "edge", (NOW - 30 * DAY) * 1000).await;
+    insert(&env.db, "new", (NOW - DAY) * 1000).await;
+    super::cleanup_once(&env.db, &*env.clock, &env.ctx.data_dir, &Default::default())
+        .await
+        .unwrap();
+    let ids: Vec<String> = env.rows().await.into_iter().map(|r| r.id).collect();
+    assert_eq!(ids, ["edge", "new"]);
+}
+
+fn set_mtime(path: &Path, secs: i64) {
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs as u64);
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn cleanup_drops_old_drafts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    fs::create_dir_all(&data).unwrap();
+    let db = Db::new(store::open(&data).unwrap());
+    // Folders cannot be given a time: the clock is 31 days ahead instead, so every folder made
+    // now is 31 days old to it.
+    let real_now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let clock = ManualClock::new(real_now + 31 * DAY);
+    let now = crate::clock::Clock::now(&clock);
+    let old = now - 31 * DAY;
+    let recent = now - DAY;
+    let drafts = data.join("drafts");
+    let file = |rel: &str, mtime: i64| {
+        let p = drafts.join(rel);
+        write(&p, "x");
+        set_mtime(&p, mtime);
+        p
+    };
+    let a_old = file("A/old.html", old);
+    let a_new = file("A/new.html", recent);
+    let a_old2 = file("A/sub/old2.html", old);
+    file("B/old.html", old);
+    let c_old = file("C/old.html", old);
+    let outside = tmp.path().join("outside");
+    write(&outside.join("keep.txt"), "x");
+    let linked = symlink_dir(&outside, &drafts.join("A").join("link"));
+
+    let mcp = crate::agent_mcp::AgentMcp::new(
+        data.clone(),
+        7801,
+        "0".to_string(),
+        crate::log::Log::new(&data),
+        Vec::new(),
+    );
+    let _c = mcp.prepare_launch("C", tmp.path());
+    super::cleanup_once(&db, &clock, &data, &mcp.active_sessions())
+        .await
+        .unwrap();
+
+    assert!(!a_old.exists());
+    assert!(!a_old2.exists());
+    assert!(a_new.is_file());
+    assert!(drafts.join("A/sub").is_dir());
+    assert!(!drafts.join("B").exists());
+    assert!(!c_old.exists());
+    assert!(drafts.join("C").is_dir());
+    if linked {
+        assert!(fs::symlink_metadata(drafts.join("A/link")).is_err());
+        assert!(outside.join("keep.txt").is_file());
+    }
+}

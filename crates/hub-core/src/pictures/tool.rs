@@ -276,7 +276,7 @@ fn clean_drafts_top(drafts: &Path) {
 }
 
 /// Deletes a file, a symbolic link (only the link) or a folder with everything in it.
-pub(crate) fn remove_item(path: &Path) {
+fn remove_item(path: &Path) {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return;
     };

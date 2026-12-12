@@ -4,6 +4,7 @@
 //! sign-in check (only Host, method and the body limit) and checks the key of the request itself
 //! (see `agent_mcp`).
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::future::Future;
 use std::io;
@@ -447,6 +448,19 @@ pub async fn serve(
         log.clone(),
         vec![render_html],
     ));
+    // Done before serving, when no agent runs yet, so it never races the first requests.
+    if let Err(e) =
+        pictures::cleanup_once(&db, &*config.clock, &config.data_dir, &HashSet::new()).await
+    {
+        log.error(&e);
+    }
+    pictures::start_cleanup(
+        db.clone(),
+        config.clock.clone(),
+        config.data_dir.clone(),
+        agent_mcp.clone(),
+        log.clone(),
+    );
     let mut sessions = Sessions::new(
         db.clone(),
         log.clone(),

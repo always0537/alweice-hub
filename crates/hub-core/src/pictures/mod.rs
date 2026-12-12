@@ -3,8 +3,10 @@
 
 pub(crate) mod api;
 mod check;
+mod cleanup;
 mod tool;
 
+pub(crate) use cleanup::{cleanup_once, start_cleanup};
 pub(crate) use tool::RenderHtml;
 
 /// The folder under the data folder that holds each conversation's drafts folder.
