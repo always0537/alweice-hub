@@ -914,6 +914,63 @@ describe('sidebar', () => {
     expect(pinned().exists()).toBe(false)
   })
 
+  it('every card list is marked', async () => {
+    const root = '/r/app'
+    await mountSidebar('/', [
+      sessionIn('S5', inRepo(root, root, 'main')),
+      sessionIn('S4', inRepo('/r/app-wt1', root, 'feat-a')),
+      sessionIn('S3', inRepo('/r/solo', '/r/solo', 'main')),
+      sessionIn('S2', plain('/w/notes'), { pinnedAt: 100 }),
+      sessionIn('S1', plain('/w/notes')),
+    ])
+    const lists = () => w.findAll('[data-test=card-list]')
+    /** Each list is a `ul` of card items. */
+    const expectCardLists = () => {
+      for (const l of lists()) {
+        expect(l.element.tagName).toBe('UL')
+        expect(l.element.children.length).toBeGreaterThan(0)
+        for (const li of Array.from(l.element.children)) {
+          expect(li.tagName).toBe('LI')
+          expect(li.querySelector('[data-test=session]')).not.toBeNull()
+        }
+      }
+    }
+    // Two workspaces: one list in each.
+    expect(workspaces()).toHaveLength(2)
+    for (const ws of workspaces()) {
+      expect(ws.findAll('[data-test=card-list]')).toHaveLength(1)
+    }
+    // One workspace: the list sits right in the project, not in a workspace.
+    for (const name of ['solo · main', 'notes']) {
+      const list = projectOf(name).findAll('[data-test=card-list]')
+      expect(list).toHaveLength(1)
+      expect(list[0]!.element.parentElement).toBe(projectOf(name).element)
+    }
+    // The pinned section has one.
+    expect(w.get('[data-test=pinned]').findAll('[data-test=card-list]')).toHaveLength(1)
+    expect(lists()).toHaveLength(5)
+    expectCardLists()
+
+    // Grouped by status: one in each group.
+    w.unmount()
+    localStorage.setItem(
+      'alweice-hub-sidebar-view',
+      JSON.stringify({ groupBy: 'status', sortBy: 'added', collapsed: [] }),
+    )
+    await mountSidebar('/', [
+      sessionOf('S3', { state: 'running', turnRunning: true }),
+      sessionOf('S2', { state: 'waiting' }),
+      sessionOf('S1', { state: 'ended' }),
+    ])
+    const groups = w.findAll('[data-test=status-group]')
+    expect(groups).toHaveLength(3)
+    for (const g of groups) {
+      expect(g.findAll('[data-test=card-list]')).toHaveLength(1)
+    }
+    expect(lists()).toHaveLength(3)
+    expectCardLists()
+  })
+
   it('pin button', async () => {
     await mountSidebar('/', [sessionOf('S2'), sessionOf('S1', { pinnedAt: 100 })])
     const itemOf = (id: string) =>

@@ -609,3 +609,106 @@ test('collapsing and search', async ({ page }) => {
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('view-menu')).toBeHidden()
 })
+
+/** A box's indent (left margin plus left padding, without the border) and its left border. */
+const indentOf = (l: Locator) =>
+  l.evaluate((el) => {
+    const s = getComputedStyle(el)
+    return {
+      indent: parseFloat(s.marginLeft) + parseFloat(s.paddingLeft),
+      width: s.borderLeftWidth,
+      style: s.borderLeftStyle,
+    }
+  })
+const LIST = { indent: 16, width: '1px', style: 'solid' }
+
+/** The left edge of `l`. */
+async function leftOf(l: Locator) {
+  const box = await l.boundingBox()
+  expect(box).not.toBeNull()
+  return box!.x
+}
+
+/** How far a card's title and its second line sit from the card's left edge. */
+async function insideOf(card: Locator) {
+  const left = await leftOf(card)
+  const second = card.getByTestId('session-agent').or(card.getByTestId('session-where')).first()
+  return {
+    title: (await leftOf(card.getByTestId('session-title'))) - left,
+    second: (await leftOf(second)) - left,
+  }
+}
+
+/** Picks a choice of the view options (`group-by-status`, …). */
+async function viewOption(page: Page, choice: string) {
+  await sidebarOf(page).getByTestId('view-options').click()
+  const menu = page.getByTestId('view-menu')
+  await expect(menu).toBeVisible()
+  await menu.getByTestId(choice).click()
+  await expect(menu).toBeHidden()
+}
+
+test('indents are narrow and have guide lines', async ({ page }) => {
+  const f = makeFolders()
+  writeScript({ live: { prompts: [{ steps: [done] }] } })
+  await signIn(page)
+  await addAgent(page, '~/.claude-e2e', AGENT)
+
+  // A project with two workspaces: each indented 14px, its card list 16px more, each with a line.
+  await start(page, f.app, 'one', 1)
+  await start(page, f.wt1, 'two', 2)
+  const app = projectOf(page, 'app')
+  await expect(app.getByTestId('workspace')).toHaveCount(2, { timeout: 10_000 })
+  for (const label of ['main', 'feat-a']) {
+    const ws = workspaceOf(page, label)
+    const list = ws.getByTestId('card-list')
+    await expect(list).toBeVisible()
+    expect(await indentOf(ws)).toEqual({ indent: 14, width: '1px', style: 'solid' })
+    expect(await indentOf(list)).toEqual(LIST)
+  }
+  // A card sits 14 + 1 + 16 + 1 = 32px in from the project's row.
+  const inWorkspace = workspaceOf(page, 'feat-a').getByTestId('session')
+  const deep = (await leftOf(inWorkspace)) - (await leftOf(rowOf(app)))
+  expect(deep).toBeGreaterThanOrEqual(30)
+  expect(deep).toBeLessThanOrEqual(32)
+
+  // A project with one workspace: only the card list, 16 + 1 = 17px in.
+  const url = await start(page, f.solo, 'three', 3)
+  const solo = projectOf(page, 'solo · main')
+  await expect(solo).toBeVisible({ timeout: 10_000 })
+  const soloList = solo.getByTestId('card-list')
+  await expect(soloList).toBeVisible()
+  expect(await indentOf(soloList)).toEqual(LIST)
+  const soloCard = soloList.getByTestId('session')
+  const shallow = (await leftOf(soloCard)) - (await leftOf(rowOf(solo)))
+  expect(shallow).toBeGreaterThanOrEqual(16.5)
+  expect(shallow).toBeLessThanOrEqual(17.5)
+
+  // Inside, the cards are laid out the same at either depth.
+  const a = await insideOf(inWorkspace)
+  const b = await insideOf(soloCard)
+  expect(Math.abs(a.title - b.title)).toBeLessThanOrEqual(0.5)
+  expect(Math.abs(a.second - b.second)).toBeLessThanOrEqual(0.5)
+
+  // Pinned: the same card list.
+  await soloCard.hover()
+  await sidebarOf(page)
+    .locator('li', { has: page.locator(`[href="${url}"]`) })
+    .getByTestId('pin-session')
+    .click()
+  const pinned = sidebarOf(page).getByTestId('pinned')
+  await expect(pinned.getByTestId('session')).toHaveAttribute('href', url)
+  await expect(pinned.getByTestId('card-list')).toBeVisible()
+  expect(await indentOf(pinned.getByTestId('card-list'))).toEqual(LIST)
+
+  // Grouped by status: the same card list in each group.
+  await viewOption(page, 'group-by-status')
+  const groups = sidebarOf(page).getByTestId('status-group')
+  await expect(groups.first()).toBeVisible()
+  const lists = groups.getByTestId('card-list')
+  await expect(lists).toHaveCount(await groups.count())
+  for (const list of await lists.all()) {
+    await expect(list).toBeVisible()
+    expect(await indentOf(list)).toEqual(LIST)
+  }
+})
