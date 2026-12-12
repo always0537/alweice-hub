@@ -1,6 +1,6 @@
 //! A live Claude Code session: `claude` kept running, driven over stream-json on stdin and
-//! stdout and the control protocol (`initialize`, `can_use_tool`, `interrupt`, `set_model`,
-//! `set_permission_mode`).
+//! stdout and the control protocol (`initialize`, `can_use_tool`, `hook_callback`, `interrupt`,
+//! `set_model`, `set_permission_mode`).
 //!
 //! The official Claude Agent SDK (Python) is the only description of that protocol, so what it
 //! does is ported from it; each ported function names its source and the SDK version, and
@@ -24,13 +24,15 @@ use crate::session::{
     SessionEvent, StartSpec, StdioProcess, valid_session_id,
 };
 
+mod background;
 mod control;
 mod stream;
 
 #[cfg(test)]
 mod tests;
 
-/// The SDK version the protocol code here was ported from; sent as `CLAUDE_AGENT_SDK_VERSION`.
+/// The SDK version sent as `CLAUDE_AGENT_SDK_VERSION`. Each ported function names the SDK
+/// version it was checked against, which may be newer than this.
 pub(super) const SDK_VERSION: &str = "0.2.190";
 
 const READS_SESSION_STATE: &str = "CLAUDE_CODE_SDK_READS_SESSION_STATE";
@@ -206,10 +208,13 @@ pub(super) struct ClaudeLive {
     /// The tool calls handed out (an `assistant` message may be repeated), each with its
     /// tool's name, which its result is read by.
     tool_calls: HashMap<String, String>,
-    /// A prompt was sent and its `result` has not come yet.
+    /// A turn runs: a prompt was sent, or the CLI started one by itself (its `init`), and its
+    /// `result` has not come yet.
     in_turn: bool,
     /// An interrupt was sent during this turn: its `result` ends it as interrupted.
     interrupted: bool,
+    /// The background work, handed out whenever it changes (DESIGN-19 D2–D4).
+    work: background::Work,
     /// `Exited` has been handed out.
     exited: bool,
 }
@@ -242,6 +247,7 @@ impl ClaudeLive {
             tool_calls: HashMap::new(),
             in_turn: false,
             interrupted: false,
+            work: background::Work::default(),
             exited: false,
         }
     }
@@ -277,24 +283,51 @@ impl ClaudeLive {
         }
     }
 
-    /// Takes in one line of stdout: queues its events and the answers to write. Lines of
-    /// other types, and fields not known, are skipped (`session_state_changed`, which
-    /// `CLAUDE_CODE_SDK_READS_SESSION_STATE` asks for, among them).
+    /// Takes in one line of stdout: queues its events and the answers to write, then a
+    /// `Background` event when the background work changed with it (DESIGN-19 D3). The
+    /// `system` messages read are `init`, those with `permissionMode`, and `task_started`,
+    /// `task_updated`, `task_notification` and `background_tasks_changed` (the background
+    /// work); the Stop hook's input gives the schedules. Lines of other types, and fields not
+    /// known, are skipped (`session_state_changed`, which `CLAUDE_CODE_SDK_READS_SESSION_STATE`
+    /// asks for, among them).
     fn take_line(&mut self, line: Value) {
+        self.take_line_events(&line);
+        if let Some(items) = self.work.changed() {
+            self.queue.push_back(SessionEvent::Background { items });
+        }
+    }
+
+    /// The events and answers of one line (see [`ClaudeLive::take_line`]).
+    fn take_line_events(&mut self, line: &Value) {
         let Some(kind) = line.get("type").and_then(Value::as_str) else {
             return;
         };
         match kind {
-            "control_response" => self.take_response(&line),
-            "control_request" => match control::incoming(&line) {
-                control::Incoming::Answer(reply) => self.outbox.push_back(reply),
-                control::Incoming::Ask(asked) => {
-                    let (request, asked) = *asked;
-                    self.requests.insert(request.request_id.clone(), asked);
-                    self.queue.push_back(SessionEvent::Request(request));
+            "control_response" => self.take_response(line),
+            "control_request" => {
+                // The Stop hook's input, `{}` when there is none (the SDK hands the callback
+                // `request.get("input")`, and calls it only for a request with a
+                // `request_id`): the schedules (DESIGN-19 D2). It is answered below.
+                let request = line.get("request").unwrap_or(&Value::Null);
+                if line.get("request_id").is_some()
+                    && request.get("subtype").and_then(Value::as_str) == Some("hook_callback")
+                    && request.get("callback_id").and_then(Value::as_str)
+                        == Some(control::STOP_HOOK)
+                {
+                    let empty = Value::Object(serde_json::Map::new());
+                    self.work
+                        .take_stop_hook(request.get("input").unwrap_or(&empty));
                 }
-                control::Incoming::Nothing => {}
-            },
+                match control::incoming(line) {
+                    control::Incoming::Answer(reply) => self.outbox.push_back(reply),
+                    control::Incoming::Ask(asked) => {
+                        let (request, asked) = *asked;
+                        self.requests.insert(request.request_id.clone(), asked);
+                        self.queue.push_back(SessionEvent::Request(request));
+                    }
+                    control::Incoming::Nothing => {}
+                }
+            }
             // ported from claude-agent-sdk 0.2.190 _internal/query.py _read_messages (the CLI
             // gave up on the request: nothing is written back)
             "control_cancel_request" => {
@@ -309,7 +342,7 @@ impl ClaudeLive {
                     });
                 }
             }
-            kind => self.take_message(kind, &line),
+            kind => self.take_message(kind, line),
         }
     }
 
@@ -440,11 +473,12 @@ impl ClaudeLive {
 
     /// Sends `initialize`: keeps the models it offers and returns the current mode.
     ///
-    /// ported from claude-agent-sdk 0.2.190 _internal/query.py initialize (the request: the
-    /// Hub has no hooks, agents or other options, so only `subtype` and `hooks`)
+    /// ported from claude-agent-sdk 0.2.193 _internal/query.py Query.initialize (the request:
+    /// the Hub has no agents or other options, so only `subtype` and `hooks`, which hold its
+    /// one Stop hook, [`control::hooks`])
     async fn initialize(&mut self) -> Result<Option<String>, DriverError> {
         let data = self
-            .call(json!({"subtype": "initialize", "hooks": null}))
+            .call(json!({"subtype": "initialize", "hooks": control::hooks()}))
             .await?;
         let Some(models) = data.get("models").and_then(Value::as_array) else {
             return Err(DriverError::Protocol(
