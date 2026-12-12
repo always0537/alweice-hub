@@ -7,6 +7,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::{JSON, Resp, TestCore};
+use hub_core::clock::Clock;
 use serde_json::{Value, json};
 
 fn mcp(core: &TestCore, key: &str, body: &Value) -> Resp {
@@ -135,4 +136,194 @@ fn a_failed_save_through_mcp() {
         .query_row("SELECT COUNT(*) FROM pictures", [], |r| r.get(0))
         .unwrap();
     assert_eq!(n, 0);
+}
+
+/// Stores a picture made now (by the core's clock); its id.
+fn store(core: &TestCore, html: &str) -> String {
+    let id = next_id(core);
+    core.db()
+        .execute(
+            "INSERT INTO pictures (id, session, title, path, html, created_at)
+             VALUES (?1, 'S1', NULL, 'p.html', ?2, ?3)",
+            rusqlite::params![id, html.as_bytes(), core.clock.now() * 1000],
+        )
+        .unwrap();
+    id
+}
+
+/// A new picture id: one more than the pictures there are.
+fn next_id(core: &TestCore) -> String {
+    let n: i64 = core
+        .db()
+        .query_row("SELECT COUNT(*) FROM pictures", [], |r| r.get(0))
+        .unwrap();
+    format!(
+        "{:032x}",
+        0xabc0_0000_0000_0000_0000_0000_0000_0000 + n as u128
+    )
+}
+
+const TOKEN: &str = "Abc123Abc123Abc123";
+
+fn picture_csp(host: &str) -> String {
+    format!(
+        "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' \
+         http://{host}/picture-lib/ https://{host}/picture-lib/; style-src 'unsafe-inline'; \
+         img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; \
+         frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; \
+         frame-ancestors http://{host} https://{host}"
+    )
+}
+
+fn get(core: &TestCore, path: &str) -> Resp {
+    let bearer = core.bearer();
+    core.req("GET", path, &[("Authorization", &bearer)], None)
+}
+
+/// The I5 script of a page, between `<!DOCTYPE html><script>` and `</script>`; and the rest.
+fn split_page(body: &str) -> (&str, &str) {
+    let rest = body
+        .strip_prefix("<!DOCTYPE html><script>")
+        .unwrap_or_else(|| panic!("{body}"));
+    rest.split_once("</script>").unwrap()
+}
+
+/// The ready token in a page's script, `""` when it has none.
+fn ready_token(script: &str) -> &str {
+    let rest = script.split_once("var T = \"").unwrap().1;
+    rest.split_once('"').unwrap().0
+}
+
+fn assert_page_headers(r: &Resp, host: &str) {
+    assert_eq!(
+        r.header("content-type"),
+        Some("text/html; charset=utf-8"),
+        "{}",
+        r.body
+    );
+    assert_eq!(r.all("content-security-policy"), vec![picture_csp(host)]);
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    assert_eq!(r.header("x-content-type-options"), Some("nosniff"));
+    assert_eq!(r.header("referrer-policy"), Some("no-referrer"));
+}
+
+const VIEWPORT: &str = r#"<meta name="viewport" content="width=device-width, initial-scale=1">"#;
+
+#[test]
+fn picture_page_is_sandboxed() {
+    let core = TestCore::start(&[]);
+    let html = "<html><head><title>x</title></head><body><p>Hi</p></body></html>";
+    let id = store(&core, html);
+    let r = get(&core, &format!("/api/pictures/{id}/view?t={TOKEN}"));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_page_headers(&r, &format!("127.0.0.1:{}", core.port));
+    let (script, rest) = split_page(&r.body);
+    assert_eq!(ready_token(script), TOKEN);
+    assert!(script.contains("alweice-picture"));
+    assert_eq!(rest, format!("{VIEWPORT}{html}"));
+}
+
+#[test]
+fn picture_page_viewport_and_token() {
+    let core = TestCore::start(&[]);
+    let html = r#"<META NAME="Viewport" content="width=500"><p>x</p>"#;
+    let id = store(&core, html);
+    let r = get(&core, &format!("/api/pictures/{id}/view?t={TOKEN}"));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let (_, rest) = split_page(&r.body);
+    assert_eq!(rest, html);
+
+    let fifteen = "A".repeat(15);
+    let sixty_five = "A".repeat(65);
+    let sixty_four = "A".repeat(64);
+    for (query, token) in [
+        ("".to_string(), ""),
+        (format!("?t={fifteen}"), ""),
+        (format!("?t={sixty_five}"), ""),
+        ("?t=Abc123Abc123Abc12-".to_string(), ""),
+        ("?t=Abc123Abc123Abc12%22".to_string(), ""),
+        (format!("?x=1&t={TOKEN}"), TOKEN),
+        (format!("?t={sixty_four}"), sixty_four.as_str()),
+    ] {
+        let r = get(&core, &format!("/api/pictures/{id}/view{query}"));
+        assert_eq!(r.status, 200, "{query}: {}", r.body);
+        let (script, _) = split_page(&r.body);
+        assert_eq!(ready_token(script), token, "{query}");
+    }
+}
+
+#[test]
+fn picture_page_csp_follows_the_host() {
+    let mut core = TestCore::start(&[]);
+    core.proxy_origins = vec![hub_core::config::ProxyOrigin::parse("https://hub.example").unwrap()];
+    core.restart();
+    let id = store(&core, "<p>x</p>");
+    let bearer = core.bearer();
+    let r = core.req(
+        "GET",
+        &format!("/api/pictures/{id}/view"),
+        &[("Host", "hub.example"), ("Authorization", &bearer)],
+        None,
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_page_headers(&r, "hub.example");
+}
+
+#[test]
+fn picture_page_expired_missing_and_signed_out() {
+    let core = TestCore::start(&[]);
+    let id = store(&core, "<p>x</p>");
+    let host = format!("127.0.0.1:{}", core.port);
+    let view = format!("/api/pictures/{id}/view?t={TOKEN}");
+
+    core.clock.advance(30 * 86_400);
+    assert_eq!(get(&core, &view).status, 200);
+    core.clock.advance(1);
+    let expired = |r: &Resp, token: &str| {
+        assert_eq!(r.status, 404, "{}", r.body);
+        assert_page_headers(r, &host);
+        let (script, rest) = split_page(&r.body);
+        assert_eq!(ready_token(script), token);
+        assert!(rest.contains("Picture expired"), "{rest}");
+    };
+    expired(&get(&core, &view), TOKEN);
+    expired(
+        &get(&core, &format!("/api/pictures/{}/view", "0".repeat(32))),
+        "",
+    );
+    for bad in ["ABC", "0123456789ABCDEF0123456789ABCDEF", &"0".repeat(33)] {
+        expired(
+            &get(&core, &format!("/api/pictures/{bad}/view?t={TOKEN}")),
+            TOKEN,
+        );
+    }
+
+    core.set_password("a test password");
+    let fresh = store(&core, "<p>y</p>");
+    let r = core.get(&format!("/api/pictures/{fresh}/view"));
+    assert_eq!(r.status, 401, "{}", r.body);
+    assert_eq!(r.code(), "UNAUTHORIZED");
+}
+
+#[test]
+fn picture_status() {
+    let core = TestCore::start(&[]);
+    let id = store(&core, "<p>x</p>");
+    let r = get(&core, &format!("/api/pictures/{id}"));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json(), json!({"id": id}));
+
+    let not_found = |r: Resp| {
+        assert_eq!(r.status, 404, "{}", r.body);
+        assert_eq!(r.code(), "NOT_FOUND");
+    };
+    not_found(get(&core, &format!("/api/pictures/{}", "0".repeat(32))));
+    not_found(get(&core, "/api/pictures/ABC"));
+    core.clock.advance(30 * 86_400 + 1);
+    not_found(get(&core, &format!("/api/pictures/{id}")));
+
+    core.set_password("a test password");
+    let fresh = store(&core, "<p>y</p>");
+    let r = core.get(&format!("/api/pictures/{fresh}"));
+    assert_eq!(r.status, 401, "{}", r.body);
 }

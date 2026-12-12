@@ -275,3 +275,22 @@ fn code_point(n: u32) -> char {
         n => char::from_u32(n).unwrap_or(char::REPLACEMENT_CHARACTER),
     }
 }
+
+/// Whether `html` has a `<meta name="viewport">` of its own (the name in any case).
+pub(crate) fn has_viewport(html: &str) -> bool {
+    let found = std::cell::Cell::new(false);
+    let settings = Settings::new().append_element_content_handler(element!("meta", |el| {
+        if el
+            .get_attribute("name")
+            .is_some_and(|n| decode_entities(&n).trim().eq_ignore_ascii_case("viewport"))
+        {
+            found.set(true);
+        }
+        Ok(())
+    }));
+    let mut rewriter = HtmlRewriter::new(settings, |_: &[u8]| {});
+    if rewriter.write(html.as_bytes()).is_ok() {
+        let _ = rewriter.end();
+    }
+    found.get()
+}

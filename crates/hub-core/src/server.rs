@@ -40,7 +40,7 @@ use crate::events;
 use crate::guard;
 use crate::hub;
 use crate::log::Log;
-use crate::pictures::RenderHtml;
+use crate::pictures::{self, RenderHtml};
 use crate::quotas::{self, QuotaSettings, ReadOverride};
 use crate::sessions::Sessions;
 use crate::sessions_api;
@@ -333,13 +333,16 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(sessions_api::routes())
         .merge(quotas::api::routes())
         .merge(events::routes())
+        .merge(pictures::api::routes())
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(from_fn_with_state(state.clone(), auth::gate))
         .layer(RequestBodyLimitLayer::new(BODY_LIMIT))
         .layer(from_fn_with_state(state.clone(), guard::middleware))
         .layer(map_response(json_413))
-        .layer(SetResponseHeaderLayer::overriding(
+        // Only when the route set none: the picture page sets its own (ADR-24-4). Every other
+        // response gets this one.
+        .layer(SetResponseHeaderLayer::if_not_present(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(CSP),
         ))
