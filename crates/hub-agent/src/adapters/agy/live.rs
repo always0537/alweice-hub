@@ -14,8 +14,9 @@ use super::acp::{AcpClient, AcpMessage, METHOD_NOT_FOUND, MessageOrExit, RpcErro
 use super::background::OpenCalls;
 use super::sessions::{Replay, Updates, check_initialized, initialize_params, spawn_acp, text_of};
 use crate::session::{
-    Answer, Choice, DriverError, LiveSession, Reply, Request, RequestKind, RequestOption,
-    RequestOutcome, SessionEvent, StartSpec, TurnEnd, valid_session_id,
+    Answer, Choice, DriverError, HubCommand, LiveSession, Reply, Request, RequestKind,
+    RequestOption, RequestOutcome, SessionEvent, StartSpec, Trigger, TurnEnd, command,
+    valid_session_id,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -37,6 +38,9 @@ pub(super) struct AgyLive {
     updates: Updates,
     /// The JSON-RPC id of the `session/prompt` whose response has not come yet.
     prompt_id: Option<u64>,
+    /// The `session/prompt` of `prompt_id` is a `/compact` the Hub ran (`run_command`): its
+    /// response also ends the compaction. Set and cleared with `prompt_id`.
+    compact_prompt: bool,
     /// The tool calls still open that are background work, and the list last handed out
     /// (DESIGN-19 D13, D14). Fed only after the replay of a `session/load`.
     open: OpenCalls,
@@ -177,6 +181,7 @@ impl AgyLive {
             outbox: VecDeque::new(),
             updates: Updates::new(cwd),
             prompt_id: None,
+            compact_prompt: false,
             open: OpenCalls::default(),
             reply_pending: false,
             requests: Vec::new(),
@@ -250,14 +255,39 @@ impl AgyLive {
         }
     }
 
+    /// Sends `session/prompt` with `text` (serialized as it is) and keeps its id, as the
+    /// compaction's when `compact`. Puts no event; nothing is kept when the send fails.
+    async fn send_prompt(&mut self, text: &str, compact: bool) -> Result<(), DriverError> {
+        let params = json!({
+            "sessionId": self.session_id,
+            "prompt": [{"type": "text", "text": text}],
+        });
+        let id = self.client.send_request("session/prompt", params).await?;
+        self.prompt_id = Some(id);
+        self.compact_prompt = compact;
+        // Reply text whose `usage_update` has not come yet belongs to this turn now: its end
+        // tells the reply is in.
+        self.reply_pending = false;
+        // The turn's text is a new message, also when it follows the last one's at once.
+        self.updates.end_message();
+        Ok(())
+    }
+
     /// Takes in one message read while the session runs.
     fn take(&mut self, message: AcpMessage) {
         match message {
             AcpMessage::Response { id, result } => {
                 if self.prompt_id == Some(id) {
                     self.prompt_id = None;
-                    self.queue
-                        .push_back(SessionEvent::TurnEnded(turn_end(result)));
+                    let end = turn_end(result);
+                    if std::mem::take(&mut self.compact_prompt) {
+                        // agy tells nothing of the compaction itself: it went well when its
+                        // turn did, and only `end_turn` is `Done` (PRD-21 decision 19).
+                        self.queue.push_back(SessionEvent::CompactEnded {
+                            ok: end == TurnEnd::Done,
+                        });
+                    }
+                    self.queue.push_back(SessionEvent::TurnEnded(end));
                 } else if let Some((reply, switch)) = self.pending.remove(&id) {
                     self.switched(reply, switch, result);
                 }
@@ -544,18 +574,26 @@ impl LiveSession for AgyLive {
     /// Sends `session/prompt` and does not wait: its response, which comes after the turn's
     /// updates, ends the turn. `turn_started` follows the write (DESIGN-05 K118).
     async fn prompt(&mut self, text: &str) -> Result<(), DriverError> {
-        let params = json!({
-            "sessionId": self.session_id,
-            "prompt": [{"type": "text", "text": text}],
-        });
-        let id = self.client.send_request("session/prompt", params).await?;
-        self.prompt_id = Some(id);
-        // Reply text whose `usage_update` has not come yet belongs to this turn now: its end
-        // tells the reply is in.
-        self.reply_pending = false;
-        // The turn's text is a new message, also when it follows the last one's at once.
-        self.updates.end_message();
+        self.send_prompt(text, false).await?;
         self.queue.push_back(SessionEvent::TurnStarted {});
+        Ok(())
+    }
+
+    /// agy runs `/compact` itself when it comes as a prompt, so the command is sent as one,
+    /// its text as the user would type it. agy sends no sign of a compaction starting or
+    /// ending: it is a turn like any other, and the compaction went well when that turn ended
+    /// with `end_turn` (PRD-21 decision 19). Puts `turn_started` and `compact_started`; the
+    /// turn's response puts `compact_ended`, then `turn_ended`.
+    async fn run_command(&mut self, cmd: &HubCommand) -> Result<(), DriverError> {
+        match cmd {
+            HubCommand::Compact { .. } => {
+                self.send_prompt(&command::text_of(cmd), true).await?;
+                self.queue.push_back(SessionEvent::TurnStarted {});
+                self.queue.push_back(SessionEvent::CompactStarted {
+                    trigger: Trigger::Manual,
+                });
+            }
+        }
         Ok(())
     }
 
