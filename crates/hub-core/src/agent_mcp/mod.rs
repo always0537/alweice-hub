@@ -6,6 +6,7 @@
 //! launch of the same conversation replaces it, and it stops working as soon as the
 //! [`LaunchTicket`] is dropped.
 
+mod http;
 mod tool;
 
 use std::collections::{HashMap, HashSet};
@@ -15,9 +16,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
+pub(crate) use http::handle;
+pub use http::{MCP_PATH, PROTOCOL_VERSIONS};
 pub use tool::{AgentTool, ToolContext, ToolError, ToolOutcome, ToolPrep};
 
-use crate::auth::sha256_hex;
+use crate::auth::{same_secret, sha256_hex};
 use crate::log::Log;
 
 /// The folder under the data folder that holds one guide per running launch. No agent can
@@ -30,10 +33,19 @@ pub const GUIDE_HEADER: &str = "# Alweice Hub
 This session runs inside Alweice Hub, and the user often reads the conversation on a phone. The
 alweice-hub MCP server gives you the tools below. Use them as described here.";
 
-/// The key of the running launch of each conversation: session → the key's SHA-256.
-type Registry = Mutex<HashMap<String, String>>;
+/// The running launch of a conversation, as `/mcp` needs it.
+struct Launch {
+    /// The SHA-256 of its key.
+    hash: String,
+    ctx: ToolContext,
+    /// The tools mounted for this launch, in the order of the tool list.
+    tools: Vec<Arc<dyn AgentTool>>,
+}
 
-fn lock(registry: &Registry) -> MutexGuard<'_, HashMap<String, String>> {
+/// The running launch of each conversation, by session.
+type Registry = Mutex<HashMap<String, Launch>>;
+
+fn lock(registry: &Registry) -> MutexGuard<'_, HashMap<String, Launch>> {
     registry.lock().unwrap_or_else(|p| p.into_inner())
 }
 
@@ -41,8 +53,7 @@ fn lock(registry: &Registry) -> MutexGuard<'_, HashMap<String, String>> {
 pub struct AgentMcp {
     data_dir: PathBuf,
     mcp_url: String,
-    // Read by `/mcp`'s `initialize` (next commit).
-    #[allow(dead_code)]
+    /// The core's version, for `initialize`.
     version: String,
     log: Log,
     tools: Vec<Arc<dyn AgentTool>>,
@@ -149,7 +160,14 @@ impl AgentMcp {
             guide.clear();
             extra_dirs.clear();
         }
-        keys.insert(session.to_string(), hash.clone());
+        keys.insert(
+            session.to_string(),
+            Launch {
+                hash: hash.clone(),
+                ctx,
+                tools: mounted.clone(),
+            },
+        );
         drop(keys);
         LaunchTicket {
             key,
@@ -174,6 +192,19 @@ impl AgentMcp {
         lock(&self.registry).keys().cloned().collect()
     }
 
+    /// The conversation and mounted tools of the running launch whose key is `key`. Compares
+    /// with every key in constant time, without stopping at a match (ADR-24-6).
+    fn launch_of(&self, key: &str) -> Option<(ToolContext, Vec<Arc<dyn AgentTool>>)> {
+        let hash = sha256_hex(key);
+        let mut found = None;
+        for launch in lock(&self.registry).values() {
+            if same_secret(&launch.hash, &hash) {
+                found = Some((launch.ctx.clone(), launch.tools.clone()));
+            }
+        }
+        found
+    }
+
     fn guide_file(&self, session: &str) -> PathBuf {
         self.data_dir.join(GUIDES_DIR).join(format!("{session}.md"))
     }
@@ -185,7 +216,10 @@ impl Drop for LaunchTicket {
             return;
         };
         let mut keys = lock(&registry);
-        if keys.get(&self.session) == Some(&self.hash) {
+        if keys
+            .get(&self.session)
+            .is_some_and(|launch| launch.hash == self.hash)
+        {
             keys.remove(&self.session);
             // Under the lock: a new launch of this conversation writes its guide under it too,
             // so it cannot come between the check and the delete.

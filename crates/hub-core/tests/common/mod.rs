@@ -267,6 +267,11 @@ impl TestCore {
             .block_on(self.server.as_ref().unwrap().sessions().shutdown());
     }
 
+    /// The agents' MCP endpoint, to get a key for `/mcp` with `prepare_launch`.
+    pub fn agent_mcp(&self) -> Arc<hub_core::agent_mcp::AgentMcp> {
+        self.server.as_ref().unwrap().agent_mcp()
+    }
+
     pub fn home(&self) -> PathBuf {
         self.dir.path().join("home")
     }

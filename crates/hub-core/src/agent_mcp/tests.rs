@@ -260,3 +260,82 @@ fn no_tools_mount_nothing() {
     assert!(!ticket.guide_file.exists());
     assert!(m.active_sessions().contains("S1"));
 }
+
+fn request(method: &str, params: Value) -> Vec<u8> {
+    json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+        .to_string()
+        .into_bytes()
+}
+
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(f)
+}
+
+#[test]
+fn tools_are_listed_and_called() {
+    let s = setup();
+    let fake = Arc::new(FakeTool::new("fake_tool"));
+    let mut broken = FakeTool::new("broken_tool");
+    broken.prepare = Err("no drafts folder".to_string());
+    let m = mcp(&s, vec![fake.clone(), Arc::new(broken)]);
+    let ticket = m.prepare_launch("S1", &s.cwd);
+    let key = Some(ticket.key.as_str());
+
+    let (status, body) = block_on(m.answer(key, &request("tools/list", json!({}))));
+    assert_eq!(status, 200);
+    assert_eq!(
+        body.unwrap()["result"],
+        json!({"tools": [{
+            "name": "fake_tool",
+            "description": "A tool for the tests.",
+            "inputSchema": {"type": "object", "properties": {"a": {"type": "number"}}},
+        }]})
+    );
+
+    let call = request(
+        "tools/call",
+        json!({"name": "fake_tool", "arguments": {"a": 1}}),
+    );
+    let (status, body) = block_on(m.answer(key, &call));
+    assert_eq!(status, 200);
+    assert_eq!(
+        body.unwrap()["result"],
+        json!({"content": [{"type": "text", "text": "done"}]})
+    );
+    assert_eq!(
+        *fake.calls.lock().unwrap(),
+        vec![(ctx(&s, "S1"), json!({"a": 1}))]
+    );
+
+    *fake.outcome.lock().unwrap() = ToolOutcome::Err("bad".to_string());
+    let (_, body) = block_on(m.answer(key, &call));
+    assert_eq!(
+        body.unwrap()["result"],
+        json!({"content": [{"type": "text", "text": "bad"}], "isError": true})
+    );
+
+    // No arguments: the tool gets an empty object.
+    let (_, _) = block_on(m.answer(key, &request("tools/call", json!({"name": "fake_tool"}))));
+    assert_eq!(fake.calls.lock().unwrap().last().unwrap().1, json!({}));
+
+    for name in ["nope", "broken_tool"] {
+        let (status, body) = block_on(m.answer(key, &request("tools/call", json!({"name": name}))));
+        assert_eq!(status, 200);
+        assert_eq!(
+            body.unwrap()["result"],
+            json!({"content": [{"type": "text", "text": format!("Unknown tool: {name}")}], "isError": true}),
+            "{name}"
+        );
+    }
+
+    // A new launch of S1 replaces the key; dropping the first ticket leaves the second working.
+    let ping = request("ping", json!({}));
+    let second = m.prepare_launch("S1", &s.cwd);
+    assert_eq!(block_on(m.answer(key, &ping)).0, 401);
+    assert_eq!(block_on(m.answer(Some(&second.key), &ping)).0, 200);
+    drop(ticket);
+    assert_eq!(block_on(m.answer(Some(&second.key), &ping)).0, 200);
+}
