@@ -10,10 +10,12 @@ use tokio::time::Instant;
 
 use super::{
     LiveScript, Recorder, ReplyKind, ScriptCall, ScriptStep, SwitchScript, append_to_log,
-    first_match,
+    first_command_match, first_match,
 };
+use crate::session::command::text_of;
 use crate::session::{
-    Answer, DriverError, LiveSession, Reply, Request, RequestOutcome, SessionEvent, TurnEnd,
+    Answer, DriverError, HubCommand, LiveSession, Reply, Request, RequestOutcome, SessionEvent,
+    Trigger, TurnEnd,
 };
 
 type ReplySender = oneshot::Sender<Result<(), DriverError>>;
@@ -268,6 +270,41 @@ impl LiveSession for ScriptLive {
             None => self
                 .steps
                 .push_back(Step::Event(SessionEvent::TurnEnded(TurnEnd::Done))),
+        }
+        Ok(())
+    }
+
+    async fn run_command(&mut self, cmd: &HubCommand) -> Result<(), DriverError> {
+        if self.ended {
+            return Err(DriverError::Exited);
+        }
+        let script = self.command(ScriptCall::Command {
+            agent_session_id: self.id(),
+            name: cmd.name().to_string(),
+            args: cmd.args().map(String::from),
+        })?;
+        let rule = first_command_match(script.commands, &text_of(cmd));
+        if let Some(error) = rule.as_ref().and_then(|rule| rule.error.as_ref()) {
+            return Err(error.to_driver_error());
+        }
+        let (first, last) = match cmd {
+            HubCommand::Compact { .. } => (
+                SessionEvent::CompactStarted {
+                    trigger: Trigger::Manual,
+                },
+                SessionEvent::CompactEnded { ok: true },
+            ),
+        };
+        self.steps
+            .push_back(Step::Event(SessionEvent::TurnStarted {}));
+        self.steps.push_back(Step::Event(first));
+        match rule {
+            Some(rule) => self.push_steps(rule.steps),
+            None => {
+                self.steps.push_back(Step::Event(last));
+                self.steps
+                    .push_back(Step::Event(SessionEvent::TurnEnded(TurnEnd::Done)));
+            }
         }
         Ok(())
     }
