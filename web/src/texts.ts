@@ -93,6 +93,9 @@ export const texts = {
   contextTokens: (used: string, size: string) => `${used} / ${size} tokens`,
   couldntStop: (why: string) => `Couldn't stop: ${why}`,
   queued: 'Queued',
+  // The compact button beside the context meter (PRD-21 decision 22).
+  compactConversation: 'Compact conversation',
+  compactionBusy: 'A compaction is already queued or running',
   // A queued Hub command (PRD-21 decision 22). `label` and `noun` come from the core's command
   // list (ADR-21-1: English data defined once, in the core), so only how they are put together is
   // here.

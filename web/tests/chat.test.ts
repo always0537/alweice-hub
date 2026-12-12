@@ -636,6 +636,70 @@ describe('Hub commands', () => {
     expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0)
   })
 
+  const compactButton = () => wrapper.find('[data-test=compact]')
+
+  it('the compact button sends a compaction', async () => {
+    const first = later()
+    answer(
+      'POST /api/sessions/S1/commands',
+      first.reply,
+      error(409, 'COMMAND_PENDING', 'A compaction is already queued or running'),
+    )
+    await openLive()
+    await input().setValue('a draft')
+    await compactButton().trigger('click')
+    await settle()
+    // On its way: the button cannot be pressed again.
+    expect(compactButton().attributes('disabled')).toBeDefined()
+    first.give({ status: 202, body: { queueId: 'p3' } })
+    await settle()
+    expect(posts('commands').map((c) => c.body)).toEqual(['{"name":"compact"}'])
+    expect(posts('prompts')).toHaveLength(0)
+    // What was typed is left alone; the field to write in has the focus.
+    expect(typed()).toBe('a draft')
+    expect(document.activeElement?.id).toBe('chat-input')
+    expect(compactButton().attributes('disabled')).toBeUndefined()
+
+    // Refused: the core's reason.
+    await input().setValue('')
+    await compactButton().trigger('click')
+    await settle()
+    expect(posts('commands')).toHaveLength(2)
+    expect(wrapper.find('[data-test=send-error]').text()).toBe(
+      'A compaction is already queued or running',
+    )
+    expect(document.activeElement?.id).toBe('chat-input')
+  })
+
+  it('the compact button sends a compaction: not while one is queued or running', async () => {
+    await openLive(
+      liveView({
+        turnRunning: true,
+        queued: [{ queueId: 'p3', text: '/compact', command: { name: 'compact' } }],
+      }),
+    )
+    expect(compactButton().attributes('disabled')).toBeDefined()
+    expect(compactButton().attributes('data-tip')).toBe('A compaction is already queued or running')
+    await send(ev(6, 'prompt_dropped', { queueId: 'p3' }))
+    expect(compactButton().attributes('disabled')).toBeUndefined()
+    expect(compactButton().attributes('data-tip')).toBe('Compact conversation')
+  })
+
+  it('the compact button sends a compaction: not while a manual one runs', async () => {
+    await openLive(
+      liveView({
+        turnRunning: true,
+        items: [
+          { type: 'user', text: '/compact' },
+          { type: 'compaction', trigger: 'manual', state: 'pending' },
+        ],
+      }),
+    )
+    expect(compactButton().attributes('disabled')).toBeDefined()
+    await send(ev(6, 'compact_ended', { ok: true }))
+    expect(compactButton().attributes('disabled')).toBeUndefined()
+  })
+
   const compactQueued = (queueId: string, text: string) => ({
     queueId,
     text,

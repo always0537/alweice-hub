@@ -33,6 +33,8 @@ function mountComposer(over: Record<string, unknown> = {}) {
       sendError: '',
       stopError: '',
       switchError: '',
+      compactBusy: false,
+      sending: false,
       ...over,
     },
     attachTo: document.body,
@@ -140,5 +142,52 @@ describe('composer context meter', () => {
 
     mountComposer()
     expect(meter().exists()).toBe(false)
+  })
+})
+
+describe('composer compact button', () => {
+  const USAGE = { used: 46210, size: 200000 }
+  const compact = () => composer!.find('[data-test=compact]')
+  /** Where each of these is among the children of the compact button's group (-1: not there). */
+  const places = (...names: string[]) => {
+    const children = [...compact().element.parentElement!.children]
+    return names.map((n) => children.findIndex((c) => c.getAttribute('data-test') === n))
+  }
+
+  it('the compact button sits between ctx and send', async () => {
+    mountComposer({ usage: USAGE })
+    const [meterAt, compactAt, sendAt] = places('context-meter', 'compact', 'send')
+    expect(meterAt).toBeGreaterThanOrEqual(0)
+    expect(compactAt).toBe(meterAt! + 1)
+    expect(sendAt).toBeGreaterThan(compactAt!)
+    expect(compact().attributes('aria-label')).toBe('Compact conversation')
+    expect(compact().attributes('data-tip')).toBe('Compact conversation')
+    expect(compact().attributes('disabled')).toBeUndefined()
+
+    await composer!.setProps({ turnRunning: true })
+    const [compactNow, stopAt] = places('compact', 'stop')
+    expect(stopAt).toBeGreaterThan(compactNow!)
+
+    // Without a meter it is there all the same.
+    await composer!.setProps({ usage: null, turnRunning: false })
+    expect(places('context-meter', 'compact')).toEqual([-1, 0])
+  })
+
+  it('the compact button sits between ctx and send: when it can be pressed', async () => {
+    // Nothing typed (Send cannot be pressed): it can.
+    mountComposer({ canSend: false, modelValue: '' })
+    expect(compact().attributes('disabled')).toBeUndefined()
+    await compact().trigger('click')
+    expect(composer!.emitted('compact')).toEqual([[]])
+    expect(composer!.emitted('send')).toBeUndefined()
+
+    await composer!.setProps({ compactBusy: true })
+    expect(compact().attributes('disabled')).toBeDefined()
+    expect(compact().attributes('data-tip')).toBe('A compaction is already queued or running')
+    expect(compact().attributes('aria-label')).toBe('Compact conversation')
+
+    await composer!.setProps({ compactBusy: false, sending: true })
+    expect(compact().attributes('disabled')).toBeDefined()
+    expect(compact().attributes('data-tip')).toBe('Compact conversation')
   })
 })

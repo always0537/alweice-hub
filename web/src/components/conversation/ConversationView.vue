@@ -58,6 +58,7 @@ import {
   type CachedConversation,
   type ConversationUi,
 } from '../../conversations'
+import { compactionBusy } from '../../conversation'
 import { eventsState, onResync, onSessionEvent } from '../../events'
 import {
   removeSessions,
@@ -234,6 +235,28 @@ function cancel(q: QueuedPrompt) {
   cancelQueued(id.value, q.queueId).catch(() => {})
   // The row and its button go: the field to write in takes the focus.
   document.getElementById('chat-input')?.focus()
+}
+
+/**
+ * Compacts the conversation (PRD-21). The button is the compact command's own, so it names it
+ * here; any other command only goes through `/`. What is typed is left as it is, also when empty.
+ */
+async function compact() {
+  if (sending.value) return
+  resumedNotice.value = null
+  const sessionId = id.value
+  sending.value = true
+  sendError.value = ''
+  try {
+    await sendCommand(sessionId, { name: 'compact' })
+  } catch (e) {
+    if (e instanceof ApiError && sessionId === id.value) sendError.value = e.message
+  } finally {
+    sending.value = false
+  }
+  // The button cannot be pressed now: the focus goes back to the field to write in.
+  await nextTick()
+  if (sessionId === id.value) document.getElementById('chat-input')?.focus()
 }
 
 // Stopping: "Stopping…" until the turn ends, or for 10 seconds; then Stop can be pressed again.
@@ -796,7 +819,10 @@ const notice = 'self-center text-center text-[13px] text-faint'
         :stop-error="stopError"
         :switch-error="switchError"
         :usage="view.usage ?? null"
+        :compact-busy="compactionBusy(view)"
+        :sending="sending"
         @send="send"
+        @compact="compact"
         @stop="stop"
         @pick-model="pickModel"
         @pick-mode="pickMode"

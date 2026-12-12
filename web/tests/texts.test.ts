@@ -259,6 +259,8 @@ describe('texts', () => {
   })
 
   it('command entry texts say what PRD-21 says', () => {
+    expect(texts.compactConversation).toBe('Compact conversation')
+    expect(texts.compactionBusy).toBe('A compaction is already queued or running')
     expect(texts.queuedCommand('Compact', 'keep x')).toBe('Compact: keep x')
     expect(texts.cancelQueued('compaction')).toBe('Cancel compaction')
   })

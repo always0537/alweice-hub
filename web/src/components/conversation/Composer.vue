@@ -4,7 +4,8 @@
 // and Stop while one does. Enter sends (while a turn runs the core queues it); Shift+Enter, and
 // Enter while an input method is composing, go to the next line. The view holds what is typed and
 // does the sending; this only shows it. Left of Send or Stop, the context the agent last said it
-// uses, once it has said.
+// uses, once it has said, and the compact button (PRD-21): it compacts the conversation, also with
+// nothing typed, and cannot be pressed while a compaction is queued or running, or while sending.
 import { computed } from 'vue'
 import type { Choice, ContextUsage } from '../../api'
 import { texts } from '../../texts'
@@ -25,6 +26,10 @@ const props = defineProps<{
   switchError: string
   // Missing is the same as null: no meter.
   usage?: ContextUsage | null
+  // A compaction is queued or running (`compactionBusy`).
+  compactBusy: boolean
+  // Something typed or a command is on its way to the core.
+  sending: boolean
 }>()
 const text = defineModel<string>({ required: true })
 const emit = defineEmits<{
@@ -32,6 +37,7 @@ const emit = defineEmits<{
   stop: []
   pickModel: [id: string]
   pickMode: [id: string]
+  compact: []
 }>()
 
 // A chip only shows once the agent has said what is in use: a guess would show the wrong
@@ -54,6 +60,9 @@ function onKey(e: KeyboardEvent) {
 const round =
   'inline-grid size-8 shrink-0 place-items-center rounded-full bg-fg text-bg transition-colors duration-100 enabled:hover:opacity-85 disabled:opacity-40'
 const errorText = 'text-[13px] text-error'
+// An icon button without a background, unlike Send and Stop.
+const plain =
+  'inline-grid size-8 shrink-0 place-items-center rounded-full text-muted transition-colors duration-100 enabled:hover:bg-sunken enabled:hover:text-fg disabled:opacity-40'
 </script>
 
 <template>
@@ -98,6 +107,17 @@ const errorText = 'text-[13px] text-error'
         <slot name="more" />
         <div class="ml-auto flex shrink-0 items-center gap-2">
           <ContextMeter v-if="usage" :usage="usage" />
+          <button
+            type="button"
+            :class="plain"
+            :disabled="compactBusy || sending"
+            :aria-label="texts.compactConversation"
+            :data-tip="compactBusy ? texts.compactionBusy : texts.compactConversation"
+            data-test="compact"
+            @click="emit('compact')"
+          >
+            <Icon name="compact" :size="15" />
+          </button>
           <span v-if="stopping" class="text-[12.5px] text-muted" aria-hidden="true">{{
             texts.stopping
           }}</span>
