@@ -59,7 +59,7 @@ const current = computed(() => {
         :class="open ? 'rotate-90' : ''"
       />
       <span class="min-w-0 truncate text-faint transition-colors duration-100 group-hover/row:text-fg">
-        <span data-test="group-text">{{ texts.turnSummary(group.summary) }}</span>
+        <span data-test="group-text">{{ texts.groupSummary(group.summary) }}</span>
         <template v-if="group.summary.failed > 0">
           {{ ' ' }}<span class="text-error" data-test="group-failed">{{ texts.failedCount(group.summary.failed) }}</span>
         </template>

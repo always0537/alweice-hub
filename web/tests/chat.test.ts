@@ -146,7 +146,7 @@ describe('a live session', () => {
     )
     items.give({ status: 200, body: liveView({ items: [{ type: 'user', text: 'hi' }] }) })
     await settle()
-    // The turn ended in the snapshot: folded, opened to see every item.
+    // The turn ended in the snapshot: its groups opened to see every item.
     await unfold()
     expect(shown()).toEqual(['user:hi', 'assistant:Hello', 'tool:Read <b>a</b>:running', 'assistant:More'])
     expect(wrapper.find('[data-test=items] b').exists()).toBe(false)

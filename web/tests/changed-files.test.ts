@@ -242,19 +242,11 @@ describe('the changed files card', () => {
     await openS1([u(), edit('a.rs', oneLine('a.rs')), run(), a('All done.')])
     const turn = byTest('turn')
     const last = () => turn.get('ol').element.lastElementChild as HTMLElement
-    // Folded: the user's message, the summary row, the answer, then the card.
-    expect(turn.attributes('data-folded')).toBe('true')
+    // Everything in order, the answer, then the card.
     expect(last().dataset.test).toBe('changed-files')
     const prev = last().previousElementSibling as HTMLElement
     expect(prev.dataset.item).toBe('assistant')
     expect(prev.textContent).toContain('All done.')
-    // Open, and folded again.
-    await byTest('turn-summary').trigger('click')
-    expect(turn.attributes('data-folded')).toBe('false')
-    expect(last().dataset.test).toBe('changed-files')
-    await byTest('turn-summary').trigger('click')
-    expect(turn.attributes('data-folded')).toBe('true')
-    expect(last().dataset.test).toBe('changed-files')
     expect(turn.findAll('[data-test=changed-files]')).toHaveLength(1)
   })
 })

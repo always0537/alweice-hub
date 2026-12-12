@@ -228,8 +228,8 @@ describe('showing from the cache (I1)', () => {
     const list = [u(), t({ toolCallId: 'c1' }), t({ toolCallId: 'c2' }), a(), u('next')]
     items('S1', list)
     await openWith('/sessions/S1', [running('S1')])
-    await byTest('turn-summary').trigger('click')
-    expect(byTest('turn-summary').attributes('aria-expanded')).toBe('true')
+    await byTest('group-summary').trigger('click')
+    expect(byTest('group-summary').attributes('aria-expanded')).toBe('true')
     const scroller = byTest('scroller').element as HTMLElement
     Object.defineProperty(scroller, 'scrollHeight', { value: 1000, configurable: true })
     Object.defineProperty(scroller, 'clientHeight', { value: 500, configurable: true })
@@ -243,10 +243,10 @@ describe('showing from the cache (I1)', () => {
     const stop = watchReading()
     await send({ machine: 'local', seq: 30, type: 'resync', session: null, data: {} })
     expect(byTest('items').exists()).toBe(true)
-    expect(byTest('turn-summary').attributes('aria-expanded')).toBe('true')
+    expect(byTest('group-summary').attributes('aria-expanded')).toBe('true')
     held.give({ status: 200, body: viewOf('S1', { items: list, seq: 40 }) })
     await settle()
-    expect(byTest('turn-summary').attributes('aria-expanded')).toBe('true')
+    expect(byTest('group-summary').attributes('aria-expanded')).toBe('true')
     expect(scroll).not.toHaveBeenCalled()
     expect(stop()).toBe(false)
     wrapper.unmount()
@@ -330,26 +330,21 @@ describe('the place and the open turns (I2)', () => {
   }
   const up = () => scrollTo(0)
   const down = () => scrollTo(500)
-  /** The turn whose first item is `key`. */
-  const turnAt = (key: number) => wrapper.find(`[data-test=turn][data-turn-key="${key}"]`)
-  const foldedAt = (key: number) => turnAt(key).attributes('data-folded')
+  const thinkingRows = () => wrapper.findAll('[data-test=thinking-toggle]')
   /**
-   * What the conversation shows, top to bottom: each item's `data-index`, `S` for a turn's summary
-   * row, `G<key>` for a group's summary row.
+   * What the conversation shows, top to bottom: each item's `data-index`, `G<key>` for a group's
+   * summary row.
    */
   const seq = () =>
-    wrapper
-      .findAll('[data-test=item], [data-test=turn-summary], [data-test=group-summary]')
-      .map((el) => {
-        const test = el.attributes('data-test')
-        if (test === 'turn-summary') return 'S'
-        if (test === 'group-summary') {
-          return `G${el.element.closest('[data-test=group]')!.getAttribute('data-group-key')}`
-        }
-        return el.attributes('data-index')
-      })
+    wrapper.findAll('[data-test=item], [data-test=group-summary]').map((el) => {
+      if (el.attributes('data-test') === 'group-summary') {
+        return `G${el.element.closest('[data-test=group]')!.getAttribute('data-group-key')}`
+      }
+      return el.attributes('data-index')
+    })
   const r = (): Item =>
     ({ type: 'request', kind: 'permission', title: 'Allow?', label: 'Allow' }) as Item
+  const th = (text = 'Let me think.'): Item => ({ type: 'thinking', text, messageId: 'm0' })
   const ended9 = () => [
     u(),
     a('first'),
@@ -362,14 +357,13 @@ describe('the place and the open turns (I2)', () => {
     a('answer two'),
   ]
 
-  it('opened turns and groups stay across a switch', async () => {
+  it('opened groups stay across a switch', async () => {
     items('S1', ended9(), {}, { state: 'ended' })
     items('S2', [u(), a()], {}, { state: 'ended' })
     await openWith('/sessions/S1', [ended('S1'), ended('S2')])
-    await byTest('turn-summary').trigger('click')
     await byTest('group-summary').trigger('click')
     const opened = seq()
-    expect(opened).toEqual(['0', 'S', '1', 'G2', '2', '3', '4', '5', '6', '7', '8'])
+    expect(opened).toEqual(['0', '1', 'G2', '2', '3', '4', '5', '6', '7', '8'])
     await go('/sessions/S2')
     await go('/sessions/S1')
     expect(seq()).toEqual(opened)
@@ -377,10 +371,12 @@ describe('the place and the open turns (I2)', () => {
 
   /** S1 with a turn running and S2 ended; S1 shown with the reader where `place` puts them. */
   async function leaveRunning(place: () => Promise<void>) {
-    items('S1', [u(), t({ toolCallId: 'c1' }), t({ toolCallId: 'c2' })], { turnRunning: true })
+    items('S1', [u(), th(), t({ toolCallId: 'c1' }), t({ toolCallId: 'c2' })], {
+      turnRunning: true,
+    })
     items('S2', [u(), a()], {}, { state: 'ended' })
     await openWith('/sessions/S1', [running('S1'), ended('S2')])
-    expect(foldedAt(0)).toBe('false')
+    expect(thinkingRows()).toHaveLength(1)
     await place()
     await go('/sessions/S2')
     // The turn ends while the reader is away.
@@ -388,15 +384,15 @@ describe('the place and the open turns (I2)', () => {
     await go('/sessions/S1')
   }
 
-  it('a turn that ended while away waits for the reader', async () => {
+  it('a turn that ended while away keeps its thinking for the reader', async () => {
     await leaveRunning(up)
-    expect(foldedAt(0)).toBe('false')
+    expect(thinkingRows()).toHaveLength(1)
     await down()
-    expect(foldedAt(0)).toBe('true')
+    expect(thinkingRows()).toHaveLength(0)
   })
 
-  it('a turn that ended while away folds when the reader was at the bottom', async () => {
+  it('a turn that ended while away shows no thinking when the reader was at the bottom', async () => {
     await leaveRunning(down)
-    expect(foldedAt(0)).toBe('true')
+    expect(thinkingRows()).toHaveLength(0)
   })
 })

@@ -1,18 +1,16 @@
-// The conversation drawn as turns (PRD-11): an ended turn folds to its summary row, consecutive
-// tool calls fold into a group, the running turn stays open, and every item carries its place.
+// The conversation drawn as turns (PRD-11, PRD-18): an ended turn shows everything in order,
+// consecutive tool calls fold into a group, the running turn shows the same, and every item
+// carries its place.
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Item, Session } from '../src/api'
 import ConversationView from '../src/components/conversation/ConversationView.vue'
 import { foldControlKey, type FoldControl } from '../src/components/conversation/fold'
-import { layoutTurns, type Turn } from '../src/components/conversation/turns'
 import { sessionsState } from '../src/sessions'
-import { texts } from '../src/texts'
 import {
   answer,
   calls,
   lastSocket,
   open,
-  router,
   sessionOf,
   settle,
   state,
@@ -110,23 +108,15 @@ async function send(...events: unknown[]) {
 const byTest = (name: string) => wrapper.find(`[data-test=${name}]`)
 const allByTest = (name: string) => wrapper.findAll(`[data-test=${name}]`)
 
-/**
- * What the conversation shows, top to bottom: each item's `data-index`, `S` for a turn's summary
- * row, `G<key>` for a group's summary row.
- */
+/** What the conversation shows, top to bottom: each item's `data-index`, `G<key>` for a group's
+ * summary row. */
 const seq = () =>
-  wrapper
-    .findAll('[data-test=item], [data-test=turn-summary], [data-test=group-summary]')
-    .map((el) => {
-      const test = el.attributes('data-test')
-      if (test === 'turn-summary') return 'S'
-      if (test === 'group-summary') {
-        return `G${el.element.closest('[data-test=group]')!.getAttribute('data-group-key')}`
-      }
-      return el.attributes('data-index')
-    })
-
-const turnSummary = () => byTest('turn-summary')
+  wrapper.findAll('[data-test=item], [data-test=group-summary]').map((el) => {
+    if (el.attributes('data-test') === 'group-summary') {
+      return `G${el.element.closest('[data-test=group]')!.getAttribute('data-group-key')}`
+    }
+    return el.attributes('data-index')
+  })
 
 /** The conversation's `FoldControl` (only the test reaches into Vue's internals for it). */
 function foldControl(): FoldControl {
@@ -134,8 +124,6 @@ function foldControl(): FoldControl {
   const provides = (view.vm.$ as unknown as { provides: Record<symbol, FoldControl> }).provides
   return provides[foldControlKey as symbol]!
 }
-const summaryOf = (items: Item[]) =>
-  (layoutTurns({ items, running: false })[0] as { type: 'turn' } & Turn).summary!
 
 // [u0, a1, t2, t3, r4, a5, t6, a7, a8]
 const ended9 = () => [
@@ -151,60 +139,56 @@ const ended9 = () => [
 ]
 
 describe('turns', () => {
-  it('an ended turn folds to its summary', async () => {
-    const items = ended9()
-    await openS1(items)
-    expect(seq()).toEqual(['0', 'S', '7', '8'])
-    expect(turnSummary().attributes('aria-expanded')).toBe('false')
-    expect(byTest('turn-text').text()).toBe(texts.turnSummary(summaryOf(items)))
-    expect(byTest('turn-text').text()).toBe('1 edit · 1 command · 1 read · 1 request · 2 messages')
-    expect(byTest('turn').attributes('data-folded')).toBe('true')
-    for (const hidden of ['1', '2', '3', '4', '5', '6']) {
-      expect(wrapper.find(`[data-index="${hidden}"]`).exists()).toBe(false)
-    }
-    // Every item shown carries its place.
-    expect(allByTest('item').every((li) => li.attributes('data-index') !== undefined)).toBe(true)
-  })
-
-  it('a turn opens and closes', async () => {
+  it('an ended turn shows everything in order', async () => {
     await openS1(ended9())
-    await turnSummary().trigger('click')
-    expect(turnSummary().attributes('aria-expanded')).toBe('true')
-    expect(byTest('turn').attributes('data-folded')).toBe('false')
-    expect(seq()).toEqual(['0', 'S', '1', 'G2', '4', '5', '6', '7', '8'])
+    expect(seq()).toEqual(['0', '1', 'G2', '4', '5', '6', '7', '8'])
+    expect(allByTest('turn-summary')).toHaveLength(0)
+    expect(byTest('turn').attributes('data-folded')).toBeUndefined()
     const group = byTest('group')
     expect(group.attributes('data-group-key')).toBe('2')
     expect(group.find('[data-test=group-summary]').attributes('aria-expanded')).toBe('false')
     expect(wrapper.find('[data-index="2"]').exists()).toBe(false)
     expect(wrapper.find('[data-index="3"]').exists()).toBe(false)
-
-    await turnSummary().trigger('click')
-    expect(turnSummary().attributes('aria-expanded')).toBe('false')
-    expect(seq()).toEqual(['0', 'S', '7', '8'])
+    // Every item shown carries its place.
+    expect(allByTest('item').every((li) => li.attributes('data-index') !== undefined)).toBe(true)
   })
 
-  it('no summary without a middle', async () => {
+  it('turns show in order with or without a middle', async () => {
     await openS1([u(), a()])
-    expect(turnSummary().exists()).toBe(false)
     expect(seq()).toEqual(['0', '1'])
     wrapper.unmount()
 
-    // Ending with a tool: the summary row, then the next turn.
+    // Ending with a tool, then the next turn.
     sessionsState.sessions = null
     await openS1([u(), a(), t(), u('next'), a()])
-    expect(seq()).toEqual(['0', 'S', '3', '4'])
+    expect(seq()).toEqual(['0', '1', '2', '3', '4'])
     wrapper.unmount()
 
-    // A notice follows the summary row.
+    // A notice follows the group.
     sessionsState.sessions = null
     await openS1([u(), t(), t(), n()])
-    expect(seq()).toEqual(['0', 'S', '3'])
+    expect(seq()).toEqual(['0', 'G1', '3'])
+  })
+
+  it('a notice follows the answer and the changed files come last', async () => {
+    await openS1([
+      u(),
+      a('Looking.'),
+      t({ kind: 'edit', target: 'a.rs', diff: { path: 'a.rs', oldText: 'a\n', newText: 'b\n' } }),
+      a('Done.'),
+      n(),
+    ])
+    expect(seq()).toEqual(['0', '1', '2', '3', '4'])
+    expect(wrapper.find('[data-index="4"]').text()).toBe('Interrupted.')
+    const list = byTest('turn').find('ol').element
+    const last = list.lastElementChild!
+    expect(last.getAttribute('data-test')).toBe('changed-files')
+    expect(last.previousElementSibling!.getAttribute('data-index')).toBe('4')
   })
 
   it('tools group, a single tool does not', async () => {
     await openS1([u(), t(), t({ kind: 'read', target: 'a.txt' }), a(), t(), a()])
-    await turnSummary().trigger('click')
-    expect(seq()).toEqual(['0', 'S', 'G1', '3', '4', '5'])
+    expect(seq()).toEqual(['0', 'G1', '3', '4', '5'])
     const groupSummary = byTest('group-summary')
     expect(groupSummary.attributes('aria-expanded')).toBe('false')
     expect(byTest('group-text').text()).toBe('1 command · 1 read')
@@ -217,7 +201,7 @@ describe('turns', () => {
 
     await groupSummary.trigger('click')
     expect(groupSummary.attributes('aria-expanded')).toBe('true')
-    expect(seq()).toEqual(['0', 'S', 'G1', '1', '2', '3', '4', '5'])
+    expect(seq()).toEqual(['0', 'G1', '1', '2', '3', '4', '5'])
     expect(byTest('group').findAll('[data-test=tool]')).toHaveLength(2)
     await groupSummary.trigger('click')
     expect(byTest('group').findAll('[data-test=tool]')).toHaveLength(0)
@@ -226,15 +210,10 @@ describe('turns', () => {
   it('failures are counted, not opened', async () => {
     const failed = { ok: false, output: 'boom' }
     await openS1([u(), t(failed), t(failed), a(), t(failed), a()])
-    expect(byTest('turn-failed').text()).toBe('· 3 failed')
-    expect(byTest('turn-failed').classes()).toContain('text-error')
-    expect(turnSummary().attributes('aria-expanded')).toBe('false')
-    expect(allByTest('tool')).toHaveLength(0)
-
-    await turnSummary().trigger('click')
     expect(byTest('group-failed').text()).toBe('· 2 failed')
     expect(byTest('group-failed').classes()).toContain('text-error')
     expect(byTest('group-summary').attributes('aria-expanded')).toBe('false')
+    expect(byTest('group').findAll('[data-test=tool]')).toHaveLength(0)
     // The failed call on its own is a card, opened as before.
     const single = wrapper.find('[data-index="4"] [data-test=tool]')
     expect(single.attributes('data-state')).toBe('failed')
@@ -252,7 +231,6 @@ describe('turns', () => {
     // Nothing failed: no "failed" anywhere.
     sessionsState.sessions = null
     await openS1([u(), t(), t(), a(), t(), a()])
-    expect(byTest('turn-failed').exists()).toBe(false)
     await unfold()
     expect(byTest('group-failed').exists()).toBe(false)
     expect(byTest('items').text()).not.toContain('failed')
@@ -265,8 +243,6 @@ describe('turns', () => {
       running,
       { turnRunning: true },
     )
-    expect(turnSummary().exists()).toBe(false)
-    expect(byTest('turn').attributes('data-folded')).toBe('false')
     expect(seq()).toEqual(['0', 'G1'])
     expect(byTest('group-text').text()).toBe('2 commands')
     const current = byTest('group-current')
@@ -290,10 +266,9 @@ describe('turns', () => {
     expect(byTest('group-current').text()).toBe('Read a.txt')
     await send(ev(8, 'tool_result', { toolCallId: 'c3', ok: true, output: 'x' }))
     expect(byTest('group-current').exists()).toBe(false)
-    expect(turnSummary().exists()).toBe(false)
   })
 
-  it('notices sit after the summary', async () => {
+  it('a notice ends the turn in place', async () => {
     const running = { state: 'running' as const }
     await openS1(
       [u(), t({ toolCallId: 'c1' }), t({ toolCallId: 'c2', ok: null })],
@@ -301,38 +276,28 @@ describe('turns', () => {
       { turnRunning: true },
     )
     await send(ev(6, 'turn_ended', { reason: 'interrupted' }))
-    expect(seq()).toEqual(['0', 'S', '3'])
+    expect(seq()).toEqual(['0', 'G1', '3'])
     expect(wrapper.find('[data-index="3"]').text()).toBe('Interrupted.')
-    expect(turnSummary().attributes('aria-expanded')).toBe('false')
+    expect(allByTest('turn-summary')).toHaveLength(0)
   })
 })
 
-// A turn whose middle is one group, once folded, opens to the group's items without its row
-// (PRD-16).
+// A turn whose middle is one group has its group row like any other (PRD-18 decision 5).
 describe('a turn of one group', () => {
-  /** Whether the element of item `index` is inside a group. */
-  const inGroup = (index: number) =>
-    wrapper.find(`[data-index="${index}"]`).element.closest('[data-test=group]') !== null
-
-  it('a turn of one group opens to its cards', async () => {
+  it('a turn of one group has its group row', async () => {
     await openS1([u(), t({ ok: false, output: 'boom' }), r(), t(), a()])
-    expect(seq()).toEqual(['0', 'S', '4'])
-    expect(byTest('turn-text').text()).toBe('2 commands')
-    expect(byTest('turn-failed').text()).toBe('· 1 failed')
+    expect(seq()).toEqual(['0', 'G1', '4'])
+    expect(byTest('group-text').text()).toBe('2 commands')
+    expect(byTest('group-failed').text()).toBe('· 1 failed')
+    expect(byTest('group-summary').attributes('aria-expanded')).toBe('false')
 
-    await turnSummary().trigger('click')
-    expect(seq()).toEqual(['0', 'S', '1', '2', '3', '4'])
-    expect(allByTest('group-summary')).toHaveLength(0)
-    expect(allByTest('group')).toHaveLength(0)
-    for (const index of [1, 2, 3]) expect(inGroup(index)).toBe(false)
-    // The failed card opens itself, as alone.
+    await byTest('group-summary').trigger('click')
+    expect(seq()).toEqual(['0', 'G1', '1', '2', '3', '4'])
+    // The failed card opens itself, as always.
     const failed = wrapper.find('[data-index="1"] [data-test=tool]')
     expect(failed.attributes('data-state')).toBe('failed')
     expect(failed.find('[data-test=tool-body]').exists()).toBe(true)
     expect(wrapper.find('[data-index="3"] [data-test=tool-body]').exists()).toBe(false)
-
-    await turnSummary().trigger('click')
-    expect(seq()).toEqual(['0', 'S', '4'])
   })
 
   it('other turns keep their group rows', async () => {
@@ -344,24 +309,21 @@ describe('a turn of one group', () => {
 
     // Two groups.
     await openS1([u(), t(), t(), a('mid'), t(), t(), a('end')])
-    await turnSummary().trigger('click')
-    expect(seq()).toEqual(['0', 'S', 'G1', '3', 'G4', '6'])
+    expect(seq()).toEqual(['0', 'G1', '3', 'G4', '6'])
     shut()
     wrapper.unmount()
 
     // A group and text.
     sessionsState.sessions = null
     await openS1([u(), a('first'), t(), t(), a('end')])
-    await turnSummary().trigger('click')
-    expect(seq()).toEqual(['0', 'S', '1', 'G2', '4'])
+    expect(seq()).toEqual(['0', '1', 'G2', '4'])
     shut()
     wrapper.unmount()
 
     // A group and a request outside it.
     sessionsState.sessions = null
     await openS1([u(), r(), t(), t(), a()])
-    await turnSummary().trigger('click')
-    expect(seq()).toEqual(['0', 'S', '1', 'G2', '4'])
+    expect(seq()).toEqual(['0', '1', 'G2', '4'])
     shut()
     wrapper.unmount()
 
@@ -375,13 +337,10 @@ describe('a turn of one group', () => {
     await openS1([u(), t({ toolCallId: 'c1' }), t({ toolCallId: 'c2' })], { state: 'running' }, {
       turnRunning: false,
     })
-    expect(byTest('turn').attributes('data-folded')).toBe('true')
-    await turnSummary().trigger('click')
-    expect(seq()).toEqual(['0', 'S', '1', '2'])
+    expect(seq()).toEqual(['0', 'G1'])
 
-    // It runs again, with no new message: its group has its row again.
+    // It runs again, with no new message: its group keeps its row.
     await send(ev(6, 'turn_started'))
-    expect(turnSummary().exists()).toBe(false)
     expect(seq()).toEqual(['0', 'G1'])
     await send(ev(7, 'tool_call', { toolCallId: 'c3', title: 'c', kind: 'execute', target: 'c' }))
     expect(byTest('group-summary').exists()).toBe(true)
@@ -401,9 +360,7 @@ describe('fold state', () => {
   }
   const up = () => scrollTo(0)
   const down = () => scrollTo(500)
-  /** The turn whose first item is `key`. */
-  const turnAt = (key: number) => wrapper.find(`[data-test=turn][data-turn-key="${key}"]`)
-  const foldedAt = (key: number) => turnAt(key).attributes('data-folded')
+  const toggles = () => allByTest('thinking-toggle')
 
   /** A new turn with two tool calls, still running. */
   async function runTurn(seq: number, id: string) {
@@ -417,92 +374,89 @@ describe('fold state', () => {
     )
   }
 
-  it('ending a turn while scrolled up waits', async () => {
-    const running = { state: 'running' as const }
-    await openS1([u(), t({ toolCallId: 'c1' }), t({ toolCallId: 'c2' })], running, {
-      turnRunning: true,
-    })
-    // At the bottom: folded as it ends.
-    await send(ev(6, 'turn_ended', { reason: 'done' }))
-    expect(foldedAt(0)).toBe('true')
-    expect(turnAt(0).find('[data-test=turn-summary]').attributes('aria-expanded')).toBe('false')
+  /** A new turn of thinking and an answer, still running. */
+  async function thinkTurn(seq: number, id: string) {
+    await send(
+      ev(seq, 'turn_started'),
+      ev(seq + 1, 'user_message', { text: `turn ${id}` }),
+      ev(seq + 2, 'thinking', { messageId: `${id}t`, delta: 'Let me see.' }),
+      ev(seq + 3, 'text', { messageId: `${id}a`, delta: `Seen ${id}.` }),
+    )
+  }
 
-    // Scrolled up: it stays open, with its summary row, and Jump to latest shows; back at the
-    // bottom it folds.
+  it('a turn that ends keeps what is on screen', async () => {
+    const running = { state: 'running' as const }
+    await openS1(
+      [u(), a('first'), t({ toolCallId: 'c1' }), t({ toolCallId: 'c2' })],
+      running,
+      { turnRunning: true },
+    )
+    await byTest('group-summary').trigger('click')
+    expect(seq()).toEqual(['0', '1', 'G2', '2', '3'])
+
+    // At the bottom: nothing goes, nothing moves, the group stays open.
+    await send(ev(6, 'turn_ended', { reason: 'done' }))
+    expect(seq()).toEqual(['0', '1', 'G2', '2', '3'])
+    expect(byTest('group-summary').attributes('aria-expanded')).toBe('true')
+    expect(allByTest('turn-summary')).toHaveLength(0)
+
+    // Scrolled up: the same, and Jump to latest shows.
     await runTurn(10, 'd')
     await up()
+    let before = seq()
     await send(ev(16, 'turn_ended', { reason: 'done' }))
-    expect(foldedAt(3)).toBe('false')
-    expect(turnAt(3).find('[data-test=turn-summary]').attributes('aria-expanded')).toBe('true')
+    expect(seq()).toEqual(before)
     expect(byTest('jump-latest').exists()).toBe(true)
-    expect(wrapper.find('[data-index="4"]').exists()).toBe(false) // in the group, which is shut
-    expect(turnAt(3).find('[data-test=group]').exists()).toBe(true)
-    await down()
-    expect(foldedAt(3)).toBe('true')
-
-    // Scrolled up again: Jump to latest folds it.
-    await runTurn(20, 'e')
-    await up()
-    await send(ev(26, 'turn_ended', { reason: 'done' }))
-    expect(foldedAt(6)).toBe('false')
-    await byTest('jump-latest').trigger('click')
-    await settle()
-    expect(foldedAt(6)).toBe('true')
-
-    // Its summary row folds it too.
-    await runTurn(30, 'f')
-    await up()
-    await send(ev(36, 'turn_ended', { reason: 'done' }))
-    expect(foldedAt(9)).toBe('false')
-    await turnAt(9).find('[data-test=turn-summary]').trigger('click')
-    expect(foldedAt(9)).toBe('true')
     await down()
 
     // The session ends mid-turn: the same.
-    await runTurn(40, 'g')
+    await runTurn(20, 'g')
     await up()
-    await send(ev(46, 'updated', sessionOf('S1', { state: 'ended' })))
+    before = seq()
+    await send(ev(26, 'updated', sessionOf('S1', { state: 'ended' })))
     expect(byTest('ended').exists()).toBe(true)
-    expect(foldedAt(12)).toBe('false')
-    await down()
-    expect(foldedAt(12)).toBe('true')
+    expect(seq()).toEqual(before)
   })
 
-  it('thinking stays while the fold waits', async () => {
+  it('thinking stays until the reader is back down', async () => {
     const thinking: Item = { type: 'thinking', text: 'Hmm.', messageId: 'm0' }
     const running = { state: 'running' as const }
-    const toggles = () => allByTest('thinking-toggle')
-    await openS1([u(), t({ toolCallId: 'c1' }), thinking], running, { turnRunning: true })
+    await openS1([u(), thinking, t({ toolCallId: 'c1' })], running, { turnRunning: true })
     expect(toggles()).toHaveLength(1)
-    expect(toggles()[0].text()).toBe('Thinking…')
 
-    // Scrolled up as it ends: the thinking stays until the reader is back at the bottom.
-    await up()
+    // At the bottom as it ends: the thinking goes at once.
     await send(ev(6, 'turn_ended', { reason: 'done' }))
-    expect(foldedAt(0)).toBe('false')
+    expect(toggles()).toHaveLength(0)
+
+    // Scrolled up as it ends: it stays until the reader is back at the bottom.
+    await thinkTurn(10, 'b')
+    await up()
+    await send(ev(14, 'turn_ended', { reason: 'done' }))
     expect(toggles()).toHaveLength(1)
     expect(toggles()[0].text()).toBe('Thinking')
     await down()
-    expect(foldedAt(0)).toBe('true')
-    expect(toggles()).toHaveLength(0)
-    await turnAt(0).find('[data-test=turn-summary]').trigger('click')
     expect(toggles()).toHaveLength(0)
 
-    // A turn of thinking and an answer has no summary row, and so never folds: its thinking
-    // goes all the same once the reader is back.
-    await send(
-      ev(10, 'turn_started'),
-      ev(11, 'user_message', { text: 'again' }),
-      ev(12, 'thinking', { messageId: 'm1', delta: 'Let me see.' }),
-      ev(13, 'text', { messageId: 'm2', delta: 'Seen.' }),
-    )
+    // Scrolled up again: Jump to latest takes it away.
+    await thinkTurn(20, 'c')
     await up()
-    await send(ev(14, 'turn_ended', { reason: 'done' }))
-    expect(turnAt(3).find('[data-test=turn-summary]').exists()).toBe(false)
+    await send(ev(24, 'turn_ended', { reason: 'done' }))
+    expect(toggles()).toHaveLength(1)
+    await byTest('jump-latest').trigger('click')
+    await settle()
+    expect(toggles()).toHaveLength(0)
+
+    // The session ends mid-turn: the same.
+    await thinkTurn(30, 'd')
+    await up()
+    await send(ev(34, 'updated', sessionOf('S1', { state: 'ended' })))
     expect(toggles()).toHaveLength(1)
     await down()
     expect(toggles()).toHaveLength(0)
-    expect(turnAt(3).text()).toContain('Seen.')
+
+    // The answers stay.
+    const shown = byTest('items').text()
+    for (const id of ['b', 'c', 'd']) expect(shown).toContain(`Seen ${id}.`)
   })
 
   it('a re-read does not count as a turn ending', async () => {
@@ -517,7 +471,7 @@ describe('fold state', () => {
       body: viewOf({ items: [u(), t(), t()], seq: 40 }, running),
     })
     await send({ machine: 'local', seq: 30, type: 'resync', session: null, data: {} })
-    expect(foldedAt(0)).toBe('true')
+    expect(seq()).toEqual(['0', 'G1'])
   })
 
   it('fold state survives a re-read and a switch', async () => {
@@ -526,9 +480,8 @@ describe('fold state', () => {
       status: 200,
       body: { sessions: [sessionOf('S1'), sessionOf('S2')], seq: 0, run: 'R' },
     })
-    await turnSummary().trigger('click')
     await byTest('group-summary').trigger('click')
-    const opened = ['0', 'S', '1', 'G2', '2', '3', '4', '5', '6', '7', '8']
+    const opened = ['0', '1', 'G2', '2', '3', '4', '5', '6', '7', '8']
     expect(seq()).toEqual(opened)
     const reads = () => calls.filter((c) => c.path === '/api/sessions/S1/items').length
 
@@ -543,119 +496,19 @@ describe('fold state', () => {
     expect(reads()).toBe(before + 2)
     expect(seq()).toEqual(opened)
   })
-
-  // A turn of one group (PRD-16): its group row stays until the turn has folded.
-  const groupOpen = () => byTest('group-summary').attributes('aria-expanded')
-  const turnSummaryAt = (key: number) => turnAt(key).find('[data-test=turn-summary]')
-
-  /** A running turn of two calls with its group opened, ended while the reader is scrolled up. */
-  async function endScrolledUp() {
-    await openS1([u(), t({ toolCallId: 'c1' }), t({ toolCallId: 'c2' })], { state: 'running' }, {
-      turnRunning: true,
-    })
-    await byTest('group-summary').trigger('click')
-    expect(groupOpen()).toBe('true')
-    await up()
-    await send(ev(6, 'turn_ended', { reason: 'done' }))
-    expect(foldedAt(0)).toBe('false')
-    expect(seq()).toEqual(['0', 'S', 'G1', '1', '2'])
-    expect(groupOpen()).toBe('true')
-  }
-
-  it('a turn waiting to fold keeps its group row', async () => {
-    await endScrolledUp()
-    await down()
-    expect(foldedAt(0)).toBe('true')
-    await turnSummaryAt(0).trigger('click')
-    expect(seq()).toEqual(['0', 'S', '1', '2'])
-    expect(allByTest('group-summary')).toHaveLength(0)
-  })
-
-  it('a turn folded before keeps its group row while the fold waits', async () => {
-    await openS1([u(), t({ toolCallId: 'c1' }), t({ toolCallId: 'c2' })], { state: 'running' }, {
-      turnRunning: false,
-    })
-    expect(foldedAt(0)).toBe('true')
-    // It runs again with no new message, and ends while the reader is scrolled up.
-    await send(ev(6, 'turn_started'))
-    expect(seq()).toEqual(['0', 'G1'])
-    await byTest('group-summary').trigger('click')
-    await up()
-    await send(ev(7, 'turn_ended', { reason: 'done' }))
-    expect(foldedAt(0)).toBe('false')
-    expect(seq()).toEqual(['0', 'S', 'G1', '1', '2'])
-    expect(groupOpen()).toBe('true')
-    await down()
-    expect(foldedAt(0)).toBe('true')
-    await turnSummaryAt(0).trigger('click')
-    expect(seq()).toEqual(['0', 'S', '1', '2'])
-    expect(allByTest('group-summary')).toHaveLength(0)
-  })
-
-  /** `endScrolledUp`, then search opens the turn and the reader comes back down. */
-  async function revealedNeverFolded() {
-    await endScrolledUp()
-    await foldControl().reveal(1)
-    await down()
-    expect(foldedAt(0)).toBe('false')
-    expect(seq()).toEqual(['0', 'S', 'G1', '1', '2'])
-  }
-
-  it('a turn never folded keeps its group row', async () => {
-    await revealedNeverFolded()
-    // The reader folds it and opens it again.
-    await turnSummaryAt(0).trigger('click')
-    expect(foldedAt(0)).toBe('true')
-    await turnSummaryAt(0).trigger('click')
-    expect(seq()).toEqual(['0', 'S', '1', '2'])
-    expect(allByTest('group-summary')).toHaveLength(0)
-  })
-
-  // A switch no longer resets what is open (PRD-14 decision 5): a turn never folded comes back
-  // as it was.
-  it('a switch keeps a turn never folded as it was', async () => {
-    await revealedNeverFolded()
-    answer('GET /api/sessions/S1/items', {
-      status: 200,
-      body: viewOf({ items: [u(), t(), t()], seq: 40 }, { state: 'running' }),
-    })
-    answer('GET /api/sessions', {
-      status: 200,
-      body: { sessions: [sessionOf('S1', { state: 'running' }), sessionOf('S2')], seq: 0, run: 'R' },
-    })
-    answer('GET /api/sessions/S2/items', {
-      status: 200,
-      body: { ...viewOf({ items: [u(), a()] }), session: sessionOf('S2') },
-    })
-    // Read again: the same.
-    await send({ machine: 'local', seq: 30, type: 'resync', session: null, data: {} })
-    expect(seq()).toEqual(['0', 'S', 'G1', '1', '2'])
-
-    // Another session and back: as it was, open with its group row.
-    await router.push('/sessions/S2')
-    await settle()
-    await router.push('/sessions/S1')
-    await settle()
-    expect(seq()).toEqual(['0', 'S', 'G1', '1', '2'])
-    // Folded by the reader and opened again: the cards without the group row.
-    await turnSummary().trigger('click')
-    await turnSummary().trigger('click')
-    expect(seq()).toEqual(['0', 'S', '1', '2'])
-    expect(allByTest('group-summary')).toHaveLength(0)
-  })
 })
 
 describe('fold control', () => {
-  it('reveal opens a turn of one group', async () => {
+  it('reveal opens the group an item is in', async () => {
     await openS1([u(), t(), r(), t(), a()])
     const fold = foldControl()
     expect(fold.elementOf(2)).toBeNull()
     await fold.reveal(2)
-    expect(turnSummary().attributes('aria-expanded')).toBe('true')
+    expect(byTest('group-summary').attributes('aria-expanded')).toBe('true')
     const element = fold.elementOf(2)
     expect(element).not.toBeNull()
-    expect(element!.closest('[data-test=group]')).toBeNull()
-    expect(seq()).toEqual(['0', 'S', '1', '2', '3', '4'])
+    expect(element!.closest('[data-test=group]')).not.toBeNull()
+    expect(seq()).toEqual(['0', 'G1', '1', '2', '3', '4'])
   })
 
   it('fold control reveals an item', async () => {
@@ -678,7 +531,6 @@ describe('fold control', () => {
 
     expect(fold.elementOf(5)).toBeNull()
     await fold.reveal(5)
-    expect(turnSummary().attributes('aria-expanded')).toBe('true')
     const group = wrapper.find('[data-test=group][data-group-key="5"]')
     expect(group.find('[data-test=group-summary]').attributes('aria-expanded')).toBe('true')
     // The other group stays shut.
@@ -694,18 +546,19 @@ describe('fold control', () => {
     await fold.reveal(6)
     expect(six.querySelector('[data-test=tool-body]')).toBeNull()
 
-    // Something already visible: nothing changes.
+    // Something already visible (text in the middle too): nothing changes.
     const before = seq()
     await fold.reveal(7)
+    await fold.reveal(1)
     await fold.reveal(0)
     expect(seq()).toEqual(before)
     // Out of range: nothing, no error.
     await fold.reveal(99)
     expect(seq()).toEqual(before)
 
-    // As if the reader had opened it: the summary row folds it again.
-    await turnSummary().trigger('click')
-    expect(seq()).toEqual(['0', 'S', '7', '8'])
+    // As if the reader had opened it: its summary row shuts it again.
+    await group.find('[data-test=group-summary]').trigger('click')
+    expect(seq()).toEqual(['0', '1', 'G2', '4', 'G5', '7', '8'])
     expect(fold.elementOf(5)).toBeNull()
   })
 })
@@ -740,7 +593,7 @@ describe('thinking', () => {
     expect(row.text()).toBe('Thinking')
   })
 
-  it('thinking goes once the turn folds', async () => {
+  it('thinking goes once the turn ends', async () => {
     await openS1([u(), t(), th(), t(), th()], { state: 'running' }, { turnRunning: true })
     expect(seq()).toEqual(['0', 'G1', '4'])
     expect(wrapper.find('[data-index="4"] [data-test=thinking-toggle]').text()).toBe(
@@ -751,21 +604,17 @@ describe('thinking', () => {
     expect(seq()).toEqual(['0', 'G1', '1', '2', '3', '4'])
     expect(wrapper.find('[data-index="2"] [data-test=thinking-toggle]').text()).toBe('Thinking')
 
-    // Ended with the reader at the bottom: folded; opened, its one group is drawn as plain rows,
-    // and the thinking is gone.
+    // Ended with the reader at the bottom: the thinking is gone, in the group and out of it; the
+    // group stays open.
     await send(ev(6, 'turn_ended', { reason: 'done' }))
-    expect(turnSummary().attributes('aria-expanded')).toBe('false')
-    expect(byTest('turn-text').text()).toBe('2 commands')
-    await turnSummary().trigger('click')
-    expect(allByTest('group-summary')).toHaveLength(0)
-    expect(seq()).toEqual(['0', 'S', '1', '3'])
+    expect(seq()).toEqual(['0', 'G1', '1', '3'])
+    expect(byTest('group-summary').attributes('aria-expanded')).toBe('true')
     expect(toggles()).toHaveLength(0)
     wrapper.unmount()
 
-    // Read when not running: no thinking, and no summary row for it.
+    // Read when not running: no thinking.
     sessionsState.sessions = null
     await openS1([u(), th(), a('The answer.')])
-    expect(turnSummary().exists()).toBe(false)
     expect(toggles()).toHaveLength(0)
     expect(seq()).toEqual(['0', '2'])
     expect(wrapper.find('[data-index="2"]').text()).toBe('The answer.')

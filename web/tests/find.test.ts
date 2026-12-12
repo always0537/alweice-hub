@@ -292,7 +292,6 @@ describe('on the page', () => {
       'tool-diffstat',
       'tool-status',
       'tool-body',
-      'turn-summary',
       'group-summary',
       'group-current',
       'changed-files',

@@ -31,11 +31,8 @@ export interface ConversationUi {
    * from the top of the scrolled area; `null` at the bottom (it comes back at the bottom).
    */
   anchor: { block: string; offset: number } | null
-  openTurns: number[]
   openGroups: number[]
   foldLater: number[]
-  /** PRD16-S1's foldedOnce. */
-  foldedOnce: number[]
   /**
    * The key of the turn running when it was left; if that turn has ended on coming back and
    * `anchor` is not `null`, it is added to `foldLater` (PRD-11 decision 7, PRD-14 decision 5).

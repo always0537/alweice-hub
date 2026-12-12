@@ -236,17 +236,15 @@ export const texts = {
   tasks: (done: number, total: number) => `Tasks ${done}/${total}`,
   showTasks: 'Show tasks',
   hideTasks: 'Hide tasks',
-  // The summary row of a folded turn or a group of tool calls (PRD-11): what it did, without the
-  // failed calls, which follow in red.
-  turnSummary: (summary: Summary) =>
-    [
-      ...summaryWords.flatMap(([kind, one, many]) => {
+  // The summary row of a group of tool calls (PRD-11): what its calls did, without the failed
+  // calls, which follow in red.
+  groupSummary: (summary: Summary) =>
+    summaryWords
+      .flatMap(([kind, one, many]) => {
         const n = summary.counts[kind] ?? 0
         return n > 0 ? [counted(n, one, many)] : []
-      }),
-      ...(summary.requests > 0 ? [counted(summary.requests, 'request', 'requests')] : []),
-      ...(summary.messages > 0 ? [counted(summary.messages, 'message', 'messages')] : []),
-    ].join(' · '),
+      })
+      .join(' · '),
   failedCount: (n: number) => `· ${n} failed`,
   // The agent's thinking while a turn runs (PRD-12): done, still coming, and its open and close
   // button.

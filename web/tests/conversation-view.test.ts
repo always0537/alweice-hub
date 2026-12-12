@@ -607,7 +607,7 @@ describe('the resumed line (PRD-13)', () => {
       ev(22, 'prompt_dropped', { queueId: 'p1' }),
     )
     expect(byTest('resumed-notice').exists()).toBe(false)
-    // The message not sent sits in the middle of the turn, which folded.
+    // The message not sent sits in the turn; its groups opened to see it.
     await unfold()
     expect(byTest('not-sent').exists()).toBe(true)
   })

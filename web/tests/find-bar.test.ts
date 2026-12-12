@@ -1,6 +1,6 @@
 // Find in the conversation (PRD-11): Ctrl+F opens the conversation's own find bar where it
 // should and nowhere else, the bar steps through matches, keeps its state across reads, and
-// going to a folded match opens its turn and group.
+// going to a folded match opens its group.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Item, Session } from '../src/api'
 import { sessionsState } from '../src/sessions'
@@ -402,22 +402,19 @@ describe('the find bar', () => {
 })
 
 describe('going to a match', () => {
-  it('jumping reveals folded matches', async () => {
+  it('jumping reveals matches in a shut group', async () => {
     const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
-    // An ended turn: folded, its two tool calls a group.
+    // An ended turn: its two tool calls a group, shut.
     await openS1(
       [u('go'), a('thinking'), t('cargo build'), t('grep needle src'), a('done')],
       {},
       { state: 'ended' },
     )
-    const turn = () => byTest('turn')
-    expect(turn().attributes('data-folded')).toBe('true')
     expect(byTest('tool').exists()).toBe(false)
 
     await ctrlF()
     await type('needle')
     expect(count()).toBe('1/1')
-    expect(turn().attributes('data-folded')).toBe('false')
     expect(byTest('group-summary').attributes('aria-expanded')).toBe('true')
     const target = wrapper.find('[data-index="3"] [data-test=tool-target]')
     expect(target.text()).toBe('grep needle src')
@@ -425,9 +422,8 @@ describe('going to a match', () => {
     expect(scroll).toHaveBeenCalledWith({ block: 'center' })
     expect(scroll.mock.instances[0]).toBe(target.element)
 
-    // Closing the search leaves them open.
+    // Closing the search leaves it open.
     await press({ key: 'Escape' }, field()!)
-    expect(turn().attributes('data-folded')).toBe('false')
     expect(byTest('group-summary').attributes('aria-expanded')).toBe('true')
   })
 })

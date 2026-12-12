@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // Find in the conversation (PRD-11): Ctrl+F (Cmd+F on a Mac) opens this bar at the top of the
-// conversation instead of the browser's own search, which cannot see folded turns. The query is
-// matched against the items' text (`find.ts`), folded or not; going to a match opens its turn and
-// group (`FoldControl`) and scrolls to it. Matches are highlighted with the CSS Custom Highlight
+// conversation instead of the browser's own search, which cannot see folded groups. The query is
+// matched against the items' text (`find.ts`), folded or not; going to a match opens its group
+// (`FoldControl`) and scrolls to it. Matches are highlighted with the CSS Custom Highlight
 // API (`find-all` for those on the page, `find-current` for the current one); without it there is
 // only the jump and the scroll.
 //

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // The agent's thinking as one row (PRD-12): `Thinking`, or `Thinking…` while it is still coming.
 // It starts folded, also while it grows; opened, it shows the thinking as plain text (never as
-// Markdown or HTML). Whether it is open is this row's own state, apart from the turns' and
-// groups'. Search skips it: nothing here is marked `data-find`.
+// Markdown or HTML). Whether it is open is this row's own state, apart from the groups'. Search
+// skips it: nothing here is marked `data-find`.
 import { ref } from 'vue'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'

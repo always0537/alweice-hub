@@ -1,5 +1,5 @@
 // Search in a conversation: the text of each item that search looks at, and where a query
-// matches it. The text comes from the items, not the page, so folded turns and groups count too.
+// matches it. The text comes from the items, not the page, so folded groups count too.
 //
 // What is searched: a user message's text; an answer's text as the page shows it (rendered by the
 // same `md`, without the code blocks' heads); a tool's target, or its title when it has no kind;
