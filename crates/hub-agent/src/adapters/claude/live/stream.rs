@@ -7,7 +7,7 @@ use super::{ClaudeLive, background};
 use crate::adapters::claude::tool_details::{tool_call_event, tool_result_event};
 use crate::adapters::claude::transcript::py_strip;
 use crate::quota::QuotaWindow;
-use crate::session::{SessionEvent, TurnEnd};
+use crate::session::{SessionEvent, Trigger, TurnEnd};
 
 /// The context a turn ended with, `(used, size)`, from its `result`: `used` is the sum of
 /// `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` and
@@ -147,6 +147,25 @@ fn from_subagent(message: &Value) -> bool {
     !matches!(message.get("parent_tool_use_id"), None | Some(Value::Null))
 }
 
+/// The text of a `<synthetic>` assistant message (`message.model`): the text of its `text`
+/// blocks joined with `\n`. `None` for any other message. Claude Code sends one to say why a
+/// `/compact` did nothing (`Error: No messages to compact`, `Compaction canceled.`).
+///
+/// The Hub's own rule (PRD-21): claude-agent-sdk 0.2.193 _internal/message_parser.py
+/// parse_message hands it on as a plain AssistantMessage, its model `<synthetic>`.
+fn synthetic_text(message: &Value) -> Option<String> {
+    let model = message.get("message")?.get("model")?.as_str()?;
+    if model != "<synthetic>" {
+        return None;
+    }
+    let texts: Vec<&str> = blocks(message)
+        .iter()
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|block| block.get("text").and_then(Value::as_str))
+        .collect();
+    Some(texts.join("\n"))
+}
+
 /// The blocks of a message's `message.content`, when it is a list.
 fn blocks(message: &Value) -> &[Value] {
     message
@@ -166,6 +185,13 @@ impl ClaudeLive {
         match kind {
             "stream_event" if !from_subagent(message) => self.take_stream_event(message),
             "assistant" if !from_subagent(message) => {
+                // Why a manual compaction failed, when the CLI says so this way (it comes
+                // after `compact_result` when interrupted). Not an event of its own.
+                if let Some(manual) = self.manual.as_mut()
+                    && let Some(text) = synthetic_text(message)
+                {
+                    manual.synthetic = Some(text);
+                }
                 // Its text was handed out piece by piece from the `stream_event`s: only the
                 // tool calls are taken from it.
                 for block in blocks(message) {
@@ -222,8 +248,26 @@ impl ClaudeLive {
                 }
             }
             "result" => {
+                // A manual compaction ends with its turn: one the CLI said nothing of the end
+                // of failed (the Hub's own rule, PRD-21).
+                let manual = self.manual.take();
+                self.auto_running = false;
+                if manual.as_ref().is_some_and(|m| !m.ended) {
+                    self.queue
+                        .push_back(SessionEvent::CompactEnded { ok: false });
+                }
+                // An interrupt is not a failure (PRD-21 decision 13); a manual compaction that
+                // did not succeed fails its turn, the reason being the CLI's `compact_error`,
+                // else its `<synthetic>` text.
+                let failed = manual.filter(|m| !m.ok).map(|m| {
+                    m.error
+                        .or(m.synthetic)
+                        .unwrap_or_else(|| "compaction did not finish".to_string())
+                });
                 let end = if self.interrupted {
                     TurnEnd::Interrupted
+                } else if let Some(message) = failed {
+                    TurnEnd::Error { message }
                 } else if message.get("is_error").is_some_and(py_truthy) {
                     TurnEnd::Error {
                         message: error_result_text(message),
@@ -235,10 +279,19 @@ impl ClaudeLive {
                 self.in_turn = false;
                 self.work.turn_ended();
                 // Whether the turn was done, interrupted or failed.
-                if let Some((used, size)) = usage_of_result(message, self.init_model.as_deref()) {
+                let usage = usage_of_result(message, self.init_model.as_deref());
+                if let Some((used, size)) = usage {
                     self.queue.push_back(SessionEvent::Usage { used, size });
                 }
                 self.queue.push_back(SessionEvent::TurnEnded(end));
+                // A compaction's `result` with no usage (a manual one's `iterations` is
+                // empty): the context left is asked for, so it comes after `TurnEnded`. After
+                // the `result`, as recorded (Claude Code 2.1.345); not from the boundary's
+                // `post_tokens`, which leave out the system prompt and tools (the Hub's own
+                // rule, PRD-21).
+                if std::mem::take(&mut self.usage_after_result) && usage.is_none() {
+                    self.ask_usage();
+                }
             }
             _ => {}
         }
@@ -311,8 +364,10 @@ impl ClaudeLive {
     /// 2.1.340 sends a `status` one whenever the mode changes, also when the agent leaves
     /// plan mode by itself), and `init` names the model in use (K14). `task_started`,
     /// `task_updated`, `task_notification` and `background_tasks_changed` feed the background
-    /// work list (DESIGN-19 D2); an `init` while no turn runs is a turn the CLI started by
-    /// itself: `turn_started` (DESIGN-19 D1).
+    /// work list (DESIGN-19 D2); `status` `compacting`, `compact_result` and
+    /// `compact_boundary` are a compaction's start and end ([`ClaudeLive::take_compaction`]);
+    /// an `init` while no turn runs is a turn the CLI started by itself: `turn_started`
+    /// (DESIGN-19 D1).
     fn take_system(&mut self, message: &Value) {
         self.work.take_system(message, background::now_ms());
         if let Some(mode) = message.get("permissionMode").and_then(Value::as_str)
@@ -323,6 +378,7 @@ impl ClaudeLive {
                 mode: mode.to_string(),
             });
         }
+        self.take_compaction(message);
         if message.get("subtype").and_then(Value::as_str) != Some("init") {
             return;
         }
@@ -361,5 +417,57 @@ impl ClaudeLive {
             self.model = Some(model.clone());
             self.queue.push_back(SessionEvent::ModelChanged { model });
         }
+    }
+
+    /// A compaction's signals in a `system` message (PRD-21):
+    /// - `status` `compacting`: an automatic compaction starts, when a turn runs and no
+    ///   compaction does (a manual one says it too). Outside a turn it is not one: compaction
+    ///   events only come within a turn;
+    /// - `compact_result` `success` or `failed`: the compaction that runs ends so (a manual
+    ///   one keeps the `compact_error`);
+    /// - `compact_boundary`: the compaction that runs, if the CLI did not say it ended,
+    ///   succeeded (a CLI that sends no `compact_result`); the context is asked for after the
+    ///   turn's `result` when that has no usage.
+    ///
+    /// The Hub's own rule: claude-agent-sdk 0.2.193 _internal/message_parser.py parse_message
+    /// hands `system` `status` and `compact_boundary` on as plain SystemMessage.
+    fn take_compaction(&mut self, message: &Value) {
+        let field = |key: &str| message.get(key).and_then(Value::as_str);
+        let manual_runs = self.manual.as_ref().is_some_and(|m| !m.ended);
+        if field("status") == Some("compacting") {
+            if self.in_turn && !manual_runs && !self.auto_running {
+                self.auto_running = true;
+                self.queue.push_back(SessionEvent::CompactStarted {
+                    trigger: Trigger::Auto,
+                });
+            }
+            return;
+        }
+        match field("compact_result") {
+            Some("success") => self.compaction_ended(true, None),
+            Some("failed") => {
+                let error = field("compact_error").map(str::to_string);
+                self.compaction_ended(false, error);
+            }
+            _ => {}
+        }
+        if field("subtype") == Some("compact_boundary") {
+            self.compaction_ended(true, None);
+            self.usage_after_result = true;
+        }
+    }
+
+    /// The compaction that runs, if any, ended (`ok`, with the CLI's `error` when it failed).
+    fn compaction_ended(&mut self, ok: bool, error: Option<String>) {
+        if let Some(manual) = self.manual.as_mut().filter(|m| !m.ended) {
+            manual.ended = true;
+            manual.ok = ok;
+            manual.error = error;
+        } else if self.auto_running {
+            self.auto_running = false;
+        } else {
+            return;
+        }
+        self.queue.push_back(SessionEvent::CompactEnded { ok });
     }
 }
