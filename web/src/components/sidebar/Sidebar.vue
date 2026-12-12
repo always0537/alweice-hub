@@ -268,7 +268,11 @@ const footBtn =
             <Icon name="pinFilled" :size="14" class="shrink-0 text-rail-faint" />
           </template>
         </GroupRow>
-        <ul v-if="!tree.pinned.collapsed" class="flex flex-col gap-1.5 pt-0.5 pl-[22px]">
+        <ul
+          v-if="!tree.pinned.collapsed"
+          class="ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2.5"
+          data-test="card-list"
+        >
           <SessionCard
             v-for="c in tree.pinned.cards"
             :key="c.session.id"
@@ -296,7 +300,11 @@ const footBtn =
           @toggle="toggle(p.key)"
         />
         <template v-if="!p.collapsed">
-          <ul v-if="p.single" class="flex flex-col gap-1.5 pt-0.5 pl-[22px]">
+          <ul
+            v-if="p.single"
+            class="ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2.5"
+            data-test="card-list"
+          >
             <SessionCard
               v-for="c in p.single.cards"
               :key="c.session.id"
@@ -309,7 +317,12 @@ const footBtn =
               @delete="deleting = c.session"
             />
           </ul>
-          <div v-for="ws in p.workspaces" :key="ws.key" class="pl-3.5" data-test="workspace">
+          <div
+            v-for="ws in p.workspaces"
+            :key="ws.key"
+            class="ml-1.5 border-l border-rail-line pl-2"
+            data-test="workspace"
+          >
             <GroupRow
               kind="workspace"
               :label="ws.label"
@@ -320,7 +333,11 @@ const footBtn =
               :worst="ws.worst"
               @toggle="toggle(ws.key)"
             />
-            <ul v-if="!ws.collapsed" class="flex flex-col gap-1.5 pt-0.5 pl-[22px]">
+            <ul
+              v-if="!ws.collapsed"
+              class="ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2.5"
+              data-test="card-list"
+            >
               <SessionCard
                 v-for="c in ws.cards"
                 :key="c.session.id"
@@ -356,7 +373,11 @@ const footBtn =
           <!-- The row's name says the status already. -->
           <template #icon><StatusMark :status="g.status" aria-hidden="true" /></template>
         </GroupRow>
-        <ul v-if="!g.collapsed" class="flex flex-col gap-1.5 pt-0.5 pl-[22px]">
+        <ul
+          v-if="!g.collapsed"
+          class="ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2.5"
+          data-test="card-list"
+        >
           <SessionCard
             v-for="c in g.cards"
             :key="c.session.id"
