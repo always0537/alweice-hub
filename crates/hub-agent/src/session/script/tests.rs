@@ -1188,6 +1188,16 @@ async fn script_appends_calls_to_the_log() {
     live.kill();
     assert!(matches!(next(&mut live).await, SessionEvent::Exited { .. }));
     assert_eq!(driver.calls().len(), before + 3);
+
+    // A stop of one piece of background work.
+    write(&path, &json!({"log": log}));
+    let mut live = ready(&driver, &env, dir.path()).await;
+    let id = live.agent_session_id().to_string();
+    drop(live.stop_task("b1").await.unwrap());
+    assert_eq!(
+        log_lines(&log).last().unwrap(),
+        &json!({"call": "stop_task", "agentSessionId": id, "taskId": "b1"})
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1492,4 +1502,142 @@ async fn script_command_can_be_interrupted() {
     );
     assert_eq!(reply.await, Ok(Ok(())));
     quiet(&mut live).await;
+}
+
+/// The stops of one piece of background work `driver` recorded, by task id.
+fn stopped_tasks(driver: &ScriptDriver) -> Vec<String> {
+    driver
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            ScriptCall::StopTask { task_id, .. } => Some(task_id),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn script_stop_task_follows_the_first_matching_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    write(
+        &path,
+        &json!({"live": {"stopTask": [
+            {"match": "b1", "reply": "reject", "message": "busy"},
+            {"steps": [text_step("stopped")]}
+        ]}}),
+    );
+    let driver = ScriptDriver::new(path.clone());
+    let env = env(dir.path());
+    let mut live = ready(&driver, &env, dir.path()).await;
+    let id = live.agent_session_id().to_string();
+
+    // `match` is in the task id: refused; the steps of the next rule are not put.
+    let mut rx = live.stop_task("xb1y").await.unwrap();
+    assert!(rx.try_recv().is_err(), "replied before next_event");
+    quiet(&mut live).await;
+    assert_eq!(rx.try_recv(), Ok(Err(DriverError::Rejected("busy".into()))));
+
+    // The rule with no `match`: ok, then its steps.
+    let mut rx = live.stop_task("c2").await.unwrap();
+    assert!(rx.try_recv().is_err(), "replied before next_event");
+    assert_eq!(next(&mut live).await, text("m1", "stopped"));
+    assert_eq!(rx.try_recv(), Ok(Ok(())));
+    quiet(&mut live).await;
+
+    // No `stopTask`: ok, and no event.
+    write(&path, &json!({}));
+    let mut rx = live.stop_task("b1").await.unwrap();
+    quiet(&mut live).await;
+    assert_eq!(rx.try_recv(), Ok(Ok(())));
+
+    assert_eq!(stopped_tasks(&driver), ["xb1y", "c2", "b1"]);
+    assert!(driver.calls().contains(&ScriptCall::StopTask {
+        agent_session_id: id,
+        task_id: "b1".into(),
+    }));
+
+    // A script that cannot be read: a protocol error, and no event.
+    std::fs::write(&path, "not json").unwrap();
+    assert!(matches!(
+        live.stop_task("b1").await,
+        Err(DriverError::Protocol(m)) if m.starts_with("script: ")
+    ));
+    quiet(&mut live).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_stop_task_replies_then_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    write(
+        &path,
+        &json!({"live": {"stopTask": [
+            {"reply": "ok", "delayMs": 200, "steps": [text_step("stopped")]}
+        ]}}),
+    );
+    let driver = ScriptDriver::new(path);
+    let env = env(dir.path());
+    let mut live = ready(&driver, &env, dir.path()).await;
+    let start = tokio::time::Instant::now();
+    let mut rx = live.stop_task("b1").await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(199), live.next_event())
+            .await
+            .is_err()
+    );
+    assert!(rx.try_recv().is_err(), "replied before its delay");
+    assert_eq!(next(&mut live).await, text("m1", "stopped"));
+    assert!(start.elapsed() >= Duration::from_millis(200));
+    assert_eq!(rx.try_recv(), Ok(Ok(())));
+}
+
+#[tokio::test]
+async fn script_stop_task_can_hang() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    write(&path, &json!({"live": {"stopTask": [{"reply": "hang"}]}}));
+    let driver = ScriptDriver::new(path);
+    let env = env(dir.path());
+    let mut live = ready(&driver, &env, dir.path()).await;
+    let mut rx = live.stop_task("b1").await.unwrap();
+    quiet(&mut live).await;
+    assert_eq!(
+        rx.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    );
+    // kill drops the sender at once.
+    live.kill();
+    assert!(rx.await.is_err(), "the sender was dropped");
+    assert!(matches!(next(&mut live).await, SessionEvent::Exited { .. }));
+    assert!(matches!(
+        live.stop_task("b1").await,
+        Err(DriverError::Exited)
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_stop_task_leaves_the_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    write(
+        &path,
+        &json!({"live": {"prompts": [{"steps": [
+            text_step("a"),
+            {"delayMs": 1000},
+            {"type": "turn_ended", "data": {"reason": "done"}}
+        ]}]}}),
+    );
+    let driver = ScriptDriver::new(path);
+    let env = env(dir.path());
+    let mut live = ready(&driver, &env, dir.path()).await;
+    live.prompt("go").await.unwrap();
+    assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
+    assert_eq!(next(&mut live).await, text("m1", "a"));
+    let mut rx = live.stop_task("b1").await.unwrap();
+    // The steps not handed out stay, and the turn ends as it would have.
+    assert_eq!(next(&mut live).await, done());
+    assert!(rx.try_recv().is_err(), "replied before the steps before it");
+    quiet(&mut live).await;
+    assert_eq!(rx.try_recv(), Ok(Ok(())));
 }

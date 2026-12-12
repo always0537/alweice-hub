@@ -1649,6 +1649,17 @@ async fn run_command_is_not_supported_by_default() {
     assert!(next.is_err(), "an event came: {next:?}");
 }
 
+#[tokio::test]
+async fn stop_task_is_refused_by_default() {
+    let mut live = Bare;
+    assert!(matches!(
+        live.stop_task("b1").await,
+        Err(DriverError::Rejected(m)) if m == "this agent cannot stop a single task"
+    ));
+    let next = tokio::time::timeout(std::time::Duration::from_millis(20), live.next_event()).await;
+    assert!(next.is_err(), "an event came: {next:?}");
+}
+
 fn compaction(trigger: Trigger, state: Option<CompactionState>) -> Item {
     Item::Compaction { trigger, state }
 }

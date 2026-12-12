@@ -13,10 +13,10 @@ pub struct StartSpec {
     pub resume: Option<String>,
 }
 
-/// The answer of the agent to [`LiveSession::interrupt`], [`LiveSession::set_model`] or
-/// [`LiveSession::set_mode`]: `Ok(())` once it took effect, `Err(DriverError::Rejected(..))`
-/// when the agent refused. The sender is dropped when the CLI ends first (the caller takes
-/// that as exited).
+/// The answer of the agent to [`LiveSession::interrupt`], [`LiveSession::stop_task`],
+/// [`LiveSession::set_model`] or [`LiveSession::set_mode`]: `Ok(())` once it took effect,
+/// `Err(DriverError::Rejected(..))` when the agent refused. The sender is dropped when the CLI
+/// ends first (the caller takes that as exited).
 pub type Reply = tokio::sync::oneshot::Receiver<Result<(), DriverError>>;
 
 /// A session whose agent CLI is running.
@@ -28,8 +28,9 @@ pub type Reply = tokio::sync::oneshot::Receiver<Result<(), DriverError>>;
 /// lives in its fields, not in the future. Every implementation has a test that its next
 /// `next_event` still gets whole events after another branch of a `select!` won.
 ///
-/// No method keeps a timer: the caller bounds the waits (the 8 seconds of `set_*` and
-/// `interrupt` are the caller's). `prompt`, `run_command` and `answer` only send.
+/// No method keeps a timer: the caller bounds the waits (the 8 seconds of `set_*`,
+/// `interrupt` and `stop_task` are the caller's). `prompt`, `run_command` and `answer` only
+/// send.
 #[async_trait::async_trait]
 pub trait LiveSession: Send {
     /// The agent's id for this session.
@@ -61,6 +62,16 @@ pub trait LiveSession: Send {
     /// answer is handed back when `next_event` reads it (as for `set_*`, K104, K128). A protocol
     /// whose interrupt is a notification with no answer returns a `Reply` that is already `Ok`.
     async fn interrupt(&mut self) -> Result<Reply, DriverError>;
+
+    /// Stops one piece of work the agent runs (a task of `Background`), by its id. Only sends the
+    /// request and notes that an answer is due, then returns a [`Reply`] at once, as `interrupt`.
+    /// The default: `Err(DriverError::Rejected("this agent cannot stop a single task"))`.
+    async fn stop_task(&mut self, task_id: &str) -> Result<Reply, DriverError> {
+        let _ = task_id;
+        Err(DriverError::Rejected(
+            "this agent cannot stop a single task".into(),
+        ))
+    }
 
     /// Answers a request the agent made. The answer was checked with
     /// [`super::Request::check`] before; the adapter only checks that the request exists.

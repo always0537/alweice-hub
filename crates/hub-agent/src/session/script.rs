@@ -56,6 +56,7 @@
 //!       {"steps": []}
 //!     ],
 //!     "interrupt": {"reply": "ok", "message": "", "delayMs": 0, "endTurn": true, "steps": []},
+//!     "stopTask": [{"match": "b1", "reply": "ok", "message": "", "delayMs": 0, "steps": []}],
 //!     "setModel": {"reply": "ok", "message": "", "delayMs": 0},
 //!     "setMode": {"reply": "ok", "message": "", "delayMs": 0},
 //!     "close": {"exit": true}
@@ -65,8 +66,8 @@
 //!
 //! A step is the JSON of a [`super::SessionEvent`], or `{"delayMs": N}` (the next step comes N
 //! milliseconds later, on Tokio's clock). Missing keys take the values shown above, except
-//! that `start` has no models or modes (`[]`, `null`) and `prompts`, `answers` and `commands`
-//! are `[]`.
+//! that `start` has no models or modes (`[]`, `null`) and `prompts`, `answers`, `commands` and
+//! `stopTask` are `[]`.
 //! For example, a step can be `{"type":"background","data":{"items":[…]}}` or
 //! `{"type":"reply_arrived","data":{}}`; and a `turn_ended` followed by `{"delayMs": N}` and
 //! `{"type":"turn_started","data":{}}` is a turn the agent starts by itself.
@@ -90,6 +91,12 @@
 //!   it. An interrupt that is `ok` drops the steps not handed out yet, cancels the open
 //!   requests, puts its `steps`, then `turn_ended` interrupted when `endTurn` and a turn is
 //!   running. A switch that is `ok` hands out `model_changed`/`mode_changed`.
+//! - `stop_task` takes the first rule of `stopTask` with no `match` or whose `match` is in the
+//!   task id (no rule: `{"reply": "ok", "steps": []}`), and returns a [`super::Reply`] at once:
+//!   `ok` gets `Ok` (after `delayMs`), then the rule's `steps` follow (for example a
+//!   `background` without that task); `reject` gets `Rejected(message)`; `hang` never answers.
+//!   It drops no step not handed out yet and leaves the turn alone: its answer comes after
+//!   those steps.
 //! - `close` ends the session with `exited` (`reason` null), unless `exit` is `false`; `kill`
 //!   ends it with `exited` (`terminated`).
 //!
@@ -154,6 +161,12 @@ pub enum ScriptCall {
     },
     Interrupt {
         agent_session_id: String,
+    },
+    /// A stop of one piece of background work:
+    /// `{"call":"stop_task","agentSessionId":"8f1c...","taskId":"b1pk0n6hl"}`.
+    StopTask {
+        agent_session_id: String,
+        task_id: String,
     },
     Answer {
         agent_session_id: String,
@@ -280,6 +293,7 @@ struct LiveScript {
     answers: Vec<Rule>,
     commands: Vec<CommandRule>,
     interrupt: InterruptScript,
+    stop_task: Vec<StopTaskRule>,
     set_model: SwitchScript,
     set_mode: SwitchScript,
     close: CloseScript,
@@ -399,6 +413,27 @@ impl Default for InterruptScript {
             steps: Vec::new(),
         }
     }
+}
+
+/// What a stop of one piece of background work gets when its task id contains `match` (always,
+/// without one): `reply` (after `delayMs`), then `steps` when it is `ok`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct StopTaskRule {
+    #[serde(rename = "match")]
+    pattern: Option<String>,
+    reply: ReplyKind,
+    message: String,
+    delay_ms: u64,
+    steps: Vec<ScriptStep>,
+}
+
+/// The first rule of `rules` that matches `task_id`; with none, `ok` and no steps.
+fn stop_task_rule(rules: Vec<StopTaskRule>, task_id: &str) -> StopTaskRule {
+    rules
+        .into_iter()
+        .find(|rule| rule.pattern.as_deref().is_none_or(|p| task_id.contains(p)))
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Deserialize)]

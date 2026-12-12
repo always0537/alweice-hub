@@ -10,7 +10,7 @@ use tokio::time::Instant;
 
 use super::{
     LiveScript, Recorder, ReplyKind, ScriptCall, ScriptStep, SwitchScript, append_to_log,
-    first_command_match, first_match,
+    first_command_match, first_match, stop_task_rule,
 };
 use crate::session::command::text_of;
 use crate::session::{
@@ -346,6 +346,25 @@ impl LiveSession for ScriptLive {
                 self.steps
                     .push_back(Step::Event(SessionEvent::TurnEnded(TurnEnd::Interrupted)));
             }
+        }
+        Ok(receiver)
+    }
+
+    async fn stop_task(&mut self, task_id: &str) -> Result<Reply, DriverError> {
+        if self.ended {
+            return Err(DriverError::Exited);
+        }
+        let script = self.command(ScriptCall::StopTask {
+            agent_session_id: self.id(),
+            task_id: task_id.to_string(),
+        })?;
+        let rule = stop_task_rule(script.stop_task, task_id);
+        let (sender, receiver) = oneshot::channel();
+        // Unlike an interrupt, the steps not handed out yet stay, and the reply comes after
+        // them; the turn is left alone.
+        self.queue_reply(rule.reply, &rule.message, rule.delay_ms, sender, None);
+        if rule.reply == ReplyKind::Ok {
+            self.push_steps(rule.steps);
         }
         Ok(receiver)
     }
