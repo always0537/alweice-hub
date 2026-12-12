@@ -422,7 +422,8 @@ async fn live_start_reads_initialize() {
     assert_eq!(init["type"], "control_request");
     assert_eq!(
         init["request"],
-        json!({"subtype": "initialize", "hooks": null})
+        json!({"subtype": "initialize",
+               "hooks": {"Stop": [{"matcher": null, "hookCallbackIds": ["hook_0"]}]}})
     );
     let request_id = init["request_id"].as_str().unwrap();
     let (n, hex) = request_id
@@ -586,7 +587,7 @@ async fn live_known_control_requests_answer_like_the_sdk() {
     let before = [
         cli_request(
             "h1",
-            json!({"subtype": "hook_callback", "callback_id": "hook_0", "input": {}}),
+            json!({"subtype": "hook_callback", "callback_id": "hook_1", "input": {}}),
         ),
         cli_request(
             "m1",
@@ -608,7 +609,7 @@ async fn live_known_control_requests_answer_like_the_sdk() {
     assert_eq!(
         response_to(&cli, "h1").await,
         json!({"subtype": "error", "request_id": "h1",
-               "error": "No hook callback found for ID: hook_0"})
+               "error": "No hook callback found for ID: hook_1"})
     );
     assert_eq!(
         response_to(&cli, "m1").await,
@@ -622,6 +623,60 @@ async fn live_known_control_requests_answer_like_the_sdk() {
             response_to(&cli, id).await,
             json!({"subtype": "error", "request_id": id,
                    "error": "Missing server_name or message for MCP request"})
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_stop_hook_is_answered_at_once() {
+    let fake = Fake::new();
+    let hook = |id: &str| {
+        cli_request(
+            id,
+            json!({"subtype": "hook_callback", "callback_id": "hook_0",
+                   "input": {"hook_event_name": "Stop", "session_crons": []},
+                   "tool_use_id": null}),
+        )
+    };
+    let result = json!({"type": "result", "subtype": "success", "is_error": false}).to_string();
+    let cli = claude_on(
+        &fake,
+        vec![
+            ("go.".to_string(), vec![hook("h1"), result]),
+            ("only.".to_string(), vec![hook("h2")]),
+            (
+                "bare.".to_string(),
+                vec![cli_request(
+                    "h3",
+                    json!({"subtype": "hook_callback", "callback_id": "hook_0"}),
+                )],
+            ),
+        ],
+    );
+    let mut live = started(&fake).await;
+
+    // In a turn, before its `result`.
+    live.prompt("go.").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        [
+            SessionEvent::TurnStarted {},
+            SessionEvent::TurnEnded(TurnEnd::Done)
+        ]
+    );
+    assert_eq!(
+        response_to(&cli, "h1").await,
+        json!({"subtype": "success", "request_id": "h1", "response": {}})
+    );
+
+    // Nothing after it: answered without waiting for another line.
+    for (prompt, id) in [("only.", "h2"), ("bare.", "h3")] {
+        live.prompt(prompt).await.unwrap();
+        assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+        no_event(&mut live).await;
+        assert_eq!(
+            response_to(&cli, id).await,
+            json!({"subtype": "success", "request_id": id, "response": {}})
         );
     }
 }
@@ -1537,7 +1592,8 @@ async fn live_interrupt_replies_like_the_sdk() {
     assert_eq!(
         requests,
         [
-            json!({"subtype": "initialize", "hooks": null}),
+            json!({"subtype": "initialize",
+                   "hooks": {"Stop": [{"matcher": null, "hookCallbackIds": ["hook_0"]}]}}),
             json!({"subtype": "get_context_usage"}),
             json!({"subtype": "interrupt"})
         ]

@@ -1,11 +1,26 @@
 //! The control requests Claude Code sends the Hub, and the answers the Hub writes back on its
 //! stdin: the person's answers to `can_use_tool` (a permission, `AskUserQuestion`'s questions,
-//! `ExitPlanMode`'s plan), and the Hub's own to everything else.
+//! `ExitPlanMode`'s plan), and the Hub's own to everything else. The Hub registers one Stop
+//! hook ([`STOP_HOOK`]), answered with `{}`; any other callback id gets what the SDK answers
+//! when it has none.
 
 use serde_json::{Value, json};
 
 use crate::adapters::claude::tool_title::tool_title;
 use crate::session::{Answer, Question, Request, RequestKind, RequestOption};
+
+/// The callback id of the Hub's one hook, a Stop hook (DESIGN-19 I3): the SDK numbers its
+/// callbacks `hook_<n>` from 0 in the order it registers them, and the Hub registers one.
+pub(super) const STOP_HOOK: &str = "hook_0";
+
+/// The `hooks` of the Hub's `initialize` request: one Stop matcher with [`STOP_HOOK`].
+///
+/// ported from claude-agent-sdk 0.2.193 _internal/query.py Query.initialize (hooks_config:
+/// one matcher, no timeout or on_failure; the callback id is `f"hook_{self.next_callback_id}"`,
+/// and the Hub's one callback is the SDK's first)
+pub(super) fn hooks() -> Value {
+    json!({"Stop": [{"matcher": null, "hookCallbackIds": [STOP_HOOK]}]})
+}
 
 /// A control request the Hub answers at once, and the answer: the line to write on stdin.
 /// `None` when the request gets no answer (see [`answer_at_once`]).
@@ -65,12 +80,20 @@ pub(super) fn key_error(key: &str) -> String {
 }
 
 /// The answer to a control request the Hub does not ask anyone about: every one but
-/// `can_use_tool`. The Hub registers no hooks and has no SDK MCP servers, so `hook_callback`
-/// and `mcp_message` get what the SDK answers when it has none; a subtype the SDK has no
-/// branch for gets its error, so the CLI never waits on it.
+/// `can_use_tool`. The Hub registers one Stop hook, answered with `{}`; any other callback id
+/// gets what the SDK answers when it has none. The Hub has no SDK MCP servers, so
+/// `mcp_message` gets what the SDK answers when it has none; a subtype the SDK has no branch
+/// for gets its error, so the CLI never waits on it.
 ///
 /// ported from claude-agent-sdk 0.2.190 _internal/query.py _handle_control_request and
 /// _handle_sdk_mcp_request (the branches for no registered hook and no SDK MCP server)
+///
+/// The Stop hook: ported from claude-agent-sdk 0.2.193 _internal/query.py
+/// _handle_control_request (hook_callback: the callback's output, through
+/// `_convert_hook_output_for_cli`, is the success `response`). The Hub's callback returns `{}`
+/// (it neither blocks nor changes the turn, DESIGN-19 I3), so there is no `async_` or
+/// `continue_` to convert; the answer is queued in the same `take_line` that read the
+/// request, as the CLI waits for it. What the hook's input says is read by the caller.
 ///
 /// A request without `request_id`, `request` or `request.subtype` gets no answer: the SDK
 /// reads those three before its `try`, so the `KeyError` ends its handler without writing
@@ -81,6 +104,9 @@ pub(super) fn answer_at_once(message: &Value) -> AtOnce {
     let subtype = request.get("subtype")?;
     let text = match subtype.as_str() {
         Some("hook_callback") => match request.get("callback_id") {
+            Some(id) if id.as_str() == Some(STOP_HOOK) => {
+                return Some(success(request_id, json!({})));
+            }
             Some(id) => format!("No hook callback found for ID: {}", py_str(id)),
             None => key_error("callback_id"),
         },

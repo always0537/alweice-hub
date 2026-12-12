@@ -1,6 +1,6 @@
 //! A live Claude Code session: `claude` kept running, driven over stream-json on stdin and
-//! stdout and the control protocol (`initialize`, `can_use_tool`, `interrupt`, `set_model`,
-//! `set_permission_mode`).
+//! stdout and the control protocol (`initialize`, `can_use_tool`, `hook_callback`, `interrupt`,
+//! `set_model`, `set_permission_mode`).
 //!
 //! The official Claude Agent SDK (Python) is the only description of that protocol, so what it
 //! does is ported from it; each ported function names its source and the SDK version, and
@@ -30,7 +30,8 @@ mod stream;
 #[cfg(test)]
 mod tests;
 
-/// The SDK version the protocol code here was ported from; sent as `CLAUDE_AGENT_SDK_VERSION`.
+/// The SDK version sent as `CLAUDE_AGENT_SDK_VERSION`. Each ported function names the SDK
+/// version it was checked against, which may be newer than this.
 pub(super) const SDK_VERSION: &str = "0.2.190";
 
 const READS_SESSION_STATE: &str = "CLAUDE_CODE_SDK_READS_SESSION_STATE";
@@ -440,11 +441,12 @@ impl ClaudeLive {
 
     /// Sends `initialize`: keeps the models it offers and returns the current mode.
     ///
-    /// ported from claude-agent-sdk 0.2.190 _internal/query.py initialize (the request: the
-    /// Hub has no hooks, agents or other options, so only `subtype` and `hooks`)
+    /// ported from claude-agent-sdk 0.2.193 _internal/query.py Query.initialize (the request:
+    /// the Hub has no agents or other options, so only `subtype` and `hooks`, which hold its
+    /// one Stop hook, [`control::hooks`])
     async fn initialize(&mut self) -> Result<Option<String>, DriverError> {
         let data = self
-            .call(json!({"subtype": "initialize", "hooks": null}))
+            .call(json!({"subtype": "initialize", "hooks": control::hooks()}))
             .await?;
         let Some(models) = data.get("models").and_then(Value::as_array) else {
             return Err(DriverError::Protocol(
