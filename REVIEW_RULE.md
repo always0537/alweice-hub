@@ -12,3 +12,18 @@ diff 動到 `crates/hub-agent/src/adapters/claude/` 時，取最新版官方 Cla
 | SDK：行為不同 | 行為跟最新版 SDK 的對應函式不同，而且那段沒有註解寫明理由 | BUG |
 | SDK：沒跟進 | 最新版 SDK 的對應函式比註解記的版本有改動，而 diff 沒有跟進（附 SDK 的改動摘要）。同一處已經算進「行為」那條（SDK：行為不同）的，不再另開 | WARN |
 | SDK：自己發明 | SDK 對同一件事已經有做法，diff 卻改用自己發明、協定上沒有的做法（例如自己發明控制請求的欄位）。同一處已經算進這條的，不再另開「SDK：行為不同」 | BUG |
+
+## 測試層級
+
+審查者判斷一個新增或改寫的測試該放哪一層時看這一節。下表是 alweice-hub 每一層的測試用什麼工具、放在哪、適合驗什麼；規則列在表後。
+
+| 層 | 工具 | 放在哪 | 適合驗什麼 |
+| :--- | :--- | :--- | :--- |
+| Rust 單元 | `cargo test` | 模組旁的 `tests.rs`（模組裡 `#[cfg(test)] mod tests;` 指過去） | 單一函式、型別、狀態機的規則 |
+| Rust 的 API／整合 | `cargo test`；要 test hooks 的帶 `--features hub-cli/test-hooks` | `crates/<crate>/tests/` | `crates/hub-core/tests/`：`tests/common/mod.rs` 的 `TestCore` 在同一個 process 裡起 core，用 raw HTTP 打 API、收事件 socket；驗 HTTP 端點的狀態碼、body、header、request 檢查、登入、事件的內容與順序，以及 session script（`TestCore` 的 `session_script`，檔案開頭 `#![cfg(feature = "test-hooks")]`）驅動的 agent 行為，不碰真的 CLI。`crates/hub-cli/tests/`：跑建好的 `alweice-hub` 執行檔（`tests/common/mod.rs`；要建出執行檔、開另一個 process，比 `TestCore` 高一層），只驗整個 CLI 執行檔才看得到的——CLI 的輸出與 exit code、子命令之間怎麼接；單看 core 的 API 或單一函式的，放較低的一層。會動真的 OS 設定的：`#[ignore]`，`HUB_TEST_REAL_OS=1` 才做事（`crates/hub-cli/tests/real_os.rs`、`crates/hub-platform/tests/real_os.rs` 檔頭） |
+| web 元件 | vitest（jsdom、`@vue/test-utils`） | `web/tests/*.test.ts`；`web/tests/harness.ts` 的假 `fetch`／`WebSocket`（`useFakeCore()`） | 畫面的狀態、文字、互動；web 對 API 的呼叫（方法、路徑、body），以及它對回應和事件的反應 |
+| e2e | Playwright；`cargo xtask e2e`（`xtask/src/e2e.rs`：建好執行檔、啟動真的 core、真的 Chromium） | `web/e2e/*.spec.ts` | **只有**真的瀏覽器加真的 core 一起才看得到的行為：web 與 core 整條來回接在一起是否成立（例：登入 cookie 在重新整理與重開瀏覽器後還在、兩個視窗之間的同步、core 推的事件出現在畫面上），以及瀏覽器本身才有的行為（字型的實際算繪、捲動、焦點） |
+
+| 類別 | 什麼情況算 | 嚴重度 |
+| :--- | :--- | :--- |
+| 測試層級 | 新增或改寫的端到端測試（`web/e2e/` 的 Playwright，或 `crates/hub-cli/tests/` 這類跑整個執行檔的）驗的東西，在上表較低的一層就觀察得到。finding 寫出是哪一層、放哪個資料夾。「較低的一層」：對 `web/e2e/` 的 e2e，指 Rust 單元、`crates/hub-core/tests/` 的 API 整合、`web/tests/` 的 web 元件；對 `crates/hub-cli/tests/` 這類跑整個執行檔的測試，指不用建出執行檔、不開另一個 process 就觀察得到的層：Rust 單元，以及 `crates/hub-core/tests/` 的 `TestCore`（同一個 process 裡的 API 整合）。例：只看 API 的回應或事件的 e2e → `crates/hub-core/tests/` 的 `TestCore`；只看畫面的狀態、文字或 web 呼叫了哪個 API 的 e2e → `web/tests/` 的 vitest；`crates/hub-cli/tests/` 裡跑執行檔、只為了看 core 的某個 HTTP 端點回什麼的測試 → `crates/hub-core/tests/` 的 `TestCore`；只為了看一個函式怎麼算出設定值的 → 那個模組旁 `tests.rs` 的 Rust 單元測試。這一列取代 dev-team:review 預設的同名一列 | WARN |
