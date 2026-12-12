@@ -237,6 +237,8 @@ export interface BackgroundItem {
   description: string
   /** Unix milliseconds; `null` when unknown. */
   startedAt: number | null
+  /** The agent can stop it (PRD-20); missing from an older core, which counts as no. */
+  stoppable?: boolean
 }
 
 /** A session on Hub's list. `title` may be empty; `updatedAt` is in unix seconds. */
@@ -604,6 +606,11 @@ export async function sendPrompt(id: string, text: string): Promise<string> {
 /** Asks the agent to stop the turn; answered once it did. */
 export async function interruptSession(id: string): Promise<void> {
   await request('POST', sessionPath(id, 'interrupt'), {})
+}
+
+/** Asks the agent to stop one piece of background work; answered once it took it (PRD-20). */
+export async function stopBackgroundTask(sessionId: string, taskId: string): Promise<void> {
+  await request('POST', sessionPath(sessionId, `background/${encodeURIComponent(taskId)}/stop`), {})
 }
 
 /**

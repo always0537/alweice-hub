@@ -59,6 +59,14 @@ if (typeof Element.prototype.scrollIntoView !== 'function') {
 if (typeof Element.prototype.scrollTo !== 'function') {
   Element.prototype.scrollTo = function () {} as typeof Element.prototype.scrollTo
 }
+// Nor ResizeObserver: one that never reports (heights are e2e's).
+if (typeof window.ResizeObserver !== 'function') {
+  window.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver
+}
 // Nor media queries: matchMedia answers for a screen `screenWidth` px wide (a desktop unless a
 // test calls setScreenWidth) that does not ask for reduced motion.
 let screenWidth = 1280

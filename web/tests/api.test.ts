@@ -18,6 +18,7 @@ import {
   setMode,
   setModel,
   setPinned,
+  stopBackgroundTask,
   TIMEOUT_MS,
   Unreachable,
 } from '../src/api'
@@ -285,6 +286,21 @@ describe('chat calls', () => {
     await interruptSession('S/1')
     expect(last()).toEqual({ method: 'POST', path: `${P}/interrupt`, body: {} })
 
+    answer(`POST ${P}/background/b%2F1/stop`, { status: 202, body: {} })
+    await stopBackgroundTask('S/1', 'b/1')
+    expect(last()).toEqual({ method: 'POST', path: `${P}/background/b%2F1/stop`, body: {} })
+    answer(
+      `POST ${P}/background/b%2F1/stop`,
+      error(409, 'TASK_NOT_STOPPABLE', "This work can't be stopped."),
+    )
+    const refused = await stopBackgroundTask('S/1', 'b/1').catch((e: unknown) => e)
+    expect(refused).toBeInstanceOf(ApiError)
+    expect(refused).toMatchObject({
+      status: 409,
+      code: 'TASK_NOT_STOPPABLE',
+      message: "This work can't be stopped.",
+    })
+
     answer(`POST ${P}/requests/g1-q%2F1`, { status: 204 })
     await answerRequest('S/1', 'g1-q/1', { optionId: 'o1' })
     expect(last()).toEqual({
@@ -331,6 +347,7 @@ describe('chat calls', () => {
       'POST /api/sessions',
       `POST ${P}/prompts`,
       `POST ${P}/interrupt`,
+      `POST ${P}/background/b%2F1/stop`,
       `PUT ${P}/model`,
       `PUT ${P}/mode`,
       `POST ${P}/end`,
@@ -346,6 +363,7 @@ describe('chat calls', () => {
     await timesOutAfter(() => removeAgent('A/1'), 60_000)
     await timesOutAfter(() => sendPrompt('S/1', 'x'), 10_000)
     await timesOutAfter(() => interruptSession('S/1'), 10_000)
+    await timesOutAfter(() => stopBackgroundTask('S/1', 'b/1'), 10_000)
     await timesOutAfter(() => setModel('S/1', 'x'), 10_000)
     await timesOutAfter(() => setMode('S/1', 'x'), 10_000)
     await timesOutAfter(() => endSession('S/1'), 10_000)
