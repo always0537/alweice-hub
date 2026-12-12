@@ -662,4 +662,41 @@ describe('the reader’s place', () => {
     expect(scrollTo).toHaveBeenCalledWith({ top: 1000, behavior: 'auto' })
     expect(jump().exists()).toBe(false)
   })
+
+  it('an event before the scroll event does not take a reader who scrolled up back down', async () => {
+    // Setting scrollTop takes effect at once, but its scroll event comes a frame later; an event
+    // that lands in between (here one that changes nothing but `seq`) finds the reader up there.
+    await openS1(viewOf({ items: [{ type: 'user', text: 'hi' }] }))
+    const scroller = byTest('scroller').element as HTMLElement
+    const scrollTo = vi.fn()
+    scroller.scrollTo = scrollTo as never
+    Object.defineProperty(scroller, 'scrollHeight', { value: 1000, configurable: true })
+    Object.defineProperty(scroller, 'clientHeight', { value: 500, configurable: true })
+    scroller.scrollTop = 500
+    await byTest('scroller').trigger('scroll')
+    expect(byTest('jump-latest').exists()).toBe(false)
+
+    scroller.scrollTop = 10
+    await send(ev(6, 'patch', { pinnedAt: null }))
+    expect(scrollTo).not.toHaveBeenCalled()
+    expect(scroller.scrollTop).toBe(10)
+    expect(byTest('jump-latest').exists()).toBe(true)
+  })
+
+  it('a reader at the bottom keeps following when the scrolled area gets shorter', async () => {
+    // The task list opening or the window made smaller moves nothing and sends no scroll event.
+    await openS1(viewOf({ items: [{ type: 'user', text: 'hi' }] }))
+    const scroller = byTest('scroller').element as HTMLElement
+    const scrollTo = vi.fn()
+    scroller.scrollTo = scrollTo as never
+    Object.defineProperty(scroller, 'scrollHeight', { value: 1000, configurable: true })
+    Object.defineProperty(scroller, 'clientHeight', { value: 500, configurable: true })
+    scroller.scrollTop = 500
+    await byTest('scroller').trigger('scroll')
+
+    Object.defineProperty(scroller, 'clientHeight', { value: 300, configurable: true })
+    await send(ev(6, 'text', { messageId: 'm1', delta: 'more' }))
+    expect(scrollTo).toHaveBeenCalledWith({ top: 1000, behavior: 'auto' })
+    expect(byTest('jump-latest').exists()).toBe(false)
+  })
 })
