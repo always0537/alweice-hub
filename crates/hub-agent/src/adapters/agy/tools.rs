@@ -2,21 +2,26 @@
 //! output and diff, from ACP's `tool_call` and `tool_call_update`. The Hub's own rule; ACP has
 //! no tool cards. An `update_steps` call is agy's to-do list: it becomes a to-do update (kind
 //! `todos`, the whole list), as Claude's `TodoWrite` does (ADR-12-4).
+//! A call to the Hub's own picture tool ([`picture_arguments`]) becomes a picture card (kind
+//! `picture`, ADR-24-3): its title is the picture's, and its result carries the picture it showed.
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use serde_json::Value;
 
+use crate::agent_mcp::{RENDER_HTML, SERVER_NAME};
 use crate::session::{
     Cutter, SessionEvent, TodoEntry, TodoOp, TodoStatus, ToolDiff, ToolKind, ToolTodos, input_json,
-    target_text,
+    picture_card, shown_picture, target_text,
 };
 
 /// What is known of a tool call that has not ended, from its `tool_call` and the
 /// `tool_call_update`s after it; each update replaces what it carries.
 #[derive(Debug, Default)]
 struct Call {
+    /// The latest `name` (agy's own name of the tool, such as `call_mcp_tool`).
+    name: Option<String>,
     title: Option<String>,
     kind: Option<ToolKind>,
     /// The latest `locations`.
@@ -33,9 +38,12 @@ struct Call {
 }
 
 impl Call {
-    /// Takes what `update` carries besides `title` and `kind`: `locations`, `rawInput`, the
-    /// output and the diff.
+    /// Takes what `update` carries besides `title` and `kind`: `name`, `locations`, `rawInput`,
+    /// the output and the diff.
     fn take(&mut self, update: &Value) {
+        if let Some(name) = str_field(update, "name") {
+            self.name = Some(name.to_string());
+        }
         if let Some(locations) = update.get("locations").filter(|v| !v.is_null()) {
             self.locations = Some(locations.clone());
         }
@@ -70,7 +78,10 @@ impl Tools {
     /// (`other` when it has none or one not in the set), target, diff, and input when there
     /// is no diff; then, when it carries a final `status` itself (a replay), its `tool_result`.
     /// An `update_steps` call with steps is a to-do update instead: kind `todos` and the whole
-    /// list ([`todos_of_steps`]).
+    /// list ([`todos_of_steps`]). A call to the picture tool ([`picture_arguments`]) is a
+    /// picture card instead: kind `picture`, its title and target the picture's
+    /// ([`picture_card`], not agy's `MCP Tool render_html`), and the picture's `path` and
+    /// `title`.
     pub(super) fn call(&mut self, id: &str, update: &Value) -> Vec<SessionEvent> {
         let todos = todos_of_steps(update);
         let kind = match todos {
@@ -88,16 +99,28 @@ impl Tools {
             Some(_) => None,
             None => call.raw_input.as_ref().and_then(input_json),
         };
+        let (title, target, picture) = match picture_arguments(&call) {
+            Some(arguments) => {
+                let (title, picture) = picture_card(arguments);
+                call.kind = Some(ToolKind::Picture);
+                (title.clone(), Some(title), Some(Box::new(picture)))
+            }
+            None => (
+                call.title.clone().unwrap_or_default(),
+                target_of(&call, &self.cwd),
+                None,
+            ),
+        };
         let mut cutter = Cutter::new();
         let event = SessionEvent::ToolCall {
             tool_call_id: id.to_string(),
-            title: call.title.clone().unwrap_or_default(),
+            title,
             kind: call.kind,
-            target: target_of(&call, &self.cwd),
+            target,
             input: cutter.input(input),
             diff: cutter.diff(call.diff.clone()),
             todos,
-            picture: None,
+            picture,
             truncated: cutter.truncated(),
         };
         call.sent_diff = call.diff.clone();
@@ -108,8 +131,9 @@ impl Tools {
     }
 
     /// A `tool_call_update`: what it carries replaces what is known of the call, except the
-    /// kind of a to-do update (agy's updates of `update_steps` say `other`); no event until it
-    /// carries a final `status`, then the `tool_result`.
+    /// kind of a to-do update (agy's updates of `update_steps` say `other`) and of a picture
+    /// card (they say `execute`); no event until it carries a final `status`, then the
+    /// `tool_result`.
     pub(super) fn update(&mut self, id: &str, update: &Value) -> Vec<SessionEvent> {
         let call = self.calls.entry(id.to_string()).or_default();
         if let Some(title) = str_field(update, "title") {
@@ -119,13 +143,19 @@ impl Tools {
             call.kind = Some(ToolKind::from_name(kind));
         }
         call.take(update);
+        if picture_arguments(call).is_some() {
+            call.kind = Some(ToolKind::Picture);
+        }
         self.end(id, update).into_iter().collect()
     }
 
     /// When `update` has a final `status` (`completed`, `failed`): the call's `tool_result`,
     /// with its output, the latest title, kind and target (always, DESIGN-07 K12), and its diff
     /// when the `tool_call` did not carry that one. The call is then forgotten. A to-do
-    /// update's result keeps the kind `todos` and carries no list: the call's list stays.
+    /// update's result keeps the kind `todos` and carries no list: the call's list stays. A
+    /// picture card's result has the kind `picture` and the same title and target as its call
+    /// (from the latest `rawInput`, not agy's title), and the picture it showed when it
+    /// succeeded with the tool's sentence ([`shown_picture`], read before the output is cut).
     fn end(&mut self, id: &str, update: &Value) -> Option<SessionEvent> {
         let ok = match str_field(update, "status") {
             Some("completed") => true,
@@ -138,20 +168,51 @@ impl Tools {
         } else {
             call.diff.clone()
         };
+        let (title, kind, target, picture) = match picture_arguments(&call) {
+            Some(arguments) => {
+                let (title, _) = picture_card(arguments);
+                let shown = shown_picture(ok, call.output.as_deref());
+                (
+                    Some(title.clone()),
+                    Some(ToolKind::Picture),
+                    Some(title),
+                    shown.map(Box::new),
+                )
+            }
+            None => (
+                call.title.clone(),
+                call.kind,
+                target_of(&call, &self.cwd),
+                None,
+            ),
+        };
         let mut cutter = Cutter::new();
         Some(SessionEvent::ToolResult {
             tool_call_id: id.to_string(),
             ok,
-            output: cutter.output(call.output.clone()),
+            output: cutter.output(call.output),
             diff: cutter.diff(diff),
-            target: target_of(&call, &self.cwd),
-            title: call.title,
-            kind: call.kind,
+            target,
+            title,
+            kind,
             todos: None,
-            picture: None,
+            picture,
             truncated: cutter.truncated(),
         })
     }
+}
+
+/// The arguments of a call to the Hub's own picture tool: agy's `call_mcp_tool` whose
+/// `rawInput` names the Hub's server ([`SERVER_NAME`]) and the picture tool ([`RENDER_HTML`]);
+/// its arguments are `rawInput.Arguments` (`null` when missing). `None` for any other call.
+///
+/// The Hub's own rule (ADR-24-3): agy 1.5.27 reports every MCP tool as `call_mcp_tool`.
+fn picture_arguments(call: &Call) -> Option<&Value> {
+    let raw_input = call.raw_input.as_ref()?;
+    let is_picture = call.name.as_deref() == Some("call_mcp_tool")
+        && str_field(raw_input, "ServerName") == Some(SERVER_NAME)
+        && str_field(raw_input, "ToolName") == Some(RENDER_HTML);
+    is_picture.then(|| raw_input.get("Arguments").unwrap_or(&Value::Null))
 }
 
 /// The to-do list an `update_steps` call carries, as the whole list (`replace`): each of
