@@ -22,6 +22,7 @@ fn item(id: &str, kind: BackgroundKind, description: &str, at: i64) -> Backgroun
         kind,
         description: description.to_string(),
         started_at: Some(at),
+        stoppable: false,
     }
 }
 

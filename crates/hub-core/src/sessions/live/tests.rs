@@ -2049,9 +2049,16 @@ async fn usage_is_null_once_ended() {
     assert_eq!(serde_json::to_value(&view).unwrap()["usage"], Value::Null);
 }
 
-/// A piece of background work (DESIGN-19 I1), as a script step writes it.
+/// A piece of background work (DESIGN-19 I1, PRD-20 I1), as a script step writes it; it cannot
+/// be stopped.
 pub(crate) fn bg_item(id: &str, started_at: i64) -> Value {
-    json!({"id": id, "kind": "shell", "description": format!("Run {id}"), "startedAt": started_at})
+    json!({
+        "id": id,
+        "kind": "shell",
+        "description": format!("Run {id}"),
+        "startedAt": started_at,
+        "stoppable": false
+    })
 }
 
 /// The `background` event with `items`.
@@ -2134,6 +2141,37 @@ async fn background_goes_out_as_session_state() {
         serde_json::to_value(&views[0].background).unwrap(),
         json!([b, a])
     );
+}
+
+#[tokio::test]
+async fn background_keeps_stoppable() {
+    let a = json!({"id": "a", "kind": "shell", "description": "Run a", "startedAt": 1,
+                   "stoppable": true});
+    let b = json!({"id": "b", "kind": "scheduled", "description": "Run b", "startedAt": null,
+                   "stoppable": false});
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({}),
+        on_prompt(json!([background(json!([a, b])), delay(100_000_000)])),
+    ));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    fx.create(&sessions, "go").await;
+    let events = until(&mut sub, "session.state", |e| {
+        e["data"]["background"]
+            .as_array()
+            .is_some_and(|b| b.len() == 2)
+    })
+    .await;
+    let sent = &events.last().unwrap()["data"]["background"];
+    assert_eq!(sent, &json!([a, b]));
+    assert_eq!(sent[0]["stoppable"], json!(true));
+    assert_eq!(sent[1]["stoppable"], json!(false));
+    let (views, _) = sessions.list().await.unwrap();
+    let listed = &views[0].background;
+    assert_eq!(serde_json::to_value(listed).unwrap(), json!([a, b]));
+    assert!(listed[0].stoppable);
+    assert!(!listed[1].stoppable);
 }
 
 #[tokio::test]

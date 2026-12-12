@@ -35,6 +35,7 @@ fn item(id: &str, kind: BackgroundKind, started_at: Option<i64>) -> BackgroundIt
         kind,
         description: format!("d-{id}"),
         started_at,
+        stoppable: false,
     }
 }
 
@@ -209,6 +210,7 @@ fn work_rules_stop_hook() {
         kind: BackgroundKind::Scheduled,
         description: String::new(),
         started_at: None,
+        stoppable: false,
     };
     assert_eq!(
         work.changed(),
@@ -244,6 +246,7 @@ fn work_rules_task_started_again() {
             kind: BackgroundKind::Subagent,
             description: "new".to_string(),
             started_at: Some(5),
+            stoppable: false,
         }]
     );
     // A snapshot of a known task only moves its start.
@@ -273,6 +276,7 @@ fn work_rules_task_started_again() {
             kind: BackgroundKind::Subagent,
             description: String::new(),
             started_at: Some(NOW),
+            stoppable: false,
         }]
     );
 }

@@ -1314,6 +1314,7 @@ async fn script_sends_background_and_reply_arrived() {
         kind,
         description: description.into(),
         started_at,
+        stoppable: false,
     };
     assert_eq!(
         next(&mut live).await,
