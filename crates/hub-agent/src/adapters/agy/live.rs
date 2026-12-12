@@ -5,11 +5,13 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
 use super::Agy;
 use super::acp::{AcpClient, AcpMessage, METHOD_NOT_FOUND, MessageOrExit, RpcError};
+use super::background::OpenCalls;
 use super::sessions::{Replay, Updates, check_initialized, initialize_params, spawn_acp};
 use crate::session::{
     Answer, Choice, DriverError, LiveSession, Reply, Request, RequestKind, RequestOption,
@@ -33,6 +35,9 @@ pub(super) struct AgyLive {
     updates: Updates,
     /// The JSON-RPC id of the `session/prompt` whose response has not come yet.
     prompt_id: Option<u64>,
+    /// The tool calls still open that are background work, and the list last handed out
+    /// (DESIGN-19 D13, D14). Fed only after the replay of a `session/load`.
+    open: OpenCalls,
     /// agy's `session/request_permission` requests waiting for an answer, oldest first.
     requests: Vec<Asked>,
     /// How many requests have been handed out (`q1`, `q2`, ...).
@@ -167,6 +172,7 @@ impl AgyLive {
             outbox: VecDeque::new(),
             updates: Updates::new(cwd),
             prompt_id: None,
+            open: OpenCalls::default(),
             requests: Vec::new(),
             asked: 0,
             pending: HashMap::new(),
@@ -313,7 +319,8 @@ impl AgyLive {
     }
 
     /// Queues the events of one of this session's updates. `user_message_chunk` makes none (the
-    /// caller already has the prompt, K19), nor do plans and commands.
+    /// caller already has the prompt, K19), nor do plans and commands. A tool call that changes
+    /// the background work queues `Background` after its own events.
     fn take_update(&mut self, update: &Value) {
         let field = |key: &str| update.get(key).and_then(Value::as_str);
         match field("sessionUpdate") {
@@ -344,6 +351,10 @@ impl AgyLive {
         }
         let events = self.updates.events(update);
         self.queue.extend(events);
+        self.open.take(update, now_ms());
+        if let Some(items) = self.open.changed() {
+            self.queue.push_back(SessionEvent::Background { items });
+        }
     }
 
     /// Hands agy's answer to a switch to its [`Reply`]; a switch that took effect becomes the
@@ -381,6 +392,14 @@ impl AgyLive {
         self.pending.insert(id, (reply, switch));
         Ok(receiver)
     }
+}
+
+/// Now, in Unix milliseconds.
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
 }
 
 /// The mode every session starts in.

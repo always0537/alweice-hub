@@ -13,6 +13,7 @@ use crate::session::SessionDriver;
 use crate::{AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 
 mod acp;
+mod background;
 mod live;
 mod quota;
 mod sessions;
