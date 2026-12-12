@@ -34,9 +34,12 @@ const VIEWPORT: &str = r#"<meta name="viewport" content="width=device-width, ini
 const EXPIRED: &str = r#"<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Picture expired</title><p style="font:14px sans-serif">Picture expired</p>"#;
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
-    Router::new()
+    let router = Router::new()
         .route(PICTURE_PATH, get(status))
-        .route(VIEW_PATH, get(view))
+        .route(VIEW_PATH, get(view));
+    #[cfg(feature = "test-hooks")]
+    let router = router.route(TEST_PATH, axum::routing::post(store_for_test));
+    router
 }
 
 /// 32 lowercase hexadecimal characters: the form of every picture id.
@@ -160,5 +163,63 @@ async fn status(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> R
         Ok(Some(_)) => Json(json!({ "id": id })).into_response(),
         Ok(None) => ApiError::not_found().into_response(),
         Err(e) => e.into_response(),
+    }
+}
+
+/// Stores a picture without any check, for the web app's browser tests (test builds only).
+#[cfg(feature = "test-hooks")]
+pub(crate) const TEST_PATH: &str = "/api/test/pictures";
+
+/// `POST /api/test/pictures` (test builds only): `{"session": string, "path": string,
+/// "title": string | null, "html": string, "createdAt": number | null}` is stored as is, as
+/// `render_html` would after its checks; `createdAt` (unix milliseconds) defaults to now.
+/// Answers `{"id": "<id>"}`.
+#[cfg(feature = "test-hooks")]
+async fn store_for_test(
+    State(state): State<Arc<AppState>>,
+    body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
+) -> Response {
+    use crate::body::{object, string_field};
+    use serde_json::Value;
+
+    let fields = (|| {
+        let body = object(body)?;
+        let session = string_field(&body, "session")?.to_string();
+        let path = string_field(&body, "path")?.to_string();
+        let html = string_field(&body, "html")?.to_string();
+        let title = match body.get("title") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(t)) => Some(t.clone()),
+            Some(_) => return Err(ApiError::bad_request("\"title\" must be a string or null.")),
+        };
+        let created_at = match body.get("createdAt") {
+            None | Some(Value::Null) => state.config.clock.now() * 1000,
+            Some(v) => v.as_i64().ok_or_else(|| {
+                ApiError::bad_request("\"createdAt\" must be a whole number or null.")
+            })?,
+        };
+        Ok((session, path, html, title, created_at))
+    })();
+    let (session, path, html, title, created_at) = match fields {
+        Ok(f) => f,
+        Err(e) => return e.into_response(),
+    };
+    let id = super::tool::new_id();
+    let row_id = id.clone();
+    let saved = state
+        .db
+        .call(move |conn| {
+            conn.execute(
+                "INSERT INTO pictures (id, session, title, path, html, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![row_id, session, title, path, html.into_bytes(), created_at],
+            )
+        })
+        .await;
+    match saved {
+        Ok(_) => Json(json!({ "id": id })).into_response(),
+        Err(e) => state
+            .internal("Could not store a test picture", e)
+            .into_response(),
     }
 }

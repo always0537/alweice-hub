@@ -294,7 +294,7 @@ fn remove_item(path: &Path) {
 }
 
 /// 16 random bytes as 32 lowercase hexadecimal characters.
-fn new_id() -> String {
+pub(super) fn new_id() -> String {
     rand::random::<[u8; 16]>()
         .iter()
         .map(|b| format!("{b:02x}"))

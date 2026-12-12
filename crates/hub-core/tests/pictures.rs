@@ -327,3 +327,69 @@ fn picture_status() {
     let r = core.get(&format!("/api/pictures/{fresh}"));
     assert_eq!(r.status, 401, "{}", r.body);
 }
+
+#[test]
+fn test_route_stores_a_picture() {
+    let core = TestCore::start(&[]);
+    let bearer = core.bearer();
+    let post = |body: &Value| {
+        core.req(
+            "POST",
+            "/api/test/pictures",
+            &[("Authorization", &bearer), JSON],
+            Some(&body.to_string()),
+        )
+    };
+    let r = post(&json!({
+        "session": "S9", "path": "C:\\d\\flow.html", "title": "Flow", "html": "<p>x</p>",
+        "createdAt": null,
+    }));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let id = r.json()["id"].as_str().unwrap().to_string();
+    assert_eq!(id.len(), 32);
+    assert!(
+        id.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    );
+    assert_eq!(get(&core, &format!("/api/pictures/{id}")).status, 200);
+    let page = get(&core, &format!("/api/pictures/{id}/view"));
+    assert_eq!(page.status, 200);
+    assert!(page.body.ends_with("<p>x</p>"), "{}", page.body);
+    let row: (String, String, Option<String>, i64) = core
+        .db()
+        .query_row(
+            "SELECT session, path, title, created_at FROM pictures WHERE id = ?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        row,
+        (
+            "S9".into(),
+            "C:\\d\\flow.html".into(),
+            Some("Flow".into()),
+            core.clock.now() * 1000
+        )
+    );
+
+    let old = (core.clock.now() - 31 * 86_400) * 1000;
+    let r = post(&json!({
+        "session": "S9", "path": "p.html", "title": null, "html": "<p>y</p>", "createdAt": old,
+    }));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let id = r.json()["id"].as_str().unwrap().to_string();
+    assert_eq!(get(&core, &format!("/api/pictures/{id}")).status, 404);
+
+    for bad in [
+        json!({"path": "p", "html": "x"}),
+        json!({"session": "S", "path": "p", "html": 3}),
+        json!({"session": "S", "path": "p", "html": "x", "title": 1}),
+        json!({"session": "S", "path": "p", "html": "x", "createdAt": "now"}),
+        json!([]),
+    ] {
+        let r = post(&bad);
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+        assert_eq!(r.code(), "BAD_REQUEST", "{bad}");
+    }
+}
