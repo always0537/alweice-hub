@@ -719,7 +719,9 @@ describe('sidebar', () => {
       'alweice-hub-sidebar-view',
       JSON.stringify({ groupBy: 'status', sortBy: 'added', collapsed: [] }),
     )
+    const work = [{ id: 'a1', kind: 'subagent' as const, description: '', startedAt: null }]
     await mountSidebar('/', [
+      sessionOf('S7', { state: 'running', background: work }),
       sessionOf('S6', { state: 'running', turnRunning: false }),
       sessionOf('S5', { state: 'ended' }),
       sessionOf('S4', { state: 'running', turnRunning: true }),
@@ -733,16 +735,26 @@ describe('sidebar', () => {
       'waiting',
       'failed',
       'working',
+      'background',
       'idle',
       'ended',
     ])
-    expect(textsOf('status-group-label')).toEqual(['Needs you', 'Failed', 'Working', 'Idle', 'Ended'])
+    // The background group is named Background; the others by their marks' words.
+    expect(textsOf('status-group-label')).toEqual([
+      'Needs you',
+      'Failed',
+      'Working',
+      'Background',
+      'Idle',
+      'Ended',
+    ])
     expect(
       groups().map((g) => g.get('[data-test=status-group-toggle] .mark').classes()),
     ).toEqual([
       ['mark', 'mark-waiting'],
       ['mark', 'mark-failed'],
       ['mark', 'mark-working'],
+      ['mark', 'mark-background'],
       ['mark', 'mark-idle'],
       ['mark', 'mark-ended'],
     ])
@@ -752,6 +764,7 @@ describe('sidebar', () => {
         ['/sessions/S2'],
         ['/sessions/S1'],
         ['/sessions/S4'],
+        ['/sessions/S7'],
         ['/sessions/S6', '/sessions/S3'],
         ['/sessions/S5'],
       ])
@@ -760,7 +773,7 @@ describe('sidebar', () => {
     expect(w.find('[data-test=group-count]').exists()).toBe(false)
 
     // Collapsing one: its cards go, its count shows, no light (they all have the same status).
-    const idle = () => groups()[3]!
+    const idle = () => groups()[4]!
     const toggle = () => idle().get('[data-test=status-group-toggle]')
     expect(toggle().attributes('aria-expanded')).toBe('true')
     await toggle().trigger('click')
@@ -768,7 +781,7 @@ describe('sidebar', () => {
     expect(idle().findAll('[data-test=session]')).toHaveLength(0)
     expect(idle().get('[data-test=group-count]').text()).toBe('2')
     expect(idle().find('[data-test=group-worst]').exists()).toBe(false)
-    expect(cardIds()).toEqual(['S2', 'S1', 'S4', 'S5'])
+    expect(cardIds()).toEqual(['S2', 'S1', 'S4', 'S7', 'S5'])
     expect(saved()).toEqual(['st:idle'])
     // Kept on reload; opened again with the same button.
     await remount()

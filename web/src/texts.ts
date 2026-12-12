@@ -127,6 +127,17 @@ export const texts = {
     failed: 'Failed',
     done: 'Done',
   },
+  // The names of the sidebar's status groups (PRD-19 decision 4): the mark's words, but
+  // Background for the background status.
+  statusGroup: {
+    working: 'Working',
+    background: 'Background',
+    idle: 'Idle',
+    waiting: 'Needs you',
+    ended: 'Ended',
+    failed: 'Failed',
+    done: 'Done',
+  },
   newConversation: 'New conversation',
   newConversationIn: (folder: string) => `New conversation in ${folder}`,
   startConversation: 'Start conversation',

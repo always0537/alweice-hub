@@ -75,6 +75,17 @@ describe('texts', () => {
       failed: 'Failed',
       done: 'Done',
     })
+    // The group names: the marks' words, but Background for background work.
+    expect(texts.statusGroup).toEqual({
+      working: 'Working',
+      background: 'Background',
+      idle: 'Idle',
+      waiting: 'Needs you',
+      ended: 'Ended',
+      failed: 'Failed',
+      done: 'Done',
+    })
+    expect(texts.statusGroup).toEqual({ ...texts.statusMark, background: 'Background' })
     expect(texts.themeName).toEqual({ monokai: 'Monokai', light: 'Light' })
     expect(texts.toolVerb).toEqual({
       read: 'Read',
