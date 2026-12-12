@@ -2220,3 +2220,53 @@ async fn background_ends_with_the_session() {
     assert_eq!(view.state, SessionState::Ended);
     assert!(view.background.is_empty());
 }
+
+#[tokio::test]
+async fn reply_arrived_leaves_the_turn_and_the_queue() {
+    let fx = Fixture::new();
+    let mut script = live(json!({}), json!({}));
+    script["live"]["prompts"] = json!([
+        {"match": "go", "steps": [ev("reply_arrived", json!({})), delay(1000), turn_done()]},
+        {"steps": [turn_done()]}
+    ]);
+    fx.write_script(script);
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    let mut events = until(&mut sub, "session.patch", |e| {
+        e["data"]["attention"] == "done"
+    })
+    .await;
+    // Queued: a turn still runs.
+    sessions.prompt(&id, "later").await.unwrap();
+    let during = until_kind(&mut sub, "session.turn_ended").await;
+    assert!(
+        during.iter().all(|e| e["type"] != "session.user_message"),
+        "{during:?}"
+    );
+    events.extend(during);
+    // From the turn's start to its end, no `session.state` says no turn runs.
+    let started = events
+        .iter()
+        .position(|e| e["type"] == "session.state" && e["data"]["turnRunning"] == true)
+        .unwrap();
+    assert!(
+        events[started..]
+            .iter()
+            .all(|e| !(e["type"] == "session.state" && e["data"]["turnRunning"] == false)),
+        "{events:?}"
+    );
+    assert!(
+        events.iter().all(|e| e["type"] != "session.reply_arrived"),
+        "{events:?}"
+    );
+    assert_eq!(
+        count_calls(&fx, |c| matches!(c, ScriptCall::Prompt { .. })),
+        1
+    );
+
+    // Sent once the turn ended.
+    let after = until_kind(&mut sub, "session.user_message").await;
+    assert_eq!(after.last().unwrap()["data"]["text"], "later");
+    assert_eq!(prompts_sent(&fx), ["go", "later"]);
+}

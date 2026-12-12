@@ -557,3 +557,72 @@ async fn seen_clears_once() {
     );
     assert_eq!(ready_now(&mut sub).await, Vec::<Value>::new());
 }
+
+#[tokio::test(start_paused = true)]
+async fn reply_arrived_sets_done() {
+    let fx = Fixture::new();
+    let rules = json!({"prompts": [
+        {"match": "go", "steps": [turn_done()]},
+        {"match": "two", "steps": [
+            ev("turn_ended", json!({"reason": "interrupted"})),
+            ev("reply_arrived", json!({}))
+        ]},
+    ]});
+    fx.write_script(script(rules));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    let patch = patch_of(&fx, &mut sub, "attention").await;
+    assert_eq!(patch["data"], json!({"attention": "done"}));
+    sessions.mark_seen(&id).await.unwrap();
+    let patch = patch_of(&fx, &mut sub, "attention").await;
+    assert_eq!(patch["data"], json!({"attention": null}));
+
+    // An interrupted turn marks nothing: the `done` after it is the reply's.
+    sessions.prompt(&id, "two").await.unwrap();
+    until(&mut sub, "session.state", |e| {
+        e["data"]["turnRunning"] == false
+    })
+    .await;
+    let events = until(&mut sub, "session.patch", |e| {
+        e["data"].get("attention").is_some()
+    })
+    .await;
+    let patch = events.last().unwrap();
+    check_patch(&fx, patch);
+    assert_eq!(patch["data"], json!({"attention": "done"}));
+    let mut events = events.clone();
+    events.extend(until_kind(&mut sub, "session.updated").await);
+    assert_eq!(events.last().unwrap()["data"]["attention"], "done");
+    assert!(
+        events
+            .iter()
+            .all(|e| e["type"] != "session.reply_arrived" && e["type"] != "session.state"),
+        "{events:?}"
+    );
+    assert_eq!(attention_of(&sessions, &id).await, Some(Attention::Done));
+}
+
+#[tokio::test(start_paused = true)]
+async fn reply_arrived_keeps_failed() {
+    let fx = Fixture::new();
+    let rules = json!({"prompts": [
+        {"match": "go", "steps": [error_end()]},
+        {"match": "two", "steps": [
+            ev("turn_ended", json!({"reason": "interrupted"})),
+            ev("reply_arrived", json!({}))
+        ]},
+    ]});
+    fx.write_script(script(rules));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let id = fx.create(&sessions, "go").await;
+    let patch = patch_of(&fx, &mut sub, "attention").await;
+    assert_eq!(patch["data"], json!({"attention": "failed"}));
+
+    sessions.prompt(&id, "two").await.unwrap();
+    let patch = patch_of(&fx, &mut sub, "attention").await;
+    assert_eq!(patch["data"], json!({"attention": "failed"}));
+    until_kind(&mut sub, "session.updated").await;
+    assert_eq!(attention_of(&sessions, &id).await, Some(Attention::Failed));
+}

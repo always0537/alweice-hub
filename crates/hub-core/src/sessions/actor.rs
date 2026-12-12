@@ -406,6 +406,13 @@ impl Actor {
             // Kept and told through `session.state`, never forwarded as `session.background`
             // (DESIGN-19 I2).
             SessionEvent::Background { items } => self.set_background(items.clone()),
+            // A reply the agent sent between turns: a result to see, as a turn that ended
+            // (DESIGN-19 I1). Not a turn: the turn state, the queue and the quota service are
+            // left alone.
+            SessionEvent::ReplyArrived {} => {
+                self.sessions.attention_done(&self.id).await;
+                self.touch(None).await;
+            }
             SessionEvent::Title { title } => {
                 self.forward(&event);
                 self.touch(Some(title.clone())).await;
