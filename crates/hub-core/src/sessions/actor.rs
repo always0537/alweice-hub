@@ -26,6 +26,7 @@ use tokio::time::{Instant, Sleep};
 
 use super::live::{Counters, EndedBy, EndedInfo, Entry};
 use super::{Queued, SessionError, SessionState, Sessions, Usage, db};
+use crate::agent_mcp::LaunchTicket;
 
 /// What a running session is asked to do.
 pub(super) enum Command {
@@ -182,14 +183,22 @@ pub(super) struct Actor {
     /// This start got to `ready`: a CLI that ends before it marks nothing (it failed to start,
     /// which the user sees at once).
     ready: bool,
+    /// The launch ticket of this start of the agent: dropped when the agent ends, which revokes
+    /// its key (PRD-24 I6).
+    launch: Option<LaunchTicket>,
 }
 
 impl Actor {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is a part of the session the actor takes over"
+    )]
     pub(super) fn new(
         sessions: Sessions,
         id: String,
         agent_id: String,
         live: Box<dyn LiveSession>,
+        launch: Option<LaunchTicket>,
         commands: mpsc::UnboundedReceiver<Command>,
         ended: watch::Sender<()>,
         counters: Counters,
@@ -222,6 +231,7 @@ impl Actor {
             ending: false,
             kill_at: None,
             ready: false,
+            launch,
         }
     }
 
@@ -910,8 +920,12 @@ impl Actor {
 
     /// The end of the CLI, whatever ended it (K22): the prompts and commands not sent are
     /// dropped (a command with `session.prompt_dropped` only), the requests still open are
-    /// cancelled, then the session is ended and `session.updated` says so.
+    /// cancelled, then the session is ended and `session.updated` says so. The launch ticket is
+    /// dropped before anything else.
     async fn finish(mut self, reason: Option<String>) {
+        // The agent ended: its key goes first, so whoever sees the end (`session.updated`, the
+        // `_ended` sender dropped) finds it revoked.
+        drop(self.launch.take());
         // The CLI ended during a turn: that turn is over too (I5).
         if self.turn_running {
             self.sessions.quotas().turn_ended(&self.agent_id);

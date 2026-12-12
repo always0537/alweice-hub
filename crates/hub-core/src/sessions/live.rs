@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use hub_agent::AgentEnv;
 use hub_agent::session::{
-    AgentCtx, Answer, BackgroundItem, HubCommand, LiveSession, StartSpec, UNSUPPORTED,
+    AgentCtx, AgentMcpSpec, Answer, BackgroundItem, HubCommand, LiveSession, StartSpec, UNSUPPORTED,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -19,6 +19,7 @@ use super::{
     DRIVER_TIMEOUT, SessionError, SessionState, SessionView, Sessions, TIMEOUT_REASON, db,
     driver_reason,
 };
+use crate::agent_mcp::LaunchTicket;
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -253,12 +254,14 @@ impl Sessions {
     }
 
     /// Turns a starting session into a running one under the lock, sends `kind` with `view`
-    /// (before the actor sends anything), and starts its actor.
+    /// (before the actor sends anything), and starts its actor, which keeps `launch` until its
+    /// agent ends.
     pub(super) fn run_actor(
         &self,
         mut guard: StartGuard<'_>,
         agent_id: &str,
         live: Box<dyn LiveSession>,
+        launch: Option<LaunchTicket>,
         kind: &str,
         view: &SessionView,
     ) -> mpsc::UnboundedSender<Command> {
@@ -292,6 +295,7 @@ impl Sessions {
             id,
             agent_id.to_string(),
             live,
+            launch,
             receiver,
             ended_tx,
             counters,
@@ -332,10 +336,12 @@ impl Sessions {
         let guard = self
             .register_start(&id, &agent.id, SessionError::AgentNotFound)?
             .ok_or_else(|| SessionError::Internal("a new session id is taken".to_string()))?;
+        // Dropped on every way out before the actor holds it, which revokes its key.
+        let launch = self.prepare_launch(&id, &folder);
         let spec = StartSpec {
             cwd: folder.clone(),
             resume: None,
-            agent_mcp: None,
+            agent_mcp: agent_mcp_spec(launch.as_ref()),
         };
         let mut live = self
             .start_live(env, &agent.kind, agent.dir.as_deref(), spec)
@@ -373,7 +379,7 @@ impl Sessions {
         self.quotas.sessions_changed();
         let facts = self.facts_of(&row).await?;
         let view = row.view(SessionState::Running, false, Vec::new(), None, &facts);
-        let commands = self.run_actor(guard, &agent.id, live, "session.added", &view);
+        let commands = self.run_actor(guard, &agent.id, live, launch, "session.added", &view);
         // After `session.added`: its folder's first `session.patch` must not come before it.
         self.folders.track(&view.id, &folder);
         if text.trim().is_empty() {
@@ -654,10 +660,13 @@ impl Sessions {
             {
                 return Err(SessionError::SessionNotFound);
             }
+            // Only now that this start holds the guard: a new key revokes the session's last one.
+            let cwd = PathBuf::from(&row.cwd);
+            let launch = self.prepare_launch(id, &cwd);
             let spec = StartSpec {
-                cwd: PathBuf::from(&row.cwd),
+                cwd,
                 resume: Some(row.agent_session_id.clone()),
-                agent_mcp: None,
+                agent_mcp: agent_mcp_spec(launch.as_ref()),
             };
             let mut live = self
                 .start_live(env, &row.kind, row.dir.as_deref(), spec)
@@ -669,9 +678,17 @@ impl Sessions {
             }
             self.folders.track(&row.id, Path::new(&row.cwd));
             let view = row.view(SessionState::Running, false, Vec::new(), None, &facts);
-            self.run_actor(guard, &row.agent_id, live, "session.updated", &view);
+            self.run_actor(guard, &row.agent_id, live, launch, "session.updated", &view);
             return Ok(view);
         }
+    }
+
+    /// The launch ticket of session `id` working in `cwd` (PRD-24 I6): a new key, which revokes
+    /// the session's last one, and the guide written. `None` without the agent MCP endpoint.
+    fn prepare_launch(&self, id: &str, cwd: &Path) -> Option<LaunchTicket> {
+        self.agent_mcp
+            .as_ref()
+            .map(|agent_mcp| agent_mcp.prepare_launch(id, cwd))
     }
 
     /// After a start: an error when its agent is being removed (`removing`) or the core stops.
@@ -758,4 +775,18 @@ impl Drop for Mark<'_> {
             }
         }
     }
+}
+
+/// What the agent is given of `launch`: `None` without a ticket, or when it mounts no tool (the
+/// agent starts as before).
+fn agent_mcp_spec(launch: Option<&LaunchTicket>) -> Option<AgentMcpSpec> {
+    let ticket = launch.filter(|ticket| !ticket.tools.is_empty())?;
+    Some(AgentMcpSpec {
+        mcp_url: ticket.mcp_url.clone(),
+        key: ticket.key.clone(),
+        guide_text: ticket.guide_text.clone(),
+        guide_file: ticket.guide_file.clone(),
+        extra_dirs: ticket.extra_dirs.clone(),
+        auto_allow: ticket.auto_allow.clone(),
+    })
 }

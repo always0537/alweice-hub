@@ -22,6 +22,7 @@ use hub_agent::{AgentEnv, AgentError, Status, adapters};
 use rusqlite::Connection;
 use serde::{Serialize, Serializer};
 
+use crate::agent_mcp::AgentMcp;
 use crate::clock::Clock;
 use crate::folders::{FolderView, Folders};
 use crate::log::Log;
@@ -416,6 +417,9 @@ pub struct Sessions {
     folders: Arc<Folders>,
     /// The latest quota of each agent with a session in the list (DESIGN-17 C3).
     quotas: Arc<Quotas>,
+    /// The agent MCP endpoint: each start of an agent gets a launch ticket from it (PRD-24 I6).
+    /// `None` starts the agents without it.
+    agent_mcp: Option<Arc<AgentMcp>>,
 }
 
 impl Sessions {
@@ -450,6 +454,7 @@ impl Sessions {
             live: Arc::default(),
             stopping: Arc::new(tokio::sync::watch::Sender::new(false)),
             marks: Arc::default(),
+            agent_mcp: None,
         }
     }
 
@@ -494,6 +499,13 @@ impl Sessions {
     /// K127). Call it before any `publish` or `subscribe`.
     pub fn with_bus_capacity(self, capacity: usize) -> Sessions {
         self.bus.set_capacity(capacity);
+        self
+    }
+
+    /// Gives every start of an agent a launch ticket from `agent_mcp` (PRD-24 I6): its key, the
+    /// endpoint and the guide. Call it before any session starts.
+    pub(crate) fn with_agent_mcp(mut self, agent_mcp: Arc<AgentMcp>) -> Sessions {
+        self.agent_mcp = Some(agent_mcp);
         self
     }
 
