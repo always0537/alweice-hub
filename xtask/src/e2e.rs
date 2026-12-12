@@ -40,6 +40,15 @@ impl Drop for Core {
     }
 }
 
+/// The folder each run's temporary folder is made in: `<target>/e2e`.
+fn e2e_root() -> PathBuf {
+    dist::target_dir().join("e2e")
+}
+
+/// Git stops looking for a repo at [`e2e_root`]: the target folder is inside this repo's
+/// checkout, and the tests' plain folders must not count as part of it.
+const GIT_CEILING: &str = "GIT_CEILING_DIRECTORIES";
+
 fn hub(data: &Path) -> Command {
     let mut cmd = Command::new(dist::exe_path(true));
     for name in [
@@ -51,7 +60,7 @@ fn hub(data: &Path) -> Command {
     ] {
         cmd.env_remove(name);
     }
-    cmd.env("HUB_DATA_DIR", data);
+    cmd.env("HUB_DATA_DIR", data).env(GIT_CEILING, e2e_root());
     cmd
 }
 
@@ -191,8 +200,13 @@ pub fn run() -> bool {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let temp =
-        TempDir(std::env::temp_dir().join(format!("alweice-e2e-{}-{stamp}", std::process::id())));
+    // Under the build's target folder rather than the system temp folder: on GitHub's Windows
+    // runners the system temp folder is on C:, which Defender's signature update keeps busy for
+    // the first minutes of a job, and every database write of the core then waits on it; the
+    // target folder is on D: with the build. The process id and the time keep two runs at once
+    // apart.
+    let root = e2e_root();
+    let temp = TempDir(root.join(format!("alweice-e2e-{}-{stamp}", std::process::id())));
     let data = temp.0.join("data");
     let password = format!("e2e-{stamp:x}");
 
@@ -222,6 +236,7 @@ pub fn run() -> bool {
             .env("HUB_E2E_QUOTA_SCRIPT", &machine.quota_script)
             .env("HUB_E2E_WORK_DIR", &machine.work)
             .env("HUB_E2E_HOME", &machine.home)
+            .env(GIT_CEILING, &root)
             .current_dir(&web),
     );
     drop(core);
