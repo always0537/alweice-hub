@@ -152,6 +152,42 @@ pub fn target_text(value: &str) -> Option<String> {
     (!cut.is_empty()).then_some(cut)
 }
 
+/// The card title and the picture of a call to the Hub's picture tool
+/// (`agent_mcp::RENDER_HTML`), from the tool's arguments (`{"path":…,"title":…}`), the same for
+/// every adapter. The card title (also what the card says it acts on) is the `title` argument
+/// ([`target_text`]); without one, the file name of `path` (the part after the last `/` or `\`,
+/// on any system); without that, the tool's name. The picture's `path` is the `path` argument
+/// (`""` when it is missing or not a string: the card still is a picture card, which the tool
+/// fails), its `title` the `title` argument as it is (`None` when missing or empty).
+pub fn picture_card(arguments: &Value) -> (String, PictureCall) {
+    let title = arguments
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|title| !title.is_empty());
+    let path = arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let file_name = path.split(['/', '\\']).rfind(|part| !part.is_empty());
+    let card_title = title
+        .and_then(target_text)
+        .or_else(|| file_name.and_then(target_text))
+        .unwrap_or_else(|| crate::agent_mcp::RENDER_HTML.to_string());
+    let picture = PictureCall {
+        path: path.to_string(),
+        title: title.map(str::to_string),
+    };
+    (card_title, picture)
+}
+
+/// The picture a picture tool's result showed: its id when the call succeeded and `output`
+/// (before it is cut to its limit) is the tool's sentence (`agent_mcp::parse_picture_shown`);
+/// `None` otherwise.
+pub fn shown_picture(ok: bool, output: Option<&str>) -> Option<PictureShown> {
+    let id = crate::agent_mcp::parse_picture_shown(output.filter(|_| ok)?)?;
+    Some(PictureShown { id: id.to_string() })
+}
+
 /// A tool's input as the card shows it: its JSON, indented by 2 (keys in alphabetical order).
 /// `None` when there is none (`null`).
 pub fn input_json(input: &Value) -> Option<String> {

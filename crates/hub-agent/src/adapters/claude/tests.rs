@@ -15,8 +15,8 @@ use super::transcript::transcript_items;
 use crate::AgentEnv;
 use crate::session::{
     AgentCtx, DriverError, ExistingSession, Item, MAX_INPUT_BYTES, MAX_NEW_TEXT_BYTES,
-    MAX_OUTPUT_BYTES, SessionDriver, SessionEvent, TodoEntry, TodoOp, TodoStatus, ToolDiff,
-    ToolKind, ToolTodos, Trigger, fold, input_json,
+    MAX_OUTPUT_BYTES, PictureCall, PictureShown, SessionDriver, SessionEvent, TodoEntry, TodoOp,
+    TodoStatus, ToolDiff, ToolKind, ToolPicture, ToolTodos, Trigger, fold, input_json,
 };
 
 const ID: &str = "0b5c1e1a-2f3d-4c5b-9a8e-7f6d5c4b3a21";
@@ -1967,4 +1967,282 @@ fn history_pairs_manual_boundaries_with_compact() {
         items(vec![row(1, None, say("one")), row(2, Some(1), command)]),
         ["user:one", "user:/compact keep\nthis"]
     );
+}
+
+const PICTURE_TOOL: &str = "mcp__alweice-hub__render_html";
+const PICTURE_ID: &str = "3b9e6c1d2a4f40b8a1c3e5f7091b2d4e";
+
+/// The title, kind, target, picture, diff and to-do change of the `tool_call` of a call to
+/// `name` with `input`.
+type PictureCallDetails = (
+    String,
+    Option<ToolKind>,
+    Option<String>,
+    Option<PictureCall>,
+    Option<ToolDiff>,
+    Option<ToolTodos>,
+);
+
+fn picture_call_of(name: &str, input: serde_json::Value) -> PictureCallDetails {
+    match tool_call_event("toolu_01", name, &input) {
+        SessionEvent::ToolCall {
+            title,
+            kind,
+            target,
+            picture,
+            diff,
+            todos,
+            input: input_text,
+            ..
+        } => {
+            assert_eq!(input_text, input_json(&input));
+            (title, kind, target, picture.map(|p| *p), diff, todos)
+        }
+        other => panic!("not a tool call: {other:?}"),
+    }
+}
+
+fn picture(path: &str, title: Option<&str>) -> Option<PictureCall> {
+    Some(PictureCall {
+        path: path.into(),
+        title: title.map(Into::into),
+    })
+}
+
+#[test]
+fn picture_call_details() {
+    let titled = "Pinia vs composable";
+    assert_eq!(
+        picture_call_of(
+            PICTURE_TOOL,
+            json!({"path": "C:\\d\\flow.html", "title": titled})
+        ),
+        (
+            titled.into(),
+            Some(ToolKind::Picture),
+            Some(titled.into()),
+            picture("C:\\d\\flow.html", Some(titled)),
+            None,
+            None
+        )
+    );
+    // Without a title, or an empty one: the file's name, whichever separator the path uses.
+    for (input, path) in [
+        (json!({"path": "C:\\d\\flow.html"}), "C:\\d\\flow.html"),
+        (
+            json!({"path": "C:\\d\\flow.html", "title": ""}),
+            "C:\\d\\flow.html",
+        ),
+        (
+            json!({"path": "/home/u/d/flow.html"}),
+            "/home/u/d/flow.html",
+        ),
+        (
+            json!({"path": "/home/u/d/flow.html", "title": null}),
+            "/home/u/d/flow.html",
+        ),
+    ] {
+        assert_eq!(
+            picture_call_of(PICTURE_TOOL, input.clone()),
+            (
+                "flow.html".into(),
+                Some(ToolKind::Picture),
+                Some("flow.html".into()),
+                picture(path, None),
+                None,
+                None
+            ),
+            "{input}"
+        );
+    }
+    // A title of several lines: the card shows its first line, the picture keeps it whole.
+    let (title, _, target, shown, _, _) = picture_call_of(
+        PICTURE_TOOL,
+        json!({"path": "C:\\d\\flow.html", "title": "Flow\nsecond line"}),
+    );
+    assert_eq!((title.as_str(), target.as_deref()), ("Flow", Some("Flow")));
+    assert_eq!(
+        shown,
+        picture("C:\\d\\flow.html", Some("Flow\nsecond line"))
+    );
+    // No path (or not a string): still a picture card, which the tool will fail.
+    for input in [
+        json!({}),
+        json!({"path": 3}),
+        json!({"path": ""}),
+        json!(null),
+    ] {
+        assert_eq!(
+            picture_call_of(PICTURE_TOOL, input.clone()),
+            (
+                "render_html".into(),
+                Some(ToolKind::Picture),
+                Some("render_html".into()),
+                picture("", None),
+                None,
+                None
+            ),
+            "{input}"
+        );
+    }
+    // Other MCP tools stay as they were.
+    for name in [
+        "mcp__other__render_html",
+        "mcp__alweice-hub__other",
+        "render_html",
+    ] {
+        let input = json!({"path": "C:\\d\\flow.html", "title": titled});
+        assert_eq!(
+            picture_call_of(name, input.clone()),
+            (
+                tool_title(name, &input),
+                Some(ToolKind::Other),
+                Some("C:\\d\\flow.html".into()),
+                None,
+                None,
+                None
+            ),
+            "{name}"
+        );
+        assert_eq!(tool_title(name, &input), format!("{name} C:\\d\\flow.html"));
+    }
+}
+
+/// The `ok`, output, kind, title, target and picture of the `tool_result` of `block`, for a
+/// call to `name`.
+type PictureResultDetails = (
+    bool,
+    Option<String>,
+    Option<ToolKind>,
+    Option<String>,
+    Option<String>,
+    Option<PictureShown>,
+);
+
+fn picture_result_of(block: serde_json::Value, name: Option<&str>) -> PictureResultDetails {
+    match tool_result_event(&block, name, None) {
+        Some(SessionEvent::ToolResult {
+            ok,
+            output,
+            kind,
+            title,
+            target,
+            picture,
+            diff: None,
+            todos: None,
+            ..
+        }) => (ok, output, kind, title, target, picture.map(|p| *p)),
+        other => panic!("not a plain tool result: {other:?}"),
+    }
+}
+
+#[test]
+fn picture_result_details() {
+    let shown = format!("Shown in the conversation as picture {PICTURE_ID}.");
+    let success = json!({"tool_use_id": "toolu_01", "type": "tool_result", "content": [{"type": "text", "text": shown}]});
+    assert_eq!(
+        picture_result_of(success.clone(), Some(PICTURE_TOOL)),
+        (
+            true,
+            Some(shown.clone()),
+            Some(ToolKind::Picture),
+            None,
+            None,
+            Some(PictureShown {
+                id: PICTURE_ID.into()
+            })
+        )
+    );
+    // Failed: the reason is the output, and there is no picture.
+    let reason = "Pictures cannot load anything from outside: https://cdn.example/x.js. Use /picture-lib/... or put it inline.";
+    let failure = json!({"type": "tool_result", "content": reason, "is_error": true, "tool_use_id": "toolu_01"});
+    assert_eq!(
+        picture_result_of(failure, Some(PICTURE_TOOL)),
+        (
+            false,
+            Some(reason.into()),
+            Some(ToolKind::Picture),
+            None,
+            None,
+            None
+        )
+    );
+    // Succeeded without the sentence: no picture.
+    let other = json!({"tool_use_id": "toolu_01", "type": "tool_result", "content": [{"type": "text", "text": "Shown in the conversation."}]});
+    assert_eq!(
+        picture_result_of(other, Some(PICTURE_TOOL)),
+        (
+            true,
+            Some("Shown in the conversation.".into()),
+            Some(ToolKind::Picture),
+            None,
+            None,
+            None
+        )
+    );
+    // The sentence in a failed result is not a picture.
+    let failed_sentence = json!({"tool_use_id": "toolu_01", "type": "tool_result", "content": shown, "is_error": true});
+    assert_eq!(
+        picture_result_of(failed_sentence, Some(PICTURE_TOOL)).5,
+        None
+    );
+    // The call was not seen, or is another tool: as before.
+    for name in [None, Some("mcp__other__render_html")] {
+        assert_eq!(
+            picture_result_of(success.clone(), name),
+            (true, Some(shown.clone()), None, None, None, None),
+            "{name:?}"
+        );
+    }
+}
+
+/// The two picture tool items of `picture.jsonl` and `live/turn_picture.jsonl` (Claude Code
+/// 2.1.345): the first failed, the second showed the picture.
+pub(super) fn picture_items() -> [Item; 2] {
+    let path = "C:\\Users\\alway\\AppData\\Local\\Temp\\tmp.DFem3cR8he\\login-flow.html";
+    let input = json!({"path": path, "title": "使用者登入流程"});
+    let item = |id: &str, ok: bool, output: String, shown: Option<&str>| Item::Tool {
+        title: "使用者登入流程".into(),
+        ok: Some(ok),
+        tool_call_id: Some(id.into()),
+        kind: Some(ToolKind::Picture),
+        target: Some("使用者登入流程".into()),
+        input: input_json(&input),
+        output: Some(output),
+        diff: None,
+        todos: None,
+        picture: Some(Box::new(ToolPicture {
+            id: shown.map(Into::into),
+            path: path.into(),
+            title: Some("使用者登入流程".into()),
+        })),
+        truncated: false,
+    };
+    [
+        item(
+            "toolu_01VX2SqKTZ9Kj1DzNJVhrwX2",
+            false,
+            "Pictures cannot load anything from outside: https://cdn.example/x.js. Use /picture-lib/... or put it inline.".into(),
+            None,
+        ),
+        item(
+            "toolu_01McDLBUswHwnELerGZbCpGU",
+            true,
+            format!("Shown in the conversation as picture {PICTURE_ID}."),
+            Some(PICTURE_ID),
+        ),
+    ]
+}
+
+#[test]
+fn picture_history_has_details() {
+    // probe/claude-probe11-transcript.jsonl lines 51, 52, 65, 66 (Claude Code 2.1.345), chain
+    // rewritten
+    let items = transcript_items(&fixture("picture.jsonl"));
+    assert_eq!(items[0], user("請畫一張使用者登入流程圖"));
+    let tools: Vec<Item> = items
+        .into_iter()
+        .filter(|item| matches!(item, Item::Tool { .. }))
+        .collect();
+    assert_eq!(tools, picture_items());
 }

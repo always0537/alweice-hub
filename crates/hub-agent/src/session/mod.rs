@@ -30,7 +30,7 @@ pub use request::{
 pub use tool::{
     Cutter, MAX_INPUT_BYTES, MAX_NEW_TEXT_BYTES, MAX_OLD_TEXT_BYTES, MAX_OUTPUT_BYTES, PictureCall,
     PictureShown, TodoEntry, TodoOp, TodoStatus, ToolDiff, ToolKind, ToolPicture, ToolTodos,
-    input_json, target_text, truncate,
+    input_json, picture_card, shown_picture, target_text, truncate,
 };
 
 #[cfg(any(test, feature = "fake"))]
