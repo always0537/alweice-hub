@@ -9,25 +9,36 @@
 use std::cmp::Reverse;
 use std::sync::Arc;
 
-use axum::extract::{Extension, State};
+use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{Extension, Path, State};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, patch};
 use axum::{Json, Router};
-use rusqlite::{Connection, Row};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 
 use crate::auth::Auth;
+use crate::body::{object, string_field};
+use crate::error::ApiError;
 use crate::lock::browser_sign_in;
 use crate::server::AppState;
 
 pub const DEVICES_PATH: &str = "/api/devices";
+pub const DEVICE_PATH: &str = "/api/devices/{id}";
 
 /// The name shown for a device signed in before devices had names; the device itself gets its
 /// real name on its next request.
 const UNKNOWN_DEVICE: &str = "Unknown device";
 
+/// A device name is 1 to this many characters (Unicode scalar values), without the spaces
+/// around it.
+const NAME_MAX_CHARS: usize = 60;
+
 pub(crate) fn routes() -> Router<Arc<AppState>> {
-    Router::new().route(DEVICES_PATH, get(list))
+    Router::new()
+        .route(DEVICES_PATH, get(list))
+        .route(DEVICE_PATH, patch(rename))
 }
 
 /// What the list shows of one sign-in, with the `id_hash` that tells whether it is locked.
@@ -108,4 +119,63 @@ async fn list(State(state): State<Arc<AppState>>, auth: Option<Extension<Auth>>)
         .map(|d| state.device_json(d, &this))
         .collect();
     Json(json!({ "devices": devices })).into_response()
+}
+
+/// The name in a rename's body, without the spaces around it, or the 400 to send.
+fn new_name(body: Result<Bytes, BytesRejection>) -> Result<String, ApiError> {
+    let body = object(body)?;
+    let name = string_field(&body, "name")?.trim();
+    if (1..=NAME_MAX_CHARS).contains(&name.chars().count()) {
+        Ok(name.to_string())
+    } else {
+        Err(ApiError::bad_request(
+            "A device name must be 1 to 60 characters.",
+        ))
+    }
+}
+
+/// `PATCH /api/devices/{id}` with `{"name": "..."}`: that device, renamed.
+async fn rename(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let this = match browser_sign_in(auth) {
+        Ok(id_hash) => id_hash,
+        Err(resp) => return resp,
+    };
+    let name = match new_name(body) {
+        Ok(name) => name,
+        Err(e) => return e.into_response(),
+    };
+    let now = state.config.clock.now();
+    let renamed = state
+        .db
+        .call(move |c| {
+            let tx = c.transaction()?;
+            // An expired sign-in is as good as gone.
+            let changed = tx.execute(
+                "UPDATE login_sessions SET name = ?1 WHERE device_id = ?2 AND expires_at > ?3",
+                params![name, id, now],
+            )?;
+            let device = if changed == 0 {
+                None
+            } else {
+                tx.query_row(
+                    &format!("SELECT {DEVICE_COLUMNS} FROM login_sessions WHERE device_id = ?1"),
+                    [&id],
+                    device,
+                )
+                .optional()?
+            };
+            tx.commit()?;
+            Ok(device)
+        })
+        .await;
+    match renamed {
+        Ok(Some(device)) => Json(state.device_json(&device, &this)).into_response(),
+        Ok(None) => ApiError::device_gone().into_response(),
+        Err(e) => state.internal("rename a device", e).into_response(),
+    }
 }

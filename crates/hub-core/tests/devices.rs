@@ -305,3 +305,148 @@ fn only_the_new_sign_in_after_setting_the_password() {
     assert_eq!(ids(&list), vec![device_id(&c, &cookie)]);
     assert_eq!(list[0]["thisDevice"], true);
 }
+
+/// `PATCH /api/devices/{id}` with this body.
+fn rename(c: &TestCore, cookie: &str, id: &str, body: &str) -> Resp {
+    c.req(
+        "PATCH",
+        &format!("/api/devices/{id}"),
+        &[("Cookie", cookie), JSON],
+        Some(body),
+    )
+}
+
+fn stored_name(c: &TestCore, id: &str) -> Option<String> {
+    c.db()
+        .query_row(
+            "SELECT name FROM login_sessions WHERE device_id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn renames_a_device() {
+    let c = core();
+    let this = sign_in_as(&c, CHROME_WINDOWS);
+    let id = device_id(&c, &this);
+    let r = rename(&c, &this, &id, r#"{"name":"  My laptop  "}"#);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        r.json(),
+        json!({
+            "id": id,
+            "name": "My laptop",
+            "thisDevice": true,
+            "state": "in_use",
+            "lastUsedAt": START,
+            "passkey": false,
+        })
+    );
+    assert_eq!(stored_name(&c, &id).as_deref(), Some("My laptop"));
+    assert_eq!(devices(&c, &this)[0]["name"], "My laptop");
+}
+
+#[test]
+fn rename_checks_the_length() {
+    let c = core();
+    let this = sign_in(&c);
+    let id = device_id(&c, &this);
+    let before = stored_name(&c, &id);
+    let too_long = "a".repeat(61);
+    for name in ["", "   ", too_long.as_str()] {
+        let body = json!({ "name": name }).to_string();
+        let r = rename(&c, &this, &id, &body);
+        assert_error(
+            &r,
+            400,
+            "BAD_REQUEST",
+            "A device name must be 1 to 60 characters.",
+        );
+    }
+    assert_eq!(stored_name(&c, &id), before);
+    // 60 characters, counted as characters, not bytes.
+    let sixty = format!("{}{}", "筆".repeat(30), "b".repeat(30));
+    let body = json!({ "name": format!(" {sixty} ") }).to_string();
+    let r = rename(&c, &this, &id, &body);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["name"], sixty.as_str());
+    assert_eq!(stored_name(&c, &id), Some(sixty));
+}
+
+#[test]
+fn rename_body_checks() {
+    let c = core();
+    let this = sign_in(&c);
+    let id = device_id(&c, &this);
+    for body in ["[]", "\"My laptop\"", "not json"] {
+        let r = rename(&c, &this, &id, body);
+        assert_error(&r, 400, "BAD_REQUEST", "The body must be a JSON object.");
+    }
+    for body in [r#"{}"#, r#"{"name":null}"#, r#"{"name":5}"#] {
+        let r = rename(&c, &this, &id, body);
+        assert_error(&r, 400, "BAD_REQUEST", "\"name\" must be a string.");
+    }
+}
+
+#[test]
+fn renames_another_device() {
+    let c = core();
+    let this = sign_in(&c);
+    let other = sign_in_as(&c, SAFARI_IPHONE);
+    let id = device_id(&c, &other);
+    let r = rename(&c, &this, &id, r#"{"name":"Phone"}"#);
+    assert_eq!(r.status, 200, "{}", r.body);
+    let shown = r.json();
+    assert_eq!(shown["id"], id.as_str());
+    assert_eq!(shown["name"], "Phone");
+    assert_eq!(shown["thisDevice"], false);
+    assert_eq!(stored_name(&c, &id).as_deref(), Some("Phone"));
+}
+
+#[test]
+fn renaming_a_gone_device() {
+    let c = core();
+    let this = sign_in(&c);
+    let other = sign_in(&c);
+    let gone = device_id(&c, &other);
+    assert_eq!(
+        with_cookie(&c, "POST", "/api/auth/logout", &other).status,
+        204
+    );
+    for id in [gone.as_str(), OLD_ID, "not-a-device-id"] {
+        let r = rename(&c, &this, id, r#"{"name":"Phone"}"#);
+        assert_error(&r, 404, "DEVICE_GONE", "That device is already signed out.");
+    }
+}
+
+#[test]
+fn renaming_is_browser_only() {
+    let c = core();
+    let this = sign_in(&c);
+    let id = device_id(&c, &this);
+    let bearer = c.bearer();
+    let r = c.req(
+        "PATCH",
+        &format!("/api/devices/{id}"),
+        &[("Authorization", &bearer), JSON],
+        Some(r#"{"name":"Phone"}"#),
+    );
+    assert_error(
+        &r,
+        403,
+        "BROWSER_ONLY",
+        "This is only for a signed-in browser.",
+    );
+}
+
+#[test]
+fn a_locked_device_cannot_rename() {
+    let c = core();
+    let this = sign_in(&c);
+    let id = device_id(&c, &this);
+    assert_eq!(with_cookie(&c, "POST", "/api/lock", &this).status, 204);
+    let r = rename(&c, &this, &id, r#"{"name":"Phone"}"#);
+    assert_error(&r, 423, "LOCKED", "The Hub is locked.");
+}
