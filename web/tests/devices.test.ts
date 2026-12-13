@@ -196,6 +196,54 @@ describe('the device list', () => {
     expect(lockState.device?.name).toBe('Desk')
   })
 
+  it('a save on leaving the field stays with its own row', async () => {
+    answer('GET /api/devices', listOf(THIS, PHONE))
+    const refused = later()
+    answer('PATCH /api/devices/D1', refused.reply)
+    await openDevices()
+    const input = () => wrapper.find('[data-test=device-rename-input]')
+    const editingRow = () => rows().findIndex((r) => r.find('[data-test=device-rename-input]').exists())
+
+    // Leaving row 1's field for row 2's name: row 1's save decides first.
+    await rows()[0]!.get('[data-test=device-name]').trigger('click')
+    await input().setValue('')
+    await input().trigger('blur')
+    await rows()[1]!.get('[data-test=device-name]').trigger('click')
+    await settle()
+    expect(editingRow()).toBe(0)
+    refused.give(error(400, 'BAD_REQUEST', 'A device name must be 1 to 60 characters.'))
+    await settle()
+    expect(editingRow()).toBe(0)
+    expect(rows()[0]!.get('[data-test=device-rename-error]').text()).toBe(
+      'A device name must be 1 to 60 characters.',
+    )
+
+    // A save that works closes its own row's edit; the other row is then free to edit.
+    const saved = later()
+    answer('PATCH /api/devices/D1', saved.reply)
+    await input().setValue('Desk')
+    await input().trigger('blur')
+    await rows()[1]!.get('[data-test=device-name]').trigger('click')
+    saved.give({ status: 200, body: { ...THIS, name: 'Desk' } })
+    await settle()
+    expect(input().exists()).toBe(false)
+    expect(names()).toEqual(['Desk', 'Safari on iPhone'])
+    await rows()[1]!.get('[data-test=device-name]').trigger('click')
+    expect(editingRow()).toBe(1)
+
+    // A save whose row left edit meanwhile (Remove pressed) only tells, in the notice.
+    const late = later()
+    answer('PATCH /api/devices/D2', late.reply)
+    await input().setValue('')
+    await input().trigger('blur')
+    await rows()[0]!.get('[data-test=device-remove]').trigger('click')
+    late.give(error(400, 'BAD_REQUEST', 'A device name must be 1 to 60 characters.'))
+    await settle()
+    expect(input().exists()).toBe(false)
+    expect(notice().text()).toBe('A device name must be 1 to 60 characters.')
+    expect(wrapper.find('[data-test=device-remove-text]').exists()).toBe(true)
+  })
+
   it('rename fails', async () => {
     answer('GET /api/devices', listOf(THIS, PHONE), listOf(THIS))
     answer('PATCH /api/devices/D2', error(404, 'DEVICE_GONE', 'That device is already signed out.'))

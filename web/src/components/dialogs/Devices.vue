@@ -103,6 +103,8 @@ let tried = ''
 const renameInput = ref<HTMLInputElement[]>([])
 
 async function startRename(d: Device) {
+  // A save under way (leaving the field sent it) decides first whether its row stays in edit.
+  if (renameBusy.value) return
   removingId.value = null
   settingUp.value = false
   renamingId.value = d.id
@@ -131,9 +133,12 @@ async function saveRename(d: Device, { onLeave = false } = {}) {
   tried = renameText.value
   renameBusy.value = true
   notice.value = ''
+  // The row may leave edit meanwhile (Remove or Set up fingerprint pressed): the answer then
+  // touches only the list and the notice, never another row's edit.
+  const stillEditing = () => renamingId.value === d.id
   try {
     const renamed = await renameDevice(d.id, renameText.value)
-    renamingId.value = null
+    if (stillEditing()) renamingId.value = null
     const list = devices.value ?? []
     devices.value = list.map((x) => (x.id === renamed.id ? renamed : x))
     // The lock screen shows this device's name: the new one from now on, not after its next read.
@@ -142,11 +147,12 @@ async function saveRename(d: Device, { onLeave = false } = {}) {
     if (!session.signedIn) return
     if (e instanceof ApiError && e.status === 400) {
       // The core's words: a name must be 1 to 60 characters.
-      renameError.value = e.message
+      if (stillEditing()) renameError.value = e.message
+      else notice.value = e.message
       return
     }
     // Signed out meanwhile (404 DEVICE_GONE), or anything else: the list as it is now.
-    renamingId.value = null
+    if (stillEditing()) renamingId.value = null
     notice.value = texts.renameDeviceFailed
     await load()
   } finally {
