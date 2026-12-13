@@ -68,21 +68,31 @@ if (typeof window.ResizeObserver !== 'function') {
   } as unknown as typeof ResizeObserver
 }
 // Nor media queries: matchMedia answers for a screen `screenWidth` px wide (a desktop unless a
-// test calls setScreenWidth) that does not ask for reduced motion.
+// test calls setScreenWidth) that does not ask for reduced motion, used with a mouse unless a
+// test calls setTouchPrimary.
 let screenWidth = 1280
 /** Makes matchMedia answer for a screen this wide; useFakeCore sets it back to a desktop. */
 export function setScreenWidth(px: number) {
   screenWidth = px
 }
+const TOUCH_QUERY = '(hover: none) and (pointer: coarse)'
+let touch = false
+/** Makes matchMedia answer `on` for a touch-first device; useFakeCore sets it back to false. */
+export function setTouchPrimary(on: boolean) {
+  touch = on
+}
 if (typeof window.matchMedia !== 'function') {
   window.matchMedia = (query: string) => {
     const min = /\(min-width:\s*(\d+)px\)/.exec(query)
     const max = /\(max-width:\s*(\d+)px\)/.exec(query)
-    const matches = min
-      ? screenWidth >= Number(min[1])
-      : max
-        ? screenWidth <= Number(max[1])
-        : false
+    const matches =
+      query.trim().replace(/\s+/g, ' ') === TOUCH_QUERY
+        ? touch
+        : min
+          ? screenWidth >= Number(min[1])
+          : max
+            ? screenWidth <= Number(max[1])
+            : false
     return {
       matches,
       media: query,
@@ -355,6 +365,7 @@ export function useFakeCore() {
     closeDialog()
     setDrawer(false)
     setScreenWidth(1280)
+    setTouchPrimary(false)
     // New conversation remembers the last working folder here; each test starts without one.
     localStorage.clear()
     vi.stubGlobal('fetch', vi.fn(fakeFetch))
