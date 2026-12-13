@@ -30,7 +30,7 @@ pub const DEVICE_PATH: &str = "/api/devices/{id}";
 
 /// The name shown for a device signed in before devices had names; the device itself gets its
 /// real name on its next request.
-const UNKNOWN_DEVICE: &str = "Unknown device";
+pub(crate) const UNKNOWN_DEVICE: &str = "Unknown device";
 
 /// A device name is 1 to this many characters (Unicode scalar values), without the spaces
 /// around it.

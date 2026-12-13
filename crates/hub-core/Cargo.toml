@@ -10,9 +10,11 @@ publish = false
 # feature), HUB_TEST_QUOTA_SCRIPT (quotas read from a file), HUB_TEST_PICTURE_SAVE_FAIL
 # (render_html cannot save) and HUB_TEST_LOCK_IDLE_SECS (browsers lock sooner) through
 # ServerConfig::hooks,
-# and store::bump_version_for_test for hub-cli's <executable>.test-bump-db (hub-cli's
+# store::bump_version_for_test for hub-cli's <executable>.test-bump-db, hub_core::push_testing
+# (a browser's push keys that decrypt what the core sends; needs p256), and pushes to local test
+# push services (`http://`, through hub-http's test-hooks, to 127.0.0.1 and localhost) (hub-cli's
 # test-hooks turns this on); never enabled in release builds.
-test-hooks = ["hub-agent/fake"]
+test-hooks = ["hub-agent/fake", "hub-http/test-hooks", "dep:p256"]
 
 [dependencies]
 argon2 = "0.6.0"
@@ -21,8 +23,12 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "toki
 base64 = "0.22.1"
 ciborium = "0.2.2"
 hub-agent.workspace = true
+hub-http.workspace = true
 hub-platform = { workspace = true, features = ["process"] }
 lol_html = "3.0.3"
+# Only for hub_core::push_testing (test-hooks); release builds do not have it (ADR-25-1). The same
+# version and features as in [dev-dependencies].
+p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa"], optional = true }
 rand = "0.10.4"
 ring = "0.17"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
@@ -38,6 +44,8 @@ ulid = "1.2.1"
 async-trait = "0.1.92"
 hub-agent = { workspace = true, features = ["fake"] }
 hub-platform = { workspace = true, features = ["fake"] }
+# The browser side of the push tests: ECDH for decrypting, ECDSA for checking the VAPID signature.
+p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 # The WebSocket client of the event tests; the version axum uses.
