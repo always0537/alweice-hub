@@ -242,6 +242,20 @@ export async function turnOn(): Promise<void> {
     } catch (e) {
       if (gen !== generation) return
       if (e instanceof ApiError && e.code === 'PUSH_SUBSCRIPTION_GONE') gone = true
+      if (e instanceof ApiError && e.code === 'PUSH_SEND_FAILED') {
+        // The core kept the subscription though its test notice did not go out. Failing to turn
+        // on means off everywhere: the core forgets it again (quietly) and so does this browser;
+        // the browser's subscription stays for the next press.
+        try {
+          await deletePushSubscription()
+        } catch {
+          // The error below already says to try again.
+        }
+        if (gen !== generation) return
+        localStorage.removeItem(STORAGE_KEY)
+        connected = false
+        notificationState.status = 'off'
+      }
       return fail(reasonFor(e))
     }
     if (gen !== generation) return

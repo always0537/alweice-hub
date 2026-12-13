@@ -345,6 +345,34 @@ describe('turning on', () => {
     }
   })
 
+  it('a failed test leaves nothing on', async () => {
+    for (const deleted of [{ status: 204 }, 'network-error', { status: 500 }] as const) {
+      localStorage.clear()
+      calls.length = 0
+      await refresh(false)
+      answer(
+        'PUT /api/push/subscription',
+        error(502, 'PUSH_SEND_FAILED', "Couldn't reach the push service."),
+      )
+      answer('DELETE /api/push/subscription', deleted)
+      await turnOn()
+      const put = calls.findIndex((c) => c.method === 'PUT' && c.path === '/api/push/subscription')
+      const del = calls.findIndex((c) => c.method === 'DELETE' && c.path === '/api/push/subscription')
+      expect(put).toBeGreaterThanOrEqual(0)
+      expect(del).toBeGreaterThan(put)
+      expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
+      expect(browserSub).not.toBeNull()
+      expect(browserSub!.unsubscribe).not.toHaveBeenCalled()
+      // Whatever the DELETE answered, only the fixed reason is shown.
+      expect(notificationState).toEqual({
+        status: 'off',
+        busy: null,
+        error: "Couldn't turn on notifications: can't reach the push service. Try again.",
+      })
+      expect(session.phase).not.toBe('unreachable')
+    }
+  })
+
   it('a gone subscription is replaced', async () => {
     await refresh(false)
     answer(
