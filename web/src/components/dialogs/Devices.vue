@@ -136,6 +136,8 @@ async function saveRename(d: Device, { onLeave = false } = {}) {
     renamingId.value = null
     const list = devices.value ?? []
     devices.value = list.map((x) => (x.id === renamed.id ? renamed : x))
+    // The lock screen shows this device's name: the new one from now on, not after its next read.
+    if (renamed.thisDevice && lockState.device) lockState.device.name = renamed.name
   } catch (e) {
     if (!session.signedIn) return
     if (e instanceof ApiError && e.status === 400) {

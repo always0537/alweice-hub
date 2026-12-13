@@ -192,6 +192,8 @@ describe('the device list', () => {
     await settle()
     expect(callsTo('PATCH', '/api/devices/D1')).toHaveLength(2)
     expect(names()).toEqual(['Desk', 'My laptop'])
+    // This device's new name is the lock screen's at once.
+    expect(lockState.device?.name).toBe('Desk')
   })
 
   it('rename fails', async () => {
