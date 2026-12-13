@@ -6,11 +6,13 @@
 // fingerprint unlock, always with the password first (PRD-27 decision 6), or says why it can't be
 // used at this address; whether the device has a fingerprint reader or a PIN is the browser's
 // business (decision 25), so nothing asks it beforehand. Messages from the core are shown as it
-// wrote them.
+// wrote them. Each row also says whether that device has notifications on (PRD-25); this one
+// turns them on or off here (NotificationSwitch), or says why it can't.
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ApiError, listDevices, removeDevice, renameDevice, type Device } from '../../api'
 import { lockState } from '../../lock'
+import { notificationState, refresh as refreshNotifications } from '../../notifications'
 import { useNow } from '../../now'
 import { setUpPasskey } from '../../passkeySetup'
 import { session } from '../../session'
@@ -18,6 +20,7 @@ import { texts } from '../../texts'
 import { ago } from '../../time'
 import Btn from '../ui/Btn.vue'
 import Modal from '../ui/Modal.vue'
+import NotificationSwitch from './NotificationSwitch.vue'
 
 const emit = defineEmits<{ close: [] }>()
 const router = useRouter()
@@ -35,10 +38,22 @@ async function load() {
   } catch {
     // Signed out (a 401) has already gone to /login; anything else is said here.
     if (session.signedIn) loadFailed.value = true
+    return
   }
+  // This device's switch goes by what the core says of this sign-in (an older core says nothing:
+  // off).
+  const mine = devices.value.find((d) => d.thisDevice)
+  if (mine) void refreshNotifications(mine.notifications ?? false)
 }
 
 onMounted(load)
+
+/** Whether a device has notifications on; this one's as its switch stands, mid-switch too. */
+function notificationsOn(d: Device): boolean {
+  if (!d.thisDevice) return d.notifications ?? false
+  if (notificationState.busy !== null) return notificationState.busy === 'off'
+  return notificationState.status === 'on'
+}
 
 const lastUsed = (d: Device) =>
   d.lastUsedAt === null ? texts.lastUsedNever : texts.lastUsed(ago(d.lastUsedAt, now.value))
@@ -277,6 +292,10 @@ const input =
                 <span data-test="device-passkey">{{
                   d.passkey ? texts.fingerprintOn : texts.fingerprintOff
                 }}</span>
+                <span aria-hidden="true">·</span>
+                <span data-test="device-notifications">{{
+                  notificationsOn(d) ? texts.notificationsOn : texts.notificationsOff
+                }}</span>
               </p>
             </div>
             <Btn
@@ -369,6 +388,7 @@ const input =
               {{ texts.setUpFingerprint }}
             </Btn>
           </template>
+          <NotificationSwitch v-if="d.thisDevice" @switched="load" />
         </li>
       </ul>
     </div>

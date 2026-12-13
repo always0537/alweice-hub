@@ -415,4 +415,17 @@ export const texts = {
     gone: "the browser's subscription is no longer valid",
   },
   notificationsTurnOffFailed: "Couldn't turn off notifications. Try again.",
+  // In the device list: each device's state line, and this device's switch or why it can't.
+  notificationsOn: 'Notifications on',
+  notificationsOff: 'Notifications off',
+  turnOnNotifications: 'Turn on notifications',
+  turnOffNotifications: 'Turn off',
+  turningOnNotifications: 'Turning on…',
+  notificationsUnsupported: "This browser can't show notifications.",
+  notificationsNeedHttps: 'Notifications need an HTTPS address.',
+  notificationsIosHomeScreen:
+    'On iPhone, tap Share → Add to Home Screen, then open Alweice Hub from your Home Screen to turn on notifications.',
+  notificationsBlocked:
+    "Notifications are blocked for this site. Allow them in your browser's site settings, then try again.",
+  notificationsStopped: 'Notifications stopped on this device.',
 } as const

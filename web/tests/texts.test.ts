@@ -28,6 +28,20 @@ describe('texts', () => {
       "Couldn't turn on notifications: the browser's subscription is no longer valid. Try again.",
     )
     expect(texts.notificationsTurnOffFailed).toBe("Couldn't turn off notifications. Try again.")
+    expect(texts.notificationsOn).toBe('Notifications on')
+    expect(texts.notificationsOff).toBe('Notifications off')
+    expect(texts.turnOnNotifications).toBe('Turn on notifications')
+    expect(texts.turnOffNotifications).toBe('Turn off')
+    expect(texts.turningOnNotifications).toBe('Turning on…')
+    expect(texts.notificationsUnsupported).toBe("This browser can't show notifications.")
+    expect(texts.notificationsNeedHttps).toBe('Notifications need an HTTPS address.')
+    expect(texts.notificationsIosHomeScreen).toBe(
+      'On iPhone, tap Share → Add to Home Screen, then open Alweice Hub from your Home Screen to turn on notifications.',
+    )
+    expect(texts.notificationsBlocked).toBe(
+      "Notifications are blocked for this site. Allow them in your browser's site settings, then try again.",
+    )
+    expect(texts.notificationsStopped).toBe('Notifications stopped on this device.')
   })
 
   it('new texts say what PRD-07 says', () => {
