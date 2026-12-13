@@ -312,10 +312,41 @@ export const COMPACT: CommandSpec = {
   cancellable: true,
 }
 
+// The real timers started during a test: a request's deadline (10 seconds or more, `api.ts`),
+// a reconnect. One left running would fire in a later test of the same file, once the file runs
+// that long (as on a busy machine), and change what that test sees: a request the test left
+// unanswered timing out puts the app on "Can't reach" (`session.phase`, shared by every test).
+// Each test cancels its own when it ends. Timers a test fakes (`vi.useFakeTimers`) are not
+// counted: they replace these while they are on.
+const clearRealTimer = globalThis.clearTimeout
+let timers = new Set<ReturnType<typeof setTimeout>>()
+
+function keepTimers() {
+  timers = new Set()
+  const setTimer = globalThis.setTimeout
+  const setRepeat = globalThis.setInterval
+  vi.stubGlobal('setTimeout', ((...args: Parameters<typeof setTimeout>) => {
+    const id = setTimer(...args)
+    timers.add(id)
+    return id
+  }) as unknown as typeof setTimeout)
+  vi.stubGlobal('setInterval', ((...args: Parameters<typeof setInterval>) => {
+    const id = setRepeat(...args)
+    timers.add(id)
+    return id
+  }) as unknown as typeof setInterval)
+}
+
+function clearTimers() {
+  for (const id of timers) clearRealTimer(id)
+  timers.clear()
+}
+
 /** Installs the fake `fetch` around every test, with what the signed-in app asks for. */
 export function useFakeCore() {
   beforeEach(() => {
     calls = []
+    keepTimers()
     sockets = []
     replies = {}
     resetSession()
@@ -340,6 +371,7 @@ export function useFakeCore() {
 
   afterEach(() => {
     wrapper?.unmount()
+    clearTimers()
     resetSessions()
     vi.unstubAllGlobals()
   })

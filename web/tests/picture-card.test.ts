@@ -89,7 +89,10 @@ const byTest = (name: string) => wrapper.find(`[data-test=${name}]`)
 const pictureCalls = () => calls.filter((c) => c.path.startsWith('/api/pictures/'))
 
 describe('picture card', () => {
-  it('picture card states', async () => {
+  // Mounts the whole app six times; each mount's first flushPromises is 100-400 ms of
+  // synchronous rendering, with no wait to shorten. About 2 s on a quiet machine, now and then
+  // over vitest's default 5 s on a busy one (5.3 s seen), hence its own limit.
+  it('picture card states', { timeout: 15_000 }, async () => {
     // Running: the tool card's Running mark, no picture yet.
     await openS1([u(), pic({ ok: null, output: null, picture: { id: null, path: 'C:\\d\\flow.html', title: 'Flow' } })], {
       state: 'running',
