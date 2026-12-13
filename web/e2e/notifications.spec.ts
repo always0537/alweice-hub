@@ -96,6 +96,8 @@ function fakeBrowser({ endpoint, p256dh, auth }: FakeSubscription) {
   if (typeof window === 'undefined' || typeof Notification === 'undefined') return
   const PERMISSION = '__e2ePermission'
   const SUBSCRIBED = '__e2eFakePushSub'
+  // The key the subscription was made with, as hex, kept like the subscription.
+  const MADE_WITH = '__e2eFakePushKey'
   const w = window as unknown as { __e2eAsked: number }
   w.__e2eAsked = 0
   Object.defineProperty(Notification, 'permission', {
@@ -110,7 +112,11 @@ function fakeBrowser({ endpoint, p256dh, auth }: FakeSubscription) {
   const subscription = {
     endpoint,
     expirationTime: null,
-    options: { userVisibleOnly: true, applicationServerKey: null },
+    get options() {
+      const hex = localStorage.getItem(MADE_WITH)
+      const key = hex === null ? null : new Uint8Array(hex.match(/../g)!.map((h) => parseInt(h, 16)))
+      return { userVisibleOnly: true, applicationServerKey: key === null ? null : key.buffer }
+    },
     getKey: () => null,
     toJSON: () => ({ endpoint, expirationTime: null, keys: { p256dh, auth } }),
     unsubscribe: async () => {
@@ -118,6 +124,7 @@ function fakeBrowser({ endpoint, p256dh, auth }: FakeSubscription) {
         throw new DOMException('The subscription stays.', 'InvalidStateError')
       }
       localStorage.removeItem(SUBSCRIBED)
+      localStorage.removeItem(MADE_WITH)
       return true
     },
   }
@@ -127,7 +134,9 @@ function fakeBrowser({ endpoint, p256dh, auth }: FakeSubscription) {
   }
   manager.getSubscription = async () =>
     localStorage.getItem(SUBSCRIBED) === '1' ? subscription : null
-  manager.subscribe = async () => {
+  manager.subscribe = async (options: unknown) => {
+    const key = new Uint8Array((options as { applicationServerKey: Uint8Array }).applicationServerKey)
+    localStorage.setItem(MADE_WITH, Array.from(key, (b) => b.toString(16).padStart(2, '0')).join(''))
     localStorage.setItem(SUBSCRIBED, '1')
     return subscription
   }

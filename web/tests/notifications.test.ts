@@ -27,6 +27,8 @@ vi.mock('../src/lock', async (original) => {
 useFakeCore()
 
 const KEY = 'BPx2kq4nBk3n8Zl0dQ'
+/** The key of a core whose key was made again (reinstalled with its data folder removed). */
+const OTHER_KEY = 'BOther4nBk3n8Zl0dQ'
 const IPHONE =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1'
 const IPAD =
@@ -45,7 +47,14 @@ class FakeSub {
     if (browserSub === this) browserSub = null
     return true
   })
-  constructor(readonly endpoint: string) {}
+  readonly options: { applicationServerKey: ArrayBuffer | null }
+  /** `key`: what it was made with; `null` when the browser does not say. */
+  constructor(
+    readonly endpoint: string,
+    key: Uint8Array<ArrayBuffer> | null = fromBase64url(KEY),
+  ) {
+    this.options = { applicationServerKey: key === null ? null : key.slice().buffer }
+  }
   toJSON() {
     return { endpoint: this.endpoint, expirationTime: null, keys: { p256dh: 'P', auth: 'A' } }
   }
@@ -58,9 +67,12 @@ const requestPermission = vi.fn(async () => {
 })
 const pushManager = {
   getSubscription: vi.fn(async () => browserSub),
-  subscribe: vi.fn(async (_options: PushSubscriptionOptionsInit) => {
+  subscribe: vi.fn(async (options: PushSubscriptionOptionsInit) => {
     steps.push({ step: 'subscribe', calls: calls.length })
-    browserSub = new FakeSub(`https://push.example/${pushManager.subscribe.mock.calls.length}`)
+    browserSub = new FakeSub(
+      `https://push.example/${pushManager.subscribe.mock.calls.length}`,
+      options.applicationServerKey as Uint8Array<ArrayBuffer>,
+    )
     return browserSub
   }),
 }
@@ -362,6 +374,28 @@ describe('turning on', () => {
     expect(sub.unsubscribe).not.toHaveBeenCalled()
   })
 
+  it('a subscription made with an old key is replaced', async () => {
+    await refresh(false)
+    const old = new FakeSub('https://push.example/old', fromBase64url(OTHER_KEY))
+    browserSub = old
+    await turnOn()
+    expect(old.unsubscribe).toHaveBeenCalledTimes(1)
+    expect(old.unsubscribe.mock.invocationCallOrder[0]).toBeLessThan(
+      pushManager.subscribe.mock.invocationCallOrder[0]!,
+    )
+    const [sent] = callsTo('PUT', '/api/push/subscription')
+    expect(bodyOf(sent!).endpoint).toBe('https://push.example/1')
+    expect(notificationState.status).toBe('on')
+  })
+
+  it('keeps a subscription that does not say its key', async () => {
+    await refresh(false)
+    const kept = new FakeSub('https://push.example/kept', null)
+    browserSub = kept
+    await turnOn()
+    expect(kept.unsubscribe).not.toHaveBeenCalled()
+  })
+
   it('no key, no question', async () => {
     answer('GET /api/push/key', 'network-error')
     await refresh(false)
@@ -501,6 +535,59 @@ describe('connecting again', () => {
     await connectAgain()
     expect(callsTo('PUT', '/api/push/subscription')).toHaveLength(4)
     expect(notificationState.status).toBe('on')
+  })
+
+  it('a subscription made with an old key stops', async () => {
+    turnedOnBefore()
+    const old = new FakeSub('https://push.example/old', fromBase64url(OTHER_KEY))
+    browserSub = old
+    await connectAgain()
+    expect(callsTo('GET', '/api/push/key')).toHaveLength(1)
+    expect(old.unsubscribe).toHaveBeenCalledTimes(1)
+    expect(callsTo('PUT', '/api/push/subscription')).toEqual([])
+    expect(notificationState).toEqual({ status: 'stopped', busy: null, error: null })
+    // No subscription left in the browser: still stopped.
+    expect(await statusAfter(false)).toBe('stopped')
+  })
+
+  it('connects a subscription that does not say its key', async () => {
+    turnedOnBefore()
+    browserSub = new FakeSub('https://push.example/kept', null)
+    await connectAgain()
+    expect(callsTo('PUT', '/api/push/subscription')).toHaveLength(1)
+    expect(notificationState.status).toBe('on')
+  })
+
+  it('no key, no connecting', async () => {
+    turnedOnBefore()
+    answer('GET /api/push/key', 'network-error', { status: 200, body: { publicKey: KEY } })
+    await connectAgain()
+    expect(callsTo('PUT', '/api/push/subscription')).toEqual([])
+    expect(browserSub!.unsubscribe).not.toHaveBeenCalled()
+    expect(notificationState).toEqual({ status: 'off', busy: null, error: null })
+    expect(session.phase).not.toBe('unreachable')
+    // Tried again the next time.
+    await connectAgain()
+    expect(callsTo('PUT', '/api/push/subscription')).toHaveLength(1)
+    expect(notificationState.status).toBe('on')
+  })
+
+  it('a list read before connecting does not turn it off', async () => {
+    turnedOnBefore()
+    await connectAgain()
+    expect(notificationState.status).toBe('on')
+    // The list was read before the core took it, and arrives after.
+    expect(await statusAfter(false)).toBe('on')
+    // Until connecting again fails...
+    answer('PUT /api/push/subscription', 'network-error')
+    await connectAgain()
+    expect(await statusAfter(false)).toBe('off')
+    // ...or it is turned off.
+    answer('PUT /api/push/subscription', { status: 204 })
+    await connectAgain()
+    expect(await statusAfter(false)).toBe('on')
+    await turnOff()
+    expect(await statusAfter(false)).toBe('off')
   })
 
   it('refresh waits for connecting again', async () => {

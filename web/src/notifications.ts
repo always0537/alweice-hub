@@ -9,7 +9,8 @@
 //   itself, even when the browser keeps its subscription), then unsubscribes.
 // - Connecting again: once signed in and unlocked (signing in, unlocking, loading the page), a
 //   browser that turned them on and still has its subscription and the permission gives the
-//   subscription to the new sign-in (ADR-25-2), quietly.
+//   subscription to the new sign-in (ADR-25-2), quietly. One made with a key other than the
+//   core's (the core's key was made again) is dropped instead, and notifications stop.
 //
 // "The browser has a subscription" is `pushManager.getSubscription()` of the service worker's
 // registration (swBridge.ts) not being `null`. Whether the push service said the subscription is
@@ -57,6 +58,11 @@ let keyLoading: Promise<void> | null = null
 let gone = false
 /** Connecting again under way; answers whether the core took the subscription. */
 let connecting: Promise<boolean> | null = null
+/**
+ * Whether connecting again went through, until turning off, signing out or connecting again
+ * failing: the core has the subscription even when a list read before then says otherwise.
+ */
+let connected = false
 /** Bumped on reset: what was under way before then no longer touches the state. */
 let generation = 0
 
@@ -108,6 +114,19 @@ async function currentSubscription(
   }
 }
 
+/**
+ * Whether `sub` was made with a key other than the core's `publicKey` (the core's key was made
+ * again: the Hub reinstalled with its data folder removed). A subscription that does not say
+ * its key counts as the same.
+ */
+function madeWithOtherKey(sub: PushSubscription, publicKey: string): boolean {
+  const own = sub.options?.applicationServerKey
+  if (own === null || own === undefined) return false
+  const mine = new Uint8Array(own)
+  const theirs = fromBase64url(publicKey)
+  return mine.length !== theirs.length || mine.some((b, i) => b !== theirs[i])
+}
+
 /** Reads the core's key, once at a time; a failure leaves `key` at `null`. */
 function loadKey(): Promise<void> {
   keyLoading ??= getPushKey()
@@ -131,8 +150,9 @@ function loadKey(): Promise<void> {
  */
 export async function refresh(serverSaysOn: boolean): Promise<void> {
   const gen = generation
-  if (connecting !== null && (await connecting)) serverSaysOn = true
+  if (connecting !== null) await connecting
   if (gen !== generation) return
+  if (connected) serverSaysOn = true
   const status = await statusNow(serverSaysOn)
   if (gen !== generation) return
   notificationState.status = status
@@ -207,7 +227,7 @@ export async function turnOn(): Promise<void> {
     let sub: PushSubscription
     try {
       const old = await currentSubscription(reg)
-      if (old !== null && gone) await old.unsubscribe()
+      if (old !== null && (gone || madeWithOtherKey(old, publicKey))) await old.unsubscribe()
       sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey: fromBase64url(publicKey),
@@ -251,6 +271,7 @@ export async function turnOff(): Promise<void> {
     if (gen !== generation) return
     localStorage.removeItem(STORAGE_KEY)
     gone = false
+    connected = false
     try {
       const reg = await registration()
       const sub = reg === null ? null : await currentSubscription(reg)
@@ -273,6 +294,23 @@ async function tryConnecting(): Promise<boolean> {
   const sub = await currentSubscription(reg)
   if (sub === null) return false
   const gen = generation
+  // From here on, anything short of the core taking the subscription is a failure: a list read
+  // before no longer counts as on.
+  connected = false
+  // The core's key first: a subscription made with another one would be taken, but every push
+  // to it refused by the push service (403), which the core does not count as gone.
+  if (keyLoading !== null) await keyLoading
+  if (key === null) await loadKey()
+  if (gen !== generation || key === null) return false
+  if (madeWithOtherKey(sub, key)) {
+    try {
+      await sub.unsubscribe()
+    } catch {
+      // Stopped all the same: turning on again replaces it.
+    }
+    if (gen === generation) notificationState.status = 'stopped'
+    return false
+  }
   try {
     await putPushSubscription(sub.toJSON(), false)
   } catch (e) {
@@ -286,6 +324,7 @@ async function tryConnecting(): Promise<boolean> {
   }
   if (gen !== generation) return false
   gone = false
+  connected = true
   notificationState.status = 'on'
   return true
 }
@@ -316,4 +355,5 @@ export function resetNotifications(): void {
   keyLoading = null
   gone = false
   connecting = null
+  connected = false
 }
