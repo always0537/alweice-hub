@@ -276,6 +276,24 @@ describe('texts', () => {
     expect(texts.passkeyCheckFailed).toBe("Couldn't verify it's you. Try again or use your password.")
   })
 
+  it('device list texts say what PRD-27 says', () => {
+    expect(texts.devices).toBe('Devices')
+    expect(texts.thisDevice).toBe('This device')
+    expect(texts.deviceState).toEqual({ in_use: 'In use', locked: 'Locked' })
+    expect(texts.lastUsed('5m ago')).toBe('Last used 5m ago')
+    expect(texts.lastUsedNever).toBe('Last used: no record yet')
+    expect(texts.fingerprintOn).toBe('Fingerprint on')
+    expect(texts.fingerprintOff).toBe('Fingerprint off')
+    expect(texts.loadingDevices).toBe('Loading devices…')
+    expect(texts.devicesLoadFailed).toBe("Couldn't load devices. Try again.")
+    expect(texts.removeDeviceConfirm('Desk')).toBe('Remove "Desk"? It will be signed out.')
+    expect(texts.removeDeviceFailed('Desk')).toBe('Couldn\'t remove "Desk". Try again.')
+    expect(texts.deviceAlreadySignedOut('Desk')).toBe('"Desk" is already signed out.')
+    expect(texts.renameDeviceFailed).toBe("Couldn't rename this device. Try again.")
+    expect(texts.remove).toBe('Remove')
+    expect(texts.cancel).toBe('Cancel')
+  })
+
   it('compaction texts say what PRD-21 says', () => {
     expect(texts.compacting).toBe('Compacting conversation…')
     expect(texts.compacted('manual')).toBe('Conversation compacted · manual')
