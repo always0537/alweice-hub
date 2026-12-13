@@ -29,6 +29,8 @@ fn settings(
         reader_override,
         idle: Duration::from_secs(3600),
         browsers: browsers.subscribe(),
+        #[cfg(feature = "test-hooks")]
+        read_starts: None,
     }
 }
 
