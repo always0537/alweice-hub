@@ -9,8 +9,15 @@
 //! once it is gone (signed out, the password set again, expired) the socket is closed with
 //! [`SIGNED_OUT`]. The CLI's token is not checked again: it only changes when the core starts.
 //!
-//! A socket the server closes for falling behind or for a sign-in that is gone, and one whose
-//! send fails, leaves a line in the log ([`LAGGED_LOG`], [`SIGNED_OUT_LOG`], [`SEND_FAILED_LOG`]),
+//! A browser's socket is also closed, with [`LOCKED`], once its device locks (PRD-27): locked by
+//! hand, or unused for the lock time. Besides the ping it wakes on every change of the locks
+//! (`Locks::subscribe`) and when its device is due to lock; each time, and at each ping, it
+//! checks the sign-in first (gone: [`SIGNED_OUT`]) and then the lock. A locked device cannot
+//! open a socket either: the gate answers `423`.
+//!
+//! A socket the server closes for falling behind, for a sign-in that is gone or a device that is
+//! locked, and one whose send fails, leaves a line in the log ([`LAGGED_LOG`], [`SIGNED_OUT_LOG`],
+//! [`LOCKED_LOG`], [`SEND_FAILED_LOG`]),
 //! so a window that showed "Reconnecting…" can be told apart later. A client that closes its
 //! socket (a page closed or reloaded) and the server stopping are not logged: they are routine.
 
@@ -29,6 +36,7 @@ use tokio::sync::watch;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::auth::Auth;
+use crate::clock::Clock;
 use crate::error::ApiError;
 use crate::server::AppState;
 use crate::sessions::Subscription;
@@ -42,11 +50,17 @@ pub const PING_EVERY: Duration = Duration::from_secs(20);
 /// the sign-in page.
 pub const SIGNED_OUT: u16 = 4401;
 
+/// The close code when the device of the socket's sign-in is locked; the web app then shows the
+/// lock screen.
+pub const LOCKED: u16 = 4423;
+
 /// Logged when a client fell too far behind and its socket was closed with `1001`.
 pub const LAGGED_LOG: &str =
     "Closed an event socket: the client fell too far behind reading events.";
 /// Logged when a browser's sign-in was gone and its socket was closed with [`SIGNED_OUT`].
 pub const SIGNED_OUT_LOG: &str = "Closed an event socket: its sign-in is no longer valid.";
+/// Logged when a browser's device was locked and its socket was closed with [`LOCKED`].
+pub const LOCKED_LOG: &str = "Closed an event socket: its device is locked.";
 /// Logged when sending to a socket failed (the connection was gone).
 pub const SEND_FAILED_LOG: &str = "An event socket broke: sending to it failed.";
 
@@ -125,9 +139,9 @@ impl Drop for Counted {
     }
 }
 
-/// Sends the subscription's events until the client goes away, falls behind or is no longer
-/// signed in, or the server stops. `sign_in` is the `id_hash` of a browser's sign-in; `None`
-/// for the token.
+/// Sends the subscription's events until the client goes away, falls behind, is no longer
+/// signed in or its device locks, or the server stops. `sign_in` is the `id_hash` of a
+/// browser's sign-in; `None` for the token.
 async fn stream(
     mut socket: WebSocket,
     mut subscription: Subscription,
@@ -138,8 +152,17 @@ async fn stream(
     let every = state.config.hooks.events_ping();
     let mut ping = tokio::time::interval_at(Instant::now() + every, every);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut lock_changes = state.locks.subscribe();
+    let lock_after = state.lock_after_secs();
+    // Off after a check that could not read the database, until the next ping: the time may
+    // have passed already, and waiting for it would not wait.
+    let mut watch_due = true;
     loop {
-        let message = tokio::select! {
+        let due = sign_in
+            .as_deref()
+            .and_then(|id_hash| state.locks.deadline(id_hash, lock_after));
+        // `None`: a lock change, or the device's time to lock, woke it.
+        let message: Option<Message> = tokio::select! {
             () = server_stops(&mut closing) => {
                 close(&mut socket, close_code::AWAY).await;
                 return;
@@ -152,7 +175,7 @@ async fn stream(
                     return;
                 };
                 match serde_json::to_string(&*event) {
-                    Ok(text) => Message::Text(text.into()),
+                    Ok(text) => Some(Message::Text(text.into())),
                     Err(e) => {
                         state.log.error(&format!("Cannot send an event: {e}"));
                         return;
@@ -164,21 +187,33 @@ async fn stream(
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return,
                 Some(Ok(_)) => continue,
             },
+            // Only a browser's socket watches the locks.
+            _ = lock_changes.changed(), if sign_in.is_some() => None,
+            () = lock_due(&*state.config.clock, due), if sign_in.is_some() && watch_due => None,
             _ = ping.tick() => {
-                if let Some(id_hash) = &sign_in {
-                    match state.sign_in_alive(id_hash).await {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            state.log.info(SIGNED_OUT_LOG);
-                            close(&mut socket, SIGNED_OUT).await;
-                            return;
-                        }
-                        // Not a reason to drop the client; the next ping checks again.
-                        Err(e) => state.log.error(&format!("Cannot check a sign-in: {e}")),
-                    }
+                watch_due = true;
+                // A database that could not be read: the next ping checks again.
+                if let Some(id_hash) = &sign_in
+                    && let Ok(Some(code)) = check_sign_in(&state, id_hash, lock_after).await
+                {
+                    close(&mut socket, code).await;
+                    return;
                 }
-                Message::Ping(Default::default())
+                Some(Message::Ping(Default::default()))
             }
+        };
+        let Some(message) = message else {
+            if let Some(id_hash) = &sign_in {
+                match check_sign_in(&state, id_hash, lock_after).await {
+                    Ok(Some(code)) => {
+                        close(&mut socket, code).await;
+                        return;
+                    }
+                    Ok(None) => {}
+                    Err(()) => watch_due = false,
+                }
+            }
+            continue;
         };
         // A client that reads nothing must not keep its socket open once the server stops.
         let stopped = tokio::select! {
@@ -197,6 +232,45 @@ async fn stream(
             return;
         }
     }
+}
+
+/// Completes when the device is due to lock (`deadline`, unix seconds on `clock`); never for
+/// `None`.
+async fn lock_due(clock: &dyn Clock, deadline: Option<i64>) {
+    match deadline {
+        Some(at) => {
+            let secs = u64::try_from(at - clock.now()).unwrap_or(0);
+            tokio::time::sleep(Duration::from_secs(secs)).await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// The close code for a browser's socket whose sign-in is gone ([`SIGNED_OUT`]) or whose device
+/// is locked ([`LOCKED`]), in that order, with its log line written; `None` to keep it open.
+/// `Err` when the database could not be read (logged; not a reason to drop the client).
+async fn check_sign_in(
+    state: &AppState,
+    id_hash: &str,
+    lock_after: i64,
+) -> Result<Option<u16>, ()> {
+    match state.sign_in_alive(id_hash).await {
+        Ok(true) => {}
+        Ok(false) => {
+            state.log.info(SIGNED_OUT_LOG);
+            return Ok(Some(SIGNED_OUT));
+        }
+        Err(e) => {
+            state.log.error(&format!("Cannot check a sign-in: {e}"));
+            return Err(());
+        }
+    }
+    let now = state.config.clock.now();
+    if state.locks.is_locked(id_hash, now, lock_after) {
+        state.log.info(LOCKED_LOG);
+        return Ok(Some(LOCKED));
+    }
+    Ok(None)
 }
 
 /// Completes once the server stops (or is gone).
