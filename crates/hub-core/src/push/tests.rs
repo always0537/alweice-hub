@@ -516,6 +516,16 @@ async fn allows_the_four_push_services() {
             .unwrap();
     }
     assert_eq!(f.rows().await.len(), 5);
+
+    // Endpoints shaped as the push services give them: a colon in the path, a query with
+    // percent-escapes.
+    for endpoint in [
+        "https://fcm.googleapis.com/fcm/send/dQw4w9WgXcQ:APA91bF-xY_z0123456789abcdef",
+        "https://wns2-ln2p.notify.windows.com/w/?token=BQYAAABx%2bAbC%2fdEf%3d",
+        "https://updates.push.services.mozilla.com/wpush/v2/gAAAAABk-x_Y",
+    ] {
+        assert_eq!(check_endpoint(endpoint, false), Ok(()), "{endpoint}");
+    }
 }
 
 #[tokio::test]
@@ -659,4 +669,329 @@ async fn finds_a_sign_ins_subscription() {
     );
     assert_eq!(f.push.for_sign_in("b").await.unwrap(), None);
     assert_eq!(f.push.for_sign_in("c").await.unwrap(), None);
+}
+
+// ---- Sending ----
+
+/// Sending, to push services on 127.0.0.1: only test builds allow `http://`.
+#[cfg(feature = "test-hooks")]
+mod sending {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::mpsc::{Receiver, channel};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::push::SendError;
+
+    /// A request the fake push service got.
+    #[derive(Debug)]
+    struct Request {
+        line: String,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    }
+
+    impl Request {
+        fn header(&self, name: &str) -> Option<&str> {
+            self.headers
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+        }
+    }
+
+    /// A push service on 127.0.0.1 that answers every request with `response` (`None`: takes
+    /// the request and never answers).
+    struct FakeService {
+        base: String,
+        requests: Receiver<Request>,
+    }
+
+    impl FakeService {
+        fn start(response: Option<String>) -> FakeService {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let (sent, requests) = channel();
+            thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(stream) = stream else { return };
+                    let request = read_request(&stream);
+                    if sent.send(request).is_err() {
+                        return;
+                    }
+                    match &response {
+                        Some(response) => {
+                            let _ = (&stream).write_all(response.as_bytes());
+                        }
+                        // Keep the connection open, unanswered, until the test is over.
+                        None => thread::sleep(Duration::from_secs(60)),
+                    }
+                }
+            });
+            FakeService { base, requests }
+        }
+
+        fn status(status: &str) -> FakeService {
+            FakeService::start(Some(format!(
+                "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )))
+        }
+
+        fn endpoint(&self, name: &str) -> String {
+            format!("{}/push/{name}", self.base)
+        }
+
+        /// The request that came in, waiting a little for it.
+        fn request(&self) -> Request {
+            self.requests.recv_timeout(Duration::from_secs(10)).unwrap()
+        }
+
+        fn got_nothing(&self) -> bool {
+            self.requests
+                .recv_timeout(Duration::from_millis(200))
+                .is_err()
+        }
+    }
+
+    fn read_request(stream: &TcpStream) -> Request {
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let mut headers = Vec::new();
+        loop {
+            let mut header = String::new();
+            reader.read_line(&mut header).unwrap();
+            let header = header.trim_end();
+            if header.is_empty() {
+                break;
+            }
+            let (name, value) = header.split_once(':').unwrap();
+            headers.push((name.trim().to_string(), value.trim().to_string()));
+        }
+        let length = headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case("content-length"))
+            .map_or(0, |(_, v)| v.parse().unwrap());
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        Request {
+            line: line.trim_end().to_string(),
+            headers,
+            body,
+        }
+    }
+
+    /// A subscription of `endpoint` for a new test browser, on a device named "Pixel 9".
+    fn sub_for(endpoint: &str) -> (Subscription, TestBrowser) {
+        let browser = TestBrowser::new();
+        let sub = Subscription {
+            endpoint: endpoint.to_string(),
+            p256dh: browser.p256dh(),
+            auth: browser.auth(),
+            id_hash: "a".into(),
+            device_name: "Pixel 9".into(),
+        };
+        (sub, browser)
+    }
+
+    impl Fixture {
+        fn log(&self) -> String {
+            std::fs::read_to_string(self.dir.path().join("logs").join("core.log"))
+                .unwrap_or_default()
+        }
+
+        /// The subscription saved for sign-in "a", as `send` gets it.
+        async fn saved(&self, endpoint: &str) -> (Subscription, TestBrowser) {
+            let (sub, browser) = sub_for(endpoint);
+            self.push
+                .save("a", new_sub(endpoint, &browser))
+                .await
+                .unwrap();
+            (sub, browser)
+        }
+
+        async fn gone(&self, endpoint: &str) -> i64 {
+            self.rows()
+                .await
+                .into_iter()
+                .find(|row| row.0 == endpoint)
+                .unwrap()
+                .4
+        }
+    }
+
+    /// The log's lines at `level` that name the device and the host but not the path.
+    fn assert_logged(log: &str, level: &str, path: &str, has: &[&str]) {
+        let lines: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains(&format!(" {level} ")))
+            .collect();
+        assert_eq!(lines.len(), 1, "{log}");
+        for part in ["Pixel 9", "127.0.0.1"].iter().chain(has) {
+            assert!(lines[0].contains(part), "{part} not in {}", lines[0]);
+        }
+        assert!(!lines[0].contains(path), "{path} in {}", lines[0]);
+    }
+
+    #[tokio::test]
+    async fn sends_an_encrypted_push() {
+        let f = fixture();
+        let service = FakeService::status("201 Created");
+        let endpoint = service.endpoint("one");
+        let (sub, browser) = f.saved(&endpoint).await;
+        let payload = br#"{"title":"Done"}"#;
+        f.push.send(&sub, payload, Some("session-1")).await.unwrap();
+
+        let request = service.request();
+        assert_eq!(request.line, "POST /push/one HTTP/1.1");
+        assert_eq!(request.header("Content-Encoding"), Some("aes128gcm"));
+        assert_eq!(
+            request.header("Content-Type"),
+            Some("application/octet-stream")
+        );
+        assert_eq!(request.header("TTL"), Some("86400"));
+        assert_eq!(request.header("Urgency"), Some("high"));
+        assert_eq!(request.header("Topic"), Some("session-1"));
+        let key = f.push.public_key().await.unwrap();
+        let authorization = request.header("Authorization").unwrap();
+        let (_, claims, _, _, k) = parse_authorization(authorization);
+        assert_eq!(k, key);
+        assert_eq!(claims["aud"], service.base);
+        assert_eq!(claims["exp"], f.clock.now() + 43200);
+        assert_eq!(browser.decrypt(&request.body).unwrap(), payload);
+        assert_eq!(f.log(), "");
+    }
+
+    #[tokio::test]
+    async fn no_topic_header() {
+        let f = fixture();
+        let service = FakeService::status("201 Created");
+        let (sub, _) = f.saved(&service.endpoint("one")).await;
+        f.push.send(&sub, b"x", None).await.unwrap();
+        assert_eq!(service.request().header("Topic"), None);
+    }
+
+    #[tokio::test]
+    async fn any_2xx_is_ok() {
+        for status in ["200 OK", "202 Accepted"] {
+            let f = fixture();
+            let service = FakeService::status(status);
+            let (sub, _) = f.saved(&service.endpoint("one")).await;
+            assert_eq!(f.push.send(&sub, b"x", None).await, Ok(()), "{status}");
+            assert_eq!(f.log(), "");
+        }
+    }
+
+    #[tokio::test]
+    async fn gone_marks_the_subscription() {
+        for (status, code) in [("404 Not Found", "404"), ("410 Gone", "410")] {
+            let f = fixture();
+            let service = FakeService::status(status);
+            let endpoint = service.endpoint("secret-path");
+            let (sub, _) = f.saved(&endpoint).await;
+            assert_eq!(
+                f.push.send(&sub, b"x", None).await,
+                Err(SendError::Gone),
+                "{status}"
+            );
+            assert_eq!(f.gone(&endpoint).await, 1);
+            assert_logged(&f.log(), "INFO", "secret-path", &[code]);
+            assert!(!f.log().contains(" ERROR "));
+            // Gone: not sent to again, not taken back.
+            assert!(f.push.live().await.unwrap().is_empty());
+            assert_eq!(f.push.for_sign_in("a").await.unwrap(), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn other_answers_fail_and_are_logged() {
+        for (status, code) in [
+            ("500 Internal Server Error", "500"),
+            ("429 Too Many Requests", "429"),
+            ("400 Bad Request", "400"),
+        ] {
+            let f = fixture();
+            let service = FakeService::status(status);
+            let endpoint = service.endpoint("secret-path");
+            let (sub, _) = f.saved(&endpoint).await;
+            assert_eq!(
+                f.push.send(&sub, b"x", None).await,
+                Err(SendError::Failed(code.to_string())),
+                "{status}"
+            );
+            assert_eq!(f.gone(&endpoint).await, 0);
+            assert_logged(&f.log(), "ERROR", "secret-path", &[code]);
+        }
+
+        // A redirect is not followed.
+        let f = fixture();
+        let elsewhere = FakeService::status("201 Created");
+        let service = FakeService::start(Some(format!(
+            "HTTP/1.1 301 Moved Permanently\r\nLocation: {}\r\nContent-Length: 0\r\n\
+             Connection: close\r\n\r\n",
+            elsewhere.endpoint("moved")
+        )));
+        let endpoint = service.endpoint("secret-path");
+        let (sub, _) = f.saved(&endpoint).await;
+        assert_eq!(
+            f.push.send(&sub, b"x", None).await,
+            Err(SendError::Failed("301".into()))
+        );
+        service.request();
+        assert!(elsewhere.got_nothing());
+        assert_eq!(f.gone(&endpoint).await, 0);
+        assert_logged(&f.log(), "ERROR", "secret-path", &["301"]);
+    }
+
+    #[tokio::test]
+    async fn unreachable_fails() {
+        let f = fixture();
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let endpoint = format!("http://127.0.0.1:{port}/push/secret-path");
+        let (sub, _) = f.saved(&endpoint).await;
+        assert!(matches!(
+            f.push.send(&sub, b"x", None).await,
+            Err(SendError::Failed(_))
+        ));
+        assert_eq!(f.gone(&endpoint).await, 0);
+        assert_logged(&f.log(), "ERROR", "secret-path", &[]);
+    }
+
+    #[tokio::test]
+    async fn a_silent_service_times_out() {
+        let mut f = fixture();
+        f.push = Push::new(f.db.clone(), Log::new(f.dir.path()), f.clock.clone())
+            .with_timeouts(Duration::from_millis(300), Duration::from_millis(300));
+        let service = FakeService::start(None);
+        let (sub, _) = f.saved(&service.endpoint("secret-path")).await;
+        let started = Instant::now();
+        assert!(matches!(
+            f.push.send(&sub, b"x", None).await,
+            Err(SendError::Failed(_))
+        ));
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(250), "{took:?}");
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        service.request();
+        assert_logged(&f.log(), "ERROR", "secret-path", &[]);
+    }
+
+    #[tokio::test]
+    async fn too_large_is_not_sent() {
+        let f = fixture();
+        let service = FakeService::status("201 Created");
+        let (sub, _) = f.saved(&service.endpoint("secret-path")).await;
+        assert_eq!(
+            f.push.send(&sub, &[b'a'; 3001], None).await,
+            Err(SendError::Failed("payload too large".into()))
+        );
+        assert!(service.got_nothing());
+        assert_logged(&f.log(), "ERROR", "secret-path", &["payload too large"]);
+    }
 }

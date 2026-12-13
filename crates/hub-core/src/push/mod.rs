@@ -3,6 +3,9 @@
 //! key (RFC 8292) and POSTed to the browser's push service through `hub-http`.
 // Used by the push API and the notifier (PRD25-S2).
 #![cfg_attr(not(test), allow(dead_code))]
+// `send` is tested only where a local push service is allowed (test-hooks); the notifier
+// (PRD25-S2) uses it in every build.
+#![cfg_attr(all(test, not(feature = "test-hooks")), allow(dead_code))]
 
 mod crypto;
 #[cfg(any(test, feature = "test-hooks"))]
@@ -57,8 +60,6 @@ pub enum SaveError {
     Store(StoreError),
 }
 
-// Not used before the next commit (send). TODO(this PR): drop.
-#[cfg_attr(test, allow(dead_code))]
 /// Why [`Push::send`] did not deliver.
 #[derive(Debug, PartialEq, Eq)]
 pub enum SendError {
@@ -103,6 +104,9 @@ const PUSH_SERVICES: &[&str] = &[
     // Mozilla: Firefox.
     "push.services.mozilla.com",
 ];
+
+/// How long a push service keeps a message for a browser that is not reachable: 24 hours (D1).
+const TTL: u32 = 24 * 60 * 60;
 
 /// The longest endpoint taken, in characters.
 const MAX_ENDPOINT: usize = 2048;
@@ -187,7 +191,6 @@ fn query_subscriptions(
     Ok(out)
 }
 
-#[cfg_attr(test, allow(dead_code))]
 /// The timeouts of a push request.
 #[derive(Debug, Clone, Copy)]
 struct Timeouts {
@@ -204,7 +207,6 @@ impl Default for Timeouts {
     }
 }
 
-#[cfg_attr(test, allow(dead_code))]
 /// The push core. Shared between tasks as `Arc<Push>`.
 pub struct Push {
     db: Db,
@@ -223,9 +225,9 @@ impl Push {
         }
     }
 
-    #[allow(dead_code)]
-    /// Short timeouts, for the test of a push service that never answers.
-    #[cfg(test)]
+    /// Short timeouts, for the test of a push service that never answers. Only test builds
+    /// reach a local push service.
+    #[cfg(all(test, feature = "test-hooks"))]
     fn with_timeouts(mut self, connect: Duration, total: Duration) -> Push {
         self.timeouts = Timeouts { connect, total };
         self
@@ -373,5 +375,103 @@ impl Push {
                 Ok(live)
             })
             .await?)
+    }
+
+    /// Sends `payload` to `sub`: encrypted for its browser (RFC 8291), signed with the VAPID key
+    /// (RFC 8292), POSTed to its endpoint with `TTL` 24 hours, `Urgency: high` and `Topic` when
+    /// given (a newer message with the same topic replaces one not yet delivered). Any 2xx is
+    /// delivered. 404 and 410 mark the subscription gone and log at INFO. Anything else (another
+    /// status, no connection, a timeout, a payload over 3000 bytes) is logged as an ERROR and
+    /// returned as `Failed`. No retry (decision 24). The log has the device name and the
+    /// endpoint's host, never the whole endpoint: that is the device's push address.
+    pub async fn send(
+        &self,
+        sub: &Subscription,
+        payload: &[u8],
+        topic: Option<&str>,
+    ) -> Result<(), SendError> {
+        let host = Uri::try_from(sub.endpoint.as_str())
+            .ok()
+            .and_then(|uri| uri.host().map(str::to_string))
+            .unwrap_or_default();
+        let answer = self.post(sub, payload, topic).await;
+        let reason = match answer {
+            Ok(status) if (200..300).contains(&status) => return Ok(()),
+            Ok(status @ (404 | 410)) => {
+                let endpoint = sub.endpoint.clone();
+                let marked = self
+                    .db
+                    .call(move |conn| {
+                        conn.execute(
+                            "UPDATE push_subscriptions SET gone = 1 WHERE endpoint = ?1",
+                            [&endpoint],
+                        )
+                    })
+                    .await;
+                self.log.info(&format!(
+                    "Push to {} ({host}): the subscription is gone ({status})",
+                    sub.device_name
+                ));
+                if let Err(e) = marked {
+                    self.log.error(&format!(
+                        "Push to {} ({host}): could not mark the subscription gone: {e}",
+                        sub.device_name
+                    ));
+                }
+                return Err(SendError::Gone);
+            }
+            Ok(status) => status.to_string(),
+            // An error's text could hold the URL; only the host goes to the log.
+            Err(e) => e.replace(&sub.endpoint, &host),
+        };
+        self.log.error(&format!(
+            "Push to {} ({host}) failed: {reason}",
+            sub.device_name
+        ));
+        Err(SendError::Failed(reason))
+    }
+
+    /// Encrypts, signs and POSTs one push; the status the push service answered.
+    async fn post(
+        &self,
+        sub: &Subscription,
+        payload: &[u8],
+        topic: Option<&str>,
+    ) -> Result<u16, String> {
+        let body = crypto::encrypt(&sub.p256dh, &sub.auth, payload).map_err(|e| match e {
+            crypto::EncryptError::TooLarge => "payload too large".to_string(),
+            crypto::EncryptError::Failed(why) => why.to_string(),
+        })?;
+        let authorization = self
+            .key()
+            .await
+            .map_err(|e| e.to_string())?
+            .authorization(&sub.endpoint, self.clock.now())?;
+        let endpoint = sub.endpoint.clone();
+        let topic = topic.map(str::to_string);
+        let timeouts = self.timeouts;
+        tokio::task::spawn_blocking(move || {
+            let agent = hub_http::agent(&endpoint, timeouts.connect, timeouts.total)?;
+            let mut request = agent
+                .post(&endpoint)
+                .header("Content-Encoding", "aes128gcm")
+                .header("Content-Type", "application/octet-stream")
+                .header("TTL", TTL.to_string())
+                .header("Urgency", "high")
+                .header("Authorization", authorization);
+            if let Some(topic) = topic {
+                request = request.header("Topic", topic);
+            }
+            let response = request
+                .config()
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .build()
+                .send(&body[..])
+                .map_err(|e| e.to_string())?;
+            Ok(response.status().as_u16())
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 }
