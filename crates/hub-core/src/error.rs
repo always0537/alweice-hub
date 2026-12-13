@@ -49,6 +49,29 @@ impl ApiError {
         )
     }
 
+    /// A request of a locked browser (PRD-27): only unlocking and signing in or out pass.
+    pub fn locked() -> ApiError {
+        Self::new(StatusCode::LOCKED, "LOCKED", "The Hub is locked.")
+    }
+
+    /// A route only a signed-in browser may use, called with the CLI's token.
+    pub fn browser_only() -> ApiError {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "BROWSER_ONLY",
+            "This is only for a signed-in browser.",
+        )
+    }
+
+    /// The fifth wrong password in a row on the lock screen: the sign-in is gone.
+    pub fn unlock_signed_out() -> ApiError {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "UNLOCK_SIGNED_OUT",
+            "Too many wrong passwords. You've been signed out.",
+        )
+    }
+
     pub fn cross_site() -> ApiError {
         Self::new(
             StatusCode::FORBIDDEN,

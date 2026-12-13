@@ -31,6 +31,9 @@ use sha2::{Digest, Sha256};
 use crate::API_VERSION;
 use crate::error::ApiError;
 use crate::guard::is_api_path;
+use crate::ids::new_hex_id;
+use crate::lock::device::device_name;
+use crate::lock::{Device, allowed_while_locked, read_device, state_fields, user_agent};
 use crate::server::AppState;
 use crate::startup::random_secret;
 
@@ -98,7 +101,7 @@ pub fn set_password(conn: &mut Connection, password: &str) -> Result<(), SetPass
     tx.commit().map_err(SetPasswordError::Sqlite)
 }
 
-fn verify_password(hash: &str, password: &str) -> bool {
+pub(crate) fn verify_password(hash: &str, password: &str) -> bool {
     PasswordHash::new(hash).is_ok_and(|h| {
         Argon2::default()
             .verify_password(password.as_bytes(), &h)
@@ -140,6 +143,11 @@ pub(crate) fn cookie_name(port: u16) -> String {
     format!("alweice_session_{port}")
 }
 
+/// The `Set-Cookie` that removes the sign-in cookie from the browser.
+pub(crate) fn cleared_cookie(port: u16) -> HeaderValue {
+    set_cookie(port, "", 0)
+}
+
 fn set_cookie(port: u16, value: &str, max_age: i64) -> HeaderValue {
     let v = format!(
         "{}={value}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}",
@@ -171,12 +179,14 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
 /// A valid sign-in from the cookie.
 struct Session {
     id_hash: String,
+    /// Its device (a missing name already filled in).
+    device: Device,
     /// The value to send back in `Set-Cookie` when the expiry moved.
     refreshed_cookie: Option<String>,
 }
 
 impl AppState {
-    async fn password_hash(&self) -> Result<Option<String>, ApiError> {
+    pub(crate) async fn password_hash(&self) -> Result<Option<String>, ApiError> {
         self.db
             .call(|c| {
                 c.query_row("SELECT password_hash FROM auth WHERE id = 1", [], |r| {
@@ -206,6 +216,7 @@ impl AppState {
         let id_hash = sha256_hex(&value);
         let now = self.config.clock.now();
         let key = id_hash.clone();
+        let agent = user_agent(headers).to_string();
         let found = self
             .db
             .call(move |c| match sign_in_row(c, &key)? {
@@ -214,20 +225,23 @@ impl AppState {
                     c.execute("DELETE FROM login_sessions WHERE id_hash = ?1", [&key])?;
                     Ok(None)
                 }
-                Some((_, extended_at)) if now - extended_at >= EXTEND_EVERY_SECS => {
-                    c.execute(
-                        "UPDATE login_sessions SET expires_at = ?1, extended_at = ?2
-                             WHERE id_hash = ?3",
-                        params![now + SESSION_SECS, now, key],
-                    )?;
-                    Ok(Some(true))
+                Some((_, extended_at)) => {
+                    let extended = now - extended_at >= EXTEND_EVERY_SECS;
+                    if extended {
+                        c.execute(
+                            "UPDATE login_sessions SET expires_at = ?1, extended_at = ?2
+                                 WHERE id_hash = ?3",
+                            params![now + SESSION_SECS, now, key],
+                        )?;
+                    }
+                    Ok(Some((extended, read_device(c, &key, &agent)?)))
                 }
-                Some(_) => Ok(Some(false)),
             })
             .await
             .map_err(|e| self.internal("read sign-in", e))?;
-        Ok(found.map(|extended| Session {
+        Ok(found.map(|(extended, device)| Session {
             id_hash,
+            device,
             refreshed_cookie: extended.then_some(value),
         }))
     }
@@ -279,13 +293,24 @@ pub(crate) async fn gate(
         Ok(None) => {
             let mut resp = ApiError::unauthorized().into_response();
             // A cookie that no longer signs in is of no use to the browser.
-            if cookie_value(req.headers(), state.port).is_some() {
+            if let Some(value) = cookie_value(req.headers(), state.port) {
+                // Its lock too (the password set again, or expired).
+                state.locks.remove(&sha256_hex(&value));
                 resp.headers_mut()
-                    .insert(header::SET_COOKIE, set_cookie(state.port, "", 0));
+                    .insert(header::SET_COOKIE, cleared_cookie(state.port));
             }
             resp
         }
         Ok(Some(session)) => {
+            let now = state.config.clock.now();
+            if state
+                .locks
+                .is_locked(&session.id_hash, now, state.lock_after_secs())
+                && !allowed_while_locked(req.method(), req.uri().path())
+            {
+                let resp = ApiError::locked().into_response();
+                return with_refresh(resp, state.port, &session);
+            }
             req.extensions_mut().insert(Auth::Cookie {
                 id_hash: session.id_hash.clone(),
             });
@@ -295,7 +320,8 @@ pub(crate) async fn gate(
     }
 }
 
-/// `GET /api/auth/state`. `signedIn` looks at the cookie only.
+/// `GET /api/auth/state`. `signedIn` looks at the cookie only. Answered while locked too, and
+/// it is not use: it does not keep the device unlocked.
 pub(crate) async fn state(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let password_set = match state.password_hash().await {
         Ok(h) => h.is_some(),
@@ -309,12 +335,16 @@ pub(crate) async fn state(State(state): State<Arc<AppState>>, headers: HeaderMap
     } else {
         None
     };
-    let resp = axum::Json(json!({
+    let mut body = json!({
         "api": API_VERSION,
         "passwordSet": password_set,
         "signedIn": session.is_some(),
-    }))
-    .into_response();
+    });
+    let sign_in = session.as_ref().map(|s| (s.id_hash.as_str(), &s.device));
+    for (key, value) in state_fields(&state, &headers, sign_in) {
+        body[key] = value;
+    }
+    let resp = axum::Json(body).into_response();
     match &session {
         Some(s) => with_refresh(resp, state.port, s),
         None => resp,
@@ -322,7 +352,7 @@ pub(crate) async fn state(State(state): State<Arc<AppState>>, headers: HeaderMap
 }
 
 /// The `password` field of a login body, or the 4xx to send.
-fn login_password(body: Result<Bytes, BytesRejection>) -> Result<String, ApiError> {
+pub(crate) fn login_password(body: Result<Bytes, BytesRejection>) -> Result<String, ApiError> {
     let body = body.map_err(|e| {
         if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
             ApiError::payload_too_large()
@@ -352,6 +382,7 @@ pub(crate) async fn login(
 ) -> Response {
     // Signing in again replaces the sign-in this browser already had.
     let replaced = cookie_value(&headers, state.port).map(|v| sha256_hex(&v));
+    let name = device_name(user_agent(&headers));
     let password = match login_password(body) {
         Ok(p) => p,
         Err(e) => return e.into_response(),
@@ -385,22 +416,29 @@ pub(crate) async fn login(
     let value = random_secret();
     let id_hash = sha256_hex(&value);
     let now = state.config.clock.now();
+    let (row_id, old_id) = (id_hash.clone(), replaced.clone());
     let saved = state
         .db
         .call(move |c| {
             c.execute("DELETE FROM login_sessions WHERE expires_at <= ?1", [now])?;
-            if let Some(old) = replaced {
+            if let Some(old) = old_id {
                 c.execute("DELETE FROM login_sessions WHERE id_hash = ?1", [old])?;
             }
             c.execute(
-                "INSERT INTO login_sessions (id_hash, expires_at, extended_at) VALUES (?1, ?2, ?3)",
-                params![id_hash, now + SESSION_SECS, now],
+                "INSERT INTO login_sessions (id_hash, expires_at, extended_at, device_id, name,
+                                             created_at, last_used_at, unlock_failures)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?3, ?3, 0)",
+                params![row_id, now + SESSION_SECS, now, new_hex_id(), name],
             )
         })
         .await;
     if let Err(e) = saved {
         return state.internal("save sign-in", e).into_response();
     }
+    if let Some(old) = &replaced {
+        state.locks.remove(old);
+    }
+    state.locks.start(&id_hash, now);
     let mut resp = StatusCode::NO_CONTENT.into_response();
     resp.headers_mut().insert(
         header::SET_COOKIE,
@@ -414,16 +452,18 @@ pub(crate) async fn logout(State(state): State<Arc<AppState>>, req: Request) -> 
     let Some(Auth::Cookie { id_hash }) = req.extensions().get::<Auth>().cloned() else {
         return StatusCode::NO_CONTENT.into_response();
     };
+    let key = id_hash.clone();
     let deleted = state
         .db
-        .call(move |c| c.execute("DELETE FROM login_sessions WHERE id_hash = ?1", [id_hash]))
+        .call(move |c| c.execute("DELETE FROM login_sessions WHERE id_hash = ?1", [key]))
         .await;
     if let Err(e) = deleted {
         return state.internal("end sign-in", e).into_response();
     }
+    state.locks.remove(&id_hash);
     let mut resp = StatusCode::NO_CONTENT.into_response();
     resp.headers_mut()
-        .insert(header::SET_COOKIE, set_cookie(state.port, "", 0));
+        .insert(header::SET_COOKIE, cleared_cookie(state.port));
     resp
 }
 

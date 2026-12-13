@@ -20,6 +20,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0007_folders.sql"),
     include_str!("../migrations/0008_drop_session_resumes.sql"),
     include_str!("../migrations/0009_pictures.sql"),
+    include_str!("../migrations/0010_devices.sql"),
 ];
 
 pub const NEWER_MESSAGE: &str = "This data folder was created by a newer version.";
@@ -128,7 +129,7 @@ mod tests {
     fn store_new_folder_gets_the_latest_version() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 9);
+        assert_eq!(version(&conn).unwrap(), 10);
         assert_eq!(
             tables(&conn),
             vec![
@@ -158,7 +159,7 @@ mod tests {
         drop(conn);
         // The upgrades use plain CREATE TABLE: running them again would fail.
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 9);
+        assert_eq!(version(&conn).unwrap(), 10);
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM auth", [], |r| r.get(0))
             .unwrap();
@@ -205,7 +206,7 @@ mod tests {
             .unwrap();
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 9);
+        assert_eq!(version(&conn).unwrap(), 10);
         assert!(tables(&conn).contains(&"agents".to_string()));
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM auth", [], |r| r.get(0))
@@ -288,7 +289,7 @@ mod tests {
         assert!(!tables(&conn).contains(&"sessions".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 9);
+        assert_eq!(version(&conn).unwrap(), 10);
         assert!(tables(&conn).contains(&"sessions".to_string()));
         assert!(tables(&conn).contains(&"default_agent".to_string()));
         let name: String = conn
@@ -317,7 +318,7 @@ mod tests {
         assert!(tables(&conn).contains(&"session_resumes".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 9);
+        assert_eq!(version(&conn).unwrap(), 10);
         assert!(!tables(&conn).contains(&"session_resumes".to_string()));
         let index: i64 = conn
             .query_row(
@@ -379,7 +380,7 @@ mod tests {
         // A new folder: the three columns.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 9);
+        assert_eq!(version(&conn).unwrap(), 10);
         assert_eq!(marks(&conn), expected);
         drop(conn);
 
@@ -395,7 +396,7 @@ mod tests {
         assert!(marks(&conn).is_empty());
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 9);
+        assert_eq!(version(&conn).unwrap(), 10);
         assert_eq!(marks(&conn), expected);
         type Upgraded = (
             String,
@@ -485,7 +486,7 @@ mod tests {
         // A new folder: the table and its columns.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 9);
+        assert_eq!(version(&conn).unwrap(), 10);
         assert_eq!(columns(&conn), expected);
         drop(conn);
 
@@ -506,7 +507,7 @@ mod tests {
         before.retain(|t| t != "session_resumes");
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 9);
+        assert_eq!(version(&conn).unwrap(), 10);
         let mut after = tables(&conn);
         after.retain(|t| t != "folders" && t != "pictures");
         assert_eq!(after, before);
@@ -582,7 +583,7 @@ mod tests {
         assert!(!before.contains(&"pictures".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 9);
+        assert_eq!(version(&conn).unwrap(), 10);
         let mut after = tables(&conn);
         after.retain(|t| t != "pictures");
         assert_eq!(after, before);
@@ -594,6 +595,136 @@ mod tests {
             })
             .unwrap();
         assert_eq!(row, ("01A".into(), "/w".into(), 7));
+    }
+
+    #[test]
+    fn store_login_sessions_have_device_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open(dir.path()).unwrap();
+        assert_eq!(version(&conn).unwrap(), 10);
+        let mut stmt = conn
+            .prepare(
+                "SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('login_sessions')
+                 ORDER BY cid",
+            )
+            .unwrap();
+        let columns: Vec<(String, String, bool, Option<String>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let expected: Vec<(String, String, bool, Option<String>)> = [
+            ("id_hash", "TEXT", false, None),
+            ("expires_at", "INTEGER", true, None),
+            ("extended_at", "INTEGER", true, None),
+            ("device_id", "TEXT", false, None),
+            ("name", "TEXT", false, None),
+            ("created_at", "INTEGER", true, Some("0")),
+            ("last_used_at", "INTEGER", false, None),
+            ("unlock_failures", "INTEGER", true, Some("0")),
+            ("passkey_id", "BLOB", false, None),
+            ("passkey_key", "BLOB", false, None),
+            ("passkey_alg", "INTEGER", false, None),
+            ("passkey_count", "INTEGER", false, None),
+        ]
+        .iter()
+        .map(|(n, t, nn, d)| (n.to_string(), t.to_string(), *nn, d.map(str::to_string)))
+        .collect();
+        assert_eq!(columns, expected);
+        drop(stmt);
+        // `device_id` has a unique index of its own.
+        let unique: Vec<String> = conn
+            .prepare(
+                "SELECT ii.name FROM pragma_index_list('login_sessions') AS il,
+                                    pragma_index_info(il.name) AS ii
+                 WHERE il.name = 'login_sessions_device_id' AND il.\"unique\" = 1",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(unique, vec!["device_id".to_string()]);
+        let add = |id: &str, device: &str| {
+            conn.execute(
+                "INSERT INTO login_sessions (id_hash, expires_at, extended_at, device_id)
+                 VALUES (?1, 1, 1, ?2)",
+                [id, device],
+            )
+        };
+        add("a", "d1").unwrap();
+        assert!(add("b", "d1").is_err());
+    }
+
+    #[test]
+    fn store_upgrade_fills_device_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open_with(dir.path(), &MIGRATIONS[..9]).unwrap();
+        conn.execute(
+            "INSERT INTO login_sessions (id_hash, expires_at, extended_at)
+             VALUES ('one', 100, 50), ('two', 200, 60)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let conn = open(dir.path()).unwrap();
+        assert_eq!(version(&conn).unwrap(), 10);
+        type Row = (
+            String,
+            i64,
+            String,
+            Option<String>,
+            i64,
+            Option<i64>,
+            i64,
+            Option<Vec<u8>>,
+            Option<Vec<u8>>,
+            Option<i64>,
+            Option<i64>,
+        );
+        let mut stmt = conn
+            .prepare(
+                "SELECT id_hash, expires_at, device_id, name, created_at, last_used_at,
+                        unlock_failures, passkey_id, passkey_key, passkey_alg, passkey_count
+                 FROM login_sessions ORDER BY id_hash",
+            )
+            .unwrap();
+        let rows: Vec<Row> = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].0.as_str(), rows[0].1), ("one", 100));
+        assert_eq!((rows[1].0.as_str(), rows[1].1), ("two", 200));
+        for row in &rows {
+            let id = &row.2;
+            assert_eq!(id.len(), 32, "{id}");
+            assert!(
+                id.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                "{id}"
+            );
+            assert_eq!(
+                (&row.3, row.4, row.5, row.6, &row.7, &row.8, row.9, row.10),
+                (&None, 0, None, 0, &None, &None, None, None)
+            );
+        }
+        assert_ne!(rows[0].2, rows[1].2);
     }
 
     #[test]

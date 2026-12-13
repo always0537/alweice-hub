@@ -7,8 +7,9 @@ publish = false
 
 [features]
 # HUB_TEST_HANG, HUB_TEST_SESSION_SCRIPT (the script session driver of hub-agent's fake
-# feature), HUB_TEST_QUOTA_SCRIPT (quotas read from a file) and HUB_TEST_PICTURE_SAVE_FAIL
-# (render_html cannot save) through ServerConfig::hooks,
+# feature), HUB_TEST_QUOTA_SCRIPT (quotas read from a file), HUB_TEST_PICTURE_SAVE_FAIL
+# (render_html cannot save) and HUB_TEST_LOCK_IDLE_SECS (browsers lock sooner) through
+# ServerConfig::hooks,
 # and store::bump_version_for_test for hub-cli's <executable>.test-bump-db (hub-cli's
 # test-hooks turns this on); never enabled in release builds.
 test-hooks = ["hub-agent/fake"]

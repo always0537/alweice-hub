@@ -40,6 +40,7 @@ use crate::error::ApiError;
 use crate::events;
 use crate::guard;
 use crate::hub;
+use crate::lock::{self, Locks};
 use crate::log::Log;
 use crate::pictures::{self, RenderHtml};
 use crate::quotas::{self, QuotaSettings, ReadOverride};
@@ -133,6 +134,10 @@ pub struct TestHooks {
     /// `HUB_TEST_PICTURE_SAVE_FAIL=1`: `render_html` fails every time it saves a copy.
     #[cfg(feature = "test-hooks")]
     pub picture_save_fail: bool,
+    /// `HUB_TEST_LOCK_IDLE_SECS`: how many seconds a browser may go unused before it locks;
+    /// `None` is 5 minutes.
+    #[cfg(feature = "test-hooks")]
+    pub lock_idle_secs: Option<i64>,
 }
 
 impl TestHooks {
@@ -175,6 +180,15 @@ impl TestHooks {
             return every;
         }
         crate::events::PING_EVERY
+    }
+
+    /// How many seconds a browser may go unused before it locks.
+    pub(crate) fn lock_after_secs(&self) -> i64 {
+        #[cfg(feature = "test-hooks")]
+        if let Some(secs) = self.lock_idle_secs {
+            return secs;
+        }
+        crate::lock::LOCK_AFTER_SECS
     }
 
     /// The git the working folders are asked about with: `HUB_TEST_GIT` when set, else the one
@@ -273,6 +287,8 @@ pub struct AppState {
     /// How many of those are a browser's (signed in with a cookie, not the CLI's token); the
     /// quota service reads the agents' quotas while there is one.
     pub(crate) browsers: watch::Sender<usize>,
+    /// Whether each browser sign-in is locked (PRD-27); empty at start, so all are.
+    pub(crate) locks: Locks,
 }
 
 impl AppState {
@@ -335,6 +351,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(quotas::api::routes())
         .merge(events::routes())
         .merge(pictures::api::routes())
+        .merge(lock::routes())
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(from_fn_with_state(state.clone(), auth::gate))
@@ -502,6 +519,7 @@ pub async fn serve(
         closing: closing_rx,
         sockets: sockets_tx,
         browsers: browsers_tx,
+        locks: Locks::default(),
     });
     let app = router(state);
     let (stop, stopped) = oneshot::channel::<()>();

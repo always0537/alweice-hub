@@ -15,6 +15,7 @@ use common::{Socket, TestCore, next, origin, sign_in, try_connect};
 use hub_core::clock::Clock;
 use hub_platform::testing::write_fake_cli;
 use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite;
 
 /// How long a test waits to see that something does not happen.
 const QUIET: Duration = Duration::from_secs(1);
@@ -200,6 +201,65 @@ fn a_browser_connecting_reads_quota() {
     // Each time again: a reload, a reconnect.
     close(socket);
     let _socket = browser(&c);
+    assert_eq!(
+        wait_lines(&c, 2),
+        [
+            format!("quota {agent} claude connect ok"),
+            format!("quota {agent} claude connect ok"),
+        ]
+    );
+}
+
+#[test]
+fn a_locked_browser_is_not_connected() {
+    let c = quota_core(|_| {});
+    let agent = add_agent(&c, None, "work");
+    write_quotas(&c, json!({ &agent: {"quota": quota(1500)} }));
+    first_session(&c, &agent);
+    let cookie = sign_in(&c);
+    let origin = origin(&c);
+    let headers = [("Cookie", cookie.as_str()), ("Origin", origin.as_str())];
+    let connect = || {
+        let mut socket = try_connect(&c, "since=0", &headers).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(next(&mut socket)["type"], "hello");
+        socket
+    };
+    let mut socket = connect();
+    let connected = vec![format!("quota {agent} claude connect ok")];
+    assert_eq!(wait_lines(&c, 1), connected);
+
+    // Locked: the socket closes, and the browser counts as gone.
+    let r = c.req(
+        "POST",
+        "/api/lock",
+        &[("Cookie", &cookie), common::JSON],
+        Some("{}"),
+    );
+    assert_eq!(r.status, 204, "{}", r.body);
+    loop {
+        if let tungstenite::Message::Close(frame) = common::read_message(&mut socket).unwrap() {
+            assert_eq!(
+                frame.map(|f| u16::from(f.code)),
+                Some(hub_core::events::LOCKED)
+            );
+            break;
+        }
+    }
+    // Answers the close, so the core lets go of the socket at once.
+    while socket.read().is_ok() {}
+    std::thread::sleep(QUIET);
+    assert_eq!(quota_lines(&c), connected);
+
+    // Unlocked, it connects again: one more read.
+    let body = json!({ "password": PASSWORD }).to_string();
+    let r = c.req(
+        "POST",
+        "/api/unlock",
+        &[("Cookie", &cookie), common::JSON],
+        Some(&body),
+    );
+    assert_eq!(r.status, 204, "{}", r.body);
+    let _socket = connect();
     assert_eq!(
         wait_lines(&c, 2),
         [
