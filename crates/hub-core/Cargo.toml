@@ -10,10 +10,11 @@ publish = false
 # feature), HUB_TEST_QUOTA_SCRIPT (quotas read from a file), HUB_TEST_PICTURE_SAVE_FAIL
 # (render_html cannot save) and HUB_TEST_LOCK_IDLE_SECS (browsers lock sooner) through
 # ServerConfig::hooks,
-# store::bump_version_for_test for hub-cli's <executable>.test-bump-db, and hub_core::push_testing
-# (a browser's push keys that decrypt what the core sends; needs p256) (hub-cli's test-hooks turns
-# this on); never enabled in release builds.
-test-hooks = ["hub-agent/fake", "dep:p256"]
+# store::bump_version_for_test for hub-cli's <executable>.test-bump-db, hub_core::push_testing
+# (a browser's push keys that decrypt what the core sends; needs p256), and pushes to local test
+# push services (`http://`, through hub-http's test-hooks, to 127.0.0.1 and localhost) (hub-cli's
+# test-hooks turns this on); never enabled in release builds.
+test-hooks = ["hub-agent/fake", "hub-http/test-hooks", "dep:p256"]
 
 [dependencies]
 argon2 = "0.6.0"
@@ -22,6 +23,7 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "toki
 base64 = "0.22.1"
 ciborium = "0.2.2"
 hub-agent.workspace = true
+hub-http.workspace = true
 hub-platform = { workspace = true, features = ["process"] }
 lol_html = "3.0.3"
 # Only for hub_core::push_testing (test-hooks); release builds do not have it (ADR-25-1). The same

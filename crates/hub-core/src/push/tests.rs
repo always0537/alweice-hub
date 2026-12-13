@@ -1,8 +1,19 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use p256::ecdsa::signature::Verifier;
+use p256::ecdsa::{Signature, VerifyingKey};
+use tempfile::TempDir;
 
 use super::crypto::{self, EncryptError, MAX_PAYLOAD, RECORD_SIZE};
 use super::testing::TestBrowser;
+use super::vapid::{SUBJECT, TOKEN_LIFETIME, audience};
+use super::{NewSubscription, Push, SaveError, Subscription, check_endpoint};
+use crate::clock::{Clock, ManualClock};
+use crate::log::Log;
+use crate::server::Db;
 
 /// A base64url value as RFC 8291 prints it: wrapped, with whitespace that is not part of it.
 fn b64(text: &str) -> Vec<u8> {
@@ -162,18 +173,6 @@ fn a_browser_key_off_the_curve_is_refused() {
 
 // ---- The push core and its VAPID key ----
 
-use std::sync::Arc;
-
-use p256::ecdsa::signature::Verifier;
-use p256::ecdsa::{Signature, VerifyingKey};
-use tempfile::TempDir;
-
-use super::Push;
-use super::vapid::{SUBJECT, TOKEN_LIFETIME, audience};
-use crate::clock::{Clock, ManualClock};
-use crate::log::Log;
-use crate::server::Db;
-
 /// A push core on a new data folder, at unix time 1_700_000_000.
 struct Fixture {
     dir: TempDir,
@@ -320,4 +319,344 @@ fn audience_is_the_origin() {
     );
     assert_eq!(audience("not a url"), None);
     assert_eq!(audience("/only/a/path"), None);
+}
+
+// ---- Subscriptions ----
+
+const FCM: &str = "https://fcm.googleapis.com/fcm/send/one";
+const FCM_2: &str = "https://fcm.googleapis.com/fcm/send/two";
+const WNS: &str = "https://wns2-by3p.notify.windows.com/w/?token=abc";
+
+/// A subscription with a test browser's keys.
+fn new_sub(endpoint: &str, browser: &TestBrowser) -> NewSubscription {
+    NewSubscription {
+        endpoint: endpoint.to_string(),
+        p256dh: browser.p256dh().to_vec(),
+        auth: browser.auth().to_vec(),
+    }
+}
+
+/// A stored subscription row: endpoint, p256dh, auth, id_hash, gone.
+type Row = (String, Vec<u8>, Vec<u8>, String, i64);
+
+impl Fixture {
+    /// A sign-in that ends at `expires_at`, named `name`.
+    async fn sign_in(&self, id_hash: &str, expires_at: i64, name: Option<&str>) {
+        let (id_hash, name) = (id_hash.to_string(), name.map(str::to_string));
+        self.db
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO login_sessions (id_hash, expires_at, extended_at, device_id, name)
+                     VALUES (?1, ?2, 0, lower(hex(randomblob(16))), ?3)",
+                    rusqlite::params![id_hash, expires_at, name],
+                )
+            })
+            .await
+            .unwrap();
+    }
+
+    /// A subscription row written straight into the database.
+    async fn insert(&self, endpoint: &str, id_hash: &str, gone: bool) -> TestBrowser {
+        let browser = TestBrowser::new();
+        let row = (
+            endpoint.to_string(),
+            browser.p256dh().to_vec(),
+            browser.auth().to_vec(),
+            id_hash.to_string(),
+            i64::from(gone),
+        );
+        self.db
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO push_subscriptions (endpoint, p256dh, auth, id_hash, gone)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![row.0, row.1, row.2, row.3, row.4],
+                )
+            })
+            .await
+            .unwrap();
+        browser
+    }
+
+    async fn rows(&self) -> Vec<Row> {
+        self.db
+            .call(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT endpoint, p256dh, auth, id_hash, gone FROM push_subscriptions
+                     ORDER BY endpoint",
+                )?;
+                stmt.query_map([], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })?
+                .collect()
+            })
+            .await
+            .unwrap()
+    }
+}
+
+fn row(endpoint: &str, browser: &TestBrowser, id_hash: &str, gone: i64) -> Row {
+    (
+        endpoint.to_string(),
+        browser.p256dh().to_vec(),
+        browser.auth().to_vec(),
+        id_hash.to_string(),
+        gone,
+    )
+}
+
+#[tokio::test]
+async fn saves_a_subscription() {
+    let f = fixture();
+    let browser = TestBrowser::new();
+    f.push.save("a", new_sub(FCM, &browser)).await.unwrap();
+    assert_eq!(f.rows().await, vec![row(FCM, &browser, "a", 0)]);
+}
+
+#[tokio::test]
+async fn rebinds_an_endpoint() {
+    let f = fixture();
+    let first = TestBrowser::new();
+    f.push.save("a", new_sub(FCM, &first)).await.unwrap();
+    let second = TestBrowser::new();
+    f.push.save("b", new_sub(FCM, &second)).await.unwrap();
+    assert_eq!(f.rows().await, vec![row(FCM, &second, "b", 0)]);
+}
+
+#[tokio::test]
+async fn one_subscription_per_sign_in() {
+    let f = fixture();
+    let browser = TestBrowser::new();
+    f.push.save("a", new_sub(FCM, &browser)).await.unwrap();
+    f.push.save("b", new_sub(WNS, &browser)).await.unwrap();
+    f.push.save("a", new_sub(FCM_2, &browser)).await.unwrap();
+    assert_eq!(
+        f.rows().await,
+        vec![row(FCM_2, &browser, "a", 0), row(WNS, &browser, "b", 0)]
+    );
+}
+
+#[tokio::test]
+async fn refuses_what_is_not_a_subscription() {
+    let f = fixture();
+    let browser = TestBrowser::new();
+    let kept = f.insert(FCM, "a", false).await;
+    let before = vec![row(FCM, &kept, "a", 0)];
+    let long = format!("https://fcm.googleapis.com/{}", "x".repeat(2048));
+    let mut cases: Vec<NewSubscription> = ["ftp://x", "not a url", "", "https://", long.as_str()]
+        .iter()
+        .map(|endpoint| new_sub(endpoint, &browser))
+        .collect();
+    let mut short_key = new_sub(FCM_2, &browser);
+    short_key.p256dh.pop();
+    let mut compressed = new_sub(FCM_2, &browser);
+    compressed.p256dh[0] = 0x02;
+    let mut short_auth = new_sub(FCM_2, &browser);
+    short_auth.auth.pop();
+    let mut long_auth = new_sub(FCM_2, &browser);
+    long_auth.auth.push(0);
+    let mut no_key = new_sub(FCM_2, &browser);
+    no_key.p256dh.clear();
+    cases.extend([short_key, compressed, short_auth, long_auth, no_key]);
+    for sub in cases {
+        let endpoint = sub.endpoint.chars().take(40).collect::<String>();
+        assert_eq!(
+            f.push.save("b", sub).await,
+            Err(SaveError::Invalid),
+            "{endpoint}"
+        );
+    }
+    assert_eq!(f.rows().await, before);
+
+    // 2048 characters is the most taken.
+    let most = format!("https://fcm.googleapis.com/{}", "x".repeat(2048 - 27));
+    assert_eq!(most.chars().count(), 2048);
+    f.push.save("b", new_sub(&most, &browser)).await.unwrap();
+}
+
+#[test]
+fn production_refuses_http() {
+    assert_eq!(
+        check_endpoint("http://127.0.0.1:1/x", false),
+        Err(SaveError::Invalid)
+    );
+    assert_eq!(
+        check_endpoint("http://fcm.googleapis.com/x", false),
+        Err(SaveError::Invalid)
+    );
+    assert_eq!(check_endpoint("http://127.0.0.1:1/x", true), Ok(()));
+    assert_eq!(
+        check_endpoint("https://fcm.googleapis.com/x", false),
+        Ok(())
+    );
+    assert_eq!(
+        check_endpoint("ftp://127.0.0.1/x", true),
+        Err(SaveError::Invalid)
+    );
+}
+
+#[tokio::test]
+async fn allows_the_four_push_services() {
+    let f = fixture();
+    for (i, host) in [
+        "fcm.googleapis.com",
+        "FCM.GoogleApis.com",
+        "wns2-by3p.notify.windows.com",
+        "web.push.apple.com",
+        "updates.push.services.mozilla.com",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let endpoint = format!("https://{host}/push/{i}");
+        assert_eq!(check_endpoint(&endpoint, false), Ok(()), "{endpoint}");
+        f.push
+            .save(&format!("s{i}"), new_sub(&endpoint, &TestBrowser::new()))
+            .await
+            .unwrap();
+    }
+    assert_eq!(f.rows().await.len(), 5);
+}
+
+#[tokio::test]
+async fn refuses_other_hosts() {
+    let f = fixture();
+    for host in [
+        "evil.example",
+        "fcm.googleapis.com.evil.example",
+        "notfcm.googleapis.com",
+        "googleapis.com",
+        "windows.com",
+        "192.168.1.1",
+    ] {
+        let endpoint = format!("https://{host}/push/1");
+        assert_eq!(
+            check_endpoint(&endpoint, false),
+            Err(SaveError::UnknownService),
+            "{endpoint}"
+        );
+        assert_eq!(
+            f.push
+                .save("a", new_sub(&endpoint, &TestBrowser::new()))
+                .await,
+            Err(SaveError::UnknownService),
+            "{endpoint}"
+        );
+    }
+    assert!(f.rows().await.is_empty());
+}
+
+#[test]
+fn production_refuses_local_hosts() {
+    for endpoint in ["https://127.0.0.1/x", "https://localhost/x"] {
+        assert_eq!(
+            check_endpoint(endpoint, false),
+            Err(SaveError::UnknownService),
+            "{endpoint}"
+        );
+        assert_eq!(check_endpoint(endpoint, true), Ok(()), "{endpoint}");
+    }
+}
+
+#[tokio::test]
+async fn a_gone_endpoint_stays_out() {
+    let f = fixture();
+    let old = f.insert(FCM, "a", true).await;
+    let before = vec![row(FCM, &old, "a", 1)];
+    assert_eq!(
+        f.push.save("a", new_sub(FCM, &TestBrowser::new())).await,
+        Err(SaveError::Gone)
+    );
+    assert_eq!(
+        f.push.save("b", new_sub(FCM, &TestBrowser::new())).await,
+        Err(SaveError::Gone)
+    );
+    assert_eq!(f.rows().await, before);
+}
+
+#[tokio::test]
+async fn removes_a_sign_ins_subscription() {
+    let f = fixture();
+    f.insert(FCM, "a", false).await;
+    let other = f.insert(WNS, "c", false).await;
+    f.push.remove_for("a").await.unwrap();
+    f.push.remove_for("b").await.unwrap();
+    assert_eq!(f.rows().await, vec![row(WNS, &other, "c", 0)]);
+}
+
+#[tokio::test]
+async fn lists_sign_ins_with_a_subscription() {
+    let f = fixture();
+    f.insert(FCM, "a", false).await;
+    f.insert(WNS, "b", true).await;
+    assert_eq!(
+        f.push.with_subscription().await.unwrap(),
+        HashSet::from(["a".to_string()])
+    );
+}
+
+#[tokio::test]
+async fn live_keeps_only_signed_in_devices() {
+    let f = fixture();
+    let now = f.clock.now();
+    f.sign_in("a", now + 1, Some("Chrome on Windows")).await;
+    f.sign_in("b", now + 1, Some("Edge on Windows")).await;
+    f.sign_in("d", now, Some("Safari on iPhone")).await;
+    let a = f.insert("https://fcm.googleapis.com/a", "a", false).await;
+    let b = f.insert("https://fcm.googleapis.com/b", "b", true).await;
+    f.insert("https://fcm.googleapis.com/c", "c", false).await;
+    f.insert("https://fcm.googleapis.com/d", "d", false).await;
+    assert_eq!(
+        f.push.live().await.unwrap(),
+        vec![Subscription {
+            endpoint: "https://fcm.googleapis.com/a".into(),
+            p256dh: a.p256dh(),
+            auth: a.auth(),
+            id_hash: "a".into(),
+            device_name: "Chrome on Windows".into(),
+        }]
+    );
+    assert_eq!(
+        f.rows().await,
+        vec![
+            row("https://fcm.googleapis.com/a", &a, "a", 0),
+            row("https://fcm.googleapis.com/b", &b, "b", 1),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn unnamed_device() {
+    let f = fixture();
+    f.sign_in("a", f.clock.now() + 60, None).await;
+    f.insert(FCM, "a", false).await;
+    assert_eq!(
+        f.push.live().await.unwrap()[0].device_name,
+        "Unknown device"
+    );
+    assert_eq!(
+        f.push.for_sign_in("a").await.unwrap().unwrap().device_name,
+        "Unknown device"
+    );
+}
+
+#[tokio::test]
+async fn finds_a_sign_ins_subscription() {
+    let f = fixture();
+    f.sign_in("a", f.clock.now() + 60, Some("Chrome on Windows"))
+        .await;
+    let a = f.insert(FCM, "a", false).await;
+    f.insert(WNS, "b", true).await;
+    assert_eq!(
+        f.push.for_sign_in("a").await.unwrap(),
+        Some(Subscription {
+            endpoint: FCM.into(),
+            p256dh: a.p256dh(),
+            auth: a.auth(),
+            id_hash: "a".into(),
+            device_name: "Chrome on Windows".into(),
+        })
+    );
+    assert_eq!(f.push.for_sign_in("b").await.unwrap(), None);
+    assert_eq!(f.push.for_sign_in("c").await.unwrap(), None);
 }

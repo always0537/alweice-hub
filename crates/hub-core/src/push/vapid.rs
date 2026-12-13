@@ -2,9 +2,9 @@
 //! the request comes from the key the browser subscribed with. Signing comes from `ring`
 //! (ADR-25-1).
 
-use axum::http::Uri;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hub_http::ureq::http::Uri;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 

@@ -972,6 +972,7 @@ dependencies = [
  "base64 0.22.1",
  "ciborium",
  "hub-agent",
+ "hub-http",
  "hub-platform",
  "lol_html",
  "p256",
