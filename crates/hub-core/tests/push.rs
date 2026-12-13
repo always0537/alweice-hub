@@ -224,12 +224,18 @@ fn rows(c: &TestCore) -> Vec<(String, String, bool)> {
         .unwrap()
 }
 
-/// Whether the device with this cookie has notifications on.
+/// `GET /api/devices` with the cookie: the list.
+fn devices(c: &TestCore, cookie: &str) -> Vec<Value> {
+    let r = with_cookie(c, "GET", "/api/devices", cookie, None);
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["devices"].as_array().unwrap().clone()
+}
+
+/// Whether the device with this cookie has notifications on, as the device list says.
 fn notifications(c: &TestCore, cookie: &str) -> bool {
-    let this = id_hash(cookie);
-    rows(c)
-        .iter()
-        .any(|(_, id_hash, gone)| *id_hash == this && !gone)
+    let list = devices(c, cookie);
+    let this = list.iter().find(|d| d["thisDevice"] == true).unwrap();
+    this["notifications"].as_bool().unwrap()
 }
 
 const NOT_A_SUBSCRIPTION: &str = "That isn't a push subscription.";
@@ -520,4 +526,57 @@ fn turns_off() {
         assert!(!notifications(&c, &cookie));
     }
     assert!(rows(&c).is_empty());
+}
+
+/// `devices` without the `notifications` key of each.
+fn without_notifications(list: &[Value]) -> Vec<Value> {
+    list.iter()
+        .map(|d| {
+            let mut d = d.clone();
+            d.as_object_mut().unwrap().remove("notifications");
+            d
+        })
+        .collect()
+}
+
+#[test]
+fn the_device_list_says_who_has_notifications() {
+    let c = core();
+    let service = PushService::start();
+    let (a, b) = (sign_in(&c), sign_in(&c));
+    let before = devices(&c, &a);
+    assert_eq!(before.len(), 2);
+    assert!(
+        before.iter().all(|d| d["notifications"] == false),
+        "{before:?}"
+    );
+
+    let browser = TestBrowser::new();
+    let r = subscribe(&c, &a, &sub_body(&service.endpoint("a"), &browser, None));
+    assert_eq!(r.status, 204, "{}", r.body);
+    let after = devices(&c, &a);
+    // This device (A) first, as before; only `notifications` changed.
+    assert_eq!(after[0]["thisDevice"], true);
+    assert_eq!(after[0]["notifications"], true);
+    assert_eq!(after[1]["notifications"], false);
+    assert_eq!(
+        without_notifications(&after),
+        without_notifications(&before)
+    );
+    assert!(notifications(&c, &a));
+    assert!(!notifications(&c, &b));
+
+    // A rename answers with the device as the list shows it.
+    for (cookie, on) in [(&a, true), (&b, false)] {
+        let this = devices(&c, cookie)
+            .into_iter()
+            .find(|d| d["thisDevice"] == true)
+            .unwrap();
+        let path = format!("/api/devices/{}", this["id"].as_str().unwrap());
+        let r = with_cookie(&c, "PATCH", &path, &a, Some(r#"{"name":"Renamed"}"#));
+        assert_eq!(r.status, 200, "{}", r.body);
+        let renamed = r.json();
+        assert_eq!(renamed["notifications"], on, "{renamed}");
+        assert_eq!(renamed["name"], "Renamed");
+    }
 }
