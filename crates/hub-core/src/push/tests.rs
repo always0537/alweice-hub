@@ -748,10 +748,11 @@ mod sending {
             self.requests.recv_timeout(Duration::from_secs(10)).unwrap()
         }
 
+        /// No request came in. Call it after `send` returned: the service queues a request
+        /// before it answers, and `send` returns only after the answer (or after giving up), so
+        /// a request it made is already queued and there is nothing to wait for.
         fn got_nothing(&self) -> bool {
-            self.requests
-                .recv_timeout(Duration::from_millis(200))
-                .is_err()
+            self.requests.try_recv().is_err()
         }
     }
 
