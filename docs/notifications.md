@@ -67,14 +67,14 @@ is needed; the Hub makes the key it identifies itself with the first time it nee
 
 ## When a device stops getting them
 
-A device gets no more notifications once its sign-in ends:
+Notifications go with the device's sign-in: whatever signs the device out stops them too, for
+example signing out on it, or removing it from **Devices** on another device. Changing the Hub's
+password (`alweice-hub password set`) and 5 wrong passwords on the lock screen sign devices out
+as well (see [docs/security.md](security.md) for how sign-ins end).
 
-- it signs out;
-- it is removed from **Devices** on another device;
-- it is signed out after 5 wrong passwords on the lock screen;
-- the Hub's password is changed on the Hub's computer (`alweice-hub password set`);
-- it has not opened the Hub for 30 days, and its sign-in expired. The Hub does not warn you
-  before that happens.
+One of these comes without warning: a device that has not opened the Hub for 30 days is signed
+out, and the Hub does not tell you beforehand. Open the Hub on each device you want
+notifications on at least once a month.
 
 Signing in again on the same browser at the same address connects its notifications again by
 itself: there is no need to turn them on again.
