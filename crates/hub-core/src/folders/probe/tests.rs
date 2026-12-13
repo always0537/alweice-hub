@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use hub_platform::testing::{CliScript, write_recording_cli};
+use hub_platform::testing::{CliScript, write_failing_cli, write_recording_cli};
 
 use super::*;
 
@@ -236,14 +236,12 @@ async fn plain_and_unreadable() {
     // git refuses the repo: its first line of errors.
     let bin = tmp.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
-    let fake = write_recording_cli(
+    // Without PowerShell: on a busy machine it can take seconds to start.
+    let fake = write_failing_cli(
         &bin,
         "git",
-        &CliScript {
-            stderr: vec!["fatal: detected dubious ownership in repository at C:/x".into()],
-            exit_code: 128,
-            ..Default::default()
-        },
+        "fatal: detected dubious ownership in repository at C:/x",
+        128,
     )
     .unwrap();
     assert_eq!(
