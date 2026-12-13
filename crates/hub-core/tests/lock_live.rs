@@ -167,3 +167,19 @@ fn a_gone_sign_in_closes_with_4401_not_4423() {
     assert_eq!(code, hub_core::events::SIGNED_OUT);
     assert!(took < Duration::from_secs(1), "{took:?}");
 }
+
+#[test]
+fn the_time_to_lock_wakes_the_socket() {
+    // Pings a minute apart: only the socket's own wait for its device's time to lock can close
+    // it. That wait is in real seconds (2 here); the clock is moved past it meanwhile.
+    let c = core_with(|c| {
+        c.events_ping = Some(Duration::from_secs(60));
+        c.lock_idle_secs = Some(2);
+    });
+    let cookie = sign_in(&c);
+    let mut socket = browser(&c, &cookie);
+    c.clock.advance(2);
+    let (code, took) = close_code(&mut socket);
+    assert_eq!(code, hub_core::events::LOCKED);
+    assert!(took < Duration::from_secs(10), "{took:?}");
+}
