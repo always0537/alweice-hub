@@ -1,5 +1,5 @@
 // The service worker (PRD-25), run against a fake worker scope: what a push shows, when it
-// shows nothing, and where a click on a notice goes.
+// shows nothing, where a click on a notice goes, and a subscription the browser replaced.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   VIEWING_TIMEOUT_MS,
@@ -7,14 +7,17 @@ import {
   onInstall,
   onNotificationClick,
   onPush,
+  onSubscriptionChange,
   type Channel,
   type ClickEventLike,
   type ExtendableEventLike,
   type NoticeOptions,
   type PushEventLike,
+  type SubscriptionChangeEventLike,
   type SwScope,
   type SwWindow,
 } from '../src/sw/handlers'
+import { fromBase64url } from '../src/webauthn'
 
 /** The port a tab gets: `reply` answers the worker on its channel. */
 type FakePort = { reply(data: unknown): void }
@@ -35,6 +38,9 @@ function tab(
   } satisfies SwWindow
 }
 
+/** What the worker's own new subscription gives the core. */
+const SUBSCRIBED = { endpoint: 'https://push.example/mine', keys: { p256dh: 'P2', auth: 'A2' } }
+
 function scopeWith(tabs: SwWindow[]) {
   const claimed = Promise.resolve()
   return {
@@ -45,8 +51,14 @@ function scopeWith(tabs: SwWindow[]) {
     },
     registration: {
       showNotification: vi.fn(async (_title: string, _options: NoticeOptions) => {}),
+      pushManager: {
+        subscribe: vi.fn(async (_options: unknown) => ({ toJSON: () => SUBSCRIBED })),
+      },
     },
     skipWaiting: vi.fn(async () => {}),
+    fetch: vi.fn(async (_input: string, _init?: RequestInit): Promise<Response> => {
+      throw new Error('no answer')
+    }),
     addEventListener: vi.fn(),
   }
 }
@@ -114,7 +126,13 @@ describe('the service worker', () => {
     vi.resetModules()
     await import('../src/sw/sw')
     const events = scope.addEventListener.mock.calls.map(([type]) => type)
-    expect(events.sort()).toEqual(['activate', 'install', 'notificationclick', 'push'])
+    expect(events.sort()).toEqual([
+      'activate',
+      'install',
+      'notificationclick',
+      'push',
+      'pushsubscriptionchange',
+    ])
     expect(events).not.toContain('fetch')
     expect(events).not.toContain('message')
   })
@@ -323,5 +341,93 @@ describe('a click on a notice', () => {
       expect(second.focus).not.toHaveBeenCalled()
       expect(some.clients.openWindow).not.toHaveBeenCalled()
     }
+  })
+})
+
+describe('a subscription the browser replaced', () => {
+  const KEY = 'BPx2kq4nBk3n8Zl0dQ'
+  const GIVEN = { endpoint: 'https://push.example/given', expirationTime: null, keys: { p256dh: 'P', auth: 'A' } }
+
+  /** Runs the event and waits for what it does; answers whether that ended without throwing. */
+  async function change(scope: ReturnType<typeof scopeWith>, event: Partial<SubscriptionChangeEventLike>) {
+    let done: Promise<unknown> | null = null
+    onSubscriptionChange(scope as unknown as SwScope, {
+      ...event,
+      waitUntil: (p) => {
+        done = p
+      },
+    })
+    expect(done).not.toBeNull()
+    return done!.then(
+      () => true,
+      () => false,
+    )
+  }
+
+  const reply = (status: number, body?: unknown) =>
+    new Response(body === undefined ? null : JSON.stringify(body), { status })
+
+  it('resubscribes with the new subscription', async () => {
+    const scope = scopeWith([])
+    scope.fetch.mockResolvedValue(reply(204))
+    expect(await change(scope, { newSubscription: { toJSON: () => GIVEN } })).toBe(true)
+    expect(scope.fetch).toHaveBeenCalledExactlyOnceWith('/api/push/subscription', {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...GIVEN, test: false }),
+    })
+    expect(scope.registration.pushManager.subscribe).not.toHaveBeenCalled()
+  })
+
+  it('subscribes again when the browser gives none', async () => {
+    for (const event of [{}, { newSubscription: null, oldSubscription: { toJSON: () => GIVEN } }]) {
+      const scope = scopeWith([])
+      scope.fetch.mockImplementation(async (input: string) =>
+        input === '/api/push/key' ? reply(200, { publicKey: KEY }) : reply(204),
+      )
+      expect(await change(scope, event)).toBe(true)
+      expect(scope.fetch.mock.calls.map(([input, init]) => [input, init?.method ?? 'GET'])).toEqual([
+        ['/api/push/key', 'GET'],
+        ['/api/push/subscription', 'PUT'],
+      ])
+      expect(scope.fetch.mock.calls[0]![1]).toEqual({ credentials: 'same-origin' })
+      expect(scope.registration.pushManager.subscribe).toHaveBeenCalledExactlyOnceWith({
+        userVisibleOnly: true,
+        applicationServerKey: fromBase64url(KEY),
+      })
+      expect(scope.fetch.mock.invocationCallOrder[0]).toBeLessThan(
+        scope.registration.pushManager.subscribe.mock.invocationCallOrder[0]!,
+      )
+      expect(JSON.parse(scope.fetch.mock.calls[1]![1]!.body as string)).toEqual({
+        ...SUBSCRIBED,
+        test: false,
+      })
+    }
+  })
+
+  it('gives up quietly', async () => {
+    const locked = scopeWith([])
+    locked.fetch.mockResolvedValue(reply(423, { error: { code: 'LOCKED', message: 'Locked.' } }))
+    expect(await change(locked, { newSubscription: { toJSON: () => GIVEN } })).toBe(true)
+    expect(locked.fetch).toHaveBeenCalledOnce()
+
+    const unreachable = scopeWith([])
+    unreachable.fetch.mockRejectedValue(new TypeError('Failed to fetch'))
+    expect(await change(unreachable, { newSubscription: { toJSON: () => GIVEN } })).toBe(true)
+    expect(unreachable.fetch).toHaveBeenCalledOnce()
+
+    // No key: no subscription, nothing more.
+    const noKey = scopeWith([])
+    noKey.fetch.mockResolvedValue(reply(423, { error: { code: 'LOCKED', message: 'Locked.' } }))
+    expect(await change(noKey, {})).toBe(true)
+    expect(noKey.fetch).toHaveBeenCalledOnce()
+    expect(noKey.registration.pushManager.subscribe).not.toHaveBeenCalled()
+
+    const cantSubscribe = scopeWith([])
+    cantSubscribe.fetch.mockResolvedValue(reply(200, { publicKey: KEY }))
+    cantSubscribe.registration.pushManager.subscribe.mockRejectedValue(new Error('no'))
+    expect(await change(cantSubscribe, {})).toBe(true)
+    expect(cantSubscribe.fetch).toHaveBeenCalledOnce()
   })
 })

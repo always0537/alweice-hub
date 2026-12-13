@@ -7,6 +7,10 @@
 // The repo's TypeScript has only the DOM's types, not the worker's (no ServiceWorkerGlobalScope,
 // PushEvent and the like), so the worker is described here by just what it uses. Each function
 // takes that scope and the event, which also lets the tests hand in fakes.
+//
+// It talks to the core only to give it a subscription the browser replaced
+// (`pushsubscriptionchange`), with plain `fetch`: the page's api.ts would bring Vue and the page's
+// state into the worker.
 
 import { texts } from '../texts'
 
@@ -42,6 +46,17 @@ export interface ClickEventLike extends ExtendableEventLike {
   readonly notification: { readonly data: unknown; close(): void }
 }
 
+/** A push subscription, as far as it is used: what goes to the core. */
+export interface SubscriptionLike {
+  toJSON(): object
+}
+
+export interface SubscriptionChangeEventLike extends ExtendableEventLike {
+  /** The browser's new subscription; often missing (Chrome). */
+  readonly newSubscription?: SubscriptionLike | null
+  readonly oldSubscription?: SubscriptionLike | null
+}
+
 /** The service worker's global scope, as far as it is used. */
 export interface SwScope {
   readonly clients: {
@@ -51,12 +66,23 @@ export interface SwScope {
   }
   readonly registration: {
     showNotification(title: string, options: NoticeOptions): Promise<void>
+    readonly pushManager: {
+      subscribe(options: {
+        userVisibleOnly: boolean
+        applicationServerKey: Uint8Array<ArrayBuffer>
+      }): Promise<SubscriptionLike>
+    }
   }
   skipWaiting(): Promise<void>
+  fetch(input: string, init?: RequestInit): Promise<Response>
   addEventListener(type: 'install', listener: (e: ExtendableEventLike) => void): void
   addEventListener(type: 'activate', listener: (e: ExtendableEventLike) => void): void
   addEventListener(type: 'push', listener: (e: PushEventLike) => void): void
   addEventListener(type: 'notificationclick', listener: (e: ClickEventLike) => void): void
+  addEventListener(
+    type: 'pushsubscriptionchange',
+    listener: (e: SubscriptionChangeEventLike) => void,
+  ): void
 }
 
 /** What to show for a push, and the conversation to ask the tabs about first (if any). */
@@ -221,4 +247,47 @@ export function onNotificationClick(scope: SwScope, event: ClickEventLike): void
       ? data.session
       : null
   event.waitUntil(openFromNotice(scope, session))
+}
+
+/** base64url (with or without `=`) as bytes. */
+function fromBase64url(text: string): Uint8Array<ArrayBuffer> {
+  const base64 = text.replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '')
+  const binary = atob(base64 + '='.repeat((4 - (base64.length % 4)) % 4))
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return bytes
+}
+
+async function resubscribe(scope: SwScope, event: SubscriptionChangeEventLike): Promise<void> {
+  try {
+    let sub = event.newSubscription ?? null
+    if (sub === null) {
+      const res = await scope.fetch('/api/push/key', { credentials: 'same-origin' })
+      if (!res.ok) return
+      const { publicKey } = (await res.json()) as { publicKey: string }
+      sub = await scope.registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: fromBase64url(publicKey),
+      })
+    }
+    await scope.fetch('/api/push/subscription', {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...sub.toJSON(), test: false }),
+    })
+  } catch {
+    // Not tried again here: the page connects the new subscription again on its next load or
+    // unlock (the browser has it, and the page still remembers turning notifications on).
+  }
+}
+
+/**
+ * `pushsubscriptionchange`: the browser replaced (or dropped) the subscription; the new one goes to
+ * the core (DESIGN-25 I10). Without a new one given, the worker subscribes again with the core's
+ * key. Locked (423), signed out or unreachable: given up, quietly. Only a registration that has a
+ * subscription gets this event, so whether this device turned notifications on is not asked.
+ */
+export function onSubscriptionChange(scope: SwScope, event: SubscriptionChangeEventLike): void {
+  event.waitUntil(resubscribe(scope, event))
 }
