@@ -267,6 +267,14 @@ describe('texts', () => {
     expect(texts.conversationGone).toBe('That conversation no longer exists.')
   })
 
+  it('fingerprint unlock texts say what PRD-27 says', () => {
+    expect(texts.passkeyPromptTitle).toBe('Unlock with fingerprint or face next time?')
+    expect(texts.passkeySetUp).toBe('Set up')
+    expect(texts.passkeyNotNow).toBe('Not now')
+    expect(texts.passkeyPasswordTitle).toBe('Enter your password to set up fingerprint unlock')
+    expect(texts.passkeySetupFailed).toBe("Couldn't set up fingerprint unlock. Try again.")
+  })
+
   it('compaction texts say what PRD-21 says', () => {
     expect(texts.compacting).toBe('Compacting conversation…')
     expect(texts.compacted('manual')).toBe('Conversation compacted · manual')

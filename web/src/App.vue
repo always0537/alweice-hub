@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AgentSettings from './components/dialogs/AgentSettings.vue'
 import NewConversation from './components/dialogs/NewConversation.vue'
+import PasskeyPrompt from './components/dialogs/PasskeyPrompt.vue'
 import EmptyState from './components/EmptyState.vue'
 import LockScreen from './components/LockScreen.vue'
 import Sidebar from './components/sidebar/Sidebar.vue'
@@ -191,6 +192,7 @@ onMounted(async () => {
       :preset="ui.preset"
       @close="closeDialog()"
     />
+    <PasskeyPrompt v-else-if="ui.dialog === 'passkeyPrompt'" @close="closeDialog()" />
     <Tooltip />
   </div>
   <main v-else class="mx-auto max-w-xl px-6 py-10">

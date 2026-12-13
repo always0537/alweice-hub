@@ -54,6 +54,12 @@ export const texts = {
   usePasswordInstead: 'Use password instead',
   unlock: 'Unlock',
   lockUnreachable: "Can't reach the Hub. Retrying…",
+  // Fingerprint unlock (passkeys, PRD-27).
+  passkeyPromptTitle: 'Unlock with fingerprint or face next time?',
+  passkeySetUp: 'Set up',
+  passkeyNotNow: 'Not now',
+  passkeyPasswordTitle: 'Enter your password to set up fingerprint unlock',
+  passkeySetupFailed: "Couldn't set up fingerprint unlock. Try again.",
   conversationGone: 'That conversation no longer exists.',
   unreachable: "Can't reach Alweice Hub. Is it running? Start it with alweice-hub start.",
   retry: 'Retry',

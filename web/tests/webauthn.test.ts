@@ -6,6 +6,7 @@ import {
   ASSERTED_JSON,
   cancelled,
   createAnswers,
+  CREATED,
   CREATED_JSON,
   credentials,
   getAnswers,
@@ -65,7 +66,7 @@ describe('webauthn', () => {
     let insideDialog = false
     credentials.create.mockImplementationOnce(async () => {
       insideDialog = dialog.open
-      return (await import('./credentials')).CREATED
+      return CREATED
     })
     const body = await createCredential(REGISTER_OPTIONS)
     expect(insideDialog).toBe(true)

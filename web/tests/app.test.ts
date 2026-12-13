@@ -7,6 +7,7 @@ import { closeDialog, setDrawer } from '../src/ui'
 import {
   answer,
   calls,
+  DEVICE,
   error,
   lastSocket,
   later,
@@ -96,7 +97,9 @@ describe('login form', () => {
   })
 
   it('signs in with a JSON POST and lands on the conversations', async () => {
-    answer('GET /api/auth/state', state(true, false), state(true, true))
+    // A device that can't use fingerprint unlock here: no question after signing in (PRD-27).
+    const noPasskey = { device: { ...DEVICE, passkeyAvailable: 'use_localhost' as const } }
+    answer('GET /api/auth/state', state(true, false), state(true, true, 1, noPasskey))
     answer('POST /api/auth/login', { status: 204 })
     await open('/login')
     await signIn('the password')
