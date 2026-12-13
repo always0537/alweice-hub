@@ -65,6 +65,12 @@ describe('login form', () => {
     expect(wrapper.text()).not.toContain(texts.signedOut)
   })
 
+  it('the password field asks not to be saved', async () => {
+    answer('GET /api/auth/state', state(true, false))
+    await open('/login')
+    expect(wrapper.find('#password').attributes('autocomplete')).toBe('off')
+  })
+
   it('shows Wrong password. from the core', async () => {
     answer('GET /api/auth/state', state(true, false))
     answer('POST /api/auth/login', error(401, 'WRONG_PASSWORD', 'Wrong password.'))
