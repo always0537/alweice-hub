@@ -1,5 +1,7 @@
 //! Passkeys ("fingerprint unlock", PRD-27): a signed-in browser registers one passkey for its
-//! device, kept on its row of `login_sessions` (one per device; it goes with the sign-in).
+//! device, kept on its row of `login_sessions` (one per device; it goes with the sign-in), and
+//! unlocks the device with it. A failed passkey unlock is not counted with the wrong passwords:
+//! the device limits its own attempts.
 //!
 //! Every exchange starts with a challenge: 32 random bytes, kept in memory for the sign-in,
 //! valid for [`CHALLENGE_SECS`] and once. The origin and rpId are those of the address the
@@ -26,7 +28,10 @@ use crate::auth::{Auth, MAX_PASSWORD_CHARS};
 use crate::body;
 use crate::error::ApiError;
 use crate::lock::device::{PasskeyOrigin, passkey_origin};
-use crate::lock::{OnMatch, PASSKEY_SETUP_SECS, browser_sign_in, read_device, user_agent};
+use crate::lock::{
+    OnMatch, PASSKEY_SETUP_SECS, UNLOCK_PASSKEY_OPTIONS_PATH, UNLOCK_PASSKEY_PATH, browser_sign_in,
+    read_device, user_agent,
+};
 use crate::server::AppState;
 use crate::startup::random_secret;
 use crate::webauthn::{self, PasskeyError};
@@ -45,7 +50,6 @@ const RP_NAME: &str = "Alweice Hub";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
     Register,
-    #[allow(dead_code, reason = "used by the passkey unlock, added next")]
     Unlock,
 }
 
@@ -139,6 +143,8 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(REGISTER_OPTIONS_PATH, post(register_options))
         .route(REGISTER_PATH, post(register))
+        .route(UNLOCK_PASSKEY_OPTIONS_PATH, post(unlock_options))
+        .route(UNLOCK_PASSKEY_PATH, post(unlock))
 }
 
 /// The origin and rpId of the request's address, or the `409 PASSKEY_UNAVAILABLE` to send.
@@ -381,5 +387,182 @@ async fn register(
         Ok(0) => state.sign_in_gone(&id_hash),
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => state.internal("save a passkey", e).into_response(),
+    }
+}
+
+/// The passkey a device registered.
+struct Stored {
+    id: Vec<u8>,
+    key: Vec<u8>,
+    alg: i64,
+    count: u32,
+}
+
+/// The passkey of the sign-in `id_hash` (`None`: it has none), or the response to send: 401
+/// when the sign-in is gone, 500.
+async fn stored_passkey(state: &AppState, id_hash: &str) -> Result<Option<Stored>, Response> {
+    type Row = (Option<Vec<u8>>, Option<Vec<u8>>, Option<i64>, Option<i64>);
+    let key = id_hash.to_string();
+    let row: Option<Row> = state
+        .db
+        .call(move |c| {
+            c.query_row(
+                "SELECT passkey_id, passkey_key, passkey_alg, passkey_count
+                 FROM login_sessions WHERE id_hash = ?1",
+                [key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+        })
+        .await
+        .map_err(|e| state.internal("read a passkey", e).into_response())?;
+    let Some(row) = row else {
+        return Err(state.sign_in_gone(id_hash));
+    };
+    Ok(match row {
+        (Some(id), Some(key), Some(alg), count) => Some(Stored {
+            id,
+            key,
+            alg,
+            // Written from a u32.
+            count: count.and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
+        }),
+        _ => None,
+    })
+}
+
+/// `POST /api/unlock/passkey/options`: the options for `navigator.credentials.get()`, locked
+/// or not.
+async fn unlock_options(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+) -> Response {
+    let id_hash = match browser_sign_in(auth) {
+        Ok(id_hash) => id_hash,
+        Err(resp) => return resp,
+    };
+    let passkey = match stored_passkey(&state, &id_hash).await {
+        Ok(Some(passkey)) => passkey,
+        Ok(None) => return ApiError::no_passkey().into_response(),
+        Err(resp) => return resp,
+    };
+    let (_, rp_id) = match address(&state, &headers) {
+        Ok(address) => address,
+        Err(resp) => return resp,
+    };
+    let now = state.config.clock.now();
+    let challenge = state
+        .passkey_challenges
+        .issue(&id_hash, Purpose::Unlock, now);
+    axum::Json(json!({
+        "publicKey": {
+            "challenge": challenge,
+            "rpId": rp_id,
+            "allowCredentials": [{ "type": "public-key", "id": URL_SAFE_NO_PAD.encode(&passkey.id) }],
+            "userVerification": "required",
+            "timeout": TIMEOUT_MS,
+        }
+    }))
+    .into_response()
+}
+
+/// `POST /api/unlock/passkey` with `{"credential": {...}}`, the answer of
+/// `navigator.credentials.get()`. Checked the same whether the device is locked or not; on
+/// success the sign count is saved and the device unlocked as by the password (`204`). A
+/// failure does not count as a wrong password. `userHandle` is not looked at.
+async fn unlock(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let id_hash = match browser_sign_in(auth) {
+        Ok(id_hash) => id_hash,
+        Err(resp) => return resp,
+    };
+    let (origin, rp_id) = match address(&state, &headers) {
+        Ok(address) => address,
+        Err(resp) => return resp,
+    };
+    let body = match body::object(body) {
+        Ok(body) => body,
+        Err(e) => return e.into_response(),
+    };
+    let now = state.config.clock.now();
+    let answered = answered_challenge(&body);
+    let Some(challenge) =
+        state
+            .passkey_challenges
+            .take(&id_hash, Purpose::Unlock, answered.as_deref(), now)
+    else {
+        return ApiError::passkey_expired().into_response();
+    };
+    let parts = credential_parts(&body).and_then(|(raw_id, response)| {
+        Some((
+            raw_id,
+            binary(response, "clientDataJSON")?,
+            binary(response, "authenticatorData")?,
+            binary(response, "signature")?,
+        ))
+    });
+    let Some((raw_id, client_data, auth_data, signature)) = parts else {
+        return ApiError::passkey_unlock_failed().into_response();
+    };
+    let passkey = match stored_passkey(&state, &id_hash).await {
+        Ok(Some(passkey)) => passkey,
+        Ok(None) => return ApiError::no_passkey().into_response(),
+        Err(resp) => return resp,
+    };
+    if raw_id != passkey.id {
+        return ApiError::passkey_unlock_failed().into_response();
+    }
+    let count = match webauthn::verify_assertion(
+        &client_data,
+        &auth_data,
+        &signature,
+        &challenge,
+        &origin,
+        &rp_id,
+        &passkey.key,
+        passkey.alg,
+        passkey.count,
+    ) {
+        Ok(count) => count,
+        Err(_) => return ApiError::passkey_unlock_failed().into_response(),
+    };
+    // Before unlocking; only while the device still has this passkey.
+    let key = id_hash.clone();
+    let saved = state
+        .db
+        .call(move |c| {
+            let tx = c.transaction()?;
+            let updated = tx.execute(
+                "UPDATE login_sessions SET passkey_count = ?1
+                 WHERE id_hash = ?2 AND passkey_id = ?3",
+                params![i64::from(count), key, passkey.id],
+            )? > 0;
+            let found = updated
+                || tx
+                    .query_row(
+                        "SELECT 1 FROM login_sessions WHERE id_hash = ?1",
+                        [&key],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some();
+            tx.commit()?;
+            Ok((updated, found))
+        })
+        .await;
+    match saved {
+        Ok((true, _)) => {}
+        Ok((false, true)) => return ApiError::passkey_unlock_failed().into_response(),
+        Ok((false, false)) => return state.sign_in_gone(&id_hash),
+        Err(e) => return state.internal("save a sign count", e).into_response(),
+    }
+    match state.finish_unlock(&id_hash).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(resp) => resp,
     }
 }
