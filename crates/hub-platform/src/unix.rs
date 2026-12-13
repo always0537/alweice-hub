@@ -36,6 +36,11 @@ pub(crate) fn make_executable(path: &Path) -> io::Result<()> {
     fs::set_permissions(path, Permissions::from_mode(0o755))
 }
 
+/// A file in use by another process does not refuse a rename or a copy here.
+pub(crate) fn is_file_in_use(_error: &io::Error) -> bool {
+    false
+}
+
 fn is_executable_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
@@ -397,6 +402,15 @@ mod tests {
         crate::make_executable(&f).unwrap();
         assert_eq!(mode(&f), 0o755);
         assert_eq!(fs::read(&f).unwrap(), b"contents");
+    }
+
+    #[test]
+    fn no_error_is_a_file_in_use() {
+        // 32 is EPIPE here, not a sharing violation.
+        assert!(!crate::is_file_in_use(&io::Error::from_raw_os_error(32)));
+        assert!(!crate::is_file_in_use(&io::Error::from(
+            io::ErrorKind::PermissionDenied
+        )));
     }
 
     #[test]
