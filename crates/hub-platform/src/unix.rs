@@ -178,6 +178,24 @@ pub(crate) mod check {
         Ok(path)
     }
 
+    /// See `crate::testing::write_failing_cli`.
+    pub(crate) fn write_failing_cli(
+        dir: &Path,
+        name: &str,
+        stderr: &str,
+        exit_code: i32,
+    ) -> io::Result<PathBuf> {
+        let path = dir.join(name);
+        write_script(
+            &path,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' {} >&2\nexit {exit_code}\n",
+                sh_quote(stderr)
+            ),
+        )?;
+        Ok(path)
+    }
+
     /// Writes `text` to `path` with mode 0o755, through a `sh` of its own.
     ///
     /// Linux refuses to run a file some process has open for writing (ETXTBSY, "Text file

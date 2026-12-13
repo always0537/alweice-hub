@@ -92,6 +92,21 @@ pub(crate) type ReadOverride =
 /// How long an agent idles before its quota is read again (PRD-17 decision 15).
 pub(crate) const IDLE_EVERY: Duration = Duration::from_secs(15 * 60);
 
+/// The start of one read, noted for a test (`TestHooks::quota_starts`; test builds only).
+#[cfg(feature = "test-hooks")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadStart {
+    pub agent_id: String,
+    /// The word of its log line (`idle`, `connect`, ...).
+    pub trigger: &'static str,
+    /// When it started: the moment the entry's `last_at` was set to.
+    pub at: std::time::Instant,
+}
+
+/// Where the service notes the start of every read, in order, when a test asks.
+#[cfg(feature = "test-hooks")]
+pub type ReadStarts = Arc<Mutex<Vec<ReadStart>>>;
+
 /// The longest `retry_after` heeded, in seconds (a year).
 const LONGEST_WAIT: u64 = 365 * 24 * 60 * 60;
 
@@ -105,6 +120,9 @@ pub(crate) struct QuotaSettings {
     /// How many browsers have an event socket open (`AppState::browsers`). The service ends
     /// once its sender is gone.
     pub browsers: watch::Receiver<usize>,
+    /// When set, the start of every read is noted there (`TestHooks::quota_starts`).
+    #[cfg(feature = "test-hooks")]
+    pub read_starts: Option<ReadStarts>,
 }
 
 /// An agent with a session in the list (`Sessions::agents_with_sessions`).
@@ -186,6 +204,9 @@ struct Reads {
     started: HashMap<tokio::task::Id, Started>,
     probe_dir: PathBuf,
     reader_override: Option<ReadOverride>,
+    /// See [`QuotaSettings::read_starts`].
+    #[cfg(feature = "test-hooks")]
+    read_starts: Option<ReadStarts>,
 }
 
 /// A read in progress.
@@ -460,6 +481,17 @@ impl Quotas {
         let at = Instant::now();
         entry.reading = Some(number);
         entry.last_at = Some(at);
+        #[cfg(feature = "test-hooks")]
+        if let Some(starts) = &reads.read_starts {
+            starts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(ReadStart {
+                    agent_id: agent_id.to_string(),
+                    trigger: trigger.name(),
+                    at: at.into_std(),
+                });
+        }
         let job = Job {
             agent_id: agent_id.to_string(),
             env: self.env.clone(),
@@ -693,12 +725,16 @@ async fn run(
         reader_override,
         idle,
         mut browsers,
+        #[cfg(feature = "test-hooks")]
+        read_starts,
     } = settings;
     let mut reads = Reads {
         tasks: JoinSet::new(),
         started: HashMap::new(),
         probe_dir,
         reader_override,
+        #[cfg(feature = "test-hooks")]
+        read_starts,
     };
     // Often enough for an agent to be read about `idle` after its last read.
     let mut tick = tokio::time::interval(

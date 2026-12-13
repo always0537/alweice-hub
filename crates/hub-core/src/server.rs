@@ -45,6 +45,8 @@ use crate::lock::{self, Locks};
 use crate::log::Log;
 use crate::pictures::{self, RenderHtml};
 use crate::quotas::{self, QuotaSettings, ReadOverride};
+#[cfg(feature = "test-hooks")]
+pub use crate::quotas::{ReadStart, ReadStarts};
 use crate::sessions::Sessions;
 use crate::sessions_api;
 use crate::web::WebFiles;
@@ -132,6 +134,10 @@ pub struct TestHooks {
     /// agent, read again on every read.
     #[cfg(feature = "test-hooks")]
     pub quota_script: Option<PathBuf>,
+    /// Where the quota service notes the start of every read (agent, trigger, moment); `None`
+    /// notes nothing. Only for tests that run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub quota_starts: Option<ReadStarts>,
     /// `HUB_TEST_PICTURE_SAVE_FAIL=1`: `render_html` fails every time it saves a copy.
     #[cfg(feature = "test-hooks")]
     pub picture_save_fail: bool,
@@ -500,6 +506,8 @@ pub async fn serve(
         reader_override: config.hooks.quota_reader(),
         idle: config.hooks.quota_idle(),
         browsers,
+        #[cfg(feature = "test-hooks")]
+        read_starts: config.hooks.quota_starts.clone(),
     });
     // Before any request: the first list already holds each session's last known folder.
     sessions

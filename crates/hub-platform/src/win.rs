@@ -491,6 +491,22 @@ pub(crate) mod check {
         Ok(path)
     }
 
+    /// See `crate::testing::write_failing_cli`. The redirection comes first: written after the
+    /// text, the space before it would be printed too.
+    pub(crate) fn write_failing_cli(
+        dir: &Path,
+        name: &str,
+        stderr: &str,
+        exit_code: i32,
+    ) -> io::Result<PathBuf> {
+        let path = dir.join(format!("{name}.cmd"));
+        fs::write(
+            &path,
+            format!("@echo off\r\n>&2 echo {stderr}\r\nexit /b {exit_code}\r\n"),
+        )?;
+        Ok(path)
+    }
+
     /// `text` as a PowerShell single-quoted string. PowerShell also takes the typographic
     /// single quotes as quotes, so those are doubled too.
     fn ps_quote(text: &str) -> String {

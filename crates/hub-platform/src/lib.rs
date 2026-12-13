@@ -571,6 +571,28 @@ pub mod testing {
         crate::os::check::write_fake_cli(dir, name, output)
     }
 
+    /// Puts into `dir` an executable called `name` (Windows: `name.cmd`, a batch file run by
+    /// `cmd.exe` alone; Linux: a `/bin/sh` script) that prints `stderr` and a line end to
+    /// stderr and exits with `exit_code` at once: it reads no stdin and keeps no recording.
+    /// For a fake that has to answer quickly on a busy machine, where starting PowerShell (what
+    /// [`write_recording_cli`] does on Windows) can take seconds. `stderr` must be plain text:
+    /// letters, digits, spaces and `.,:/()-_'`; anything else is `InvalidInput`.
+    pub fn write_failing_cli(
+        dir: &Path,
+        name: &str,
+        stderr: &str,
+        exit_code: i32,
+    ) -> io::Result<PathBuf> {
+        let plain = |c: char| c.is_ascii_alphanumeric() || " .,:/()-_'".contains(c);
+        if stderr.is_empty() || !stderr.chars().all(plain) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("not plain text: {stderr:?}"),
+            ));
+        }
+        crate::os::check::write_failing_cli(dir, name, stderr, exit_code)
+    }
+
     /// What a fake CLI made by [`write_recording_cli`] does.
     #[derive(Debug, Clone, Default, PartialEq, Eq)]
     pub struct CliScript {

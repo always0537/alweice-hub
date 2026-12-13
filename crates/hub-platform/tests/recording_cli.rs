@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use hub_platform::testing::{CliScript, read_recording, write_recording_cli};
+use hub_platform::testing::{CliScript, read_recording, write_failing_cli, write_recording_cli};
 
 /// Runs `cli` with `args`, writes `stdin` to it, closes stdin and waits.
 fn run(cli: &PathBuf, args: &[&str], stdin: &[&str], setup: impl FnOnce(&mut Command)) -> Output {
@@ -170,4 +170,22 @@ fn recording_cli_can_start_a_grandchild_and_outlive_stdin() {
         platform.terminate(pid).unwrap();
     }
     child.wait().unwrap();
+}
+
+#[test]
+fn failing_cli_prints_its_line_and_exits() {
+    let dir = tempfile::tempdir().unwrap();
+    let line = "fatal: detected dubious ownership in repository at C:/x (it's 1.0_a-b, c)";
+    let cli = write_failing_cli(dir.path(), "git", line, 128).unwrap();
+    let out = run(&cli, &["-C", "x", "rev-parse"], &[], |_| {});
+    assert_eq!(out.status.code(), Some(128), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(stderr.trim_end_matches('\n').trim_end_matches('\r'), line);
+    assert!(read_recording(&cli).is_err());
+
+    for bad in ["", "100%", "a & b", "a > b", "a\nb", "\"a\""] {
+        let err = write_failing_cli(dir.path(), "bad", bad, 1).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{bad:?}");
+    }
 }

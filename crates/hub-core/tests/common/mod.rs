@@ -172,6 +172,10 @@ pub struct TestCore {
     /// `TestHooks::quota_script` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub quota_script: Option<PathBuf>,
+    /// `TestHooks::quota_starts` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    #[cfg(feature = "test-hooks")]
+    pub quota_starts: Option<hub_core::server::ReadStarts>,
     /// `TestHooks::picture_save_fail` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub picture_save_fail: bool,
@@ -213,6 +217,8 @@ impl TestCore {
             folders_poll: None,
             quota_idle: None,
             quota_script: None,
+            #[cfg(feature = "test-hooks")]
+            quota_starts: None,
             picture_save_fail: false,
             lock_idle_secs: None,
         };
@@ -251,6 +257,7 @@ impl TestCore {
             folders_poll: self.folders_poll,
             quota_idle: self.quota_idle,
             quota_script: self.quota_script.clone(),
+            quota_starts: self.quota_starts.clone(),
             picture_save_fail: self.picture_save_fail,
             lock_idle_secs: self.lock_idle_secs,
             ..TestHooks::default()
