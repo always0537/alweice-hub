@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AgentSettings from './components/dialogs/AgentSettings.vue'
 import Devices from './components/dialogs/Devices.vue'
@@ -15,6 +15,7 @@ import Tooltip from './components/ui/Tooltip.vue'
 import { useCommands } from './commands'
 import { startConversationCache } from './conversations'
 import { eventsState } from './events'
+import { conversationGone, showGoneAt, trackGone } from './gone'
 import { lockState } from './lock'
 import { session } from './session'
 import { sessionsState, watchSignIn } from './sessions'
@@ -65,7 +66,7 @@ const content = computed(() => {
 
 // Back from the lock on a conversation that went meanwhile: to /, saying so above the empty state
 // until the address moves on (PRD-27 decision 19). Decided once, when the list is there.
-const goneNoticeAt = ref<string | null>(null)
+trackGone(router)
 watch(
   () => [lockState.returnedFromLock, sessionsState.sessions] as const,
   ([back, list]) => {
@@ -73,18 +74,9 @@ watch(
     lockState.returnedFromLock = false
     const id = sessionId.value
     if (id === null || list.some((s) => s.id === id)) return
-    goneNoticeAt.value = '/'
+    showGoneAt('/')
     void router.replace('/')
   },
-)
-watch(
-  () => route.fullPath,
-  (path) => {
-    if (path !== goneNoticeAt.value) goneNoticeAt.value = null
-  },
-)
-const conversationGone = computed(
-  () => goneNoticeAt.value !== null && route.fullPath === goneNoticeAt.value,
 )
 
 watch(() => [session.phase, session.signedIn, route.path], placeByState)

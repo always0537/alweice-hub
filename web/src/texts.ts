@@ -397,4 +397,10 @@ export const texts = {
   usageDays: (d: number, h: number) => `${d}d ${h}h`,
   usageUpdated: (time: string) => `Updated ${time}`,
   usageTip: (parts: string[]) => parts.join(' · '),
+  // System notifications the service worker shows for the core's pushes (PRD-25). A
+  // conversation's notice is titled with the conversation and says what happened, in the
+  // sidebar lights' words; the test notice and one the worker cannot read are titled `appName`.
+  pushKind: { needs_you: 'Needs you', done: 'Done', failed: 'Failed' },
+  pushTestBody: 'Notifications are on for this device.',
+  pushOtherBody: 'Something changed in Alweice Hub.',
 } as const

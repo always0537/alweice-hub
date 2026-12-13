@@ -65,6 +65,7 @@ fn content_type(path: &Path) -> &'static str {
         Some("js" | "mjs") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
         Some("json" | "map") => "application/json",
+        Some("webmanifest") => "application/manifest+json",
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",
         Some("ico") => "image/x-icon",
@@ -262,5 +263,18 @@ mod tests {
             "text/javascript; charset=utf-8"
         );
         assert_eq!(content_type(Path::new("x")), "application/octet-stream");
+    }
+
+    /// The installable-app manifest (PRD-25) goes out with its own type.
+    #[tokio::test]
+    async fn webmanifest_content_type() {
+        let (dir, web) = site();
+        fs::write(dir.path().join("manifest.webmanifest"), "{}").unwrap();
+        let resp = web.respond(&Method::GET, "/manifest.webmanifest").await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/manifest+json"
+        );
     }
 }
