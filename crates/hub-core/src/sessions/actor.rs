@@ -25,7 +25,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, Sleep};
 
 use super::live::{Counters, EndedBy, EndedInfo, Entry};
-use super::{Queued, SessionError, SessionState, Sessions, Usage, db};
+use super::{NoticeKind, Queued, SessionError, SessionState, Sessions, Usage, db};
 use crate::agent_mcp::LaunchTicket;
 
 /// What a running session is asked to do.
@@ -337,6 +337,10 @@ impl Actor {
             handle.state = state;
         }
         self.publish_state();
+        // Entering waiting: the first request open (PRD-25 decision 19).
+        if state == SessionState::Waiting {
+            self.sessions.notify(&self.id, NoticeKind::NeedsYou);
+        }
     }
 
     /// Sends a driver event as `session.<type>`, with the request id prefixed.
