@@ -31,6 +31,9 @@ use sha2::{Digest, Sha256};
 use crate::API_VERSION;
 use crate::error::ApiError;
 use crate::guard::is_api_path;
+use crate::ids::new_hex_id;
+use crate::lock::device::device_name;
+use crate::lock::{Device, read_device, user_agent};
 use crate::server::AppState;
 use crate::startup::random_secret;
 
@@ -171,6 +174,8 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
 /// A valid sign-in from the cookie.
 struct Session {
     id_hash: String,
+    /// Its device (a missing name already filled in).
+    device: Device,
     /// The value to send back in `Set-Cookie` when the expiry moved.
     refreshed_cookie: Option<String>,
 }
@@ -206,6 +211,7 @@ impl AppState {
         let id_hash = sha256_hex(&value);
         let now = self.config.clock.now();
         let key = id_hash.clone();
+        let agent = user_agent(headers).to_string();
         let found = self
             .db
             .call(move |c| match sign_in_row(c, &key)? {
@@ -214,20 +220,23 @@ impl AppState {
                     c.execute("DELETE FROM login_sessions WHERE id_hash = ?1", [&key])?;
                     Ok(None)
                 }
-                Some((_, extended_at)) if now - extended_at >= EXTEND_EVERY_SECS => {
-                    c.execute(
-                        "UPDATE login_sessions SET expires_at = ?1, extended_at = ?2
-                             WHERE id_hash = ?3",
-                        params![now + SESSION_SECS, now, key],
-                    )?;
-                    Ok(Some(true))
+                Some((_, extended_at)) => {
+                    let extended = now - extended_at >= EXTEND_EVERY_SECS;
+                    if extended {
+                        c.execute(
+                            "UPDATE login_sessions SET expires_at = ?1, extended_at = ?2
+                                 WHERE id_hash = ?3",
+                            params![now + SESSION_SECS, now, key],
+                        )?;
+                    }
+                    Ok(Some((extended, read_device(c, &key, &agent)?)))
                 }
-                Some(_) => Ok(Some(false)),
             })
             .await
             .map_err(|e| self.internal("read sign-in", e))?;
-        Ok(found.map(|extended| Session {
+        Ok(found.map(|(extended, device)| Session {
             id_hash,
+            device,
             refreshed_cookie: extended.then_some(value),
         }))
     }
@@ -352,6 +361,7 @@ pub(crate) async fn login(
 ) -> Response {
     // Signing in again replaces the sign-in this browser already had.
     let replaced = cookie_value(&headers, state.port).map(|v| sha256_hex(&v));
+    let name = device_name(user_agent(&headers));
     let password = match login_password(body) {
         Ok(p) => p,
         Err(e) => return e.into_response(),
@@ -393,8 +403,10 @@ pub(crate) async fn login(
                 c.execute("DELETE FROM login_sessions WHERE id_hash = ?1", [old])?;
             }
             c.execute(
-                "INSERT INTO login_sessions (id_hash, expires_at, extended_at) VALUES (?1, ?2, ?3)",
-                params![id_hash, now + SESSION_SECS, now],
+                "INSERT INTO login_sessions (id_hash, expires_at, extended_at, device_id, name,
+                                             created_at, last_used_at, unlock_failures)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?3, ?3, 0)",
+                params![id_hash, now + SESSION_SECS, now, new_hex_id(), name],
             )
         })
         .await;

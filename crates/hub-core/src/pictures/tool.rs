@@ -101,7 +101,7 @@ impl RenderHtml {
         if self.save_fail {
             return Err("HUB_TEST_PICTURE_SAVE_FAIL is set".to_string());
         }
-        let id = new_id();
+        let id = crate::ids::new_hex_id();
         let created_at = self.clock.now() * 1000;
         let row_id = id.clone();
         self.db
@@ -300,12 +300,4 @@ fn remove_item(path: &Path) {
     } else {
         let _ = fs::remove_file(path);
     }
-}
-
-/// 16 random bytes as 32 lowercase hexadecimal characters.
-pub(super) fn new_id() -> String {
-    rand::random::<[u8; 16]>()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }

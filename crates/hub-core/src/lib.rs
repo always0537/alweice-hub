@@ -12,6 +12,8 @@ pub mod events;
 mod folders;
 pub mod guard;
 pub mod hub;
+mod ids;
+mod lock;
 pub mod log;
 mod pictures;
 mod quotas;

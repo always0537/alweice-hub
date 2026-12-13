@@ -204,7 +204,7 @@ async fn store_for_test(
         Ok(f) => f,
         Err(e) => return e.into_response(),
     };
-    let id = super::tool::new_id();
+    let id = crate::ids::new_hex_id();
     let row_id = id.clone();
     let saved = state
         .db
