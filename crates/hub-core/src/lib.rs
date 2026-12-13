@@ -24,6 +24,8 @@ pub mod sessions_api;
 pub mod startup;
 pub mod store;
 mod web;
+#[allow(dead_code, reason = "used by the passkey routes, added next")]
+mod webauthn;
 
 /// The API version `GET /api/auth/state` reports. Goes up by one when the API changes in a way
 /// older web apps cannot follow.

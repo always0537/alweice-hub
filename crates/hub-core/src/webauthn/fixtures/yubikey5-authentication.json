@@ -1,0 +1,25 @@
+{
+  "source": "https://github.com/Yubico/java-webauthn-server/blob/3a7edfb2609696808e8daad2508115bd43d88d3f/webauthn-server-core/src/test/scala/com/yubico/webauthn/test/RealExamples.scala (YubiKey5)",
+  "license": "BSD-2-Clause, Copyright (c) 2014-2018, Yubico AB (see README.md)",
+  "authenticator": "YubiKey 5 (security key, packed attestation): UV is 0; the key is the one its registration above gives",
+  "rpId": "example.com",
+  "origin": "https://example.com",
+  "challenge": "Q0hBTExFTkdF",
+  "publicKey": "pQECAyYgASFYIIIyZu4ct876xj7sKSV90mbX0PpGLuRIRGu6IxnWUhD9Ilggw2qT1jtmMhn-X9raOZxqjWkzfdF8aJqFpvp3QXI-vNY",
+  "alg": -7,
+  "storedCount": 11,
+  "credential": {
+    "id": "_eEcYw7ihk6bubrINFXHnvYKqoQ1RsNf_3sr8d2FIR-4G2us2I28CNXtQmWu_I2avNeu4lCB2zP5DW8lyB0jYQ",
+    "rawId": "_eEcYw7ihk6bubrINFXHnvYKqoQ1RsNf_3sr8d2FIR-4G2us2I28CNXtQmWu_I2avNeu4lCB2zP5DW8lyB0jYQ",
+    "type": "public-key",
+    "response": {
+      "clientDataJSON": "eyJ0eXBlIjogIndlYmF1dGhuLmdldCIsICJjbGllbnRFeHRlbnNpb25zIjoge30sICJjaGFsbGVuZ2UiOiAiUTBoQlRFeEZUa2RGIiwgIm9yaWdpbiI6ICJodHRwczovL2V4YW1wbGUuY29tIn0",
+      "authenticatorData": "o3mm9u6vuaVeN4wRgDTidR5oL6ufLTCrE9ISVYbOGUcBAAAADA",
+      "signature": "MEQCIE5k9IsMKGNpn6l29eIuoXkkuyZmSTePbQRKrWUaF5IxAiA-3veAkhDgW06BA-L_TLNw8KZDzHzU5zaw6Guqk-_J5Q",
+      "userHandle": null
+    }
+  },
+  "expect": {
+    "count": 12
+  }
+}
