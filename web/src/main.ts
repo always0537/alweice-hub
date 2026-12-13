@@ -8,6 +8,7 @@ import App from './App.vue'
 import { makeRouter } from './router'
 import { startLockWatch } from './lock'
 import { startSeenReporter } from './sessions'
+import { registerServiceWorker, startSwBridge } from './swBridge'
 import { texts } from './texts'
 import { initTheme } from './theme'
 import './style.css'
@@ -15,7 +16,9 @@ import './style.css'
 document.title = texts.appName
 // Before mounting, so the first paint already has the theme's colors.
 initTheme()
+registerServiceWorker()
 const router = makeRouter()
 startSeenReporter(router)
+startSwBridge(router)
 startLockWatch()
 createApp(App).use(router).mount('#app')
