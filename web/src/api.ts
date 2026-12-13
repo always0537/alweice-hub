@@ -815,3 +815,116 @@ export async function getPicture(id: string): Promise<'present' | 'expired'> {
     throw e
   }
 }
+
+// Passkeys (PRD-27): setting one up for this device and unlocking with it. The binary fields are
+// base64url without padding; webauthn.ts turns them into bytes for the browser and back.
+
+/** `POST /api/passkey/register/options`' `publicKey`: what `navigator.credentials.create` takes. */
+export interface RegisterOptions {
+  challenge: string
+  rp: { id: string; name: string }
+  user: { id: string; name: string; displayName: string }
+  pubKeyCredParams: { type: 'public-key'; alg: number }[]
+  authenticatorSelection?: {
+    residentKey?: ResidentKeyRequirement
+    userVerification?: UserVerificationRequirement
+    authenticatorAttachment?: AuthenticatorAttachment
+  }
+  attestation?: AttestationConveyancePreference
+  timeout?: number
+}
+
+/** `POST /api/unlock/passkey/options`' `publicKey`: what `navigator.credentials.get` takes. */
+export interface UnlockOptions {
+  challenge: string
+  rpId: string
+  allowCredentials: { type: 'public-key'; id: string }[]
+  userVerification?: UserVerificationRequirement
+  timeout?: number
+}
+
+/** A new passkey, as `POST /api/passkey/register` takes it. */
+export interface RegisterCredential {
+  id: string
+  rawId: string
+  type: 'public-key'
+  response: { clientDataJSON: string; attestationObject: string }
+}
+
+/** A passkey's answer to a challenge, as `POST /api/unlock/passkey` takes it. */
+export interface AssertionCredential {
+  id: string
+  rawId: string
+  type: 'public-key'
+  response: {
+    clientDataJSON: string
+    authenticatorData: string
+    signature: string
+    userHandle: string | null
+  }
+}
+
+/**
+ * Asks to set up a passkey for this device. Without `password` only right after signing in
+ * (`400 PASSWORD_REQUIRED` later); a password given is always checked (`401 WRONG_PASSWORD`, the
+ * fifth `UNLOCK_SIGNED_OUT`).
+ */
+export async function registerOptions(password?: string): Promise<RegisterOptions> {
+  const body = password === undefined ? {} : { password }
+  const res = await request('POST', '/api/passkey/register/options', body)
+  return ((await res.json()) as { publicKey: RegisterOptions }).publicKey
+}
+
+/** Saves the passkey `navigator.credentials.create` made (`webauthn.createCredential`). */
+export async function registerPasskey(body: { credential: RegisterCredential }): Promise<void> {
+  await request('POST', '/api/passkey/register', body)
+}
+
+/** A challenge to unlock with this device's passkey. Quiet: the lock screen shows an unreachable core itself. */
+export async function unlockOptions(): Promise<UnlockOptions> {
+  const res = await request('POST', '/api/unlock/passkey/options', undefined, TIMEOUT_MS, {
+    quiet: true,
+  })
+  return ((await res.json()) as { publicKey: UnlockOptions }).publicKey
+}
+
+/** Unlocks this device with the passkey's answer (`webauthn.getAssertion`). Quiet, as `unlock`. */
+export async function unlockWithPasskey(body: { credential: AssertionCredential }): Promise<void> {
+  await request('POST', '/api/unlock/passkey', body, TIMEOUT_MS, { quiet: true })
+}
+
+/** A signed-in browser, as the device list shows it (PRD-27). */
+export interface Device {
+  id: string
+  name: string
+  thisDevice: boolean
+  state: 'in_use' | 'locked'
+  /** Unix seconds; `null` when it was never used since signing in. */
+  lastUsedAt: number | null
+  passkey: boolean
+}
+
+/**
+ * The signed-in devices, this one first. Quiet: the list shows its own error instead of the
+ * app's "Can't reach".
+ */
+export async function listDevices(): Promise<Device[]> {
+  const res = await request('GET', '/api/devices', undefined, TIMEOUT_MS, { quiet: true })
+  return ((await res.json()) as { devices: Device[] }).devices
+}
+
+/**
+ * Renames a device; answers it as the core now has it. Quiet: the list says the rename failed
+ * itself, also when the core cannot be reached.
+ */
+export async function renameDevice(id: string, name: string): Promise<Device> {
+  const path = `/api/devices/${encodeURIComponent(id)}`
+  const res = await request('PATCH', path, { name }, TIMEOUT_MS, { quiet: true })
+  return (await res.json()) as Device
+}
+
+/** Signs a device out (this one too: then like signing out). Quiet, as `renameDevice`. */
+export async function removeDevice(id: string): Promise<void> {
+  const path = `/api/devices/${encodeURIComponent(id)}`
+  await request('DELETE', path, undefined, TIMEOUT_MS, { quiet: true })
+}
