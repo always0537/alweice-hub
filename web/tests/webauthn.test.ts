@@ -1,6 +1,7 @@
 // webauthn.ts (PRD-27): base64url, and what goes to `navigator.credentials` and comes back from it.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createCredential, fromBase64url, getAssertion, toBase64url } from '../src/webauthn'
+import { fromBase64url, toBase64url } from '../src/base64url'
+import { createCredential, getAssertion } from '../src/webauthn'
 import {
   ASSERTED,
   ASSERTED_JSON,

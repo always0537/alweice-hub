@@ -14,7 +14,7 @@ import {
   turnOn,
 } from '../src/notifications'
 import { session } from '../src/session'
-import { fromBase64url } from '../src/webauthn'
+import { fromBase64url } from '../src/base64url'
 import { answer, calls, error, later, useFakeCore } from './harness'
 
 const fake = vi.hoisted(() => ({ reg: null as unknown }))

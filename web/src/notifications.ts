@@ -24,11 +24,11 @@ import {
   putPushSubscription,
   Unreachable,
 } from './api'
+import { fromBase64url } from './base64url'
 import { lockState, withSystemDialog } from './lock'
 import { session } from './session'
 import { registration } from './swBridge'
 import { texts } from './texts'
-import { fromBase64url } from './webauthn'
 
 export type NotificationStatus =
   | 'unsupported'

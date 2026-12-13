@@ -17,7 +17,7 @@ import {
   type SwScope,
   type SwWindow,
 } from '../src/sw/handlers'
-import { fromBase64url } from '../src/webauthn'
+import { fromBase64url } from '../src/base64url'
 
 /** The port a tab gets: `reply` answers the worker on its channel. */
 type FakePort = { reply(data: unknown): void }

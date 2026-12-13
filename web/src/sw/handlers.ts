@@ -12,6 +12,7 @@
 // (`pushsubscriptionchange`), with plain `fetch`: the page's api.ts would bring Vue and the page's
 // state into the worker.
 
+import { fromBase64url } from '../base64url'
 import { texts } from '../texts'
 
 /** How long a visible tab has to say whether it is looking at the conversation. */
@@ -247,15 +248,6 @@ export function onNotificationClick(scope: SwScope, event: ClickEventLike): void
       ? data.session
       : null
   event.waitUntil(openFromNotice(scope, session))
-}
-
-/** base64url (with or without `=`) as bytes. */
-function fromBase64url(text: string): Uint8Array<ArrayBuffer> {
-  const base64 = text.replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '')
-  const binary = atob(base64 + '='.repeat((4 - (base64.length % 4)) % 4))
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-  return bytes
 }
 
 async function resubscribe(scope: SwScope, event: SubscriptionChangeEventLike): Promise<void> {
