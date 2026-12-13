@@ -73,6 +73,12 @@ let dialogEndedAt = -Infinity
 // Locked as a phone went to the background: `POST /api/lock` is sent again on coming back, in
 // case the one sent then did not arrive.
 let lockAgainOnReturn = false
+// Whether the core is known to hold the lock shown: it said so (a 423, 4423, `locked: true`), or
+// took this page's `POST /api/lock`. Until then the core saying "not locked" does not unlock the
+// page (a lock request lost on the way must not undo the lock): the request is sent again.
+let coreHasLock = false
+// Bumped on every lock and unlock: an answer to `POST /api/lock` for an earlier lock is dropped.
+let lockGeneration = 0
 
 /** Signed in and not locked: use counts and the clock runs. */
 function active(): boolean {
@@ -93,17 +99,29 @@ function check(): void {
 function lockHere({ tell, keepalive }: { tell: boolean; keepalive: boolean }): void {
   if (lockState.locked) return
   lockState.locked = true
+  lockGeneration++
+  coreHasLock = false
   clearTimeout(trailing)
   trailing = undefined
   if (!tell) return
-  void postLock({ keepalive })
+  tellCore(keepalive)
   post({ type: 'lock' })
+}
+
+/** Sends `POST /api/lock`; once the core took it, it holds the lock shown. */
+function tellCore(keepalive: boolean): void {
+  const mine = lockGeneration
+  void postLock({ keepalive }).then((took) => {
+    if (took && mine === lockGeneration && lockState.locked) coreHasLock = true
+  })
 }
 
 /** Takes the lock screen away; the clock starts again from now. */
 function unlockHere(): void {
   if (!lockState.locked) return
   lockState.locked = false
+  lockGeneration++
+  coreHasLock = false
   lockState.returnedFromLock = true
   lockAgainOnReturn = false
   lastAction = Date.now()
@@ -113,6 +131,7 @@ function unlockHere(): void {
 /** The core said this device is locked (a 423, the events' 4423): lock without telling it back. */
 export function lockedByCore(): void {
   lockHere({ tell: false, keepalive: false })
+  coreHasLock = true
 }
 onLocked(lockedByCore)
 
@@ -125,9 +144,11 @@ export function lockNow(): void {
 /**
  * Writes an answer of `GET /api/auth/state` into `session` and `lockState`. `false`, with nothing
  * written, when it is for another API version. A device the core says is locked locks the page; one
- * it says is not unlocks it. Signing in or a first answer of not locked starts the clock.
+ * it says is not unlocks it, unless the lock is this page's own and the core never took it (sent
+ * again instead) and this is not the read after unlocking (`unlocking`). Signing in or a first
+ * answer of not locked starts the clock.
  */
-export function applyAuthState(state: AuthState): boolean {
+export function applyAuthState(state: AuthState, { unlocking = false } = {}): boolean {
   if (state.api !== API_VERSION) return false
   const wasActive = active()
   const wasSignedIn = session.signedIn
@@ -142,25 +163,28 @@ export function applyAuthState(state: AuthState): boolean {
     lockState.locked = false
     lockState.returnedFromLock = false
     lockAgainOnReturn = false
+    coreHasLock = false
   }
   if (state.signedIn && state.locked === true) lockedByCore()
+  // Not locked in the core, but this page's own lock never reached it: told again, still locked.
+  else if (state.signedIn && lockState.locked && !coreHasLock && !unlocking) tellCore(false)
   else if (state.signedIn) unlockHere()
   if (!wasActive && active()) lastAction = Date.now()
   return true
 }
 
 /**
- * Reads the auth state again, quietly: `false` when the core cannot be reached (nothing changes
- * then).
+ * Reads the auth state again after unlocking, quietly: `false` when the core cannot be reached
+ * (nothing changes then).
  */
-export async function readState(): Promise<boolean> {
+async function readAfterUnlock(): Promise<boolean> {
   let state: AuthState
   try {
     state = await getAuthState({ quiet: true })
   } catch {
     return false
   }
-  if (!applyAuthState(state)) session.phase = 'mismatch'
+  if (!applyAuthState(state, { unlocking: true })) session.phase = 'mismatch'
   return true
 }
 
@@ -197,7 +221,7 @@ export async function markUnlocked(): Promise<void> {
 }
 
 async function unlocked(tellTabs: boolean): Promise<void> {
-  await readState()
+  await readAfterUnlock()
   if (tellTabs) post({ type: 'unlock' })
   if (session.signedIn) unlockHere()
 }
@@ -262,7 +286,7 @@ function hidden(): void {
 function shown(): void {
   if (lockAgainOnReturn && lockState.locked) {
     lockAgainOnReturn = false
-    void postLock()
+    tellCore(false)
   }
   check()
 }
@@ -300,6 +324,8 @@ export function resetLock(): void {
   dialogs = 0
   dialogEndedAt = -Infinity
   lockAgainOnReturn = false
+  coreHasLock = false
+  lockGeneration++
 }
 
 /**

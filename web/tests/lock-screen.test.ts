@@ -98,9 +98,10 @@ describe('locking', () => {
     expect(wrapper.html()).toContain('Quarterly secrets')
     expect(wrapper.html()).toContain('the launch code is 1234')
     const socket = lastSocket()
+    vi.useFakeTimers()
 
     lockNow()
-    await settle()
+    await vi.advanceTimersByTimeAsync(0)
     expect(lockScreen().exists()).toBe(true)
     const html = wrapper.html()
     expect(html).not.toContain('Quarterly secrets')
@@ -112,7 +113,7 @@ describe('locking', () => {
     expect(sessionsState.agents).toBe(null)
     // The events stopped, for good while locked.
     expect(socket.closedWith).not.toBe(null)
-    await new Promise((r) => setTimeout(r, 1100))
+    await vi.advanceTimersByTimeAsync(5_000)
     expect(sockets).toHaveLength(1)
     // The address stays.
     expect(router.currentRoute.value.path).toBe('/sessions/S1')
@@ -372,6 +373,26 @@ describe('reading the state while locked', () => {
     await settle()
     expect(router.currentRoute.value.path).toBe('/login')
     expect(byTest('signed-out').text()).toBe('Signed out. Please sign in again.')
+  })
+
+  it('a lock the core never got is sent again, not undone', async () => {
+    await openWith('/sessions/S1')
+    vi.useFakeTimers()
+    answer('POST /api/lock', 'network-error')
+    lockNow()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(posts('/api/lock')).toHaveLength(1)
+    // The core, not told, says not locked: still locked here, and told again.
+    answer('GET /api/auth/state', state(true, true))
+    answer('POST /api/lock', { status: 204 })
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(lockScreen().exists()).toBe(true)
+    expect(posts('/api/lock')).toHaveLength(2)
+    // Taken now: "not locked" from here on means unlocked elsewhere.
+    await vi.advanceTimersByTimeAsync(20_000)
+    vi.useRealTimers()
+    await settle()
+    expect(lockScreen().exists()).toBe(false)
   })
 
   it('polls the state while locked: unlocked elsewhere', async () => {

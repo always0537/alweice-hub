@@ -180,14 +180,16 @@ export async function postActivity(): Promise<void> {
 }
 
 /**
- * Locks this device in the core too. Quiet, and a failure is dropped: the core locks on its own
- * once the browser stops reporting. `keepalive` for a page going to the background.
+ * Locks this device in the core too. Quiet, and a failure only answers `false` (the caller may
+ * send it again): the core also locks on its own once the browser stops reporting. `keepalive`
+ * for a page going to the background.
  */
-export async function postLock({ keepalive = false }: { keepalive?: boolean } = {}): Promise<void> {
+export async function postLock({ keepalive = false }: { keepalive?: boolean } = {}): Promise<boolean> {
   try {
     await request('POST', '/api/lock', undefined, TIMEOUT_MS, { keepalive, quiet: true })
+    return true
   } catch {
-    // See above.
+    return false
   }
 }
 
