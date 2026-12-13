@@ -1,0 +1,111 @@
+//! `/api/devices*` (PRD-27): the browsers signed in to this Hub. Each sign-in is a device (a row
+//! of `login_sessions`); any unlocked browser can list them. Only a signed-in browser may use
+//! these routes: the CLI's token gets `403 BROWSER_ONLY`, and a locked browser gets the gate's
+//! `423`.
+//!
+//! A device is named by its `device_id`, a random value that has nothing to do with its cookie,
+//! so handing it out gives no way to sign in. The list shows no cookie, `id_hash` or passkey key.
+
+use std::cmp::Reverse;
+use std::sync::Arc;
+
+use axum::extract::{Extension, State};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use rusqlite::{Connection, Row};
+use serde_json::{Value, json};
+
+use crate::auth::Auth;
+use crate::lock::browser_sign_in;
+use crate::server::AppState;
+
+pub const DEVICES_PATH: &str = "/api/devices";
+
+/// The name shown for a device signed in before devices had names; the device itself gets its
+/// real name on its next request.
+const UNKNOWN_DEVICE: &str = "Unknown device";
+
+pub(crate) fn routes() -> Router<Arc<AppState>> {
+    Router::new().route(DEVICES_PATH, get(list))
+}
+
+/// What the list shows of one sign-in, with the `id_hash` that tells whether it is locked.
+struct Device {
+    id_hash: String,
+    /// `device_id`; `None` only for a row written without one (never by the core).
+    id: Option<String>,
+    name: Option<String>,
+    last_used_at: Option<i64>,
+    passkey: bool,
+}
+
+const DEVICE_COLUMNS: &str = "id_hash, device_id, name, last_used_at, passkey_id IS NOT NULL";
+
+fn device(r: &Row<'_>) -> rusqlite::Result<Device> {
+    Ok(Device {
+        id_hash: r.get(0)?,
+        id: r.get(1)?,
+        name: r.get(2)?,
+        last_used_at: r.get(3)?,
+        passkey: r.get(4)?,
+    })
+}
+
+impl AppState {
+    /// One device as the API shows it. `this` is the `id_hash` of the request's own sign-in.
+    fn device_json(&self, device: &Device, this: &str) -> Value {
+        let now = self.config.clock.now();
+        let locked = self
+            .locks
+            .is_locked(&device.id_hash, now, self.lock_after_secs());
+        json!({
+            "id": device.id,
+            "name": device.name.as_deref().unwrap_or(UNKNOWN_DEVICE),
+            "thisDevice": device.id_hash == this,
+            "state": if locked { "locked" } else { "in_use" },
+            "lastUsedAt": device.last_used_at,
+            "passkey": device.passkey,
+        })
+    }
+}
+
+/// Deletes the expired sign-ins, as signing in does, and lists the others. The `id_hash`es of
+/// the deleted ones come back too, for their lock records.
+fn live_devices(c: &mut Connection, now: i64) -> rusqlite::Result<(Vec<Device>, Vec<String>)> {
+    let tx = c.transaction()?;
+    let expired = tx
+        .prepare("SELECT id_hash FROM login_sessions WHERE expires_at <= ?1")?
+        .query_map([now], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    tx.execute("DELETE FROM login_sessions WHERE expires_at <= ?1", [now])?;
+    let devices = tx
+        .prepare(&format!("SELECT {DEVICE_COLUMNS} FROM login_sessions"))?
+        .query_map([], device)?
+        .collect::<rusqlite::Result<Vec<Device>>>()?;
+    tx.commit()?;
+    Ok((devices, expired))
+}
+
+/// `GET /api/devices`: `{"devices": [...]}`, this device first, then the others by last use,
+/// newest first, those never used last.
+async fn list(State(state): State<Arc<AppState>>, auth: Option<Extension<Auth>>) -> Response {
+    let this = match browser_sign_in(auth) {
+        Ok(id_hash) => id_hash,
+        Err(resp) => return resp,
+    };
+    let now = state.config.clock.now();
+    let (mut devices, expired) = match state.db.call(move |c| live_devices(c, now)).await {
+        Ok(found) => found,
+        Err(e) => return state.internal("list devices", e).into_response(),
+    };
+    for id_hash in &expired {
+        state.locks.remove(id_hash);
+    }
+    devices.sort_by_key(|d| (d.id_hash != this, Reverse(d.last_used_at)));
+    let devices: Vec<Value> = devices
+        .iter()
+        .map(|d| state.device_json(d, &this))
+        .collect();
+    Json(json!({ "devices": devices })).into_response()
+}

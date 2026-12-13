@@ -35,6 +35,7 @@ use crate::agents;
 use crate::auth::{self, LoginLimiter};
 use crate::clock::Clock;
 use crate::config::ProxyOrigin;
+use crate::devices;
 use crate::dirs;
 use crate::error::ApiError;
 use crate::events;
@@ -352,6 +353,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(events::routes())
         .merge(pictures::api::routes())
         .merge(lock::routes())
+        .merge(devices::routes())
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(from_fn_with_state(state.clone(), auth::gate))
