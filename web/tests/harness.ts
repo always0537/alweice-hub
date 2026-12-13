@@ -11,6 +11,7 @@ import { makeRouter } from '../src/router'
 import type { AuthState, CommandSpec, DeviceInfo, Session } from '../src/api'
 import { resetConversationCache } from '../src/conversations'
 import { resetSession } from '../src/session'
+import { resetLock } from '../src/lock'
 import { resetSessions } from '../src/sessions'
 import { closeDialog, setDrawer } from '../src/ui'
 
@@ -427,6 +428,7 @@ export function useFakeCore() {
     replies = {}
     resetSession()
     resetSessions()
+    resetLock()
     // A dialog left open by the last test would open again with the app.
     closeDialog()
     setDrawer(false)

@@ -10,7 +10,6 @@ import {
   getAuthState,
   getCommands,
   getItems,
-  onLocked,
   postActivity,
   postLock,
   unlock,
@@ -30,6 +29,7 @@ import {
   TIMEOUT_MS,
   Unreachable,
 } from '../src/api'
+import { lockState } from '../src/lock'
 import { session } from '../src/session'
 import { sessionsState } from '../src/sessions'
 import { answer, calls, COMPACT, error, sessionOf, useFakeCore } from './harness'
@@ -172,13 +172,11 @@ describe('a locked device (PRD-27)', () => {
   it('a 423 locks the page', async () => {
     session.phase = 'ready'
     session.signedIn = true
-    const locked = vi.fn()
-    onLocked(locked)
     answer('GET /api/sessions', error(423, 'LOCKED', 'The Hub is locked.'))
     const e = await listSessions().catch((e) => e)
     expect(e).toBeInstanceOf(ApiError)
     expect(e).toMatchObject({ status: 423, code: 'LOCKED', message: 'The Hub is locked.' })
-    expect(locked).toHaveBeenCalledTimes(1)
+    expect(lockState.locked).toBe(true)
     // Neither signed out nor "Can't reach".
     expect(session.signedIn).toBe(true)
     expect(session.signedOutNotice).toBe(null)
