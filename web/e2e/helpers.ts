@@ -248,11 +248,15 @@ export async function removeAgents(remove: (name: string) => boolean) {
 }
 
 /**
- * Waits until no turn runs in the conversation shown, then opens every folded group of tool calls
- * in it, so that every item is on the page (consecutive tool calls fold into a group, PRD-11).
+ * Waits until the conversation shown is read and no turn runs in it, then opens every folded group
+ * of tool calls in it, so that every item is on the page (consecutive tool calls fold into a group,
+ * PRD-11). Until the conversation is read (right after a reload, say), neither its groups nor its
+ * running turn are on the page: counting the groups then would find none and open nothing.
  */
 export async function unfold(page: Page) {
   const content = page.getByTestId('content')
+  await expect(content.getByTestId('conversation-body')).toBeVisible()
+  await expect(content.getByTestId('items-loading')).toHaveCount(0)
   await expect(content.getByTestId('working')).toHaveCount(0)
   const folded = content.locator('[data-test=group-summary][aria-expanded=false]')
   while ((await folded.count()) > 0) await folded.first().click()
