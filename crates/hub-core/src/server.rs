@@ -43,6 +43,7 @@ use crate::guard;
 use crate::hub;
 use crate::lock::{self, Locks};
 use crate::log::Log;
+use crate::passkey::{self, Challenges};
 use crate::pictures::{self, RenderHtml};
 use crate::quotas::{self, QuotaSettings, ReadOverride};
 #[cfg(feature = "test-hooks")]
@@ -296,6 +297,8 @@ pub struct AppState {
     pub(crate) browsers: watch::Sender<usize>,
     /// Whether each browser sign-in is locked (PRD-27); empty at start, so all are.
     pub(crate) locks: Locks,
+    /// The passkey challenge of each browser sign-in (PRD-27); empty at start.
+    pub(crate) passkey_challenges: Challenges,
 }
 
 impl AppState {
@@ -360,6 +363,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(pictures::api::routes())
         .merge(lock::routes())
         .merge(devices::routes())
+        .merge(passkey::routes())
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(from_fn_with_state(state.clone(), auth::gate))
@@ -530,6 +534,7 @@ pub async fn serve(
         sockets: sockets_tx,
         browsers: browsers_tx,
         locks: Locks::default(),
+        passkey_challenges: Challenges::default(),
     });
     let app = router(state);
     let (stop, stopped) = oneshot::channel::<()>();

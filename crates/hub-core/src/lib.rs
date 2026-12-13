@@ -16,6 +16,7 @@ pub mod hub;
 mod ids;
 mod lock;
 pub mod log;
+mod passkey;
 mod pictures;
 mod quotas;
 pub mod server;
@@ -24,6 +25,7 @@ pub mod sessions_api;
 pub mod startup;
 pub mod store;
 mod web;
+mod webauthn;
 
 /// The API version `GET /api/auth/state` reports. Goes up by one when the API changes in a way
 /// older web apps cannot follow.

@@ -227,11 +227,11 @@ fn locked_refuses_everything_but_the_allow_list() {
     assert_eq!(r.status, 204, "{}", r.body);
     let r = with_cookie(&c, "POST", "/api/unlock", &cookie);
     assert_ne!(r.status, 423, "{}", r.body);
-    // Routed by PRD27-S2.
+    // The passkey unlock (PRD27-S2) answers for itself: this device has no passkey.
     for path in ["/api/unlock/passkey/options", "/api/unlock/passkey"] {
         let r = with_cookie(&c, "POST", path, &cookie);
-        assert_eq!(r.status, 404, "{path}: {}", r.body);
-        assert_eq!(r.code(), "NOT_FOUND", "{path}");
+        assert_ne!(r.status, 423, "{path}: {}", r.body);
+        assert_ne!(r.status, 404, "{path}: {}", r.body);
     }
     let r = with_cookie(&c, "POST", "/api/auth/logout", &cookie);
     assert_eq!(r.status, 204, "{}", r.body);
