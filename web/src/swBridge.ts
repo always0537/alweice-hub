@@ -9,16 +9,17 @@
 //
 // Only messages from this address's own /sw.js count. An address with `?from=notification`
 // (from `alweice-open`, or a window the worker opened) is settled once the list is there and the
-// page is not locked: the query goes if the conversation is on the list, otherwise the page goes
-// to / saying the conversation is gone, as when coming back from the lock (gone.ts). And a
-// conversation that opens takes its notices on this device away (PRD-25 decision 21).
+// page is not locked: the query goes if the conversation is on the list (read again once when it
+// is not), otherwise the page goes to / saying the conversation is gone, as when coming back
+// from the lock (gone.ts). And a conversation that opens takes its notices on this device away
+// (PRD-25 decision 21).
 
 import { getCurrentScope, onScopeDispose, watch } from 'vue'
-import type { Router } from 'vue-router'
+import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
 import { showGoneAt } from './gone'
 import { lockState } from './lock'
 import { selectedSessionId } from './selected'
-import { openId, sessionsState } from './sessions'
+import { openId, reloadSessions, sessionsState } from './sessions'
 
 let registered: Promise<ServiceWorkerRegistration | null> = Promise.resolve(null)
 
@@ -74,21 +75,45 @@ function listen(router: Router, sw: ServiceWorkerContainer): void {
   if (getCurrentScope()) onScopeDispose(() => sw.removeEventListener('message', onMessage))
 }
 
-/** Settles `?from=notification` once the list is there and the page is not locked. */
+/**
+ * Settles `?from=notification` once the list is there and the page is not locked. A
+ * conversation not on the list is looked for once more in the list read again first: the tab a
+ * click brings back may have been in the background with its events cut off, and its list may
+ * not have a conversation started since.
+ */
 function settleFromNotification(router: Router): void {
+  // The address whose list is being read again; the list arriving meanwhile decides nothing.
+  let rereading: string | null = null
+  const stripQuery = (route: RouteLocationNormalizedLoaded) => {
+    const query = { ...route.query }
+    delete query.from
+    void router.replace({ path: route.path, query, hash: route.hash })
+  }
+  const isListed = (id: string) => sessionsState.sessions?.some((s) => s.id === id) ?? false
   watch(
     () => [router.currentRoute.value, sessionsState.sessions, lockState.locked] as const,
     ([route, list, locked]) => {
       if (route.query.from !== 'notification' || list === null || locked) return
       const id = selectedSessionId(route)
-      if (id === null || list.some((s) => s.id === id)) {
-        const query = { ...route.query }
-        delete query.from
-        void router.replace({ path: route.path, query, hash: route.hash })
+      if (id === null || isListed(id)) {
+        stripQuery(route)
         return
       }
-      showGoneAt('/')
-      void router.replace('/')
+      if (rereading === route.fullPath) return
+      rereading = route.fullPath
+      void reloadSessions().finally(() => {
+        if (rereading !== route.fullPath) return
+        rereading = null
+        const now = router.currentRoute.value
+        // Moved on, or locked meanwhile (unlocking settles it again).
+        if (now.fullPath !== route.fullPath || lockState.locked) return
+        if (isListed(id)) {
+          stripQuery(now)
+          return
+        }
+        showGoneAt('/')
+        void router.replace('/')
+      })
     },
     { immediate: true },
   )

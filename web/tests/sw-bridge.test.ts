@@ -13,6 +13,7 @@ import { startSeenReporter } from '../src/sessions'
 import { registerServiceWorker, registration, startSwBridge } from '../src/swBridge'
 import {
   answer,
+  calls,
   lastSocket,
   open,
   router as appRouter,
@@ -277,6 +278,20 @@ describe('opening from a notice', () => {
     } finally {
       app.unmount()
     }
+  })
+
+  it('a conversation the tab has not heard of yet is read again, not gone', async () => {
+    // The tab's list is from before S3 started (its events were cut off in the background).
+    const sw = await appOn('/sessions/S1', [sessionOf('S1')])
+    answer('GET /api/sessions', listed([sessionOf('S3'), sessionOf('S1')]))
+    answer('GET /api/sessions/S3/items', 'pending')
+    const reads = () => calls.filter((c) => c.method === 'GET' && c.path === '/api/sessions')
+    const before = reads().length
+    sw.send({ type: 'alweice-open', session: 'S3' })
+    await settle()
+    expect(reads().length).toBe(before + 1)
+    expect(appRouter.currentRoute.value.fullPath).toBe('/sessions/S3')
+    expect(gone().exists()).toBe(false)
   })
 
   it('waits for the list', async () => {
