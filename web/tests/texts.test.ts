@@ -3,6 +3,14 @@ import type { BackgroundKind } from '../src/api'
 import { texts } from '../src/texts'
 
 describe('texts', () => {
+  it('push notification texts say what PRD-25 says', () => {
+    expect(texts.pushKind).toEqual({ needs_you: 'Needs you', done: 'Done', failed: 'Failed' })
+    expect(texts.pushTestBody).toBe('Notifications are on for this device.')
+    expect(texts.pushOtherBody).toBe('Something changed in Alweice Hub.')
+    expect(texts.appName).toBe('Alweice Hub')
+    expect(texts.untitledConversation).toBe('New conversation')
+  })
+
   it('new texts say what PRD-07 says', () => {
     const plain = {
       untitledConversation: 'New conversation',
