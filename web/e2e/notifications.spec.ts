@@ -225,10 +225,21 @@ async function onlyTo(gets: Device, not: Device, act: () => Promise<void>) {
   expect(not.pushes()).toBe(none)
 }
 
+const asked = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __e2eAsked: number }).__e2eAsked)
+
 test('turning on sends a test and shows on everywhere', async ({ browser }) => {
   const a = await device(browser, 'e2e notify on A')
   const b = await device(browser, 'e2e notify on B')
+  // Signing in, opening the Hub and opening Devices ask nothing (PRD-25 acceptance 12): only the
+  // button does.
+  await openDevices(a.page)
+  await expect(thisRow(a.page).getByTestId('device-notifications')).toHaveText('Notifications off')
+  await expect(thisRow(a.page).getByTestId('notifications-turn-on')).toBeVisible()
+  expect(await asked(a.page)).toBe(0)
+  await closeDevices(a.page)
   await turnOn(a)
+  expect(await asked(a.page)).toBe(1)
   await openDevices(a.page)
   await expect(thisRow(a.page).getByTestId('device-notifications')).toHaveText('Notifications on')
   await expect(thisRow(a.page).getByTestId('notifications-turn-off')).toHaveText('Turn off')
@@ -252,35 +263,38 @@ test('turning off stops the pushes', async ({ browser }) => {
   await onlyTo(b, a, () => turnEnds(b.page))
 })
 
-test('a signed-out device gets nothing', async ({ browser }) => {
+test('a signed-out device gets nothing, and signing in again connects by itself', async ({
+  browser,
+}) => {
   writeScript({ live })
-  const a = await device(browser, 'e2e notify out A')
-  const b = await device(browser, 'e2e notify out B')
+  const a = await device(browser, 'e2e notify again A')
+  const b = await device(browser, 'e2e notify again B')
   await addAgent(b.page, '~/.claude-e2e', AGENT)
   await turnOn(a)
   await turnOn(b)
   await sidebarOf(a.page).getByRole('button', { name: 'Sign out' }).click()
   await expect(a.page).toHaveURL(/\/login$/)
+  // Signed out, the browser still remembers turning them on and keeps its subscription; the core
+  // sends it nothing.
+  expect(
+    await a.page.evaluate(() => [
+      localStorage.getItem('alweice-hub-notifications'),
+      localStorage.getItem('__e2eFakePushSub'),
+    ]),
+  ).toEqual(['on', '1'])
   await onlyTo(b, a, () => turnEnds(b.page))
-})
-
-test('signing in again connects by itself', async ({ browser }) => {
-  writeScript({ live })
-  const a = await device(browser, 'e2e notify again A')
-  await turnOn(a)
-  await sidebarOf(a.page).getByRole('button', { name: 'Sign out' }).click()
-  await expect(a.page).toHaveURL(/\/login$/)
-  // The same browser: what it remembers and its subscription are still there.
+  // The same browser signs in again: connected without pressing anything.
   await signIn(a.page)
   await openDevices(a.page)
   await expect(thisRow(a.page).getByTestId('device-notifications')).toHaveText('Notifications on')
   await closeDevices(a.page)
-  await addAgent(a.page, '~/.claude-e2e', AGENT)
-  const before = a.pushes()
-  await turnEnds(a.page)
-  await expect.poll(() => a.pushes(), pushed).toBe(before + 1)
-  // Not asked again.
-  expect(await a.page.evaluate(() => (window as unknown as { __e2eAsked: number }).__e2eAsked)).toBe(0)
+  await onlyTo(a, b, async () => {
+    await sidebarOf(b.page).getByRole('button', { name: 'Sign out' }).click()
+    await expect(b.page).toHaveURL(/\/login$/)
+    await turnEnds(a.page)
+  })
+  // Signing in again asked nothing (counted since that page loaded).
+  expect(await asked(a.page)).toBe(0)
 })
 
 test('a dropped subscription stays stopped', async ({ browser }) => {
@@ -332,12 +346,4 @@ test('off stays off even if the browser kept the subscription', async ({ browser
   await expect(thisRow(a.page).getByTestId('notifications-turn-on')).toBeVisible()
   await closeDevices(a.page)
   await onlyTo(b, a, () => turnEnds(b.page))
-})
-
-test('never asks on its own', async ({ browser }) => {
-  const a = await device(browser, 'e2e notify ask A')
-  await openDevices(a.page)
-  await expect(thisRow(a.page).getByTestId('notifications-turn-on')).toBeVisible()
-  await expect(thisRow(a.page).getByTestId('device-notifications')).toHaveText('Notifications off')
-  expect(await a.page.evaluate(() => (window as unknown as { __e2eAsked: number }).__e2eAsked)).toBe(0)
 })
