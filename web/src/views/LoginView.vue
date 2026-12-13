@@ -2,9 +2,11 @@
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ApiError, login } from '../api'
+import { lockState } from '../lock'
 import { session } from '../session'
 import { loadState } from '../state'
 import { texts } from '../texts'
+import { openPasskeyPrompt } from '../ui'
 import Btn from '../components/ui/Btn.vue'
 
 const router = useRouter()
@@ -21,7 +23,12 @@ async function submit() {
     password.value = ''
     session.signedOutNotice = null
     await loadState(true)
-    if (session.signedIn) await router.replace('/')
+    if (!session.signedIn) return
+    await router.replace('/')
+    // Asked once, now: a device that can use fingerprint unlock and has none (PRD-27 decision 9).
+    // Loading the page again does not ask.
+    const device = lockState.device
+    if (device?.passkeyAvailable === 'yes' && !device.passkey) openPasskeyPrompt()
   } catch (e) {
     if (e instanceof ApiError && e.code !== 'NO_PASSWORD') error.value = e.message
   } finally {

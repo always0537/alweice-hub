@@ -4,7 +4,7 @@
 import { reactive } from 'vue'
 
 /** The dialog that is open; one at a time. */
-export type UiDialog = 'none' | 'agentSettings' | 'newConversation'
+export type UiDialog = 'none' | 'agentSettings' | 'newConversation' | 'passkeyPrompt' | 'devices'
 
 export const ui = reactive({
   /** The narrow-screen drawer with the sidebar is open. */
@@ -26,6 +26,20 @@ export function openNewConversation(preset?: { cwd: string }): void {
   ui.drawer = false
   ui.dialog = 'newConversation'
   ui.preset = preset ?? null
+}
+
+/** Opens the question after signing in: set up fingerprint unlock? (PRD-27) */
+export function openPasskeyPrompt(): void {
+  ui.drawer = false
+  ui.dialog = 'passkeyPrompt'
+  ui.preset = null
+}
+
+/** Opens the device list (PRD-27). */
+export function openDevices(): void {
+  ui.drawer = false
+  ui.dialog = 'devices'
+  ui.preset = null
 }
 
 /** Closes whichever dialog is open. */

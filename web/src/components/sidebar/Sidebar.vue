@@ -5,7 +5,7 @@
 // them all. A project with a single workspace has no workspace layer. The order, the grouping,
 // the counts and the status lights all come from the tree `buildTree` (model.ts) works out; the
 // sidebar does not sort or count anything itself. Search with the view options sits above the
-// list; Agent settings, the theme, Lock now and Sign out below, and the agents' quota
+// list; Agent settings, Devices, the theme, Lock now and Sign out below, and the agents' quota
 // (`UsagePanel`) sits above the footer, outside the list's scrolling. The address is the only
 // "selected": the sidebar never keeps its own.
 import { computed, ref, watch } from 'vue'
@@ -18,7 +18,7 @@ import { selectedSessionId } from '../../selected'
 import { signOut } from '../../signOut'
 import { texts } from '../../texts'
 import { useTheme } from '../../theme'
-import { openAgentSettings, openNewConversation } from '../../ui'
+import { openAgentSettings, openDevices, openNewConversation } from '../../ui'
 import { clampWidth, SIDEBAR_WIDTH } from '../../useSidebarLayout'
 import markColor from '../../assets/alweice-mark-small.svg'
 import markWhite from '../../assets/alweice-mark-white.svg'
@@ -404,6 +404,16 @@ const footBtn =
         @click="openAgentSettings()"
       >
         <Icon name="settings" />
+      </button>
+      <button
+        type="button"
+        :class="footBtn"
+        :aria-label="texts.devices"
+        :data-tip="texts.devices"
+        data-test="devices"
+        @click="openDevices()"
+      >
+        <Icon name="devices" />
       </button>
       <button
         type="button"

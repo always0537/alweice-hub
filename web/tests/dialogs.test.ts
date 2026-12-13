@@ -6,6 +6,7 @@ import { closeDialog, openAgentSettings, openNewConversation, ui } from '../src/
 import {
   answer,
   calls,
+  DEVICE,
   error,
   later,
   open,
@@ -1206,8 +1207,10 @@ describe('opening the dialogs', () => {
     resetSession()
     resetSessions()
 
-    // Signed out: to /login, and no dialog after signing in.
-    answer('GET /api/auth/state', state(true, false), state(true, true))
+    // Signed out: to /login, and no dialog after signing in (nor the fingerprint question of
+    // PRD-27: not usable at this address).
+    const noPasskey = { device: { ...DEVICE, passkeyAvailable: 'use_localhost' as const } }
+    answer('GET /api/auth/state', state(true, false), state(true, true, 1, noPasskey))
     answer('POST /api/auth/login', { status: 204 })
     await open('/agents')
     expect(router.currentRoute.value.path).toBe('/login')

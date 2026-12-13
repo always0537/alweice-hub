@@ -51,6 +51,8 @@ export const test = base.extend({
 })
 export { expect }
 
+/** This worker's core, `http://127.0.0.1:<port>` (the specs' `baseURL`). */
+export const coreUrl = core.url
 export const password = core.password
 export const scriptPath = core.sessionScript
 export const work = core.workDir
