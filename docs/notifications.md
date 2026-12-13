@@ -1,0 +1,106 @@
+# Notifications
+
+The Hub can show a system notification on your phone or computer when a conversation needs you,
+is done, or has failed, also while the Hub's page is closed. Each device is turned on by itself;
+this page says how, what it needs, and why a device may stop getting them.
+
+## Turn them on or off
+
+On the device you want notifications on, open the Hub, choose **Devices** in the sidebar, and
+in the row marked **This device** choose **Turn on notifications**. Allow notifications when the
+browser asks. A notification saying `Notifications are on for this device.` shows at once: that
+is how you know it works. To stop them on that device, choose **Turn off** in the same row.
+
+There is one switch per device. Once on, the device gets all three kinds:
+
+- **Needs you**: an agent is waiting for your answer.
+- **Done**: a conversation finished its turn.
+- **Failed**: a conversation stopped with an error.
+
+A notification shows only the conversation's title and one of those three words, never what was
+said in the conversation. The device that has that conversation open in front of you shows
+nothing; and when you open a conversation on a device, its notifications on that device go away.
+
+Each row of **Devices** says whether that device has notifications on (`Notifications on` or
+`Notifications off`). You cannot turn another device's notifications off from here; to cut a
+device off, remove it from **Devices** (this signs it out).
+
+## What it needs
+
+**An HTTPS address, or `localhost`.** Browsers only allow notifications on a secure address. An
+`http://` address through a proxy (for example Caddy in front of the Hub) cannot turn them on;
+the Hub says `Notifications need an HTTPS address.` there. Use the HTTPS address of
+`tailscale serve` instead (see [docs/proxy.md](proxy.md)).
+
+**A supported browser.** These are the ones the Hub is made to work with:
+
+- Chrome and Edge on a computer.
+- Chrome on Android.
+- On iPhone (iOS 16.4 or later), the Hub opened from the Home Screen.
+
+Others (Firefox, Safari on a Mac, iPad) are used when they work, but are not promised. A browser
+that cannot show notifications at all says `This browser can't show notifications.`
+
+## On iPhone
+
+Safari on iPhone does notifications only for a site added to the Home Screen and opened from
+there:
+
+1. Open the Hub in Safari, tap **Share**, then **Add to Home Screen**.
+2. Open Alweice Hub from the Home Screen icon and sign in again: the Home Screen Hub does not
+   share its sign-in with Safari.
+3. Turn notifications on in **Devices** as above.
+
+> Not verified on a device yet: the following have not been checked on an iPhone. A newer
+> notification of the same conversation may not replace the older one, and opening the
+> conversation may not take its notifications away. Not showing a notification while you are
+> looking at that conversation may make iPhone end the subscription; if notifications stop,
+> turn them on again.
+
+## Who carries them
+
+Notifications go out through the push service of the browser's maker: Google (Chrome, Android),
+Microsoft (Edge), Apple (iPhone), and Mozilla for Firefox. Those services see when a
+notification is sent, how big it is, which device it goes to, and the Hub's public IP address.
+They do not see what it says: the Hub encrypts it, and only that browser can read it. No account
+is needed; the Hub makes the key it identifies itself with the first time it needs one.
+
+## When a device stops getting them
+
+Notifications go with the device's sign-in: whatever signs the device out stops them too, for
+example signing out on it, or removing it from **Devices** on another device. Changing the Hub's
+password (`alweice-hub password set`) and 5 wrong passwords on the lock screen sign devices out
+as well (see [docs/security.md](security.md) for how sign-ins end).
+
+One of these comes without warning: a device that has not opened the Hub for 30 days is signed
+out, and the Hub does not tell you beforehand. Open the Hub on each device you want
+notifications on at least once a month.
+
+Signing in again on the same browser at the same address connects its notifications again by
+itself: there is no need to turn them on again.
+
+## Not getting them
+
+- **The browser is closed on a computer.** A computer's browser that is fully closed gets
+  nothing. Look for the browser's setting that keeps it running in the background after it is
+  closed.
+- **Do Not Disturb or Focus.** The system's Do Not Disturb or Focus mode holds notifications
+  back, and the Hub cannot tell.
+- **Blocked in the browser.** When the browser blocks the Hub's notifications, **Devices** says
+  `Notifications are blocked for this site. Allow them in your browser's site settings, then try again.`
+  Allow them again in the browser's settings for the Hub's site.
+- **The push service ended the subscription.** The device's row then says
+  `Notifications stopped on this device.`; choose **Turn on notifications** again.
+- **Sending failed.** Why a notification could not be sent is written only to the Hub's log
+  (`logs/core.log` in the Hub's data folder); the web app does not show it.
+
+## While a device is offline
+
+The push service keeps a device's notifications for up to 24 hours. When the device comes back
+online, it gets only the newest notification of each conversation.
+
+## Turn them on in one place per computer
+
+Turning notifications on in two places on one computer (say at `localhost` and at the proxy's
+address, or in both Chrome and Edge) shows every notification twice. Turn them on in only one
+place on each computer.

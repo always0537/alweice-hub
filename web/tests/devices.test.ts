@@ -1,8 +1,10 @@
 // The device list (PRD-27): the sidebar's Devices button, listing, renaming, removing and setting
-// up fingerprint unlock. The browser's passkeys are tests/credentials.ts' stand-in.
-import { describe, expect, it, vi } from 'vitest'
+// up fingerprint unlock, and notifications (PRD-25). The browser's passkeys are
+// tests/credentials.ts' stand-in; its notifications and push subscription are stand-ins below.
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Device, DeviceInfo } from '../src/api'
 import { lockState } from '../src/lock'
+import { notificationState, STORAGE_KEY } from '../src/notifications'
 import { session } from '../src/session'
 import { texts } from '../src/texts'
 import { ui } from '../src/ui'
@@ -16,13 +18,24 @@ import {
   open,
   router,
   settle,
+  signIn,
   state,
   useFakeCore,
   wrapper,
 } from './harness'
 
+// The service worker's registration: none (as in jsdom) unless a test gives the browser one.
+const fake = vi.hoisted(() => ({ reg: null as unknown }))
+vi.mock('../src/swBridge', () => ({ registration: () => Promise.resolve(fake.reg) }))
+
 useFakeCore()
 useFakeCredentials()
+afterEach(() => {
+  fake.reg = null
+  for (const name of ['serviceWorker', 'userAgent']) {
+    delete (navigator as unknown as Record<string, unknown>)[name]
+  }
+})
 
 const minutesAgo = (m: number) => Math.floor(Date.now() / 1000) - m * 60
 
@@ -450,5 +463,301 @@ describe('fingerprint unlock from the list', () => {
     expect(available).not.toHaveBeenCalled()
     expect(credentials.create).not.toHaveBeenCalled()
     expect(credentials.get).not.toHaveBeenCalled()
+  })
+})
+
+describe('notifications in the list', () => {
+  type Sub = { endpoint: string; toJSON(): object; unsubscribe: ReturnType<typeof vi.fn> }
+  /** The browser's stand-in: its permission, its subscription and the question's answer. */
+  const browser = {
+    permission: 'default' as NotificationPermission,
+    answer: 'granted' as NotificationPermission | Promise<NotificationPermission>,
+    sub: null as Sub | null,
+    requestPermission: vi.fn(),
+  }
+
+  const subscription = (): Sub => {
+    const sub: Sub = {
+      endpoint: 'https://push.example/this',
+      toJSON: () => ({ endpoint: sub.endpoint, keys: { p256dh: 'P', auth: 'A' } }),
+      unsubscribe: vi.fn(async () => {
+        if (browser.sub === sub) browser.sub = null
+        return true
+      }),
+    }
+    return sub
+  }
+
+  /** A browser at an HTTPS address that can have notifications; `over` changes its state. */
+  function canNotify(over: Partial<Omit<typeof browser, 'requestPermission'>> = {}) {
+    browser.permission = 'default'
+    browser.answer = 'granted'
+    browser.sub = null
+    Object.assign(browser, over)
+    browser.requestPermission = vi.fn(async () => {
+      browser.permission = await browser.answer
+      return browser.permission
+    })
+    vi.stubGlobal('isSecureContext', true)
+    vi.stubGlobal('PushManager', class {})
+    vi.stubGlobal('Notification', {
+      get permission() {
+        return browser.permission
+      },
+      requestPermission: (...args: unknown[]) => browser.requestPermission(...args),
+    })
+    Object.defineProperty(navigator, 'serviceWorker', { value: {}, configurable: true })
+    fake.reg = {
+      pushManager: {
+        getSubscription: async () => browser.sub,
+        subscribe: async () => (browser.sub = subscription()),
+      },
+    }
+    answer('GET /api/push/key', { status: 200, body: { publicKey: 'BPx2kq4nBk3n8Zl0dQ' } })
+    answer('PUT /api/push/subscription', { status: 204 })
+    answer('DELETE /api/push/subscription', { status: 204 })
+  }
+
+  const mine = () => rows()[0]!
+  const stateOf = (row = mine()) => row.get('[data-test=device-notifications]').text()
+  const turnOnButton = () => mine().find('[data-test=notifications-turn-on]')
+  const turnOffButton = () => mine().find('[data-test=notifications-turn-off]')
+  const why = () => mine().find('[data-test=notifications-why]')
+  const stopped = () => mine().find('[data-test=notifications-stopped]')
+  const failure = () => mine().find('[data-test=notifications-error]')
+
+  it('shows notifications on other devices', async () => {
+    answer(
+      'GET /api/devices',
+      listOf(THIS, { ...PHONE, notifications: true }, { ...OLD, id: 'D4', notifications: false }, OLD),
+    )
+    await openDevices()
+    const [, phone, off, old] = rows()
+    expect(stateOf(phone)).toBe('Notifications on')
+    expect(stateOf(off)).toBe('Notifications off')
+    // An older core says nothing: off.
+    expect(stateOf(old)).toBe('Notifications off')
+    // After Fingerprint on/off, in the same line.
+    const line = phone!.get('[data-test=device-passkey]').element.parentElement!
+    expect(line.textContent!.replace(/\s+/g, ' ').trim()).toBe(
+      'Locked·Last used 5m ago·Fingerprint on·Notifications on',
+    )
+    // No switch on another device's row.
+    expect(phone!.find('[data-test=device-notifications-area]').exists()).toBe(false)
+  })
+
+  it('this device: off', async () => {
+    canNotify()
+    answer('GET /api/devices', listOf({ ...THIS, notifications: false }))
+    await openDevices()
+    expect(stateOf()).toBe('Notifications off')
+    const line = mine().get('[data-test=device-passkey]').element.parentElement!
+    expect(line.textContent!.replace(/\s+/g, ' ').trim()).toBe(
+      'In use·Last used just now·Fingerprint off·Notifications off',
+    )
+    expect(turnOnButton().text()).toBe('Turn on notifications')
+    expect(turnOnButton().attributes('disabled')).toBeUndefined()
+    expect(turnOffButton().exists()).toBe(false)
+    expect(why().exists()).toBe(false)
+  })
+
+  it('this device: on', async () => {
+    canNotify({ permission: 'granted', sub: subscription() })
+    answer('GET /api/devices', listOf({ ...THIS, notifications: true }))
+    await openDevices()
+    expect(stateOf()).toBe('Notifications on')
+    expect(turnOffButton().text()).toBe('Turn off')
+    expect(turnOnButton().exists()).toBe(false)
+  })
+
+  it('this device: busy', async () => {
+    let answerQuestion!: (p: NotificationPermission) => void
+    canNotify({ answer: new Promise((resolve) => (answerQuestion = resolve)) })
+    answer(
+      'GET /api/devices',
+      listOf({ ...THIS, notifications: false }),
+      listOf({ ...THIS, notifications: true }),
+    )
+    await openDevices()
+    await turnOnButton().trigger('click')
+    await settle()
+    expect(stateOf()).toBe('Notifications off')
+    expect(turnOnButton().text()).toBe('Turning on…')
+    expect(turnOnButton().attributes('disabled')).toBeDefined()
+    answerQuestion('granted')
+    await settle()
+    expect(stateOf()).toBe('Notifications on')
+
+    const del = later()
+    answer('DELETE /api/push/subscription', del.reply)
+    await turnOffButton().trigger('click')
+    await settle()
+    expect(stateOf()).toBe('Notifications on')
+    expect(turnOffButton().text()).toBe('Turn off')
+    expect(turnOffButton().attributes('disabled')).toBeDefined()
+    del.give({ status: 204 })
+    await settle()
+  })
+
+  it("this device: why it can't", async () => {
+    const IPHONE =
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1'
+    const cases: [() => void, string][] = [
+      [() => (fake.reg = null), "This browser can't show notifications."],
+      [() => vi.stubGlobal('isSecureContext', false), 'Notifications need an HTTPS address.'],
+      [
+        () => Object.defineProperty(navigator, 'userAgent', { value: IPHONE, configurable: true }),
+        'On iPhone, tap Share → Add to Home Screen, then open Alweice Hub from your Home Screen to turn on notifications.',
+      ],
+      [
+        () => (browser.permission = 'denied'),
+        "Notifications are blocked for this site. Allow them in your browser's site settings, then try again.",
+      ],
+    ]
+    for (const [setUp, text] of cases) {
+      canNotify()
+      setUp()
+      answer('GET /api/devices', listOf({ ...THIS, notifications: false }))
+      await openDevices()
+      expect(stateOf()).toBe('Notifications off')
+      expect(why().text()).toBe(text)
+      expect(turnOnButton().exists()).toBe(false)
+      expect(turnOffButton().exists()).toBe(false)
+      wrapper.unmount()
+      delete (navigator as unknown as Record<string, unknown>).userAgent
+    }
+    // jsdom itself is not a secure context: that is what every other test of the list shows.
+    expect(calls.filter((c) => c.path.startsWith('/api/push/'))).toEqual([])
+  })
+
+  it('this device: stopped', async () => {
+    localStorage.setItem(STORAGE_KEY, 'on')
+    canNotify({ permission: 'granted' })
+    answer('GET /api/devices', listOf({ ...THIS, notifications: false }))
+    await openDevices()
+    expect(stateOf()).toBe('Notifications off')
+    expect(stopped().text()).toBe('Notifications stopped on this device.')
+    expect(turnOnButton().text()).toBe('Turn on notifications')
+  })
+
+  it('this device: stopped and blocked', async () => {
+    localStorage.setItem(STORAGE_KEY, 'on')
+    canNotify({ permission: 'denied' })
+    answer('GET /api/devices', listOf({ ...THIS, notifications: false }))
+    await openDevices()
+    expect(stateOf()).toBe('Notifications off')
+    expect(stopped().text()).toBe(
+      "Notifications stopped on this device. Notifications are blocked for this site. Allow them in your browser's site settings, then try again.",
+    )
+    expect(turnOnButton().exists()).toBe(false)
+  })
+
+  it('this device: turning on failed', async () => {
+    canNotify()
+    answer('GET /api/devices', listOf({ ...THIS, notifications: false }))
+    answer(
+      'PUT /api/push/subscription',
+      error(502, 'PUSH_SEND_FAILED', "Couldn't reach the push service."),
+      { status: 204 },
+    )
+    await openDevices()
+    await turnOnButton().trigger('click')
+    await settle()
+    expect(failure().text()).toBe(
+      "Couldn't turn on notifications: can't reach the push service. Try again.",
+    )
+    expect(failure().attributes('role')).toBe('alert')
+    expect(turnOnButton().attributes('disabled')).toBeUndefined()
+    // The list is not read again after a failure.
+    expect(callsTo('GET', '/api/devices')).toHaveLength(1)
+    await turnOnButton().trigger('click')
+    await settle()
+    expect(failure().exists()).toBe(false)
+    expect(callsTo('PUT', '/api/push/subscription')).toHaveLength(2)
+  })
+
+  it('this device: turning off failed', async () => {
+    canNotify({ permission: 'granted', sub: subscription() })
+    answer('GET /api/devices', listOf({ ...THIS, notifications: true }))
+    answer('DELETE /api/push/subscription', 'network-error')
+    await openDevices()
+    await turnOffButton().trigger('click')
+    await settle()
+    expect(failure().text()).toBe("Couldn't turn off notifications. Try again.")
+    expect(turnOffButton().attributes('disabled')).toBeUndefined()
+    expect(stateOf()).toBe('Notifications on')
+  })
+
+  it('refreshes with what the core says', async () => {
+    // The browser has a subscription; whether it is on is the core's word.
+    canNotify({ permission: 'granted', sub: subscription() })
+    answer('GET /api/devices', listOf({ ...THIS, notifications: true }))
+    await openDevices()
+    expect(stateOf()).toBe('Notifications on')
+    wrapper.unmount()
+
+    canNotify({ permission: 'granted', sub: subscription() })
+    answer('GET /api/devices', listOf({ ...THIS, notifications: false }))
+    await openDevices()
+    expect(stateOf()).toBe('Notifications off')
+    wrapper.unmount()
+
+    // An older core: off.
+    canNotify({ permission: 'granted', sub: subscription() })
+    answer('GET /api/devices', listOf(THIS))
+    await openDevices()
+    expect(stateOf()).toBe('Notifications off')
+  })
+
+  it('reloads the list after switching', async () => {
+    canNotify()
+    answer(
+      'GET /api/devices',
+      listOf({ ...THIS, notifications: false }),
+      listOf({ ...THIS, notifications: true }),
+      listOf({ ...THIS, notifications: false }),
+    )
+    await openDevices()
+    await turnOnButton().trigger('click')
+    await settle()
+    expect(callsTo('GET', '/api/devices')).toHaveLength(2)
+    expect(stateOf()).toBe('Notifications on')
+    expect(turnOffButton().exists()).toBe(true)
+    await turnOffButton().trigger('click')
+    await settle()
+    expect(callsTo('GET', '/api/devices')).toHaveLength(3)
+    expect(stateOf()).toBe('Notifications off')
+    expect(turnOnButton().exists()).toBe(true)
+  })
+
+  it('signing out while locked forgets the switch', async () => {
+    canNotify()
+    answer('GET /api/devices', listOf({ ...THIS, notifications: false }))
+    answer('PUT /api/push/subscription', 'network-error')
+    await openDevices()
+    await turnOnButton().trigger('click')
+    await settle()
+    expect(notificationState.error).not.toBeNull()
+    // Locked, then signed out from the lock screen.
+    lockState.locked = true
+    await settle()
+    session.signedIn = false
+    await settle()
+    expect(notificationState).toEqual({ status: 'off', busy: null, error: null })
+  })
+
+  it('never asks on its own', async () => {
+    canNotify()
+    const noPasskey = { device: { ...DEVICE, passkeyAvailable: 'use_localhost' as const } }
+    answer('GET /api/auth/state', state(true, false), state(true, true, 1, noPasskey))
+    answer('POST /api/auth/login', { status: 204 })
+    answer('GET /api/devices', listOf({ ...THIS, notifications: false }))
+    await open('/login')
+    await signIn('the password')
+    expect(router.currentRoute.value.path).toBe('/')
+    await wrapper.get('[data-test=devices]').trigger('click')
+    await settle()
+    expect(stateOf()).toBe('Notifications off')
+    expect(browser.requestPermission).not.toHaveBeenCalled()
   })
 })

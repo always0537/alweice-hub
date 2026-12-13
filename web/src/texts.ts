@@ -403,4 +403,29 @@ export const texts = {
   pushKind: { needs_you: 'Needs you', done: 'Done', failed: 'Failed' },
   pushTestBody: 'Notifications are on for this device.',
   pushOtherBody: 'Something changed in Alweice Hub.',
+  // Turning notifications on and off on this device (PRD-25 decision 29). Turning on fails with
+  // one of the fixed reasons, never the core's or the browser's own words.
+  notificationsTurnOnFailed: (reason: string) =>
+    `Couldn't turn on notifications: ${reason}. Try again.`,
+  notificationsFailReason: {
+    browser: "the browser couldn't subscribe",
+    hub: "can't reach the Hub",
+    pushService: "can't reach the push service",
+    serviceUnknown: "this browser's push service isn't supported",
+    gone: "the browser's subscription is no longer valid",
+  },
+  notificationsTurnOffFailed: "Couldn't turn off notifications. Try again.",
+  // In the device list: each device's state line, and this device's switch or why it can't.
+  notificationsOn: 'Notifications on',
+  notificationsOff: 'Notifications off',
+  turnOnNotifications: 'Turn on notifications',
+  turnOffNotifications: 'Turn off',
+  turningOnNotifications: 'Turning on…',
+  notificationsUnsupported: "This browser can't show notifications.",
+  notificationsNeedHttps: 'Notifications need an HTTPS address.',
+  notificationsIosHomeScreen:
+    'On iPhone, tap Share → Add to Home Screen, then open Alweice Hub from your Home Screen to turn on notifications.',
+  notificationsBlocked:
+    "Notifications are blocked for this site. Allow them in your browser's site settings, then try again.",
+  notificationsStopped: 'Notifications stopped on this device.',
 } as const

@@ -65,6 +65,7 @@ alweice-hub password set    # the password for signing in to the web app
 The web app is at `http://127.0.0.1:<port>/` (port 7800 unless you picked another). Neither
 command restarts the core.
 To keep a lost phone or laptop from opening the Hub, see [docs/devices.md](docs/devices.md).
+To get notifications on a phone or computer, see [docs/notifications.md](docs/notifications.md).
 
 ## Use
 

@@ -17,6 +17,7 @@ import { startConversationCache } from './conversations'
 import { eventsState } from './events'
 import { conversationGone, showGoneAt, trackGone } from './gone'
 import { lockState } from './lock'
+import { connectAgain, resetNotifications } from './notifications'
 import { session } from './session'
 import { sessionsState, watchSignIn } from './sessions'
 import { selectedSessionId } from './selected'
@@ -90,16 +91,26 @@ watchSignIn()
 // locking stops it (in `resetSessions()`), and App is not mounted again on signing back in or
 // unlocking (PRD-14, PRD-27). The Hub's command list is read then too (only once signed in: a 401
 // would sign out), quietly: a read that failed is tried again when a command is typed (PRD-21).
+// And this browser's push subscription goes to the sign-in, when it turned notifications on
+// (PRD-25 decision 15).
 watch(
   () => session.signedIn && session.phase === 'ready' && !lockState.locked,
   (ready) => {
     if (!ready) return
+    void connectAgain()
     startConversationCache()
     useCommands()
       .load({ quiet: true })
       .catch(() => {})
   },
   { immediate: true },
+)
+// Signing out (also from the lock screen) forgets what this page knew about notifications.
+watch(
+  () => session.signedIn,
+  (signedIn) => {
+    if (!signedIn) resetNotifications()
+  },
 )
 onMounted(async () => {
   await router.isReady()

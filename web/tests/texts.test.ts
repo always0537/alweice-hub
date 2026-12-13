@@ -11,6 +11,39 @@ describe('texts', () => {
     expect(texts.untitledConversation).toBe('New conversation')
   })
 
+  it('notification switch texts say what PRD-25 says', () => {
+    const failed = (reason: string) => texts.notificationsTurnOnFailed(reason)
+    const r = texts.notificationsFailReason
+    expect(failed(r.browser)).toBe(
+      "Couldn't turn on notifications: the browser couldn't subscribe. Try again.",
+    )
+    expect(failed(r.hub)).toBe("Couldn't turn on notifications: can't reach the Hub. Try again.")
+    expect(failed(r.pushService)).toBe(
+      "Couldn't turn on notifications: can't reach the push service. Try again.",
+    )
+    expect(failed(r.serviceUnknown)).toBe(
+      "Couldn't turn on notifications: this browser's push service isn't supported. Try again.",
+    )
+    expect(failed(r.gone)).toBe(
+      "Couldn't turn on notifications: the browser's subscription is no longer valid. Try again.",
+    )
+    expect(texts.notificationsTurnOffFailed).toBe("Couldn't turn off notifications. Try again.")
+    expect(texts.notificationsOn).toBe('Notifications on')
+    expect(texts.notificationsOff).toBe('Notifications off')
+    expect(texts.turnOnNotifications).toBe('Turn on notifications')
+    expect(texts.turnOffNotifications).toBe('Turn off')
+    expect(texts.turningOnNotifications).toBe('Turning on…')
+    expect(texts.notificationsUnsupported).toBe("This browser can't show notifications.")
+    expect(texts.notificationsNeedHttps).toBe('Notifications need an HTTPS address.')
+    expect(texts.notificationsIosHomeScreen).toBe(
+      'On iPhone, tap Share → Add to Home Screen, then open Alweice Hub from your Home Screen to turn on notifications.',
+    )
+    expect(texts.notificationsBlocked).toBe(
+      "Notifications are blocked for this site. Allow them in your browser's site settings, then try again.",
+    )
+    expect(texts.notificationsStopped).toBe('Notifications stopped on this device.')
+  })
+
   it('new texts say what PRD-07 says', () => {
     const plain = {
       untitledConversation: 'New conversation',
