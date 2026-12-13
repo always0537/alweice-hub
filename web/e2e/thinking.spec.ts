@@ -82,7 +82,11 @@ test('thinking shows while the turn runs', async ({ page }) => {
           steps: [
             delay(1500),
             thinking('m1', 'Weighing '),
-            delay(1500),
+            // Long enough for the test to see the first piece, open the row and read it before the
+            // second comes, on a busy machine too (seeing the row can lag the piece by up to a
+            // second of polling, and the steps from the row to the click took up to 1.8 s);
+            // short enough for the second to come within the next check's 5 s.
+            delay(3500),
             thinking('m1', 'the options.'),
             call('c1', 'cargo build'),
             result('c1'),
