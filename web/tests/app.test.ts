@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Session } from '../src/api'
+import { lockNow, lockState } from '../src/lock'
 import { resetSession } from '../src/session'
 import { resetSessions } from '../src/sessions'
 import { closeDialog, setDrawer } from '../src/ui'
@@ -467,5 +468,72 @@ describe('layout', () => {
     expect(path()).toBe('/sessions/S1')
     expect(aside().classes()).toContain('max-md:-translate-x-full')
     expect(wrapper.find('[data-test=scrim]').exists()).toBe(false)
+  })
+})
+
+describe('back from the lock (PRD-27)', () => {
+  const hello = { machine: 'local', seq: 0, type: 'hello', session: null, data: { run: 'R' } }
+  const gone = () => wrapper.find('[data-test=conversation-gone]')
+
+  /** Signed in on `path` with these sessions, then locked. */
+  async function lockedOn(path: string, sessions: Session[]) {
+    answer('GET /api/auth/state', state(true, true))
+    answer('GET /api/sessions', { status: 200, body: { sessions, seq: 0, run: 'R' } })
+    answer('GET /api/sessions/S1/items', 'pending')
+    answer('GET /api/sessions/S2/items', 'pending')
+    await open(path)
+    lastSocket().serverOpen()
+    lastSocket().serverSend(hello)
+    await settle()
+    lockNow()
+    await settle()
+  }
+
+  async function unlockWith(sessions: Session[]) {
+    answer('GET /api/sessions', { status: 200, body: { sessions, seq: 0, run: 'R' } })
+    answer('POST /api/unlock', { status: 204 })
+    await wrapper.get('[data-test=lock-password]').setValue('pw')
+    await wrapper.get('[data-test=lock-screen] form').trigger('submit')
+    await settle()
+  }
+
+  it('a conversation gone while locked', async () => {
+    await lockedOn('/sessions/S1', [sessionOf('S1'), sessionOf('S2')])
+    await unlockWith([sessionOf('S2')])
+    expect(router.currentRoute.value.path).toBe('/')
+    expect(gone().text()).toBe('That conversation no longer exists.')
+    expect(gone().attributes('role')).toBe('status')
+    // Above the empty state.
+    const empty = wrapper.get('[data-test=empty]').element
+    expect(gone().element.compareDocumentPosition(empty) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // Only once: gone on moving on, not back on returning.
+    await router.push('/sessions/S2')
+    await settle()
+    expect(gone().exists()).toBe(false)
+    await router.push('/')
+    await settle()
+    expect(gone().exists()).toBe(false)
+    expect(lockState.returnedFromLock).toBe(false)
+  })
+
+  it('back where it was otherwise', async () => {
+    await lockedOn('/sessions/S1', [sessionOf('S1')])
+    await unlockWith([sessionOf('S1')])
+    expect(router.currentRoute.value.path).toBe('/sessions/S1')
+    expect(wrapper.find('[data-test=conversation]').exists()).toBe(true)
+    expect(gone().exists()).toBe(false)
+    expect(lockState.returnedFromLock).toBe(false)
+    // Leaving for / later says nothing.
+    await router.push('/')
+    await settle()
+    expect(gone().exists()).toBe(false)
+  })
+
+  it('locked on /: nothing to say', async () => {
+    await lockedOn('/', [sessionOf('S1')])
+    await unlockWith([])
+    expect(router.currentRoute.value.path).toBe('/')
+    expect(gone().exists()).toBe(false)
+    expect(lockState.returnedFromLock).toBe(false)
   })
 })

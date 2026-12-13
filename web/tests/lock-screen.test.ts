@@ -8,7 +8,7 @@ import type { Item, Session } from '../src/api'
 import LockScreen from '../src/components/LockScreen.vue'
 import { lockNow, lockState, startLockWatch } from '../src/lock'
 import { makeRouter } from '../src/router'
-import { session } from '../src/session'
+import { resetSession, session } from '../src/session'
 import { sessionsState } from '../src/sessions'
 import { texts } from '../src/texts'
 import {
@@ -385,5 +385,101 @@ describe('reading the state while locked', () => {
     expect(router.currentRoute.value.path).toBe('/sessions/S1')
     expect(calls.filter((c) => c.path === '/api/sessions')).toHaveLength(listReads + 1)
     expect(byTest('sidebar').exists()).toBe(true)
+  })
+})
+
+describe('the draft', () => {
+  const draft = () => sessionStorage.getItem('alweice-draft')
+  const input = () => byTest('chat-input').element as HTMLTextAreaElement
+
+  async function unlockWithPassword() {
+    answer('POST /api/unlock', { status: 204 })
+    answer('GET /api/auth/state', state(true, true))
+    await typePassword('pw')
+    await settle()
+  }
+
+  it('keeps the draft', async () => {
+    await openWith('/sessions/S1')
+    await byTest('chat-input').setValue('hello')
+    lockNow()
+    await settle()
+    expect(JSON.parse(draft()!)).toEqual({ session: 'S1', text: 'hello' })
+    // Not on the page while locked.
+    expect(wrapper.html()).not.toContain('hello')
+
+    await unlockWithPassword()
+    expect(router.currentRoute.value.path).toBe('/sessions/S1')
+    expect(input().value).toBe('hello')
+    expect(document.activeElement).toBe(input())
+    expect(draft()).toBe(null)
+  })
+
+  it('nothing typed: nothing kept', async () => {
+    await openWith('/sessions/S1')
+    await byTest('chat-input').setValue('   ')
+    lockNow()
+    await settle()
+    expect(draft()).toBe(null)
+  })
+
+  it('the draft survives a reload', async () => {
+    await openWith('/sessions/S1')
+    await byTest('chat-input').setValue('hello')
+    lockNow()
+    await settle()
+    // Loaded again while locked: the core says so.
+    wrapper.unmount()
+    answer('GET /api/auth/state', state(true, true, 1, { locked: true }))
+    await open('/sessions/S1')
+    expect(lockScreen().exists()).toBe(true)
+    expect(JSON.parse(draft()!)).toEqual({ session: 'S1', text: 'hello' })
+
+    await unlockWithPassword()
+    expect(input().value).toBe('hello')
+    expect(document.activeElement).toBe(input())
+    expect(draft()).toBe(null)
+  })
+
+  it('another conversation does not take it', async () => {
+    sessionStorage.setItem('alweice-draft', JSON.stringify({ session: 'S9', text: 'later' }))
+    await openWith('/sessions/S1')
+    expect(input().value).toBe('')
+    expect(JSON.parse(draft()!)).toEqual({ session: 'S9', text: 'later' })
+  })
+
+  it('the draft goes on send and sign-out', async () => {
+    const keep = () =>
+      sessionStorage.setItem('alweice-draft', JSON.stringify({ session: 'S9', text: 'later' }))
+    // Sent.
+    keep()
+    await openWith('/sessions/S1')
+    answer('POST /api/sessions/S1/prompts', { status: 202, body: { queueId: 'q1' } })
+    await byTest('chat-input').setValue('go')
+    await byTest('chat-input').trigger('keydown', { key: 'Enter' })
+    await settle()
+    expect(posts('/api/sessions/S1/prompts')).toHaveLength(1)
+    expect(draft()).toBe(null)
+
+    // Signed out.
+    keep()
+    answer('POST /api/auth/logout', { status: 204 })
+    await byTest('sign-out').trigger('click')
+    await settle()
+    expect(router.currentRoute.value.path).toBe('/login')
+    expect(draft()).toBe(null)
+    wrapper.unmount()
+
+    // Removed: a 401 (on a page loaded again).
+    resetSession()
+    keep()
+    await openWith('/sessions/S1')
+    expect(draft()).not.toBe(null)
+    answer('POST /api/sessions/S1/prompts', error(401, 'UNAUTHORIZED', 'Sign in first.'))
+    await byTest('chat-input').setValue('go')
+    await byTest('chat-input').trigger('keydown', { key: 'Enter' })
+    await settle()
+    expect(router.currentRoute.value.path).toBe('/login')
+    expect(draft()).toBe(null)
   })
 })

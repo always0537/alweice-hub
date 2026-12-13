@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AgentSettings from './components/dialogs/AgentSettings.vue'
 import NewConversation from './components/dialogs/NewConversation.vue'
@@ -59,6 +59,30 @@ const content = computed(() => {
   if (list === null) return 'loading'
   return list.some((s) => s.id === sessionId.value) ? 'page' : 'empty'
 })
+
+// Back from the lock on a conversation that went meanwhile: to /, saying so above the empty state
+// until the address moves on (PRD-27 decision 19). Decided once, when the list is there.
+const goneNoticeAt = ref<string | null>(null)
+watch(
+  () => [lockState.returnedFromLock, sessionsState.sessions] as const,
+  ([back, list]) => {
+    if (!back || list === null) return
+    lockState.returnedFromLock = false
+    const id = sessionId.value
+    if (id === null || list.some((s) => s.id === id)) return
+    goneNoticeAt.value = '/'
+    void router.replace('/')
+  },
+)
+watch(
+  () => route.fullPath,
+  (path) => {
+    if (path !== goneNoticeAt.value) goneNoticeAt.value = null
+  },
+)
+const conversationGone = computed(
+  () => goneNoticeAt.value !== null && route.fullPath === goneNoticeAt.value,
+)
 
 watch(() => [session.phase, session.signedIn, route.path], placeByState)
 // Picking a conversation on a narrow screen closes the drawer it was picked in.
@@ -145,6 +169,14 @@ onMounted(async () => {
       <!-- The conversation scrolls itself. -->
       <RouterView v-if="content === 'page'" />
       <div v-else class="min-h-0 flex-1 overflow-y-auto">
+        <p
+          v-if="conversationGone && content === 'empty'"
+          role="status"
+          class="px-6 pt-6 text-center text-[13.5px] text-muted"
+          data-test="conversation-gone"
+        >
+          {{ texts.conversationGone }}
+        </p>
         <EmptyState v-if="content === 'empty'" />
         <p v-else-if="content === 'loading'" class="p-6 text-[13.5px] text-muted" data-test="content-loading">
           {{ texts.loading }}

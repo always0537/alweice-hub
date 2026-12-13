@@ -22,6 +22,8 @@
 // Working line says "Compacting conversation…" (PRD-21). Text sent that starts with `/` and names one of
 // the Hub's commands (by the core's list, `commands.ts`) goes to the core as that command, anything
 // else as a message; a queued command shows as the list says, with a button that cancels it.
+// What is typed when the page locks is kept (`draft.ts`) and comes back, with the focus, when the
+// conversation opens again (PRD-27).
 import {
   computed,
   nextTick,
@@ -59,7 +61,9 @@ import {
   type ConversationUi,
 } from '../../conversations'
 import { compactionBusy } from '../../conversation'
+import { clearDraft, saveDraft, takeDraft } from '../../draft'
 import { eventsState, onResync, onSessionEvent } from '../../events'
+import { lockState } from '../../lock'
 import {
   removeSessions,
   replaceSession,
@@ -187,6 +191,8 @@ provide(foldControlKey, foldControl)
 
 // Writing.
 const text = ref('')
+// A draft was put back (PRD-27): the field to write in takes the focus once it is there.
+let focusDraft = false
 const sending = ref(false)
 const sendError = ref('')
 // The Hub's commands, as the core lists them (PRD-21).
@@ -212,6 +218,7 @@ async function send() {
     // A message is sent as it was typed.
     if (command) await sendCommand(sessionId, command)
     else await sendPrompt(sessionId, typed)
+    clearDraft()
     if (sessionId === id.value) text.value = ''
   } catch (e) {
     // What was typed stays.
@@ -658,6 +665,13 @@ watch(
       return
     }
     resetPage()
+    // What was typed here when the page locked comes back, with the focus (PRD-27).
+    const draft = takeDraft(sessionId)
+    if (draft !== null) {
+      text.value = draft
+      focusDraft = true
+      void nextTick(focusDraftWhenShown)
+    }
     openGroups.clear()
     thinkingLater.clear()
     const target = openConversation(sessionId)
@@ -668,6 +682,26 @@ watch(
   },
   { immediate: true },
 )
+// Locking takes this page down: what is typed is kept first (PRD-27 decision 10).
+watch(
+  () => lockState.locked,
+  (locked) => {
+    if (locked && current.value) saveDraft(id.value, text.value)
+  },
+  { flush: 'sync' },
+)
+// A draft put back takes the focus once the field to write in is there.
+function focusDraftWhenShown() {
+  if (!focusDraft || view.value === null || !live.value) return
+  const input = document.getElementById('chat-input')
+  if (!input) return
+  focusDraft = false
+  input.focus()
+}
+watch(() => view.value !== null && live.value, focusDraftWhenShown, {
+  immediate: true,
+  flush: 'post',
+})
 // A conversation the cache had no content for yet is put in place once the content arrives.
 watch(
   () => entry.value?.status,

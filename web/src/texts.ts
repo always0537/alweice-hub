@@ -54,6 +54,7 @@ export const texts = {
   usePasswordInstead: 'Use password instead',
   unlock: 'Unlock',
   lockUnreachable: "Can't reach the Hub. Retrying…",
+  conversationGone: 'That conversation no longer exists.',
   unreachable: "Can't reach Alweice Hub. Is it running? Start it with alweice-hub start.",
   retry: 'Retry',
   mismatch:

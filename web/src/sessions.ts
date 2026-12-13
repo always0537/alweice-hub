@@ -22,6 +22,7 @@ import {
 } from './api'
 import { resetCommands } from './commands'
 import { resetConversationCache } from './conversations'
+import { clearDraft } from './draft'
 import { onResync, onSessionEvent, startEvents, stopEvents, type SessionEvent } from './events'
 import { lockState } from './lock'
 import { session } from './session'
@@ -188,7 +189,8 @@ onResync(() => {
 
 /**
  * Loads the list once signed in and unlocked (also when the core answers again after "Can't
- * reach") and forgets everything, events included, on signing out or locking.
+ * reach") and forgets everything, events included, on signing out or locking; the draft kept
+ * across a lock goes on signing out.
  */
 export function watchSignIn(): void {
   watch(
@@ -196,6 +198,14 @@ export function watchSignIn(): void {
     (ready) => {
       if (ready) startSessions()
       else if (!session.signedIn || lockState.locked) resetSessions()
+    },
+    { immediate: true },
+  )
+  // Not signed in (signed out, removed, or so when the page loaded): no draft is kept (PRD-27).
+  watch(
+    () => session.phase === 'ready' && !session.signedIn,
+    (signedOut) => {
+      if (signedOut) clearDraft()
     },
     { immediate: true },
   )

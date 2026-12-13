@@ -264,6 +264,7 @@ describe('texts', () => {
     expect(texts.unlock).toBe('Unlock')
     expect(texts.tooManyWrongPasswords).toBe("Too many wrong passwords. You've been signed out.")
     expect(texts.lockUnreachable).toBe("Can't reach the Hub. Retrying…")
+    expect(texts.conversationGone).toBe('That conversation no longer exists.')
   })
 
   it('compaction texts say what PRD-21 says', () => {
