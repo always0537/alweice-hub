@@ -113,7 +113,7 @@ function connect() {
     if (e.code === SIGNED_OUT) {
       stopEvents()
       session.signedIn = false
-      session.signedOutNotice = true
+      session.signedOutNotice = 'signedOut'
       return
     }
     if (!running) return

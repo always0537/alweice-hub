@@ -151,6 +151,20 @@ describe('signed out by the core', () => {
     expect(wrapper.find('[data-test=signed-out]').text()).toBe('Signed out. Please sign in again.')
   })
 
+  it('a 401 UNLOCK_SIGNED_OUT returns to /login saying why', async () => {
+    answer('GET /api/auth/state', state(true, true))
+    answer(
+      'GET /api/sessions',
+      error(401, 'UNLOCK_SIGNED_OUT', "Too many wrong passwords. You've been signed out."),
+    )
+    await open('/')
+    expect(router.currentRoute.value.path).toBe('/login')
+    expect(wrapper.find('[data-test=signed-out]').text()).toBe(
+      "Too many wrong passwords. You've been signed out.",
+    )
+    expect(wrapper.text()).not.toContain(texts.signedOut)
+  })
+
   it('signedIn:false on /agents goes to /login without the notice', async () => {
     answer('GET /api/auth/state', state(true, false))
     await open('/agents')

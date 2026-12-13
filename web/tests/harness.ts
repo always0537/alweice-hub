@@ -8,7 +8,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory, type Router } from 'vue-router'
 import App from '../src/App.vue'
 import { makeRouter } from '../src/router'
-import type { CommandSpec, Session } from '../src/api'
+import type { AuthState, CommandSpec, DeviceInfo, Session } from '../src/api'
 import { resetConversationCache } from '../src/conversations'
 import { resetSession } from '../src/session'
 import { resetSessions } from '../src/sessions'
@@ -124,9 +124,35 @@ export function answer(key: string, ...r: Reply[]) {
   replies[key] = r
 }
 
-export const state = (passwordSet: boolean, signedIn: boolean, api = 1) => ({
+/** The device `GET /api/auth/state` describes when signed in, unless a test says otherwise. */
+export const DEVICE: DeviceInfo = {
+  id: 'D1',
+  name: 'Chrome on Windows',
+  passkey: false,
+  passkeyAvailable: 'yes',
+  passkeySetupFree: false,
+}
+
+/**
+ * `GET /api/auth/state`'s answer: not locked when signed in, locking after 300 seconds, on
+ * `DEVICE`; `over` changes any field.
+ */
+export const state = (
+  passwordSet: boolean,
+  signedIn: boolean,
+  api = 1,
+  over: Partial<AuthState> = {},
+) => ({
   status: 200,
-  body: { api, passwordSet, signedIn },
+  body: {
+    api,
+    passwordSet,
+    signedIn,
+    locked: signedIn ? false : null,
+    lockAfterSecs: 300,
+    device: signedIn ? DEVICE : null,
+    ...over,
+  },
 })
 export const error = (status: number, code: string, message: string) => ({
   status,
@@ -207,6 +233,46 @@ export class FakeWebSocket {
   serverClose(code = 1006) {
     this.readyState = FakeWebSocket.CLOSED
     this.onclose?.({ code })
+  }
+}
+
+/**
+ * A BroadcastChannel within this test: a message posted on one goes, at once and as a copy, to
+ * every other open one of the same name (other tabs, as a test plays them). Closed ones neither
+ * send nor receive. useFakeCore installs it and forgets every channel before each test.
+ */
+export class FakeBroadcastChannel {
+  static open: FakeBroadcastChannel[] = []
+  onmessage: ((e: MessageEvent) => void) | null = null
+  private listeners = new Set<(e: MessageEvent) => void>()
+  private closed = false
+
+  constructor(readonly name: string) {
+    FakeBroadcastChannel.open.push(this)
+  }
+
+  postMessage(data: unknown) {
+    if (this.closed) throw new Error('the channel is closed')
+    const copy = JSON.stringify(data)
+    for (const other of [...FakeBroadcastChannel.open]) {
+      if (other === this || other.name !== this.name || other.closed) continue
+      const e = new MessageEvent('message', { data: JSON.parse(copy) })
+      other.onmessage?.(e)
+      for (const listener of [...other.listeners]) listener(e)
+    }
+  }
+
+  addEventListener(type: string, listener: (e: MessageEvent) => void) {
+    if (type === 'message') this.listeners.add(listener)
+  }
+
+  removeEventListener(type: string, listener: (e: MessageEvent) => void) {
+    if (type === 'message') this.listeners.delete(listener)
+  }
+
+  close() {
+    this.closed = true
+    FakeBroadcastChannel.open = FakeBroadcastChannel.open.filter((c) => c !== this)
   }
 }
 
@@ -370,6 +436,11 @@ export function useFakeCore() {
     localStorage.clear()
     vi.stubGlobal('fetch', vi.fn(fakeFetch))
     vi.stubGlobal('WebSocket', FakeWebSocket)
+    FakeBroadcastChannel.open = []
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    // Reports of use and locking, sent by lock.ts (PRD-27).
+    answer('POST /api/activity', { status: 204 })
+    answer('POST /api/lock', { status: 204 })
     // What Agent settings and the sidebar ask for, unless a test says otherwise.
     answer('GET /api/agents', { status: 200, body: { agents: [] } })
     answer('GET /api/agent-kinds', { status: 200, body: KINDS })

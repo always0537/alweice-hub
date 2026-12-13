@@ -4,7 +4,10 @@
 //   (`Unreachable`) instead;
 // - a 502 or 503 with an error body (the core is up; the agent CLI behind it failed) → an
 //   ApiError, like the next case;
-// - 401 other than a wrong password → signed out, back to /login with a notice;
+// - 401 other than a wrong password → signed out, back to /login with a notice (its own one
+//   after too many wrong passwords on the lock screen);
+// - 423 LOCKED (this device is locked) → the handler registered with `onLocked` is told (the page
+//   shows the lock screen), then an ApiError as in the next case;
 // - anything else → an ApiError whose message (written by the core) the caller shows.
 
 import { session } from './session'
@@ -25,10 +28,38 @@ export class ApiError extends Error {
 /** The core could not be reached, or failed (5xx). Already shown by the app. */
 export class Unreachable extends Error {}
 
+/** This browser as the core knows it (`GET /api/auth/state`'s `device`). */
+export interface DeviceInfo {
+  id: string
+  name: string
+  /** Whether a passkey is registered for it. */
+  passkey: boolean
+  /** Whether a passkey can be used at this address, or what is missing. */
+  passkeyAvailable: 'yes' | 'needs_https' | 'use_localhost' | 'needs_hostname'
+  /** Whether a passkey may still be set up without the password. */
+  passkeySetupFree: boolean
+}
+
 export interface AuthState {
   api: number
   passwordSet: boolean
   signedIn: boolean
+  /** Whether this device is locked; `null` when not signed in. */
+  locked: boolean | null
+  /** How long without use locks a device, in seconds. */
+  lockAfterSecs: number
+  /** `null` when not signed in. */
+  device: DeviceInfo | null
+}
+
+let lockedHandler: (() => void) | null = null
+
+/**
+ * Who is told when the core answers 423 LOCKED: lock.ts, which this module cannot import (lock.ts
+ * uses it). Replaces the handler registered before.
+ */
+export function onLocked(handler: () => void): void {
+  lockedHandler = handler
 }
 
 /** The core's error body `{"error":{"code","message"}}`, or `null` when there is none. */
@@ -107,9 +138,14 @@ export async function request(
     throw quiet ? new Unreachable() : unreachable()
   }
   if (!err) err = new ApiError(res.status, '', res.statusText)
-  if (err.status === 401 && err.code !== 'WRONG_PASSWORD') {
+  if (err.status === 423 && err.code === 'LOCKED') {
+    lockedHandler?.()
+  } else if (err.status === 401 && err.code === 'UNLOCK_SIGNED_OUT') {
     session.signedIn = false
-    session.signedOutNotice = true
+    session.signedOutNotice = 'tooManyAttempts'
+  } else if (err.status === 401 && err.code !== 'WRONG_PASSWORD') {
+    session.signedIn = false
+    session.signedOutNotice = 'signedOut'
   } else if (err.code === 'NO_PASSWORD') {
     session.passwordSet = false
     session.signedIn = false
@@ -117,8 +153,9 @@ export async function request(
   throw err
 }
 
-export async function getAuthState(): Promise<AuthState> {
-  const res = await request('GET', '/api/auth/state')
+/** `quiet`: failing to reach the core only throws `Unreachable` (for the lock screen's reads). */
+export async function getAuthState({ quiet = false }: { quiet?: boolean } = {}): Promise<AuthState> {
+  const res = await request('GET', '/api/auth/state', undefined, TIMEOUT_MS, { quiet })
   return (await res.json()) as AuthState
 }
 
@@ -128,6 +165,39 @@ export async function login(password: string): Promise<void> {
 
 export async function logout(): Promise<void> {
   await request('POST', '/api/auth/logout')
+}
+
+/**
+ * Tells the core this browser was used. Quiet, and a failure is dropped, not sent again (a 423
+ * still locks the page, through `onLocked`).
+ */
+export async function postActivity(): Promise<void> {
+  try {
+    await request('POST', '/api/activity', undefined, TIMEOUT_MS, { quiet: true })
+  } catch {
+    // The next use reports again.
+  }
+}
+
+/**
+ * Locks this device in the core too. Quiet, and a failure is dropped: the core locks on its own
+ * once the browser stops reporting. `keepalive` for a page going to the background.
+ */
+export async function postLock({ keepalive = false }: { keepalive?: boolean } = {}): Promise<void> {
+  try {
+    await request('POST', '/api/lock', undefined, TIMEOUT_MS, { keepalive, quiet: true })
+  } catch {
+    // See above.
+  }
+}
+
+/**
+ * Unlocks this device with the password. Quiet: the lock screen shows a core it cannot reach
+ * itself. A wrong password is an ApiError with the core's message (with the attempts left); the
+ * fifth signs out (`UNLOCK_SIGNED_OUT`, handled by `request`).
+ */
+export async function unlock(password: string): Promise<void> {
+  await request('POST', '/api/unlock', { password }, TIMEOUT_MS, { quiet: true })
 }
 
 export type AgentStatus = 'ok' | 'not_signed_in' | 'cli_not_found' | 'dir_missing'

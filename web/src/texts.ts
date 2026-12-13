@@ -46,6 +46,7 @@ export const texts = {
   signIn: 'Sign in',
   signOut: 'Sign out',
   signedOut: 'Signed out. Please sign in again.',
+  tooManyWrongPasswords: "Too many wrong passwords. You've been signed out.",
   unreachable: "Can't reach Alweice Hub. Is it running? Start it with alweice-hub start.",
   retry: 'Retry',
   mismatch:
