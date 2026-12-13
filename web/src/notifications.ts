@@ -59,10 +59,12 @@ let gone = false
 /** Connecting again under way; answers whether the core took the subscription. */
 let connecting: Promise<boolean> | null = null
 /**
- * Whether connecting again went through, until turning off, signing out or connecting again
- * failing: the core has the subscription even when a list read before then says otherwise.
+ * When the device list was last asked for and when connecting again last went through, on one
+ * counter (0: not yet). A list asked for before the core took the subscription is out of date.
  */
-let connected = false
+let tick = 0
+let listAskedAt = 0
+let connectedAt = 0
 /** Bumped on reset: what was under way before then no longer touches the state. */
 let generation = 0
 
@@ -144,15 +146,17 @@ function loadKey(): Promise<void> {
 
 /**
  * Works out this device's status; `serverSaysOn` is this device's `notifications` in the core's
- * list. Waits for connecting again under way first: the list may have been read before the core
- * took the subscription. When notifications could be turned on, reads the core's key ahead, so
+ * list. Waits for connecting again under way first, and takes the list as on when it was asked
+ * for (`noteListAsked`) before connecting again went through: the core has the subscription now.
+ * When notifications could be turned on, reads the core's key ahead, so
  * that turning on asks nothing of the core between the permission and the subscription.
  */
 export async function refresh(serverSaysOn: boolean): Promise<void> {
   const gen = generation
   if (connecting !== null) await connecting
   if (gen !== generation) return
-  if (connected) serverSaysOn = true
+  // The list was asked for before connecting again went through: the core has it now.
+  if (connectedAt > listAskedAt) serverSaysOn = true
   const status = await statusNow(serverSaysOn)
   if (gen !== generation) return
   notificationState.status = status
@@ -253,7 +257,6 @@ export async function turnOn(): Promise<void> {
         }
         if (gen !== generation) return
         localStorage.removeItem(STORAGE_KEY)
-        connected = false
         notificationState.status = 'off'
       }
       return fail(reasonFor(e))
@@ -285,7 +288,6 @@ export async function turnOff(): Promise<void> {
     if (gen !== generation) return
     localStorage.removeItem(STORAGE_KEY)
     gone = false
-    connected = false
     try {
       const reg = await registration()
       const sub = reg === null ? null : await currentSubscription(reg)
@@ -308,9 +310,6 @@ async function tryConnecting(): Promise<boolean> {
   const sub = await currentSubscription(reg)
   if (sub === null) return false
   const gen = generation
-  // From here on, anything short of the core taking the subscription is a failure: a list read
-  // before no longer counts as on.
-  connected = false
   // The core's key first: a subscription made with another one would be taken, but every push
   // to it refused by the push service (403), which the core does not count as gone.
   if (keyLoading !== null) await keyLoading
@@ -338,7 +337,7 @@ async function tryConnecting(): Promise<boolean> {
   }
   if (gen !== generation) return false
   gone = false
-  connected = true
+  connectedAt = ++tick
   notificationState.status = 'on'
   return true
 }
@@ -359,6 +358,11 @@ export function connectAgain(): Promise<void> {
   return connecting.then(() => {})
 }
 
+/** The device list is being asked for now (Devices calls it before reading the list). */
+export function noteListAsked(): void {
+  listAskedAt = ++tick
+}
+
 /** Forgets the state, as on signing out (and between tests). */
 export function resetNotifications(): void {
   generation++
@@ -369,5 +373,6 @@ export function resetNotifications(): void {
   keyLoading = null
   gone = false
   connecting = null
-  connected = false
+  listAskedAt = 0
+  connectedAt = 0
 }

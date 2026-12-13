@@ -12,7 +12,11 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ApiError, listDevices, removeDevice, renameDevice, type Device } from '../../api'
 import { lockState } from '../../lock'
-import { notificationState, refresh as refreshNotifications } from '../../notifications'
+import {
+  noteListAsked,
+  notificationState,
+  refresh as refreshNotifications,
+} from '../../notifications'
 import { useNow } from '../../now'
 import { setUpPasskey } from '../../passkeySetup'
 import { session } from '../../session'
@@ -34,6 +38,7 @@ const notice = ref('')
 async function load() {
   loadFailed.value = false
   try {
+    noteListAsked()
     devices.value = await listDevices()
   } catch {
     // Signed out (a 401) has already gone to /login; anything else is said here.

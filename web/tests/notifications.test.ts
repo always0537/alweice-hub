@@ -7,6 +7,7 @@ import { watch } from 'vue'
 import { lockState, withSystemDialog } from '../src/lock'
 import {
   connectAgain,
+  noteListAsked,
   notificationState,
   refresh,
   STORAGE_KEY,
@@ -602,20 +603,36 @@ describe('connecting again', () => {
 
   it('a list read before connecting does not turn it off', async () => {
     turnedOnBefore()
+    // The list is asked for, then connecting again goes through before it arrives.
+    noteListAsked()
     await connectAgain()
     expect(notificationState.status).toBe('on')
-    // The list was read before the core took it, and arrives after.
     expect(await statusAfter(false)).toBe('on')
-    // Until connecting again fails...
-    answer('PUT /api/push/subscription', 'network-error')
-    await connectAgain()
-    expect(await statusAfter(false)).toBe('off')
-    // ...or it is turned off.
-    answer('PUT /api/push/subscription', { status: 204 })
+    // A list asked for before connecting again started counts the same.
+    noteListAsked()
     await connectAgain()
     expect(await statusAfter(false)).toBe('on')
-    await turnOff()
+  })
+
+  it('a list read after connecting is believed', async () => {
+    turnedOnBefore()
+    await connectAgain()
+    expect(notificationState.status).toBe('on')
+    // Later the core marked it gone; a list asked for now says off. Remembered as on with the
+    // browser's subscription still there and no gone answer to connecting: off by the status order.
+    noteListAsked()
     expect(await statusAfter(false)).toBe('off')
+    // Not remembered as on: off too.
+    localStorage.removeItem(STORAGE_KEY)
+    expect(await statusAfter(false)).toBe('off')
+    // The browser lost its subscription meanwhile, remembered as on: stopped.
+    localStorage.setItem(STORAGE_KEY, 'on')
+    browserSub = null
+    expect(await statusAfter(false)).toBe('stopped')
+    // And a list that says on is still on.
+    browserSub = new FakeSub('https://push.example/kept')
+    noteListAsked()
+    expect(await statusAfter(true)).toBe('on')
   })
 
   it('refresh waits for connecting again', async () => {
