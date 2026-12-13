@@ -21,24 +21,15 @@ const MAX_BYTES: u64 = 1_048_576;
 /// The longest title kept, in characters.
 const MAX_TITLE_CHARS: usize = 200;
 
+/// How to draw and every rule of the file (I7). Read each launch, so a change reaches every
+/// conversation; the guide below stays with the conversation (ADR-24-2).
 const DESCRIPTION: &str = "Show a self-contained .html file as a picture in the Alweice Hub \
-conversation. Write the file in your drafts folder first (see the Alweice Hub guide). The picture \
-is saved when you call this; call again after changing the file to show the new version.";
+conversation. Write the file in your drafts folder (its path is in the Alweice Hub guide in your \
+instructions), then call this with its path and a short title. The picture is saved when you call \
+this; to change it, edit the file and call this again (the earlier picture stays as it was).
 
-/// The tool's part of the guide (I7); `{drafts}` is replaced with the drafts folder.
-const GUIDE: &str = "## Drawing pictures (render_html)
-
-The conversation view can show HTML pictures. When the user is weighing options, or an explanation
-involves structure, flow or relations (architecture, data flow, sequences, states, UI layouts,
-comparisons), draw a picture in addition to your text answer. Do not ask first; a picture is cheap.
-
-How: write one self-contained .html file in {drafts} (not in the working folder), then call
-render_html with its path and a short title. To change a picture, edit the file and call
-render_html again; the earlier picture stays as it was.
-
-Where it shows: the picture appears in the conversation where you call render_html. Text you wrote
-before the call is above it, text after the call is below. Write a one-line lead-in first, call
-render_html, then explain the picture.
+Where it shows: where you call this. Text you wrote before the call is above it, text after the call
+is below. Write a one-line lead-in first, call this, then explain the picture.
 
 Rules (files that break the first three are refused with the reason):
 - Nothing may be loaded from outside: no http(s) or relative URLs in src, href of <link> or SVG
@@ -64,6 +55,18 @@ Rules (files that break the first three are refused with the reason):
   theme. Include <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">.
 - Height follows the content: never size anything with vh or 100%-of-viewport heights; keep it
   compact.";
+
+/// The tool's part of the guide (I7): only when to draw, and where; `{drafts}` is replaced with
+/// the drafts folder.
+const GUIDE: &str = "## Drawing pictures (render_html)
+
+The conversation view can show HTML pictures. When the user is weighing options, or an explanation
+involves structure, flow or relations (architecture, data flow, sequences, states, UI layouts,
+comparisons), draw a picture in addition to your text answer. Do not ask first; a picture is cheap.
+
+Your drafts folder is {drafts}: write the picture's .html file there (not in the working folder),
+then call render_html with its path. The rules the file must follow are in render_html's
+description.";
 
 const NEEDS_PATH: &str = "render_html needs a path.";
 
@@ -161,7 +164,7 @@ impl AgentTool for RenderHtml {
         let guide = GUIDE.replace("{drafts}", &drafts.display().to_string());
         Ok(ToolPrep {
             extra_dirs: vec![drafts],
-            guide,
+            guide: Some(guide),
         })
     }
 

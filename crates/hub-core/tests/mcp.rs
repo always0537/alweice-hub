@@ -27,7 +27,7 @@ fn initialize_result(version: &str) -> Value {
         "protocolVersion": version,
         "capabilities": {"tools": {}},
         "serverInfo": {"name": "alweice-hub", "version": env!("CARGO_PKG_VERSION")},
-        "instructions": "Tools of Alweice Hub. How and when to use them is in the Alweice Hub guide in your instructions.",
+        "instructions": "Tools of Alweice Hub. When to use them without being asked is in the Alweice Hub guide in your instructions; how to use each one is in its description.",
     })
 }
 

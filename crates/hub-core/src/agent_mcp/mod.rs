@@ -27,11 +27,13 @@ use crate::log::Log;
 /// write to it; the core empties it when it starts.
 pub const GUIDES_DIR: &str = "agent-guides";
 
-/// The start of every guide (I7); each mounted tool's part follows.
+/// The start of every guide (I7); the part of each mounted tool that has one follows. Kept short
+/// and stable: the guide stays with the conversation (ADR-24-2), the tools' descriptions do not.
 pub const GUIDE_HEADER: &str = "# Alweice Hub
 
 This session runs inside Alweice Hub, and the user often reads the conversation on a phone. The
-alweice-hub MCP server gives you the tools below. Use them as described here.";
+alweice-hub MCP server gives you tools; how to use each one is in its description. When to use
+them without being asked is below.";
 
 /// The running launch of a conversation, as `/mcp` needs it.
 struct Launch {
@@ -130,8 +132,10 @@ impl AgentMcp {
         for tool in &self.tools {
             match tool.prepare(&ctx) {
                 Ok(prep) => {
-                    guide.push_str("\n\n");
-                    guide.push_str(&prep.guide);
+                    if let Some(part) = &prep.guide {
+                        guide.push_str("\n\n");
+                        guide.push_str(part);
+                    }
                     extra_dirs.extend(prep.extra_dirs);
                     mounted.push(tool.clone());
                 }
