@@ -431,12 +431,15 @@ async fn usage_timeout_kills_the_group() {
         grandchild: true,
         ..CliScript::default()
     });
+    // Long enough for the fake to start its grandchild before the group is killed: on a busy
+    // Windows machine the grandchild took 1.3 to 5 s to appear (its PowerShell starts slowly).
+    let timeout = Duration::from_secs(10);
     let started = Instant::now();
-    let result = run_usage(&fake.env(), &fake.probe, Duration::from_secs(3)).await;
+    let result = run_usage(&fake.env(), &fake.probe, timeout).await;
     let took = started.elapsed();
     assert_eq!(result, Err(unavailable("agy /usage timed out")));
     assert!(
-        took >= Duration::from_secs(3) && took < Duration::from_secs(6),
+        took >= timeout && took < timeout + Duration::from_secs(3),
         "{took:?}"
     );
     assert_gone(&read_recording(&cli).unwrap()).await;
