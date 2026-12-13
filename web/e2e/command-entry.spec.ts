@@ -70,6 +70,27 @@ async function sendMessage(page: Page, message: string) {
   await inputOf(page).press('Enter')
 }
 
+/**
+ * Holds the next compact request of each of `pages` until every one of them has sent its own,
+ * then lets them all go on to the core together, unchanged.
+ */
+async function sentTogether(pages: Page[]) {
+  let sent = 0
+  let allSent!: () => void
+  const together = new Promise<void>((resolve) => (allSent = resolve))
+  for (const p of pages) {
+    await p.route(
+      '**/api/sessions/*/commands',
+      async (route) => {
+        if (++sent === pages.length) allSent()
+        await together
+        await route.continue()
+      },
+      { times: 1 },
+    )
+  }
+}
+
 /** A new signed-in window, closed after the test. */
 async function otherWindow(browser: Browser) {
   const context = await browser.newContext()
@@ -287,7 +308,11 @@ test('two windows share the queued compaction', async ({ page, browser }) => {
   await soon(compactOf(page)).toBeEnabled()
   await soon(compactOf(b)).toBeEnabled()
 
-  // Pressed in both at once: queued once.
+  // Pressed in both at once: queued once. Neither window hears of the other's compaction before
+  // its own press: a click waits for its button to be enabled, and the first request queued
+  // would disable the other button before its click. Both requests reach the core, which queues
+  // one and refuses the other.
+  await sentTogether([page, b])
   await Promise.all([compactOf(page).click(), compactOf(b).click()])
   for (const p of [page, b]) {
     await soon(queuedRow(p, 'Compact')).toHaveCount(1)
