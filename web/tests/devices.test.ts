@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Device, DeviceInfo } from '../src/api'
 import { lockState } from '../src/lock'
-import { STORAGE_KEY } from '../src/notifications'
+import { notificationState, STORAGE_KEY } from '../src/notifications'
 import { session } from '../src/session'
 import { texts } from '../src/texts'
 import { ui } from '../src/ui'
@@ -728,6 +728,22 @@ describe('notifications in the list', () => {
     expect(callsTo('GET', '/api/devices')).toHaveLength(3)
     expect(stateOf()).toBe('Notifications off')
     expect(turnOnButton().exists()).toBe(true)
+  })
+
+  it('signing out while locked forgets the switch', async () => {
+    canNotify()
+    answer('GET /api/devices', listOf({ ...THIS, notifications: false }))
+    answer('PUT /api/push/subscription', 'network-error')
+    await openDevices()
+    await turnOnButton().trigger('click')
+    await settle()
+    expect(notificationState.error).not.toBeNull()
+    // Locked, then signed out from the lock screen.
+    lockState.locked = true
+    await settle()
+    session.signedIn = false
+    await settle()
+    expect(notificationState).toEqual({ status: 'off', busy: null, error: null })
   })
 
   it('never asks on its own', async () => {

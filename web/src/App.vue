@@ -92,14 +92,11 @@ watchSignIn()
 // unlocking (PRD-14, PRD-27). The Hub's command list is read then too (only once signed in: a 401
 // would sign out), quietly: a read that failed is tried again when a command is typed (PRD-21).
 // And this browser's push subscription goes to the sign-in, when it turned notifications on
-// (PRD-25 decision 15); signing out forgets what this page knew about notifications.
+// (PRD-25 decision 15).
 watch(
   () => session.signedIn && session.phase === 'ready' && !lockState.locked,
   (ready) => {
-    if (!ready) {
-      if (!session.signedIn) resetNotifications()
-      return
-    }
+    if (!ready) return
     void connectAgain()
     startConversationCache()
     useCommands()
@@ -107,6 +104,13 @@ watch(
       .catch(() => {})
   },
   { immediate: true },
+)
+// Signing out (also from the lock screen) forgets what this page knew about notifications.
+watch(
+  () => session.signedIn,
+  (signedIn) => {
+    if (!signedIn) resetNotifications()
+  },
 )
 onMounted(async () => {
   await router.isReady()
