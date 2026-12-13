@@ -119,3 +119,439 @@ fn a_null_name_is_filled_on_the_next_request() {
     with_cookie_as(&c, "GET", "/api/sessions", &cookie, Some(CHROME_WINDOWS));
     assert_eq!(device_row(&c).1.as_deref(), Some("Safari on iPhone"));
 }
+
+const LOCK_AFTER: i64 = 300;
+
+/// The cookie after `restart()`: the same value under the new port's name.
+fn renamed(c: &TestCore, cookie: &str) -> String {
+    let value = cookie.split_once('=').unwrap().1;
+    format!("alweice_session_{}={value}", c.port)
+}
+
+fn state(c: &TestCore, cookie: &str) -> serde_json::Value {
+    let r = with_cookie(c, "GET", "/api/auth/state", cookie);
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()
+}
+
+fn assert_locked(r: &Resp, what: &str) {
+    assert_eq!(r.status, 423, "{what}: {}", r.body);
+    assert_eq!(r.code(), "LOCKED", "{what}");
+    assert_eq!(r.json()["error"]["message"], "The Hub is locked.", "{what}");
+}
+
+fn last_used_at(c: &TestCore) -> Option<i64> {
+    device_row(c).3
+}
+
+#[test]
+fn a_null_name_is_filled_even_when_locked() {
+    let mut c = core();
+    let cookie = sign_in_as(&c, CHROME_WINDOWS);
+    c.db()
+        .execute("UPDATE login_sessions SET name = NULL", [])
+        .unwrap();
+    c.restart();
+    let cookie = renamed(&c, &cookie);
+    let r = with_cookie_as(&c, "GET", "/api/sessions", &cookie, Some(SAFARI_IPHONE));
+    assert_locked(&r, "after a restart");
+    assert_eq!(device_row(&c).1.as_deref(), Some("Safari on iPhone"));
+}
+
+#[test]
+fn state_fills_a_null_name() {
+    let c = core();
+    let cookie = sign_in_as(&c, CHROME_WINDOWS);
+    c.db()
+        .execute("UPDATE login_sessions SET name = NULL", [])
+        .unwrap();
+    let r = with_cookie_as(&c, "GET", "/api/auth/state", &cookie, Some(SAFARI_IPHONE));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["device"]["name"], "Safari on iPhone");
+    assert_eq!(device_row(&c).1.as_deref(), Some("Safari on iPhone"));
+}
+
+#[test]
+fn idle_locks_at_lock_after_secs() {
+    let c = core();
+    let cookie = sign_in(&c);
+    c.clock.advance(LOCK_AFTER - 1);
+    let r = with_cookie(&c, "GET", "/api/sessions", &cookie);
+    assert_eq!(r.status, 200, "{}", r.body);
+    c.clock.advance(1);
+    assert_locked(
+        &with_cookie(&c, "GET", "/api/sessions", &cookie),
+        "at 300 s",
+    );
+}
+
+#[test]
+fn locked_refuses_everything_but_the_allow_list() {
+    let c = core();
+    let cookie = sign_in(&c);
+    c.clock.advance(LOCK_AFTER);
+    for (method, path) in [
+        ("GET", "/api/sessions"),
+        ("GET", "/api/sessions/x/items"),
+        ("POST", "/api/sessions/x/prompts"),
+        ("POST", "/api/sessions/x/requests/r"),
+        ("GET", "/api/pictures/x"),
+        ("GET", "/api/pictures/x/view"),
+        ("GET", "/api/agents"),
+        ("PATCH", "/api/agents/x"),
+        ("POST", "/api/hub/stop"),
+        ("GET", "/api/quotas"),
+        ("POST", "/api/activity"),
+        ("GET", "/api/nonexistent"),
+    ] {
+        assert_locked(
+            &with_cookie(&c, method, path, &cookie),
+            &format!("{method} {path}"),
+        );
+    }
+
+    let r = with_cookie(&c, "GET", "/api/auth/state", &cookie);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["locked"], true);
+    // A wrong password: the sign-in page answers, the device stays signed in.
+    let body = serde_json::json!({ "password": "not it" }).to_string();
+    let r = c.req(
+        "POST",
+        "/api/auth/login",
+        &[("Cookie", &cookie), JSON],
+        Some(&body),
+    );
+    assert_eq!(r.status, 401, "{}", r.body);
+    assert_eq!(r.code(), "WRONG_PASSWORD");
+    let r = with_cookie(&c, "POST", "/api/lock", &cookie);
+    assert_eq!(r.status, 204, "{}", r.body);
+    let r = with_cookie(&c, "POST", "/api/unlock", &cookie);
+    assert_ne!(r.status, 423, "{}", r.body);
+    // Routed by PRD27-S2.
+    for path in ["/api/unlock/passkey/options", "/api/unlock/passkey"] {
+        let r = with_cookie(&c, "POST", path, &cookie);
+        assert_eq!(r.status, 404, "{path}: {}", r.body);
+        assert_eq!(r.code(), "NOT_FOUND", "{path}");
+    }
+    let r = with_cookie(&c, "POST", "/api/auth/logout", &cookie);
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_eq!(state(&c, &cookie)["signedIn"], false);
+}
+
+#[test]
+fn the_token_is_never_locked() {
+    let c = core();
+    let cookie = sign_in(&c);
+    with_cookie(&c, "POST", "/api/lock", &cookie);
+    assert_locked(&with_cookie(&c, "GET", "/api/sessions", &cookie), "cookie");
+    let bearer = c.bearer();
+    for path in ["/api/sessions", "/api/agents"] {
+        let r = c.req("GET", path, &[("Authorization", &bearer)], None);
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+    }
+}
+
+#[test]
+fn mcp_is_never_locked() {
+    let c = core();
+    let cookie = sign_in(&c);
+    with_cookie(&c, "POST", "/api/lock", &cookie);
+    let ticket = c.agent_mcp().prepare_launch("S1", &c.data_dir());
+    let auth = format!("Bearer {}", ticket.key);
+    let r = c.req(
+        "POST",
+        "/mcp",
+        &[("Authorization", &auth), JSON],
+        Some(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+}
+
+#[test]
+fn a_restart_locks_every_sign_in() {
+    let mut c = core();
+    let cookie = sign_in(&c);
+    assert_eq!(state(&c, &cookie)["locked"], false);
+    c.restart();
+    let cookie = renamed(&c, &cookie);
+    let s = state(&c, &cookie);
+    assert_eq!((&s["signedIn"], &s["locked"]), (&true.into(), &true.into()));
+    assert_locked(
+        &with_cookie(&c, "GET", "/api/sessions", &cookie),
+        "after a restart",
+    );
+}
+
+#[test]
+fn sign_out_and_sign_in_again() {
+    let c = core();
+    let cookie = sign_in(&c);
+    let r = with_cookie(&c, "POST", "/api/auth/logout", &cookie);
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_eq!(state(&c, &cookie)["signedIn"], false);
+    let r = with_cookie(&c, "GET", "/api/sessions", &cookie);
+    assert_eq!(r.status, 401, "{}", r.body);
+    assert_eq!(r.code(), "UNAUTHORIZED");
+
+    // The same browser signs in again while its sign-in is locked.
+    let old = sign_in(&c);
+    c.clock.advance(LOCK_AFTER);
+    let body = serde_json::json!({ "password": PASSWORD }).to_string();
+    let r = c.req(
+        "POST",
+        "/api/auth/login",
+        &[("Cookie", &old), JSON],
+        Some(&body),
+    );
+    assert_eq!(r.status, 204, "{}", r.body);
+    let new = r
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    assert_eq!(state(&c, &new)["locked"], false);
+    let r = with_cookie(&c, "GET", "/api/sessions", &new);
+    assert_eq!(r.status, 200, "{}", r.body);
+    let r = with_cookie(&c, "GET", "/api/sessions", &old);
+    assert_eq!(r.status, 401, "{}", r.body);
+}
+
+#[test]
+fn state_fields() {
+    let c = core();
+    let r = c.get("/api/auth/state");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        r.json(),
+        serde_json::json!({
+            "api": 1,
+            "passwordSet": true,
+            "signedIn": false,
+            "locked": null,
+            "lockAfterSecs": 300,
+            "device": null
+        })
+    );
+
+    let cookie = sign_in_as(&c, CHROME_WINDOWS);
+    let device_id = device_row(&c).0.unwrap();
+    let s = state(&c, &cookie);
+    assert_eq!(
+        s,
+        serde_json::json!({
+            "api": 1,
+            "passwordSet": true,
+            "signedIn": true,
+            "locked": false,
+            "lockAfterSecs": 300,
+            "device": {
+                "id": device_id,
+                "name": "Chrome on Windows",
+                "passkey": false,
+                "passkeyAvailable": "use_localhost",
+                "passkeySetupFree": true
+            }
+        })
+    );
+    // A passkey on the row.
+    c.db()
+        .execute("UPDATE login_sessions SET passkey_id = x'01'", [])
+        .unwrap();
+    assert_eq!(state(&c, &cookie)["device"]["passkey"], true);
+
+    // Free to add a passkey for 60 s after signing in.
+    c.clock.advance(60);
+    assert_eq!(state(&c, &cookie)["device"]["passkeySetupFree"], true);
+    c.clock.advance(1);
+    assert_eq!(state(&c, &cookie)["device"]["passkeySetupFree"], false);
+
+    // Through localhost.
+    let host = format!("localhost:{}", c.port);
+    let r = c.req(
+        "GET",
+        "/api/auth/state",
+        &[("Host", &host), ("Cookie", &cookie)],
+        None,
+    );
+    assert_eq!(r.json()["device"]["passkeyAvailable"], "yes");
+}
+
+#[test]
+fn state_through_a_proxy() {
+    let mut c = core();
+    c.proxy_origins =
+        vec![hub_core::config::ProxyOrigin::parse("https://mypc.example.ts.net").unwrap()];
+    c.restart();
+    let host = "mypc.example.ts.net";
+    let origin = "https://mypc.example.ts.net";
+    let body = serde_json::json!({ "password": PASSWORD }).to_string();
+    let r = c.req(
+        "POST",
+        "/api/auth/login",
+        &[("Host", host), ("Origin", origin), JSON],
+        Some(&body),
+    );
+    assert_eq!(r.status, 204, "{}", r.body);
+    let cookie = r
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let r = c.req(
+        "GET",
+        "/api/auth/state",
+        &[("Host", host), ("Cookie", &cookie)],
+        None,
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["device"]["passkeyAvailable"], "yes");
+}
+
+#[test]
+fn state_is_not_activity() {
+    let c = core();
+    let cookie = sign_in(&c);
+    c.clock.advance(LOCK_AFTER - 1);
+    assert_eq!(state(&c, &cookie)["locked"], false);
+    c.clock.advance(1);
+    assert_eq!(state(&c, &cookie)["locked"], true);
+    assert_locked(
+        &with_cookie(&c, "GET", "/api/sessions", &cookie),
+        "at 300 s",
+    );
+}
+
+#[test]
+fn activity_keeps_it_unlocked() {
+    let c = core();
+    let cookie = sign_in(&c);
+    c.clock.advance(200);
+    let r = with_cookie(&c, "POST", "/api/activity", &cookie);
+    assert_eq!(r.status, 204, "{}", r.body);
+    // Sent again: the same.
+    let r = with_cookie(&c, "POST", "/api/activity", &cookie);
+    assert_eq!(r.status, 204, "{}", r.body);
+    c.clock.advance(200);
+    let r = with_cookie(&c, "GET", "/api/sessions", &cookie);
+    assert_eq!(r.status, 200, "{}", r.body);
+
+    // Locked: refused, and nothing is written.
+    c.clock.advance(LOCK_AFTER);
+    let before = last_used_at(&c);
+    assert_locked(&with_cookie(&c, "POST", "/api/activity", &cookie), "locked");
+    assert_eq!(last_used_at(&c), before);
+    assert_locked(&with_cookie(&c, "GET", "/api/sessions", &cookie), "still");
+}
+
+#[test]
+fn activity_writes_last_used_at_once_a_minute() {
+    let c = core();
+    let cookie = sign_in(&c);
+    assert_eq!(last_used_at(&c), Some(START));
+    c.clock.advance(59);
+    with_cookie(&c, "POST", "/api/activity", &cookie);
+    assert_eq!(last_used_at(&c), Some(START));
+    c.clock.advance(1);
+    with_cookie(&c, "POST", "/api/activity", &cookie);
+    assert_eq!(last_used_at(&c), Some(START + 60));
+    c.db()
+        .execute("UPDATE login_sessions SET last_used_at = NULL", [])
+        .unwrap();
+    c.clock.advance(1);
+    let r = with_cookie(&c, "POST", "/api/activity", &cookie);
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_eq!(last_used_at(&c), Some(START + 61));
+}
+
+#[test]
+fn background_requests_are_not_use() {
+    let c = core();
+    let cookie = sign_in(&c);
+    c.clock.advance(120);
+    for path in ["/api/sessions", "/api/quotas", "/api/auth/state"] {
+        let r = with_cookie(&c, "GET", path, &cookie);
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+    }
+    assert_eq!(last_used_at(&c), Some(START));
+}
+
+fn assert_browser_only(r: &Resp, what: &str) {
+    assert_eq!(r.status, 403, "{what}: {}", r.body);
+    assert_eq!(r.code(), "BROWSER_ONLY", "{what}");
+    assert_eq!(
+        r.json()["error"]["message"],
+        "This is only for a signed-in browser.",
+        "{what}"
+    );
+}
+
+#[test]
+fn browser_only_endpoints() {
+    let c = core();
+    let bearer = c.bearer();
+    for path in ["/api/activity", "/api/lock"] {
+        let r = c.req(
+            "POST",
+            path,
+            &[("Authorization", &bearer), JSON],
+            Some("{}"),
+        );
+        assert_browser_only(&r, path);
+    }
+}
+
+#[test]
+fn lock_now() {
+    let c = core();
+    let cookie = sign_in(&c);
+    let r = with_cookie(&c, "POST", "/api/lock", &cookie);
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_locked(&with_cookie(&c, "GET", "/api/sessions", &cookie), "locked");
+    // Using it does not unlock it.
+    assert_eq!(state(&c, &cookie)["locked"], true);
+    let r = with_cookie(&c, "POST", "/api/lock", &cookie);
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_locked(&with_cookie(&c, "GET", "/api/sessions", &cookie), "again");
+}
+
+#[test]
+fn a_locked_browser_cannot_open_events() {
+    let c = core();
+    let cookie = sign_in(&c);
+    with_cookie(&c, "POST", "/api/lock", &cookie);
+    let origin = common::origin(&c);
+    let Err((status, body)) =
+        common::try_connect(&c, "since=0", &[("Cookie", &cookie), ("Origin", &origin)])
+    else {
+        panic!("connected while locked");
+    };
+    assert_eq!(status, 423, "{body}");
+    assert!(body.contains("\"LOCKED\""), "{body}");
+}
+
+#[test]
+fn setting_the_password_ends_every_device() {
+    let c = core();
+    let cookie = sign_in(&c);
+    sign_in(&c);
+    c.db()
+        .execute(
+            "UPDATE login_sessions SET passkey_id = x'01', passkey_key = x'02', passkey_alg = -7,
+                                       passkey_count = 3",
+            [],
+        )
+        .unwrap();
+    c.set_password("another password");
+    let n: i64 = c
+        .db()
+        .query_row("SELECT COUNT(*) FROM login_sessions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 0);
+    let r = with_cookie(&c, "GET", "/api/sessions", &cookie);
+    assert_eq!(r.status, 401, "{}", r.body);
+    assert_eq!(r.code(), "UNAUTHORIZED");
+}

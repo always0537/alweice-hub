@@ -175,6 +175,9 @@ pub struct TestCore {
     /// `TestHooks::picture_save_fail` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub picture_save_fail: bool,
+    /// `TestHooks::lock_idle_secs` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub lock_idle_secs: Option<i64>,
 }
 
 impl TestCore {
@@ -211,6 +214,7 @@ impl TestCore {
             quota_idle: None,
             quota_script: None,
             picture_save_fail: false,
+            lock_idle_secs: None,
         };
         core.serve();
         core
@@ -248,6 +252,7 @@ impl TestCore {
             quota_idle: self.quota_idle,
             quota_script: self.quota_script.clone(),
             picture_save_fail: self.picture_save_fail,
+            lock_idle_secs: self.lock_idle_secs,
             ..TestHooks::default()
         }
     }

@@ -49,6 +49,20 @@ impl ApiError {
         )
     }
 
+    /// A request of a locked browser (PRD-27): only unlocking and signing in or out pass.
+    pub fn locked() -> ApiError {
+        Self::new(StatusCode::LOCKED, "LOCKED", "The Hub is locked.")
+    }
+
+    /// A route only a signed-in browser may use, called with the CLI's token.
+    pub fn browser_only() -> ApiError {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "BROWSER_ONLY",
+            "This is only for a signed-in browser.",
+        )
+    }
+
     pub fn cross_site() -> ApiError {
         Self::new(
             StatusCode::FORBIDDEN,

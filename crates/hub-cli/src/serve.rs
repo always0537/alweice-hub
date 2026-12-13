@@ -34,6 +34,10 @@ fn hooks() -> TestHooks {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from),
         picture_save_fail: std::env::var_os("HUB_TEST_PICTURE_SAVE_FAIL").is_some_and(|v| v == "1"),
+        lock_idle_secs: std::env::var("HUB_TEST_LOCK_IDLE_SECS")
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|secs| *secs > 0),
     }
 }
 

@@ -17,7 +17,14 @@ fn auth_state_without_password() {
     assert_eq!(r.status, 200);
     assert_eq!(
         r.json(),
-        serde_json::json!({"api": 1, "passwordSet": false, "signedIn": false})
+        serde_json::json!({
+            "api": 1,
+            "passwordSet": false,
+            "signedIn": false,
+            "locked": null,
+            "lockAfterSecs": 300,
+            "device": null
+        })
     );
     assert!(
         r.header("content-type")

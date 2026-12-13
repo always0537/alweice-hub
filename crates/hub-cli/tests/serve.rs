@@ -39,7 +39,14 @@ fn serve_prints_the_address_and_writes_core_json() {
     assert_eq!(r.status, 200);
     assert_eq!(
         r.json(),
-        serde_json::json!({"api": 1, "passwordSet": false, "signedIn": false})
+        serde_json::json!({
+            "api": 1,
+            "passwordSet": false,
+            "signedIn": false,
+            "locked": null,
+            "lockAfterSecs": 300,
+            "device": null
+        })
     );
     assert_eq!(http(core.port, "GET", "/agents", &[], None).status, 404);
     let log = fs::read_to_string(data.join("logs").join("core.log")).unwrap();
