@@ -416,6 +416,31 @@ describe('composer enter', () => {
     expect(sent()).toBe(0)
   })
 
+  it('send shows beside stop while a turn runs on a touch device', async () => {
+    setTouchPrimary(true)
+    mountTyping()
+    await composer!.setProps({ turnRunning: true })
+    await type('one more thing')
+    const buttons = composer!.findAll('[data-test=stop], [data-test=send]')
+    expect(buttons.map((b) => b.attributes('data-test'))).toEqual(['stop', 'send'])
+    // Enter is still a new line; Send queues it.
+    expect(await press('Enter')).toBe(false)
+    expect(sent()).toBe(0)
+    await composer!.find('[data-test=send]').trigger('click')
+    expect(sent()).toBe(1)
+  })
+
+  it('only stop shows while a turn runs on a computer', async () => {
+    mountTyping()
+    await composer!.setProps({ turnRunning: true })
+    await type('one more thing')
+    expect(composer!.find('[data-test=stop]').exists()).toBe(true)
+    expect(composer!.find('[data-test=send]').exists()).toBe(false)
+    // Enter queues it.
+    expect(await press('Enter')).toBe(true)
+    expect(sent()).toBe(1)
+  })
+
   it('hides the enter hint on a touch device', async () => {
     mountComposer()
     expect(hint().text()).toBe('Enter to send, Shift + Enter for a new line')
