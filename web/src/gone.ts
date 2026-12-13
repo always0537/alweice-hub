@@ -11,10 +11,15 @@ export const goneNoticeAt = ref<string | null>(null)
 
 // The router `trackGone` follows; `null` until App is set up.
 const tracked = shallowRef<Router | null>(null)
+// The address the notice was asked on, until the page gets to `goneNoticeAt`. The watch below
+// may hear of arriving there only after the notice was asked (a watch made before App's, like
+// swBridge's, runs first), and that is not moving on.
+let askedOn: string | null = null
 
 /** Shows the notice once the address is `path` (go there right after). */
 export function showGoneAt(path: string): void {
   goneNoticeAt.value = path
+  askedOn = tracked.value?.currentRoute.value.fullPath ?? null
 }
 
 /** Whether the notice shows now: it was asked for this very address. */
@@ -31,11 +36,13 @@ export const conversationGone = computed(
  */
 export function trackGone(router: Router): void {
   goneNoticeAt.value = null
+  askedOn = null
   tracked.value = router
   watch(
     () => router.currentRoute.value.fullPath,
     (path) => {
-      if (path !== goneNoticeAt.value) goneNoticeAt.value = null
+      if (path === goneNoticeAt.value) askedOn = null
+      else if (path !== askedOn) goneNoticeAt.value = null
     },
   )
 }

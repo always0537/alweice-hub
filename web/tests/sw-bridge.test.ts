@@ -2,9 +2,10 @@
 // looking at a conversation, going where a clicked notice says, and closing a conversation's
 // notices once it opens. jsdom has no service workers: a fake container stands in.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { effectScope, nextTick, type EffectScope } from 'vue'
 import { createMemoryHistory, type Router } from 'vue-router'
+import App from '../src/App.vue'
 import type { Session } from '../src/api'
 import { lockNow, lockState } from '../src/lock'
 import { makeRouter } from '../src/router'
@@ -249,6 +250,33 @@ describe('opening from a notice', () => {
     await appRouter.push('/sessions/S1')
     await settle()
     expect(gone().exists()).toBe(false)
+  })
+
+  it('a gone conversation goes home with a note, the bridge started before the app', async () => {
+    // As main.ts does: the bridge's watch is made before App's.
+    const sw = fakeContainer(async () => fakeRegistration())
+    install(sw)
+    registerServiceWorker()
+    answer('GET /api/auth/state', state(true, true))
+    answer('GET /api/sessions', listed([sessionOf('S1')]))
+    const r = await routerOn('/')
+    scoped(() => startSwBridge(r))
+    const app = mount(App, { global: { plugins: [r] }, attachTo: document.body })
+    try {
+      for (let i = 0; i < 5; i++) await flushPromises()
+      sw.send({ type: 'alweice-open', session: 'GONE' })
+      for (let i = 0; i < 5; i++) await flushPromises()
+      expect(r.currentRoute.value.fullPath).toBe('/')
+      expect(app.get('[data-test=conversation-gone]').text()).toBe(
+        'That conversation no longer exists.',
+      )
+      await r.push('/sessions/S1')
+      await r.push('/')
+      await flushPromises()
+      expect(app.find('[data-test=conversation-gone]').exists()).toBe(false)
+    } finally {
+      app.unmount()
+    }
   })
 
   it('waits for the list', async () => {
