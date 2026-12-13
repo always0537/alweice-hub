@@ -5,9 +5,10 @@
 // Shift+Enter goes to the next line. On a phone or tablet (`touchPrimary`), whose keyboard has no
 // Shift+Enter, Enter goes to the next line and only Send sends; the hint under the field, which
 // speaks of Enter, is not shown there. On both, Enter while an input method is composing goes to
-// the next line. The view holds what is typed and does the sending; this only shows it. Left of Send or Stop, the context the agent last said it
-// uses, once it has said, and the compact button (PRD-21): it compacts the conversation, also with
-// nothing typed, and cannot be pressed while a compaction is queued or running, or while sending.
+// the next line. The view holds what is typed and does the sending; this only shows it. Left of
+// Send or Stop, the context the agent last said it uses, once it has said, and the compact button
+// (PRD-21): it compacts the conversation, also with nothing typed, and cannot be pressed while a
+// compaction is queued or running, or while sending.
 // Typing `/` at the very start lists the Hub's commands whose names start with what follows it
 // (`SlashMenu`), while the caret is before the first space: the arrow keys select one, Enter or Tab
 // puts `/<name> ` in the field, Escape closes the list until the text changes. Nothing is selected
