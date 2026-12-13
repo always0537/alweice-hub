@@ -45,6 +45,7 @@ use crate::lock::{self, Locks};
 use crate::log::Log;
 use crate::passkey::{self, Challenges};
 use crate::pictures::{self, RenderHtml};
+use crate::push::{self, Push};
 use crate::quotas::{self, QuotaSettings, ReadOverride};
 #[cfg(feature = "test-hooks")]
 pub use crate::quotas::{ReadStart, ReadStarts};
@@ -299,6 +300,8 @@ pub struct AppState {
     pub(crate) locks: Locks,
     /// The passkey challenge of each browser sign-in (PRD-27); empty at start.
     pub(crate) passkey_challenges: Challenges,
+    /// Web Push (PRD-25): the subscriptions, the VAPID key, sending.
+    pub(crate) push: Arc<Push>,
 }
 
 impl AppState {
@@ -364,6 +367,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(lock::routes())
         .merge(devices::routes())
         .merge(passkey::routes())
+        .merge(push::api::routes())
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(from_fn_with_state(state.clone(), auth::gate))
@@ -490,6 +494,7 @@ pub async fn serve(
         agent_mcp.clone(),
         log.clone(),
     );
+    let push = Arc::new(Push::new(db.clone(), log.clone(), config.clock.clone()));
     let mut sessions = Sessions::new(
         db.clone(),
         log.clone(),
@@ -535,6 +540,7 @@ pub async fn serve(
         browsers: browsers_tx,
         locks: Locks::default(),
         passkey_challenges: Challenges::default(),
+        push,
     });
     let app = router(state);
     let (stop, stopped) = oneshot::channel::<()>();

@@ -7,7 +7,9 @@
 // (PRD25-S2) uses it in every build.
 #![cfg_attr(all(test, not(feature = "test-hooks")), allow(dead_code))]
 
+pub(crate) mod api;
 mod crypto;
+mod payload;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod testing;
 mod vapid;
