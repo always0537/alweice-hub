@@ -450,3 +450,155 @@ fn a_locked_device_cannot_rename() {
     let r = rename(&c, &this, &id, r#"{"name":"Phone"}"#);
     assert_error(&r, 423, "LOCKED", "The Hub is locked.");
 }
+
+/// `DELETE /api/devices/{id}`.
+fn remove(c: &TestCore, cookie: &str, id: &str) -> Resp {
+    c.req(
+        "DELETE",
+        &format!("/api/devices/{id}"),
+        &[("Cookie", cookie), JSON],
+        None,
+    )
+}
+
+fn rows_of(c: &TestCore, id: &str) -> i64 {
+    c.db()
+        .query_row(
+            "SELECT count(*) FROM login_sessions WHERE device_id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn removes_another_device() {
+    let c = core();
+    let this = sign_in(&c);
+    let b = sign_in(&c);
+    let id = device_id(&c, &b);
+    c.db()
+        .execute(
+            "UPDATE login_sessions SET passkey_id = X'0102', passkey_key = X'0304'
+             WHERE device_id = ?1",
+            [&id],
+        )
+        .unwrap();
+    let r = remove(&c, &this, &id);
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_eq!(r.header("set-cookie"), None, "this device stays signed in");
+    assert_eq!(rows_of(&c, &id), 0);
+    let r = with_cookie(&c, "GET", "/api/sessions", &b);
+    assert_error(&r, 401, "UNAUTHORIZED", "Sign in first.");
+    assert_eq!(with_cookie(&c, "GET", "/api/sessions", &this).status, 200);
+    assert_eq!(ids(&devices(&c, &this)), vec![device_id(&c, &this)]);
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn removing_closes_its_socket_with_4401() {
+    use std::time::{Duration, Instant};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let mut c = core();
+    // Pings a minute apart: only the removal can wake the socket.
+    c.events_ping = Some(Duration::from_secs(60));
+    c.restart();
+    let this = sign_in(&c);
+    let b = sign_in(&c);
+    let origin = common::origin(&c);
+    let mut socket = common::try_connect(&c, "since=0", &[("Cookie", &b), ("Origin", &origin)])
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(common::next(&mut socket)["type"], "hello");
+
+    let r = remove(&c, &this, &device_id(&c, &b));
+    assert_eq!(r.status, 204, "{}", r.body);
+    let start = Instant::now();
+    let code: u16 = loop {
+        match common::read_message(&mut socket) {
+            Ok(Message::Close(frame)) => break frame.map_or(0, |f| f.code.into()),
+            Ok(_) => {}
+            Err(e) => panic!("no close frame: {e}"),
+        }
+    };
+    assert_eq!(code, hub_core::events::SIGNED_OUT);
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn removing_this_device_signs_out() {
+    let c = core();
+    let this = sign_in(&c);
+    let r = remove(&c, &this, &device_id(&c, &this));
+    assert_eq!(r.status, 204, "{}", r.body);
+    let cleared = r.header("set-cookie").unwrap();
+    assert!(
+        cleared.starts_with(&format!("alweice_session_{}=;", c.port)),
+        "{cleared}"
+    );
+    assert!(cleared.contains("Max-Age=0"), "{cleared}");
+    let r = with_cookie(&c, "GET", "/api/sessions", &this);
+    assert_error(&r, 401, "UNAUTHORIZED", "Sign in first.");
+}
+
+#[test]
+fn removing_twice() {
+    let c = core();
+    let this = sign_in(&c);
+    let b = sign_in(&c);
+    let id = device_id(&c, &b);
+    assert_eq!(remove(&c, &this, &id).status, 204);
+    let r = remove(&c, &this, &id);
+    assert_error(&r, 404, "DEVICE_GONE", "That device is already signed out.");
+    let r = remove(&c, &this, "not-a-device-id");
+    assert_error(&r, 404, "DEVICE_GONE", "That device is already signed out.");
+}
+
+#[test]
+fn removing_a_locked_device() {
+    let c = core();
+    let this = sign_in(&c);
+    let b = sign_in(&c);
+    assert_eq!(with_cookie(&c, "POST", "/api/lock", &b).status, 204);
+    assert_eq!(remove(&c, &this, &device_id(&c, &b)).status, 204);
+    let r = with_cookie(&c, "GET", "/api/auth/state", &b);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["signedIn"], false);
+}
+
+#[test]
+fn removing_is_browser_only() {
+    let c = core();
+    let this = sign_in(&c);
+    let id = device_id(&c, &this);
+    let bearer = c.bearer();
+    let r = c.req(
+        "DELETE",
+        &format!("/api/devices/{id}"),
+        &[("Authorization", &bearer), JSON],
+        None,
+    );
+    assert_error(
+        &r,
+        403,
+        "BROWSER_ONLY",
+        "This is only for a signed-in browser.",
+    );
+    assert_eq!(rows_of(&c, &id), 1);
+}
+
+#[test]
+fn a_locked_device_cannot_remove() {
+    let c = core();
+    let this = sign_in(&c);
+    let b = sign_in(&c);
+    let id = device_id(&c, &b);
+    assert_eq!(with_cookie(&c, "POST", "/api/lock", &this).status, 204);
+    let r = remove(&c, &this, &id);
+    assert_error(&r, 423, "LOCKED", "The Hub is locked.");
+    assert_eq!(rows_of(&c, &id), 1);
+}

@@ -12,13 +12,14 @@ use std::sync::Arc;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{Extension, Path, State};
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch};
 use axum::{Json, Router};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 
-use crate::auth::Auth;
+use crate::auth::{Auth, cleared_cookie};
 use crate::body::{object, string_field};
 use crate::error::ApiError;
 use crate::lock::browser_sign_in;
@@ -38,7 +39,7 @@ const NAME_MAX_CHARS: usize = 60;
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(DEVICES_PATH, get(list))
-        .route(DEVICE_PATH, patch(rename))
+        .route(DEVICE_PATH, patch(rename).delete(remove))
 }
 
 /// What the list shows of one sign-in, with the `id_hash` that tells whether it is locked.
@@ -178,4 +179,50 @@ async fn rename(
         Ok(None) => ApiError::device_gone().into_response(),
         Err(e) => state.internal("rename a device", e).into_response(),
     }
+}
+
+/// `DELETE /api/devices/{id}`: signs that device out, its passkey with it (the same row).
+/// The row is deleted and committed before the lock record is dropped: dropping it wakes the
+/// device's event sockets, which then find the sign-in gone and close with `4401`, not as
+/// locked (`4423`). Removing this device also clears its cookie, as signing out does.
+async fn remove(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    Path(id): Path<String>,
+) -> Response {
+    let this = match browser_sign_in(auth) {
+        Ok(id_hash) => id_hash,
+        Err(resp) => return resp,
+    };
+    let now = state.config.clock.now();
+    let removed = state
+        .db
+        .call(move |c| {
+            let tx = c.transaction()?;
+            let id_hash: Option<String> = tx
+                .query_row(
+                    "SELECT id_hash FROM login_sessions WHERE device_id = ?1 AND expires_at > ?2",
+                    params![id, now],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(id_hash) = &id_hash {
+                tx.execute("DELETE FROM login_sessions WHERE id_hash = ?1", [id_hash])?;
+            }
+            tx.commit()?;
+            Ok(id_hash)
+        })
+        .await;
+    let id_hash = match removed {
+        Ok(Some(id_hash)) => id_hash,
+        Ok(None) => return ApiError::device_gone().into_response(),
+        Err(e) => return state.internal("remove a device", e).into_response(),
+    };
+    state.locks.remove(&id_hash);
+    let mut resp = StatusCode::NO_CONTENT.into_response();
+    if id_hash == this {
+        resp.headers_mut()
+            .insert(header::SET_COOKIE, cleared_cookie(state.port));
+    }
+    resp
 }
