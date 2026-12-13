@@ -902,6 +902,8 @@ export interface Device {
   /** Unix seconds; `null` when it was never used since signing in. */
   lastUsedAt: number | null
   passkey: boolean
+  /** Whether that sign-in has push notifications on (PRD-25); older cores leave it out (off). */
+  notifications?: boolean
 }
 
 /**
@@ -927,4 +929,27 @@ export async function renameDevice(id: string, name: string): Promise<Device> {
 export async function removeDevice(id: string): Promise<void> {
   const path = `/api/devices/${encodeURIComponent(id)}`
   await request('DELETE', path, undefined, TIMEOUT_MS, { quiet: true })
+}
+
+/**
+ * The core's VAPID public key (base64url), for subscribing this browser to pushes (PRD-25).
+ * Quiet: turning notifications on says itself that the Hub can't be reached.
+ */
+export async function getPushKey(): Promise<string> {
+  const res = await request('GET', '/api/push/key', undefined, TIMEOUT_MS, { quiet: true })
+  return ((await res.json()) as { publicKey: string }).publicKey
+}
+
+/**
+ * Gives the core this browser's push subscription, for this sign-in. With `test` the core sends
+ * a test notice first and answers once it went out (up to about 10 seconds), hence the longer
+ * wait. Quiet, as `getPushKey`.
+ */
+export async function putPushSubscription(sub: PushSubscriptionJSON, test: boolean): Promise<void> {
+  await request('PUT', '/api/push/subscription', { ...sub, test }, SLOW_TIMEOUT_MS, { quiet: true })
+}
+
+/** Tells the core to send this sign-in no more pushes. Quiet, as `getPushKey`. */
+export async function deletePushSubscription(): Promise<void> {
+  await request('DELETE', '/api/push/subscription', undefined, TIMEOUT_MS, { quiet: true })
 }

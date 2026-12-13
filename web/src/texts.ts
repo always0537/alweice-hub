@@ -403,4 +403,16 @@ export const texts = {
   pushKind: { needs_you: 'Needs you', done: 'Done', failed: 'Failed' },
   pushTestBody: 'Notifications are on for this device.',
   pushOtherBody: 'Something changed in Alweice Hub.',
+  // Turning notifications on and off on this device (PRD-25 decision 29). Turning on fails with
+  // one of the fixed reasons, never the core's or the browser's own words.
+  notificationsTurnOnFailed: (reason: string) =>
+    `Couldn't turn on notifications: ${reason}. Try again.`,
+  notificationsFailReason: {
+    browser: "the browser couldn't subscribe",
+    hub: "can't reach the Hub",
+    pushService: "can't reach the push service",
+    serviceUnknown: "this browser's push service isn't supported",
+    gone: "the browser's subscription is no longer valid",
+  },
+  notificationsTurnOffFailed: "Couldn't turn off notifications. Try again.",
 } as const

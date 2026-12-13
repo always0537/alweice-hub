@@ -11,6 +11,25 @@ describe('texts', () => {
     expect(texts.untitledConversation).toBe('New conversation')
   })
 
+  it('notification switch texts say what PRD-25 says', () => {
+    const failed = (reason: string) => texts.notificationsTurnOnFailed(reason)
+    const r = texts.notificationsFailReason
+    expect(failed(r.browser)).toBe(
+      "Couldn't turn on notifications: the browser couldn't subscribe. Try again.",
+    )
+    expect(failed(r.hub)).toBe("Couldn't turn on notifications: can't reach the Hub. Try again.")
+    expect(failed(r.pushService)).toBe(
+      "Couldn't turn on notifications: can't reach the push service. Try again.",
+    )
+    expect(failed(r.serviceUnknown)).toBe(
+      "Couldn't turn on notifications: this browser's push service isn't supported. Try again.",
+    )
+    expect(failed(r.gone)).toBe(
+      "Couldn't turn on notifications: the browser's subscription is no longer valid. Try again.",
+    )
+    expect(texts.notificationsTurnOffFailed).toBe("Couldn't turn off notifications. Try again.")
+  })
+
   it('new texts say what PRD-07 says', () => {
     const plain = {
       untitledConversation: 'New conversation',
