@@ -153,6 +153,9 @@ async fn stream(
     let mut ping = tokio::time::interval_at(Instant::now() + every, every);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut lock_changes = state.locks.subscribe();
+    // Checked once at the start too: a lock between the gate and this subscription would
+    // otherwise wait for the next ping.
+    lock_changes.mark_changed();
     let lock_after = state.lock_after_secs();
     // Off after a check that could not read the database, until the next ping: the time may
     // have passed already, and waiting for it would not wait.
