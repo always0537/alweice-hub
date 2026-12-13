@@ -68,12 +68,19 @@ pub fn remove_any(path: &Path) -> io::Result<()> {
 }
 
 /// `fs::rename`, tried again for up to 5 s while it is refused: on Windows a folder cannot be
-/// renamed while the core has one of its files open, which lasts as long as one request.
+/// renamed while the core has one of its files open, which lasts as long as one request
+/// (`PermissionDenied`), and a file cannot be renamed while another process holds it open
+/// without sharing it (a sharing violation, `hub_platform::is_file_in_use`), which an update
+/// that renames the installed executable must outwait.
 pub fn rename_retry(from: &Path, to: &Path) -> io::Result<()> {
     let mut tries = 0;
     loop {
         match fs::rename(from, to) {
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && tries < 50 => {
+            Err(e)
+                if (e.kind() == io::ErrorKind::PermissionDenied
+                    || hub_platform::is_file_in_use(&e))
+                    && tries < 50 =>
+            {
                 tries += 1;
                 std::thread::sleep(Duration::from_millis(100));
             }
