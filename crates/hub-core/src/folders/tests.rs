@@ -342,10 +342,14 @@ async fn an_unused_nested_git_is_asked_about_less_often() {
     let before = runs();
     let first = before + 1;
     wait_for("the probe that finds it", &told, || runs() >= first).await;
-    wait_for("a probe every round for a while", &told, || {
-        runs() >= first + UNUSED_GIT_ROUNDS as usize
-    })
-    .await;
+    // One round's probe at a time: each runs git, and on a busy Windows machine a probe took
+    // 1.9 s on average (up to 5.5 s), so the five rounds together do not fit in one wait.
+    for round in 1..=UNUSED_GIT_ROUNDS as usize {
+        wait_for("a probe every round for a while", &told, || {
+            runs() >= first + round
+        })
+        .await;
+    }
     let quick = runs();
     // Then quiet: not every round any more.
     tokio::time::sleep(EVERY * 4).await;
