@@ -60,6 +60,7 @@ export const texts = {
   passkeyNotNow: 'Not now',
   passkeyPasswordTitle: 'Enter your password to set up fingerprint unlock',
   passkeySetupFailed: "Couldn't set up fingerprint unlock. Try again.",
+  passkeyCheckFailed: "Couldn't verify it's you. Try again or use your password.",
   conversationGone: 'That conversation no longer exists.',
   unreachable: "Can't reach Alweice Hub. Is it running? Start it with alweice-hub start.",
   retry: 'Retry',

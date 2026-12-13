@@ -273,6 +273,7 @@ describe('texts', () => {
     expect(texts.passkeyNotNow).toBe('Not now')
     expect(texts.passkeyPasswordTitle).toBe('Enter your password to set up fingerprint unlock')
     expect(texts.passkeySetupFailed).toBe("Couldn't set up fingerprint unlock. Try again.")
+    expect(texts.passkeyCheckFailed).toBe("Couldn't verify it's you. Try again or use your password.")
   })
 
   it('compaction texts say what PRD-21 says', () => {

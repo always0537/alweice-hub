@@ -6,6 +6,7 @@ import NewConversation from './components/dialogs/NewConversation.vue'
 import PasskeyPrompt from './components/dialogs/PasskeyPrompt.vue'
 import EmptyState from './components/EmptyState.vue'
 import LockScreen from './components/LockScreen.vue'
+import PasskeyUnlock from './components/PasskeyUnlock.vue'
 import Sidebar from './components/sidebar/Sidebar.vue'
 import Btn from './components/ui/Btn.vue'
 import Icon from './components/ui/Icon.vue'
@@ -114,7 +115,11 @@ onMounted(async () => {
 </script>
 
 <template>
-  <LockScreen v-if="locked" />
+  <LockScreen v-if="locked">
+    <template #passkey="{ unlocked, fail }">
+      <PasskeyUnlock :unlocked="unlocked" :fail="fail" />
+    </template>
+  </LockScreen>
   <div
     v-else-if="workspace"
     class="grid h-dvh grid-cols-[minmax(0,1fr)] bg-bg text-fg md:grid-cols-(--rail-cols)"
