@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use common::live::*;
 use common::{Socket, TestCore, next, origin, sign_in, try_connect};
 use hub_core::clock::Clock;
+use hub_core::server::ReadStarts;
 use hub_platform::testing::write_fake_cli;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite;
@@ -612,9 +613,19 @@ fn idle_lines(c: &TestCore) -> usize {
 /// A core reading idle agents every [`IDLE`], with an agent whose quota the script gives
 /// (`answer`) and a session of it; the agent's id.
 fn idle_core(answer: impl FnOnce(&str) -> Value, script: Value) -> (TestCore, String) {
+    idle_core_with(answer, script, |_| {})
+}
+
+/// [`idle_core`], with `configure` run on the core before it starts.
+fn idle_core_with(
+    answer: impl FnOnce(&str) -> Value,
+    script: Value,
+    configure: impl FnOnce(&mut TestCore),
+) -> (TestCore, String) {
     let c = quota_core(|c| {
         write_script(c, script);
         c.quota_idle = Some(IDLE);
+        configure(c);
     });
     let agent = add_agent(&c, None, "work");
     write_quotas(&c, json!({ &agent: answer(&agent) }));
@@ -626,36 +637,77 @@ fn every_turn_ends() -> Value {
     live(json!({}), on_prompt(json!([turn_done()])))
 }
 
+/// How long the reads take until the test has seen the `connect` line: the first idle read
+/// then ends well after that line, however late the test looks at the log.
+const FIRST_READS: Duration = Duration::from_millis(1000);
+
+/// When each idle read of `agent` the core noted started, in order.
+fn idle_starts(starts: &ReadStarts, agent: &str) -> Vec<Instant> {
+    starts
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.agent_id == agent && s.trigger == "idle")
+        .map(|s| s.at)
+        .collect()
+}
+
 #[test]
 fn idle_agents_are_read_every_interval() {
-    let (c, agent) = idle_core(|_| json!({"quota": quota(1500)}), every_turn_ends());
-    let _socket = browser(&c);
+    let starts = ReadStarts::default();
+    let answer =
+        |delay: Duration| json!({"quota": quota(1500), "delayMs": delay.as_millis() as u64});
+    let (c, agent) = idle_core_with(
+        |_| answer(FIRST_READS),
+        every_turn_ends(),
+        |c| c.quota_starts = Some(starts.clone()),
+    );
+    let socket = browser(&c);
     assert_eq!(
         wait_lines(&c, 1),
         [format!("quota {agent} claude connect ok")]
     );
+    // From now on every read is answered at once. Written in one step (a read never finds
+    // the script half written).
+    let next = c.dir.path().join("quotas.json.next");
+    fs::write(&next, json!({ &agent: answer(Duration::ZERO) }).to_string()).unwrap();
+    fs::rename(&next, quota_script_path(&c)).unwrap();
 
-    // Watch for 2 seconds: when each idle line appears.
+    // Watch for 2 seconds: the idle reads that start meanwhile, as the core noted their
+    // starts (it keeps them `IDLE` apart; their lines come when each read ends).
     let start = Instant::now();
-    let mut seen = Vec::new();
-    let mut count = 0;
-    while start.elapsed() < Duration::from_secs(2) {
-        let now = idle_lines(&c);
-        if now > count {
-            seen.push((Instant::now(), now - count));
-            count = now;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    std::thread::sleep(Duration::from_secs(2));
+    let end = Instant::now();
+    let seen: Vec<Instant> = idle_starts(&starts, &agent)
+        .into_iter()
+        .filter(|at| (start..end).contains(at))
+        .collect();
+    let count = seen.len();
     assert!(count >= 2, "only {count} idle reads");
     assert!(count <= 7, "{count} idle reads");
-    for (_, new) in &seen {
-        assert_eq!(*new, 1, "{seen:?}");
-    }
     for pair in seen.windows(2) {
-        let apart = pair[1].0 - pair[0].0;
+        let apart = pair[1] - pair[0];
         assert!(apart >= Duration::from_millis(250), "{apart:?} apart");
     }
+    // Each read noted has one line, and each line a read noted. The reads of an agent run one
+    // at a time and no idle read starts once no browser looks: once the last one is over,
+    // every read but the last has its line, and `new` is what the last one added. (The lines
+    // are counted before the reads, so a read starting in between cannot add a line.)
+    close(socket);
+    let (mut lines, mut reads) = (0, 0);
+    wait_until("the last idle read to end", || {
+        lines = idle_lines(&c);
+        reads = idle_starts(&starts, &agent).len();
+        lines >= reads
+    });
+    let new = lines + 1 - reads;
+    assert_eq!(
+        new,
+        1,
+        "{:?} {:?}",
+        idle_starts(&starts, &agent),
+        quota_lines(&c)
+    );
     assert!(
         quota_lines(&c)
             .iter()
