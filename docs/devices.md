@@ -42,3 +42,35 @@ use:
 - **Safari (iCloud Keychain) on a Mac:** in **System Settings** › **Touch ID & Password**, turn on
   **Use Touch ID for AutoFill** (on a Mac with Touch ID). Safari's **Settings** › **AutoFill** ›
   **User names and passwords** controls whether it fills passwords in at all.
+
+## Delete old fingerprint unlock entries
+
+Each time you sign in to the Hub again on a device (after signing out, after 30 days without
+using it, after it was removed from **Devices**, or after the Hub's password changed), the Hub
+counts it as a new device, and fingerprint unlock has to be set up again. The passkey set up
+before stays in the device's passkey store: the Hub no longer accepts it and never uses it to
+unlock, it only takes up a place in the list. You can delete it.
+
+Each one is named `Alweice Hub (<device name>)`, where the device name is the one the device had
+on the Hub's **Devices** list when fingerprint unlock was set up (for example
+`Alweice Hub (Chrome on Windows)`). If the device shows **Fingerprint on** in the list, the
+newest entry is the one in use; the others are old. Deleting the one in use by mistake does no
+harm beyond that: unlock with the password and set fingerprint unlock up again from **Devices**.
+
+Where passkeys are deleted depends on where the device keeps them; follow the one you use:
+
+> Not verified on a device yet: the places below are where these settings are described to be,
+> but they have not been checked on a device. Systems move their settings; if yours is not there,
+> search the system's or browser's settings for "passkeys".
+
+- **Windows Hello (Windows 11):** **Settings** › **Accounts** › **Passkeys**. Find the
+  `Alweice Hub (…)` entry, open its **⋯** menu and choose **Delete passkey**.
+- **iCloud Keychain (iPhone, iPad, Mac):** open the **Passwords** app (on older systems,
+  **Settings** › **Passwords** on iPhone and iPad, or **System Settings** › **Passwords** on a
+  Mac). Find the entry for the Hub's address (for example `localhost`) whose user is
+  `Alweice Hub (…)`, open it and choose **Delete Passkey**.
+- **Google Password Manager (Android, Chrome):** on Android, **Settings** › **Google** ›
+  **Autofill** › **Google Password Manager**; in Chrome on a computer,
+  `chrome://password-manager/passwords`. Find the entry for the Hub's address, open it, and
+  delete the passkey named `Alweice Hub (…)`. Chrome on Windows without Google Password Manager
+  keeps passkeys in Windows Hello (above); `chrome://settings/passkeys` lists them too.
