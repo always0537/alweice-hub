@@ -21,6 +21,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0008_drop_session_resumes.sql"),
     include_str!("../migrations/0009_pictures.sql"),
     include_str!("../migrations/0010_devices.sql"),
+    include_str!("../migrations/0011_push.sql"),
 ];
 
 pub const NEWER_MESSAGE: &str = "This data folder was created by a newer version.";
@@ -129,7 +130,7 @@ mod tests {
     fn store_new_folder_gets_the_latest_version() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 10);
+        assert_eq!(version(&conn).unwrap(), 11);
         assert_eq!(
             tables(&conn),
             vec![
@@ -139,6 +140,8 @@ mod tests {
                 "folders",
                 "login_sessions",
                 "pictures",
+                "push_subscriptions",
+                "push_vapid",
                 "schema_version",
                 "sessions"
             ]
@@ -159,7 +162,7 @@ mod tests {
         drop(conn);
         // The upgrades use plain CREATE TABLE: running them again would fail.
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 10);
+        assert_eq!(version(&conn).unwrap(), 11);
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM auth", [], |r| r.get(0))
             .unwrap();
@@ -206,7 +209,7 @@ mod tests {
             .unwrap();
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 10);
+        assert_eq!(version(&conn).unwrap(), 11);
         assert!(tables(&conn).contains(&"agents".to_string()));
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM auth", [], |r| r.get(0))
@@ -289,7 +292,7 @@ mod tests {
         assert!(!tables(&conn).contains(&"sessions".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 10);
+        assert_eq!(version(&conn).unwrap(), 11);
         assert!(tables(&conn).contains(&"sessions".to_string()));
         assert!(tables(&conn).contains(&"default_agent".to_string()));
         let name: String = conn
@@ -318,7 +321,7 @@ mod tests {
         assert!(tables(&conn).contains(&"session_resumes".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 10);
+        assert_eq!(version(&conn).unwrap(), 11);
         assert!(!tables(&conn).contains(&"session_resumes".to_string()));
         let index: i64 = conn
             .query_row(
@@ -380,7 +383,7 @@ mod tests {
         // A new folder: the three columns.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 10);
+        assert_eq!(version(&conn).unwrap(), 11);
         assert_eq!(marks(&conn), expected);
         drop(conn);
 
@@ -396,7 +399,7 @@ mod tests {
         assert!(marks(&conn).is_empty());
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 10);
+        assert_eq!(version(&conn).unwrap(), 11);
         assert_eq!(marks(&conn), expected);
         type Upgraded = (
             String,
@@ -486,7 +489,7 @@ mod tests {
         // A new folder: the table and its columns.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 10);
+        assert_eq!(version(&conn).unwrap(), 11);
         assert_eq!(columns(&conn), expected);
         drop(conn);
 
@@ -507,9 +510,12 @@ mod tests {
         before.retain(|t| t != "session_resumes");
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 10);
+        assert_eq!(version(&conn).unwrap(), 11);
         let mut after = tables(&conn);
-        after.retain(|t| t != "folders" && t != "pictures");
+        // Later upgrades add tables of their own.
+        after.retain(|t| {
+            !["folders", "pictures", "push_subscriptions", "push_vapid"].contains(&t.as_str())
+        });
         assert_eq!(after, before);
         assert_eq!(columns(&conn), expected);
         let row: (String, String, i64, Option<i64>) = conn
@@ -583,9 +589,10 @@ mod tests {
         assert!(!before.contains(&"pictures".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 10);
+        assert_eq!(version(&conn).unwrap(), 11);
         let mut after = tables(&conn);
-        after.retain(|t| t != "pictures");
+        // Later upgrades add tables of their own.
+        after.retain(|t| !["pictures", "push_subscriptions", "push_vapid"].contains(&t.as_str()));
         assert_eq!(after, before);
         assert_eq!(columns(&conn), expected);
         assert_eq!(indexes(&conn), index);
@@ -601,7 +608,7 @@ mod tests {
     fn store_login_sessions_have_device_columns() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 10);
+        assert_eq!(version(&conn).unwrap(), 11);
         let mut stmt = conn
             .prepare(
                 "SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('login_sessions')
@@ -668,7 +675,7 @@ mod tests {
         .unwrap();
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 10);
+        assert_eq!(version(&conn).unwrap(), 11);
         type Row = (
             String,
             i64,
@@ -725,6 +732,139 @@ mod tests {
             );
         }
         assert_ne!(rows[0].2, rows[1].2);
+    }
+
+    #[test]
+    fn migrates_to_push() {
+        let columns =
+            |conn: &Connection, table: &str| -> Vec<(String, String, bool, bool, Option<String>)> {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT name, type, \"notnull\", pk, dflt_value FROM pragma_table_info(?1)
+                     ORDER BY cid",
+                    )
+                    .unwrap();
+                stmt.query_map([table], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+            };
+        let indexes = |conn: &Connection| -> Vec<(String, String)> {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT il.name, ii.name
+                     FROM pragma_index_list('push_subscriptions') AS il,
+                          pragma_index_info(il.name) AS ii
+                     WHERE il.origin = 'c'",
+                )
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let expect = |rows: &[(&str, &str, bool, bool, Option<&str>)]| {
+            rows.iter()
+                .map(|(n, t, nn, pk, d)| {
+                    (
+                        n.to_string(),
+                        t.to_string(),
+                        *nn,
+                        *pk,
+                        d.map(str::to_string),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let subscriptions = expect(&[
+            ("endpoint", "TEXT", false, true, None),
+            ("p256dh", "BLOB", true, false, None),
+            ("auth", "BLOB", true, false, None),
+            ("id_hash", "TEXT", true, false, None),
+            ("gone", "INTEGER", true, false, Some("0")),
+        ]);
+        let vapid = expect(&[
+            ("id", "INTEGER", false, true, None),
+            ("pkcs8", "BLOB", true, false, None),
+        ]);
+        let index = vec![(
+            "push_subscriptions_id_hash".to_string(),
+            "id_hash".to_string(),
+        )];
+        let count = |conn: &Connection, table: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+
+        // A new folder: both tables, their columns and the index.
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open(dir.path()).unwrap();
+        assert_eq!(version(&conn).unwrap(), 11);
+        assert_eq!(columns(&conn, "push_subscriptions"), subscriptions);
+        assert_eq!(columns(&conn, "push_vapid"), vapid);
+        assert_eq!(indexes(&conn), index);
+        // `push_vapid` holds one row, with id 1.
+        assert!(
+            conn.execute("INSERT INTO push_vapid (id, pkcs8) VALUES (2, x'00')", [])
+                .is_err()
+        );
+        conn.execute("INSERT INTO push_vapid (id, pkcs8) VALUES (1, x'00')", [])
+            .unwrap();
+        assert!(
+            conn.execute("INSERT INTO push_vapid (id, pkcs8) VALUES (1, x'01')", [])
+                .is_err()
+        );
+        assert_eq!(count(&conn, "push_vapid"), 1);
+        drop(conn);
+
+        // A database at version 10 is upgraded; its tables and rows stay as they were.
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open_with(dir.path(), &MIGRATIONS[..10]).unwrap();
+        conn.execute(
+            "INSERT INTO login_sessions (id_hash, expires_at, extended_at, device_id, name)
+             VALUES ('h1', 100, 50, 'd1', 'Chrome on Windows')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, agent_id, agent_session_id, cwd, title, updated_at)
+             VALUES ('01A', 'a1', 's1', '/w', 'One', 7)",
+            [],
+        )
+        .unwrap();
+        let before = tables(&conn);
+        assert!(!before.contains(&"push_subscriptions".to_string()));
+        drop(conn);
+        let conn = open(dir.path()).unwrap();
+        assert_eq!(version(&conn).unwrap(), 11);
+        let mut after = tables(&conn);
+        after.retain(|t| t != "push_subscriptions" && t != "push_vapid");
+        assert_eq!(after, before);
+        assert_eq!(columns(&conn, "push_subscriptions"), subscriptions);
+        assert_eq!(columns(&conn, "push_vapid"), vapid);
+        assert_eq!(count(&conn, "push_subscriptions"), 0);
+        assert_eq!(count(&conn, "push_vapid"), 0);
+        let login: (String, i64, String, String) = conn
+            .query_row(
+                "SELECT id_hash, expires_at, device_id, name FROM login_sessions",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            login,
+            ("h1".into(), 100, "d1".into(), "Chrome on Windows".into())
+        );
+        let session: (String, String, i64) = conn
+            .query_row("SELECT id, cwd, updated_at FROM sessions", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(session, ("01A".into(), "/w".into(), 7));
+        assert_eq!(count(&conn, "login_sessions"), 1);
+        assert_eq!(count(&conn, "sessions"), 1);
     }
 
     #[test]
