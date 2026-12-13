@@ -2,6 +2,7 @@
 // navigated away and how its height follows the page; plain functions with a fake clock.
 import { describe, expect, it } from 'vitest'
 import {
+  arrivedAt,
   closesView,
   HeightGovernor,
   MIN_HEIGHT_PX,
@@ -145,6 +146,18 @@ describe('picture frame', () => {
     expect(closesView(escape, false)).toBe(false)
     expect(closesView(from({ type: 'alweice-picture', height: 3 }), true)).toBe(false)
     expect(closesView(null, true)).toBe(false)
+  })
+
+  it('a message comes in at its timeStamp when that is usable', () => {
+    // On the performance.now() clock and not after now: when it came in.
+    expect(arrivedAt(1100, 1600)).toBe(1100)
+    expect(arrivedAt(1600, 1600)).toBe(1600)
+    // Anything else: when it is handled, as before.
+    expect(arrivedAt(Date.now(), 1600)).toBe(1600)
+    expect(arrivedAt(0, 1600)).toBe(1600)
+    expect(arrivedAt(-5, 1600)).toBe(1600)
+    expect(arrivedAt(Number.NaN, 1600)).toBe(1600)
+    expect(arrivedAt(undefined, 1600)).toBe(1600)
   })
 
   it('navigation is detected', () => {
