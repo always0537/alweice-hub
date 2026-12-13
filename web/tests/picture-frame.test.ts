@@ -114,6 +114,73 @@ describe('picture frame wiring', () => {
     }
   })
 
+  describe('a busy main thread', () => {
+    // The card's main thread can be busy (another picture's page drawing on it) while a `ready`
+    // waits in its queue: the ready counts by when it came in (its timeStamp), and a timer that
+    // fires late gives way to what is queued before judging (PRD-26 decision 11).
+    let at = 0
+    beforeEach(() => {
+      vi.useRealTimers()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      at = 1000
+      vi.spyOn(performance, 'now').mockImplementation(() => at)
+    })
+    /** A ready that came in at `cameIn` (its timeStamp), handled now. */
+    function readyAt(token: string, win: Window, cameIn: number) {
+      const e = new MessageEvent('message', { data: { type: 'alweice-picture', ready: token }, source: win })
+      Object.defineProperty(e, 'timeStamp', { value: cameIn })
+      window.dispatchEvent(e)
+    }
+    function busyFrame() {
+      const f = frame()
+      const iframe = f.wrapper.get('iframe').element as HTMLIFrameElement
+      const token = new URL(iframe.getAttribute('src')!, 'http://hub.test').searchParams.get('t')!
+      return { ...f, readyAt: (cameIn: number) => readyAt(token, iframe.contentWindow!, cameIn) }
+    }
+
+    it('a ready that came in time counts when it is handled late', () => {
+      const f = busyFrame()
+      f.load()
+      at = 1000 + READY_WAIT_MS + 1300
+      f.readyAt(1000 + 100)
+      expect(f.wrapper.emitted('ready')).toHaveLength(1)
+      vi.advanceTimersByTime(READY_WAIT_MS * 3)
+      expect(f.wrapper.emitted('navigated')).toBeUndefined()
+    })
+
+    it('a late timer gives way to a ready queued before it', () => {
+      const f = busyFrame()
+      f.load()
+      at = 1000 + READY_WAIT_MS + 1300
+      vi.advanceTimersToNextTimer()
+      expect(f.wrapper.emitted('navigated')).toBeUndefined()
+      f.readyAt(1000 + 100)
+      vi.advanceTimersByTime(READY_WAIT_MS * 3)
+      expect(f.wrapper.emitted('ready')).toHaveLength(1)
+      expect(f.wrapper.emitted('navigated')).toBeUndefined()
+    })
+
+    it('with no ready a late timer still puts the frame away', () => {
+      const f = busyFrame()
+      f.load()
+      at = 1000 + READY_WAIT_MS + 1300
+      vi.advanceTimersToNextTimer()
+      expect(f.wrapper.emitted('navigated')).toBeUndefined()
+      vi.advanceTimersToNextTimer()
+      expect(f.wrapper.emitted('navigated')).toHaveLength(1)
+    })
+
+    it('a ready that came in after the wait does not count', () => {
+      const f = busyFrame()
+      f.load()
+      at = 1000 + READY_WAIT_MS + 200
+      f.readyAt(1000 + READY_WAIT_MS + 100)
+      expect(f.wrapper.emitted('ready')).toBeUndefined()
+      vi.advanceTimersByTime(READY_WAIT_MS * 3)
+      expect(f.wrapper.emitted('navigated')).toHaveLength(1)
+    })
+  })
+
   it('a second load is navigating', () => {
     const f = frame()
     f.load()

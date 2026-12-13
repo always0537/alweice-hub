@@ -6,6 +6,7 @@
 // be mounted once: a new mount is a new call, with a new token.
 import { onBeforeUnmount, ref, type Ref } from 'vue'
 import {
+  arrivedAt,
   closesView,
   HeightGovernor,
   NavigationWatch,
@@ -60,16 +61,23 @@ export function usePictureFrame(options: PictureFrameOptions) {
 
   /**
    * Waits for the `ready` that answers the ping, up to the watch's deadline. A timer can fire a
-   * little before `performance.now()` reaches the deadline, so it waits on until it has.
+   * little before `performance.now()` reaches the deadline, so it waits on until it has. A timer
+   * that fires late (the main thread was busy) may be ahead of messages that came in before the
+   * deadline and are still queued: it gives way to them for one more task before judging, so a
+   * `ready` among them is handled first, and counted by when it came in.
    */
   function waitForReady() {
     clearTimeout(readyTimer)
     const deadline = watch.deadline()
     if (stopped || deadline === null) return
+    const judge = () => {
+      check()
+      waitForReady()
+    }
     readyTimer = setTimeout(
       () => {
-        check()
-        waitForReady()
+        if (now() > deadline) readyTimer = setTimeout(judge, 0)
+        else judge()
       },
       Math.max(0, deadline - now()),
     )
@@ -96,7 +104,7 @@ export function usePictureFrame(options: PictureFrameOptions) {
     const message = readMessage(e, options.frame.value?.contentWindow, token)
     if (message === null) return
     if (message.kind === 'ready') {
-      if (!watch.onReady(now())) return
+      if (!watch.onReady(arrivedAt(e.timeStamp, now()))) return
       clearTimeout(readyTimer)
       if (!ready.value) {
         ready.value = true

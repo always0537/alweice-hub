@@ -72,6 +72,21 @@ export function closesView(message: PictureMessage | null, enlarged: boolean): b
 }
 
 /**
+ * When a message came in to the card (`performance.now()` time), for the 300ms wait (PRD-24
+ * decision 22, PRD-26 decision 11): the event's `timeStamp` when the browser gives a usable one,
+ * otherwise `now`, the time it is handled. In Chromium a `postMessage` event's `timeStamp` is
+ * when it was posted, so a `ready` that came in time still counts when the card's main thread
+ * was busy (another picture's page drawing on the same thread) and handles it late. A browser
+ * whose `timeStamp` is missing, not on the `performance.now()` clock (later than `now`) or not
+ * positive is judged as before, by when the message is handled.
+ */
+export function arrivedAt(timeStamp: unknown, now: number): number {
+  const usable =
+    typeof timeStamp === 'number' && Number.isFinite(timeStamp) && timeStamp > 0 && timeStamp <= now
+  return usable ? timeStamp : now
+}
+
+/**
  * What the card sends the frame's page (`contentWindow`, target origin `"*"`) after each of the
  * frame's `load` events; the page's script answers with this mount's `ready`.
  */
@@ -83,7 +98,8 @@ export const PING = Object.freeze({ type: 'alweice-picture-ping' })
  * `load` of the same frame, is a navigation. A `ready` that came before the `load` does not
  * count: a page can send it and navigate at once (`<meta http-equiv=refresh content=0>`, a
  * synchronous navigation in `<head>`), and the frame then fires its only `load` for the page it
- * went to, which does not answer the ping. Once navigated it stays so.
+ * went to, which does not answer the ping. Once navigated it stays so. A `ready` counts by when
+ * it came in to the card (`arrivedAt`), not by when the card got round to handling it.
  */
 export class NavigationWatch {
   private loads = 0
@@ -98,11 +114,12 @@ export class NavigationWatch {
   }
 
   /**
-   * This mount's `ready` came (`readMessage` checked the token). Whether it counts: only after
-   * the frame's first `load` and before it navigated.
+   * This mount's `ready` came (`readMessage` checked the token) at `at` (`arrivedAt`). Whether
+   * it counts: only after the frame's first `load` (handled before it) and before it navigated,
+   * judged at `at`.
    */
-  onReady(now: number): boolean {
-    if (this.check(now) === 'navigated' || this.loads !== 1) return false
+  onReady(at: number): boolean {
+    if (this.check(at) === 'navigated' || this.loads !== 1) return false
     this.ready = true
     return true
   }
