@@ -252,7 +252,6 @@ pub(crate) enum OnMatch {
     /// Unlocks the device (`POST /api/unlock`).
     Unlock,
     /// Leaves the lock as it is (the password asked before adding a passkey).
-    #[allow(dead_code, reason = "used by the passkey routes of PRD27-S2")]
     KeepLock,
 }
 
@@ -394,7 +393,7 @@ impl AppState {
 
     /// 401 UNAUTHORIZED for a sign-in no longer in the database, as the gate answers: the
     /// cookie is cleared and the lock record dropped.
-    fn sign_in_gone(&self, id_hash: &str) -> Response {
+    pub(crate) fn sign_in_gone(&self, id_hash: &str) -> Response {
         self.locks.remove(id_hash);
         let mut resp = ApiError::unauthorized().into_response();
         resp.headers_mut()

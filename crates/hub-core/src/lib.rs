@@ -16,6 +16,7 @@ pub mod hub;
 mod ids;
 mod lock;
 pub mod log;
+mod passkey;
 mod pictures;
 mod quotas;
 pub mod server;

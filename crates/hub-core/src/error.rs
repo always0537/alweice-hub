@@ -81,6 +81,65 @@ impl ApiError {
         )
     }
 
+    /// A passkey cannot be used at the address of the request; `message` says why.
+    pub fn passkey_unavailable(message: impl Into<String>) -> ApiError {
+        Self::new(StatusCode::CONFLICT, "PASSKEY_UNAVAILABLE", message)
+    }
+
+    /// Adding a passkey later than a minute after signing in, without the password.
+    pub fn password_required() -> ApiError {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "PASSWORD_REQUIRED",
+            "Enter your password to set up fingerprint unlock.",
+        )
+    }
+
+    /// No passkey challenge of this sign-in is valid (none given, expired or used).
+    pub fn passkey_expired() -> ApiError {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "PASSKEY_EXPIRED",
+            "That took too long. Try again.",
+        )
+    }
+
+    /// A passkey registration that does not pass the checks.
+    pub fn passkey_setup_failed() -> ApiError {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "PASSKEY_INVALID",
+            "Couldn't set up fingerprint unlock. Try again.",
+        )
+    }
+
+    /// A passkey whose key is neither ES256 nor RS256.
+    pub fn passkey_unsupported() -> ApiError {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "PASSKEY_UNSUPPORTED",
+            "This device's fingerprint unlock isn't supported.",
+        )
+    }
+
+    /// Unlocking with a passkey on a device that has none.
+    pub fn no_passkey() -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "NO_PASSKEY",
+            "Fingerprint unlock isn't set up on this device.",
+        )
+    }
+
+    /// A passkey assertion that does not pass the checks.
+    pub fn passkey_unlock_failed() -> ApiError {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "PASSKEY_INVALID",
+            "Couldn't verify it's you. Try again or use your password.",
+        )
+    }
+
     pub fn cross_site() -> ApiError {
         Self::new(
             StatusCode::FORBIDDEN,
