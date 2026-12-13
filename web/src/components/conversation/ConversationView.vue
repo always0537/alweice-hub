@@ -191,7 +191,8 @@ const sending = ref(false)
 const sendError = ref('')
 // The Hub's commands, as the core lists them (PRD-21).
 const { commands, load } = useCommands()
-// While a turn runs there is no Send button, yet Enter sends: the core queues it.
+// While a turn runs a message is still sent, and the core queues it: on a computer with Enter
+// (there is no Send button then), on a phone or tablet with the Send button beside Stop.
 const canSend = computed(() => !sending.value && text.value.trim() !== '')
 
 async function send() {

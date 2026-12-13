@@ -1,5 +1,5 @@
 // The composer, mounted on its own: when its model and mode menus show, and what they offer.
-import { COMPACT } from './harness'
+import { COMPACT, setTouchPrimary } from './harness'
 import { afterEach, describe, expect, it } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import Composer from '../src/components/conversation/Composer.vue'
@@ -8,6 +8,8 @@ let composer: VueWrapper | undefined
 afterEach(() => {
   composer?.unmount()
   composer = undefined
+  // This file does not use useFakeCore, which would set it back.
+  setTouchPrimary(false)
 })
 
 const MODELS = [
@@ -346,5 +348,117 @@ describe('composer command list', () => {
     expect(menu().exists()).toBe(false)
     await composer!.setProps({ commands: [COMPACT] })
     expect(menu().exists()).toBe(true)
+  })
+})
+
+describe('composer enter', () => {
+  const field = () => composer!.find('[data-test=chat-input]')
+  const area = () => field().element as HTMLTextAreaElement
+  const hint = () => composer!.find('[data-test=chat-hint]')
+
+  function mountTyping() {
+    const w = mountComposer({
+      'onUpdate:modelValue': (v: string) => w.setProps({ modelValue: v }),
+    })
+    return w
+  }
+
+  async function type(text: string) {
+    area().value = text
+    area().setSelectionRange(text.length, text.length)
+    await field().trigger('input')
+    await flushPromises()
+  }
+
+  /** Presses a key in the field; answers whether the browser was kept from its own handling. */
+  async function press(key: string, init: KeyboardEventInit = {}) {
+    const e = new KeyboardEvent('keydown', { key, cancelable: true, bubbles: true, ...init })
+    area().dispatchEvent(e)
+    await flushPromises()
+    return e.defaultPrevented
+  }
+
+  const sent = () => composer!.emitted('send')?.length ?? 0
+
+  it('enter sends on a computer', async () => {
+    mountTyping()
+    await type('hello')
+    expect(await press('Enter')).toBe(true)
+    expect(sent()).toBe(1)
+    // Shift+Enter is a new line, left to the browser.
+    expect(await press('Enter', { shiftKey: true })).toBe(false)
+    expect(sent()).toBe(1)
+  })
+
+  it('enter makes a new line on a touch device', async () => {
+    setTouchPrimary(true)
+    mountTyping()
+    await type('hello')
+    expect(await press('Enter')).toBe(false)
+    expect(sent()).toBe(0)
+    // Only Send sends.
+    await composer!.find('[data-test=send]').trigger('click')
+    expect(sent()).toBe(1)
+  })
+
+  it('enter picks the selected command on a touch device', async () => {
+    setTouchPrimary(true)
+    mountTyping()
+    // Nothing selected: a new line, not a send.
+    await type('/')
+    expect(composer!.find('[data-test=slash-menu]').exists()).toBe(true)
+    expect(await press('Enter')).toBe(false)
+    expect(sent()).toBe(0)
+    // One selected: Enter picks it, as on a computer.
+    expect(await press('ArrowDown')).toBe(true)
+    expect(await press('Enter')).toBe(true)
+    expect(area().value).toBe('/compact ')
+    expect(sent()).toBe(0)
+  })
+
+  it('send shows beside stop while a turn runs on a touch device', async () => {
+    setTouchPrimary(true)
+    mountTyping()
+    await composer!.setProps({ turnRunning: true })
+    await type('one more thing')
+    const buttons = composer!.findAll('[data-test=stop], [data-test=send]')
+    expect(buttons.map((b) => b.attributes('data-test'))).toEqual(['stop', 'send'])
+    // Enter is still a new line; Send queues it.
+    expect(await press('Enter')).toBe(false)
+    expect(sent()).toBe(0)
+    await composer!.find('[data-test=send]').trigger('click')
+    expect(sent()).toBe(1)
+  })
+
+  it('only stop shows while a turn runs on a computer', async () => {
+    mountTyping()
+    await composer!.setProps({ turnRunning: true })
+    await type('one more thing')
+    expect(composer!.find('[data-test=stop]').exists()).toBe(true)
+    expect(composer!.find('[data-test=send]').exists()).toBe(false)
+    // Enter queues it.
+    expect(await press('Enter')).toBe(true)
+    expect(sent()).toBe(1)
+  })
+
+  it('hides the enter hint on a touch device', async () => {
+    mountComposer()
+    expect(hint().text()).toBe('Enter to send, Shift + Enter for a new line')
+    composer!.unmount()
+
+    setTouchPrimary(true)
+    mountComposer()
+    expect(hint().exists()).toBe(false)
+  })
+
+  it('enter while composing does not send', async () => {
+    for (const touch of [false, true]) {
+      setTouchPrimary(touch)
+      mountTyping()
+      await type('にほん')
+      expect(await press('Enter', { isComposing: true })).toBe(false)
+      expect(sent()).toBe(0)
+      composer!.unmount()
+    }
   })
 })

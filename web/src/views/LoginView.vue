@@ -42,11 +42,13 @@ async function submit() {
         {{ texts.signedOut }}
       </p>
       <label for="password" class="font-medium">{{ texts.passwordLabel }}</label>
+      <!-- Asks the browser not to save the password: one a browser fills in without asking who
+        is there lets anyone with the device in (docs/devices.md). Browsers may save it anyway. -->
       <input
         id="password"
         v-model="password"
         type="password"
-        autocomplete="current-password"
+        autocomplete="off"
         autofocus
         class="h-9 rounded-lg border border-line bg-surface px-3 text-fg focus:border-accent"
       />

@@ -1,18 +1,23 @@
 <script setup lang="ts">
 // The field to write in, as in V1: the model and permission mode chips and the details button on
 // the toolbar under it, and on the right one round button in one place, Send while no turn runs
-// and Stop while one does. Enter sends (while a turn runs the core queues it); Shift+Enter, and
-// Enter while an input method is composing, go to the next line. The view holds what is typed and
-// does the sending; this only shows it. Left of Send or Stop, the context the agent last said it
-// uses, once it has said, and the compact button (PRD-21): it compacts the conversation, also with
-// nothing typed, and cannot be pressed while a compaction is queued or running, or while sending.
+// and Stop while one does. On a computer Enter sends (while a turn runs the core queues it) and
+// Shift+Enter goes to the next line. On a phone or tablet (`touchPrimary`), whose keyboard has no
+// Shift+Enter, Enter goes to the next line and only Send sends, so while a turn runs Send shows
+// right of Stop to queue; the hint under the field, which speaks of Enter, is not shown there. On both, Enter while an input method is composing goes to
+// the next line. The view holds what is typed and does the sending; this only shows it. Left of
+// Send or Stop, the context the agent last said it uses, once it has said, and the compact button
+// (PRD-21): it compacts the conversation, also with nothing typed, and cannot be pressed while a
+// compaction is queued or running, or while sending.
 // Typing `/` at the very start lists the Hub's commands whose names start with what follows it
 // (`SlashMenu`), while the caret is before the first space: the arrow keys select one, Enter or Tab
 // puts `/<name> ` in the field, Escape closes the list until the text changes. Nothing is selected
-// when it opens, so Enter sends what is typed unless one was selected.
+// when it opens, so Enter does what it does without the list (sends, or a new line on a phone)
+// unless one was selected.
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import type { Choice, CommandSpec, ContextUsage } from '../../api'
 import { texts } from '../../texts'
+import { touchPrimary } from '../../touch'
 import Icon from '../ui/Icon.vue'
 import Select from '../ui/Select.vue'
 import ContextMeter from './ContextMeter.vue'
@@ -134,7 +139,7 @@ function onMenuKey(e: KeyboardEvent): boolean {
       return true
     case 'Enter':
     case 'Tab': {
-      // Nothing selected: Enter sends, Tab moves the focus, as without the list.
+      // Nothing selected: Enter and Tab do what they do without the list.
       const spec = matches.value[active.value]
       if (!spec || e.shiftKey) return false
       void pick(spec)
@@ -144,12 +149,17 @@ function onMenuKey(e: KeyboardEvent): boolean {
   return false
 }
 
+// Read once: the device does not change while the field is shown.
+const onTouch = touchPrimary()
+
 function onKey(e: KeyboardEvent) {
   if (onMenuKey(e)) {
     e.preventDefault()
     return
   }
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return
+  // A phone or tablet: the browser goes to the next line.
+  if (onTouch) return
   e.preventDefault()
   emit('send')
 }
@@ -248,8 +258,9 @@ const plain =
           >
             <Icon name="stop" :size="14" />
           </button>
+          <!-- On a phone or tablet Enter does not send, so Send stays beside Stop to queue. -->
           <button
-            v-else
+            v-if="!turnRunning || onTouch"
             type="button"
             :class="round"
             :disabled="!canSend"
@@ -272,7 +283,7 @@ const plain =
     <p v-if="stopError" :class="[errorText, 'mt-1.5']" role="alert" data-test="stop-error">
       {{ stopError }}
     </p>
-    <p class="mt-1.5 px-1 text-[12px] text-faint" data-test="chat-hint">
+    <p v-if="!onTouch" class="mt-1.5 px-1 text-[12px] text-faint" data-test="chat-hint">
       {{ texts.messageHint }}
     </p>
   </div>
