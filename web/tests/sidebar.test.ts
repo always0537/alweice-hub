@@ -5,7 +5,9 @@ import { createMemoryHistory, type Router } from 'vue-router'
 import type { Agent, BackgroundItem, Session, SessionFolder } from '../src/api'
 import Sidebar from '../src/components/sidebar/Sidebar.vue'
 import { agentLogos } from '../src/components/ui/agentLogos'
+import { lockState } from '../src/lock'
 import { makeRouter } from '../src/router'
+import { session } from '../src/session'
 import { addSession, sessionsState, startSeenReporter } from '../src/sessions'
 import { useTheme } from '../src/theme'
 import { closeDialog, ui } from '../src/ui'
@@ -591,6 +593,23 @@ describe('sidebar', () => {
     await theme.trigger('click')
     expect(document.documentElement.dataset.theme).toBe('monokai')
     expect(logo().attributes('src')).toContain('alweice-mark-white')
+  })
+
+  it('lock now button', async () => {
+    session.signedIn = true
+    await mountSidebar('/', [sessionOf('S1')])
+    // In the footer's one row, after the theme, before Sign out.
+    const footer = w.get('[data-test=sign-out]').element.parentElement!
+    const order = [...footer.querySelectorAll('button')].map((b) => b.dataset.test)
+    expect(order).toEqual(['agent-settings', 'theme', 'lock-now', 'sign-out'])
+    const lock = w.get('[data-test=lock-now]')
+    expect(lock.attributes('aria-label')).toBe('Lock now')
+    expect(lock.attributes('data-tip')).toBe('Lock now')
+    await lock.trigger('click')
+    expect(lockState.locked).toBe(true)
+    const locks = calls.filter((c) => c.method === 'POST' && c.path === '/api/lock')
+    expect(locks).toHaveLength(1)
+    expect(vi.mocked(fetch).mock.calls.at(-1)![1]!.keepalive).toBe(true)
   })
 
   it('ui opens the new dialogs', async () => {

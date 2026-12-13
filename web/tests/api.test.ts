@@ -7,8 +7,12 @@ import {
   deleteSession,
   endSession,
   interruptSession,
+  getAuthState,
   getCommands,
   getItems,
+  postActivity,
+  postLock,
+  unlock,
   importSession,
   listAgents,
   listExisting,
@@ -25,6 +29,7 @@ import {
   TIMEOUT_MS,
   Unreachable,
 } from '../src/api'
+import { lockState } from '../src/lock'
 import { session } from '../src/session'
 import { sessionsState } from '../src/sessions'
 import { answer, calls, COMPACT, error, sessionOf, useFakeCore } from './harness'
@@ -160,6 +165,78 @@ describe('request', () => {
       await expect(p).rejects.toBeInstanceOf(Unreachable)
       expect(session.phase).toBe('ready')
     })
+  })
+})
+
+describe('a locked device (PRD-27)', () => {
+  it('a 423 locks the page', async () => {
+    session.phase = 'ready'
+    session.signedIn = true
+    answer('GET /api/sessions', error(423, 'LOCKED', 'The Hub is locked.'))
+    const e = await listSessions().catch((e) => e)
+    expect(e).toBeInstanceOf(ApiError)
+    expect(e).toMatchObject({ status: 423, code: 'LOCKED', message: 'The Hub is locked.' })
+    expect(lockState.locked).toBe(true)
+    // Neither signed out nor "Can't reach".
+    expect(session.signedIn).toBe(true)
+    expect(session.signedOutNotice).toBe(null)
+    expect(session.phase).toBe('ready')
+  })
+
+  it('a 401 UNLOCK_SIGNED_OUT signs out with its own notice', async () => {
+    session.phase = 'ready'
+    session.signedIn = true
+    answer(
+      'POST /api/unlock',
+      error(401, 'UNLOCK_SIGNED_OUT', "Too many wrong passwords. You've been signed out."),
+    )
+    const e = await unlock('pw').catch((e) => e)
+    expect(e).toMatchObject({ status: 401, code: 'UNLOCK_SIGNED_OUT' })
+    expect(session.signedIn).toBe(false)
+    expect(session.signedOutNotice).toBe('tooManyAttempts')
+  })
+
+  it('other 401s sign out with the usual notice; a wrong password does not', async () => {
+    session.phase = 'ready'
+    session.signedIn = true
+    answer('POST /api/unlock', error(401, 'WRONG_PASSWORD', 'Wrong password. 4 attempts left.'))
+    await expect(unlock('pw')).rejects.toMatchObject({ code: 'WRONG_PASSWORD' })
+    expect(session.signedIn).toBe(true)
+    expect(session.signedOutNotice).toBe(null)
+
+    answer('GET /api/sessions', error(401, 'UNAUTHORIZED', 'Sign in first.'))
+    await expect(listSessions()).rejects.toBeInstanceOf(ApiError)
+    expect(session.signedIn).toBe(false)
+    expect(session.signedOutNotice).toBe('signedOut')
+  })
+
+  it('lock calls are quiet', async () => {
+    session.phase = 'ready'
+    answer('POST /api/unlock', { status: 204 })
+    await unlock('pw')
+    expect(calls.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/api/unlock',
+      body: JSON.stringify({ password: 'pw' }),
+    })
+
+    await postActivity()
+    expect(calls.at(-1)).toMatchObject({ method: 'POST', path: '/api/activity', body: undefined })
+    await postLock({ keepalive: true })
+    expect(calls.at(-1)).toMatchObject({ method: 'POST', path: '/api/lock', body: undefined })
+    const init = vi.mocked(fetch).mock.calls.at(-1)![1]!
+    expect(init.keepalive).toBe(true)
+
+    // Not reaching the core: no "Can't reach"; the reports are dropped.
+    answer('POST /api/activity', 'network-error')
+    answer('POST /api/lock', 'network-error')
+    answer('POST /api/unlock', 'network-error')
+    answer('GET /api/auth/state', 'network-error')
+    await postActivity()
+    await postLock()
+    await expect(unlock('pw')).rejects.toBeInstanceOf(Unreachable)
+    await expect(getAuthState({ quiet: true })).rejects.toBeInstanceOf(Unreachable)
+    expect(session.phase).toBe('ready')
   })
 })
 

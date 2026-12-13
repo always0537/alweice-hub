@@ -257,6 +257,16 @@ describe('texts', () => {
     expect(texts.usageCurrent).toBe('Current')
   })
 
+  it('lock texts say what PRD-27 says', () => {
+    expect(texts.lockNow).toBe('Lock now')
+    expect(texts.lockedTitle).toBe('Alweice Hub is locked')
+    expect(texts.usePasswordInstead).toBe('Use password instead')
+    expect(texts.unlock).toBe('Unlock')
+    expect(texts.tooManyWrongPasswords).toBe("Too many wrong passwords. You've been signed out.")
+    expect(texts.lockUnreachable).toBe("Can't reach the Hub. Retrying…")
+    expect(texts.conversationGone).toBe('That conversation no longer exists.')
+  })
+
   it('compaction texts say what PRD-21 says', () => {
     expect(texts.compacting).toBe('Compacting conversation…')
     expect(texts.compacted('manual')).toBe('Conversation compacted · manual')

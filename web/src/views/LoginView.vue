@@ -19,7 +19,7 @@ async function submit() {
   try {
     await login(password.value)
     password.value = ''
-    session.signedOutNotice = false
+    session.signedOutNotice = null
     await loadState(true)
     if (session.signedIn) await router.replace('/')
   } catch (e) {
@@ -39,7 +39,7 @@ async function submit() {
         class="rounded-lg border border-line bg-surface px-3 py-2 text-fg-2"
         data-test="signed-out"
       >
-        {{ texts.signedOut }}
+        {{ session.signedOutNotice === 'tooManyAttempts' ? texts.tooManyWrongPasswords : texts.signedOut }}
       </p>
       <label for="password" class="font-medium">{{ texts.passwordLabel }}</label>
       <!-- Asks the browser not to save the password: one a browser fills in without asking who

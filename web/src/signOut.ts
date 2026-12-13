@@ -8,7 +8,7 @@ export async function signOut(router: Router): Promise<void> {
   try {
     await logout()
     session.signedIn = false
-    session.signedOutNotice = false
+    session.signedOutNotice = null
     await router.replace('/login')
   } catch {
     // A 401 has already sent the app to /login, and "Can't reach" is already on screen.

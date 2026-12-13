@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AgentSettings from './components/dialogs/AgentSettings.vue'
 import NewConversation from './components/dialogs/NewConversation.vue'
 import EmptyState from './components/EmptyState.vue'
+import LockScreen from './components/LockScreen.vue'
 import Sidebar from './components/sidebar/Sidebar.vue'
 import Btn from './components/ui/Btn.vue'
 import Icon from './components/ui/Icon.vue'
@@ -11,6 +12,7 @@ import Tooltip from './components/ui/Tooltip.vue'
 import { useCommands } from './commands'
 import { startConversationCache } from './conversations'
 import { eventsState } from './events'
+import { lockState } from './lock'
 import { session } from './session'
 import { sessionsState, watchSignIn } from './sessions'
 import { selectedSessionId } from './selected'
@@ -31,9 +33,16 @@ function placeByState() {
   else if (session.signedIn && route.path === '/login') router.replace('/')
 }
 
-/** Signed in and the core answering: the sidebar and the conversation area. */
+/**
+ * Signed in and locked: the lock screen is the whole page. The address stays, so unlocking
+ * returns to it.
+ */
+const locked = computed(() => session.phase === 'ready' && session.signedIn && lockState.locked)
+
+/** Signed in, not locked and the core answering: the sidebar and the conversation area. */
 const workspace = computed(
-  () => session.phase === 'ready' && session.signedIn && route.path !== '/login',
+  () =>
+    session.phase === 'ready' && session.signedIn && !lockState.locked && route.path !== '/login',
 )
 
 const sessionId = computed(() => selectedSessionId(route))
@@ -51,6 +60,30 @@ const content = computed(() => {
   return list.some((s) => s.id === sessionId.value) ? 'page' : 'empty'
 })
 
+// Back from the lock on a conversation that went meanwhile: to /, saying so above the empty state
+// until the address moves on (PRD-27 decision 19). Decided once, when the list is there.
+const goneNoticeAt = ref<string | null>(null)
+watch(
+  () => [lockState.returnedFromLock, sessionsState.sessions] as const,
+  ([back, list]) => {
+    if (!back || list === null) return
+    lockState.returnedFromLock = false
+    const id = sessionId.value
+    if (id === null || list.some((s) => s.id === id)) return
+    goneNoticeAt.value = '/'
+    void router.replace('/')
+  },
+)
+watch(
+  () => route.fullPath,
+  (path) => {
+    if (path !== goneNoticeAt.value) goneNoticeAt.value = null
+  },
+)
+const conversationGone = computed(
+  () => goneNoticeAt.value !== null && route.fullPath === goneNoticeAt.value,
+)
+
 watch(() => [session.phase, session.signedIn, route.path], placeByState)
 // Picking a conversation on a narrow screen closes the drawer it was picked in.
 watch(
@@ -58,12 +91,12 @@ watch(
   () => setDrawer(false),
 )
 watchSignIn()
-// The conversation cache starts every time the sign-in is ready: signing out stops it (in
-// `resetSessions()`), and App is not mounted again on signing back in (PRD-14). The Hub's command
-// list is read then too (only once signed in: a 401 would sign out), quietly: a read that failed
-// is tried again when a command is typed (PRD-21).
+// The conversation cache starts every time the sign-in is ready and unlocked: signing out or
+// locking stops it (in `resetSessions()`), and App is not mounted again on signing back in or
+// unlocking (PRD-14, PRD-27). The Hub's command list is read then too (only once signed in: a 401
+// would sign out), quietly: a read that failed is tried again when a command is typed (PRD-21).
 watch(
-  () => session.signedIn && session.phase === 'ready',
+  () => session.signedIn && session.phase === 'ready' && !lockState.locked,
   (ready) => {
     if (!ready) return
     startConversationCache()
@@ -80,8 +113,9 @@ onMounted(async () => {
 </script>
 
 <template>
+  <LockScreen v-if="locked" />
   <div
-    v-if="workspace"
+    v-else-if="workspace"
     class="grid h-dvh grid-cols-[minmax(0,1fr)] bg-bg text-fg md:grid-cols-(--rail-cols)"
     :style="{ '--rail-cols': collapsed ? 'minmax(0,1fr)' : `${width}px minmax(0,1fr)` }"
   >
@@ -135,6 +169,14 @@ onMounted(async () => {
       <!-- The conversation scrolls itself. -->
       <RouterView v-if="content === 'page'" />
       <div v-else class="min-h-0 flex-1 overflow-y-auto">
+        <p
+          v-if="conversationGone && content === 'empty'"
+          role="status"
+          class="px-6 pt-6 text-center text-[13.5px] text-muted"
+          data-test="conversation-gone"
+        >
+          {{ texts.conversationGone }}
+        </p>
         <EmptyState v-if="content === 'empty'" />
         <p v-else-if="content === 'loading'" class="p-6 text-[13.5px] text-muted" data-test="content-loading">
           {{ texts.loading }}
