@@ -54,8 +54,10 @@ unlock, it only takes up a place in the list. You can delete it.
 Each one is named `Alweice Hub (<device name>)`, where the device name is the one the device had
 on the Hub's **Devices** list when fingerprint unlock was set up (for example
 `Alweice Hub (Chrome on Windows)`). If the device shows **Fingerprint on** in the list, the
-newest entry is the one in use; the others are old. Deleting the one in use by mistake does no
-harm beyond that: unlock with the password and set fingerprint unlock up again from **Devices**.
+newest entry is the one in use; the others are old. If you delete the one in use by mistake,
+fingerprint unlock stops working on that device, but the Hub still offers it on the lock screen:
+choose **Use password instead**. To get fingerprint unlock back, remove the device in
+**Devices** (this signs it out), sign in on it again and choose **Set up** when the Hub asks.
 
 Where passkeys are deleted depends on where the device keeps them; follow the one you use:
 
