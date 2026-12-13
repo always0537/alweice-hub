@@ -5,12 +5,13 @@
 // them all. A project with a single workspace has no workspace layer. The order, the grouping,
 // the counts and the status lights all come from the tree `buildTree` (model.ts) works out; the
 // sidebar does not sort or count anything itself. Search with the view options sits above the
-// list; Agent settings, the theme and Sign out below, and the agents' quota (`UsagePanel`) sits
-// above the footer, outside the list's scrolling. The address is the only "selected": the
-// sidebar never keeps its own.
+// list; Agent settings, the theme, Lock now and Sign out below, and the agents' quota
+// (`UsagePanel`) sits above the footer, outside the list's scrolling. The address is the only
+// "selected": the sidebar never keeps its own.
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { Session } from '../../api'
+import { lockNow } from '../../lock'
 import { useNow } from '../../now'
 import { openId, sessionsState, STATUS_ORDER } from '../../sessions'
 import { selectedSessionId } from '../../selected'
@@ -413,6 +414,16 @@ const footBtn =
         @click="toggleTheme"
       >
         <Icon :name="theme === 'monokai' ? 'sun' : 'moon'" />
+      </button>
+      <button
+        type="button"
+        :class="footBtn"
+        :aria-label="texts.lockNow"
+        :data-tip="texts.lockNow"
+        data-test="lock-now"
+        @click="lockNow()"
+      >
+        <Icon name="lock" />
       </button>
       <button
         type="button"

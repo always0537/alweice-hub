@@ -165,6 +165,30 @@ export async function readState(): Promise<boolean> {
 }
 
 /**
+ * The lock screen's look at the core while locked, quietly: `false` when it cannot be reached.
+ * Signed out meanwhile: /login says so. Unlocked meanwhile (elsewhere): unlocked here too, the
+ * other tabs told, as `markUnlocked` does.
+ */
+export async function checkWhileLocked(): Promise<boolean> {
+  let state: AuthState
+  try {
+    state = await getAuthState({ quiet: true })
+  } catch {
+    return false
+  }
+  const wasLocked = lockState.locked
+  if (state.api === API_VERSION && !state.signedIn && session.signedIn) {
+    session.signedOutNotice = 'signedOut'
+  }
+  if (!applyAuthState(state)) {
+    session.phase = 'mismatch'
+    return true
+  }
+  if (wasLocked && session.signedIn && !lockState.locked) post({ type: 'unlock' })
+  return true
+}
+
+/**
  * After unlocking (the password or a passkey): reads the auth state again quietly, tells the
  * other tabs, and takes the lock screen away.
  */

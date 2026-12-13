@@ -23,6 +23,7 @@ import {
 import { resetCommands } from './commands'
 import { resetConversationCache } from './conversations'
 import { onResync, onSessionEvent, startEvents, stopEvents, type SessionEvent } from './events'
+import { lockState } from './lock'
 import { session } from './session'
 import { texts } from './texts'
 import { loadQuotas, resetUsage } from './usage'
@@ -186,15 +187,15 @@ onResync(() => {
 })
 
 /**
- * Loads the list once signed in (also when the core answers again after "Can't reach") and
- * forgets everything, events included, on signing out.
+ * Loads the list once signed in and unlocked (also when the core answers again after "Can't
+ * reach") and forgets everything, events included, on signing out or locking.
  */
 export function watchSignIn(): void {
   watch(
-    () => session.signedIn && session.phase === 'ready',
+    () => session.signedIn && session.phase === 'ready' && !lockState.locked,
     (ready) => {
       if (ready) startSessions()
-      else if (!session.signedIn) resetSessions()
+      else if (!session.signedIn || lockState.locked) resetSessions()
     },
     { immediate: true },
   )
@@ -383,9 +384,9 @@ export function statusOf(s: Session, open: string | null = openId.value): Sessio
 }
 
 /**
- * Keeps `openId` to the conversation the address opens while the tab is in front, and tells the
- * core when that conversation has a result not seen yet: once it opens, or once the result
- * arrives while it is open. Stops, and `openId` goes back to `null`, when the effect scope it was
+ * Keeps `openId` to the conversation the address opens while the tab is in front and not locked,
+ * and tells the core when that conversation has a result not seen yet: once it opens, or once the
+ * result arrives while it is open. Stops, and `openId` goes back to `null`, when the effect scope it was
  * started in ends; main.ts starts it once, after making the router.
  */
 export function startSeenReporter(router: Router): void {
@@ -397,7 +398,10 @@ export function startSeenReporter(router: Router): void {
   watch(
     () => {
       const route = router.currentRoute.value
-      return shown.value && route.path.startsWith('/sessions/') ? String(route.params.id) : null
+      // A locked page shows nothing, so nothing is seen.
+      return shown.value && !lockState.locked && route.path.startsWith('/sessions/')
+        ? String(route.params.id)
+        : null
     },
     (id) => {
       open.value = id

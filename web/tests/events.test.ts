@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { lockState } from '../src/lock'
 import { session } from '../src/session'
 import { registerTabSeq, startSessions } from '../src/sessions'
 import {
   answer,
+  calls,
   lastSocket,
   open,
   router,
@@ -161,5 +163,83 @@ describe('events', () => {
     socket.serverClose(1000)
     await new Promise((r) => setTimeout(r, 1100))
     expect(sockets).toHaveLength(1)
+  })
+})
+
+describe('a locked device (PRD-27)', () => {
+  /** Signed in on /agents, the first connection opened (not greeted yet). */
+  async function signedIn() {
+    answer('GET /api/auth/state', state(true, true))
+    await open('/agents')
+    vi.useFakeTimers()
+    expect(sockets).toHaveLength(1)
+  }
+  const stateReads = () => calls.filter((c) => c.path === '/api/auth/state').length
+
+  it('4423 locks and does not reconnect', async () => {
+    await signedIn()
+    lastSocket().serverOpen()
+    lastSocket().serverSend(hello('R'))
+    const reads = stateReads()
+    lastSocket().serverClose(4423)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(lockState.locked).toBe(true)
+    expect(sockets).toHaveLength(1)
+    // The core said so: neither told back nor asked.
+    expect(calls.filter((c) => c.path === '/api/lock')).toHaveLength(0)
+    expect(stateReads()).toBe(reads)
+    vi.useRealTimers()
+    await settle()
+    expect(wrapper.find('[data-test=lock-screen]').exists()).toBe(true)
+  })
+
+  it('closed before hello: locked', async () => {
+    await signedIn()
+    const reads = stateReads()
+    answer('GET /api/auth/state', state(true, true, 1, { locked: true }))
+    lastSocket().serverClose(1006)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(stateReads()).toBe(reads + 1)
+    expect(lockState.locked).toBe(true)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sockets).toHaveLength(1)
+  })
+
+  it('closed before hello: signed out', async () => {
+    await signedIn()
+    answer('GET /api/auth/state', state(true, false))
+    lastSocket().serverClose(1006)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(sockets).toHaveLength(1)
+    vi.useRealTimers()
+    await settle()
+    expect(session.signedIn).toBe(false)
+    expect(router.currentRoute.value.path).toBe('/login')
+    expect(wrapper.find('[data-test=signed-out]').text()).toBe('Signed out. Please sign in again.')
+  })
+
+  it('closed before hello: reconnects', async () => {
+    await signedIn()
+    // Neither signed out nor locked: again a second later, as before.
+    lastSocket().serverClose(1006)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(sockets).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(sockets).toHaveLength(2)
+    // The state cannot be read: also again.
+    answer('GET /api/auth/state', 'network-error')
+    lastSocket().serverClose(1006)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(sockets).toHaveLength(3)
+    expect(session.phase).toBe('ready')
+    expect(lockState.locked).toBe(false)
+    // Greeted, then dropped: no read, straight on.
+    const reads = stateReads()
+    lastSocket().serverOpen()
+    lastSocket().serverSend(hello('R'))
+    lastSocket().serverClose(1006)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(sockets).toHaveLength(4)
+    expect(stateReads()).toBe(reads)
   })
 })

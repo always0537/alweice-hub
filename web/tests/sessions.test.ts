@@ -19,6 +19,7 @@ import {
   watchSignIn,
 } from '../src/sessions'
 import type { BackgroundItem, Session } from '../src/api'
+import { lockNow, markUnlocked } from '../src/lock'
 import {
   answer,
   button,
@@ -911,6 +912,31 @@ describe('live list', () => {
       await settle()
       expect(seens()).toHaveLength(3)
       expect(seens()[2]).toMatchObject({ path: '/api/sessions/S2/seen' })
+    })
+
+    it('a locked tab does not mark seen', async () => {
+      answer('POST /api/sessions/S1/seen', { status: 204 })
+      await connected(sessionOf('S1', { attention: 'done' }), sessionOf('S2'))
+      startReporter()
+      lockNow()
+      await settle()
+      // In front, the address on a result not seen yet, but locked: nothing is seen.
+      await router.push('/sessions/S1')
+      await settle()
+      expect(openId.value).toBe(null)
+      expect(seens()).toHaveLength(0)
+
+      // Unlocked in the background: still not seen.
+      setVisibility('hidden')
+      answer('GET /api/auth/state', state(true, true))
+      await markUnlocked()
+      await settle()
+      expect(seens()).toHaveLength(0)
+      // In front again: seen.
+      setVisibility('visible')
+      await settle()
+      expect(seens()).toHaveLength(1)
+      expect(seens()[0]).toMatchObject({ path: '/api/sessions/S1/seen' })
     })
 
     it('a seen the core no longer knows is not sent again', async () => {
