@@ -81,6 +81,35 @@ impl ApiError {
         )
     }
 
+    /// A push subscription (PRD-25) whose endpoint is not on one of the push services the
+    /// core sends to.
+    pub fn push_service_unknown() -> ApiError {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "PUSH_SERVICE_UNKNOWN",
+            "This browser's push service isn't supported.",
+        )
+    }
+
+    /// The push service said a subscription is gone (404 or 410), now or before.
+    pub fn push_subscription_gone() -> ApiError {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "PUSH_SUBSCRIPTION_GONE",
+            "The browser's subscription is no longer valid.",
+        )
+    }
+
+    /// The test notification did not get through: no connection, a timeout, or an error other
+    /// than 404 and 410. The subscription is saved.
+    pub fn push_send_failed() -> ApiError {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            "PUSH_SEND_FAILED",
+            "Couldn't reach the push service.",
+        )
+    }
+
     /// A passkey cannot be used at the address of the request; `message` says why.
     pub fn passkey_unavailable(message: impl Into<String>) -> ApiError {
         Self::new(StatusCode::CONFLICT, "PASSKEY_UNAVAILABLE", message)

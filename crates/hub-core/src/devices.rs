@@ -7,6 +7,7 @@
 //! so handing it out gives no way to sign in. The list shows no cookie, `id_hash` or passkey key.
 
 use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -65,8 +66,9 @@ fn device(r: &Row<'_>) -> rusqlite::Result<Device> {
 }
 
 impl AppState {
-    /// One device as the API shows it. `this` is the `id_hash` of the request's own sign-in.
-    fn device_json(&self, device: &Device, this: &str) -> Value {
+    /// One device as the API shows it. `this` is the `id_hash` of the request's own sign-in;
+    /// `notifying`, the sign-ins with a push subscription (PRD-25 I4).
+    fn device_json(&self, device: &Device, this: &str, notifying: &HashSet<String>) -> Value {
         let now = self.config.clock.now();
         let locked = self
             .locks
@@ -78,6 +80,7 @@ impl AppState {
             "state": if locked { "locked" } else { "in_use" },
             "lastUsedAt": device.last_used_at,
             "passkey": device.passkey,
+            "notifications": notifying.contains(&device.id_hash),
         })
     }
 }
@@ -114,10 +117,14 @@ async fn list(State(state): State<Arc<AppState>>, auth: Option<Extension<Auth>>)
     for id_hash in &expired {
         state.locks.remove(id_hash);
     }
+    let notifying = match state.push.with_subscription().await {
+        Ok(notifying) => notifying,
+        Err(e) => return state.internal("list devices", e).into_response(),
+    };
     devices.sort_by_key(|d| (d.id_hash != this, Reverse(d.last_used_at)));
     let devices: Vec<Value> = devices
         .iter()
-        .map(|d| state.device_json(d, &this))
+        .map(|d| state.device_json(d, &this, &notifying))
         .collect();
     Json(json!({ "devices": devices })).into_response()
 }
@@ -175,7 +182,10 @@ async fn rename(
         })
         .await;
     match renamed {
-        Ok(Some(device)) => Json(state.device_json(&device, &this)).into_response(),
+        Ok(Some(device)) => match state.push.with_subscription().await {
+            Ok(notifying) => Json(state.device_json(&device, &this, &notifying)).into_response(),
+            Err(e) => state.internal("rename a device", e).into_response(),
+        },
         Ok(None) => ApiError::device_gone().into_response(),
         Err(e) => state.internal("rename a device", e).into_response(),
     }

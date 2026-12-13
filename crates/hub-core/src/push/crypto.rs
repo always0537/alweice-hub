@@ -17,6 +17,8 @@ pub(crate) const RECORD_SIZE: u32 = 4096;
 /// The largest payload sent (push services mostly take 4 KB bodies).
 pub(crate) const MAX_PAYLOAD: usize = 3000;
 /// The length of an uncompressed P-256 public key.
+// Only the test browser (`testing.rs`, test builds) reads it.
+#[cfg_attr(not(any(test, feature = "test-hooks")), allow(dead_code))]
 pub(crate) const PUBLIC_KEY_LEN: usize = 65;
 /// The length of the header before the key id: salt (16), record size (4) and id length (1).
 pub(crate) const HEADER_FIXED_LEN: usize = 21;
@@ -45,8 +47,13 @@ pub(crate) struct Keys {
 /// body (header followed by ciphertext) to send.
 #[derive(Debug)]
 pub(crate) struct Encrypted {
+    // `keys`, `header` and `ciphertext` are read only by the RFC 8291 Appendix A test; the
+    // core sends `body`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub keys: Keys,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub header: Vec<u8>,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub ciphertext: Vec<u8>,
     pub body: Vec<u8>,
 }

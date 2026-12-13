@@ -34,10 +34,12 @@ mod bus;
 mod db;
 mod live;
 mod marks;
+mod notices;
 mod view;
 
 use bus::Bus;
 pub use bus::{BusEvent, Subscription};
+pub(crate) use notices::{Notice, NoticeKind};
 
 #[cfg(test)]
 mod tests;
@@ -420,6 +422,8 @@ pub struct Sessions {
     /// The agent MCP endpoint: each start of an agent gets a launch ticket from it (PRD-24 I6).
     /// `None` starts the agents without it.
     agent_mcp: Option<Arc<AgentMcp>>,
+    /// Where the notices go (`notices.rs`); `None` gives none.
+    notices: Option<tokio::sync::mpsc::UnboundedSender<Notice>>,
 }
 
 impl Sessions {
@@ -455,6 +459,7 @@ impl Sessions {
             stopping: Arc::new(tokio::sync::watch::Sender::new(false)),
             marks: Arc::default(),
             agent_mcp: None,
+            notices: None,
         }
     }
 
@@ -507,6 +512,18 @@ impl Sessions {
     pub(crate) fn with_agent_mcp(mut self, agent_mcp: Arc<AgentMcp>) -> Sessions {
         self.agent_mcp = Some(agent_mcp);
         self
+    }
+
+    /// Whether the core is stopping: turns `true` once [`Sessions::shutdown`] has begun.
+    pub(crate) fn stopping(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.stopping.subscribe()
+    }
+
+    /// The title of session `id` as the list holds it now; `None` when it is not in the list.
+    pub(crate) async fn title_of(&self, id: &str) -> Result<Option<String>, SessionError> {
+        let key = id.to_string();
+        let row = self.with_db(move |conn| db::find(conn, &key)).await?;
+        Ok(row.map(|row| row.title))
     }
 
     /// The id of this run of the core (a ULID): a window that saw another run must start over.

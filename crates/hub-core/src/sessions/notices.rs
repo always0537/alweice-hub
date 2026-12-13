@@ -1,0 +1,50 @@
+//! The notices the sessions give whoever listens (the push notifier, PRD-25 I9): a session
+//! needs you, is done or failed. Given where the mark is written, where it is known which mark
+//! it is and what it replaced (ADR-25-4), not read back from the bus. Not stored: a restart of
+//! the core gives none of the old ones again.
+
+use tokio::sync::mpsc::UnboundedSender;
+
+use super::Sessions;
+
+/// What a notice tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoticeKind {
+    /// The session started waiting for an answer to a request.
+    NeedsYou,
+    /// A turn ended (or the agent replied between turns) and no result was waiting to be seen.
+    Done,
+    /// A turn ended with an error, or the CLI ended by itself with a reason.
+    Failed,
+}
+
+/// A notice about one session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Notice {
+    pub session: String,
+    pub kind: NoticeKind,
+}
+
+impl Sessions {
+    /// Sends every notice to `notices` (the core sets it at the start; tests and the CLI leave
+    /// it unset, and no notice is given). Call it before the sessions are shared.
+    pub(crate) fn with_notices(mut self, notices: UnboundedSender<Notice>) -> Sessions {
+        self.notices = Some(notices);
+        self
+    }
+
+    /// Gives a notice about session `id`, without waiting for whoever listens. Nothing when
+    /// no one listens, or no longer.
+    pub(crate) fn notify(&self, id: &str, kind: NoticeKind) {
+        if let Some(notices) = &self.notices {
+            // The listener gone (the core stopping): nobody to tell.
+            let _ = notices.send(Notice {
+                session: id.to_string(),
+                kind,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

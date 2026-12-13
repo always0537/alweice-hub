@@ -8,7 +8,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::db::{self, Marks};
-use super::{SessionError, SessionView, Sessions};
+use super::{NoticeKind, SessionError, SessionView, Sessions};
 
 /// Which mark a write changes: the one key its `session.patch` carries.
 #[derive(Debug, Clone, Copy)]
@@ -42,48 +42,82 @@ fn changed_or_found(
 
 impl Sessions {
     /// Under the marks lock: runs `write` and, when it changed the row, sends `session.patch`
-    /// with `mark` as `write` read it back.
+    /// with `mark` as `write` read it back. Returns what else `write` returned.
+    async fn write_mark_and<T, F>(&self, id: &str, mark: Mark, write: F) -> Result<T, SessionError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<(Option<Marks>, T), SessionError> + Send + 'static,
+    {
+        let _held = self.marks.lock().await;
+        let (written, other) = self.with_db(move |conn| write(conn)).await?;
+        if let Some(marks) = written {
+            self.publish("session.patch", Some(id), mark.patch(&marks));
+        }
+        Ok(other)
+    }
+
+    /// [`Self::write_mark_and`] of a write that returns nothing else.
     async fn write_mark<F>(&self, id: &str, mark: Mark, write: F) -> Result<(), SessionError>
     where
         F: FnOnce(&Connection) -> Result<Option<Marks>, SessionError> + Send + 'static,
     {
-        let _held = self.marks.lock().await;
-        let written = self.with_db(move |conn| write(conn)).await?;
-        if let Some(marks) = written {
-            self.publish("session.patch", Some(id), mark.patch(&marks));
-        }
-        Ok(())
+        self.write_mark_and(id, mark, move |conn| Ok((write(conn)?, ())))
+            .await
     }
 
-    /// A write of the actor: a failure is logged, the conversation goes on.
-    async fn actor_mark<F>(&self, id: &str, mark: Mark, write: F)
+    /// A write of the actor: a failure is logged, the conversation goes on. Returns whether it
+    /// asks for a notice (`false` on a failure).
+    async fn actor_mark<F>(&self, id: &str, mark: Mark, write: F) -> bool
     where
-        F: FnOnce(&Connection) -> Result<Option<Marks>, SessionError> + Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<(Option<Marks>, bool), SessionError> + Send + 'static,
     {
-        if let Err(e) = self.write_mark(id, mark, write).await {
-            self.log.error(&format!("Couldn't mark session {id}: {e}"));
+        match self.write_mark_and(id, mark, write).await {
+            Ok(notify) => notify,
+            Err(e) => {
+                self.log.error(&format!("Couldn't mark session {id}: {e}"));
+                false
+            }
         }
     }
 
-    /// A turn ended: `done`, unless the session has a `failed` not seen.
+    /// A turn ended: `done`, unless the session has a `failed` not seen. Notice `Done` only
+    /// when it had no result waiting to be seen (PRD-25 decisions 11, 18).
     pub(super) async fn attention_done(&self, id: &str) {
         let key = id.to_string();
-        self.actor_mark(id, Mark::Attention, move |conn| db::mark_done(conn, &key))
+        let notify = self
+            .actor_mark(id, Mark::Attention, move |conn| {
+                Ok(match db::mark_done(conn, &key)? {
+                    Some((before, marks)) => (Some(marks), before.is_none()),
+                    None => (None, false),
+                })
+            })
             .await;
+        if notify {
+            self.notify(id, NoticeKind::Done);
+        }
     }
 
-    /// A turn ended with an error, or the CLI ended by itself with a reason.
+    /// A turn ended with an error, or the CLI ended by itself with a reason. Notice `Failed`
+    /// every time, a `failed` not seen yet or not (decision 17).
     pub(super) async fn attention_failed(&self, id: &str) {
         let key = id.to_string();
-        self.actor_mark(id, Mark::Attention, move |conn| db::mark_failed(conn, &key))
+        let notify = self
+            .actor_mark(id, Mark::Attention, move |conn| {
+                let written = db::mark_failed(conn, &key)?;
+                let found = written.is_some();
+                Ok((written, found))
+            })
             .await;
+        if notify {
+            self.notify(id, NoticeKind::Failed);
+        }
     }
 
     /// A prompt typed in the Hub reached the agent now.
     pub(super) async fn sent(&self, id: &str) {
         let (key, now) = (id.to_string(), self.clock.now());
         self.actor_mark(id, Mark::LastSentAt, move |conn| {
-            db::note_sent(conn, &key, now)
+            Ok((db::note_sent(conn, &key, now)?, false))
         })
         .await;
     }

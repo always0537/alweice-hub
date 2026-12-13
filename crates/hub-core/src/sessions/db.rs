@@ -224,16 +224,34 @@ fn write_marks(
     .map_err(internal)
 }
 
-/// A turn ended: `done`, unless the session already has a `failed` not seen. `None`: no such
-/// session.
-pub(super) fn mark_done(conn: &Connection, id: &str) -> Result<Option<Marks>, SessionError> {
-    write_marks(
-        conn,
+/// A turn ended: `done`, unless the session already has a `failed` not seen. The `attention`
+/// it had before (read in the same transaction: `RETURNING` gives only the new one) and the
+/// marks it left. `None`: no such session.
+pub(super) fn mark_done(
+    conn: &mut Connection,
+    id: &str,
+) -> Result<Option<(Option<String>, Marks)>, SessionError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(internal)?;
+    let before: Option<Option<String>> = tx
+        .query_row("SELECT attention FROM sessions WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(internal)?;
+    let Some(before) = before else {
+        return Ok(None);
+    };
+    let marks = write_marks(
+        &tx,
         "UPDATE sessions
          SET attention = CASE WHEN attention = 'failed' THEN 'failed' ELSE 'done' END
          WHERE id = ?1 RETURNING attention, pinned_at, last_sent_at",
         [id],
-    )
+    )?;
+    tx.commit().map_err(internal)?;
+    Ok(marks.map(|marks| (before, marks)))
 }
 
 /// A turn ended with an error, or the CLI ended by itself with a reason. `None`: no such

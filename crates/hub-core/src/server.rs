@@ -45,6 +45,7 @@ use crate::lock::{self, Locks};
 use crate::log::Log;
 use crate::passkey::{self, Challenges};
 use crate::pictures::{self, RenderHtml};
+use crate::push::{self, Push};
 use crate::quotas::{self, QuotaSettings, ReadOverride};
 #[cfg(feature = "test-hooks")]
 pub use crate::quotas::{ReadStart, ReadStarts};
@@ -299,6 +300,8 @@ pub struct AppState {
     pub(crate) locks: Locks,
     /// The passkey challenge of each browser sign-in (PRD-27); empty at start.
     pub(crate) passkey_challenges: Challenges,
+    /// Web Push (PRD-25): the subscriptions, the VAPID key, sending.
+    pub(crate) push: Arc<Push>,
 }
 
 impl AppState {
@@ -364,6 +367,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(lock::routes())
         .merge(devices::routes())
         .merge(passkey::routes())
+        .merge(push::api::routes())
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(from_fn_with_state(state.clone(), auth::gate))
@@ -490,6 +494,8 @@ pub async fn serve(
         agent_mcp.clone(),
         log.clone(),
     );
+    let push = Arc::new(Push::new(db.clone(), log.clone(), config.clock.clone()));
+    let (notices_tx, notices) = tokio::sync::mpsc::unbounded_channel();
     let mut sessions = Sessions::new(
         db.clone(),
         log.clone(),
@@ -499,11 +505,14 @@ pub async fn serve(
         config.hooks.git(),
     )
     // Every start of an agent gets a launch ticket: its key for `/mcp`, and the guide.
-    .with_agent_mcp(agent_mcp.clone());
+    .with_agent_mcp(agent_mcp.clone())
+    // Needs you, done and failed go to the notifier, which pushes them (PRD-25).
+    .with_notices(notices_tx);
     if let Some(capacity) = config.hooks.events_capacity() {
         sessions = sessions.with_bus_capacity(capacity);
     }
     let sessions = Arc::new(sessions);
+    push::notifier::spawn(&sessions, push.clone(), notices);
     let (browsers_tx, browsers) = watch::channel(0);
     sessions.start_quotas(QuotaSettings {
         probe_dir: config.data_dir.join("quota-probe"),
@@ -535,6 +544,7 @@ pub async fn serve(
         browsers: browsers_tx,
         locks: Locks::default(),
         passkey_challenges: Challenges::default(),
+        push,
     });
     let app = router(state);
     let (stop, stopped) = oneshot::channel::<()>();

@@ -132,6 +132,7 @@ fn lists_this_device() {
             "state": "in_use",
             "lastUsedAt": START + 5,
             "passkey": false,
+            "notifications": false,
         }]})
     );
 }
@@ -342,6 +343,7 @@ fn renames_a_device() {
             "state": "in_use",
             "lastUsedAt": START,
             "passkey": false,
+            "notifications": false,
         })
     );
     assert_eq!(stored_name(&c, &id).as_deref(), Some("My laptop"));
