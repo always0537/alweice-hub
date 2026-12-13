@@ -18,6 +18,9 @@ mod lock;
 pub mod log;
 mod passkey;
 mod pictures;
+mod push;
+#[cfg(feature = "test-hooks")]
+pub use push::testing as push_testing;
 mod quotas;
 pub mod server;
 pub mod sessions;
