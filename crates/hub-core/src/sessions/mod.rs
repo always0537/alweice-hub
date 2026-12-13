@@ -515,15 +515,11 @@ impl Sessions {
     }
 
     /// Whether the core is stopping: turns `true` once [`Sessions::shutdown`] has begun.
-    // The notifier (PRD25-S2 Commit 4) watches it.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn stopping(&self) -> tokio::sync::watch::Receiver<bool> {
         self.stopping.subscribe()
     }
 
     /// The title of session `id` as the list holds it now; `None` when it is not in the list.
-    // The notifier (PRD25-S2 Commit 4) reads it.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn title_of(&self, id: &str) -> Result<Option<String>, SessionError> {
         let key = id.to_string();
         let row = self.with_db(move |conn| db::find(conn, &key)).await?;

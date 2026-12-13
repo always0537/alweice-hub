@@ -3,9 +3,6 @@
 //! it is and what it replaced (ADR-25-4), not read back from the bus. Not stored: a restart of
 //! the core gives none of the old ones again.
 
-// The notifier (PRD25-S2 Commit 4) reads the notices; until then only the tests do.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::Sessions;

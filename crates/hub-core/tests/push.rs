@@ -1,5 +1,6 @@
 //! Web Push (PRD-25) over real HTTP: the VAPID key, a browser's subscription and the test
-//! notification (I1–I3). The push services are fakes on 127.0.0.1 (test builds take `http://`
+//! notification (I1–I3), the device list's `notifications` (I4), and the notifier pushing
+//! needs you, done and failed (I6, I9). The push services are fakes on 127.0.0.1 (test builds take `http://`
 //! there); the browsers are `hub_core::push_testing::TestBrowser`, which decrypts what the core
 //! sends. "Nothing was sent" is shown with a separator: after what must send nothing, something
 //! that sends, and that is the next request the service gets.
@@ -14,11 +15,14 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use common::live::{PASSWORD, assert_error};
+use common::live::{
+    self, PASSWORD, add_agent, assert_error, create, ev, list, on_prompt, request, turn_done,
+    wait_until, write_script,
+};
 use common::{JSON, Resp, TestCore, sign_in};
 use hub_core::push_testing::TestBrowser;
 use serde_json::{Value, json};
@@ -34,6 +38,8 @@ struct Got {
     name: String,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    /// When it came in; its answer goes out no sooner than its delay after that.
+    at: Instant,
 }
 
 impl Got {
@@ -144,6 +150,7 @@ fn serve_one(stream: TcpStream, sent: &Sender<Got>, answers: &Mutex<HashMap<Stri
         name,
         headers,
         body,
+        at: Instant::now(),
     });
     thread::sleep(answer.delay);
     let response = format!(
@@ -579,4 +586,248 @@ fn the_device_list_says_who_has_notifications() {
         assert_eq!(renamed["notifications"], on, "{renamed}");
         assert_eq!(renamed["name"], "Renamed");
     }
+}
+
+/// A script whose sessions each get a new agent id; prompts make turns with `steps`.
+fn new_ids(steps: Value) -> Value {
+    live::live(json!({"agentSessionId": null}), on_prompt(steps))
+}
+
+/// Signs a browser in and turns its notifications on, at the push service's `name`.
+fn turned_on(c: &TestCore, service: &PushService, name: &str) -> (String, TestBrowser) {
+    let cookie = sign_in(c);
+    let browser = TestBrowser::new();
+    let r = subscribe(
+        c,
+        &cookie,
+        &sub_body(&service.endpoint(name), &browser, None),
+    );
+    assert_eq!(r.status, 204, "{}", r.body);
+    (cookie, browser)
+}
+
+/// Starts a session whose turn makes `steps`; its id.
+fn session(c: &TestCore, agent: &str, steps: Value) -> String {
+    write_script(c, new_ids(steps));
+    create(c, agent, "Fix login bug")["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// Starts a session whose turn ends well; its id.
+fn done_session(c: &TestCore, agent: &str) -> String {
+    session(c, agent, json!([turn_done()]))
+}
+
+/// The title `GET /api/sessions` lists for session `id`.
+fn listed_title(c: &TestCore, id: &str) -> Value {
+    list(c)
+        .into_iter()
+        .find(|s| s["id"] == id)
+        .unwrap_or_else(|| panic!("{id} is not listed"))["title"]
+        .clone()
+}
+
+/// The `Topic` of session `id`'s pushes.
+fn topic(id: &str) -> String {
+    URL_SAFE_NO_PAD.encode(&Sha256::digest(id.as_bytes())[..24])
+}
+
+/// What `got` says, decrypted by `browser`: its `kind` and `session`.
+fn kind_and_session(got: &Got, browser: &TestBrowser) -> (String, String) {
+    let payload = got.payload(browser);
+    (
+        payload["kind"].as_str().unwrap().to_string(),
+        payload["session"].as_str().unwrap().to_string(),
+    )
+}
+
+#[test]
+fn a_done_conversation_is_pushed() {
+    let c = live::core();
+    let service = PushService::start();
+    let (_, browser) = turned_on(&c, &service, "a");
+    let agent = add_agent(&c, None, "Work");
+    let id = done_session(&c, &agent);
+    let got = service.next();
+    assert_eq!(got.name, "a");
+    assert_eq!(
+        got.payload(&browser),
+        json!({"v": 1, "kind": "done", "session": id, "title": listed_title(&c, &id)})
+    );
+    let expected = topic(&id);
+    assert_eq!(expected.len(), 32);
+    assert_eq!(got.header("Topic"), Some(expected.as_str()));
+    assert_eq!(got.header("TTL"), Some("86400"));
+    assert_eq!(got.header("Urgency"), Some("high"));
+    assert_eq!(got.header("Content-Encoding"), Some("aes128gcm"));
+}
+
+#[test]
+fn needs_you_is_pushed() {
+    let c = live::core();
+    let service = PushService::start();
+    let (_, browser) = turned_on(&c, &service, "a");
+    let agent = add_agent(&c, None, "Work");
+    let id = session(&c, &agent, json!([request("r1")]));
+    let got = service.next();
+    assert_eq!(
+        kind_and_session(&got, &browser),
+        ("needs_you".to_string(), id.clone())
+    );
+    assert_eq!(got.header("Topic"), Some(topic(&id).as_str()));
+}
+
+#[test]
+fn failed_is_pushed() {
+    let c = live::core();
+    let service = PushService::start();
+    let (_, browser) = turned_on(&c, &service, "a");
+    let agent = add_agent(&c, None, "Work");
+    let error = ev("turn_ended", json!({"reason": "error", "message": "boom"}));
+    let id = session(&c, &agent, json!([error]));
+    let got = service.next();
+    assert_eq!(kind_and_session(&got, &browser), ("failed".to_string(), id));
+}
+
+#[test]
+fn every_device_gets_one() {
+    let c = live::core();
+    let service = PushService::start();
+    let (_, a) = turned_on(&c, &service, "a");
+    let (_, b) = turned_on(&c, &service, "b");
+    let agent = add_agent(&c, None, "Work");
+    let id = done_session(&c, &agent);
+    let mut got = [service.next(), service.next()];
+    got.sort_by(|x, y| x.name.cmp(&y.name));
+    assert_eq!(got[0].name, "a");
+    assert_eq!(got[1].name, "b");
+    let done = ("done".to_string(), id.clone());
+    assert_eq!(kind_and_session(&got[0], &a), done);
+    assert_eq!(kind_and_session(&got[1], &b), done);
+
+    // One each: the next event's two are the next two requests.
+    let next = done_session(&c, &agent);
+    for _ in 0..2 {
+        let got = service.next();
+        let browser = if got.name == "a" { &a } else { &b };
+        assert_eq!(kind_and_session(&got, browser).1, next);
+    }
+}
+
+#[test]
+fn a_slow_service_does_not_hold_others() {
+    let c = live::core();
+    let service = PushService::start();
+    let delay = Duration::from_secs(3);
+    service.answer("a", 201, delay);
+    // `a` comes first in the list of subscriptions (they are in endpoint order).
+    turned_on(&c, &service, "a");
+    let (_, b) = turned_on(&c, &service, "b");
+    let agent = add_agent(&c, None, "Work");
+    let id = done_session(&c, &agent);
+    let first = service.next();
+    let second = service.next();
+    let (slow, quick) = if first.name == "a" {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!((slow.name.as_str(), quick.name.as_str()), ("a", "b"));
+    assert_eq!(kind_and_session(&quick, &b).1, id);
+    // `a`'s answer went out `delay` after its request at the soonest; `b` got its own before.
+    assert!(
+        quick.at < slow.at + delay,
+        "b came {:?} after a",
+        quick.at - slow.at
+    );
+}
+
+#[test]
+fn a_signed_out_device_gets_nothing() {
+    let c = live::core();
+    let service = PushService::start();
+    let (a, _) = turned_on(&c, &service, "a");
+    let (b_cookie, b) = turned_on(&c, &service, "b");
+    let r = with_cookie(&c, "POST", "/api/auth/logout", &a, Some("{}"));
+    assert_eq!(r.status, 204, "{}", r.body);
+    let agent = add_agent(&c, None, "Work");
+    for _ in 0..2 {
+        let id = done_session(&c, &agent);
+        // Only `b`: the next request is its, each time.
+        let got = service.next();
+        assert_eq!(got.name, "b");
+        assert_eq!(kind_and_session(&got, &b).1, id);
+    }
+    assert_eq!(
+        rows(&c),
+        [(service.endpoint("b"), id_hash(&b_cookie), false)]
+    );
+}
+
+#[test]
+fn setting_the_password_cuts_everyone_off() {
+    let c = live::core();
+    let service = PushService::start();
+    turned_on(&c, &service, "a");
+    turned_on(&c, &service, "b");
+    // Every sign-in ends, as `alweice-hub password set` does it, straight in the database.
+    c.set_password(PASSWORD);
+    let (_, browser) = turned_on(&c, &service, "c");
+    let agent = add_agent(&c, None, "Work");
+    for _ in 0..2 {
+        let id = done_session(&c, &agent);
+        let got = service.next();
+        assert_eq!(got.name, "c");
+        assert_eq!(kind_and_session(&got, &browser).1, id);
+    }
+    let left: Vec<String> = rows(&c)
+        .into_iter()
+        .map(|(endpoint, _, _)| endpoint)
+        .collect();
+    assert_eq!(left, [service.endpoint("c")]);
+}
+
+#[test]
+fn a_restart_does_not_push_again() {
+    let mut c = live::core();
+    let service = PushService::start();
+    let (_, browser) = turned_on(&c, &service, "a");
+    let agent = add_agent(&c, None, "Work");
+    let before = done_session(&c, &agent);
+    assert_eq!(kind_and_session(&service.next(), &browser).1, before);
+
+    // Stopped as the Hub stops, then started again: the subscription is still saved (the
+    // device is locked now, which does not stop its notifications).
+    c.shutdown_sessions();
+    c.restart();
+    let after = done_session(&c, &agent);
+    let got = service.next();
+    assert_eq!(
+        kind_and_session(&got, &browser),
+        ("done".to_string(), after)
+    );
+    assert!(service.got.try_recv().is_err());
+}
+
+#[test]
+fn nothing_to_push_to() {
+    let c = live::core();
+    let service = PushService::start();
+    let agent = add_agent(&c, None, "Work");
+    let quiet = done_session(&c, &agent);
+    wait_until("the first session done", || {
+        list(&c)
+            .iter()
+            .any(|s| s["id"] == quiet && s["attention"] == "done")
+    });
+    // The notifier takes the notices in order: once a later one is pushed, it is past this.
+    let (_, browser) = turned_on(&c, &service, "a");
+    let id = done_session(&c, &agent);
+    let got = service.next();
+    assert_eq!(kind_and_session(&got, &browser).1, id);
+    let log =
+        std::fs::read_to_string(c.data_dir().join("logs").join("core.log")).unwrap_or_default();
+    assert!(!log.contains("ERROR"), "{log}");
 }

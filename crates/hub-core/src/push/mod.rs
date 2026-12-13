@@ -1,14 +1,10 @@
 //! Web Push (PRD-25): the push core. The browsers' subscriptions (one per sign-in), the Hub's
 //! VAPID key, and sending a message: encrypted for one browser (RFC 8291), signed with the VAPID
 //! key (RFC 8292) and POSTed to the browser's push service through `hub-http`.
-// Used by the push API and the notifier (PRD25-S2).
-#![cfg_attr(not(test), allow(dead_code))]
-// `send` is tested only where a local push service is allowed (test-hooks); the notifier
-// (PRD25-S2) uses it in every build.
-#![cfg_attr(all(test, not(feature = "test-hooks")), allow(dead_code))]
 
 pub(crate) mod api;
 mod crypto;
+pub(crate) mod notifier;
 mod payload;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod testing;

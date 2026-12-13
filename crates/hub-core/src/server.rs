@@ -495,6 +495,7 @@ pub async fn serve(
         log.clone(),
     );
     let push = Arc::new(Push::new(db.clone(), log.clone(), config.clock.clone()));
+    let (notices_tx, notices) = tokio::sync::mpsc::unbounded_channel();
     let mut sessions = Sessions::new(
         db.clone(),
         log.clone(),
@@ -504,11 +505,14 @@ pub async fn serve(
         config.hooks.git(),
     )
     // Every start of an agent gets a launch ticket: its key for `/mcp`, and the guide.
-    .with_agent_mcp(agent_mcp.clone());
+    .with_agent_mcp(agent_mcp.clone())
+    // Needs you, done and failed go to the notifier, which pushes them (PRD-25).
+    .with_notices(notices_tx);
     if let Some(capacity) = config.hooks.events_capacity() {
         sessions = sessions.with_bus_capacity(capacity);
     }
     let sessions = Arc::new(sessions);
+    push::notifier::spawn(&sessions, push.clone(), notices);
     let (browsers_tx, browsers) = watch::channel(0);
     sessions.start_quotas(QuotaSettings {
         probe_dir: config.data_dir.join("quota-probe"),
