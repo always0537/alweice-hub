@@ -65,6 +65,11 @@ pub(crate) fn make_executable(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// `ERROR_SHARING_VIOLATION`.
+pub(crate) fn is_file_in_use(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(32)
+}
+
 /// What Windows uses when `PATHEXT` is not set.
 const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
 
@@ -690,6 +695,17 @@ mod tests {
         fs::write(&f, b"contents").unwrap();
         crate::make_executable(&f).unwrap();
         assert_eq!(fs::read(&f).unwrap(), b"contents");
+    }
+
+    #[test]
+    fn a_sharing_violation_is_a_file_in_use() {
+        assert!(crate::is_file_in_use(&io::Error::from_raw_os_error(32)));
+        // ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND
+        assert!(!crate::is_file_in_use(&io::Error::from_raw_os_error(5)));
+        assert!(!crate::is_file_in_use(&io::Error::from_raw_os_error(2)));
+        assert!(!crate::is_file_in_use(&io::Error::from(
+            io::ErrorKind::NotFound
+        )));
     }
 
     #[test]

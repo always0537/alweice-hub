@@ -71,6 +71,16 @@ pub fn make_executable(path: &Path) -> io::Result<()> {
     os::make_executable(path)
 }
 
+/// Whether `error` says the file is in use by another process: on Windows the sharing violation
+/// (`ERROR_SHARING_VIOLATION`, os error 32), which a rename or copy gets while another process
+/// holds the file open without sharing it, and which Rust reports as neither `PermissionDenied`
+/// nor any other named kind; on Linux never (a file in use there does not refuse a rename or a
+/// copy, and os error 32 is `EPIPE`). See [`release_asset_name`] for why this is not a
+/// [`Platform`] method: it only reads the error the caller has.
+pub fn is_file_in_use(error: &io::Error) -> bool {
+    os::is_file_in_use(error)
+}
+
 /// Runs `<path> --version` without a shell (a Windows `.cmd`/`.bat` through `cmd.exe /d /c`)
 /// and returns the first line of its stdout, trimmed. `None` when it fails to start, exits
 /// non-zero, prints nothing, or runs longer than `timeout` (it and everything it started are
