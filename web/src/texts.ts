@@ -75,6 +75,11 @@ export const texts = {
   removeDeviceFailed: (name: string) => `Couldn't remove "${name}". Try again.`,
   deviceAlreadySignedOut: (name: string) => `"${name}" is already signed out.`,
   renameDeviceFailed: "Couldn't rename this device. Try again.",
+  setUpFingerprint: 'Set up fingerprint',
+  passkeyNeedsHttps: 'Fingerprint unlock needs an HTTPS address.',
+  passkeyUseLocalhost: (port: string) =>
+    `Fingerprint unlock works at http://localhost${port ? ':' + port : ''}. Open the Hub there to set it up.`,
+  passkeyNeedsHostname: 'Fingerprint unlock needs a web address with a name, not an IP address.',
   conversationGone: 'That conversation no longer exists.',
   unreachable: "Can't reach Alweice Hub. Is it running? Start it with alweice-hub start.",
   retry: 'Retry',

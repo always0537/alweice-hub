@@ -290,6 +290,14 @@ describe('texts', () => {
     expect(texts.removeDeviceFailed('Desk')).toBe('Couldn\'t remove "Desk". Try again.')
     expect(texts.deviceAlreadySignedOut('Desk')).toBe('"Desk" is already signed out.')
     expect(texts.renameDeviceFailed).toBe("Couldn't rename this device. Try again.")
+    expect(texts.setUpFingerprint).toBe('Set up fingerprint')
+    expect(texts.passkeyNeedsHttps).toBe('Fingerprint unlock needs an HTTPS address.')
+    expect(texts.passkeyUseLocalhost('7800')).toBe(
+      'Fingerprint unlock works at http://localhost:7800. Open the Hub there to set it up.',
+    )
+    expect(texts.passkeyNeedsHostname).toBe(
+      'Fingerprint unlock needs a web address with a name, not an IP address.',
+    )
     expect(texts.remove).toBe('Remove')
     expect(texts.cancel).toBe('Cancel')
   })

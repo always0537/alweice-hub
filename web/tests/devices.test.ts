@@ -1,12 +1,28 @@
-// The device list (PRD-27): the sidebar's Devices button, listing, renaming and removing.
-import { describe, expect, it } from 'vitest'
-import type { Device } from '../src/api'
+// The device list (PRD-27): the sidebar's Devices button, listing, renaming, removing and setting
+// up fingerprint unlock. The browser's passkeys are tests/credentials.ts' stand-in.
+import { describe, expect, it, vi } from 'vitest'
+import type { Device, DeviceInfo } from '../src/api'
+import { lockState } from '../src/lock'
 import { session } from '../src/session'
 import { texts } from '../src/texts'
 import { ui } from '../src/ui'
-import { answer, calls, error, later, open, router, settle, state, useFakeCore, wrapper } from './harness'
+import { CREATED_JSON, cancelled, createAnswers, credentials, REGISTER_OPTIONS, useFakeCredentials } from './credentials'
+import {
+  answer,
+  calls,
+  DEVICE,
+  error,
+  later,
+  open,
+  router,
+  settle,
+  state,
+  useFakeCore,
+  wrapper,
+} from './harness'
 
 useFakeCore()
+useFakeCredentials()
 
 const minutesAgo = (m: number) => Math.floor(Date.now() / 1000) - m * 60
 
@@ -37,9 +53,9 @@ const OLD: Device = {
 
 const listOf = (...devices: Device[]) => ({ status: 200, body: { devices } })
 
-/** Signed in on `/`, the device list open. */
-async function openDevices() {
-  answer('GET /api/auth/state', state(true, true))
+/** Signed in on `/` on `device` (the auth state's), the device list open. */
+async function openDevices(device: Partial<DeviceInfo> = {}) {
+  answer('GET /api/auth/state', state(true, true, 1, { device: { ...DEVICE, ...device } }))
   await open('/')
   await wrapper.get('[data-test=devices]').trigger('click')
   await settle()
@@ -275,5 +291,114 @@ describe('the device list', () => {
     expect(ui.dialog).toBe('none')
     expect(calls.at(-1)).toMatchObject({ method: 'DELETE', path: '/api/devices/D1' })
     expect(callsTo('POST', '/api/auth/logout')).toHaveLength(0)
+  })
+})
+
+describe('fingerprint unlock from the list', () => {
+  const OPTIONS = { status: 200, body: { publicKey: REGISTER_OPTIONS } }
+  const setUp = () => wrapper.find('[data-test=device-set-up]')
+
+  it('sets up from the list with the password', async () => {
+    answer('GET /api/devices', listOf(THIS, PHONE), listOf({ ...THIS, passkey: true }, PHONE))
+    answer(
+      'POST /api/passkey/register/options',
+      error(401, 'WRONG_PASSWORD', 'Wrong password. 4 attempts left.'),
+      OPTIONS,
+    )
+    answer('POST /api/passkey/register', { status: 204 })
+    // Within the minute after signing in too: the list asks for the password all the same.
+    await openDevices({ passkeySetupFree: true })
+    // Only this device's row, and only without a passkey.
+    expect(rows()[0]!.find('[data-test=device-set-up]').exists()).toBe(true)
+    expect(rows()[1]!.find('[data-test=device-set-up]').exists()).toBe(false)
+    expect(setUp().text()).toBe('Set up fingerprint')
+
+    await setUp().trigger('click')
+    await settle()
+    expect(callsTo('POST', '/api/passkey/register/options')).toHaveLength(0)
+    expect(wrapper.get('[data-test=device-passkey-title]').text()).toBe(
+      'Enter your password to set up fingerprint unlock',
+    )
+    const input = wrapper.get('[data-test=device-passkey-password]')
+    expect(input.attributes('type')).toBe('password')
+    expect(input.attributes('autocomplete')).toBe('off')
+    expect(document.activeElement).toBe(input.element)
+    expect(wrapper.get('label[for=device-passkey-password]').text()).toBe('Password')
+
+    // A wrong password: the core's words, the field emptied, nothing set up.
+    await input.setValue('not it')
+    await wrapper.get('[data-test=device-passkey-form]').trigger('submit')
+    await settle()
+    expect(wrapper.get('[data-test=device-passkey-error]').text()).toBe(
+      'Wrong password. 4 attempts left.',
+    )
+    expect((input.element as HTMLInputElement).value).toBe('')
+    expect(credentials.create).not.toHaveBeenCalled()
+
+    await input.setValue('the password')
+    await wrapper.get('[data-test=device-passkey-form]').trigger('submit')
+    await settle()
+    const options = callsTo('POST', '/api/passkey/register/options')
+    expect(JSON.parse(options.at(-1)!.body!)).toEqual({ password: 'the password' })
+    expect(credentials.create).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(callsTo('POST', '/api/passkey/register')[0]!.body!)).toEqual({
+      credential: CREATED_JSON,
+    })
+    // The auth state and the list read again.
+    const order = calls.map((c) => `${c.method} ${c.path}`)
+    const saved = order.indexOf('POST /api/passkey/register')
+    expect(order.lastIndexOf('GET /api/auth/state')).toBeGreaterThan(saved)
+    expect(order.lastIndexOf('GET /api/devices')).toBeGreaterThan(saved)
+    expect(wrapper.find('[data-test=device-passkey-form]').exists()).toBe(false)
+    expect(rows()[0]!.get('[data-test=device-passkey]').text()).toBe('Fingerprint on')
+    expect(setUp().exists()).toBe(false)
+  })
+
+  it('a cancelled setup from the list says so', async () => {
+    answer('GET /api/devices', listOf(THIS))
+    answer('POST /api/passkey/register/options', OPTIONS)
+    createAnswers({ reject: cancelled() })
+    await openDevices()
+    await setUp().trigger('click')
+    await settle()
+    await wrapper.get('[data-test=device-passkey-password]').setValue('pw')
+    await wrapper.get('[data-test=device-passkey-form]').trigger('submit')
+    await settle()
+    expect(wrapper.get('[data-test=device-passkey-error]').text()).toBe(
+      "Couldn't set up fingerprint unlock. Try again.",
+    )
+    expect(callsTo('POST', '/api/passkey/register')).toHaveLength(0)
+    expect(wrapper.get('[data-test=device-passkey-submit]').attributes('disabled')).toBeUndefined()
+  })
+
+  it("explains why it can't", async () => {
+    const why = {
+      needs_https: 'Fingerprint unlock needs an HTTPS address.',
+      use_localhost: texts.passkeyUseLocalhost(location.port),
+      needs_hostname: 'Fingerprint unlock needs a web address with a name, not an IP address.',
+    } as const
+    for (const [passkeyAvailable, text] of Object.entries(why)) {
+      answer('GET /api/devices', listOf(THIS, PHONE))
+      await openDevices({ passkeyAvailable: passkeyAvailable as keyof typeof why })
+      expect(setUp().exists()).toBe(false)
+      expect(wrapper.findAll('[data-test=device-passkey-why]')).toHaveLength(1)
+      expect(rows()[0]!.get('[data-test=device-passkey-why]').text()).toBe(text)
+      wrapper.unmount()
+    }
+    expect(texts.passkeyUseLocalhost('7801')).toBe(
+      'Fingerprint unlock works at http://localhost:7801. Open the Hub there to set it up.',
+    )
+  })
+
+  it('shows setup without asking the browser', async () => {
+    const available = vi.fn(async () => false)
+    vi.stubGlobal('PublicKeyCredential', { isUserVerifyingPlatformAuthenticatorAvailable: available })
+    answer('GET /api/devices', listOf(THIS))
+    await openDevices()
+    expect(lockState.device?.passkeyAvailable).toBe('yes')
+    expect(setUp().text()).toBe('Set up fingerprint')
+    expect(available).not.toHaveBeenCalled()
+    expect(credentials.create).not.toHaveBeenCalled()
+    expect(credentials.get).not.toHaveBeenCalled()
   })
 })

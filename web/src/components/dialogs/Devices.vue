@@ -2,12 +2,17 @@
 // The device list (PRD-27): every browser signed in to the Hub, this one first, with whether it
 // is in use or locked, when it was last used and whether fingerprint unlock is on. A name is
 // renamed by clicking it (Enter or leaving the field saves, Escape cancels); a device is removed
-// (signed out) after a question. Removing this one signs out here too. Messages from the core are
-// shown as it wrote them.
-import { nextTick, onMounted, ref } from 'vue'
+// (signed out) after a question. Removing this one signs out here too. This device's row sets up
+// fingerprint unlock, always with the password first (PRD-27 decision 6), or says why it can't be
+// used at this address; whether the device has a fingerprint reader or a PIN is the browser's
+// business (decision 25), so nothing asks it beforehand. Messages from the core are shown as it
+// wrote them.
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ApiError, listDevices, removeDevice, renameDevice, type Device } from '../../api'
+import { lockState } from '../../lock'
 import { useNow } from '../../now'
+import { setUpPasskey } from '../../passkeySetup'
 import { session } from '../../session'
 import { texts } from '../../texts'
 import { ago } from '../../time'
@@ -38,6 +43,56 @@ onMounted(load)
 const lastUsed = (d: Device) =>
   d.lastUsedAt === null ? texts.lastUsedNever : texts.lastUsed(ago(d.lastUsedAt, now.value))
 
+/** Why fingerprint unlock can't be set up at this address; `null` when it can. */
+const passkeyWhyNot = computed(() => {
+  switch (lockState.device?.passkeyAvailable) {
+    case 'needs_https':
+      return texts.passkeyNeedsHttps
+    case 'use_localhost':
+      return texts.passkeyUseLocalhost(location.port)
+    case 'needs_hostname':
+      return texts.passkeyNeedsHostname
+    default:
+      return null
+  }
+})
+
+// Setting up fingerprint unlock for this device: the password first, always.
+const settingUp = ref(false)
+const setupPassword = ref('')
+const setupError = ref('')
+const setupBusy = ref(false)
+const setupInput = ref<HTMLInputElement[]>([])
+
+async function startSetup() {
+  renamingId.value = null
+  removingId.value = null
+  settingUp.value = true
+  setupPassword.value = ''
+  setupError.value = ''
+  await nextTick()
+  setupInput.value[0]?.focus()
+}
+
+async function submitSetup() {
+  if (setupBusy.value) return
+  setupBusy.value = true
+  setupError.value = ''
+  try {
+    const outcome = await setUpPasskey(setupPassword.value)
+    if (outcome.kind === 'done') {
+      settingUp.value = false
+      setupPassword.value = ''
+      await load()
+    } else if (outcome.kind === 'failed') {
+      setupError.value = outcome.message
+      if (outcome.code === 'WRONG_PASSWORD') setupPassword.value = ''
+    }
+  } finally {
+    setupBusy.value = false
+  }
+}
+
 // Renaming, one row at a time.
 const renamingId = ref<string | null>(null)
 const renameText = ref('')
@@ -49,6 +104,7 @@ const renameInput = ref<HTMLInputElement[]>([])
 
 async function startRename(d: Device) {
   removingId.value = null
+  settingUp.value = false
   renamingId.value = d.id
   renameText.value = d.name
   renameError.value = ''
@@ -102,6 +158,7 @@ const removeBusy = ref(false)
 
 function askRemove(d: Device) {
   renamingId.value = null
+  settingUp.value = false
   notice.value = ''
   removingId.value = d.id
 }
@@ -246,6 +303,64 @@ const input =
               </Btn>
             </div>
           </div>
+          <template v-if="d.thisDevice && !d.passkey">
+            <p v-if="passkeyWhyNot" class="text-xs text-fg-2" data-test="device-passkey-why">
+              {{ passkeyWhyNot }}
+            </p>
+            <form
+              v-else-if="settingUp"
+              class="flex flex-col gap-1.5 rounded-lg border border-line bg-sunken px-3 py-2.5"
+              data-test="device-passkey-form"
+              @submit.prevent="submitSetup"
+            >
+              <p class="text-[13px] font-medium" data-test="device-passkey-title">
+                {{ texts.passkeyPasswordTitle }}
+              </p>
+              <label for="device-passkey-password" class="text-xs font-medium text-muted">
+                {{ texts.passwordLabel }}
+              </label>
+              <!-- Not saved by the browser, as on the sign-in page. -->
+              <input
+                id="device-passkey-password"
+                ref="setupInput"
+                v-model="setupPassword"
+                type="password"
+                autocomplete="off"
+                :class="input"
+                data-test="device-passkey-password"
+                @keydown.esc.stop.prevent="settingUp = false"
+              />
+              <p
+                v-if="setupError"
+                class="text-xs text-error"
+                role="alert"
+                data-test="device-passkey-error"
+              >
+                {{ setupError }}
+              </p>
+              <div class="flex justify-end gap-2">
+                <Btn size="sm" variant="quiet" @click="settingUp = false">{{ texts.cancel }}</Btn>
+                <Btn
+                  type="submit"
+                  size="sm"
+                  variant="primary"
+                  :disabled="setupBusy"
+                  data-test="device-passkey-submit"
+                >
+                  {{ texts.passkeySetUp }}
+                </Btn>
+              </div>
+            </form>
+            <Btn
+              v-else
+              size="sm"
+              class="self-start"
+              data-test="device-set-up"
+              @click="startSetup"
+            >
+              {{ texts.setUpFingerprint }}
+            </Btn>
+          </template>
         </li>
       </ul>
     </div>
