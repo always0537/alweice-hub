@@ -555,3 +555,268 @@ fn setting_the_password_ends_every_device() {
     assert_eq!(r.status, 401, "{}", r.body);
     assert_eq!(r.code(), "UNAUTHORIZED");
 }
+
+fn unlock(c: &TestCore, cookie: &str, password: &str) -> Resp {
+    let body = serde_json::json!({ "password": password }).to_string();
+    c.req(
+        "POST",
+        "/api/unlock",
+        &[("Cookie", cookie), JSON],
+        Some(&body),
+    )
+}
+
+/// `unlock_failures` of every sign-in.
+fn failures(c: &TestCore) -> Vec<i64> {
+    c.db()
+        .prepare("SELECT unlock_failures FROM login_sessions")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn sign_ins(c: &TestCore) -> i64 {
+    c.db()
+        .query_row("SELECT COUNT(*) FROM login_sessions", [], |r| r.get(0))
+        .unwrap()
+}
+
+fn assert_wrong(r: &Resp, left: &str) {
+    assert_eq!(r.status, 401, "{}", r.body);
+    assert_eq!(r.code(), "WRONG_PASSWORD");
+    assert_eq!(
+        r.json()["error"]["message"],
+        format!("Wrong password. {left} left."),
+    );
+}
+
+fn assert_signed_out(r: &Resp) {
+    assert_eq!(r.status, 401, "{}", r.body);
+    assert_eq!(r.code(), "UNLOCK_SIGNED_OUT");
+    assert_eq!(
+        r.json()["error"]["message"],
+        "Too many wrong passwords. You've been signed out."
+    );
+    let set = r.header("set-cookie").unwrap();
+    assert!(set.contains("Max-Age=0"), "{set}");
+}
+
+/// Four wrong passwords, each answered with what is left.
+fn four_wrong(c: &TestCore, cookie: &str) {
+    for left in ["4 attempts", "3 attempts", "2 attempts", "1 attempt"] {
+        assert_wrong(&unlock(c, cookie, "wrong"), left);
+    }
+}
+
+#[test]
+fn unlock_when_not_locked_still_checks() {
+    let c = core();
+    let cookie = sign_in(&c);
+    assert_wrong(&unlock(&c, &cookie, "wrong"), "4 attempts");
+    assert_eq!(failures(&c), [1]);
+    let r = with_cookie(&c, "GET", "/api/sessions", &cookie);
+    assert_eq!(r.status, 200, "{}", r.body);
+
+    // Right: the count goes back to 0, and it counts as use.
+    c.clock.advance(100);
+    let r = unlock(&c, &cookie, PASSWORD);
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_eq!(failures(&c), [0]);
+    assert_eq!(last_used_at(&c), Some(START + 100));
+    c.clock.advance(LOCK_AFTER - 1);
+    let r = with_cookie(&c, "GET", "/api/sessions", &cookie);
+    assert_eq!(r.status, 200, "{}", r.body);
+
+    // Five wrong ones end the sign-in, locked or not (still unlocked here).
+    four_wrong(&c, &cookie);
+    assert_eq!(state(&c, &cookie)["locked"], false);
+    assert_signed_out(&unlock(&c, &cookie, "wrong"));
+    assert_eq!(sign_ins(&c), 0);
+}
+
+#[test]
+fn unlock_with_the_password() {
+    let c = core();
+    let cookie = sign_in(&c);
+    with_cookie(&c, "POST", "/api/lock", &cookie);
+    assert_wrong(&unlock(&c, &cookie, "wrong"), "4 attempts");
+    c.clock.advance(1000);
+    let r = unlock(&c, &cookie, PASSWORD);
+    assert_eq!(r.status, 204, "{}", r.body);
+    let r = with_cookie(&c, "GET", "/api/sessions", &cookie);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(failures(&c), [0]);
+    assert_eq!(last_used_at(&c), Some(START + 1000));
+}
+
+#[test]
+fn four_wrong_passwords_count_down() {
+    let c = core();
+    let cookie = sign_in(&c);
+    with_cookie(&c, "POST", "/api/lock", &cookie);
+    for (n, left) in ["4 attempts", "3 attempts", "2 attempts", "1 attempt"]
+        .iter()
+        .enumerate()
+    {
+        assert_wrong(&unlock(&c, &cookie, "wrong"), left);
+        assert_eq!(failures(&c), [n as i64 + 1]);
+        assert_locked(&with_cookie(&c, "GET", "/api/sessions", &cookie), left);
+    }
+}
+
+#[test]
+fn the_fifth_wrong_password_signs_out() {
+    let c = core();
+    let cookie = sign_in(&c);
+    with_cookie(&c, "POST", "/api/lock", &cookie);
+    four_wrong(&c, &cookie);
+    assert_signed_out(&unlock(&c, &cookie, "wrong"));
+    assert_eq!(sign_ins(&c), 0);
+    let r = with_cookie(&c, "GET", "/api/sessions", &cookie);
+    assert_eq!(r.status, 401, "{}", r.body);
+    assert_eq!(r.code(), "UNAUTHORIZED");
+    // Even the right password is too late.
+    let r = unlock(&c, &cookie, PASSWORD);
+    assert_eq!(r.code(), "UNAUTHORIZED");
+}
+
+#[test]
+fn the_count_survives_a_restart() {
+    let mut c = core();
+    let cookie = sign_in(&c);
+    four_wrong(&c, &cookie);
+    c.restart();
+    let cookie = renamed(&c, &cookie);
+    assert_signed_out(&unlock(&c, &cookie, "wrong"));
+    assert_eq!(sign_ins(&c), 0);
+}
+
+#[test]
+fn each_device_counts_its_own() {
+    let c = core();
+    let one = sign_in(&c);
+    let two = sign_in(&c);
+    four_wrong(&c, &one);
+    four_wrong(&c, &two);
+    assert_eq!(failures(&c), [4, 4]);
+    assert_eq!(state(&c, &one)["signedIn"], true);
+    assert_eq!(state(&c, &two)["signedIn"], true);
+}
+
+#[test]
+fn a_success_resets_the_count() {
+    let c = core();
+    let cookie = sign_in(&c);
+    for _ in 0..3 {
+        unlock(&c, &cookie, "wrong");
+    }
+    assert_eq!(unlock(&c, &cookie, PASSWORD).status, 204);
+    four_wrong(&c, &cookie);
+    assert_eq!(failures(&c), [4]);
+    assert_eq!(state(&c, &cookie)["signedIn"], true);
+}
+
+#[test]
+fn parallel_wrong_passwords_are_counted_first() {
+    let c = core();
+    let cookie = sign_in(&c);
+    let port = c.port;
+    let body = serde_json::json!({ "password": "wrong" }).to_string();
+    let threads: Vec<_> = (0..6)
+        .map(|_| {
+            let (body, cookie) = (body.clone(), cookie.clone());
+            std::thread::spawn(move || {
+                common::req(
+                    port,
+                    "POST",
+                    "/api/unlock",
+                    &[("Cookie", &cookie), JSON],
+                    Some(&body),
+                )
+            })
+        })
+        .collect();
+    let codes: Vec<String> = threads
+        .into_iter()
+        .map(|t| {
+            let r = t.join().unwrap();
+            assert_eq!(r.status, 401, "{}", r.body);
+            r.code()
+        })
+        .collect();
+    let count = |code: &str| codes.iter().filter(|c| *c == code).count();
+    assert_eq!(count("WRONG_PASSWORD"), 4, "{codes:?}");
+    assert!(count("UNLOCK_SIGNED_OUT") >= 1, "{codes:?}");
+    assert_eq!(
+        count("UNLOCK_SIGNED_OUT") + count("UNAUTHORIZED"),
+        2,
+        "{codes:?}"
+    );
+    assert_eq!(sign_ins(&c), 0);
+}
+
+#[test]
+fn unlock_and_sign_in_count_apart() {
+    let c = core();
+    let cookie = sign_in(&c);
+    four_wrong(&c, &cookie);
+    let login = |password: &str| {
+        let body = serde_json::json!({ "password": password }).to_string();
+        c.req("POST", "/api/auth/login", &[JSON], Some(&body))
+    };
+    let r = login("wrong");
+    assert_eq!(r.status, 401, "{}", r.body);
+    assert_eq!(r.code(), "WRONG_PASSWORD");
+    assert_eq!(r.json()["error"]["message"], "Wrong password.");
+
+    // The sign-in page locks after 5; unlocking still works.
+    for _ in 0..4 {
+        login("wrong");
+    }
+    assert_eq!(login(PASSWORD).status, 429);
+    let r = unlock(&c, &cookie, PASSWORD);
+    assert_eq!(r.status, 204, "{}", r.body);
+}
+
+#[test]
+fn unlock_body_checks() {
+    let c = core();
+    let cookie = sign_in(&c);
+    let long = serde_json::json!({ "password": "a".repeat(1025) }).to_string();
+    for (body, message) in [
+        ("not json", "The body must be a JSON object."),
+        (r#"{"password": 5}"#, "\"password\" must be a string."),
+        ("{}", "\"password\" must be a string."),
+        (
+            long.as_str(),
+            "\"password\" must be at most 1024 characters.",
+        ),
+    ] {
+        let r = c.req(
+            "POST",
+            "/api/unlock",
+            &[("Cookie", &cookie), JSON],
+            Some(body),
+        );
+        assert_eq!(r.status, 400, "{body}: {}", r.body);
+        assert_eq!(r.code(), "BAD_REQUEST");
+        assert_eq!(r.json()["error"]["message"], message);
+    }
+    // Not counted.
+    assert_eq!(failures(&c), [0]);
+}
+
+#[test]
+fn unlock_is_browser_only() {
+    let c = core();
+    let body = serde_json::json!({ "password": PASSWORD }).to_string();
+    let r = c.req(
+        "POST",
+        "/api/unlock",
+        &[("Authorization", &c.bearer()), JSON],
+        Some(&body),
+    );
+    assert_browser_only(&r, "/api/unlock");
+}

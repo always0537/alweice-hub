@@ -14,16 +14,20 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
+use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
 use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use self::device::{device_name, passkey_origin};
-use crate::auth::{Auth, LOGIN_PATH, LOGOUT_PATH, STATE_PATH};
+use crate::auth::{
+    Auth, LOGIN_PATH, LOGOUT_PATH, STATE_PATH, cleared_cookie, login_password, verify_password,
+};
 use crate::error::ApiError;
 use crate::server::AppState;
 
@@ -44,6 +48,8 @@ pub const LOCK_AFTER_SECS: i64 = 5 * 60;
 pub const LAST_USED_EVERY_SECS: i64 = 60;
 /// For how long after signing in a device may get a passkey without the password again.
 pub const PASSKEY_SETUP_SECS: i64 = 60;
+/// Wrong passwords in a row on the lock screen that end the sign-in.
+pub const MAX_UNLOCK_FAILURES: i64 = 5;
 
 /// The requests a locked device may still make: reading the state, signing in and out, and
 /// locking and unlocking.
@@ -171,6 +177,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(ACTIVITY_PATH, post(activity))
         .route(LOCK_PATH, post(lock))
+        .route(UNLOCK_PATH, post(unlock))
 }
 
 /// The `id_hash` of a request signed in with a cookie, or the `403 BROWSER_ONLY` to send.
@@ -213,6 +220,196 @@ async fn lock(State(state): State<Arc<AppState>>, auth: Option<Extension<Auth>>)
             StatusCode::NO_CONTENT.into_response()
         }
         Err(resp) => resp,
+    }
+}
+
+/// `POST /api/unlock` with `{"password": "..."}`. Checked and counted when not locked too: the
+/// page may lock a little before the core does, and no password may count as right then.
+async fn unlock(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let id_hash = match browser_sign_in(auth) {
+        Ok(id_hash) => id_hash,
+        Err(resp) => return resp,
+    };
+    let password = match login_password(body) {
+        Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
+    match state
+        .record_unlock_failure(&id_hash, password, OnMatch::Unlock)
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(resp) => resp,
+    }
+}
+
+/// What a right password does besides resetting the count.
+pub(crate) enum OnMatch {
+    /// Unlocks the device (`POST /api/unlock`).
+    Unlock,
+    /// Leaves the lock as it is (the password asked before adding a passkey).
+    #[allow(dead_code, reason = "used by the passkey routes of PRD27-S2")]
+    KeepLock,
+}
+
+/// Step 1 of a password check: the count after this attempt, or why there is none.
+enum Counted {
+    Gone,
+    /// The count had reached the limit already: the sign-in was deleted.
+    SignedOut,
+    Now(i64),
+}
+
+impl AppState {
+    /// I5 steps 1-4 for the sign-in `id_hash`: counts the attempt, then compares `password`.
+    /// `Ok(())` on a match (the count is back to 0; with `OnMatch::Unlock` the lock is also
+    /// cleared as in step 3). `Err` is the whole response to send: 401 WRONG_PASSWORD,
+    /// 401 UNLOCK_SIGNED_OUT (cookie cleared), 401 UNAUTHORIZED or 500.
+    ///
+    /// The attempt is counted (and committed) before the password is compared, so attempts
+    /// sent at the same time, and a count that cannot be written, end in a refusal.
+    pub(crate) async fn record_unlock_failure(
+        &self,
+        id_hash: &str,
+        password: String,
+        on_match: OnMatch,
+    ) -> Result<(), Response> {
+        let key = id_hash.to_string();
+        let counted = self
+            .db
+            .call(move |c| {
+                let tx = c.transaction()?;
+                let failures: Option<i64> = tx
+                    .query_row(
+                        "SELECT unlock_failures FROM login_sessions WHERE id_hash = ?1",
+                        [&key],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let counted = match failures {
+                    None => Counted::Gone,
+                    Some(n) if n >= MAX_UNLOCK_FAILURES => {
+                        tx.execute("DELETE FROM login_sessions WHERE id_hash = ?1", [&key])?;
+                        Counted::SignedOut
+                    }
+                    Some(n) => {
+                        tx.execute(
+                            "UPDATE login_sessions SET unlock_failures = ?1 WHERE id_hash = ?2",
+                            params![n + 1, key],
+                        )?;
+                        Counted::Now(n + 1)
+                    }
+                };
+                tx.commit()?;
+                Ok(counted)
+            })
+            .await
+            .map_err(|e| self.internal("count an unlock", e).into_response())?;
+        let failures = match counted {
+            Counted::Gone => return Err(self.sign_in_gone(id_hash)),
+            Counted::SignedOut => return Err(self.unlock_signed_out(id_hash)),
+            Counted::Now(n) => n,
+        };
+
+        let hash = match self.password_hash().await {
+            Ok(Some(hash)) => hash,
+            // Setting the password ends every sign-in.
+            Ok(None) => return Err(self.sign_in_gone(id_hash)),
+            Err(e) => return Err(e.into_response()),
+        };
+        let matches = tokio::task::spawn_blocking(move || verify_password(&hash, &password))
+            .await
+            .unwrap_or(false);
+
+        if matches {
+            return match on_match {
+                OnMatch::Unlock => self.finish_unlock(id_hash).await,
+                OnMatch::KeepLock => self.reset_unlock_failures(id_hash, None).await,
+            };
+        }
+        if failures < MAX_UNLOCK_FAILURES {
+            let left = MAX_UNLOCK_FAILURES - failures;
+            let message = if left == 1 {
+                "Wrong password. 1 attempt left.".to_string()
+            } else {
+                format!("Wrong password. {left} attempts left.")
+            };
+            let error = ApiError::new(StatusCode::UNAUTHORIZED, "WRONG_PASSWORD", message);
+            return Err(error.into_response());
+        }
+        let key = id_hash.to_string();
+        let deleted = self
+            .db
+            .call(move |c| c.execute("DELETE FROM login_sessions WHERE id_hash = ?1", [key]))
+            .await;
+        if let Err(e) = deleted {
+            return Err(self.internal("end a sign-in", e).into_response());
+        }
+        Err(self.unlock_signed_out(id_hash))
+    }
+
+    /// I5 step 3 alone (S2's passkey unlock): in one transaction checks the sign-in is still
+    /// there, sets unlock_failures = 0 and last_used_at = now; after the commit clears the lock
+    /// in `Locks`. `Err`: 401 UNAUTHORIZED or 500.
+    pub(crate) async fn finish_unlock(&self, id_hash: &str) -> Result<(), Response> {
+        let now = self.config.clock.now();
+        self.reset_unlock_failures(id_hash, Some(now)).await?;
+        self.locks.unlock(id_hash, now);
+        Ok(())
+    }
+
+    /// Sets the count back to 0 (and `last_used_at` to `used_at` when given), if the sign-in
+    /// is still there. `Err`: 401 UNAUTHORIZED or 500.
+    async fn reset_unlock_failures(
+        &self,
+        id_hash: &str,
+        used_at: Option<i64>,
+    ) -> Result<(), Response> {
+        let key = id_hash.to_string();
+        let found = self
+            .db
+            .call(move |c| {
+                let tx = c.transaction()?;
+                let n = tx.execute(
+                    "UPDATE login_sessions
+                     SET unlock_failures = 0, last_used_at = coalesce(?1, last_used_at)
+                     WHERE id_hash = ?2",
+                    params![used_at, key],
+                )?;
+                tx.commit()?;
+                Ok(n > 0)
+            })
+            .await
+            .map_err(|e| self.internal("reset the unlock count", e).into_response())?;
+        if found {
+            Ok(())
+        } else {
+            Err(self.sign_in_gone(id_hash))
+        }
+    }
+
+    /// 401 UNAUTHORIZED for a sign-in no longer in the database, as the gate answers: the
+    /// cookie is cleared and the lock record dropped.
+    fn sign_in_gone(&self, id_hash: &str) -> Response {
+        self.locks.remove(id_hash);
+        let mut resp = ApiError::unauthorized().into_response();
+        resp.headers_mut()
+            .insert(header::SET_COOKIE, cleared_cookie(self.port));
+        resp
+    }
+
+    /// 401 UNLOCK_SIGNED_OUT once the sign-in was deleted for wrong passwords: the cookie is
+    /// cleared and the lock record dropped (which closes its event sockets).
+    fn unlock_signed_out(&self, id_hash: &str) -> Response {
+        self.locks.remove(id_hash);
+        let mut resp = ApiError::unlock_signed_out().into_response();
+        resp.headers_mut()
+            .insert(header::SET_COOKIE, cleared_cookie(self.port));
+        resp
     }
 }
 

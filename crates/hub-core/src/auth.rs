@@ -101,7 +101,7 @@ pub fn set_password(conn: &mut Connection, password: &str) -> Result<(), SetPass
     tx.commit().map_err(SetPasswordError::Sqlite)
 }
 
-fn verify_password(hash: &str, password: &str) -> bool {
+pub(crate) fn verify_password(hash: &str, password: &str) -> bool {
     PasswordHash::new(hash).is_ok_and(|h| {
         Argon2::default()
             .verify_password(password.as_bytes(), &h)
@@ -186,7 +186,7 @@ struct Session {
 }
 
 impl AppState {
-    async fn password_hash(&self) -> Result<Option<String>, ApiError> {
+    pub(crate) async fn password_hash(&self) -> Result<Option<String>, ApiError> {
         self.db
             .call(|c| {
                 c.query_row("SELECT password_hash FROM auth WHERE id = 1", [], |r| {
@@ -352,7 +352,7 @@ pub(crate) async fn state(State(state): State<Arc<AppState>>, headers: HeaderMap
 }
 
 /// The `password` field of a login body, or the 4xx to send.
-fn login_password(body: Result<Bytes, BytesRejection>) -> Result<String, ApiError> {
+pub(crate) fn login_password(body: Result<Bytes, BytesRejection>) -> Result<String, ApiError> {
     let body = body.map_err(|e| {
         if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
             ApiError::payload_too_large()

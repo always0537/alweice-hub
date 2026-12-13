@@ -63,6 +63,15 @@ impl ApiError {
         )
     }
 
+    /// The fifth wrong password in a row on the lock screen: the sign-in is gone.
+    pub fn unlock_signed_out() -> ApiError {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "UNLOCK_SIGNED_OUT",
+            "Too many wrong passwords. You've been signed out.",
+        )
+    }
+
     pub fn cross_site() -> ApiError {
         Self::new(
             StatusCode::FORBIDDEN,
