@@ -181,7 +181,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
 }
 
 /// The `id_hash` of a request signed in with a cookie, or the `403 BROWSER_ONLY` to send.
-fn browser_sign_in(auth: Option<Extension<Auth>>) -> Result<String, Response> {
+pub(crate) fn browser_sign_in(auth: Option<Extension<Auth>>) -> Result<String, Response> {
     match auth {
         Some(Extension(Auth::Cookie { id_hash })) => Ok(id_hash),
         Some(Extension(Auth::Bearer)) | None => Err(ApiError::browser_only().into_response()),

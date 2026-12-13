@@ -72,6 +72,15 @@ impl ApiError {
         )
     }
 
+    /// A device of the device list (PRD-27) that is no longer signed in.
+    pub fn device_gone() -> ApiError {
+        Self::new(
+            StatusCode::NOT_FOUND,
+            "DEVICE_GONE",
+            "That device is already signed out.",
+        )
+    }
+
     pub fn cross_site() -> ApiError {
         Self::new(
             StatusCode::FORBIDDEN,
