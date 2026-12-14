@@ -4,6 +4,7 @@ import { defineComponent, effectScope, h, ref } from 'vue'
 import { createMemoryHistory, type Router } from 'vue-router'
 import type { Agent, BackgroundItem, MachineView, Session, SessionFolder } from '../src/api'
 import MachineRow from '../src/components/sidebar/MachineRow.vue'
+import MachineSection from '../src/components/sidebar/MachineSection.vue'
 import Sidebar from '../src/components/sidebar/Sidebar.vue'
 import { agentLogos } from '../src/components/ui/agentLogos'
 import { lockState } from '../src/lock'
@@ -1622,5 +1623,76 @@ describe('machine title row (PRD-33)', () => {
     expect(rowText('machine-name').text()).toBe('gpu')
     expect(rowText('machine-state').text()).toBe('Connected')
     expect(calls.length).toBe(before)
+  })
+})
+
+describe('machine notices (PRD-33)', () => {
+  /** Machine `m`'s section, open, with one row standing for its conversations. */
+  async function mountSection(m: string) {
+    router = makeRouter(createMemoryHistory())
+    await router.push('/')
+    w = mount(
+      defineComponent({
+        setup: () => () =>
+          h(
+            MachineSection,
+            { machine: m, view: machineOf(m), collapsed: false, count: 1, worst: 'idle' },
+            () => h('p', { 'data-test': 'conversations' }),
+          ),
+      }),
+      { global: { plugins: [router] }, attachTo: document.body },
+    )
+    await flushPromises()
+  }
+
+  it('warnings show until they go (V10)', async () => {
+    await withMachines([machine('a', { warnings: [{ kind: 'linger', user: 'wc' }] })])
+    await mountSection('a')
+    const warning = w.get('[data-test=machine-warning]')
+    expect(warning.text()).toBe(texts.machineWarning({ kind: 'linger', user: 'wc' }))
+    expect(warning.text()).toContain('sudo loginctl enable-linger wc')
+
+    machineEvent('machine.state', 'a', { state: 'connected', warnings: [] })
+    await flushPromises()
+    expect(w.find('[data-test=machine-warning]').exists()).toBe(false)
+  })
+
+  it('no agent ready (V11)', async () => {
+    const agent = (status: Agent['status']) => ({ ...agentOf('A1', 'claude', 'work'), status })
+    const cases: [MachineView, Agent[], boolean][] = [
+      [machine('a'), [], true],
+      [machine('a'), [agent('not_signed_in')], true],
+      [machine('a'), [agent('not_signed_in'), agent('ok')], false],
+      [machine('a', { state: 'offline', reason: 'unreachable' }), [], false],
+      [machine('a', { compatible: false, remoteVersion: '0.9.0' }), [], false],
+    ]
+    for (const [view, agents, shown] of cases) {
+      closeDialog()
+      await withMachines([view], {}, { a: agents })
+      await mountSection('a')
+      const hint = w.find('[data-test=machine-no-agent]')
+      expect(hint.exists(), JSON.stringify([view.state, view.compatible, agents])).toBe(shown)
+      if (shown) {
+        expect(hint.text()).toContain(texts.noReadyAgentOnMachine)
+        await hint.get('[data-test=machine-register-agent]').trigger('click')
+        expect(hint.get('[data-test=machine-register-agent]').text()).toBe('Register agent')
+        expect(ui.dialog).toBe('agentSettings')
+        expect(ui.machine).toBe('a')
+      }
+      w.unmount()
+      resetSessions()
+    }
+  })
+
+  it('title, warnings, hint, then conversations (V12)', async () => {
+    await withMachines([machine('a', { warnings: [{ kind: 'session_bound' }] })])
+    await mountSection('a')
+    const order = w
+      .findAll('[data-test]')
+      .map((n) => n.attributes('data-test'))
+      .filter((t) =>
+        ['machine-row', 'machine-warning', 'machine-no-agent', 'conversations'].includes(t!),
+      )
+    expect(order).toEqual(['machine-row', 'machine-warning', 'machine-no-agent', 'conversations'])
   })
 })
