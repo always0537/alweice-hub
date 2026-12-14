@@ -1,21 +1,32 @@
-// Hub's session list and the registered agents, shared by the sidebar and the pages. The list is ordered by when each session was put on Hub's list, newest
+// Hub's session lists and the registered agents, shared by the sidebar and the pages: one list
+// per machine (PRD-33), this one's (`sessionsState`, `local`) and each other machine's
+// (`sessionsOf`). A list is ordered by when each session was put on Hub's list, newest
 // first: a session's id is a ULID, so comparing ids compares those times, and a session that
-// changes keeps its place. The list is loaded once signed in, with the `seq` of the last event it includes; the core's events
-// (`/api/events`, started right after) keep it up to date, so what any window does shows in every
-// window. An event no newer than the list is already in it and is dropped. A session's marks
+// changes keeps its place. The lists are loaded once signed in, each with the `seq` of the last
+// event it includes; the core's events (`/api/events`, started once all are back) keep them up to
+// date, so what any window does shows in every window. An event no newer than its machine's list
+// is already in it and is dropped: each machine counts `seq` on its own, so a list is only ever
+// compared with its own machine's events (ADR-33-2). A session's marks
 // (`attention`, `pinnedAt`, `lastSentAt`) and its `folder` change only through `session.patch`:
 // every other copy put in place of one on the list (`session.updated`, `replaceSession`,
 // `replaceSessionFrom`, `addSession`) keeps the ones on the list, as it may be older than the
 // last patch. Only the list as loaded, `session.added` and a session not on the list yet take
 // them from the copy.
+//
+// The other machines are listed in `machinesState` (machines.ts), kept current by the `machine.*`
+// events. A machine the core cannot reach, or whose Hub's API differs, has the list the core kept
+// from when it last could (`offline`, `incompatible`); its `machine.resync` reads it again.
 
 import { getCurrentScope, onScopeDispose, reactive, readonly, ref, watch, type Ref } from 'vue'
 import type { Router } from 'vue-router'
 import {
   listAgents,
+  listMachines,
   listSessions,
   markSeen,
   type Agent,
+  type MachineId,
+  type MachineView,
   type Session,
   type SessionFolder,
   type SessionList,
@@ -23,169 +34,387 @@ import {
 import { resetCommands } from './commands'
 import { resetConversationCache } from './conversations'
 import { clearDraft } from './draft'
-import { onResync, onSessionEvent, startEvents, stopEvents, type SessionEvent } from './events'
+import {
+  onMachineEvent,
+  onMachineResync,
+  onResync,
+  onSessionEvent,
+  startEvents,
+  stopEvents,
+  type MachineCursor,
+  type MachineEvent,
+  type SessionEvent,
+} from './events'
 import { lockState } from './lock'
+import { machinesState, resetMachines } from './machines'
 import { session } from './session'
 import { texts } from './texts'
 import { loadQuotas, resetUsage } from './usage'
 
-export const sessionsState = reactive({
+/** One machine's list and agents. */
+export interface SessionsState {
   /** Newest on Hub's list first (by id); `null` while loading. */
-  sessions: null as Session[] | null,
-  /** The registered agents; `null` while not known yet. */
-  agents: null as Agent[] | null,
+  sessions: Session[] | null
+  /** The registered agents; `null` while not known yet (or, for another machine, unreadable). */
+  agents: Agent[] | null
   /** Whether any agent is registered; `null` while not known yet. Set with `agents`. */
-  hasAgents: null as boolean | null,
+  hasAgents: boolean | null
+  /** Another machine the core cannot reach: `sessions` is the list it kept. */
+  offline: boolean
+  /** Another machine whose Hub's API differs from this one's: `sessions` is the list kept. */
+  incompatible: boolean
+}
+
+const blankState = (): SessionsState => ({
+  sessions: null,
+  agents: null,
+  hasAgents: null,
+  offline: false,
+  incompatible: false,
 })
+
+/** This machine's list; the same object as `sessionsOf('local')`. */
+export const sessionsState = reactive<SessionsState>(blankState())
+
+// Every machine's list, by machine; reactive, so that one added later shows where it is read.
+const lists = reactive(new Map<MachineId, SessionsState>([['local', sessionsState]]))
+// What `sessionsOf` gives for a machine with no list (yet): never written.
+const noList: SessionsState = readonly(reactive(blankState())) as SessionsState
+
+/** What is kept about one machine's list besides what is shown. */
+interface ListMeta {
+  /** Bumped on every load, so an answer that arrives late is dropped. */
+  generation: number
+  /** The `seq` of the last event the list includes. */
+  listSeq: number
+  /** The run the list was read in: the first connection asks for its events. */
+  listRun: string
+  /** The `seq` of the last event that changed each session on the list. */
+  changedAt: Map<string, number>
+  /**
+   * The list events received while the list is read again: those newer than the new list are
+   * applied to it once it arrives, so none is lost.
+   */
+  whileLoading: SessionEvent[] | null
+}
+
+const metas = new Map<MachineId, ListMeta>()
+
+function metaOf(m: MachineId): ListMeta {
+  let meta = metas.get(m)
+  if (!meta) {
+    meta = { generation: 0, listSeq: 0, listRun: '', changedAt: new Map(), whileLoading: null }
+    metas.set(m, meta)
+  }
+  return meta
+}
+
+/** Machine `m`'s list and agents; an empty one, never filled, for a machine not known. */
+export function sessionsOf(m: MachineId): SessionsState {
+  return lists.get(m) ?? noList
+}
+
+/** Machine `m`'s list to fill, made when there is none. */
+function stateOf(m: MachineId): SessionsState {
+  let st = lists.get(m)
+  if (!st) {
+    lists.set(m, blankState())
+    st = lists.get(m)!
+  }
+  return st
+}
 
 // Bumped on every load and on sign-out, so an answer that arrives late is dropped.
 let generation = 0
-// The `seq` of the last event the list includes.
-let listSeq = 0
-// The run the list was read in: the first connection asks for its events.
-let listRun = ''
 // Whether the events were started since signing in.
 let eventsStarted = false
-// The `seq` of conversations read before the first connection (`registerTabSeq`).
-const tabSeqs = new Map<string, number>()
-// The `seq` of the last event that changed each session on the list.
-const changedAt = new Map<string, number>()
-// The list events received while the list is read again: those newer than the new list are
-// applied to it once it arrives, so none is lost.
-let whileLoading: SessionEvent[] | null = null
+// The `seq` of conversations read before the first connection (`registerTabSeq`), by machine.
+const tabSeqs = new Map<MachineId, Map<string, number>>()
 
-function applyList(list: SessionList) {
-  listSeq = list.seq
-  listRun = list.run
-  changedAt.clear()
-  sessionsState.sessions = sorted(list.sessions.map(filled))
-  const missed = whileLoading ?? []
-  whileLoading = null
+function applyList(m: MachineId, list: SessionList) {
+  const meta = metaOf(m)
+  const st = stateOf(m)
+  meta.listSeq = list.seq
+  meta.listRun = list.run
+  meta.changedAt.clear()
+  st.sessions = sorted(list.sessions.map(filled))
+  st.offline = list.offline === true
+  st.incompatible = list.incompatible === true
+  const missed = meta.whileLoading ?? []
+  meta.whileLoading = null
   for (const e of missed) onListEvent(e)
 }
 
 /**
- * Loads the list, whether there are agents and the agents' quota; the first time after signing
- * in, once all are back, also starts the events. Failures are shown by the API layer.
+ * Reads machine `m`'s list and agents; resolves to whether the list was read. Another machine's
+ * agents that cannot be read (it is offline or incompatible) are not known (`null`); this
+ * machine's stay as they were, the API layer shows why.
  */
-export async function startSessions(): Promise<void> {
-  const mine = ++generation
-  if (eventsStarted) whileLoading = []
+async function loadList(m: MachineId): Promise<boolean> {
+  const meta = metaOf(m)
+  const mine = ++meta.generation
+  const st = stateOf(m)
+  if (eventsStarted) meta.whileLoading = []
+  // Dropped by a newer load of this machine, or by signing out (which forgets `meta`).
+  const late = () => metas.get(m) !== meta || mine !== meta.generation
   let listed = false
   // Each is shown as soon as it arrives: "No agents registered yet." need not wait for the list.
-  const [, , quotaSeq] = await Promise.all([
-    listSessions().then(
+  await Promise.all([
+    listSessions(m).then(
       (list) => {
-        if (mine !== generation) return
-        applyList(list)
+        if (late()) return
+        applyList(m, list)
         listed = true
       },
       () => {
-        if (mine === generation) whileLoading = null
+        if (!late()) meta.whileLoading = null
       },
     ),
-    listAgents().then(
+    listAgents(m).then(
       (agents) => {
-        if (mine !== generation) return
-        sessionsState.agents = agents
-        sessionsState.hasAgents = agents.length > 0
+        if (late()) return
+        st.agents = agents
+        st.hasAgents = agents.length > 0
       },
-      () => {},
+      () => {
+        if (late() || m === 'local') return
+        st.agents = null
+        st.hasAgents = null
+      },
     ),
+  ])
+  return listed
+}
+
+/** Puts the machines as the core lists them in place: those gone lose their lists. */
+function setMachines(machines: MachineView[]) {
+  machinesState.list = machines
+  machinesState.order = ['local', ...machines.map((x) => x.id)]
+  const known = new Set(machinesState.order)
+  for (const m of [...lists.keys()]) if (!known.has(m)) forgetMachine(m)
+}
+
+function forgetMachine(m: MachineId) {
+  if (m === 'local') return
+  lists.delete(m)
+  metas.delete(m)
+  tabSeqs.delete(m)
+}
+
+/** Reads the machines, then each one's list and agents. Resolves once all are back. */
+async function loadMachines(mine: number): Promise<void> {
+  let machines: MachineView[]
+  try {
+    machines = (await listMachines()).machines
+  } catch {
+    // Shown by the API layer; the other machines stay as they were.
+    return
+  }
+  if (mine !== generation) return
+  setMachines(machines)
+  await Promise.all(machines.map((x) => loadList(x.id)))
+}
+
+/**
+ * Loads every machine's list, whether there are agents and this machine's agents' quota; the
+ * first time after signing in, once all are back, also starts the events. Failures are shown by
+ * the API layer.
+ */
+export async function startSessions(): Promise<void> {
+  const mine = ++generation
+  const [listed, , quotaSeq] = await Promise.all([
+    loadList('local'),
+    loadMachines(mine),
     loadQuotas(),
   ])
   if (eventsStarted || mine !== generation || !listed) return
   eventsStarted = true
   // The first connection starts early enough for the list, the quota and every conversation
   // already read; each drops the events it already includes. Without a quota snapshot, a
-  // `resync` reads it again later.
-  const since = Math.min(listSeq, ...(quotaSeq === null ? [] : [quotaSeq]), ...tabSeqs.values())
+  // `resync` reads it again later. Each other machine starts from its own list the same way; one
+  // whose list could not be read (or is the one kept while offline) asks from nothing, and gets
+  // its `machine.resync` once it can be read.
+  const local = metaOf('local')
+  const since = Math.min(
+    local.listSeq,
+    ...(quotaSeq === null ? [] : [quotaSeq]),
+    ...(tabSeqs.get('local')?.values() ?? []),
+  )
+  const machines: Record<string, MachineCursor> = {}
+  for (const { id } of machinesState.list) {
+    const meta = metaOf(id)
+    machines[id] = {
+      run: meta.listRun,
+      seq: Math.min(meta.listSeq, ...(tabSeqs.get(id)?.values() ?? [])),
+    }
+  }
   tabSeqs.clear()
-  startEvents(since, listRun)
+  startEvents(since, local.listRun, machines)
 }
 
-/** Loads the list and whether there are agents again, e.g. after adding or removing an agent. */
+/** Loads the lists and whether there are agents again, e.g. after adding or removing an agent. */
 export function reloadSessions(): Promise<void> {
   return startSessions()
 }
 
 /**
- * The `seq` of a conversation read before the events first connected: the first connection
- * then starts from it when it is older than the list. Later connections go on from the last
- * event received, so it is ignored once connected.
+ * The `seq` of a conversation of machine `m` read before the events first connected: the first
+ * connection then starts from it when it is older than the list. Later connections go on from
+ * the last event received, so it is ignored once connected.
  */
-export function registerTabSeq(id: string, seq: number): void {
+export function registerTabSeq(id: string, seq: number, m: MachineId = 'local'): void {
   if (eventsStarted) return
-  const known = tabSeqs.get(id)
-  tabSeqs.set(id, known === undefined ? seq : Math.min(known, seq))
+  let seqs = tabSeqs.get(m)
+  if (!seqs) tabSeqs.set(m, (seqs = new Map()))
+  const known = seqs.get(id)
+  seqs.set(id, known === undefined ? seq : Math.min(known, seq))
 }
 
 /**
- * Forgets the lists, the events, the conversations and the Hub's command list kept, as on signing
- * out.
+ * Forgets the lists, the machines, the events, the conversations and the Hub's command list
+ * kept, as on signing out.
  */
 export function resetSessions(): void {
   generation++
   stopEvents()
   eventsStarted = false
-  listSeq = 0
-  listRun = ''
-  whileLoading = null
+  metas.clear()
   tabSeqs.clear()
-  changedAt.clear()
-  sessionsState.sessions = null
-  sessionsState.agents = null
-  sessionsState.hasAgents = null
+  for (const m of [...lists.keys()]) forgetMachine(m)
+  Object.assign(sessionsState, blankState())
+  resetMachines()
   resetConversationCache()
   resetCommands()
   resetUsage()
 }
 
 function onListEvent(e: SessionEvent) {
-  if (e.machine !== 'local') return
-  if (sessionsState.sessions === null || e.seq <= listSeq) return
-  whileLoading?.push(e)
+  const st = lists.get(e.machine)
+  if (!st || st.sessions === null) return
+  const meta = metaOf(e.machine)
+  // Kept before the seq is looked at: a list read again after its machine started again counts
+  // from a smaller seq, and an event newer than it must not be lost.
+  meta.whileLoading?.push(e)
+  if (e.seq <= meta.listSeq) return
   if (['session.added', 'session.updated', 'session.state', 'session.patch'].includes(e.type)) {
-    changedAt.set(e.session, e.seq)
+    meta.changedAt.set(e.session, e.seq)
   }
+  const m = e.machine
   switch (e.type) {
     case 'session.added':
       // Put on Hub's list (again): taken as sent, marks and folder included.
-      putSession(filled(e.data as Session))
+      putSession(filled(e.data as Session), m)
       break
     case 'session.removed':
       // Removed in another window (or this one): off the list.
-      removeSessions([e.session])
+      removeSessions([e.session], m)
       break
     case 'session.updated':
-      replaceSession(filled(e.data as Session))
+      replaceSession(filled(e.data as Session), m)
       break
     case 'session.patch': {
-      const old = sessionsState.sessions.find((s) => s.id === e.session)
+      const old = st.sessions.find((s) => s.id === e.session)
       if (old && typeof e.data === 'object' && e.data !== null) {
-        putInPlace(patched(old, e.data))
+        putInPlace(patched(old, e.data), m)
       }
       break
     }
     case 'session.state': {
-      const old = sessionsState.sessions.find((s) => s.id === e.session)
+      const old = st.sessions.find((s) => s.id === e.session)
       if (old) {
-        replaceSession({
-          ...old,
-          state: e.data.state,
-          turnRunning: e.data.turnRunning ?? false,
-          background: e.data.background ?? [],
-        })
+        replaceSession(
+          {
+            ...old,
+            state: e.data.state,
+            turnRunning: e.data.turnRunning ?? false,
+            background: e.data.background ?? [],
+          },
+          m,
+        )
       }
       break
     }
   }
 }
 
+/** The fields of a machine a `machine.state` event carries. */
+const MACHINE_STATE_KEYS = [
+  'state',
+  'reason',
+  'actions',
+  'warnings',
+  'compatible',
+  'remoteVersion',
+  'remoteApi',
+] as const
+
+function onMachine(e: MachineEvent) {
+  if (!eventsStarted) return
+  switch (e.type) {
+    case 'machine.state': {
+      const old = machinesState.list.find((x) => x.id === e.id)
+      if (!old || e.id === null) return
+      const next: MachineView = { ...old }
+      for (const key of MACHINE_STATE_KEYS) {
+        if (key in e.data) (next as unknown as Record<string, unknown>)[key] = e.data[key]
+      }
+      machinesState.list = machinesState.list.map((x) => (x.id === e.id ? next : x))
+      const st = stateOf(e.id)
+      // Back online, the list kept stays until the `machine.resync` that follows reads it again.
+      if (next.state === 'offline') st.offline = true
+      else if (next.state === 'connected') st.offline = false
+      st.incompatible = next.compatible === false
+      return
+    }
+    case 'machine.added': {
+      if (e.id === null || machinesState.list.some((x) => x.id === e.id)) return
+      const added = e.id
+      const mine = generation
+      // The list has every field of the new machine; the event only its id and name.
+      void listMachines().then(
+        ({ machines }) => {
+          if (mine !== generation || !machines.some((x) => x.id === added)) return
+          setMachines(machines)
+          void loadList(added)
+        },
+        () => {},
+      )
+      return
+    }
+    case 'machine.renamed': {
+      if (typeof e.data?.name !== 'string') return
+      const name: string = e.data.name
+      machinesState.list = machinesState.list.map((x) => (x.id === e.id ? { ...x, name } : x))
+      return
+    }
+    case 'machine.removed': {
+      if (e.id === null) return
+      const gone = e.id
+      machinesState.list = machinesState.list.filter((x) => x.id !== gone)
+      machinesState.order = machinesState.order.filter((x) => x !== gone)
+      forgetMachine(gone)
+      return
+    }
+    case 'machine.add': {
+      const job = e.data?.job
+      if (typeof job !== 'string') return
+      const { job: _job, ...rest } = e.data as { job: string } & Record<string, unknown>
+      machinesState.jobs = { ...machinesState.jobs, [job]: rest as never }
+      return
+    }
+  }
+}
+
 onSessionEvent(onListEvent)
-// What was missed cannot be given: read the list again.
+// What was missed cannot be given: read the lists again.
 onResync(() => {
   if (eventsStarted) void startSessions()
+})
+onMachineEvent(onMachine)
+// What was missed of one machine cannot be given: read its list and agents again.
+onMachineResync((m) => {
+  if (!eventsStarted || !machinesState.order.includes(m)) return
+  void loadList(m)
 })
 
 /**
@@ -212,12 +441,11 @@ export function watchSignIn(): void {
   )
 }
 
-/** Takes sessions off the list. */
-export function removeSessions(ids: string[]): void {
+/** Takes sessions off machine `m`'s list. */
+export function removeSessions(ids: string[], m: MachineId = 'local'): void {
   const gone = new Set(ids)
-  if (sessionsState.sessions) {
-    sessionsState.sessions = sessionsState.sessions.filter((s) => !gone.has(s.id))
-  }
+  const st = lists.get(m)
+  if (st?.sessions) st.sessions = st.sessions.filter((s) => !gone.has(s.id))
 }
 
 /**
@@ -304,44 +532,49 @@ function withMarksOf(s: Session, old: Session): Session {
   }
 }
 
-/** Puts `s` as it is in place of the session with its id, if that is on the list. */
-function putInPlace(s: Session): void {
-  const list = sessionsState.sessions
-  if (!list || !list.some((o) => o.id === s.id)) return
-  sessionsState.sessions = sorted(list.map((o) => (o.id === s.id ? s : o)))
+/** Puts `s` as it is in place of the session with its id, if that is on machine `m`'s list. */
+function putInPlace(s: Session, m: MachineId): void {
+  const st = lists.get(m)
+  const list = st?.sessions
+  if (!st || !list || !list.some((o) => o.id === s.id)) return
+  st.sessions = sorted(list.map((o) => (o.id === s.id ? s : o)))
 }
 
-/** Puts `s` on the list as it is, in place of the session with its id if that is there. */
-function putSession(s: Session): void {
-  const list = (sessionsState.sessions ?? []).filter((o) => o.id !== s.id)
-  sessionsState.sessions = sorted([...list, s])
+/** Puts `s` on machine `m`'s list as it is, in place of the session with its id if there. */
+function putSession(s: Session, m: MachineId): void {
+  const st = lists.get(m)
+  if (!st) return
+  const list = (st.sessions ?? []).filter((o) => o.id !== s.id)
+  st.sessions = sorted([...list, s])
 }
 
 /**
  * Puts a newer copy of a session in place of the old one; its place does not change, nor do its
  * marks and folder.
  */
-export function replaceSession(s: Session): void {
-  const old = sessionsState.sessions?.find((o) => o.id === s.id)
-  if (old) putInPlace(withMarksOf(s, old))
+export function replaceSession(s: Session, m: MachineId = 'local'): void {
+  const old = lists.get(m)?.sessions?.find((o) => o.id === s.id)
+  if (old) putInPlace(withMarksOf(s, old), m)
 }
 
 /**
  * Puts a copy of a session that was current at event `seq` in place of the old one, unless an
  * event after that changed it already: the newest copy wins.
  */
-export function replaceSessionFrom(s: Session, seq: number): void {
-  if ((changedAt.get(s.id) ?? listSeq) > seq) return
-  replaceSession(s)
+export function replaceSessionFrom(s: Session, seq: number, m: MachineId = 'local'): void {
+  if (!lists.has(m)) return
+  const meta = metaOf(m)
+  if ((meta.changedAt.get(s.id) ?? meta.listSeq) > seq) return
+  replaceSession(s, m)
 }
 
 /**
  * Adds a session that was just put on Hub's list. If it is there already (its `session.added`
  * came first), replaces it like `replaceSession`, keeping its marks and folder.
  */
-export function addSession(s: Session): void {
-  const old = sessionsState.sessions?.find((o) => o.id === s.id)
-  putSession(old ? withMarksOf(s, old) : filled(s))
+export function addSession(s: Session, m: MachineId = 'local'): void {
+  const old = lists.get(m)?.sessions?.find((o) => o.id === s.id)
+  putSession(old ? withMarksOf(s, old) : filled(s), m)
 }
 
 /** The kind of a registered agent, for its logo; `''` for an agent not (or no longer) known. */
