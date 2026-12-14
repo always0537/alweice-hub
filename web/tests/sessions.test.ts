@@ -13,6 +13,7 @@ import {
   resetSessions,
   sessionsState,
   startSeenReporter,
+  openSession,
   STATUS_ORDER,
   statusOf,
   titleOf,
@@ -912,6 +913,38 @@ describe('live list', () => {
       await settle()
       expect(seens()).toHaveLength(3)
       expect(seens()[2]).toMatchObject({ path: '/api/sessions/S2/seen' })
+    })
+
+    it("another machine's conversation is seen on that machine (PRD-33)", async () => {
+      const box = {
+        id: 'a',
+        name: 'box',
+        target: 'wc@box',
+        os: 'linux',
+        state: 'connected',
+        reason: null,
+        actions: [],
+        warnings: [],
+        compatible: true,
+        remoteVersion: '0.8.0',
+        remoteApi: 1,
+      }
+      answer('GET /api/machines', { status: 200, body: { machines: [box], configHosts: [] } })
+      answer('GET /api/machines/a/api/sessions', {
+        status: 200,
+        body: { sessions: [sessionOf('S1', { attention: 'done' })], seq: 3, run: 'Ra' },
+      })
+      answer('GET /api/machines/a/api/agents', { status: 200, body: { agents: [] } })
+      answer('GET /api/machines/a/api/sessions/S1/items', 'pending')
+      answer('POST /api/machines/a/api/sessions/S1/seen', { status: 204 })
+      await connected(sessionOf('S1'))
+      startReporter()
+      await router.push('/m/a/sessions/S1')
+      await settle()
+      expect(seens().map((c) => c.path)).toEqual(['/api/machines/a/api/sessions/S1/seen'])
+      // Not this machine's S1.
+      expect(openId.value).toBeNull()
+      expect(openSession.value).toEqual({ machine: 'a', id: 'S1' })
     })
 
     it('a locked tab does not mark seen', async () => {

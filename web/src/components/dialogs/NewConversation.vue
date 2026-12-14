@@ -18,7 +18,7 @@ import {
   type ExistingSession,
   type Session,
 } from '../../api'
-import { addSession } from '../../sessions'
+import { addSession, sessionRoute } from '../../sessions'
 import { texts } from '../../texts'
 import { openAgentSettings } from '../../ui'
 import Btn from '../ui/Btn.vue'
@@ -205,7 +205,7 @@ async function send() {
     if (preset === null) rememberFolder(added.cwd)
     addSession(added)
     emit('close')
-    await router.push(`/sessions/${encodeURIComponent(added.id)}`)
+    await router.push(sessionRoute('local', added.id))
   } catch (e) {
     // What was typed stays, to fix and send again.
     if (!(e instanceof ApiError)) return

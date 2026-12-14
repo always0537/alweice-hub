@@ -173,8 +173,8 @@ describe('showing from the cache (I1)', () => {
     await settle()
     expect(shownText()).toContain('one')
     expect(shownText()).not.toContain('two')
-    expect(vi.mocked(markShown)).not.toHaveBeenCalledWith('S2')
-    expect(vi.mocked(markShown)).toHaveBeenCalledWith('S1')
+    expect(vi.mocked(markShown)).not.toHaveBeenCalledWith('S2', 'local')
+    expect(vi.mocked(markShown)).toHaveBeenCalledWith('S1', 'local')
 
     // Neither read yet: the one answered first is not the one shown.
     await go('/sessions/S3')

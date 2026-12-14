@@ -10,7 +10,7 @@
 // has the new name, and a refusal shows in the card until the next rename.
 import { computed, ref, useTemplateRef } from 'vue'
 import { ApiError, setPinned, Unreachable, type Session } from '../../api'
-import { kindOf, titleOf, type SessionStatus } from '../../sessions'
+import { kindOf, sessionRoute, titleOf, type SessionStatus } from '../../sessions'
 import { texts } from '../../texts'
 import { ago } from '../../time'
 import AgentLogo from '../ui/AgentLogo.vue'
@@ -89,7 +89,7 @@ const onHover =
 <template>
   <li class="group relative">
     <RouterLink
-      :to="`/sessions/${encodeURIComponent(session.id)}`"
+      :to="sessionRoute('local', session.id)"
       class="flex w-full flex-col gap-1 rounded-lg border px-2.5 py-2 text-left text-[13px] transition-colors duration-100 motion-reduce:transition-none"
       :class="cardClass"
       :aria-current="selected ? 'page' : undefined"

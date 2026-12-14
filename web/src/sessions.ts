@@ -17,8 +17,17 @@
 // events. A machine the core cannot reach, or whose Hub's API differs, has the list the core kept
 // from when it last could (`offline`, `incompatible`); its `machine.resync` reads it again.
 
-import { getCurrentScope, onScopeDispose, reactive, readonly, ref, watch, type Ref } from 'vue'
-import type { Router } from 'vue-router'
+import {
+  computed,
+  getCurrentScope,
+  onScopeDispose,
+  reactive,
+  readonly,
+  ref,
+  watch,
+  type Ref,
+} from 'vue'
+import type { RouteLocationRaw, Router } from 'vue-router'
 import {
   listAgents,
   listMachines,
@@ -46,6 +55,7 @@ import {
   type SessionEvent,
 } from './events'
 import { lockState } from './lock'
+import { onConversation, selectedMachine, selectedSessionId } from './selected'
 import { machinesState, resetMachines } from './machines'
 import { session } from './session'
 import { texts } from './texts'
@@ -603,12 +613,24 @@ export const STATUS_ORDER: readonly SessionStatus[] = [
   'ended',
 ]
 
-const open = ref<string | null>(null)
+/** Where conversation `id` of machine `m` opens. */
+export function sessionRoute(m: MachineId, id: string): RouteLocationRaw {
+  const path = `/sessions/${encodeURIComponent(id)}`
+  return m === 'local' ? path : `/m/${encodeURIComponent(m)}${path}`
+}
+
+const openConversationRef = ref<{ machine: MachineId; id: string } | null>(null)
 /**
- * The session whose conversation is open while the tab is in front; `null` when there is none,
- * and until `startSeenReporter` runs.
+ * The conversation open while the tab is in front, of whichever machine; `null` when there is
+ * none, and until `startSeenReporter` runs.
  */
-export const openId: Readonly<Ref<string | null>> = readonly(open)
+export const openSession: Readonly<Ref<{ machine: MachineId; id: string } | null>> =
+  readonly(openConversationRef)
+const open = computed(() =>
+  openConversationRef.value?.machine === 'local' ? openConversationRef.value.id : null,
+)
+/** The session of this machine whose conversation is open while the tab is in front (`openSession`). */
+export const openId: Readonly<Ref<string | null>> = open
 
 /**
  * A session's status: waiting for an answer; a result not seen yet (failed or done), unless its
@@ -643,30 +665,39 @@ export function startSeenReporter(router: Router): void {
     () => {
       const route = router.currentRoute.value
       // A locked page shows nothing, so nothing is seen.
-      return shown.value && !lockState.locked && route.path.startsWith('/sessions/')
-        ? String(route.params.id)
+      return shown.value && !lockState.locked && onConversation(route)
+        ? `${selectedMachine(route)}/${selectedSessionId(route)}`
         : null
     },
-    (id) => {
-      open.value = id
+    () => {
+      const route = router.currentRoute.value
+      const id = selectedSessionId(route)
+      openConversationRef.value =
+        shown.value && !lockState.locked && id !== null
+          ? { machine: selectedMachine(route), id }
+          : null
     },
     { immediate: true, flush: 'sync' },
   )
-  // Each part is compared on its own, so the same id and attention never send twice.
+  // Each part is compared on its own, so the same conversation and attention never send twice.
   watch(
     [
-      () => open.value,
-      () => sessionsState.sessions?.find((s) => s.id === open.value)?.attention ?? null,
+      () => openConversationRef.value,
+      () => {
+        const at = openConversationRef.value
+        if (at === null) return null
+        return sessionsOf(at.machine).sessions?.find((s) => s.id === at.id)?.attention ?? null
+      },
     ],
-    ([id, attention]) => {
-      if (id !== null && attention !== null) void markSeen(id)
+    ([at, attention]) => {
+      if (at !== null && attention !== null) void markSeen(at.id, at.machine)
     },
     { immediate: true },
   )
   if (getCurrentScope()) {
     onScopeDispose(() => {
       document.removeEventListener('visibilitychange', onVisibility)
-      open.value = null
+      openConversationRef.value = null
     })
   }
 }

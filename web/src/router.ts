@@ -34,6 +34,8 @@ export function makeRouter(history: RouterHistory = createWebHistory()) {
       { path: '/login', component: LoginView },
       { path: '/agents', component: AgentsAddress },
       { path: '/sessions/:id', component: ConversationView },
+      // A conversation of another machine (PRD-33).
+      { path: '/m/:machine/sessions/:id', component: ConversationView },
       { path: '/:rest(.*)*', redirect: '/' },
     ],
   })

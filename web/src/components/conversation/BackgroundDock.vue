@@ -10,11 +10,13 @@
 import { computed, onBeforeUnmount, reactive, ref, toRaw, watch } from 'vue'
 import { ApiError, stopBackgroundTask, type BackgroundItem } from '../../api'
 import { useNow } from '../../now'
+import { useMachine } from './machine'
 import { texts } from '../../texts'
 import DockCard from './DockCard.vue'
 import { STOP_WAIT_MS } from './stop'
 
 const props = defineProps<{ sessionId: string; items: BackgroundItem[] }>()
+const machine = useMachine()
 
 const open = ref(false)
 // Elapsed times count from this, moved every second while the card is open.
@@ -67,7 +69,7 @@ async function stop(id: string) {
     if (current) current.stopping = false
   }, STOP_WAIT_MS)
   try {
-    await stopBackgroundTask(props.sessionId, id)
+    await stopBackgroundTask(props.sessionId, id, machine.value)
   } catch (e) {
     // Not reached (the app shows that) leaves Stopping to the wait.
     const current = stillOf(id, row)

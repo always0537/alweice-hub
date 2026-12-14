@@ -5,10 +5,15 @@
 // Once the field closes the focus goes back to the button that opened it (`back`), unless it
 // went somewhere else.
 import { nextTick, onScopeDispose, ref, watch, type WatchStopHandle } from 'vue'
-import { ApiError, renameSession, Unreachable } from './api'
-import { sessionsState } from './sessions'
+import { ApiError, renameSession, Unreachable, type MachineId } from './api'
+import { sessionsOf } from './sessions'
 
-export function useRename(id: () => string, back: () => HTMLElement | null) {
+/** Renames conversation `id` of machine `machine` (this one unless given). */
+export function useRename(
+  id: () => string,
+  back: () => HTMLElement | null,
+  machine: () => MachineId = () => 'local',
+) {
   const editing = ref(false)
   const busy = ref(false)
   const error = ref('')
@@ -53,13 +58,14 @@ export function useRename(id: () => string, back: () => HTMLElement | null) {
 
   async function save(title: string) {
     const sid = id()
+    const m = machine()
     const mine = ++round
-    const titleNow = () => sessionsState.sessions?.find((s) => s.id === sid)?.title
+    const titleNow = () => sessionsOf(m).sessions?.find((s) => s.id === sid)?.title
     const sent = titleNow()
     busy.value = true
     let saved: string
     try {
-      saved = (await renameSession(sid, title)).title
+      saved = (await renameSession(sid, title, m)).title
     } catch (e) {
       if (mine !== round) return
       close()

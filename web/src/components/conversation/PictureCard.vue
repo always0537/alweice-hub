@@ -27,6 +27,7 @@ import PictureEnlarged from './PictureEnlarged.vue'
 import PictureFrame from './PictureFrame.vue'
 import ToolCard from './ToolCard.vue'
 import { MAX_HEIGHT_PART, PLACEHOLDER_PX } from './picture'
+import { useMachine } from './machine'
 import { pictureScrollKey } from './scroll'
 
 const props = defineProps<{
@@ -35,6 +36,7 @@ const props = defineProps<{
   live: boolean
   index?: number
 }>()
+const machine = useMachine()
 
 type State =
   | { kind: 'checking' }
@@ -87,7 +89,7 @@ async function check() {
   unreached = false
   let next: State
   try {
-    next = (await getPicture(id.value)) === 'present' ? { kind: 'present' } : { kind: 'expired' }
+    next = (await getPicture(id.value, machine.value)) === 'present' ? { kind: 'present' } : { kind: 'expired' }
   } catch (e) {
     if (e instanceof ApiError) next = { kind: 'failed', message: e.message }
     else {

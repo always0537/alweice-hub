@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   markShown,
   openConversation,
+  peekConversation,
   refreshConversation,
   releaseConversation,
   resetConversationCache,
@@ -564,5 +565,31 @@ describe('keeping ended ones', () => {
     await showEach(ids.slice(0, 20))
     expect(openConversation('S01').status).toBe('ready')
     expect(openConversation('L1').status).toBe('loading')
+  })
+})
+
+describe('other machines (PRD-33)', () => {
+  it("an id on two machines: each event goes to its own machine's entry (V17)", async () => {
+    const mine = await ready()
+    answer('GET /api/machines/a/api/sessions/S1/items', ok(viewOf('S1')))
+    const theirs = openConversation('S1', 'a')
+    await flush()
+    expect(theirs).not.toBe(mine)
+    expect(theirs).toMatchObject({ machine: 'a', id: 'S1', status: 'ready' })
+    expect(calls.filter((c) => c.path === '/api/machines/a/api/sessions/S1/items')).toHaveLength(1)
+
+    // Their seq counts on its own: 6 is new to a, whatever this machine has seen.
+    await send({ ...text(6, 'm1', 'there'), machine: 'a' })
+    expect(theirs.view!.items).toEqual([said('m1', 'there')])
+    expect(mine.view!.items).toEqual([])
+
+    await send(text(6, 'm2', 'here'))
+    expect(mine.view!.items).toEqual([said('m2', 'here')])
+    expect(theirs.view!.items).toEqual([said('m1', 'there')])
+
+    // Removed on a: only a's entry goes.
+    await send({ ...ev(7, 'removed', {}), machine: 'a' })
+    expect(peekConversation('S1', 'a')).toBeNull()
+    expect(peekConversation('S1')).toBe(mine)
   })
 })
