@@ -7,9 +7,11 @@ mod common;
 
 use std::time::Duration;
 
-use common::machines::{NO_RELEASE, browser, connect_to, eventually, with_token};
-use common::{TestCore, live, next, sign_in, try_connect};
-use hub_core::machines::MachineState;
+use common::machines::{
+    CONNECT_WITHIN, NO_RELEASE, Rig, browser, connect_to, eventually, rig, with_token,
+};
+use common::{TestCore, live, next, req, sign_in, try_connect};
+use hub_core::machines::{MachineState, Route};
 use hub_core::self_update::UpdateResult;
 use serde_json::{Value, json};
 
@@ -226,4 +228,65 @@ fn without_an_update_they_go_ahead() {
     let r = browser(&a, &cookie, "POST", "/api/machines/m3/redeploy", Some("{}"));
     assert_eq!(r.status, 202, "{}", r.body);
     assert!(r.json()["job"].is_string());
+}
+
+// ---- a container machine (Linux only; `HUB_TEST_SSHD_IMAGE`) ----
+
+/// The container's hub as version `0.0.1` (the test build reads its version from
+/// `alweice-hub.test-version`; `update` compares `bin/VERSION`), its core stopped: the one
+/// `install_hub` started has none of what the connection's `start` gives it.
+fn old_remote(r: &Rig) {
+    r.sh("~/.alweice-hub/bin/alweice-hub stop");
+    r.sh(
+        "cd ~/.alweice-hub/bin && printf 0.0.1 > alweice-hub.test-version \
+         && printf '0.0.1\\n' > VERSION",
+    );
+}
+
+/// The remote's `GET /api/hub/update` straight through the forward, with its token.
+fn remote_update_state(r: &Rig, id: &str) -> Value {
+    let Route::Up { base, host, token } = r.route(id) else {
+        panic!("{id} is not up");
+    };
+    let port: u16 = base.rsplit(':').next().unwrap().parse().unwrap();
+    let bearer = format!("Bearer {token}");
+    let resp = req(
+        port,
+        "GET",
+        "/api/hub/update",
+        &[("Host", &host), ("Authorization", &bearer)],
+        None,
+    );
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    resp.json()
+}
+
+#[test]
+fn connecting_puts_back_an_update_cut_off_in_the_middle_of_the_swap() {
+    let Some(mut r) = rig(true) else {
+        return;
+    };
+    old_remote(&r);
+    // As `install` swaps: `VERSION`, the sidecar and the executable renamed to `.old` in that
+    // order, the new executable and its version put in, the new `VERSION` not written yet;
+    // the update that did it is gone.
+    r.sh("cd ~/.alweice-hub/bin && mv VERSION VERSION.old \
+         && mv alweice-hub.test-version alweice-hub.test-version.old \
+         && mv alweice-hub alweice-hub.old && cp alweice-hub.old alweice-hub \
+         && printf 0.0.2 > alweice-hub.test-version \
+         && printf '{\"status\":\"running\",\"pid\":999999,\"startedAt\":1}' \
+            > ../update-result.json");
+    r.add_container("m1");
+    r.c.restart();
+    let view = r.wait_state("m1", MachineState::Connected, CONNECT_WITHIN);
+    assert_eq!(view.remote_version.as_deref(), Some("0.0.1"));
+    assert_eq!(r.sh("ls ~/.alweice-hub/bin | grep '\\.old$' || true"), "");
+    assert_eq!(r.sh("cat ~/.alweice-hub/bin/VERSION").trim(), "0.0.1");
+    // Not the file: the core that started took the result over and cleared it.
+    assert_eq!(
+        remote_update_state(&r, "m1"),
+        json!({"status": "failed", "step": null,
+               "message": "The update was interrupted; went back to 0.0.1.",
+               "log": null, "kept": "0.0.1", "rollbackFailed": false})
+    );
 }

@@ -1863,3 +1863,33 @@ async fn a_remote_core_that_does_not_come_back_is_start_failed_then_the_result()
     );
     assert!(!h.machines.is_updating(&m1()));
 }
+
+#[test]
+fn the_forward_puts_back_a_cut_off_update_before_it_starts_the_core() {
+    assert_eq!(
+        RemoteKind::Linux.hold(),
+        RemoteCmd::sh(
+            r#""$HOME/.alweice-hub/bin/alweice-hub" update --recover >/dev/null 2>&1; "$HOME/.alweice-hub/bin/alweice-hub" start >/dev/null 2>&1; cat >/dev/null"#
+        )
+    );
+    assert_eq!(
+        RemoteKind::Windows.hold(),
+        RemoteCmd::powershell(
+            r#"& "$env:USERPROFILE\.alweice-hub\bin\alweice-hub.exe" update --recover *> $null; & "$env:USERPROFILE\.alweice-hub\bin\alweice-hub.exe" start *> $null; [void][Console]::In.ReadToEnd()"#
+        )
+    );
+}
+
+#[test]
+fn the_result_file_is_read_from_the_default_data_folder() {
+    assert_eq!(
+        RemoteKind::Linux.update_result(),
+        RemoteCmd::sh(r#"cat "$HOME/.alweice-hub/update-result.json""#)
+    );
+    assert_eq!(
+        RemoteKind::Windows.update_result(),
+        RemoteCmd::powershell(
+            r#"Get-Content -Raw "$env:USERPROFILE\.alweice-hub\update-result.json""#
+        )
+    );
+}
