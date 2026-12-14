@@ -107,7 +107,8 @@ impl fmt::Display for StartError {
 
 impl std::error::Error for StartError {}
 
-/// The content of `core.json`: `{"pid":1234,"port":7800,"startedAt":1765090000123}`.
+/// The content of `core.json`: `{"pid":1234,"port":7800,"startedAt":1765090000123,
+/// "hubId":"01JF3Q8V7N2M4K5P6R7S8T9V0W","boundToSession":false}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoreFile {
     pub pid: u32,
@@ -117,6 +118,14 @@ pub struct CoreFile {
     /// before this field existed.
     #[serde(rename = "startedAt", default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<u64>,
+    /// This install's id from `hub_meta`, so `status` can report it without opening `hub.db`.
+    /// `None` when it could not be read, and in a `core.json` written before it was recorded.
+    #[serde(rename = "hubId", default, skip_serializing_if = "Option::is_none")]
+    pub hub_id: Option<String>,
+    /// Whether the core ends when the session that started it ends ([`Platform::bound_to_session`],
+    /// asked once at start). False in a `core.json` written before it was recorded.
+    #[serde(rename = "boundToSession", default)]
+    pub bound_to_session: bool,
 }
 
 pub fn read_core_file(data_dir: &Path) -> Option<CoreFile> {
@@ -240,6 +249,11 @@ pub async fn start(
     }
 
     let conn = store::open(&dir).map_err(StartError::Store)?;
+    // Not worth refusing to start over: `status` then reports no id.
+    let hub_id = store::hub_id(&conn)
+        .map_err(|e| Log::new(&dir).error(&format!("Cannot read the hub id: {e}")))
+        .ok()
+        .flatten();
 
     let token = random_secret();
     platform
@@ -286,6 +300,8 @@ pub async fn start(
         pid,
         port,
         started_at: Some(started_at),
+        hub_id,
+        bound_to_session: platform.bound_to_session(),
     };
     if let Err(e) = write_core_file(&dir, &record) {
         let _ = server.stop().await;

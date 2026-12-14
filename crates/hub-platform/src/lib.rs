@@ -233,6 +233,14 @@ pub trait Platform: Send + Sync {
         env_remove: &[&str],
     ) -> io::Result<u32>;
 
+    /// Whether this process ends when the session that started it ends. Windows: it is in a
+    /// job (`IsProcessInJob`) whose limits hold `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and neither
+    /// `JOB_OBJECT_LIMIT_BREAKAWAY_OK` nor `JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK` (an SSH
+    /// session's job, which `spawn_detached` could not leave); false when any call fails. Being
+    /// in a job alone says nothing: Explorer, the Task Scheduler and some terminals put
+    /// programs in jobs that let them go. Linux: false.
+    fn bound_to_session(&self) -> bool;
+
     // --- Windows login start: a value under the current user's Run key ---
 
     /// Whether login start is a Run value here (Windows: true; Linux: false).
@@ -292,6 +300,12 @@ pub trait Platform: Send + Sync {
 
     /// Whether `/var/lib/systemd/linger/<user>` exists. Windows: false.
     fn linger_enabled(&self, user: &str) -> bool;
+
+    /// Whether linger is on, asked without a user manager to talk to: `loginctl show-user
+    /// <user> -p Linger --value` (5 s at most). `Some(true)` when it succeeds and prints `yes`;
+    /// `Some(false)` for any other answer, a non-zero exit or a timeout; `None` when there is
+    /// no `loginctl` (no systemd). Windows: `None`.
+    fn linger_without_user_bus(&self, user: &str) -> Option<bool>;
 
     /// The effective user's name from the password database. Windows: unsupported.
     fn current_user_name(&self) -> io::Result<String>;
@@ -438,6 +452,10 @@ impl Platform for NativePlatform {
         manage::spawn_detached(exe, args, cwd, env_remove)
     }
 
+    fn bound_to_session(&self) -> bool {
+        manage::bound_to_session()
+    }
+
     fn has_run_values(&self) -> bool {
         manage::HAS_RUN_VALUES
     }
@@ -505,6 +523,10 @@ impl Platform for NativePlatform {
 
     fn linger_enabled(&self, user: &str) -> bool {
         manage::linger_enabled(user)
+    }
+
+    fn linger_without_user_bus(&self, user: &str) -> Option<bool> {
+        manage::linger_without_user_bus(user)
     }
 
     fn current_user_name(&self) -> io::Result<String> {

@@ -44,6 +44,8 @@ pub struct FakeState {
     pub terminated: Vec<u32>,
     pub spawned: Vec<Spawned>,
     pub next_pid: u32,
+    /// What `bound_to_session` says (false unless a test sets it).
+    pub bound_to_session: bool,
     /// What `has_run_values` says (false, like Linux, unless a test sets it).
     pub has_run_values: bool,
     pub run_values: BTreeMap<String, String>,
@@ -56,6 +58,9 @@ pub struct FakeState {
     /// Whether `enable_linger_no_ask` succeeds.
     pub linger_allowed: bool,
     pub linger: BTreeSet<String>,
+    /// What `linger_without_user_bus` answers for every user (`None`, no `loginctl`, unless a test
+    /// sets it).
+    pub linger_without_bus: Option<bool>,
     pub user: String,
     /// The folders `user_path_add` put on PATH.
     pub user_path: Vec<PathBuf>,
@@ -73,6 +78,7 @@ impl Default for FakeState {
             terminated: Vec::new(),
             spawned: Vec::new(),
             next_pid: 40_000,
+            bound_to_session: false,
             has_run_values: false,
             run_values: BTreeMap::new(),
             disabled_in_task_manager: BTreeSet::new(),
@@ -83,6 +89,7 @@ impl Default for FakeState {
             stopped_units: Vec::new(),
             linger_allowed: true,
             linger: BTreeSet::new(),
+            linger_without_bus: None,
             user: "tester".to_string(),
             user_path: Vec::new(),
             can_delete_running_exe: true,
@@ -205,6 +212,10 @@ impl Platform for FakePlatform {
         Ok(pid)
     }
 
+    fn bound_to_session(&self) -> bool {
+        self.state().bound_to_session
+    }
+
     fn has_run_values(&self) -> bool {
         self.state().has_run_values
     }
@@ -310,6 +321,10 @@ impl Platform for FakePlatform {
 
     fn linger_enabled(&self, user: &str) -> bool {
         self.state().linger.contains(user)
+    }
+
+    fn linger_without_user_bus(&self, _user: &str) -> Option<bool> {
+        self.state().linger_without_bus
     }
 
     fn current_user_name(&self) -> io::Result<String> {

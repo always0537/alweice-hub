@@ -41,6 +41,9 @@ $env:ALWEICE_HUB_PORT = '7900'; $env:ALWEICE_HUB_WITH_WEB = '1'
 irm https://always0537.github.io/alweice-hub/install.ps1 | iex
 ```
 
+`--port auto` (Windows: `$env:ALWEICE_HUB_PORT = 'auto'`) takes the first free port from 7800 to
+7899.
+
 Running the install command again installs the latest version over the installed one (stopping
 and starting the core) and puts back what is missing: the PATH entry, the core running, and
 starting at login when that setting is on. It never changes your settings: the port and

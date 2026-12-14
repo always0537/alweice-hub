@@ -241,17 +241,28 @@ impl Setup {
     /// After a successful script: installed, on PATH, running this version, temporary folder
     /// gone.
     fn check_installed(&self, out: &Output) {
+        self.check_installed_on(out, self.port..=self.port);
+    }
+
+    /// `check_installed` for a script that let `install` pick the port: on one in `ports`. The
+    /// port it runs on.
+    fn check_installed_on(&self, out: &Output, ports: std::ops::RangeInclusive<u16>) -> u16 {
         assert!(
             out.status.success(),
             "stdout: {}\nstderr: {}",
             text(&out.stdout),
             text(&out.stderr)
         );
+        let s = self.status();
+        let port = s["port"]
+            .as_u64()
+            .and_then(|p| u16::try_from(p).ok())
+            .unwrap();
+        assert!(ports.contains(&port), "{port}");
         let stdout = text(&out.stdout);
         assert!(
             stdout.contains(&format!(
-                "Alweice Hub {VERSION} is running at http://127.0.0.1:{}/.",
-                self.port
+                "Alweice Hub {VERSION} is running at http://127.0.0.1:{port}/."
             )),
             "{stdout}"
         );
@@ -262,11 +273,10 @@ impl Setup {
                 .trim(),
             VERSION
         );
-        let s = self.status();
         assert_eq!(s["running"], true);
         assert_eq!(s["runningVersion"], VERSION);
-        assert_eq!(s["port"], self.port);
         assert!(self.tmp_is_empty(), "the script left its temporary folder");
+        port
     }
 
     /// After a failed script: non-zero, nothing installed, temporary folder gone.
@@ -360,10 +370,14 @@ mod powershell {
     /// `powershell -Command "& { <settings>; iex (Get-Content <install.ps1> -Raw) }"`, as
     /// `irm ... | iex` runs it.
     fn script(s: &Setup, settings: &str) -> Output {
+        run_timed(script_cmd(s, &s.port.to_string(), settings))
+    }
+
+    /// The command `script` runs, with `port` in `ALWEICE_HUB_PORT`.
+    fn script_cmd(s: &Setup, port: &str, settings: &str) -> Command {
         let ps1 = s.scripts.join("install.ps1");
         let body = format!(
-            "& {{ $env:ALWEICE_HUB_PORT='{}'; {settings} iex (Get-Content -LiteralPath '{}' -Raw) }}",
-            s.port,
+            "& {{ $env:ALWEICE_HUB_PORT='{port}'; {settings} iex (Get-Content -LiteralPath '{}' -Raw) }}",
             ps1.display().to_string().replace('\'', "''")
         );
         let mut cmd = Command::new("powershell");
@@ -371,7 +385,22 @@ mod powershell {
         s.envs(&mut cmd);
         cmd.env_remove("ALWEICE_HUB_WITH_WEB")
             .env_remove("ALWEICE_HUB_PORT");
-        run_timed(cmd)
+        cmd
+    }
+
+    #[test]
+    #[ignore]
+    fn the_script_passes_port_auto_on() {
+        if !real_os() {
+            return;
+        }
+        let s = Setup::new();
+        let (first, held) = common::free_ports_in_a_row(1);
+        drop(held);
+        let mut cmd = script_cmd(&s, "auto", "");
+        cmd.env("HUB_TEST_AUTO_PORT_FIRST", first.to_string());
+        let out = run_timed(cmd);
+        s.check_installed_on(&out, first..=first + 99);
     }
 
     #[test]
@@ -460,9 +489,14 @@ mod sh {
 
     /// `sh install.sh --port <p> <args>`; `path` replaces PATH when given.
     fn script(s: &Setup, args: &[&str], path: Option<&Path>) -> Output {
+        run_timed(script_cmd(s, &s.port.to_string(), args, path))
+    }
+
+    /// The command `script` runs, with `port` after `--port`.
+    fn script_cmd(s: &Setup, port: &str, args: &[&str], path: Option<&Path>) -> Command {
         let mut cmd = Command::new("sh");
         cmd.arg(s.scripts.join("install.sh"))
-            .args(["--port", &s.port.to_string()])
+            .args(["--port", port])
             .args(args);
         s.envs(&mut cmd);
         if !real_os() {
@@ -471,7 +505,18 @@ mod sh {
         if let Some(path) = path {
             cmd.env("PATH", path);
         }
-        run_timed(cmd)
+        cmd
+    }
+
+    #[test]
+    fn the_script_passes_port_auto_on() {
+        let s = Setup::new();
+        let (first, held) = common::free_ports_in_a_row(1);
+        drop(held);
+        let mut cmd = script_cmd(&s, "auto", &[], None);
+        cmd.env("HUB_TEST_AUTO_PORT_FIRST", first.to_string());
+        let out = run_timed(cmd);
+        s.check_installed_on(&out, first..=first + 99);
     }
 
     /// A folder with links to the tools the script and `install` use, without curl: a machine

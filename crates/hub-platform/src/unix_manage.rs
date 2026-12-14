@@ -137,31 +137,50 @@ pub(crate) fn spawn_detached(
     Ok(child.id())
 }
 
-/// Runs a program directly (no shell), with stdin, stdout and stderr on `/dev/null`, and waits
-/// up to 5 s; on timeout it is killed and an error returned.
-fn run(program: &str, args: &[&str]) -> io::Result<ExitStatus> {
+/// Runs a program directly (no shell), with stdin on `/dev/null`, and waits up to 5 s; on
+/// timeout it is killed and an error returned. Its exit status and what it printed on stdout.
+/// A program that cannot be started keeps the error's kind (`NotFound` when it is not there).
+fn run_capturing(program: &str, args: &[&str]) -> io::Result<(ExitStatus, String)> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| io::Error::other(format!("cannot run {program}: {e}")))?;
-    let mut stderr = child.stderr.take();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut text = String::new();
-        if let Some(s) = stderr.as_mut() {
-            let _ = s.read_to_string(&mut text);
-        }
-        let _ = tx.send(text);
-    });
+        .map_err(|e| io::Error::new(e.kind(), format!("cannot run {program}: {e}")))?;
+    // Both pipes are read on threads of their own, so a program filling one never blocks.
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_string(&mut text);
+            }
+            let _ = tx.send(text);
+        });
+        rx
+    };
+    let stdout = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let stderr = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
     let deadline = Instant::now() + COMMAND_TIMEOUT;
     loop {
         match child.try_wait()? {
             Some(status) => {
-                let _ = rx.recv_timeout(Duration::from_millis(200));
-                return Ok(status);
+                let _ = stderr.recv_timeout(Duration::from_millis(200));
+                let out = stdout
+                    .recv_timeout(Duration::from_millis(200))
+                    .unwrap_or_default();
+                return Ok((status, out));
             }
             None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             None => {
@@ -174,6 +193,11 @@ fn run(program: &str, args: &[&str]) -> io::Result<ExitStatus> {
             }
         }
     }
+}
+
+/// [`run_capturing`] without its output.
+fn run(program: &str, args: &[&str]) -> io::Result<ExitStatus> {
+    run_capturing(program, args).map(|(status, _)| status)
 }
 
 /// Runs the program and turns a non-zero exit into an error.
@@ -250,6 +274,21 @@ pub(crate) fn linger_enabled(user: &str) -> bool {
     Path::new("/var/lib/systemd/linger").join(user).exists()
 }
 
+/// What `loginctl show-user <user> -p Linger --value` answered: on only for a success that
+/// printed `yes`.
+fn loginctl_says_linger(success: bool, stdout: &str) -> bool {
+    success && stdout.trim() == "yes"
+}
+
+/// `None` only when `loginctl` is not there (no systemd); any other failure counts as off.
+pub(crate) fn linger_without_user_bus(user: &str) -> Option<bool> {
+    match run_capturing("loginctl", &["show-user", user, "-p", "Linger", "--value"]) {
+        Ok((status, stdout)) => Some(loginctl_says_linger(status.success(), &stdout)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => Some(false),
+    }
+}
+
 /// `loginctl --no-ask-password enable-linger <user>`; succeeds only when linger is on
 /// afterwards. `--no-ask-password` makes polkit refuse rather than prompt.
 pub(crate) fn enable_linger_no_ask(user: &str) -> io::Result<()> {
@@ -282,6 +321,11 @@ pub(crate) fn current_user_name() -> io::Result<String> {
         }
         Ok(CStr::from_ptr(pwd.pw_name).to_string_lossy().into_owned())
     }
+}
+
+/// No job objects here: a process started with `setsid` outlives the session.
+pub(crate) fn bound_to_session() -> bool {
+    false
 }
 
 pub(crate) fn run_value_get(_name: &str) -> io::Result<Option<String>> {
@@ -401,6 +445,20 @@ mod tests {
         assert!(!is_alive(pid));
         assert_eq!(process_started_at(pid), None);
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn linger_without_bus_answers() {
+        assert!(loginctl_says_linger(true, "yes\n"));
+        assert!(!loginctl_says_linger(true, "no\n"));
+        assert!(!loginctl_says_linger(true, ""));
+        assert!(!loginctl_says_linger(false, "yes\n"));
+    }
+
+    #[test]
+    fn a_missing_program_is_not_found() {
+        let err = run_capturing("alweice-hub-no-such-program", &[]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]

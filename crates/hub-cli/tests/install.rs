@@ -251,6 +251,136 @@ fn a_fresh_install_on_a_used_port_leaves_nothing() {
     assert_eq!(e.config()["port"], port);
 }
 
+/// `install --port auto` in a fresh folder, with the ports it tries moved off 7800 to `first`
+/// (and to `count` of them when given). A fresh install registers login start and changes PATH:
+/// on Linux without systemd and in a fake home, so it runs everywhere there; on Windows (the
+/// Run value, PATH) only as a real OS test.
+fn install_auto(e: &Env, first: u16, count: Option<u16>) -> std::process::Output {
+    let mut cmd = e.cmd(
+        &e.downloaded(VERSION, false),
+        &["install", "--port", "auto"],
+    );
+    cmd.env("HUB_TEST_AUTO_PORT_FIRST", first.to_string());
+    if let Some(count) = count {
+        cmd.env("HUB_TEST_AUTO_PORT_COUNT", count.to_string());
+    }
+    if cfg!(unix) {
+        cmd.env("HUB_TEST_NO_SYSTEMD", "1");
+    }
+    common::install_env::run_timed(cmd)
+}
+
+#[test]
+#[cfg_attr(windows, ignore)]
+fn port_auto_takes_the_first_port_when_free() {
+    if cfg!(windows) && !real_os() {
+        return;
+    }
+    let e = Env::new();
+    let (first, held) = common::free_ports_in_a_row(1);
+    drop(held);
+    let out = install_auto(&e, first, None);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(e.config()["port"], first);
+    assert_eq!(e.status()["port"], first);
+    assert_eq!(e.status()["running"], true);
+}
+
+#[test]
+#[cfg_attr(windows, ignore)]
+fn port_auto_skips_a_port_in_use() {
+    if cfg!(windows) && !real_os() {
+        return;
+    }
+    let e = Env::new();
+    let (first, mut held) = common::free_ports_in_a_row(3);
+    // The first stays taken; the next two are let go.
+    held.truncate(1);
+    let out = install_auto(&e, first, None);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let port = e.config()["port"].as_u64().unwrap();
+    assert!(
+        port > u64::from(first) && port < u64::from(first) + 100,
+        "{port}"
+    );
+    let s = e.status();
+    assert_eq!(s["port"], port);
+    assert_eq!(s["running"], true);
+    assert!(
+        text(&out.stdout).contains(&format!("is running at http://127.0.0.1:{port}/.")),
+        "{}",
+        text(&out.stdout)
+    );
+}
+
+#[test]
+#[cfg_attr(windows, ignore)]
+fn port_auto_with_every_port_in_use_fails_at_start() {
+    if cfg!(windows) && !real_os() {
+        return;
+    }
+    let e = Env::new();
+    let (first, _held) = common::free_ports_in_a_row(3);
+    let last = first + 2;
+    let out = install_auto(&e, first, Some(3));
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        text(&out.stderr).trim(),
+        format!(
+            "Install failed at start: Port {last} is in use. Run the install command again with \
+             --port <port> (Windows: set $env:ALWEICE_HUB_PORT first). Log: {}",
+            e.data().join("logs").join("core.log").display()
+        )
+    );
+    assert!(!e.bin().exists());
+    assert!(!e.on_path());
+    assert_eq!(e.config()["port"], last);
+}
+
+/// Over an install, `--port auto` leaves the port setting as it is and says nothing about it.
+#[test]
+#[cfg_attr(windows, ignore)]
+fn port_auto_over_an_install_changes_nothing() {
+    if cfg!(windows) && !real_os() {
+        return;
+    }
+    let e = Env::new();
+    let (first, held) = common::free_ports_in_a_row(1);
+    drop(held);
+    assert!(install_auto(&e, first, None).status.success());
+    let other = free_port();
+    let mut cmd = e.cmd(&e.exe(), &["config", "set", "port", &other.to_string()]);
+    if cfg!(unix) {
+        cmd.env("HUB_TEST_NO_SYSTEMD", "1");
+    }
+    assert!(common::install_env::run_timed(cmd).status.success());
+    let out = install_auto(&e, first, None);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        !text(&out.stdout).contains("Port is already set"),
+        "{}",
+        text(&out.stdout)
+    );
+    assert_eq!(e.config()["port"], other);
+}
+
+/// `--port` takes a port from 1 to 65535 or `auto`; anything else stops at the arguments,
+/// before the data folder is looked at.
+#[test]
+fn port_must_be_a_port_or_auto() {
+    let d = common::DataDir::new();
+    for bad in ["abc", "0", "65536"] {
+        let out = d.run(&["install", "--port", bad]);
+        assert_ne!(out.status.code(), Some(0), "{bad}");
+        assert!(
+            text(&out.stderr).contains("--port"),
+            "{bad}: {}",
+            text(&out.stderr)
+        );
+    }
+    assert!(!d.path().exists());
+}
+
 /// `uninstall` keeps the data; `uninstall --purge` removes the folder.
 #[test]
 #[ignore]

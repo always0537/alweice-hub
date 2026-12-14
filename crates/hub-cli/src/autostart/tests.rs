@@ -219,6 +219,35 @@ fn no_systemd() {
 }
 
 #[test]
+fn linger_without_a_user_manager_asks_loginctl() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = FakePlatform::new(dir.path());
+    p.state().user_services = false;
+    // The linger file says nothing here: only loginctl is asked.
+    p.state().linger.insert("tester".to_string());
+    let c = ctx(&p, dir.path());
+    for answer in [Some(true), Some(false), None] {
+        p.state().linger_without_bus = answer;
+        assert_eq!(linger(&c), answer);
+    }
+    // With a user manager the linger file decides, whatever loginctl would say.
+    p.state().user_services = true;
+    p.state().linger_without_bus = Some(false);
+    assert_eq!(linger(&c), Some(true));
+}
+
+#[test]
+fn linger_on_windows_is_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = FakePlatform::new(dir.path());
+    p.state().has_run_values = true;
+    p.state().linger_without_bus = Some(true);
+    p.state().linger.insert("tester".to_string());
+    let c = ctx(&p, dir.path());
+    assert_eq!(linger(&c), None);
+}
+
+#[test]
 fn a_dollar_in_the_folder_is_refused_for_systemd() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("a$b");

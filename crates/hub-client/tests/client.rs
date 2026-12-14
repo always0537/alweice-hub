@@ -356,7 +356,9 @@ fn core_json_with_and_without_the_start_time() {
         Some(hub_client::CoreFile {
             pid: 5,
             port: 7801,
-            started_at: Some(1_765_090_000_123)
+            started_at: Some(1_765_090_000_123),
+            hub_id: None,
+            bound_to_session: false,
         })
     );
     std::fs::write(dir.path().join("core.json"), r#"{"pid":5,"port":7801}"#).unwrap();
@@ -364,6 +366,56 @@ fn core_json_with_and_without_the_start_time() {
         hub_client::read_core_file(dir.path()).unwrap().started_at,
         None
     );
+}
+
+#[test]
+fn core_json_with_and_without_bound_to_session() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("core.json"),
+        r#"{"pid":5,"port":7801,"startedAt":1,"boundToSession":true}"#,
+    )
+    .unwrap();
+    assert!(
+        hub_client::read_core_file(dir.path())
+            .unwrap()
+            .bound_to_session
+    );
+    // A core.json from a core that did not record it.
+    std::fs::write(
+        dir.path().join("core.json"),
+        r#"{"pid":5,"port":7801,"startedAt":1}"#,
+    )
+    .unwrap();
+    assert!(
+        !hub_client::read_core_file(dir.path())
+            .unwrap()
+            .bound_to_session
+    );
+}
+
+#[test]
+fn core_json_with_and_without_the_hub_id() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("core.json"),
+        r#"{"pid":5,"port":7801,"startedAt":1,"hubId":"01JF3Q8V7N2M4K5P6R7S8T9V0W"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        hub_client::read_core_file(dir.path())
+            .unwrap()
+            .hub_id
+            .as_deref(),
+        Some("01JF3Q8V7N2M4K5P6R7S8T9V0W")
+    );
+    // A core.json from a core that did not record it.
+    std::fs::write(
+        dir.path().join("core.json"),
+        r#"{"pid":5,"port":7801,"startedAt":1}"#,
+    )
+    .unwrap();
+    assert_eq!(hub_client::read_core_file(dir.path()).unwrap().hub_id, None);
 }
 
 #[test]

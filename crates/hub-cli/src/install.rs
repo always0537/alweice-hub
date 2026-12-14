@@ -28,6 +28,7 @@
 
 use std::fs;
 use std::io::{self, Read};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
@@ -47,6 +48,61 @@ const VERIFY_WAIT: Duration = Duration::from_secs(30);
 const VERSION_WAIT: Duration = Duration::from_secs(10);
 const VERSION_FILE: &str = "VERSION";
 const OLD: &str = ".old";
+
+/// How many ports `--port auto` tries, from the first.
+const AUTO_PORTS: u16 = 100;
+
+/// `install --port`: a port, or `auto`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortArg {
+    Number(u16),
+    Auto,
+}
+
+/// `--port`'s value: `auto`, or a port from 1 to 65535.
+pub fn parse_port(value: &str) -> Result<PortArg, String> {
+    if value == "auto" {
+        return Ok(PortArg::Auto);
+    }
+    match value.parse::<u16>() {
+        Ok(0) | Err(_) => Err("expected a port from 1 to 65535, or auto".to_string()),
+        Ok(port) => Ok(PortArg::Number(port)),
+    }
+}
+
+/// The first of `count` ports from `first` that `free` says yes to; the last of them when none
+/// is, so that starting the core reports that port in use. The range ends at 65535.
+fn pick_port(first: u16, count: u16, free: impl Fn(u16) -> bool) -> u16 {
+    let mut last = first;
+    for port in (0..count.max(1)).map_while(|i| first.checked_add(i)) {
+        if free(port) {
+            return port;
+        }
+        last = port;
+    }
+    last
+}
+
+/// Free right now? Only tried and let go, as `start_core` does; the core binds it again. Never
+/// held: nothing is kept open while the install goes on.
+fn port_free(port: u16) -> bool {
+    TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+/// Where `--port auto` starts and how many ports it tries.
+#[cfg(feature = "test-hooks")]
+fn auto_ports() -> (u16, u16) {
+    let read = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u16>().ok());
+    (
+        read("HUB_TEST_AUTO_PORT_FIRST").unwrap_or(core_config::DEFAULT_PORT),
+        read("HUB_TEST_AUTO_PORT_COUNT").unwrap_or(AUTO_PORTS),
+    )
+}
+
+#[cfg(not(feature = "test-hooks"))]
+fn auto_ports() -> (u16, u16) {
+    (core_config::DEFAULT_PORT, AUTO_PORTS)
+}
 
 /// A step that failed: its name (`platform`, `lock`, `recover`, `config`, `stop`, `backup`, `copy`,
 /// `web`, `path`, `autostart`, `start`, `verify`) and why.
@@ -362,7 +418,7 @@ struct Install<'a, 'b> {
     ctx: &'a Ctx<'b>,
     version: String,
     with_web: bool,
-    port: Option<u16>,
+    port: Option<PortArg>,
     /// `--update`: run by `alweice-hub update`.
     update: bool,
     /// `--web-archive`: the web app to put in instead of downloading it (`--update` only).
@@ -417,12 +473,13 @@ impl<'a, 'b> Install<'a, 'b> {
         restore_olds(data_dir).map_err(|e| failure("recover", e.to_string()))
     }
 
-    /// Step 5: a fresh install writes the settings; otherwise they stay as the user has them.
+    /// Step 5: a fresh install writes the settings; otherwise they stay as the user has them
+    /// (`--port auto` then asks for nothing).
     fn config(&mut self) -> Result<Config, Failure> {
         let data_dir = &self.ctx.data_dir;
         let current = config::load(data_dir).map_err(|m| failure("config", m))?;
         if !self.fresh {
-            if let Some(port) = self.port
+            if let Some(PortArg::Number(port)) = self.port
                 && port != current.port
             {
                 println!(
@@ -432,9 +489,17 @@ impl<'a, 'b> Install<'a, 'b> {
             }
             return Ok(current);
         }
+        let port = match self.port {
+            None => core_config::DEFAULT_PORT,
+            Some(PortArg::Number(port)) => port,
+            Some(PortArg::Auto) => {
+                let (first, count) = auto_ports();
+                pick_port(first, count, port_free)
+            }
+        };
         let wanted = Config {
             autostart: true,
-            port: self.port.unwrap_or(core_config::DEFAULT_PORT),
+            port,
             ..Config::default()
         };
         self.ctx
@@ -792,7 +857,7 @@ fn print_failure(ctx: &Ctx, f: &Failure, update: bool) -> ExitCode {
 /// `install`; with `update`, the `--update` mode `alweice-hub update` runs.
 pub fn run(
     ctx: &Ctx,
-    port: Option<u16>,
+    port: Option<PortArg>,
     with_web: bool,
     update: bool,
     web_archive: Option<PathBuf>,

@@ -17,6 +17,12 @@ use windows::Win32::Storage::FileSystem::{
     FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows::Win32::System::Console::GetConsoleWindow;
+use windows::Win32::System::JobObjects::{
+    IsProcessInJob, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    QueryInformationJobObject,
+};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_EXPAND_SZ, REG_ROUTINE_FLAGS, REG_SZ,
     REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_REG_BINARY, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
@@ -25,11 +31,12 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, GetProcessTimes, InitializeProcThreadAttributeList,
-    LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject,
+    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetProcessTimes,
+    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
+    WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
@@ -411,6 +418,38 @@ pub(crate) fn run_value_enable_in_task_manager(name: &str) -> io::Result<()> {
     remove_value(STARTUP_APPROVED_KEY, name)
 }
 
+/// Whether a job with these limits ends its processes when its last handle closes and lets none
+/// of them leave.
+fn job_binds(flags: JOB_OBJECT_LIMIT) -> bool {
+    let has = |f: JOB_OBJECT_LIMIT| flags.0 & f.0 != 0;
+    has(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+        && !has(JOB_OBJECT_LIMIT_BREAKAWAY_OK)
+        && !has(JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)
+}
+
+pub(crate) fn bound_to_session() -> bool {
+    let mut in_job = windows::core::BOOL::default();
+    // SAFETY: the pseudo handle of this process needs no closing; `in_job` outlives the call.
+    if unsafe { IsProcessInJob(GetCurrentProcess(), None, &mut in_job) }.is_err()
+        || !in_job.as_bool()
+    {
+        return false;
+    }
+    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    // SAFETY: no job handle asks about the job this process is in; `info` is the struct this
+    // information class expects, with its size.
+    let read = unsafe {
+        QueryInformationJobObject(
+            None,
+            JobObjectExtendedLimitInformation,
+            (&raw mut info).cast(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            None,
+        )
+    };
+    read.is_ok() && job_binds(info.BasicLimitInformation.LimitFlags)
+}
+
 pub(crate) fn has_console_window() -> bool {
     // SAFETY: plain Win32 call without arguments.
     !unsafe { GetConsoleWindow() }.is_invalid()
@@ -679,6 +718,10 @@ pub(crate) fn enable_linger_no_ask(_user: &str) -> io::Result<()> {
     Err(unsupported())
 }
 
+pub(crate) fn linger_without_user_bus(_user: &str) -> Option<bool> {
+    None
+}
+
 pub(crate) fn current_user_name() -> io::Result<String> {
     Err(unsupported())
 }
@@ -750,6 +793,16 @@ mod tests {
             assert!(d.join(name).is_file(), "{name}");
         }
         assert!(d.join("alweice-hub-cleanup-777.exe").is_dir());
+    }
+
+    #[test]
+    fn only_a_kill_on_close_job_without_breakaway_binds() {
+        let kill = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        assert!(job_binds(kill));
+        assert!(!job_binds(JOB_OBJECT_LIMIT(0)));
+        assert!(!job_binds(kill | JOB_OBJECT_LIMIT_BREAKAWAY_OK));
+        assert!(!job_binds(kill | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK));
+        assert!(!job_binds(JOB_OBJECT_LIMIT_BREAKAWAY_OK));
     }
 
     #[test]

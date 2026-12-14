@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn port_values() {
+    assert_eq!(parse_port("auto"), Ok(PortArg::Auto));
+    assert_eq!(parse_port("7811"), Ok(PortArg::Number(7811)));
+    assert_eq!(parse_port("65535"), Ok(PortArg::Number(65535)));
+    for bad in ["0", "65536", "abc", "", "Auto", "-1"] {
+        assert!(parse_port(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn auto_takes_the_first_free_port() {
+    assert_eq!(pick_port(7800, 100, |_| true), 7800);
+    assert_eq!(pick_port(7800, 100, |p| p > 7802), 7803);
+    assert_eq!(pick_port(7800, 100, |p| p == 7899), 7899);
+    // None free: the last one, which the start step then reports in use.
+    assert_eq!(pick_port(7800, 100, |_| false), 7899);
+    // Nothing above 65535 is tried.
+    assert_eq!(pick_port(65534, 100, |_| false), 65535);
+    assert_eq!(pick_port(65534, 100, |p| p == 65535), 65535);
+    // Only the ports in the range are asked about.
+    let asked = std::cell::RefCell::new(Vec::new());
+    pick_port(10, 3, |p| {
+        asked.borrow_mut().push(p);
+        false
+    });
+    assert_eq!(asked.into_inner(), vec![10, 11, 12]);
+}
+
+#[test]
 fn rollback_outcome_messages() {
     const BACK: &str = "Could not go back to 0.0.1; run the install command again to repair.";
     const BACK_UNKNOWN: &str =

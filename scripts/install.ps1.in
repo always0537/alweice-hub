@@ -3,7 +3,8 @@
 #   irm https://always0537.github.io/alweice-hub/install.ps1 | iex
 #
 # Settings, as environment variables set before running it:
-#   $env:ALWEICE_HUB_PORT = '<port>'    the port the core listens on
+#   $env:ALWEICE_HUB_PORT = '<port>'    the port the core listens on; 'auto' takes the first
+#                                       free one from 7800 to 7899
 #   $env:ALWEICE_HUB_WITH_WEB = '1'     also install the web app
 #
 # Downloads this version's executable and SHA256SUMS from the GitHub Release into a new temporary

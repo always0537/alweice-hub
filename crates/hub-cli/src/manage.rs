@@ -366,12 +366,19 @@ pub struct Status {
     pub web: (bool, Option<String>),
     /// A newer release named by `update.json`, when the update check is on (text only).
     pub new_version: Option<String>,
+    /// The running core's `hubId` from `core.json` (JSON only); `None` when it is not running.
+    pub hub_id: Option<String>,
+    /// The running core's `boundToSession` from `core.json` (JSON only); false when it is not
+    /// running.
+    pub bound_to_session: bool,
 }
 
 pub fn gather(ctx: &Ctx, config: &Config) -> Status {
+    // Only a core that answers counts: a `core.json` left behind must not report an id.
+    let (core, running) = running_core(ctx).unzip();
     Status {
         version: crate::version::current(),
-        running: running_core(ctx).map(|(_, info)| info),
+        running,
         port: config.port,
         setting: config.autostart,
         login: autostart::state(ctx),
@@ -383,6 +390,8 @@ pub fn gather(ctx: &Ctx, config: &Config) -> Status {
             crate::install::installed_version(&ctx.data_dir).as_deref(),
         )
         .map(|v| v.to_string()),
+        bound_to_session: core.as_ref().is_some_and(|c| c.bound_to_session),
+        hub_id: core.and_then(|c| c.hub_id),
     }
 }
 
@@ -440,6 +449,8 @@ pub fn status_json(s: &Status) -> serde_json::Value {
         "autostart": s.login.is_on(),
         "linger": s.linger,
         "webInstalled": s.web.0,
+        "hubId": s.hub_id,
+        "boundToSession": s.bound_to_session,
     })
 }
 
