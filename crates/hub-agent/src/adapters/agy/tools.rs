@@ -10,6 +10,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+pub(super) use crate::adapters::relative::relative_to;
 use crate::agent_mcp::{RENDER_HTML, SERVER_NAME};
 use crate::session::{
     Cutter, SessionEvent, TodoEntry, TodoOp, TodoStatus, ToolDiff, ToolKind, ToolTodos, input_json,
@@ -275,32 +276,6 @@ fn target_of(call: &Call, cwd: &str) -> Option<String> {
                 .find_map(|key| str_field(input, key).and_then(target_text))
         })
         .or_else(|| call.title.as_deref().and_then(target_text))
-}
-
-/// The segments of a path, `\` and `/` alike (agy mixes them within one call).
-fn segments(path: &str) -> impl Iterator<Item = &str> {
-    path.split(['\\', '/'])
-        .filter(|s| !s.is_empty() && *s != ".")
-}
-
-/// Whether two segments are the same; a drive (`C:`) in either case.
-fn same_segment(a: &str, b: &str) -> bool {
-    a == b || (a.ends_with(':') && a.eq_ignore_ascii_case(b))
-}
-
-/// `path` relative to the folder `cwd`, joined with `/`, when it is inside it; `None`
-/// otherwise (and for `cwd` itself).
-pub(super) fn relative_to(path: &str, cwd: &str) -> Option<String> {
-    let mut rest = segments(path);
-    let mut base = segments(cwd).peekable();
-    base.peek()?;
-    for segment in base {
-        if !same_segment(rest.next()?, segment) {
-            return None;
-        }
-    }
-    let rest: Vec<&str> = rest.collect();
-    (!rest.is_empty()).then(|| rest.join("/"))
 }
 
 /// The output an update carries: the text blocks of its `content` joined with `\n`, else its
