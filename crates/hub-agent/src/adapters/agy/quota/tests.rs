@@ -8,7 +8,7 @@ use hub_platform::testing::{CliScript, Recording, read_recording, write_recordin
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::{AGY_QUOTA, OUTPUT_LIMIT, classify_output, parse_usage_output, read_capped, run_usage};
+use super::{AGY_QUOTA, KEEP_BYTES, drain_capped, judge_run, parse_usage, run_probe};
 use crate::quota::{Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow};
 use crate::{AgentEnv, AgentKind};
 
@@ -212,11 +212,8 @@ fn usage_output_rules() {
         "Checking for updates...\r\n\r\n{}\r\n\r\ndone\r\n",
         fixture()
     );
-    assert_eq!(parse_usage_output(&noisy), Ok(recorded_quota()));
-    assert_eq!(
-        classify_output(&noisy, "", Some(0), false),
-        Ok(recorded_quota())
-    );
+    assert_eq!(parse_usage(&noisy), Ok(recorded_quota()));
+    assert_eq!(judge_run(&noisy, "", Some(0), false), Ok(recorded_quota()));
 
     // A disabled bucket goes; a group with every bucket disabled goes.
     let line = fixture_with(|v| {
@@ -225,7 +222,7 @@ fn usage_output_rules() {
         bucket(v, 1, 1)["disabled"] = json!(true);
     });
     assert_eq!(
-        parse_usage_output(&line),
+        parse_usage(&line),
         Ok(Quota {
             groups: vec![gemini(vec![w("7d", 514, Some(1797382941))])]
         })
@@ -237,7 +234,7 @@ fn usage_output_rules() {
             bucket(v, g, b)["disabled"] = json!(true);
         }
     });
-    assert_eq!(parse_usage_output(&line), Ok(Quota { groups: Vec::new() }));
+    assert_eq!(parse_usage(&line), Ok(Quota { groups: Vec::new() }));
 
     // Windows other than 5h and weekly go; an epoch reset time is none.
     let line = fixture_with(|v| {
@@ -245,7 +242,7 @@ fn usage_output_rules() {
         bucket(v, 0, 0)["reset_time"] = json!("1970-01-01T00:00:00Z");
     });
     assert_eq!(
-        parse_usage_output(&line),
+        parse_usage(&line),
         Ok(Quota {
             groups: vec![
                 gemini(vec![w("7d", 514, None)]),
@@ -269,7 +266,7 @@ fn usage_output_rules() {
                 .remove(0);
         });
         assert_eq!(
-            parse_usage_output(&line),
+            parse_usage(&line),
             Ok(Quota {
                 groups: vec![third_party(vec![w("5h", used, None), w("7d", 0, None)])]
             }),
@@ -291,7 +288,7 @@ fn usage_output_rules() {
         }]);
     });
     assert_eq!(
-        parse_usage_output(&line),
+        parse_usage(&line),
         Ok(Quota {
             groups: vec![QuotaGroup {
                 id: "other".to_string(),
@@ -305,14 +302,14 @@ fn usage_output_rules() {
     // A usage line without groups.
     let line = fixture_with(|v| v["command"]["data"] = json!("none"));
     assert_eq!(
-        classify_output(&line, "", Some(0), false),
+        judge_run(&line, "", Some(0), false),
         Err(unavailable("unexpected usage output"))
     );
 }
 
 #[test]
 fn usage_output_errors() {
-    let classify = |stdout: &str, stderr: &str| classify_output(stdout, stderr, Some(1), false);
+    let classify = |stdout: &str, stderr: &str| judge_run(stdout, stderr, Some(1), false);
     let turn = Err(unavailable("usage ran a model turn"));
 
     // A model turn.
@@ -386,19 +383,19 @@ fn usage_output_errors() {
 
     // Nothing printed, timed out, exit codes.
     assert_eq!(
-        classify_output("", "", Some(0), false),
+        judge_run("", "", Some(0), false),
         Err(unavailable("agy reported no usage"))
     );
     assert_eq!(
-        classify_output("", "", None, true),
+        judge_run("", "", None, true),
         Err(unavailable("agy /usage timed out"))
     );
     assert_eq!(
-        classify_output("", "starting\nboom\n\n", Some(3), false),
+        judge_run("", "starting\nboom\n\n", Some(3), false),
         Err(unavailable("agy exited with 3: boom"))
     );
     assert_eq!(
-        classify_output("", "", Some(3), false),
+        judge_run("", "", Some(3), false),
         Err(unavailable("agy exited with 3"))
     );
 }
@@ -435,7 +432,7 @@ async fn usage_timeout_kills_the_group() {
     // Windows machine the grandchild took 1.3 to 5 s to appear (its PowerShell starts slowly).
     let timeout = Duration::from_secs(10);
     let started = Instant::now();
-    let result = run_usage(&fake.env(), &fake.probe, timeout).await;
+    let result = run_probe(&fake.env(), &fake.probe, timeout).await;
     let took = started.elapsed();
     assert_eq!(result, Err(unavailable("agy /usage timed out")));
     assert!(
@@ -467,11 +464,207 @@ async fn dropping_the_read_kills_the_group() {
 async fn output_is_capped() {
     let output = format!("{}\n{}\n", "x".repeat(600 * 1024), fixture());
     let mut kept = Vec::new();
-    read_capped(Some(output.as_bytes()), &mut kept).await;
-    assert_eq!(kept.len(), OUTPUT_LIMIT);
+    drain_capped(output.as_bytes(), &mut kept).await;
+    assert_eq!(kept.len(), KEEP_BYTES);
     let stdout = String::from_utf8_lossy(&kept);
     assert!(matches!(
-        classify_output(&stdout, "", Some(0), false),
+        judge_run(&stdout, "", Some(0), false),
         Err(QuotaError::Unavailable { .. })
     ));
+}
+
+#[test]
+fn every_signed_out_phrase_is_not_signed_in() {
+    for phrase in [
+        "not logged into antigravity",
+        "not logged in",
+        "not signed in",
+        "not authenticated",
+        "not-authenticated",
+        "unauthenticated",
+        "run agy login",
+        "please sign in",
+        "please log in",
+        "sign in to antigravity",
+        "no credentials",
+        "authentication required",
+    ] {
+        let stderr = format!("Error: {}", phrase.to_uppercase());
+        assert_eq!(
+            judge_run("", &stderr, Some(1), false),
+            Err(QuotaError::NotSignedIn),
+            "{phrase}"
+        );
+    }
+    assert_eq!(
+        judge_run("Please Sign In first", "", Some(1), false),
+        Err(QuotaError::NotSignedIn)
+    );
+}
+
+#[test]
+fn classification_order() {
+    // A model turn beats a usage line.
+    assert_eq!(
+        judge_run(
+            &fixture_with(|v| v["num_turns"] = json!(1)),
+            "",
+            Some(0),
+            false
+        ),
+        Err(unavailable("usage ran a model turn"))
+    );
+    // A usage line beats an AGY_ERROR.
+    assert_eq!(
+        judge_run(
+            &fixture(),
+            r#"AGY_ERROR:{"error_code":429}"#,
+            Some(0),
+            false
+        ),
+        Ok(recorded_quota())
+    );
+    // An AGY_ERROR beats a signed-out phrase.
+    assert_eq!(
+        judge_run(
+            "",
+            "AGY_ERROR:{\"error_code\":429}\nError: not logged in",
+            Some(1),
+            false
+        ),
+        Err(unavailable("rate limited"))
+    );
+    // A signed-out phrase beats a timeout.
+    assert_eq!(
+        judge_run("", "please sign in", None, true),
+        Err(QuotaError::NotSignedIn)
+    );
+    // AGY_ERROR's status in any case.
+    assert_eq!(
+        judge_run(
+            "",
+            r#"AGY_ERROR:{"status":"permission_denied"}"#,
+            Some(1),
+            false
+        ),
+        Err(unavailable("no Antigravity quota for this account"))
+    );
+    // Text after the object.
+    assert_eq!(
+        judge_run(
+            "",
+            r#"AGY_ERROR:{"error_code":429} retrying"#,
+            Some(1),
+            false
+        ),
+        Err(unavailable("rate limited"))
+    );
+    // Status and code disagree: 403's group comes before 429's.
+    assert_eq!(
+        judge_run(
+            "",
+            r#"AGY_ERROR:{"status":"PERMISSION_DENIED","error_code":429}"#,
+            Some(1),
+            false
+        ),
+        Err(unavailable("no Antigravity quota for this account"))
+    );
+}
+
+#[test]
+fn buckets_and_groups_missing_fields_are_dropped() {
+    let without_gemini_7d = Ok(Quota {
+        groups: vec![
+            gemini(vec![w("5h", 30, Some(1796966039))]),
+            third_party(vec![w("5h", 0, None), w("7d", 0, None)]),
+        ],
+    });
+    let bucket_changes: [fn(&mut Value); 4] = [
+        |v| {
+            bucket(v, 0, 0).as_object_mut().unwrap().remove("id");
+        },
+        |v| {
+            bucket(v, 0, 0)
+                .as_object_mut()
+                .unwrap()
+                .remove("remaining_fraction");
+        },
+        |v| bucket(v, 0, 0)["remaining_fraction"] = json!("0.5"),
+        |v| bucket(v, 0, 0)["window"] = json!("monthly"),
+    ];
+    for (index, change) in bucket_changes.into_iter().enumerate() {
+        assert_eq!(
+            parse_usage(&fixture_with(change)),
+            without_gemini_7d,
+            "case {index}"
+        );
+    }
+
+    let gemini_only = Ok(Quota {
+        groups: vec![gemini(vec![
+            w("5h", 30, Some(1796966039)),
+            w("7d", 514, Some(1797382941)),
+        ])],
+    });
+    let group_changes: [fn(&mut Value); 2] = [
+        |v| {
+            v["command"]["data"]["groups"][1]
+                .as_object_mut()
+                .unwrap()
+                .remove("name");
+        },
+        |v| v["command"]["data"]["groups"][1]["name"] = json!(""),
+    ];
+    for (index, change) in group_changes.into_iter().enumerate() {
+        assert_eq!(
+            parse_usage(&fixture_with(change)),
+            gemini_only,
+            "case {index}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn group_is_killed_after_a_normal_exit() {
+    // On Windows the fake's grandchild keeps the stderr pipe open, so this read ends by the
+    // 30 s timeout (still `Ok`: a usage line beats a timeout); on Linux it ends at once.
+    let fake = Fake::new();
+    let cli = fake.agy(CliScript {
+        stdout: vec![fixture()],
+        grandchild: true,
+        ..CliScript::default()
+    });
+    assert_eq!(
+        AGY_QUOTA.read(&fake.env(), None, &fake.probe).await,
+        Ok(recorded_quota())
+    );
+    assert_gone(&read_recording(&cli).unwrap()).await;
+}
+
+#[tokio::test]
+async fn startup_failures_have_fixed_messages() {
+    // No agy: nothing is made on disk.
+    let fake = Fake::new();
+    assert_eq!(
+        AGY_QUOTA.read(&fake.env(), None, &fake.probe).await,
+        Err(unavailable(
+            "agy not found on PATH. Install it, then refresh."
+        ))
+    );
+    assert!(!fake.probe.exists());
+
+    // The probe folder cannot be made: its parent is a file.
+    let fake = Fake::new();
+    fake.agy(CliScript {
+        stdout: vec![fixture()],
+        ..CliScript::default()
+    });
+    std::fs::write(fake.probe.parent().unwrap(), "").unwrap();
+    match AGY_QUOTA.read(&fake.env(), None, &fake.probe).await {
+        // The rest is the OS's error text, which differs by system and language.
+        Err(QuotaError::Unavailable { message, .. }) => {
+            assert!(message.starts_with("couldn't make "), "{message}")
+        }
+        other => panic!("{other:?}"),
+    }
 }
