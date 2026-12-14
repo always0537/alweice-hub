@@ -25,8 +25,6 @@ pub(crate) enum Header {
     /// A line without it is skipped.
     Required,
     /// Taken by its shape alone, whatever `jsonrpc` holds or whether it is there.
-    // Only tests build it until the Codex adapter uses it.
-    #[cfg_attr(not(test), allow(dead_code))]
     Optional,
 }
 
