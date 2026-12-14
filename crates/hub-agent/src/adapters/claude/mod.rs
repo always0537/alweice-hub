@@ -73,8 +73,6 @@ fn has_account_key(file: &Path) -> bool {
     de.deserialize_map(HasKey(ACCOUNT_KEY)).unwrap_or(false) && de.end().is_ok()
 }
 
-/// The account's `.claude.json`: in the home folder for the default folder, inside `dir`
-/// otherwise.
 fn state_file(home: &Path, dir: Option<&Path>) -> PathBuf {
     match dir {
         None => home.join(STATE_FILE),
