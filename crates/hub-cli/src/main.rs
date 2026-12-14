@@ -91,6 +91,9 @@ enum Command {
         /// that it outlives the core it stops, and print the first thing it writes there
         #[arg(long, hide = true, conflicts_with = "result_file")]
         background: bool,
+        /// Put back an update that was cut off, and say so in update-result.json
+        #[arg(long, hide = true, conflicts_with_all = ["result_file", "background"])]
+        recover: bool,
     },
     /// Stop the core and remove it, its login start and its PATH entry; the data stays
     Uninstall {
@@ -183,9 +186,12 @@ fn main() -> ExitCode {
         Command::Update {
             result_file,
             background,
+            recover,
         } => {
             if background {
                 with_ctx(update::background)
+            } else if recover {
+                with_ctx(update::recover)
             } else {
                 with_ctx(|ctx| update::run(ctx, result_file.as_deref()))
             }

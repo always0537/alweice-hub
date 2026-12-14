@@ -295,7 +295,7 @@ fn set_members(data_dir: &Path) -> Vec<PathBuf> {
 
 /// The members of the set that have a `*.old` (other `*.old` names in `bin/` are not this
 /// set's).
-fn olds(data_dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn olds(data_dir: &Path) -> Vec<PathBuf> {
     set_members(data_dir)
         .into_iter()
         .filter(|m| fs::symlink_metadata(old_of(m)).is_ok())
@@ -399,6 +399,49 @@ fn delete_olds(data_dir: &Path) {
     }
 }
 
+/// What `recover` found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Recovered {
+    /// No swap left unfinished.
+    Nothing,
+    /// The swap had finished; only its leftovers were deleted.
+    Finished,
+    /// The swap had not finished: the old set was put back.
+    PutBack,
+}
+
+/// Whether the swap that left `*.old` entries had finished: `bin/VERSION` is what the installed
+/// executable says it is.
+pub(crate) fn swap_finished(data_dir: &Path) -> bool {
+    let exe = paths::installed_exe(data_dir);
+    match installed_version(data_dir) {
+        Some(v) => exe.is_file() && exe_version(&exe).as_deref() == Some(v.as_str()),
+        None => false,
+    }
+}
+
+/// A swap a previous run did not finish is put back, `hub.db` included as far as its backup
+/// says, or, when it did finish, its leftovers are deleted. Backups left without a swap to put
+/// back are deleted too.
+pub(crate) fn recover(ctx: &Ctx) -> Result<Recovered, Failure> {
+    let data_dir = &ctx.data_dir;
+    if olds(data_dir).is_empty() {
+        let _ = delete_db_backups(data_dir);
+        return Ok(Recovered::Nothing);
+    }
+    if swap_finished(data_dir) {
+        delete_olds(data_dir);
+        let _ = delete_db_backups(data_dir);
+        return Ok(Recovered::Finished);
+    }
+    stop(ctx, "recover")?;
+    // Without a backup or the marker the database stays as it is: the interrupted swap may
+    // be from a version that made no backups.
+    restore_db(data_dir).map_err(|e| failure("recover", e.to_string()))?;
+    restore_olds(data_dir).map_err(|e| failure("recover", e.to_string()))?;
+    Ok(Recovered::PutBack)
+}
+
 /// Stops the core; the failure when it does not stop.
 fn stop(ctx: &Ctx, step: &'static str) -> Result<bool, Failure> {
     match manage::stop_core(ctx) {
@@ -449,30 +492,9 @@ impl<'a, 'b> Install<'a, 'b> {
         paths::bin_dir(&self.ctx.data_dir)
     }
 
-    /// Step 3: a swap a previous run did not finish is put back first, `hub.db` included as far
-    /// as its backup says, or, when it did finish (`bin/VERSION` is what the executable says),
-    /// its leftovers are deleted. Backups left without a swap to put back are deleted too.
+    /// Step 3.
     fn recover(&self) -> Result<(), Failure> {
-        let data_dir = &self.ctx.data_dir;
-        if olds(data_dir).is_empty() {
-            let _ = delete_db_backups(data_dir);
-            return Ok(());
-        }
-        let exe = paths::installed_exe(data_dir);
-        let finished = match installed_version(data_dir) {
-            Some(v) => exe.is_file() && exe_version(&exe).as_deref() == Some(v.as_str()),
-            None => false,
-        };
-        if finished {
-            delete_olds(data_dir);
-            let _ = delete_db_backups(data_dir);
-            return Ok(());
-        }
-        stop(self.ctx, "recover")?;
-        // Without a backup or the marker the database stays as it is: the interrupted swap may
-        // be from a version that made no backups.
-        restore_db(data_dir).map_err(|e| failure("recover", e.to_string()))?;
-        restore_olds(data_dir).map_err(|e| failure("recover", e.to_string()))
+        recover(self.ctx).map(|_| ())
     }
 
     /// Step 5: a fresh install writes the settings; otherwise they stay as the user has them

@@ -179,3 +179,77 @@ mod background {
         );
     }
 }
+
+mod recovered {
+    use super::*;
+
+    fn interrupted(version: &str) -> UpdateResult {
+        UpdateResult::Failed(Failed {
+            step: None,
+            message: format!("The update was interrupted; went back to {version}."),
+            log: None,
+            kept: Some(version.to_string()),
+            rollback_failed: false,
+        })
+    }
+
+    #[test]
+    fn put_back_or_cut_off_before_the_swap() {
+        for outcome in [Recovered::PutBack, Recovered::Nothing] {
+            for ended in [false, true] {
+                assert_eq!(
+                    recovered_result(Ok(outcome), ended, Some("0.0.1"), Some("0.0.1")),
+                    (Some(interrupted("0.0.1")), true)
+                );
+            }
+        }
+        assert_eq!(
+            recovered_result(Ok(Recovered::PutBack), false, None, None),
+            (
+                Some(UpdateResult::Failed(Failed::plain(
+                    "The update was interrupted; went back to the previous version."
+                ))),
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn a_finished_swap_is_done_unless_the_file_says_how_it_ended() {
+        assert_eq!(
+            recovered_result(Ok(Recovered::Finished), false, Some("0.0.2"), Some("0.0.1")),
+            (
+                Some(UpdateResult::Done {
+                    from: None,
+                    to: "0.0.2".to_string()
+                }),
+                true
+            )
+        );
+        assert_eq!(
+            recovered_result(Ok(Recovered::Finished), true, Some("0.0.2"), Some("0.0.1")),
+            (None, true)
+        );
+    }
+
+    #[test]
+    fn a_failed_rollback_asks_for_a_repair() {
+        for (old, shown) in [(Some("0.0.1"), "0.0.1"), (None, "the previous version")] {
+            assert_eq!(
+                recovered_result(Err(()), false, Some("0.0.2"), old),
+                (
+                    Some(UpdateResult::Failed(Failed {
+                        step: None,
+                        message: format!(
+                            "Could not go back to {shown}; run the install command again to repair."
+                        ),
+                        log: None,
+                        kept: None,
+                        rollback_failed: true,
+                    })),
+                    false
+                )
+            );
+        }
+    }
+}

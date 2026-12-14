@@ -26,9 +26,10 @@ use hub_client::release::{self, ReleaseError};
 use hub_client::version::Version;
 
 use crate::autostart::Ctx;
+use crate::install::Recovered;
 use crate::update_result::{self, Failed, Found, UpdateResult};
 use crate::web::{self, ARCHIVE, remove_any, rename_retry};
-use crate::{install, paths, version};
+use crate::{install, manage, paths, version};
 
 const NOT_INSTALLED: &str = "Alweice Hub is not installed. Install it with the command in the \
                              README: https://github.com/always0537/alweice-hub#install";
@@ -368,17 +369,174 @@ fn start_in_background(ctx: &Ctx, installed: &Path, wait: Duration) -> Result<St
     }
 }
 
+/// How `--recover` ended, before it is written: `recover`'s outcome (`Err` when it failed),
+/// `bin/VERSION` after it and `bin/VERSION.old` before it, and whether the result file already
+/// holds how an update ended. What to write (if anything) and whether that is a success.
+fn recovered_result(
+    outcome: Result<Recovered, ()>,
+    ended: bool,
+    version: Option<&str>,
+    old_version: Option<&str>,
+) -> (Option<UpdateResult>, bool) {
+    match outcome {
+        // Only the leftovers of a finished swap: an update that ended and said so keeps its word.
+        Ok(Recovered::Finished) if ended => (None, true),
+        Ok(Recovered::Finished) => (
+            Some(UpdateResult::Done {
+                from: None,
+                to: version.unwrap_or_default().to_string(),
+            }),
+            true,
+        ),
+        // Put back, or interrupted before anything was swapped: either way the version there now.
+        Ok(Recovered::PutBack | Recovered::Nothing) => {
+            let shown = version.unwrap_or("the previous version");
+            let failed = Failed {
+                kept: version.map(str::to_string),
+                ..Failed::plain(format!("The update was interrupted; went back to {shown}."))
+            };
+            (Some(UpdateResult::Failed(failed)), true)
+        }
+        Err(()) => (
+            Some(UpdateResult::Failed(Failed {
+                rollback_failed: true,
+                ..Failed::plain(repair_line(old_version))
+            })),
+            false,
+        ),
+    }
+}
+
+/// What to say when the old version could not be put back.
+fn repair_line(old_version: Option<&str>) -> String {
+    format!(
+        "Could not go back to {}; run the install command again to repair.",
+        old_version.unwrap_or("the previous version")
+    )
+}
+
+/// `bin/VERSION.old`: the version a swap was moving away from.
+fn old_version(data_dir: &Path) -> Option<String> {
+    let file = install::old_of(&paths::bin_dir(data_dir).join("VERSION"));
+    std::fs::read_to_string(file)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// `update --recover`: puts back an update that was cut off (its process ended while the result
+/// file still says `running`, or a swap left `*.old` entries), and says in the result file what
+/// happened. Nothing to do while another install or update holds the lock, nor while the update
+/// the file names still runs.
+pub fn recover(ctx: &Ctx) -> ExitCode {
+    if let Err(line) = check_installed(ctx) {
+        eprintln!("{line}");
+        return ExitCode::FAILURE;
+    }
+    let _lock = match hub_client::install_lock::acquire(&ctx.data_dir) {
+        Ok(lock) => lock,
+        // Still at work.
+        Err(hub_client::install_lock::LockError::Busy) => return ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let file = ctx.data_dir.join(update_result::FILE);
+    let found = update_result::read(&file);
+    let interrupted = match found {
+        // It writes `running` before it takes the lock, so a live one may not hold it yet.
+        Found::Running { pid, started_at } => {
+            if manage::same_process(ctx, pid, started_at) {
+                return ExitCode::SUCCESS;
+            }
+            true
+        }
+        _ => false,
+    };
+    let data_dir = &ctx.data_dir;
+    let leftovers = !install::olds(data_dir).is_empty();
+    if !interrupted && !leftovers {
+        return ExitCode::SUCCESS;
+    }
+    let old = old_version(data_dir);
+    let outcome = put_back(ctx, leftovers).map_err(|()| {
+        eprintln!("{}", repair_line(old.as_deref()));
+    });
+    let ended = matches!(found, Found::Ended(_));
+    let (result, ok) = recovered_result(
+        outcome,
+        ended,
+        install::installed_version(data_dir).as_deref(),
+        old.as_deref(),
+    );
+    if let Some(result) = result {
+        Record::new(Some(&file)).write(&result);
+    }
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// `bin/<executable>.<pid>.recovering`: where `--recover` moves its own executable out of the
+/// way. Not a `.old` name, so it is never taken for a swap's leftover.
+fn moved_aside(exe: &Path) -> PathBuf {
+    let mut name = exe.as_os_str().to_os_string();
+    name.push(format!(".{}.recovering", std::process::id()));
+    PathBuf::from(name)
+}
+
+/// `install`'s `recover`. Where a running executable cannot be deleted (Windows) and the swap has
+/// to be put back with the executable's `.old`, the `bin/` executable is this very process,
+/// which `recover` would have to delete: it is renamed out of the way first (a running
+/// executable can be renamed), and deleted by `cleanup --wait` once this process has exited.
+/// Whenever `recover` leaves no executable in `bin/`, it is renamed back, so that something
+/// there still runs.
+fn put_back(ctx: &Ctx, leftovers: bool) -> Result<Recovered, ()> {
+    let data_dir = &ctx.data_dir;
+    let exe = paths::installed_exe(data_dir);
+    // A finished swap only loses its `*.old` entries, and one cut off before the executable was
+    // renamed keeps this executable where it is: neither deletes it.
+    if !leftovers
+        || ctx.platform.can_delete_running_exe()
+        || std::fs::symlink_metadata(install::old_of(&exe)).is_err()
+        || install::swap_finished(data_dir)
+    {
+        return install::recover(ctx).map_err(|_| ());
+    }
+    let aside = moved_aside(&exe);
+    rename_retry(&exe, &aside).map_err(|e| {
+        eprintln!("{}: {e}", exe.display());
+    })?;
+    let recovered = install::recover(ctx).map_err(|_| ());
+    if std::fs::symlink_metadata(&exe).is_err() {
+        let _ = rename_retry(&aside, &exe);
+    } else {
+        delete_after_exit(ctx, aside);
+    }
+    recovered
+}
+
 /// Step 7 where a running executable cannot be deleted (Windows): the swap renamed this very
 /// process's executable to `bin/<executable>.old`, so a copy of it in the temporary folder runs
 /// `cleanup --wait <this pid> <that file>`, which deletes it once this process has exited and
 /// let go of the lock (as `uninstall` does). If that copy cannot start, the file stays until the
 /// next install's `recover` removes it; the update has succeeded all the same.
 fn delete_old_after_exit(ctx: &Ctx) {
-    let p = ctx.platform;
     let old = install::old_of(&paths::installed_exe(&ctx.data_dir));
-    if p.can_delete_running_exe() || !old.exists() {
+    if ctx.platform.can_delete_running_exe() || !old.exists() {
         return;
     }
+    delete_after_exit(ctx, old);
+}
+
+/// Has a copy of this executable in the temporary folder delete `file` in `bin/` once this
+/// process has exited and let go of the lock (`cleanup --wait`). Nothing happens when the copy
+/// cannot start; the file stays.
+fn delete_after_exit(ctx: &Ctx, file: PathBuf) {
+    let p = ctx.platform;
     let Ok(copy) = p.copy_self_to_temp() else {
         return;
     };
@@ -386,7 +544,7 @@ fn delete_old_after_exit(ctx: &Ctx) {
         "cleanup".into(),
         "--wait".into(),
         std::process::id().to_string().into(),
-        old.into_os_string(),
+        file.into_os_string(),
     ];
     let cwd = copy
         .parent()
