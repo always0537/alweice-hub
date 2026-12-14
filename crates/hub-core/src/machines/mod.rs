@@ -29,6 +29,7 @@ use tokio::task::JoinHandle;
 use crate::log::Log;
 use crate::server::Db;
 
+pub(crate) mod add;
 pub(crate) mod api;
 mod cache;
 pub(crate) mod forward;

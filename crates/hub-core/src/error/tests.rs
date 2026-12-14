@@ -35,6 +35,16 @@ fn the_machine_routes_codes_have_their_statuses() {
         ),
         (ApiError::timeout(), StatusCode::BAD_GATEWAY, "TIMEOUT"),
         (ApiError::ssh_missing(), StatusCode::CONFLICT, "SSH_MISSING"),
+        (
+            ApiError::invalid_target(),
+            StatusCode::BAD_REQUEST,
+            "INVALID_TARGET",
+        ),
+        (
+            ApiError::host_key_unknown(),
+            StatusCode::BAD_GATEWAY,
+            "HOST_KEY_UNKNOWN",
+        ),
     ];
     for (e, status, code) in cases {
         assert_eq!((e.status, e.code), (status, code));

@@ -296,6 +296,24 @@ impl ApiError {
         )
     }
 
+    /// A target to add that is neither a `Host` of the ssh config nor `user@host[:port]`.
+    pub fn invalid_target() -> ApiError {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "INVALID_TARGET",
+            "Enter an SSH host from your config or user@host[:port].",
+        )
+    }
+
+    /// ssh could not check a host key it needs before the machine's own: a jump host's.
+    pub fn host_key_unknown() -> ApiError {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            "HOST_KEY_UNKNOWN",
+            "The jump host's key is not trusted yet. Connect to it once with ssh in a terminal first.",
+        )
+    }
+
     /// Not in the API's list of common codes; `OPTIONS` (no CORS) and wrong methods get it.
     pub fn method_not_allowed() -> ApiError {
         Self::new(

@@ -10,7 +10,7 @@ use hub_ssh::testing::{Account, Sshd};
 use hub_ssh::{Ssh, parse_target};
 use serde_json::Value;
 
-use super::{TestCore, askpass_exe, next, try_connect};
+use super::{JSON, Resp, TestCore, askpass_exe, next, origin, try_connect};
 
 /// How long a connection may take: ssh, the remote core starting, the reads through it.
 pub const CONNECT_WITHIN: Duration = Duration::from_secs(60);
@@ -38,6 +38,28 @@ pub fn rig(remote_hub: bool) -> Option<Rig> {
     std::fs::write(&config, "").unwrap();
     c.ssh_config = Some(config);
     Some(Rig { c, sshd })
+}
+
+/// A request signed in as the browser: the cookie, and for a write the page's `Origin` and a
+/// JSON body.
+pub fn browser(c: &TestCore, cookie: &str, method: &str, path: &str, body: Option<&str>) -> Resp {
+    let origin = origin(c);
+    let mut headers = vec![("Cookie", cookie)];
+    if method != "GET" {
+        headers.push(("Origin", &origin));
+        headers.push(JSON);
+    }
+    c.req(method, path, &headers, body)
+}
+
+/// The same with the CLI's token.
+pub fn with_token(c: &TestCore, method: &str, path: &str, body: Option<&str>) -> Resp {
+    let bearer = c.bearer();
+    let mut headers = vec![("Authorization", bearer.as_str())];
+    if method != "GET" {
+        headers.push(JSON);
+    }
+    c.req(method, path, &headers, body)
 }
 
 pub fn free_port() -> u16 {

@@ -48,6 +48,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(CONNECT_PATH, post(connect))
         .route(HOST_KEY_PROBE_PATH, post(check_host_key))
         .route(HOST_KEY_PATH, post(accept_host_key))
+        .merge(super::add::routes())
 }
 
 /// A machine name as given (renaming, adding), without the spaces around it, or
