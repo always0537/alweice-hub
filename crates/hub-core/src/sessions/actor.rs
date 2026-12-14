@@ -456,7 +456,7 @@ impl Actor {
                 self.sessions.attention_done(&self.id).await;
                 self.touch(None).await;
             }
-            SessionEvent::Title { title } => {
+            SessionEvent::Title { title, .. } => {
                 self.forward(&event);
                 self.touch(Some(title.clone())).await;
             }

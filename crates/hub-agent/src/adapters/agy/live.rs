@@ -380,8 +380,11 @@ impl AgyLive {
                     && self.title.as_deref() != Some(title)
                 {
                     self.title = Some(title.to_string());
+                    // agy cannot tell whose name it is, so `by_user` never changes and
+                    // comparing the title alone is comparing the pair.
                     self.queue.push_back(SessionEvent::Title {
                         title: title.to_string(),
+                        by_user: false,
                     });
                 }
             }

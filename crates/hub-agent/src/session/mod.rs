@@ -188,9 +188,14 @@ pub enum SessionEvent {
     /// A reply the agent sent by itself while no turn ran has been sent in full; its text came
     /// as `text` events. `{"type":"reply_arrived","data":{}}`. Adds no item.
     ReplyArrived {},
-    /// The agent's title for the session.
+    /// The agent's title for the session:
+    /// `{"type":"title","data":{"title":"PRD-30 調查","byUser":true}}`. `by_user` is whether the
+    /// agent's record shows the user gave this name themselves (a rename), not the agent; `false`
+    /// when the agent cannot tell, and when it is missing from the JSON.
     Title {
         title: String,
+        #[serde(default)]
+        by_user: bool,
     },
     /// The CLI ended; `reason` (from [`ExitInfo::reason`]) is `null` when it exited with 0.
     /// Always the last event of a live session.
@@ -405,6 +410,9 @@ pub struct Transcript {
     pub items: Vec<Item>,
     /// `None` when the record has none.
     pub title: Option<String>,
+    /// Whether the record shows `title` is a name the user gave themselves (a rename), not one
+    /// the agent made or the first prompt; `false` when it cannot tell or there is no title.
+    pub title_by_user: bool,
     /// Unix seconds; `None` when the record has none.
     pub updated_at: Option<i64>,
 }

@@ -19,7 +19,7 @@ use tokio::task::JoinHandle;
 use super::Claude;
 use super::paths::read_session_file;
 use super::sessions::{account_dir, read_history};
-use super::title::{agent_title_of, head_and_tail};
+use super::title::{agent_title_of, custom_title_of, head_and_tail};
 use crate::AgentKind;
 use crate::agent_mcp::SERVER_NAME;
 use crate::session::{
@@ -262,9 +262,9 @@ pub(super) struct ClaudeLive {
     cwd: PathBuf,
     /// The title read after the last turn, while it is being read. Kept here so a cancelled
     /// `next_event` goes on waiting for it (K44).
-    title_task: Option<JoinHandle<Option<String>>>,
-    /// The last title handed out.
-    title: Option<String>,
+    title_task: Option<JoinHandle<Option<(String, bool)>>>,
+    /// The last title handed out, with whether it was the user's own name.
+    title: Option<(String, bool)>,
     /// Events read but not handed out yet.
     queue: VecDeque<SessionEvent>,
     /// Lines to write on stdin before reading on: answers to the CLI's control requests, and
@@ -545,14 +545,17 @@ impl ClaudeLive {
         self.title_task = Some(tokio::task::spawn_blocking(move || {
             let file = read_session_file(&account, &cwd, &id)?;
             let (head, tail) = head_and_tail(file.content.as_bytes());
-            agent_title_of(&head, &tail)
+            let by_user = custom_title_of(&head, &tail).is_some();
+            agent_title_of(&head, &tail).map(|title| (title, by_user))
         }));
     }
 
-    /// The title read after the last turn, when there is one and it is not the last one
-    /// handed out. Only the user's or Claude's own title: the first prompt, which the caller
-    /// already shows, is not a title here.
-    async fn new_title(&mut self) -> Option<String> {
+    /// The title read after the last turn, with whether it is the user's own name, when there
+    /// is one and the pair is not the last one handed out. The same text now named by the user
+    /// is new: the core keeps a name the user gave from being replaced by Claude's next title.
+    /// Only the user's or Claude's own title: the first prompt, which the caller already shows,
+    /// is not a title here.
+    async fn new_title(&mut self) -> Option<(String, bool)> {
         let task = self.title_task.as_mut()?;
         let title = task.await.ok().flatten();
         self.title_task = None;
@@ -804,8 +807,8 @@ impl LiveSession for ClaudeLive {
     async fn next_event(&mut self) -> Option<SessionEvent> {
         loop {
             self.flush().await;
-            if let Some(title) = self.new_title().await {
-                return Some(SessionEvent::Title { title });
+            if let Some((title, by_user)) = self.new_title().await {
+                return Some(SessionEvent::Title { title, by_user });
             }
             if let Some(event) = self.queue.pop_front() {
                 if matches!(event, SessionEvent::TurnEnded(_)) {

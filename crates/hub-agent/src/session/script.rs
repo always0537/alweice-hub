@@ -10,7 +10,7 @@
 //!   "listError": null,
 //!   "listHang": false,
 //!   "history": {
-//!     "8f1c...0001": {"items": [{"type": "user", "text": "hi"}], "title": "Refactor main", "updatedAt": 1765181000},
+//!     "8f1c...0001": {"items": [{"type": "user", "text": "hi"}], "title": "Refactor main", "titleByUser": true, "updatedAt": 1765181000},
 //!     "8f1c...0002": {"error": {"kind": "history_missing"}},
 //!     "8f1c...0003": {"hang": true}
 //!   }
@@ -534,6 +534,8 @@ struct RecordedHistory {
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
+    title_by_user: bool,
+    #[serde(default)]
     updated_at: Option<i64>,
 }
 
@@ -549,6 +551,7 @@ fn history_entry(value: serde_json::Value) -> Result<HistoryEntry, DriverError> 
     Ok(HistoryEntry::Found(Transcript {
         items: recorded.items,
         title: recorded.title,
+        title_by_user: recorded.title_by_user,
         updated_at: recorded.updated_at,
     }))
 }

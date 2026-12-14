@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 
 use super::Claude;
 use super::paths::{canonicalize_path, find_project_dir, modified_secs, read_session_file};
-use super::title::{LITE_READ_BUF_SIZE, extract_json_string_field, head_and_tail, title_of};
+use super::title::{
+    LITE_READ_BUF_SIZE, custom_title_of, extract_json_string_field, head_and_tail, title_of,
+};
 use super::transcript::transcript_items;
 use crate::session::{
     AgentCtx, DriverError, ExistingSession, LiveSession, SessionDriver, StartSpec, Transcript,
@@ -171,6 +173,7 @@ pub(super) fn read_history(
     Ok(Transcript {
         items: transcript_items(&file.content),
         title: title_of(&head, &tail),
+        title_by_user: custom_title_of(&head, &tail).is_some(),
         updated_at: file.modified,
     })
 }

@@ -78,6 +78,7 @@ async fn script_answers_listing_and_history() {
                 Item::plain_tool("Read a.rs", Some(true), None),
             ],
             title: Some("Refactor main".into()),
+            title_by_user: false,
             updated_at: Some(1765181000),
         }
     );
@@ -102,9 +103,30 @@ async fn missing_keys_are_empty() {
         Ok(Transcript {
             items: vec![],
             title: None,
+            title_by_user: false,
             updated_at: None,
         })
     );
+}
+
+#[tokio::test]
+async fn history_title_by_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    write(
+        &path,
+        &json!({"history": {
+            ID1: {"items": [], "title": "My name", "titleByUser": true},
+            ID2: {"items": [], "title": "Claude's own", "titleByUser": false},
+            ID3: {"items": [], "title": "Claude's own"}
+        }}),
+    );
+    let driver = ScriptDriver::new(path);
+    let env = env(dir.path());
+    for (id, want) in [(ID1, true), (ID2, false), (ID3, false)] {
+        let transcript = driver.history(ctx(&env), id, dir.path()).await.unwrap();
+        assert_eq!(transcript.title_by_user, want, "{id}");
+    }
 }
 
 #[tokio::test]

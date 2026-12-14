@@ -446,8 +446,16 @@ fn live_events_serialize_as_designed() {
         (
             SessionEvent::Title {
                 title: "重構 main.rs 的錯誤處理".into(),
+                by_user: false,
             },
-            json!({"type": "title", "data": {"title": "重構 main.rs 的錯誤處理"}}),
+            json!({"type": "title", "data": {"title": "重構 main.rs 的錯誤處理", "byUser": false}}),
+        ),
+        (
+            SessionEvent::Title {
+                title: "PRD-30 調查".into(),
+                by_user: true,
+            },
+            json!({"type": "title", "data": {"title": "PRD-30 調查", "byUser": true}}),
         ),
         (
             SessionEvent::Exited {
@@ -464,6 +472,19 @@ fn live_events_serialize_as_designed() {
         assert_eq!(to_json(&event), want);
         assert_eq!(serde_json::from_value::<SessionEvent>(want).unwrap(), event);
     }
+}
+
+#[test]
+fn title_without_by_user_reads_as_false() {
+    let event: SessionEvent =
+        serde_json::from_value(json!({"type": "title", "data": {"title": "x"}})).unwrap();
+    assert_eq!(
+        event,
+        SessionEvent::Title {
+            title: "x".into(),
+            by_user: false,
+        }
+    );
 }
 
 #[test]
@@ -786,7 +807,10 @@ fn folder_push_user_keeps_sent() {
         SessionEvent::ModeChanged {
             mode: "plan".into(),
         },
-        SessionEvent::Title { title: "T".into() },
+        SessionEvent::Title {
+            title: "T".into(),
+            by_user: false,
+        },
         SessionEvent::Exited { reason: None },
     ] {
         folder.push_event(&event);

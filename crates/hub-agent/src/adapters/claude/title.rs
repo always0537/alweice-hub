@@ -172,13 +172,21 @@ fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.is_empty())
 }
 
+/// The name the user gave a session (`/rename`, or a rename from outside: `customTitle`), from
+/// the first (`head`) and last (`tail`) 64 KiB of its file: the last one in the tail, else in
+/// the head. `None` when there is none; an empty value counts as none. The first step of
+/// [`agent_title_of`] and [`title_of`], so a title is the user's own exactly when this gives one.
+pub(super) fn custom_title_of(head: &str, tail: &str) -> Option<String> {
+    non_empty(extract_last_json_string_field(tail, "customTitle"))
+        .or_else(|| non_empty(extract_last_json_string_field(head, "customTitle")))
+}
+
 /// The title the user or Claude gave a session, from the first (`head`) and last (`tail`)
 /// 64 KiB of its file: the user's `/rename` (`customTitle`), else Claude's own title
 /// (`aiTitle`), each the last one in the tail, else in the head. `None` when there is neither;
 /// an empty value counts as none. The first steps of [`title_of`], without its fallbacks.
 pub(super) fn agent_title_of(head: &str, tail: &str) -> Option<String> {
-    non_empty(extract_last_json_string_field(tail, "customTitle"))
-        .or_else(|| non_empty(extract_last_json_string_field(head, "customTitle")))
+    custom_title_of(head, tail)
         .or_else(|| non_empty(extract_last_json_string_field(tail, "aiTitle")))
         .or_else(|| non_empty(extract_last_json_string_field(head, "aiTitle")))
 }

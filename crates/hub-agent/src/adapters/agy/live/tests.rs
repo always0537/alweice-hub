@@ -1193,7 +1193,8 @@ async fn live_agent_mode_and_title_updates() {
             SessionEvent::TurnStarted {},
             usage(0, 1048576),
             SessionEvent::Title {
-                title: "Read Folder File List".to_string()
+                title: "Read Folder File List".to_string(),
+                by_user: false,
             },
             usage(11727, 1048576),
             tool_call(
@@ -1208,7 +1209,8 @@ async fn live_agent_mode_and_title_updates() {
                 mode: "plan".to_string()
             },
             SessionEvent::Title {
-                title: "T".to_string()
+                title: "T".to_string(),
+                by_user: false,
             },
             SessionEvent::TurnEnded(TurnEnd::Done),
         ]
@@ -2323,7 +2325,8 @@ async fn live_compaction_ends_with_the_turn() {
     let events = turn(&mut live).await;
     assert!(
         events.contains(&SessionEvent::Title {
-            title: "Compact Output Mode".to_string()
+            title: "Compact Output Mode".to_string(),
+            by_user: false,
         }),
         "{events:#?}"
     );

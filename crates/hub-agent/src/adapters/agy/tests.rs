@@ -761,6 +761,7 @@ async fn history_takes_title_from_the_list() {
     let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
     assert_eq!(transcript.items, items);
     assert_eq!(transcript.title.as_deref(), Some("Read the file"));
+    assert!(!transcript.title_by_user);
     assert_eq!(transcript.updated_at, Some(1_796_699_045));
     let sent = methods_of(&cli);
     let list_at = sent.iter().position(|m| m == "session/list").unwrap();
@@ -777,12 +778,14 @@ async fn history_takes_title_from_the_list() {
     );
     let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
     assert_eq!(transcript.title.as_deref(), Some(""));
+    assert!(!transcript.title_by_user);
     assert_eq!(transcript.updated_at, None);
 
     // Not listed.
     let fake = Fake::new();
     history_agy(&fake, json!([other]), &replay, &reply(LOAD_RESULT));
     let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
+    assert!(!transcript.title_by_user);
     assert_eq!((transcript.title, transcript.updated_at), (None, None));
     assert_eq!(transcript.items, items);
 
@@ -799,6 +802,7 @@ async fn history_takes_title_from_the_list() {
         ("\"session/load\"".to_string(), load),
     ]);
     let transcript = sessions::history(&fake.env(), S1, &work).await.unwrap();
+    assert!(!transcript.title_by_user);
     assert_eq!((transcript.title, transcript.updated_at), (None, None));
     assert_eq!(transcript.items, items);
 }

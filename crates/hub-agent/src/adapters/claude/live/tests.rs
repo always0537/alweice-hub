@@ -1893,7 +1893,8 @@ async fn live_title_after_each_turn() {
     assert_eq!(
         live.next_event().await,
         Some(SessionEvent::Title {
-            title: "A".to_string()
+            title: "A".to_string(),
+            by_user: false,
         })
     );
 
@@ -1908,9 +1909,35 @@ async fn live_title_after_each_turn() {
     assert_eq!(
         live.next_event().await,
         Some(SessionEvent::Title {
-            title: "C".to_string()
+            title: "C".to_string(),
+            by_user: true,
         })
     );
+
+    // Claude names it "X"; then the user renames it to the same "X": sent again, now as the
+    // user's own; once more, nothing.
+    let ai_x = row(json!({"type": "ai-title", "aiTitle": "X", "sessionId": id}));
+    std::fs::write(&path, format!("{user}{ai_x}")).unwrap();
+    one_turn(&mut live).await;
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Title {
+            title: "X".to_string(),
+            by_user: false,
+        })
+    );
+    let custom_x = row(json!({"type": "custom-title", "customTitle": "X", "sessionId": id}));
+    std::fs::write(&path, format!("{user}{ai_x}{custom_x}")).unwrap();
+    one_turn(&mut live).await;
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Title {
+            title: "X".to_string(),
+            by_user: true,
+        })
+    );
+    one_turn(&mut live).await;
+    no_event(&mut live).await;
 }
 
 #[tokio::test]

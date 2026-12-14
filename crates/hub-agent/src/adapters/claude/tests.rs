@@ -801,9 +801,70 @@ async fn history_returns_title_and_mtime() {
     let (head, tail) = head_and_tail(content.as_bytes());
     assert_eq!(transcript.title, title_of(&head, &tail));
     assert_eq!(transcript.title.as_deref(), Some("Renamed"));
+    assert!(transcript.title_by_user);
     assert_eq!(transcript.updated_at, Some(1_765_180_800));
     assert_eq!(transcript.items, transcript_items(&content));
     assert_eq!(transcript.items.first(), Some(&user("User says 1")));
+}
+
+#[tokio::test]
+async fn history_title_by_user_follows_custom_title() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let account = home.join(".claude");
+    let ctx = AgentCtx {
+        env: &env(&home),
+        dir: None,
+    };
+    let prompt = line(json!({"type": "user", "sessionId": ID, "cwd": work,
+                             "message": {"role": "user", "content": "First prompt"}}));
+    let meta = line(
+        json!({"type": "user", "sessionId": ID, "cwd": work, "isMeta": true,
+                           "message": {"role": "user", "content": "meta"}}),
+    );
+    let cases = [
+        (
+            format!(
+                "{prompt}{}{}",
+                line(json!({"type": "ai-title", "aiTitle": "A", "sessionId": ID})),
+                line(json!({"type": "custom-title", "customTitle": "C", "sessionId": ID}))
+            ),
+            Some("C"),
+            true,
+        ),
+        (
+            format!(
+                "{prompt}{}",
+                line(json!({"type": "ai-title", "aiTitle": "A", "sessionId": ID}))
+            ),
+            Some("A"),
+            false,
+        ),
+        (prompt.clone(), Some("First prompt"), false),
+        (
+            format!(
+                "{meta}{}",
+                line(json!({"type": "last-prompt", "lastPrompt": "Last", "sessionId": ID}))
+            ),
+            Some("Last"),
+            false,
+        ),
+        (
+            format!(
+                "{meta}{}",
+                line(json!({"type": "summary", "summary": "Sum", "leafUuid": "u1"}))
+            ),
+            Some("Sum"),
+            false,
+        ),
+        (meta.clone(), None, false),
+    ];
+    for (content, title, by_user) in cases {
+        session_file(&account, &work, ID, &content);
+        let transcript = driver().history(ctx, ID, &work).await.unwrap();
+        assert_eq!(transcript.title.as_deref(), title, "{content}");
+        assert_eq!(transcript.title_by_user, by_user, "{content}");
+    }
 }
 
 #[tokio::test]
