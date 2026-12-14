@@ -7,9 +7,6 @@
 //! output is what the script printed: accepted, it differs from a live session's cards. The
 //! scripts are only scanned as text, never run or interpreted.
 
-// Used by the session reader added next; until then only tests call it.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
