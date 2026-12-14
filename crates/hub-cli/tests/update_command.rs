@@ -1,6 +1,6 @@
 //! `alweice-hub update` against a fake, signed Release: who may run it, the lock, the latest
 //! version, the version check, download and verification failures, and (Linux) the hand-off to
-//! the new version's `install --update`.
+//! the new version's `install --update`; with `--result-file`, what it writes there.
 
 #![cfg(feature = "test-hooks")]
 
@@ -9,6 +9,9 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
 
 use common::install_env::wait_lock_let_go;
 use common::update_env::{self, ARCHIVE};
@@ -78,6 +81,21 @@ impl Setup {
         self.update_as(&self.installed, &["update"])
     }
 
+    fn result_file(&self) -> PathBuf {
+        self.d().join("update-result.json")
+    }
+
+    /// `update --result-file <data folder>/update-result.json` run by the installed executable,
+    /// and what it left in the file.
+    fn update_recorded(&self) -> (Output, Value) {
+        let file = self.result_file();
+        let out = self.update_as(
+            &self.installed,
+            &["update", "--result-file", file.to_str().unwrap()],
+        );
+        (out, result(&file))
+    }
+
     /// Every file under `bin/` with its bytes, and `hub.db`'s bytes.
     fn snapshot(&self) -> Snapshot {
         snapshot(&self.d())
@@ -99,6 +117,12 @@ fn snapshot(data: &Path) -> Snapshot {
         .collect();
     files.sort();
     (files, fs::read(data.join("hub.db")).unwrap())
+}
+
+/// The result file, as JSON.
+fn result(file: &Path) -> Value {
+    let text = fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{text}: {e}"))
 }
 
 fn stderr_line(out: &Output) -> String {
@@ -459,4 +483,219 @@ fn cleanup_of_a_file_in_bin_waits_for_the_folder_lock() {
     let out = cleanup();
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(!bin.join("install.lock").exists());
+}
+
+/// Starts `update --result-file` and reads the file while the update waits for `latest.json`
+/// from a server that never answers: `running`, with this very process's pid and creation time.
+#[test]
+fn update_records_running_first() {
+    let s = Setup::published();
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    fs::write(
+        sidecar(&s.installed, "test-latest-url"),
+        format!("http://127.0.0.1:{port}/latest.json"),
+    )
+    .unwrap();
+    let file = s.result_file();
+    let mut child = hub_at(
+        &s.installed,
+        &s.d(),
+        &["update", "--result-file", file.to_str().unwrap()],
+    )
+    .env("HUB_TEST_RELEASE_BASE", s.server.base())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null())
+    .spawn()
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let found = loop {
+        if let Ok(text) = fs::read_to_string(&file)
+            && let Ok(v) = serde_json::from_str::<Value>(&text)
+        {
+            break Some(v);
+        }
+        if Instant::now() > deadline {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let started_at = hub_platform::native().process_started_at(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
+    let found = found.expect("no result file within 10 s");
+    assert_eq!(found["status"], "running", "{found}");
+    assert_eq!(
+        found["pid"].as_u64(),
+        Some(u64::from(child.id())),
+        "{found}"
+    );
+    let recorded = found["startedAt"].as_u64().expect("startedAt");
+    let started_at = started_at.expect("the update process is gone");
+    assert!(
+        recorded.abs_diff(started_at) <= 1000,
+        "{recorded} vs {started_at}"
+    );
+    assert_eq!(found.as_object().unwrap().len(), 3, "{found}");
+    drop(silent);
+}
+
+#[test]
+fn update_records_up_to_date() {
+    for (installed, published) in [("0.0.1", "0.0.1"), ("0.0.2", "0.0.1")] {
+        let s = Setup::new();
+        fs::write(s.d().join("bin").join("VERSION"), format!("{installed}\n")).unwrap();
+        update_env::publish(&s.server, &s.signer, published, false, &[]);
+        let (out, found) = s.update_recorded();
+        assert_eq!(out.status.code(), Some(0), "stderr: {}", text(&out.stderr));
+        assert!(text(&out.stderr).is_empty(), "{}", text(&out.stderr));
+        let expected = if installed == published {
+            format!("Alweice Hub {installed} is up to date.")
+        } else {
+            format!(
+                "Alweice Hub {installed} is newer than the latest release {published}; nothing to do."
+            )
+        };
+        assert_eq!(text(&out.stdout).trim_end_matches(['\r', '\n']), expected);
+        assert_eq!(found, json!({"status":"up_to_date","version":installed}));
+    }
+}
+
+#[test]
+fn update_records_that_it_could_not_check() {
+    let s = Setup::new();
+    let (out, found) = s.update_recorded();
+    assert_eq!(out.status.code(), Some(1), "stderr: {}", text(&out.stderr));
+    assert_eq!(found["status"], "failed", "{found}");
+    assert_eq!(found["step"], Value::Null, "{found}");
+    let message = found["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("Could not check for a new version: "),
+        "{found}"
+    );
+    assert_eq!(message, stderr_line(&out));
+    assert_eq!(found["log"], Value::Null, "{found}");
+    assert_eq!(found["kept"], Value::Null, "{found}");
+    assert_eq!(found["rollbackFailed"], false, "{found}");
+}
+
+/// A step that failed in `update` itself: its step, every line it printed, the log, nothing kept.
+fn assert_step_recorded(s: &Setup, out: &Output, found: &Value, step: &str) {
+    assert_eq!(out.status.code(), Some(1), "stderr: {}", text(&out.stderr));
+    assert_eq!(
+        found,
+        &json!({
+            "status": "failed",
+            "step": step,
+            "message": stderr_line(out).replace("\r\n", "\n"),
+            "log": s.log().display().to_string(),
+            "kept": null,
+            "rollbackFailed": false,
+        })
+    );
+}
+
+#[test]
+fn update_records_a_failed_download() {
+    let s = Setup::published();
+    s.server.not_found(NEW, update_env::asset());
+    let (out, found) = s.update_recorded();
+    assert_step_failure(&s, &out, "download");
+    assert_step_recorded(&s, &out, &found, "download");
+}
+
+#[test]
+fn update_records_a_failed_verification() {
+    let s = Setup::published();
+    s.server.put(NEW, update_env::asset(), b"other");
+    let (out, found) = s.update_recorded();
+    assert_step_failure(&s, &out, "verify");
+    assert_step_recorded(&s, &out, &found, "verify");
+
+    let s = Setup::new();
+    update_env::publish(&s.server, &TestSigner::from_seed([2; 32]), NEW, false, &[]);
+    let (out, found) = s.update_recorded();
+    assert_step_recorded(&s, &out, &found, "verify");
+    let lines: Vec<&str> = found["message"].as_str().unwrap().lines().collect();
+    assert_eq!(lines.len(), 2, "{found}");
+    assert!(lines[0].starts_with("Update failed at verify: "), "{found}");
+    assert_eq!(lines[1], KEY_HINT);
+}
+
+#[test]
+fn update_records_that_the_lock_is_held() {
+    let s = Setup::published();
+    let _lock = hub_client::install_lock::acquire(&s.d()).unwrap();
+    let (out, found) = s.update_recorded();
+    assert_eq!(out.status.code(), Some(1), "stderr: {}", text(&out.stderr));
+    assert_eq!(
+        found,
+        json!({
+            "status": "failed",
+            "step": null,
+            "message": "Another install or uninstall is running. Try again when it finishes.",
+            "log": null,
+            "kept": null,
+            "rollbackFailed": false,
+        })
+    );
+}
+
+/// A result file that cannot be written: said once on stderr, and the update goes on as without
+/// one.
+#[test]
+fn update_goes_on_when_the_result_file_cannot_be_written() {
+    let s = Setup::new();
+    update_env::publish(&s.server, &s.signer, "0.0.1", false, &[]);
+    let file = s.d().join("missing").join("update-result.json");
+    let out = s.update_as(
+        &s.installed,
+        &["update", "--result-file", file.to_str().unwrap()],
+    );
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout).trim_end_matches(['\r', '\n']),
+        "Alweice Hub 0.0.1 is up to date."
+    );
+    let err = stderr_line(&out);
+    assert_eq!(err.lines().count(), 1, "{err}");
+    assert!(
+        err.contains("update-result") || err.contains(&file.display().to_string()),
+        "{err}"
+    );
+    assert!(!file.exists());
+}
+
+/// The hand-off with `--result-file`: `done`, from the version before to the new one.
+#[cfg(unix)]
+#[test]
+fn update_records_a_finished_hand_off() {
+    use common::install_env::Env;
+
+    let e = Env::new();
+    let signer = TestSigner::from_seed([1; 32]);
+    put_installed(&e.data(), Some("0.0.1"));
+    fs::write(e.bin().join("VERSION"), "0.0.1\n").unwrap();
+    update_env::point_at(&e.exe(), &e.server, &signer);
+    update_env::publish(&e.server, &signer, NEW, false, &[]);
+
+    let file = e.data().join("update-result.json");
+    let mut cmd = e.cmd(
+        &e.exe(),
+        &["update", "--result-file", file.to_str().unwrap()],
+    );
+    cmd.env("HUB_TEST_NO_SYSTEMD", "1");
+    let out = cmd.output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    assert_eq!(e.installed_version(), NEW);
+    assert_eq!(
+        result(&file),
+        json!({"status":"done","from":"0.0.1","to":NEW})
+    );
 }

@@ -137,6 +137,37 @@ pub(crate) fn spawn_detached(
     Ok(child.id())
 }
 
+/// `systemd-run`'s arguments to run `exe args` in a scope of its own under the user manager,
+/// as that very process (`--scope`), removed once it ends even when it failed (`--collect`).
+fn systemd_run_args(exe: &Path, args: &[OsString]) -> Vec<OsString> {
+    let mut all: Vec<OsString> = ["--user", "--scope", "--collect", "--quiet", "--"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    all.push(exe.as_os_str().to_os_string());
+    all.extend_from_slice(args);
+    all
+}
+
+pub(crate) fn spawn_outside_service(
+    exe: &Path,
+    args: &[OsString],
+    cwd: &Path,
+    env_remove: &[&str],
+    under_service: bool,
+) -> io::Result<u32> {
+    if !under_service {
+        return spawn_detached(exe, args, cwd, env_remove);
+    }
+    // Found on PATH, as `systemctl` is.
+    spawn_detached(
+        Path::new("systemd-run"),
+        &systemd_run_args(exe, args),
+        cwd,
+        env_remove,
+    )
+}
+
 /// Runs a program directly (no shell), with stdin on `/dev/null`, and waits up to 5 s; on
 /// timeout it is killed and an error returned. Its exit status and what it printed on stdout.
 /// A program that cannot be started keeps the error's kind (`NotFound` when it is not there).
@@ -445,6 +476,33 @@ mod tests {
         assert!(!is_alive(pid));
         assert_eq!(process_started_at(pid), None);
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn systemd_run_runs_the_program_in_a_scope() {
+        let args = systemd_run_args(
+            Path::new("/d/bin/alweice-hub"),
+            &[
+                OsString::from("update"),
+                OsString::from("--result-file"),
+                OsString::from("/d/update-result.json"),
+            ],
+        );
+        assert_eq!(
+            args,
+            [
+                "--user",
+                "--scope",
+                "--collect",
+                "--quiet",
+                "--",
+                "/d/bin/alweice-hub",
+                "update",
+                "--result-file",
+                "/d/update-result.json",
+            ]
+            .map(OsString::from)
+        );
     }
 
     #[test]

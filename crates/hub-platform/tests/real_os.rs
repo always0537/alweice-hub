@@ -1,7 +1,12 @@
 //! Tests that change real OS settings: a Run value (Windows), a systemd user unit and linger
-//! (Linux). They are `#[ignore]` and do nothing unless `HUB_TEST_REAL_OS=1`; CI runs them with
-//! `cargo test ... -- --ignored`. Every name is a random test name, never the product's, and
-//! everything is removed afterwards.
+//! (Linux), and a process a user service starts outside itself (Linux). They are `#[ignore]` and
+//! do nothing unless `HUB_TEST_REAL_OS=1`; CI runs them with `cargo test ... -- --ignored`.
+//! Every name is a random test name, never the product's, and everything is removed afterwards.
+//!
+//! For the last one the test executable is its own helper, as in `spawn_detached_pipe.rs`: the
+//! user service runs it with `HUB_TEST_HELPER=spawn-outside` and the filter
+//! `helper_spawn_outside`, which starts it once more (filter `helper_sleep600`) with
+//! `spawn_outside_service`. Without the variable both helpers return at once.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -168,4 +173,139 @@ fn the_windows_build_is_known() {
 #[test]
 fn there_is_no_windows_build() {
     assert_eq!(hub_platform::windows_build(), None);
+}
+
+#[cfg(target_os = "linux")]
+const HELPER_ENV: &str = "HUB_TEST_HELPER";
+
+#[cfg(target_os = "linux")]
+fn helper_action() -> Option<String> {
+    std::env::var(HELPER_ENV).ok().filter(|v| !v.is_empty())
+}
+
+/// In the user service: starts `helper_sleep600` outside it, writes its pid to
+/// `HUB_TEST_SPAWN_PID_FILE`, then stays, as the core stays in its service.
+#[cfg(target_os = "linux")]
+#[test]
+fn helper_spawn_outside() {
+    if helper_action().as_deref() != Some("spawn-outside") {
+        return;
+    }
+    let exe = std::env::current_exe().unwrap();
+    let args: Vec<std::ffi::OsString> = ["helper_sleep600", "--exact", "--test-threads=1"]
+        .iter()
+        .map(std::ffi::OsString::from)
+        .collect();
+    let pid = hub_platform::native()
+        .spawn_outside_service(&exe, &args, &std::env::temp_dir(), &[], true)
+        .unwrap();
+    let file = std::env::var_os("HUB_TEST_SPAWN_PID_FILE").unwrap();
+    let tmp = format!("{}.tmp", file.to_string_lossy());
+    std::fs::write(&tmp, pid.to_string()).unwrap();
+    std::fs::rename(&tmp, &file).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(600));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn helper_sleep600() {
+    if helper_action().is_none() {
+        return;
+    }
+    std::thread::sleep(std::time::Duration::from_secs(600));
+}
+
+/// A process the user service started with `spawn_outside_service` outlives the service: not in
+/// its cgroup, with the service's environment.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn a_process_started_outside_the_service_outlives_it() {
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    if !real_os() {
+        return;
+    }
+    let p = hub_platform::native();
+    assert!(p.user_services_available(), "no systemd user manager");
+    let name = format!("alweice-hub-test-{}", suffix());
+    let unit_file = format!("{name}.service");
+
+    /// Ends the helper and removes the unit, also when the test fails.
+    struct Cleanup {
+        name: String,
+        pid: Option<u32>,
+    }
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let p = hub_platform::native();
+            if let Some(pid) = self.pid {
+                let _ = p.terminate(pid);
+            }
+            let unit = format!("{}.service", self.name);
+            let _ = Command::new("systemctl")
+                .args(["--user", "stop", &unit])
+                .output();
+            let _ = p.remove_user_unit(&self.name);
+        }
+    }
+    let mut cleanup = Cleanup {
+        name: name.clone(),
+        pid: None,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let mark = format!("mark-{}", suffix());
+    let exe = std::env::current_exe().unwrap();
+    let quote = |s: &str| hub_platform::systemd_quote_exec(s);
+    let unit = format!(
+        "[Unit]\nDescription=Alweice Hub test\n\n[Service]\nType=simple\n\
+         Environment={}\nEnvironment={}\nEnvironment={}\nExecStart={} {} --exact --test-threads=1\n",
+        quote(&format!("{HELPER_ENV}=spawn-outside")),
+        quote(&format!("HUB_TEST_SPAWN_PID_FILE={}", pid_file.display())),
+        quote(&format!("HUB_TEST_SPAWN_MARK={mark}")),
+        quote(&exe.to_string_lossy()),
+        quote("helper_spawn_outside"),
+    );
+    p.write_user_unit(&name, &unit).unwrap();
+    p.start_user_unit(&name).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let pid: u32 = loop {
+        if let Ok(text) = std::fs::read_to_string(&pid_file) {
+            break text.trim().parse().unwrap();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no pid file within 15 s; the unit:\n{unit}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    cleanup.pid = Some(pid);
+    let started_at = p.process_started_at(pid);
+    assert!(started_at.is_some(), "{pid} is not running");
+
+    let stop = Command::new("systemctl")
+        .args(["--user", "stop", &unit_file])
+        .output()
+        .unwrap();
+    assert!(stop.status.success(), "{stop:?}");
+
+    assert!(p.is_alive(pid), "{pid} ended with the service");
+    assert_eq!(
+        p.process_started_at(pid),
+        started_at,
+        "{pid} is another process"
+    );
+    let cgroup = std::fs::read_to_string(PathBuf::from(format!("/proc/{pid}/cgroup"))).unwrap();
+    assert!(!cgroup.contains(&name), "{cgroup}");
+    let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
+    let wanted = format!("HUB_TEST_SPAWN_MARK={mark}");
+    assert!(
+        environ.split(|b| *b == 0).any(|v| v == wanted.as_bytes()),
+        "{wanted} is not in its environment"
+    );
 }

@@ -94,7 +94,7 @@ pub fn running_core(ctx: &Ctx) -> Option<(CoreFile, HubInfo)> {
 }
 
 /// Whether `pid` is still the process `core.json` recorded (same creation time, within 1 s).
-fn same_process(ctx: &Ctx, pid: u32, started_at: u64) -> bool {
+pub(crate) fn same_process(ctx: &Ctx, pid: u32, started_at: u64) -> bool {
     ctx.platform
         .process_started_at(pid)
         .is_some_and(|t| t.abs_diff(started_at) <= SAME_START_MS)

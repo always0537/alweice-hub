@@ -248,6 +248,17 @@ impl Drop for HandleList {
     }
 }
 
+/// No systemd here: `spawn_detached`.
+pub(crate) fn spawn_outside_service(
+    exe: &Path,
+    args: &[OsString],
+    cwd: &Path,
+    env_remove: &[&str],
+    _under_service: bool,
+) -> io::Result<u32> {
+    spawn_detached(exe, args, cwd, env_remove)
+}
+
 /// Starts `exe` with no console, in a new process group, out of this process's job when the job
 /// allows it, with NUL as stdin, stdout and stderr and no other inherited handle. std's
 /// `Command` would let the child inherit every inheritable handle, so a caller whose stdout is
