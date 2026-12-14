@@ -39,6 +39,8 @@ fn hooks() -> TestHooks {
             .ok()
             .and_then(|v| v.parse::<i64>().ok())
             .filter(|secs| *secs > 0),
+        ssh_config: None,
+        remote_start_wait: None,
     }
 }
 

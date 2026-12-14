@@ -43,6 +43,7 @@ use crate::guard;
 use crate::hub;
 use crate::lock::{self, Locks};
 use crate::log::Log;
+use crate::machines::{self, Machines};
 use crate::passkey::{self, Challenges};
 use crate::pictures::{self, RenderHtml};
 use crate::push::{self, Push};
@@ -78,6 +79,9 @@ pub struct ServerConfig {
     /// The `proxy-origins` setting, read from config.json at start; it does not change while
     /// the core runs. The Host and Origin checks accept these as well (see `guard`).
     pub proxy_origins: Vec<ProxyOrigin>,
+    /// The `alweice-hub` executable, which ssh runs as its askpass program when a password is
+    /// given (adding a machine). Not checked: nothing else needs it.
+    pub askpass_exe: PathBuf,
 }
 
 impl ServerConfig {
@@ -147,6 +151,14 @@ pub struct TestHooks {
     /// `None` is 5 minutes.
     #[cfg(feature = "test-hooks")]
     pub lock_idle_secs: Option<i64>,
+    /// Every ssh run reads this config file instead of the user's `~/.ssh/config`. Only for
+    /// tests that run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub ssh_config: Option<PathBuf>,
+    /// How long a remote core may take to answer through a new forward; `None` is 30 seconds.
+    /// Only for tests that run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub remote_start_wait: Option<Duration>,
 }
 
 impl TestHooks {
@@ -241,6 +253,25 @@ impl TestHooks {
         None
     }
 
+    /// The SSH calls for the machines, with the test's ssh config when there is one.
+    fn ssh(&self, data_dir: PathBuf, askpass_exe: PathBuf) -> hub_ssh::Ssh {
+        let ssh = hub_ssh::Ssh::new(data_dir, askpass_exe);
+        #[cfg(feature = "test-hooks")]
+        if let Some(config) = &self.ssh_config {
+            return ssh.with_config_file(config.clone());
+        }
+        ssh
+    }
+
+    /// How long a remote core may take to answer through a new forward.
+    fn remote_start_wait(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(wait) = self.remote_start_wait {
+            return wait;
+        }
+        machines::START_WAIT
+    }
+
     /// The version this core reports.
     pub(crate) fn version(&self) -> &str {
         #[cfg(feature = "test-hooks")]
@@ -302,6 +333,10 @@ pub struct AppState {
     pub(crate) passkey_challenges: Challenges,
     /// Web Push (PRD-25): the subscriptions, the VAPID key, sending.
     pub(crate) push: Arc<Push>,
+    /// The remote machines (PRD-33) and their connections.
+    // The machine routes (PRD33-S4, S5) come later.
+    #[allow(dead_code)]
+    pub(crate) machines: Arc<Machines>,
 }
 
 impl AppState {
@@ -395,6 +430,7 @@ pub struct RunningServer {
     sockets: watch::Receiver<usize>,
     sessions: Arc<Sessions>,
     agent_mcp: Arc<AgentMcp>,
+    machines: Arc<Machines>,
     task: JoinHandle<io::Result<()>>,
 }
 
@@ -427,14 +463,20 @@ impl RunningServer {
         self.agent_mcp.clone()
     }
 
-    /// Stops accepting, closes the event sockets, lets open requests finish and the sockets
-    /// close (up to a few seconds) and returns. The live sessions are not ended here: see
-    /// [`Sessions::shutdown`].
+    /// The remote machines, so tests can connect and disconnect them.
+    pub fn machines(&self) -> Arc<Machines> {
+        self.machines.clone()
+    }
+
+    /// Stops accepting, closes the event sockets and the machines' forwards, lets open
+    /// requests finish and the sockets close (up to a few seconds) and returns. The live
+    /// sessions are not ended here: see [`Sessions::shutdown`].
     pub async fn stop(mut self) -> io::Result<()> {
         self.closing.send_replace(true);
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
+        self.machines.shutdown().await;
         // The caller may drop the runtime next, which would cut a socket off before its close
         // frame went out.
         let mut sockets = self.sockets.clone();
@@ -527,6 +569,34 @@ pub async fn serve(
         .start_folders(config.hooks.folders_poll())
         .await
         .map_err(io::Error::other)?;
+    let machines = {
+        let rows = machines::load(&db).await.map_err(io::Error::other)?;
+        let ssh = config
+            .hooks
+            .ssh(config.data_dir.clone(), config.askpass_exe.clone());
+        // Weak: the bus is the session list's, which must not outlive the server for this.
+        let bus = Arc::downgrade(&sessions);
+        let http = machines::http_client();
+        Arc::new(Machines::new(
+            rows,
+            machines::Setup {
+                remote: Arc::new(machines::SshRemote {
+                    ssh: ssh.clone(),
+                    http: http.clone(),
+                }),
+                ssh,
+                http,
+                db: db.clone(),
+                log: log.clone(),
+                publish: Arc::new(move |kind: &str, data: serde_json::Value| {
+                    if let Some(sessions) = bus.upgrade() {
+                        sessions.publish(kind, None, data);
+                    }
+                }),
+                start_wait: config.hooks.remote_start_wait(),
+            },
+        ))
+    };
     let (closing, closing_rx) = watch::channel(false);
     let (sockets_tx, sockets) = watch::channel(0);
     let state = Arc::new(AppState {
@@ -545,6 +615,7 @@ pub async fn serve(
         locks: Locks::default(),
         passkey_challenges: Challenges::default(),
         push,
+        machines: machines.clone(),
     });
     let app = router(state);
     let (stop, stopped) = oneshot::channel::<()>();
@@ -555,6 +626,8 @@ pub async fn serve(
             })
             .await
     });
+    // After the routes are up; no machine waits for another.
+    machines.connect_all();
     Ok(RunningServer {
         addr,
         web_found,
@@ -564,6 +637,7 @@ pub async fn serve(
         sockets,
         sessions,
         agent_mcp,
+        machines,
         task,
     })
 }

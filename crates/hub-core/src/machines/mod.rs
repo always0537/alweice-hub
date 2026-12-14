@@ -156,7 +156,10 @@ pub(crate) struct Opened {
     pub remote_port: u16,
     /// `None` from a remote too old to report one.
     pub hub_id: Option<String>,
+    // Read by adding a machine (PRD33-S9), which comes later.
+    #[allow(dead_code)]
     pub bound_to_session: bool,
+    #[allow(dead_code)]
     pub linger: Option<bool>,
     pub api: u32,
     pub version: String,
@@ -407,11 +410,15 @@ impl Machines {
     }
 
     /// The SSH calls of this core, for the machine routes and adding machines.
+    // The machine routes (PRD33-S5) and adding machines (S9) come later.
+    #[allow(dead_code)]
     pub(crate) fn ssh(&self) -> &Ssh {
         &self.inner.ssh
     }
 
     /// The core's HTTP client for the forwards.
+    // Forwarding requests to the machines (PRD33-S4) comes later.
+    #[allow(dead_code)]
     pub(crate) fn http(&self) -> &HttpClient {
         &self.inner.http
     }
@@ -617,19 +624,26 @@ impl Machines {
                 })
                 .collect()
         };
-        for link in links {
-            link.end().await;
+        let ending: Vec<JoinHandle<()>> = links
+            .into_iter()
+            .map(|link| tokio::spawn(link.end()))
+            .collect();
+        for end in ending {
+            let _ = end.await;
         }
     }
 
     /// The first half of the connection steps, for a machine not on the list yet (adding one):
     /// see [`Opened`].
+    // Adding machines (PRD33-S9) comes later.
+    #[allow(dead_code)]
     pub(crate) async fn open(&self, p: &Pinned, os: &str) -> Result<Opened, OpenError> {
         self.open_while(p, os, &|| true).await
     }
 
     /// The second half: `opened` becomes the connection of machine `id` (on the list), which
     /// is then connected; any attempt to connect it that is under way gives up.
+    #[allow(dead_code)]
     pub(crate) async fn attach(&self, id: &MachineId, opened: Opened) {
         self.attach_as(id, opened, None).await;
     }
