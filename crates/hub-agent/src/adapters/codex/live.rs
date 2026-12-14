@@ -55,6 +55,13 @@ pub(super) struct CodexLive {
     tracker: Tracker,
     /// The background work last handed out.
     background: Vec<BackgroundItem>,
+    /// A turn runs: from `turn/start` or `thread/compact/start` (or a turn Codex started) to
+    /// this thread's `turn/completed`.
+    running: bool,
+    /// The running turn's id, once its `turn/started` has come.
+    turn: Option<String>,
+    /// A Stop asked for before the running turn's `turn/started` came: done when it comes.
+    interrupt_due: Option<ReplySender>,
     /// The turn the to-do cards are counted in, and how many it has had.
     plans: (String, u32),
     /// The reasoning item and summary part the last thinking text belonged to.
@@ -216,7 +223,7 @@ fn done() -> Reply {
     receiver
 }
 
-/// Now, in Unix milliseconds.
+/// For `Tracker`: when a piece of background work started.
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -255,6 +262,9 @@ impl CodexLive {
             pending: HashMap::new(),
             tracker: Tracker::default(),
             background: Vec::new(),
+            running: false,
+            turn: None,
+            interrupt_due: None,
             plans: (String::new(), 0),
             thinking: None,
             title: None,
@@ -307,7 +317,7 @@ impl CodexLive {
         }
     }
 
-    /// Stops the commands `items` of `thread` (`terminate` takes Codex's process id, found
+    /// Stops the command `item` of `thread` (`terminate` takes Codex's process id, found
     /// with `list` when the command's start did not carry it), answering `reply` with how it
     /// went when there is one.
     fn stop_command(&mut self, thread: &str, item: &str, reply: Option<ReplySender>) {
@@ -428,6 +438,7 @@ impl CodexLive {
                 // Codex sends no `turn/started` for a turn it refused; the caller waits for
                 // the turn `prompt` began, so it gets one with its end.
                 if let Err(e) = result {
+                    self.turn_refused();
                     self.queue.push_back(SessionEvent::TurnStarted {});
                     self.queue
                         .push_back(SessionEvent::TurnEnded(TurnEnd::Error {
@@ -439,6 +450,7 @@ impl CodexLive {
             // turn, a compaction that failed (DESIGN W6).
             Waiting::Compact => {
                 if let Err(e) = result {
+                    self.turn_refused();
                     self.compaction.sent = false;
                     self.queue.extend([
                         SessionEvent::TurnStarted {},
@@ -456,13 +468,11 @@ impl CodexLive {
                 items,
             } => match result {
                 // `-32600`: the turn had already ended, which is what was asked for.
-                Ok(_) => {
-                    answer_reply(reply, Ok(()));
-                    for item in items {
-                        self.stop_command(&thread, &item, None);
-                    }
-                }
-                Err(e) if e.code == INVALID_REQUEST => {
+                Ok(_)
+                | Err(RpcError {
+                    code: INVALID_REQUEST,
+                    ..
+                }) => {
                     answer_reply(reply, Ok(()));
                     for item in items {
                         self.stop_command(&thread, &item, None);
@@ -589,12 +599,21 @@ impl CodexLive {
                     self.compaction.turn = Some(turn.clone());
                     self.compaction.ended = false;
                 }
+                self.running = true;
+                self.turn = Some(turn);
                 self.queue.push_back(SessionEvent::TurnStarted {});
+                if let Some(reply) = self.interrupt_due.take() {
+                    self.begin_interrupt(reply);
+                }
             }
             "turn/completed" => {
                 let turn = str_at(params, "/turn/id").unwrap_or_default();
                 self.tracker.turn_completed(turn);
                 self.background_changed();
+                self.running = false;
+                self.turn = None;
+                // Ended before Stop could be sent: what Stop asked for.
+                answer_reply(self.interrupt_due.take(), Ok(()));
                 let end = turn_end(params);
                 if self.compaction.turn.as_deref() == Some(turn) {
                     self.compaction.turn = None;
@@ -688,6 +707,58 @@ impl CodexLive {
             }
             _ => {}
         }
+    }
+
+    /// Whether a request is this thread's: any other thread's is a child's.
+    fn is_own(&self, params: &Value) -> bool {
+        str_at(params, "/threadId").is_none_or(|thread| thread == self.thread_id)
+    }
+
+    /// The Hub's turn or compaction was refused: no turn runs, which is what a Stop waiting
+    /// for it asked for.
+    fn turn_refused(&mut self) {
+        self.running = false;
+        answer_reply(self.interrupt_due.take(), Ok(()));
+    }
+
+    /// Stops the running turn (PRD decision 21), in this order: this thread's requests still
+    /// waiting are answered as stopped (a question is left unanswered: Codex takes it back
+    /// itself) and closed; the turn's commands still running are marked as being stopped, so
+    /// they never show as background on their way out; then `turn/interrupt`, whose response
+    /// stops those commands (Codex leaves them running).
+    ///
+    /// A subagent goes on (PRD decision 10), so its requests stay open to be answered later:
+    /// a `cancel` would end its turn too (W36).
+    fn begin_interrupt(&mut self, reply: ReplySender) {
+        let (own, children): (Vec<Asked>, Vec<Asked>) = std::mem::take(&mut self.requests)
+            .into_iter()
+            .partition(|asked| self.is_own(&asked.params));
+        self.requests = children;
+        for asked in own {
+            if let Some(result) = requests::on_interrupt(&asked.method, &asked.params) {
+                self.outbox.push_back(Out::Line(json!({
+                    "jsonrpc": "2.0",
+                    "id": asked.rpc_id,
+                    "result": result,
+                })));
+            }
+            self.queue.push_back(SessionEvent::RequestClosed {
+                request_id: asked.request.request_id,
+                outcome: RequestOutcome::Cancelled,
+                label: None,
+            });
+        }
+        let turn = self.turn.clone().unwrap_or_default();
+        let items = self.tracker.mark_stopping(&self.thread_id, &turn);
+        self.send_later(
+            "turn/interrupt",
+            json!({"threadId": self.thread_id, "turnId": turn}),
+            Waiting::Interrupt {
+                reply: Some(reply),
+                thread: self.thread_id.clone(),
+                items,
+            },
+        );
     }
 
     /// Whether an item's notification belongs to the Hub's compaction turn.
@@ -948,11 +1019,6 @@ pub(super) async fn start(
     Ok(Box::new(live))
 }
 
-/// What the methods not done yet answer.
-fn not_yet() -> DriverError {
-    DriverError::Rejected("not yet".to_string())
-}
-
 #[async_trait::async_trait]
 impl LiveSession for CodexLive {
     fn agent_session_id(&self) -> &str {
@@ -1002,6 +1068,7 @@ impl LiveSession for CodexLive {
         }
         let id = self.client.request("turn/start", params).await?;
         self.pending.insert(id, Waiting::TurnStart);
+        self.running = true;
         Ok(())
     }
 
@@ -1015,6 +1082,7 @@ impl LiveSession for CodexLive {
                 let params = json!({"threadId": self.thread_id});
                 let id = self.client.request("thread/compact/start", params).await?;
                 self.pending.insert(id, Waiting::Compact);
+                self.running = true;
                 self.compaction.sent = true;
             }
         }
@@ -1059,8 +1127,21 @@ impl LiveSession for CodexLive {
         Ok(receiver)
     }
 
+    /// See [`CodexLive::begin_interrupt`]. With no turn running there is nothing to stop.
     async fn interrupt(&mut self) -> Result<Reply, DriverError> {
-        Err(not_yet())
+        if !self.running {
+            return Ok(done());
+        }
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        if self.turn.is_some() {
+            self.begin_interrupt(reply);
+            self.flush().await;
+        } else {
+            // The turn's id comes with its `turn/started`; a Stop asked for twice is one.
+            answer_reply(self.interrupt_due.take(), Ok(()));
+            self.interrupt_due = Some(reply);
+        }
+        Ok(receiver)
     }
 
     /// The answer was checked against the request by the caller; it goes back to Codex's own

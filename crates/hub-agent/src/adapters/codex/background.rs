@@ -13,10 +13,6 @@
 //! A child's commands are covered by the subagent while its turn runs; one still running after
 //! that turn ended is listed like a command of the main conversation.
 
-// The live session feeds this the notifications and sends the list as events; until then only
-// tests call it.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use serde_json::Value;
 
 use crate::session::{BackgroundItem, BackgroundKind};

@@ -1754,3 +1754,312 @@ async fn live_stop_unknown_task() {
         Some(DriverError::Rejected("no such background task".to_string()))
     );
 }
+
+const STOPPED_TURN: &str = "01a27253-2102-7223-ab85-b7540172ab19";
+const STOPPED_PING: &str = "exec-cbcd38d6-0aff-47cc-b5d0-ce5f5102095d";
+
+/// The lines the fake read from the first one with `method` on.
+fn sent_from(cli: &Path, method: &str) -> Vec<Value> {
+    let sent = sent(cli);
+    let at = sent
+        .iter()
+        .position(|line| line["method"] == method)
+        .unwrap_or_else(|| panic!("no {method} in {sent:?}"));
+    sent[at..].to_vec()
+}
+
+/// `events`, and more read until one `matches` accepts unless `events` has one already.
+async fn seen(
+    live: &mut Box<dyn LiveSession>,
+    mut events: Vec<SessionEvent>,
+    matches: impl Fn(&SessionEvent) -> bool,
+) -> Vec<SessionEvent> {
+    if !events.iter().any(&matches) {
+        events.extend(until(live, matches).await);
+    }
+    events
+}
+
+/// Reads on until `TurnEnded` unless `events` has it already.
+async fn to_turn_end(
+    live: &mut Box<dyn LiveSession>,
+    mut events: Vec<SessionEvent>,
+) -> Vec<SessionEvent> {
+    if !events
+        .iter()
+        .any(|e| matches!(e, SessionEvent::TurnEnded(_)))
+    {
+        events.extend(turn(live).await);
+    }
+    events
+}
+
+/// The turn of `interrupt.jsonl`, read up to the start of its `ping -n 30`.
+async fn ping_running(live: &mut Box<dyn LiveSession>) {
+    live.prompt("x").await.unwrap();
+    until(live, |e| {
+        matches!(e, SessionEvent::ToolCall { tool_call_id, .. } if tool_call_id == STOPPED_PING)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn live_interrupt_stops_the_turns_commands() {
+    let fake = Fake::new();
+    let rules = vec![
+        on("turn/start", fake.jsonl("interrupt.jsonl")),
+        on("turn/interrupt", fake.jsonl("interrupt_reply.jsonl")),
+        on(
+            "thread/backgroundTerminals/terminate",
+            vec![reply(&json!({"terminated": true}))],
+        ),
+    ];
+    let (mut live, cli) = started(&fake, rules).await;
+    ping_running(&mut live).await;
+    let stopping = live.interrupt().await.unwrap();
+    let (answer, events) = reply_of(&mut live, stopping).await;
+    assert_eq!(answer, Ok(()));
+    let events = to_turn_end(&mut live, events).await;
+    assert_eq!(
+        events.last(),
+        Some(&SessionEvent::TurnEnded(TurnEnd::Interrupted))
+    );
+    // The command being stopped never shows as background.
+    assert!(background_of(&events).is_empty(), "{events:?}");
+
+    wait_sent(&cli, |line| {
+        line["method"] == "thread/backgroundTerminals/terminate"
+    })
+    .await;
+    let order: Vec<(String, Value)> = sent_from(&cli, "turn/interrupt")
+        .into_iter()
+        .map(|line| {
+            (
+                line["method"].as_str().unwrap().to_string(),
+                line["params"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        order,
+        vec![
+            (
+                "turn/interrupt".to_string(),
+                json!({"threadId": ID, "turnId": STOPPED_TURN})
+            ),
+            (
+                "thread/backgroundTerminals/terminate".to_string(),
+                json!({"threadId": ID, "processId": "42926"})
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_interrupt_cancels_requests_first() {
+    let fake = Fake::new();
+    // `interrupt_requests_*.jsonl`: the command approval is approval.jsonl:37 moved into this
+    // turn, the question user_input_interrupt.jsonl:21 with its id changed to 1 (and the
+    // `serverRequest/resolved` of :29 with it), by hand, so the two do not share an id.
+    let mut replies = fake.jsonl("interrupt_requests_reply.jsonl");
+    replies.push(marker());
+    let rules = vec![
+        on("turn/start", fake.jsonl("interrupt_requests_turn.jsonl")),
+        on("turn/interrupt", replies),
+    ];
+    let (mut live, cli) = started(&fake, rules).await;
+    live.prompt("x").await.unwrap();
+    let (_, first) = until_request(&mut live).await;
+    let (_, second) = until_request(&mut live).await;
+    assert_eq!(
+        (first.request_id.as_str(), second.request_id.as_str()),
+        ("c0", "c1")
+    );
+
+    let stopping = live.interrupt().await.unwrap();
+    let (answer, events) = reply_of(&mut live, stopping).await;
+    assert_eq!(answer, Ok(()));
+    // The marker comes after the end of the turn and Codex's `serverRequest/resolved`.
+    let events = seen(&mut live, events, |e| {
+        matches!(e, SessionEvent::Quota { .. })
+    })
+    .await;
+    let closed_events: Vec<&SessionEvent> = events
+        .iter()
+        .filter(|e| matches!(e, SessionEvent::RequestClosed { .. }))
+        .collect();
+    assert_eq!(
+        closed_events,
+        vec![
+            &closed("c0", RequestOutcome::Cancelled, None),
+            &closed("c1", RequestOutcome::Cancelled, None),
+        ]
+    );
+    assert!(events.contains(&SessionEvent::TurnEnded(TurnEnd::Interrupted)));
+
+    let after_turn = sent_from(&cli, "turn/start");
+    assert_eq!(
+        after_turn[1],
+        json!({"jsonrpc": "2.0", "id": 0, "result": {"decision": "cancel"}})
+    );
+    assert_eq!(after_turn[2]["method"], "turn/interrupt");
+    assert_eq!(
+        after_turn[2]["params"],
+        json!({"threadId": ID, "turnId": "01a272cb-fffd-71f1-b36d-aadfee07974d"})
+    );
+    // The question is not answered.
+    assert_eq!(after_turn.len(), 3, "{after_turn:?}");
+}
+
+#[tokio::test]
+async fn live_interrupt_replies() {
+    for (line, expected) in [
+        (error_reply(-32600, "no active turn to interrupt"), Ok(())),
+        (
+            error_reply(-32603, "boom"),
+            Err(DriverError::Rejected("boom".to_string())),
+        ),
+    ] {
+        let fake = Fake::new();
+        let rules = vec![
+            on("turn/start", turn_begins("t1")),
+            on("turn/interrupt", vec![line]),
+        ];
+        let (mut live, _cli) = started(&fake, rules).await;
+        live.prompt("x").await.unwrap();
+        assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+        let stopping = live.interrupt().await.unwrap();
+        assert_eq!(reply_of(&mut live, stopping).await.0, expected);
+    }
+}
+
+#[tokio::test]
+async fn live_interrupt_keeps_what_it_could_not_stop() {
+    for refusal in [
+        reply(&json!({"terminated": false})),
+        error_reply(-32603, "no such process"),
+    ] {
+        let fake = Fake::new();
+        let rules = vec![
+            on("turn/start", fake.jsonl("interrupt.jsonl")),
+            on("turn/interrupt", fake.jsonl("interrupt_reply.jsonl")),
+            on("thread/backgroundTerminals/terminate", vec![refusal]),
+        ];
+        let (mut live, _cli) = started(&fake, rules).await;
+        ping_running(&mut live).await;
+        let stopping = live.interrupt().await.unwrap();
+        let (answer, events) = reply_of(&mut live, stopping).await;
+        assert_eq!(answer, Ok(()));
+        let events = to_turn_end(&mut live, events).await;
+        assert_eq!(
+            events.last(),
+            Some(&SessionEvent::TurnEnded(TurnEnd::Interrupted))
+        );
+        let items = background_settled(&mut live, Vec::new()).await;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, STOPPED_PING);
+    }
+}
+
+#[tokio::test]
+async fn live_interrupt_when_idle() {
+    let fake = Fake::new();
+    let (mut live, cli) = started(&fake, vec![]).await;
+    let before = sent(&cli).len();
+    let mut stopping = live.interrupt().await.unwrap();
+    assert_eq!(stopping.try_recv(), Ok(Ok(())));
+    assert_eq!(sent(&cli).len(), before);
+}
+
+#[tokio::test]
+async fn live_interrupt_leaves_subagents() {
+    let fake = Fake::new();
+    let main_turn = "01a272b9-255e-7e52-964c-bb5be6af6b20";
+    let child = "01a272b9-3567-7040-8956-fbc3ce931c28";
+    let mut lines = fake.jsonl("subagent_bg_turn.jsonl");
+    lines.push(marker());
+    // Hand-written: Codex's answer to the Stop and the end of the main turn.
+    let stopped = vec![reply(&json!({})), turn_ends(main_turn, "interrupted")];
+    let rules = vec![on("turn/start", lines), on("turn/interrupt", stopped)];
+    let (mut live, cli) = started(&fake, rules).await;
+    live.prompt("x").await.unwrap();
+    until(&mut live, |e| matches!(e, SessionEvent::Quota { .. })).await;
+
+    let stopping = live.interrupt().await.unwrap();
+    let (answer, events) = reply_of(&mut live, stopping).await;
+    assert_eq!(answer, Ok(()));
+    let events = to_turn_end(&mut live, events).await;
+    assert_eq!(
+        events.last(),
+        Some(&SessionEvent::TurnEnded(TurnEnd::Interrupted))
+    );
+    let lists = background_of(&events);
+    assert_eq!(lists.len(), 1, "{events:?}");
+    assert_eq!(lists[0].len(), 1);
+    assert_eq!(lists[0][0].id, child);
+    assert_eq!(lists[0][0].kind, BackgroundKind::Subagent);
+
+    assert_eq!(
+        requests_of(&cli, "turn/interrupt"),
+        vec![json!({"threadId": ID, "turnId": main_turn})]
+    );
+    assert!(requests_of(&cli, "thread/backgroundTerminals/terminate").is_empty());
+}
+
+#[tokio::test]
+async fn live_interrupt_leaves_child_requests() {
+    let fake = Fake::new();
+    let main_turn = "01a272c5-d115-7233-b008-bf9d1c8a4a32";
+    let child = "01a272c5-e43e-7b12-853e-24ed8feade9f";
+    // Hand-written: Codex's answer to the Stop and the end of the main turn; then, once the
+    // child's approval is answered, Codex's confirmation of it.
+    let stopped = vec![reply(&json!({})), turn_ends(main_turn, "interrupted")];
+    let confirmed = vec![note(
+        "serverRequest/resolved",
+        json!({"threadId": child, "requestId": 0}),
+    )];
+    let rules = vec![
+        on("turn/start", fake.jsonl("requests_child_turn.jsonl")),
+        on("turn/interrupt", stopped),
+        (r#""decision":"accept""#.to_string(), confirmed),
+    ];
+    let (mut live, cli) = started(&fake, rules).await;
+    live.prompt("x").await.unwrap();
+    let (_, request) = until_request(&mut live).await;
+    assert_eq!(request.request_id, "c0");
+    assert_eq!(request.title, "/root/make_sub1: Run mkdir sub1");
+
+    let stopping = live.interrupt().await.unwrap();
+    let (answer, events) = reply_of(&mut live, stopping).await;
+    assert_eq!(answer, Ok(()));
+    let events = to_turn_end(&mut live, events).await;
+    assert_eq!(
+        events.last(),
+        Some(&SessionEvent::TurnEnded(TurnEnd::Interrupted))
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, SessionEvent::RequestClosed { .. })),
+        "{events:?}"
+    );
+    // Nothing answered the child's request: the Stop went out with nothing before it.
+    let after_turn = sent_from(&cli, "turn/start");
+    assert_eq!(after_turn.len(), 2, "{after_turn:?}");
+    assert_eq!(after_turn[1]["method"], "turn/interrupt");
+    assert_eq!(
+        after_turn[1]["params"],
+        json!({"threadId": ID, "turnId": main_turn})
+    );
+
+    // Answered later, as any request.
+    live.answer("c0", option("accept")).await.unwrap();
+    assert_eq!(
+        answer_to(&cli, 0).await,
+        recorded_answer(json!({"decision": "accept"}))
+    );
+    assert_eq!(
+        live.next_event().await,
+        Some(closed("c0", RequestOutcome::Answered, Some("Allow once")))
+    );
+}

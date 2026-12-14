@@ -1,0 +1,3 @@
+{"id":{{id}},"result":{}}
+{"method":"turn/completed","params":{"threadId":"01a27250-adad-7470-b315-78e2f547426a","turn":{"id":"01a272cb-fffd-71f1-b36d-aadfee07974d","items":[],"itemsView":"notLoaded","status":"interrupted","error":null,"startedAt":1797222301,"completedAt":1797222307,"durationMs":6067}},"emittedAtMs":1797222307769}
+{"method":"serverRequest/resolved","params":{"threadId":"01a27250-adad-7470-b315-78e2f547426a","requestId":1},"emittedAtMs":1797222307769}

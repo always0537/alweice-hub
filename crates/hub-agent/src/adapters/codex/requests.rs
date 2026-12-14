@@ -1,10 +1,6 @@
 //! Codex's requests to the person (approvals, questions, MCP forms) as Hub requests, the Hub's
 //! answers as the results Codex waits for, and what to send back when the turn is stopped.
 
-// The running conversation answers Codex's requests through these; until it does, only tests
-// call them.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use serde_json::{Value, json};
 
 use crate::session::{Answer, Question, Request, RequestKind, RequestOption};
