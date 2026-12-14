@@ -408,6 +408,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(passkey::routes())
         .merge(push::api::routes())
         .merge(machines::api::routes())
+        .merge(machines::forward::routes())
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(from_fn_with_state(state.clone(), auth::gate))

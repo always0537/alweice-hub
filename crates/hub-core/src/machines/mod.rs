@@ -30,6 +30,7 @@ use crate::log::Log;
 use crate::server::Db;
 
 pub(crate) mod api;
+pub(crate) mod forward;
 pub(crate) mod probes;
 mod remote;
 mod rules;
@@ -441,8 +442,6 @@ impl Machines {
     }
 
     /// The core's HTTP client for the forwards.
-    // Forwarding requests to the machines (PRD33-S4) comes later.
-    #[allow(dead_code)]
     pub(crate) fn http(&self) -> &HttpClient {
         &self.inner.http
     }

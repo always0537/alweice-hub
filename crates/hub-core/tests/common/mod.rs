@@ -6,6 +6,8 @@
 pub mod live;
 #[cfg(feature = "test-hooks")]
 pub mod machines;
+#[cfg(feature = "test-hooks")]
+pub mod remote;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
