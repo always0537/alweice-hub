@@ -50,6 +50,16 @@ export function machineOf(id: MachineId): MachineView | null {
   return machinesState.list.find((m) => m.id === id) ?? null
 }
 
+/**
+ * Whether machine `m` can be read now: this one always; another one on the list when the core is
+ * connected to it and its Hub's API is this one's.
+ */
+export function machineReady(m: MachineId): boolean {
+  if (m === 'local') return true
+  const x = machineOf(m)
+  return x !== null && x.state === 'connected' && x.compatible === true
+}
+
 /** Forgets every other machine and job, as on signing out. */
 export function resetMachines(): void {
   machinesState.list = []

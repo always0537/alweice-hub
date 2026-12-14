@@ -6,14 +6,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { createMemoryHistory, type Router } from 'vue-router'
-import type { Agent, AgentQuota, Quota, QuotaError, Session } from '../src/api'
+import type { Agent, AgentQuota, MachineView, Quota, QuotaError, Session } from '../src/api'
 import Sidebar from '../src/components/sidebar/Sidebar.vue'
 import { agentLogos } from '../src/components/ui/agentLogos'
 import { makeRouter } from '../src/router'
 import { session } from '../src/session'
 import { sessionsState, startSessions } from '../src/sessions'
 import { formatClock, resetUsage, usageState } from '../src/usage'
-import { answer, calls, error, sessionOf, useFakeCore } from './harness'
+import { answer, calls, error, lastSocket, sessionOf, useFakeCore } from './harness'
 
 useFakeCore()
 
@@ -101,7 +101,7 @@ async function mountSidebar(
   sessionsState.agents = AGENTS
   sessionsState.hasAgents = true
   usageState.kinds = ['claude', 'other']
-  usageState.quotas = Object.fromEntries(quotas.map((q) => [q.agentId, q]))
+  usageState.quotas = { local: Object.fromEntries(quotas.map((q) => [q.agentId, q])) }
   router = makeRouter(createMemoryHistory())
   await router.push(path)
   w = mount(Sidebar, {
@@ -115,6 +115,96 @@ async function mountSidebar(
 /** Goes to `path` and lets the sidebar follow. */
 async function go(path: string) {
   await router.push(path)
+  await settle()
+}
+
+const machineView = (id: string, name: string, over: Partial<MachineView> = {}): MachineView => ({
+  id,
+  name,
+  target: `wc@${id}`,
+  os: 'linux',
+  state: 'connected',
+  reason: null,
+  actions: [],
+  warnings: [],
+  compatible: true,
+  remoteVersion: '0.8.0',
+  remoteApi: 1,
+  ...over,
+})
+const DEV_BOX = machineView('a', 'dev-box')
+const GPU_OFFLINE = machineView('b', 'gpu', { state: 'offline' })
+const R1S = () => sessionOf('S9', { agentId: 'R1', agentName: 'remote' })
+const R2S = () => sessionOf('S8', { agentId: 'R2', agentName: 'far' })
+const ok = (body: unknown) => ({ status: 200, body })
+
+/** The fields of machine `x` a `machine.state` event carries. */
+const stateOf = (x: MachineView) => {
+  const { name: _name, target: _target, os: _os, ...rest } = x
+  return rest
+}
+
+let eventSeq = 100
+/** A `machine.*` event of the local core. */
+function machineEvent(type: string, data: object) {
+  lastSocket().serverSend({ machine: 'local', seq: ++eventSeq, type, session: null, data })
+}
+
+/**
+ * Signs in with these machines, each one's conversations, agents (this one's `AGENTS` unless
+ * given) and quotas (none unless given) as said, connects the events and mounts the sidebar at
+ * `path`.
+ */
+async function mountWithMachines(
+  machines: MachineView[],
+  lists: Record<string, Session[]>,
+  agents: Record<string, Agent[]> = {},
+  path = '/agents',
+  quotas: Record<string, AgentQuota[]> = {},
+) {
+  session.phase = 'ready'
+  session.signedIn = true
+  answer('GET /api/sessions', ok({ sessions: lists.local ?? [], seq: 1, run: 'R' }))
+  answer('GET /api/agents', ok({ agents: agents.local ?? AGENTS }))
+  answer('GET /api/quotas', ok({ seq: 1, quotas: quotas.local ?? [] }))
+  answer('GET /api/machines', ok({ machines, configHosts: [] }))
+  for (const m of machines) {
+    const away = m.state !== 'connected' || !m.compatible
+    answer(
+      `GET /api/machines/${m.id}/api/sessions`,
+      ok({
+        sessions: lists[m.id] ?? [],
+        seq: 1,
+        run: `R-${m.id}`,
+        offline: m.state !== 'connected',
+        incompatible: !m.compatible,
+      }),
+    )
+    // Kept by the core from when it could read them.
+    answer(`GET /api/machines/${m.id}/api/agents`, ok({ agents: agents[m.id] ?? [] }))
+    answer(
+      `GET /api/machines/${m.id}/api/quotas`,
+      away
+        ? error(503, 'MACHINE_OFFLINE', 'offline')
+        : ok({ seq: 1, quotas: quotas[m.id] ?? [] }),
+    )
+  }
+  await startSessions()
+  lastSocket().serverOpen()
+  lastSocket().serverSend({
+    machine: 'local',
+    seq: 0,
+    type: 'hello',
+    session: null,
+    data: { run: 'R', machines: Object.fromEntries(machines.map((m) => [m.id, `R-${m.id}`])) },
+  })
+  router = makeRouter(createMemoryHistory())
+  await router.push(path)
+  w = mount(Sidebar, {
+    props: { width: 280 },
+    global: { plugins: [router] },
+    attachTo: document.body,
+  })
   await settle()
 }
 
@@ -397,20 +487,22 @@ describe('usage panel', () => {
       `${formatClock(1796979600)} · Updated ${formatClock(U)} · rate limited`,
     )
 
-    usageState.quotas = { A1: quotaOf('A1', CLAUDE, { kind: 'stale' }, U) }
+    usageState.quotas = { local: { A1: quotaOf('A1', CLAUDE, { kind: 'stale' }, U) } }
     await nextTick()
     expect(windowOf('A1', '5h').attributes('data-tip')).toContain(
       'updates when this account runs again',
     )
 
     usageState.quotas = {
-      A1: quotaOf('A1', CLAUDE, { kind: 'not_signed_in', hint: 'Run claude to sign in' }, U),
+      local: {
+        A1: quotaOf('A1', CLAUDE, { kind: 'not_signed_in', hint: 'Run claude to sign in' }, U),
+      },
     }
     await nextTick()
     expect(windowOf('A1', '5h').attributes('data-tip')).toContain('Run claude to sign in')
     expect(windowOf('A1', '5h').attributes('data-tip')).not.toContain('Not signed in')
 
-    usageState.quotas = { A1: quotaOf('A1', CLAUDE, null, U) }
+    usageState.quotas = { local: { A1: quotaOf('A1', CLAUDE, null, U) } }
     await nextTick()
     expect(w!.findAll('.opacity-45')).toHaveLength(0)
     expect(windowOf('A1', '5h').attributes('data-tip')).toBe(formatClock(1796979600))
@@ -469,11 +561,11 @@ describe('usage panel', () => {
     sessionsState.sessions = [S1()]
     await nextTick()
     expect(w!.findAll('[data-test=usage-row]')).toHaveLength(1)
-    expect(Object.keys(usageState.quotas)).toEqual(['A1'])
+    expect(Object.keys(usageState.quotas.local!)).toEqual(['A1'])
     // While the list loads, nothing is forgotten.
     sessionsState.sessions = null
     await nextTick()
-    expect(Object.keys(usageState.quotas)).toEqual(['A1'])
+    expect(Object.keys(usageState.quotas.local!)).toEqual(['A1'])
     expect(panel().exists()).toBe(false)
     w!.unmount()
 
@@ -481,7 +573,7 @@ describe('usage panel', () => {
     localStorage.removeItem(KEY)
     await mountSidebar([S1(), S2()], [quotaOf('A1', CLAUDE), quotaOf('A2', AGY)], '/')
     expect(drawnAgents()).toEqual([])
-    expect(Object.keys(usageState.quotas).sort()).toEqual(['A1', 'A2'])
+    expect(Object.keys(usageState.quotas.local!).sort()).toEqual(['A1', 'A2'])
   })
 
   it('no narrow mode', async () => {
@@ -576,26 +668,76 @@ describe('usage panel e-mails', () => {
     expect(rowOf('A1').findAll('.opacity-45').length).toBeGreaterThan(0)
   })
 
-  it('folded, only the drawn agent is asked', async () => {
+  it("every row of each machine connected and compatible is asked, folded too (V6)", async () => {
     at(NOW)
     answer('GET /api/agents/A1/account', mail('a@example.com'))
     answer('GET /api/agents/A2/account', mail('b@example.com'))
-    await mountSidebar([S1(), S2()], [quotaOf('A1', CLAUDE), quotaOf('A2', AGY)], '/sessions/S1')
-    expect(accountCalls()).toEqual(['/api/agents/A1/account'])
-    expect(emailOf('A1').text()).toBe('a@example.com')
+    answer('GET /api/machines/a/api/agents/R1/account', mail('r@example.com'))
+    await mountWithMachines(
+      [DEV_BOX, GPU_OFFLINE],
+      { local: [S1(), S2()], a: [R1S()], b: [R2S()] },
+      { a: [agentOf('R1', 'claude', 'remote')], b: [agentOf('R2', 'claude', 'far')] },
+      '/sessions/S1',
+    )
+    expect(toggle().attributes('aria-expanded')).toBe('false')
+    expect(accountCalls().sort()).toEqual([
+      '/api/agents/A1/account',
+      '/api/agents/A2/account',
+      '/api/machines/a/api/agents/R1/account',
+    ])
 
-    await toggle().trigger('click')
-    await settle()
-    expect(accountCalls()).toEqual(['/api/agents/A1/account', '/api/agents/A2/account'])
-    expect(emailOf('A2').text()).toBe('b@example.com')
+    // Opening and folding again asks nothing more.
+    for (let i = 0; i < 2; i++) {
+      await toggle().trigger('click')
+      await settle()
+    }
+    expect(accountCalls()).toHaveLength(3)
+    expect(usageState.emails).toEqual({
+      local: { A1: 'a@example.com', A2: 'b@example.com' },
+      a: { R1: 'r@example.com' },
+    })
+  })
 
-    await toggle().trigger('click')
+  it("a machine's resync asks its e-mails again (V5b)", async () => {
+    at(NOW)
+    await mountWithMachines(
+      [DEV_BOX],
+      { local: [S1()], a: [R1S()] },
+      { a: [agentOf('R1', 'claude', 'remote')] },
+    )
+    const r1 = '/api/machines/a/api/agents/R1/account'
+    expect(accountCalls().filter((p) => p === r1)).toHaveLength(1)
+    expect(accountCalls().filter((p) => p === '/api/agents/A1/account')).toHaveLength(1)
+
+    machineEvent('machine.resync', { id: 'a' })
     await settle()
-    await toggle().trigger('click')
+    expect(accountCalls().filter((p) => p === r1)).toHaveLength(2)
+    expect(accountCalls().filter((p) => p === '/api/agents/A1/account')).toHaveLength(1)
+  })
+
+  it('a machine turning connected and compatible has its e-mails asked (V5c)', async () => {
+    at(NOW)
+    await mountWithMachines(
+      [{ ...DEV_BOX, state: 'offline' }, { ...GPU_OFFLINE, state: 'connected', compatible: false }],
+      { local: [S1()], a: [R1S()], b: [R2S()] },
+      { a: [agentOf('R1', 'claude', 'remote')], b: [agentOf('R2', 'claude', 'far')] },
+    )
+    const remote = () => accountCalls().filter((p) => p.startsWith('/api/machines/'))
+    expect(remote()).toEqual([])
+
+    machineEvent('machine.state', { ...stateOf(DEV_BOX), state: 'connecting' })
     await settle()
-    expect(accountCalls()).toHaveLength(2)
-    expect(emailOf('A1').text()).toBe('a@example.com')
-    expect(emailOf('A2').text()).toBe('b@example.com')
+    expect(remote()).toEqual([])
+    machineEvent('machine.state', stateOf(DEV_BOX))
+    await settle()
+    expect(remote()).toEqual(['/api/machines/a/api/agents/R1/account'])
+
+    machineEvent('machine.state', stateOf({ ...GPU_OFFLINE, state: 'connected' }))
+    await settle()
+    expect(remote()).toEqual([
+      '/api/machines/a/api/agents/R1/account',
+      '/api/machines/b/api/agents/R2/account',
+    ])
   })
 
   it('e-mails are asked once a page', async () => {

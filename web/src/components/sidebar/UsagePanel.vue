@@ -19,11 +19,13 @@ import { useRoute } from 'vue-router'
 import type { AgentQuota, QuotaWindow } from '../../api'
 import { useNow } from '../../now'
 import { selectedSessionId } from '../../selected'
-import { kindOf, sessionsState } from '../../sessions'
+import { machineReady, machinesState } from '../../machines'
+import { kindOf, sessionsOf, sessionsState } from '../../sessions'
 import { texts } from '../../texts'
 import {
   askEmails,
   formatClock,
+  keepMachines,
   keepQuotasOf,
   panelAgents,
   readPanelExpanded,
@@ -40,17 +42,27 @@ import Icon from '../ui/Icon.vue'
 // The countdowns count from this, moved on every second.
 const now = useNow(1000)
 
-const rows = computed(() =>
-  usageRows(sessionsState.sessions, sessionsState.agents, usageState.kinds),
+// Each machine's rows, in the machines' order; `listed` once its list is known.
+const machineRows = computed(() =>
+  machinesState.order.map((machine) => {
+    const st = sessionsOf(machine)
+    const rows = usageRows(st.sessions, st.agents, usageState.kinds)
+    return { machine, listed: st.sessions !== null, ids: rows.map((r) => r.agentId), rows }
+  }),
 )
+const rows = computed(() => machineRows.value[0]!.rows)
 
 // An agent with no conversation left: its numbers are forgotten, so they do not show again
-// before the core reads them anew. Not while the list loads, when no agent has a row. Every row
-// counts, drawn or not: folding forgets nothing.
+// before the core reads them anew; a machine removed, all of it. Not while a list loads, when no
+// agent has a row. Every row counts, drawn or not: folding forgets nothing.
 watch(
-  () => (sessionsState.sessions === null ? null : rows.value.map((r) => r.agentId).join('\n')),
-  (ids) => {
-    if (ids !== null) keepQuotasOf(rows.value.map((r) => r.agentId))
+  () =>
+    machineRows.value
+      .map((x) => (x.listed ? [x.machine, ...x.ids].join('\t') : x.machine))
+      .join('\n'),
+  () => {
+    keepMachines(machinesState.order)
+    for (const x of machineRows.value) if (x.listed) keepQuotasOf(x.machine, x.ids)
   },
   { immediate: true },
 )
@@ -64,11 +76,19 @@ const selectedAgentId = computed(() => {
 const expanded = ref(readPanelExpanded())
 const drawn = computed(() => panelAgents(rows.value, selectedAgentId.value, expanded.value))
 
-// The e-mails of the blocks drawn, each asked once a page. The e-mails themselves are watched
-// too: signing out puts a new, empty object there, and the same blocks are asked again.
+// The e-mails of every row of each machine connected and compatible, drawn or not (a block is
+// merged by them), each asked once a page. The e-mails themselves are watched too: signing out,
+// a machine's `machine.resync` or its coming back puts a new object there without that machine's,
+// and they are asked again.
+const askable = computed(() => machineRows.value.filter((x) => machineReady(x.machine)))
 watch(
-  [() => drawn.value.map((r) => r.agentId).join('\n'), () => usageState.emails],
-  () => void askEmails(drawn.value.map((r) => r.agentId)),
+  [
+    () => askable.value.map((x) => [x.machine, ...x.ids].join('\t')).join('\n'),
+    () => usageState.emails,
+  ],
+  () => {
+    for (const x of askable.value) void askEmails(x.machine, x.ids)
+  },
   { immediate: true },
 )
 
@@ -119,11 +139,11 @@ function shownWindow(w: QuotaWindow, failed: string[]): ShownWindow {
 }
 
 function shownRow(agentId: string, name: string): ShownRow {
-  const q = usageState.quotas[agentId]
+  const q = usageState.quotas.local?.[agentId]
   const row: ShownRow = {
     agentId,
     name,
-    email: usageState.emails[agentId] ?? null,
+    email: usageState.emails.local?.[agentId] ?? null,
     faded: false,
     lines: null,
     short: texts.loading,
