@@ -106,6 +106,25 @@ export const texts = {
     w.kind === 'linger'
       ? `If this computer disconnects, the machine's Alweice Hub and conversations stop. To keep them running, run: sudo loginctl enable-linger ${w.user}`
       : "If this computer disconnects, the machine's Alweice Hub and conversations stop: it runs inside this computer's SSH session.",
+  reconnect: 'Reconnect',
+  enterPassword: 'Enter password again',
+  enterPasswordFor: (who: string) => `Password for ${who}`,
+  passwordUsedOnce: "Used once to put this Hub's key on the machine. It isn't saved.",
+  redeploy: 'Redeploy',
+  checkHostKey: 'Check the new host key',
+  hostKeyChangedWarning:
+    "This machine's host key changed. Someone may be pretending to be it. Accept the new key only if you know why it changed.",
+  acceptHostKey: 'Accept the new key',
+  checkingMachine: 'Checking…',
+  removeMachineConfirm: (name: string) =>
+    `Remove "${name}"? Alweice Hub on it keeps running and is not uninstalled.`,
+  // The steps of adding a machine (and of installing its Hub again), in order.
+  addStep: {
+    connect: 'Connect',
+    system: 'Check the system',
+    install: 'Install Alweice Hub',
+    hub: 'Connect to Alweice Hub',
+  },
   conversationGone: 'That conversation no longer exists.',
   unreachable: "Can't reach Alweice Hub. Is it running? Start it with alweice-hub start.",
   machineUnreachable: "Can't reach this machine.",

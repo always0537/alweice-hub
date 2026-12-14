@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { MachineView } from '../src/api'
 import { texts } from '../src/texts'
 import { ui } from '../src/ui'
-import { answer, lastSocket, open, settle, state, useFakeCore, wrapper } from './harness'
+import { answer, calls, error, lastSocket, open, settle, state, useFakeCore, wrapper } from './harness'
 
 useFakeCore()
 
@@ -159,5 +159,180 @@ describe('machines dialog texts (PRD-33)', () => {
       ssh_missing: 'No ssh on this computer',
       disconnected: 'Disconnected',
     })
+  })
+})
+
+const callsTo = (prefix: string) =>
+  calls
+    .filter((c) => c.path.startsWith(prefix) && c.method !== 'GET')
+    .map((c) => `${c.method} ${c.path}${c.body === undefined ? '' : ' ' + c.body}`)
+const offline = (reason: string, actions: string[]): Partial<MachineView> => ({
+  state: 'offline',
+  reason,
+  actions: ['reconnect', ...actions],
+})
+const stateEvent = (id: string, over: Partial<MachineView>) => ({
+  id,
+  state: 'connected',
+  reason: null,
+  actions: [],
+  warnings: [],
+  compatible: true,
+  remoteVersion: '0.8.0',
+  remoteApi: 1,
+  ...over,
+})
+
+describe('managing a machine (PRD-33)', () => {
+  it('renames it in place; Escape cancels; the core says why a name is refused (V4)', async () => {
+    await openMachines([machine('a', { name: 'old' })])
+    const field = () => wrapper.get('[data-test=machine-rename-input]')
+
+    await wrapper.get('[data-test=machine-name]').trigger('click')
+    await field().setValue('nope')
+    await field().trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('[data-test=machine-rename-input]').exists()).toBe(false)
+    expect(callsTo('/api/machines/a')).toEqual([])
+
+    answer('PATCH /api/machines/a', error(400, 'INVALID_NAME', 'A name is 1 to 40 characters.'))
+    await wrapper.get('[data-test=machine-name]').trigger('click')
+    await field().setValue('   ')
+    await field().trigger('submit')
+    await settle()
+    expect(wrapper.get('[data-test=machine-rename-error]').text()).toBe(
+      'A name is 1 to 40 characters.',
+    )
+
+    answer('PATCH /api/machines/a', ok(machine('a', { name: 'gpu' })))
+    await field().setValue('gpu')
+    await field().trigger('keydown', { key: 'Enter' })
+    await field().trigger('submit')
+    await settle()
+    expect(callsTo('/api/machines/a')).toEqual([
+      'PATCH /api/machines/a {"name":"   "}',
+      'PATCH /api/machines/a {"name":"gpu"}',
+    ])
+    expect(wrapper.find('[data-test=machine-rename-input]').exists()).toBe(false)
+    expect(wrapper.get('[data-test=machine-name]').text()).toBe('gpu')
+  })
+
+  it('removes it after a question that says its Hub stays (V5)', async () => {
+    await openMachines([machine('a', { name: 'gpu' }), machine('b')])
+    await row('a').get('[data-test=machine-remove]').trigger('click')
+    expect(row('a').get('[data-test=machine-remove-text]').text()).toBe(
+      'Remove "gpu"? Alweice Hub on it keeps running and is not uninstalled.',
+    )
+    await row('a').get('[data-test=machine-cancel-remove]').trigger('click')
+    expect(row('a').find('[data-test=machine-remove-text]').exists()).toBe(false)
+    expect(callsTo('/api/machines/a')).toEqual([])
+
+    answer('DELETE /api/machines/a', { status: 204 })
+    await row('a').get('[data-test=machine-remove]').trigger('click')
+    await row('a').get('[data-test=machine-confirm-remove]').trigger('click')
+    await settle()
+    expect(callsTo('/api/machines/a')).toEqual(['DELETE /api/machines/a'])
+    await send('machine.removed', { id: 'a', name: 'gpu' })
+    expect(rows().map((r) => r.attributes('data-id'))).toEqual(['b'])
+  })
+
+  it('reconnects, not while connecting (V6)', async () => {
+    await openMachines([machine('a', offline('unreachable', []))])
+    answer('POST /api/machines/a/connect', { status: 202, body: {} })
+    const btn = () => row('a').get('[data-test=machine-reconnect]')
+    expect(btn().text()).toBe('Reconnect')
+    await btn().trigger('click')
+    await settle()
+    expect(callsTo('/api/machines/a')).toEqual(['POST /api/machines/a/connect {}'])
+    await send('machine.state', stateEvent('a', { state: 'connecting' }))
+    expect(btn().attributes('disabled')).toBeDefined()
+    await send('machine.state', stateEvent('a', { state: 'connected' }))
+    expect(btn().attributes('disabled')).toBeUndefined()
+  })
+
+  it('takes the password again after a failed sign-in (V7)', async () => {
+    await openMachines([machine('a', offline('auth_failed', ['password']))])
+    answer('POST /api/machines/a/connect', { status: 202, body: {} })
+    await row('a').get('[data-test=machine-password]').trigger('click')
+    expect(row('a').get('[data-test=machine-password]').text()).toBe('Enter password again')
+    const field = row('a').get('[data-test=machine-password-input]')
+    expect(field.attributes('type')).toBe('password')
+    expect(field.attributes('autocomplete')).toBe('off')
+    expect(document.activeElement).toBe(field.element)
+    await field.setValue('hunter2')
+    await row('a').get('[data-test=machine-password-form]').trigger('submit')
+    await settle()
+    expect(callsTo('/api/machines/a')).toEqual([
+      'POST /api/machines/a/connect {"password":"hunter2"}',
+    ])
+    expect(row('a').find('[data-test=machine-password-input]').exists()).toBe(false)
+
+    // Wrong again: the reason, and the button to try once more, with an empty field.
+    await send('machine.state', stateEvent('a', { state: 'connecting' }))
+    await send('machine.state', stateEvent('a', offline('auth_failed', ['password'])))
+    expect(row('a').get('[data-test=machine-reason]').text()).toBe('Sign-in failed')
+    await row('a').get('[data-test=machine-password]').trigger('click')
+    expect(
+      (row('a').get('[data-test=machine-password-input]').element as HTMLInputElement).value,
+    ).toBe('')
+  })
+
+  it('redeploys, showing the step until done (V8)', async () => {
+    await openMachines([machine('a', offline('hub_missing', ['redeploy']))])
+    answer('POST /api/machines/a/redeploy', { status: 202, body: { job: 'J1' } })
+    await row('a').get('[data-test=machine-redeploy]').trigger('click')
+    await settle()
+    expect(callsTo('/api/machines/a')).toEqual(['POST /api/machines/a/redeploy {}'])
+    await send('machine.add', { job: 'J1', step: 'install', status: 'running' })
+    expect(row('a').get('[data-test=machine-progress]').text()).toContain('Install Alweice Hub')
+    await send('machine.add', { job: 'J1', status: 'done', machine: 'a' })
+    await send('machine.state', stateEvent('a', { state: 'connected' }))
+    expect(row('a').find('[data-test=machine-progress]').exists()).toBe(false)
+    expect(row('a').get('[data-test=machine-state]').text()).toBe('Connected')
+  })
+
+  it('checks a changed host key and accepts it when asked (V9)', async () => {
+    await openMachines([machine('a', offline('host_key_changed', ['accept_host_key']))])
+    const probe = { probe: 'P1', fingerprint: 'SHA256:abc', keyType: 'ssh-ed25519' }
+    answer('POST /api/machines/a/host-key/probe', ok(probe))
+    const check = () => row('a').get('[data-test=machine-check-host-key]')
+    expect(check().text()).toBe('Check the new host key')
+
+    // Cancelled: nothing accepted.
+    await check().trigger('click')
+    await settle()
+    expect(row('a').get('[data-test=machine-host-key-warning]').text()).toBe(
+      texts.hostKeyChangedWarning,
+    )
+    expect(row('a').get('[data-test=machine-host-key-fingerprint]').text()).toBe(
+      'ssh-ed25519 SHA256:abc',
+    )
+    await row('a').get('[data-test=machine-host-key-cancel]').trigger('click')
+    expect(row('a').find('[data-test=machine-host-key]').exists()).toBe(false)
+
+    // Accepted too late, then again.
+    await check().trigger('click')
+    await settle()
+    answer(
+      'POST /api/machines/a/host-key',
+      error(404, 'PROBE_EXPIRED', 'That host key check expired. Check again.'),
+      { status: 200, body: {} },
+    )
+    await row('a').get('[data-test=machine-host-key-accept]').trigger('click')
+    await settle()
+    expect(row('a').get('[data-test=machine-host-key-error]').text()).toBe(
+      'That host key check expired. Check again.',
+    )
+    await check().trigger('click')
+    await settle()
+    await row('a').get('[data-test=machine-host-key-accept]').trigger('click')
+    await settle()
+    expect(row('a').find('[data-test=machine-host-key]').exists()).toBe(false)
+    expect(callsTo('/api/machines/a')).toEqual([
+      'POST /api/machines/a/host-key/probe {}',
+      'POST /api/machines/a/host-key/probe {}',
+      'POST /api/machines/a/host-key {"probe":"P1"}',
+      'POST /api/machines/a/host-key/probe {}',
+      'POST /api/machines/a/host-key {"probe":"P1"}',
+    ])
   })
 })

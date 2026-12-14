@@ -28,6 +28,13 @@ import {
   setPinned,
   stopBackgroundTask,
   TIMEOUT_MS,
+  SLOW_TIMEOUT_MS,
+  acceptHostKey,
+  connectMachine,
+  probeHostKey,
+  redeployMachine,
+  removeMachine,
+  renameMachine,
   Unreachable,
   addAgent,
   getPicture,
@@ -702,5 +709,66 @@ describe('calls to another machine (PRD-33)', () => {
       expect(await slow).toBeInstanceOf(Unreachable)
       expect(session.phase).toBe('unreachable')
     })
+  })
+})
+
+describe('machine management calls (PRD-33)', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('go to the local core with the right paths and bodies', async () => {
+    const box = { id: 'a b', name: 'gpu' }
+    answer('PATCH /api/machines/a%20b', { status: 200, body: box })
+    answer('DELETE /api/machines/a%20b', { status: 204 })
+    answer('POST /api/machines/a%20b/connect', { status: 202, body: {} })
+    const probe = { probe: 'P', fingerprint: 'SHA256:x', keyType: 'ssh-ed25519' }
+    answer('POST /api/machines/a%20b/host-key/probe', { status: 200, body: probe })
+    answer('POST /api/machines/a%20b/host-key', { status: 200, body: {} })
+    answer('POST /api/machines/a%20b/redeploy', { status: 202, body: { job: 'J' } })
+
+    expect(await renameMachine('a b', 'gpu')).toEqual(box)
+    await removeMachine('a b')
+    await connectMachine('a b')
+    await connectMachine('a b', 'pw')
+    expect(await probeHostKey('a b')).toEqual(probe)
+    await acceptHostKey('a b', 'P')
+    expect(await redeployMachine('a b')).toEqual({ job: 'J' })
+    expect(calls.map((c) => `${c.method} ${c.path} ${c.body ?? ''}`.trim())).toEqual([
+      'PATCH /api/machines/a%20b {"name":"gpu"}',
+      'DELETE /api/machines/a%20b',
+      'POST /api/machines/a%20b/connect {}',
+      'POST /api/machines/a%20b/connect {"password":"pw"}',
+      'POST /api/machines/a%20b/host-key/probe {}',
+      'POST /api/machines/a%20b/host-key {"probe":"P"}',
+      'POST /api/machines/a%20b/redeploy {}',
+    ])
+  })
+
+  it('a host key probe waits as long as the core may take', async () => {
+    vi.useFakeTimers()
+    session.phase = 'ready'
+    answer('POST /api/machines/a/host-key/probe', 'pending')
+    let settled = false
+    probeHostKey('a').then(
+      () => (settled = true),
+      () => (settled = true),
+    )
+    await vi.advanceTimersByTimeAsync(SLOW_TIMEOUT_MS - 1)
+    expect(settled).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(settled).toBe(true)
+  })
+
+  it("a probe failure with an error body is the core's message, not unreachable", async () => {
+    session.phase = 'ready'
+    answer(
+      'POST /api/machines/a/host-key/probe',
+      error(502, 'UNREACHABLE', "Couldn't reach a.lan:22."),
+    )
+    const e = await probeHostKey('a').catch((x) => x)
+    expect(e).toBeInstanceOf(ApiError)
+    expect(e).toMatchObject({ code: 'UNREACHABLE', message: "Couldn't reach a.lan:22." })
+    expect(session.phase).toBe('ready')
   })
 })
