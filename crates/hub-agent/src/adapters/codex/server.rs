@@ -1,9 +1,6 @@
 //! Talking to `codex app-server`: JSON-RPC, one message per line over stdio. Codex leaves
 //! `"jsonrpc"` out of the lines it sends.
 
-// Used by the session and quota readers added next; until then only tests call it.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::path::Path;
 use std::time::Duration;
 
