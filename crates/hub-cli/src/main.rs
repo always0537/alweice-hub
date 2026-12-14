@@ -91,8 +91,10 @@ enum Command {
     /// Install this executable into the data folder (run by the install scripts)
     #[command(hide = true)]
     Install {
-        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
-        port: Option<u16>,
+        /// Port on 127.0.0.1 (1-65535), or auto: the first free one from 7800 to 7899
+        /// [default: 7800]
+        #[arg(long, value_parser = install::parse_port)]
+        port: Option<install::PortArg>,
         #[arg(long)]
         with_web: bool,
         /// Run by `alweice-hub update`, which holds the install lock. Older versions' `update`

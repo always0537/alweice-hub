@@ -328,6 +328,32 @@ pub fn free_port() -> u16 {
     panic!("no free port in {FIRST}-32767");
 }
 
+/// `n` ports in a row that are free, each held by the listener returned with it until the
+/// caller lets it go: for `install --port auto`, which tries ports one after another. Taken from
+/// 10000-19999, below `free_port`'s range (whose next ports go to other tests) and below the
+/// OS's; a counter and the process id keep tests and test processes apart, as in `free_port`.
+pub fn free_ports_in_a_row(n: u16) -> (u16, Vec<std::net::TcpListener>) {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    const FIRST: u32 = 10000;
+    const COUNT: u32 = 10000;
+    static START: OnceLock<u32> = OnceLock::new();
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let start = *START.get_or_init(|| std::process::id() % 50 * 200);
+    for _ in 0..COUNT {
+        let at = NEXT.fetch_add(u32::from(n), Ordering::Relaxed);
+        let first = (FIRST + (start + at) % (COUNT - u32::from(n))) as u16;
+        let held: Vec<_> = (first..first + n)
+            .map_while(|p| std::net::TcpListener::bind(("127.0.0.1", p)).ok())
+            .collect();
+        if held.len() == usize::from(n) {
+            return (first, held);
+        }
+    }
+    panic!("no {n} free ports in a row in {FIRST}-19999");
+}
+
 pub fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }

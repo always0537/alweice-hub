@@ -3,6 +3,9 @@
 #
 #   curl -fsSL https://always0537.github.io/alweice-hub/install.sh | sh
 #   curl -fsSL https://always0537.github.io/alweice-hub/install.sh | sh -s -- --port 7900 --with-web
+#   curl -fsSL https://always0537.github.io/alweice-hub/install.sh | sh -s -- --port auto
+#
+# `--port auto` takes the first free port from 7800 to 7899.
 #
 # Downloads this version's executable and SHA256SUMS from the GitHub Release into a new temporary
 # folder, checks the SHA-256, and runs the executable's `install`, which does the rest.
@@ -136,7 +139,7 @@ main() {
         case "$1" in
             --port)
                 if [ "$#" -lt 2 ]; then
-                    say 'Use --port <port>.'
+                    say 'Use --port <port|auto>.'
                     return 1
                 fi
                 port=$2
@@ -151,7 +154,7 @@ main() {
                 shift
                 ;;
             *)
-                say "Unknown option: $1 (use --port <port>, --with-web)"
+                say "Unknown option: $1 (use --port <port|auto>, --with-web)"
                 return 1
                 ;;
         esac
