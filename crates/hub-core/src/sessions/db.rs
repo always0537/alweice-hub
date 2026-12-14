@@ -7,6 +7,7 @@ use hub_agent::registry;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
 use super::SessionError;
+use super::rename::normalize;
 
 /// A `sessions` row joined with its agent.
 #[derive(Debug, Clone)]
@@ -388,4 +389,30 @@ pub(super) fn clear_attention(conn: &Connection, id: &str) -> Result<Option<Mark
          WHERE id = ?1 AND attention IS NOT NULL RETURNING attention, pinned_at, last_sent_at",
         [id],
     )
+}
+
+/// Renames a session to `name` (normalized), as the user's name, at `now`. Nothing is written
+/// when the stored title, normalized, is that name already. Returns the row as it is now and
+/// whether it was written.
+pub(super) fn rename(
+    conn: &mut Connection,
+    id: &str,
+    name: &str,
+    now: i64,
+) -> Result<(Row, bool), SessionError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(internal)?;
+    let row = find(&tx, id)?.ok_or(SessionError::SessionNotFound)?;
+    if normalize(&row.title) == name {
+        return Ok((row, false));
+    }
+    tx.execute(
+        "UPDATE sessions SET title = ?2, title_by_user = 1, updated_at = ?3 WHERE id = ?1",
+        params![id, name, now],
+    )
+    .map_err(internal)?;
+    let row = find(&tx, id)?.ok_or(SessionError::SessionNotFound)?;
+    tx.commit().map_err(internal)?;
+    Ok((row, true))
 }

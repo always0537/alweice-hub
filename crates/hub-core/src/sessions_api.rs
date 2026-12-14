@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 use crate::body::{object, string_field};
 use crate::error::ApiError;
 use crate::server::AppState;
-use crate::sessions::SessionError;
+use crate::sessions::{MAX_GRAPHEMES, SessionError, graphemes, normalize};
 
 pub const SESSIONS_PATH: &str = "/api/sessions";
 pub const IMPORT_PATH: &str = "/api/sessions/import";
@@ -38,6 +38,7 @@ pub const END_PATH: &str = "/api/sessions/{id}/end";
 pub const RESUME_PATH: &str = "/api/sessions/{id}/resume";
 pub const PIN_PATH: &str = "/api/sessions/{id}/pin";
 pub const SEEN_PATH: &str = "/api/sessions/{id}/seen";
+pub const TITLE_PATH: &str = "/api/sessions/{id}/title";
 pub const COMMANDS_PATH: &str = "/api/commands";
 pub const SESSION_COMMANDS_PATH: &str = "/api/sessions/{id}/commands";
 pub const QUEUE_PATH: &str = "/api/sessions/{id}/queue/{queue_id}";
@@ -60,6 +61,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(RESUME_PATH, post(resume))
         .route(PIN_PATH, put(set_pinned))
         .route(SEEN_PATH, post(seen))
+        .route(TITLE_PATH, put(rename))
         .route(COMMANDS_PATH, get(list_commands))
         .route(SESSION_COMMANDS_PATH, post(run_command))
         .route(QUEUE_PATH, delete(cancel_queued))
@@ -342,6 +344,36 @@ async fn set_pinned(
     match state.sessions.set_pinned(&id, pinned).await {
         Ok(session) => Json(session).into_response(),
         Err(e) => state.session_error("pin session", e),
+    }
+}
+
+/// `PUT /api/sessions/{id}/title` with `{"title":"…"}`: renames the session to the title,
+/// normalized (PRD-30 I5). The checks come in this order: the body, the title's type, empty,
+/// too long, then whether the session exists.
+async fn rename(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let name = object(body).and_then(|body| {
+        let name = normalize(string_field(&body, "title")?);
+        if name.is_empty() {
+            return Err(ApiError::bad_request("The name can't be empty."));
+        }
+        if graphemes(&name) > MAX_GRAPHEMES {
+            return Err(ApiError::bad_request(format!(
+                "The name can be at most {MAX_GRAPHEMES} characters."
+            )));
+        }
+        Ok(name)
+    });
+    let name = match name {
+        Ok(name) => name,
+        Err(e) => return e.into_response(),
+    };
+    match state.sessions.rename(&id, &name).await {
+        Ok(session) => Json(session).into_response(),
+        Err(e) => state.session_error("rename session", e),
     }
 }
 

@@ -1,14 +1,15 @@
-//! Renaming a session in the Hub (PRD-30): the name is normalized and checked here.
+//! Renaming a session in the Hub (PRD-30): the name is normalized and checked, stored as the
+//! user's name and sent as `session.updated`.
 
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::{SessionError, SessionView, Sessions, db};
+
 /// The longest name, in graphemes (what the user sees as one character).
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the rename route"))]
 pub(crate) const MAX_GRAPHEMES: usize = 200;
 
 /// A name as the Hub keeps it: every line break (`\r\n` counts as one) and every other control
 /// character becomes one space, then white space is trimmed from both ends.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the rename route"))]
 pub(crate) fn normalize(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     let mut chars = name.chars().peekable();
@@ -27,9 +28,26 @@ pub(crate) fn normalize(name: &str) -> String {
 }
 
 /// How many graphemes `name` has.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the rename route"))]
 pub(crate) fn graphemes(name: &str) -> usize {
     name.graphemes(true).count()
+}
+
+impl Sessions {
+    /// Renames session `id` to `name`, already normalized and checked: stored as the user's
+    /// name at the time of now and sent as `session.updated` before this returns. A name equal
+    /// to the stored title, normalized, changes nothing. Returns the session as it is now.
+    pub async fn rename(&self, id: &str, name: &str) -> Result<SessionView, SessionError> {
+        let (key, name, now) = (id.to_string(), name.to_string(), self.clock.now());
+        let (row, written) = self
+            .with_db(move |conn| db::rename(conn, &key, &name, now))
+            .await?;
+        let view = self.view(row).await?;
+        if written {
+            let data = serde_json::to_value(&view).unwrap_or_default();
+            self.publish("session.updated", Some(&view.id), data);
+        }
+        Ok(view)
+    }
 }
 
 #[cfg(test)]

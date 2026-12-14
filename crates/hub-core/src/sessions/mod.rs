@@ -41,6 +41,7 @@ mod view;
 use bus::Bus;
 pub use bus::{BusEvent, Subscription};
 pub(crate) use notices::{Notice, NoticeKind};
+pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
 
 #[cfg(test)]
 mod tests;

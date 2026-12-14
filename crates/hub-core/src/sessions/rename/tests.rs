@@ -323,12 +323,7 @@ async fn first_prompt_keeps_a_renamed_name() {
     fx.write_script(titled(json!([{"steps": [turn_done()]}])));
     let sessions = fx.open();
     let named = fx.create(&sessions, "").await;
-    fx.conn()
-        .execute(
-            "UPDATE sessions SET title = 'Named', title_by_user = 1 WHERE id = ?1",
-            [&named],
-        )
-        .unwrap();
+    sessions.rename(&named, "Named").await.unwrap();
     sessions.prompt(&named, "First real").await.unwrap();
     assert_eq!(stored(&fx, &named).0, "Named");
 
@@ -338,4 +333,49 @@ async fn first_prompt_keeps_a_renamed_name() {
         .await
         .unwrap();
     assert_eq!(stored(&fx, &untitled).0, "First real");
+}
+
+#[tokio::test]
+async fn rename_sends_session_updated() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "Old", START);
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    fx.clock.advance(10);
+    let view = sessions.rename("01A", "New").await.unwrap();
+    assert_eq!((view.title.as_str(), view.updated_at), ("New", START + 10));
+    // Sent before `rename` returned.
+    let events = crate::sessions::live::tests::ready_now(&mut sub).await;
+    let updates = updates_of(&events, "01A");
+    assert_eq!(updates.len(), 1, "{:?}", kinds(&events));
+    assert_eq!(updates[0]["data"], serde_json::to_value(&view).unwrap());
+    assert_eq!(stored(&fx, "01A"), ("New".into(), START + 10, 1));
+
+    // The same name: nothing is written or sent.
+    fx.clock.advance(10);
+    let again = sessions.rename("01A", "New").await.unwrap();
+    assert_eq!(again, view);
+    let events = crate::sessions::live::tests::ready_now(&mut sub).await;
+    assert!(
+        updates_of(&events, "01A").is_empty(),
+        "{:?}",
+        kinds(&events)
+    );
+
+    assert_eq!(
+        sessions.rename("nope", "New").await,
+        Err(SessionError::SessionNotFound)
+    );
+}
+
+#[tokio::test]
+async fn push_reads_the_new_name() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "Old", START);
+    let sessions = fx.open();
+    sessions.rename("01A", "New").await.unwrap();
+    assert_eq!(
+        sessions.title_of("01A").await.unwrap().as_deref(),
+        Some("New")
+    );
 }
