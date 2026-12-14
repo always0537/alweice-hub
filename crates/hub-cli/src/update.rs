@@ -20,6 +20,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
 
 use hub_client::release::{self, ReleaseError};
 use hub_client::version::Version;
@@ -33,6 +34,13 @@ const NOT_INSTALLED: &str = "Alweice Hub is not installed. Install it with the c
                              README: https://github.com/always0537/alweice-hub#install";
 const VERSION_MISSING: &str = "bin/VERSION is missing; run the install command again.";
 const KEY_HINT: &str = "If the signing key was changed recently, run the install command again.";
+const NOT_STARTED: &str = "The update did not start.";
+const UNREADABLE: &str = "Unreadable update result.";
+
+/// How long `--background` waits for the update it started to write the result file.
+const BACKGROUND_WAIT: Duration = Duration::from_secs(10);
+/// How often it looks.
+const BACKGROUND_POLL: Duration = Duration::from_millis(100);
 
 /// Where the new version is downloaded to: `<data folder>/update`.
 fn update_dir(data_dir: &Path) -> PathBuf {
@@ -290,6 +298,73 @@ pub fn run(ctx: &Ctx, result_file: Option<&Path>) -> ExitCode {
                 .map_or(ExitCode::FAILURE, ExitCode::from)
         }
         Err(f) => record.fail_step(ctx, &f),
+    }
+}
+
+/// `update --background`: starts `update --result-file <data folder>/update-result.json` where
+/// stopping the core does not end it, and prints the first thing it writes there. Checks what
+/// `update` checks first, in the same order, without touching the result file.
+pub fn background(ctx: &Ctx) -> ExitCode {
+    let installed = match check_installed(ctx) {
+        Ok(installed) => installed,
+        Err(line) => {
+            eprintln!("{line}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // Only to say at once when another install runs: the update started below takes the lock
+    // itself, so it is let go of first.
+    match web::lock(ctx) {
+        Ok(lock) => drop(lock),
+        Err(message) => {
+            eprintln!("{message}");
+            return ExitCode::FAILURE;
+        }
+    }
+    match start_in_background(ctx, &installed, BACKGROUND_WAIT) {
+        Ok(line) => {
+            println!("{line}");
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Deletes the last result, starts `<installed> update --result-file <file>` outside the core's
+/// service, and waits up to `wait` for that process to write the file: what it wrote, as one
+/// line of JSON, or the message to print. This process never writes the file: the update says
+/// `running` itself, since only it knows its pid, and a write here could land after its own.
+fn start_in_background(ctx: &Ctx, installed: &Path, wait: Duration) -> Result<String, String> {
+    let file = ctx.data_dir.join(update_result::FILE);
+    remove_any(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let args: Vec<OsString> = vec![
+        "update".into(),
+        "--result-file".into(),
+        file.clone().into_os_string(),
+    ];
+    ctx.platform
+        .spawn_outside_service(installed, &args, &ctx.data_dir, &[], ctx.service_managed())
+        .map_err(|e| e.to_string())?;
+    // A process that started and then failed (systemd-run without a user manager) writes
+    // nothing: the wait is what notices it.
+    let deadline = Instant::now() + wait;
+    loop {
+        let shown = match update_result::read(&file) {
+            Found::Missing => None,
+            Found::Unreadable => Some(UpdateResult::Failed(Failed::plain(UNREADABLE))),
+            Found::Running { pid, started_at } => Some(UpdateResult::Running { pid, started_at }),
+            Found::Ended(ended) => Some(ended),
+        };
+        if let Some(result) = shown {
+            return Ok(result.to_line());
+        }
+        if Instant::now() >= deadline {
+            return Err(NOT_STARTED.to_string());
+        }
+        std::thread::sleep(BACKGROUND_POLL);
     }
 }
 

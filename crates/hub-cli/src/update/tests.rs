@@ -58,3 +58,124 @@ fn a_failure_the_install_wrote_stays() {
     }));
     assert_eq!(after_install(Some(1), &written, "0.0.1", "0.0.2"), None);
 }
+
+mod background {
+    use super::*;
+
+    use hub_platform::FakePlatform;
+    use hub_platform::Platform;
+
+    use crate::autostart;
+
+    const SHORT: Duration = Duration::from_millis(300);
+
+    /// A data folder with an old result file in it, and its `Ctx` on `p`.
+    fn ctx(p: &FakePlatform) -> (tempfile::TempDir, Ctx<'_>) {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        fs_write(
+            &data.join(update_result::FILE),
+            r#"{"status":"done","from":"0.0.0","to":"0.0.1"}"#,
+        );
+        let ctx = Ctx {
+            platform: p,
+            data_dir: data,
+            names: autostart::names(),
+            no_systemd: false,
+        };
+        (dir, ctx)
+    }
+
+    fn fs_write(path: &Path, text: &str) {
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn starts_the_installed_update_with_the_result_file() {
+        for managed in [false, true] {
+            let p = FakePlatform::new("/h");
+            let (_dir, ctx) = ctx(&p);
+            if managed {
+                p.write_user_unit(&ctx.names.service, "[Service]").unwrap();
+            }
+            assert_eq!(ctx.service_managed(), managed);
+            let installed = paths::installed_exe(&ctx.data_dir);
+            let file = ctx.data_dir.join(update_result::FILE);
+
+            let started = Instant::now();
+            let result = start_in_background(&ctx, &installed, SHORT);
+            assert_eq!(result, Err("The update did not start.".to_string()));
+            assert!(started.elapsed() >= SHORT);
+            assert!(!file.exists(), "the old result is deleted, none written");
+            let spawned = p.state().spawned.clone();
+            assert_eq!(spawned.len(), 1);
+            assert_eq!(spawned[0].exe, installed);
+            assert_eq!(
+                spawned[0].args,
+                vec![
+                    OsString::from("update"),
+                    OsString::from("--result-file"),
+                    file.into_os_string(),
+                ]
+            );
+            assert_eq!(spawned[0].cwd, ctx.data_dir);
+            assert!(spawned[0].env_remove.is_empty());
+            assert_eq!(spawned[0].under_service, Some(managed));
+        }
+    }
+
+    #[test]
+    fn a_start_that_fails_is_said_at_once() {
+        let p = FakePlatform::new("/h");
+        p.state().spawn_outside_service_fails = true;
+        let (_dir, ctx) = ctx(&p);
+        let installed = paths::installed_exe(&ctx.data_dir);
+        let started = Instant::now();
+        let result = start_in_background(&ctx, &installed, Duration::from_secs(10));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let message = result.unwrap_err();
+        assert!(message.contains("systemd-run"), "{message}");
+    }
+
+    /// Writes `text` to the result file once the fake has been asked to start the update.
+    fn write_when_started(p: &FakePlatform, file: PathBuf, text: &'static str) {
+        let p = p.clone();
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while p.state().spawned.is_empty() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            fs_write(&file, text);
+        });
+    }
+
+    #[test]
+    fn prints_what_the_update_wrote_first() {
+        let p = FakePlatform::new("/h");
+        let (_dir, ctx) = ctx(&p);
+        let file = ctx.data_dir.join(update_result::FILE);
+        write_when_started(
+            &p,
+            file,
+            r#"{"status":"running","pid":4321,"startedAt":1765700000123}"#,
+        );
+        let installed = paths::installed_exe(&ctx.data_dir);
+        assert_eq!(
+            start_in_background(&ctx, &installed, Duration::from_secs(10)),
+            Ok(r#"{"status":"running","pid":4321,"startedAt":1765700000123}"#.to_string())
+        );
+    }
+
+    #[test]
+    fn an_unreadable_file_is_shown_as_a_failure() {
+        let p = FakePlatform::new("/h");
+        let (_dir, ctx) = ctx(&p);
+        let file = ctx.data_dir.join(update_result::FILE);
+        write_when_started(&p, file, "not json");
+        let installed = paths::installed_exe(&ctx.data_dir);
+        assert_eq!(
+            start_in_background(&ctx, &installed, Duration::from_secs(10)),
+            Ok(r#"{"status":"failed","step":null,"message":"Unreadable update result.","log":null,"kept":null,"rollbackFailed":false}"#.to_string())
+        );
+    }
+}

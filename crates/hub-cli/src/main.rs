@@ -87,6 +87,10 @@ enum Command {
         /// Also write how the update goes to this file (`update-result.json`)
         #[arg(long, hide = true)]
         result_file: Option<PathBuf>,
+        /// Start `update --result-file <data folder>/update-result.json` apart from the core, so
+        /// that it outlives the core it stops, and print the first thing it writes there
+        #[arg(long, hide = true, conflicts_with = "result_file")]
+        background: bool,
     },
     /// Stop the core and remove it, its login start and its PATH entry; the data stays
     Uninstall {
@@ -176,7 +180,16 @@ fn main() -> ExitCode {
         } => password::set(),
         Command::Agent { command } => agent::run(command),
         Command::Web { command } => with_ctx(|ctx| web::run(ctx, command)),
-        Command::Update { result_file } => with_ctx(|ctx| update::run(ctx, result_file.as_deref())),
+        Command::Update {
+            result_file,
+            background,
+        } => {
+            if background {
+                with_ctx(update::background)
+            } else {
+                with_ctx(|ctx| update::run(ctx, result_file.as_deref()))
+            }
+        }
         Command::Uninstall { purge } => with_ctx(|ctx| uninstall::run(ctx, purge)),
         Command::Install {
             port,
