@@ -301,6 +301,7 @@ function drop(id: string) {
 }
 
 function onEvent(e: SessionEvent) {
+  if (e.machine !== 'local') return
   latestSeq = Math.max(latestSeq, e.seq)
   const entry = entries.get(e.session)
   if (!entry) return

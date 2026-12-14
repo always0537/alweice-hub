@@ -46,7 +46,7 @@ afterEach(() => {
 })
 
 const url = (since: number, run: string) =>
-  `ws://${location.host}/api/events?since=${since}&run=${run}`
+  `ws://${location.host}/api/events?since=${since}&run=${run}&m=`
 
 const quotaOf = (agentId: string, usedBp: number, seqTag = ''): AgentQuota => ({
   agentId,
@@ -151,6 +151,9 @@ describe('usage data', () => {
       session: null,
       data: quotaOf('A1', 5000),
     })
+    expect(usageState.quotas.A1).toEqual(next)
+    // Another machine's quota is PRD-34's: dropped, also with a newer seq.
+    lastSocket().serverSend({ ...quotaEvent(50, quotaOf('A1', 6000)), machine: 'a' })
     expect(usageState.quotas.A1).toEqual(next)
 
     // A resync reads the snapshot again.

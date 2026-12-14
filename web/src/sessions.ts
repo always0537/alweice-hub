@@ -142,6 +142,7 @@ export function resetSessions(): void {
 }
 
 function onListEvent(e: SessionEvent) {
+  if (e.machine !== 'local') return
   if (sessionsState.sessions === null || e.seq <= listSeq) return
   whileLoading?.push(e)
   if (['session.added', 'session.updated', 'session.state', 'session.patch'].includes(e.type)) {

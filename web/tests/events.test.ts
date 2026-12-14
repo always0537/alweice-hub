@@ -1,6 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { lockState } from '../src/lock'
 import { session } from '../src/session'
+import {
+  onAgentEvent,
+  onMachineEvent,
+  onMachineResync,
+  onResync,
+  onSessionEvent,
+  RECONNECT_MS,
+  startEvents,
+  stopEvents,
+  type MachineEvent,
+  type SessionEvent,
+} from '../src/events'
 import { registerTabSeq, startSessions } from '../src/sessions'
 import {
   answer,
@@ -23,7 +35,7 @@ afterEach(() => {
 })
 
 const url = (since: number, run: string) =>
-  `ws://${location.host}/api/events?since=${since}&run=${run}`
+  `ws://${location.host}/api/events?since=${since}&run=${run}&m=`
 
 const hello = (run: string) => ({
   machine: 'local',
@@ -241,5 +253,105 @@ describe('a locked device (PRD-27)', () => {
     await vi.advanceTimersByTimeAsync(1000)
     expect(sockets).toHaveLength(4)
     expect(stateReads()).toBe(reads)
+  })
+})
+
+describe('other machines (PRD-33)', () => {
+  /** The query of a socket's address, as `key=value` pairs. */
+  const query = (s: { url: string }) => [...new URL(s.url).searchParams].map(([k, v]) => `${k}=${v}`)
+  const remote = (machine: string, seq: number, type = 'session.text', id = 'S1') => ({
+    machine,
+    seq,
+    type,
+    session: id,
+    data: { text: 'x' },
+  })
+  const machineEvent = (seq: number, type: string, data: unknown) => ({
+    machine: 'local',
+    seq,
+    type,
+    session: null,
+    data,
+  })
+
+  it('asks for every machine from its own cursor; m= when there is none (V4)', () => {
+    startEvents(3, 'R0')
+    expect(query(lastSocket())).toEqual(['since=3', 'run=R0', 'm='])
+    startEvents(3, 'R0', { a: { run: 'R1', seq: 5 }, b: { run: '', seq: 0 } })
+    expect(query(lastSocket())).toEqual(['since=3', 'run=R0', 'm=a:R1:5', 'm=b::0'])
+    stopEvents()
+  })
+
+  it("gives each event to its machine; machine.* are the local core's (V5)", () => {
+    vi.useFakeTimers()
+    const sessionEvents: SessionEvent[] = []
+    const machineEvents: MachineEvent[] = []
+    const stops = [
+      onSessionEvent((e) => sessionEvents.push(e)),
+      onMachineEvent((e) => machineEvents.push(e)),
+    ]
+    startEvents(3, 'R0', { a: { run: 'R1', seq: 5 } })
+    lastSocket().serverOpen()
+    lastSocket().serverSend({ ...hello('R0'), data: { run: 'R0', machines: { a: 'R1' } } })
+    lastSocket().serverSend(remote('local', 4))
+    lastSocket().serverSend(remote('a', 9))
+    lastSocket().serverSend(
+      machineEvent(6, 'machine.state', { id: 'a', state: 'offline', reason: null }),
+    )
+    expect(sessionEvents.map((e) => [e.machine, e.seq])).toEqual([
+      ['local', 4],
+      ['a', 9],
+    ])
+    expect(machineEvents).toEqual([
+      {
+        seq: 6,
+        type: 'machine.state',
+        id: 'a',
+        data: { id: 'a', state: 'offline', reason: null },
+      },
+    ])
+    // a's cursor moved only with a's event; the local one with the local events.
+    lastSocket().serverClose()
+    vi.advanceTimersByTime(RECONNECT_MS)
+    expect(query(lastSocket())).toEqual(['since=6', 'run=R0', 'm=a:R1:9'])
+    for (const stop of stops) stop()
+    stopEvents()
+  })
+
+  it("reconnects with each machine's last seq and the run hello named (V6)", () => {
+    vi.useFakeTimers()
+    startEvents(3, 'R0', { a: { run: 'R1', seq: 5 }, b: { run: '', seq: 0 } })
+    lastSocket().serverOpen()
+    // b is known now; a started again (its events count anew).
+    lastSocket().serverSend({
+      ...hello('R9'),
+      data: { run: 'R9', machines: { a: 'R2', b: 'Rb' } },
+    })
+    lastSocket().serverSend(remote('b', 4))
+    lastSocket().serverClose()
+    vi.advanceTimersByTime(RECONNECT_MS)
+    expect(query(lastSocket())).toEqual(['since=3', 'run=R9', 'm=a:R2:0', 'm=b:Rb:4'])
+    stopEvents()
+  })
+
+  it('machine.resync goes only to onMachineResync, with the machine (V7)', () => {
+    const machines: string[] = []
+    let local = 0
+    let other = 0
+    const stops = [
+      onMachineResync((m) => machines.push(m)),
+      onResync(() => local++),
+      onMachineEvent(() => other++),
+      onAgentEvent(() => other++),
+    ]
+    startEvents(3, 'R0', { a: { run: 'R1', seq: 5 } })
+    lastSocket().serverOpen()
+    lastSocket().serverSend(hello('R0'))
+    lastSocket().serverSend(machineEvent(4, 'machine.resync', { id: 'a' }))
+    expect(machines).toEqual(['a'])
+    expect(local).toBe(0)
+    expect(other).toBe(0)
+    for (const stop of stops) stop()
+    stopEvents()
   })
 })

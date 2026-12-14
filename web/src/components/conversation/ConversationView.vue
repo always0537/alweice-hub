@@ -117,7 +117,7 @@ const resumedNotice = ref<{ id: string; after: number } | null>(null)
 
 // The cache applies the events and reads again; here a turn that ends only ends Stopping.
 const stopEvents = onSessionEvent((e) => {
-  if (e.session === id.value && e.type === 'session.turn_ended') stopDone()
+  if (e.machine === 'local' && e.session === id.value && e.type === 'session.turn_ended') stopDone()
 })
 const stopResync = onResync(() => {
   resumedNotice.value = null
