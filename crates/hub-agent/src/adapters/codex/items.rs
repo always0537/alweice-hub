@@ -2,9 +2,6 @@
 //! and compaction are not cards; the conversation readers show them their own way. A kind of
 //! item this does not know is still a card, named by its type, with the item as its input.
 
-// Used by the session readers added next; until then only tests call it.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::path::Path;
 
 use serde_json::Value;

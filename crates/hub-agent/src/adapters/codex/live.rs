@@ -1,18 +1,20 @@
 //! A running Codex conversation: one `codex app-server` per conversation (ADR-31-3), one thread
 //! in it. `thread/start` or `thread/resume` opens it.
 
-use std::collections::VecDeque;
-use std::path::Path;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+use super::background::Tracker;
 use super::server::{handshake, spawn};
-use super::{rollout, sessions};
-use crate::adapters::jsonrpc::{MessageOrExit, RpcClient, RpcMessage};
+use super::{items, limits, rollout, sessions};
+use crate::adapters::jsonrpc::{METHOD_NOT_FOUND, MessageOrExit, RpcClient, RpcError, RpcMessage};
 use crate::agent_mcp::SERVER_NAME;
 use crate::session::{
     AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, Item, LiveSession, Reply, SessionEvent,
-    StartSpec, valid_session_id,
+    StartSpec, ToolKind, TurnEnd, valid_session_id,
 };
 
 #[cfg(test)]
@@ -33,22 +35,69 @@ pub(super) struct CodexLive {
     client: RpcClient,
     /// This conversation's thread; notifications of any other thread are a child's.
     thread_id: String,
+    cwd: PathBuf,
     /// Events read but not handed out yet.
     queue: VecDeque<SessionEvent>,
     /// Lines to write on stdin before reading on. Kept here so a `next_event` cancelled part
     /// way still writes them.
     outbox: VecDeque<Value>,
+    /// The Hub's requests whose responses have not come yet, by JSON-RPC id.
+    pending: HashMap<u64, Waiting>,
+    /// What runs, worked out from the notifications of this thread and its children.
+    tracker: Tracker,
+    /// The turn the to-do cards are counted in, and how many it has had.
+    plans: (String, u32),
+    /// The reasoning item and summary part the last thinking text belonged to.
+    thinking: Option<(String, i64)>,
+    /// The last title handed out.
+    title: Option<String>,
     /// `Exited` has been handed out.
     exited: bool,
 }
 
+/// A request of the Hub's whose response is waited for.
+enum Waiting {
+    TurnStart,
+}
+
+/// Now, in Unix milliseconds.
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+fn str_at<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
+    value.pointer(pointer).and_then(Value::as_str)
+}
+
+/// How a turn ended, from its `turn/completed`.
+fn turn_end(params: &Value) -> TurnEnd {
+    match str_at(params, "/turn/status") {
+        Some("interrupted") => TurnEnd::Interrupted,
+        Some("failed") => TurnEnd::Error {
+            message: str_at(params, "/turn/error/message")
+                .unwrap_or("turn failed")
+                .to_string(),
+        },
+        _ => TurnEnd::Done,
+    }
+}
+
 impl CodexLive {
-    fn new(client: RpcClient, thread_id: String) -> CodexLive {
+    fn new(client: RpcClient, thread_id: String, cwd: &Path) -> CodexLive {
         CodexLive {
             client,
             thread_id,
+            cwd: cwd.to_path_buf(),
             queue: VecDeque::new(),
             outbox: VecDeque::new(),
+            pending: HashMap::new(),
+            tracker: Tracker::default(),
+            plans: (String::new(), 0),
+            thinking: None,
+            title: None,
             exited: false,
         }
     }
@@ -66,9 +115,237 @@ impl CodexLive {
         }
     }
 
+    /// Queues the refusal of a request from Codex the Hub does not take: never left
+    /// unanswered, or Codex waits for good.
+    fn refuse(&mut self, id: Value) {
+        self.outbox.push_back(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {"code": METHOD_NOT_FOUND, "message": "Method not found"},
+        }));
+    }
+
     /// Takes in one message read while the conversation runs.
     fn take(&mut self, message: RpcMessage) {
-        let _ = message;
+        match message {
+            RpcMessage::Response { id, result } => {
+                if let Some(waiting) = self.pending.remove(&id) {
+                    self.responded(waiting, result);
+                }
+            }
+            RpcMessage::Request { id, .. } => self.refuse(id),
+            RpcMessage::Notification { method, params } => {
+                match params.get("threadId").and_then(Value::as_str) {
+                    Some(thread) if thread == self.thread_id => self.own(&method, &params),
+                    Some(thread) => {
+                        let thread = thread.to_string();
+                        self.child(&thread, &method, &params);
+                    }
+                    None => self.account(&method, &params),
+                }
+            }
+        }
+    }
+
+    fn responded(&mut self, waiting: Waiting, result: Result<Value, RpcError>) {
+        match waiting {
+            Waiting::TurnStart => {
+                // Codex sends no `turn/started` for a turn it refused; the caller waits for
+                // the turn `prompt` began, so it gets one with its end.
+                if let Err(e) = result {
+                    self.queue.push_back(SessionEvent::TurnStarted {});
+                    self.queue
+                        .push_back(SessionEvent::TurnEnded(TurnEnd::Error {
+                            message: e.message,
+                        }));
+                }
+            }
+        }
+    }
+
+    /// A notification with no thread: the account's, whichever conversation's turn brought it.
+    fn account(&mut self, method: &str, params: &Value) {
+        if method == "account/rateLimits/updated" {
+            let windows = limits::windows(params);
+            if !windows.is_empty() {
+                self.queue.push_back(SessionEvent::Quota { windows });
+            }
+        }
+    }
+
+    /// A notification of another thread: a child's, only followed for the background work.
+    /// Its content never shows in this conversation.
+    fn child(&mut self, thread: &str, method: &str, params: &Value) {
+        match method {
+            "turn/started" => {
+                if let Some(turn) = str_at(params, "/turn/id") {
+                    self.tracker.child_turn_started(thread, turn, now_ms());
+                }
+            }
+            "turn/completed" => {
+                self.tracker.child_turn_completed(thread);
+            }
+            "item/started" => self.item_started(thread, params),
+            "item/completed" => self.item_completed(thread, params),
+            _ => {}
+        }
+    }
+
+    fn item_started(&mut self, thread: &str, params: &Value) {
+        if let Some(item) = params.get("item") {
+            let turn = str_at(params, "/turnId").unwrap_or_default();
+            self.tracker.item_started(thread, turn, item, now_ms());
+        }
+    }
+
+    fn item_completed(&mut self, thread: &str, params: &Value) {
+        if let Some(item) = params.get("item") {
+            self.tracker.item_completed(thread, item);
+        }
+    }
+
+    /// A notification of this conversation's thread.
+    fn own(&mut self, method: &str, params: &Value) {
+        match method {
+            "turn/started" => {
+                let turn = str_at(params, "/turn/id").unwrap_or_default().to_string();
+                self.tracker.turn_started(&turn);
+                self.queue.push_back(SessionEvent::TurnStarted {});
+            }
+            "turn/completed" => {
+                let turn = str_at(params, "/turn/id").unwrap_or_default();
+                self.tracker.turn_completed(turn);
+                self.queue
+                    .push_back(SessionEvent::TurnEnded(turn_end(params)));
+            }
+            "item/started" => {
+                self.item_started(&self.thread_id.clone(), params);
+                if let Some(event) = params
+                    .get("item")
+                    .and_then(|item| items::tool_call(item, &self.cwd))
+                {
+                    self.queue.push_back(event);
+                }
+            }
+            "item/completed" => {
+                self.item_completed(&self.thread_id.clone(), params);
+                let Some(item) = params.get("item") else {
+                    return;
+                };
+                if str_at(item, "/type") == Some("plan") {
+                    // A plan written in plan mode is the turn's answer, shown as text.
+                    if let (Some(id), Some(text)) = (str_at(item, "/id"), str_at(item, "/text")) {
+                        self.queue.push_back(SessionEvent::Text {
+                            message_id: id.to_string(),
+                            delta: text.to_string(),
+                        });
+                    }
+                } else if let Some(event) = items::tool_result(item, &self.cwd) {
+                    self.queue.push_back(event);
+                }
+            }
+            "item/agentMessage/delta" => {
+                if let (Some(id), Some(delta)) =
+                    (str_at(params, "/itemId"), str_at(params, "/delta"))
+                {
+                    self.queue.push_back(SessionEvent::Text {
+                        message_id: id.to_string(),
+                        delta: delta.to_string(),
+                    });
+                }
+            }
+            "item/reasoning/summaryTextDelta" => self.thinking(params),
+            "turn/plan/updated" => self.plan(params),
+            "thread/tokenUsage/updated" => {
+                let used = params
+                    .pointer("/tokenUsage/last/totalTokens")
+                    .and_then(Value::as_u64);
+                let size = params
+                    .pointer("/tokenUsage/modelContextWindow")
+                    .and_then(Value::as_u64);
+                if let (Some(used), Some(size)) = (used, size)
+                    && size > 0
+                {
+                    self.queue.push_back(SessionEvent::Usage { used, size });
+                }
+            }
+            // Codex never names a conversation itself: a name is the user's (W28).
+            "thread/name/updated" => {
+                if let Some(title) = str_at(params, "/threadName")
+                    && !title.is_empty()
+                    && self.title.as_deref() != Some(title)
+                {
+                    self.title = Some(title.to_string());
+                    self.queue.push_back(SessionEvent::Title {
+                        title: title.to_string(),
+                        by_user: true,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A piece of a reasoning summary. Codex splits a summary into parts with no break
+    /// between them, so a new part of the same item starts on a new line.
+    fn thinking(&mut self, params: &Value) {
+        let (Some(id), Some(delta)) = (str_at(params, "/itemId"), str_at(params, "/delta")) else {
+            return;
+        };
+        if delta.is_empty() {
+            return;
+        }
+        let part = params
+            .get("summaryIndex")
+            .and_then(Value::as_i64)
+            .unwrap_or_default();
+        let new_part =
+            matches!(&self.thinking, Some((last, index)) if last == id && *index != part);
+        self.thinking = Some((id.to_string(), part));
+        let delta = if new_part {
+            format!("\n{delta}")
+        } else {
+            delta.to_string()
+        };
+        self.queue.push_back(SessionEvent::Thinking {
+            message_id: id.to_string(),
+            delta,
+        });
+    }
+
+    /// The whole to-do list as a card that is done at once, a new card for each update.
+    fn plan(&mut self, params: &Value) {
+        let turn = str_at(params, "/turnId").unwrap_or_default();
+        if self.plans.0 != turn {
+            self.plans = (turn.to_string(), 0);
+        }
+        self.plans.1 += 1;
+        let id = format!("plan-{turn}-{}", self.plans.1);
+        let steps: Vec<(String, String)> = params
+            .get("plan")
+            .and_then(Value::as_array)
+            .map(|plan| {
+                plan.iter()
+                    .map(|step| {
+                        let field = |key: &str| str_at(step, key).unwrap_or_default().to_string();
+                        (field("/step"), field("/status"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.queue.push_back(SessionEvent::ToolCall {
+            tool_call_id: id.clone(),
+            title: "Update to-dos".to_string(),
+            kind: Some(ToolKind::Todos),
+            target: None,
+            input: None,
+            diff: None,
+            todos: Some(items::todos(&steps)),
+            picture: None,
+            truncated: false,
+        });
+        self.queue
+            .push_back(SessionEvent::plain_tool_result(id, true));
     }
 }
 
@@ -240,7 +517,7 @@ pub(super) async fn start(
             "{method} response has no thread id"
         )));
     };
-    let mut live = CodexLive::new(client, thread_id.to_string());
+    let mut live = CodexLive::new(client, thread_id.to_string(), &spec.cwd);
     if spec.resume.is_some() {
         let raw = thread
             .and_then(|thread| thread.get("path"))
@@ -292,9 +569,16 @@ impl LiveSession for CodexLive {
         }
     }
 
+    /// Sends `turn/start` and does not wait: `turn/started` starts the turn's events.
     async fn prompt(&mut self, text: &str) -> Result<(), DriverError> {
-        let _ = text;
-        Err(not_yet())
+        self.flush().await;
+        let params = json!({
+            "threadId": self.thread_id,
+            "input": [{"type": "text", "text": text, "text_elements": []}],
+        });
+        let id = self.client.request("turn/start", params).await?;
+        self.pending.insert(id, Waiting::TurnStart);
+        Ok(())
     }
 
     async fn interrupt(&mut self) -> Result<Reply, DriverError> {

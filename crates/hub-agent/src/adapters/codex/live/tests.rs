@@ -8,9 +8,10 @@ use hub_platform::testing::{CliScript, read_recording, write_failing_cli, write_
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::super::{Codex, rollout};
+use super::super::{Codex, items, rollout};
 use crate::session::{
-    AgentCtx, AgentMcpSpec, Choice, DriverError, LiveSession, SessionEvent, StartSpec,
+    AgentCtx, AgentMcpSpec, Choice, DriverError, LiveSession, SessionEvent, StartSpec, TodoOp,
+    ToolKind, TurnEnd,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -94,6 +95,11 @@ impl Fake {
 
     fn json(&self, name: &str) -> Value {
         serde_json::from_str(&self.fixture(name)).unwrap()
+    }
+
+    /// The lines of a `.jsonl` fixture.
+    fn jsonl(&self, name: &str) -> Vec<String> {
+        self.fixture(name).lines().map(str::to_string).collect()
     }
 
     /// `rules` (the first rule whose text is in the line read wins), then the ones answering
@@ -479,4 +485,429 @@ async fn live_close_and_kill() {
     ));
     assert_eq!(live.next_event().await, None);
     assert_gone(read_recording(&cli).unwrap().pid);
+}
+
+/// The events up to and with the next `TurnEnded`.
+async fn turn(live: &mut Box<dyn LiveSession>) -> Vec<SessionEvent> {
+    let mut events = Vec::new();
+    loop {
+        let event = live.next_event().await.unwrap();
+        let end = matches!(event, SessionEvent::TurnEnded(_));
+        events.push(event);
+        if end {
+            return events;
+        }
+    }
+}
+
+/// A notification line as Codex writes it.
+fn note(method: &str, params: Value) -> String {
+    json!({"method": method, "params": params}).to_string()
+}
+
+/// The response to `turn/start` and this thread's `turn/started` of turn `turn`.
+fn turn_begins(turn: &str) -> Vec<String> {
+    vec![
+        reply(&json!({"turn": {"id": turn, "items": [], "status": "inProgress", "error": null}})),
+        note(
+            "turn/started",
+            json!({"threadId": ID, "turn": {"id": turn, "status": "inProgress"}}),
+        ),
+    ]
+}
+
+/// This thread's `turn/completed` of turn `turn` with `status`.
+fn turn_ends(turn: &str, status: &str) -> String {
+    note(
+        "turn/completed",
+        json!({"threadId": ID, "turn": {"id": turn, "status": status, "error": null}}),
+    )
+}
+
+/// A short form of an event, for comparing the order of a turn's events.
+fn brief(event: &SessionEvent) -> String {
+    match event {
+        SessionEvent::TurnStarted {} => "turn_started".to_string(),
+        SessionEvent::TurnEnded(end) => format!("turn_ended {end:?}"),
+        SessionEvent::Text { message_id, delta } => format!("text {message_id} {delta}"),
+        SessionEvent::Thinking { message_id, delta } => format!("thinking {message_id} {delta}"),
+        SessionEvent::ToolCall {
+            tool_call_id,
+            title,
+            ..
+        } => format!("call {tool_call_id} {title}"),
+        SessionEvent::ToolResult {
+            tool_call_id, ok, ..
+        } => format!("result {tool_call_id} {ok}"),
+        SessionEvent::Usage { used, size } => format!("usage {used}/{size}"),
+        SessionEvent::Quota { windows } => format!(
+            "quota {}",
+            windows
+                .iter()
+                .map(|w| w.id.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        other => format!("{other:?}"),
+    }
+}
+
+fn briefs(events: &[SessionEvent]) -> Vec<String> {
+    events.iter().map(brief).collect()
+}
+
+/// The params of each line of `lines` that is the notification `method`.
+fn notes_of(lines: &[String], method: &str) -> Vec<Value> {
+    lines
+        .iter()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["method"] == method)
+        .map(|line| line["params"].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn live_next_event_survives_being_cancelled() {
+    let fake = Fake::new();
+    let pieces: Vec<String> = (0..200).map(|i| format!("d{i},")).collect();
+    let mut lines = turn_begins("t1");
+    lines.extend(pieces.iter().map(|piece| {
+        note(
+            "item/agentMessage/delta",
+            json!({"threadId": ID, "turnId": "t1", "itemId": "m1", "delta": piece}),
+        )
+    }));
+    lines.push(turn_ends("t1", "completed"));
+    let (mut live, _cli) = started(&fake, vec![on("turn/start", lines)]).await;
+    live.prompt("go").await.unwrap();
+
+    let mut events = Vec::new();
+    for _ in 0..20 {
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_millis(1)) => {}
+            event = live.next_event() => events.push(event.unwrap()),
+        }
+    }
+    events.extend(turn(&mut live).await);
+    assert_eq!(events.first(), Some(&SessionEvent::TurnStarted {}));
+    assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
+    let texts: Vec<&str> = events[1..events.len() - 1]
+        .iter()
+        .map(|e| match e {
+            SessionEvent::Text { delta, message_id } => {
+                assert_eq!(message_id, "m1");
+                delta.as_str()
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(texts, pieces);
+}
+
+#[tokio::test]
+async fn live_turn_maps_events() {
+    let fake = Fake::new();
+    let lines = fake.jsonl("turn_command_and_edit.jsonl");
+    let (mut live, cli) = started(&fake, vec![on("turn/start", lines.clone())]).await;
+    live.prompt("hi").await.unwrap();
+    let events = turn(&mut live).await;
+
+    let sent = sent(&cli);
+    assert_eq!(
+        request(&sent, "turn/start")["params"],
+        json!({"threadId": ID, "input": [{"type": "text", "text": "hi", "text_elements": []}]})
+    );
+    let first = "msg_0357dc0816d1e33e016b1f500fa9b087d0b940e88ed20451bd";
+    let last = "msg_0357dc0816d1e33e016b1f502313f087d0a964b7054d1e2fbf";
+    let deltas: Vec<String> = notes_of(&lines, "item/agentMessage/delta")
+        .iter()
+        .map(|p| p["delta"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(deltas.len(), 12);
+    let usage: Vec<String> = notes_of(&lines, "thread/tokenUsage/updated")
+        .iter()
+        .map(|p| {
+            format!(
+                "usage {}/{}",
+                p["tokenUsage"]["last"]["totalTokens"], p["tokenUsage"]["modelContextWindow"]
+            )
+        })
+        .collect();
+    assert_eq!(usage[0], "usage 15651/258400");
+    let command = "exec-4aba3e64-a5c4-474a-ba90-1edcf3e08748";
+    let edit = "exec-105601c0-d18d-425c-846f-066fde751ad4";
+    let mut expected = vec!["turn_started".to_string()];
+    expected.extend(deltas[..11].iter().map(|d| format!("text {first} {d}")));
+    expected.extend([
+        format!("call {command} Run echo hi"),
+        format!("result {command} false"),
+        usage[0].clone(),
+        "quota 5h,7d".to_string(),
+        format!("call {edit} Edit hello.txt"),
+        format!("result {edit} true"),
+        usage[1].clone(),
+        "quota 5h,7d".to_string(),
+        format!("text {last} done"),
+        usage[2].clone(),
+        "quota 5h,7d".to_string(),
+        "turn_ended Done".to_string(),
+    ]);
+    assert_eq!(briefs(&events), expected);
+}
+
+#[tokio::test]
+async fn live_reasoning_maps_to_thinking() {
+    let fake = Fake::new();
+    let lines = fake.jsonl("turn_reasoning.jsonl");
+    let item = "rs_00942c1abd1796a6016b1f529a9f4487d0bcf927b685c0eb14";
+    // Hand-written: empty pieces, and a part whose first piece is empty.
+    let mut second = turn_begins("t2");
+    for (index, delta) in [(0, ""), (0, "a"), (0, "b"), (1, ""), (1, "c")] {
+        second.push(note(
+            "item/reasoning/summaryTextDelta",
+            json!({"threadId": ID, "turnId": "t2", "itemId": "rs_x", "delta": delta, "summaryIndex": index}),
+        ));
+    }
+    second.push(turn_ends("t2", "completed"));
+    let rules = vec![
+        (r#""text":"second""#.to_string(), second),
+        on("turn/start", lines.clone()),
+    ];
+    let (mut live, _cli) = started(&fake, rules).await;
+    let thinking = |events: Vec<SessionEvent>| -> Vec<String> {
+        events
+            .iter()
+            .map(brief)
+            .filter(|b| b.starts_with("thinking"))
+            .collect()
+    };
+
+    live.prompt("first").await.unwrap();
+    let deltas: Vec<String> = notes_of(&lines, "item/reasoning/summaryTextDelta")
+        .iter()
+        .map(|p| p["delta"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(deltas.len(), 3);
+    assert_eq!(
+        thinking(turn(&mut live).await),
+        vec![
+            format!("thinking {item} {}", deltas[0]),
+            format!("thinking {item} \n{}", deltas[1]),
+            format!("thinking {item} \n{}", deltas[2]),
+        ]
+    );
+
+    live.prompt("second").await.unwrap();
+    assert_eq!(
+        thinking(turn(&mut live).await),
+        vec!["thinking rs_x a", "thinking rs_x b", "thinking rs_x \nc"]
+    );
+}
+
+#[tokio::test]
+async fn live_plan_updates_become_todos() {
+    let fake = Fake::new();
+    let lines = fake.jsonl("turn_plan.jsonl");
+    let (mut live, _cli) = started(&fake, vec![on("turn/start", lines.clone())]).await;
+    live.prompt("plan").await.unwrap();
+    let events = turn(&mut live).await;
+
+    let updates = notes_of(&lines, "turn/plan/updated");
+    assert_eq!(updates.len(), 4);
+    let turn_id = "01a272c7-b72e-7540-869a-644ba561f507";
+    let cards: Vec<&SessionEvent> = events
+        .iter()
+        .filter(|e| brief(e).contains(" plan-"))
+        .collect();
+    assert_eq!(cards.len(), 8);
+    for (n, update) in updates.iter().enumerate() {
+        let id = format!("plan-{turn_id}-{}", n + 1);
+        let steps: Vec<(String, String)> = update["plan"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["step"].as_str().unwrap().to_string(),
+                    s["status"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        let todos = items::todos(&steps);
+        assert_eq!(todos.op, TodoOp::Replace);
+        assert_eq!(todos.items.len(), 3);
+        assert_eq!(
+            cards[2 * n],
+            &SessionEvent::ToolCall {
+                tool_call_id: id.clone(),
+                title: "Update to-dos".to_string(),
+                kind: Some(ToolKind::Todos),
+                target: None,
+                input: None,
+                diff: None,
+                todos: Some(todos),
+                picture: None,
+                truncated: false,
+            }
+        );
+        assert_eq!(cards[2 * n + 1], &SessionEvent::plain_tool_result(id, true));
+    }
+}
+
+#[tokio::test]
+async fn live_plan_item_is_text() {
+    let fake = Fake::new();
+    let mut lines = turn_begins("t1");
+    lines.push(note(
+        "item/completed",
+        json!({"threadId": ID, "turnId": "t1", "item": {"type": "plan", "id": "t1-plan", "text": "# Plan\n1. a"}}),
+    ));
+    lines.push(turn_ends("t1", "completed"));
+    let (mut live, _cli) = started(&fake, vec![on("turn/start", lines)]).await;
+    live.prompt("plan").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            SessionEvent::Text {
+                message_id: "t1-plan".to_string(),
+                delta: "# Plan\n1. a".to_string(),
+            },
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_name_updates_title() {
+    let fake = Fake::new();
+    let named = |thread: &str, name: &str| {
+        note(
+            "thread/name/updated",
+            json!({"threadId": thread, "threadName": name}),
+        )
+    };
+    let mut lines = turn_begins("t1");
+    lines.extend([
+        named(ID, "probe name loaded"),
+        named(ID, "probe name loaded"),
+        named(ID, ""),
+        named("01a272b8-4c25-7690-a9c1-569d880dd472", "a child"),
+        turn_ends("t1", "completed"),
+    ]);
+    let (mut live, _cli) = started(&fake, vec![on("turn/start", lines)]).await;
+    live.prompt("x").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            SessionEvent::Title {
+                title: "probe name loaded".to_string(),
+                by_user: true,
+            },
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_failed_turn() {
+    let fake = Fake::new();
+    let lines = fake.jsonl("turn_failed.jsonl");
+    let completed = notes_of(&lines, "turn/completed");
+    let message = completed[0]["turn"]["error"]["message"].as_str().unwrap();
+    assert!(message.starts_with("unexpected status 401 Unauthorized: "));
+    let (mut live, _cli) = started(&fake, vec![on("turn/start", lines.clone())]).await;
+    live.prompt("x").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            SessionEvent::TurnEnded(TurnEnd::Error {
+                message: message.to_string()
+            }),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_ignores_other_threads() {
+    let fake = Fake::new();
+    let lines = fake.jsonl("turn_subagent.jsonl");
+    let (mut live, _cli) = started(&fake, vec![on("turn/start", lines.clone())]).await;
+    live.prompt("x").await.unwrap();
+    let events = turn(&mut live).await;
+
+    let main = "msg_08672fdb667ef2c9016b1f6a9772bc87d0bbf059a23c174786";
+    let own_usage = notes_of(&lines, "thread/tokenUsage/updated")
+        .iter()
+        .filter(|p| p["threadId"] == ID)
+        .count();
+    let quotas = notes_of(&lines, "account/rateLimits/updated").len();
+    assert_eq!((own_usage, quotas), (3, 4));
+    let briefs = briefs(&events);
+    let count = |prefix: &str| briefs.iter().filter(|b| b.starts_with(prefix)).count();
+    assert_eq!(count("turn_started"), 1);
+    assert_eq!(count("turn_ended"), 1);
+    assert_eq!(count("usage"), own_usage);
+    assert_eq!(count("quota"), quotas);
+    let texts: Vec<&String> = briefs.iter().filter(|b| b.starts_with("text")).collect();
+    assert_eq!(texts, vec![&format!("text {main} 4")]);
+    let calls: Vec<&String> = briefs.iter().filter(|b| b.starts_with("call")).collect();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(
+        calls[0].ends_with("Start subagent /root/compute_sum"),
+        "{calls:?}"
+    );
+    assert!(calls[1].ends_with("Wait for subagents"), "{calls:?}");
+}
+
+#[tokio::test]
+async fn live_turn_start_error_ends_the_turn() {
+    let fake = Fake::new();
+    let rules = vec![on("turn/start", vec![error_reply(-32600, "busy")])];
+    let (mut live, _cli) = started(&fake, rules).await;
+    live.prompt("x").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            SessionEvent::TurnEnded(TurnEnd::Error {
+                message: "busy".to_string()
+            }),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_skips_unknown_notifications() {
+    let fake = Fake::new();
+    let mut lines = turn_begins("t1");
+    lines.extend([
+        note(
+            "remoteControl/status/changed",
+            json!({"status": "disabled"}),
+        ),
+        note(
+            "mcpServer/startupStatus/updated",
+            json!({"threadId": ID, "name": "codex_apps", "status": "ready"}),
+        ),
+        note(
+            "turn/moderationMetadata",
+            json!({"threadId": ID, "turnId": "t1"}),
+        ),
+        note("thread/settings/updated", json!({"threadId": ID})),
+        note("foo/bar", json!({"threadId": ID})),
+        note("foo/bar", json!({})),
+        turn_ends("t1", "completed"),
+    ]);
+    let (mut live, _cli) = started(&fake, vec![on("turn/start", lines)]).await;
+    live.prompt("x").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            SessionEvent::TurnEnded(TurnEnd::Done)
+        ]
+    );
 }
