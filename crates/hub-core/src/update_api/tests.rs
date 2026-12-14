@@ -75,3 +75,50 @@ fn without_latest_nothing_has_an_update() {
         (false, true)
     );
 }
+
+fn wanted_of(body: &str) -> Result<Wanted, ApiError> {
+    wanted(Ok(Bytes::from(body.to_string())))
+}
+
+#[test]
+fn local_and_machines_may_be_left_out() {
+    assert_eq!(
+        wanted_of("{}").unwrap(),
+        Wanted {
+            local: false,
+            machines: vec![]
+        }
+    );
+    assert_eq!(
+        wanted_of(r#"{"local":true}"#).unwrap(),
+        Wanted {
+            local: true,
+            machines: vec![]
+        }
+    );
+}
+
+#[test]
+fn a_machine_given_twice_counts_once_where_first_given() {
+    assert_eq!(
+        wanted_of(r#"{"machines":["m2","m1","m2","m1"]}"#)
+            .unwrap()
+            .machines,
+        ["m2", "m1"]
+    );
+}
+
+#[test]
+fn a_field_of_the_wrong_type_is_a_bad_request() {
+    for body in [
+        r#"{"local":"yes"}"#,
+        r#"{"local":null}"#,
+        r#"{"machines":"m1"}"#,
+        r#"{"machines":[1]}"#,
+        r#"{"machines":["m1",null]}"#,
+        "[]",
+        "not json",
+    ] {
+        assert_eq!(wanted_of(body).unwrap_err().code, "BAD_REQUEST", "{body}");
+    }
+}

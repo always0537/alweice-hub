@@ -60,7 +60,7 @@ use crate::relays::Relays;
 use crate::self_update::{SelfUpdate, Updater};
 use crate::sessions::Sessions;
 use crate::sessions_api;
-use crate::update_api::Updates;
+use crate::update_api::{self, Updates};
 use crate::web::WebFiles;
 
 /// The largest request body accepted.
@@ -502,6 +502,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(push::api::routes())
         .merge(machines::api::routes())
         .merge(machines::forward::routes())
+        .merge(update_api::routes())
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(from_fn_with_state(state.clone(), auth::gate))

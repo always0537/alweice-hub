@@ -7,9 +7,16 @@
 
 mod common;
 
-use common::machines::{connect_to, with_token};
-use common::{TestCore, next, try_connect};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use common::machines::{browser, connect_to, eventually, free_port, with_token};
+use common::{Resp, TestCore, live, next, sign_in, try_connect};
+use hub_core::machines::MachineState;
+use hub_core::self_update::UpdateResult;
 use serde_json::{Value, json};
+
+const WITHIN: Duration = Duration::from_secs(20);
 
 /// A core that has taken over the result of the core before it (none): a result the test sets
 /// later would otherwise be taken for one left behind.
@@ -110,4 +117,199 @@ fn the_list_shows_latest_this_hub_each_update_and_the_batch() {
     for key in ["update", "hasUpdate", "newerThanLocal"] {
         assert!(event["data"].get(key).is_none(), "{key}: {event}");
     }
+}
+
+fn signed_in(c: &TestCore) -> String {
+    c.set_password(live::PASSWORD);
+    sign_in(c)
+}
+
+/// `POST /api/update` as the signed-in browser.
+fn post(c: &TestCore, cookie: &str, body: &str) -> Resp {
+    browser(c, cookie, "POST", "/api/update", Some(body))
+}
+
+fn assert_error(r: &Resp, status: u16, code: &str) {
+    assert_eq!(
+        (r.status, r.code()),
+        (status, code.to_string()),
+        "{}",
+        r.body
+    );
+}
+
+fn plan_file(c: &TestCore) -> PathBuf {
+    c.data_dir().join("update-plan.json")
+}
+
+/// `B`, whose update runs until the test says otherwise.
+fn remote() -> TestCore {
+    let b = core();
+    b.updater.set_results(vec![Some(UpdateResult::Running)]);
+    b
+}
+
+/// `A` signed in, with `m1` connected to `B` and `m2` to `B2`.
+struct Hubs {
+    a: TestCore,
+    b: TestCore,
+    b2: TestCore,
+    cookie: String,
+}
+
+fn hubs() -> Hubs {
+    let a = core();
+    let (b, b2) = (remote(), remote());
+    connect_to(&a, "m1", &b);
+    connect_to(&a, "m2", &b2);
+    let cookie = signed_in(&a);
+    Hubs { a, b, b2, cookie }
+}
+
+/// Puts machine `id`, whose target nobody listens on, in `c`'s database and restarts `c`
+/// until the machine is offline as unreachable.
+fn add_offline(c: &mut TestCore, id: &str) {
+    c.db()
+        .execute(
+            "INSERT INTO machines (id, name, target, host_key_alias, remote_hub_id, dedupe_key,
+                                   os, created_at)
+             VALUES (?1, ?1, ?2, ?3, NULL, ?4, 'linux', 0)",
+            rusqlite::params![
+                id,
+                format!("user@127.0.0.1:{}", free_port()),
+                format!("alweice-{id}"),
+                format!("pending-{id}")
+            ],
+        )
+        .unwrap();
+    c.restart();
+    taken_over(c);
+    wait_settled(c, id);
+}
+
+/// Waits until the connection the core tried on its start has ended: `id` is connected, or
+/// offline with a reason.
+fn wait_settled(c: &TestCore, id: &str) {
+    eventually(Duration::from_secs(30), "the machine settled", || {
+        c.machines()
+            .get(&id.to_string())
+            .is_some_and(|m| match m.state {
+                MachineState::Connected => true,
+                MachineState::Offline => m.reason.is_some(),
+                MachineState::Connecting => false,
+            })
+    });
+}
+
+#[test]
+fn the_token_cannot_update() {
+    let h = hubs();
+    let r = with_token(
+        &h.a,
+        "POST",
+        "/api/update",
+        Some(r#"{"local":true,"machines":[]}"#),
+    );
+    assert_error(&r, 403, "BROWSER_ONLY");
+    assert_eq!(h.a.updater.starts(), 0);
+    assert!(!plan_file(&h.a).exists());
+}
+
+#[test]
+fn a_locked_browser_cannot_update() {
+    let h = hubs();
+    let r = browser(&h.a, &h.cookie, "POST", "/api/lock", Some("{}"));
+    assert_eq!(r.status, 204, "{}", r.body);
+    let r = post(&h.a, &h.cookie, r#"{"local":true,"machines":["m1"]}"#);
+    assert_error(&r, 423, "LOCKED");
+    assert_eq!(h.a.updater.starts(), 0);
+    assert_eq!(h.b.updater.starts(), 0);
+    assert!(!plan_file(&h.a).exists());
+}
+
+#[test]
+fn a_request_without_anything_to_update_or_of_the_wrong_shape_is_refused() {
+    let h = hubs();
+    for body in [r#"{"local":false,"machines":[]}"#, "{}"] {
+        assert_error(&post(&h.a, &h.cookie, body), 400, "NOTHING_TO_UPDATE");
+    }
+    for body in [
+        r#"{"local":"yes"}"#,
+        r#"{"machines":"m1"}"#,
+        r#"{"machines":[1]}"#,
+        r#"["m1"]"#,
+    ] {
+        assert_error(&post(&h.a, &h.cookie, body), 400, "BAD_REQUEST");
+    }
+    assert_eq!(h.a.updater.starts(), 0);
+    assert_eq!(h.b.updater.starts(), 0);
+}
+
+#[test]
+fn every_machine_must_be_on_the_list_and_connected() {
+    let mut a = TestCore::start(&[]);
+    add_offline(&mut a, "gone");
+    let b = remote();
+    connect_to(&a, "m1", &b);
+    let cookie = signed_in(&a);
+    assert_error(
+        &post(&a, &cookie, r#"{"machines":["m1","nope"]}"#),
+        404,
+        "MACHINE_NOT_FOUND",
+    );
+    let r = post(&a, &cookie, r#"{"machines":["m1","gone"]}"#);
+    assert_error(&r, 503, "MACHINE_OFFLINE");
+    assert_eq!(
+        r.json()["error"]["message"],
+        "This machine is offline. Reconnect it first."
+    );
+    // Long enough for an update started anyway to have reached B.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(b.updater.starts(), 0);
+    assert_eq!(a.updater.starts(), 0);
+    assert_eq!(machines(&a)["batch"], Value::Null);
+}
+
+#[test]
+fn remote_machines_update_together() {
+    let h = hubs();
+    let r = post(&h.a, &h.cookie, r#"{"local":false,"machines":["m1","m2"]}"#);
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert_eq!(r.json(), json!({"local": false, "machines": ["m1", "m2"]}));
+    // Both have started while neither has ended.
+    eventually(WITHIN, "B and B2 were asked to update", || {
+        h.b.updater.starts() == 1 && h.b2.updater.starts() == 1
+    });
+    assert_eq!(h.a.updater.starts(), 0);
+    assert!(!plan_file(&h.a).exists());
+    let list = machines(&h.a);
+    let batch = &list["batch"];
+    assert!(
+        ulid::Ulid::from_string(batch["id"].as_str().unwrap()).is_ok(),
+        "{batch}"
+    );
+    assert_eq!(batch["local"], false);
+    assert_eq!(batch["machines"], json!(["m1", "m2"]));
+    assert_eq!(machine(&list, "m1")["update"], json!({"status": "running"}));
+}
+
+#[test]
+fn another_machine_may_update_meanwhile_but_not_the_same_one() {
+    let h = hubs();
+    assert_eq!(post(&h.a, &h.cookie, r#"{"machines":["m1"]}"#).status, 202);
+    eventually(WITHIN, "B was asked to update", || {
+        h.b.updater.starts() == 1
+    });
+    let r = post(&h.a, &h.cookie, r#"{"machines":["m2"]}"#);
+    assert_eq!(r.status, 202, "{}", r.body);
+    let r = post(&h.a, &h.cookie, r#"{"machines":["m1"]}"#);
+    assert_error(&r, 409, "UPDATE_RUNNING");
+    assert_eq!(
+        r.json()["error"]["message"],
+        "An update is already running. Wait for it to finish."
+    );
+    eventually(WITHIN, "B2 was asked to update", || {
+        h.b2.updater.starts() == 1
+    });
+    assert_eq!(h.b.updater.starts(), 1);
 }

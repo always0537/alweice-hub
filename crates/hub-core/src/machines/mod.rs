@@ -46,6 +46,7 @@ mod update;
 use remote::RemoteKind;
 pub(crate) use remote::{Forward, HttpClient, Remote, SshRemote, http_client};
 pub use update::UpdateRefused;
+pub(crate) use update::update_data;
 
 use crate::self_update::UpdateResult;
 
