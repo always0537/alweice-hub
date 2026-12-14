@@ -46,6 +46,7 @@ use crate::guard;
 use crate::hub;
 use crate::lock::{self, Locks};
 use crate::log::Log;
+use crate::machines::probes::Probes;
 use crate::machines::{self, Machines};
 use crate::passkey::{self, Challenges};
 use crate::pictures::{self, RenderHtml};
@@ -337,9 +338,9 @@ pub struct AppState {
     /// Web Push (PRD-25): the subscriptions, the VAPID key, sending.
     pub(crate) push: Arc<Push>,
     /// The remote machines (PRD-33) and their connections.
-    // The machine routes (PRD33-S4, S5) come later.
-    #[allow(dead_code)]
     pub(crate) machines: Arc<Machines>,
+    /// The host key checks waiting for the user (PRD-33); empty at start.
+    pub(crate) probes: Probes,
 }
 
 impl AppState {
@@ -406,6 +407,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(devices::routes())
         .merge(passkey::routes())
         .merge(push::api::routes())
+        .merge(machines::api::routes())
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(from_fn_with_state(state.clone(), auth::gate))
@@ -602,6 +604,7 @@ pub async fn serve(
     };
     let (closing, closing_rx) = watch::channel(false);
     let (sockets_tx, sockets) = watch::channel(0);
+    let probes = Probes::new(config.clock.clone());
     let state = Arc::new(AppState {
         port: addr.port(),
         log,
@@ -619,6 +622,7 @@ pub async fn serve(
         passkey_challenges: Challenges::default(),
         push,
         machines: machines.clone(),
+        probes,
     });
     let app = router(state);
     let (stop, stopped) = oneshot::channel::<()>();

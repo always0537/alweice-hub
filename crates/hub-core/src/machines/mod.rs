@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
-use hub_ssh::{Pinned, Ssh, SshError, parse_target};
+use hub_ssh::{Pinned, Secret, Ssh, SshError, parse_target};
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::Value;
@@ -29,6 +29,8 @@ use tokio::task::JoinHandle;
 use crate::log::Log;
 use crate::server::Db;
 
+pub(crate) mod api;
+pub(crate) mod probes;
 mod remote;
 mod rules;
 
@@ -424,8 +426,6 @@ impl Machines {
     }
 
     /// The SSH calls of this core, for the machine routes and adding machines.
-    // The machine routes (PRD33-S5) and adding machines (S9) come later.
-    #[allow(dead_code)]
     pub(crate) fn ssh(&self) -> &Ssh {
         &self.inner.ssh
     }
@@ -445,6 +445,16 @@ impl Machines {
         entries.into_iter().map(Entry::view).collect()
     }
 
+    /// One machine as the list shows it.
+    pub fn get(&self, id: &MachineId) -> Option<MachineView> {
+        self.inner.table().entries.get(id).map(Entry::view)
+    }
+
+    /// The row of a machine on the list, as the list holds it.
+    pub(crate) fn row(&self, id: &MachineId) -> Option<MachineRow> {
+        self.inner.table().entries.get(id).map(|e| e.row.clone())
+    }
+
     /// Connects every machine, all at once, each in its own task.
     pub(crate) fn connect_all(&self) {
         let ids: Vec<MachineId> = self.inner.table().entries.keys().cloned().collect();
@@ -457,24 +467,74 @@ impl Machines {
     /// Runs the connection steps. Returns at once when the machine is connecting or connected
     /// already (it does not wait for that attempt), or not on the list.
     pub async fn connect(&self, id: &MachineId) {
-        let begun = {
-            let mut table = self.inner.table();
-            let generation = table.next_generation();
-            match table.entries.get_mut(id) {
-                Some(entry) if entry.state == MachineState::Offline => {
-                    entry.generation = generation;
-                    entry.state = MachineState::Connecting;
-                    entry.reason = None;
-                    entry.warnings.clear();
-                    self.inner.emit(entry);
-                    Some((entry.row.clone(), generation))
-                }
-                _ => None,
-            }
-        };
-        let Some((row, generation)) = begun else {
+        if let Some((row, generation)) = self.begin(id) {
+            self.steps(id, row, generation).await;
+        }
+    }
+
+    /// [`Machines::connect`] after putting the hub's key on the machine for its login account
+    /// with `password` (the keys were refused). The machine is connecting meanwhile; when the
+    /// key cannot be put there, it goes offline for that reason (a wrong password is
+    /// `auth_failed`). The password goes nowhere else.
+    pub(crate) async fn connect_with_password(&self, id: &MachineId, password: Secret) {
+        let Some((row, generation)) = self.begin(id) else {
             return;
         };
+        let installed = match pinned_of(&row) {
+            Ok(p) => {
+                let os = rules::remote_os(&row.os);
+                self.inner.ssh.install_key(&p, password, &os).await
+            }
+            Err(e) => Err(e),
+        };
+        match installed {
+            Ok(()) if self.inner.is_current(id, generation) => {
+                self.steps(id, row, generation).await;
+            }
+            Ok(()) => {}
+            Err(e) => self.fail(id, generation, ssh_failed(e)),
+        }
+    }
+
+    /// Makes an offline machine connecting under a new generation; `None` when it is not
+    /// offline or not on the list.
+    fn begin(&self, id: &MachineId) -> Option<(MachineRow, u64)> {
+        let mut table = self.inner.table();
+        let generation = table.next_generation();
+        match table.entries.get_mut(id) {
+            Some(entry) if entry.state == MachineState::Offline => {
+                entry.generation = generation;
+                entry.state = MachineState::Connecting;
+                entry.reason = None;
+                entry.warnings.clear();
+                self.inner.emit(entry);
+                Some((entry.row.clone(), generation))
+            }
+            _ => None,
+        }
+    }
+
+    /// The attempt `generation` failed: the machine goes offline, unless another attempt
+    /// took over.
+    fn fail(&self, id: &MachineId, generation: u64, e: OpenError) {
+        let OpenError::Offline { reason, detail } = e else {
+            return;
+        };
+        let mut table = self.inner.table();
+        if let Some(entry) = table.entries.get_mut(id)
+            && entry.generation == generation
+        {
+            self.inner.log.info(&format!(
+                "Couldn't connect to machine {}: {detail}",
+                entry.row.name
+            ));
+            drop(entry.go_offline(reason));
+            self.inner.emit(entry);
+        }
+    }
+
+    /// The connection steps of the attempt `generation`, begun by [`Machines::begin`].
+    async fn steps(&self, id: &MachineId, row: MachineRow, generation: u64) {
         let inner = Arc::clone(&self.inner);
         let wanted_id = id.clone();
         let wanted = move || inner.is_current(&wanted_id, generation);
@@ -484,20 +544,7 @@ impl Machines {
         };
         match opened {
             Ok(opened) => self.attach_as(id, opened, Some(generation)).await,
-            Err(OpenError::Abandoned) => {}
-            Err(OpenError::Offline { reason, detail }) => {
-                let mut table = self.inner.table();
-                if let Some(entry) = table.entries.get_mut(id)
-                    && entry.generation == generation
-                {
-                    self.inner.log.info(&format!(
-                        "Couldn't connect to machine {}: {detail}",
-                        entry.row.name
-                    ));
-                    drop(entry.go_offline(reason));
-                    self.inner.emit(entry);
-                }
-            }
+            Err(e) => self.fail(id, generation, e),
         }
     }
 
@@ -621,6 +668,14 @@ impl Machines {
     pub fn rename(&self, id: &MachineId, name: &str) {
         if let Some(entry) = self.inner.table().entries.get_mut(id) {
             entry.row.name = name.to_string();
+        }
+    }
+
+    /// Changes the host key alias on the list (a new host key was accepted); the database row
+    /// is the caller's.
+    pub(crate) fn set_host_key_alias(&self, id: &MachineId, alias: &str) {
+        if let Some(entry) = self.inner.table().entries.get_mut(id) {
+            entry.row.host_key_alias = alias.to_string();
         }
     }
 

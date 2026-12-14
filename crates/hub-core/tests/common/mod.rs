@@ -4,6 +4,8 @@
 #![allow(dead_code)]
 
 pub mod live;
+#[cfg(feature = "test-hooks")]
+pub mod machines;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;

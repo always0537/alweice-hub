@@ -1,7 +1,7 @@
 //! What the connection steps decide from what they read: the remote `status --json`, the
 //! warnings, why a machine is offline and what the user can do about it, and compatibility.
 
-use hub_ssh::SshError;
+use hub_ssh::{RemoteOs, SshError};
 use serde_json::{Value, json};
 
 use super::Reason;
@@ -108,4 +108,19 @@ pub(crate) fn actions(reason: Option<Reason>) -> Vec<String> {
 /// Whether this core speaks the remote's API.
 pub(crate) fn compatible(remote_api: u32) -> bool {
     remote_api == API_VERSION
+}
+
+/// The remote system for putting the hub's key there, from the `os` of a machine's row. Only
+/// Linux or Windows chooses the command; the rest is not stored.
+pub(crate) fn remote_os(os: &str) -> RemoteOs {
+    if os == "windows" {
+        RemoteOs::Windows {
+            build: 0,
+            arch: String::new(),
+        }
+    } else {
+        RemoteOs::Linux {
+            arch: String::new(),
+        }
+    }
 }

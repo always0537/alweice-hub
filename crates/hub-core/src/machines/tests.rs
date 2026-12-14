@@ -1166,3 +1166,20 @@ async fn shutdown_closes_every_forward() {
     h.machines.shutdown().await;
     assert!(a.is_closed() && b.is_closed());
 }
+
+#[test]
+fn the_stored_os_chooses_how_the_key_is_put_there() {
+    assert_eq!(
+        rules::remote_os("linux"),
+        hub_ssh::RemoteOs::Linux {
+            arch: String::new()
+        }
+    );
+    assert_eq!(
+        rules::remote_os("windows"),
+        hub_ssh::RemoteOs::Windows {
+            build: 0,
+            arch: String::new()
+        }
+    );
+}
