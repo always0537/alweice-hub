@@ -1,0 +1,112 @@
+//! Machines the tests connect without SSH: the route is the test's (another core in the same
+//! process, or a fake remote), and so is the token `refresh_token` reads.
+
+use rusqlite::params;
+use tokio::sync::oneshot;
+
+use super::{Entry, Link, MachineId, MachineRow, MachineState, Machines, Route};
+
+impl Machines {
+    /// Puts `row` on the list (and in `machines`, unless a row with its id is there) and makes it
+    /// connected with `route`: `Up` is compatible, `Incompatible` is not. `Offline` only lists
+    /// it. Says so with `machine.state`, as a real connection does. Its forward is nothing: the
+    /// route stays as given until `disconnect` or `remove`.
+    pub async fn connect_for_test(&self, row: MachineRow, route: Route) {
+        let r = row.clone();
+        let stored = self
+            .inner
+            .db
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT OR IGNORE INTO machines (id, name, target, host_key_alias,
+                                                     remote_hub_id, dedupe_key, os, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        r.id,
+                        r.name,
+                        r.target,
+                        r.host_key_alias,
+                        r.remote_hub_id,
+                        r.dedupe_key,
+                        r.os,
+                        r.created_at
+                    ],
+                )
+            })
+            .await;
+        stored.expect("the test machine's row");
+        let (base, host, token, compatible) = match route {
+            Route::Up { base, host, token } => (base, host, token, true),
+            Route::Incompatible => (String::new(), String::new(), String::new(), false),
+            Route::Offline => {
+                self.insert(row);
+                return;
+            }
+        };
+        let old = {
+            let mut table = self.inner.table();
+            let generation = table.next_generation();
+            let id = row.id.clone();
+            let entry = table
+                .entries
+                .entry(id)
+                .or_insert_with(|| Entry::new(row.clone()));
+            entry.row = row;
+            let (stop, stopped) = oneshot::channel::<()>();
+            let old = entry.link.replace(Link {
+                base,
+                host,
+                token,
+                stop,
+                watcher: tokio::spawn(async move {
+                    let _ = stopped.await;
+                }),
+            });
+            entry.generation = generation;
+            entry.state = MachineState::Connected;
+            entry.reason = None;
+            entry.warnings.clear();
+            entry.compatible = compatible;
+            let api = if compatible {
+                crate::API_VERSION
+            } else {
+                crate::API_VERSION + 1
+            };
+            entry.remote_api = Some(api);
+            entry.remote_version = Some("0.0.0-test".to_string());
+            entry.for_test = true;
+            self.inner.emit(entry);
+            old
+        };
+        if let Some(old) = old {
+            old.end().await;
+        }
+    }
+
+    /// The token the next `refresh_token` of a machine of `connect_for_test` reads; without
+    /// one it reads nothing (`false`).
+    pub fn set_token_for_test(&self, id: &MachineId, token: &str) {
+        self.inner
+            .table()
+            .next_tokens
+            .insert(id.clone(), token.to_string());
+    }
+
+    /// `refresh_token` of a machine of `connect_for_test`; `None` for any other machine.
+    pub(super) fn token_for_test(&self, id: &MachineId) -> Option<bool> {
+        let mut table = self.inner.table();
+        if !table.entries.get(id).is_some_and(|e| e.for_test) {
+            return None;
+        }
+        let Some(token) = table.next_tokens.remove(id) else {
+            return Some(false);
+        };
+        match table.entries.get_mut(id).and_then(|e| e.link.as_mut()) {
+            Some(link) => {
+                link.token = token;
+                Some(true)
+            }
+            None => Some(false),
+        }
+    }
+}

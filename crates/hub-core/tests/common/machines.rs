@@ -220,3 +220,37 @@ pub fn states_of<'a>(events: &'a [Value], id: &str) -> Vec<&'a str> {
         .map(|e| e["data"]["state"].as_str().unwrap())
         .collect()
 }
+
+/// A `machines` row for a machine of `connect_for_test`.
+pub fn test_row(id: &str) -> hub_core::machines::MachineRow {
+    hub_core::machines::MachineRow {
+        id: id.to_string(),
+        name: format!("box-{id}"),
+        target: "wc@box.example".to_string(),
+        host_key_alias: format!("alweice-{id}"),
+        remote_hub_id: Some(format!("hub-{id}")),
+        dedupe_key: format!("hub-{id}"),
+        os: "linux".to_string(),
+        created_at: 1,
+    }
+}
+
+/// Machine `id` of `a`, connected with `route` (`Machines::connect_for_test`).
+pub fn connect_route(a: &TestCore, id: &str, route: Route) {
+    let machines = a.machines();
+    a.rt.block_on(machines.connect_for_test(test_row(id), route));
+}
+
+/// The route to the core listening on `port` with `token`, as a forward to it would give.
+pub fn route_to(port: u16, token: &str) -> Route {
+    Route::Up {
+        base: format!("http://127.0.0.1:{port}"),
+        host: format!("127.0.0.1:{port}"),
+        token: token.to_string(),
+    }
+}
+
+/// Machine `id` of `a`, connected straight to `b` (another core in this process).
+pub fn connect_to(a: &TestCore, id: &str, b: &TestCore) {
+    connect_route(a, id, route_to(b.port, &b.token));
+}

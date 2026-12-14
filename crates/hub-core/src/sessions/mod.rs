@@ -39,7 +39,7 @@ mod rename;
 mod view;
 
 use bus::Bus;
-pub use bus::{BusEvent, Subscription};
+pub use bus::{BusEvent, DEFAULT_CAPACITY as BUS_CAPACITY, Subscription};
 pub(crate) use notices::{Notice, NoticeKind};
 pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
 

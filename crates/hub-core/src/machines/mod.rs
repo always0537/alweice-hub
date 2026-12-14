@@ -30,9 +30,14 @@ use crate::log::Log;
 use crate::server::Db;
 
 pub(crate) mod api;
+mod cache;
+pub(crate) mod forward;
 pub(crate) mod probes;
+pub mod relay;
 mod remote;
 mod rules;
+#[cfg(feature = "test-hooks")]
+mod testing;
 
 use remote::RemoteKind;
 pub(crate) use remote::{Forward, HttpClient, Remote, SshRemote, http_client};
@@ -230,6 +235,9 @@ struct Entry {
     /// `attach` takes a new one, and an attempt whose number is no longer here gives up.
     generation: u64,
     link: Option<Link>,
+    /// Connected by `connect_for_test`: its token comes from `set_token_for_test`.
+    #[cfg(feature = "test-hooks")]
+    for_test: bool,
 }
 
 impl Entry {
@@ -244,6 +252,8 @@ impl Entry {
             remote_api: None,
             generation: 0,
             link: None,
+            #[cfg(feature = "test-hooks")]
+            for_test: false,
         }
     }
 
@@ -306,6 +316,9 @@ struct Table {
     /// The last generation handed out, for every machine: a removed machine added again
     /// never meets an old attempt's number.
     generation: u64,
+    /// The token `refresh_token` reads next for a machine of `connect_for_test`.
+    #[cfg(feature = "test-hooks")]
+    next_tokens: HashMap<MachineId, String>,
 }
 
 impl Table {
@@ -409,7 +422,7 @@ impl Machines {
                 .into_iter()
                 .map(|row| (row.id.clone(), Entry::new(row)))
                 .collect(),
-            generation: 0,
+            ..Table::default()
         };
         Machines {
             inner: Arc::new(Inner {
@@ -430,9 +443,12 @@ impl Machines {
         &self.inner.ssh
     }
 
+    /// Sends a message on the core's event bus, as `machine.*` events go.
+    pub(crate) fn publish(&self, kind: &str, data: Value) {
+        (self.inner.publish)(kind, data);
+    }
+
     /// The core's HTTP client for the forwards.
-    // Forwarding requests to the machines (PRD33-S4) comes later.
-    #[allow(dead_code)]
     pub(crate) fn http(&self) -> &HttpClient {
         &self.inner.http
     }
@@ -605,6 +621,10 @@ impl Machines {
         let Some((generation, row)) = found else {
             return false;
         };
+        #[cfg(feature = "test-hooks")]
+        if let Some(read) = self.token_for_test(id) {
+            return read;
+        }
         let Ok(p) = pinned_of(&row) else {
             return false;
         };
@@ -939,6 +959,10 @@ impl Machines {
         entry.compatible = rules::compatible(api);
         entry.remote_version = Some(version);
         entry.remote_api = Some(api);
+        #[cfg(feature = "test-hooks")]
+        {
+            entry.for_test = false;
+        }
         entry.link = Some(Link {
             base,
             host: format!("127.0.0.1:{remote_port}"),

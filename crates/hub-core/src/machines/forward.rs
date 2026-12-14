@@ -1,0 +1,353 @@
+//! `/api/machines/{id}/api/<rest>`: a request for a remote machine's hub, passed on as is to its
+//! `/api/<rest>` through the forward (DESIGN-33 I4). This core's own sign-in gate has let it
+//! through; what goes out carries the remote token instead of anything of this core's (cookie,
+//! token, `Origin`), and what comes back carries no cookie of the remote's.
+//!
+//! The routes that only make sense for this core (its events, stopping it, signing in, the
+//! browser's devices) are not passed on: [`is_forwarded`].
+//!
+//! Every answer that is not the remote's own comes with this core's error body and never as
+//! `504` or a bare 5xx (the web app takes those for this core being unreachable). The remote's
+//! sign-in answers are never given back as they are: the browser would take them for its own
+//! sign-in here ([`is_auth_error`]).
+
+use std::sync::Arc;
+
+use axum::body::{Body, Bytes};
+use axum::extract::rejection::PathRejection;
+use axum::extract::{Path, Request, State};
+use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
+use axum::http::{Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::any;
+use axum::{Json, Router};
+use rusqlite::OptionalExtension;
+use serde_json::{Value, json};
+
+use super::{MachineId, Reason, Route};
+use crate::error::ApiError;
+use crate::server::{AppState, BODY_LIMIT};
+
+#[cfg(test)]
+mod tests;
+
+pub const FORWARD_PATH: &str = "/api/machines/{id}/api/{*rest}";
+
+pub(crate) fn routes() -> Router<Arc<AppState>> {
+    Router::new().route(FORWARD_PATH, any(forward))
+}
+
+/// `rest` itself, or `rest` followed by `/…`.
+fn under(rest: &str, prefix: &str) -> bool {
+    rest.strip_prefix(prefix)
+        .is_some_and(|after| after.is_empty() || after.starts_with('/'))
+}
+
+/// Whether the remote's `/api/<rest>` is passed on. Not: `events` (this core relays them),
+/// `hub/stop`, `auth/*`, `activity`, `lock`, `unlock*`, `devices*`, `passkey/*`, `push/*` (this
+/// browser's sign-in, lock, devices and pushes are this core's), nor a path with a `.` or `..`
+/// segment, which could name one of those once resolved.
+pub(crate) fn is_forwarded(rest: &str) -> bool {
+    if rest.split('/').any(|s| s == "." || s == "..") {
+        return false;
+    }
+    let refused = [
+        "events", "hub/stop", "auth", "activity", "lock", "passkey", "push",
+    ];
+    !(refused.iter().any(|p| under(rest, p))
+        || rest.starts_with("unlock")
+        || rest.starts_with("devices"))
+}
+
+/// Never passed on in either direction: they are about one connection, not the request.
+const HOP_BY_HOP: [HeaderName; 8] = [
+    header::CONNECTION,
+    HeaderName::from_static("keep-alive"),
+    header::PROXY_AUTHENTICATE,
+    header::PROXY_AUTHORIZATION,
+    header::TE,
+    header::TRAILER,
+    header::TRANSFER_ENCODING,
+    header::UPGRADE,
+];
+
+/// `headers` without the hop-by-hop ones, those `Connection` names included, and `drop`.
+fn without(headers: &HeaderMap, drop: &[HeaderName]) -> HeaderMap {
+    let named: Vec<HeaderName> = headers
+        .get_all(header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .filter_map(|name| HeaderName::from_bytes(name.trim().as_bytes()).ok())
+        .collect();
+    let mut out = HeaderMap::new();
+    for (name, value) in headers {
+        if HOP_BY_HOP.contains(name) || named.contains(name) || drop.contains(name) {
+            continue;
+        }
+        out.append(name.clone(), value.clone());
+    }
+    out
+}
+
+/// The headers sent to the remote hub: the browser's (or CLI's) without this core's sign-in,
+/// `Origin`, `Referer` and the hop-by-hop ones, with the remote's `Host` and token. The body is
+/// sent whole, so its length is the client library's to set.
+pub(crate) fn request_headers(incoming: &HeaderMap, host: &str, token: &str) -> HeaderMap {
+    let mut out = without(
+        incoming,
+        &[
+            header::COOKIE,
+            header::AUTHORIZATION,
+            header::ORIGIN,
+            header::REFERER,
+            header::HOST,
+            header::CONTENT_LENGTH,
+        ],
+    );
+    if let Ok(host) = HeaderValue::from_str(host) {
+        out.insert(header::HOST, host);
+    }
+    if let Ok(bearer) = HeaderValue::from_str(&format!("Bearer {token}")) {
+        out.insert(header::AUTHORIZATION, bearer);
+    }
+    out
+}
+
+/// The headers given back: the remote's without its cookies and the hop-by-hop ones.
+pub(crate) fn response_headers(incoming: &HeaderMap) -> HeaderMap {
+    without(incoming, &[header::SET_COOKIE])
+}
+
+/// `pictures/<id>/view`: a picture page, whose policy names the hub that serves it.
+fn is_picture_page(rest: &str) -> bool {
+    matches!(
+        rest.split('/').collect::<Vec<_>>().as_slice(),
+        ["pictures", id, "view"] if !id.is_empty()
+    )
+}
+
+/// A remote picture page's policy (DESIGN-33 I4): every `http://<remote>` and `https://<remote>`
+/// in it becomes `http://<here>` and `https://<here>`, so `frame-ancestors` lets this core's
+/// page frame it and `script-src` loads `/picture-lib/` from this core. Every other source and
+/// directive stays as it is. A name followed by more of a port (`:80` in `:8000`) is not it.
+pub(crate) fn point_csp_here(policy: &str, remote: &str, here: &str) -> String {
+    let mut out = policy.to_string();
+    for scheme in ["http://", "https://"] {
+        let from = format!("{scheme}{remote}");
+        let to = format!("{scheme}{here}");
+        let mut done = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(at) = rest.find(&from) {
+            let after = &rest[at + from.len()..];
+            let whole = !after.starts_with(|c: char| {
+                c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':'
+            });
+            let before_ok = at == 0 || !rest[..at].ends_with(|c: char| c.is_ascii_alphanumeric());
+            done.push_str(&rest[..at]);
+            done.push_str(if whole && before_ok { &to } else { &from });
+            rest = after;
+        }
+        done.push_str(rest);
+        out = done;
+    }
+    out
+}
+
+/// `<rest>` as the client sent it (not decoded): `/api/machines/<id>/api/<rest>`.
+fn raw_rest(path: &str) -> Option<&str> {
+    let after = path.strip_prefix("/api/machines/")?;
+    let (_, rest) = after.split_once('/')?;
+    rest.strip_prefix("api/")
+}
+
+async fn forward(
+    State(state): State<Arc<AppState>>,
+    path: Result<Path<(String, String)>, PathRejection>,
+    req: Request,
+) -> Response {
+    let Ok(Path((id, rest))) = path else {
+        return ApiError::not_found().into_response();
+    };
+    let Some(raw) = raw_rest(req.uri().path()).map(str::to_string) else {
+        return ApiError::not_found().into_response();
+    };
+    // Both: the remote routes on the path as sent, and a decoded one must not slip through.
+    if !is_forwarded(&rest) || !is_forwarded(&raw) {
+        return ApiError::not_forwarded().into_response();
+    }
+    if state.machines.get(&id).is_none() {
+        return ApiError::machine_not_found().into_response();
+    }
+    let list = req.method() == Method::GET && rest == "sessions";
+    let first = match state.machines.route(&id) {
+        Route::Up { base, host, token } => Target { base, host, token },
+        Route::Offline if list => return cached_list(&state, &id, "offline").await,
+        Route::Offline => return ApiError::machine_offline().into_response(),
+        Route::Incompatible if list => return cached_list(&state, &id, "incompatible").await,
+        Route::Incompatible => return ApiError::machine_incompatible().into_response(),
+    };
+    let (parts, body) = req.into_parts();
+    // Whole, so the request can be sent again; the body limit layer bounds it.
+    let body = match axum::body::to_bytes(body, BODY_LIMIT).await {
+        Ok(body) => body,
+        Err(_) => return ApiError::payload_too_large().into_response(),
+    };
+    let query = parts
+        .uri
+        .query()
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
+    let path = format!("/api/{raw}{query}");
+    let page_host = is_picture_page(&rest)
+        .then(|| parts.headers.get(header::HOST))
+        .flatten()
+        .and_then(|h| h.to_str().ok());
+    let out = Outgoing {
+        method: &parts.method,
+        path: &path,
+        headers: &parts.headers,
+        body,
+        page_host,
+    };
+    match send(&state, &first, &out).await {
+        Ok(Tried::Answer(resp)) => return resp,
+        Ok(Tried::AuthError) => {}
+        Err(e) => return e.into_response(),
+    }
+    // The remote core restarted with a new token, or its hub is gone: the request was turned
+    // away at its sign-in gate, so sending it again is safe whatever the method.
+    if !state.machines.refresh_token(&id).await {
+        return hub_missing(&state, &id).await;
+    }
+    let again = match state.machines.route(&id) {
+        Route::Up { base, host, token } => Target { base, host, token },
+        Route::Offline => return ApiError::machine_offline().into_response(),
+        Route::Incompatible => return ApiError::machine_incompatible().into_response(),
+    };
+    match send(&state, &again, &out).await {
+        Ok(Tried::Answer(resp)) => resp,
+        Ok(Tried::AuthError) => hub_missing(&state, &id).await,
+        Err(e) => e.into_response(),
+    }
+}
+
+struct Target {
+    base: String,
+    host: String,
+    token: String,
+}
+
+/// The request as it goes out, every try the same.
+struct Outgoing<'a> {
+    method: &'a Method,
+    /// With the query.
+    path: &'a str,
+    headers: &'a HeaderMap,
+    body: Bytes,
+    /// For a picture page: the `Host` it was asked for here, which its policy is to name.
+    page_host: Option<&'a str>,
+}
+
+enum Tried {
+    /// To give to the client as it is.
+    Answer(Response),
+    /// The remote's sign-in turned it away ([`is_auth_error`]).
+    AuthError,
+}
+
+/// An answer of the remote's sign-in gate that must not reach the browser: the web app signs
+/// out on `401`, takes `NO_PASSWORD` for this core having no password, and shows its lock
+/// screen on `423`.
+pub(crate) fn is_auth_error(status: StatusCode, body: &[u8]) -> bool {
+    match status {
+        StatusCode::UNAUTHORIZED | StatusCode::LOCKED => true,
+        StatusCode::FORBIDDEN => {
+            serde_json::from_slice::<Value>(body).is_ok_and(|v| v["error"]["code"] == "NO_PASSWORD")
+        }
+        _ => false,
+    }
+}
+
+/// The remote's hub no longer lets this core in: the machine goes offline (`hub_missing`).
+async fn hub_missing(state: &AppState, id: &MachineId) -> Response {
+    state.machines.disconnect(id, Reason::HubMissing).await;
+    ApiError::machine_offline().into_response()
+}
+
+/// One try. Only an answer that may be an auth error is read whole (those are small); every
+/// other body is streamed.
+async fn send(state: &AppState, to: &Target, out: &Outgoing<'_>) -> Result<Tried, ApiError> {
+    let mut req = axum::http::Request::builder()
+        .method(out.method.clone())
+        .uri(format!("{}{}", to.base, out.path))
+        .body(Body::from(out.body.clone()))
+        .map_err(|_| ApiError::not_found())?;
+    *req.headers_mut() = request_headers(out.headers, &to.host, &to.token);
+    let resp = state
+        .machines
+        .http()
+        .request(req)
+        .await
+        .map_err(|_| ApiError::machine_unreachable())?;
+    let (parts, incoming) = resp.into_parts();
+    let headers = response_headers(&parts.headers);
+    let body = match parts.status {
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::LOCKED => {
+            let whole = axum::body::to_bytes(Body::new(incoming), BODY_LIMIT)
+                .await
+                .map_err(|_| ApiError::machine_unreachable())?;
+            if is_auth_error(parts.status, &whole) {
+                return Ok(Tried::AuthError);
+            }
+            Body::from(whole)
+        }
+        _ => Body::new(incoming),
+    };
+    let mut headers = headers;
+    if let Some(here) = out.page_host
+        && let Some(policy) = headers.get(header::CONTENT_SECURITY_POLICY)
+        && let Ok(policy) = policy.to_str()
+        && let Ok(policy) = HeaderValue::from_str(&point_csp_here(policy, &to.host, here))
+    {
+        headers.insert(header::CONTENT_SECURITY_POLICY, policy);
+    }
+    let mut answer = Response::new(body);
+    *answer.status_mut() = parts.status;
+    *answer.headers_mut() = headers;
+    Ok(Tried::Answer(answer))
+}
+
+/// `GET api/sessions` of a machine that is offline or incompatible (`flag`): the list as last
+/// read from it, or an empty one. `seq` 0 and an empty `run` match no run of the remote.
+async fn cached_list(state: &AppState, id: &MachineId, flag: &str) -> Response {
+    let row_id = id.clone();
+    let cache: Option<String> = state
+        .db
+        .call(move |conn| {
+            conn.query_row(
+                "SELECT sessions_cache FROM machines WHERE id = ?1",
+                [row_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+        })
+        .await
+        .unwrap_or_else(|e| {
+            state
+                .log
+                .error(&format!("Couldn't read a machine's session list: {e}"));
+            None
+        });
+    let sessions = cache
+        .and_then(|c| serde_json::from_str::<Value>(&c).ok())
+        .and_then(|mut v| match v.get_mut("sessions").map(Value::take) {
+            Some(list @ Value::Array(_)) => Some(list),
+            _ => None,
+        })
+        .unwrap_or_else(|| json!([]));
+    let mut body = json!({ "sessions": sessions, "seq": 0, "run": "" });
+    body[flag] = json!(true);
+    Json(body).into_response()
+}

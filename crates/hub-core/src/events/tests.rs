@@ -1,0 +1,60 @@
+use super::*;
+
+fn cursors(query: &str) -> Option<Vec<Cursor>> {
+    let uri: Uri = format!("/api/events?{query}").parse().unwrap();
+    machine_cursors(&uri)
+}
+
+fn cursor(id: &str, run: &str, seq: u64) -> Cursor {
+    Cursor {
+        id: id.into(),
+        run: run.into(),
+        seq,
+    }
+}
+
+#[test]
+fn no_m_key_is_an_older_web_app() {
+    assert_eq!(cursors("since=0"), None);
+    assert_eq!(cursors("since=0&run=01JRUN&mm=a:b:1"), None);
+}
+
+#[test]
+fn every_m_is_one_machines_cursor() {
+    assert_eq!(
+        cursors("since=3&run=R&m=m1:01JRUNA:12&m=m2:01JRUNB:0"),
+        Some(vec![
+            cursor("m1", "01JRUNA", 12),
+            cursor("m2", "01JRUNB", 0)
+        ])
+    );
+    // Encoded as a browser's URLSearchParams does.
+    assert_eq!(
+        cursors("since=3&m=m1%3A01JRUNA%3A12"),
+        Some(vec![cursor("m1", "01JRUNA", 12)])
+    );
+    // The last two `:` split it.
+    assert_eq!(cursors("m=a:b:RUN:7"), Some(vec![cursor("a:b", "RUN", 7)]));
+}
+
+#[test]
+fn an_empty_or_broken_m_is_left_out_but_still_says_newer() {
+    assert_eq!(cursors("since=0&m="), Some(vec![]));
+    for bad in [
+        "m=m1",
+        "m=m1:R",
+        "m=m1:R:x",
+        "m=m1:R:-1",
+        "m=m1:R:",
+        "m=:R:1",
+        "m=m1::1",
+        "m=m1:R:+1",
+        "m=m1:R:99999999999999999999999",
+    ] {
+        assert_eq!(cursors(&format!("since=0&{bad}")), Some(vec![]), "{bad}");
+    }
+    assert_eq!(
+        cursors("since=0&m=bad&m=m1:R:4"),
+        Some(vec![cursor("m1", "R", 4)])
+    );
+}

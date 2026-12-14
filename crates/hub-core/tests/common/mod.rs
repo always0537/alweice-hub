@@ -6,6 +6,8 @@
 pub mod live;
 #[cfg(feature = "test-hooks")]
 pub mod machines;
+#[cfg(feature = "test-hooks")]
+pub mod remote;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -190,6 +192,9 @@ pub struct TestCore {
     /// `TestHooks::remote_start_wait` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub remote_start_wait: Option<Duration>,
+    /// `TestHooks::version` (with the `test-hooks` feature only): the version `GET /api/hub`
+    /// reports. Takes effect on `restart()`.
+    pub version: Option<String>,
 }
 
 impl TestCore {
@@ -231,6 +236,7 @@ impl TestCore {
             lock_idle_secs: None,
             ssh_config: None,
             remote_start_wait: None,
+            version: None,
         };
         core.serve();
         core
@@ -273,6 +279,7 @@ impl TestCore {
             lock_idle_secs: self.lock_idle_secs,
             ssh_config: self.ssh_config.clone(),
             remote_start_wait: self.remote_start_wait,
+            version: self.version.clone(),
             ..TestHooks::default()
         }
     }
@@ -300,6 +307,15 @@ impl TestCore {
     /// The agents' MCP endpoint, to get a key for `/mcp` with `prepare_launch`.
     pub fn agent_mcp(&self) -> Arc<hub_core::agent_mcp::AgentMcp> {
         self.server.as_ref().unwrap().agent_mcp()
+    }
+
+    /// The session list of the running core, to publish events on its bus.
+    pub fn sessions(&self) -> Arc<hub_core::sessions::Sessions> {
+        self.server.as_ref().unwrap().sessions()
+    }
+
+    pub fn relay(&self) -> hub_core::machines::relay::Relay {
+        self.server.as_ref().unwrap().relay()
     }
 
     /// The remote machines of the running core.
