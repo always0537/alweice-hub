@@ -132,6 +132,17 @@ const plain = (cwd: string, over: Partial<SessionFolder> = {}): SessionFolder =>
 const sessionIn = (id: string, folder: SessionFolder, over: Partial<Session> = {}) =>
   sessionOf(id, { cwd: folder.key, folder, ...over })
 const byTest = (t: string) => w.get(`[data-test=${t}]`)
+
+const itemOf = (id: string) =>
+  w.findAll('li').find((li) => li.find(`[href="/sessions/${id}"]`).exists())!
+const renameOf = (id: string) => itemOf(id).get('[data-test=rename-session]')
+const titleIn = (id: string) => itemOf(id).get('[data-test=session-title]').text()
+const puts = () => calls.filter((c) => c.method === 'PUT').map((c) => [c.path, c.body])
+
+/** What the core's `session.updated` does to the list. */
+function retitle(id: string, title: string) {
+  sessionsState.sessions = sessionsState.sessions!.map((s) => (s.id === id ? { ...s, title } : s))
+}
 const cardOf = (id: string) => cards().find((c) => c.attributes('href') === `/sessions/${id}`)!
 
 describe('sidebar', () => {
@@ -1134,6 +1145,204 @@ describe('sidebar', () => {
     await settle()
     expect(itemOf('S2').find('[data-test=pin-error]').exists()).toBe(false)
     expect(pinOf('S2').attributes('disabled')).toBeUndefined()
+  })
+
+  it('rename button', async () => {
+    await mountSidebar('/', [sessionOf('S2'), sessionOf('S1', { pinnedAt: 100 })])
+    for (const id of ['S1', 'S2']) {
+      const pencil = renameOf(id)
+      expect(pencil.attributes('type')).toBe('button')
+      expect(pencil.attributes('aria-label')).toBe('Rename')
+      expect(pencil.attributes('data-tip')).toBe('Rename')
+      expect(pencil.classes()).toEqual(
+        expect.arrayContaining([
+          'right-[3.625rem]',
+          'opacity-0',
+          'group-hover:opacity-100',
+          'group-focus-within:opacity-100',
+          'max-md:opacity-100',
+        ]),
+      )
+      expect(pencil.find('svg').exists()).toBe(true)
+      // Beside delete and pin, out of the card's link.
+      expect(pencil.element.closest('a')).toBeNull()
+      expect(pencil.element.parentElement).toBe(
+        itemOf(id).get('[data-test=delete-session]').element.parentElement,
+      )
+      expect(pencil.element.nextElementSibling).toBe(
+        itemOf(id).get('[data-test=delete-session]').element,
+      )
+      // The time makes room for three buttons.
+      const time = itemOf(id).get('[data-test=session-time]')
+      expect(time.classes()).toEqual(
+        expect.arrayContaining([
+          'max-md:mr-[4.625rem]',
+          'md:group-hover:mr-[1.625rem]',
+          'md:group-focus-within:mr-[1.625rem]',
+          'min-w-10',
+        ]),
+      )
+      expect(time.classes()).not.toContain('max-md:mr-12')
+    }
+  })
+
+  it('rename opens a field in the card', async () => {
+    await mountSidebar('/', [sessionOf('S3', { title: '' }), sessionOf('S2'), sessionOf('S1')])
+    ui.drawer = true
+    await renameOf('S2').trigger('click')
+    const field = itemOf('S2').get('[data-test=rename-input]')
+    const el = field.element as HTMLInputElement
+    expect(el.closest('a')).toBeNull()
+    expect(el.value).toBe('Title S2')
+    expect(document.activeElement).toBe(el)
+    expect([el.selectionStart, el.selectionEnd]).toEqual([0, 'Title S2'.length])
+    expect(el.placeholder).toBe('New conversation')
+    expect(itemOf('S2').get('[data-test=session-time]').classes()).toContain('invisible')
+    expect(itemOf('S1').get('[data-test=session-time]').classes()).not.toContain('invisible')
+    for (const t of ['delete-session', 'pin-session']) {
+      expect(itemOf('S2').get(`[data-test=${t}]`).attributes('disabled')).toBeUndefined()
+    }
+    await field.trigger('click')
+    await settle()
+    expect(router.currentRoute.value.fullPath).toBe('/')
+    expect(ui.drawer).toBe(true)
+    ui.drawer = false
+
+    // No name yet: an empty field with the stand-in as its placeholder.
+    await renameOf('S3').trigger('click')
+    const empty = itemOf('S3').get('[data-test=rename-input]').element as HTMLInputElement
+    expect(empty.value).toBe('')
+    expect(empty.placeholder).toBe('New conversation')
+    // Moving to it closed the other one.
+    expect(itemOf('S2').find('[data-test=rename-input]').exists()).toBe(false)
+  })
+
+  it('rename waits for the list', async () => {
+    await mountSidebar('/', [sessionOf('S2'), sessionOf('S1')])
+    const put = later()
+    answer('PUT /api/sessions/S2/title', put.reply)
+    await renameOf('S2').trigger('click')
+    const field = () => itemOf('S2').find('[data-test=rename-input]')
+    await field().setValue('新名字')
+    await field().trigger('keydown', { key: 'Enter' })
+    await settle()
+    expect(puts()).toEqual([['/api/sessions/S2/title', '{"title":"新名字"}']])
+    expect(field().attributes('disabled')).toBeDefined()
+    await field().trigger('keydown', { key: 'Enter' })
+    await settle()
+    expect(puts()).toHaveLength(1)
+
+    // Answered, but the list still has the old name: the field stays.
+    put.give({ status: 200, body: sessionOf('S2', { title: '新名字' }) })
+    await settle()
+    expect(field().exists()).toBe(true)
+    expect(field().attributes('disabled')).toBeDefined()
+    // session.updated: the card shows the new name, the focus goes back to the pencil.
+    retitle('S2', '新名字')
+    await settle()
+    expect(field().exists()).toBe(false)
+    expect(titleIn('S2')).toBe('新名字')
+    expect(document.activeElement).toBe(renameOf('S2').element)
+    // The other card is as it was.
+    expect(titleIn('S1')).toBe('Title S1')
+    expect(itemOf('S1').find('[data-test=rename-input]').exists()).toBe(false)
+    expect(renameOf('S1').attributes('disabled')).toBeUndefined()
+    expect(itemOf('S1').get('[data-test=session-time]').classes()).not.toContain('invisible')
+
+    // The list first, then the answer: it closes as soon as the answer comes.
+    const next = later()
+    answer('PUT /api/sessions/S2/title', next.reply)
+    await renameOf('S2').trigger('click')
+    await field().setValue('Third')
+    await field().trigger('keydown', { key: 'Enter' })
+    await settle()
+    retitle('S2', 'Third')
+    await settle()
+    expect(field().exists()).toBe(true)
+    next.give({ status: 200, body: sessionOf('S2', { title: 'Third' }) })
+    await settle()
+    expect(field().exists()).toBe(false)
+    expect(titleIn('S2')).toBe('Third')
+
+    // The agent's name comes before the answer: the list shows a third name, which also closes.
+    const agentFirst = later()
+    answer('PUT /api/sessions/S2/title', agentFirst.reply)
+    await renameOf('S2').trigger('click')
+    await field().setValue('Fourth')
+    await field().trigger('keydown', { key: 'Enter' })
+    await settle()
+    retitle('S2', 'From the agent')
+    agentFirst.give({ status: 200, body: sessionOf('S2', { title: 'Fourth' }) })
+    await settle()
+    expect(field().exists()).toBe(false)
+    expect(titleIn('S2')).toBe('From the agent')
+  })
+
+  it("rename shows the core's refusal", async () => {
+    await mountSidebar('/', [sessionOf('S2'), sessionOf('S1')])
+    const field = () => itemOf('S2').find('[data-test=rename-input]')
+    answer(
+      'PUT /api/sessions/S2/title',
+      error(400, 'BAD_REQUEST', 'The name can be at most 200 characters.'),
+    )
+    await renameOf('S2').trigger('click')
+    await field().setValue('Too long')
+    await field().trigger('keydown', { key: 'Enter' })
+    await settle()
+    expect(field().exists()).toBe(false)
+    expect(titleIn('S2')).toBe('Title S2')
+    const shown = itemOf('S2').get('[data-test=rename-error]')
+    expect(shown.attributes('role')).toBe('alert')
+    expect(shown.text()).toBe('The name can be at most 200 characters.')
+    expect(itemOf('S1').find('[data-test=rename-error]').exists()).toBe(false)
+    await renameOf('S2').trigger('click')
+    expect(itemOf('S2').find('[data-test=rename-error]').exists()).toBe(false)
+    await field().trigger('keydown', { key: 'Escape' })
+    await settle()
+
+    // Unreachable, or a 500 (which request() takes for it): the app says so, not the card.
+    for (const reply of ['network-error', error(500, 'INTERNAL', 'boom')] as const) {
+      answer('PUT /api/sessions/S2/title', reply)
+      await renameOf('S2').trigger('click')
+      await field().setValue('Other')
+      await field().trigger('keydown', { key: 'Enter' })
+      await settle()
+      expect(field().exists()).toBe(false)
+      expect(titleIn('S2')).toBe('Title S2')
+      expect(itemOf('S2').find('[data-test=rename-error]').exists()).toBe(false)
+    }
+  })
+
+  it('rename cancels', async () => {
+    await mountSidebar('/', [sessionOf('S2'), sessionOf('S1')])
+    const field = () => itemOf('S2').find('[data-test=rename-input]')
+    await renameOf('S2').trigger('click')
+    await field().setValue('Not saved')
+    await field().trigger('keydown', { key: 'Escape' })
+    await settle()
+    expect(field().exists()).toBe(false)
+    expect(titleIn('S2')).toBe('Title S2')
+    expect(document.activeElement).toBe(renameOf('S2').element)
+
+    await renameOf('S2').trigger('click')
+    await field().setValue('Not saved')
+    ;(field().element as HTMLInputElement).blur()
+    await settle()
+    expect(field().exists()).toBe(false)
+    expect(titleIn('S2')).toBe('Title S2')
+    expect(document.activeElement).toBe(renameOf('S2').element)
+    expect(puts()).toEqual([])
+  })
+
+  it('search finds the new name', async () => {
+    await mountSidebar('/', [sessionOf('S2'), sessionOf('S1')])
+    retitle('S1', 'Zebra crossing')
+    await settle()
+    const search = byTest('search')
+    await search.setValue('zebra')
+    expect(cardIds()).toEqual(['S1'])
+    await search.setValue('title s1')
+    expect(cardIds()).toEqual([])
   })
 
   it('expand on select in status mode and pinned', async () => {
