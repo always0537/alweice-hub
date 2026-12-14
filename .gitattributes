@@ -1,2 +1,4 @@
 # The install script templates are rendered as they are; keep LF on every OS.
 scripts/*.in text eol=lf
+# Recorded ssh output, byte for byte (CR LF, a non-UTF-8 system message).
+crates/hub-ssh/tests/fixtures/** -text

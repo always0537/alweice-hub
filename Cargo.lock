@@ -1018,6 +1018,9 @@ name = "hub-ssh"
 version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
+ "hub-platform",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

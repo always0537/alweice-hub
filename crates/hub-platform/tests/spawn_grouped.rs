@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use hub_platform::{ProcessGroup, spawn_grouped};
+use hub_platform::{ProcessGroup, spawn_grouped, spawn_grouped_tied};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
@@ -128,4 +128,47 @@ async fn missing_program_is_an_error() {
 fn process_group_is_send_and_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<ProcessGroup>();
+}
+
+const HELPER_ENV: &str = "HUB_TEST_HELPER";
+
+/// With `HUB_TEST_HELPER=tied` this test executable, run with this test's name, starts a sleeper
+/// with `spawn_grouped_tied`, prints `child-pid=<its pid>`, and sleeps: the parent the
+/// test below kills.
+#[test]
+fn helper_tied() {
+    if std::env::var(HELPER_ENV).as_deref() != Ok("tied") {
+        return;
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut cmd = sleeper(None);
+        cmd.stdout(Stdio::null());
+        let (child, _group) = spawn_grouped_tied(cmd).unwrap();
+        // libtest may print its own text on the same line first.
+        println!("\nchild-pid={}", child.id().unwrap());
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    });
+}
+
+#[test]
+fn a_tied_child_ends_when_its_parent_is_killed() {
+    let mut parent = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["helper_tied", "--exact", "--nocapture", "--test-threads=1"])
+        .env(HELPER_ENV, "tied")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = std::io::BufReader::new(parent.stdout.take().unwrap());
+    let child = std::io::BufRead::lines(stdout)
+        .map_while(Result::ok)
+        .find_map(|line| line.split_once("child-pid=")?.1.trim().parse::<u32>().ok())
+        .expect("the helper prints the child's pid");
+    assert!(hub_platform::native().is_alive(child));
+    parent.kill().unwrap();
+    parent.wait().unwrap();
+    assert!(gone_within_5s(child), "child {child} outlived its parent");
 }

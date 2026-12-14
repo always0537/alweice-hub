@@ -13,3 +13,10 @@ test-hooks = []
 
 [dependencies]
 base64 = "0.22.1"
+hub-platform = { workspace = true, features = ["process"] }
+tokio = { workspace = true, features = ["process", "io-util", "time", "fs", "rt"] }
+
+[dev-dependencies]
+hub-platform = { workspace = true, features = ["fake", "process"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["process", "io-util", "time", "fs", "rt", "macros"] }

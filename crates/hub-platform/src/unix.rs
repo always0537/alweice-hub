@@ -66,6 +66,35 @@ pub(crate) fn prepare_group(cmd: &mut Command) {
     cmd.process_group(0);
 }
 
+pub(crate) const HOST_OS: crate::HostOs = crate::HostOs::Linux;
+
+/// Linux finds `ssh` on PATH.
+pub(crate) fn system_openssh_dir() -> Option<PathBuf> {
+    None
+}
+
+/// The child gets `SIGKILL` when the thread that starts it ends (`PR_SET_PDEATHSIG`); see
+/// `crate::spawn_grouped_tied`.
+#[cfg(feature = "process")]
+pub(crate) fn tie_to_parent(cmd: &mut Command) {
+    // SAFETY: getpid(2) is always safe.
+    let parent = unsafe { libc::getpid() };
+    // SAFETY: the closure runs in the forked child before exec and only makes async-signal-safe
+    // system calls (prctl, getppid), allocating nothing.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // The parent may have gone between fork and prctl; the signal would then never come.
+            if libc::getppid() != parent {
+                return Err(io::Error::other("the parent has exited"));
+            }
+            Ok(())
+        });
+    }
+}
+
 pub(crate) struct ProcessGroup(libc::pid_t);
 
 impl ProcessGroup {

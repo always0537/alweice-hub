@@ -115,6 +115,42 @@ pub fn spawn_grouped(
     }
 }
 
+/// [`spawn_grouped`], and the child also ends when this process does, however this process
+/// ends: on Windows that is the Job object already (its last handle closes); on Linux the child
+/// gets `SIGKILL` when its parent goes (`PR_SET_PDEATHSIG`), and is never started when the
+/// parent is already gone. For the ssh processes of the core, which must not outlive it.
+///
+/// Linux ties the child to the *thread* that starts it, not to the process: call this on a
+/// thread that lives as long as the child should (a Tokio worker), never inside
+/// `spawn_blocking`, whose idle threads exit after a few seconds and would take the child with
+/// them.
+#[cfg(feature = "process")]
+pub fn spawn_grouped_tied(
+    mut cmd: tokio::process::Command,
+) -> io::Result<(tokio::process::Child, ProcessGroup)> {
+    os::tie_to_parent(cmd.as_std_mut());
+    spawn_grouped(cmd)
+}
+
+/// The folder of the OpenSSH client that comes with the system: Windows
+/// `%SystemRoot%\System32\OpenSSH` when it exists; Linux has none (`ssh` is found on PATH).
+/// A plain function like [`find_executable`]: it only reads a fact of this machine.
+pub fn system_openssh_dir() -> Option<PathBuf> {
+    os::system_openssh_dir()
+}
+
+/// The operating system this runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostOs {
+    Windows,
+    Linux,
+}
+
+/// Which [`HostOs`] this is, for crates that may not check the OS themselves.
+pub fn host_os() -> HostOs {
+    os::HOST_OS
+}
+
 /// The process group of a child started with [`spawn_grouped`]. Dropping it does not end the
 /// processes on Linux; on Windows closing the Job does.
 #[cfg(feature = "process")]
