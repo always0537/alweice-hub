@@ -6,7 +6,8 @@
 //! Four cases: success without a running core, success with a running core and the web app, a new
 //! version that upgrades the database and then does not start (rolled back), and a release
 //! signed with another key (refused). With `--result-file`: what a new version that does not
-//! start leaves there, rolled back or not.
+//! start leaves there, rolled back or not. With `--background`: the update outlives the core it
+//! replaces (on Linux the core runs in its user service) and says so in the result file.
 //!
 //! Every test here installs, so registers login start and changes PATH (Windows registry, Linux
 //! systemd) under test names: they are `#[ignore]` and do nothing unless `HUB_TEST_REAL_OS=1`:
@@ -23,6 +24,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Output;
+use std::time::{Duration, Instant};
 
 use common::install_env::{self, Env, real_os, run_timed};
 use common::update_env;
@@ -431,4 +433,55 @@ fn a_rollback_that_failed_is_recorded() {
         "{why}"
     );
     assert!(!message.contains("Kept"), "{why}");
+}
+
+/// `update --background` while the core runs: the update it starts stops that core and outlives
+/// it, the new version runs, and the result file ends as `done`.
+#[test]
+#[ignore]
+fn an_update_in_the_background_replaces_the_running_core() {
+    if !real_os() {
+        return;
+    }
+    let r = Release::new();
+    let e = &r.env;
+    r.install_old(true);
+    assert_eq!(e.status()["runningVersion"], "0.0.1");
+    r.publish_new("0.0.2", &r.key, &[]);
+
+    let out = r.update_with(&["update", "--background"]);
+    let why = shown(&out);
+    assert_eq!(out.status.code(), Some(0), "{why}");
+    let first: Value = serde_json::from_str(text(&out.stdout).trim()).unwrap();
+    assert!(
+        first["status"] == "running" || first["status"] == "done",
+        "{first}\n{why}"
+    );
+
+    let file = r.result_file();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let found = loop {
+        let found: Value = fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or(Value::Null);
+        if found["status"] != "running" && !found.is_null() {
+            break found;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "still {found} after 120 s\n{why}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(
+        found,
+        serde_json::json!({"status":"done","from":"0.0.1","to":"0.0.2"}),
+        "{why}"
+    );
+    let status = e.status();
+    assert_eq!(status["runningVersion"], "0.0.2", "{status}");
+    assert_eq!(e.installed_version(), "0.0.2");
+    assert!(e.wait_gone(&r.old_exe()));
+    assert_eq!(e.olds(), Vec::<String>::new());
 }

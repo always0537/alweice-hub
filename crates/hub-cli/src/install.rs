@@ -15,8 +15,9 @@
 //!
 //! `--update` is for `alweice-hub update` only. It does not take the install lock: the `update`
 //! that runs it holds the lock from start to end. The web app comes from `--web-archive`, never
-//! downloaded. An older `update` runs a newer `install`, so these arguments may be added to but
-//! never renamed or given another meaning.
+//! downloaded; with `--result-file` a failure or a refusal is also written to that file (a
+//! success is `update`'s to write). An older `update` runs a newer `install`, so these arguments
+//! may be added to but never renamed or given another meaning.
 //!
 //! One of the two places the CLI changes the data folder itself (with `uninstall.rs`): there is
 //! no core to ask while installing. Of the core it uses only `hub_core::config`; `hub.db` is

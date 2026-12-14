@@ -14,6 +14,16 @@
 //! On Windows a running executable cannot be deleted, and after a swap `bin/<executable>.old`
 //! is this process's own: before it lets go of the lock it starts `cleanup --wait`, which
 //! deletes that file once this process has exited (ADR-03-3), as `uninstall` does with `bin/`.
+//!
+//! The web app's update is started by the core, and the update stops that core: `--background`
+//! starts `update --result-file <data folder>/update-result.json` so that it is not the core's
+//! child (on Linux not in the core's user service either, which ends every process in it when
+//! it stops) and returns once that process has written the file. Whoever knows last writes how
+//! it ended: `update` itself (`running` first, then up to date, its own failures, and `done`
+//! after a successful `install --update`), or the new version's `install --update` for its own
+//! failures and refusals, which only it can tell. A process that dies in between leaves
+//! `running` (or a half swap) behind; `--recover` puts that back and says so in the file, for a
+//! core that starts later to read.
 
 use std::cell::Cell;
 use std::ffi::OsString;
