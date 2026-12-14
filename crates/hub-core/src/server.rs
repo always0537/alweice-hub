@@ -337,8 +337,6 @@ pub struct AppState {
     /// Web Push (PRD-25): the subscriptions, the VAPID key, sending.
     pub(crate) push: Arc<Push>,
     /// The remote machines (PRD-33) and their connections.
-    // The machine routes (PRD33-S4, S5) come later.
-    #[allow(dead_code)]
     pub(crate) machines: Arc<Machines>,
 }
 
@@ -406,6 +404,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(devices::routes())
         .merge(passkey::routes())
         .merge(push::api::routes())
+        .merge(machines::api::routes())
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(from_fn_with_state(state.clone(), auth::gate))

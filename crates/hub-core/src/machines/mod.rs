@@ -29,6 +29,7 @@ use tokio::task::JoinHandle;
 use crate::log::Log;
 use crate::server::Db;
 
+pub(crate) mod api;
 mod remote;
 mod rules;
 
@@ -424,8 +425,6 @@ impl Machines {
     }
 
     /// The SSH calls of this core, for the machine routes and adding machines.
-    // The machine routes (PRD33-S5) and adding machines (S9) come later.
-    #[allow(dead_code)]
     pub(crate) fn ssh(&self) -> &Ssh {
         &self.inner.ssh
     }
