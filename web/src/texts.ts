@@ -240,7 +240,7 @@ export const texts = {
   agentSettings: 'Agent settings',
   // Names the supported products in a fixed sentence; nothing branches on a kind.
   noAgentFound:
-    'No supported agent was found on this machine (Claude Code, Antigravity CLI). Install one, then scan again.',
+    'No supported agent was found on this machine (Claude Code, Antigravity CLI, Codex). Install one, then scan again.',
   noAgentsRegistered:
     'No agents registered on this machine. Add one above to pick it for new conversations.',
   addAnAgent: 'Add an agent',

@@ -127,7 +127,7 @@ describe('Agent settings', () => {
     openAgentSettings()
     await settle()
     expect(wrapper.find('[data-test=no-cli]').text()).toBe(
-      'No supported agent was found on this machine (Claude Code, Antigravity CLI). Install one, then scan again.',
+      'No supported agent was found on this machine (Claude Code, Antigravity CLI, Codex). Install one, then scan again.',
     )
 
     // Found, and Scan again asks again.
