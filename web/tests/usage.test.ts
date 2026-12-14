@@ -23,9 +23,15 @@ import {
   readPanelExpanded,
   resetUsage,
   savePanelExpanded,
+  usageBlocks,
   usageRows,
   usageState,
   windowView,
+  type UsageBlock,
+  type UsageData,
+  type UsageMachine,
+  type UsageMachineState,
+  type UsageRow,
 } from '../src/usage'
 import {
   answer,
@@ -672,5 +678,209 @@ describe('usage of every machine (PRD-34)', () => {
     expect(usageState.emails.a).toBeUndefined()
     expect(usageState.lastEmails.a).toBeUndefined()
     expect(usageState.quotas.local).toEqual({})
+  })
+})
+
+describe('usage blocks (PRD-34)', () => {
+  const row = (agentId: string, name = agentId) => ({ agentId, name })
+  const mach = (
+    id: string,
+    name: string,
+    rows: UsageRow[],
+    kinds: Record<string, string> = {},
+    state: UsageMachineState = 'ready',
+  ): UsageMachine => ({ id, name, state, rows, kinds })
+  const q = (agentId: string, usedBp: number, updatedAt: number | null = 100): AgentQuota => ({
+    ...quotaOf(agentId, usedBp),
+    updatedAt,
+  })
+  const none: UsageData = { quotas: {}, emails: {}, lastEmails: {} }
+  const keys = (blocks: UsageBlock[]) =>
+    blocks.map((b) => b.members.map((m) => `${m.machine}/${m.agentId}`).join('+'))
+
+  it('labels show when more than one machine has a conversation (V10)', () => {
+    const local = mach('local', 'This computer', [row('A1')])
+    const a = mach('a', 'dev-box', [row('R1')])
+    const empty = (id: string, name: string) => mach(id, name, [])
+    const labels = (machines: UsageMachine[]) =>
+      usageBlocks(machines, none, null).map((b) => b.labels)
+    expect(labels([local, a, empty('b', 'gpu')])).toEqual([['This computer'], ['dev-box']])
+    expect(labels([local, empty('a', 'dev-box'), empty('b', 'gpu')])).toEqual([[]])
+    expect(labels([empty('local', 'This computer'), a, empty('b', 'gpu')])).toEqual([[]])
+    expect(labels([empty('local', 'This computer'), empty('a', 'dev-box')])).toEqual([])
+  })
+
+  it("blocks follow the machines' order (V11)", () => {
+    const blocks = usageBlocks(
+      [
+        mach('local', 'This computer', [row('A1'), row('A2')]),
+        mach('a', 'dev-box', [row('R1')]),
+        mach('b', 'gpu', [row('R2')]),
+      ],
+      none,
+      null,
+    )
+    expect(keys(blocks)).toEqual(['local/A1', 'local/A2', 'a/R1', 'b/R2'])
+    expect(blocks.map((b) => b.key)).toEqual(['local\nA1', 'local\nA2', 'a\nR1', 'b\nR2'])
+  })
+
+  it('offline and incompatible machines show a short word only (V12)', () => {
+    const data: UsageData = {
+      quotas: { a: { R1: q('R1', 1000) }, b: { R2: q('R2', 1000) } },
+      emails: { a: { R1: 'x@e.com' }, b: { R2: 'y@e.com' } },
+      lastEmails: { a: { R1: 'x@e.com' }, b: { R2: 'y@e.com' } },
+    }
+    const blocks = usageBlocks(
+      [
+        mach('local', 'This computer', [row('A1')]),
+        mach('a', 'dev-box', [row('R1')], {}, 'offline'),
+        mach('b', 'gpu', [row('R2')], {}, 'incompatible'),
+      ],
+      data,
+      null,
+    )
+    expect(blocks.slice(1).map((b) => [b.labels, b.short, b.quota, b.email])).toEqual([
+      [['dev-box · Offline'], 'offline', null, null],
+      [['gpu · Incompatible'], 'incompatible', null, null],
+    ])
+  })
+
+  it('one account on two machines is one block (V13, V14, V15)', () => {
+    const A1 = q('A1', 1000, 100)
+    const R1 = q('R1', 2000, 200)
+    const data: UsageData = {
+      quotas: { local: { A1 }, a: { R1 } },
+      emails: { local: { A1: 'x@e.com' }, a: { R1: 'x@e.com' } },
+      lastEmails: { local: { A1: 'x@e.com' }, a: { R1: 'x@e.com' } },
+    }
+    const local = mach('local', 'This computer', [row('A1', 'work')], { A1: 'claude' })
+    const a = (state: UsageMachineState = 'ready') =>
+      mach('a', 'dev-box', [row('R1', 'remote')], { R1: 'claude' }, state)
+    const [both] = usageBlocks([local, a()], data, null)
+    expect(both).toMatchObject({
+      members: [
+        { machine: 'local', agentId: 'A1', name: 'work' },
+        { machine: 'a', agentId: 'R1', name: 'remote' },
+      ],
+      merged: true,
+      labels: ['This computer', 'dev-box'],
+      quota: R1,
+      short: null,
+      email: 'x@e.com',
+    })
+    expect(usageBlocks([local, a()], data, null)).toHaveLength(1)
+
+    // a goes offline: its e-mail can't be asked, the last one read still merges.
+    const away = { ...data, emails: { ...data.emails, a: { R1: null } } }
+    const offline = usageBlocks([local, a('offline')], away, null)
+    expect(offline).toHaveLength(1)
+    expect(offline[0]).toMatchObject({
+      labels: ['This computer', 'dev-box · Offline'],
+      quota: A1,
+      short: null,
+      email: 'x@e.com',
+    })
+
+    // Every member offline: as one offline block.
+    const twoAway: UsageData = {
+      quotas: { a: { R1 }, b: { R2: q('R2', 1) } },
+      emails: {},
+      lastEmails: { a: { R1: 'x@e.com' }, b: { R2: 'x@e.com' } },
+    }
+    const gone = usageBlocks(
+      [
+        mach('local', 'This computer', []),
+        a('offline'),
+        mach('b', 'gpu', [row('R2')], { R2: 'claude' }, 'offline'),
+      ],
+      twoAway,
+      null,
+    )
+    expect(gone).toHaveLength(1)
+    expect(gone[0]).toMatchObject({
+      merged: true,
+      short: 'offline',
+      quota: null,
+      email: null,
+      labels: ['dev-box · Offline', 'gpu · Offline'],
+    })
+  })
+
+  it('what is not merged (V16)', () => {
+    const local = (kind = 'claude') => mach('local', 'This computer', [row('A1')], { A1: kind })
+    const a = mach('a', 'dev-box', [row('R1')], { R1: 'claude' })
+    const last = (l: string | null | undefined, r: string | null | undefined): UsageData => ({
+      ...none,
+      lastEmails: {
+        local: l === undefined ? {} : { A1: l },
+        a: r === undefined ? {} : { R1: r },
+      },
+    })
+    expect(usageBlocks([local(), a], last('x@e.com', 'y@e.com'), null)).toHaveLength(2)
+    expect(usageBlocks([local('agy'), a], last('x@e.com', 'x@e.com'), null)).toHaveLength(2)
+    expect(usageBlocks([local(), a], last('x@e.com', null), null)).toHaveLength(2)
+    expect(usageBlocks([local(), a], last('x@e.com', undefined), null)).toHaveLength(2)
+    expect(usageBlocks([local(), a], last(null, null), null)).toHaveLength(2)
+    // An agent of no known kind.
+    const unknown = mach('a', 'dev-box', [row('R1')])
+    expect(usageBlocks([local(), unknown], last('x@e.com', 'x@e.com'), null)).toHaveLength(2)
+    // Two agents of one machine.
+    const two = mach('local', 'This computer', [row('A1'), row('A2')], { A1: 'claude', A2: 'claude' })
+    const same: UsageData = { ...none, lastEmails: { local: { A1: 'x@e.com', A2: 'x@e.com' } } }
+    expect(usageBlocks([two], same, null)).toHaveLength(2)
+    // With a third machine, one of them merges with it, where the first member is.
+    const withA: UsageData = { ...none, lastEmails: { ...same.lastEmails, a: { R1: 'x@e.com' } } }
+    expect(keys(usageBlocks([two, a], withA, null))).toEqual(['local/A1+a/R1', 'local/A2'])
+  })
+
+  it("a merged block's numbers (V17)", () => {
+    const agents = (id: string, name: string, agentId: string, state: UsageMachineState = 'ready') =>
+      mach(id, name, [row(agentId)], { [agentId]: 'claude' }, state)
+    const lastEmails = { local: { A1: 'x@e.com' }, a: { R1: 'x@e.com' } }
+    const machines = [agents('local', 'This computer', 'A1'), agents('a', 'dev-box', 'R1')]
+    const shown = (quotas: UsageData['quotas'], list = machines) =>
+      usageBlocks(list, { quotas, emails: {}, lastEmails }, null)[0]!
+
+    // Neither read yet: loading, and never signed in on a.
+    const notSignedIn: AgentQuota = {
+      agentId: 'R1',
+      quota: null,
+      updatedAt: null,
+      error: { kind: 'not_signed_in', hint: null },
+    }
+    expect(shown({ a: { R1: notSignedIn } })).toMatchObject({ short: 'loading', quota: null })
+    // The first connected one in the machines' order: here a, this one being away.
+    const away = [agents('local', 'This computer', 'A1', 'offline'), agents('a', 'dev-box', 'R1')]
+    expect(shown({ a: { R1: notSignedIn } }, away)).toMatchObject({
+      short: 'not_signed_in',
+      quota: notSignedIn,
+    })
+    // One never read, one at 300: that one.
+    const R1 = q('R1', 3000, 300)
+    expect(shown({ local: { A1: q('A1', 1, null) }, a: { R1 } })).toMatchObject({
+      quota: R1,
+      short: null,
+    })
+  })
+
+  it('the current block, across machines (V18)', () => {
+    const currentOf = (blocks: UsageBlock[]) => keys(blocks.filter((b) => b.current))
+    const local = mach('local', 'This computer', [row('X')], { X: 'claude' })
+    const a = mach('a', 'dev-box', [row('R1'), row('X')], { R1: 'claude', X: 'claude' })
+    expect(currentOf(usageBlocks([local, a], none, { machine: 'a', agentId: 'R1' }))).toEqual([
+      'a/R1',
+    ])
+    expect(currentOf(usageBlocks([local, a], none, { machine: 'a', agentId: 'X' }))).toEqual([
+      'a/X',
+    ])
+    expect(currentOf(usageBlocks([local, a], none, null))).toEqual([])
+
+    const merged: UsageData = {
+      ...none,
+      lastEmails: { local: { X: 'x@e.com' }, a: { R1: 'x@e.com' } },
+    }
+    expect(currentOf(usageBlocks([local, a], merged, { machine: 'local', agentId: 'X' }))).toEqual([
+      'local/X+a/R1',
+    ])
   })
 })

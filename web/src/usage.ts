@@ -310,6 +310,150 @@ export function panelAgents(
   return rows.filter((r) => r.agentId === selectedAgentId)
 }
 
+/** How a machine is to the usage panel: `ready` when connected and compatible (or this one). */
+export type UsageMachineState = 'ready' | 'offline' | 'incompatible'
+
+/** One machine's part of the usage panel. */
+export interface UsageMachine {
+  id: MachineId
+  /** The name on its labels: `This computer` for this one. */
+  name: string
+  state: UsageMachineState
+  /** Its rows, as `usageRows` gives them. */
+  rows: readonly UsageRow[]
+  /** The kind of each of its agents, by agent id; an agent not there is of no known kind. */
+  kinds: Readonly<Record<string, string>>
+}
+
+/** An agent of a usage block. */
+export interface UsageMember {
+  machine: MachineId
+  agentId: string
+  name: string
+}
+
+/** The short word a usage block shows instead of the windows. */
+export type UsageShort = 'loading' | 'not_signed_in' | 'unavailable' | 'offline' | 'incompatible'
+
+/** One block of the usage panel: one agent, or the agents of one account on several machines. */
+export interface UsageBlock {
+  /** Its first member's machine and agent id. */
+  key: string
+  /** In the machines' order; more than one when merged. */
+  members: UsageMember[]
+  /** The quota shown; `null` when none is known or none is to be shown. */
+  quota: AgentQuota | null
+  /** The short word instead of the windows; `null` when `quota` has windows to show. */
+  short: UsageShort | null
+  email: string | null
+  /** One for each member's machine, when more than one machine has a conversation. */
+  labels: string[]
+  merged: boolean
+  /** Whether the conversation on the address is one of a member's. */
+  current: boolean
+}
+
+/** What the usage blocks are made from: `usageState` or the like. */
+export interface UsageData {
+  quotas: ByMachine<Record<string, AgentQuota>>
+  emails: ByMachine<Record<string, string | null>>
+  lastEmails: ByMachine<Record<string, string | null>>
+}
+
+/** The short word for quota `q` of a machine that is ready; `null` when it has numbers. */
+function shortOf(q: AgentQuota | null): UsageShort | null {
+  if (!q || (q.quota === null && q.error === null)) return 'loading'
+  if (q.quota !== null) return null
+  return q.error?.kind === 'not_signed_in' ? 'not_signed_in' : 'unavailable'
+}
+
+/**
+ * The usage panel's blocks: each machine's rows in the order of `machines`. The agents of one
+ * kind and one account (the e-mail last read, so a machine gone away stays merged) on different
+ * machines make one block, where the first of them is; one of no known kind is never merged.
+ * When more than one machine has rows, each block has its members' machines' labels, saying when
+ * one is offline or incompatible. A block shows the quota read last of its members on machines
+ * that are ready (one never read does not count; none read, the first such member's), and the
+ * e-mail; none ready, the short word of the first member's machine and no e-mail. `current` is
+ * the conversation's machine and agent on the address, if any.
+ */
+export function usageBlocks(
+  machines: readonly UsageMachine[],
+  data: UsageData,
+  current: { machine: MachineId; agentId: string } | null,
+): UsageBlock[] {
+  const byId = new Map(machines.map((x) => [x.id, x]))
+  const groups: UsageMember[][] = []
+  // The groups that may be merged into, by kind and e-mail.
+  const mergeable = new Map<string, UsageMember[][]>()
+  for (const x of machines) {
+    for (const row of x.rows) {
+      const member = { machine: x.id, agentId: row.agentId, name: row.name }
+      const kind = x.kinds[row.agentId]
+      const email = data.lastEmails[x.id]?.[row.agentId]
+      if (kind === undefined || typeof email !== 'string') {
+        groups.push([member])
+        continue
+      }
+      const key = `${kind}\n${email}`
+      const same = mergeable.get(key) ?? []
+      const into = same.find((g) => !g.some((o) => o.machine === x.id))
+      if (into) {
+        into.push(member)
+        continue
+      }
+      const group = [member]
+      groups.push(group)
+      mergeable.set(key, [...same, group])
+    }
+  }
+
+  const labelled = machines.filter((x) => x.rows.length > 0).length > 1
+  const labelOf = (x: UsageMachine) =>
+    texts.usageMachineLabel(
+      x.name,
+      x.state === 'offline'
+        ? texts.usageOffline
+        : x.state === 'incompatible'
+          ? texts.usageIncompatible
+          : null,
+    )
+  return groups.map((members) => {
+    const first = members[0]!
+    const machineOf = (m: UsageMember) => byId.get(m.machine)!
+    const quotaOf = (m: UsageMember) => data.quotas[m.machine]?.[m.agentId] ?? null
+    const merged = members.length > 1
+    const block = {
+      key: `${first.machine}\n${first.agentId}`,
+      members,
+      labels: labelled ? members.map((m) => labelOf(machineOf(m))) : [],
+      merged,
+      current: members.some(
+        (m) => m.machine === current?.machine && m.agentId === current.agentId,
+      ),
+    }
+    const ready = members.filter((m) => machineOf(m).state === 'ready')
+    if (ready.length === 0) {
+      const state = machineOf(first).state as Exclude<UsageMachineState, 'ready'>
+      return { ...block, quota: null, short: state, email: null }
+    }
+    let shown = ready[0]!
+    let newest: number | null = null
+    for (const m of ready) {
+      const at = quotaOf(m)?.updatedAt ?? null
+      if (at !== null && (newest === null || at > newest)) {
+        newest = at
+        shown = m
+      }
+    }
+    const quota = quotaOf(shown)
+    const email = merged
+      ? (data.lastEmails[first.machine]?.[first.agentId] ?? null)
+      : (data.emails[first.machine]?.[first.agentId] ?? null)
+    return { ...block, quota, short: shortOf(quota), email }
+  })
+}
+
 /** What one window shows at a time. */
 export interface WindowView {
   id: string
