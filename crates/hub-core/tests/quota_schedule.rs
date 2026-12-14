@@ -11,116 +11,13 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use common::live::*;
+use common::quota::*;
 use common::{Socket, TestCore, next, origin, sign_in, try_connect};
 use hub_core::clock::Clock;
 use hub_core::server::ReadStarts;
 use hub_platform::testing::write_fake_cli;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite;
-
-/// How long a test waits to see that something does not happen.
-const QUIET: Duration = Duration::from_secs(1);
-
-fn quota_script_path(c: &TestCore) -> PathBuf {
-    c.dir.path().join("quotas.json")
-}
-
-/// Writes the quota script.
-fn write_quotas(c: &TestCore, script: Value) {
-    fs::write(quota_script_path(c), script.to_string()).unwrap();
-}
-
-/// [`core_with`] reading quotas from the quota script (empty at first), idle reads an hour
-/// apart, and every prompt ending its turn at once.
-fn quota_core(configure: impl FnOnce(&mut TestCore)) -> TestCore {
-    core_with(|c| {
-        write_script(c, live(json!({}), on_prompt(json!([turn_done()]))));
-        write_quotas(c, json!({}));
-        c.quota_script = Some(quota_script_path(c));
-        c.quota_idle = Some(Duration::from_secs(3600));
-        configure(c);
-    })
-}
-
-/// A quota with one 5h window used `used_bp`.
-fn quota(used_bp: u64) -> Value {
-    json!({"groups": [{"id": "main", "label": null, "title": null, "windows": [
-        {"id": "5h", "label": "5h", "usedBp": used_bp, "resetsAt": 1_796_979_600}
-    ]}]})
-}
-
-/// Connects to the event socket as a browser (with a new sign-in); its `hello` read.
-fn browser(c: &TestCore) -> Socket {
-    let cookie = sign_in(c);
-    let origin = origin(c);
-    let mut socket = try_connect(c, "since=0", &[("Cookie", &cookie), ("Origin", &origin)])
-        .unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(next(&mut socket)["type"], "hello");
-    socket
-}
-
-/// Connects to the event socket with the CLI's token; its `hello` read.
-fn cli(c: &TestCore) -> Socket {
-    let mut socket = try_connect(c, "since=0", &[("Authorization", &c.bearer())])
-        .unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(next(&mut socket)["type"], "hello");
-    socket
-}
-
-/// Closes the socket and waits a little for the core to count it gone.
-fn close(mut socket: Socket) {
-    let _ = socket.close(None);
-    while socket.read().is_ok() {}
-    std::thread::sleep(Duration::from_millis(300));
-}
-
-/// The messages up to and including the first for which `pick` holds.
-fn until(socket: &mut Socket, pick: impl Fn(&Value) -> bool) -> Vec<Value> {
-    let mut seen = Vec::new();
-    loop {
-        let event = next(socket);
-        let done = pick(&event);
-        seen.push(event);
-        if done {
-            return seen;
-        }
-    }
-}
-
-/// The `quota …` lines of the core's log, without their time and level.
-fn quota_lines(c: &TestCore) -> Vec<String> {
-    fs::read_to_string(c.data_dir().join("logs").join("core.log"))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.split_once(" INFO quota ").map(|(_, rest)| rest))
-        .map(|rest| format!("quota {rest}"))
-        .collect()
-}
-
-/// Waits until the log has `n` `quota` lines; they.
-fn wait_lines(c: &TestCore, n: usize) -> Vec<String> {
-    wait_until(&format!("{n} quota lines"), || quota_lines(c).len() >= n);
-    quota_lines(c)
-}
-
-/// The entry of `agent_id` in `GET /api/quotas`, if any.
-fn entry(c: &TestCore, agent_id: &str) -> Option<Value> {
-    let r = get(c, "/api/quotas");
-    assert_eq!(r.status, 200, "{}", r.body);
-    r.json()["quotas"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|q| q["agentId"] == agent_id)
-        .cloned()
-}
-
-/// Starts a session of `agent_id` and waits until the quota service tracks the agent.
-fn first_session(c: &TestCore, agent_id: &str) -> Value {
-    let session = create(c, agent_id, "hi");
-    wait_until("the agent to be tracked", || entry(c, agent_id).is_some());
-    session
-}
 
 /// Makes `~/<folder>` a signed-in Claude Code folder.
 fn claude_folder(c: &TestCore, folder: &str) {
@@ -597,17 +494,6 @@ fn turns_while_reading_read_once_more() {
     );
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(quota_lines(&c).len(), 2, "{:?}", quota_lines(&c));
-}
-
-/// The idle interval of the tests of idle reads.
-const IDLE: Duration = Duration::from_millis(300);
-
-/// The number of `idle` lines in the log.
-fn idle_lines(c: &TestCore) -> usize {
-    quota_lines(c)
-        .iter()
-        .filter(|l| l.split(' ').nth(3) == Some("idle"))
-        .count()
 }
 
 /// A core reading idle agents every [`IDLE`], with an agent whose quota the script gives

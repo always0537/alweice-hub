@@ -7,6 +7,9 @@ pub mod live;
 #[cfg(feature = "test-hooks")]
 pub mod machines;
 #[cfg(feature = "test-hooks")]
+pub mod push;
+pub mod quota;
+#[cfg(feature = "test-hooks")]
 pub mod remote;
 
 use std::io::{Read, Write};
@@ -192,6 +195,12 @@ pub struct TestCore {
     /// `TestHooks::remote_start_wait` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub remote_start_wait: Option<Duration>,
+    /// `TestHooks::relay_grace` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub relay_grace: Option<Duration>,
+    /// `TestHooks::relay_pong_timeout` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub relay_pong_timeout: Option<Duration>,
     /// `TestHooks::version` (with the `test-hooks` feature only): the version `GET /api/hub`
     /// reports. Takes effect on `restart()`.
     pub version: Option<String>,
@@ -249,6 +258,8 @@ impl TestCore {
             lock_idle_secs: None,
             ssh_config: None,
             remote_start_wait: None,
+            relay_grace: None,
+            relay_pong_timeout: None,
             version: None,
             install_base: None,
             add_hub_id: None,
@@ -297,6 +308,8 @@ impl TestCore {
             lock_idle_secs: self.lock_idle_secs,
             ssh_config: self.ssh_config.clone(),
             remote_start_wait: self.remote_start_wait,
+            relay_grace: self.relay_grace,
+            relay_pong_timeout: self.relay_pong_timeout,
             version: self.version.clone(),
             install_base: self.install_base.clone(),
             add_hub_id: self.add_hub_id.clone(),
@@ -343,6 +356,18 @@ impl TestCore {
     /// The remote machines of the running core.
     pub fn machines(&self) -> Arc<hub_core::machines::Machines> {
         self.server.as_ref().unwrap().machines()
+    }
+
+    /// How many event sockets another Hub relays this core through now (`relay=1`).
+    #[cfg(feature = "test-hooks")]
+    pub fn relays(&self) -> usize {
+        self.server.as_ref().unwrap().relays()
+    }
+
+    /// How many browsers count for the quota service now.
+    #[cfg(feature = "test-hooks")]
+    pub fn browsers(&self) -> usize {
+        self.server.as_ref().unwrap().browsers()
     }
 
     pub fn home(&self) -> PathBuf {

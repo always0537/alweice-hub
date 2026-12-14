@@ -58,3 +58,49 @@ fn an_empty_or_broken_m_is_left_out_but_still_says_newer() {
         Some(vec![cursor("m1", "R", 4)])
     );
 }
+
+fn relay(query: &str) -> bool {
+    let uri: Uri = format!("/api/events?{query}").parse().unwrap();
+    says_relay(&uri)
+}
+
+#[test]
+fn only_relay_1_is_a_relay() {
+    assert!(relay("since=0&relay=1"));
+    assert!(relay("since=0&m=m1:R:1&relay=1&m=m2:R:2"));
+    for query in [
+        "since=0",
+        "since=0&relay=0",
+        "since=0&relay=true",
+        "since=0&relay=",
+        "since=0&relay",
+        "since=0&relay=01",
+        "since=0&relays=1",
+    ] {
+        assert!(!relay(query), "{query}");
+    }
+}
+
+#[test]
+fn viewers_is_a_whole_number_from_0() {
+    assert_eq!(viewers(r#"{"type":"viewers","browsers":0}"#), Some(0));
+    assert_eq!(viewers(r#"{"type":"viewers","browsers":2}"#), Some(2));
+    assert_eq!(
+        viewers(r#"{"browsers":1,"type":"viewers","more":true}"#),
+        Some(1)
+    );
+    for text in [
+        r#"{"type":"viewers","browsers":-1}"#,
+        r#"{"type":"viewers","browsers":"1"}"#,
+        r#"{"type":"viewers","browsers":1.5}"#,
+        r#"{"type":"viewers","browsers":null}"#,
+        r#"{"type":"viewers"}"#,
+        r#"{"type":"other","browsers":1}"#,
+        r#"{"browsers":1}"#,
+        r#"[{"type":"viewers","browsers":1}]"#,
+        "not json",
+        "",
+    ] {
+        assert_eq!(viewers(text), None, "{text}");
+    }
+}

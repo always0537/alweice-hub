@@ -18,6 +18,17 @@ pub(crate) enum NoticeKind {
     Failed,
 }
 
+impl NoticeKind {
+    /// Its word in a push (PRD-25 I6) and in a `session.notice` event (DESIGN-34 I1).
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            NoticeKind::NeedsYou => "needs_you",
+            NoticeKind::Done => "done",
+            NoticeKind::Failed => "failed",
+        }
+    }
+}
+
 /// A notice about one session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Notice {

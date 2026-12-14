@@ -23,12 +23,7 @@ pub(crate) fn test() -> Vec<u8> {
 
 /// A notice about `session`, whose title is `title` (`""`: none).
 pub(crate) fn notice(kind: NoticeKind, session: &str, title: &str) -> Vec<u8> {
-    let kind = match kind {
-        NoticeKind::NeedsYou => "needs_you",
-        NoticeKind::Done => "done",
-        NoticeKind::Failed => "failed",
-    };
-    body(kind, Some(session), title)
+    body(kind.as_str(), Some(session), title)
 }
 
 /// The push `Topic` of a session's notices: the first 24 bytes of the SHA-256 of its id, as

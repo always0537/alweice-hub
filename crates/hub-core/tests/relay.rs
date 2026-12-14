@@ -456,7 +456,7 @@ fn a_newer_socket_gets_connected_then_resync_then_the_remotes_events() {
     let hello = next(&mut socket);
     assert_eq!(
         hello["data"],
-        json!({"run": a.sessions().run(), "machines": {}})
+        json!({"run": a.sessions().run(), "seq": hello["data"]["seq"], "machines": {}})
     );
     connect_to(&a, "m1", &b);
     let before = read_until(&mut socket, |e| is_resync_of(e, "m1"));
@@ -513,7 +513,7 @@ fn each_machine_resumes_from_its_own_cursor() {
     let hello = next(&mut socket);
     assert_eq!(
         hello["data"],
-        json!({"run": a_run, "machines": {"m1": b_run}})
+        json!({"run": a_run, "seq": hello["data"]["seq"], "machines": {"m1": b_run}})
     );
     for seq in &missed {
         let e = next(&mut socket);
@@ -578,7 +578,7 @@ fn an_older_web_app_gets_this_cores_events_only() {
     let hello = next(&mut socket);
     assert_eq!(
         hello["data"],
-        json!({"run": a.sessions().run(), "machines": {"m1": b_run}})
+        json!({"run": a.sessions().run(), "seq": hello["data"]["seq"], "machines": {"m1": b_run}})
     );
     let theirs = b.sessions().publish("session.text", Some("S1"), json!({}));
     // Taken in before this core's own event, so the socket would have had it by then.

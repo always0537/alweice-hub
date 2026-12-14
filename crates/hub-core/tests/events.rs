@@ -123,11 +123,16 @@ fn events_stream_and_replay() {
     let agent = add_agent(&c, None, "Work");
     let run = run_of(&c);
     let mut socket = connect(&c, "since=0");
+    let hello = next(&mut socket);
+    let seq = hello["data"]["seq"].as_u64().unwrap();
     assert_eq!(
-        next(&mut socket),
+        hello,
         json!({"machine": "local", "seq": 0, "type": "hello", "session": null,
-               "data": {"run": run, "machines": {}}})
+               "data": {"run": run, "seq": seq, "machines": {}}})
     );
+    // `data.seq` is the bus's seq at `hello`: the replay is everything up to it.
+    let replay: Vec<Value> = (0..seq).map(|_| next(&mut socket)["seq"].clone()).collect();
+    assert_eq!(replay, (1..=seq).map(Value::from).collect::<Vec<_>>());
 
     let session = create(&c, &agent, "hi");
     let events = until_kind(&mut socket, "session.turn_started");

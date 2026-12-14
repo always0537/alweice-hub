@@ -103,7 +103,8 @@ impl Bus {
 
     /// `hello`, then what came after `since` (or `resync` when that cannot be given), then the
     /// new messages. The replay and the receiver are taken under the lock `publish` takes, so
-    /// nothing is lost or given twice between them.
+    /// nothing is lost or given twice between them. `hello` gives the `seq` of that moment
+    /// (`data.seq`, DESIGN-34 I2): what has a `seq` up to it was there before.
     pub(super) fn subscribe(&self, since: u64, run: Option<&str>) -> Subscription {
         let state = self.lock();
         let mut backlog = VecDeque::new();
@@ -111,7 +112,7 @@ impl Bus {
             0,
             "hello",
             None,
-            serde_json::json!({ "run": self.run }),
+            serde_json::json!({ "run": self.run, "seq": state.seq }),
         )));
         let oldest = state.buffer.front().map_or(state.seq + 1, |e| e.seq);
         let other_run = run.is_some_and(|r| r != self.run);
