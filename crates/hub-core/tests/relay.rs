@@ -94,10 +94,10 @@ fn the_session_list_is_kept_and_follows_the_remotes_changes() {
 enum End {
     /// It stays open, reading what the relay says.
     Open,
-    /// It closes once its messages are sent.
+    /// It closes once its messages are sent and the relay said something: closing with what
+    /// the relay said unread resets the connection, which may drop messages the relay has
+    /// not read yet.
     Close,
-    /// It closes once the relay said something.
-    CloseAfterTold,
 }
 
 /// How a fake remote's event socket goes, per connection (from 0): the messages it sends, and
@@ -167,15 +167,11 @@ fn fake_events(c: &TestCore, script: Script) -> FakeEvents {
                                 return;
                             }
                         }
-                        if end == End::Close {
-                            let _ = socket.send(Message::Close(None)).await;
-                            return;
-                        }
                         while let Some(Ok(message)) = socket.recv().await {
                             if let Message::Text(text) = message {
                                 let said = serde_json::from_str(&text).unwrap();
                                 noted.lock().unwrap().told.push((n, said));
-                                if end == End::CloseAfterTold {
+                                if end == End::Close {
                                     let _ = socket.send(Message::Close(None)).await;
                                     return;
                                 }
@@ -425,11 +421,7 @@ fn a_socket_opened_again_tells_the_viewers_again() {
     let fake = fake_events(
         &a,
         Arc::new(|n| {
-            let end = if n == 0 {
-                End::CloseAfterTold
-            } else {
-                End::Open
-            };
+            let end = if n == 0 { End::Close } else { End::Open };
             (vec![hello("R1")], end)
         }),
     );
@@ -617,7 +609,9 @@ fn another_run_or_no_cursor_reads_the_machine_again() {
     let b = TestCore::start(&[]);
     drop(relayed(&a, &b));
     let a_run = a.sessions().run().to_string();
-    b.sessions().publish("session.text", Some("S1"), json!({}));
+    let theirs = b.sessions().publish("session.text", Some("S1"), json!({}));
+    // Taken in before the sockets open, so none of them gets it as a new event.
+    wait_relayed(&a, b.sessions().run(), theirs);
     for m in [
         "m=m1:01JOTHERRUN:1",
         "m=",
