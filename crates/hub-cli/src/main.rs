@@ -83,7 +83,11 @@ enum Command {
         command: web::WebCommand,
     },
     /// Update to the latest release (downloads it and checks its signature first)
-    Update,
+    Update {
+        /// Also write how the update goes to this file (`update-result.json`)
+        #[arg(long, hide = true)]
+        result_file: Option<PathBuf>,
+    },
     /// Stop the core and remove it, its login start and its PATH entry; the data stays
     Uninstall {
         /// Also delete the data folder (database, settings, logs)
@@ -106,6 +110,10 @@ enum Command {
         /// The web app archive `update` downloaded and checked (with `--update` only; same rule)
         #[arg(long, requires = "update")]
         web_archive: Option<PathBuf>,
+        /// Where to write how a failed `--update` ended, for the `update` that runs this
+        /// (with `--update` only; same rule)
+        #[arg(long, hide = true, requires = "update")]
+        result_file: Option<PathBuf>,
     },
     /// Print the password ssh asked for (run by ssh as its SSH_ASKPASS)
     #[command(hide = true)]
@@ -168,14 +176,15 @@ fn main() -> ExitCode {
         } => password::set(),
         Command::Agent { command } => agent::run(command),
         Command::Web { command } => with_ctx(|ctx| web::run(ctx, command)),
-        Command::Update => with_ctx(update::run),
+        Command::Update { result_file } => with_ctx(|ctx| update::run(ctx, result_file.as_deref())),
         Command::Uninstall { purge } => with_ctx(|ctx| uninstall::run(ctx, purge)),
         Command::Install {
             port,
             with_web,
             update,
             web_archive,
-        } => with_ctx(|ctx| install::run(ctx, port, with_web, update, web_archive)),
+            result_file,
+        } => with_ctx(|ctx| install::run(ctx, port, with_web, update, web_archive, result_file)),
         Command::Askpass { prompt } => askpass::run(&prompt.join(" ")),
         Command::Cleanup { wait, path } => uninstall::cleanup(&*hub_platform::native(), wait, path),
     }

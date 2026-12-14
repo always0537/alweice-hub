@@ -39,6 +39,8 @@ use hub_core::config::{self as core_config, Config, Key};
 
 use crate::autostart::{self, Ctx, Mechanism};
 use crate::manage::{self, StartError, Started, StopResult};
+use crate::update::{Record, log_text};
+use crate::update_result::Failed;
 use crate::web::{self, remove_any, rename_retry};
 use crate::{config, paths, version};
 
@@ -732,11 +734,9 @@ impl<'a, 'b> Install<'a, 'b> {
         Ok(port)
     }
 
-    /// Undoes what this run did, as far as it can; the failure to report, and the line to print
-    /// after it when the old version could not be put back. Login start and PATH go back to how
-    /// they were in every case; a fresh install then loses `bin/`, an update gets its old set
-    /// back.
-    fn undo(&mut self, mut failed: Failure) -> (Failure, Option<String>) {
+    /// Undoes what this run did, as far as it can. Login start and PATH go back to how they were
+    /// in every case; a fresh install then loses `bin/`, an update gets its old set back.
+    fn undo(&mut self, mut failed: Failure) -> Undone {
         let ctx = self.ctx;
         let p = ctx.platform;
         // Only a core this run started; one that was running already is not this run's.
@@ -761,6 +761,7 @@ impl<'a, 'b> Install<'a, 'b> {
             let _ = p.user_path_remove(&self.bin(), &ctx.data_dir, &names);
         }
         let mut repair = None;
+        let mut kept = None;
         // The database goes back with the set, once the core that may have changed it is
         // stopped. A fresh install has no old version to go back to, so nothing more is said.
         if self.fresh {
@@ -779,14 +780,19 @@ impl<'a, 'b> Install<'a, 'b> {
             // may have upgraded, nor with a set that is partly the new version's.
             let restarted = (bin_restored && db_restored && (was_running || self.started))
                 .then(|| manage::start_core(ctx).is_ok());
-            let (kept, line) =
+            let (back, line) =
                 rollback_outcome(bin_restored, db_restored, restarted, old_version.as_deref());
-            if kept && let Some(v) = old_version {
+            if back && let Some(v) = old_version {
                 failed.reason = format!("{}. Kept {v}.", failed.reason.trim_end_matches('.'));
+                kept = Some(v);
             }
             repair = line;
         }
-        (failed, repair)
+        Undone {
+            failed,
+            repair,
+            kept,
+        }
     }
 
     fn report(&self, port: Option<u16>) {
@@ -820,6 +826,14 @@ impl<'a, 'b> Install<'a, 'b> {
     }
 }
 
+/// What `undo` left: the failure to report, the line to print after it when the old version
+/// could not be put back, and the old version when it was.
+struct Undone {
+    failed: Failure,
+    repair: Option<String>,
+    kept: Option<String>,
+}
+
 /// Whether a rollback kept the old version, and the line to print when it did not: the old set
 /// or `hub.db` could not be put back, or the old core, started again (`restarted` is `Some`),
 /// did not answer. `restarted` is `None` when the old core was not to be started, or was not
@@ -843,33 +857,66 @@ fn rollback_outcome(
 }
 
 /// `Install failed at …`, or `Update failed at …` in `--update` mode.
-fn print_failure(ctx: &Ctx, f: &Failure, update: bool) -> ExitCode {
-    eprintln!(
+fn failure_line(ctx: &Ctx, f: &Failure, update: bool) -> String {
+    format!(
         "{} failed at {}: {}. Log: {}",
         if update { "Update" } else { "Install" },
         f.step,
         f.reason.trim_end_matches('.'),
         paths::log_file(&ctx.data_dir).display()
-    );
-    ExitCode::FAILURE
+    )
 }
 
-/// `install`; with `update`, the `--update` mode `alweice-hub update` runs.
+/// Prints a step's failure (and the repair line after it when the rollback failed) and records
+/// it; `kept` is the version a rollback put back.
+fn fail(
+    ctx: &Ctx,
+    record: &Record,
+    f: &Failure,
+    update: bool,
+    repair: Option<String>,
+    kept: Option<String>,
+) -> ExitCode {
+    let mut lines = vec![failure_line(ctx, f, update)];
+    let rollback_failed = repair.is_some();
+    lines.extend(repair);
+    record.fail(&lines, |message| Failed {
+        step: Some(f.step.to_string()),
+        message,
+        log: Some(log_text(ctx)),
+        kept,
+        rollback_failed,
+    })
+}
+
+/// `install`; with `update`, the `--update` mode `alweice-hub update` runs, which may also
+/// give `result_file` for how a failure ended (`update` itself records a success).
 pub fn run(
     ctx: &Ctx,
     port: Option<PortArg>,
     with_web: bool,
     update: bool,
     web_archive: Option<PathBuf>,
+    result_file: Option<PathBuf>,
 ) -> ExitCode {
+    let record = Record::new(result_file.as_deref());
     if let Some(message) = hub_platform::os_too_old_message() {
-        return print_failure(ctx, &failure("platform", message), update);
+        return fail(
+            ctx,
+            &record,
+            &failure("platform", message),
+            update,
+            None,
+            None,
+        );
     }
     // Before recovering on purpose: an interrupted swap is put back by the install command,
     // which `update` asks the user to run; this mode does not do it for it.
     if update && !paths::installed_exe(&ctx.data_dir).is_file() {
-        eprintln!("install --update needs an installed Alweice Hub.");
-        return ExitCode::FAILURE;
+        return record.fail(
+            &["install --update needs an installed Alweice Hub.".to_string()],
+            Failed::plain,
+        );
     }
     // `--update` never takes the lock: the `update` that runs it holds it (taking it here
     // would be refused).
@@ -882,7 +929,16 @@ pub fn run(
                 eprintln!("{}", install_lock::BUSY);
                 return ExitCode::FAILURE;
             }
-            Err(e) => return print_failure(ctx, &failure("lock", e.to_string()), update),
+            Err(e) => {
+                return fail(
+                    ctx,
+                    &record,
+                    &failure("lock", e.to_string()),
+                    update,
+                    None,
+                    None,
+                );
+            }
         }
     };
     let mut install = Install {
@@ -908,17 +964,17 @@ pub fn run(
             install.report(port);
             ExitCode::SUCCESS
         }
-        Err(Stopped::Refused(message)) => {
-            eprintln!("{message}");
-            ExitCode::FAILURE
-        }
+        Err(Stopped::Refused(message)) => record.fail(&[message], Failed::plain),
         Err(Stopped::Failed(f)) => {
-            let (f, repair) = install.undo(f);
-            let code = print_failure(ctx, &f, update);
-            if let Some(line) = repair {
-                eprintln!("{line}");
-            }
-            code
+            let undone = install.undo(f);
+            fail(
+                ctx,
+                &record,
+                &undone.failed,
+                update,
+                undone.repair,
+                undone.kept,
+            )
         }
     }
 }

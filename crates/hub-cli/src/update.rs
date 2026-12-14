@@ -15,6 +15,7 @@
 //! is this process's own: before it lets go of the lock it starts `cleanup --wait`, which
 //! deletes that file once this process has exited (ADR-03-3), as `uninstall` does with `bin/`.
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -24,6 +25,7 @@ use hub_client::release::{self, ReleaseError};
 use hub_client::version::Version;
 
 use crate::autostart::Ctx;
+use crate::update_result::{self, Failed, Found, UpdateResult};
 use crate::web::{self, ARCHIVE, remove_any, rename_retry};
 use crate::{install, paths, version};
 
@@ -76,17 +78,110 @@ impl From<ReleaseError> for Failure {
     }
 }
 
-fn print_failure(ctx: &Ctx, f: &Failure) -> ExitCode {
-    eprintln!(
+/// What step 5 or 6 failing prints to stderr, line by line.
+fn failure_lines(ctx: &Ctx, f: &Failure) -> Vec<String> {
+    let mut lines = vec![format!(
         "Update failed at {}: {}. Log: {}",
         f.step,
         f.reason.trim_end_matches('.'),
         paths::log_file(&ctx.data_dir).display()
-    );
+    )];
     if f.signature {
-        eprintln!("{KEY_HINT}");
+        lines.push(KEY_HINT.to_string());
     }
-    ExitCode::FAILURE
+    lines
+}
+
+/// `--result-file`, when given: where this run writes how it is going and how it ended.
+pub(crate) struct Record<'a> {
+    path: Option<&'a Path>,
+    /// A write failed already: said once, not again for each later write.
+    warned: Cell<bool>,
+}
+
+impl<'a> Record<'a> {
+    pub(crate) fn new(path: Option<&'a Path>) -> Record<'a> {
+        Record {
+            path,
+            warned: Cell::new(false),
+        }
+    }
+
+    /// Writes `result`; a file that cannot be written is said on stderr (once) and changes
+    /// nothing else.
+    pub(crate) fn write(&self, result: &UpdateResult) {
+        if let Some(path) = self.path
+            && let Err(e) = update_result::write(path, result)
+            && !self.warned.replace(true)
+        {
+            eprintln!("Could not write {}: {e}", path.display());
+        }
+    }
+
+    /// Prints `lines` to stderr and records them as a failure.
+    pub(crate) fn fail(&self, lines: &[String], failed: impl FnOnce(String) -> Failed) -> ExitCode {
+        for line in lines {
+            eprintln!("{line}");
+        }
+        self.write(&UpdateResult::Failed(failed(lines.join("\n"))));
+        ExitCode::FAILURE
+    }
+
+    /// A failure before any step: one line, no log.
+    fn fail_plain(&self, line: impl Into<String>) -> ExitCode {
+        self.fail(&[line.into()], Failed::plain)
+    }
+
+    /// Step 5 or 6 failed in this process: nothing was swapped.
+    fn fail_step(&self, ctx: &Ctx, f: &Failure) -> ExitCode {
+        self.fail(&failure_lines(ctx, f), |message| Failed {
+            step: Some(f.step.to_string()),
+            message,
+            log: Some(log_text(ctx)),
+            kept: None,
+            rollback_failed: false,
+        })
+    }
+}
+
+/// `logs/core.log` as the result file has it.
+pub(crate) fn log_text(ctx: &Ctx) -> String {
+    paths::log_file(&ctx.data_dir).display().to_string()
+}
+
+/// What this process says it is in the result file: its pid and creation time.
+fn running(ctx: &Ctx) -> UpdateResult {
+    let pid = std::process::id();
+    // This process exists, so the platform has its creation time; the clock is only a stand-in
+    // that `same_process` still matches within its margin.
+    let started_at = ctx.platform.process_started_at(pid).unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    });
+    UpdateResult::Running { pid, started_at }
+}
+
+const INSTALL_FAILED: &str = "The new version's install step failed.";
+
+/// After `install --update <version>` ended with `code` (`None`: no exit code), with the result
+/// file holding `current`: what to write, if anything. A failed `install` writes its own
+/// failure, which says more than this process knows; only one that left `running` behind (it
+/// ended before it could write) gets this process's.
+fn after_install(code: Option<i32>, current: &Found, from: &str, to: &str) -> Option<UpdateResult> {
+    if code == Some(0) {
+        return Some(UpdateResult::Done {
+            from: Some(from.to_string()),
+            to: to.to_string(),
+        });
+    }
+    match current {
+        Found::Ended(_) => None,
+        _ => Some(UpdateResult::Failed(Failed {
+            step: Some("install".to_string()),
+            ..Failed::plain(INSTALL_FAILED)
+        })),
+    }
 }
 
 /// Whether `a` and `b` are the same file: both resolve, to the same path.
@@ -97,41 +192,48 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-pub fn run(ctx: &Ctx) -> ExitCode {
-    // 1. Only the installed executable: its built-in key is what releases are checked with.
-    // Before the lock, which would make the data folder.
+/// Step 1: the installed executable is the one running; otherwise the line to print.
+fn check_installed(ctx: &Ctx) -> Result<PathBuf, String> {
     let installed = paths::installed_exe(&ctx.data_dir);
     if !installed.is_file() {
-        eprintln!("{NOT_INSTALLED}");
-        return ExitCode::FAILURE;
+        return Err(NOT_INSTALLED.to_string());
     }
     let me = std::env::current_exe();
     if !me.as_deref().is_ok_and(|me| same_file(me, &installed)) {
-        eprintln!(
+        return Err(format!(
             "Run the installed alweice-hub instead: {}",
             installed.display()
-        );
-        return ExitCode::FAILURE;
+        ));
+    }
+    Ok(installed)
+}
+
+/// `update`; with `result_file`, also writes there that it runs and then how it ended.
+pub fn run(ctx: &Ctx, result_file: Option<&Path>) -> ExitCode {
+    let record = Record::new(result_file);
+    // First of all: whoever waits for the file learns this process started, and which it is.
+    record.write(&running(ctx));
+
+    // 1. Only the installed executable: its built-in key is what releases are checked with.
+    // Before the lock, which would make the data folder.
+    if let Err(line) = check_installed(ctx) {
+        return record.fail_plain(line);
     }
 
     // 2. Held until this function returns, through `install --update`.
     let _lock = match web::lock(ctx) {
         Ok(lock) => lock,
-        Err(message) => {
-            eprintln!("{message}");
-            return ExitCode::FAILURE;
-        }
+        Err(message) => return record.fail_plain(message),
     };
 
     // 3. Only a hint of which version to fetch; the signature decides what is trusted.
     let latest = match release::latest_version() {
         Ok(v) => v,
         Err(e) => {
-            eprintln!(
+            return record.fail_plain(format!(
                 "Could not check for a new version: {}",
                 e.to_string().trim_end_matches('.')
-            );
-            return ExitCode::FAILURE;
+            ));
         }
     };
 
@@ -140,37 +242,54 @@ pub fn run(ctx: &Ctx) -> ExitCode {
         .as_deref()
         .and_then(Version::parse)
     else {
-        eprintln!("{VERSION_MISSING}");
-        return ExitCode::FAILURE;
+        return record.fail_plain(VERSION_MISSING);
     };
-    if latest == current {
-        println!("Alweice Hub {current} is up to date.");
-        return ExitCode::SUCCESS;
-    }
-    if latest < current {
-        println!("Alweice Hub {current} is newer than the latest release {latest}; nothing to do.");
+    if latest <= current {
+        if latest == current {
+            println!("Alweice Hub {current} is up to date.");
+        } else {
+            println!(
+                "Alweice Hub {current} is newer than the latest release {latest}; nothing to do."
+            );
+        }
+        record.write(&UpdateResult::UpToDate {
+            version: current.to_string(),
+        });
         return ExitCode::SUCCESS;
     }
 
     // 5. and 6.
     let Some(asset) = hub_platform::release_asset_name() else {
-        return print_failure(
+        return record.fail_step(
             ctx,
             &Failure::new("download", "no release for this platform".to_string()),
         );
     };
     let dir = update_dir(&ctx.data_dir);
-    let result = download_and_install(ctx, &latest, asset, &dir);
+    let result = download_and_install(ctx, &latest, asset, &dir, result_file);
     // 7. One that cannot be removed now is removed by the next update's step 5.
     let _ = remove_any(&dir);
-    if matches!(&result, Ok(code) if *code == ExitCode::SUCCESS) {
+    if matches!(&result, Ok(Some(0))) {
         delete_old_after_exit(ctx);
     }
     // The lock goes when this function returns, after the cleanup process has started: it
     // waits for this process, then for the lock (ADR-03-6).
     match result {
-        Ok(code) => code,
-        Err(f) => print_failure(ctx, &f),
+        Ok(code) => {
+            if let Some(path) = result_file
+                && let Some(ended) = after_install(
+                    code,
+                    &update_result::read(path),
+                    &current.to_string(),
+                    &latest.to_string(),
+                )
+            {
+                record.write(&ended);
+            }
+            code.and_then(|c| u8::try_from(c).ok())
+                .map_or(ExitCode::FAILURE, ExitCode::from)
+        }
+        Err(f) => record.fail_step(ctx, &f),
     }
 }
 
@@ -202,13 +321,15 @@ fn delete_old_after_exit(ctx: &Ctx) {
 }
 
 /// Steps 5 and 6: downloads and checks `version` into `dir` (made anew), then runs the new
-/// `install --update` and returns its exit code. `dir` is the caller's to remove.
+/// `install --update` and returns its exit code (`None` when it has none). `dir` is the
+/// caller's to remove.
 fn download_and_install(
     ctx: &Ctx,
     version: &Version,
     asset: &str,
     dir: &Path,
-) -> Result<ExitCode, Failure> {
+    result_file: Option<&Path>,
+) -> Result<Option<i32>, Failure> {
     remove_any(dir).map_err(Failure::io("download", dir))?;
     std::fs::create_dir_all(dir).map_err(Failure::io("download", dir))?;
 
@@ -240,11 +361,14 @@ fn download_and_install(
     rename_retry(&downloaded, &exe).map_err(Failure::io("download", &downloaded))?;
     hub_platform::make_executable(&exe).map_err(Failure::io("download", &exe))?;
 
-    // 6. Only these two options: they are all an older `update` and a newer `install` share.
+    // 6. Only these options: they are all an older `update` and a newer `install` share.
     let mut cmd = Command::new(&exe);
     cmd.args(["install", "--update"]);
     if web {
         cmd.arg("--web-archive").arg(dir.join(ARCHIVE));
+    }
+    if let Some(path) = result_file {
+        cmd.arg("--result-file").arg(path);
     }
     let status = cmd
         .stdin(Stdio::null())
@@ -252,8 +376,8 @@ fn download_and_install(
         .stderr(Stdio::inherit())
         .status()
         .map_err(Failure::io("install", &exe))?;
-    Ok(status
-        .code()
-        .and_then(|c| u8::try_from(c).ok())
-        .map_or(ExitCode::FAILURE, ExitCode::from))
+    Ok(status.code())
 }
+
+#[cfg(test)]
+mod tests;
