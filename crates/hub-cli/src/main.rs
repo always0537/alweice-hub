@@ -17,6 +17,7 @@ mod serve;
 mod uninstall;
 mod update;
 mod update_check;
+mod update_result;
 mod version;
 mod web;
 
