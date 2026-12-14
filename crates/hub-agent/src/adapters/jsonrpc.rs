@@ -78,6 +78,12 @@ impl RpcClient {
         }
     }
 
+    /// The id the next [`request`](Self::request) takes, so a caller can note what it waits
+    /// for before the write, which a cancelled caller may not see the end of.
+    pub fn next_id(&self) -> u64 {
+        self.next_id
+    }
+
     /// Sends a request and returns its id (1, then 2, ...). Does not wait for the response.
     /// `Err(DriverError::Exited)` when it cannot be sent.
     pub async fn request(&mut self, method: &str, params: Value) -> Result<u64, DriverError> {

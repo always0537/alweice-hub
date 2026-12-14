@@ -14,8 +14,9 @@ use crate::adapters::jsonrpc::{METHOD_NOT_FOUND, MessageOrExit, RpcClient, RpcEr
 use crate::adapters::relative::relative_to;
 use crate::agent_mcp::SERVER_NAME;
 use crate::session::{
-    AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, HubCommand, Item, LiveSession, Reply,
-    Request, RequestOutcome, SessionEvent, StartSpec, ToolKind, Trigger, TurnEnd, valid_session_id,
+    AgentCtx, AgentMcpSpec, Answer, BackgroundItem, BackgroundKind, Choice, DriverError,
+    HubCommand, Item, LiveSession, Reply, Request, RequestOutcome, SessionEvent, StartSpec,
+    ToolKind, Trigger, TurnEnd, valid_session_id,
 };
 
 #[cfg(test)]
@@ -45,13 +46,15 @@ pub(super) struct CodexLive {
     next_model: Option<String>,
     /// Events read but not handed out yet.
     queue: VecDeque<SessionEvent>,
-    /// Lines to write on stdin before reading on. Kept here so a `next_event` cancelled part
-    /// way still writes them.
-    outbox: VecDeque<Value>,
+    /// What to write on stdin before reading on: answers, and requests that follow from a
+    /// response. Kept here so a `next_event` cancelled part way still writes them.
+    outbox: VecDeque<Out>,
     /// The Hub's requests whose responses have not come yet, by JSON-RPC id.
     pending: HashMap<u64, Waiting>,
     /// What runs, worked out from the notifications of this thread and its children.
     tracker: Tracker,
+    /// The background work last handed out.
+    background: Vec<BackgroundItem>,
     /// The turn the to-do cards are counted in, and how many it has had.
     plans: (String, u32),
     /// The reasoning item and summary part the last thinking text belonged to.
@@ -131,10 +134,54 @@ fn answer_label(request: &Request, answer: &Answer) -> String {
     }
 }
 
+/// A line to write: as it is, or a request whose response is then waited for as `waiting`.
+enum Out {
+    Line(Value),
+    Request {
+        method: &'static str,
+        params: Value,
+        waiting: Waiting,
+    },
+}
+
+/// What a [`Reply`] is answered through.
+type ReplySender = tokio::sync::oneshot::Sender<Result<(), DriverError>>;
+
 /// A request of the Hub's whose response is waited for.
 enum Waiting {
     TurnStart,
     Compact,
+    /// `turn/interrupt` of `thread`; once it is answered, the commands of that turn still
+    /// running (`items`) are stopped, as Codex leaves them running.
+    Interrupt {
+        reply: Option<ReplySender>,
+        thread: String,
+        items: Vec<String>,
+    },
+    /// `thread/backgroundTerminals/list` of `thread`, to find the process of `item`.
+    List {
+        reply: Option<ReplySender>,
+        thread: String,
+        item: String,
+    },
+    /// `thread/backgroundTerminals/terminate` of the command `item`.
+    Terminate {
+        reply: Option<ReplySender>,
+        item: String,
+    },
+}
+
+/// The JSON-RPC error Codex answers `turn/interrupt` with when the turn has already ended.
+const INVALID_REQUEST: i64 = -32600;
+
+/// What `stop_task` answers when Codex did not stop a command.
+const NOT_STOPPED: &str = "Codex didn't stop the command";
+
+/// Answers `reply`, if there is one; the caller may have stopped waiting.
+fn answer_reply(reply: Option<ReplySender>, result: Result<(), DriverError>) {
+    if let Some(reply) = reply {
+        let _ = reply.send(result);
+    }
 }
 
 /// What a mode sets on the next turn: its approval policy and sandbox policy (ADR-31-4). A
@@ -207,6 +254,7 @@ impl CodexLive {
             outbox: VecDeque::new(),
             pending: HashMap::new(),
             tracker: Tracker::default(),
+            background: Vec::new(),
             plans: (String::new(), 0),
             thinking: None,
             title: None,
@@ -217,27 +265,88 @@ impl CodexLive {
         }
     }
 
-    /// Writes what is waiting in the outbox. A line leaves the outbox only once written, so a
-    /// cancelled call writes it again next time rather than never. When stdin is gone the
-    /// rest is dropped: the exit is read next.
+    /// Writes what is waiting in the outbox, each item at most once: it leaves the outbox
+    /// before its write, and a request is noted as waiting before it, because a `next_event`
+    /// cancelled during a write cannot tell whether the line went out (on Windows the write
+    /// goes on without it). When stdin is gone the rest is dropped and the exit is read next;
+    /// the [`Reply`] senders dropped with it tell their callers the same.
     async fn flush(&mut self) {
-        while let Some(line) = self.outbox.front() {
-            if self.client.process().send_line(line).await.is_err() {
+        while let Some(out) = self.outbox.pop_front() {
+            let sent = match out {
+                Out::Line(line) => self.client.process().send_line(&line).await,
+                Out::Request {
+                    method,
+                    params,
+                    waiting,
+                } => {
+                    self.pending.insert(self.client.next_id(), waiting);
+                    self.client.request(method, params).await.map(|_| ())
+                }
+            };
+            if sent.is_err() {
                 self.outbox.clear();
                 return;
             }
-            self.outbox.pop_front();
         }
+    }
+
+    fn send_later(&mut self, method: &'static str, params: Value, waiting: Waiting) {
+        self.outbox.push_back(Out::Request {
+            method,
+            params,
+            waiting,
+        });
+    }
+
+    /// Hands out the background work when it is not what was handed out last.
+    fn background_changed(&mut self) {
+        let items = self.tracker.items();
+        if items != self.background {
+            self.background = items.clone();
+            self.queue.push_back(SessionEvent::Background { items });
+        }
+    }
+
+    /// Stops the commands `items` of `thread` (`terminate` takes Codex's process id, found
+    /// with `list` when the command's start did not carry it), answering `reply` with how it
+    /// went when there is one.
+    fn stop_command(&mut self, thread: &str, item: &str, reply: Option<ReplySender>) {
+        match self.tracker.process_id(item) {
+            Some(process) => self.send_later(
+                "thread/backgroundTerminals/terminate",
+                json!({"threadId": thread, "processId": process}),
+                Waiting::Terminate {
+                    reply,
+                    item: item.to_string(),
+                },
+            ),
+            None => self.send_later(
+                "thread/backgroundTerminals/list",
+                json!({"threadId": thread}),
+                Waiting::List {
+                    reply,
+                    thread: thread.to_string(),
+                    item: item.to_string(),
+                },
+            ),
+        }
+    }
+
+    /// A command that could not be stopped: listed again, so it can be stopped from there.
+    fn not_stopped(&mut self, item: &str, reply: Option<ReplySender>, why: String) {
+        self.tracker.stop_failed(item);
+        self.background_changed();
+        answer_reply(reply, Err(DriverError::Rejected(why)));
     }
 
     /// Queues the refusal of a request from Codex the Hub does not take: never left
     /// unanswered, or Codex waits for good.
     fn refuse(&mut self, id: Value) {
-        self.outbox.push_back(json!({
+        self.outbox.push_back(Out::Line(json!({
             "jsonrpc": "2.0",
             "id": id,
             "error": {"code": METHOD_NOT_FOUND, "message": "Method not found"},
-        }));
+        })));
     }
 
     /// Takes in one message read while the conversation runs.
@@ -341,6 +450,62 @@ impl CodexLive {
                     ]);
                 }
             }
+            Waiting::Interrupt {
+                reply,
+                thread,
+                items,
+            } => match result {
+                // `-32600`: the turn had already ended, which is what was asked for.
+                Ok(_) => {
+                    answer_reply(reply, Ok(()));
+                    for item in items {
+                        self.stop_command(&thread, &item, None);
+                    }
+                }
+                Err(e) if e.code == INVALID_REQUEST => {
+                    answer_reply(reply, Ok(()));
+                    for item in items {
+                        self.stop_command(&thread, &item, None);
+                    }
+                }
+                Err(e) => {
+                    for item in &items {
+                        self.tracker.stop_failed(item);
+                    }
+                    self.background_changed();
+                    answer_reply(reply, Err(DriverError::Rejected(e.message)));
+                }
+            },
+            Waiting::List {
+                reply,
+                thread,
+                item,
+            } => {
+                let process = result.as_ref().ok().and_then(|list| {
+                    list.get("data")?
+                        .as_array()?
+                        .iter()
+                        .find(|entry| str_at(entry, "/itemId") == Some(item.as_str()))
+                        .and_then(|entry| str_at(entry, "/processId"))
+                        .map(str::to_string)
+                });
+                match (result, process) {
+                    (_, Some(process)) => self.send_later(
+                        "thread/backgroundTerminals/terminate",
+                        json!({"threadId": thread, "processId": process}),
+                        Waiting::Terminate { reply, item },
+                    ),
+                    (Err(e), None) => self.not_stopped(&item, reply, e.message),
+                    (Ok(_), None) => self.not_stopped(&item, reply, NOT_STOPPED.to_string()),
+                }
+            }
+            Waiting::Terminate { reply, item } => match result {
+                Ok(result) if result.get("terminated") == Some(&Value::Bool(true)) => {
+                    answer_reply(reply, Ok(()));
+                }
+                Ok(_) => self.not_stopped(&item, reply, NOT_STOPPED.to_string()),
+                Err(e) => self.not_stopped(&item, reply, e.message),
+            },
         }
     }
 
@@ -361,10 +526,12 @@ impl CodexLive {
             "turn/started" => {
                 if let Some(turn) = str_at(params, "/turn/id") {
                     self.tracker.child_turn_started(thread, turn, now_ms());
+                    self.background_changed();
                 }
             }
             "turn/completed" => {
                 self.tracker.child_turn_completed(thread);
+                self.background_changed();
             }
             "item/started" => self.item_started(thread, params),
             "item/completed" => self.item_completed(thread, params),
@@ -378,6 +545,7 @@ impl CodexLive {
         };
         let turn = str_at(params, "/turnId").unwrap_or_default();
         self.tracker.item_started(thread, turn, item, now_ms());
+        self.background_changed();
         if str_at(item, "/type") == Some("fileChange")
             && let Some(id) = str_at(item, "/id")
         {
@@ -402,6 +570,7 @@ impl CodexLive {
             return;
         };
         self.tracker.item_completed(thread, item);
+        self.background_changed();
         if let Some(id) = str_at(item, "/id") {
             self.file_changes.remove(id);
         }
@@ -413,6 +582,7 @@ impl CodexLive {
             "turn/started" => {
                 let turn = str_at(params, "/turn/id").unwrap_or_default().to_string();
                 self.tracker.turn_started(&turn);
+                self.background_changed();
                 // The first turn of this thread to start after the Hub asked for a compaction
                 // is it: the response carries no turn id.
                 if std::mem::take(&mut self.compaction.sent) {
@@ -424,6 +594,7 @@ impl CodexLive {
             "turn/completed" => {
                 let turn = str_at(params, "/turn/id").unwrap_or_default();
                 self.tracker.turn_completed(turn);
+                self.background_changed();
                 let end = turn_end(params);
                 if self.compaction.turn.as_deref() == Some(turn) {
                     self.compaction.turn = None;
@@ -801,6 +972,9 @@ impl LiveSession for CodexLive {
                 MessageOrExit::Message(message) => self.take(message),
                 MessageOrExit::Exited(info) => {
                     self.exited = true;
+                    // The waiting `Reply`s see their sender dropped: exited.
+                    self.pending.clear();
+                    self.outbox.clear();
                     return Some(SessionEvent::Exited {
                         reason: info.reason(),
                     });
@@ -845,6 +1019,44 @@ impl LiveSession for CodexLive {
             }
         }
         Ok(())
+    }
+
+    /// A subagent: its running turn is interrupted, then the commands that turn started are
+    /// stopped (Codex leaves them running). A background command: stopped through its own
+    /// thread (a child's command through the child, DESIGN W34).
+    async fn stop_task(&mut self, task_id: &str) -> Result<Reply, DriverError> {
+        let is_child = self.tracker.agent_path(task_id).is_some()
+            || self.tracker.child_turn(task_id).is_some();
+        let is_command = self
+            .background
+            .iter()
+            .any(|item| item.id == task_id && item.kind == BackgroundKind::Shell);
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        if is_child {
+            let Some(turn) = self.tracker.child_turn(task_id) else {
+                return Ok(done());
+            };
+            let items = self.tracker.mark_stopping(task_id, &turn);
+            self.send_later(
+                "turn/interrupt",
+                json!({"threadId": task_id, "turnId": turn}),
+                Waiting::Interrupt {
+                    reply: Some(reply),
+                    thread: task_id.to_string(),
+                    items,
+                },
+            );
+        } else if is_command {
+            let thread = self
+                .tracker
+                .thread_of(task_id)
+                .unwrap_or_else(|| self.thread_id.clone());
+            self.stop_command(&thread, task_id, Some(reply));
+        } else {
+            return Err(DriverError::Rejected("no such background task".to_string()));
+        }
+        self.flush().await;
+        Ok(receiver)
     }
 
     async fn interrupt(&mut self) -> Result<Reply, DriverError> {

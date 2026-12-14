@@ -10,8 +10,9 @@ use tempfile::TempDir;
 
 use super::super::{Codex, items, rollout};
 use crate::session::{
-    AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, HubCommand, LiveSession, Request,
-    RequestOutcome, SessionEvent, StartSpec, TodoOp, ToolKind, TurnEnd,
+    AgentCtx, AgentMcpSpec, Answer, BackgroundItem, BackgroundKind, Choice, DriverError,
+    HubCommand, LiveSession, Reply, Request, RequestOutcome, SessionEvent, StartSpec, TodoOp,
+    ToolKind, TurnEnd,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -1436,4 +1437,320 @@ async fn live_compact_failures() {
             ]
         );
     }
+}
+
+const PING: &str = "exec-0cee1e35-f5f1-4c60-a52d-bd18b939a943";
+const CHILD: &str = "01a272c6-47c0-74c0-9ac3-5b3d4990e26f";
+
+/// Reads events until `reply` is answered; returns the answer and the events read meanwhile.
+async fn reply_of(
+    live: &mut Box<dyn LiveSession>,
+    mut reply: Reply,
+) -> (Result<(), DriverError>, Vec<SessionEvent>) {
+    let mut events = Vec::new();
+    loop {
+        tokio::select! {
+            answer = &mut reply => return (answer.expect("the reply was dropped"), events),
+            event = live.next_event() => events.push(event.expect("ended")),
+        }
+    }
+}
+
+/// Reads events until one `matches` accepts; returns them all.
+async fn until(
+    live: &mut Box<dyn LiveSession>,
+    matches: impl Fn(&SessionEvent) -> bool,
+) -> Vec<SessionEvent> {
+    let mut events = Vec::new();
+    loop {
+        let event = live.next_event().await.expect("ended");
+        let found = matches(&event);
+        events.push(event);
+        if found {
+            return events;
+        }
+    }
+}
+
+/// The one `Background` among `events` read so far, or read next.
+async fn background_settled(
+    live: &mut Box<dyn LiveSession>,
+    mut events: Vec<SessionEvent>,
+) -> Vec<BackgroundItem> {
+    if background_of(&events).is_empty() {
+        events.extend(until(live, |e| matches!(e, SessionEvent::Background { .. })).await);
+    }
+    let lists = background_of(&events);
+    assert_eq!(lists.len(), 1, "{events:?}");
+    lists[0].clone()
+}
+
+fn background_of(events: &[SessionEvent]) -> Vec<&Vec<BackgroundItem>> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::Background { items } => Some(items),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The params of each request `method` the fake read, in order.
+fn requests_of(cli: &Path, method: &str) -> Vec<Value> {
+    sent(cli)
+        .into_iter()
+        .filter(|line| line["method"] == method)
+        .map(|line| line["params"].clone())
+        .collect()
+}
+
+/// A line that makes an event of its own, after lines that make none: once it is read, so
+/// are they. Hand-written.
+fn marker() -> String {
+    note(
+        "account/rateLimits/updated",
+        json!({"rateLimits": {"primary": {"usedPercent": 1, "windowDurationMins": 300}}}),
+    )
+}
+
+/// Runs the first turn of `background.jsonl` (`ping -t` left running) and checks the
+/// background it ends with.
+async fn ping_left_running(live: &mut Box<dyn LiveSession>) {
+    live.prompt("x").await.unwrap();
+    let events = turn(live).await;
+    let at = events.len() - 2;
+    let SessionEvent::Background { items } = &events[at] else {
+        panic!("no background before the end: {events:?}");
+    };
+    assert_eq!(items.len(), 1);
+    let item = &items[0];
+    assert_eq!(item.id, PING);
+    assert_eq!(item.kind, BackgroundKind::Shell);
+    assert_eq!(item.description, "ping -t 127.0.0.1");
+    assert!(item.stoppable);
+    assert!(item.started_at.is_some());
+    assert_eq!(background_of(&events).len(), 1);
+}
+
+#[tokio::test]
+async fn live_background_commands() {
+    let fake = Fake::new();
+    let rules = vec![on("turn/start", fake.jsonl("background.jsonl"))];
+    let (mut live, _cli) = started(&fake, rules).await;
+    ping_left_running(&mut live).await;
+}
+
+#[tokio::test]
+async fn live_stop_a_background_command() {
+    let fake = Fake::new();
+    let rules = vec![
+        on("turn/start", fake.jsonl("background.jsonl")),
+        on(
+            "thread/backgroundTerminals/terminate",
+            fake.jsonl("background_terminated.jsonl"),
+        ),
+    ];
+    let (mut live, cli) = started(&fake, rules).await;
+    ping_left_running(&mut live).await;
+    let stopping = live.stop_task(PING).await.unwrap();
+    let (answer, events) = reply_of(&mut live, stopping).await;
+    assert_eq!(answer, Ok(()));
+    assert_eq!(background_settled(&mut live, events).await, Vec::new());
+    assert_eq!(
+        requests_of(&cli, "thread/backgroundTerminals/terminate"),
+        vec![json!({"threadId": ID, "processId": "6824"})]
+    );
+    assert!(requests_of(&cli, "thread/backgroundTerminals/list").is_empty());
+
+    let fake = Fake::new();
+    let rules = vec![
+        on("turn/start", fake.jsonl("background.jsonl")),
+        on(
+            "thread/backgroundTerminals/terminate",
+            vec![reply(&json!({"terminated": false}))],
+        ),
+    ];
+    let (mut live, _cli) = started(&fake, rules).await;
+    ping_left_running(&mut live).await;
+    let answer = live.stop_task(PING).await.unwrap();
+    let (answer, events) = reply_of(&mut live, answer).await;
+    assert_eq!(
+        answer,
+        Err(DriverError::Rejected(
+            "Codex didn't stop the command".to_string()
+        ))
+    );
+    assert!(events.is_empty(), "{events:?}");
+}
+
+#[tokio::test]
+async fn live_stop_finds_the_process_id() {
+    let fake = Fake::new();
+    // Hand-changed: the command's start without its process id.
+    let lines: Vec<String> = fake
+        .jsonl("background.jsonl")
+        .into_iter()
+        .map(|line| {
+            if line.contains(r#""method":"item/started""#) && line.contains(PING) {
+                line.replace(r#""processId":"6824""#, r#""processId":null"#)
+            } else {
+                line
+            }
+        })
+        .collect();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains(r#""processId":null"#))
+    );
+    let rules = vec![
+        on("turn/start", lines),
+        on(
+            "thread/backgroundTerminals/list",
+            vec![fake.fixture("background_list.json").trim().to_string()],
+        ),
+        on(
+            "thread/backgroundTerminals/terminate",
+            fake.jsonl("background_terminated.jsonl"),
+        ),
+    ];
+    let (mut live, cli) = started(&fake, rules).await;
+    ping_left_running(&mut live).await;
+    let stopping = live.stop_task(PING).await.unwrap();
+    let (answer, _) = reply_of(&mut live, stopping).await;
+    assert_eq!(answer, Ok(()));
+    let sent = sent(&cli);
+    let stops: Vec<(&str, &Value)> = sent
+        .iter()
+        .filter(|line| {
+            line["method"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("thread/backgroundTerminals/"))
+        })
+        .map(|line| (line["method"].as_str().unwrap(), &line["params"]))
+        .collect();
+    assert_eq!(
+        stops,
+        vec![
+            ("thread/backgroundTerminals/list", &json!({"threadId": ID})),
+            (
+                "thread/backgroundTerminals/terminate",
+                &json!({"threadId": ID, "processId": "6824"})
+            ),
+        ]
+    );
+}
+
+/// The turn of `subagent_stop_turn.jsonl`: the subagent `/root/run_ping` still runs when the
+/// main turn ends, then starts `ping -n 30`. Returns once all of it is read.
+async fn subagent_left_running(live: &mut Box<dyn LiveSession>) {
+    live.prompt("x").await.unwrap();
+    let events = turn(live).await;
+    let at = events.len() - 2;
+    let SessionEvent::Background { items } = &events[at] else {
+        panic!("no background before the end: {events:?}");
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, CHILD);
+    assert_eq!(items[0].kind, BackgroundKind::Subagent);
+    assert_eq!(items[0].description, "/root/run_ping");
+    // The subagent's `ping -n 30` shows as the subagent.
+    let rest = until(live, |e| matches!(e, SessionEvent::Quota { .. })).await;
+    assert!(background_of(&rest).is_empty(), "{rest:?}");
+}
+
+fn subagent_turn(fake: &Fake) -> Vec<String> {
+    let mut lines = fake.jsonl("subagent_stop_turn.jsonl");
+    lines.push(marker());
+    lines
+}
+
+#[tokio::test]
+async fn live_background_subagents() {
+    let fake = Fake::new();
+    let (mut live, _cli) = started(&fake, vec![on("turn/start", subagent_turn(&fake))]).await;
+    subagent_left_running(&mut live).await;
+}
+
+#[tokio::test]
+async fn live_stop_a_subagent() {
+    let fake = Fake::new();
+    let rules = vec![
+        on("turn/start", subagent_turn(&fake)),
+        on(
+            "turn/interrupt",
+            fake.jsonl("subagent_stop_interrupt.jsonl"),
+        ),
+        on(
+            "thread/backgroundTerminals/terminate",
+            fake.jsonl("subagent_stop_terminate.jsonl"),
+        ),
+    ];
+    let (mut live, cli) = started(&fake, rules).await;
+    subagent_left_running(&mut live).await;
+    let stopping = live.stop_task(CHILD).await.unwrap();
+    let (answer, events) = reply_of(&mut live, stopping).await;
+    assert_eq!(answer, Ok(()));
+    assert_eq!(background_settled(&mut live, events).await, Vec::new());
+    assert_eq!(
+        requests_of(&cli, "turn/interrupt"),
+        vec![json!({"threadId": CHILD, "turnId": "01a272c6-4811-7fd0-a56a-68146118dd62"})]
+    );
+    wait_sent(&cli, |line| {
+        line["method"] == "thread/backgroundTerminals/terminate"
+    })
+    .await;
+    assert_eq!(
+        requests_of(&cli, "thread/backgroundTerminals/terminate"),
+        vec![json!({"threadId": CHILD, "processId": "73821"})]
+    );
+
+    // The subagent's turn had already ended: stopped all the same.
+    let fake = Fake::new();
+    let rules = vec![
+        on("turn/start", subagent_turn(&fake)),
+        on(
+            "turn/interrupt",
+            vec![error_reply(-32600, "no active turn to interrupt")],
+        ),
+        on(
+            "thread/backgroundTerminals/terminate",
+            fake.jsonl("subagent_stop_terminate.jsonl"),
+        ),
+    ];
+    let (mut live, cli) = started(&fake, rules).await;
+    subagent_left_running(&mut live).await;
+    let stopping = live.stop_task(CHILD).await.unwrap();
+    assert_eq!(reply_of(&mut live, stopping).await.0, Ok(()));
+    let terminate = wait_sent(&cli, |line| {
+        line["method"] == "thread/backgroundTerminals/terminate"
+    })
+    .await;
+    assert_eq!(
+        terminate["params"],
+        json!({"threadId": CHILD, "processId": "73821"})
+    );
+
+    let fake = Fake::new();
+    let rules = vec![
+        on("turn/start", subagent_turn(&fake)),
+        on("turn/interrupt", vec![error_reply(-32603, "boom")]),
+    ];
+    let (mut live, _cli) = started(&fake, rules).await;
+    subagent_left_running(&mut live).await;
+    let stopping = live.stop_task(CHILD).await.unwrap();
+    assert_eq!(
+        reply_of(&mut live, stopping).await.0,
+        Err(DriverError::Rejected("boom".to_string()))
+    );
+}
+
+#[tokio::test]
+async fn live_stop_unknown_task() {
+    let fake = Fake::new();
+    let (mut live, _cli) = started(&fake, vec![]).await;
+    assert_eq!(
+        live.stop_task("nope").await.err(),
+        Some(DriverError::Rejected("no such background task".to_string()))
+    );
 }
