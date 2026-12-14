@@ -5,8 +5,8 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::to_request;
-use crate::session::{Question, Request, RequestKind, RequestOption};
+use super::{on_interrupt, to_request, to_result};
+use crate::session::{Answer, Question, Request, RequestKind, RequestOption};
 
 /// A recorded request: its method and params.
 fn fixture(name: &str) -> (String, Value) {
@@ -34,7 +34,7 @@ fn request(method: &str, params: &Value) -> Request {
     to_request("c0", method, params, "", None).unwrap()
 }
 
-fn files(names: &[&str]) -> Vec<String> {
+fn strings(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| name.to_string()).collect()
 }
 
@@ -174,7 +174,7 @@ fn child_request_has_a_prefix() {
 #[test]
 fn file_change_approval() {
     let (method, params) = fixture("file_change.json");
-    let one = files(&["note.txt"]);
+    let one = strings(&["note.txt"]);
     let got = to_request("c0", &method, &params, "", Some(&one)).unwrap();
     assert_eq!(
         got,
@@ -193,7 +193,7 @@ fn file_change_approval() {
         }
     );
 
-    let two = files(&["a.txt", "b.txt"]);
+    let two = strings(&["a.txt", "b.txt"]);
     let got = to_request("c0", &method, &params, "", Some(&two)).unwrap();
     assert_eq!(got.title, "Edit a.txt, b.txt");
 
@@ -350,5 +350,306 @@ fn missing_fields_do_not_panic() {
 fn unknown_requests_are_none() {
     for method in ["item/tool/call", "foo/bar"] {
         assert_eq!(to_request("c0", method, &json!({}), "", None), None);
+    }
+}
+
+fn pick(option_id: &str) -> Answer {
+    Answer::Option {
+        option_id: option_id.to_string(),
+    }
+}
+
+fn answers(pairs: &[(&str, &[&str])]) -> Answer {
+    Answer::Answers {
+        answers: pairs
+            .iter()
+            .map(|(id, picked)| (id.to_string(), strings(picked)))
+            .collect(),
+    }
+}
+
+#[test]
+fn command_results() {
+    let (method, params) = fixture("command.json");
+    assert_eq!(
+        to_result(&method, &params, &pick("accept")),
+        json!({"decision": "accept"})
+    );
+    assert_eq!(
+        to_result(&method, &params, &pick("acceptWithExecpolicyAmendment")),
+        json!({"decision": {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["mkdir", "newdir"]}}})
+    );
+    assert_eq!(
+        to_result(&method, &params, &pick("cancel")),
+        json!({"decision": "cancel"})
+    );
+}
+
+#[test]
+fn file_change_results() {
+    let (method, params) = fixture("file_change.json");
+    assert_eq!(
+        to_result(&method, &params, &pick("decline")),
+        json!({"decision": "decline"})
+    );
+}
+
+#[test]
+fn mcp_results() {
+    let (method, params) = fixture("mcp_elicitation.json");
+    assert_eq!(
+        to_result(&method, &params, &pick("accept")),
+        json!({"action": "accept", "content": null, "_meta": null})
+    );
+    assert_eq!(
+        to_result(&method, &params, &pick("decline")),
+        json!({"action": "decline", "content": null, "_meta": null})
+    );
+}
+
+#[test]
+fn user_input_results() {
+    let (method, params) = fixture("user_input.json");
+    assert_eq!(
+        to_result(
+            &method,
+            &params,
+            &answers(&[("language", &["Python (Recommended)"])])
+        ),
+        json!({"answers": {"language": {"answers": ["Python (Recommended)"]}}})
+    );
+}
+
+#[test]
+fn legacy_and_permission_results() {
+    let exec = exec_legacy_params();
+    let patch = patch_legacy_params();
+    for (method, params) in [
+        ("execCommandApproval", &exec),
+        ("applyPatchApproval", &patch),
+    ] {
+        assert_eq!(
+            to_result(method, params, &pick("approved")),
+            json!({"decision": "approved"})
+        );
+        assert_eq!(
+            to_result(method, params, &pick("abort")),
+            json!({"decision": "abort"})
+        );
+    }
+    let method = "item/permissions/requestApproval";
+    assert_eq!(
+        to_result(method, &permissions_params(), &pick("grant")),
+        json!({"permissions": {"network": {"enabled": true}}, "scope": "turn"})
+    );
+    assert_eq!(
+        to_result(method, &permissions_params(), &pick("deny")),
+        json!({"permissions": {}, "scope": "turn"})
+    );
+}
+
+#[test]
+fn answers_that_do_not_fit_are_denials() {
+    let (command, command_params) = fixture("command.json");
+    let (form, mut form_params) = fixture("mcp_elicitation.json");
+    let (question, question_params) = fixture("user_input.json");
+    let any = answers(&[("x", &["y"])]);
+    assert_eq!(
+        to_result(&command, &command_params, &pick("decline")),
+        json!({"decision": "cancel"})
+    );
+    assert_eq!(
+        to_result(&command, &command_params, &any),
+        json!({"decision": "cancel"})
+    );
+    assert_eq!(
+        to_result(
+            "execCommandApproval",
+            &exec_legacy_params(),
+            &pick("cancel")
+        ),
+        json!({"decision": "abort"})
+    );
+    assert_eq!(
+        to_result(
+            "item/permissions/requestApproval",
+            &permissions_params(),
+            &any
+        ),
+        json!({"permissions": {}, "scope": "turn"})
+    );
+    assert_eq!(
+        to_result(&question, &question_params, &pick("accept")),
+        json!({"answers": {}})
+    );
+    form_params["requestedSchema"]["properties"] = json!({"name": {"type": "string"}});
+    assert_eq!(
+        to_result(&form, &form_params, &pick("accept")),
+        json!({"action": "cancel", "content": null, "_meta": null})
+    );
+}
+
+#[test]
+fn interrupt_answers() {
+    let requests = [
+        fixture("command.json"),
+        fixture("file_change.json"),
+        ("execCommandApproval".to_string(), exec_legacy_params()),
+        ("applyPatchApproval".to_string(), patch_legacy_params()),
+        (
+            "item/permissions/requestApproval".to_string(),
+            permissions_params(),
+        ),
+        fixture("mcp_elicitation.json"),
+        fixture("user_input.json"),
+        ("foo/bar".to_string(), json!({})),
+    ];
+    let got: Vec<Option<Value>> = requests
+        .iter()
+        .map(|(method, params)| on_interrupt(method, params))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            Some(json!({"decision": "cancel"})),
+            Some(json!({"decision": "cancel"})),
+            Some(json!({"decision": "abort"})),
+            Some(json!({"decision": "abort"})),
+            Some(json!({"permissions": {}, "scope": "turn"})),
+            Some(json!({"action": "cancel", "content": null, "_meta": null})),
+            None,
+            None,
+        ]
+    );
+}
+
+/// The result each option of a permission request must send, from the contract's tables.
+fn expected_results(method: &str) -> Vec<(&'static str, Value)> {
+    let amendment =
+        json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["mkdir", "newdir"]}});
+    let elicitation = |action: &str| json!({"action": action, "content": null, "_meta": null});
+    let legacy = vec![
+        ("approved", json!({"decision": "approved"})),
+        (
+            "approved_for_session",
+            json!({"decision": "approved_for_session"}),
+        ),
+        ("abort", json!({"decision": "abort"})),
+    ];
+    match method {
+        "item/commandExecution/requestApproval" => vec![
+            ("accept", json!({"decision": "accept"})),
+            (
+                "acceptWithExecpolicyAmendment",
+                json!({"decision": amendment}),
+            ),
+            ("cancel", json!({"decision": "cancel"})),
+        ],
+        "item/fileChange/requestApproval" => vec![
+            ("accept", json!({"decision": "accept"})),
+            ("acceptForSession", json!({"decision": "acceptForSession"})),
+            ("decline", json!({"decision": "decline"})),
+            ("cancel", json!({"decision": "cancel"})),
+        ],
+        "mcpServer/elicitation/request" => vec![
+            ("accept", elicitation("accept")),
+            ("decline", elicitation("decline")),
+            ("cancel", elicitation("cancel")),
+        ],
+        "execCommandApproval" | "applyPatchApproval" => legacy,
+        "item/permissions/requestApproval" => vec![
+            (
+                "grant",
+                json!({"permissions": {"network": {"enabled": true}}, "scope": "turn"}),
+            ),
+            ("deny", json!({"permissions": {}, "scope": "turn"})),
+        ],
+        other => panic!("no expected results for {other}"),
+    }
+}
+
+#[test]
+fn every_option_round_trips() {
+    let two = strings(&["a.txt", "b.txt"]);
+    let one = strings(&["note.txt"]);
+    let mut requests: Vec<(String, Value, Option<&[String]>)> = vec![
+        {
+            let (method, params) = fixture("command.json");
+            (method, params, None)
+        },
+        {
+            let (method, params) = fixture("mcp_elicitation.json");
+            (method, params, None)
+        },
+        (
+            "execCommandApproval".to_string(),
+            exec_legacy_params(),
+            None,
+        ),
+        (
+            "applyPatchApproval".to_string(),
+            patch_legacy_params(),
+            None,
+        ),
+        (
+            "item/permissions/requestApproval".to_string(),
+            permissions_params(),
+            None,
+        ),
+    ];
+    for changes in [Some(one.as_slice()), Some(two.as_slice()), None] {
+        let (method, params) = fixture("file_change.json");
+        requests.push((method, params, changes));
+    }
+
+    for (method, params, changes) in &requests {
+        let request = to_request("c0", method, params, "", *changes).unwrap();
+        let expected = expected_results(method);
+        let ids: Vec<&str> = request.options.iter().map(|o| o.id.as_str()).collect();
+        let expected_ids: Vec<&str> = expected.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, expected_ids, "{method}");
+        for (id, result) in expected {
+            let answer = pick(id);
+            assert_eq!(request.check(&answer), Ok(()), "{method} {id}");
+            assert_eq!(to_result(method, params, &answer), result, "{method} {id}");
+        }
+    }
+
+    // A question request: for each question and each of its options, that option with the
+    // first option of every other question.
+    let (method, params) = fixture("user_input.json");
+    let request = to_request("c0", &method, &params, "", None).unwrap();
+    let labels = |question: &Value| -> Vec<String> {
+        question["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["label"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let asked = params["questions"].as_array().unwrap();
+    assert_eq!(request.questions.len(), asked.len());
+    for (index, question) in asked.iter().enumerate() {
+        for label in labels(question) {
+            let mut picked = std::collections::BTreeMap::new();
+            let mut wanted = serde_json::Map::new();
+            for (other_index, other) in asked.iter().enumerate() {
+                let id = other["id"].as_str().unwrap().to_string();
+                let choice = if other_index == index {
+                    label.clone()
+                } else {
+                    labels(other)[0].clone()
+                };
+                picked.insert(id.clone(), vec![choice.clone()]);
+                wanted.insert(id, json!({"answers": [choice]}));
+            }
+            let answer = Answer::Answers { answers: picked };
+            assert_eq!(request.check(&answer), Ok(()), "{label}");
+            assert_eq!(
+                to_result(&method, &params, &answer),
+                json!({"answers": wanted}),
+                "{label}"
+            );
+        }
     }
 }

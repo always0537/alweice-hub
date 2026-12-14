@@ -312,19 +312,83 @@ fn legacy_options() -> Vec<RequestOption> {
         .collect()
 }
 
-/// The result to send Codex for `answer`.
-#[allow(dead_code)]
+fn decision(decision: Value) -> Value {
+    json!({ "decision": decision })
+}
+
+fn elicitation(action: &str) -> Value {
+    json!({ "action": action, "content": null, "_meta": null })
+}
+
+fn permissions(granted: Value) -> Value {
+    json!({ "permissions": granted, "scope": "turn" })
+}
+
+/// What each request is answered with when it is denied: by the person, by an answer that does
+/// not fit it, or by stopping the turn.
+fn denied(kind: Kind) -> Option<Value> {
+    match kind {
+        Kind::Command | Kind::FileChange => Some(decision(json!("cancel"))),
+        Kind::ExecLegacy | Kind::PatchLegacy => Some(decision(json!("abort"))),
+        Kind::Permissions => Some(permissions(json!({}))),
+        Kind::Elicitation => Some(elicitation(ELICITATION_CANCEL)),
+        Kind::UserInput => None,
+    }
+}
+
+/// The result to send Codex for `answer`. The caller has checked `answer` against the request
+/// (`Request::check`); an answer that does still not fit is sent as a denial rather than
+/// guessed at.
 pub(super) fn to_result(method: &str, params: &Value, answer: &Answer) -> Value {
-    let _ = (method, params, answer);
-    Value::Null
+    let Some(kind) = Kind::of(method) else {
+        return Value::Null;
+    };
+    let fallback = || denied(kind).unwrap_or_else(|| json!({ "answers": {} }));
+    match (kind, answer) {
+        (Kind::Command | Kind::FileChange, Answer::Option { option_id }) => decisions(params)
+            .into_iter()
+            // The decision goes back as Codex wrote it: an amendment is the whole object.
+            .find(|d| decision_id(d) == Some(option_id))
+            .map(decision)
+            .unwrap_or_else(fallback),
+        (Kind::ExecLegacy | Kind::PatchLegacy, Answer::Option { option_id }) => {
+            if LEGACY_DECISIONS.iter().any(|(id, _)| id == option_id) {
+                decision(json!(option_id))
+            } else {
+                fallback()
+            }
+        }
+        (Kind::Permissions, Answer::Option { option_id }) if option_id == GRANT => {
+            permissions(params.get("permissions").cloned().unwrap_or(json!({})))
+        }
+        (Kind::Elicitation, Answer::Option { option_id }) => {
+            let offered = match option_id.as_str() {
+                ELICITATION_ACCEPT => !has_fields(params),
+                ELICITATION_DECLINE | ELICITATION_CANCEL => true,
+                _ => false,
+            };
+            if offered {
+                elicitation(option_id)
+            } else {
+                fallback()
+            }
+        }
+        (Kind::UserInput, Answer::Answers { answers }) => {
+            let answers: serde_json::Map<String, Value> = answers
+                .iter()
+                .map(|(id, picked)| (id.clone(), json!({ "answers": picked })))
+                .collect();
+            json!({ "answers": answers })
+        }
+        _ => fallback(),
+    }
 }
 
 /// The result to send for this request when the turn is stopped while it waits; `None` when
-/// it is not to be answered.
-#[allow(dead_code)]
-pub(super) fn on_interrupt(method: &str, params: &Value) -> Option<Value> {
-    let _ = (method, params);
-    None
+/// it is not to be answered. Codex takes back a question itself when its turn is interrupted
+/// and ignores a later answer, so questions are left unanswered.
+pub(super) fn on_interrupt(method: &str, _params: &Value) -> Option<Value> {
+    denied(Kind::of(method)?)
 }
 
 #[cfg(test)]
