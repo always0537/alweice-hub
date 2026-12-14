@@ -279,3 +279,195 @@ fn broken_items_are_ignored() {
     assert_eq!(tracker.child_turn(THREAD), None);
     assert_eq!(tracker.agent_path(THREAD), None);
 }
+
+fn subagent(id: &str, path: &str, started_at: i64) -> BackgroundItem {
+    BackgroundItem {
+        id: id.to_string(),
+        kind: BackgroundKind::Subagent,
+        description: path.to_string(),
+        started_at: Some(started_at),
+        stoppable: true,
+    }
+}
+
+const PING_CHECK: &str = "01a272b9-3567-7040-8956-fbc3ce931c28";
+
+#[test]
+fn subagent_running_after_the_turn_is_background() {
+    let msgs = fixture("background_subagent.jsonl");
+    let child_turn = msgs[3]["params"]["turn"]["id"].as_str().unwrap();
+    let mut feed = Feed::new();
+    // The child's turn starts while the main one still runs.
+    assert_eq!(
+        feed.feed_all(&msgs[0..4]),
+        [None, Some(false), Some(false), Some(false)]
+    );
+    assert_eq!(feed.items(), []);
+
+    assert_eq!(feed.feed(&msgs[4]), Some(true));
+    let listed = [subagent(PING_CHECK, "/root/ping_check", 4000)];
+    assert_eq!(feed.items(), listed);
+    assert_eq!(
+        feed.tracker.child_turn(PING_CHECK).as_deref(),
+        Some(child_turn)
+    );
+
+    // The child's own `ping -n 20`.
+    assert_eq!(feed.feed_all(&msgs[5..7]), [Some(false), Some(false)]);
+    assert_eq!(feed.items(), listed);
+
+    assert_eq!(feed.feed(&msgs[7]), Some(true));
+    assert_eq!(feed.items(), []);
+    assert_eq!(feed.tracker.child_turn(PING_CHECK), None);
+
+    // The main conversation's next turn waits on it with `collabAgentToolCall`.
+    assert_eq!(
+        feed.feed_all(&msgs[8..12]),
+        [None, Some(false), Some(false), Some(false)]
+    );
+    assert_eq!(feed.items(), []);
+}
+
+/// Written by hand, in the shape of `subagent_bg.jsonl` line 25.
+fn thread_turn(method: &str, thread_id: &str, turn_id: &str) -> Value {
+    json!({
+        "method": method,
+        "params": {"threadId": thread_id, "turn": {"id": turn_id, "status": "inProgress"}}
+    })
+}
+
+/// Written by hand, in the shape of `subagent_bg.jsonl` line 21.
+fn subagent_started(thread_id: &str, turn_id: &str, child: &str, path: &str) -> Value {
+    json!({
+        "method": "item/started",
+        "params": {"threadId": thread_id, "turnId": turn_id, "item": {
+            "type": "subAgentActivity",
+            "id": "call_1",
+            "kind": "started",
+            "agentThreadId": child,
+            "agentPath": path
+        }}
+    })
+}
+
+#[test]
+fn subagent_comes_back_on_a_new_turn() {
+    let msgs = fixture("background_subagent.jsonl");
+    let mut feed = Feed::new();
+    feed.feed_all(&msgs[0..8]);
+    assert_eq!(feed.items(), []);
+
+    let again = feed.next_ms();
+    assert_eq!(
+        feed.feed(&thread_turn("turn/started", PING_CHECK, "child-turn-2")),
+        Some(true)
+    );
+    assert_eq!(
+        feed.items(),
+        [subagent(PING_CHECK, "/root/ping_check", again)]
+    );
+    assert_eq!(
+        feed.tracker.child_turn(PING_CHECK).as_deref(),
+        Some("child-turn-2")
+    );
+}
+
+#[test]
+fn stopping_a_subagent_marks_its_commands() {
+    let msgs = fixture("background_stop_subagent.jsonl");
+    let child = msgs[3]["params"]["threadId"].as_str().unwrap();
+    let child_turn = msgs[3]["params"]["turn"]["id"].as_str().unwrap();
+    let ping = "exec-172c3137-54af-4ad1-8731-d339f605818b";
+    let mut feed = Feed::new();
+    feed.feed_all(&msgs[0..6]);
+    assert_eq!(feed.items(), [subagent(child, "/root/run_ping", 4000)]);
+
+    assert_eq!(feed.tracker.child_turn(child).as_deref(), Some(child_turn));
+    assert_eq!(feed.tracker.mark_stopping(child, child_turn), [ping]);
+    assert_eq!(feed.tracker.process_id(ping).as_deref(), Some("73821"));
+
+    // `interrupted`.
+    assert_eq!(feed.feed(&msgs[6]), Some(true));
+    assert_eq!(feed.items(), []);
+    // Terminated: `failed`.
+    assert_eq!(feed.feed(&msgs[7]), Some(false));
+    assert_eq!(feed.items(), []);
+}
+
+const MAIN: &str = "01a272b9-24f5-7eb1-923c-ab9436610853";
+const STRANGER: &str = "01a272b9-0000-7000-8000-000000000000";
+
+#[test]
+fn unknown_threads_are_ignored() {
+    // Written by hand: a command left running, then a thread nobody started.
+    let mut feed = Feed::new();
+    feed.feed_all(&[
+        thread_turn("turn/started", THREAD, "turn-1"),
+        command_started("turn-1", "exec-a", "1001"),
+        thread_turn("turn/completed", THREAD, "turn-1"),
+    ]);
+    let listed = feed.items();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        feed.feed(&thread_turn("turn/started", STRANGER, "turn-x")),
+        Some(false)
+    );
+    assert_eq!(
+        feed.feed(&thread_turn("turn/completed", STRANGER, "turn-x")),
+        Some(false)
+    );
+    assert_eq!(feed.items(), listed);
+    assert_eq!(feed.tracker.child_turn(STRANGER), None);
+}
+
+#[test]
+fn agent_path_of_children() {
+    let msgs = fixture("background_subagent.jsonl");
+    let mut feed = Feed::new();
+    feed.feed_all(&msgs[0..5]);
+    assert_eq!(
+        feed.tracker.agent_path(PING_CHECK).as_deref(),
+        Some("/root/ping_check")
+    );
+    assert_eq!(feed.tracker.agent_path(STRANGER), None);
+    assert_eq!(feed.tracker.agent_path(MAIN), None);
+
+    // Written by hand: a subagent the child starts is not followed.
+    let grandchild = "01a272b9-1111-7000-8000-000000000000";
+    feed.feed(&subagent_started(
+        PING_CHECK,
+        "turn-c",
+        grandchild,
+        "/root/ping_check/deeper",
+    ));
+    assert_eq!(feed.tracker.agent_path(grandchild), None);
+    assert!(
+        !feed
+            .tracker
+            .child_turn_started(grandchild, "turn-g", 99_000)
+    );
+}
+
+#[test]
+fn nothing_is_background_while_a_turn_runs() {
+    // Written by hand.
+    let mut feed = Feed::new();
+    feed.feed_all(&[
+        thread_turn("turn/started", MAIN, "turn-1"),
+        subagent_started(MAIN, "turn-1", PING_CHECK, "/root/ping_check"),
+    ]);
+    let child_started = feed.next_ms();
+    assert_eq!(
+        feed.feed(&thread_turn("turn/started", PING_CHECK, "child-turn-1")),
+        Some(false)
+    );
+    assert_eq!(feed.items(), []);
+    assert_eq!(
+        feed.feed(&thread_turn("turn/completed", MAIN, "turn-1")),
+        Some(true)
+    );
+    assert_eq!(
+        feed.items(),
+        [subagent(PING_CHECK, "/root/ping_check", child_started)]
+    );
+}

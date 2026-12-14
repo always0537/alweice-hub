@@ -1,9 +1,13 @@
-//! Codex's background work: commands still running after the turn that started them.
+//! Codex's background work: commands still running after the turn that started them, and
+//! subagents (child conversations) with a turn running.
 //!
 //! Codex does not say what is in the background; it is worked out from the notifications.
 //! While a turn of the main conversation runs, nothing is in the background (that work is
 //! running, not in the background). Codex cannot tell a command the model waits on from one it
 //! left running, so "started in this turn" is the line drawn when a turn is stopped.
+//!
+//! A child conversation is a thread the main conversation's `subAgentActivity` started; any
+//! other thread counts as the main conversation, so the main conversation's id is not needed.
 
 // The live session feeds this the notifications and sends the list as events; until then only
 // tests call it.
@@ -14,6 +18,7 @@ use serde_json::Value;
 use crate::session::{BackgroundItem, BackgroundKind};
 
 const COMMAND: &str = "commandExecution";
+const SUBAGENT: &str = "subAgentActivity";
 
 /// A command Codex started and has not said is completed.
 #[derive(Debug)]
@@ -29,12 +34,23 @@ struct Command {
     stopping: bool,
 }
 
+/// A child conversation the main conversation started.
+#[derive(Debug)]
+struct Child {
+    thread_id: String,
+    agent_path: Option<String>,
+    /// The running turn's id and when it started.
+    turn: Option<(String, i64)>,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Tracker {
     /// The main conversation's turn that is running.
     turn: Option<String>,
     /// In the order they started.
     commands: Vec<Command>,
+    /// In the order they were started.
+    children: Vec<Child>,
 }
 
 fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -51,6 +67,14 @@ fn description(item: &Value) -> String {
 }
 
 impl Tracker {
+    fn child(&self, thread_id: &str) -> Option<&Child> {
+        self.children.iter().find(|c| c.thread_id == thread_id)
+    }
+
+    fn child_mut(&mut self, thread_id: &str) -> Option<&mut Child> {
+        self.children.iter_mut().find(|c| c.thread_id == thread_id)
+    }
+
     /// A turn of the main conversation started.
     pub fn turn_started(&mut self, turn_id: &str) {
         self.turn = Some(turn_id.to_string());
@@ -74,21 +98,48 @@ impl Tracker {
         now_ms: i64,
     ) -> bool {
         let before = self.items();
-        if str_field(item, "type") == Some(COMMAND)
-            && let Some(item_id) = str_field(item, "id")
-            && !self.commands.iter().any(|c| c.item_id == item_id)
-        {
-            self.commands.push(Command {
-                item_id: item_id.to_string(),
-                thread_id: thread_id.to_string(),
-                turn_id: turn_id.to_string(),
-                description: description(item),
-                started_at: now_ms,
-                process_id: str_field(item, "processId").map(str::to_string),
-                stopping: false,
-            });
+        match str_field(item, "type") {
+            Some(COMMAND) => self.command_started(thread_id, turn_id, item, now_ms),
+            Some(SUBAGENT) => self.subagent_started(thread_id, item),
+            _ => {}
         }
         before != self.items()
+    }
+
+    fn command_started(&mut self, thread_id: &str, turn_id: &str, item: &Value, now_ms: i64) {
+        let Some(item_id) = str_field(item, "id") else {
+            return;
+        };
+        if self.commands.iter().any(|c| c.item_id == item_id) {
+            return;
+        }
+        self.commands.push(Command {
+            item_id: item_id.to_string(),
+            thread_id: thread_id.to_string(),
+            turn_id: turn_id.to_string(),
+            description: description(item),
+            started_at: now_ms,
+            process_id: str_field(item, "processId").map(str::to_string),
+            stopping: false,
+        });
+    }
+
+    fn subagent_started(&mut self, thread_id: &str, item: &Value) {
+        // Only the main conversation's children are followed, not theirs.
+        if self.child(thread_id).is_some() || str_field(item, "kind") != Some("started") {
+            return;
+        }
+        let Some(child_id) = str_field(item, "agentThreadId") else {
+            return;
+        };
+        if self.child(child_id).is_some() {
+            return;
+        }
+        self.children.push(Child {
+            thread_id: child_id.to_string(),
+            agent_path: str_field(item, "agentPath").map(str::to_string),
+            turn: None,
+        });
     }
 
     /// An item completed, in whichever turn. `true` when `items()` changed.
@@ -105,14 +156,23 @@ impl Tracker {
         before != self.items()
     }
 
-    /// A turn of a child conversation started. `true` when `items()` changed.
-    pub fn child_turn_started(&mut self, _thread_id: &str, _turn_id: &str, _now_ms: i64) -> bool {
-        false
+    /// A turn of a child conversation started; a thread that is not one is ignored. `true` when
+    /// `items()` changed.
+    pub fn child_turn_started(&mut self, thread_id: &str, turn_id: &str, now_ms: i64) -> bool {
+        let before = self.items();
+        if let Some(child) = self.child_mut(thread_id) {
+            child.turn = Some((turn_id.to_string(), now_ms));
+        }
+        before != self.items()
     }
 
     /// The running turn of a child conversation ended. `true` when `items()` changed.
-    pub fn child_turn_completed(&mut self, _thread_id: &str) -> bool {
-        false
+    pub fn child_turn_completed(&mut self, thread_id: &str) -> bool {
+        let before = self.items();
+        if let Some(child) = self.child_mut(thread_id) {
+            child.turn = None;
+        }
+        before != self.items()
     }
 
     /// Marks the commands still running that this turn (of the main or a child conversation)
@@ -139,22 +199,34 @@ impl Tracker {
         before != self.items()
     }
 
-    /// Background commands in the order they started.
+    /// Background commands in the order they started, then subagents in the order they were
+    /// started. A child conversation's own commands are not listed: the subagent is.
     pub fn items(&self) -> Vec<BackgroundItem> {
         if self.turn.is_some() {
             return Vec::new();
         }
-        self.commands
+        let commands = self
+            .commands
             .iter()
-            .filter(|c| !c.stopping)
+            .filter(|c| !c.stopping && self.child(&c.thread_id).is_none())
             .map(|c| BackgroundItem {
                 id: c.item_id.clone(),
                 kind: BackgroundKind::Shell,
                 description: c.description.clone(),
                 started_at: Some(c.started_at),
                 stoppable: true,
+            });
+        let subagents = self.children.iter().filter_map(|c| {
+            let (_, started_at) = c.turn.as_ref()?;
+            Some(BackgroundItem {
+                id: c.thread_id.clone(),
+                kind: BackgroundKind::Subagent,
+                description: c.agent_path.clone().unwrap_or_default(),
+                started_at: Some(*started_at),
+                stoppable: true,
             })
-            .collect()
+        });
+        commands.chain(subagents).collect()
     }
 
     pub fn process_id(&self, item_id: &str) -> Option<String> {
@@ -165,14 +237,17 @@ impl Tracker {
     }
 
     /// The running turn of a child conversation.
-    pub fn child_turn(&self, _thread_id: &str) -> Option<String> {
-        None
+    pub fn child_turn(&self, thread_id: &str) -> Option<String> {
+        self.child(thread_id)?
+            .turn
+            .as_ref()
+            .map(|(id, _)| id.clone())
     }
 
     /// The `agentPath` of a child conversation the main one started; `None` for any other
     /// thread.
-    pub fn agent_path(&self, _thread_id: &str) -> Option<String> {
-        None
+    pub fn agent_path(&self, thread_id: &str) -> Option<String> {
+        self.child(thread_id)?.agent_path.clone()
     }
 }
 
