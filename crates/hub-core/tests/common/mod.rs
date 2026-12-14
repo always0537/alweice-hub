@@ -6,6 +6,7 @@
 pub mod live;
 #[cfg(feature = "test-hooks")]
 pub mod machines;
+pub mod quota;
 #[cfg(feature = "test-hooks")]
 pub mod remote;
 
@@ -343,6 +344,18 @@ impl TestCore {
     /// The remote machines of the running core.
     pub fn machines(&self) -> Arc<hub_core::machines::Machines> {
         self.server.as_ref().unwrap().machines()
+    }
+
+    /// How many event sockets another Hub relays this core through now (`relay=1`).
+    #[cfg(feature = "test-hooks")]
+    pub fn relays(&self) -> usize {
+        self.server.as_ref().unwrap().relays()
+    }
+
+    /// How many browsers count for the quota service now.
+    #[cfg(feature = "test-hooks")]
+    pub fn browsers(&self) -> usize {
+        self.server.as_ref().unwrap().browsers()
     }
 
     pub fn home(&self) -> PathBuf {

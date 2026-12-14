@@ -1,9 +1,17 @@
-//! `GET /api/events?since=<seq>&run=<run id>[&m=<id>:<run>:<seq>…]`: the sessions' events over one WebSocket
-//! (DESIGN-05 I3). The sign-in gate and the request checks (Host, and `Origin` for an upgrade)
-//! run before the upgrade. The server only sends: `hello` first, then `resync` or the events
-//! after `since`, then every new event, each as one text message holding the event's JSON. What
-//! the client sends is read and dropped. A client that falls too far behind is closed with
-//! `1001`, and so is every client when the server stops.
+//! `GET /api/events?since=<seq>&run=<run id>[&m=<id>:<run>:<seq>…][&relay=1]`: the sessions'
+//! events over one WebSocket (DESIGN-05 I3). The sign-in gate and the request checks (Host, and
+//! `Origin` for an upgrade) run before the upgrade. The server sends `hello` first (its
+//! `data.seq` is the bus's `seq` then), then `resync` or the events after `since`, then every
+//! new event, each as one text message holding the event's JSON. What a client sends is read
+//! and dropped, but for a relay's `viewers` (below). A client that falls too far behind is
+//! closed with `1001`, and so is every client when the server stops.
+//!
+//! Another Hub that relays this core (DESIGN-34 I2) connects with the token and `relay=1`
+//! (any other value, or a browser's cookie, is not a relay). While its socket is open it counts
+//! in `AppState::relays`. It sends `{"type":"viewers","browsers":n}` to say how many browsers
+//! look at it: above 0, the socket holds one browser in `AppState::browsers`, so the quota
+//! service reads as for a browser here; 0 lets that go. A message of any other shape is
+//! dropped and the socket stays open.
 //!
 //! The remote machines' events (DESIGN-33 I5) come on the same socket, for a web app that says
 //! it knows them: one with an `m` key in the query, `m=<id>:<run>:<seq>` once per machine it has
@@ -107,14 +115,37 @@ fn parse_query(
     Ok((since, query.run))
 }
 
+/// Every `key=value` of the query, decoded, in order. Read from the raw query because a key
+/// may come more than once (`m`), which `Query` into a struct refuses.
+fn query_pairs(uri: &Uri) -> Vec<(String, String)> {
+    Query::<Vec<(String, String)>>::try_from_uri(uri)
+        .map(|Query(p)| p)
+        .unwrap_or_default()
+}
+
+/// Whether the query says the socket is another Hub's relay: `relay=1`, that value only.
+fn says_relay(uri: &Uri) -> bool {
+    query_pairs(uri)
+        .iter()
+        .any(|(k, v)| k == "relay" && v == "1")
+}
+
+/// The `browsers` of a relay's `{"type":"viewers","browsers":n}` message (DESIGN-34 I2): a
+/// whole number from 0. `None` for anything else, which is dropped.
+fn viewers(text: &str) -> Option<u64> {
+    let message: serde_json::Value = serde_json::from_str(text).ok()?;
+    if message.get("type")?.as_str()? != "viewers" {
+        return None;
+    }
+    message.get("browsers")?.as_u64()
+}
+
 /// The `m=<id>:<run>:<seq>` of the query (DESIGN-33 I5), decoded; `None` when there is no `m`
 /// key at all: an older web app, which gets this core's events only. Values that do not parse
 /// (and an empty `m=`, which a newer web app sends when it knows no machine) are left out. A
 /// run is a ULID, so the last two `:` split it.
 fn machine_cursors(uri: &Uri) -> Option<Vec<Cursor>> {
-    let pairs = Query::<Vec<(String, String)>>::try_from_uri(uri)
-        .map(|Query(p)| p)
-        .unwrap_or_default();
+    let pairs = query_pairs(uri);
     let values: Vec<&str> = pairs
         .iter()
         .filter(|(k, _)| k == "m")
@@ -184,10 +215,13 @@ async fn events(
     };
     let cursors = machine_cursors(&uri);
     // The gate let it through, so it is the token or a sign-in cookie.
-    let sign_in = match auth {
-        Some(Extension(Auth::Cookie { id_hash })) => Some(id_hash),
-        Some(Extension(Auth::Bearer)) | None => None,
+    let (sign_in, token) = match auth {
+        Some(Extension(Auth::Cookie { id_hash })) => (Some(id_hash), false),
+        Some(Extension(Auth::Bearer)) => (None, true),
+        None => (None, false),
     };
+    // A browser saying `relay=1` is still a browser.
+    let relay = token && says_relay(&uri);
     // The machines' side first: a machine that starts over in between is told about on the
     // bus, which this subscription then still gets.
     let remote = cursors.as_ref().map(|c| state.relay.subscribe(c));
@@ -207,19 +241,21 @@ async fn events(
     let open = Counted::new(&state.sockets);
     // A browser's socket is counted again, for the quota service; the CLI's is not.
     let browser = sign_in.is_some().then(|| Counted::new(&state.browsers));
+    let relay = relay.then(|| Counted::new(&state.relays));
     upgrade.on_upgrade(move |socket| async move {
-        stream(socket, subscription, state, sign_in).await;
+        stream(socket, subscription, state, sign_in, relay.is_some()).await;
+        drop(relay);
         drop(browser);
         drop(open);
     })
 }
 
-/// One event socket in a count (`AppState::sockets`, `AppState::browsers`), for as long as it
-/// is held.
-struct Counted(watch::Sender<usize>);
+/// One event socket in a count (`AppState::sockets`, `AppState::browsers`,
+/// `AppState::relays`), for as long as it is held.
+pub(crate) struct Counted(watch::Sender<usize>);
 
 impl Counted {
-    fn new(count: &watch::Sender<usize>) -> Counted {
+    pub(crate) fn new(count: &watch::Sender<usize>) -> Counted {
         count.send_modify(|open| *open += 1);
         Counted(count.clone())
     }
@@ -233,13 +269,17 @@ impl Drop for Counted {
 
 /// Sends the subscription's events until the client goes away, falls behind, is no longer
 /// signed in or its device locks, or the server stops. `sign_in` is the `id_hash` of a
-/// browser's sign-in; `None` for the token.
+/// browser's sign-in; `None` for the token. `relay`: another Hub relays this core through it.
 async fn stream(
     mut socket: WebSocket,
     mut subscription: Feed,
     state: Arc<AppState>,
     sign_in: Option<String>,
+    relay: bool,
 ) {
+    // The browser this relay holds in `AppState::browsers` while the other Hub says it has
+    // some; let go with the socket.
+    let mut viewing: Option<Counted> = None;
     let mut closing = state.closing.clone();
     let every = state.config.hooks.events_ping();
     let mut ping = tokio::time::interval_at(Instant::now() + every, every);
@@ -278,8 +318,18 @@ async fn stream(
                 }
             }
             message = socket.recv() => match message {
-                // What the client sends means nothing here.
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                Some(Ok(Message::Text(text))) if relay => {
+                    match viewers(&text) {
+                        Some(0) => viewing = None,
+                        Some(_) if viewing.is_none() => {
+                            viewing = Some(Counted::new(&state.browsers));
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                // Anything else a client sends means nothing here.
                 Some(Ok(_)) => continue,
             },
             // Only a browser's socket watches the locks.

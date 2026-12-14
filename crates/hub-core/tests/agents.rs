@@ -7,6 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
+use common::quota::write_email;
 use common::{JSON, Resp, TestCore, files_under};
 use hub_platform::testing::write_fake_cli;
 use serde_json::{Value, json};
@@ -508,14 +509,6 @@ fn removing_the_default_agent_leaves_no_default() {
     );
     assert_eq!(r.status, 204, "{}", r.body);
     assert_eq!(default_id(&c), Value::Null);
-}
-
-fn write_email(file: &Path, email: &str) {
-    fs::write(
-        file,
-        json!({ "oauthAccount": { "emailAddress": email } }).to_string(),
-    )
-    .unwrap();
 }
 
 fn account_of(c: &TestCore, agent: &Value) -> Resp {
