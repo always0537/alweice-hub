@@ -218,6 +218,10 @@ pub struct TestCore {
     /// `restart()`.
     #[cfg(feature = "test-hooks")]
     pub add_hold: Option<Arc<tokio::sync::Semaphore>>,
+    /// `TestHooks::carry_on_hold` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    #[cfg(feature = "test-hooks")]
+    pub carry_on_hold: Option<Arc<tokio::sync::Notify>>,
     /// `ServerConfig::updater`; the same one serves again on `restart()`.
     pub updater: Arc<updater::FakeUpdater>,
 }
@@ -269,6 +273,8 @@ impl TestCore {
             ssh_programs: None,
             #[cfg(feature = "test-hooks")]
             add_hold: None,
+            #[cfg(feature = "test-hooks")]
+            carry_on_hold: None,
             updater: Arc::default(),
         };
         core.serve();
@@ -320,6 +326,7 @@ impl TestCore {
             add_hub_id: self.add_hub_id.clone(),
             ssh_programs: self.ssh_programs.clone(),
             add_hold: self.add_hold.clone(),
+            carry_on_hold: self.carry_on_hold.clone(),
             ..TestHooks::default()
         }
     }

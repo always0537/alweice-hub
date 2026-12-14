@@ -74,14 +74,17 @@ fn the_list_has_every_machine_oldest_first_and_the_config_hosts() {
                 [
                     "actions",
                     "compatible",
+                    "hasUpdate",
                     "id",
                     "name",
+                    "newerThanLocal",
                     "os",
                     "reason",
                     "remoteApi",
                     "remoteVersion",
                     "state",
                     "target",
+                    "update",
                     "warnings"
                 ]
             );
@@ -97,10 +100,10 @@ fn no_machines_is_an_empty_list() {
     let cookie = sign_in(&c);
     let r = browser(&c, &cookie, "GET", "/api/machines", None);
     assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(
-        r.json(),
-        serde_json::json!({"machines": [], "configHosts": ["dev-box"]})
-    );
+    // `latest`, `local` and `batch` (PRD-35) are `tests/update_api.rs`'.
+    let body = r.json();
+    assert_eq!(body["machines"], serde_json::json!([]));
+    assert_eq!(body["configHosts"], serde_json::json!(["dev-box"]));
 }
 
 fn machines(c: &TestCore) -> Value {
@@ -220,7 +223,12 @@ fn renaming_changes_the_name_and_says_so() {
     assert_eq!(r.status, 200, "{}", r.body);
     let mut expected = before.clone();
     expected["name"] = "gpu".into();
-    assert_eq!(r.json(), expected);
+    // The answer is the machine without what only the list adds (PRD-35).
+    let mut answered = expected.clone();
+    for key in ["update", "hasUpdate", "newerThanLocal"] {
+        answered.as_object_mut().unwrap().remove(key);
+    }
+    assert_eq!(r.json(), answered);
     assert_eq!(db_name(&c, "m").as_deref(), Some("gpu"));
     assert_eq!(listed(&c, "m").unwrap(), expected);
     let m = c

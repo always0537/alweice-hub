@@ -74,7 +74,8 @@ pub(crate) fn machine_name(raw: &str) -> Result<String, ApiError> {
 }
 
 /// `GET /api/machines`: `{"machines": [...], "configHosts": [...]}`, the machines oldest first
-/// and the `Host` names of the user's ssh config (for adding one). This machine is not on it.
+/// and the `Host` names of the user's ssh config (for adding one), with the versions and
+/// updates of PRD-35 (`update_api`). This machine is not on the list.
 async fn list(State(state): State<Arc<AppState>>) -> Response {
     let machines = state.machines.list();
     let ssh = state.machines.ssh().clone();
@@ -82,7 +83,7 @@ async fn list(State(state): State<Arc<AppState>>) -> Response {
         Ok(hosts) => hosts,
         Err(e) => return state.internal("read the ssh config", e).into_response(),
     };
-    Json(json!({ "machines": machines, "configHosts": config_hosts })).into_response()
+    Json(crate::update_api::machine_list(&state, machines, config_hosts).await).into_response()
 }
 
 /// The name in a rename's body; a missing or non-string one is `INVALID_NAME` too.

@@ -50,7 +50,7 @@ pub enum UpdateRefused {
 }
 
 /// `data` of `machine.update`: the machine's id, then the result's fields.
-fn update_data(id: &str, result: &UpdateResult) -> Value {
+pub(crate) fn update_data(id: &str, result: &UpdateResult) -> Value {
     let mut data = Map::new();
     data.insert("id".to_string(), Value::String(id.to_string()));
     if let Ok(Value::Object(fields)) = serde_json::to_value(result) {

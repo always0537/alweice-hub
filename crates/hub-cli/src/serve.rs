@@ -118,6 +118,7 @@ fn hooks() -> TestHooks {
         add_hold: None,
         relay_grace: None,
         relay_pong_timeout: None,
+        carry_on_hold: None,
     }
 }
 
