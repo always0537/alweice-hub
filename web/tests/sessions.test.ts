@@ -947,6 +947,36 @@ describe('live list', () => {
       expect(openSession.value).toEqual({ machine: 'a', id: 'S1' })
     })
 
+    it('the open conversation carries its machine, and goes with openId (PRD-34)', async () => {
+      answer('GET /api/sessions/S1/items', 'pending')
+      answer('GET /api/machines/a/api/sessions/S1/items', 'pending')
+      await connected(sessionOf('S1'))
+      startReporter()
+      const machine = () => openSession.value?.machine ?? null
+      await router.push('/m/a/sessions/S1')
+      await settle()
+      expect(machine()).toBe('a')
+      expect(openSession.value).toEqual({ machine: 'a', id: 'S1' })
+      await router.push('/sessions/S1')
+      await settle()
+      expect(machine()).toBe('local')
+      expect(openId.value).toBe('S1')
+      await router.push('/')
+      await settle()
+      expect(machine()).toBeNull()
+      expect(openId.value).toBeNull()
+
+      await router.push('/m/a/sessions/S1')
+      await settle()
+      setVisibility('hidden')
+      expect(machine()).toBeNull()
+      setVisibility('visible')
+      expect(machine()).toBe('a')
+      lockNow()
+      await settle()
+      expect(machine()).toBeNull()
+    })
+
     it('a locked tab does not mark seen', async () => {
       answer('POST /api/sessions/S1/seen', { status: 204 })
       await connected(sessionOf('S1', { attention: 'done' }), sessionOf('S2'))
