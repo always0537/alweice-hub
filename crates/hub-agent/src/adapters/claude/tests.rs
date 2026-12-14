@@ -15,8 +15,8 @@ use super::transcript::transcript_items;
 use crate::AgentEnv;
 use crate::session::{
     AgentCtx, DriverError, ExistingSession, Item, MAX_INPUT_BYTES, MAX_NEW_TEXT_BYTES,
-    MAX_OUTPUT_BYTES, PictureCall, PictureShown, SessionDriver, SessionEvent, TodoEntry, TodoOp,
-    TodoStatus, ToolDiff, ToolKind, ToolPicture, ToolTodos, Trigger, fold, input_json,
+    MAX_OUTPUT_BYTES, PictureCall, PictureShown, Renamed, SessionDriver, SessionEvent, TodoEntry,
+    TodoOp, TodoStatus, ToolDiff, ToolKind, ToolPicture, ToolTodos, Trigger, fold, input_json,
 };
 
 const ID: &str = "0b5c1e1a-2f3d-4c5b-9a8e-7f6d5c4b3a21";
@@ -888,6 +888,220 @@ async fn missing_history_is_history_missing() {
             "{bad}"
         );
     }
+}
+
+/// Every file under `dir`, with its content, sorted by path.
+fn files_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(next) = todo.pop() {
+        for entry in fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                todo.push(path);
+            } else {
+                let content = fs::read(&path).unwrap();
+                out.push((path, content));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Renames session `id` of `work` in the default account of `home`.
+async fn rename_in(
+    home: &Path,
+    work: &Path,
+    id: &str,
+    title: &str,
+) -> Result<Renamed, DriverError> {
+    let env = env(home);
+    let ctx = AgentCtx {
+        env: &env,
+        dir: None,
+    };
+    driver().rename(ctx, id, work, title).await
+}
+
+#[tokio::test]
+async fn rename_appends_one_custom_title_line() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let content = fixture_in("compact.jsonl", &work.to_string_lossy(), ID);
+    assert!(content.ends_with('\n'));
+    let path = session_file(&home.join(".claude"), &work, ID, &content);
+
+    assert_eq!(
+        rename_in(&home, &work, ID, "PRD-30 調查").await,
+        Ok(Renamed::Done)
+    );
+    let mut want = content.into_bytes();
+    want.extend_from_slice(
+        format!(
+            "{{\"type\":\"custom-title\",\"customTitle\":\"PRD-30 調查\",\"sessionId\":\"{ID}\"}}\n"
+        )
+        .as_bytes(),
+    );
+    assert_eq!(fs::read(&path).unwrap(), want);
+}
+
+#[tokio::test]
+async fn rename_adds_a_line_break_first() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let content = line(json!({"type": "user", "sessionId": ID, "cwd": work,
+                               "message": {"role": "user", "content": "First prompt"}}));
+    let cut = content.trim_end_matches('\n');
+    let path = session_file(&home.join(".claude"), &work, ID, cut);
+
+    assert_eq!(rename_in(&home, &work, ID, "N").await, Ok(Renamed::Done));
+    let want = format!(
+        "{cut}\n{{\"type\":\"custom-title\",\"customTitle\":\"N\",\"sessionId\":\"{ID}\"}}\n"
+    );
+    assert_eq!(fs::read(&path).unwrap(), want.into_bytes());
+}
+
+#[tokio::test]
+async fn rename_escapes_the_name_and_reads_back() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let content = line(json!({"type": "user", "sessionId": ID, "cwd": work,
+                               "message": {"role": "user", "content": "First prompt"}}));
+    let path = session_file(&home.join(".claude"), &work, ID, &content);
+    let name = r#"say "hi" \ {x} 🚀"#;
+
+    assert_eq!(rename_in(&home, &work, ID, name).await, Ok(Renamed::Done));
+    let written = fs::read_to_string(&path).unwrap();
+    let added = written.strip_prefix(&content).unwrap();
+    assert_eq!(added.matches('\n').count(), 1);
+    let parsed: serde_json::Value = serde_json::from_str(added.trim_end_matches('\n')).unwrap();
+    assert_eq!(parsed["customTitle"], name);
+    assert_eq!(parsed["type"], "custom-title");
+    assert_eq!(parsed["sessionId"], ID);
+
+    let env = env(&home);
+    let ctx = AgentCtx {
+        env: &env,
+        dir: None,
+    };
+    let transcript = driver().history(ctx, ID, &work).await.unwrap();
+    assert_eq!(transcript.title.as_deref(), Some(name));
+    assert!(transcript.title_by_user);
+}
+
+#[tokio::test]
+async fn rename_needs_a_uuid() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let account = home.join(".claude");
+    session_file(&account, &work, ID, "{}\n");
+    // Files where each bad id would point.
+    session_file(&account, &work, "x", "{}\n");
+    session_file(&account, &work, "not-a-uuid", "{}\n");
+    write(&account.join("projects").join("x.jsonl"), "{}\n");
+    let before = (files_under(&home), files_under(&work));
+
+    for bad in ["../x", "x", "not-a-uuid"] {
+        assert_eq!(
+            rename_in(&home, &work, bad, "N").await,
+            Err(DriverError::HistoryMissing),
+            "{bad}"
+        );
+    }
+    assert_eq!((files_under(&home), files_under(&work)), before);
+}
+
+#[tokio::test]
+async fn rename_without_a_record_is_history_missing() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+
+    // Nothing at all.
+    assert_eq!(
+        rename_in(&home, &work, ID, "N").await,
+        Err(DriverError::HistoryMissing)
+    );
+    assert!(files_under(&home).is_empty());
+
+    // Only an empty file.
+    let path = session_file(&home.join(".claude"), &work, ID, "");
+    let before = files_under(&home);
+    assert_eq!(
+        rename_in(&home, &work, ID, "N").await,
+        Err(DriverError::HistoryMissing)
+    );
+    assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+    assert_eq!(files_under(&home), before);
+}
+
+#[tokio::test]
+async fn rename_finds_the_file_where_history_does() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let content = line(json!({"type": "user", "sessionId": ID, "cwd": work,
+                               "message": {"role": "user", "content": "First prompt"}}));
+    let elsewhere = home
+        .join(".claude")
+        .join("projects")
+        .join("-somewhere-else")
+        .join(format!("{ID}.jsonl"));
+    write(&elsewhere, &content);
+    // The project folder of `work` exists, without the file.
+    fs::create_dir_all(project_dir(&home.join(".claude"), &work)).unwrap();
+
+    assert_eq!(rename_in(&home, &work, ID, "N").await, Ok(Renamed::Done));
+    let written = fs::read_to_string(&elsewhere).unwrap();
+    assert!(written.starts_with(&content));
+    assert!(written.ends_with(&format!("\"customTitle\":\"N\",\"sessionId\":\"{ID}\"}}\n")));
+    assert_eq!(
+        fs::read_dir(project_dir(&home.join(".claude"), &work))
+            .unwrap()
+            .count(),
+        0
+    );
+
+    let env = env(&home);
+    let ctx = AgentCtx {
+        env: &env,
+        dir: None,
+    };
+    let transcript = driver().history(ctx, ID, &work).await.unwrap();
+    assert_eq!(transcript.title.as_deref(), Some("N"));
+    assert!(transcript.title_by_user);
+}
+
+#[tokio::test]
+async fn rename_that_cannot_write_is_io() {
+    let (_h, home) = real_tempdir();
+    let (_w, work) = real_tempdir();
+    let content = line(json!({"type": "user", "sessionId": ID, "cwd": work,
+                               "message": {"role": "user", "content": "First prompt"}}));
+    let path = session_file(&home.join(".claude"), &work, ID, &content);
+    let writable = fs::metadata(&path).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&path, read_only).unwrap();
+    // Put back before the folder is removed: Windows cannot remove a read-only file.
+    let restore = || fs::set_permissions(&path, writable.clone()).unwrap();
+
+    if fs::OpenOptions::new().append(true).open(&path).is_ok() {
+        restore();
+        eprintln!("a read-only file can be written here (running as root?): skipped");
+        return;
+    }
+    let result = rename_in(&home, &work, ID, "N").await;
+    let after = fs::read_to_string(&path).unwrap();
+    restore();
+    let Err(err @ DriverError::Io(_)) = result else {
+        panic!("not an Io error: {result:?}");
+    };
+    assert!(
+        err.to_string()
+            .starts_with("couldn't write the agent's record: "),
+        "{err}"
+    );
+    assert_eq!(after, content);
 }
 
 #[tokio::test]
