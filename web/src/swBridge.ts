@@ -1,25 +1,33 @@
 // The page's side of the service worker (PRD-25, sw/handlers.ts has the worker's side). It
 // registers /sw.js and answers the worker over the page's `navigator.serviceWorker`:
 //
-// - `{ type: 'alweice-viewing?', session }`, with a port: whether this tab is looking at that
-//   conversation right now (`openId`: in front, not locked, on its address), so the worker does
-//   not show a notice for it (ADR-25-3). The answer goes back on the port.
-// - `{ type: 'alweice-open', session }`: a notice for that conversation was clicked; the tab goes
-//   to it, `?from=notification` added (DESIGN-25 I8).
+// - `{ type: 'alweice-viewing?', session, machine }`, with a port: whether this tab is looking at
+//   that conversation of that machine right now (`openSession`: in front, not locked, on its
+//   address), so the worker does not show a notice for it (ADR-25-3). The answer goes back on the
+//   port.
+// - `{ type: 'alweice-open', session, machine }`: a notice for that conversation was clicked; the
+//   tab goes to it, `?from=notification` added (DESIGN-25 I8).
+//
+// `machine` is `local` for this machine's conversations, or another machine's id (PRD-34); a
+// message without one (from an older worker) is about this machine's.
 //
 // Only messages from this address's own /sw.js count. An address with `?from=notification`
-// (from `alweice-open`, or a window the worker opened) is settled once the list is there and the
-// page is not locked: the query goes if the conversation is on the list (read again once when it
-// is not), otherwise the page goes to / saying the conversation is gone, as when coming back
-// from the lock (gone.ts). And a conversation that opens takes its notices on this device away
-// (PRD-25 decision 21).
+// (from `alweice-open`, or a window the worker opened) is settled once that machine's list is
+// there and the page is not locked: the query goes if the conversation is on the list (read again
+// once when it is not), otherwise the page goes to / saying the conversation is gone, as when
+// coming back from the lock (gone.ts). Another machine's conversation waits for the machines to be
+// read first, and a machine not (or no longer) among them counts as the conversation being gone.
+// And a conversation that opens takes its notices on this device away (PRD-25 decision 21).
 
 import { getCurrentScope, onScopeDispose, watch } from 'vue'
 import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
+import type { MachineId } from './api'
 import { showGoneAt } from './gone'
 import { lockState } from './lock'
-import { selectedSessionId } from './selected'
-import { openId, reloadSessions, sessionsState } from './sessions'
+import { machinesState } from './machines'
+import { noticeTag, sessionPath } from './paths'
+import { selectedMachine, selectedSessionId } from './selected'
+import { openSession, reloadSessions, sessionsOf } from './sessions'
 
 let registered: Promise<ServiceWorkerRegistration | null> = Promise.resolve(null)
 
@@ -60,12 +68,16 @@ function fromOwnWorker(source: unknown): boolean {
 function listen(router: Router, sw: ServiceWorkerContainer): void {
   const onMessage = (e: MessageEvent) => {
     if (!fromOwnWorker(e.source)) return
-    const data = e.data as { type?: unknown; session?: unknown } | null
+    const data = e.data as { type?: unknown; session?: unknown; machine?: unknown } | null
     if (typeof data !== 'object' || data === null || typeof data.session !== 'string') return
+    const machine: MachineId = typeof data.machine === 'string' ? data.machine : 'local'
     if (data.type === 'alweice-viewing?') {
-      e.ports[0]?.postMessage({ viewing: openId.value === data.session })
+      const open = openSession.value
+      e.ports[0]?.postMessage({
+        viewing: open !== null && open.machine === machine && open.id === data.session,
+      })
     } else if (data.type === 'alweice-open') {
-      void router.push(`/sessions/${encodeURIComponent(data.session)}?from=notification`)
+      void router.push(`${sessionPath(machine, data.session)}?from=notification`)
     }
   }
   sw.addEventListener('message', onMessage)
@@ -76,10 +88,14 @@ function listen(router: Router, sw: ServiceWorkerContainer): void {
 }
 
 /**
- * Settles `?from=notification` once the list is there and the page is not locked. A
- * conversation not on the list is looked for once more in the list read again first: the tab a
- * click brings back may have been in the background with its events cut off, and its list may
- * not have a conversation started since.
+ * Settles `?from=notification` once the conversation's machine's list is there and the page is
+ * not locked. A conversation not on the list is looked for once more in that list read again
+ * first: the tab a click brings back may have been in the background with its events cut off,
+ * and its list may not have a conversation started since.
+ *
+ * Another machine's conversation is settled only once the machines are read (before that every
+ * other machine looks gone), and a machine not among them is gone at once: its list never comes.
+ * This machine's conversation does not wait for the machines, which may never be read.
  */
 function settleFromNotification(router: Router): void {
   // The address whose list is being read again; the list arriving meanwhile decides nothing.
@@ -89,30 +105,54 @@ function settleFromNotification(router: Router): void {
     delete query.from
     void router.replace({ path: route.path, query, hash: route.hash })
   }
-  const isListed = (id: string) => sessionsState.sessions?.some((s) => s.id === id) ?? false
+  const isListed = (m: MachineId, id: string) =>
+    sessionsOf(m).sessions?.some((s) => s.id === id) ?? false
+  const goneHome = () => {
+    showGoneAt('/')
+    void router.replace('/')
+  }
   watch(
-    () => [router.currentRoute.value, sessionsState.sessions, lockState.locked] as const,
-    ([route, list, locked]) => {
-      if (route.query.from !== 'notification' || list === null || locked) return
+    () => {
+      const route = router.currentRoute.value
+      const m = selectedMachine(route)
+      const remote = m !== 'local'
+      return [
+        route,
+        m,
+        sessionsOf(m).sessions,
+        lockState.locked,
+        remote && machinesState.loaded,
+        remote && machinesState.order.includes(m),
+      ] as const
+    },
+    ([route, m, list, locked, loaded, known]) => {
+      if (route.query.from !== 'notification' || locked) return
+      if (m !== 'local') {
+        if (!loaded) return
+        if (!known) {
+          goneHome()
+          return
+        }
+      }
+      if (list === null) return
       const id = selectedSessionId(route)
-      if (id === null || isListed(id)) {
+      if (id === null || isListed(m, id)) {
         stripQuery(route)
         return
       }
       if (rereading === route.fullPath) return
       rereading = route.fullPath
-      void reloadSessions().finally(() => {
+      void reloadSessions(m).finally(() => {
         if (rereading !== route.fullPath) return
         rereading = null
         const now = router.currentRoute.value
         // Moved on, or locked meanwhile (unlocking settles it again).
         if (now.fullPath !== route.fullPath || lockState.locked) return
-        if (isListed(id)) {
+        if (isListed(m, id)) {
           stripQuery(now)
           return
         }
-        showGoneAt('/')
-        void router.replace('/')
+        goneHome()
       })
     },
     { immediate: true },
@@ -122,13 +162,16 @@ function settleFromNotification(router: Router): void {
 /** Takes away this device's notices of a conversation once it opens. */
 function closeNoticesOnOpen(): void {
   watch(
-    openId,
-    async (id) => {
-      if (id === null) return
+    () => {
+      const open = openSession.value
+      return open === null ? null : noticeTag(open.machine, open.id)
+    },
+    async (tag) => {
+      if (tag === null) return
       try {
         const reg = await registration()
         if (reg === null) return
-        for (const notice of await reg.getNotifications({ tag: `session-${id}` })) notice.close()
+        for (const notice of await reg.getNotifications({ tag })) notice.close()
       } catch {
         // Notifications are a nicety; the page goes on without them.
       }

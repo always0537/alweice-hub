@@ -406,6 +406,8 @@ export const texts = {
   // conversation's notice is titled with the conversation and says what happened, in the
   // sidebar lights' words; the test notice and one the worker cannot read are titled `appName`.
   pushKind: { needs_you: 'Needs you', done: 'Done', failed: 'Failed' },
+  // Another machine's conversation (PRD-34) says which machine, after what happened.
+  pushKindOn: (kind: string, machine: string) => `${kind} · ${machine}`,
   pushTestBody: 'Notifications are on for this device.',
   pushOtherBody: 'Something changed in Alweice Hub.',
   // Turning notifications on and off on this device (PRD-25 decision 29). Turning on fails with

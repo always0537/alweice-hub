@@ -7,6 +7,8 @@ describe('texts', () => {
     expect(texts.pushKind).toEqual({ needs_you: 'Needs you', done: 'Done', failed: 'Failed' })
     expect(texts.pushTestBody).toBe('Notifications are on for this device.')
     expect(texts.pushOtherBody).toBe('Something changed in Alweice Hub.')
+    // Another machine's conversation (PRD-34).
+    expect(texts.pushKindOn('Needs you', 'dev-box')).toBe('Needs you · dev-box')
     expect(texts.appName).toBe('Alweice Hub')
     expect(texts.untitledConversation).toBe('New conversation')
   })

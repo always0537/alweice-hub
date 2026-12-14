@@ -6,7 +6,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { effectScope, nextTick, type EffectScope } from 'vue'
 import { createMemoryHistory, type Router } from 'vue-router'
 import App from '../src/App.vue'
-import type { Session } from '../src/api'
+import type { MachineView, Session } from '../src/api'
+import { goneNoticeAt } from '../src/gone'
 import { lockNow, lockState } from '../src/lock'
 import { makeRouter } from '../src/router'
 import { startSeenReporter } from '../src/sessions'
@@ -14,6 +15,7 @@ import { registerServiceWorker, registration, startSwBridge } from '../src/swBri
 import {
   answer,
   calls,
+  error,
   lastSocket,
   open,
   router as appRouter,
@@ -358,5 +360,291 @@ describe('closing notices', () => {
     await r.push('/')
     await flushPromises()
     expect(reg.getNotifications).toHaveBeenCalledOnce()
+  })
+})
+
+describe("another machine's conversation (PRD-34)", () => {
+  const box = (id: string, over: Partial<MachineView> = {}): MachineView => ({
+    id,
+    name: id === 'a' ? 'dev-box' : `box-${id}`,
+    target: `wc@${id}`,
+    os: 'linux',
+    state: 'connected',
+    reason: null,
+    actions: [],
+    warnings: [],
+    compatible: true,
+    remoteVersion: '0.8.0',
+    remoteApi: 1,
+    ...over,
+  })
+  const listed = (sessions: Session[], over: object = {}) => ({
+    status: 200,
+    body: { sessions, seq: 0, run: 'R', ...over },
+  })
+  const machinesAre = (...machines: MachineView[]) => ({
+    status: 200,
+    body: { machines, configHosts: [] },
+  })
+  const gone = () => wrapper.find('[data-test=conversation-gone]')
+  const reads = (path: string) => calls.filter((c) => c.method === 'GET' && c.path === path)
+
+  /** Machine `m`'s agents and the items of its conversations, as the app asks for them. */
+  function machineAnswers(m: string, ...ids: string[]) {
+    answer(`GET /api/machines/${m}/api/agents`, { status: 200, body: { agents: [] } })
+    for (const id of ids) answer(`GET /api/machines/${m}/api/sessions/${id}/items`, 'pending')
+  }
+
+  /** Signed in on `path`, this machine with S1, the bridge started on the app's router. */
+  async function appOn(path: string, reg = fakeRegistration()) {
+    const sw = fakeContainer(async () => reg)
+    install(sw)
+    registerServiceWorker()
+    answer('GET /api/auth/state', state(true, true))
+    answer('GET /api/sessions', listed([sessionOf('S1')]))
+    answer('GET /api/sessions/S1/items', 'pending')
+    answer('GET /api/sessions/S9/items', 'pending')
+    await open(path)
+    scoped(() => startSwBridge(appRouter))
+    await settle()
+    return sw
+  }
+
+  describe('whether this tab views it', () => {
+    async function bridgeOn(path: string) {
+      const sw = fakeContainer(async () => fakeRegistration())
+      install(sw)
+      registerServiceWorker()
+      const r = await routerOn(path)
+      scoped(() => {
+        startSeenReporter(r)
+        startSwBridge(r)
+      })
+      return { sw, r }
+    }
+    const asks = (sw: Container, machine: unknown, session = 'S1') => {
+      const port = sw.send({ type: 'alweice-viewing?', session, machine })
+      return port.mock.calls[0]![0]
+    }
+
+    it('compares the machine too', async () => {
+      const { sw, r } = await bridgeOn('/m/a/sessions/S1')
+      expect(asks(sw, 'a')).toEqual({ viewing: true })
+      expect(asks(sw, 'local')).toEqual({ viewing: false })
+      expect(asks(sw, 'b')).toEqual({ viewing: false })
+      expect(asks(sw, undefined)).toEqual({ viewing: false })
+
+      await r.push('/sessions/S1')
+      expect(asks(sw, 'a')).toEqual({ viewing: false })
+      expect(asks(sw, 'local')).toEqual({ viewing: true })
+      // No machine (an older worker), or one that is not a string: this machine's.
+      expect(asks(sw, undefined)).toEqual({ viewing: true })
+      expect(asks(sw, 5)).toEqual({ viewing: true })
+    })
+
+    it('goes to the machine a click says', async () => {
+      const { sw, r } = await bridgeOn('/')
+      const push = vi.spyOn(r, 'push').mockResolvedValue(undefined)
+      sw.send({ type: 'alweice-open', session: 'S1', machine: 'a' })
+      sw.send({ type: 'alweice-open', session: 'S1' })
+      sw.send({ type: 'alweice-open', session: 'S/1', machine: 'a b' })
+      expect(push.mock.calls.map(([to]) => to)).toEqual([
+        '/m/a/sessions/S1?from=notification',
+        '/sessions/S1?from=notification',
+        '/m/a%20b/sessions/S%2F1?from=notification',
+      ])
+    })
+  })
+
+  describe('opening from a notice', () => {
+    it('opens it', async () => {
+      answer('GET /api/machines', machinesAre(box('a')))
+      answer('GET /api/machines/a/api/sessions', listed([sessionOf('S1')]))
+      machineAnswers('a', 'S1')
+      const sw = await appOn('/sessions/S1')
+      sw.send({ type: 'alweice-open', session: 'S1', machine: 'a' })
+      await settle()
+      expect(appRouter.currentRoute.value.fullPath).toBe('/m/a/sessions/S1')
+      expect(gone().exists()).toBe(false)
+    })
+
+    it('waits for the machines', async () => {
+      let give!: (r: { status: number; body: unknown }) => void
+      answer('GET /api/machines', { later: new Promise((resolve) => (give = resolve)) })
+      answer('GET /api/machines/a/api/sessions', listed([sessionOf('S1')]))
+      machineAnswers('a', 'S1')
+      await appOn('/m/a/sessions/S1?from=notification')
+      expect(appRouter.currentRoute.value.fullPath).toBe('/m/a/sessions/S1?from=notification')
+      expect(gone().exists()).toBe(false)
+      give(machinesAre(box('a')))
+      await settle()
+      expect(appRouter.currentRoute.value.fullPath).toBe('/m/a/sessions/S1')
+      expect(gone().exists()).toBe(false)
+    })
+
+    it("this machine's does not wait for the machines", async () => {
+      answer('GET /api/machines', 'pending')
+      await appOn('/sessions/S1?from=notification')
+      expect(appRouter.currentRoute.value.fullPath).toBe('/sessions/S1')
+    })
+
+    it("this machine's is settled when the machines can't be read", async () => {
+      // A 500 with no error of its own: the page says it can't reach the Hub, over the note.
+      answer('GET /api/machines', { status: 500 })
+      await appOn('/sessions/S1?from=notification')
+      expect(appRouter.currentRoute.value.fullPath).toBe('/sessions/S1')
+      const before = reads('/api/sessions').length
+      await appRouter.push('/sessions/S9?from=notification')
+      await settle()
+      expect(reads('/api/sessions').length).toBe(before + 1)
+      expect(appRouter.currentRoute.value.fullPath).toBe('/')
+      expect(goneNoticeAt.value).toBe('/')
+    })
+
+    it("this machine's is settled when the core can't read the machines", async () => {
+      answer('GET /api/machines', error(503, 'MACHINES_UNAVAILABLE', 'broken'))
+      await appOn('/sessions/S1?from=notification')
+      expect(appRouter.currentRoute.value.fullPath).toBe('/sessions/S1')
+      const before = reads('/api/sessions').length
+      await appRouter.push('/sessions/S9?from=notification')
+      await settle()
+      expect(reads('/api/sessions').length).toBe(before + 1)
+      expect(appRouter.currentRoute.value.fullPath).toBe('/')
+      expect(gone().text()).toBe('That conversation no longer exists.')
+    })
+
+    it('a machine no longer there is gone, without waiting for its list', async () => {
+      answer('GET /api/machines', machinesAre())
+      await appOn('/m/a/sessions/S1?from=notification')
+      expect(appRouter.currentRoute.value.fullPath).toBe('/')
+      expect(gone().text()).toBe('That conversation no longer exists.')
+      expect(reads('/api/machines/a/api/sessions')).toHaveLength(0)
+    })
+
+    it('a machine removed while its list is missing is gone', async () => {
+      answer('GET /api/machines', machinesAre(box('a')))
+      // Its list could not be read: it may never come.
+      answer('GET /api/machines/a/api/sessions', error(500, 'INTERNAL', 'broken'))
+      machineAnswers('a', 'S1')
+      await appOn('/m/a/sessions/S1?from=notification')
+      expect(appRouter.currentRoute.value.fullPath).toBe('/m/a/sessions/S1?from=notification')
+      lastSocket().serverOpen()
+      lastSocket().serverSend({
+        machine: 'local',
+        seq: 0,
+        type: 'hello',
+        session: null,
+        data: { run: 'R', machines: { a: '' } },
+      })
+      lastSocket().serverSend({
+        machine: 'local',
+        seq: 1,
+        type: 'machine.removed',
+        session: null,
+        data: { id: 'a' },
+      })
+      await settle()
+      expect(appRouter.currentRoute.value.fullPath).toBe('/')
+      expect(gone().text()).toBe('That conversation no longer exists.')
+    })
+
+    it("a conversation not on that machine's list is read again there", async () => {
+      answer('GET /api/machines', machinesAre(box('a')))
+      answer(
+        'GET /api/machines/a/api/sessions',
+        listed([sessionOf('S2')]),
+        listed([sessionOf('S2')]),
+        listed([sessionOf('S3'), sessionOf('S2')]),
+      )
+      machineAnswers('a', 'S1', 'S2', 'S3')
+      const sw = await appOn('/sessions/S1')
+      const local = reads('/api/sessions').length
+      const before = reads('/api/machines/a/api/sessions').length
+
+      // Not there after reading again: gone.
+      sw.send({ type: 'alweice-open', session: 'S1', machine: 'a' })
+      await settle()
+      expect(reads('/api/machines/a/api/sessions').length).toBe(before + 1)
+      expect(reads('/api/sessions').length).toBe(local)
+      expect(appRouter.currentRoute.value.fullPath).toBe('/')
+      expect(gone().text()).toBe('That conversation no longer exists.')
+
+      // There after reading again: stays.
+      sw.send({ type: 'alweice-open', session: 'S3', machine: 'a' })
+      await settle()
+      expect(reads('/api/machines/a/api/sessions').length).toBe(before + 2)
+      expect(reads('/api/sessions').length).toBe(local)
+      expect(appRouter.currentRoute.value.fullPath).toBe('/m/a/sessions/S3')
+      expect(gone().exists()).toBe(false)
+    })
+
+    it('an offline or incompatible machine shows the conversation kept', async () => {
+      answer(
+        'GET /api/machines',
+        machinesAre(box('a', { state: 'offline' }), box('b', { compatible: false })),
+      )
+      answer('GET /api/machines/a/api/sessions', listed([sessionOf('S1')], { offline: true }))
+      answer('GET /api/machines/b/api/sessions', listed([sessionOf('S9')], { incompatible: true }))
+      answer('GET /api/machines/a/api/agents', error(503, 'MACHINE_OFFLINE', 'offline'))
+      answer('GET /api/machines/b/api/agents', error(409, 'MACHINE_INCOMPATIBLE', 'incompatible'))
+      await appOn('/m/a/sessions/S1?from=notification')
+      expect(appRouter.currentRoute.value.fullPath).toBe('/m/a/sessions/S1')
+      await appRouter.push('/m/b/sessions/S9?from=notification')
+      await settle()
+      expect(appRouter.currentRoute.value.fullPath).toBe('/m/b/sessions/S9')
+      expect(gone().exists()).toBe(false)
+    })
+
+    it('locked: lands on it after unlocking', async () => {
+      answer('GET /api/machines', machinesAre(box('a')))
+      answer('GET /api/machines/a/api/sessions', listed([sessionOf('S1')]))
+      machineAnswers('a', 'S1')
+      const sw = await appOn('/sessions/S1')
+      lastSocket().serverOpen()
+      lastSocket().serverSend({
+        machine: 'local',
+        seq: 0,
+        type: 'hello',
+        session: null,
+        data: { run: 'R', machines: { a: 'R' } },
+      })
+      await settle()
+      lockNow()
+      await settle()
+      sw.send({ type: 'alweice-open', session: 'S1', machine: 'a' })
+      await settle()
+      expect(appRouter.currentRoute.value.fullPath).toBe('/m/a/sessions/S1?from=notification')
+      expect(wrapper.find('[data-test=lock-screen]').exists()).toBe(true)
+
+      answer('POST /api/unlock', { status: 204 })
+      await wrapper.get('[data-test=lock-password]').setValue('pw')
+      await wrapper.get('[data-test=lock-screen] form').trigger('submit')
+      await settle()
+      expect(lockState.locked).toBe(false)
+      expect(appRouter.currentRoute.value.fullPath).toBe('/m/a/sessions/S1')
+      expect(gone().exists()).toBe(false)
+    })
+  })
+
+  it("closes that machine's notices when its conversation opens", async () => {
+    const theirs = [{ close: vi.fn() }]
+    const mine = [{ close: vi.fn() }]
+    const reg = fakeRegistration({ 'session-a:S1': theirs, 'session-S1': mine })
+    install(fakeContainer(async () => reg))
+    registerServiceWorker()
+    const r = await routerOn('/')
+    scoped(() => {
+      startSeenReporter(r)
+      startSwBridge(r)
+    })
+    await r.push('/m/a/sessions/S1')
+    await vi.waitFor(() => expect(theirs[0]!.close).toHaveBeenCalledOnce())
+    expect(reg.getNotifications).toHaveBeenCalledExactlyOnceWith({ tag: 'session-a:S1' })
+    expect(mine[0]!.close).not.toHaveBeenCalled()
+
+    await r.push('/sessions/S1')
+    await vi.waitFor(() => expect(mine[0]!.close).toHaveBeenCalledOnce())
+    expect(reg.getNotifications).toHaveBeenLastCalledWith({ tag: 'session-S1' })
+    expect(theirs[0]!.close).toHaveBeenCalledOnce()
   })
 })

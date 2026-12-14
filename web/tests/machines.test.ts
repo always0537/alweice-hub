@@ -2,11 +2,28 @@
 // `machine.*` events change.
 import { flushPromises } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
+import { effectScope, nextTick } from 'vue'
 import type { MachineView } from '../src/api'
 import { machinesState } from '../src/machines'
 import { session } from '../src/session'
-import { resetSessions, sessionsOf, sessionsState, startSessions } from '../src/sessions'
-import { answer, calls, error, lastSocket, sessionOf, sockets, useFakeCore } from './harness'
+import {
+  reloadSessions,
+  resetSessions,
+  sessionsOf,
+  sessionsState,
+  startSessions,
+  watchSignIn,
+} from '../src/sessions'
+import {
+  answer,
+  calls,
+  error,
+  lastSocket,
+  later,
+  sessionOf,
+  sockets,
+  useFakeCore,
+} from './harness'
 
 useFakeCore()
 
@@ -226,5 +243,65 @@ describe('machines (PRD-33)', () => {
     expect(sessionsState.sessions).toBeNull()
     expect(machinesState.order).toEqual(['local'])
     expect(sessionsOf('a').sessions).toBeNull()
+  })
+})
+
+describe('what a notification waits on (PRD-34)', () => {
+  it('the machines are loaded once read, not when the read fails, and not after signing out', async () => {
+    const machines = later()
+    answer('GET /api/machines', machines.reply)
+    answer('GET /api/machines/a/api/sessions', list([], 0, 'R-a'))
+    answer('GET /api/machines/a/api/agents', ok({ agents: [] }))
+    const scope = effectScope()
+    scope.run(() => watchSignIn())
+    try {
+      session.phase = 'ready'
+      session.signedIn = true
+      await nextTick()
+      await flush()
+      expect(paths()).toContain('GET /api/machines')
+      expect(machinesState.loaded).toBe(false)
+      machines.give(ok({ machines: [machine('a')], configHosts: [] }))
+      await flush()
+      expect(machinesState.loaded).toBe(true)
+
+      session.signedIn = false
+      await nextTick()
+      await flush()
+      expect(machinesState.loaded).toBe(false)
+
+      answer('GET /api/machines', error(500, 'INTERNAL', 'broken'))
+      session.signedIn = true
+      await nextTick()
+      await flush()
+      expect(calls.filter((c) => c.path === '/api/machines')).toHaveLength(2)
+      expect(machinesState.loaded).toBe(false)
+    } finally {
+      scope.stop()
+    }
+  })
+
+  it("reading one machine's list again reads only that machine's", async () => {
+    await signedIn(undefined, { a: list([sessionOf('S1')], 7, 'R1') })
+    calls.length = 0
+    answerList('a', list([sessionOf('S2'), sessionOf('S1')], 8, 'R1'))
+    await reloadSessions('a')
+    // Its agents come along (as on machine.resync); no other machine's list, nor this one's.
+    expect(paths().sort()).toEqual(
+      ['GET /api/machines/a/api/agents', 'GET /api/machines/a/api/sessions'].sort(),
+    )
+    expect(sessionsOf('a').sessions?.map((s) => s.id)).toEqual(['S2', 'S1'])
+
+    // Failing, the list stays as it was.
+    answerList('a', error(503, 'MACHINE_OFFLINE', 'offline') as Answer)
+    await reloadSessions('a')
+    expect(sessionsOf('a').sessions?.map((s) => s.id)).toEqual(['S2', 'S1'])
+
+    // This machine's: read as when signing in.
+    calls.length = 0
+    answer('GET /api/sessions', list([sessionOf('L2'), sessionOf('L1')], 4, 'R0'))
+    await reloadSessions('local')
+    expect(paths()).toContain('GET /api/sessions')
+    expect(sessionsState.sessions?.map((s) => s.id)).toEqual(['L2', 'L1'])
   })
 })
