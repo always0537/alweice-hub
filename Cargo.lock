@@ -938,6 +938,7 @@ dependencies = [
  "hub-client",
  "hub-core",
  "hub-platform",
+ "hub-ssh",
  "rpassword",
  "serde_json",
  "sha2",
@@ -1010,6 +1011,13 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows",
+]
+
+[[package]]
+name = "hub-ssh"
+version = "0.7.0"
+dependencies = [
+ "base64 0.22.1",
 ]
 
 [[package]]

@@ -1,0 +1,15 @@
+[package]
+name = "hub-ssh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# Builds `testing` (the sshd container the tests start, and the tools that drive it) and the
+# `Ssh::with_*` switches (another ssh config file, another ssh program, the local ports a
+# forward picks); never enabled in release builds. hub-cli's own `test-hooks` turns it on.
+test-hooks = []
+
+[dependencies]
+base64 = "0.22.1"
