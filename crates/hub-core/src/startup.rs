@@ -291,6 +291,9 @@ pub async fn start(
             search_path: opts.search_path,
             hooks: opts.hooks,
             proxy_origins: config.proxy_origins.clone(),
+            // Only used when ssh asks for a password (adding a machine); an empty path then
+            // fails that one step.
+            askpass_exe: std::env::current_exe().unwrap_or_default(),
         },
     )
     .await

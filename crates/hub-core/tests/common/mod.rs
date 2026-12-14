@@ -182,6 +182,12 @@ pub struct TestCore {
     /// `TestHooks::lock_idle_secs` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub lock_idle_secs: Option<i64>,
+    /// `TestHooks::ssh_config` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub ssh_config: Option<PathBuf>,
+    /// `TestHooks::remote_start_wait` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub remote_start_wait: Option<Duration>,
 }
 
 impl TestCore {
@@ -221,6 +227,8 @@ impl TestCore {
             quota_starts: None,
             picture_save_fail: false,
             lock_idle_secs: None,
+            ssh_config: None,
+            remote_start_wait: None,
         };
         core.serve();
         core
@@ -237,6 +245,7 @@ impl TestCore {
             search_path: Some(self.bin().into_os_string()),
             hooks: self.hooks(),
             proxy_origins: self.proxy_origins.clone(),
+            askpass_exe: askpass_exe(),
         };
         let server = self.rt.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -260,6 +269,8 @@ impl TestCore {
             quota_starts: self.quota_starts.clone(),
             picture_save_fail: self.picture_save_fail,
             lock_idle_secs: self.lock_idle_secs,
+            ssh_config: self.ssh_config.clone(),
+            remote_start_wait: self.remote_start_wait,
             ..TestHooks::default()
         }
     }
@@ -287,6 +298,11 @@ impl TestCore {
     /// The agents' MCP endpoint, to get a key for `/mcp` with `prepare_launch`.
     pub fn agent_mcp(&self) -> Arc<hub_core::agent_mcp::AgentMcp> {
         self.server.as_ref().unwrap().agent_mcp()
+    }
+
+    /// The remote machines of the running core.
+    pub fn machines(&self) -> Arc<hub_core::machines::Machines> {
+        self.server.as_ref().unwrap().machines()
     }
 
     pub fn home(&self) -> PathBuf {
@@ -339,6 +355,19 @@ impl Drop for TestCore {
             let _ = self.rt.block_on(server.stop());
         }
     }
+}
+
+/// Where the `alweice-hub` of this build is (`target/<profile>/`, above the test executable's
+/// `deps/` or `build/<package>/<hash>/out/`), as `hub_ssh::testing::hub_exe` finds it. Not
+/// checked: only adding a machine with a password runs it, and most tests never build it.
+pub fn askpass_exe() -> PathBuf {
+    let test_exe = std::env::current_exe().unwrap();
+    let profile = test_exe
+        .ancestors()
+        .find(|dir| dir.ends_with("deps") || dir.ends_with("build"))
+        .and_then(Path::parent)
+        .unwrap_or(Path::new(""));
+    profile.join(format!("alweice-hub{}", std::env::consts::EXE_SUFFIX))
 }
 
 /// Every file under `dir`, recursively.
