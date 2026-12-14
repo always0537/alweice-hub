@@ -403,3 +403,16 @@ describe('texts', () => {
     for (const [ms, shown] of cases) expect(texts.elapsed(ms), String(ms)).toBe(shown)
   })
 })
+
+describe('other machines (PRD-33)', () => {
+  it('read-only and unreachable texts say what PRD-33 says', () => {
+    expect(texts.machineOfflineComposer).toBe('This machine is offline.')
+    expect(texts.machineOfflineConversation).toBe(
+      "This machine is offline. You'll see this conversation once it's connected again.",
+    )
+    expect(texts.machineIncompatibleComposer).toBe(
+      "This machine's Alweice Hub version doesn't match this one.",
+    )
+    expect(texts.machineUnreachable).toBe("Can't reach this machine.")
+  })
+})

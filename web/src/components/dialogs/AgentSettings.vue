@@ -17,8 +17,9 @@ import {
   type AgentKind,
   type ScanResult,
 } from '../../api'
-import { reloadSessions, removeSessions, sessionsState } from '../../sessions'
+import { reloadSessions, removeSessions, sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
+import { ui } from '../../ui'
 import AgentLogo from '../ui/AgentLogo.vue'
 import Btn from '../ui/Btn.vue'
 import FolderPicker from '../ui/FolderPicker.vue'
@@ -27,6 +28,9 @@ import Modal from '../ui/Modal.vue'
 import Select from '../ui/Select.vue'
 
 const emit = defineEmits<{ close: [] }>()
+
+// The machine whose agents these are (PRD-33); App.vue mounts a new dialog for another one.
+const machine = ui.machine
 
 // Failures other than an ApiError (unreachable, 401) are already handled by the API layer.
 const isApiError = (e: unknown): e is ApiError => e instanceof ApiError
@@ -40,7 +44,7 @@ const listFailed = ref(false)
 async function loadAgents() {
   listFailed.value = false
   try {
-    const list = await listAgentsWithDefault()
+    const list = await listAgentsWithDefault(machine)
     agents.value = list.agents
     defaultId.value = list.defaultAgentId
   } catch (e) {
@@ -51,7 +55,7 @@ async function loadAgents() {
 async function toggleDefault(agent: Agent) {
   const next = defaultId.value === agent.id ? null : agent.id
   try {
-    await setDefaultAgent(next)
+    await setDefaultAgent(next, machine)
     defaultId.value = next
   } catch (e) {
     // The agent was removed meanwhile: show the list as it is now.
@@ -68,7 +72,7 @@ async function runScan() {
   scanning.value = true
   scanFailed.value = false
   try {
-    scan.value = await scanAgents()
+    scan.value = await scanAgents(machine)
   } catch (e) {
     if (isApiError(e)) scanFailed.value = true
   } finally {
@@ -80,7 +84,7 @@ const kinds = ref<AgentKind[]>([])
 
 async function loadKinds() {
   try {
-    kinds.value = await listKinds()
+    kinds.value = await listKinds(machine)
   } catch {
     // The form then offers no type; the list shows what went wrong.
   }
@@ -136,12 +140,12 @@ async function submitAdd() {
   addBusy.value = true
   const folder = chosenKind.value?.customDir ? addFolder.value.trim() : ''
   try {
-    await addAgent(addKind.value, folder === '' ? null : folder, addName.value)
+    await addAgent(addKind.value, folder === '' ? null : folder, addName.value, machine)
     addFolder.value = ''
     addName.value = ''
     addErrors.value = { kind: '', folder: '', name: '' }
     // The sidebar too: "No agents registered yet." no longer applies.
-    await Promise.all([loadAgents(), reloadSessions()])
+    await Promise.all([loadAgents(), reloadSessions(machine)])
   } catch (e) {
     if (isApiError(e)) placeAddError(e)
   } finally {
@@ -170,7 +174,7 @@ function cancelRename() {
 
 async function saveRename(agent: Agent) {
   try {
-    await renameAgent(agent.id, renameText.value)
+    await renameAgent(agent.id, renameText.value, machine)
     renamingId.value = null
     await loadAgents()
   } catch (e) {
@@ -191,7 +195,7 @@ const removeError = ref('')
 
 /** The conversations on the list that go with the agent. */
 function sessionIdsOf(agent: Agent): string[] {
-  return (sessionsState.sessions ?? []).filter((s) => s.agentId === agent.id).map((s) => s.id)
+  return (sessionsOf(machine).sessions ?? []).filter((s) => s.agentId === agent.id).map((s) => s.id)
 }
 
 /**
@@ -202,7 +206,7 @@ function removeText(agent: Agent): string {
   const parts = [texts.removeAgentConfirm(agent.name, agent.dirPath)]
   const ids = new Set(sessionIdsOf(agent))
   if (ids.size > 0) parts.push(texts.removeAgentConversations(ids.size))
-  const running = (sessionsState.sessions ?? []).filter(
+  const running = (sessionsOf(machine).sessions ?? []).filter(
     (s) => ids.has(s.id) && s.state !== 'ended',
   ).length
   if (running > 0) parts.push(texts.removeAgentRunning(running))
@@ -221,8 +225,8 @@ const addButton = useTemplateRef<InstanceType<typeof Btn>>('addButton')
  * the row it came from is gone. */
 async function afterRemove(agent: Agent) {
   removingId.value = null
-  removeSessions(sessionIdsOf(agent))
-  await Promise.all([loadAgents(), reloadSessions()])
+  removeSessions(sessionIdsOf(agent), machine)
+  await Promise.all([loadAgents(), reloadSessions(machine)])
   await nextTick()
   ;(addButton.value?.$el as HTMLElement | undefined)?.focus()
 }
@@ -232,7 +236,7 @@ async function confirmRemove(agent: Agent) {
   removeBusy.value = true
   removeError.value = ''
   try {
-    await removeAgent(agent.id)
+    await removeAgent(agent.id, machine)
     await afterRemove(agent)
   } catch (e) {
     if (!isApiError(e)) return
@@ -340,6 +344,7 @@ const heading = 'flex-1 text-[13px] font-semibold'
             <FolderPicker
               v-if="pickingFolder"
               :start="addFolder"
+              :machine="machine"
               @close="pickingFolder = false"
               @pick="(p) => ((addFolder = p), (pickingFolder = false))"
             />

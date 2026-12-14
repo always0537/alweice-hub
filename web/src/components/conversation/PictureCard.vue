@@ -20,13 +20,14 @@
 // card above what the reader sees moves the scroll position by as much as it grew; any other card
 // changes nothing. Browsers do not do this for us (no `overflow-anchor` here; WebKit has none).
 import { computed, inject, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
-import { ApiError, getPicture, type ToolItem } from '../../api'
+import { ApiError, getPicture, machinePath, type ToolItem } from '../../api'
 import { eventsState } from '../../events'
 import { texts } from '../../texts'
 import PictureEnlarged from './PictureEnlarged.vue'
 import PictureFrame from './PictureFrame.vue'
 import ToolCard from './ToolCard.vue'
 import { MAX_HEIGHT_PART, PLACEHOLDER_PX } from './picture'
+import { useMachine } from './machine'
 import { pictureScrollKey } from './scroll'
 
 const props = defineProps<{
@@ -35,6 +36,7 @@ const props = defineProps<{
   live: boolean
   index?: number
 }>()
+const machine = useMachine()
 
 type State =
   | { kind: 'checking' }
@@ -87,7 +89,7 @@ async function check() {
   unreached = false
   let next: State
   try {
-    next = (await getPicture(id.value)) === 'present' ? { kind: 'present' } : { kind: 'expired' }
+    next = (await getPicture(id.value, machine.value)) === 'present' ? { kind: 'present' } : { kind: 'expired' }
   } catch (e) {
     if (e instanceof ApiError) next = { kind: 'failed', message: e.message }
     else {
@@ -167,7 +169,7 @@ const action =
             @click="enlarged = true"
           >{{ texts.pictureEnlarge }}</button>
           <a
-            :href="`/api/pictures/${encodeURIComponent(id)}/view`"
+            :href="machinePath(machine, `/api/pictures/${encodeURIComponent(id)}/view`)"
             target="_blank"
             rel="noopener noreferrer"
             :class="action"

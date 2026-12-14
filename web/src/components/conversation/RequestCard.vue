@@ -6,11 +6,13 @@
 // nothing is shown. Only the plan goes through Markdown; titles and options are text.
 import { computed, reactive, ref } from 'vue'
 import { ApiError, answerRequest, type Answer, type Request } from '../../api'
+import { useMachine } from './machine'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
 import Markdown from '../ui/Markdown.vue'
 
 const props = defineProps<{ sessionId: string; request: Request }>()
+const machine = useMachine()
 
 const answering = ref(false)
 const message = ref('')
@@ -34,7 +36,7 @@ async function send(answer: Answer) {
   answering.value = true
   message.value = ''
   try {
-    await answerRequest(props.sessionId, props.request.requestId, answer)
+    await answerRequest(props.sessionId, props.request.requestId, answer, machine.value)
   } catch (e) {
     if (e instanceof ApiError && e.code !== 'ALREADY_ANSWERED') message.value = e.message
   } finally {

@@ -128,7 +128,8 @@ export function keepQuotasOf(ids: readonly string[]): void {
 }
 
 function onQuotaEvent(e: AgentEvent) {
-  if (e.type !== 'agent.quota') return
+  // Another machine's usage is PRD-34's.
+  if (e.type !== 'agent.quota' || e.machine !== 'local') return
   whileLoading?.push(e)
   if (e.seq <= quotaSeq) return
   const q = e.data as AgentQuota

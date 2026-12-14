@@ -457,6 +457,8 @@ export function useFakeCore() {
     answer('GET /api/agents/scan', { status: 200, body: { clis: [], candidates: [] } })
     answer('GET /api/sessions', { status: 200, body: { sessions: [], seq: 0, run: 'R' } })
     answer('GET /api/quotas', { status: 200, body: { seq: 0, quotas: [] } })
+    // No other machines (PRD-33), unless a test adds some.
+    answer('GET /api/machines', { status: 200, body: { machines: [], configHosts: [] } })
     // The Hub's command list, read once signed in (PRD-21).
     answer('GET /api/commands', { status: 200, body: { commands: [COMPACT] } })
   })

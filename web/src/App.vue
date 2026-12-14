@@ -19,8 +19,9 @@ import { conversationGone, showGoneAt, trackGone } from './gone'
 import { lockState } from './lock'
 import { connectAgain, resetNotifications } from './notifications'
 import { session } from './session'
-import { sessionsState, watchSignIn } from './sessions'
-import { selectedSessionId } from './selected'
+import { sessionsOf, watchSignIn } from './sessions'
+import { machinesState } from './machines'
+import { selectedMachine, selectedSessionId } from './selected'
 import { loadState } from './state'
 import { texts } from './texts'
 import { closeDialog, setDrawer, ui } from './ui'
@@ -51,6 +52,7 @@ const workspace = computed(
 )
 
 const sessionId = computed(() => selectedSessionId(route))
+const machine = computed(() => selectedMachine(route))
 
 /**
  * What the conversation area shows: the empty state on / and for an address whose conversation
@@ -60,7 +62,9 @@ const sessionId = computed(() => selectedSessionId(route))
 const content = computed(() => {
   if (route.path === '/') return 'empty'
   if (sessionId.value === null) return 'address'
-  const list = sessionsState.sessions
+  // Another machine not (or no longer) on the list: its conversation is gone too.
+  if (machinesState.loaded && !machinesState.order.includes(machine.value)) return 'empty'
+  const list = sessionsOf(machine.value).sessions
   if (list === null) return 'loading'
   return list.some((s) => s.id === sessionId.value) ? 'page' : 'empty'
 })
@@ -69,7 +73,7 @@ const content = computed(() => {
 // until the address moves on (PRD-27 decision 19). Decided once, when the list is there.
 trackGone(router)
 watch(
-  () => [lockState.returnedFromLock, sessionsState.sessions] as const,
+  () => [lockState.returnedFromLock, sessionsOf(machine.value).sessions] as const,
   ([back, list]) => {
     if (!back || list === null) return
     lockState.returnedFromLock = false
@@ -195,9 +199,11 @@ onMounted(async () => {
       </div>
     </main>
 
-    <AgentSettings v-if="ui.dialog === 'agentSettings'" @close="closeDialog()" />
+    <!-- A new one for another machine (PRD-33). -->
+    <AgentSettings v-if="ui.dialog === 'agentSettings'" :key="ui.machine" @close="closeDialog()" />
     <NewConversation
       v-else-if="ui.dialog === 'newConversation'"
+      :key="ui.machine"
       :preset="ui.preset"
       @close="closeDialog()"
     />

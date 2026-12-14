@@ -3,15 +3,29 @@
 // events; of the ended ones, the 20 shown last are kept. Each also holds how the conversation
 // window looked when it was left, which this module stores but never reads. Kept in memory only,
 // and forgotten on signing out.
+//
+// A conversation is one of a machine's (PRD-33): the cache keeps them by machine and id, follows
+// each machine's events by its own `seq`, and reads them through that machine. Those of a machine
+// that is offline or incompatible are not loaded ahead; a removed machine's are forgotten.
 
 import { effectScope, onScopeDispose, reactive, watch, type EffectScope } from 'vue'
-import { ApiError, getItems, Unreachable, type ItemsView } from './api'
+import { ApiError, getItems, Unreachable, type ItemsView, type MachineId } from './api'
 import { applyEvent } from './conversation'
-import { onResync, onSessionEvent, type SessionEvent } from './events'
-import { registerTabSeq, removeSessions, replaceSessionFrom, sessionsState } from './sessions'
+import {
+  onMachineEvent,
+  onMachineResync,
+  onResync,
+  onSessionEvent,
+  type MachineEvent,
+  type SessionEvent,
+} from './events'
+import { machinesState } from './machines'
+import { registerTabSeq, removeSessions, replaceSessionFrom, sessionsOf } from './sessions'
 
 /** A conversation in the cache. Reactive; the cache updates `view` in place. */
 export interface CachedConversation {
+  /** The machine it is on. */
+  machine: MachineId
   id: string
   /**
    * 'loading': no content yet (first read); 'ready': `view` can be drawn; 'failed': the read
@@ -60,26 +74,30 @@ interface Reading {
   waiters: ((ok: boolean) => void)[]
 }
 
-const entries = new Map<string, CachedConversation>()
-const readings = new Map<string, Reading>()
-// The ids waiting for a slot; the one shown first.
-let queue: string[] = []
+// By `keyOf`: a machine and an id.
+type Key = string
+const keyOf = (m: MachineId, id: string): Key => `${m}/${id}`
+
+const entries = new Map<Key, CachedConversation>()
+const readings = new Map<Key, Reading>()
+// The keys waiting for a slot; the one shown first.
+let queue: Key[] = []
 // How many requests are out.
 let active = 0
 let pumping = false
 // The conversations shown now (opened and not released yet); never dropped.
-const displayed = new Set<string>()
+const displayed = new Set<Key>()
 // When each was last shown, by a counter (not the clock: two in one millisecond would tie).
-const shownAt = new Map<string, number>()
+const shownAt = new Map<Key, number>()
 let shownCount = 0
 // Bumped on reset: an answer to a request sent before is dropped, slot and all.
 let generation = 0
-// The newest `seq` of any session event received.
-let latestSeq = 0
+// The newest `seq` of any session event received, by machine.
+const latestSeq = new Map<MachineId, number>()
 // Where the event subscriptions and the watch of the list live; `null` until started.
 let scope: EffectScope | null = null
-// The live sessions on the list when it was last looked at.
-let lastLive = new Set<string>()
+// The live sessions on the lists when they were last looked at.
+let lastLive = new Set<Key>()
 
 /**
  * For the conversation window only: this one is to be shown. Without an entry, makes one and
@@ -87,29 +105,39 @@ let lastLive = new Set<string>()
  * is read again. Counts as shown (a shown one is never dropped). The same id gives the same
  * object.
  */
-export function openConversation(id: string): CachedConversation {
-  displayed.add(id)
-  let entry = entries.get(id)
+export function openConversation(id: string, m: MachineId = 'local'): CachedConversation {
+  const key = keyOf(m, id)
+  displayed.add(key)
+  let entry = entries.get(key)
   if (!entry) {
-    entry = create(id)
-    ask(id, true)
+    entry = create(m, id)
+    ask(key, true)
     evict()
   } else if (entry.status === 'failed') {
     entry.status = 'loading'
-    ask(id, true)
+    ask(key, true)
   }
   // A read queued already (to load ahead, or to read again) goes first too.
-  if (queue.includes(id)) queue = [id, ...queue.filter((q) => q !== id)]
+  if (queue.includes(key)) queue = [key, ...queue.filter((q) => q !== key)]
   return entry
+}
+
+/**
+ * For the conversation window only: the entry of conversation `id` of machine `m` when the cache
+ * holds one, without reading it (for a machine that cannot be read now).
+ */
+export function peekConversation(id: string, m: MachineId = 'local'): CachedConversation | null {
+  return entries.get(keyOf(m, id)) ?? null
 }
 
 /**
  * For the conversation window only: this one is no longer shown (left, or unmounted). An entry
  * whose `view` is `unavailable` is dropped now.
  */
-export function releaseConversation(id: string): void {
-  displayed.delete(id)
-  if (entries.get(id)?.view?.unavailable) drop(id)
+export function releaseConversation(id: string, m: MachineId = 'local'): void {
+  const key = keyOf(m, id)
+  displayed.delete(key)
+  if (entries.get(key)?.view?.unavailable) drop(key)
   evict()
 }
 
@@ -117,8 +145,9 @@ export function releaseConversation(id: string): void {
  * Its first screen is drawn: it counts as seen, for which ended ones are kept. Not called for
  * those passed through quickly.
  */
-export function markShown(id: string): void {
-  if (entries.has(id)) shownAt.set(id, ++shownCount)
+export function markShown(id: string, m: MachineId = 'local'): void {
+  const key = keyOf(m, id)
+  if (entries.has(key)) shownAt.set(key, ++shownCount)
   evict()
 }
 
@@ -127,17 +156,22 @@ export function markShown(id: string): void {
  * once the new content is in place, `false` if the read failed or the entry is gone. Never
  * rejects.
  */
-export function refreshConversation(id: string): Promise<boolean> {
-  if (!entries.has(id)) return Promise.resolve(false)
+export function refreshConversation(id: string, m: MachineId = 'local'): Promise<boolean> {
+  return refreshKey(keyOf(m, id))
+}
+
+function refreshKey(key: Key): Promise<boolean> {
+  const entry = entries.get(key)
+  if (!entry) return Promise.resolve(false)
   return new Promise((resolve) => {
-    const r = readings.get(id)
+    const r = readings.get(key)
     if (r) {
       // Asked after the request went out: its answer counts only if it is new enough.
-      if (r.sent) r.needSeq = Math.max(r.needSeq ?? 0, latestSeq)
+      if (r.sent) r.needSeq = Math.max(r.needSeq ?? 0, latestSeq.get(entry.machine) ?? 0)
       r.waiters.push(resolve)
       return
     }
-    ask(id, false).waiters.push(resolve)
+    ask(key, false).waiters.push(resolve)
   })
 }
 
@@ -147,7 +181,9 @@ export function startConversationCache(): void {
   scope = effectScope(true)
   scope.run(() => {
     onScopeDispose(onSessionEvent(onEvent))
-    onScopeDispose(onResync(onResyncEvent))
+    onScopeDispose(onResync(() => onResyncEvent('local')))
+    onScopeDispose(onMachineResync(onResyncEvent))
+    onScopeDispose(onMachineEvent(onMachine))
     watch(() => [...liveIds()], preload, { immediate: true })
   })
 }
@@ -157,35 +193,36 @@ export function resetConversationCache(): void {
   generation++
   scope?.stop()
   scope = null
-  for (const id of [...entries.keys()]) drop(id)
+  for (const key of [...entries.keys()]) drop(key)
   readings.clear()
   queue = []
   active = 0
   displayed.clear()
   shownAt.clear()
   shownCount = 0
-  latestSeq = 0
+  latestSeq.clear()
   lastLive = new Set()
 }
 
-function create(id: string): CachedConversation {
+function create(m: MachineId, id: string): CachedConversation {
   const entry: CachedConversation = reactive<CachedConversation>({
+    machine: m,
     id,
     status: 'loading',
     view: null,
     ui: null,
   })
-  entries.set(id, entry)
+  entries.set(keyOf(m, id), entry)
   return entry
 }
 
-/** Queues a read of `id` (`first`: ahead of the others), unless one is queued or out already. */
-function ask(id: string, first: boolean): Reading {
-  let r = readings.get(id)
+/** Queues a read of `key` (`first`: ahead of the others), unless one is queued or out already. */
+function ask(key: Key, first: boolean): Reading {
+  let r = readings.get(key)
   if (!r) {
     r = { sent: false, needSeq: null, voided: false, early: [], waiters: [] }
-    readings.set(id, r)
-    queue = first ? [id, ...queue] : [...queue, id]
+    readings.set(key, r)
+    queue = first ? [key, ...queue] : [...queue, key]
   }
   pump()
   return r
@@ -201,52 +238,52 @@ function pump() {
   queueMicrotask(() => {
     pumping = false
     while (active < MAX_READS && queue.length > 0) {
-      const id = queue.shift()!
-      const r = readings.get(id)
-      if (!r || r.sent || !entries.has(id)) continue
+      const key = queue.shift()!
+      const r = readings.get(key)
+      if (!r || r.sent || !entries.has(key)) continue
       active++
       r.sent = true
-      send(id, r)
+      send(key, r)
     }
   })
 }
 
 /** Sends the request of `r`. Only the one shown without content yet may show "Can't reach". */
-function send(id: string, r: Reading) {
-  const entry = entries.get(id)!
-  const quiet = !(displayed.has(id) && entry.view === null)
+function send(key: Key, r: Reading) {
+  const entry = entries.get(key)!
+  const quiet = !(displayed.has(key) && entry.view === null)
   const mine = generation
-  getItems(id, { quiet }).then(
+  getItems(entry.id, { quiet }, entry.machine).then(
     (answer) => {
-      if (mine === generation) landed(id, r, answer)
+      if (mine === generation) landed(key, r, answer)
     },
     (e: unknown) => {
-      if (mine === generation) failed(id, r, e, quiet)
+      if (mine === generation) failed(key, r, e, quiet)
     },
   )
 }
 
 /** Whether `r` is still the read of an entry (not dropped since). */
-function current(id: string, r: Reading): CachedConversation | null {
-  return readings.get(id) === r ? (entries.get(id) ?? null) : null
+function current(key: Key, r: Reading): CachedConversation | null {
+  return readings.get(key) === r ? (entries.get(key) ?? null) : null
 }
 
 /** Ends `r`: its slot is free, and those waiting learn `ok`. */
-function finish(id: string, r: Reading, ok: boolean) {
-  if (readings.get(id) === r) readings.delete(id)
+function finish(key: Key, r: Reading, ok: boolean) {
+  if (readings.get(key) === r) readings.delete(key)
   active--
   pump()
   for (const resolve of r.waiters.splice(0)) resolve(ok)
 }
 
-function landed(id: string, r: Reading, answer: ItemsView) {
-  const entry = current(id, r)
-  if (!entry) return finish(id, r, false)
+function landed(key: Key, r: Reading, answer: ItemsView) {
+  const entry = current(key, r)
+  if (!entry) return finish(key, r, false)
   if (r.voided) {
     // Sent before a resync: it may be older than what was missed. The events keep waiting.
     r.voided = false
     r.needSeq = null
-    return send(id, r)
+    return send(key, r)
   }
   const seq = answer.seq
   let again = false
@@ -256,81 +293,97 @@ function landed(id: string, r: Reading, answer: ItemsView) {
   entry.view = answer
   entry.status = 'ready'
   // The history may hold a newer title and time than the list.
-  replaceSessionFrom(answer.session, answer.seq)
-  registerTabSeq(id, answer.seq)
+  replaceSessionFrom(answer.session, answer.seq, entry.machine)
+  registerTabSeq(entry.id, answer.seq, entry.machine)
   if (r.needSeq !== null && seq < r.needSeq) {
     // Asked for again meanwhile, and this answer is older than what was known then.
     r.needSeq = null
     r.early = []
-    return send(id, r)
+    return send(key, r)
   }
-  finish(id, r, true)
-  if (again) void refreshConversation(id)
+  finish(key, r, true)
+  if (again) void refreshKey(key)
 }
 
-function failed(id: string, r: Reading, e: unknown, quiet: boolean) {
-  const entry = current(id, r)
-  if (!entry) return finish(id, r, false)
+function failed(key: Key, r: Reading, e: unknown, quiet: boolean) {
+  const entry = current(key, r)
+  if (!entry) return finish(key, r, false)
   if (e instanceof ApiError && e.status === 404) {
     // Removed in another window: off the list, and out of the cache.
-    removeSessions([id])
-    drop(id)
-    return finish(id, r, false)
+    removeSessions([entry.id], entry.machine)
+    drop(key)
+    return finish(key, r, false)
   }
-  if (quiet && e instanceof Unreachable && displayed.has(id) && entry.view === null) {
+  if (quiet && e instanceof Unreachable && displayed.has(key) && entry.view === null) {
     // It became the one shown without content while it was read: try once more, loudly.
     r.voided = false
-    return send(id, r)
+    return send(key, r)
   }
   r.voided = false
   if (entry.view === null) entry.status = 'failed'
-  finish(id, r, false)
+  finish(key, r, false)
 }
 
 /** Forgets an entry: out of the queue, and those waiting on it learn `false`. */
-function drop(id: string) {
-  entries.delete(id)
-  queue = queue.filter((q) => q !== id)
-  displayed.delete(id)
-  shownAt.delete(id)
-  const r = readings.get(id)
+function drop(key: Key) {
+  entries.delete(key)
+  queue = queue.filter((q) => q !== key)
+  displayed.delete(key)
+  shownAt.delete(key)
+  const r = readings.get(key)
   if (!r) return
-  readings.delete(id)
+  readings.delete(key)
   // A request that is out frees its slot when its answer comes.
   for (const resolve of r.waiters.splice(0)) resolve(false)
 }
 
 function onEvent(e: SessionEvent) {
-  latestSeq = Math.max(latestSeq, e.seq)
-  const entry = entries.get(e.session)
+  latestSeq.set(e.machine, Math.max(latestSeq.get(e.machine) ?? 0, e.seq))
+  const key = keyOf(e.machine, e.session)
+  const entry = entries.get(key)
   if (!entry) return
-  if (e.type === 'session.removed') return drop(e.session)
-  const r = readings.get(e.session)
+  if (e.type === 'session.removed') return drop(key)
+  const r = readings.get(key)
   if (r?.sent) r.early.push(e)
   const view = entry.view
   if (view === null || e.seq <= view.seq) return
-  if (applyEvent(view, e) === 'read-again') void refreshConversation(e.session)
+  if (applyEvent(view, e) === 'read-again') void refreshKey(key)
 }
 
-/** The sessions on the list that are not ended (running or waiting). */
-function liveIds(): Set<string> {
-  return new Set(
-    (sessionsState.sessions ?? []).filter((s) => s.state !== 'ended').map((s) => s.id),
-  )
+/** A removed machine's conversations are gone with it. */
+function onMachine(e: MachineEvent) {
+  if (e.type !== 'machine.removed' || e.id === null) return
+  for (const [key, entry] of [...entries]) if (entry.machine === e.id) drop(key)
+  latestSeq.delete(e.id)
+}
+
+/**
+ * The sessions on the lists that are not ended (running or waiting), of this machine and of each
+ * other machine that can be read now.
+ */
+function liveIds(): Set<Key> {
+  const live = new Set<Key>()
+  for (const m of machinesState.order) {
+    const st = sessionsOf(m)
+    if (st.offline || st.incompatible) continue
+    for (const s of st.sessions ?? []) if (s.state !== 'ended') live.add(keyOf(m, s.id))
+  }
+  return live
 }
 
 /**
  * Loads every live session ahead: one not in the cache is read; one in it that has just become
  * live (an ended one resumed) is read again.
  */
-function preload(ids: string[]) {
-  const live = new Set(ids)
-  for (const id of live) {
-    if (!entries.has(id)) {
-      create(id)
-      ask(id, false)
-    } else if (!lastLive.has(id)) {
-      void refreshConversation(id)
+function preload(keys: Key[]) {
+  const live = new Set(keys)
+  for (const key of live) {
+    if (!entries.has(key)) {
+      const at = key.lastIndexOf('/')
+      create(key.slice(0, at), key.slice(at + 1))
+      ask(key, false)
+    } else if (!lastLive.has(key)) {
+      void refreshKey(key)
     }
   }
   lastLive = live
@@ -338,21 +391,23 @@ function preload(ids: string[]) {
 }
 
 /**
- * What was missed cannot be given: the live and the shown ones are read again (a read that is out
- * may be older than what was missed: its answer is thrown away), and the other ended ones are
- * forgotten (they get no events, and a core that started again counts `seq` from the start).
+ * What was missed of machine `m` cannot be given: its live and shown ones are read again (a read
+ * that is out may be older than what was missed: its answer is thrown away), and its other ended
+ * ones are forgotten (they get no events, and a core that started again counts `seq` from the
+ * start).
  */
-function onResyncEvent() {
-  latestSeq = 0
+function onResyncEvent(m: MachineId) {
+  latestSeq.delete(m)
   const live = liveIds()
-  for (const id of [...entries.keys()]) {
-    if (live.has(id) || displayed.has(id)) {
-      const r = readings.get(id)
+  for (const [key, entry] of [...entries]) {
+    if (entry.machine !== m) continue
+    if (live.has(key) || displayed.has(key)) {
+      const r = readings.get(key)
       if (r?.sent) {
         r.voided = true
         r.needSeq = null
-      } else void refreshConversation(id)
-    } else drop(id)
+      } else void refreshKey(key)
+    } else drop(key)
   }
 }
 
@@ -362,11 +417,11 @@ function onResyncEvent() {
  */
 function evict() {
   const live = liveIds()
-  const ended = [...entries.keys()].filter((id) => !live.has(id))
+  const ended = [...entries.keys()].filter((key) => !live.has(key))
   const extra = ended.length - KEEP_ENDED
   if (extra <= 0) return
   ended
-    .filter((id) => !displayed.has(id))
+    .filter((key) => !displayed.has(key))
     .sort((a, b) => (shownAt.get(a) ?? 0) - (shownAt.get(b) ?? 0))
     .slice(0, extra)
     .forEach(drop)

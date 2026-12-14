@@ -4,8 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RECONNECT_MS } from '../src/events'
 import type { Session } from '../src/api'
 import { session } from '../src/session'
-import { sessionsState } from '../src/sessions'
+import { sessionRoute, sessionsState } from '../src/sessions'
 import { isScrolledUp } from '../src/components/conversation/scroll'
+import { texts } from '../src/texts'
 import { ui } from '../src/ui'
 import {
   answer,
@@ -849,3 +850,224 @@ async function showS2() {
   await router.push('/sessions/S2')
   await settle()
 }
+
+describe('a conversation of another machine (PRD-33)', () => {
+  const box = {
+    id: 'a',
+    name: 'box',
+    target: 'wc@box',
+    os: 'linux',
+    state: 'connected',
+    reason: null,
+    actions: [],
+    warnings: [],
+    compatible: true,
+    remoteVersion: '0.8.0',
+    remoteApi: 1,
+  }
+  const remote = (path: string) => `/api/machines/a/api${path}`
+
+  /** Signed in with machine `a`, whose S1 (running) is open on `/m/a/sessions/S1`. */
+  async function openRemote(
+    view: unknown = viewOf(),
+    list: Record<string, unknown> = {},
+    machine: Record<string, unknown> = {},
+  ) {
+    answer('GET /api/auth/state', state(true, true))
+    answer('GET /api/machines', {
+      status: 200,
+      body: { machines: [{ ...box, ...machine }], configHosts: [] },
+    })
+    answer(`GET ${remote('/sessions')}`, {
+      status: 200,
+      body: { sessions: [sessionOf('S1', { state: 'running' })], seq: 4, run: 'Ra', ...list },
+    })
+    answer(`GET ${remote('/agents')}`, { status: 200, body: { agents: [agent] } })
+    answer(`GET ${remote('/sessions/S1/items')}`, { status: 200, body: view })
+    await open('/m/a/sessions/S1')
+    lastSocket().serverOpen()
+    lastSocket().serverSend({
+      machine: 'local',
+      seq: 0,
+      type: 'hello',
+      session: null,
+      data: { run: 'R', machines: { a: 'Ra' } },
+    })
+    await settle()
+  }
+
+  it('opens on its own address and reads it from that machine (V16)', async () => {
+    expect(sessionRoute('local', 'S1')).toBe('/sessions/S1')
+    expect(sessionRoute('a', 'S1')).toBe('/m/a/sessions/S1')
+    await openRemote(viewOf({ items: [{ type: 'user', text: 'over there' }] }))
+    expect(byTest('conversation').exists()).toBe(true)
+    expect(byTest('items').text()).toContain('over there')
+    const items = calls.filter((c) => c.path.endsWith('/sessions/S1/items')).map((c) => c.path)
+    expect(items).toEqual([remote('/sessions/S1/items')])
+  })
+
+  it('every call about it goes to that machine (V18)', async () => {
+    const accepted = { status: 202, body: {} }
+    answer(`POST ${remote('/sessions/S1/prompts')}`, { status: 202, body: { queueId: 'p1' } })
+    answer(`POST ${remote('/sessions/S1/interrupt')}`, accepted)
+    answer(`POST ${remote('/sessions/S1/requests/r1')}`, { status: 204 })
+    answer(`POST ${remote('/sessions/S1/background/b1/stop')}`, accepted)
+    await openRemote(viewOf({ items: [{ type: 'user', text: 'hi' }] }))
+    const send = async (...events: unknown[]) => {
+      for (const e of events) lastSocket().serverSend({ ...(e as object), machine: 'a' })
+      await settle()
+    }
+
+    await byTest('chat-input').setValue('hello')
+    await byTest('chat-input').trigger('keydown', { key: 'Enter' })
+    await settle()
+
+    await send(ev(6, 'turn_started'))
+    await byTest('stop').trigger('click')
+    await settle()
+
+    await send(
+      ev(7, 'request', {
+        requestId: 'r1',
+        kind: 'permission',
+        title: 'Run ls',
+        body: null,
+        options: [{ id: 'allow', label: 'Allow' }],
+      }),
+    )
+    await byTest('request-option').trigger('click')
+    await settle()
+
+    await send(
+      ev(8, 'state', {
+        state: 'running',
+        turnRunning: true,
+        background: [{ id: 'b1', kind: 'shell', description: 'build', startedAt: null, stoppable: true }],
+      }),
+    )
+    if (byTest('background-dock-toggle').attributes('aria-expanded') === 'false') {
+      await byTest('background-dock-toggle').trigger('click')
+    }
+    await byTest('background-stop').trigger('click')
+    await settle()
+
+    const posts = calls.filter((c) => c.method === 'POST').map((c) => c.path)
+    expect(posts).toEqual([
+      remote('/sessions/S1/prompts'),
+      remote('/sessions/S1/interrupt'),
+      remote('/sessions/S1/requests/r1'),
+      remote('/sessions/S1/background/b1/stop'),
+    ])
+  })
+
+  const machineEvent = (seq: number, type: string, data: unknown) => ({
+    machine: 'local',
+    seq,
+    type,
+    session: null,
+    data,
+  })
+  const itemReads = () => calls.filter((c) => c.path === remote('/sessions/S1/items')).length
+  const offlineList = { seq: 0, run: '', offline: true }
+
+  it("offline: not read; says so, in the composer's place too (V19)", async () => {
+    await openRemote(viewOf(), offlineList, { state: 'offline', reason: 'unreachable' })
+    expect(itemReads()).toBe(0)
+    expect(byTest('machine-unreadable').text()).toBe(texts.machineOfflineConversation)
+    expect(byTest('items-loading').exists()).toBe(false)
+    expect(byTest('chat-input').exists()).toBe(false)
+    expect(byTest('machine-readonly').text()).toBe(texts.machineOfflineComposer)
+  })
+
+  it('going offline keeps the content and takes the field away; back, it returns (V20)', async () => {
+    await openRemote(viewOf({ items: [{ type: 'user', text: 'kept' }] }))
+    const input = byTest('chat-input').element as HTMLTextAreaElement
+    input.focus()
+    expect(document.activeElement).toBe(input)
+
+    lastSocket().serverSend(machineEvent(1, 'machine.state', { id: 'a', state: 'offline' }))
+    await settle()
+    expect(byTest('items').text()).toContain('kept')
+    expect(byTest('chat-input').exists()).toBe(false)
+    expect(byTest('machine-readonly').text()).toBe(texts.machineOfflineComposer)
+    expect(document.activeElement).not.toBe(input)
+
+    lastSocket().serverSend(machineEvent(2, 'machine.state', { id: 'a', state: 'connected' }))
+    lastSocket().serverSend(machineEvent(3, 'machine.resync', { id: 'a' }))
+    await settle()
+    expect(byTest('machine-readonly').exists()).toBe(false)
+    expect(byTest('chat-input').exists()).toBe(true)
+    expect(byTest('items').text()).toContain('kept')
+  })
+
+  it('incompatible: read-only, saying why (V21)', async () => {
+    await openRemote(viewOf({ items: [{ type: 'user', text: 'hi' }] }), {}, { compatible: false })
+    expect(byTest('chat-input').exists()).toBe(false)
+    expect(byTest('send').exists()).toBe(false)
+    expect(byTest('machine-readonly').text()).toBe(texts.machineIncompatibleComposer)
+  })
+
+  it('back online: the conversation that waited is read, from the bottom (V22)', async () => {
+    await openRemote(viewOf(), offlineList, { state: 'offline' })
+    expect(itemReads()).toBe(0)
+    const scrollTo = vi.spyOn(Element.prototype, 'scrollTo')
+    answer(`GET ${remote('/sessions')}`, {
+      status: 200,
+      body: { sessions: [sessionOf('S1', { state: 'running' })], seq: 4, run: 'Ra' },
+    })
+    answer(`GET ${remote('/sessions/S1/items')}`, {
+      status: 200,
+      body: viewOf({ items: [{ type: 'user', text: 'there' }] }),
+    })
+    lastSocket().serverSend(machineEvent(1, 'machine.state', { id: 'a', state: 'connected' }))
+    lastSocket().serverSend(machineEvent(2, 'machine.resync', { id: 'a' }))
+    await settle()
+    expect(itemReads()).toBe(1)
+    expect(byTest('items').text()).toContain('there')
+    expect(byTest('chat-input').exists()).toBe(true)
+    // The first read is put at the bottom (the conversation view's `show`).
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: expect.any(Number), behavior: 'auto' })
+    scrollTo.mockRestore()
+  })
+
+  it("opens a picture in a new tab through that machine", async () => {
+    answer(`GET ${remote('/pictures/P1')}`, { status: 200, body: {} })
+    const picture = {
+      type: 'tool',
+      title: 'Flow',
+      ok: true,
+      toolCallId: 'p1',
+      kind: 'picture',
+      target: 'Flow',
+      input: null,
+      output: 'Shown.',
+      diff: null,
+      truncated: false,
+      picture: { id: 'P1', path: '/w/flow.html', title: 'Flow' },
+    }
+    await openRemote(viewOf({ items: [{ type: 'user', text: 'draw' }, picture] }))
+    await unfold()
+    expect(byTest('picture-open').attributes('href')).toBe(remote('/pictures/P1/view'))
+  })
+
+  it("an ended conversation's Agent settings are its machine's", async () => {
+    const stuck = sessionOf('S1', {
+      state: 'ended',
+      agentStatus: 'cli_not_found',
+      resumable: { ok: false, reason: null },
+    })
+    await openRemote(viewOf({ session: stuck }), { sessions: [stuck] })
+    await byTest('open-agent-settings').trigger('click')
+    await settle()
+    expect(ui.dialog).toBe('agentSettings')
+    expect(ui.machine).toBe('a')
+  })
+
+  it('a machine removed takes its conversation off the page: the empty state', async () => {
+    await openRemote(viewOf({ items: [{ type: 'user', text: 'hi' }] }))
+    lastSocket().serverSend(machineEvent(1, 'machine.removed', { id: 'a', name: 'box' }))
+    await settle()
+    expect(byTest('conversation').exists()).toBe(false)
+    expect(byTest('empty').exists()).toBe(true)
+  })
+})

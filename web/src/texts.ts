@@ -82,6 +82,11 @@ export const texts = {
   passkeyNeedsHostname: 'Fingerprint unlock needs a web address with a name, not an IP address.',
   conversationGone: 'That conversation no longer exists.',
   unreachable: "Can't reach Alweice Hub. Is it running? Start it with alweice-hub start.",
+  machineUnreachable: "Can't reach this machine.",
+  machineOfflineComposer: 'This machine is offline.',
+  machineOfflineConversation:
+    "This machine is offline. You'll see this conversation once it's connected again.",
+  machineIncompatibleComposer: "This machine's Alweice Hub version doesn't match this one.",
   retry: 'Retry',
   mismatch:
     "This web app doesn't match the running core. Rebuild or reinstall so they are the same version.",

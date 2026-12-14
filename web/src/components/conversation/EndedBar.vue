@@ -8,6 +8,7 @@ import { texts } from '../../texts'
 import { openAgentSettings } from '../../ui'
 import Btn from '../ui/Btn.vue'
 import Icon from '../ui/Icon.vue'
+import { useMachine } from './machine'
 import MoreMenu from './MoreMenu.vue'
 
 const props = defineProps<{
@@ -18,6 +19,8 @@ const props = defineProps<{
   resuming: boolean
   resumeError: string
 }>()
+// The conversation's machine: its agents are the ones to fix (PRD-33).
+const machine = useMachine()
 const emit = defineEmits<{ resume: [] }>()
 </script>
 
@@ -71,7 +74,7 @@ const emit = defineEmits<{ resume: [] }>()
         v-if="props.session.agentStatus !== 'ok'"
         size="sm"
         data-test="open-agent-settings"
-        @click="openAgentSettings()"
+        @click="openAgentSettings(machine)"
       >
         {{ texts.agentSettings }}
       </Btn>

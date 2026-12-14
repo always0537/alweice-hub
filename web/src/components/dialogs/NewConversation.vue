@@ -18,9 +18,9 @@ import {
   type ExistingSession,
   type Session,
 } from '../../api'
-import { addSession } from '../../sessions'
+import { addSession, sessionRoute } from '../../sessions'
 import { texts } from '../../texts'
-import { openAgentSettings } from '../../ui'
+import { openAgentSettings, ui } from '../../ui'
 import Btn from '../ui/Btn.vue'
 import FolderPicker from '../ui/FolderPicker.vue'
 import Icon from '../ui/Icon.vue'
@@ -31,12 +31,16 @@ import Select from '../ui/Select.vue'
 const { preset = null } = defineProps<{ preset?: { cwd: string } | null }>()
 const emit = defineEmits<{ close: [] }>()
 const router = useRouter()
+// The machine the conversation starts on (PRD-33); App.vue mounts a new dialog for another one.
+const machine = ui.machine
 
 // `null` while the agents are on their way.
 const agents = ref<Agent[] | null>(null)
 const agentId = ref('')
-// The working folder used last, kept in this browser to fill in next time.
-const LAST_FOLDER_KEY = 'alweice-hub.lastWorkingFolder'
+// The working folder used last, kept in this browser to fill in next time; one per machine, as
+// another machine's folders are its own.
+const LAST_FOLDER_KEY =
+  machine === 'local' ? 'alweice-hub.lastWorkingFolder' : `alweice-hub.lastWorkingFolder.${machine}`
 function lastFolder(): string {
   try {
     return localStorage.getItem(LAST_FOLDER_KEY) ?? ''
@@ -67,7 +71,7 @@ const picked = ref('')
 
 onMounted(async () => {
   try {
-    const list = await listAgentsWithDefault()
+    const list = await listAgentsWithDefault(machine)
     agents.value = list.agents
     // The default agent when it can be used, otherwise the first one that can.
     const usable = list.agents.filter((a) => a.status === 'ok')
@@ -120,7 +124,7 @@ async function list() {
   listedFor = target()
   listing.value = true
   try {
-    const sessions = await listExisting(which.id, cwd)
+    const sessions = await listExisting(which.id, cwd, machine)
     if (mine === generation) listed.value = { agent: which, folder: cwd, sessions }
   } catch (e) {
     if (mine !== generation || !(e instanceof ApiError)) return
@@ -151,7 +155,7 @@ function onFolderEnter(e: KeyboardEvent) {
 /** Closes this dialog for Agent settings: one dialog at a time. */
 function toAgentSettings() {
   emit('close')
-  openAgentSettings()
+  openAgentSettings(machine)
 }
 
 function when(updatedAt: number | null): string | undefined {
@@ -197,15 +201,15 @@ async function send() {
     let added: Session
     if (isNew.value) {
       // No first message: the conversation opens and you write in it.
-      added = await createSession(agentId.value, folder.value, '')
+      added = await createSession(agentId.value, folder.value, '', machine)
     } else {
       const from = listed.value!
-      added = await importSession(from.agent.id, picked.value, from.folder)
+      added = await importSession(from.agent.id, picked.value, from.folder, machine)
     }
     if (preset === null) rememberFolder(added.cwd)
-    addSession(added)
+    addSession(added, machine)
     emit('close')
-    await router.push(`/sessions/${encodeURIComponent(added.id)}`)
+    await router.push(sessionRoute(machine, added.id))
   } catch (e) {
     // What was typed stays, to fix and send again.
     if (!(e instanceof ApiError)) return
@@ -284,6 +288,7 @@ const label = 'mb-1.5 block text-[13px] font-medium text-fg-2'
         <FolderPicker
           v-if="pickingFolder"
           :start="folder"
+          :machine="machine"
           @close="pickingFolder = false"
           @pick="onPicked"
         />

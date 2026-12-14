@@ -25,6 +25,12 @@
 // else as a message; a queued command shows as the list says, with a button that cancels it.
 // What is typed when the page locks is kept (`draft.ts`) and comes back, with the focus, when the
 // conversation opens again (PRD-27).
+// A conversation of another machine (PRD-33, `/m/<machine>/sessions/<id>`) is read from and
+// acted on through that machine. While the core cannot reach the machine, or its Hub's API
+// differs from this one's, the conversation is read-only: what the cache holds stays, a line
+// saying why takes the composer's place, and one with no content yet is not read (it would only
+// fail) until the machine is back; its first content then shows from the bottom, as any first
+// read does.
 import {
   computed,
   nextTick,
@@ -50,12 +56,14 @@ import {
   setModel,
   type CommandSpec,
   type ItemsView,
+  type MachineId,
   type QueuedPrompt,
 } from '../../api'
 import { parseCommand, useCommands } from '../../commands'
 import {
   markShown,
   openConversation,
+  peekConversation,
   refreshConversation,
   releaseConversation,
   type CachedConversation,
@@ -63,12 +71,15 @@ import {
 } from '../../conversations'
 import { compactionBusy } from '../../conversation'
 import { clearDraft, saveDraft, takeDraft } from '../../draft'
-import { eventsState, onResync, onSessionEvent } from '../../events'
+import { eventsState, onMachineResync, onResync, onSessionEvent } from '../../events'
 import { lockState } from '../../lock'
+import { machineOf } from '../../machines'
+import { selectedMachine } from '../../selected'
 import {
+  openSession,
   removeSessions,
   replaceSession,
-  sessionsState,
+  sessionsOf,
   statusOf,
   titleOf,
 } from '../../sessions'
@@ -92,18 +103,47 @@ import { STOP_WAIT_MS } from './stop'
 import TaskDock from './TaskDock.vue'
 import { todoState, todoStateKey } from './todos'
 import TurnBlock from './TurnBlock.vue'
+import { machineKey } from './machine'
 import { layoutTurns } from './turns'
 import { useProgressiveBlocks } from './useProgressiveBlocks'
 
 const route = useRoute()
 const id = computed(() => String(route.params.id))
-const current = computed(() => sessionsState.sessions?.find((s) => s.id === id.value) ?? null)
+// The machine the conversation is on (PRD-33): every call about it goes there.
+const machine = computed<MachineId>(() => selectedMachine(route))
+provide(machineKey, machine)
+// Which conversation is shown: an id alone could be another machine's too.
+const shownKey = computed(() => `${machine.value}/${id.value}`)
+/** What a draft is kept under: the id for this machine's conversations, as before PRD-33. */
+const draftKey = (m: MachineId, sessionId: string) =>
+  m === 'local' ? sessionId : `${m}/${sessionId}`
+const current = computed(
+  () => sessionsOf(machine.value).sessions?.find((s) => s.id === id.value) ?? null,
+)
 const live = computed(() => current.value !== null && current.value.state !== 'ended')
+// Its machine cannot be reached now, or runs a Hub whose API differs: read-only.
+const machineOffline = computed(
+  () => machine.value !== 'local' && sessionsOf(machine.value).offline,
+)
+const machineIncompatible = computed(
+  () =>
+    machine.value !== 'local' &&
+    (sessionsOf(machine.value).incompatible || machineOf(machine.value)?.compatible === false),
+)
+const readOnly = computed(() => machineOffline.value || machineIncompatible.value)
+// Its status mark: a result counts as seen while it is the conversation open.
+const status = computed(() => {
+  if (!current.value) return null
+  const open = openSession.value
+  const isOpen = open !== null && open.machine === machine.value && open.id === id.value
+  return statusOf(current.value, isOpen ? id.value : null)
+})
 
 const renameButton = useTemplateRef<HTMLButtonElement>('renameButton')
 const rename = useRename(
   () => id.value,
   () => renameButton.value,
+  () => machine.value,
 )
 const { editing: renaming, busy: renameBusy, error: renameError } = rename
 
@@ -117,10 +157,15 @@ const resumedNotice = ref<{ id: string; after: number } | null>(null)
 
 // The cache applies the events and reads again; here a turn that ends only ends Stopping.
 const stopEvents = onSessionEvent((e) => {
-  if (e.session === id.value && e.type === 'session.turn_ended') stopDone()
+  if (e.machine === machine.value && e.session === id.value && e.type === 'session.turn_ended') {
+    stopDone()
+  }
 })
 const stopResync = onResync(() => {
-  resumedNotice.value = null
+  if (machine.value === 'local') resumedNotice.value = null
+})
+const stopMachineResync = onMachineResync((m) => {
+  if (m === machine.value) resumedNotice.value = null
 })
 
 /** Forgets what was typed and shown for the session before. */
@@ -207,7 +252,7 @@ let focusDraft = false
 const sending = ref(false)
 const sendError = ref('')
 // The Hub's commands, as the core lists them (PRD-21).
-const { commands, load } = useCommands()
+const { commands, load } = useCommands(() => machine.value)
 // While a turn runs a message is still sent, and the core queues it: on a computer with Enter
 // (there is no Send button then), on a phone or tablet with the Send button beside Stop.
 const canSend = computed(() => !sending.value && text.value.trim() !== '')
@@ -216,6 +261,8 @@ async function send() {
   if (!canSend.value) return
   resumedNotice.value = null
   const sessionId = id.value
+  const m = machine.value
+  const at = shownKey.value
   sending.value = true
   sendError.value = ''
   const typed = text.value
@@ -227,13 +274,13 @@ async function send() {
       ? parseCommand(typed, commands.value ?? (await load()))
       : null
     // A message is sent as it was typed.
-    if (command) await sendCommand(sessionId, command)
-    else await sendPrompt(sessionId, typed)
+    if (command) await sendCommand(sessionId, command, m)
+    else await sendPrompt(sessionId, typed, m)
     clearDraft()
-    if (sessionId === id.value) text.value = ''
+    if (at === shownKey.value) text.value = ''
   } catch (e) {
     // What was typed stays.
-    if (e instanceof ApiError && sessionId === id.value) sendError.value = e.message
+    if (e instanceof ApiError && at === shownKey.value) sendError.value = e.message
   } finally {
     sending.value = false
   }
@@ -251,7 +298,7 @@ function specOf(q: QueuedPrompt): CommandSpec | null {
  * event); a failure (it has started already) shows nothing, the events tell what happened.
  */
 function cancel(q: QueuedPrompt) {
-  cancelQueued(id.value, q.queueId).catch(() => {})
+  cancelQueued(id.value, q.queueId, machine.value).catch(() => {})
   // The row and its button go: the field to write in takes the focus.
   document.getElementById('chat-input')?.focus()
 }
@@ -263,19 +310,19 @@ function cancel(q: QueuedPrompt) {
 async function compact() {
   if (sending.value) return
   resumedNotice.value = null
-  const sessionId = id.value
+  const at = shownKey.value
   sending.value = true
   sendError.value = ''
   try {
-    await sendCommand(sessionId, { name: 'compact' })
+    await sendCommand(id.value, { name: 'compact' }, machine.value)
   } catch (e) {
-    if (e instanceof ApiError && sessionId === id.value) sendError.value = e.message
+    if (e instanceof ApiError && at === shownKey.value) sendError.value = e.message
   } finally {
     sending.value = false
   }
   // The button cannot be pressed now: the focus goes back to the field to write in.
   await nextTick()
-  if (sessionId === id.value) document.getElementById('chat-input')?.focus()
+  if (at === shownKey.value) document.getElementById('chat-input')?.focus()
 }
 
 // Stopping: "Stopping…" until the turn ends, or for 10 seconds; then Stop can be pressed again.
@@ -291,15 +338,15 @@ function stopDone() {
 
 async function stop() {
   if (stopping.value) return
-  const sessionId = id.value
+  const at = shownKey.value
   stopError.value = ''
   stopping.value = true
   clearTimeout(stopTimer)
   stopTimer = setTimeout(() => (stopping.value = false), STOP_WAIT_MS)
   try {
-    await interruptSession(sessionId)
+    await interruptSession(id.value, machine.value)
   } catch (e) {
-    if (!(e instanceof ApiError) || sessionId !== id.value) return
+    if (!(e instanceof ApiError) || at !== shownKey.value) return
     clearTimeout(stopTimer)
     stopping.value = false
     stopError.value = texts.couldntStop(e.message)
@@ -314,7 +361,7 @@ async function pickModel(model: string) {
   if (!shown || model === shown.model) return
   switchError.value = ''
   try {
-    const now = await setModel(id.value, model)
+    const now = await setModel(id.value, model, machine.value)
     if (view.value === shown) shown.model = now
   } catch (e) {
     if (e instanceof ApiError && view.value === shown) {
@@ -328,7 +375,7 @@ async function pickMode(mode: string) {
   if (!shown || mode === shown.mode) return
   switchError.value = ''
   try {
-    const now = await setMode(id.value, mode)
+    const now = await setMode(id.value, mode, machine.value)
     if (view.value === shown) shown.mode = now
   } catch (e) {
     if (e instanceof ApiError && view.value === shown) {
@@ -344,13 +391,15 @@ const endError = ref('')
 
 async function end() {
   const sessionId = id.value
+  const m = machine.value
+  const at = shownKey.value
   ending.value = true
   endError.value = ''
   try {
-    await endSession(sessionId)
+    await endSession(sessionId, m)
   } catch (e) {
-    if (!(e instanceof ApiError) || sessionId !== id.value) return
-    if (e.status === 404) removeSessions([sessionId])
+    if (!(e instanceof ApiError) || at !== shownKey.value) return
+    if (e.status === 404) removeSessions([sessionId], m)
     else endError.value = e.message
   } finally {
     ending.value = false
@@ -380,26 +429,28 @@ const notResumable = computed(() => {
 async function resume() {
   if (resuming.value || !resumable.value) return
   const sessionId = id.value
+  const m = machine.value
+  const at = shownKey.value
   resuming.value = true
   resumeError.value = ''
   try {
-    const resumed = await resumeSession(sessionId)
-    replaceSession(resumed)
-    if (sessionId !== id.value) return
+    const resumed = await resumeSession(sessionId, m)
+    replaceSession(resumed, m)
+    if (at !== shownKey.value) return
     // Read again in the background: what is on screen stays until the new content arrives.
-    const ok = await refreshConversation(sessionId)
-    if (sessionId === id.value && ok && view.value !== null && live.value) {
-      resumedNotice.value = { id: sessionId, after: view.value.items.length }
+    const ok = await refreshConversation(sessionId, m)
+    if (at === shownKey.value && ok && view.value !== null && live.value) {
+      resumedNotice.value = { id: at, after: view.value.items.length }
     }
     // On a wide screen the field to write in takes the focus (on a phone the keyboard would
     // cover the conversation).
     await nextTick()
-    if (sessionId === id.value && window.matchMedia('(min-width: 761px)').matches) {
+    if (at === shownKey.value && window.matchMedia('(min-width: 761px)').matches) {
       document.getElementById('chat-input')?.focus()
     }
   } catch (e) {
-    if (!(e instanceof ApiError) || sessionId !== id.value) return
-    if (e.status === 404) removeSessions([sessionId])
+    if (!(e instanceof ApiError) || at !== shownKey.value) return
+    if (e.status === 404) removeSessions([sessionId], m)
     else resumeError.value = texts.couldntResume(e.message)
   } finally {
     resuming.value = false
@@ -430,7 +481,7 @@ watch(
     if (now) resumedNotice.value = null
   },
 )
-const showResumed = computed(() => live.value && resumedNotice.value?.id === id.value)
+const showResumed = computed(() => live.value && resumedNotice.value?.id === shownKey.value)
 
 // The conversation's own element: Ctrl+F in a field outside it stays the browser's.
 const root = useTemplateRef<HTMLElement>('root')
@@ -572,10 +623,11 @@ onBeforeUnmount(() => {
   clearTimeout(stopTimer)
   stopEvents()
   stopResync()
+  stopMachineResync()
   const shown = entry.value
   if (shown) {
     keepUi()
-    releaseConversation(shown.id)
+    releaseConversation(shown.id, shown.machine)
   }
 })
 
@@ -658,26 +710,29 @@ async function show(target: CachedConversation) {
     // Where the reader is now, not where they were in the conversation shown before.
     onScroll()
   }
-  markShown(target.id)
+  markShown(target.id, target.machine)
   placedDone = true
 }
 
 // Shown once the session is known to be on the list (after a reload the list may still be on
 // its way), and again whenever the address moves to another session.
 watch(
-  () => (current.value ? id.value : null),
-  (sessionId, old) => {
-    if (old !== null && old !== undefined) {
+  () => (current.value ? shownKey.value : null),
+  (key, old) => {
+    const before = entry.value
+    if (old !== null && old !== undefined && before) {
       keepUi()
-      releaseConversation(old)
+      releaseConversation(before.id, before.machine)
     }
-    if (sessionId === null) {
+    if (key === null) {
       entry.value = null
       return
     }
+    const sessionId = id.value
+    const m = machine.value
     resetPage()
     // What was typed here when the page locked comes back, with the focus (PRD-27).
-    const draft = takeDraft(sessionId)
+    const draft = takeDraft(draftKey(m, sessionId))
     if (draft !== null) {
       text.value = draft
       focusDraft = true
@@ -685,19 +740,43 @@ watch(
     }
     openGroups.clear()
     thinkingLater.clear()
-    const target = openConversation(sessionId)
-    entry.value = target
-    placed = false
-    placedDone = false
-    if (target.status === 'ready') void show(target)
+    openEntry(sessionId, m)
   },
   { immediate: true },
 )
+
+/**
+ * Shows the cache's entry of the conversation, reading it when there is none, unless its
+ * machine cannot be read now and the cache has no content for it: then nothing is shown (and
+ * nothing read) until it can be.
+ */
+function openEntry(sessionId: string, m: MachineId) {
+  if (readOnly.value && peekConversation(sessionId, m)?.status !== 'ready') {
+    entry.value = null
+    return
+  }
+  const target = openConversation(sessionId, m)
+  entry.value = target
+  placed = false
+  placedDone = false
+  if (target.status === 'ready') void show(target)
+}
+
+// Gone read-only: the field to write in goes, and with it the focus. Back again: a conversation
+// that waited for its machine is read now.
+watch(readOnly, (now) => {
+  if (now) {
+    const input = document.getElementById('chat-input')
+    if (input !== null && input === document.activeElement) input.blur()
+  } else if (entry.value === null && current.value) {
+    openEntry(id.value, machine.value)
+  }
+})
 // Locking takes this page down: what is typed is kept first (PRD-27 decision 10).
 watch(
   () => lockState.locked,
   (locked) => {
-    if (locked && current.value) saveDraft(id.value, text.value)
+    if (locked && current.value) saveDraft(draftKey(machine.value, id.value), text.value)
   },
   { flush: 'sync' },
 )
@@ -745,7 +824,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
       >
         <Icon name="menu" />
       </button>
-      <StatusMark :status="statusOf(current)" />
+      <StatusMark v-if="status" :status="status" />
       <h1 class="min-w-0 flex-1 truncate text-[13.5px] font-medium text-fg" data-test="narrow-title">
         <RenameField
           v-if="renaming"
@@ -792,7 +871,12 @@ const notice = 'self-center text-center text-[13px] text-faint'
           :data-resuming="resuming"
           data-test="conversation-body"
         >
-          <p v-if="view === null" :class="notice" data-test="items-loading">
+          <p v-if="view === null && readOnly" :class="notice" data-test="machine-unreadable">
+            {{
+              machineOffline ? texts.machineOfflineConversation : texts.machineIncompatibleComposer
+            }}
+          </p>
+          <p v-else-if="view === null" :class="notice" data-test="items-loading">
             {{ texts.readingConversation(current.agentName) }}
           </p>
           <p v-else-if="view.unavailable" :class="notice" data-test="items-unavailable">
@@ -842,7 +926,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
               <span class="mark mark-working" aria-hidden="true" />
               <span>{{ compacting ? texts.compacting : texts.agentWorking }}</span>
             </div>
-            <template v-if="live">
+            <template v-if="live && !readOnly">
               <RequestCard
                 v-for="r in view.pending"
                 :key="r.requestId"
@@ -875,49 +959,65 @@ const notice = 'self-center text-center text-[13px] text-faint'
     </div>
 
     <div
-      v-if="view !== null"
+      v-if="view !== null || readOnly"
       class="shrink-0 px-6 pt-1 pb-4 max-md:px-3 max-md:pb-3 [&>*]:mx-auto [&>*]:max-w-[780px]"
     >
-      <!-- A new one for another session, so it starts closed there. -->
-      <BackgroundDock v-if="live" :key="id" :session-id="id" :items="current.background ?? []" />
-      <TaskDock v-if="live" :key="id" />
-      <Composer
-        v-if="live"
-        v-model="text"
-        :turn-running="turnRunning"
-        :can-send="canSend"
-        :stopping="stopping"
-        :models="view.models"
-        :model="view.model"
-        :modes="view.modes"
-        :mode="view.mode"
-        :send-error="sendError"
-        :stop-error="stopError"
-        :switch-error="switchError"
-        :usage="view.usage ?? null"
-        :compact-busy="compactionBusy(view)"
-        :sending="sending"
-        :commands="commands"
-        @send="send"
-        @load-commands="load().catch(() => {})"
-        @compact="compact"
-        @stop="stop"
-        @pick-model="pickModel"
-        @pick-mode="pickMode"
+      <!-- In the composer's place, as the ended bar is. -->
+      <p
+        v-if="readOnly"
+        class="flex min-h-[88px] items-center rounded-xl border border-line bg-surface px-4 py-3 text-[13.5px] text-muted"
+        role="status"
+        data-test="machine-readonly"
       >
-        <template #more>
-          <MoreMenu :session="current" can-end :ending="ending" :end-error="endError" @end="end" />
-        </template>
-      </Composer>
-      <EndedBar
-        v-else
-        :session="current"
-        :resumable="resumable"
-        :not-resumable="view.unavailable ? null : notResumable"
-        :resuming="resuming"
-        :resume-error="resumeError"
-        @resume="resume"
-      />
+        {{ machineOffline ? texts.machineOfflineComposer : texts.machineIncompatibleComposer }}
+      </p>
+      <template v-else-if="view !== null">
+        <!-- A new one for another session, so it starts closed there. -->
+        <BackgroundDock
+          v-if="live"
+          :key="shownKey"
+          :session-id="id"
+          :items="current.background ?? []"
+        />
+        <TaskDock v-if="live" :key="shownKey" />
+        <Composer
+          v-if="live"
+          v-model="text"
+          :turn-running="turnRunning"
+          :can-send="canSend"
+          :stopping="stopping"
+          :models="view.models"
+          :model="view.model"
+          :modes="view.modes"
+          :mode="view.mode"
+          :send-error="sendError"
+          :stop-error="stopError"
+          :switch-error="switchError"
+          :usage="view.usage ?? null"
+          :compact-busy="compactionBusy(view)"
+          :sending="sending"
+          :commands="commands"
+          @send="send"
+          @load-commands="load().catch(() => {})"
+          @compact="compact"
+          @stop="stop"
+          @pick-model="pickModel"
+          @pick-mode="pickMode"
+        >
+          <template #more>
+            <MoreMenu :session="current" can-end :ending="ending" :end-error="endError" @end="end" />
+          </template>
+        </Composer>
+        <EndedBar
+          v-else
+          :session="current"
+          :resumable="resumable"
+          :not-resumable="view.unavailable ? null : notResumable"
+          :resuming="resuming"
+          :resume-error="resumeError"
+          @resume="resume"
+        />
+      </template>
     </div>
   </section>
   <p v-else class="p-6 text-[13.5px] text-muted" data-test="session-loading">{{ texts.loading }}</p>

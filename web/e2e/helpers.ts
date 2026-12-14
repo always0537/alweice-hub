@@ -20,6 +20,8 @@ interface Core {
   quotaScript: string
   workDir: string
   home: string
+  /** The core's data folder (the remote-machine spec puts the core's SSH key there). */
+  dataDir: string
 }
 
 /**
@@ -58,6 +60,7 @@ export const scriptPath = core.sessionScript
 export const work = core.workDir
 export const home = core.home
 export const quotaScriptPath = core.quotaScript
+export const dataDir = core.dataDir
 
 export function writeScript(script: Record<string, unknown>) {
   writeFileSync(scriptPath, JSON.stringify(script))

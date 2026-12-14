@@ -10,67 +10,96 @@
 // The list is read once the sign-in is ready (quietly: failing leaves only `error` set) and kept,
 // since the core and the web app ship together; a read that failed is tried again when the
 // command list opens or text starting with `/` is sent.
-import { ref } from 'vue'
-import { getCommands, ApiError, Unreachable, type CommandSpec } from './api'
+import { computed, ref, type ComputedRef, type Ref } from 'vue'
+import { getCommands, ApiError, Unreachable, type CommandSpec, type MachineId } from './api'
 
-const commands = ref<CommandSpec[] | null>(null)
-const error = ref('')
-let loading: Promise<CommandSpec[]> | null = null
-// Whether the read under way is quiet.
-let loadingQuiet = false
+/** One machine's list (PRD-33: another machine's Hub has its own, `GET /api/commands` there). */
+interface Store {
+  commands: Ref<CommandSpec[] | null>
+  error: Ref<string>
+  loading: Promise<CommandSpec[]> | null
+  // Whether the read under way is quiet.
+  loadingQuiet: boolean
+}
+
+const stores = new Map<MachineId, Store>()
 // Bumped on reset: a read still under way then does not fill the list of the next sign-in.
 let generation = 0
 
 // Kept for the code only (never shown): why the last read failed without an ApiError.
 const UNREACHABLE = 'The core could not be reached'
 
+function storeOf(m: MachineId): Store {
+  let store = stores.get(m)
+  if (!store) {
+    store = { commands: ref(null), error: ref(''), loading: null, loadingQuiet: false }
+    stores.set(m, store)
+  }
+  return store
+}
+
 /**
- * Reads the list unless it is there already; calls made while a read is under way share it.
- * `quiet`: failing to reach the core does not show "Can't reach". Rejects as the read did. A call
- * that is not quiet joining a quiet read that could not reach the core reads once more, not
+ * Reads machine `m`'s list unless it is there already; calls made while a read is under way share
+ * it. `quiet`: failing to reach the core does not show "Can't reach". Rejects as the read did. A
+ * call that is not quiet joining a quiet read that could not reach the core reads once more, not
  * quietly: what failed is then shown.
  */
-function load({ quiet = false }: { quiet?: boolean } = {}): Promise<CommandSpec[]> {
-  if (commands.value !== null) return Promise.resolve(commands.value)
-  if (loading) {
-    if (quiet || !loadingQuiet) return loading
-    return loading.catch((e: unknown) => {
-      if (e instanceof Unreachable) return load()
+function load(m: MachineId, { quiet = false }: { quiet?: boolean } = {}): Promise<CommandSpec[]> {
+  const store = storeOf(m)
+  if (store.commands.value !== null) return Promise.resolve(store.commands.value)
+  if (store.loading) {
+    if (quiet || !store.loadingQuiet) return store.loading
+    return store.loading.catch((e: unknown) => {
+      if (e instanceof Unreachable) return load(m)
       throw e
     })
   }
   const started = generation
   const read = (async () => {
     try {
-      const list = await getCommands({ quiet })
+      const list = await getCommands({ quiet }, m)
       if (started === generation) {
-        commands.value = list
-        error.value = ''
+        store.commands.value = list
+        store.error.value = ''
       }
       return list
     } catch (e) {
-      if (started === generation) error.value = e instanceof ApiError ? e.message : UNREACHABLE
+      if (started === generation) store.error.value = e instanceof ApiError ? e.message : UNREACHABLE
       throw e
     } finally {
-      if (started === generation) loading = null
+      if (started === generation) store.loading = null
     }
   })()
-  loading = read
-  loadingQuiet = quiet
+  store.loading = read
+  store.loadingQuiet = quiet
   return read
 }
 
-/** The list (`null` until read), why the last read failed (`''` if it did not) and `load`. */
-export function useCommands() {
-  return { commands, error, load }
+/**
+ * The list of machine `machine` (`null` until read), why the last read failed (`''` if it did not)
+ * and `load`. `machine` may change (a getter): each machine keeps its own list.
+ */
+export function useCommands(machine: MachineId | (() => MachineId) = 'local'): {
+  commands: ComputedRef<CommandSpec[] | null>
+  error: ComputedRef<string>
+  load: (opts?: { quiet?: boolean }) => Promise<CommandSpec[]>
+} {
+  const m = typeof machine === 'function' ? machine : () => machine
+  return {
+    commands: computed(() => storeOf(m()).commands.value),
+    error: computed(() => storeOf(m()).error.value),
+    load: (opts) => load(m(), opts),
+  }
 }
 
-/** Forgets the list, as on signing out. */
+/** Forgets every list, as on signing out. */
 export function resetCommands(): void {
   generation++
-  commands.value = null
-  error.value = ''
-  loading = null
+  for (const store of stores.values()) {
+    store.commands.value = null
+    store.error.value = ''
+    store.loading = null
+  }
 }
 
 /**
