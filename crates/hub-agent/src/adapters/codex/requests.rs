@@ -169,11 +169,16 @@ fn edit_title(files: &[impl AsRef<str>]) -> String {
     }
 }
 
-fn has_fields(params: &Value) -> bool {
-    params
+/// Whether an elicitation may be accepted as it is: a plain form that asks for no fields. The
+/// Hub can neither fill in fields nor show or open the page of another mode (`url`), so those
+/// may only be declined or cancelled.
+fn acceptable(params: &Value) -> bool {
+    let form = str_field(params, "mode") == Some("form");
+    let has_fields = params
         .pointer("/requestedSchema/properties")
         .and_then(Value::as_object)
-        .is_some_and(|fields| !fields.is_empty())
+        .is_some_and(|fields| !fields.is_empty());
+    form && !has_fields
 }
 
 fn questions(params: &Value) -> Vec<Question> {
@@ -268,10 +273,8 @@ pub(super) fn to_request(
             )
         }
         Kind::Elicitation => {
-            // The Hub cannot fill in a form, so a request that wants fields may only be
-            // declined or cancelled.
             let mut options = Vec::new();
-            if !has_fields(params) {
+            if acceptable(params) {
                 options.push(option(ELICITATION_ACCEPT, "Allow"));
             }
             options.push(option(ELICITATION_DECLINE, "Deny"));
@@ -363,7 +366,7 @@ pub(super) fn to_result(method: &str, params: &Value, answer: &Answer) -> Value 
         }
         (Kind::Elicitation, Answer::Option { option_id }) => {
             let offered = match option_id.as_str() {
-                ELICITATION_ACCEPT => !has_fields(params),
+                ELICITATION_ACCEPT => acceptable(params),
                 ELICITATION_DECLINE | ELICITATION_CANCEL => true,
                 _ => false,
             };

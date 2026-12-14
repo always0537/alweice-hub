@@ -247,6 +247,33 @@ fn mcp_elicitation_with_fields() {
     );
 }
 
+/// An elicitation in `url` mode, not in the recordings: the recorded one with its mode changed.
+fn url_elicitation_params() -> Value {
+    json!({
+        "threadId": "01a27259-096c-7e83-be15-98af1cc980a6",
+        "turnId": "01a27259-2332-7520-bd66-f8279e589f2e",
+        "serverName": "hub",
+        "mode": "url",
+        "_meta": {
+            "codex_approval_kind": "mcp_tool_call",
+            "persist": ["session", "always"],
+            "tool_description": "Echo the given text back.",
+            "tool_params": {"text": "hi"},
+            "tool_params_display": [{"name": "text", "value": "hi", "display_name": "text"}]
+        },
+        "message": "Allow the hub MCP server to run tool \"hub_echo\"?",
+        "requestedSchema": {"type": "object", "properties": {}}
+    })
+}
+
+#[test]
+fn mcp_elicitation_in_url_mode() {
+    assert_eq!(
+        request("mcpServer/elicitation/request", &url_elicitation_params()).options,
+        options(&[("decline", "Deny"), ("cancel", "Cancel")])
+    );
+}
+
 #[test]
 fn user_input_question() {
     let (method, params) = fixture("user_input.json");
@@ -485,6 +512,14 @@ fn answers_that_do_not_fit_are_denials() {
     form_params["requestedSchema"]["properties"] = json!({"name": {"type": "string"}});
     assert_eq!(
         to_result(&form, &form_params, &pick("accept")),
+        json!({"action": "cancel", "content": null, "_meta": null})
+    );
+    assert_eq!(
+        to_result(
+            "mcpServer/elicitation/request",
+            &url_elicitation_params(),
+            &pick("accept")
+        ),
         json!({"action": "cancel", "content": null, "_meta": null})
     );
 }
