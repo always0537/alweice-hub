@@ -16,6 +16,8 @@ mod remote;
 mod run;
 mod secret;
 mod target;
+#[cfg(feature = "test-hooks")]
+pub mod testing;
 
 pub use error::SshError;
 pub use remote::{RemoteCmd, RemoteOs};

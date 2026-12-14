@@ -12,12 +12,13 @@
 //! assert_eq!(server.requests(), ["/v0.3.0/SHA256SUMS", "/latest.json"]);
 //! ```
 //!
+//! [`FakeRelease::start_on`] `0.0.0.0` serves containers too, and `put_file` serves any path.
 //! Paths nothing was `put` for answer 404 too. Each connection serves one request and closes
 //! once the client has closed its side.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -37,6 +38,7 @@ struct State {
 }
 
 pub struct FakeRelease {
+    ip: IpAddr,
     port: u16,
     state: Arc<Mutex<State>>,
     stop: Arc<AtomicBool>,
@@ -128,7 +130,14 @@ fn close_gracefully(stream: &TcpStream, reader: &mut impl Read) {
 impl FakeRelease {
     /// Starts the server on `127.0.0.1` and a free port. It stops when dropped.
     pub fn start() -> FakeRelease {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the fake release server");
+        FakeRelease::start_on(IpAddr::V4(Ipv4Addr::LOCALHOST))
+    }
+
+    /// Starts the server on `ip` and a free port; on `0.0.0.0` a container reaches it too (see
+    /// [`FakeRelease::base_for`]). It stops when dropped.
+    pub fn start_on(ip: IpAddr) -> FakeRelease {
+        let listener =
+            TcpListener::bind(SocketAddr::new(ip, 0)).expect("bind the fake release server");
         let port = listener.local_addr().expect("fake release address").port();
         let state = Arc::new(Mutex::new(State::default()));
         let stop = Arc::new(AtomicBool::new(false));
@@ -147,6 +156,7 @@ impl FakeRelease {
             })
         };
         FakeRelease {
+            ip,
             port,
             state,
             stop,
@@ -157,6 +167,17 @@ impl FakeRelease {
     /// `http://127.0.0.1:<port>`, without a trailing `/`.
     pub fn base(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// `http://<host>:<port>`, without a trailing `/`: the address from where `host` names this
+    /// machine (for example `host.docker.internal` in a container).
+    pub fn base_for(&self, host: &str) -> String {
+        format!("http://{host}:{}", self.port)
+    }
+
+    /// Serves `bytes` at `path`, which starts with `/` (for example `/install.sh`).
+    pub fn put_file(&self, path: &str, bytes: &[u8]) {
+        self.set_path(path, Answer::Bytes(bytes.to_vec()));
     }
 
     /// Serves `bytes` at `/v<version>/<name>`; `version` has no `v`.
@@ -211,7 +232,12 @@ impl Drop for FakeRelease {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         // Wakes the accept loop so it sees the flag.
-        let _ = TcpStream::connect(("127.0.0.1", self.port));
+        let ip = match self.ip {
+            IpAddr::V4(v4) if v4.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(v6) if v6.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+            ip => ip,
+        };
+        let _ = TcpStream::connect(SocketAddr::new(ip, self.port));
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }

@@ -9,14 +9,22 @@ publish = false
 # Builds `testing` (the sshd container the tests start, and the tools that drive it) and the
 # `Ssh::with_*` switches (another ssh config file, another ssh program, the local ports a
 # forward picks); never enabled in release builds. hub-cli's own `test-hooks` turns it on.
-test-hooks = []
+test-hooks = ["dep:serde_json", "dep:tempfile"]
 
 [dependencies]
 base64 = "0.22.1"
 hub-platform = { workspace = true, features = ["process"] }
+serde_json = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["process", "io-util", "time", "fs", "rt"] }
 
 [dev-dependencies]
+# FakeRelease, which a container reaches over the network.
+hub-client = { workspace = true, features = ["test-hooks"] }
 hub-platform = { workspace = true, features = ["fake", "process"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["process", "io-util", "time", "fs", "rt", "macros"] }
+
+[[test]]
+name = "sshd"
+required-features = ["test-hooks"]
