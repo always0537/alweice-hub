@@ -10,8 +10,8 @@ use tempfile::TempDir;
 
 use super::super::{Codex, items, rollout};
 use crate::session::{
-    AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, LiveSession, Request, RequestOutcome,
-    SessionEvent, StartSpec, TodoOp, ToolKind, TurnEnd,
+    AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, HubCommand, LiveSession, Request,
+    RequestOutcome, SessionEvent, StartSpec, TodoOp, ToolKind, TurnEnd,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -1333,4 +1333,107 @@ async fn live_unknown_requests_get_method_not_found() {
         live.answer("c9", option("accept")).await,
         Err(DriverError::Protocol("no pending request c9".to_string()))
     );
+}
+
+fn compact() -> HubCommand {
+    HubCommand::Compact {
+        instruction: Some("keep it".to_string()),
+    }
+}
+
+fn compact_events(manual: bool, ok: bool) -> [String; 2] {
+    let trigger = if manual { "Manual" } else { "Auto" };
+    [
+        format!("CompactStarted {{ trigger: {trigger} }}"),
+        format!("CompactEnded {{ ok: {ok} }}"),
+    ]
+}
+
+#[tokio::test]
+async fn live_compact_runs_codex_compaction() {
+    let fake = Fake::new();
+    let rules = vec![on("thread/compact/start", fake.jsonl("compact.jsonl"))];
+    let (mut live, cli) = started(&fake, rules).await;
+    live.run_command(&compact()).await.unwrap();
+    let events = turn(&mut live).await;
+
+    // The instruction is not sent: Codex's compaction takes none.
+    assert_eq!(
+        request(&sent(&cli), "thread/compact/start")["params"],
+        json!({"threadId": ID})
+    );
+    let [started, ended] = compact_events(true, true);
+    let briefs = briefs(&events);
+    assert_eq!(briefs[0], "turn_started");
+    assert_eq!(briefs[1], started);
+    assert!(briefs[2].starts_with("usage"));
+    assert_eq!(briefs[3], "quota 5h,7d");
+    assert_eq!(briefs[4], ended);
+    assert_eq!(briefs[5], "turn_ended Done");
+    assert_eq!(briefs.len(), 6);
+}
+
+#[tokio::test]
+async fn live_auto_compaction() {
+    let fake = Fake::new();
+    // compact_auto.jsonl:3049-3052 inside the turn they belong to (its response, its
+    // `turn/started` and its `turn/completed`, lines 26, 28 and 3067).
+    let rules = vec![on("turn/start", fake.jsonl("compact_auto_mid_turn.jsonl"))];
+    let (mut live, _cli) = started(&fake, rules).await;
+    live.prompt("x").await.unwrap();
+    let briefs = briefs(&turn(&mut live).await);
+    let [started, ended] = compact_events(false, true);
+    assert_eq!(briefs[0], "turn_started");
+    assert_eq!(briefs[1], started);
+    assert!(briefs[2].starts_with("usage"));
+    assert_eq!(briefs[3], "quota 5h,7d");
+    assert_eq!(briefs[4], ended);
+    assert_eq!(briefs[5], "turn_ended Done");
+    assert_eq!(briefs.len(), 6);
+}
+
+#[tokio::test]
+async fn live_compact_failures() {
+    let refused = vec![error_reply(-32600, "no")];
+    let ending = |status: &str, error: Value| {
+        let mut lines = vec![
+            reply(&json!({})),
+            note(
+                "turn/started",
+                json!({"threadId": ID, "turn": {"id": "c1", "status": "inProgress"}}),
+            ),
+            note(
+                "item/started",
+                json!({"threadId": ID, "turnId": "c1", "item": {"type": "contextCompaction", "id": "k1"}}),
+            ),
+        ];
+        lines.push(note(
+            "turn/completed",
+            json!({"threadId": ID, "turn": {"id": "c1", "status": status, "error": error}}),
+        ));
+        lines
+    };
+    let cases = [
+        (refused, "Error { message: \"no\" }"),
+        (
+            ending("failed", json!({"message": "x"})),
+            "Error { message: \"x\" }",
+        ),
+        (ending("interrupted", Value::Null), "Interrupted"),
+    ];
+    for (lines, end) in cases {
+        let fake = Fake::new();
+        let (mut live, _cli) = started(&fake, vec![on("thread/compact/start", lines)]).await;
+        live.run_command(&compact()).await.unwrap();
+        let [started, ended] = compact_events(true, false);
+        assert_eq!(
+            briefs(&turn(&mut live).await),
+            vec![
+                "turn_started".to_string(),
+                started,
+                ended,
+                format!("turn_ended {end}")
+            ]
+        );
+    }
 }

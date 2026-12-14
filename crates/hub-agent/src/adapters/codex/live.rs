@@ -14,8 +14,8 @@ use crate::adapters::jsonrpc::{METHOD_NOT_FOUND, MessageOrExit, RpcClient, RpcEr
 use crate::adapters::relative::relative_to;
 use crate::agent_mcp::SERVER_NAME;
 use crate::session::{
-    AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, Item, LiveSession, Reply, Request,
-    RequestOutcome, SessionEvent, StartSpec, ToolKind, TurnEnd, valid_session_id,
+    AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, HubCommand, Item, LiveSession, Reply,
+    Request, RequestOutcome, SessionEvent, StartSpec, ToolKind, Trigger, TurnEnd, valid_session_id,
 };
 
 #[cfg(test)]
@@ -58,6 +58,9 @@ pub(super) struct CodexLive {
     thinking: Option<(String, i64)>,
     /// The last title handed out.
     title: Option<String>,
+    /// The Hub's compaction: `sent` from `thread/compact/start` until its turn starts, then the
+    /// id of that turn and whether its `compact_ended` has been handed out.
+    compaction: Compaction,
     /// Codex's requests (of this thread or a child's) waiting for an answer, oldest first.
     requests: Vec<Asked>,
     /// The files of each file change still running, by item id, as a file change approval
@@ -66,6 +69,17 @@ pub(super) struct CodexLive {
     /// `Exited` has been handed out.
     exited: bool,
 }
+
+/// Where the Hub's own compaction is.
+#[derive(Default)]
+struct Compaction {
+    sent: bool,
+    turn: Option<String>,
+    ended: bool,
+}
+
+/// The item type of a compaction.
+const COMPACTION: &str = "contextCompaction";
 
 /// A request of Codex's waiting for an answer.
 struct Asked {
@@ -120,6 +134,7 @@ fn answer_label(request: &Request, answer: &Answer) -> String {
 /// A request of the Hub's whose response is waited for.
 enum Waiting {
     TurnStart,
+    Compact,
 }
 
 /// What a mode sets on the next turn: its approval policy and sandbox policy (ADR-31-4). A
@@ -195,6 +210,7 @@ impl CodexLive {
             plans: (String::new(), 0),
             thinking: None,
             title: None,
+            compaction: Compaction::default(),
             requests: Vec::new(),
             file_changes: HashMap::new(),
             exited: false,
@@ -310,6 +326,21 @@ impl CodexLive {
                         }));
                 }
             }
+            // `run_command` returned `Ok` and the caller waits for its turn: a refusal is that
+            // turn, a compaction that failed (DESIGN W6).
+            Waiting::Compact => {
+                if let Err(e) = result {
+                    self.compaction.sent = false;
+                    self.queue.extend([
+                        SessionEvent::TurnStarted {},
+                        SessionEvent::CompactStarted {
+                            trigger: Trigger::Manual,
+                        },
+                        SessionEvent::CompactEnded { ok: false },
+                        SessionEvent::TurnEnded(TurnEnd::Error { message: e.message }),
+                    ]);
+                }
+            }
         }
     }
 
@@ -382,20 +413,44 @@ impl CodexLive {
             "turn/started" => {
                 let turn = str_at(params, "/turn/id").unwrap_or_default().to_string();
                 self.tracker.turn_started(&turn);
+                // The first turn of this thread to start after the Hub asked for a compaction
+                // is it: the response carries no turn id.
+                if std::mem::take(&mut self.compaction.sent) {
+                    self.compaction.turn = Some(turn.clone());
+                    self.compaction.ended = false;
+                }
                 self.queue.push_back(SessionEvent::TurnStarted {});
             }
             "turn/completed" => {
                 let turn = str_at(params, "/turn/id").unwrap_or_default();
                 self.tracker.turn_completed(turn);
-                self.queue
-                    .push_back(SessionEvent::TurnEnded(turn_end(params)));
+                let end = turn_end(params);
+                if self.compaction.turn.as_deref() == Some(turn) {
+                    self.compaction.turn = None;
+                    // A compaction turn that completed without a compaction item still did its
+                    // work; one stopped or failed did not.
+                    if !self.compaction.ended {
+                        self.queue.push_back(SessionEvent::CompactEnded {
+                            ok: end == TurnEnd::Done,
+                        });
+                    }
+                }
+                self.queue.push_back(SessionEvent::TurnEnded(end));
             }
             "item/started" => {
                 self.item_started(&self.thread_id.clone(), params);
-                if let Some(event) = params
-                    .get("item")
-                    .and_then(|item| items::tool_call(item, &self.cwd))
-                {
+                let Some(item) = params.get("item") else {
+                    return;
+                };
+                if str_at(item, "/type") == Some(COMPACTION) {
+                    let trigger = if self.in_compaction(params) {
+                        Trigger::Manual
+                    } else {
+                        Trigger::Auto
+                    };
+                    self.queue
+                        .push_back(SessionEvent::CompactStarted { trigger });
+                } else if let Some(event) = items::tool_call(item, &self.cwd) {
                     self.queue.push_back(event);
                 }
             }
@@ -404,7 +459,13 @@ impl CodexLive {
                 let Some(item) = params.get("item") else {
                     return;
                 };
-                if str_at(item, "/type") == Some("plan") {
+                if str_at(item, "/type") == Some(COMPACTION) {
+                    if self.in_compaction(params) {
+                        self.compaction.ended = true;
+                    }
+                    self.queue
+                        .push_back(SessionEvent::CompactEnded { ok: true });
+                } else if str_at(item, "/type") == Some("plan") {
                     // A plan written in plan mode is the turn's answer, shown as text.
                     if let (Some(id), Some(text)) = (str_at(item, "/id"), str_at(item, "/text")) {
                         self.queue.push_back(SessionEvent::Text {
@@ -456,6 +517,12 @@ impl CodexLive {
             }
             _ => {}
         }
+    }
+
+    /// Whether an item's notification belongs to the Hub's compaction turn.
+    fn in_compaction(&self, params: &Value) -> bool {
+        self.compaction.turn.is_some()
+            && self.compaction.turn.as_deref() == str_at(params, "/turnId")
     }
 
     /// A piece of a reasoning summary. Codex splits a summary into parts with no break
@@ -761,6 +828,22 @@ impl LiveSession for CodexLive {
         }
         let id = self.client.request("turn/start", params).await?;
         self.pending.insert(id, Waiting::TurnStart);
+        Ok(())
+    }
+
+    /// Codex's own compaction (PRD decisions 8, 18): it takes no instruction, so the
+    /// instruction stays in the user's message only. Only sends; the turn Codex starts for it
+    /// brings the events.
+    async fn run_command(&mut self, cmd: &HubCommand) -> Result<(), DriverError> {
+        match cmd {
+            HubCommand::Compact { .. } => {
+                self.flush().await;
+                let params = json!({"threadId": self.thread_id});
+                let id = self.client.request("thread/compact/start", params).await?;
+                self.pending.insert(id, Waiting::Compact);
+                self.compaction.sent = true;
+            }
+        }
         Ok(())
     }
 
