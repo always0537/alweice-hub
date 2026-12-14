@@ -647,7 +647,8 @@ struct Cut {
 }
 
 impl Cut {
-    /// A socket's `hello`: its run and its `seq`.
+    /// A socket of the same run keeps the cut: what it replays after the cursor came after the
+    /// cut too. Its `seq` is kept for a `resync` that may follow.
     fn hello(&mut self, run: &str, seq: Option<u64>) {
         let first = self.run.is_none();
         let other = self.run.as_deref().is_some_and(|r| r != run);
@@ -663,7 +664,6 @@ impl Cut {
         self.at = self.hello;
     }
 
-    /// Whether the notice numbered `seq` is new.
     fn is_new(&self, seq: u64) -> bool {
         self.at.is_some_and(|at| seq > at)
     }
