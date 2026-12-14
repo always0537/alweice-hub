@@ -5,18 +5,26 @@
 //!
 //! The routes that only make sense for this core (its events, stopping it, signing in, the
 //! browser's devices) are not passed on: [`is_forwarded`].
+//!
+//! Every answer that is not the remote's own comes with this core's error body and never as
+//! `504` or a bare 5xx (the web app takes those for this core being unreachable). The remote's
+//! sign-in answers are never given back as they are: the browser would take them for its own
+//! sign-in here ([`is_auth_error`]).
 
 use std::sync::Arc;
 
-use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, Request, State};
 use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
+use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
+use axum::{Json, Router};
+use rusqlite::OptionalExtension;
+use serde_json::{Value, json};
 
-use super::Route;
+use super::{MachineId, Reason, Route};
 use crate::error::ApiError;
 use crate::server::{AppState, BODY_LIMIT};
 
@@ -136,13 +144,16 @@ async fn forward(
     if state.machines.get(&id).is_none() {
         return ApiError::machine_not_found().into_response();
     }
-    let (base, host, token) = match state.machines.route(&id) {
-        Route::Up { base, host, token } => (base, host, token),
+    let list = req.method() == Method::GET && rest == "sessions";
+    let first = match state.machines.route(&id) {
+        Route::Up { base, host, token } => Target { base, host, token },
+        Route::Offline if list => return cached_list(&state, &id, "offline").await,
         Route::Offline => return ApiError::machine_offline().into_response(),
+        Route::Incompatible if list => return cached_list(&state, &id, "incompatible").await,
         Route::Incompatible => return ApiError::machine_incompatible().into_response(),
     };
     let (parts, body) = req.into_parts();
-    // Whole, so the request could be sent again; the body limit layer bounds it.
+    // Whole, so the request can be sent again; the body limit layer bounds it.
     let body = match axum::body::to_bytes(body, BODY_LIMIT).await {
         Ok(body) => body,
         Err(_) => return ApiError::payload_too_large().into_response(),
@@ -152,48 +163,141 @@ async fn forward(
         .query()
         .map(|q| format!("?{q}"))
         .unwrap_or_default();
-    let url = format!("{base}/api/{raw}{query}");
-    match send(
-        &state,
-        &parts.method,
-        &url,
-        &parts.headers,
-        &host,
-        &token,
+    let path = format!("/api/{raw}{query}");
+    let out = Outgoing {
+        method: &parts.method,
+        path: &path,
+        headers: &parts.headers,
         body,
-    )
-    .await
-    {
-        Ok(resp) => resp,
+    };
+    match send(&state, &first, &out).await {
+        Ok(Tried::Answer(resp)) => return resp,
+        Ok(Tried::AuthError) => {}
+        Err(e) => return e.into_response(),
+    }
+    // The remote core restarted with a new token, or its hub is gone: the request was turned
+    // away at its sign-in gate, so sending it again is safe whatever the method.
+    if !state.machines.refresh_token(&id).await {
+        return hub_missing(&state, &id).await;
+    }
+    let again = match state.machines.route(&id) {
+        Route::Up { base, host, token } => Target { base, host, token },
+        Route::Offline => return ApiError::machine_offline().into_response(),
+        Route::Incompatible => return ApiError::machine_incompatible().into_response(),
+    };
+    match send(&state, &again, &out).await {
+        Ok(Tried::Answer(resp)) => resp,
+        Ok(Tried::AuthError) => hub_missing(&state, &id).await,
         Err(e) => e.into_response(),
     }
 }
 
-/// One try: the remote's answer with its body streamed, or why there is none.
-async fn send(
-    state: &AppState,
-    method: &axum::http::Method,
-    url: &str,
-    headers: &HeaderMap,
-    host: &str,
-    token: &str,
+struct Target {
+    base: String,
+    host: String,
+    token: String,
+}
+
+/// The request as it goes out, every try the same.
+struct Outgoing<'a> {
+    method: &'a Method,
+    /// With the query.
+    path: &'a str,
+    headers: &'a HeaderMap,
     body: Bytes,
-) -> Result<Response, ApiError> {
-    let mut out = axum::http::Request::builder()
-        .method(method.clone())
-        .uri(url)
-        .body(Body::from(body))
+}
+
+enum Tried {
+    /// To give to the client as it is.
+    Answer(Response),
+    /// The remote's sign-in turned it away ([`is_auth_error`]).
+    AuthError,
+}
+
+/// An answer of the remote's sign-in gate that must not reach the browser: the web app signs
+/// out on `401`, takes `NO_PASSWORD` for this core having no password, and shows its lock
+/// screen on `423`.
+pub(crate) fn is_auth_error(status: StatusCode, body: &[u8]) -> bool {
+    match status {
+        StatusCode::UNAUTHORIZED | StatusCode::LOCKED => true,
+        StatusCode::FORBIDDEN => {
+            serde_json::from_slice::<Value>(body).is_ok_and(|v| v["error"]["code"] == "NO_PASSWORD")
+        }
+        _ => false,
+    }
+}
+
+/// The remote's hub no longer lets this core in: the machine goes offline (`hub_missing`).
+async fn hub_missing(state: &AppState, id: &MachineId) -> Response {
+    state.machines.disconnect(id, Reason::HubMissing).await;
+    ApiError::machine_offline().into_response()
+}
+
+/// One try. Only an answer that may be an auth error is read whole (those are small); every
+/// other body is streamed.
+async fn send(state: &AppState, to: &Target, out: &Outgoing<'_>) -> Result<Tried, ApiError> {
+    let mut req = axum::http::Request::builder()
+        .method(out.method.clone())
+        .uri(format!("{}{}", to.base, out.path))
+        .body(Body::from(out.body.clone()))
         .map_err(|_| ApiError::not_found())?;
-    *out.headers_mut() = request_headers(headers, host, token);
+    *req.headers_mut() = request_headers(out.headers, &to.host, &to.token);
     let resp = state
         .machines
         .http()
-        .request(out)
+        .request(req)
         .await
         .map_err(|_| ApiError::machine_unreachable())?;
     let (parts, incoming) = resp.into_parts();
-    let mut answer = Response::new(Body::new(incoming));
+    let headers = response_headers(&parts.headers);
+    let body = match parts.status {
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::LOCKED => {
+            let whole = axum::body::to_bytes(Body::new(incoming), BODY_LIMIT)
+                .await
+                .map_err(|_| ApiError::machine_unreachable())?;
+            if is_auth_error(parts.status, &whole) {
+                return Ok(Tried::AuthError);
+            }
+            Body::from(whole)
+        }
+        _ => Body::new(incoming),
+    };
+    let mut answer = Response::new(body);
     *answer.status_mut() = parts.status;
-    *answer.headers_mut() = response_headers(&parts.headers);
-    Ok(answer)
+    *answer.headers_mut() = headers;
+    Ok(Tried::Answer(answer))
+}
+
+/// `GET api/sessions` of a machine that is offline or incompatible (`flag`): the list as last
+/// read from it, or an empty one. `seq` 0 and an empty `run` match no run of the remote.
+async fn cached_list(state: &AppState, id: &MachineId, flag: &str) -> Response {
+    let row_id = id.clone();
+    let cache: Option<String> = state
+        .db
+        .call(move |conn| {
+            conn.query_row(
+                "SELECT sessions_cache FROM machines WHERE id = ?1",
+                [row_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+        })
+        .await
+        .unwrap_or_else(|e| {
+            state
+                .log
+                .error(&format!("Couldn't read a machine's session list: {e}"));
+            None
+        });
+    let sessions = cache
+        .and_then(|c| serde_json::from_str::<Value>(&c).ok())
+        .and_then(|mut v| match v.get_mut("sessions").map(Value::take) {
+            Some(list @ Value::Array(_)) => Some(list),
+            _ => None,
+        })
+        .unwrap_or_else(|| json!([]));
+    let mut body = json!({ "sessions": sessions, "seq": 0, "run": "" });
+    body[flag] = json!(true);
+    Json(body).into_response()
 }

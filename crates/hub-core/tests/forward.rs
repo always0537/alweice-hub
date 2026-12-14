@@ -9,10 +9,12 @@ mod common;
 use std::fs;
 use std::sync::Arc;
 
-use common::machines::{CONNECT_WITHIN, connect_route, connect_to, rig, route_to};
-use common::remote::{Answer, fake_remote, ok_remote};
+use common::machines::{
+    CONNECT_WITHIN, connect_route, connect_to, free_port, rig, route_to, state_events, states_of,
+};
+use common::remote::{Answer, FakeRemote, fake_remote, ok_remote};
 use common::{JSON, TestCore};
-use hub_core::machines::MachineState;
+use hub_core::machines::{MachineState, Reason, Route};
 use hub_platform::testing::write_fake_cli;
 use hub_ssh::testing::Account;
 use serde_json::json;
@@ -252,4 +254,194 @@ fn a_request_reaches_the_containers_hub_over_ssh() {
     let status = r.sshd.hub_status(Account::Key);
     assert_eq!(resp.json()["pid"], status["pid"], "{status}");
     assert_ne!(resp.json()["pid"], json!(std::process::id()));
+}
+
+/// Answers `/api/hub` with `first` the first time and `then` after; everything else `200 {}`.
+fn remote_answering(
+    c: &TestCore,
+    first: (u16, &'static str),
+    then: (u16, &'static str),
+) -> FakeRemote {
+    fake_remote(
+        c,
+        Arc::new(move |seen, before| {
+            if seen.path != "/api/hub" {
+                return Answer::json(200, "{}");
+            }
+            let (status, body) = if before == 0 { first } else { then };
+            Answer::json(status, body)
+        }),
+    )
+}
+
+const UNAUTHORIZED: (u16, &str) = (
+    401,
+    r#"{"error":{"code":"UNAUTHORIZED","message":"Sign in first."}}"#,
+);
+const NO_PASSWORD: (u16, &str) = (
+    403,
+    r#"{"error":{"code":"NO_PASSWORD","message":"Set a password first."}}"#,
+);
+const LOCKED: (u16, &str) = (
+    423,
+    r#"{"error":{"code":"LOCKED","message":"The Hub is locked."}}"#,
+);
+const BROWSER_ONLY: (u16, &str) = (
+    403,
+    r#"{"error":{"code":"BROWSER_ONLY","message":"Browser only."}}"#,
+);
+const HUB: (u16, &str) = (200, r#"{"api":1,"version":"x","pid":1}"#);
+
+#[test]
+fn a_new_remote_token_is_read_and_the_request_sent_again() {
+    let a = TestCore::start(&[]);
+    let remote = remote_answering(&a, UNAUTHORIZED, HUB);
+    connect_route(&a, "m1", route_to(remote.port, &remote.token));
+    a.machines()
+        .set_token_for_test(&"m1".to_string(), "new-token");
+    let r = a.req(
+        "POST",
+        "/api/machines/m1/api/hub",
+        &[("Authorization", &a.bearer()), JSON],
+        Some(r#"{"same":"body"}"#),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["pid"], 1);
+    assert_eq!(r.header("set-cookie"), None);
+    let seen = remote.seen_at("/api/hub");
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[0].body, r#"{"same":"body"}"#);
+    assert_eq!(seen[1].body, seen[0].body);
+    assert_eq!(seen[1].header("authorization"), Some("Bearer new-token"));
+    assert_eq!(
+        a.machines().get(&"m1".to_string()).unwrap().state,
+        MachineState::Connected
+    );
+}
+
+fn goes_offline_on(answer: (u16, &'static str), with_new_token: bool) {
+    let a = TestCore::start(&[]);
+    let remote = remote_answering(&a, answer, answer);
+    connect_route(&a, "m1", route_to(remote.port, &remote.token));
+    if with_new_token {
+        a.machines()
+            .set_token_for_test(&"m1".to_string(), "new-token");
+    }
+    let r = get(&a, "/api/machines/m1/api/hub");
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (503, "MACHINE_OFFLINE"),
+        "{answer:?}"
+    );
+    let tries = if with_new_token { 2 } else { 1 };
+    assert_eq!(remote.seen_at("/api/hub").len(), tries, "{answer:?}");
+    let view = a.machines().get(&"m1".to_string()).unwrap();
+    assert_eq!(
+        (view.state, view.reason),
+        (MachineState::Offline, Some(Reason::HubMissing))
+    );
+    let events = state_events(&a, |events| {
+        states_of(events, "m1").last() == Some(&"offline")
+    });
+    let offline = events.last().unwrap();
+    assert_eq!(offline["data"]["reason"], "hub_missing", "{events:?}");
+}
+
+#[test]
+fn a_remote_that_keeps_refusing_takes_the_machine_offline() {
+    for answer in [UNAUTHORIZED, NO_PASSWORD, LOCKED] {
+        goes_offline_on(answer, true);
+        goes_offline_on(answer, false);
+    }
+}
+
+#[test]
+fn another_403_comes_back_as_it_is() {
+    let a = TestCore::start(&[]);
+    let remote = remote_answering(&a, BROWSER_ONLY, HUB);
+    connect_route(&a, "m1", route_to(remote.port, &remote.token));
+    a.machines()
+        .set_token_for_test(&"m1".to_string(), "new-token");
+    let r = get(&a, "/api/machines/m1/api/hub");
+    assert_eq!((r.status, r.code().as_str()), (403, "BROWSER_ONLY"));
+    assert_eq!(remote.seen_at("/api/hub").len(), 1);
+    assert_eq!(
+        a.machines().get(&"m1".to_string()).unwrap().state,
+        MachineState::Connected
+    );
+}
+
+fn set_cache(c: &TestCore, id: &str, cache: Option<&str>) {
+    c.db()
+        .execute(
+            "UPDATE machines SET sessions_cache = ?1 WHERE id = ?2",
+            rusqlite::params![cache, id],
+        )
+        .unwrap();
+}
+
+const CACHE: &str = r#"{"sessions":[{"id":"01JREMOTE","title":"Cached"}],"seq":42,"run":"01JRUN"}"#;
+
+#[test]
+fn an_offline_machine_answers_its_list_from_the_cache() {
+    let a = TestCore::start(&[]);
+    let b = TestCore::start(&[]);
+    connect_to(&a, "m1", &b);
+    a.rt.block_on(
+        a.machines()
+            .disconnect(&"m1".to_string(), Reason::Disconnected),
+    );
+    set_cache(&a, "m1", Some(CACHE));
+
+    let r = get(&a, "/api/machines/m1/api/sessions");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        r.json(),
+        json!({"sessions":[{"id":"01JREMOTE","title":"Cached"}],"seq":0,"run":"","offline":true})
+    );
+    let r = get(&a, "/api/machines/m1/api/agents");
+    assert_eq!((r.status, r.code().as_str()), (503, "MACHINE_OFFLINE"));
+    let r = get(&a, "/api/machines/m1/api/sessions/01JREMOTE");
+    assert_eq!((r.status, r.code().as_str()), (503, "MACHINE_OFFLINE"));
+
+    set_cache(&a, "m1", None);
+    let r = get(&a, "/api/machines/m1/api/sessions");
+    assert_eq!(
+        r.json(),
+        json!({"sessions":[],"seq":0,"run":"","offline":true})
+    );
+    set_cache(&a, "m1", Some("not json"));
+    let r = get(&a, "/api/machines/m1/api/sessions");
+    assert_eq!(
+        r.json(),
+        json!({"sessions":[],"seq":0,"run":"","offline":true})
+    );
+}
+
+#[test]
+fn an_incompatible_machine_answers_its_list_from_the_cache() {
+    let a = TestCore::start(&[]);
+    connect_route(&a, "m1", Route::Incompatible);
+    set_cache(&a, "m1", Some(CACHE));
+    let r = get(&a, "/api/machines/m1/api/sessions");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        r.json(),
+        json!({"sessions":[{"id":"01JREMOTE","title":"Cached"}],"seq":0,"run":"","incompatible":true})
+    );
+    let r = post(&a, "/api/machines/m1/api/sessions", "{}");
+    assert_eq!((r.status, r.code().as_str()), (409, "MACHINE_INCOMPATIBLE"));
+}
+
+#[test]
+fn a_forward_nobody_listens_on_is_502() {
+    let a = TestCore::start(&[]);
+    connect_route(&a, "m1", route_to(free_port(), "t"));
+    let r = get(&a, "/api/machines/m1/api/hub");
+    assert_eq!((r.status, r.code().as_str()), (502, "MACHINE_UNREACHABLE"));
+    // Not this request's to decide: the forward's watcher does.
+    assert_eq!(
+        a.machines().get(&"m1".to_string()).unwrap().state,
+        MachineState::Connected
+    );
 }

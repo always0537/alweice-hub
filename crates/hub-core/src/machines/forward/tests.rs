@@ -145,3 +145,24 @@ fn the_rest_is_taken_as_sent() {
     );
     assert_eq!(raw_rest("/api/machines/m1/apix/hub"), None);
 }
+
+#[test]
+fn only_the_remotes_sign_in_answers_are_auth_errors() {
+    let code = |c: &str| format!(r#"{{"error":{{"code":"{c}","message":"x"}}}}"#);
+    assert!(is_auth_error(StatusCode::UNAUTHORIZED, b""));
+    assert!(is_auth_error(StatusCode::LOCKED, code("LOCKED").as_bytes()));
+    assert!(is_auth_error(
+        StatusCode::FORBIDDEN,
+        code("NO_PASSWORD").as_bytes()
+    ));
+    assert!(!is_auth_error(
+        StatusCode::FORBIDDEN,
+        code("BROWSER_ONLY").as_bytes()
+    ));
+    assert!(!is_auth_error(StatusCode::FORBIDDEN, b"not json"));
+    assert!(!is_auth_error(
+        StatusCode::OK,
+        code("NO_PASSWORD").as_bytes()
+    ));
+    assert!(!is_auth_error(StatusCode::NOT_FOUND, b""));
+}
