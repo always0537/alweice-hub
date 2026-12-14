@@ -97,3 +97,15 @@ fn the_forwarding_codes_have_their_statuses_and_messages() {
         );
     }
 }
+
+#[tokio::test]
+async fn nothing_to_update_is_400_with_its_message() {
+    let resp = ApiError::nothing_to_update().into_response();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        body,
+        json!({"error": {"code": "NOTHING_TO_UPDATE", "message": "Nothing to update."}})
+    );
+}

@@ -51,9 +51,13 @@ impl Updater for FakeUpdater {
         self.latest.lock().unwrap().clone()
     }
 
+    /// Dotted numbers; a `-suffix` is left out (`connect_for_test` machines report
+    /// `0.0.0-test`).
     fn is_newer(&self, a: &str, b: &str) -> bool {
-        let parse =
-            |v: &str| -> Option<Vec<u64>> { v.split('.').map(|n| n.parse().ok()).collect() };
+        let parse = |v: &str| -> Option<Vec<u64>> {
+            let numbers = v.split_once('-').map_or(v, |(numbers, _)| numbers);
+            numbers.split('.').map(|n| n.parse().ok()).collect()
+        };
         matches!((parse(a), parse(b)), (Some(a), Some(b)) if a > b)
     }
 

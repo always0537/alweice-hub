@@ -60,6 +60,7 @@ use crate::relays::Relays;
 use crate::self_update::{SelfUpdate, Updater};
 use crate::sessions::Sessions;
 use crate::sessions_api;
+use crate::update_api::Updates;
 use crate::web::WebFiles;
 
 /// The largest request body accepted.
@@ -430,6 +431,8 @@ pub struct AppState {
     pub(crate) add_jobs: Jobs,
     /// This machine's own update (PRD-35).
     pub(crate) self_update: SelfUpdate,
+    /// The update batch the browser asked for (PRD-35).
+    pub(crate) updates: Updates,
 }
 
 impl AppState {
@@ -766,6 +769,7 @@ pub async fn serve(
         probes,
         add_jobs: Jobs::default(),
         self_update,
+        updates: Updates::default(),
     });
     let app = router(state.clone());
     let (stop, stopped) = oneshot::channel::<()>();

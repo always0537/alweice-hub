@@ -200,6 +200,15 @@ impl ApiError {
         Self::new(StatusCode::BAD_GATEWAY, "UPDATE_START_FAILED", message)
     }
 
+    /// `POST /api/update` with neither this machine nor any other to update (PRD-35).
+    pub fn nothing_to_update() -> ApiError {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "NOTHING_TO_UPDATE",
+            "Nothing to update.",
+        )
+    }
+
     pub fn bad_host() -> ApiError {
         Self::new(StatusCode::MISDIRECTED_REQUEST, "BAD_HOST", "Unknown host.")
     }
