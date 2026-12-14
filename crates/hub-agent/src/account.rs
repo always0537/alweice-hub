@@ -8,8 +8,8 @@ const MAX_EMAIL_CHARS: usize = 320;
 #[cfg(test)]
 mod tests;
 
-/// `raw` trimmed, when it can be shown as an e-mail: at most 320 chars, no control character
-/// (`quota::is_dropped_control`, plus `\t`, `\n`, `\r`), and `quota::is_email`. Otherwise `None`.
+/// `raw` trimmed, when it is safe to show as an e-mail; it shares the e-mail rule of the quota
+/// error masking rather than having one of its own.
 pub fn clean_email(raw: &str) -> Option<String> {
     let email = raw.trim();
     if email.chars().count() > MAX_EMAIL_CHARS {

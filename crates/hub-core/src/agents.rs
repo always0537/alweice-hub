@@ -31,7 +31,7 @@ pub const AGENT_PATH: &str = "/api/agents/{id}";
 pub const DEFAULT_PATH: &str = "/api/agents/default";
 pub const ACCOUNT_PATH: &str = "/api/agents/{id}/account";
 
-/// The same overall limit as the quota endpoint's.
+/// A stuck read (a hung network drive, say) must not keep the usage panel waiting.
 const ACCOUNT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
@@ -317,7 +317,8 @@ async fn account(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> 
     )
 }
 
-/// The kind's e-mail, or `None` once `limit` has passed (the read is dropped then).
+/// The kind's e-mail, or `None` once `limit` has passed. A read already on a blocking thread
+/// finishes on its own; only its answer is no longer waited for.
 async fn email_within(kind: &dyn AgentKind, ctx: AgentCtx<'_>, limit: Duration) -> Option<String> {
     tokio::time::timeout(limit, kind.account_email(ctx))
         .await
