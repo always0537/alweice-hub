@@ -5,6 +5,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiError {
     pub status: StatusCode,
@@ -196,6 +199,16 @@ impl ApiError {
 
     pub fn not_found() -> ApiError {
         Self::new(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found.")
+    }
+
+    /// A machine id (PRD-33) that is not on the machine list; the forwarding, the machine
+    /// routes and redeploying all answer with it.
+    pub fn machine_not_found() -> ApiError {
+        Self::new(
+            StatusCode::NOT_FOUND,
+            "MACHINE_NOT_FOUND",
+            "That machine is not on the list.",
+        )
     }
 
     /// Not in the API's list of common codes; `OPTIONS` (no CORS) and wrong methods get it.
