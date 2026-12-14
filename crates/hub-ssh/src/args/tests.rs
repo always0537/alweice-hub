@@ -143,6 +143,7 @@ fn forward_keeps_its_port_and_watches_the_connection() {
     assert!(has(&args, "ExitOnForwardFailure=no"));
     assert!(has(&args, "ServerAliveInterval=4"));
     assert!(has(&args, "ServerAliveCountMax=2"));
+    assert!(has(&args, "LogLevel=DEBUG1"));
     assert!(has(&args, "BatchMode=yes"));
     let all = strings(&args);
     let l = all.iter().position(|a| a == "-L").expect("-L");

@@ -38,6 +38,10 @@ async fn without_ssh_every_call_is_ssh_missing() {
         Err(SshError::SshMissing)
     );
     assert_eq!(ssh.detect_os(&pinned).await, Err(SshError::SshMissing));
+    assert_eq!(
+        ssh.forward(&pinned, 7800, &cmd).await.unwrap_err(),
+        SshError::SshMissing
+    );
     let linux = RemoteOs::Linux {
         arch: "x86_64".into(),
     };

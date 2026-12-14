@@ -4,8 +4,10 @@
 //!
 //! Remote commands are fixed templates ([`RemoteCmd`]) with checked parameters, never free text.
 
+use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use args::Purpose;
@@ -16,6 +18,7 @@ mod config;
 mod detect;
 mod error;
 mod find;
+mod forward;
 mod hostkey;
 mod install;
 mod remote;
@@ -26,6 +29,7 @@ mod target;
 pub mod testing;
 
 pub use error::SshError;
+pub use forward::Tunnel;
 pub use remote::{RemoteCmd, RemoteOs};
 pub use secret::Secret;
 pub use target::{Target, parse_target};
@@ -99,10 +103,11 @@ pub struct Ssh {
     /// Held while the hub's own files in `<data folder>/ssh` are read and rewritten (`known_hosts`,
     /// making the key), so machines added or connected at the same time do not undo each other.
     /// Shared by the clones; never held while ssh talks to a machine.
-    files: std::sync::Arc<tokio::sync::Mutex<()>>,
+    files: Arc<tokio::sync::Mutex<()>>,
     askpass_exe: PathBuf,
     config_file: Option<PathBuf>,
     programs: Option<(PathBuf, PathBuf)>,
+    forward_ports: Option<Arc<Mutex<VecDeque<u16>>>>,
 }
 
 impl Ssh {
@@ -111,10 +116,11 @@ impl Ssh {
     pub fn new(data_dir: PathBuf, askpass_exe: PathBuf) -> Ssh {
         Ssh {
             data_dir,
-            files: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+            files: Arc::new(tokio::sync::Mutex::new(())),
             askpass_exe,
             config_file: None,
             programs: None,
+            forward_ports: None,
         }
     }
 
@@ -130,6 +136,13 @@ impl Ssh {
     #[cfg(feature = "test-hooks")]
     pub fn with_ssh_program(mut self, ssh: PathBuf, ssh_keygen: PathBuf) -> Ssh {
         self.programs = Some((ssh, ssh_keygen));
+        self
+    }
+
+    /// The next forwards try these local ports first, one each (to make a port busy on purpose).
+    #[cfg(feature = "test-hooks")]
+    pub fn with_forward_ports(mut self, ports: Vec<u16>) -> Ssh {
+        self.forward_ports = Some(Arc::new(Mutex::new(ports.into())));
         self
     }
 
@@ -437,6 +450,55 @@ impl Ssh {
             .await
             .map_err(|e| hostkey::io_error("cannot read", &public, e))?;
         Ok(line.trim().to_string())
+    }
+
+    /// Opens `127.0.0.1:<local port>` here to `127.0.0.1:<remote_port>` on the machine, with
+    /// `remote` running there for as long as the forward is open. `remote` must run until its
+    /// stdin closes (the tunnel holds that stdin and closes it when it ends; with no terminal
+    /// that is how the remote learns the client is gone). Returns once the local port answers
+    /// (at most 15 seconds); a local port that cannot be used is replaced by another, three
+    /// times at most, then [`SshError::ForwardFailed`]. Any other failure (keys, host key,
+    /// network; a login not done in those 15 seconds is [`SshError::Timeout`]) is returned as
+    /// it is.
+    pub async fn forward(
+        &self,
+        p: &Pinned,
+        remote_port: u16,
+        remote: &RemoteCmd,
+    ) -> Result<Tunnel, SshError> {
+        let program = self.ssh_program()?;
+        for _ in 0..forward::TRIES {
+            let local_port = self.pick_port()?;
+            let purpose = Purpose::Forward {
+                local_port,
+                remote_port,
+            };
+            let mut cmd = tokio::process::Command::new(&program);
+            cmd.args(self.args(
+                &self.known_hosts(),
+                &p.alias,
+                purpose,
+                &p.target.destination(),
+                &remote.to_ssh_arg(),
+            ));
+            // Started here, on the async worker thread: see `spawn_grouped_tied`.
+            match forward::Started::spawn(cmd)?.wait_open(local_port).await {
+                forward::Setup::Open(tunnel) => return Ok(*tunnel),
+                forward::Setup::PortProblem => continue,
+                forward::Setup::Failed(e) => return Err(e),
+            }
+        }
+        Err(SshError::ForwardFailed)
+    }
+
+    /// The local port for the next forward: the test's ports first, then a free one.
+    fn pick_port(&self) -> Result<u16, SshError> {
+        if let Some(ports) = &self.forward_ports
+            && let Some(port) = ports.lock().expect("forward ports").pop_front()
+        {
+            return Ok(port);
+        }
+        forward::free_port()
     }
 
     async fn detect(

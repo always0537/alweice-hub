@@ -24,7 +24,7 @@ ulid = "1.2.1"
 hub-client = { workspace = true, features = ["test-hooks"] }
 hub-platform = { workspace = true, features = ["fake", "process"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["process", "io-util", "time", "fs", "rt", "macros"] }
+tokio = { workspace = true, features = ["process", "io-util", "time", "fs", "rt", "rt-multi-thread", "macros"] }
 
 [[test]]
 name = "sshd"
@@ -36,4 +36,8 @@ required-features = ["test-hooks"]
 
 [[test]]
 name = "install_key"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "forward"
 required-features = ["test-hooks"]

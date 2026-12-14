@@ -107,14 +107,19 @@ fn exit_zero_is_the_output() {
 
 #[test]
 fn a_busy_local_port_is_seen_in_the_forward_warning() {
-    for (name, stderr) in [
-        fixture!("linux", "forward_busy.0.txt"),
-        fixture!("win32", "forward_busy.0.txt"),
+    // The ports the recordings used.
+    for ((name, stderr), port) in [
+        (fixture!("linux", "forward_busy.0.txt"), 5000),
+        (fixture!("win32", "forward_busy.0.txt"), 59200),
     ] {
-        assert!(forward_failed(&String::from_utf8_lossy(stderr)), "{name}");
+        let stderr = String::from_utf8_lossy(stderr);
+        assert!(forward_failed(&stderr, port), "{name}");
+        // Another forward of the same run (a LocalForward of the user's config) is not ours.
+        assert!(!forward_failed(&stderr, port + 1), "{name}");
     }
     assert!(!forward_failed(
-        "Warning: Permanently added 'x' (ED25519) to the list of known hosts.\r\n"
+        "Warning: Permanently added 'x' (ED25519) to the list of known hosts.\r\n",
+        22
     ));
 }
 

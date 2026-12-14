@@ -2,8 +2,6 @@
 //! the hub's own `known_hosts` with strict checking, no prompts (except the one password login),
 //! no connection sharing, no agent or X11 forwarding, no command or TTY from the config.
 
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -104,8 +102,11 @@ pub(crate) fn options(fixed: &Fixed, purpose: Purpose) -> Vec<OsString> {
             local_port,
             remote_port,
         } => {
-            // ClearAllForwardings would drop this -L too; the caller checks the port instead.
+            // ClearAllForwardings would drop this -L too, so a LocalForward of the user's config
+            // is set up as well (and may fail); the caller checks its own port instead.
             option(&mut out, "ExitOnForwardFailure=no");
+            // Its debug lines tell when the -L is set up (see `forward`).
+            option(&mut out, "LogLevel=DEBUG1");
             option(&mut out, "ServerAliveInterval=4");
             option(&mut out, "ServerAliveCountMax=2");
             out.push("-L".into());

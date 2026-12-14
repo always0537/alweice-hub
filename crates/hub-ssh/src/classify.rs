@@ -27,11 +27,6 @@ const UNREACHABLE: &[&str] = &[
     "Connection reset",
     "kex_exchange_identification",
 ];
-const FORWARD_FAILED: &[&str] = &[
-    "Could not request local forwarding",
-    "cannot listen to port",
-];
-
 /// The last `max` bytes of `text`, starting on a character boundary.
 pub(crate) fn tail(text: &str, max: usize) -> String {
     if text.len() <= max {
@@ -66,11 +61,15 @@ pub(crate) fn ssh_failure(stderr: &str) -> Option<SshError> {
     }
 }
 
-/// Whether ssh says the local end of a `-L` could not be opened (it keeps running then, with
-/// `ExitOnForwardFailure=no`).
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn forward_failed(stderr: &str) -> bool {
-    any(stderr, FORWARD_FAILED)
+/// Whether ssh says it could not listen on `port` (it keeps running then, with
+/// `ExitOnForwardFailure=no`). Only that port counts: a `LocalForward` of the user's config that
+/// could not be opened gets the same words with its own port.
+pub(crate) fn forward_failed(stderr: &str, port: u16) -> bool {
+    stderr.lines().any(|line| {
+        line.trim_end()
+            == format!("channel_setup_fwd_listener_tcpip: cannot listen to port: {port}")
+            || line.starts_with(&format!("bind [127.0.0.1]:{port}: "))
+    })
 }
 
 /// The remote command's exit as an error; `code` is -1 when ssh was ended by a signal.
