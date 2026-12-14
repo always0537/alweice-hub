@@ -1,4 +1,25 @@
-//! Adding a machine (PRD-33 C9).
+//! Adding a machine (PRD-33 C9): probing it, then a job in the background that says how it goes
+//! in `machine.add` events (`data.job` names it), in these steps:
+//!
+//! 1. `connect`: the host key the user checked (the probe) is pinned; when the hub's keys did
+//!    not log in, a password puts the hub's key there, or the job stops at `needs_password` and
+//!    the probe waits for the next try (its pin is taken out again).
+//! 2. `system`: a supported system, not root, and whether a hub is there (its executable).
+//! 3. `install`, only without a hub: the machine downloads the install script and the hub from
+//!    the Release itself (ADR-33-5), so this hub never needs the other system's executable and
+//!    the machine gets exactly what a user installing by hand would. A machine that cannot
+//!    reach the Release fails here.
+//! 4. `hub`: the first half of connecting (`Machines::open`) reads the remote `hubId`, which
+//!    tells this hub itself (`SELF`) and a hub on the list already (`DUPLICATE`, whatever
+//!    address it was reached by) apart.
+//! 5. `connect_hub`: the row, then the forward becomes the machine's connection.
+//!
+//! A job that fails or is cancelled leaves nothing of the machine on this hub: no row, no host
+//! key, no forward. On the machine it undoes only what it did itself: a hub it installed is
+//! removed once the job got past the install (or was cancelled during it), with its data folder
+//! only when the job made that too (a hub uninstalled without `--purge` left its data, which
+//! the install picked up); a failed install keeps its log; a hub that was there before is never
+//! touched. A redeploy keeps the machine on the list whatever happens.
 
 use std::collections::HashMap;
 use std::future::Future;
