@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::server::ShortLived;
-use super::{Codex, live, rollout};
+use super::{Codex, live, rename, rollout};
 use crate::session::{
-    AgentCtx, DriverError, ExistingSession, LiveSession, SessionDriver, StartSpec, Transcript,
-    valid_session_id,
+    AgentCtx, DriverError, ExistingSession, LiveSession, Renamed, SessionDriver, StartSpec,
+    Transcript, valid_session_id,
 };
 
 /// The sources of the conversations listed: everything but subagents' (`subAgent…`), which
@@ -203,6 +203,17 @@ impl SessionDriver for CodexSessions {
         spec: StartSpec,
     ) -> Result<Box<dyn LiveSession>, DriverError> {
         live::start(ctx, spec).await
+    }
+
+    /// Codex does not need the conversation's folder to rename it.
+    async fn rename(
+        &self,
+        ctx: AgentCtx<'_>,
+        agent_session_id: &str,
+        _cwd: &Path,
+        title: &str,
+    ) -> Result<Renamed, DriverError> {
+        rename::rename(ctx, agent_session_id, title).await
     }
 }
 
