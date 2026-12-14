@@ -360,6 +360,24 @@ impl ApiError {
         )
     }
 
+    /// The hub being added is on the list already, as `name`.
+    pub fn duplicate(name: &str) -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "DUPLICATE",
+            format!("This Hub is already on the list as \"{name}\"."),
+        )
+    }
+
+    /// The hub being added is the one answering.
+    pub fn self_hub() -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "SELF",
+            "This is the Hub you're using now.",
+        )
+    }
+
     /// `log` is the install's log on the machine, when its output named one.
     pub fn install_failed(log: Option<&str>) -> ApiError {
         let message = match log {

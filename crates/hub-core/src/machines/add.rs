@@ -12,12 +12,14 @@ use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use hub_ssh::{Pinned, RemoteCmd, RemoteOs, Resolved, Secret, SshError, parse_target};
+use hub_ssh::{Pinned, RemoteCmd, RemoteOs, Resolved, Secret, SshError, Target, parse_target};
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
 use super::probes::Probed;
 use super::remote::RemoteKind;
+use super::{MachineId, MachineRow, OpenError, Opened, Reason};
 use crate::auth::Auth;
 use crate::body::{object, string_field};
 use crate::error::ApiError;
@@ -104,6 +106,24 @@ pub(crate) fn resolved_key(r: &Resolved) -> String {
     format!("{}@{}:{}", r.user, r.host, r.port)
 }
 
+/// The target as `parse_target` reads it back: what a machine's row keeps.
+pub(crate) fn target_text(t: &Target) -> String {
+    let mut out = String::new();
+    if let Some(user) = &t.user {
+        out.push_str(user);
+        out.push('@');
+    }
+    if t.host.contains(':') {
+        out.push_str(&format!("[{}]", t.host));
+    } else {
+        out.push_str(&t.host);
+    }
+    if let Some(port) = t.port {
+        out.push_str(&format!(":{port}"));
+    }
+    out
+}
+
 /// Whether Alweice Hub runs on that system: Linux on x86_64 or aarch64, Windows 11 24H2
 /// (build 26100) or later on x64. Same list as the install scripts.
 pub(crate) fn supported(os: &RemoteOs) -> bool {
@@ -147,6 +167,9 @@ pub(crate) const INSTALL_BASE: &str = "https://always0537.github.io/alweice-hub"
 
 /// How long the install may take on the machine, downloads included.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// How long removing a hub this job installed may take.
+const PURGE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How much of the install's output a failure carries.
 const INSTALL_LOG_MAX: usize = 4096;
@@ -285,11 +308,13 @@ pub(crate) async fn add(
         state.probes.put_back(body.probe, probed);
         return ApiError::duplicate_job().into_response();
     };
+    let key = resolved_key(resolved);
     let job = Job::new(id.clone(), state, cancelled);
     let add = Add {
         probe_id: body.probe,
         probed,
         name: body.name,
+        key,
     };
     tokio::spawn(job.add(add, body.password));
     (StatusCode::ACCEPTED, Json(json!({ "job": id }))).into_response()
@@ -299,9 +324,9 @@ pub(crate) async fn add(
 struct Add {
     probe_id: String,
     probed: Probed,
-    // Written into the machine's row (the last steps).
-    #[allow(dead_code)]
     name: String,
+    /// See [`resolved_key`]: the machine's `dedupe_key` when its hub reports no id.
+    key: String,
 }
 
 /// How a job ended other than done.
@@ -327,6 +352,8 @@ enum Step {
     Connect,
     System,
     Install,
+    Hub,
+    ConnectHub,
 }
 
 impl Step {
@@ -335,6 +362,8 @@ impl Step {
             Step::Connect => "connect",
             Step::System => "system",
             Step::Install => "install",
+            Step::Hub => "hub",
+            Step::ConnectHub => "connect_hub",
         }
     }
 }
@@ -345,14 +374,75 @@ struct System {
     has_hub: bool,
 }
 
+/// `machines.os` of a remote kind.
+fn os_name(kind: RemoteKind) -> &'static str {
+    match kind {
+        RemoteKind::Linux => "linux",
+        RemoteKind::Windows => "windows",
+    }
+}
+
+/// What the `hub` step ends with when the remote core could not be reached through a forward.
+fn open_error(e: OpenError) -> ApiError {
+    match e {
+        OpenError::Offline { reason, .. } => match reason {
+            Reason::Timeout => ApiError::timeout(),
+            Reason::AuthFailed => ApiError::auth_failed(),
+            Reason::HostKeyChanged => ApiError::host_key_mismatch(),
+            Reason::HostKeyUnknown => ApiError::host_key_unknown(),
+            Reason::SshMissing => ApiError::ssh_missing(),
+            Reason::Unreachable
+            | Reason::HubMissing
+            | Reason::StartFailed
+            | Reason::Disconnected => ApiError::unreachable(),
+        },
+        OpenError::Abandoned => ApiError::unreachable(),
+    }
+}
+
+/// Whether the hub being added is this one: the user typed this machine's own address.
+pub(crate) fn is_self(remote: Option<&str>, local: Option<&str>) -> bool {
+    remote.is_some() && remote == local
+}
+
+/// The `dedupe_key` of a machine: its hub's id, or, from a hub too old to report one, where its
+/// ssh login goes.
+pub(crate) fn dedupe_key(remote_hub_id: Option<&str>, resolved_key: &str) -> String {
+    remote_hub_id.unwrap_or(resolved_key).to_string()
+}
+
+/// The name of the machine on the list with this `dedupe_key`.
+async fn listed_as(state: &AppState, key: &str) -> Result<Option<String>, ApiError> {
+    let key = key.to_string();
+    state
+        .db
+        .call(move |c| {
+            c.query_row(
+                "SELECT name FROM machines WHERE dedupe_key = ?1",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .await
+        .map_err(|e| state.internal("look for a machine's hub", e))
+}
+
 /// One job: its progress, which the clean-up after a failure reads.
 struct Job {
     id: String,
     state: Arc<AppState>,
     #[allow(dead_code)]
     cancelled: watch::Receiver<bool>,
+    step: Step,
     /// The host key pinned by this job (adding a machine).
     pinned: Option<Pinned>,
+    kind: Option<RemoteKind>,
+    /// No hub was there before this job installed one.
+    fresh: bool,
+    /// The forward the `hub` step opened, until it becomes the machine's connection. In a
+    /// mutex only so that the job is `Sync` (the forward is `Send` only) and its future `Send`.
+    opened: Mutex<Option<Opened>>,
 }
 
 impl Job {
@@ -361,8 +451,19 @@ impl Job {
             id,
             state,
             cancelled,
+            step: Step::Connect,
             pinned: None,
+            kind: None,
+            fresh: false,
+            opened: Mutex::new(None),
         }
+    }
+
+    fn take_opened(&mut self) -> Option<Opened> {
+        self.opened
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
     }
 
     fn publish(&self, data: Value) {
@@ -370,6 +471,7 @@ impl Job {
     }
 
     fn step(&mut self, step: Step) {
+        self.step = step;
         self.publish(json!({ "job": self.id, "step": step.name(), "status": "running" }));
     }
 
@@ -382,7 +484,7 @@ impl Job {
             .await
     }
 
-    fn log_failure(&self, what: &str, e: &SshError) {
+    fn log_failure(&self, what: &str, e: &dyn std::fmt::Display) {
         self.state
             .log
             .info(&format!("Adding a machine (job {}): {what}: {e}", self.id));
@@ -391,9 +493,9 @@ impl Job {
     async fn add(mut self, add: Add, password: Option<Secret>) {
         let outcome = self.add_steps(&add, password).await;
         match outcome {
-            Ok(()) => {
-                // The later steps come next.
+            Ok(machine) => {
                 self.state.add_jobs.finish(&self.id);
+                self.publish(json!({ "job": self.id, "status": "done", "machine": machine }));
             }
             Err(Stop::NeedsPassword) => {
                 // The next try pins the probe again.
@@ -403,18 +505,23 @@ impl Job {
                 self.publish(json!({ "job": self.id, "status": "needs_password" }));
             }
             Err(Stop::Failed { error, log }) => {
+                self.clean_up().await;
                 self.forget_host_key().await;
                 self.state.add_jobs.finish(&self.id);
-                let mut failure = json!({ "code": error.code, "message": error.message });
-                if let Some(log) = log {
-                    failure["log"] = Value::String(log);
-                }
-                self.publish(json!({ "job": self.id, "status": "failed", "error": failure }));
+                self.publish_failed(&error, log);
             }
         }
     }
 
-    async fn add_steps(&mut self, add: &Add, password: Option<Secret>) -> Result<(), Stop> {
+    fn publish_failed(&self, error: &ApiError, log: Option<String>) {
+        let mut failure = json!({ "code": error.code, "message": error.message });
+        if let Some(log) = log {
+            failure["log"] = Value::String(log);
+        }
+        self.publish(json!({ "job": self.id, "status": "failed", "error": failure }));
+    }
+
+    async fn add_steps(&mut self, add: &Add, password: Option<Secret>) -> Result<MachineId, Stop> {
         self.step(Step::Connect);
         let ssh = self.state.machines.ssh().clone();
         let pinned = ssh.pin(&add.probed.probe).await.map_err(|e| {
@@ -446,7 +553,13 @@ impl Job {
         }
         let system = self.system(&pinned, os).await?;
         self.install(&pinned, &system).await?;
-        Ok(())
+        let hub_id = self.hub(&pinned, system.kind).await?;
+        let key = dedupe_key(hub_id.as_deref(), &add.key);
+        if let Some(name) = listed_as(&self.state, &key).await? {
+            return Err(ApiError::duplicate(&name).into());
+        }
+        self.connect_hub(add, &pinned, system.kind, hub_id, key)
+            .await
     }
 
     /// The `system` step: what runs there, not as root, and whether a hub is there already
@@ -464,6 +577,7 @@ impl Job {
             return Err(ApiError::unsupported_os().into());
         }
         let kind = kind_of(&os);
+        self.kind = Some(kind);
         if kind == RemoteKind::Linux {
             let uid = self.exec(p, &RemoteCmd::sh("id -u")).await.map_err(|e| {
                 self.log_failure("reading the user id", &e);
@@ -492,6 +606,7 @@ impl Job {
             return Ok(());
         }
         self.step(Step::Install);
+        self.fresh = true;
         let base = self.state.config.hooks.install_base().to_string();
         let cmd = system.kind.install(&base).map_err(|e| {
             self.log_failure(&format!("the install address {base}"), &e);
@@ -504,6 +619,121 @@ impl Job {
                 self.log_failure("installing", &e);
                 Err(install_error(e))
             }
+        }
+    }
+
+    /// The `hub` step: the remote core runs and answers through a forward of this job; its
+    /// `hubId` (`None` from a hub too old to report one). Refuses this hub itself.
+    async fn hub(&mut self, p: &Pinned, kind: RemoteKind) -> Result<Option<String>, Stop> {
+        self.step(Step::Hub);
+        let opened = self
+            .state
+            .machines
+            .open(p, os_name(kind))
+            .await
+            .map_err(|e| {
+                if let OpenError::Offline { detail, .. } = &e {
+                    self.log_failure("reaching the remote hub", detail);
+                }
+                open_error(e)
+            })?;
+        let hub_id = match self.state.config.hooks.add_hub_id() {
+            Some(id) => Some(id.to_string()),
+            None => opened.hub_id.clone(),
+        };
+        *self.opened.get_mut().unwrap_or_else(|p| p.into_inner()) = Some(opened);
+        let local = self
+            .state
+            .db
+            .call(|c| crate::store::hub_id(c))
+            .await
+            .map_err(|e| self.state.internal("read this hub's id", e))?;
+        if is_self(hub_id.as_deref(), local.as_deref()) {
+            return Err(ApiError::self_hub().into());
+        }
+        Ok(hub_id)
+    }
+
+    /// The `connect_hub` step: the machine's row, then the forward becomes its connection.
+    async fn connect_hub(
+        &mut self,
+        add: &Add,
+        p: &Pinned,
+        kind: RemoteKind,
+        hub_id: Option<String>,
+        key: String,
+    ) -> Result<MachineId, Stop> {
+        self.step(Step::ConnectHub);
+        let row = MachineRow {
+            id: ulid::Ulid::new().to_string(),
+            name: add.name.clone(),
+            target: target_text(&add.probed.target),
+            host_key_alias: p.alias.clone(),
+            remote_hub_id: hub_id,
+            dedupe_key: key,
+            os: os_name(kind).to_string(),
+            created_at: self.state.config.clock.now(),
+        };
+        let stored = row.clone();
+        let written = self
+            .state
+            .db
+            .call(move |c| {
+                c.execute(
+                    "INSERT INTO machines (id, name, target, host_key_alias, remote_hub_id,
+                                           dedupe_key, os, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        stored.id,
+                        stored.name,
+                        stored.target,
+                        stored.host_key_alias,
+                        stored.remote_hub_id,
+                        stored.dedupe_key,
+                        stored.os,
+                        stored.created_at
+                    ],
+                )
+            })
+            .await;
+        if let Err(e) = written {
+            // Most likely another job added the same hub meanwhile (dedupe_key is UNIQUE).
+            return Err(match listed_as(&self.state, &row.dedupe_key).await? {
+                Some(name) => ApiError::duplicate(&name),
+                None => self.state.internal("store a machine", e),
+            }
+            .into());
+        }
+        let Some(opened) = self.take_opened() else {
+            return Err(self.state.internal("add a machine", "no forward").into());
+        };
+        let machines = &self.state.machines;
+        machines.insert(row.clone());
+        machines.attach(&row.id, opened).await;
+        self.state.sessions.publish(
+            "machine.added",
+            None,
+            json!({ "id": row.id, "name": row.name }),
+        );
+        Ok(row.id)
+    }
+
+    /// Undoes what this job did on the machine before it failed: the forward it opened goes,
+    /// and a hub it installed is purged once the job got past the install (a failed install
+    /// keeps its log there). A hub that was there before is never touched.
+    async fn clean_up(&mut self) {
+        if let Some(opened) = self.take_opened() {
+            opened.close().await;
+        }
+        if !(self.fresh && self.step >= Step::Hub) {
+            return;
+        }
+        let (Some(p), Some(kind)) = (self.pinned.clone(), self.kind) else {
+            return;
+        };
+        let ssh = self.state.machines.ssh().clone();
+        if let Err(e) = ssh.exec(&p, &kind.purge(), PURGE_TIMEOUT).await {
+            self.log_failure("removing the hub it installed", &e);
         }
     }
 

@@ -169,6 +169,11 @@ pub struct TestHooks {
     /// instead of the GitHub Pages site (`<base>/install.sh`, `<base>/install.ps1`).
     #[cfg(feature = "test-hooks")]
     pub install_base: Option<String>,
+    /// The `hubId` the `hub` step of adding a machine reads instead of the remote's (a hub
+    /// installed by the test itself has an id the test cannot know beforehand). Only for tests
+    /// that run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub add_hub_id: Option<String>,
 }
 
 impl TestHooks {
@@ -289,6 +294,14 @@ impl TestHooks {
             return base;
         }
         machines::add::INSTALL_BASE
+    }
+
+    /// The `hubId` adding a machine reads instead of the remote's, when a test set one.
+    pub(crate) fn add_hub_id(&self) -> Option<&str> {
+        #[cfg(feature = "test-hooks")]
+        return self.add_hub_id.as_deref();
+        #[cfg(not(feature = "test-hooks"))]
+        None
     }
 
     /// The version this core reports.

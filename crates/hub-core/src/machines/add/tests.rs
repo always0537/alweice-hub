@@ -166,3 +166,55 @@ fn the_install_downloads_from_the_base_it_is_given() {
     assert!(linux.contains("--port auto"), "{linux}");
     assert!(!linux.contains("--with-web"), "{linux}");
 }
+
+#[test]
+fn a_hub_with_this_hubs_id_is_this_hub() {
+    assert!(is_self(Some("01J"), Some("01J")));
+    assert!(!is_self(Some("01J"), Some("01K")));
+    assert!(!is_self(Some("01J"), None));
+    // An old remote reports no id: it cannot be told apart that way.
+    assert!(!is_self(None, None));
+    assert!(!is_self(None, Some("01J")));
+}
+
+#[test]
+fn a_machine_is_known_by_its_hub_id_else_by_its_login() {
+    assert_eq!(dedupe_key(Some("01J"), "wc@h:22"), "01J");
+    assert_eq!(dedupe_key(None, "wc@h:22"), "wc@h:22");
+}
+
+#[test]
+fn a_target_is_kept_as_it_reads_back() {
+    for raw in [
+        "dev-box",
+        "wc@10.0.0.5",
+        "wc@10.0.0.5:2222",
+        "h:22",
+        "wc@[fe80::1]:22",
+    ] {
+        let t = parse_target(raw).unwrap();
+        assert_eq!(target_text(&t), raw);
+        assert_eq!(parse_target(&target_text(&t)).unwrap(), t);
+    }
+}
+
+#[test]
+fn a_remote_core_out_of_reach_ends_the_hub_step_with_its_code() {
+    let offline = |reason| OpenError::Offline {
+        reason,
+        detail: String::new(),
+    };
+    let cases = [
+        (Reason::Timeout, "TIMEOUT"),
+        (Reason::AuthFailed, "AUTH_FAILED"),
+        (Reason::HostKeyChanged, "HOST_KEY_MISMATCH"),
+        (Reason::HostKeyUnknown, "HOST_KEY_UNKNOWN"),
+        (Reason::SshMissing, "SSH_MISSING"),
+        (Reason::Unreachable, "UNREACHABLE"),
+        (Reason::StartFailed, "UNREACHABLE"),
+        (Reason::HubMissing, "UNREACHABLE"),
+    ];
+    for (reason, code) in cases {
+        assert_eq!(open_error(offline(reason)).code, code, "{reason:?}");
+    }
+}

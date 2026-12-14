@@ -68,6 +68,18 @@ impl RemoteKind {
         }
     }
 
+    /// Removes the remote hub and its data folder.
+    pub(crate) fn purge(self) -> RemoteCmd {
+        match self {
+            RemoteKind::Linux => {
+                RemoteCmd::sh(r#""$HOME/.alweice-hub/bin/alweice-hub" uninstall --purge"#)
+            }
+            RemoteKind::Windows => RemoteCmd::powershell(
+                r#"& "$env:USERPROFILE\.alweice-hub\bin\alweice-hub.exe" uninstall --purge"#,
+            ),
+        }
+    }
+
     /// Downloads the install script from `base` and runs it with `--port auto` (the remote's
     /// own ports are unknown here), the pid of the shell running it in
     /// `~/.alweice-hub-install.pid` meanwhile, for [`RemoteKind::stop_install`].

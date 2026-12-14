@@ -198,6 +198,9 @@ pub struct TestCore {
     /// `TestHooks::install_base` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub install_base: Option<String>,
+    /// `TestHooks::add_hub_id` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub add_hub_id: Option<String>,
 }
 
 impl TestCore {
@@ -241,6 +244,7 @@ impl TestCore {
             remote_start_wait: None,
             version: None,
             install_base: None,
+            add_hub_id: None,
         };
         core.serve();
         core
@@ -285,6 +289,7 @@ impl TestCore {
             remote_start_wait: self.remote_start_wait,
             version: self.version.clone(),
             install_base: self.install_base.clone(),
+            add_hub_id: self.add_hub_id.clone(),
             ..TestHooks::default()
         }
     }

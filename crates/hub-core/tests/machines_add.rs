@@ -13,10 +13,11 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use common::machines::{NO_RELEASE, Rig, browser, eventually, free_port, rig, with_token};
+use common::machines::{CONNECT_WITHIN, NO_RELEASE, Rig, browser, free_port, rig, with_token};
 use common::{Socket, TestCore, files_under, next, read_message, sign_in, try_connect};
 use hub_client::testing::fake_release::FakeRelease;
 use hub_client::testing::scripts::{render_scripts, sha256sums};
+use hub_core::machines::MachineState;
 use hub_ssh::testing::{Account, PASSWORD, Sshd};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{self, Message};
@@ -443,12 +444,18 @@ fn keys_that_do_not_work_need_the_password_then_a_wrong_one_is_auth_failed() {
 
 #[test]
 fn the_password_puts_the_hubs_key_there_and_keeps_the_others() {
+    // Installs for pwuser where a Linux hub is at hand; elsewhere the install has nowhere to
+    // download from and fails, after the key was put there.
+    let release = Release::start();
     let Some(mut r) = rig(false) else {
         return;
     };
     let before = own_ssh_files();
     // The hub makes a key of its own for this account.
     std::fs::write(r.c.ssh_config.clone().unwrap(), "").unwrap();
+    if let Some(release) = &release {
+        r.c.install_base = Some(release.base.clone());
+    }
     r.c.set_password(common::live::PASSWORD);
     r.c.restart();
     let cookie = sign_in(&r.c);
@@ -469,12 +476,21 @@ fn the_password_puts_the_hubs_key_there_and_keeps_the_others() {
         "box",
         Some(PASSWORD),
     );
-    until_step(&mut socket, &job, "system");
+    let events = until_end(&mut socket, &job);
     let keys = sh_ok(&r.sshd, Account::Password, "cat ~/.ssh/authorized_keys");
     assert!(keys.contains(OTHER_KEY), "{keys}");
     assert!(keys.contains(&hub_public_key(&r.c)), "{keys}");
     nowhere_on_disk(&r.c, PASSWORD);
     assert_eq!(own_ssh_files(), before);
+    if release.is_none() {
+        assert_failed(&events, "INSTALL_FAILED");
+        return;
+    }
+    let id = done(&events);
+    // From now on the key logs in.
+    r.c.restart();
+    r.wait_state(&id, MachineState::Connected, CONNECT_WITHIN);
+    nowhere_on_disk(&r.c, PASSWORD);
 }
 
 #[test]
@@ -634,19 +650,18 @@ fn deploying_installs_the_hub_listening_on_this_machine_only() {
         "box",
         None,
     );
-    let events = until_step(&mut socket, &job, "install");
-    let steps: Vec<&Value> = events.iter().map(|e| &e["data"]["step"]).collect();
+    let mut events = until_step(&mut socket, &job, "hub");
+    // ssh said the install was over only once it was.
+    assert!(!installing(&r.sshd));
+    events.extend(until_end(&mut socket, &job));
     assert_eq!(
-        steps,
-        [&json!("connect"), &json!("system"), &json!("install")]
+        running_steps(&events),
+        ["connect", "system", "install", "hub", "connect_hub"]
     );
-    eventually(Duration::from_secs(300), "the remote hub runs", || {
-        remote_hub_runs(&r.sshd)
-    });
-    eventually(Duration::from_secs(10), "the install is over", || {
-        !installing(&r.sshd)
-    });
+    let id = done(&events);
+    assert_eq!(r.view(&id).state, MachineState::Connected);
     let status = r.sshd.hub_status(Account::Key);
+    assert_eq!(status["running"], true, "{status}");
     let port = status["port"].as_u64().unwrap();
     assert!((7800..=7899).contains(&port), "{status}");
     let listening = sh_ok(&r.sshd, Account::Key, "ss -ltnH");
@@ -664,7 +679,6 @@ fn deploying_installs_the_hub_listening_on_this_machine_only() {
         "test ! -e ~/.alweice-hub/alweice-web && test ! -e ~/.alweice-hub/bin/alweice-web",
     );
 }
-
 #[test]
 fn a_failed_install_says_why() {
     let Some(release) = Release::start() else {
@@ -716,4 +730,291 @@ fn the_same_machine_is_added_once_at_a_time() {
         resp.json()["error"]["message"],
         "This machine is already being added."
     );
+}
+
+// ---- hub and connect_hub ----
+
+/// The steps the job said it was running, in order.
+fn running_steps(events: &[Value]) -> Vec<&str> {
+    events
+        .iter()
+        .filter(|e| e["type"] == "machine.add" && e["data"]["status"] == "running")
+        .map(|e| e["data"]["step"].as_str().unwrap())
+        .collect()
+}
+
+/// The machine the job added: its last event is `done`, and `machine.added` came before it.
+fn done(events: &[Value]) -> String {
+    let last = &events.last().unwrap()["data"];
+    assert_eq!(last["status"], "done", "{events:?}");
+    let id = last["machine"].as_str().unwrap().to_string();
+    assert_eq!(
+        last,
+        &json!({ "job": last["job"], "status": "done", "machine": id })
+    );
+    let added: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "machine.added")
+        .collect();
+    assert_eq!(added.len(), 1, "{events:?}");
+    assert_eq!(added[0]["data"]["id"], id);
+    assert_eq!(added[0]["machine"], "local");
+    id
+}
+
+/// `remote_hub_id`, `dedupe_key`, `os` and `target` of the machine's row.
+fn row(c: &TestCore, id: &str) -> (Option<String>, String, String, String) {
+    c.db()
+        .query_row(
+            "SELECT remote_hub_id, dedupe_key, os, target FROM machines WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap()
+}
+
+/// Adds the container's account `a` (with `password` when given), which must be done; the
+/// machine's id.
+fn add_ok(r: &Rig, cookie: &str, target: &str, name: &str, password: Option<&str>) -> String {
+    let probed = probe(&r.c, cookie, target);
+    let mut socket = watch(&r.c);
+    let job = start(
+        &r.c,
+        cookie,
+        probed["probe"].as_str().unwrap(),
+        name,
+        password,
+    );
+    let events = until_end(&mut socket, &job);
+    let id = done(&events);
+    assert_eq!(events.last().unwrap()["data"]["job"], job);
+    id
+}
+
+/// What `GET /api/sessions` of `keyuser`'s remote hub answers, asked in the container.
+fn remote_sessions(sshd: &Sshd) -> Value {
+    let status = sshd.hub_status(Account::Key);
+    let port = status["port"].as_u64().unwrap();
+    let out = sh_ok(
+        sshd,
+        Account::Key,
+        &format!(
+            "curl -fsS -H \"Authorization: Bearer $(cat ~/.alweice-hub/token)\" \
+             http://127.0.0.1:{port}/api/sessions"
+        ),
+    );
+    serde_json::from_str(&out).unwrap()
+}
+
+#[test]
+fn a_hub_already_there_is_used_as_it_is_and_added_once() {
+    let Some(mut r) = rig(true) else {
+        return;
+    };
+    let config = dev_box_config(&r.sshd);
+    let cookie = ready(&mut r, &config);
+    let before = r.sshd.hub_status(Account::Key);
+    assert_eq!(before["running"], true, "{before}");
+    let target = r.sshd.target(Account::Key);
+    let probed = probe(&r.c, &cookie, &target);
+    let mut socket = watch(&r.c);
+    let job = start(
+        &r.c,
+        &cookie,
+        probed["probe"].as_str().unwrap(),
+        "box",
+        None,
+    );
+    let events = until_end(&mut socket, &job);
+    // No install step at all when a hub is there.
+    assert_eq!(
+        running_steps(&events),
+        ["connect", "system", "hub", "connect_hub"]
+    );
+    let id = done(&events);
+    let added = events
+        .iter()
+        .find(|e| e["type"] == "machine.added")
+        .unwrap();
+    assert_eq!(added["data"], json!({ "id": id, "name": "box" }));
+    let hub_id = before["hubId"].as_str().unwrap().to_string();
+    assert_eq!(
+        row(&r.c, &id),
+        (Some(hub_id.clone()), hub_id, "linux".into(), target)
+    );
+    assert_eq!(r.view(&id).state, MachineState::Connected);
+    assert_eq!(r.sshd.hub_status(Account::Key)["pid"], before["pid"]);
+    assert_eq!(host_key_lines(&r.c).len(), 1);
+
+    // The same hub through a config Host: refused once its id is read.
+    let probed = probe(&r.c, &cookie, "dev-box");
+    let job = start(
+        &r.c,
+        &cookie,
+        probed["probe"].as_str().unwrap(),
+        "again",
+        None,
+    );
+    let events = until_end(&mut socket, &job);
+    let failed = assert_failed(&events, "DUPLICATE");
+    assert_eq!(
+        failed["error"]["message"],
+        "This Hub is already on the list as \"box\"."
+    );
+    assert_eq!(rows(&r.c), 1);
+    assert_eq!(host_key_lines(&r.c).len(), 1, "only the first machine's");
+    assert_eq!(r.sshd.hub_status(Account::Key)["pid"], before["pid"]);
+    assert_eq!(r.view(&id).state, MachineState::Connected);
+}
+
+#[test]
+fn this_hub_itself_is_refused() {
+    let Some(mut r) = rig(true) else {
+        return;
+    };
+    let cookie = ready(&mut r, "");
+    let remote = r.sshd.hub_status(Account::Key);
+    r.c.db()
+        .execute(
+            "UPDATE hub_meta SET hub_id = ?1 WHERE id = 1",
+            [remote["hubId"].as_str().unwrap()],
+        )
+        .unwrap();
+    let probed = probe(&r.c, &cookie, &r.sshd.target(Account::Key));
+    let mut socket = watch(&r.c);
+    let job = start(
+        &r.c,
+        &cookie,
+        probed["probe"].as_str().unwrap(),
+        "box",
+        None,
+    );
+    let events = until_end(&mut socket, &job);
+    let failed = assert_failed(&events, "SELF");
+    assert_eq!(
+        failed["error"]["message"],
+        "This is the Hub you're using now."
+    );
+    assert_eq!(rows(&r.c), 0);
+    assert!(host_key_lines(&r.c).is_empty());
+    // A hub that was there before is left as it was.
+    assert_eq!(r.sshd.hub_status(Account::Key)["pid"], remote["pid"]);
+}
+
+/// [`Sshd::install_hub`] with `--port auto`: another account's hub holds the default port.
+fn install_hub_auto(sshd: &Sshd, a: Account) {
+    let exe = Sshd::linux_exe().unwrap();
+    let copy = format!("/tmp/alweice-hub-{}", sshd.user(a));
+    let docker = |args: &[&str]| {
+        let out = std::process::Command::new("docker")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "docker {args:?}: {out:?}");
+    };
+    docker(&[
+        "cp",
+        &exe.to_string_lossy(),
+        &format!("{}:{copy}", sshd.id()),
+    ]);
+    docker(&["exec", sshd.id(), "chown", sshd.user(a), &copy]);
+    docker(&["exec", sshd.id(), "chmod", "755", &copy]);
+    sh_ok(sshd, a, &format!("cd ~ && {copy} install --port auto"));
+}
+
+#[test]
+fn another_account_on_the_same_host_is_another_machine() {
+    let Some(mut r) = rig(true) else {
+        return;
+    };
+    install_hub_auto(&r.sshd, Account::Password);
+    let cookie = ready(&mut r, "");
+    let first = add_ok(&r, &cookie, &r.sshd.target(Account::Key), "key", None);
+    let second = add_ok(
+        &r,
+        &cookie,
+        &r.sshd.target(Account::Password),
+        "pw",
+        Some(PASSWORD),
+    );
+    assert_eq!(rows(&r.c), 2);
+    let (key_hub, ..) = row(&r.c, &first);
+    let (pw_hub, ..) = row(&r.c, &second);
+    assert_eq!(
+        key_hub.as_deref(),
+        r.sshd.hub_status(Account::Key)["hubId"].as_str()
+    );
+    assert_eq!(
+        pw_hub.as_deref(),
+        r.sshd.hub_status(Account::Password)["hubId"].as_str()
+    );
+    assert_ne!(key_hub, pw_hub);
+    r.wait_state(&second, MachineState::Connected, CONNECT_WITHIN);
+}
+
+#[test]
+fn a_machine_removed_and_added_again_keeps_its_hub_and_data() {
+    let Some(mut r) = rig(true) else {
+        return;
+    };
+    let cookie = ready(&mut r, "");
+    let target = r.sshd.target(Account::Key);
+    let first = add_ok(&r, &cookie, &target, "box", None);
+    let (hub_id, ..) = row(&r.c, &first);
+    let status = r.sshd.hub_status(Account::Key);
+    let sessions = remote_sessions(&r.sshd);
+
+    let path = format!("/api/machines/{first}");
+    let resp = browser(&r.c, &cookie, "DELETE", &path, None);
+    assert_eq!(resp.status, 204, "{}", resp.body);
+    assert_eq!(rows(&r.c), 0);
+
+    let second = add_ok(&r, &cookie, &target, "box", None);
+    assert_ne!(second, first);
+    assert_eq!(row(&r.c, &second).0, hub_id);
+    assert_eq!(remote_sessions(&r.sshd), sessions);
+    assert_eq!(r.sshd.hub_status(Account::Key)["pid"], status["pid"]);
+}
+
+#[test]
+fn a_hub_installed_by_a_job_that_fails_later_is_removed() {
+    let Some(release) = Release::start() else {
+        return;
+    };
+    let Some((mut r, _)) = deploy_rig(&release) else {
+        return;
+    };
+    // The hub the job installs has an id nobody knows beforehand: it reads this one instead,
+    // which a machine on the list has.
+    r.c.db()
+        .execute(
+            "INSERT INTO machines (id, name, target, host_key_alias, remote_hub_id, dedupe_key,
+                                   os, created_at)
+             VALUES ('m', 'listed', ?1, 'alweice-listed', 'dup-for-test', 'dup-for-test',
+                     'linux', 1)",
+            [format!("u@127.0.0.1:{}", free_port())],
+        )
+        .unwrap();
+    r.c.add_hub_id = Some("dup-for-test".into());
+    r.c.restart();
+    let cookie = sign_in(&r.c);
+    let probed = probe(&r.c, &cookie, &r.sshd.target(Account::Key));
+    let mut socket = watch(&r.c);
+    let job = start(
+        &r.c,
+        &cookie,
+        probed["probe"].as_str().unwrap(),
+        "box",
+        None,
+    );
+    let events = until_end(&mut socket, &job);
+    assert!(running_steps(&events).contains(&"install"), "{events:?}");
+    let failed = assert_failed(&events, "DUPLICATE");
+    assert_eq!(
+        failed["error"]["message"],
+        "This Hub is already on the list as \"listed\"."
+    );
+    assert_eq!(rows(&r.c), 1);
+    assert!(host_key_lines(&r.c).is_empty());
+    sh_ok(&r.sshd, Account::Key, "test ! -e ~/.alweice-hub");
 }

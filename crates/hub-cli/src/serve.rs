@@ -44,6 +44,7 @@ fn hooks() -> TestHooks {
         install_base: std::env::var("HUB_TEST_INSTALL_BASE")
             .ok()
             .filter(|v| !v.is_empty()),
+        add_hub_id: None,
     }
 }
 
