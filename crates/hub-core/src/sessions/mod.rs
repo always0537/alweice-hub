@@ -35,6 +35,7 @@ mod db;
 mod live;
 mod marks;
 mod notices;
+mod rename;
 mod view;
 
 use bus::Bus;
