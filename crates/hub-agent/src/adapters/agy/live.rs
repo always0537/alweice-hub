@@ -10,9 +10,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use super::Agy;
-use super::acp::{AcpClient, AcpMessage, METHOD_NOT_FOUND, MessageOrExit, RpcError};
 use super::background::OpenCalls;
 use super::sessions::{Replay, Updates, check_initialized, initialize_params, spawn_acp, text_of};
+use crate::adapters::jsonrpc::{METHOD_NOT_FOUND, MessageOrExit, RpcClient, RpcError, RpcMessage};
 use crate::agent_mcp::SERVER_NAME;
 use crate::session::{
     AgentMcpSpec, Answer, Choice, DriverError, HubCommand, LiveSession, Reply, Request,
@@ -28,7 +28,7 @@ mod tests;
 /// A reply agy sends by itself between turns is told with `ReplyArrived`, not as a turn: agy
 /// sends no sign when it starts one.
 pub(super) struct AgyLive {
-    client: AcpClient,
+    client: RpcClient,
     session_id: String,
     /// Events read but not handed out yet.
     queue: VecDeque<SessionEvent>,
@@ -174,7 +174,7 @@ impl Lists {
 }
 
 impl AgyLive {
-    fn new(client: AcpClient, cwd: &Path) -> AgyLive {
+    fn new(client: RpcClient, cwd: &Path) -> AgyLive {
         AgyLive {
             client,
             session_id: String::new(),
@@ -222,7 +222,7 @@ impl AgyLive {
     /// are refused with `-32601` at once, and each `session/update` is handed to `on_update`
     /// with its params. The process ending first is `Err(Spawn(<why>))` (K33).
     ///
-    /// Not `ShortLived::request`: that reads with `next_message`, which does not see the
+    /// Not `RpcClient::call`: that reads with `next_message`, which does not see the
     /// process end while something it started holds stdout (K111).
     async fn call(
         &mut self,
@@ -231,7 +231,7 @@ impl AgyLive {
         on_update: &mut (dyn FnMut(&Value) + Send),
     ) -> Result<Result<Value, RpcError>, DriverError> {
         // When agy cannot be written to, it has exited or is about to: its exit is read below.
-        let id = self.client.send_request(method, params).await.ok();
+        let id = self.client.request(method, params).await.ok();
         loop {
             self.flush().await;
             match self.client.next_message_or_exit().await {
@@ -240,14 +240,14 @@ impl AgyLive {
                         info.reason().unwrap_or_else(|| "exit code 0".to_string()),
                     ));
                 }
-                MessageOrExit::Message(AcpMessage::Response { id: got, result })
+                MessageOrExit::Message(RpcMessage::Response { id: got, result })
                     if Some(got) == id =>
                 {
                     return Ok(result);
                 }
-                MessageOrExit::Message(AcpMessage::Response { .. }) => {}
-                MessageOrExit::Message(AcpMessage::Request { id, .. }) => self.refuse(id),
-                MessageOrExit::Message(AcpMessage::Notification { method, params }) => {
+                MessageOrExit::Message(RpcMessage::Response { .. }) => {}
+                MessageOrExit::Message(RpcMessage::Request { id, .. }) => self.refuse(id),
+                MessageOrExit::Message(RpcMessage::Notification { method, params }) => {
                     if method == "session/update" {
                         on_update(&params);
                     }
@@ -263,7 +263,7 @@ impl AgyLive {
             "sessionId": self.session_id,
             "prompt": [{"type": "text", "text": text}],
         });
-        let id = self.client.send_request("session/prompt", params).await?;
+        let id = self.client.request("session/prompt", params).await?;
         self.prompt_id = Some(id);
         self.compact_prompt = compact;
         // Reply text whose `usage_update` has not come yet belongs to this turn now: its end
@@ -275,9 +275,9 @@ impl AgyLive {
     }
 
     /// Takes in one message read while the session runs.
-    fn take(&mut self, message: AcpMessage) {
+    fn take(&mut self, message: RpcMessage) {
         match message {
-            AcpMessage::Response { id, result } => {
+            RpcMessage::Response { id, result } => {
                 if self.prompt_id == Some(id) {
                     self.prompt_id = None;
                     let end = turn_end(result);
@@ -294,14 +294,14 @@ impl AgyLive {
                 }
                 // Any other response (`session/close`) is not waited for.
             }
-            AcpMessage::Request { id, method, params } => {
+            RpcMessage::Request { id, method, params } => {
                 if method == "session/request_permission" {
                     self.ask(id, &params);
                 } else {
                     self.refuse(id);
                 }
             }
-            AcpMessage::Notification { method, params } => {
+            RpcMessage::Notification { method, params } => {
                 if method == "session/update"
                     && params.get("sessionId").and_then(Value::as_str)
                         == Some(self.session_id.as_str())
@@ -441,7 +441,7 @@ impl AgyLive {
         switch: Switch,
     ) -> Result<Reply, DriverError> {
         let (reply, receiver) = tokio::sync::oneshot::channel();
-        let id = self.client.send_request(method, params).await?;
+        let id = self.client.request(method, params).await?;
         self.pending.insert(id, (reply, switch));
         Ok(receiver)
     }
@@ -695,7 +695,7 @@ impl LiveSession for AgyLive {
         self.flush().await;
         while let Some(asked) = self.requests.first() {
             let outcome = permission_outcome(json!({"outcome": "cancelled"}));
-            self.client.respond_result(&asked.rpc_id, outcome).await?;
+            self.client.respond(&asked.rpc_id, outcome).await?;
             let asked = self.requests.remove(0);
             self.queue.push_back(SessionEvent::RequestClosed {
                 request_id: asked.request_id,
@@ -704,9 +704,7 @@ impl LiveSession for AgyLive {
             });
         }
         let params = json!({"sessionId": self.session_id});
-        self.client
-            .send_notification("session/cancel", params)
-            .await?;
+        self.client.notify("session/cancel", params).await?;
         let (reply, receiver) = tokio::sync::oneshot::channel();
         // The receiver is held here, so the send cannot fail.
         let _ = reply.send(Ok(()));
@@ -740,7 +738,7 @@ impl LiveSession for AgyLive {
         let rpc_id = asked.rpc_id.clone();
         self.flush().await;
         let outcome = permission_outcome(json!({"outcome": "selected", "optionId": option_id}));
-        self.client.respond_result(&rpc_id, outcome).await?;
+        self.client.respond(&rpc_id, outcome).await?;
         self.requests.remove(at);
         self.queue.push_back(SessionEvent::RequestClosed {
             request_id: request_id.to_string(),
@@ -779,11 +777,11 @@ impl LiveSession for AgyLive {
     async fn close(&mut self) {
         let params = json!({"sessionId": self.session_id});
         // Not sent means agy has ended or is ending: its exit is read next either way.
-        let _ = self.client.send_request("session/close", params).await;
+        let _ = self.client.request("session/close", params).await;
         self.client.process().close_stdin();
     }
 
     fn kill(&mut self) {
-        self.client.process().kill();
+        self.client.kill();
     }
 }

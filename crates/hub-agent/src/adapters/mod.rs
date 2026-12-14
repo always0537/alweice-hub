@@ -4,8 +4,6 @@ use crate::AgentKind;
 
 mod agy;
 mod claude;
-// Until agy moves onto it in the next change.
-#[allow(dead_code)]
 mod jsonrpc;
 mod rfc3339;
 
