@@ -285,7 +285,6 @@ fn a_missing_default_folder_is_not_a_candidate() {
 fn scan_lists_known_clis_only_with_versions() {
     let m = Machine::new();
     m.install("claude", "2.1.337 (Claude Code)");
-    m.install("codex", "codex-cli 0.40.0");
     m.install("grok", "1.0.0");
     let result = scan(&m.env(), Duration::from_secs(5));
     assert_eq!(result.clis.len(), 1, "{result:?}");

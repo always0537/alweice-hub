@@ -14,6 +14,10 @@ fn agy() -> &'static dyn AgentKind {
     find("agy").unwrap()
 }
 
+fn codex() -> &'static dyn AgentKind {
+    find("codex").unwrap()
+}
+
 fn write(path: &Path, content: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, content).unwrap();
@@ -22,12 +26,16 @@ fn write(path: &Path, content: &str) {
 #[test]
 fn kinds_are_listed_once_each() {
     let kinds: Vec<&str> = ALL.iter().map(|k| k.kind()).collect();
-    assert_eq!(kinds, ["claude", "agy"]);
-    assert!(find("codex").is_none());
+    assert_eq!(kinds, ["claude", "agy", "codex"]);
     assert_eq!(claude().kind_name(), "Claude Code");
     assert_eq!(agy().kind_name(), "Antigravity CLI");
+    assert_eq!(codex().kind_name(), "Codex");
     assert_eq!(claude().custom_dir(), Some("CLAUDE_CONFIG_DIR"));
     assert_eq!(agy().custom_dir(), None);
+    assert_eq!(codex().custom_dir(), Some("CODEX_HOME"));
+    assert_eq!(codex().executable(), "codex");
+    let home = Path::new("/home/someone");
+    assert_eq!(codex().default_dir(home), home.join(".codex"));
 }
 
 #[test]
@@ -199,7 +207,8 @@ async fn every_kind_has_a_session_driver() {
 
 #[test]
 fn every_kind_reads_quota() {
-    for kind in ALL {
+    // Codex reads no quota until PRD31-S7; every other kind must.
+    for kind in ALL.iter().filter(|k| k.kind() != "codex") {
         assert!(kind.quota().is_some(), "{}", kind.kind());
     }
     let home = Path::new("/home/someone");

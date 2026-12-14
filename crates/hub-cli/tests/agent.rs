@@ -298,8 +298,8 @@ fn errors_come_from_the_core_on_stderr() {
     assert!(!o.status.success());
     assert_eq!(stderr(&o).trim(), "An agent named \"WORK\" already exists.");
     assert_eq!(stdout(&o), "");
-    let o = s.agent(&["add", "codex", "--name", "x"]);
-    assert_eq!(stderr(&o).trim(), "Unknown agent type \"codex\".");
+    let o = s.agent(&["add", "grok", "--name", "x"]);
+    assert_eq!(stderr(&o).trim(), "Unknown agent type \"grok\".");
     let o = s.agent(&["rename", "nobody", "x"]);
     assert!(!o.status.success());
     assert_eq!(stderr(&o).trim(), "No agent named \"nobody\".");

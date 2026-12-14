@@ -1,0 +1,1 @@
+{"type": "fileChange", "id": "exec-105601c0-d18d-425c-846f-066fde751ad4", "changes": [{"path": "C:\\work\\proj\\hello.txt", "kind": {"type": "add"}, "diff": "hello\n"}], "status": "completed"}

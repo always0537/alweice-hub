@@ -1,0 +1,1 @@
+{"type": "fileChange", "id": "exec-a10afe60-4749-4df8-8eae-17210df22c01", "changes": [{"path": "C:\\work\\proj\\b.txt", "kind": {"type": "update", "move_path": "C:\\work\\proj\\c.txt"}, "diff": "\n\nMoved to: C:\\work\\proj\\c.txt"}, {"path": "C:\\work\\proj\\old.txt", "kind": {"type": "delete"}, "diff": "remove me\n"}], "status": "completed"}

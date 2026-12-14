@@ -79,6 +79,7 @@ fn kinds() {
         json!({"kinds": [
             {"kind": "claude", "kindName": "Claude Code", "customDir": true},
             {"kind": "agy", "kindName": "Antigravity CLI", "customDir": false},
+            {"kind": "codex", "kindName": "Codex", "customDir": true},
         ]})
     );
 }
@@ -158,10 +159,10 @@ fn bad_bodies_are_400() {
 fn add_errors() {
     let c = core();
     assert_error(
-        &add(&c, "codex", None, "x"),
+        &add(&c, "grok", None, "x"),
         400,
         "UNKNOWN_KIND",
-        "Unknown agent type \"codex\".",
+        "Unknown agent type \"grok\".",
     );
     assert_error(
         &add(&c, "claude", None, &"x".repeat(41)),
@@ -390,7 +391,6 @@ fn broken_agents_stay_listed_and_can_be_renamed_and_removed() {
 #[test]
 fn scan_shows_known_clis_and_candidates_only() {
     let c = core();
-    write_fake_cli(&c.bin(), "codex", "codex-cli 0.40.0").unwrap();
     write_fake_cli(&c.bin(), "grok", "1.0.0").unwrap();
     fs::write(c.home().join(".claude-file"), "").unwrap();
     let r = get(&c, "/api/agents/scan");

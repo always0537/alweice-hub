@@ -4,14 +4,16 @@ use crate::AgentKind;
 
 mod agy;
 mod claude;
+mod codex;
 mod jsonrpc;
+mod relative;
 mod rfc3339;
 
 #[cfg(test)]
 mod tests;
 
 /// Every kind, in the order they are offered. A new kind is one line here.
-pub static ALL: &[&dyn AgentKind] = &[&claude::Claude, &agy::Agy];
+pub static ALL: &[&dyn AgentKind] = &[&claude::Claude, &agy::Agy, &codex::Codex];
 
 /// The kind with this id.
 pub fn find(kind: &str) -> Option<&'static dyn AgentKind> {

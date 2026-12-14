@@ -241,7 +241,7 @@ describe('CopyBtn', () => {
 
 describe('AgentLogo', () => {
   it('agent logos fall back to a terminal', () => {
-    for (const kind of ['claude', 'agy']) {
+    for (const kind of ['claude', 'agy', 'codex']) {
       const w = track(mount(AgentLogo, { props: { kind } }))
       expect(w.get('path').attributes('d')).toBe(agentLogos[kind]!.path)
     }

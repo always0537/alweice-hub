@@ -1,0 +1,1 @@
+{"type": "mcpToolCall", "id": "exec-b8b605b5-f39e-4103-96e1-fd8d8f966c77", "server": "hub", "tool": "hub_echo", "status": "inProgress", "arguments": {"text": "hi"}, "appContext": null, "pluginId": null, "readOnlyHint": null, "result": null, "error": null, "durationMs": null}
