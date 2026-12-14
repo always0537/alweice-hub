@@ -46,6 +46,7 @@ use crate::guard;
 use crate::hub;
 use crate::lock::{self, Locks};
 use crate::log::Log;
+use crate::machines::add::Jobs;
 use crate::machines::probes::Probes;
 use crate::machines::relay::Relay;
 use crate::machines::{self, Machines};
@@ -344,6 +345,8 @@ pub struct AppState {
     pub(crate) relay: Relay,
     /// The host key checks waiting for the user (PRD-33); empty at start.
     pub(crate) probes: Probes,
+    /// The jobs adding (or redeploying) a machine that are under way (PRD-33).
+    pub(crate) add_jobs: Jobs,
 }
 
 impl AppState {
@@ -643,6 +646,7 @@ pub async fn serve(
         machines: machines.clone(),
         relay: relay.clone(),
         probes,
+        add_jobs: Jobs::default(),
     });
     let app = router(state);
     let (stop, stopped) = oneshot::channel::<()>();

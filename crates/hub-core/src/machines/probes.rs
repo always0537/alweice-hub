@@ -24,7 +24,6 @@ pub(crate) struct Probed {
     #[allow(dead_code)]
     pub target: Target,
     /// Where the user's ssh config sends the target, when it was asked (adding a machine).
-    #[allow(dead_code)]
     pub resolved: Option<Resolved>,
     /// The machine whose host key was checked again; `None` while adding one.
     pub machine: Option<MachineId>,

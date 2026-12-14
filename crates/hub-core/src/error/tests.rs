@@ -45,6 +45,17 @@ fn the_machine_routes_codes_have_their_statuses() {
             StatusCode::BAD_GATEWAY,
             "HOST_KEY_UNKNOWN",
         ),
+        (
+            ApiError::host_key_mismatch(),
+            StatusCode::BAD_GATEWAY,
+            "HOST_KEY_MISMATCH",
+        ),
+        (
+            ApiError::auth_failed(),
+            StatusCode::BAD_GATEWAY,
+            "AUTH_FAILED",
+        ),
+        (ApiError::duplicate_job(), StatusCode::CONFLICT, "DUPLICATE"),
     ];
     for (e, status, code) in cases {
         assert_eq!((e.status, e.code), (status, code));

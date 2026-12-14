@@ -1,23 +1,30 @@
 //! Adding a machine (PRD-33 C9).
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{Extension, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use hub_ssh::{Resolved, SshError, parse_target};
-use serde_json::{Value, json};
+use hub_ssh::{Pinned, RemoteCmd, RemoteOs, Resolved, Secret, SshError, parse_target};
+use serde_json::{Map, Value, json};
+use tokio::sync::watch;
 
 use super::probes::Probed;
+use super::remote::RemoteKind;
 use crate::auth::Auth;
-use crate::body::object;
+use crate::body::{object, string_field};
 use crate::error::ApiError;
 use crate::lock::browser_sign_in;
 use crate::server::AppState;
+
+#[cfg(test)]
+mod tests;
 
 pub const PROBE_PATH: &str = "/api/machines/probe";
 
@@ -88,4 +95,357 @@ async fn probe(
 
 fn resolved_json(r: &Resolved) -> Value {
     json!({ "host": r.host, "port": r.port, "user": r.user })
+}
+
+/// `user@host:port` after the ssh config: what tells two machines apart before their hub ids
+/// are known.
+pub(crate) fn resolved_key(r: &Resolved) -> String {
+    format!("{}@{}:{}", r.user, r.host, r.port)
+}
+
+/// Whether Alweice Hub runs on that system: Linux on x86_64 or aarch64, Windows 11 24H2
+/// (build 26100) or later on x64. Same list as the install scripts.
+pub(crate) fn supported(os: &RemoteOs) -> bool {
+    match os {
+        RemoteOs::Linux { arch } => arch == "x86_64" || arch == "aarch64",
+        RemoteOs::Windows { build, arch } => *build >= 26100 && arch == "AMD64",
+    }
+}
+
+fn kind_of(os: &RemoteOs) -> RemoteKind {
+    match os {
+        RemoteOs::Linux { .. } => RemoteKind::Linux,
+        RemoteOs::Windows { .. } => RemoteKind::Windows,
+    }
+}
+
+/// What a failed SSH call in a job ends it with. A failure to write the hub's own SSH files
+/// (`Io`) shows as `UNREACHABLE` too; the log has the cause.
+pub(crate) fn job_error(e: &SshError) -> ApiError {
+    match e {
+        SshError::AuthFailed => ApiError::auth_failed(),
+        SshError::HostKeyChanged => ApiError::host_key_mismatch(),
+        SshError::HostKeyUnknown => ApiError::host_key_unknown(),
+        SshError::Timeout => ApiError::timeout(),
+        SshError::SshMissing => ApiError::ssh_missing(),
+        _ => ApiError::unreachable(),
+    }
+}
+
+/// `detect_os` answers another system (macOS) or shell with `Remote`.
+pub(crate) fn detect_error(e: &SshError) -> ApiError {
+    match e {
+        SshError::Remote { .. } => ApiError::unsupported_os(),
+        e => job_error(e),
+    }
+}
+
+/// The jobs under way, by id.
+#[derive(Default)]
+pub(crate) struct Jobs {
+    entries: Mutex<HashMap<String, Running>>,
+}
+
+struct Running {
+    /// See [`resolved_key`]; one job per machine at a time.
+    key: String,
+    // Cancelling comes with its route.
+    #[allow(dead_code)]
+    cancel: watch::Sender<bool>,
+}
+
+impl Jobs {
+    fn entries(&self) -> MutexGuard<'_, HashMap<String, Running>> {
+        self.entries.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// A new job for `key`: its id and what says it was cancelled; `None` while another job
+    /// for `key` is under way.
+    fn start(&self, key: String) -> Option<(String, watch::Receiver<bool>)> {
+        let mut entries = self.entries();
+        if entries.values().any(|r| r.key == key) {
+            return None;
+        }
+        let id = ulid::Ulid::new().to_string();
+        let (cancel, cancelled) = watch::channel(false);
+        entries.insert(id.clone(), Running { key, cancel });
+        Some((id, cancelled))
+    }
+
+    fn finish(&self, id: &str) {
+        self.entries().remove(id);
+    }
+}
+
+/// The body of `POST /api/machines`.
+struct AddBody {
+    probe: String,
+    name: String,
+    password: Option<Secret>,
+}
+
+fn add_body(body: Result<Bytes, BytesRejection>) -> Result<AddBody, ApiError> {
+    let mut body: Map<String, Value> = object(body)?;
+    let probe = string_field(&body, "probe")?.to_string();
+    let raw = body
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(ApiError::invalid_name)?;
+    let name = super::api::machine_name(raw)?;
+    let password = match body.remove("password") {
+        None => None,
+        Some(Value::String(password)) if !password.is_empty() => Some(Secret::new(password)),
+        Some(_) => {
+            return Err(ApiError::bad_request(
+                "\"password\" must be a non-empty string.",
+            ));
+        }
+    };
+    Ok(AddBody {
+        probe,
+        name,
+        password,
+    })
+}
+
+/// `POST /api/machines` with `{"probe", "name", "password"?}`: `202 {"job"}`, then the job adds
+/// the machine in the background and says how it goes in `machine.add` events.
+pub(crate) async fn add(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if let Err(resp) = browser_sign_in(auth) {
+        return resp;
+    }
+    let body = match add_body(body) {
+        Ok(body) => body,
+        Err(e) => return e.into_response(),
+    };
+    let Some(probed) = state.probes.take(&body.probe) else {
+        return ApiError::probe_expired().into_response();
+    };
+    let Some(resolved) = probed
+        .resolved
+        .as_ref()
+        .filter(|_| probed.machine.is_none())
+    else {
+        // A host key check of a machine on the list: still good for that.
+        state.probes.put_back(body.probe, probed);
+        return ApiError::probe_expired().into_response();
+    };
+    let Some((id, cancelled)) = state.add_jobs.start(resolved_key(resolved)) else {
+        state.probes.put_back(body.probe, probed);
+        return ApiError::duplicate_job().into_response();
+    };
+    let job = Job::new(id.clone(), state, cancelled);
+    let add = Add {
+        probe_id: body.probe,
+        probed,
+        name: body.name,
+    };
+    tokio::spawn(job.add(add, body.password));
+    (StatusCode::ACCEPTED, Json(json!({ "job": id }))).into_response()
+}
+
+/// What adding a machine starts from.
+struct Add {
+    probe_id: String,
+    probed: Probed,
+    // Written into the machine's row (the last steps).
+    #[allow(dead_code)]
+    name: String,
+}
+
+/// How a job ended other than done.
+enum Stop {
+    /// The keys did not log in and there was no password; the probe is still good.
+    NeedsPassword,
+    Failed {
+        error: ApiError,
+        /// The output of a failed install.
+        log: Option<String>,
+    },
+}
+
+impl From<ApiError> for Stop {
+    fn from(error: ApiError) -> Stop {
+        Stop::Failed { error, log: None }
+    }
+}
+
+/// The steps, in order; what `machine.add` says the job is at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Step {
+    Connect,
+    System,
+}
+
+impl Step {
+    fn name(self) -> &'static str {
+        match self {
+            Step::Connect => "connect",
+            Step::System => "system",
+        }
+    }
+}
+
+/// What the `system` step found.
+struct System {
+    // Read by the next steps.
+    #[allow(dead_code)]
+    kind: RemoteKind,
+    #[allow(dead_code)]
+    has_hub: bool,
+}
+
+/// One job: its progress, which the clean-up after a failure reads.
+struct Job {
+    id: String,
+    state: Arc<AppState>,
+    #[allow(dead_code)]
+    cancelled: watch::Receiver<bool>,
+    /// The host key pinned by this job (adding a machine).
+    pinned: Option<Pinned>,
+}
+
+impl Job {
+    fn new(id: String, state: Arc<AppState>, cancelled: watch::Receiver<bool>) -> Job {
+        Job {
+            id,
+            state,
+            cancelled,
+            pinned: None,
+        }
+    }
+
+    fn publish(&self, data: Value) {
+        self.state.sessions.publish("machine.add", None, data);
+    }
+
+    fn step(&mut self, step: Step) {
+        self.publish(json!({ "job": self.id, "step": step.name(), "status": "running" }));
+    }
+
+    /// Runs `ssh` on the machine, logging in with keys.
+    async fn exec(&self, p: &Pinned, cmd: &RemoteCmd) -> Result<hub_ssh::Output, SshError> {
+        self.state
+            .machines
+            .ssh()
+            .exec(p, cmd, hub_ssh::DEFAULT_TIMEOUT)
+            .await
+    }
+
+    fn log_failure(&self, what: &str, e: &SshError) {
+        self.state
+            .log
+            .info(&format!("Adding a machine (job {}): {what}: {e}", self.id));
+    }
+
+    async fn add(mut self, add: Add, password: Option<Secret>) {
+        let outcome = self.add_steps(&add, password).await;
+        match outcome {
+            Ok(()) => {
+                // The later steps come next.
+                self.state.add_jobs.finish(&self.id);
+            }
+            Err(Stop::NeedsPassword) => {
+                // The next try pins the probe again.
+                self.forget_host_key().await;
+                self.state.probes.put_back(add.probe_id, add.probed);
+                self.state.add_jobs.finish(&self.id);
+                self.publish(json!({ "job": self.id, "status": "needs_password" }));
+            }
+            Err(Stop::Failed { error, log }) => {
+                self.forget_host_key().await;
+                self.state.add_jobs.finish(&self.id);
+                let mut failure = json!({ "code": error.code, "message": error.message });
+                if let Some(log) = log {
+                    failure["log"] = Value::String(log);
+                }
+                self.publish(json!({ "job": self.id, "status": "failed", "error": failure }));
+            }
+        }
+    }
+
+    async fn add_steps(&mut self, add: &Add, password: Option<Secret>) -> Result<(), Stop> {
+        self.step(Step::Connect);
+        let ssh = self.state.machines.ssh().clone();
+        let pinned = ssh.pin(&add.probed.probe).await.map_err(|e| {
+            self.log_failure("pinning the host key", &e);
+            job_error(&e)
+        })?;
+        self.pinned = Some(pinned.clone());
+        let mut os = None;
+        if !add.probed.probe.key_works {
+            let password = password.ok_or(Stop::NeedsPassword)?;
+            let found = ssh
+                .detect_os_with_password(&pinned, &password)
+                .await
+                .map_err(|e| {
+                    self.log_failure("finding the system", &e);
+                    detect_error(&e)
+                })?;
+            // Nothing is left on a machine the hub cannot run on.
+            if !supported(&found) {
+                return Err(ApiError::unsupported_os().into());
+            }
+            ssh.install_key(&pinned, password, &found)
+                .await
+                .map_err(|e| {
+                    self.log_failure("putting the hub's key there", &e);
+                    job_error(&e)
+                })?;
+            os = Some(found);
+        }
+        let _system = self.system(&pinned, os).await?;
+        Ok(())
+    }
+
+    /// The `system` step: what runs there, not as root, and whether a hub is there already
+    /// (its executable, whether it runs or not).
+    async fn system(&mut self, p: &Pinned, os: Option<RemoteOs>) -> Result<System, Stop> {
+        self.step(Step::System);
+        let os = match os {
+            Some(os) => os,
+            None => self.state.machines.ssh().detect_os(p).await.map_err(|e| {
+                self.log_failure("finding the system", &e);
+                detect_error(&e)
+            })?,
+        };
+        if !supported(&os) {
+            return Err(ApiError::unsupported_os().into());
+        }
+        let kind = kind_of(&os);
+        if kind == RemoteKind::Linux {
+            let uid = self.exec(p, &RemoteCmd::sh("id -u")).await.map_err(|e| {
+                self.log_failure("reading the user id", &e);
+                job_error(&e)
+            })?;
+            if uid.stdout.trim() == "0" {
+                return Err(ApiError::root_user().into());
+            }
+        }
+        let has_hub = match (kind, self.exec(p, &kind.has_hub()).await) {
+            (RemoteKind::Linux, Ok(_)) => true,
+            (RemoteKind::Linux, Err(SshError::Remote { code: 1, .. })) => false,
+            (RemoteKind::Windows, Ok(out)) => out.stdout.trim() == "True",
+            (_, Err(e)) => {
+                self.log_failure("looking for a hub", &e);
+                return Err(job_error(&e).into());
+            }
+        };
+        Ok(System { kind, has_hub })
+    }
+
+    /// Takes this job's host key out of the hub's `known_hosts`: nothing is left of a machine
+    /// that was not added.
+    async fn forget_host_key(&self) {
+        let Some(p) = &self.pinned else {
+            return;
+        };
+        if let Err(e) = self.state.machines.ssh().forget_host_key(&p.alias).await {
+            self.log_failure("forgetting the host key", &e);
+        }
+    }
 }

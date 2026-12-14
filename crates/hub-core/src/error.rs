@@ -314,6 +314,52 @@ impl ApiError {
         )
     }
 
+    /// The machine's host key is not the one the user checked.
+    pub fn host_key_mismatch() -> ApiError {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            "HOST_KEY_MISMATCH",
+            "The host key changed since you checked it. Check it again.",
+        )
+    }
+
+    /// The machine refused the hub's keys and the password.
+    pub fn auth_failed() -> ApiError {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            "AUTH_FAILED",
+            "Wrong password, or this account doesn't accept it.",
+        )
+    }
+
+    /// The same machine (`user@host:port` as the ssh config resolves it) is being added already.
+    pub fn duplicate_job() -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "DUPLICATE",
+            "This machine is already being added.",
+        )
+    }
+
+    // The ones below only end a job of adding a machine (`machine.add` `failed`); their status
+    // is never sent.
+
+    pub fn root_user() -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "ROOT_USER",
+            "Alweice Hub doesn't run as root. Use another account.",
+        )
+    }
+
+    pub fn unsupported_os() -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "UNSUPPORTED_OS",
+            "This system isn't supported. Supported: Windows 11 24H2+ x64, Linux x86_64, Linux aarch64.",
+        )
+    }
+
     /// Not in the API's list of common codes; `OPTIONS` (no CORS) and wrong methods get it.
     pub fn method_not_allowed() -> ApiError {
         Self::new(

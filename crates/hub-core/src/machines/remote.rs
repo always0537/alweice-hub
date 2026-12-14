@@ -57,6 +57,17 @@ impl RemoteKind {
         }
     }
 
+    /// Whether the remote hub's executable is there: sh exits 0 or 1, PowerShell prints `True`
+    /// or `False`.
+    pub(crate) fn has_hub(self) -> RemoteCmd {
+        match self {
+            RemoteKind::Linux => RemoteCmd::sh(r#"test -x "$HOME/.alweice-hub/bin/alweice-hub""#),
+            RemoteKind::Windows => RemoteCmd::powershell(
+                r#"Test-Path "$env:USERPROFILE\.alweice-hub\bin\alweice-hub.exe""#,
+            ),
+        }
+    }
+
     /// The forward's remote command: starts the core when it is not running, then waits until
     /// its stdin closes, which is when the forward ends. Not a `sleep` loop: without a terminal
     /// a lost connection sends it no SIGHUP, and one would be left behind per connection.

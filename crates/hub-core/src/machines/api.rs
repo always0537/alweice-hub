@@ -43,7 +43,7 @@ const NAME_MAX_CHARS: usize = 40;
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route(MACHINES_PATH, get(list))
+        .route(MACHINES_PATH, get(list).post(super::add::add))
         .route(MACHINE_PATH, patch(rename).delete(remove))
         .route(CONNECT_PATH, post(connect))
         .route(HOST_KEY_PROBE_PATH, post(check_host_key))
