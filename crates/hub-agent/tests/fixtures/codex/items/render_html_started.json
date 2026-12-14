@@ -1,0 +1,1 @@
+{"type": "mcpToolCall", "id": "exec-3ee5c029-f10f-4ca5-aff7-f2c19b7767ed", "server": "alweice-hub", "tool": "render_html", "status": "inProgress", "arguments": {"path": "index.html"}, "appContext": null, "pluginId": null, "readOnlyHint": null, "result": null, "error": null, "durationMs": null}

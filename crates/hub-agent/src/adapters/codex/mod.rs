@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use crate::session::SessionDriver;
 use crate::{AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 
+mod items;
 mod server;
 
 #[cfg(test)]

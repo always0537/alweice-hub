@@ -1,0 +1,1 @@
+{"type": "collabAgentToolCall", "id": "call_f8d54104b37045999c39bcde5d752657", "tool": "wait", "status": "inProgress", "senderThreadId": "01a272b8-3d53-7282-92e5-d5c7721ed1c8", "receiverThreadIds": [], "prompt": null, "model": null, "reasoningEffort": null, "agentsStates": {}}
