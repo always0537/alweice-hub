@@ -1,0 +1,1168 @@
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Bytes;
+use hub_ssh::{Output, Pinned, RemoteCmd, Ssh, SshError, Target};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot, watch};
+
+use super::remote::{Answer, Forward, Remote, http_client};
+use super::rules::{self, RemoteStatus};
+use super::*;
+use crate::API_VERSION;
+use crate::log::Log;
+use crate::server::Db;
+
+// ---- the pure rules ----
+
+#[test]
+fn warnings_follow_linger_and_the_session_binding() {
+    assert_eq!(
+        rules::warnings(Some(false), false, "wc"),
+        vec![json!({"kind": "linger", "user": "wc"})]
+    );
+    assert_eq!(
+        rules::warnings(Some(true), true, "wc"),
+        vec![json!({"kind": "session_bound"})]
+    );
+    assert_eq!(rules::warnings(None, false, "wc"), Vec::<Value>::new());
+    assert_eq!(
+        rules::warnings(Some(true), false, "wc"),
+        Vec::<Value>::new()
+    );
+    assert_eq!(
+        rules::warnings(Some(false), true, "wc"),
+        vec![
+            json!({"kind": "linger", "user": "wc"}),
+            json!({"kind": "session_bound"})
+        ]
+    );
+}
+
+#[test]
+fn status_fields_missing_or_null_are_not_known() {
+    let full = r#"{"version":"0.8.0","api":1,"running":true,"pid":1234,"runningVersion":"0.8.0",
+        "port":7800,"autostart":true,"linger":false,"webInstalled":false,"hubId":"01JF",
+        "boundToSession":true}"#;
+    assert_eq!(
+        rules::parse_status(full),
+        Some(RemoteStatus {
+            port: Some(7800),
+            hub_id: Some("01JF".into()),
+            bound_to_session: true,
+            linger: Some(false),
+        })
+    );
+    // linger null; no hubId while the core is not running.
+    let stopped = r#"{"port":7800,"linger":null,"hubId":null,"boundToSession":false}"#;
+    assert_eq!(
+        rules::parse_status(stopped),
+        Some(RemoteStatus {
+            port: Some(7800),
+            hub_id: None,
+            bound_to_session: false,
+            linger: None,
+        })
+    );
+    // An older remote prints none of the three.
+    let old = rules::parse_status(r#"{"port":7800}"#).unwrap();
+    assert_eq!(
+        (old.hub_id, old.bound_to_session, old.linger),
+        (None, false, None)
+    );
+    // The warnings of a status without linger: none.
+    assert!(rules::warnings(old.linger, old.bound_to_session, "wc").is_empty());
+    assert_eq!(rules::parse_status("not json"), None);
+    assert_eq!(rules::parse_status("[]"), None);
+}
+
+fn remote_error(code: i32, stderr: &str) -> SshError {
+    SshError::Remote {
+        code,
+        stdout_tail: String::new(),
+        stderr_tail: stderr.into(),
+    }
+}
+
+#[test]
+fn ssh_errors_give_reasons_and_actions() {
+    let cases = [
+        (SshError::Unreachable, Reason::Unreachable),
+        (SshError::InvalidTarget, Reason::Unreachable),
+        (SshError::ForwardFailed, Reason::Unreachable),
+        (SshError::Timeout, Reason::Timeout),
+        (SshError::AuthFailed, Reason::AuthFailed),
+        (SshError::HostKeyChanged, Reason::HostKeyChanged),
+        (SshError::HostKeyUnknown, Reason::HostKeyUnknown),
+        (SshError::SshMissing, Reason::SshMissing),
+        (SshError::Io("known_hosts".into()), Reason::StartFailed),
+        (remote_error(127, "sh: not found"), Reason::HubMissing),
+        (
+            remote_error(
+                1,
+                "+ CategoryInfo : ObjectNotFound, CommandNotFoundException",
+            ),
+            Reason::HubMissing,
+        ),
+        (remote_error(1, "boom"), Reason::StartFailed),
+        (remote_error(0, ""), Reason::StartFailed),
+    ];
+    for (e, reason) in cases {
+        assert_eq!(rules::reason_of(&e), reason, "{e:?}");
+    }
+    // A forward that ended after the machine was connected.
+    assert_eq!(
+        rules::ended_reason(&SshError::Timeout),
+        Reason::Disconnected
+    );
+    assert_eq!(
+        rules::ended_reason(&remote_error(0, "")),
+        Reason::Disconnected
+    );
+    assert_eq!(
+        rules::ended_reason(&remote_error(127, "")),
+        Reason::HubMissing
+    );
+    assert_eq!(
+        rules::ended_reason(&remote_error(1, "CommandNotFoundException")),
+        Reason::HubMissing
+    );
+
+    assert_eq!(rules::actions(Some(Reason::AuthFailed)), ["password"]);
+    assert_eq!(
+        rules::actions(Some(Reason::HostKeyChanged)),
+        ["accept_host_key"]
+    );
+    assert_eq!(rules::actions(Some(Reason::HubMissing)), ["redeploy"]);
+    for reason in [
+        Reason::Unreachable,
+        Reason::Timeout,
+        Reason::HostKeyUnknown,
+        Reason::StartFailed,
+        Reason::SshMissing,
+        Reason::Disconnected,
+    ] {
+        assert!(rules::actions(Some(reason)).is_empty(), "{reason:?}");
+    }
+    assert!(rules::actions(None).is_empty());
+}
+
+#[test]
+fn reasons_and_states_are_snake_case() {
+    assert_eq!(json!(Reason::AuthFailed), json!("auth_failed"));
+    assert_eq!(json!(Reason::HostKeyChanged), json!("host_key_changed"));
+    assert_eq!(json!(MachineState::Connecting), json!("connecting"));
+}
+
+#[test]
+fn compatible_only_with_the_same_api() {
+    assert!(rules::compatible(API_VERSION));
+    assert!(!rules::compatible(API_VERSION + 1));
+}
+
+#[test]
+fn route_debug_hides_the_token() {
+    let route = Route::Up {
+        base: "http://127.0.0.1:1".into(),
+        host: "127.0.0.1:2".into(),
+        token: "secret-token".into(),
+    };
+    assert!(!format!("{route:?}").contains("secret-token"));
+}
+
+// ---- a fake remote whose every step the test answers ----
+
+enum Call {
+    Exec {
+        cmd: String,
+        reply: oneshot::Sender<Result<Output, SshError>>,
+    },
+    Forward {
+        port: u16,
+        cmd: String,
+        reply: oneshot::Sender<Result<Box<dyn Forward>, SshError>>,
+    },
+    Get {
+        port: u16,
+        host: String,
+        path: String,
+        token: Option<String>,
+        reply: oneshot::Sender<Result<Answer, String>>,
+    },
+    User {
+        reply: oneshot::Sender<Option<String>>,
+    },
+}
+
+impl std::fmt::Debug for Call {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Call::Exec { cmd, .. } => write!(f, "Exec({cmd})"),
+            Call::Forward { port, .. } => write!(f, "Forward({port})"),
+            Call::Get { path, .. } => write!(f, "Get({path})"),
+            Call::User { .. } => f.write_str("User"),
+        }
+    }
+}
+
+struct FakeRemote {
+    calls: mpsc::UnboundedSender<Call>,
+}
+
+async fn ask<T>(
+    calls: &mpsc::UnboundedSender<Call>,
+    call: impl FnOnce(oneshot::Sender<T>) -> Call,
+) -> T {
+    let (tx, rx) = oneshot::channel();
+    calls.send(call(tx)).expect("the test is listening");
+    // A test that stops answering leaves the step waiting, like a slow remote.
+    match rx.await {
+        Ok(answer) => answer,
+        Err(_) => std::future::pending().await,
+    }
+}
+
+#[async_trait::async_trait]
+impl Remote for FakeRemote {
+    async fn exec(&self, _p: &Pinned, cmd: &RemoteCmd) -> Result<Output, SshError> {
+        let cmd = cmd.to_ssh_arg();
+        ask(&self.calls, |reply| Call::Exec { cmd, reply }).await
+    }
+
+    async fn forward(
+        &self,
+        _p: &Pinned,
+        remote_port: u16,
+        cmd: &RemoteCmd,
+    ) -> Result<Box<dyn Forward>, SshError> {
+        let cmd = cmd.to_ssh_arg();
+        ask(&self.calls, |reply| Call::Forward {
+            port: remote_port,
+            cmd,
+            reply,
+        })
+        .await
+    }
+
+    async fn get(
+        &self,
+        local_port: u16,
+        host: &str,
+        path: &str,
+        token: Option<&str>,
+        _timeout: Duration,
+    ) -> Result<Answer, String> {
+        let (host, path, token) = (
+            host.to_string(),
+            path.to_string(),
+            token.map(str::to_string),
+        );
+        ask(&self.calls, |reply| Call::Get {
+            port: local_port,
+            host,
+            path,
+            token,
+            reply,
+        })
+        .await
+    }
+
+    async fn login_user(&self, _t: &Target) -> Option<String> {
+        ask(&self.calls, |reply| Call::User { reply }).await
+    }
+}
+
+/// A forward the test ends (`end`) and sees closed (`closed`).
+struct FakeForward {
+    port: u16,
+    end: Option<oneshot::Receiver<SshError>>,
+    closed: watch::Sender<bool>,
+}
+
+#[async_trait::async_trait]
+impl Forward for FakeForward {
+    fn local_port(&self) -> u16 {
+        self.port
+    }
+
+    async fn closed(&mut self) -> SshError {
+        match self.end.take() {
+            Some(end) => match end.await {
+                Ok(e) => e,
+                Err(_) => std::future::pending().await,
+            },
+            None => std::future::pending().await,
+        }
+    }
+
+    async fn close(self: Box<Self>) {
+        self.closed.send_replace(true);
+    }
+}
+
+/// The test's side of one fake forward.
+struct ForwardControl {
+    end: oneshot::Sender<SshError>,
+    closed: watch::Receiver<bool>,
+}
+
+impl ForwardControl {
+    fn is_closed(&self) -> bool {
+        *self.closed.borrow()
+    }
+
+    async fn wait_closed(&mut self) {
+        tokio::time::timeout(Duration::from_secs(5), self.closed.wait_for(|c| *c))
+            .await
+            .expect("the forward was closed")
+            .unwrap();
+    }
+}
+
+fn fake_forward(port: u16) -> (Box<dyn Forward>, ForwardControl) {
+    let (end_tx, end_rx) = oneshot::channel();
+    let (closed_tx, closed_rx) = watch::channel(false);
+    (
+        Box::new(FakeForward {
+            port,
+            end: Some(end_rx),
+            closed: closed_tx,
+        }),
+        ForwardControl {
+            end: end_tx,
+            closed: closed_rx,
+        },
+    )
+}
+
+fn ok(stdout: &str) -> Result<Output, SshError> {
+    Ok(Output {
+        code: 0,
+        stdout: stdout.into(),
+        stderr: String::new(),
+    })
+}
+
+fn status_json(hub_id: Option<&str>, linger: Value, bound: bool) -> String {
+    json!({"version": "0.8.0", "api": 1, "running": hub_id.is_some(), "port": 7800,
+           "linger": linger, "hubId": hub_id, "boundToSession": bound})
+    .to_string()
+}
+
+fn hub_json(api: u32) -> Answer {
+    (
+        200,
+        Bytes::from(json!({"api": api, "version": "0.8.0", "pid": 1}).to_string()),
+    )
+}
+
+struct Harness {
+    machines: Machines,
+    calls: mpsc::UnboundedReceiver<Call>,
+    events: Arc<Mutex<Vec<(String, Value)>>>,
+    db: Db,
+    _dir: tempfile::TempDir,
+}
+
+fn row(id: &str, created_at: i64) -> MachineRow {
+    MachineRow {
+        id: id.into(),
+        name: format!("box-{id}"),
+        target: "wc@box.example".into(),
+        host_key_alias: format!("alweice-{id}"),
+        remote_hub_id: Some(format!("hub-{id}")),
+        dedupe_key: format!("hub-{id}"),
+        os: "linux".into(),
+        created_at,
+    }
+}
+
+fn harness(rows: Vec<MachineRow>) -> Harness {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = crate::store::open(dir.path()).unwrap();
+    for r in &rows {
+        conn.execute(
+            "INSERT INTO machines (id, name, target, host_key_alias, remote_hub_id, dedupe_key, os,
+                                   created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![
+                r.id,
+                r.name,
+                r.target,
+                r.host_key_alias,
+                r.remote_hub_id,
+                r.dedupe_key,
+                r.os,
+                r.created_at
+            ],
+        )
+        .unwrap();
+    }
+    let db = Db::new(conn);
+    let (calls_tx, calls) = mpsc::unbounded_channel();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let seen = events.clone();
+    let machines = Machines::new(
+        rows,
+        Setup {
+            remote: Arc::new(FakeRemote { calls: calls_tx }),
+            ssh: Ssh::new(dir.path().to_path_buf(), dir.path().join("askpass")),
+            http: http_client(),
+            db: db.clone(),
+            log: Log::new(dir.path()),
+            publish: Arc::new(move |kind: &str, data: Value| {
+                seen.lock().unwrap().push((kind.to_string(), data));
+            }),
+            start_wait: START_WAIT,
+        },
+    );
+    Harness {
+        machines,
+        calls,
+        events,
+        db,
+        _dir: dir,
+    }
+}
+
+impl Harness {
+    async fn next(&mut self) -> Call {
+        tokio::time::timeout(Duration::from_secs(60), self.calls.recv())
+            .await
+            .expect("a call to the remote")
+            .expect("the machines are there")
+    }
+
+    /// Answers the steps up to the forward; returns its control.
+    async fn up_to_forward(&mut self, local_port: u16) -> ForwardControl {
+        match self.next().await {
+            Call::Exec { cmd, reply } => {
+                assert!(cmd.contains("status --json"), "{cmd}");
+                // The core is not running: no hubId yet.
+                reply
+                    .send(ok(&status_json(None, Value::Null, false)))
+                    .unwrap();
+            }
+            other => panic!("expected the first status, got {other:?}"),
+        }
+        match self.next().await {
+            Call::Forward { port, cmd, reply } => {
+                assert_eq!(port, 7800);
+                assert!(
+                    cmd.contains("start >/dev/null 2>&1; cat >/dev/null"),
+                    "{cmd}"
+                );
+                let (forward, control) = fake_forward(local_port);
+                let _ = reply.send(Ok(forward));
+                control
+            }
+            other => panic!("expected the forward, got {other:?}"),
+        }
+    }
+
+    /// Answers the rest of a connection: the remote core answers at once.
+    async fn after_forward(&mut self, status: &str, token: &str, api: u32) {
+        match self.next().await {
+            Call::Get {
+                path,
+                token: t,
+                reply,
+                ..
+            } => {
+                assert_eq!(path, "/api/auth/state");
+                assert_eq!(t, None);
+                reply.send(Ok((200, Bytes::from("{}")))).unwrap();
+            }
+            other => panic!("expected auth/state, got {other:?}"),
+        }
+        self.answer_exec("status --json", ok(status)).await;
+        self.answer_exec(".alweice-hub/token", ok(&format!("{token}\n")))
+            .await;
+        match self.next().await {
+            Call::Get {
+                path,
+                host,
+                token: t,
+                reply,
+                ..
+            } => {
+                assert_eq!(path, "/api/hub");
+                assert_eq!(host, "127.0.0.1:7800");
+                assert_eq!(t.as_deref(), Some(token));
+                reply.send(Ok(hub_json(api))).unwrap();
+            }
+            other => panic!("expected /api/hub, got {other:?}"),
+        }
+    }
+
+    async fn answer_exec(&mut self, want: &str, answer: Result<Output, SshError>) {
+        match self.next().await {
+            Call::Exec { cmd, reply } => {
+                assert!(cmd.contains(want), "{cmd} lacks {want}");
+                reply.send(answer).unwrap();
+            }
+            other => panic!("expected exec {want}, got {other:?}"),
+        }
+    }
+
+    /// Connects `id` all the way; returns the forward's control.
+    async fn connected(&mut self, id: &str, hub_id: &str) -> ForwardControl {
+        let machines = self.machines.clone();
+        let id_owned = id.to_string();
+        let task = tokio::spawn(async move { machines.connect(&id_owned).await });
+        let control = self.up_to_forward(4100).await;
+        self.after_forward(
+            &status_json(Some(hub_id), json!(true), false),
+            "tok-1",
+            API_VERSION,
+        )
+        .await;
+        task.await.unwrap();
+        assert_eq!(self.view(id).state, MachineState::Connected);
+        control
+    }
+
+    fn view(&self, id: &str) -> MachineView {
+        self.machines
+            .list()
+            .into_iter()
+            .find(|v| v.id == id)
+            .expect("on the list")
+    }
+
+    fn states(&self) -> Vec<(String, Option<String>)> {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(kind, data)| {
+                assert_eq!(kind, "machine.state");
+                (
+                    data["state"].as_str().unwrap().to_string(),
+                    data["reason"].as_str().map(str::to_string),
+                )
+            })
+            .collect()
+    }
+
+    fn no_more_calls(&mut self) {
+        assert!(
+            self.calls.try_recv().is_err(),
+            "the remote was called again"
+        );
+    }
+
+    async fn db_row(&self, id: &str) -> (Option<String>, String) {
+        let id = id.to_string();
+        self.db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT remote_hub_id, dedupe_key FROM machines WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+            })
+            .await
+            .unwrap()
+    }
+}
+
+fn state(s: &str, reason: Option<&str>) -> (String, Option<String>) {
+    (s.to_string(), reason.map(str::to_string))
+}
+
+// ---- the connection steps ----
+
+#[tokio::test(start_paused = true)]
+async fn connect_goes_connecting_then_connected() {
+    let mut h = harness(vec![row("m1", 1)]);
+    assert_eq!(
+        serde_json::to_value(h.view("m1")).unwrap(),
+        json!({"id": "m1", "name": "box-m1", "target": "wc@box.example", "os": "linux",
+               "state": "offline", "reason": null, "actions": [], "warnings": [],
+               "compatible": true, "remoteVersion": null, "remoteApi": null})
+    );
+    h.connected("m1", "hub-m1").await;
+    assert_eq!(
+        h.states(),
+        vec![state("connecting", None), state("connected", None)]
+    );
+    let events = h.events.lock().unwrap().clone();
+    assert_eq!(
+        events[1].1,
+        json!({"id": "m1", "state": "connected", "reason": null, "actions": [], "warnings": [],
+               "compatible": true, "remoteVersion": "0.8.0", "remoteApi": API_VERSION})
+    );
+    assert_eq!(
+        h.machines.route(&"m1".to_string()),
+        Route::Up {
+            base: "http://127.0.0.1:4100".into(),
+            host: "127.0.0.1:7800".into(),
+            token: "tok-1".into(),
+        }
+    );
+    let view = h.view("m1");
+    assert_eq!(
+        (
+            view.remote_version.as_deref(),
+            view.remote_api,
+            view.compatible
+        ),
+        (Some("0.8.0"), Some(API_VERSION), true)
+    );
+    // The hubId did not change: nothing written.
+    assert_eq!(
+        h.db_row("m1").await,
+        (Some("hub-m1".into()), "hub-m1".into())
+    );
+    h.no_more_calls();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_remote_core_is_awaited_through_the_forward() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.connect(&"m1".to_string()).await });
+    let _forward = h.up_to_forward(4100).await;
+    let started = tokio::time::Instant::now();
+    // Connection refused, then 503, then up.
+    for answer in [Err("refused".to_string()), Ok((503, Bytes::new()))] {
+        match h.next().await {
+            Call::Get {
+                path,
+                port,
+                host,
+                reply,
+                ..
+            } => {
+                assert_eq!(
+                    (path.as_str(), port, host.as_str()),
+                    ("/api/auth/state", 4100, "127.0.0.1:7800")
+                );
+                reply.send(answer).unwrap();
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    h.after_forward(
+        &status_json(Some("hub-m1"), json!(true), false),
+        "t",
+        API_VERSION,
+    )
+    .await;
+    task.await.unwrap();
+    assert_eq!(started.elapsed(), Duration::from_millis(1000));
+    assert_eq!(h.view("m1").state, MachineState::Connected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_remote_core_that_does_not_start_is_start_failed() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.connect(&"m1".to_string()).await });
+    let mut forward = h.up_to_forward(4100).await;
+    let started = tokio::time::Instant::now();
+    loop {
+        tokio::select! {
+            call = h.calls.recv() => match call.unwrap() {
+                Call::Get { path, reply, .. } => {
+                    assert_eq!(path, "/api/auth/state");
+                    reply.send(Err("refused".into())).unwrap();
+                }
+                other => panic!("{other:?}"),
+            },
+            _ = forward.closed.wait_for(|c| *c) => break,
+        }
+    }
+    task.await.unwrap();
+    assert!(started.elapsed() >= START_WAIT);
+    assert!(started.elapsed() < START_WAIT + Duration::from_secs(1));
+    let view = h.view("m1");
+    assert_eq!(
+        (view.state, view.reason),
+        (MachineState::Offline, Some(Reason::StartFailed))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_missing_remote_hub_is_hub_missing() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.connect(&"m1".to_string()).await });
+    h.answer_exec("status --json", Err(remote_error(127, "not found")))
+        .await;
+    task.await.unwrap();
+    let view = h.view("m1");
+    assert_eq!(
+        (view.state, view.reason, view.actions),
+        (
+            MachineState::Offline,
+            Some(Reason::HubMissing),
+            vec!["redeploy".to_string()]
+        )
+    );
+    assert_eq!(
+        h.states(),
+        vec![
+            state("connecting", None),
+            state("offline", Some("hub_missing"))
+        ]
+    );
+    h.no_more_calls();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_forward_gives_its_reason() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.connect(&"m1".to_string()).await });
+    h.answer_exec("status --json", ok(&status_json(None, Value::Null, false)))
+        .await;
+    match h.next().await {
+        Call::Forward { reply, .. } => {
+            let _ = reply.send(Err(SshError::AuthFailed));
+        }
+        other => panic!("{other:?}"),
+    }
+    task.await.unwrap();
+    let view = h.view("m1");
+    assert_eq!(
+        (view.reason, view.actions),
+        (Some(Reason::AuthFailed), vec!["password".to_string()])
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_token_closes_the_forward() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.connect(&"m1".to_string()).await });
+    let forward = h.up_to_forward(4100).await;
+    match h.next().await {
+        Call::Get { reply, .. } => reply.send(Ok((200, Bytes::new()))).unwrap(),
+        other => panic!("{other:?}"),
+    }
+    h.answer_exec(
+        "status --json",
+        ok(&status_json(Some("h"), json!(true), false)),
+    )
+    .await;
+    h.answer_exec(".alweice-hub/token", Err(remote_error(1, "No such file")))
+        .await;
+    task.await.unwrap();
+    assert!(forward.is_closed());
+    assert_eq!(h.view("m1").reason, Some(Reason::StartFailed));
+}
+
+#[tokio::test(start_paused = true)]
+async fn warnings_name_the_ssh_login() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.connect(&"m1".to_string()).await });
+    let _forward = h.up_to_forward(4100).await;
+    match h.next().await {
+        Call::Get { reply, .. } => reply.send(Ok((200, Bytes::new()))).unwrap(),
+        other => panic!("{other:?}"),
+    }
+    h.answer_exec(
+        "status --json",
+        ok(&status_json(Some("hub-m1"), json!(false), true)),
+    )
+    .await;
+    h.answer_exec(".alweice-hub/token", ok("t")).await;
+    match h.next().await {
+        Call::Get { reply, .. } => reply.send(Ok(hub_json(API_VERSION))).unwrap(),
+        other => panic!("{other:?}"),
+    }
+    match h.next().await {
+        Call::User { reply } => reply.send(Some("wc".into())).unwrap(),
+        other => panic!("{other:?}"),
+    }
+    task.await.unwrap();
+    assert_eq!(
+        h.view("m1").warnings,
+        vec![
+            json!({"kind": "linger", "user": "wc"}),
+            json!({"kind": "session_bound"})
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_api_is_connected_but_incompatible() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.connect(&"m1".to_string()).await });
+    let forward = h.up_to_forward(4100).await;
+    h.after_forward(
+        &status_json(Some("hub-m1"), json!(true), false),
+        "t",
+        API_VERSION + 1,
+    )
+    .await;
+    task.await.unwrap();
+    let view = h.view("m1");
+    assert_eq!(
+        (view.state, view.compatible, view.remote_api),
+        (MachineState::Connected, false, Some(API_VERSION + 1))
+    );
+    assert_eq!(h.machines.route(&"m1".to_string()), Route::Incompatible);
+    // The forward stays, to notice when the connection is lost.
+    assert!(!forward.is_closed());
+}
+
+// ---- the connection attempt's number ----
+
+#[tokio::test(start_paused = true)]
+async fn disconnect_while_connecting_abandons_the_attempt() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.connect(&"m1".to_string()).await });
+    let mut forward = h.up_to_forward(4100).await;
+    // The forward is open; the remote core has not answered yet.
+    let pending = match h.next().await {
+        Call::Get { reply, .. } => reply,
+        other => panic!("{other:?}"),
+    };
+    h.machines
+        .disconnect(&"m1".to_string(), Reason::Disconnected)
+        .await;
+    assert_eq!(h.view("m1").reason, Some(Reason::Disconnected));
+    pending.send(Ok((200, Bytes::new()))).unwrap();
+    task.await.unwrap();
+    forward.wait_closed().await;
+    let view = h.view("m1");
+    assert_eq!(
+        (view.state, view.reason),
+        (MachineState::Offline, Some(Reason::Disconnected))
+    );
+    assert_eq!(h.machines.route(&"m1".to_string()), Route::Offline);
+    assert_eq!(
+        h.states(),
+        vec![
+            state("connecting", None),
+            state("offline", Some("disconnected"))
+        ]
+    );
+    h.no_more_calls();
+}
+
+#[tokio::test(start_paused = true)]
+async fn disconnect_while_the_forward_opens_closes_it_when_it_is_there() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.connect(&"m1".to_string()).await });
+    h.answer_exec("status --json", ok(&status_json(None, Value::Null, false)))
+        .await;
+    let reply = match h.next().await {
+        Call::Forward { reply, .. } => reply,
+        other => panic!("{other:?}"),
+    };
+    h.machines
+        .disconnect(&"m1".to_string(), Reason::HubMissing)
+        .await;
+    let (forward, mut control) = fake_forward(4100);
+    let _ = reply.send(Ok(forward));
+    task.await.unwrap();
+    control.wait_closed().await;
+    assert_eq!(h.view("m1").reason, Some(Reason::HubMissing));
+    h.no_more_calls();
+}
+
+#[tokio::test(start_paused = true)]
+async fn remove_while_connecting_abandons_the_attempt() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.connect(&"m1".to_string()).await });
+    let mut forward = h.up_to_forward(4100).await;
+    let pending = match h.next().await {
+        Call::Get { reply, .. } => reply,
+        other => panic!("{other:?}"),
+    };
+    h.machines.remove(&"m1".to_string());
+    pending.send(Ok((200, Bytes::new()))).unwrap();
+    task.await.unwrap();
+    forward.wait_closed().await;
+    assert!(h.machines.list().is_empty());
+    h.no_more_calls();
+}
+
+#[tokio::test(start_paused = true)]
+async fn connect_while_connecting_returns_at_once() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.connect(&"m1".to_string()).await });
+    let first = match h.next().await {
+        Call::Exec { reply, .. } => reply,
+        other => panic!("{other:?}"),
+    };
+    // Returns without waiting for the first attempt, and without a call of its own.
+    h.machines.connect(&"m1".to_string()).await;
+    h.no_more_calls();
+    first
+        .send(ok(&status_json(None, Value::Null, false)))
+        .unwrap();
+    let (forward, _control) = fake_forward(4100);
+    match h.next().await {
+        Call::Forward { reply, .. } => {
+            let _ = reply.send(Ok(forward));
+        }
+        other => panic!("{other:?}"),
+    }
+    h.after_forward(
+        &status_json(Some("hub-m1"), json!(true), false),
+        "t",
+        API_VERSION,
+    )
+    .await;
+    task.await.unwrap();
+    // Connected: again nothing.
+    h.machines.connect(&"m1".to_string()).await;
+    h.no_more_calls();
+    assert_eq!(
+        h.states(),
+        vec![state("connecting", None), state("connected", None)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn connect_of_an_unknown_machine_does_nothing() {
+    let mut h = harness(vec![]);
+    h.machines.connect(&"nope".to_string()).await;
+    h.machines
+        .disconnect(&"nope".to_string(), Reason::Disconnected)
+        .await;
+    assert!(!h.machines.refresh_token(&"nope".to_string()).await);
+    assert_eq!(h.machines.route(&"nope".to_string()), Route::Offline);
+    h.no_more_calls();
+    assert!(h.states().is_empty());
+}
+
+// ---- after connecting ----
+
+#[tokio::test(start_paused = true)]
+async fn a_forward_that_ends_takes_the_machine_offline_for_good() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let forward = h.connected("m1", "hub-m1").await;
+    forward.end.send(SshError::Timeout).unwrap();
+    while h.view("m1").state == MachineState::Connected {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(h.view("m1").reason, Some(Reason::Disconnected));
+    assert_eq!(h.machines.route(&"m1".to_string()), Route::Offline);
+    // No reconnecting by itself.
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    h.no_more_calls();
+    assert_eq!(
+        h.states(),
+        vec![
+            state("connecting", None),
+            state("connected", None),
+            state("offline", Some("disconnected"))
+        ]
+    );
+    // Connecting again is the user's.
+    h.connected("m1", "hub-m1").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_forward_whose_remote_command_is_gone_is_hub_missing() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let forward = h.connected("m1", "hub-m1").await;
+    forward.end.send(remote_error(127, "")).unwrap();
+    while h.view("m1").state == MachineState::Connected {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(h.view("m1").reason, Some(Reason::HubMissing));
+}
+
+#[tokio::test(start_paused = true)]
+async fn disconnect_remove_and_rename_when_connected() {
+    let mut h = harness(vec![row("m1", 1), row("m2", 2)]);
+    let forward = h.connected("m1", "hub-m1").await;
+    h.machines
+        .disconnect(&"m1".to_string(), Reason::HubMissing)
+        .await;
+    // Closed by the time disconnect returns.
+    assert!(forward.is_closed());
+    let view = h.view("m1");
+    assert_eq!(
+        (view.state, view.reason, view.actions),
+        (
+            MachineState::Offline,
+            Some(Reason::HubMissing),
+            vec!["redeploy".to_string()]
+        )
+    );
+    // What was known stays.
+    assert_eq!(view.remote_version.as_deref(), Some("0.8.0"));
+
+    let mut forward = h.connected("m2", "hub-m2").await;
+    h.machines.rename(&"m2".to_string(), "x");
+    let view = h.view("m2");
+    assert_eq!(
+        (view.name.as_str(), view.state),
+        ("x", MachineState::Connected)
+    );
+    h.no_more_calls();
+    let events = h.states().len();
+    h.machines.remove(&"m2".to_string());
+    forward.wait_closed().await;
+    assert_eq!(
+        h.machines
+            .list()
+            .into_iter()
+            .map(|v| v.id)
+            .collect::<Vec<_>>(),
+        ["m1"]
+    );
+    assert_eq!(h.states().len(), events);
+}
+
+#[tokio::test(start_paused = true)]
+async fn list_is_oldest_first() {
+    let h = harness(vec![row("b", 20), row("a", 30), row("c", 10)]);
+    h.machines.insert(row("d", 5));
+    let ids: Vec<String> = h.machines.list().into_iter().map(|v| v.id).collect();
+    assert_eq!(ids, ["d", "c", "b", "a"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn refresh_token_reads_the_file_again() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let _forward = h.connected("m1", "hub-m1").await;
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.refresh_token(&"m1".to_string()).await });
+    h.answer_exec(".alweice-hub/token", ok("tok-2\n")).await;
+    assert!(task.await.unwrap());
+    match h.machines.route(&"m1".to_string()) {
+        Route::Up { token, .. } => assert_eq!(token, "tok-2"),
+        other => panic!("{other:?}"),
+    }
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.refresh_token(&"m1".to_string()).await });
+    h.answer_exec(".alweice-hub/token", Err(remote_error(1, "No such file")))
+        .await;
+    assert!(!task.await.unwrap());
+    // The state is the caller's to change.
+    assert_eq!(h.view("m1").state, MachineState::Connected);
+    match h.machines.route(&"m1".to_string()) {
+        Route::Up { token, .. } => assert_eq!(token, "tok-2"),
+        other => panic!("{other:?}"),
+    }
+    // Offline: nothing to read.
+    h.machines
+        .disconnect(&"m1".to_string(), Reason::Disconnected)
+        .await;
+    assert!(!h.machines.refresh_token(&"m1".to_string()).await);
+    h.no_more_calls();
+}
+
+// ---- the remote hub id ----
+
+#[tokio::test(start_paused = true)]
+async fn a_new_remote_hub_id_is_recorded() {
+    let mut h = harness(vec![row("m1", 1)]);
+    h.connected("m1", "hub-new").await;
+    assert_eq!(
+        h.db_row("m1").await,
+        (Some("hub-new".into()), "hub-new".into())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_remote_hub_id_changes_nothing() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.connect(&"m1".to_string()).await });
+    let _forward = h.up_to_forward(4100).await;
+    h.after_forward(&status_json(None, json!(true), false), "t", API_VERSION)
+        .await;
+    task.await.unwrap();
+    assert_eq!(h.view("m1").state, MachineState::Connected);
+    assert_eq!(
+        h.db_row("m1").await,
+        (Some("hub-m1".into()), "hub-m1".into())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_remote_hub_id_of_another_machine_is_not_recorded() {
+    let mut h = harness(vec![row("m1", 1), row("m2", 2)]);
+    // m1 now reaches the hub m2 is.
+    h.connected("m1", "hub-m2").await;
+    assert_eq!(
+        h.db_row("m1").await,
+        (Some("hub-m1".into()), "hub-m1".into())
+    );
+    assert_eq!(h.view("m1").state, MachineState::Connected);
+}
+
+// ---- the two halves, for adding a machine ----
+
+#[tokio::test(start_paused = true)]
+async fn an_opened_link_becomes_a_new_machines_connection() {
+    let mut h = harness(vec![]);
+    let machines = h.machines.clone();
+    let pinned = Pinned {
+        target: hub_ssh::parse_target("wc@box.example").unwrap(),
+        alias: "alweice-new".into(),
+    };
+    let task = tokio::spawn(async move { machines.open(&pinned, "linux").await });
+    let _forward = h.up_to_forward(4200).await;
+    h.after_forward(
+        &status_json(Some("hub-new"), json!(true), false),
+        "t",
+        API_VERSION,
+    )
+    .await;
+    let opened = task.await.unwrap().unwrap();
+    assert_eq!(opened.hub_id.as_deref(), Some("hub-new"));
+    let mut new = row("new", 1);
+    new.remote_hub_id = Some("hub-new".into());
+    new.dedupe_key = "hub-new".into();
+    h.machines.insert(new);
+    assert_eq!(h.view("new").state, MachineState::Offline);
+    h.machines.attach(&"new".to_string(), opened).await;
+    assert_eq!(h.view("new").state, MachineState::Connected);
+    assert_eq!(
+        h.machines.route(&"new".to_string()),
+        Route::Up {
+            base: "http://127.0.0.1:4200".into(),
+            host: "127.0.0.1:7800".into(),
+            token: "t".into(),
+        }
+    );
+    assert_eq!(h.states(), vec![state("connected", None)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn windows_machines_get_powershell() {
+    let mut h = harness(vec![MachineRow {
+        os: "windows".into(),
+        ..row("w", 1)
+    }]);
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.connect(&"w".to_string()).await });
+    match h.next().await {
+        Call::Exec { cmd, reply } => {
+            assert!(
+                cmd.starts_with("powershell -NoProfile -NonInteractive -EncodedCommand "),
+                "{cmd}"
+            );
+            reply.send(Err(SshError::Unreachable)).unwrap();
+        }
+        other => panic!("{other:?}"),
+    }
+    task.await.unwrap();
+    assert_eq!(h.view("w").reason, Some(Reason::Unreachable));
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_closes_every_forward() {
+    let mut h = harness(vec![row("m1", 1), row("m2", 2)]);
+    let a = h.connected("m1", "hub-m1").await;
+    let b = h.connected("m2", "hub-m2").await;
+    h.machines.shutdown().await;
+    assert!(a.is_closed() && b.is_closed());
+}

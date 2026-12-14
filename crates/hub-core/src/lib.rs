@@ -16,6 +16,7 @@ pub mod hub;
 mod ids;
 mod lock;
 pub mod log;
+pub mod machines;
 mod passkey;
 mod pictures;
 mod push;

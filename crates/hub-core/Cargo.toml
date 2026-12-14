@@ -13,8 +13,10 @@ publish = false
 # store::bump_version_for_test for hub-cli's <executable>.test-bump-db, hub_core::push_testing
 # (a browser's push keys that decrypt what the core sends; needs p256), and pushes to local test
 # push services (`http://`, through hub-http's test-hooks, to 127.0.0.1 and localhost) (hub-cli's
-# test-hooks turns this on); never enabled in release builds.
-test-hooks = ["hub-agent/fake", "hub-http/test-hooks", "dep:p256"]
+# test-hooks turns this on), TestHooks::ssh_config (every ssh run reads that config file instead of
+# the user's) and hub_ssh::testing (the sshd container of the machine tests); never enabled in
+# release builds.
+test-hooks = ["hub-agent/fake", "hub-http/test-hooks", "hub-ssh/test-hooks", "dep:p256"]
 
 [dependencies]
 argon2 = "0.6.0"
@@ -22,9 +24,12 @@ async-trait = "0.1.92"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json", "query", "ws"] }
 base64 = "0.22.1"
 ciborium = "0.2.2"
+http-body-util = "0.1.5"
 hub-agent.workspace = true
 hub-http.workspace = true
 hub-platform = { workspace = true, features = ["process"] }
+hub-ssh.workspace = true
+hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "tokio"] }
 lol_html = "3.0.3"
 # Only for hub_core::push_testing (test-hooks); release builds do not have it (ADR-25-1). The same
 # version and features as in [dev-dependencies].
