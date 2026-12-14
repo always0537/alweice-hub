@@ -445,6 +445,75 @@ fn a_purged_remote_hub_is_hub_missing() {
 }
 
 #[test]
+fn refresh_token_reads_the_restarted_remote_cores_token() {
+    let Some(mut r) = rig(true) else {
+        return;
+    };
+    r.add_container("m");
+    r.c.restart();
+    r.wait_state("m", MachineState::Connected, CONNECT_WITHIN);
+    let Route::Up { token: before, .. } = r.route("m") else {
+        panic!("not up");
+    };
+    r.sh("~/.alweice-hub/bin/alweice-hub restart");
+    let file = r.sh("cat ~/.alweice-hub/token").trim().to_string();
+    assert_ne!(file, before);
+    let machines = r.c.machines();
+    assert!(r.c.rt.block_on(machines.refresh_token(&"m".to_string())));
+    let Route::Up { token, .. } = r.route("m") else {
+        panic!("not up");
+    };
+    assert_eq!(token, file);
+
+    r.sh("rm ~/.alweice-hub/token");
+    assert!(!r.c.rt.block_on(machines.refresh_token(&"m".to_string())));
+    assert_eq!(r.view("m").state, MachineState::Connected);
+}
+
+#[test]
+fn a_reinstalled_remote_hub_gets_its_new_id_recorded() {
+    let Some(mut r) = rig(true) else {
+        return;
+    };
+    let old = r.sshd.hub_status(Account::Key)["hubId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    r.add_container("m");
+    r.c.restart();
+    r.wait_state("m", MachineState::Connected, CONNECT_WITHIN);
+    assert_eq!(r.db_hub_id("m"), (Some(old.clone()), old.clone()));
+
+    r.sh("~/.alweice-hub/bin/alweice-hub uninstall --purge");
+    let new = r.sshd.install_hub(Account::Key)["hubId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(new, old);
+    r.c.restart();
+    r.wait_state("m", MachineState::Connected, CONNECT_WITHIN);
+    assert_eq!(r.db_hub_id("m"), (Some(new.clone()), new));
+}
+
+#[test]
+fn hub_missing_by_hand_ends_the_forward() {
+    let Some(mut r) = rig(true) else {
+        return;
+    };
+    r.add_container("m");
+    r.c.restart();
+    r.wait_state("m", MachineState::Connected, CONNECT_WITHIN);
+    let port = r.local_port("m");
+    r.disconnect("m", Reason::HubMissing);
+    let view = r.view("m");
+    assert_eq!(
+        (view.state, view.reason),
+        (MachineState::Offline, Some(Reason::HubMissing))
+    );
+    assert!(!listens(port));
+}
+
+#[test]
 fn stopping_the_core_ends_the_forwards() {
     let Some(mut r) = rig(true) else {
         return;
