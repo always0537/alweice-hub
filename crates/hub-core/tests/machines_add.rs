@@ -9,11 +9,14 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use common::machines::{Rig, browser, free_port, rig, with_token};
+use common::machines::{NO_RELEASE, Rig, browser, eventually, free_port, rig, with_token};
 use common::{Socket, TestCore, files_under, next, read_message, sign_in, try_connect};
+use hub_client::testing::fake_release::FakeRelease;
+use hub_client::testing::scripts::{render_scripts, sha256sums};
 use hub_ssh::testing::{Account, PASSWORD, Sshd};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{self, Message};
@@ -28,6 +31,7 @@ fn core() -> TestCore {
     let config = c.dir.path().join("ssh_config");
     std::fs::write(&config, "").unwrap();
     c.ssh_config = Some(config);
+    c.install_base = Some(NO_RELEASE.to_string());
     c.restart();
     c
 }
@@ -522,4 +526,194 @@ fn a_machine_gone_quiet_after_the_probe_is_timeout() {
     assert_failed(&events, "TIMEOUT");
     assert_eq!(rows(&r.c), 0);
     assert!(host_key_lines(&r.c).is_empty());
+}
+
+// ---- install ----
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const LINUX_ASSETS: [&str; 2] = [
+    "alweice-hub-x86_64-unknown-linux-musl",
+    "alweice-hub-aarch64-unknown-linux-musl",
+];
+
+/// A fake Release the container installs from: this build's Linux `alweice-hub` under the
+/// release's Linux asset names, their `SHA256SUMS`, and `install.sh` rendered to download from
+/// it, at `<base>/install.sh` as on the Pages site.
+struct Release {
+    server: FakeRelease,
+    base: String,
+    _scripts: tempfile::TempDir,
+}
+
+impl Release {
+    /// `None` (said why) without a Linux `alweice-hub` for the container.
+    fn start() -> Option<Release> {
+        let Some(exe) = Sshd::linux_exe() else {
+            eprintln!("skipped: no Linux alweice-hub for the container");
+            return None;
+        };
+        let exe = std::fs::read(exe).unwrap();
+        let server = FakeRelease::start_on(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let assets: Vec<(&str, &[u8])> = LINUX_ASSETS.iter().map(|n| (*n, &exe[..])).collect();
+        for (name, bytes) in &assets {
+            server.put(VERSION, name, bytes);
+        }
+        server.put(VERSION, "SHA256SUMS", sha256sums(&assets).as_bytes());
+        let base = server.base_for(Sshd::host_gateway());
+        let scripts = tempfile::tempdir().unwrap();
+        render_scripts(VERSION, &base, scripts.path());
+        let script = std::fs::read(scripts.path().join("install.sh")).unwrap();
+        server.put_file("/install.sh", &script);
+        Some(Release {
+            server,
+            base,
+            _scripts: scripts,
+        })
+    }
+
+    /// Every download of the executable fails its checksum.
+    fn break_checksum(&self) {
+        let sums: String = LINUX_ASSETS
+            .iter()
+            .map(|name| format!("{}  {name}\n", "0".repeat(64)))
+            .collect();
+        self.server.put(VERSION, "SHA256SUMS", sums.as_bytes());
+    }
+
+    /// Every download of the executable hangs.
+    fn hang(&self) {
+        for name in LINUX_ASSETS {
+            self.server.hang(VERSION, name);
+        }
+    }
+}
+
+/// A rig with no hub in the container, whose core installs from `release`; signed in.
+fn deploy_rig(release: &Release) -> Option<(Rig, String)> {
+    let mut r = rig(false)?;
+    r.c.install_base = Some(release.base.clone());
+    let cookie = ready(&mut r, "");
+    Some((r, cookie))
+}
+
+/// Whether anything of an install runs in the container: the script, or its pid file.
+fn installing(sshd: &Sshd) -> bool {
+    // `[.]`: the pattern must not find the shell running pgrep.
+    sshd.exec(Account::Key, "pgrep -f 'install[.]sh'")
+        .status
+        .success()
+        || sshd
+            .exec(Account::Key, "test -e ~/.alweice-hub-install.pid")
+            .status
+            .success()
+}
+
+/// The remote hub of `keyuser` runs: its `status --json` says so.
+fn remote_hub_runs(sshd: &Sshd) -> bool {
+    let out = sshd.exec(
+        Account::Key,
+        "~/.alweice-hub/bin/alweice-hub status --json 2>/dev/null",
+    );
+    serde_json::from_slice::<Value>(&out.stdout).is_ok_and(|s| s["running"] == true)
+}
+
+#[test]
+fn deploying_installs_the_hub_listening_on_this_machine_only() {
+    let Some(release) = Release::start() else {
+        return;
+    };
+    let Some((r, cookie)) = deploy_rig(&release) else {
+        return;
+    };
+    let probed = probe(&r.c, &cookie, &r.sshd.target(Account::Key));
+    let mut socket = watch(&r.c);
+    let job = start(
+        &r.c,
+        &cookie,
+        probed["probe"].as_str().unwrap(),
+        "box",
+        None,
+    );
+    let events = until_step(&mut socket, &job, "install");
+    let steps: Vec<&Value> = events.iter().map(|e| &e["data"]["step"]).collect();
+    assert_eq!(
+        steps,
+        [&json!("connect"), &json!("system"), &json!("install")]
+    );
+    eventually(Duration::from_secs(300), "the remote hub runs", || {
+        remote_hub_runs(&r.sshd)
+    });
+    eventually(Duration::from_secs(10), "the install is over", || {
+        !installing(&r.sshd)
+    });
+    let status = r.sshd.hub_status(Account::Key);
+    let port = status["port"].as_u64().unwrap();
+    assert!((7800..=7899).contains(&port), "{status}");
+    let listening = sh_ok(&r.sshd, Account::Key, "ss -ltnH");
+    let on_port: Vec<&str> = listening
+        .lines()
+        .filter(|l| l.contains(&format!(":{port} ")))
+        .collect();
+    assert!(!on_port.is_empty(), "{listening}");
+    for line in on_port {
+        assert!(line.contains(&format!("127.0.0.1:{port}")), "{listening}");
+    }
+    sh_ok(
+        &r.sshd,
+        Account::Key,
+        "test ! -e ~/.alweice-hub/alweice-web && test ! -e ~/.alweice-hub/bin/alweice-web",
+    );
+}
+
+#[test]
+fn a_failed_install_says_why() {
+    let Some(release) = Release::start() else {
+        return;
+    };
+    release.break_checksum();
+    let Some((r, cookie)) = deploy_rig(&release) else {
+        return;
+    };
+    let probed = probe(&r.c, &cookie, &r.sshd.target(Account::Key));
+    let mut socket = watch(&r.c);
+    let job = start(
+        &r.c,
+        &cookie,
+        probed["probe"].as_str().unwrap(),
+        "box",
+        None,
+    );
+    let events = until_end(&mut socket, &job);
+    let failed = assert_failed(&events, "INSTALL_FAILED");
+    let log = failed["error"]["log"].as_str().unwrap();
+    assert!(log.contains("Checksum mismatch"), "{log}");
+    assert!(log.len() <= 4096);
+    assert_eq!(rows(&r.c), 0);
+    assert!(host_key_lines(&r.c).is_empty());
+    assert!(!remote_hub_runs(&r.sshd));
+    assert!(!installing(&r.sshd));
+}
+
+#[test]
+fn the_same_machine_is_added_once_at_a_time() {
+    let Some(release) = Release::start() else {
+        return;
+    };
+    release.hang();
+    let Some((r, cookie)) = deploy_rig(&release) else {
+        return;
+    };
+    let target = r.sshd.target(Account::Key);
+    let first = probe(&r.c, &cookie, &target);
+    let second = probe(&r.c, &cookie, &target);
+    let mut socket = watch(&r.c);
+    let job = start(&r.c, &cookie, first["probe"].as_str().unwrap(), "box", None);
+    until_step(&mut socket, &job, "install");
+    let body = add_body(second["probe"].as_str().unwrap(), "box 2", None);
+    let resp = browser(&r.c, &cookie, "POST", "/api/machines", Some(&body));
+    assert_eq!((resp.status, resp.code()), (409, "DUPLICATE".into()));
+    assert_eq!(
+        resp.json()["error"]["message"],
+        "This machine is already being added."
+    );
 }

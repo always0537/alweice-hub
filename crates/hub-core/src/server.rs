@@ -165,6 +165,10 @@ pub struct TestHooks {
     /// Only for tests that run the core in-process.
     #[cfg(feature = "test-hooks")]
     pub remote_start_wait: Option<Duration>,
+    /// `HUB_TEST_INSTALL_BASE`: where a machine being added downloads the install script from,
+    /// instead of the GitHub Pages site (`<base>/install.sh`, `<base>/install.ps1`).
+    #[cfg(feature = "test-hooks")]
+    pub install_base: Option<String>,
 }
 
 impl TestHooks {
@@ -276,6 +280,15 @@ impl TestHooks {
             return wait;
         }
         machines::START_WAIT
+    }
+
+    /// Where a machine being added downloads the install script from.
+    pub(crate) fn install_base(&self) -> &str {
+        #[cfg(feature = "test-hooks")]
+        if let Some(base) = &self.install_base {
+            return base;
+        }
+        machines::add::INSTALL_BASE
     }
 
     /// The version this core reports.

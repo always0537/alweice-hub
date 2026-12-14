@@ -195,6 +195,9 @@ pub struct TestCore {
     /// `TestHooks::version` (with the `test-hooks` feature only): the version `GET /api/hub`
     /// reports. Takes effect on `restart()`.
     pub version: Option<String>,
+    /// `TestHooks::install_base` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub install_base: Option<String>,
 }
 
 impl TestCore {
@@ -237,6 +240,7 @@ impl TestCore {
             ssh_config: None,
             remote_start_wait: None,
             version: None,
+            install_base: None,
         };
         core.serve();
         core
@@ -280,6 +284,7 @@ impl TestCore {
             ssh_config: self.ssh_config.clone(),
             remote_start_wait: self.remote_start_wait,
             version: self.version.clone(),
+            install_base: self.install_base.clone(),
             ..TestHooks::default()
         }
     }

@@ -17,6 +17,10 @@ pub const CONNECT_WITHIN: Duration = Duration::from_secs(60);
 /// How long noticing a lost connection may take (the keepalives give up after about 12 s).
 pub const OFFLINE_WITHIN: Duration = Duration::from_secs(15);
 
+/// Where the rig's core sends a machine being added for the install script unless the test
+/// serves one: nothing listens there, so no test ever downloads the real one.
+pub const NO_RELEASE: &str = "http://127.0.0.1:9";
+
 pub struct Rig {
     pub c: TestCore,
     pub sshd: Sshd,
@@ -37,6 +41,7 @@ pub fn rig(remote_hub: bool) -> Option<Rig> {
     let config = c.dir.path().join("ssh_config");
     std::fs::write(&config, "").unwrap();
     c.ssh_config = Some(config);
+    c.install_base = Some(NO_RELEASE.to_string());
     Some(Rig { c, sshd })
 }
 

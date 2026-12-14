@@ -8,7 +8,8 @@ publish = false
 [features]
 # HUB_TEST_HANG, HUB_TEST_SESSION_SCRIPT (the script session driver of hub-agent's fake
 # feature), HUB_TEST_QUOTA_SCRIPT (quotas read from a file), HUB_TEST_PICTURE_SAVE_FAIL
-# (render_html cannot save) and HUB_TEST_LOCK_IDLE_SECS (browsers lock sooner) through
+# (render_html cannot save), HUB_TEST_LOCK_IDLE_SECS (browsers lock sooner) and
+# HUB_TEST_INSTALL_BASE (where a machine being added downloads the install script) through
 # ServerConfig::hooks,
 # store::bump_version_for_test for hub-cli's <executable>.test-bump-db, hub_core::push_testing
 # (a browser's push keys that decrypt what the core sends; needs p256), and pushes to local test
@@ -57,5 +58,7 @@ hub-agent = { workspace = true, features = ["fake"] }
 hub-platform = { workspace = true, features = ["fake"] }
 # The browser side of the push tests: ECDH for decrypting, ECDSA for checking the VAPID signature.
 p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa"] }
+# FakeRelease and the rendered install scripts the machines being added install from.
+hub-client = { workspace = true, features = ["test-hooks"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

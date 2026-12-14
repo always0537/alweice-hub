@@ -360,6 +360,15 @@ impl ApiError {
         )
     }
 
+    /// `log` is the install's log on the machine, when its output named one.
+    pub fn install_failed(log: Option<&str>) -> ApiError {
+        let message = match log {
+            Some(log) => format!("Install failed on the machine. Log: {log}"),
+            None => "Install failed on the machine.".to_string(),
+        };
+        Self::new(StatusCode::BAD_GATEWAY, "INSTALL_FAILED", message)
+    }
+
     /// Not in the API's list of common codes; `OPTIONS` (no CORS) and wrong methods get it.
     pub fn method_not_allowed() -> ApiError {
         Self::new(

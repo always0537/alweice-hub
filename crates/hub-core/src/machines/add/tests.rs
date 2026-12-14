@@ -87,3 +87,82 @@ fn one_job_per_machine_at_a_time() {
     jobs.finish(&first);
     assert!(jobs.start("wc@h:22".into()).is_some());
 }
+
+#[test]
+fn the_install_log_is_the_last_one_the_output_names() {
+    let output = "Downloading...\nAlweice Hub did not start: x. Log: /home/a/.alweice-hub/logs/core.log\n\
+                  install failed at port: busy. Log: /home/a/.alweice-hub/logs/install.log\n";
+    assert_eq!(
+        install_log_path(output).as_deref(),
+        Some("/home/a/.alweice-hub/logs/install.log")
+    );
+    assert_eq!(install_log_path("Checksum mismatch: x\n"), None);
+    assert_eq!(install_log_path("Log: \n"), None);
+}
+
+fn failure(stop: Stop) -> (ApiError, Option<String>) {
+    match stop {
+        Stop::Failed { error, log } => (error, log),
+        Stop::NeedsPassword => panic!("needs_password"),
+    }
+}
+
+#[test]
+fn a_failed_install_carries_the_end_of_its_output() {
+    let (error, log) = failure(install_error(SshError::Remote {
+        code: 1,
+        stdout_tail: "out\n".into(),
+        stderr_tail: "Checksum mismatch: alweice-hub-x86_64-unknown-linux-musl\n".into(),
+    }));
+    assert_eq!(error.code, "INSTALL_FAILED");
+    assert_eq!(error.message, "Install failed on the machine.");
+    assert_eq!(
+        log.as_deref(),
+        Some("out\nChecksum mismatch: alweice-hub-x86_64-unknown-linux-musl\n")
+    );
+
+    let (error, _) = failure(install_error(SshError::Remote {
+        code: 1,
+        stdout_tail: String::new(),
+        stderr_tail: "Install failed at port: busy. Log: /h/.alweice-hub/logs/install.log".into(),
+    }));
+    assert_eq!(
+        error.message,
+        "Install failed on the machine. Log: /h/.alweice-hub/logs/install.log"
+    );
+
+    let long = "é".repeat(3000);
+    let (_, log) = failure(install_error(SshError::Remote {
+        code: 1,
+        stdout_tail: long.clone(),
+        stderr_tail: long,
+    }));
+    let log = log.unwrap();
+    assert!(log.len() <= INSTALL_LOG_MAX && log.len() > INSTALL_LOG_MAX - 2);
+
+    let (error, log) = failure(install_error(SshError::Timeout));
+    assert_eq!((error.code, log.as_deref()), ("INSTALL_FAILED", Some("")));
+    let (error, log) = failure(install_error(SshError::Unreachable));
+    assert_eq!((error.code, log), ("UNREACHABLE", None));
+}
+
+#[test]
+fn the_install_downloads_from_the_base_it_is_given() {
+    for kind in [RemoteKind::Linux, RemoteKind::Windows] {
+        let cmd = kind.install("http://host.docker.internal:4321").unwrap();
+        let arg = cmd.to_ssh_arg();
+        assert!(!arg.contains("{base}"), "{arg}");
+        assert!(kind.install("http://x/'; rm -rf ~").is_err());
+    }
+    let linux = RemoteKind::Linux
+        .install(INSTALL_BASE)
+        .unwrap()
+        .to_ssh_arg();
+    assert!(linux.starts_with("sh -c 'setsid -w sh -c "), "{linux}");
+    assert!(
+        linux.contains("https://always0537.github.io/alweice-hub/install.sh"),
+        "{linux}"
+    );
+    assert!(linux.contains("--port auto"), "{linux}");
+    assert!(!linux.contains("--with-web"), "{linux}");
+}

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
@@ -137,6 +138,52 @@ pub(crate) fn detect_error(e: &SshError) -> ApiError {
     match e {
         SshError::Remote { .. } => ApiError::unsupported_os(),
         e => job_error(e),
+    }
+}
+
+/// Where machines download the install script from (`<base>/install.sh`, `<base>/install.ps1`):
+/// the GitHub Pages site of the Release.
+pub(crate) const INSTALL_BASE: &str = "https://always0537.github.io/alweice-hub";
+
+/// How long the install may take on the machine, downloads included.
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// How much of the install's output a failure carries.
+const INSTALL_LOG_MAX: usize = 4096;
+
+/// The last `max` bytes of `text`, starting on a character boundary.
+fn tail(text: &str, max: usize) -> &str {
+    let mut start = text.len().saturating_sub(max);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    &text[start..]
+}
+
+/// The remote log the install names in its output (`... Log: <path>`), the last one.
+pub(crate) fn install_log_path(output: &str) -> Option<String> {
+    output.lines().rev().find_map(|line| {
+        let (_, path) = line.rsplit_once("Log: ")?;
+        let path = path.trim();
+        (!path.is_empty()).then(|| path.to_string())
+    })
+}
+
+/// What an install that did not end well ends the job with: a nonzero exit or no end in time
+/// is `INSTALL_FAILED` with the end of its output; losing the connection is that.
+fn install_error(e: SshError) -> Stop {
+    let output = match e {
+        SshError::Remote {
+            stdout_tail,
+            stderr_tail,
+            ..
+        } => format!("{stdout_tail}{stderr_tail}"),
+        SshError::Timeout => String::new(),
+        e => return job_error(&e).into(),
+    };
+    Stop::Failed {
+        error: ApiError::install_failed(install_log_path(&output).as_deref()),
+        log: Some(tail(&output, INSTALL_LOG_MAX).to_string()),
     }
 }
 
@@ -279,6 +326,7 @@ impl From<ApiError> for Stop {
 enum Step {
     Connect,
     System,
+    Install,
 }
 
 impl Step {
@@ -286,16 +334,14 @@ impl Step {
         match self {
             Step::Connect => "connect",
             Step::System => "system",
+            Step::Install => "install",
         }
     }
 }
 
 /// What the `system` step found.
 struct System {
-    // Read by the next steps.
-    #[allow(dead_code)]
     kind: RemoteKind,
-    #[allow(dead_code)]
     has_hub: bool,
 }
 
@@ -398,7 +444,8 @@ impl Job {
                 })?;
             os = Some(found);
         }
-        let _system = self.system(&pinned, os).await?;
+        let system = self.system(&pinned, os).await?;
+        self.install(&pinned, &system).await?;
         Ok(())
     }
 
@@ -436,6 +483,28 @@ impl Job {
             }
         };
         Ok(System { kind, has_hub })
+    }
+
+    /// The `install` step, unless a hub is there: the machine downloads the install script and
+    /// the hub from the Release itself (ADR-33-5).
+    async fn install(&mut self, p: &Pinned, system: &System) -> Result<(), Stop> {
+        if system.has_hub {
+            return Ok(());
+        }
+        self.step(Step::Install);
+        let base = self.state.config.hooks.install_base().to_string();
+        let cmd = system.kind.install(&base).map_err(|e| {
+            self.log_failure(&format!("the install address {base}"), &e);
+            ApiError::install_failed(None)
+        })?;
+        let ssh = self.state.machines.ssh().clone();
+        match ssh.exec(p, &cmd, INSTALL_TIMEOUT).await {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                self.log_failure("installing", &e);
+                Err(install_error(e))
+            }
+        }
     }
 
     /// Takes this job's host key out of the hub's `known_hosts`: nothing is left of a machine

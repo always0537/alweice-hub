@@ -68,6 +68,27 @@ impl RemoteKind {
         }
     }
 
+    /// Downloads the install script from `base` and runs it with `--port auto` (the remote's
+    /// own ports are unknown here), the pid of the shell running it in
+    /// `~/.alweice-hub-install.pid` meanwhile, for [`RemoteKind::stop_install`].
+    ///
+    /// Linux: `setsid` makes that shell the leader of a process group of its own, so the whole
+    /// install (the download, `alweice-hub install`) can be ended at once by the group. `-w`, or
+    /// `setsid` returns at once when it has to fork and ssh would say the install is done. The
+    /// script is read whole before it runs: in `curl | sh` a failed download would end `sh`
+    /// with 0.
+    pub(crate) fn install(self, base: &str) -> Result<RemoteCmd, SshError> {
+        let cmd = match self {
+            RemoteKind::Linux => RemoteCmd::sh(
+                r#"setsid -w sh -c 'echo $$ > "$HOME/.alweice-hub-install.pid"; if command -v curl >/dev/null 2>&1; then s=$(curl -fsSL {base}/install.sh); else s=$(wget -qO- {base}/install.sh); fi && printf "%s\n" "$s" | sh -s -- --port auto; code=$?; rm -f "$HOME/.alweice-hub-install.pid"; exit $code'"#,
+            ),
+            RemoteKind::Windows => RemoteCmd::powershell(
+                r#"Set-Content -Path "$env:USERPROFILE\.alweice-hub-install.pid" -Value $PID; $env:ALWEICE_HUB_PORT = 'auto'; try { irm {base}/install.ps1 | iex; $code = 0 } catch { Write-Error $_; $code = 1 } finally { Remove-Item -Force "$env:USERPROFILE\.alweice-hub-install.pid" -ErrorAction SilentlyContinue }; exit $code"#,
+            ),
+        };
+        cmd.url("base", base)
+    }
+
     /// The forward's remote command: starts the core when it is not running, then waits until
     /// its stdin closes, which is when the forward ends. Not a `sleep` loop: without a terminal
     /// a lost connection sends it no SIGHUP, and one would be left behind per connection.
