@@ -208,8 +208,7 @@ async fn every_kind_has_a_session_driver() {
 
 #[test]
 fn every_kind_reads_quota() {
-    // Codex reads no quota until PRD31-S7; every other kind must.
-    for kind in ALL.iter().filter(|k| k.kind() != "codex") {
+    for kind in ALL {
         assert!(kind.quota().is_some(), "{}", kind.kind());
     }
     let home = Path::new("/home/someone");
@@ -228,6 +227,10 @@ fn every_kind_reads_quota() {
                 .join("antigravity-oauth-token")
         )
     );
+    let x = codex().quota().unwrap();
+    assert!(x.needs_cli());
+    assert!(!x.reads_after_turn());
+    assert_eq!(x.sign_in_file(home), None);
 }
 
 fn env_at(home: &Path) -> AgentEnv {

@@ -18,6 +18,7 @@ mod background;
 mod items;
 mod limits;
 mod live;
+mod quota;
 mod requests;
 mod rollout;
 mod server;
@@ -113,7 +114,7 @@ impl AgentKind for Codex {
     }
 
     fn quota(&self) -> Option<&dyn crate::quota::QuotaReader> {
-        None
+        Some(&quota::CODEX_QUOTA)
     }
 
     fn account_email<'a>(&'a self, ctx: AgentCtx<'a>) -> BoxFuture<'a, Option<String>> {
