@@ -81,13 +81,17 @@ async fn run(
                 String::new()
             }
         };
-        live.publish(
-            "session.notice",
-            Some(&notice.session),
-            json!({ "kind": notice.kind.as_str(), "title": title }),
-        );
+        let data = json!({ "kind": notice.kind.as_str(), "title": title });
+        let publish = || {
+            live.publish("session.notice", Some(&notice.session), data);
+        };
+        let ready = Ready {
+            notice: notice.clone(),
+            title,
+        };
+        let ready = relays.publish_then_push_or_hold(publish, ready);
         drop(live);
-        if let Some(ready) = relays.push_or_hold(Ready { notice, title }) {
+        if let Some(ready) = ready {
             send(&push, ready).await;
         }
     }

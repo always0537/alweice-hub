@@ -31,12 +31,10 @@ fn relay(c: &TestCore) -> Socket {
     socket
 }
 
-/// Sends `text` as a text message.
 fn say(socket: &mut Socket, text: &str) {
     socket.send(Message::Text(text.into())).unwrap();
 }
 
-/// Sends `{"type":"viewers","browsers":n}`.
 fn viewers(socket: &mut Socket, n: u64) {
     say(
         socket,
@@ -44,7 +42,6 @@ fn viewers(socket: &mut Socket, n: u64) {
     );
 }
 
-/// Waits until `count` gives `n`.
 fn wait_count(what: &str, n: usize, count: impl Fn() -> usize) {
     wait_until(&format!("{what} to be {n}"), || count() == n);
 }

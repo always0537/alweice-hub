@@ -48,6 +48,11 @@ struct State {
 
 struct Inner {
     state: Mutex<State>,
+    /// Held while the notifier publishes a notice and asks about it, and while a relay
+    /// subscribes and connects: otherwise a notice published just after the subscription
+    /// but asked about just before the connect would be pushed by both Hubs, and one in the
+    /// other order by neither.
+    order: Mutex<()>,
     /// How many relays are open (`AppState::relays` of DESIGN-34); not held up by the grace.
     count: watch::Sender<usize>,
     /// `AppState::browsers`.
@@ -75,6 +80,7 @@ impl Relays {
                 grace: None,
                 graces: 0,
             }),
+            order: Mutex::new(()),
             count: watch::Sender::new(0),
             browsers,
             grace,
@@ -87,14 +93,40 @@ impl Relays {
         self.0.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    fn order(&self) -> MutexGuard<'_, ()> {
+        self.0.order.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// A relay's socket opens: `subscribe` takes its events, and it counts until the guard is
+    /// dropped.
+    pub(crate) fn subscribe_and_connect<T>(
+        &self,
+        subscribe: impl FnOnce() -> T,
+    ) -> (T, RelayGuard) {
+        let _order = self.order();
+        let subscription = subscribe();
+        (subscription, self.connect())
+    }
+
+    /// `publish` puts `ready` on the bus; then the answer of [`Relays::push_or_hold`].
+    pub(crate) fn publish_then_push_or_hold(
+        &self,
+        publish: impl FnOnce(),
+        ready: Ready,
+    ) -> Option<Ready> {
+        let _order = self.order();
+        publish();
+        self.push_or_hold(ready)
+    }
+
     /// How many relays are open, as it changes.
     #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn count(&self) -> watch::Receiver<usize> {
         self.0.count.subscribe()
     }
 
-    /// A relay's socket opens; it counts until the guard is dropped.
-    pub(crate) fn connect(&self) -> RelayGuard {
+    /// A relay counts until the guard is dropped.
+    fn connect(&self) -> RelayGuard {
         let mut state = self.lock();
         state.open += 1;
         self.0.count.send_replace(state.open);
@@ -108,7 +140,7 @@ impl Relays {
 
     /// The notifier's question for `ready`: `Some` to push it now, `None` when a relay pushes it
     /// (dropped) or it is held for the grace.
-    pub(crate) fn push_or_hold(&self, ready: Ready) -> Option<Ready> {
+    fn push_or_hold(&self, ready: Ready) -> Option<Ready> {
         let mut state = self.lock();
         if state.open > 0 {
             return None;

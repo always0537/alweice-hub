@@ -246,7 +246,13 @@ async fn events(
         Some(r) => r.runs.clone(),
         None => state.relay.runs(),
     };
-    let mut local = state.sessions.subscribe(since, run.as_deref());
+    let subscribe = || state.sessions.subscribe(since, run.as_deref());
+    let (mut local, relay) = if relay {
+        let (local, guard) = state.relays.subscribe_and_connect(subscribe);
+        (local, Some(guard))
+    } else {
+        (subscribe(), None)
+    };
     local.add_to_hello("machines", json!(runs));
     if let Some(remote) = &remote {
         for id in &remote.resync {
@@ -258,7 +264,6 @@ async fn events(
     let open = Counted::new(&state.sockets);
     // A browser's socket is counted again, for the quota service; the CLI's is not.
     let browser = sign_in.is_some().then(|| Counted::new(&state.browsers));
-    let relay = relay.then(|| state.relays.connect());
     upgrade.on_upgrade(move |socket| async move {
         stream(socket, subscription, state, sign_in, relay).await;
         drop(browser);
@@ -382,8 +387,9 @@ async fn stream(
             }
             continue;
         };
-        // A client that reads nothing must not keep its socket open once the server stops.
-        let stopped = tokio::select! {
+        // A client that reads nothing must not keep its socket open once the server stops, nor
+        // a relay that answers no ping: a peer gone without a word stops reading too.
+        let end = tokio::select! {
             biased;
             sent = socket.send(message) => match sent {
                 Ok(()) => false,
@@ -393,8 +399,12 @@ async fn stream(
                 }
             },
             () = server_stops(&mut closing) => true,
+            () = tokio::time::sleep_until(last_pong + pong_timeout), if relay.is_some() => {
+                state.log.info(RELAY_PONG_TIMEOUT_LOG);
+                true
+            }
         };
-        if stopped {
+        if end {
             close(&mut socket, close_code::AWAY).await;
             return;
         }
