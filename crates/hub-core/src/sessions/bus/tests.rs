@@ -10,8 +10,10 @@ async fn next_json(sub: &mut super::Subscription) -> Value {
     as_json(&sub.next().await.unwrap())
 }
 
-fn hello(run: &str) -> Value {
-    json!({"machine": "local", "seq": 0, "type": "hello", "session": null, "data": {"run": run}})
+/// `hello` of `run`, sent when the bus was at `seq`.
+fn hello(run: &str, seq: u64) -> Value {
+    json!({"machine": "local", "seq": 0, "type": "hello", "session": null,
+           "data": {"run": run, "seq": seq}})
 }
 
 #[tokio::test]
@@ -39,7 +41,7 @@ async fn subscribe_replays_after_since() {
     let run = sessions.run().to_string();
     let mut sub = sessions.subscribe(1, Some(&run));
     let mut late = sessions.subscribe(3, Some(&run));
-    assert_eq!(next_json(&mut sub).await, hello(&run));
+    assert_eq!(next_json(&mut sub).await, hello(&run, 3));
     assert_eq!(
         next_json(&mut sub).await,
         json!({"machine": "local", "seq": 2, "type": "session.x", "session": "01A", "data": {"n": 2}})
@@ -51,12 +53,12 @@ async fn subscribe_replays_after_since() {
         fourth,
         json!({"machine": "local", "seq": 4, "type": "session.y", "session": null, "data": {}})
     );
-    assert_eq!(next_json(&mut late).await, hello(&run));
+    assert_eq!(next_json(&mut late).await, hello(&run, 3));
     assert_eq!(next_json(&mut late).await, fourth);
 
     // Without a run: the same as this run.
     let mut none = sessions.subscribe(3, None);
-    assert_eq!(next_json(&mut none).await, hello(&run));
+    assert_eq!(next_json(&mut none).await, hello(&run, 4));
     assert_eq!(next_json(&mut none).await["seq"], 4);
     sessions.publish("session.z", None, json!({}));
     assert_eq!(next_json(&mut none).await["seq"], 5);
@@ -74,7 +76,7 @@ async fn subscribe_resyncs_when_it_cannot_replay() {
 
     // Another run: hello, resync, then only new messages.
     let mut sub = sessions.subscribe(1, Some("01JF9Q0000000000000000000"));
-    assert_eq!(next_json(&mut sub).await, hello(&run));
+    assert_eq!(next_json(&mut sub).await, hello(&run, 3));
     assert_eq!(next_json(&mut sub).await, resync(3));
     sessions.publish("session.x", None, json!({}));
     assert_eq!(next_json(&mut sub).await["seq"], 4);
@@ -85,14 +87,14 @@ async fn subscribe_resyncs_when_it_cannot_replay() {
     }
     assert_eq!(sessions.seq(), 10_005);
     let mut sub = sessions.subscribe(1, Some(&run));
-    assert_eq!(next_json(&mut sub).await, hello(&run));
+    assert_eq!(next_json(&mut sub).await, hello(&run, 10_005));
     assert_eq!(next_json(&mut sub).await, resync(10_005));
     sessions.publish("session.x", None, json!({}));
     assert_eq!(next_json(&mut sub).await["seq"], 10_006);
 
     // seq 11 is still in the buffer (6..=10_006 are kept).
     let mut sub = sessions.subscribe(10, Some(&run));
-    assert_eq!(next_json(&mut sub).await, hello(&run));
+    assert_eq!(next_json(&mut sub).await, hello(&run, 10_006));
     for seq in 11..=10_006 {
         assert_eq!(next_json(&mut sub).await["seq"], seq);
     }
@@ -115,4 +117,25 @@ async fn lagging_subscribers_are_cut_off() {
     assert!(sub.next().await.is_none());
     sessions.publish("session.x", None, json!({}));
     assert!(sub.next().await.is_none());
+}
+
+#[tokio::test]
+async fn hello_gives_the_seq_it_was_sent_at() {
+    let fx = Fixture::new();
+    let sessions = fx.open();
+    let run = sessions.run().to_string();
+    let mut empty = sessions.subscribe(0, Some(&run));
+    assert_eq!(next_json(&mut empty).await, hello(&run, 0));
+    for _ in 0..3 {
+        sessions.publish("session.x", None, json!({}));
+    }
+    // What came before `hello.data.seq` is the replay; what comes after it, new.
+    let mut sub = sessions.subscribe(0, Some(&run));
+    assert_eq!(next_json(&mut sub).await, hello(&run, 3));
+    for seq in 1..=3 {
+        assert_eq!(next_json(&mut sub).await["seq"], seq);
+    }
+    sessions.publish("session.x", None, json!({}));
+    assert_eq!(next_json(&mut sub).await["seq"], 4);
+    assert_eq!(next_json(&mut empty).await["seq"], 1);
 }
