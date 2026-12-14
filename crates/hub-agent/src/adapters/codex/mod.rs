@@ -9,9 +9,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::session::SessionDriver;
+use crate::quota::BoxFuture;
+use crate::session::{AgentCtx, SessionDriver};
 use crate::{AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 
+mod account;
 mod background;
 mod items;
 mod limits;
@@ -109,5 +111,9 @@ impl AgentKind for Codex {
 
     fn quota(&self) -> Option<&dyn crate::quota::QuotaReader> {
         None
+    }
+
+    fn account_email<'a>(&'a self, ctx: AgentCtx<'a>) -> BoxFuture<'a, Option<String>> {
+        Box::pin(account::email(ctx))
     }
 }
