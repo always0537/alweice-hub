@@ -474,6 +474,128 @@ test('both themes use V1 colors everywhere', async ({ page, browser }) => {
   }
 })
 
+/** Inline code wherever Markdown can put it, next to a code block that must stay as it is. */
+const inlineCodeAnswer = [
+  '## Heading with `h2Code`',
+  '',
+  'Plain `plainCode` and **bold `boldCode`** and [link `linkCode`](https://example.com).',
+  '',
+  '- item `listCode`',
+  '',
+  '> quoted `quoteCode`',
+  '',
+  '| head `thCode` | b |',
+  '| --- | --- |',
+  '| cell `tdCode` | 2 |',
+  '',
+  '```js',
+  'const block = 1',
+  '```',
+].join('\n')
+
+const plan = {
+  type: 'request',
+  data: {
+    requestId: 'p1',
+    kind: 'plan',
+    title: 'Plan ready',
+    body: 'Run `cargo test` first.',
+    options: [
+      { id: 'approve', label: 'Approve' },
+      { id: 'keep', label: 'Keep planning' },
+    ],
+  },
+}
+
+test('inline code is colored in both themes', async ({ page }) => {
+  writeScript({
+    live: {
+      prompts: [{ steps: [text('m1', inlineCodeAnswer), plan] }],
+      answers: [{ match: 'approve', steps: [done] }],
+    },
+  })
+  await signedInWithAgent(page)
+  await newConversation(page, 'go')
+
+  const html = page.locator('html')
+  const reply = contentOf(page).locator('[data-item=assistant]')
+  const body = contentOf(page).getByTestId('request-body')
+  const replyCode = reply.locator(':not(pre) > code')
+  const bodyCode = body.locator(':not(pre) > code')
+  await expect(html).toHaveAttribute('data-theme', 'monokai')
+  await expect(replyCode).toHaveCount(8)
+  await expect(bodyCode).toHaveCount(1)
+
+  // The theme's value of each variable, as the browser computes it.
+  const variables = () =>
+    page.evaluate(() => {
+      const names = [
+        '--code-inline',
+        '--code-inline-bg',
+        '--accent',
+        '--muted',
+        '--text',
+        '--code-bg',
+      ]
+      const probe = document.createElement('div')
+      document.body.append(probe)
+      const out: Record<string, string> = {}
+      for (const name of names) {
+        probe.style.color = `var(${name})`
+        out[name] = getComputedStyle(probe).color
+      }
+      probe.remove()
+      return out
+    })
+  const inlineCodeIn = async (code: Locator, v: Record<string, string>) => {
+    for (const el of await code.all()) {
+      await expect(el).toHaveCSS('color', v['--code-inline']!)
+      await expect(el).toHaveCSS('background-color', v['--code-inline-bg']!)
+      await expect(el).toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)')
+      await expect(el).toHaveCSS('border-top-width', '1px')
+    }
+  }
+  const neighboursUnchanged = async (v: Record<string, string>) => {
+    await expect(reply.locator('a')).toHaveCSS('color', v['--accent']!)
+    await expect(reply.locator('blockquote')).toHaveCSS('color', v['--muted']!)
+    await expect(reply.locator('th').first()).toHaveCSS('color', v['--muted']!)
+    await expect(reply.locator('h2')).toHaveCSS('color', v['--text']!)
+    await expect(reply.locator('strong')).toHaveCSS('color', v['--text']!)
+    await expect(reply.locator('.md > p')).toHaveCSS('color', v['--text']!)
+    await expect(reply.locator('.code-block pre')).toHaveCSS('background-color', v['--code-bg']!)
+    await expect(reply.locator('.code-block pre')).toHaveCSS('color', v['--text']!)
+    await expect(reply.locator('.code-block pre > code')).toHaveCSS(
+      'background-color',
+      'rgba(0, 0, 0, 0)',
+    )
+    await expect(body.locator('.md > p')).toHaveCSS('color', v['--text']!)
+  }
+
+  const monokai = await variables()
+  await inlineCodeIn(replyCode, monokai)
+  await inlineCodeIn(bodyCode, monokai)
+  await neighboursUnchanged(monokai)
+  await inThemeColors(page, [[page.locator('body'), '--bg']])
+
+  // Switched from the sidebar, without reloading: the colors follow at once.
+  const themeButton = sidebarOf(page).getByRole('button', { name: 'Color theme' })
+  await themeButton.click()
+  await expect(html).toHaveAttribute('data-theme', 'light')
+  const light = await variables()
+  await inlineCodeIn(replyCode, light)
+  await inlineCodeIn(bodyCode, light)
+  await neighboursUnchanged(light)
+  await inThemeColors(page, [[page.locator('body'), '--bg']])
+
+  await themeButton.click()
+  await expect(html).toHaveAttribute('data-theme', 'monokai')
+  const back = await variables()
+  await expect(replyCode.first()).toHaveCSS('color', back['--code-inline']!)
+
+  await contentOf(page).getByTestId('request').getByRole('button', { name: 'Approve' }).click()
+  await expect(contentOf(page).getByTestId('request')).toHaveCount(0)
+})
+
 /** Presses Tab until `stop` has the focus; then the focus must be seen on it. */
 async function tabTo(page: Page, stop: Locator) {
   let reached = false

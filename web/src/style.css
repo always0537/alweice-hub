@@ -26,6 +26,8 @@
   --sunken: #1e1f1c;
   --code-bg: #1b1c18;
   --code-head-bg: #23241f;
+  --code-inline: #c4a5ff;
+  --code-inline-bg: rgba(174, 129, 255, 0.14);
   --line: #3e3d32;
   --line-strong: #525043;
   --text: #f8f8f2;
@@ -94,6 +96,8 @@
   --sunken: #eef1f6;
   --code-bg: #f3f5f8;
   --code-head-bg: #e9edf4;
+  --code-inline: #7c3aed;
+  --code-inline-bg: rgba(124, 58, 237, 0.08);
   --line: #e1e5ed;
   --line-strong: #c5ccd8;
   --text: #171e2b;
@@ -429,10 +433,10 @@
     font-family: var(--font-mono);
     font-size: 0.86em;
     padding: 1px 5px;
-    border: 1px solid var(--line);
+    border: 1px solid transparent;
     border-radius: 4px;
-    background: var(--sunken);
-    color: var(--text);
+    background: var(--code-inline-bg);
+    color: var(--code-inline);
     /* Wrapped lines each get a full box; otherwise a break looks like two unclosed spans */
     -webkit-box-decoration-break: clone;
     box-decoration-break: clone;
