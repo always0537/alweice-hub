@@ -2,6 +2,8 @@
 //! batch, and `POST /api/update`.
 
 use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::Json;
@@ -12,7 +14,7 @@ use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::API_VERSION;
@@ -21,7 +23,7 @@ use crate::body::object;
 use crate::error::ApiError;
 use crate::lock::browser_sign_in;
 use crate::machines::{MachineId, MachineState, MachineView, UpdateRefused, update_data};
-use crate::self_update::{ALREADY_UPDATING, UpdateResult};
+use crate::self_update::{ALREADY_UPDATING, Begin, UpdateResult};
 use crate::server::AppState;
 
 #[cfg(test)]
@@ -50,6 +52,8 @@ struct Kept {
     /// The results of machines whose update could not be started; `Machines` has none for
     /// them. Each goes when the machine's next update starts.
     not_started: HashMap<MachineId, UpdateResult>,
+    /// The plan of the batch whose machines wait for this machine's update; its file is on disk.
+    waiting: Option<Plan>,
 }
 
 /// The update batch and what goes with it, kept in memory.
@@ -67,6 +71,91 @@ impl Updates {
 
     pub(crate) fn batch(&self) -> Option<Batch> {
         self.state().batch.clone()
+    }
+}
+
+/// `update-plan.json`: the machines of batch `batch` still to update once this machine is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Plan {
+    pub batch: String,
+    pub machines: Vec<MachineId>,
+}
+
+pub(crate) const PLAN_FILE: &str = "update-plan.json";
+
+fn plan_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(PLAN_FILE)
+}
+
+/// Written whole or not at all: a core stopped halfway must not leave half a plan.
+async fn write_plan(data_dir: &Path, plan: &Plan) -> io::Result<()> {
+    let bytes = serde_json::to_vec(plan).map_err(io::Error::other)?;
+    let file = plan_path(data_dir);
+    let tmp = data_dir.join(format!("{PLAN_FILE}.{}.tmp", std::process::id()));
+    tokio::fs::write(&tmp, bytes).await?;
+    if let Err(e) = tokio::fs::rename(&tmp, &file).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(e);
+    }
+    Ok(())
+}
+
+async fn remove_plan(state: &AppState) {
+    match tokio::fs::remove_file(plan_path(&state.config.data_dir)).await {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => state
+            .log
+            .error(&format!("Couldn't delete {PLAN_FILE}: {e}")),
+    }
+}
+
+/// The id `machine.update` gives this machine.
+const LOCAL: &str = "local";
+
+/// Says every change of this machine's update with `machine.update` (whoever began it, and
+/// what the core took over from the one before it), and carries on the batch that waits for
+/// it. Ends when the server stops.
+pub(crate) fn follow_local(state: Arc<AppState>) {
+    let mut changes = state.self_update.subscribe();
+    let mut closing = state.closing.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                changed = changes.changed() => if changed.is_err() { return },
+                _ = closing.wait_for(|closing| *closing) => return,
+            }
+            let Some(result) = changes.borrow_and_update().clone() else {
+                continue;
+            };
+            state
+                .machines
+                .publish("machine.update", update_data(LOCAL, &result));
+            local_ended(&state, &result).await;
+        }
+    });
+}
+
+/// This machine's update in this core has `result`. `Done` means this core is about to be
+/// stopped: the next one carries on from the plan.
+async fn local_ended(state: &AppState, result: &UpdateResult) {
+    let carry_on = match result {
+        UpdateResult::UpToDate { .. } => true,
+        UpdateResult::Failed { .. } => false,
+        UpdateResult::Running | UpdateResult::Done { .. } => return,
+    };
+    let _gate = state.updates.gate.lock().await;
+    // A `POST /api/update` that got the gate first may have begun the next update, with a plan
+    // of its own: this result is not that one's.
+    if state.self_update.current().as_ref() != Some(result) {
+        return;
+    }
+    let Some(plan) = state.updates.state().waiting.take() else {
+        return;
+    };
+    remove_plan(state).await;
+    if carry_on {
+        start_remotes(state, &plan.machines);
     }
 }
 
@@ -275,10 +364,49 @@ async fn update(
         machines: wanted.machines,
     };
     if local {
-        return ApiError::internal().into_response();
+        return start_local(&state, batch).await;
     }
     start_remotes(&state, &batch.machines);
     let answer = json!({ "local": batch.local, "machines": batch.machines });
     state.updates.state().batch = Some(batch);
     (StatusCode::ACCEPTED, Json(answer)).into_response()
+}
+
+/// Updates this machine first; the batch's machines wait in the plan. Called with the gate held.
+async fn start_local(state: &AppState, batch: Batch) -> Response {
+    let plan = Plan {
+        batch: batch.id.clone(),
+        machines: batch.machines.clone(),
+    };
+    // Before `begin`: from then on this core may be stopped at any moment.
+    if let Err(e) = write_plan(&state.config.data_dir, &plan).await {
+        return state
+            .internal(&format!("write {PLAN_FILE}"), e)
+            .into_response();
+    }
+    let refused = match state.self_update.begin().await {
+        Begin::Started => {
+            let mut kept = state.updates.state();
+            kept.waiting = Some(plan);
+            kept.batch = Some(batch.clone());
+            let answer = json!({ "local": true, "machines": batch.machines });
+            return (StatusCode::ACCEPTED, Json(answer)).into_response();
+        }
+        Begin::Running => ApiError::update_running(ALREADY_UPDATING),
+        Begin::Busy(message) => ApiError::update_running(message),
+        Begin::Other(message) => ApiError::update_start_failed(message),
+    };
+    // The plan written over was that of a batch still waiting, if any.
+    let waiting = state.updates.state().waiting.clone();
+    match waiting {
+        Some(waiting) => {
+            if let Err(e) = write_plan(&state.config.data_dir, &waiting).await {
+                state
+                    .log
+                    .error(&format!("Couldn't write {PLAN_FILE} again: {e}"));
+            }
+        }
+        None => remove_plan(state).await,
+    }
+    refused.into_response()
 }

@@ -125,7 +125,6 @@ impl SelfUpdate {
     }
 
     /// Sees every change of [`current`](Self::current).
-    #[allow(dead_code)] // PRD35-S4's machine events use it.
     pub(crate) fn subscribe(&self) -> watch::Receiver<Option<UpdateResult>> {
         self.inner.state.subscribe()
     }

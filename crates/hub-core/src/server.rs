@@ -783,6 +783,8 @@ pub async fn serve(
     });
     // After the routes are up; no machine waits for another.
     machines.connect_all();
+    // Before the takeover, which may find a result to say.
+    update_api::follow_local(state.clone());
     // In the background: only `GET /api/hub/update` waits for it.
     tokio::spawn(async move { state.self_update.take_over().await });
     Ok(RunningServer {
