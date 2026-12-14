@@ -73,6 +73,11 @@ pub(super) enum Command {
     },
     /// Ends the session: asks the CLI to end, and kills it after `grace` (decision 15).
     End { grace: Duration },
+    /// Asks the agent to take a new name of the session (PRD-30); answers once the agent did.
+    Rename {
+        title: String,
+        reply: oneshot::Sender<Result<LiveRename, SessionError>>,
+    },
     /// The content as it is now.
     Items { reply: oneshot::Sender<Snapshot> },
 }
@@ -98,6 +103,7 @@ enum Then {
         &'static str,
         oneshot::Sender<Result<String, SessionError>>,
     ),
+    Rename(oneshot::Sender<Result<LiveRename, SessionError>>),
 }
 
 /// The first wait that is over: its index, and the reply (`None` when its deadline passed; a
@@ -564,6 +570,7 @@ impl Actor {
             }
             Command::SetModel { model, reply } => self.set_model(model, reply).await,
             Command::SetMode { mode, reply } => self.set_mode(mode, reply).await,
+            Command::Rename { title, reply } => self.rename(title, reply).await,
             Command::Items { reply } => {
                 let _ = reply.send(self.snapshot());
             }
@@ -594,6 +601,28 @@ impl Actor {
         }
         let sent = self.live.set_mode(&mode).await;
         self.wait_switch(sent, mode, "set_mode", reply);
+    }
+
+    /// Asks the agent to take a new name of the session; the answer comes once the agent
+    /// replied (or did not within [`REPLY_TIMEOUT`]). A turn running goes on.
+    async fn rename(
+        &mut self,
+        title: String,
+        reply: oneshot::Sender<Result<LiveRename, SessionError>>,
+    ) {
+        match self.live.rename(&title).await {
+            Ok(None) => {
+                let _ = reply.send(Ok(LiveRename::NotSupported));
+            }
+            Ok(Some(answer)) => self.waits.push(Wait {
+                reply: answer,
+                deadline: Box::pin(tokio::time::sleep(REPLY_TIMEOUT)),
+                then: Then::Rename(reply),
+            }),
+            Err(e) => {
+                let _ = reply.send(live_rename_outcome(Some(Err(e))));
+            }
+        }
     }
 
     /// Waits for the agent's answer to a switch, in the `select!`; the `model_changed` or
@@ -755,6 +784,9 @@ impl Actor {
                     Some(Err(e)) => Err(self.command_error(e)),
                 };
                 let _ = reply.send(result);
+            }
+            Then::Rename(reply) => {
+                let _ = reply.send(live_rename_outcome(result));
             }
         }
     }
@@ -1026,6 +1058,32 @@ impl Actor {
             self.sessions
                 .publish("session.updated", Some(&self.id), data);
         }
+    }
+}
+
+/// What a running session did with a new name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum LiveRename {
+    Done,
+    /// The agent has no way to take a name while it runs.
+    NotSupported,
+    /// Holds the reason.
+    Failed(String),
+}
+
+/// The outcome of a rename sent to the agent: `None` when it did not answer in time, else its
+/// answer. An agent whose CLI ended (`Exited`, also a reply whose sender was dropped) is
+/// `SessionEnded`: the name is then written while the session does not run.
+pub(super) fn live_rename_outcome(
+    result: Option<Result<(), DriverError>>,
+) -> Result<LiveRename, SessionError> {
+    match result {
+        None => Ok(LiveRename::Failed(
+            "no reply to rename within 8s".to_string(),
+        )),
+        Some(Ok(())) => Ok(LiveRename::Done),
+        Some(Err(DriverError::Exited)) => Err(SessionError::SessionEnded),
+        Some(Err(e)) => Ok(LiveRename::Failed(e.to_string())),
     }
 }
 

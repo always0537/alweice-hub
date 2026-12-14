@@ -1,3 +1,7 @@
+use std::time::Duration;
+
+use hub_agent::session::DriverError;
+use hub_agent::session::script::ScriptCall;
 use serde_json::{Value, json};
 
 use super::{MAX_GRAPHEMES, graphemes, normalize};
@@ -377,5 +381,137 @@ async fn push_reads_the_new_name() {
     assert_eq!(
         sessions.title_of("01A").await.unwrap().as_deref(),
         Some("New")
+    );
+}
+
+/// The names the driver was asked to write, offline (`rename`) and live (`live_rename`).
+fn renames(fx: &Fixture) -> (Vec<String>, Vec<String>) {
+    let (mut offline, mut live) = (Vec::new(), Vec::new());
+    for call in fx.driver.calls() {
+        match call {
+            ScriptCall::Rename { title, .. } => offline.push(title),
+            ScriptCall::LiveRename { title, .. } => live.push(title),
+            _ => {}
+        }
+    }
+    (offline, live)
+}
+
+/// Waits, on Tokio's clock, until `check` holds; fails the test after an hour of it.
+async fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
+    for _ in 0..36_000 {
+        if check() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn failed_line(id: &str, reason: &str) -> String {
+    format!("Couldn't write the new name of session {id} back to Claude Code: {reason}")
+}
+
+#[tokio::test(start_paused = true)]
+async fn offline_rename_times_out() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "Old", START);
+    fx.write_script(json!({"rename": {"hang": true}}));
+    let sessions = fx.open();
+    let mut sub = subscribe(&sessions).await;
+    let started = tokio::time::Instant::now();
+    sessions.rename("01A", "New").await.unwrap();
+    let line = failed_line("01A", "No reply within 30 seconds.");
+    wait_for("the timeout to be logged", || fx.log_text().contains(&line)).await;
+    assert!(started.elapsed() >= Duration::from_secs(30));
+    assert_eq!(renames(&fx), (vec!["New".to_string()], vec![]));
+    // The failure is only logged: the windows get nothing but the rename itself.
+    let events = crate::sessions::live::tests::ready_now(&mut sub).await;
+    assert_eq!(kinds(&events), ["session.updated"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_rename_times_out() {
+    let fx = Fixture::new();
+    fx.write_script(live(
+        json!({"agentSessionId": null}),
+        json!({"rename": {"reply": "hang"}}),
+    ));
+    let sessions = fx.open();
+    let id = fx.create(&sessions, "First").await;
+    let started = tokio::time::Instant::now();
+    sessions.rename(&id, "New").await.unwrap();
+    let line = failed_line(&id, "no reply to rename within 8s");
+    wait_for("the timeout to be logged", || fx.log_text().contains(&line)).await;
+    assert!(started.elapsed() >= Duration::from_secs(8));
+    assert_eq!(renames(&fx), (vec![], vec!["New".to_string()]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn renames_queue_per_session_and_keep_the_last() {
+    let fx = Fixture::new();
+    fx.add_row("01A", &fx.ok, S1, "Old", START);
+    fx.write_script(json!({"rename": {"hang": true}}));
+    let sessions = fx.open();
+    sessions.rename("01A", "A").await.unwrap();
+    wait_for("A to be written", || renames(&fx).0 == ["A"]).await;
+    sessions.rename("01A", "B").await.unwrap();
+    sessions.rename("01A", "C").await.unwrap();
+    fx.write_script(json!({"rename": {"result": "done"}}));
+    wait_for("C to be written", || renames(&fx).0.len() == 2).await;
+    assert_eq!(
+        renames(&fx),
+        (vec!["A".to_string(), "C".to_string()], vec![])
+    );
+    assert_eq!(stored(&fx, "01A").0, "C");
+    // A timed out; B was never written.
+    assert!(
+        fx.log_text()
+            .contains(&failed_line("01A", "No reply within 30 seconds."))
+    );
+    assert_eq!(
+        fx.log_text().matches("Couldn't write the new name").count(),
+        1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn ending_session_renames_offline() {
+    let fx = Fixture::new();
+    let mut script = live(
+        json!({"agentSessionId": null}),
+        json!({"rename": {"reply": "ok"}, "close": {"exit": false}}),
+    );
+    script["rename"] = json!({"result": "done"});
+    fx.write_script(script);
+    let sessions = fx.open();
+    let id = fx.create(&sessions, "First").await;
+    sessions.end(&id).await.unwrap();
+    sessions.rename(&id, "New").await.unwrap();
+    wait_for("the name to be written", || !renames(&fx).0.is_empty()).await;
+    assert_eq!(renames(&fx), (vec!["New".to_string()], vec![]));
+}
+
+#[test]
+fn live_rename_outcomes() {
+    use crate::sessions::actor::{LiveRename, live_rename_outcome};
+    assert_eq!(live_rename_outcome(Some(Ok(()))), Ok(LiveRename::Done));
+    assert_eq!(
+        live_rename_outcome(None),
+        Ok(LiveRename::Failed("no reply to rename within 8s".into()))
+    );
+    assert_eq!(
+        live_rename_outcome(Some(Err(DriverError::Exited))),
+        Err(SessionError::SessionEnded)
+    );
+    assert_eq!(
+        live_rename_outcome(Some(Err(DriverError::Rejected("no".into())))),
+        Ok(LiveRename::Failed("the agent refused: no".into()))
+    );
+    assert_eq!(
+        live_rename_outcome(Some(Err(DriverError::Io("disk full".into())))),
+        Ok(LiveRename::Failed(
+            "couldn't write the agent's record: disk full".into()
+        ))
     );
 }

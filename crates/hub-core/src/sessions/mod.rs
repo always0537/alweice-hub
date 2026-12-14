@@ -426,6 +426,8 @@ pub struct Sessions {
     agent_mcp: Option<Arc<AgentMcp>>,
     /// Where the notices go (`notices.rs`); `None` gives none.
     notices: Option<tokio::sync::mpsc::UnboundedSender<Notice>>,
+    /// The names being written back to the agents (`rename.rs`).
+    write_backs: Arc<Mutex<rename::WriteBacks>>,
 }
 
 impl Sessions {
@@ -462,6 +464,7 @@ impl Sessions {
             marks: Arc::default(),
             agent_mcp: None,
             notices: None,
+            write_backs: Arc::default(),
         }
     }
 
