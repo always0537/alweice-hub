@@ -18,8 +18,8 @@ use super::super::transcript::transcript_items;
 use super::{ChildEnv, Launch, args, child_env};
 use crate::session::{
     AgentCtx, AgentMcpSpec, BackgroundItem, BackgroundKind, Choice, DriverError, HubCommand, Item,
-    LiveSession, SessionDriver, SessionEvent, StartSpec, TodoEntry, TodoOp, TodoStatus, ToolKind,
-    ToolTodos, Trigger, TurnEnd, fold, valid_session_id,
+    LiveSession, Reply, SessionDriver, SessionEvent, StartSpec, TodoEntry, TodoOp, TodoStatus,
+    ToolKind, ToolTodos, Trigger, TurnEnd, fold, valid_session_id,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -1954,6 +1954,20 @@ fn rename_answers() -> [Vec<String>; 3] {
     ]
 }
 
+/// Runs `next_event` until `reply` is answered (up to 5 seconds) and returns the answer;
+/// fails on any event meanwhile.
+async fn answer_of(live: &mut Box<dyn LiveSession>, mut reply: Reply) -> Result<(), DriverError> {
+    let wait = async {
+        tokio::select! {
+            event = live.next_event() => panic!("unexpected {event:?}"),
+            answer = &mut reply => answer.expect("the reply was dropped"),
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), wait)
+        .await
+        .expect("an answer in time")
+}
+
 #[tokio::test]
 async fn live_rename_sends_rename_session() {
     let fake = Fake::new();
@@ -1962,7 +1976,7 @@ async fn live_rename_sends_rename_session() {
     let mut live = started(&fake).await;
     let id = live.agent_session_id().to_string();
 
-    let mut reply = live.rename("PRD-30 調查").await.unwrap().expect("a reply");
+    let reply = live.rename("PRD-30 調查").await.unwrap().expect("a reply");
     let line = wait_sent(&cli, |l| l["request"]["subtype"] == "rename_session").await;
     assert_eq!(
         line,
@@ -1971,8 +1985,7 @@ async fn live_rename_sends_rename_session() {
     );
     assert!(line["request_id"].is_string());
     // `next_event` reads the answer and hands out nothing: `session_title_changed` is skipped.
-    no_event(&mut live).await;
-    assert_eq!(reply.try_recv(), Ok(Ok(())));
+    assert_eq!(answer_of(&mut live, reply).await, Ok(()));
 }
 
 #[tokio::test]
@@ -1982,13 +1995,12 @@ async fn live_rename_error_is_rejected() {
     claude_on(&fake, vec![(ON_RENAME.to_string(), refused)]);
     let mut live = started(&fake).await;
 
-    let mut reply = live.rename("錯的 id").await.unwrap().expect("a reply");
-    no_event(&mut live).await;
+    let reply = live.rename("錯的 id").await.unwrap().expect("a reply");
     assert_eq!(
-        reply.try_recv(),
-        Ok(Err(DriverError::Rejected(
+        answer_of(&mut live, reply).await,
+        Err(DriverError::Rejected(
             "session_id is not the current session".to_string()
-        )))
+        ))
     );
 }
 

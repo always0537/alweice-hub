@@ -1022,7 +1022,7 @@ async fn script_rename_answers_as_told() {
     assert_eq!(renames, 6);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn script_live_rename_answers_as_told() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("script.json");

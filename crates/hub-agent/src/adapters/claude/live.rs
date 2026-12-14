@@ -946,11 +946,14 @@ impl LiveSession for ClaudeLive {
     /// recording (the SDK, 0.2.193, has no such request). Not the SDK's way to rename, which
     /// appends a `custom-title` line to the session's file (see `rename.rs`), on purpose: a
     /// running CLI holds the name itself and writes it into the file again at the end of each
-    /// turn, so a line appended from outside would be overwritten by the old name. Only the CLI
-    /// can change the name of a session it runs. It answers at once, during a turn too, and the
-    /// turn goes on (`in_turn` and `interrupted` stay as they are). Its `session_title_changed`
-    /// message is skipped like any `system` message not known, and a success makes no event:
-    /// the name comes back with `by_user` when the file is read after the next turn.
+    /// turn (as in the recording). It takes in a name another process appended only when it
+    /// next reads the end of the file (the SDK and the CLI say: after about 32 KB of its own
+    /// writes, or at a compaction), so until then the old name it writes again is the last line
+    /// and wins. Asking the CLI changes the name at once. It answers at once, during a turn
+    /// too, and the turn goes on (`in_turn` and `interrupted` stay as they are). Its
+    /// `session_title_changed` message is skipped like any `system` message not known, and a
+    /// success makes no event: the name comes back with `by_user` when the file is read after
+    /// the next turn.
     async fn rename(&mut self, title: &str) -> Result<Option<Reply>, DriverError> {
         let request = json!({
             "subtype": "rename_session",
