@@ -10,7 +10,7 @@ use tempfile::TempDir;
 use super::CODEX_SESSIONS;
 use crate::adapters::codex::{Codex, rollout};
 use crate::session::{
-    AgentCtx, DriverError, ExistingSession, SessionDriver, StartSpec, Transcript, not_supported,
+    AgentCtx, DriverError, ExistingSession, SessionDriver, StartSpec, Transcript,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -500,8 +500,9 @@ async fn sessions_driver_is_codex_sessions() {
         resume: None,
         agent_mcp: None,
     };
+    // Starting is supported now: without codex on PATH it fails as any start would.
     assert_eq!(
         driver.start(ctx(&env), spec).await.err(),
-        Some(not_supported())
+        Some(DriverError::CliNotFound)
     );
 }
