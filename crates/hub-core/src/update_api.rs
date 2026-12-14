@@ -1,5 +1,20 @@
 //! Updating hubs from the browser (PRD-35 C4): which machines have a newer version, the update
 //! batch, and `POST /api/update`.
+//!
+//! A remote machine is updated only by a hub at least as new (decision 10), so a batch with
+//! remote machines updates this machine first when it is behind. That update stops the core
+//! that took the request, and a new core starts: what is left of the batch cannot live in this
+//! core's memory or in the browser, which may be closed by then. It goes in `update-plan.json`
+//! before the update begins (ADR-35-3), and the next core carries it on:
+//!
+//! 1. it waits until it has taken over the update's result from the file the update left;
+//! 2. no result or `failed`: the plan is dropped and the remote machines are left alone;
+//! 3. `done` or `up_to_date`: it waits until the connection the core's start tried for each
+//!    machine has ended (a machine still connecting would otherwise count as not connected);
+//!    then each connected one updates, the others get a failed result, and the plan goes.
+//!
+//! An update that finds this machine up to date does not stop the core, so the same core goes
+//! on with the remote machines as soon as it has that result.
 
 use std::collections::HashMap;
 use std::io;
