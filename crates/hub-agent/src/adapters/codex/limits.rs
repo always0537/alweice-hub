@@ -1,8 +1,5 @@
 //! Codex's rate limits as Hub's quota windows.
 
-// Used by the quota reader and the live session added next; until then only tests call it.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use serde_json::Value;
 
 use crate::quota::QuotaWindow;

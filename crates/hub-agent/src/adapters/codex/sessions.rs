@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::server::ShortLived;
-use super::{Codex, rollout};
+use super::{Codex, live, rollout};
 use crate::session::{
-    AgentCtx, DriverError, ExistingSession, SessionDriver, Transcript, valid_session_id,
+    AgentCtx, DriverError, ExistingSession, LiveSession, SessionDriver, StartSpec, Transcript,
+    valid_session_id,
 };
 
 /// The sources of the conversations listed: everything but subagents' (`subAgent…`), which
@@ -172,7 +173,7 @@ async fn history(ctx: AgentCtx<'_>, id: &str, cwd: &Path) -> Result<Transcript, 
     })
 }
 
-/// Codex's session driver. Starting or going on with a conversation is not supported yet.
+/// Codex's session driver.
 pub(super) struct CodexSessions;
 
 pub(super) static CODEX_SESSIONS: CodexSessions = CodexSessions;
@@ -194,6 +195,14 @@ impl SessionDriver for CodexSessions {
         cwd: &Path,
     ) -> Result<Vec<ExistingSession>, DriverError> {
         list_existing(ctx, cwd).await
+    }
+
+    async fn start(
+        &self,
+        ctx: AgentCtx<'_>,
+        spec: StartSpec,
+    ) -> Result<Box<dyn LiveSession>, DriverError> {
+        live::start(ctx, spec).await
     }
 }
 

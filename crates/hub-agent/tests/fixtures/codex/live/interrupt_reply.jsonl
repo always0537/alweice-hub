@@ -1,0 +1,2 @@
+{"id":{{id}},"result":{}}
+{"method":"turn/completed","params":{"threadId":"01a27250-adad-7470-b315-78e2f547426a","turn":{"id":"01a27253-2102-7223-ab85-b7540172ab19","items":[],"itemsView":"notLoaded","status":"interrupted","error":null,"startedAt":1797214380,"completedAt":1797214391,"durationMs":11681}},"emittedAtMs":1797214391978}
