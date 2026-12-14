@@ -1,0 +1,3 @@
+hub-detect
+%OS%
+C:\Windows\System32\WindowsPowerShell\v1.0

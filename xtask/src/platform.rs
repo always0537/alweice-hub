@@ -14,6 +14,7 @@ const SCANNED_CRATES: &[&str] = &[
     "crates/hub-agent",
     "crates/hub-client",
     "crates/hub-http",
+    "crates/hub-ssh",
     "crates/hub-cli",
 ];
 

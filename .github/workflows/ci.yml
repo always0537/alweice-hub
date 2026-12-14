@@ -26,6 +26,11 @@ concurrency:
 # cache and the Windows e2e tests; anything else (a `*-runs` branch, a release) runs check,
 # real-os and the e2e tests on both.
 #
+# check on Linux builds the sshd image (crates/hub-ssh/tests/sshd) and names it in
+# HUB_TEST_SSHD_IMAGE: the SSH tests start containers of it (hub-ssh's own, and those of the
+# crates that use hub-ssh), the "two cores" ones with this build's alweice-hub inside. Windows
+# runs no containers; those tests skip themselves there.
+#
 # Rust cache: one per OS (shared-key: hub), saved only by the cache job on master; every other job
 # only restores it.
 jobs:
@@ -64,7 +69,12 @@ jobs:
           echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
+      - name: Build the sshd test image
+        if: runner.os == 'Linux'
+        run: docker build -t alweice-hub-sshd crates/hub-ssh/tests/sshd
       - run: cargo xtask ci
+        env:
+          HUB_TEST_SSHD_IMAGE: ${{ runner.os == 'Linux' && 'alweice-hub-sshd' || '' }}
       # Tests that change real OS settings (Run value, StartupApproved, a core started like
       # Explorer starts it), under test names only. Linux runs its own in real-os.
       - name: Real OS tests (--ignored)

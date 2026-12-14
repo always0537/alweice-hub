@@ -1,0 +1,1 @@
+hub-detect Windows_NT $PSHOME

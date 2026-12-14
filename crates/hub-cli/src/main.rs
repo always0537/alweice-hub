@@ -6,6 +6,7 @@
 //! that nobody later reads its absence as an oversight.
 
 mod agent;
+mod askpass;
 mod autostart;
 mod config;
 mod install;
@@ -105,6 +106,13 @@ enum Command {
         #[arg(long, requires = "update")]
         web_archive: Option<PathBuf>,
     },
+    /// Print the password ssh asked for (run by ssh as its SSH_ASKPASS)
+    #[command(hide = true)]
+    Askpass {
+        /// The prompt ssh shows
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        prompt: Vec<String>,
+    },
     /// Delete a folder or a file in bin once a process has exited (started by uninstall and update on Windows)
     #[command(hide = true)]
     Cleanup {
@@ -133,6 +141,9 @@ fn with_ctx(f: impl FnOnce(&autostart::Ctx) -> ExitCode) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    if let Some(code) = askpass::from_env() {
+        return code;
+    }
     // The version is not a constant: a test build reads it from a file next to the executable.
     let version: &'static str = Box::leak(version::current().into_boxed_str());
     let matches = Cli::command().version(version).get_matches();
@@ -164,6 +175,7 @@ fn main() -> ExitCode {
             update,
             web_archive,
         } => with_ctx(|ctx| install::run(ctx, port, with_web, update, web_archive)),
+        Command::Askpass { prompt } => askpass::run(&prompt.join(" ")),
         Command::Cleanup { wait, path } => uninstall::cleanup(&*hub_platform::native(), wait, path),
     }
 }

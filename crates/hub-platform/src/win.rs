@@ -136,6 +136,20 @@ pub(crate) fn prepare_group(cmd: &mut Command) {
     cmd.creation_flags(CREATE_NO_WINDOW.0 | CREATE_SUSPENDED.0);
 }
 
+pub(crate) const HOST_OS: crate::HostOs = crate::HostOs::Windows;
+
+/// `%SystemRoot%\System32\OpenSSH`, when it exists.
+pub(crate) fn system_openssh_dir() -> Option<PathBuf> {
+    let root = std::env::var_os("SystemRoot").filter(|v| !v.is_empty())?;
+    let dir = PathBuf::from(root).join("System32").join("OpenSSH");
+    dir.is_dir().then_some(dir)
+}
+
+/// Nothing to add: the Job object `prepare_group` leads to already ends the child when this
+/// process ends (its last handle closes, and the Job kills everything in it).
+#[cfg(feature = "process")]
+pub(crate) fn tie_to_parent(_cmd: &mut Command) {}
+
 /// Resumes every thread of process `pid` (a process started suspended has one).
 fn resume(pid: u32) -> io::Result<()> {
     // SAFETY: a snapshot of all threads; the handle is closed below.
