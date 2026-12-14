@@ -1,0 +1,180 @@
+//! Codex's background work: commands still running after the turn that started them.
+//!
+//! Codex does not say what is in the background; it is worked out from the notifications.
+//! While a turn of the main conversation runs, nothing is in the background (that work is
+//! running, not in the background). Codex cannot tell a command the model waits on from one it
+//! left running, so "started in this turn" is the line drawn when a turn is stopped.
+
+// The live session feeds this the notifications and sends the list as events; until then only
+// tests call it.
+#![cfg_attr(not(test), allow(dead_code))]
+
+use serde_json::Value;
+
+use crate::session::{BackgroundItem, BackgroundKind};
+
+const COMMAND: &str = "commandExecution";
+
+/// A command Codex started and has not said is completed.
+#[derive(Debug)]
+struct Command {
+    item_id: String,
+    thread_id: String,
+    turn_id: String,
+    description: String,
+    started_at: i64,
+    /// Codex's id for the command's session (not an OS pid); `None` while it waits for approval.
+    process_id: Option<String>,
+    /// Being stopped: not listed, so it does not show up as background on its way out.
+    stopping: bool,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Tracker {
+    /// The main conversation's turn that is running.
+    turn: Option<String>,
+    /// In the order they started.
+    commands: Vec<Command>,
+}
+
+fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+fn description(item: &Value) -> String {
+    item.get("commandActions")
+        .and_then(|actions| actions.get(0))
+        .and_then(|action| str_field(action, "command"))
+        .or_else(|| str_field(item, "command"))
+        .unwrap_or_default()
+        .to_string()
+}
+
+impl Tracker {
+    /// A turn of the main conversation started.
+    pub fn turn_started(&mut self, turn_id: &str) {
+        self.turn = Some(turn_id.to_string());
+    }
+
+    /// A turn of the main conversation ended. `true` when `items()` changed.
+    pub fn turn_completed(&mut self, turn_id: &str) -> bool {
+        let before = self.items();
+        if self.turn.as_deref() == Some(turn_id) {
+            self.turn = None;
+        }
+        before != self.items()
+    }
+
+    /// An item started in the main conversation or a child one. `true` when `items()` changed.
+    pub fn item_started(
+        &mut self,
+        thread_id: &str,
+        turn_id: &str,
+        item: &Value,
+        now_ms: i64,
+    ) -> bool {
+        let before = self.items();
+        if str_field(item, "type") == Some(COMMAND)
+            && let Some(item_id) = str_field(item, "id")
+            && !self.commands.iter().any(|c| c.item_id == item_id)
+        {
+            self.commands.push(Command {
+                item_id: item_id.to_string(),
+                thread_id: thread_id.to_string(),
+                turn_id: turn_id.to_string(),
+                description: description(item),
+                started_at: now_ms,
+                process_id: str_field(item, "processId").map(str::to_string),
+                stopping: false,
+            });
+        }
+        before != self.items()
+    }
+
+    /// An item completed, in whichever turn. `true` when `items()` changed.
+    pub fn item_completed(&mut self, thread_id: &str, item: &Value) -> bool {
+        if str_field(item, "type") != Some(COMMAND) {
+            return false;
+        }
+        let Some(item_id) = str_field(item, "id") else {
+            return false;
+        };
+        let before = self.items();
+        self.commands
+            .retain(|c| !(c.item_id == item_id && c.thread_id == thread_id));
+        before != self.items()
+    }
+
+    /// A turn of a child conversation started. `true` when `items()` changed.
+    pub fn child_turn_started(&mut self, _thread_id: &str, _turn_id: &str, _now_ms: i64) -> bool {
+        false
+    }
+
+    /// The running turn of a child conversation ended. `true` when `items()` changed.
+    pub fn child_turn_completed(&mut self, _thread_id: &str) -> bool {
+        false
+    }
+
+    /// Marks the commands still running that this turn (of the main or a child conversation)
+    /// started as being stopped, and returns their item ids. Ones already marked are not
+    /// returned again.
+    pub fn mark_stopping(&mut self, thread_id: &str, turn_id: &str) -> Vec<String> {
+        self.commands
+            .iter_mut()
+            .filter(|c| c.thread_id == thread_id && c.turn_id == turn_id && !c.stopping)
+            .map(|c| {
+                c.stopping = true;
+                c.item_id.clone()
+            })
+            .collect()
+    }
+
+    /// Stopping the command did not work: it is no longer being stopped, so the list shows it
+    /// and it can be stopped from there. `true` when `items()` changed.
+    pub fn stop_failed(&mut self, item_id: &str) -> bool {
+        let before = self.items();
+        if let Some(command) = self.commands.iter_mut().find(|c| c.item_id == item_id) {
+            command.stopping = false;
+        }
+        before != self.items()
+    }
+
+    /// Background commands in the order they started.
+    pub fn items(&self) -> Vec<BackgroundItem> {
+        if self.turn.is_some() {
+            return Vec::new();
+        }
+        self.commands
+            .iter()
+            .filter(|c| !c.stopping)
+            .map(|c| BackgroundItem {
+                id: c.item_id.clone(),
+                kind: BackgroundKind::Shell,
+                description: c.description.clone(),
+                started_at: Some(c.started_at),
+                stoppable: true,
+            })
+            .collect()
+    }
+
+    pub fn process_id(&self, item_id: &str) -> Option<String> {
+        self.commands
+            .iter()
+            .find(|c| c.item_id == item_id)
+            .and_then(|c| c.process_id.clone())
+    }
+
+    /// The running turn of a child conversation.
+    pub fn child_turn(&self, _thread_id: &str) -> Option<String> {
+        None
+    }
+
+    /// The `agentPath` of a child conversation the main one started; `None` for any other
+    /// thread.
+    pub fn agent_path(&self, _thread_id: &str) -> Option<String> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests;
