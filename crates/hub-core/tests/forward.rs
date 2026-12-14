@@ -224,8 +224,13 @@ fn this_cores_own_routes_are_not_forwarded() {
             (404, "NOT_FORWARDED"),
             "{rest}"
         );
+        // The relay opens the remote's event socket itself (a WebSocket upgrade); nothing else
+        // reaches these paths.
         assert!(
-            remote.seen_at(&format!("/api/{rest}")).is_empty(),
+            remote
+                .seen_at(&format!("/api/{rest}"))
+                .iter()
+                .all(|s| s.header("sec-websocket-key").is_some()),
             "{rest}: {:?}",
             remote.seen()
         );

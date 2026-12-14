@@ -30,8 +30,10 @@ use crate::log::Log;
 use crate::server::Db;
 
 pub(crate) mod api;
+mod cache;
 pub(crate) mod forward;
 pub(crate) mod probes;
+pub mod relay;
 mod remote;
 mod rules;
 #[cfg(feature = "test-hooks")]
@@ -439,6 +441,11 @@ impl Machines {
     /// The SSH calls of this core, for the machine routes and adding machines.
     pub(crate) fn ssh(&self) -> &Ssh {
         &self.inner.ssh
+    }
+
+    /// Sends a message on the core's event bus, as `machine.*` events go.
+    pub(crate) fn publish(&self, kind: &str, data: Value) {
+        (self.inner.publish)(kind, data);
     }
 
     /// The core's HTTP client for the forwards.

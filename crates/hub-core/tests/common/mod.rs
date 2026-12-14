@@ -314,6 +314,10 @@ impl TestCore {
         self.server.as_ref().unwrap().sessions()
     }
 
+    pub fn relay(&self) -> hub_core::machines::relay::Relay {
+        self.server.as_ref().unwrap().relay()
+    }
+
     /// The remote machines of the running core.
     pub fn machines(&self) -> Arc<hub_core::machines::Machines> {
         self.server.as_ref().unwrap().machines()

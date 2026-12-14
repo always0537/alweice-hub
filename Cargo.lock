@@ -983,6 +983,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "ciborium",
+ "futures-util",
  "http-body-util",
  "hub-agent",
  "hub-http",

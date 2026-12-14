@@ -47,6 +47,7 @@ use crate::hub;
 use crate::lock::{self, Locks};
 use crate::log::Log;
 use crate::machines::probes::Probes;
+use crate::machines::relay::Relay;
 use crate::machines::{self, Machines};
 use crate::passkey::{self, Challenges};
 use crate::pictures::{self, RenderHtml};
@@ -437,6 +438,7 @@ pub struct RunningServer {
     sessions: Arc<Sessions>,
     agent_mcp: Arc<AgentMcp>,
     machines: Arc<Machines>,
+    relay: Relay,
     task: JoinHandle<io::Result<()>>,
 }
 
@@ -474,6 +476,10 @@ impl RunningServer {
         self.machines.clone()
     }
 
+    pub fn relay(&self) -> Relay {
+        self.relay.clone()
+    }
+
     /// Stops accepting, closes the event sockets and the machines' forwards, lets open
     /// requests finish and the sockets close (up to a few seconds) and returns. The live
     /// sessions are not ended here: see [`Sessions::shutdown`].
@@ -482,6 +488,7 @@ impl RunningServer {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
+        self.relay.shutdown();
         self.machines.shutdown().await;
         // The caller may drop the runtime next, which would cut a socket off before its close
         // frame went out.
@@ -603,6 +610,15 @@ pub async fn serve(
             },
         ))
     };
+    // Before the machines connect: it follows their states from the bus.
+    let relay = Relay::start(
+        (*machines).clone(),
+        &sessions,
+        config
+            .hooks
+            .events_capacity()
+            .unwrap_or(crate::sessions::BUS_CAPACITY),
+    );
     let (closing, closing_rx) = watch::channel(false);
     let (sockets_tx, sockets) = watch::channel(0);
     let probes = Probes::new(config.clock.clone());
@@ -646,6 +662,7 @@ pub async fn serve(
         sessions,
         agent_mcp,
         machines,
+        relay,
         task,
     })
 }
