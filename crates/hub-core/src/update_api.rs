@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
@@ -16,12 +17,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use tokio::time::Instant;
 
 use crate::API_VERSION;
 use crate::auth::Auth;
 use crate::body::object;
 use crate::error::ApiError;
 use crate::lock::browser_sign_in;
+use crate::log::Log;
 use crate::machines::{MachineId, MachineState, MachineView, UpdateRefused, update_data};
 use crate::self_update::{ALREADY_UPDATING, Begin, UpdateResult};
 use crate::server::AppState;
@@ -52,8 +55,15 @@ struct Kept {
     /// The results of machines whose update could not be started; `Machines` has none for
     /// them. Each goes when the machine's next update starts.
     not_started: HashMap<MachineId, UpdateResult>,
-    /// The plan of the batch whose machines wait for this machine's update; its file is on disk.
-    waiting: Option<Plan>,
+    /// The batch whose machines wait for this machine's update; its plan file is on disk.
+    waiting: Option<Waiting>,
+}
+
+struct Waiting {
+    plan: Plan,
+    /// Read from the plan file when this core started: carried on by [`carry_on`], not by
+    /// [`follow_local`].
+    after_restart: bool,
 }
 
 /// The update batch and what goes with it, kept in memory.
@@ -65,6 +75,24 @@ pub(crate) struct Updates {
 }
 
 impl Updates {
+    /// With the batch the core before this one left in `plan`.
+    pub(crate) fn new(plan: Option<Plan>) -> Updates {
+        let updates = Updates::default();
+        if let Some(plan) = plan {
+            let mut kept = updates.state();
+            kept.batch = Some(Batch {
+                id: plan.batch.clone(),
+                local: true,
+                machines: plan.machines.clone(),
+            });
+            kept.waiting = Some(Waiting {
+                plan,
+                after_restart: true,
+            });
+        }
+        updates
+    }
+
     fn state(&self) -> MutexGuard<'_, Kept> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -150,7 +178,12 @@ async fn local_ended(state: &AppState, result: &UpdateResult) {
     if state.self_update.current().as_ref() != Some(result) {
         return;
     }
-    let Some(plan) = state.updates.state().waiting.take() else {
+    let taken = state
+        .updates
+        .state()
+        .waiting
+        .take_if(|waiting| !waiting.after_restart);
+    let Some(Waiting { plan, .. }) = taken else {
         return;
     };
     remove_plan(state).await;
@@ -387,7 +420,10 @@ async fn start_local(state: &AppState, batch: Batch) -> Response {
     let refused = match state.self_update.begin().await {
         Begin::Started => {
             let mut kept = state.updates.state();
-            kept.waiting = Some(plan);
+            kept.waiting = Some(Waiting {
+                plan,
+                after_restart: false,
+            });
             kept.batch = Some(batch.clone());
             let answer = json!({ "local": true, "machines": batch.machines });
             return (StatusCode::ACCEPTED, Json(answer)).into_response();
@@ -397,7 +433,12 @@ async fn start_local(state: &AppState, batch: Batch) -> Response {
         Begin::Other(message) => ApiError::update_start_failed(message),
     };
     // The plan written over was that of a batch still waiting, if any.
-    let waiting = state.updates.state().waiting.clone();
+    let waiting = state
+        .updates
+        .state()
+        .waiting
+        .as_ref()
+        .map(|w| w.plan.clone());
     match waiting {
         Some(waiting) => {
             if let Err(e) = write_plan(&state.config.data_dir, &waiting).await {
@@ -409,4 +450,104 @@ async fn start_local(state: &AppState, batch: Batch) -> Response {
         None => remove_plan(state).await,
     }
     refused.into_response()
+}
+
+/// How long the machines of a plan may take to connect after a restart before the ones not
+/// connected are given up on. Their connections end well before (`START_WAIT` and the ssh
+/// timeouts); this only keeps a machine that never tries from holding the rest back forever.
+const SETTLE_WITHIN: Duration = Duration::from_secs(300);
+const SETTLE_POLL: Duration = Duration::from_millis(200);
+
+/// The plan file a core before this one left, read when this core starts. One that cannot be
+/// read is deleted (ADR-35-3: a plan that does not fit is dropped).
+pub(crate) fn read_plan(data_dir: &Path, log: &Log) -> Option<Plan> {
+    let file = plan_path(data_dir);
+    let text = match std::fs::read(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            log.error(&format!("Couldn't read {PLAN_FILE}: {e}"));
+            return None;
+        }
+    };
+    match serde_json::from_slice(&text) {
+        Ok(plan) => Some(plan),
+        Err(e) => {
+            log.error(&format!(
+                "Dropped {PLAN_FILE}, which could not be read: {e}"
+            ));
+            let _ = std::fs::remove_file(&file);
+            None
+        }
+    }
+}
+
+/// Carries on the batch of `plan` after this core started: once the update the core before
+/// this one began has its result here, and the machines have connected. Ends when the server
+/// stops.
+pub(crate) fn carry_on(state: Arc<AppState>, plan: Plan) {
+    let mut closing = state.closing.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            () = carry_on_plan(&state, plan) => {}
+            _ = closing.wait_for(|closing| *closing) => {}
+        }
+    });
+}
+
+async fn carry_on_plan(state: &AppState, plan: Plan) {
+    state.self_update.taken_over().await;
+    if let Some(hold) = state.config.hooks.carry_on_hold() {
+        hold.notified().await;
+    }
+    let mut changes = state.self_update.subscribe();
+    let result = loop {
+        match state.self_update.current() {
+            Some(UpdateResult::Running) => {
+                if changes.changed().await.is_err() {
+                    return;
+                }
+            }
+            result => break result,
+        }
+    };
+    let go_on = matches!(
+        result,
+        Some(UpdateResult::Done { .. } | UpdateResult::UpToDate { .. })
+    );
+    if go_on {
+        settle(state, &plan.machines).await;
+    }
+    let _gate = state.updates.gate.lock().await;
+    // A batch begun meanwhile wrote a plan of its own.
+    let ours = state
+        .updates
+        .state()
+        .waiting
+        .take_if(|waiting| waiting.after_restart && waiting.plan == plan)
+        .is_some();
+    if !ours {
+        return;
+    }
+    remove_plan(state).await;
+    if go_on {
+        start_remotes(state, &plan.machines);
+    }
+}
+
+/// Waits until the connection each machine's core start tried has ended: connected, offline
+/// with a reason, or off the list.
+async fn settle(state: &AppState, ids: &[MachineId]) {
+    let settled = |id: &MachineId| match state.machines.get(id) {
+        None => true,
+        Some(view) => match view.state {
+            MachineState::Connected => true,
+            MachineState::Offline => view.reason.is_some(),
+            MachineState::Connecting => false,
+        },
+    };
+    let deadline = Instant::now() + SETTLE_WITHIN;
+    while !ids.iter().all(settled) && Instant::now() < deadline {
+        tokio::time::sleep(SETTLE_POLL).await;
+    }
 }

@@ -8,6 +8,7 @@
 mod common;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::machines::{browser, connect_to, eventually, free_port, with_token};
@@ -15,6 +16,7 @@ use common::{Resp, TestCore, live, next, sign_in, try_connect};
 use hub_core::machines::MachineState;
 use hub_core::self_update::{StartFailure, UpdateResult};
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 const WITHIN: Duration = Duration::from_secs(20);
 
@@ -166,9 +168,9 @@ fn hubs() -> Hubs {
     Hubs { a, b, b2, cookie }
 }
 
-/// Puts machine `id`, whose target nobody listens on, in `c`'s database and restarts `c`
-/// until the machine is offline as unreachable.
-fn add_offline(c: &mut TestCore, id: &str) {
+/// Puts machine `id`, whose target nobody listens on, in `c`'s database. Takes effect on
+/// `restart()`.
+fn add_row(c: &TestCore, id: &str) {
     c.db()
         .execute(
             "INSERT INTO machines (id, name, target, host_key_alias, remote_hub_id, dedupe_key,
@@ -182,6 +184,19 @@ fn add_offline(c: &mut TestCore, id: &str) {
             ],
         )
         .unwrap();
+}
+
+/// `c` with no ssh config of the user's: its machines are tried with nothing but their target.
+fn own_ssh_config(c: &mut TestCore) {
+    let config = c.dir.path().join("ssh_config");
+    std::fs::write(&config, "").unwrap();
+    c.ssh_config = Some(config);
+}
+
+/// [`add_row`], then `c` restarted until the machine is offline as unreachable.
+fn add_offline(c: &mut TestCore, id: &str) {
+    add_row(c, id);
+    own_ssh_config(c);
     c.restart();
     taken_over(c);
     wait_settled(c, id);
@@ -515,4 +530,133 @@ fn a_new_batch_takes_the_place_of_the_last() {
     assert_eq!(post(&h.a, &h.cookie, r#"{"machines":["m1"]}"#).status, 202);
     let second = batch_id(&h.a);
     assert_ne!(first, second);
+}
+
+const BATCH: &str = "01JTESTBATCH00000000000000";
+
+/// `A`, about to start again as its update does, with a plan for `m1` (connected to `B` once
+/// `A` has started) and `m2` (offline), and `results` as its update's result file. The batch
+/// waits for `hold` once the result is taken over.
+struct Restarted {
+    a: TestCore,
+    b: TestCore,
+    hold: Arc<Notify>,
+}
+
+fn restarted(results: Vec<Option<UpdateResult>>) -> Restarted {
+    let mut a = core();
+    own_ssh_config(&mut a);
+    let b = remote();
+    connect_to(&a, "m1", &b);
+    add_row(&a, "m2");
+    std::fs::write(
+        plan_file(&a),
+        json!({"batch": BATCH, "machines": ["m1", "m2"]}).to_string(),
+    )
+    .unwrap();
+    a.updater.set_results(results);
+    let hold = Arc::new(Notify::new());
+    a.carry_on_hold = Some(hold.clone());
+    a.restart();
+    // Connected before the connection the core tries on its start has ended, `m1` would be
+    // taken offline again by it.
+    wait_settled(&a, "m1");
+    connect_to(&a, "m1", &b);
+    Restarted { a, b, hold }
+}
+
+fn done() -> UpdateResult {
+    UpdateResult::Done {
+        from: Some("0.7.0".into()),
+        to: "9.9.9".into(),
+    }
+}
+
+#[test]
+fn after_this_hub_restarted_done_the_batch_goes_on() {
+    let r = restarted(vec![Some(done())]);
+    let mut socket = try_connect(&r.a, "since=0", &[("Authorization", &r.a.bearer())]).unwrap();
+    assert_eq!(next(&mut socket)["type"], "hello");
+    r.hold.notify_one();
+    eventually(WITHIN, "B was asked to update", || {
+        r.b.updater.starts() == 1
+    });
+    let not_connected = json!({
+        "id": "m2",
+        "status": "failed",
+        "step": null,
+        "message": "This machine was not connected after the local update.",
+        "log": null,
+        "kept": null,
+        "rollbackFailed": false,
+    });
+    loop {
+        let event = next(&mut socket);
+        if event["type"] == "machine.update" && event["data"]["id"] == "m2" {
+            assert_eq!(event["data"], not_connected);
+            break;
+        }
+    }
+    eventually(WITHIN, "the plan is gone", || !plan_file(&r.a).exists());
+    let list = machines(&r.a);
+    assert_eq!(
+        list["batch"],
+        json!({"id": BATCH, "local": true, "machines": ["m1", "m2"]})
+    );
+    assert_eq!(list["local"]["update"], json!(done()));
+    let mut m2 = not_connected.clone();
+    m2.as_object_mut().unwrap().remove("id");
+    assert_eq!(machine(&list, "m2")["update"], m2);
+}
+
+#[test]
+fn after_this_hub_restarted_without_a_result_the_plan_is_dropped() {
+    let r = restarted(vec![]);
+    r.hold.notify_one();
+    taken_over(&r.a);
+    eventually(WITHIN, "the plan is gone", || !plan_file(&r.a).exists());
+    settle();
+    assert_eq!(r.b.updater.starts(), 0);
+    assert_eq!(machines(&r.a)["local"]["update"], Value::Null);
+}
+
+#[test]
+fn after_this_hub_restarted_failed_the_plan_is_dropped() {
+    let r = restarted(vec![Some(failed())]);
+    r.hold.notify_one();
+    eventually(WITHIN, "the plan is gone", || !plan_file(&r.a).exists());
+    settle();
+    assert_eq!(r.b.updater.starts(), 0);
+    let list = machines(&r.a);
+    assert_eq!(list["local"]["update"], json!(failed()));
+    assert_eq!(machine(&list, "m2")["update"], Value::Null);
+}
+
+#[test]
+fn after_this_hub_restarted_the_batch_waits_for_the_update_still_running() {
+    let r = restarted(vec![Some(UpdateResult::Running)]);
+    r.hold.notify_one();
+    settle();
+    assert_eq!(r.b.updater.starts(), 0);
+    assert!(plan_file(&r.a).exists());
+    r.a.updater.set_results(vec![Some(done())]);
+    eventually(WITHIN, "B was asked to update", || {
+        r.b.updater.starts() == 1
+    });
+    eventually(WITHIN, "the plan is gone", || !plan_file(&r.a).exists());
+}
+
+#[test]
+fn after_a_restart_without_a_plan_nothing_goes_on() {
+    let mut a = core();
+    let b = remote();
+    a.updater.set_results(vec![Some(done())]);
+    a.restart();
+    taken_over(&a);
+    connect_to(&a, "m1", &b);
+    settle();
+    assert_eq!(b.updater.starts(), 0);
+    let list = machines(&a);
+    assert_eq!(list["batch"], Value::Null);
+    assert_eq!(list["local"]["update"], json!(done()));
 }

@@ -196,6 +196,11 @@ pub struct TestHooks {
     /// Only for tests that run the core in-process.
     #[cfg(feature = "test-hooks")]
     pub relay_pong_timeout: Option<Duration>,
+    /// The update batch a core carries on after its restart waits for a permit of this once the
+    /// result of its own update has been taken over, so a test can connect the machines first.
+    /// Only for tests that run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub carry_on_hold: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl TestHooks {
@@ -346,6 +351,14 @@ impl TestHooks {
             return grace;
         }
         crate::events::RELAY_GRACE
+    }
+
+    /// What carrying on an update batch after a restart waits for, when a test set it.
+    pub(crate) fn carry_on_hold(&self) -> Option<Arc<tokio::sync::Notify>> {
+        #[cfg(feature = "test-hooks")]
+        return self.carry_on_hold.clone();
+        #[cfg(not(feature = "test-hooks"))]
+        None
     }
 
     /// How long a relay may answer no ping before its socket is closed.
@@ -748,6 +761,7 @@ pub async fn serve(
     #[cfg(feature = "test-hooks")]
     let counts = (relays.count(), browsers_tx.subscribe());
     let self_update = SelfUpdate::new(config.updater.clone());
+    let plan = update_api::read_plan(&config.data_dir, &log);
     let state = Arc::new(AppState {
         port: addr.port(),
         log,
@@ -770,7 +784,7 @@ pub async fn serve(
         probes,
         add_jobs: Jobs::default(),
         self_update,
-        updates: Updates::default(),
+        updates: Updates::new(plan.clone()),
     });
     let app = router(state.clone());
     let (stop, stopped) = oneshot::channel::<()>();
@@ -785,6 +799,9 @@ pub async fn serve(
     machines.connect_all();
     // Before the takeover, which may find a result to say.
     update_api::follow_local(state.clone());
+    if let Some(plan) = plan {
+        update_api::carry_on(state.clone(), plan);
+    }
     // In the background: only `GET /api/hub/update` waits for it.
     tokio::spawn(async move { state.self_update.take_over().await });
     Ok(RunningServer {
