@@ -297,19 +297,6 @@ export function usageRows(
   return rows.map(({ agentId, name }) => ({ agentId, name }))
 }
 
-/**
- * The rows the usage panel draws: all of them when expanded; folded, only the selected
- * conversation's agent, none when there is no such agent on `rows`.
- */
-export function panelAgents(
-  rows: readonly UsageRow[],
-  selectedAgentId: string | null,
-  expanded: boolean,
-): UsageRow[] {
-  if (expanded) return [...rows]
-  return rows.filter((r) => r.agentId === selectedAgentId)
-}
-
 /** How a machine is to the usage panel: `ready` when connected and compatible (or this one). */
 export type UsageMachineState = 'ready' | 'offline' | 'incompatible'
 
