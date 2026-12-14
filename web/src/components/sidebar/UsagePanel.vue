@@ -6,7 +6,8 @@
 // Hub's list (not what the search shows), in the order `usageRows` gives, the current
 // conversation's agent marked `Current`. No panel at all while no agent has a conversation.
 // A block is the agent's logo and name, then its windows: those of a group with no label right
-// under the name, each labelled group under its label. The logo comes from the kind of agent;
+// under the name, each labelled group under its label. Under the name, the account's e-mail when
+// the core reads one (asked once a page for the blocks drawn; none, no line). The logo comes from the kind of agent;
 // everything else from the data only. Each window is one line, its name on the left and the
 // percent used and the time to its reset (counting down here) on the right, over a bar; the
 // moment of the reset on hover. Not read yet or not readable: a short word instead of the
@@ -21,6 +22,7 @@ import { selectedSessionId } from '../../selected'
 import { kindOf, sessionsState } from '../../sessions'
 import { texts } from '../../texts'
 import {
+  askEmails,
   formatClock,
   keepQuotasOf,
   panelAgents,
@@ -62,6 +64,14 @@ const selectedAgentId = computed(() => {
 const expanded = ref(readPanelExpanded())
 const drawn = computed(() => panelAgents(rows.value, selectedAgentId.value, expanded.value))
 
+// The e-mails of the blocks drawn, each asked once a page. The e-mails themselves are watched
+// too: signing out puts a new, empty object there, and the same blocks are asked again.
+watch(
+  [() => drawn.value.map((r) => r.agentId).join('\n'), () => usageState.emails],
+  () => void askEmails(drawn.value.map((r) => r.agentId)),
+  { immediate: true },
+)
+
 function toggle() {
   expanded.value = !expanded.value
   savePanelExpanded(expanded.value)
@@ -79,6 +89,8 @@ interface ShownLine {
 interface ShownRow {
   agentId: string
   name: string
+  /** The account's e-mail; `null` when there is none or it is not known yet. */
+  email: string | null
   faded: boolean
   /** The groups of windows; `null` when the short word shows instead. */
   lines: ShownLine[] | null
@@ -111,6 +123,7 @@ function shownRow(agentId: string, name: string): ShownRow {
   const row: ShownRow = {
     agentId,
     name,
+    email: usageState.emails[agentId] ?? null,
     faded: false,
     lines: null,
     short: texts.loading,
@@ -188,6 +201,14 @@ const shown = computed(() => drawn.value.map((r) => shownRow(r.agentId, r.name))
           >
             {{ texts.usageCurrent }}
           </span>
+        </div>
+        <div
+          v-if="row.email !== null"
+          data-test="usage-email"
+          class="-mt-[3px] mb-[5px] truncate pl-[19px] text-[11px] text-rail-muted"
+          :data-tip="row.email"
+        >
+          {{ row.email }}
         </div>
         <template v-if="row.lines">
           <template v-for="line in row.lines" :key="line.key">
