@@ -40,3 +40,39 @@ fn the_machine_routes_codes_have_their_statuses() {
         assert_eq!((e.status, e.code), (status, code));
     }
 }
+
+#[test]
+fn the_forwarding_codes_have_their_statuses_and_messages() {
+    let cases = [
+        (
+            ApiError::machine_offline(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "MACHINE_OFFLINE",
+            "This machine is offline. Reconnect it first.",
+        ),
+        (
+            ApiError::machine_incompatible(),
+            StatusCode::CONFLICT,
+            "MACHINE_INCOMPATIBLE",
+            "This machine runs a version of Alweice Hub that does not work with this one.",
+        ),
+        (
+            ApiError::machine_unreachable(),
+            StatusCode::BAD_GATEWAY,
+            "MACHINE_UNREACHABLE",
+            "Lost the connection to this machine.",
+        ),
+        (
+            ApiError::not_forwarded(),
+            StatusCode::NOT_FOUND,
+            "NOT_FORWARDED",
+            "This is not available on another machine.",
+        ),
+    ];
+    for (e, status, code, message) in cases {
+        assert_eq!(
+            (e.status, e.code, e.message.as_str()),
+            (status, code, message)
+        );
+    }
+}

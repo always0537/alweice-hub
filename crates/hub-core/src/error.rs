@@ -211,6 +211,43 @@ impl ApiError {
         )
     }
 
+    // The forwarding to a machine (PRD-33): like the five below, never 504 or a 5xx without
+    // this body.
+
+    pub fn machine_offline() -> ApiError {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "MACHINE_OFFLINE",
+            "This machine is offline. Reconnect it first.",
+        )
+    }
+
+    pub fn machine_incompatible() -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "MACHINE_INCOMPATIBLE",
+            "This machine runs a version of Alweice Hub that does not work with this one.",
+        )
+    }
+
+    pub fn machine_unreachable() -> ApiError {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            "MACHINE_UNREACHABLE",
+            "Lost the connection to this machine.",
+        )
+    }
+
+    /// A route of this Hub's own that the forwarding does not pass on (the events, stopping,
+    /// signing in and the browser's devices).
+    pub fn not_forwarded() -> ApiError {
+        Self::new(
+            StatusCode::NOT_FOUND,
+            "NOT_FORWARDED",
+            "This is not available on another machine.",
+        )
+    }
+
     // The machine routes (PRD-33) and adding a machine share the five below. A failure out on
     // the remote side is 502 with this body, never 504 or another 5xx: the web app takes those
     // for the whole Hub being unreachable.

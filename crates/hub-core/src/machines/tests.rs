@@ -1183,3 +1183,67 @@ fn the_stored_os_chooses_how_the_key_is_put_there() {
         }
     );
 }
+
+// ---- the test hook ----
+
+#[cfg(feature = "test-hooks")]
+#[tokio::test]
+async fn connect_for_test_lists_it_connected_with_the_given_route() {
+    let h = harness(vec![]);
+    let up = Route::Up {
+        base: "http://127.0.0.1:1".into(),
+        host: "127.0.0.1:2".into(),
+        token: "t1".into(),
+    };
+    h.machines.connect_for_test(row("m1", 1), up.clone()).await;
+    let view = h.machines.get(&"m1".to_string()).unwrap();
+    assert_eq!(view.state, MachineState::Connected);
+    assert!(view.compatible);
+    assert_eq!(h.machines.route(&"m1".to_string()), up);
+    let stored: i64 =
+        h.db.call(|c| {
+            c.query_row("SELECT COUNT(*) FROM machines WHERE id = 'm1'", [], |r| {
+                r.get(0)
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(stored, 1);
+    let events = h.events.lock().unwrap().clone();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "machine.state");
+    assert_eq!(events[0].1["state"], "connected");
+    assert_eq!(events[0].1["compatible"], true);
+
+    // No token set: nothing read. Then the one set, once.
+    let id = "m1".to_string();
+    assert!(!h.machines.refresh_token(&id).await);
+    h.machines.set_token_for_test(&id, "t2");
+    assert!(h.machines.refresh_token(&id).await);
+    let Route::Up { token, .. } = h.machines.route(&id) else {
+        panic!("not up");
+    };
+    assert_eq!(token, "t2");
+    assert!(!h.machines.refresh_token(&id).await);
+
+    // The real disconnect takes it offline.
+    h.machines.disconnect(&id, Reason::HubMissing).await;
+    assert_eq!(h.machines.route(&id), Route::Offline);
+    assert_eq!(
+        h.machines.get(&id).unwrap().reason,
+        Some(Reason::HubMissing)
+    );
+}
+
+#[cfg(feature = "test-hooks")]
+#[tokio::test]
+async fn connect_for_test_can_make_it_incompatible() {
+    let h = harness(vec![]);
+    h.machines
+        .connect_for_test(row("m1", 1), Route::Incompatible)
+        .await;
+    let view = h.machines.get(&"m1".to_string()).unwrap();
+    assert_eq!(view.state, MachineState::Connected);
+    assert!(!view.compatible);
+    assert_eq!(h.machines.route(&"m1".to_string()), Route::Incompatible);
+}
