@@ -6,6 +6,8 @@
 pub mod live;
 #[cfg(feature = "test-hooks")]
 pub mod machines;
+#[cfg(feature = "test-hooks")]
+pub mod push;
 pub mod quota;
 #[cfg(feature = "test-hooks")]
 pub mod remote;
@@ -193,6 +195,9 @@ pub struct TestCore {
     /// `TestHooks::remote_start_wait` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub remote_start_wait: Option<Duration>,
+    /// `TestHooks::relay_grace` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub relay_grace: Option<Duration>,
     /// `TestHooks::version` (with the `test-hooks` feature only): the version `GET /api/hub`
     /// reports. Takes effect on `restart()`.
     pub version: Option<String>,
@@ -250,6 +255,7 @@ impl TestCore {
             lock_idle_secs: None,
             ssh_config: None,
             remote_start_wait: None,
+            relay_grace: None,
             version: None,
             install_base: None,
             add_hub_id: None,
@@ -298,6 +304,7 @@ impl TestCore {
             lock_idle_secs: self.lock_idle_secs,
             ssh_config: self.ssh_config.clone(),
             remote_start_wait: self.remote_start_wait,
+            relay_grace: self.relay_grace,
             version: self.version.clone(),
             install_base: self.install_base.clone(),
             add_hub_id: self.add_hub_id.clone(),

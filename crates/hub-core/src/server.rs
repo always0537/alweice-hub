@@ -56,6 +56,7 @@ use crate::push::{self, Push};
 use crate::quotas::{self, QuotaSettings, ReadOverride};
 #[cfg(feature = "test-hooks")]
 pub use crate::quotas::{ReadStart, ReadStarts};
+use crate::relays::Relays;
 use crate::sessions::Sessions;
 use crate::sessions_api;
 use crate::web::WebFiles;
@@ -183,6 +184,10 @@ pub struct TestHooks {
     /// `hubId`, so a test can cancel it there. Only for tests that run the core in-process.
     #[cfg(feature = "test-hooks")]
     pub add_hold: Option<Arc<tokio::sync::Semaphore>>,
+    /// How long the last relay still counts after its socket ends; `None` is 5 seconds. Only
+    /// for tests that run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub relay_grace: Option<Duration>,
 }
 
 impl TestHooks {
@@ -326,6 +331,15 @@ impl TestHooks {
         None
     }
 
+    /// How long the last relay still counts after its socket ends.
+    fn relay_grace(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(grace) = self.relay_grace {
+            return grace;
+        }
+        crate::events::RELAY_GRACE
+    }
+
     /// The version this core reports.
     pub(crate) fn version(&self) -> &str {
         #[cfg(feature = "test-hooks")]
@@ -381,9 +395,9 @@ pub struct AppState {
     /// How many of those are a browser's (signed in with a cookie, not the CLI's token); the
     /// quota service reads the agents' quotas while there is one.
     pub(crate) browsers: watch::Sender<usize>,
-    /// How many event sockets are another Hub relaying this core (`relay=1` with the token,
-    /// DESIGN-34 I2).
-    pub(crate) relays: watch::Sender<usize>,
+    /// The event sockets of other Hubs relaying this core (`relay=1` with the token,
+    /// DESIGN-34 I2): how many, and whether this core pushes its own notices.
+    pub(crate) relays: Relays,
     /// Whether each browser sign-in is locked (PRD-27); empty at start, so all are.
     pub(crate) locks: Locks,
     /// The passkey challenge of each browser sign-in (PRD-27); empty at start.
@@ -639,8 +653,8 @@ pub async fn serve(
     }
     let sessions = Arc::new(sessions);
     let (browsers_tx, browsers) = watch::channel(0);
-    let (relays_tx, _) = watch::channel(0);
-    push::notifier::spawn(&sessions, push.clone(), notices);
+    let (relays, released) = Relays::new(browsers_tx.clone(), config.hooks.relay_grace());
+    push::notifier::spawn(&sessions, push.clone(), notices, relays.clone(), released);
     sessions.start_quotas(QuotaSettings {
         probe_dir: config.data_dir.join("quota-probe"),
         reader_override: config.hooks.quota_reader(),
@@ -695,7 +709,7 @@ pub async fn serve(
     let (sockets_tx, sockets) = watch::channel(0);
     let probes = Probes::new(config.clock.clone());
     #[cfg(feature = "test-hooks")]
-    let counts = (relays_tx.subscribe(), browsers_tx.subscribe());
+    let counts = (relays.count(), browsers_tx.subscribe());
     let state = Arc::new(AppState {
         port: addr.port(),
         log,
@@ -709,7 +723,7 @@ pub async fn serve(
         closing: closing_rx,
         sockets: sockets_tx,
         browsers: browsers_tx,
-        relays: relays_tx,
+        relays,
         locks: Locks::default(),
         passkey_challenges: Challenges::default(),
         push,

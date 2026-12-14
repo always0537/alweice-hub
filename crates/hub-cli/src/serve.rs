@@ -47,6 +47,7 @@ fn hooks() -> TestHooks {
             .filter(|v| !v.is_empty()),
         add_hub_id: None,
         add_hold: None,
+        relay_grace: None,
     }
 }
 

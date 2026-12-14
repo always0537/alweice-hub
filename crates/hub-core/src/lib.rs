@@ -24,6 +24,7 @@ mod push;
 #[cfg(feature = "test-hooks")]
 pub use push::testing as push_testing;
 mod quotas;
+mod relays;
 pub mod server;
 pub mod sessions;
 pub mod sessions_api;

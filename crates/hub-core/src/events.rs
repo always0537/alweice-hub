@@ -11,7 +11,8 @@
 //! in `AppState::relays`. It sends `{"type":"viewers","browsers":n}` to say how many browsers
 //! look at it: above 0, the socket holds one browser in `AppState::browsers`, so the quota
 //! service reads as for a browser here; 0 lets that go. A message of any other shape is
-//! dropped and the socket stays open.
+//! dropped and the socket stays open. While a relay is there this core pushes none of its own
+//! notices, and the last one still counts for [`RELAY_GRACE`] after it ends (see `relays`).
 //!
 //! The remote machines' events (DESIGN-33 I5) come on the same socket, for a web app that says
 //! it knows them: one with an `m` key in the query, `m=<id>:<run>:<seq>` once per machine it has
@@ -58,6 +59,7 @@ use crate::auth::Auth;
 use crate::clock::Clock;
 use crate::error::ApiError;
 use crate::machines::relay::{Cursor, RemoteSubscription};
+use crate::relays::RelayGuard;
 use crate::server::AppState;
 use crate::sessions::Subscription;
 
@@ -76,6 +78,10 @@ pub const SIGNED_OUT: u16 = 4401;
 /// The close code when the device of the socket's sign-in is locked; the web app then shows the
 /// lock screen.
 pub const LOCKED: u16 = 4423;
+
+/// How long the last relay still counts after its socket ends (DESIGN-34 I2): this core holds
+/// its pushes that long, for a relay that reconnects.
+pub const RELAY_GRACE: Duration = Duration::from_secs(5);
 
 /// Logged when a client fell too far behind and its socket was closed with `1001`.
 pub const LAGGED_LOG: &str =
@@ -241,17 +247,16 @@ async fn events(
     let open = Counted::new(&state.sockets);
     // A browser's socket is counted again, for the quota service; the CLI's is not.
     let browser = sign_in.is_some().then(|| Counted::new(&state.browsers));
-    let relay = relay.then(|| Counted::new(&state.relays));
+    let relay = relay.then(|| state.relays.connect());
     upgrade.on_upgrade(move |socket| async move {
-        stream(socket, subscription, state, sign_in, relay.is_some()).await;
-        drop(relay);
+        stream(socket, subscription, state, sign_in, relay).await;
         drop(browser);
         drop(open);
     })
 }
 
-/// One event socket in a count (`AppState::sockets`, `AppState::browsers`,
-/// `AppState::relays`), for as long as it is held.
+/// One event socket in a count (`AppState::sockets`, `AppState::browsers`), for as long as it
+/// is held.
 pub(crate) struct Counted(watch::Sender<usize>);
 
 impl Counted {
@@ -269,17 +274,15 @@ impl Drop for Counted {
 
 /// Sends the subscription's events until the client goes away, falls behind, is no longer
 /// signed in or its device locks, or the server stops. `sign_in` is the `id_hash` of a
-/// browser's sign-in; `None` for the token. `relay`: another Hub relays this core through it.
+/// browser's sign-in; `None` for the token. `relay`: another Hub relays this core through it;
+/// dropped (the relay ended) as this returns.
 async fn stream(
     mut socket: WebSocket,
     mut subscription: Feed,
     state: Arc<AppState>,
     sign_in: Option<String>,
-    relay: bool,
+    mut relay: Option<RelayGuard>,
 ) {
-    // The browser this relay holds in `AppState::browsers` while the other Hub says it has
-    // some; let go with the socket.
-    let mut viewing: Option<Counted> = None;
     let mut closing = state.closing.clone();
     let every = state.config.hooks.events_ping();
     let mut ping = tokio::time::interval_at(Instant::now() + every, every);
@@ -319,13 +322,9 @@ async fn stream(
             }
             message = socket.recv() => match message {
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return,
-                Some(Ok(Message::Text(text))) if relay => {
-                    match viewers(&text) {
-                        Some(0) => viewing = None,
-                        Some(_) if viewing.is_none() => {
-                            viewing = Some(Counted::new(&state.browsers));
-                        }
-                        _ => {}
+                Some(Ok(Message::Text(text))) if relay.is_some() => {
+                    if let (Some(relay), Some(browsers)) = (relay.as_mut(), viewers(&text)) {
+                        relay.viewers(browsers);
                     }
                     continue;
                 }
