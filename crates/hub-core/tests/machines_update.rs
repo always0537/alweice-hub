@@ -9,7 +9,8 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
 
 use common::machines::{
-    CONNECT_WITHIN, NO_RELEASE, Rig, browser, connect_to, eventually, rig, with_token,
+    CONNECT_WITHIN, NO_RELEASE, OFFLINE_WITHIN, Rig, browser, connect_to, eventually, rig,
+    with_token,
 };
 use common::{TestCore, live, next, req, sign_in, try_connect};
 use hub_client::testing::fake_release::FakeRelease;
@@ -582,4 +583,63 @@ fn a_remote_install_under_way_refuses_the_update() {
                "message": "Another install or uninstall is running. Try again when it finishes.",
                "log": null, "kept": null, "rollbackFailed": false})
     );
+}
+
+#[test]
+fn losing_the_machine_while_it_updates_leaves_no_result() {
+    let Some(o) = OldRemote::start() else {
+        return;
+    };
+    let r = &o.r;
+    o.publish("0.0.2", &[]);
+    {
+        let _runtime = r.c.rt.enter();
+        r.c.machines().update(&m1()).unwrap();
+    }
+    // The remote update has started (it wrote its result file) before the network goes.
+    eventually(WITHIN, "the remote update started", || {
+        r.sshd
+            .exec(Account::Key, "test -f ~/.alweice-hub/update-result.json")
+            .status
+            .success()
+    });
+    r.sshd.disconnect_network();
+    r.wait_state("m1", MachineState::Offline, OFFLINE_WITHIN);
+    assert_eq!(r.c.machines().update_of(&m1()), None);
+    r.sshd.reconnect_network();
+    // The update ends on the remote by itself, done or put back.
+    eventually(UPDATE_WITHIN, "the remote update ended", || {
+        let out = r.sshd.exec(
+            Account::Key,
+            "cat ~/.alweice-hub/update-result.json 2>/dev/null || true",
+        );
+        !String::from_utf8_lossy(&out.stdout).contains("\"running\"")
+    });
+    r.connect("m1");
+    let view = r.wait_state("m1", MachineState::Connected, CONNECT_WITHIN);
+    let status = r.sshd.hub_status(Account::Key);
+    assert_eq!(
+        view.remote_version.as_deref(),
+        status["version"].as_str(),
+        "{status}"
+    );
+    // No result went out for the update that was lost.
+    let mut socket = try_connect(&r.c, "since=0", &[("Authorization", &r.c.bearer())]).unwrap();
+    assert_eq!(next(&mut socket)["type"], "hello");
+    let mut updates = Vec::new();
+    let mut went_offline = false;
+    loop {
+        let event = next(&mut socket);
+        let state = &event["data"]["state"];
+        if event["type"] == "machine.update" {
+            updates.push(event["data"]["status"].clone());
+        } else if event["type"] == "machine.state" && !updates.is_empty() {
+            went_offline |= state == "offline";
+            // The connection after the network came back.
+            if went_offline && state == "connected" {
+                break;
+            }
+        }
+    }
+    assert_eq!(updates, [json!("running")]);
 }

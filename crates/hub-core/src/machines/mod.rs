@@ -10,7 +10,9 @@
 //! running), token and API read.
 //!
 //! A machine goes offline when its forward ends (or by `disconnect`). Nothing connects it again
-//! by itself: only the core starting (each machine once, all at once) and `connect` do.
+//! by itself: only the core starting (each machine once, all at once) and `connect` do. That holds
+//! while its hub updates too (`update`): the remote core is away then, but the forward is not,
+//! so requests that get no answer are only tried again.
 //!
 //! `machine.*` events are this core's own: they go out on the local bus with the local `seq`
 //! (envelope `machine` is `"local"`), and `data.id` names the machine.
