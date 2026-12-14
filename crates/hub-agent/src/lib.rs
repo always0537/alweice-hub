@@ -13,6 +13,7 @@ use serde::Serialize;
 use quota::BoxFuture;
 use session::AgentCtx;
 
+mod account;
 pub mod adapters;
 pub mod agent_mcp;
 mod error;

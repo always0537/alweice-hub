@@ -4,7 +4,8 @@ use std::fs;
 use std::path::Path;
 
 use super::{ALL, find};
-use crate::{AgentKind, Status};
+use crate::session::AgentCtx;
+use crate::{AgentEnv, AgentKind, Status};
 
 fn claude() -> &'static dyn AgentKind {
     find("claude").unwrap()
@@ -227,4 +228,133 @@ fn every_kind_reads_quota() {
                 .join("antigravity-oauth-token")
         )
     );
+}
+
+fn env_at(home: &Path) -> AgentEnv {
+    AgentEnv {
+        home: home.to_path_buf(),
+        search_path: None,
+    }
+}
+
+async fn email_of(kind: &dyn AgentKind, home: &Path, dir: Option<&Path>) -> Option<String> {
+    let env = env_at(home);
+    kind.account_email(AgentCtx { env: &env, dir }).await
+}
+
+#[tokio::test]
+async fn claude_account_email_reads_the_state_file() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".claude-person");
+    write(
+        &dir.join(".claude.json"),
+        r#"{"numStartups":3,"oauthAccount":{"emailAddress":" a@b.com ","organizationName":"X"}}"#,
+    );
+    assert_eq!(
+        email_of(claude(), home.path(), Some(&dir)).await,
+        Some("a@b.com".to_string())
+    );
+}
+
+#[tokio::test]
+async fn claude_default_account_email_is_in_the_home_folder() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    write(
+        &h.join(".claude.json"),
+        r#"{"oauthAccount":{"emailAddress":"a@example.com"}}"#,
+    );
+    write(
+        &h.join(".claude").join(".claude.json"),
+        r#"{"oauthAccount":{"emailAddress":"b@example.com"}}"#,
+    );
+    assert_eq!(
+        email_of(claude(), h, None).await,
+        Some("a@example.com".to_string())
+    );
+}
+
+#[tokio::test]
+async fn claude_account_email_none_cases() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".claude-person");
+    fs::create_dir_all(&dir).unwrap();
+    assert_eq!(email_of(claude(), home.path(), Some(&dir)).await, None);
+    for content in [
+        r#"{"oauthAccount":{}}"#,
+        r#"{"oauthAccount":null}"#,
+        r#"{"oauthAccount":{"emailAddress":42}}"#,
+        r#"{"oauthAccount":{"emailAddress":""}}"#,
+        r#"{"oauthAccount":{"emailAddress":"   "}}"#,
+        r#"{"oauthAccount":{"emailAddress":"not-an-email"}}"#,
+        r#"{"oauthAccount": {"#,
+        "",
+    ] {
+        write(&dir.join(".claude.json"), content);
+        assert_eq!(
+            email_of(claude(), home.path(), Some(&dir)).await,
+            None,
+            "{content}"
+        );
+    }
+    let folder = home.path().join(".claude-folder");
+    fs::create_dir_all(folder.join(".claude.json")).unwrap();
+    assert_eq!(email_of(claude(), home.path(), Some(&folder)).await, None);
+}
+
+#[tokio::test]
+async fn claude_account_email_ignores_credentials() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".claude-person");
+    write(
+        &dir.join(".credentials.json"),
+        r#"{"claudeAiOauth":{"accessToken":"x"}}"#,
+    );
+    assert!(claude().signed_in(home.path(), Some(&dir)));
+    assert_eq!(email_of(claude(), home.path(), Some(&dir)).await, None);
+}
+
+fn agy_token_file(home: &Path) -> std::path::PathBuf {
+    home.join(".gemini")
+        .join("antigravity-cli")
+        .join("antigravity-oauth-token")
+}
+
+#[tokio::test]
+async fn agy_account_email_reads_the_token_file() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    write(
+        &agy_token_file(h),
+        r#"{"token":{"access_token":"x"},"auth_method":"oauth","id_token_email":"a@example.com"}"#,
+    );
+    write(
+        &h.join(".gemini").join("google_accounts.json"),
+        r#"{"active":"b@example.com"}"#,
+    );
+    let other = h.join("elsewhere");
+    for dir in [None, Some(other.as_path())] {
+        assert_eq!(
+            email_of(agy(), h, dir).await,
+            Some("a@example.com".to_string()),
+            "{dir:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn agy_account_email_none_cases() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    assert_eq!(email_of(agy(), h, None).await, None);
+    for content in [
+        r#"{"token":{}}"#,
+        r#"{"id_token_email":7}"#,
+        r#"{"id_token_email":""}"#,
+        r#"{"id_token_email":"#,
+        "",
+    ] {
+        write(&agy_token_file(h), content);
+        assert_eq!(email_of(agy(), h, None).await, None, "{content}");
+    }
 }

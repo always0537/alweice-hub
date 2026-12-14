@@ -189,7 +189,7 @@ fn strip_controls(text: &str) -> String {
     out
 }
 
-fn is_dropped_control(c: char) -> bool {
+pub(crate) fn is_dropped_control(c: char) -> bool {
     (c <= '\u{1f}' && !matches!(c, '\t' | '\n' | '\r')) || ('\u{7f}'..='\u{9f}').contains(&c)
 }
 
@@ -230,7 +230,7 @@ fn redact_userinfo(line: &str) -> String {
 
 /// Step 4 of [`mask`]: one `@` with something on both sides, and a `.` inside the part after
 /// it (not its first or last character).
-fn is_email(word: &str) -> bool {
+pub(crate) fn is_email(word: &str) -> bool {
     let mut parts = word.split('@');
     let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
         return false;
