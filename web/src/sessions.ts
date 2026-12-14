@@ -200,6 +200,7 @@ async function loadList(m: MachineId): Promise<boolean> {
 function setMachines(machines: MachineView[]) {
   machinesState.list = machines
   machinesState.order = ['local', ...machines.map((x) => x.id)]
+  machinesState.loaded = true
   const known = new Set(machinesState.order)
   for (const m of [...lists.keys()]) if (!known.has(m)) forgetMachine(m)
 }
@@ -262,9 +263,13 @@ export async function startSessions(): Promise<void> {
   startEvents(since, local.listRun, machines)
 }
 
-/** Loads the lists and whether there are agents again, e.g. after adding or removing an agent. */
-export function reloadSessions(): Promise<void> {
-  return startSessions()
+/**
+ * Loads the lists and whether there are agents again, e.g. after adding or removing an agent;
+ * for another machine `m`, only its own.
+ */
+export async function reloadSessions(m: MachineId = 'local'): Promise<void> {
+  if (m === 'local') return startSessions()
+  if (lists.has(m)) await loadList(m)
 }
 
 /**

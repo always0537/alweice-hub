@@ -6,6 +6,7 @@
 // and, in the enlarged view, Escape. Once mounted it must not move in the page: moving an iframe
 // loads it again, which counts as navigating; to show it elsewhere, mount a new one.
 import { useTemplateRef } from 'vue'
+import { useMachine } from './machine'
 import { usePictureFrame } from './usePictureFrame'
 
 const props = defineProps<{
@@ -24,6 +25,7 @@ const emit = defineEmits<{ ready: []; height: [height: number]; navigated: []; c
 const frame = useTemplateRef<HTMLIFrameElement>('frame')
 const { src, onLoad } = usePictureFrame({
   id: props.id,
+  machine: useMachine().value,
   frame,
   max: props.max,
   enlarged: props.enlarged,

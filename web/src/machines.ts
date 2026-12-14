@@ -19,6 +19,8 @@ export const machinesState = reactive({
   list: [] as MachineView[],
   /** Every machine's id, `local` first. */
   order: ['local'] as MachineId[],
+  /** Whether the list was read since signing in (an address of a machine not on it is gone). */
+  loaded: false,
   /** Each job adding a machine, by job id. */
   jobs: {} as Record<string, MachineJob>,
 })
@@ -32,5 +34,6 @@ export function machineOf(id: MachineId): MachineView | null {
 export function resetMachines(): void {
   machinesState.list = []
   machinesState.order = ['local']
+  machinesState.loaded = false
   machinesState.jobs = {}
 }

@@ -3,6 +3,8 @@
 // The script the core puts in each picture's page (frame.js) is run here too, for its answer.
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { computed } from 'vue'
+import { machineKey } from '../src/components/conversation/machine'
 import PictureFrame from '../src/components/conversation/PictureFrame.vue'
 import { PING, READY_WAIT_MS } from '../src/components/conversation/picture'
 
@@ -188,5 +190,28 @@ describe('picture frame wiring', () => {
     expect(f.wrapper.emitted('navigated')).toBeUndefined()
     f.load()
     expect(f.wrapper.emitted('navigated')).toHaveLength(1)
+  })
+})
+
+describe("another machine's picture (PRD-33)", () => {
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = undefined
+  })
+
+  it('the frame loads it through that machine; this one as before (V24)', () => {
+    const props = { id: 'p1', title: 'A picture', max: () => 800, enlarged: false, height: 160 }
+    const srcOf = (w: VueWrapper) => {
+      const src = w.get('iframe').attributes('src')!
+      return src.replace(/t=[^&]+$/, 't=<token>')
+    }
+    wrapper = mount(PictureFrame, {
+      props,
+      global: { provide: { [machineKey as symbol]: computed(() => 'a') } },
+    })
+    expect(srcOf(wrapper)).toBe('/api/machines/a/api/pictures/p1/view?t=<token>')
+    wrapper.unmount()
+    wrapper = mount(PictureFrame, { props })
+    expect(srcOf(wrapper)).toBe('/api/pictures/p1/view?t=<token>')
   })
 })

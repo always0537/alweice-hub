@@ -20,7 +20,7 @@
 // card above what the reader sees moves the scroll position by as much as it grew; any other card
 // changes nothing. Browsers do not do this for us (no `overflow-anchor` here; WebKit has none).
 import { computed, inject, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
-import { ApiError, getPicture, type ToolItem } from '../../api'
+import { ApiError, getPicture, machinePath, type ToolItem } from '../../api'
 import { eventsState } from '../../events'
 import { texts } from '../../texts'
 import PictureEnlarged from './PictureEnlarged.vue'
@@ -169,7 +169,7 @@ const action =
             @click="enlarged = true"
           >{{ texts.pictureEnlarge }}</button>
           <a
-            :href="`/api/pictures/${encodeURIComponent(id)}/view`"
+            :href="machinePath(machine, `/api/pictures/${encodeURIComponent(id)}/view`)"
             target="_blank"
             rel="noopener noreferrer"
             :class="action"

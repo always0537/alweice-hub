@@ -2,6 +2,7 @@
 // drawer (the sidebar) is open. Any screen opens them through the functions here; App.vue mounts
 // the dialogs and the drawer from this state.
 import { reactive } from 'vue'
+import type { MachineId } from './api'
 
 /** The dialog that is open; one at a time. */
 export type UiDialog = 'none' | 'agentSettings' | 'newConversation' | 'passkeyPrompt' | 'devices'
@@ -12,20 +13,27 @@ export const ui = reactive({
   dialog: 'none' as UiDialog,
   /** What New conversation starts with: a working folder already filled in. */
   preset: null as { cwd: string } | null,
+  /** The machine Agent settings and New conversation are about (PRD-33). */
+  machine: 'local' as MachineId,
 })
 
-/** Opens Agent settings (in place of any other dialog). */
-export function openAgentSettings(): void {
+/** Opens Agent settings of machine `m` (in place of any other dialog). */
+export function openAgentSettings(m: MachineId = 'local'): void {
   ui.drawer = false
   ui.dialog = 'agentSettings'
   ui.preset = null
+  ui.machine = m
 }
 
-/** Opens New conversation, with the working folder of `preset` filled in when given. */
-export function openNewConversation(preset?: { cwd: string }): void {
+/**
+ * Opens New conversation on the machine of `preset` (this one unless given), with its working
+ * folder filled in when given.
+ */
+export function openNewConversation(preset?: { cwd?: string; machine?: MachineId }): void {
   ui.drawer = false
   ui.dialog = 'newConversation'
-  ui.preset = preset ?? null
+  ui.preset = preset?.cwd === undefined ? null : { cwd: preset.cwd }
+  ui.machine = preset?.machine ?? 'local'
 }
 
 /** Opens the question after signing in: set up fingerprint unlock? (PRD-27) */
@@ -46,6 +54,7 @@ export function openDevices(): void {
 export function closeDialog(): void {
   ui.dialog = 'none'
   ui.preset = null
+  ui.machine = 'local'
 }
 
 /** Opens or closes the narrow-screen drawer. */

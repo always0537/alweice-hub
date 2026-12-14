@@ -152,3 +152,13 @@ describe('folder picker', () => {
     expect(picker!.find('[data-test=folder-up]').attributes('disabled')).toBeDefined()
   })
 })
+
+describe("another machine's folders (PRD-33)", () => {
+  it('lists the folders of the machine given (V23)', async () => {
+    answer('GET /api/machines/a/api/dirs?path=%2Fsrv', listing('/srv', '/', ['app']))
+    picker = mount(FolderPicker, { props: { start: '/srv', machine: 'a' }, attachTo: document.body })
+    await settle()
+    expect(calls.map((c) => c.path)).toEqual(['/api/machines/a/api/dirs?path=%2Fsrv'])
+    expect(entries()).toEqual(['app'])
+  })
+})

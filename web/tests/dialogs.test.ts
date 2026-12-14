@@ -8,6 +8,7 @@ import {
   calls,
   DEVICE,
   error,
+  KINDS,
   later,
   open,
   router,
@@ -1220,5 +1221,99 @@ describe('opening the dialogs', () => {
     await settle()
     expect(router.currentRoute.value.path).toBe('/')
     expect(dialog().exists()).toBe(false)
+  })
+})
+
+describe("another machine's dialogs (PRD-33)", () => {
+  const box = {
+    id: 'a',
+    name: 'box',
+    target: 'wc@box',
+    os: 'linux',
+    state: 'connected',
+    reason: null,
+    actions: [],
+    warnings: [],
+    compatible: true,
+    remoteVersion: '0.8.0',
+    remoteApi: 1,
+  }
+  const remote = (path: string) => `/api/machines/a/api${path}`
+
+  /** Signed in on / with machine `a`; the calls made so far are forgotten. */
+  async function signedInWithBox() {
+    answer('GET /api/machines', { status: 200, body: { machines: [box], configHosts: [] } })
+    answer(`GET ${remote('/sessions')}`, { status: 200, body: { sessions: [], seq: 0, run: 'Ra' } })
+    answer(`GET ${remote('/agents')}`, agentsReply(agentOf('B1', { name: 'there' })))
+    answer(`GET ${remote('/agent-kinds')}`, { status: 200, body: KINDS })
+    answer(`GET ${remote('/agents/scan')}`, { status: 200, body: { clis: [], candidates: [] } })
+    await signedInWith()
+    calls.length = 0
+  }
+  /** The calls but the reports of use and locking, which are this browser's. */
+  const asked = () =>
+    calls
+      .filter((c) => c.path !== '/api/activity' && c.path !== '/api/lock')
+      .map((c) => `${c.method} ${c.path}`)
+
+  it("agent settings reads and writes that machine's agents (V23)", async () => {
+    answer(`POST ${remote('/agents')}`, { status: 201, body: agentOf('B2', { name: 'more' }) })
+    await signedInWithBox()
+    openAgentSettings('a')
+    await settle()
+    expect(ui.machine).toBe('a')
+    expect(wrapper.findAll('[data-test=agent]').map((r) => r.text())).toEqual([
+      expect.stringContaining('there'),
+    ])
+    const form = wrapper.find('[data-test=add-form]')
+    await form.find('#add-name').setValue('more')
+    await form.trigger('submit')
+    await settle()
+    expect(asked().length).toBeGreaterThan(0)
+    expect(asked().filter((c) => !c.includes(' /api/machines/a/api/'))).toEqual([])
+    expect(asked()).toContain(`POST ${remote('/agents')}`)
+  })
+
+  it("new conversation starts on that machine, picking from its folders (V23)", async () => {
+    answer(`GET ${remote('/dirs?path=')}`, {
+      status: 200,
+      body: { path: '/home/u', parent: '/home', dirs: ['proj'], roots: ['/'] },
+    })
+    answer(`GET ${remote('/dirs?path=%2Fhome%2Fu%2Fproj')}`, {
+      status: 200,
+      body: { path: '/home/u/proj', parent: '/home/u', dirs: [], roots: ['/'] },
+    })
+    answer(`GET ${remote('/agents/B1/existing-sessions?cwd=%2Fhome%2Fu%2Fproj')}`, {
+      status: 200,
+      body: { sessions: [] },
+    })
+    answer(`POST ${remote('/sessions')}`, {
+      status: 201,
+      body: sessionOf('S9', { agentId: 'B1', cwd: '/home/u/proj', state: 'running' }),
+    })
+    answer(`GET ${remote('/sessions/S9/items')}`, 'pending')
+    await signedInWithBox()
+    openNewConversation({ machine: 'a' })
+    await settle()
+    await wrapper.find('[data-test=browse-working-folder]').trigger('click')
+    await settle()
+    await wrapper.findAll('[data-test=folder-entry]')[0]!.trigger('click')
+    await settle()
+    await wrapper.find('[data-test=folder-pick]').trigger('click')
+    await settle()
+    await wrapper.find('form').trigger('submit')
+    await settle()
+
+    expect(asked().filter((c) => !c.includes(' /api/machines/a/api/'))).toEqual([])
+    expect(asked()).toEqual(
+      expect.arrayContaining([
+        `GET ${remote('/dirs?path=')}`,
+        `GET ${remote('/dirs?path=%2Fhome%2Fu%2Fproj')}`,
+        `POST ${remote('/sessions')}`,
+      ]),
+    )
+    expect(router.currentRoute.value.path).toBe('/m/a/sessions/S9')
+    // This machine's last working folder is not another machine's.
+    expect(localStorage.getItem('alweice-hub.lastWorkingFolder')).toBeNull()
   })
 })

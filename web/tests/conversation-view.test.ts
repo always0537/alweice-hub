@@ -1029,4 +1029,45 @@ describe('a conversation of another machine (PRD-33)', () => {
     expect(scrollTo).toHaveBeenLastCalledWith({ top: expect.any(Number), behavior: 'auto' })
     scrollTo.mockRestore()
   })
+
+  it("opens a picture in a new tab through that machine", async () => {
+    answer(`GET ${remote('/pictures/P1')}`, { status: 200, body: {} })
+    const picture = {
+      type: 'tool',
+      title: 'Flow',
+      ok: true,
+      toolCallId: 'p1',
+      kind: 'picture',
+      target: 'Flow',
+      input: null,
+      output: 'Shown.',
+      diff: null,
+      truncated: false,
+      picture: { id: 'P1', path: '/w/flow.html', title: 'Flow' },
+    }
+    await openRemote(viewOf({ items: [{ type: 'user', text: 'draw' }, picture] }))
+    await unfold()
+    expect(byTest('picture-open').attributes('href')).toBe(remote('/pictures/P1/view'))
+  })
+
+  it("an ended conversation's Agent settings are its machine's", async () => {
+    const stuck = sessionOf('S1', {
+      state: 'ended',
+      agentStatus: 'cli_not_found',
+      resumable: { ok: false, reason: null },
+    })
+    await openRemote(viewOf({ session: stuck }), { sessions: [stuck] })
+    await byTest('open-agent-settings').trigger('click')
+    await settle()
+    expect(ui.dialog).toBe('agentSettings')
+    expect(ui.machine).toBe('a')
+  })
+
+  it('a machine removed takes its conversation off the page: the empty state', async () => {
+    await openRemote(viewOf({ items: [{ type: 'user', text: 'hi' }] }))
+    lastSocket().serverSend(machineEvent(1, 'machine.removed', { id: 'a', name: 'box' }))
+    await settle()
+    expect(byTest('conversation').exists()).toBe(false)
+    expect(byTest('empty').exists()).toBe(true)
+  })
 })

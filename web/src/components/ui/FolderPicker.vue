@@ -3,13 +3,14 @@
 // lists the subfolders (GET /api/dirs) and you walk through them. Opens at `start`, or at the
 // home folder when `start` is empty or can't be opened.
 import { onMounted, ref } from 'vue'
-import { ApiError, listDirs, type DirListing } from '../../api'
+import { ApiError, listDirs, type DirListing, type MachineId } from '../../api'
 import { texts } from '../../texts'
 import Btn from './Btn.vue'
 import Icon from './Icon.vue'
 import Modal from './Modal.vue'
 
-const { start = '' } = defineProps<{ start?: string }>()
+// `machine`: whose folders (PRD-33); this one's unless given.
+const { start = '', machine = 'local' } = defineProps<{ start?: string; machine?: MachineId }>()
 const emit = defineEmits<{ close: []; pick: [path: string] }>()
 
 const listing = ref<DirListing | null>(null)
@@ -21,7 +22,7 @@ async function open(path = '') {
   loading.value = true
   error.value = ''
   try {
-    listing.value = await listDirs(path)
+    listing.value = await listDirs(path, machine)
     pathInput.value = listing.value.path
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : String(e)

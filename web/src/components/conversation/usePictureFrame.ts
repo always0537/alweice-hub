@@ -5,6 +5,7 @@
 // and timers are gone before that, so nothing of the old frame is heard again. A frame can only
 // be mounted once: a new mount is a new call, with a new token.
 import { onBeforeUnmount, ref, type Ref } from 'vue'
+import { machinePath, type MachineId } from '../../api'
 import {
   arrivedAt,
   closesView,
@@ -18,6 +19,8 @@ import {
 export interface PictureFrameOptions {
   /** The picture's id. */
   id: string
+  /** The machine the picture is on (PRD-33); this one unless given. */
+  machine?: MachineId
   /** The iframe, once mounted. */
   frame: Ref<HTMLIFrameElement | null>
   /** The highest height the frame may get now (`Infinity` for none). */
@@ -36,7 +39,8 @@ export interface PictureFrameOptions {
 
 export function usePictureFrame(options: PictureFrameOptions) {
   const token = newToken()
-  const src = `/api/pictures/${encodeURIComponent(options.id)}/view?t=${token}`
+  const path = `/api/pictures/${encodeURIComponent(options.id)}/view?t=${token}`
+  const src = machinePath(options.machine ?? 'local', path)
   const ready = ref(false)
   const now = () => performance.now()
   const watch = new NavigationWatch()
