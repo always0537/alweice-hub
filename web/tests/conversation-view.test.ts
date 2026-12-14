@@ -6,6 +6,7 @@ import type { Session } from '../src/api'
 import { session } from '../src/session'
 import { sessionRoute, sessionsState } from '../src/sessions'
 import { isScrolledUp } from '../src/components/conversation/scroll'
+import { texts } from '../src/texts'
 import { ui } from '../src/ui'
 import {
   answer,
@@ -867,9 +868,16 @@ describe('a conversation of another machine (PRD-33)', () => {
   const remote = (path: string) => `/api/machines/a/api${path}`
 
   /** Signed in with machine `a`, whose S1 (running) is open on `/m/a/sessions/S1`. */
-  async function openRemote(view: unknown = viewOf(), list: Record<string, unknown> = {}) {
+  async function openRemote(
+    view: unknown = viewOf(),
+    list: Record<string, unknown> = {},
+    machine: Record<string, unknown> = {},
+  ) {
     answer('GET /api/auth/state', state(true, true))
-    answer('GET /api/machines', { status: 200, body: { machines: [box], configHosts: [] } })
+    answer('GET /api/machines', {
+      status: 200,
+      body: { machines: [{ ...box, ...machine }], configHosts: [] },
+    })
     answer(`GET ${remote('/sessions')}`, {
       status: 200,
       body: { sessions: [sessionOf('S1', { state: 'running' })], seq: 4, run: 'Ra', ...list },
@@ -950,5 +958,75 @@ describe('a conversation of another machine (PRD-33)', () => {
       remote('/sessions/S1/requests/r1'),
       remote('/sessions/S1/background/b1/stop'),
     ])
+  })
+
+  const machineEvent = (seq: number, type: string, data: unknown) => ({
+    machine: 'local',
+    seq,
+    type,
+    session: null,
+    data,
+  })
+  const itemReads = () => calls.filter((c) => c.path === remote('/sessions/S1/items')).length
+  const offlineList = { seq: 0, run: '', offline: true }
+
+  it("offline: not read; says so, in the composer's place too (V19)", async () => {
+    await openRemote(viewOf(), offlineList, { state: 'offline', reason: 'unreachable' })
+    expect(itemReads()).toBe(0)
+    expect(byTest('machine-unreadable').text()).toBe(texts.machineOfflineConversation)
+    expect(byTest('items-loading').exists()).toBe(false)
+    expect(byTest('chat-input').exists()).toBe(false)
+    expect(byTest('machine-readonly').text()).toBe(texts.machineOfflineComposer)
+  })
+
+  it('going offline keeps the content and takes the field away; back, it returns (V20)', async () => {
+    await openRemote(viewOf({ items: [{ type: 'user', text: 'kept' }] }))
+    const input = byTest('chat-input').element as HTMLTextAreaElement
+    input.focus()
+    expect(document.activeElement).toBe(input)
+
+    lastSocket().serverSend(machineEvent(1, 'machine.state', { id: 'a', state: 'offline' }))
+    await settle()
+    expect(byTest('items').text()).toContain('kept')
+    expect(byTest('chat-input').exists()).toBe(false)
+    expect(byTest('machine-readonly').text()).toBe(texts.machineOfflineComposer)
+    expect(document.activeElement).not.toBe(input)
+
+    lastSocket().serverSend(machineEvent(2, 'machine.state', { id: 'a', state: 'connected' }))
+    lastSocket().serverSend(machineEvent(3, 'machine.resync', { id: 'a' }))
+    await settle()
+    expect(byTest('machine-readonly').exists()).toBe(false)
+    expect(byTest('chat-input').exists()).toBe(true)
+    expect(byTest('items').text()).toContain('kept')
+  })
+
+  it('incompatible: read-only, saying why (V21)', async () => {
+    await openRemote(viewOf({ items: [{ type: 'user', text: 'hi' }] }), {}, { compatible: false })
+    expect(byTest('chat-input').exists()).toBe(false)
+    expect(byTest('send').exists()).toBe(false)
+    expect(byTest('machine-readonly').text()).toBe(texts.machineIncompatibleComposer)
+  })
+
+  it('back online: the conversation that waited is read, from the bottom (V22)', async () => {
+    await openRemote(viewOf(), offlineList, { state: 'offline' })
+    expect(itemReads()).toBe(0)
+    const scrollTo = vi.spyOn(Element.prototype, 'scrollTo')
+    answer(`GET ${remote('/sessions')}`, {
+      status: 200,
+      body: { sessions: [sessionOf('S1', { state: 'running' })], seq: 4, run: 'Ra' },
+    })
+    answer(`GET ${remote('/sessions/S1/items')}`, {
+      status: 200,
+      body: viewOf({ items: [{ type: 'user', text: 'there' }] }),
+    })
+    lastSocket().serverSend(machineEvent(1, 'machine.state', { id: 'a', state: 'connected' }))
+    lastSocket().serverSend(machineEvent(2, 'machine.resync', { id: 'a' }))
+    await settle()
+    expect(itemReads()).toBe(1)
+    expect(byTest('items').text()).toContain('there')
+    expect(byTest('chat-input').exists()).toBe(true)
+    // The first read is put at the bottom (the conversation view's `show`).
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: expect.any(Number), behavior: 'auto' })
+    scrollTo.mockRestore()
   })
 })

@@ -25,6 +25,12 @@
 // else as a message; a queued command shows as the list says, with a button that cancels it.
 // What is typed when the page locks is kept (`draft.ts`) and comes back, with the focus, when the
 // conversation opens again (PRD-27).
+// A conversation of another machine (PRD-33, `/m/<machine>/sessions/<id>`) is read from and
+// acted on through that machine. While the core cannot reach the machine, or its Hub's API
+// differs from this one's, the conversation is read-only: what the cache holds stays, a line
+// saying why takes the composer's place, and one with no content yet is not read (it would only
+// fail) until the machine is back; its first content then shows from the bottom, as any first
+// read does.
 import {
   computed,
   nextTick,
@@ -57,6 +63,7 @@ import { parseCommand, useCommands } from '../../commands'
 import {
   markShown,
   openConversation,
+  peekConversation,
   refreshConversation,
   releaseConversation,
   type CachedConversation,
@@ -66,6 +73,7 @@ import { compactionBusy } from '../../conversation'
 import { clearDraft, saveDraft, takeDraft } from '../../draft'
 import { eventsState, onMachineResync, onResync, onSessionEvent } from '../../events'
 import { lockState } from '../../lock'
+import { machineOf } from '../../machines'
 import { selectedMachine } from '../../selected'
 import {
   openSession,
@@ -113,6 +121,16 @@ const current = computed(
   () => sessionsOf(machine.value).sessions?.find((s) => s.id === id.value) ?? null,
 )
 const live = computed(() => current.value !== null && current.value.state !== 'ended')
+// Its machine cannot be reached now, or runs a Hub whose API differs: read-only.
+const machineOffline = computed(
+  () => machine.value !== 'local' && sessionsOf(machine.value).offline,
+)
+const machineIncompatible = computed(
+  () =>
+    machine.value !== 'local' &&
+    (sessionsOf(machine.value).incompatible || machineOf(machine.value)?.compatible === false),
+)
+const readOnly = computed(() => machineOffline.value || machineIncompatible.value)
 // Its status mark: a result counts as seen while it is the conversation open.
 const status = computed(() => {
   if (!current.value) return null
@@ -722,14 +740,38 @@ watch(
     }
     openGroups.clear()
     thinkingLater.clear()
-    const target = openConversation(sessionId, m)
-    entry.value = target
-    placed = false
-    placedDone = false
-    if (target.status === 'ready') void show(target)
+    openEntry(sessionId, m)
   },
   { immediate: true },
 )
+
+/**
+ * Shows the cache's entry of the conversation, reading it when there is none, unless its
+ * machine cannot be read now and the cache has no content for it: then nothing is shown (and
+ * nothing read) until it can be.
+ */
+function openEntry(sessionId: string, m: MachineId) {
+  if (readOnly.value && peekConversation(sessionId, m)?.status !== 'ready') {
+    entry.value = null
+    return
+  }
+  const target = openConversation(sessionId, m)
+  entry.value = target
+  placed = false
+  placedDone = false
+  if (target.status === 'ready') void show(target)
+}
+
+// Gone read-only: the field to write in goes, and with it the focus. Back again: a conversation
+// that waited for its machine is read now.
+watch(readOnly, (now) => {
+  if (now) {
+    const input = document.getElementById('chat-input')
+    if (input !== null && input === document.activeElement) input.blur()
+  } else if (entry.value === null && current.value) {
+    openEntry(id.value, machine.value)
+  }
+})
 // Locking takes this page down: what is typed is kept first (PRD-27 decision 10).
 watch(
   () => lockState.locked,
@@ -829,7 +871,12 @@ const notice = 'self-center text-center text-[13px] text-faint'
           :data-resuming="resuming"
           data-test="conversation-body"
         >
-          <p v-if="view === null" :class="notice" data-test="items-loading">
+          <p v-if="view === null && readOnly" :class="notice" data-test="machine-unreadable">
+            {{
+              machineOffline ? texts.machineOfflineConversation : texts.machineIncompatibleComposer
+            }}
+          </p>
+          <p v-else-if="view === null" :class="notice" data-test="items-loading">
             {{ texts.readingConversation(current.agentName) }}
           </p>
           <p v-else-if="view.unavailable" :class="notice" data-test="items-unavailable">
@@ -879,7 +926,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
               <span class="mark mark-working" aria-hidden="true" />
               <span>{{ compacting ? texts.compacting : texts.agentWorking }}</span>
             </div>
-            <template v-if="live">
+            <template v-if="live && !readOnly">
               <RequestCard
                 v-for="r in view.pending"
                 :key="r.requestId"
@@ -912,54 +959,65 @@ const notice = 'self-center text-center text-[13px] text-faint'
     </div>
 
     <div
-      v-if="view !== null"
+      v-if="view !== null || readOnly"
       class="shrink-0 px-6 pt-1 pb-4 max-md:px-3 max-md:pb-3 [&>*]:mx-auto [&>*]:max-w-[780px]"
     >
-      <!-- A new one for another session, so it starts closed there. -->
-      <BackgroundDock
-        v-if="live"
-        :key="shownKey"
-        :session-id="id"
-        :items="current.background ?? []"
-      />
-      <TaskDock v-if="live" :key="shownKey" />
-      <Composer
-        v-if="live"
-        v-model="text"
-        :turn-running="turnRunning"
-        :can-send="canSend"
-        :stopping="stopping"
-        :models="view.models"
-        :model="view.model"
-        :modes="view.modes"
-        :mode="view.mode"
-        :send-error="sendError"
-        :stop-error="stopError"
-        :switch-error="switchError"
-        :usage="view.usage ?? null"
-        :compact-busy="compactionBusy(view)"
-        :sending="sending"
-        :commands="commands"
-        @send="send"
-        @load-commands="load().catch(() => {})"
-        @compact="compact"
-        @stop="stop"
-        @pick-model="pickModel"
-        @pick-mode="pickMode"
+      <!-- In the composer's place, as the ended bar is. -->
+      <p
+        v-if="readOnly"
+        class="flex min-h-[88px] items-center rounded-xl border border-line bg-surface px-4 py-3 text-[13.5px] text-muted"
+        role="status"
+        data-test="machine-readonly"
       >
-        <template #more>
-          <MoreMenu :session="current" can-end :ending="ending" :end-error="endError" @end="end" />
-        </template>
-      </Composer>
-      <EndedBar
-        v-else
-        :session="current"
-        :resumable="resumable"
-        :not-resumable="view.unavailable ? null : notResumable"
-        :resuming="resuming"
-        :resume-error="resumeError"
-        @resume="resume"
-      />
+        {{ machineOffline ? texts.machineOfflineComposer : texts.machineIncompatibleComposer }}
+      </p>
+      <template v-else-if="view !== null">
+        <!-- A new one for another session, so it starts closed there. -->
+        <BackgroundDock
+          v-if="live"
+          :key="shownKey"
+          :session-id="id"
+          :items="current.background ?? []"
+        />
+        <TaskDock v-if="live" :key="shownKey" />
+        <Composer
+          v-if="live"
+          v-model="text"
+          :turn-running="turnRunning"
+          :can-send="canSend"
+          :stopping="stopping"
+          :models="view.models"
+          :model="view.model"
+          :modes="view.modes"
+          :mode="view.mode"
+          :send-error="sendError"
+          :stop-error="stopError"
+          :switch-error="switchError"
+          :usage="view.usage ?? null"
+          :compact-busy="compactionBusy(view)"
+          :sending="sending"
+          :commands="commands"
+          @send="send"
+          @load-commands="load().catch(() => {})"
+          @compact="compact"
+          @stop="stop"
+          @pick-model="pickModel"
+          @pick-mode="pickMode"
+        >
+          <template #more>
+            <MoreMenu :session="current" can-end :ending="ending" :end-error="endError" @end="end" />
+          </template>
+        </Composer>
+        <EndedBar
+          v-else
+          :session="current"
+          :resumable="resumable"
+          :not-resumable="view.unavailable ? null : notResumable"
+          :resuming="resuming"
+          :resume-error="resumeError"
+          @resume="resume"
+        />
+      </template>
     </div>
   </section>
   <p v-else class="p-6 text-[13.5px] text-muted" data-test="session-loading">{{ texts.loading }}</p>
