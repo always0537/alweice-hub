@@ -2,11 +2,13 @@
 // One conversation in the sidebar: its status mark, title and time, then its agent's icon and
 // name, or, out of its project (grouped by status, or pinned), its icon and where it is, and,
 // last, how much runs in the background. The
-// delete and pin buttons sit beside the card's link, not inside it, so pressing them never opens
-// the conversation. They show on hover or when focus is in the card, and can always be reached
-// with Tab; the pin of a pinned card (filled, Unpin) always shows. Pinning waits for the core's
-// `session.patch` to move the card; a refusal shows in the card until the next press.
-import { computed, ref } from 'vue'
+// rename, delete and pin buttons sit beside the card's link, not inside it, so pressing them
+// never opens the conversation. They show on hover or when focus is in the card, and can always
+// be reached with Tab; the pin of a pinned card (filled, Unpin) always shows. Pinning waits for
+// the core's `session.patch` to move the card; a refusal shows in the card until the next press.
+// Rename puts a field over the title row, also out of the link; the field stays until the list
+// has the new name, and a refusal shows in the card until the next rename.
+import { computed, ref, useTemplateRef } from 'vue'
 import { ApiError, setPinned, Unreachable, type Session } from '../../api'
 import { kindOf, titleOf, type SessionStatus } from '../../sessions'
 import { texts } from '../../texts'
@@ -14,7 +16,9 @@ import { ago } from '../../time'
 import AgentLogo from '../ui/AgentLogo.vue'
 import BackgroundCount from './BackgroundCount.vue'
 import Icon from '../ui/Icon.vue'
+import RenameField from '../ui/RenameField.vue'
 import StatusMark from '../ui/StatusMark.vue'
+import { useRename } from '../../useRename'
 
 const { session, status, showWhere, where, selected, now } = defineProps<{
   session: Session
@@ -52,6 +56,13 @@ async function togglePin() {
   }
 }
 
+const renameButton = useTemplateRef<HTMLButtonElement>('renameButton')
+const rename = useRename(
+  () => session.id,
+  () => renameButton.value,
+)
+const { editing: renaming, busy: renameBusy, error: renameError } = rename
+
 const cardClass = computed(() => {
   if (selected) return 'border-accent bg-accent-tint shadow-[inset_3px_0_0_var(--accent)]'
   if (status === 'waiting') return 'border-waiting-border bg-rail-raise hover:border-waiting'
@@ -66,9 +77,9 @@ const titleClass = computed(() => {
 })
 
 // The buttons cover the time while they show: on hover or focus, and always on narrow screens.
-// The time is at least as wide as the two buttons reach into the title row, so a short one (a
-// date) never lets the title run under them. A pinned card's pin always shows: its time makes
-// room for it.
+// The time is at least as wide as the delete and pin buttons reach into the title row, and it
+// widens by one button while all three show (on hover or focus, and on narrow screens), so the
+// title never runs under them. A pinned card's pin always shows: its time makes room for it.
 const btn =
   'absolute top-1.5 grid size-6 place-items-center rounded-md text-rail-muted hover:bg-rail-active disabled:cursor-wait'
 const onHover =
@@ -92,8 +103,8 @@ const onHover =
           title
         }}</span>
         <span
-          class="min-w-10 shrink-0 text-right font-mono text-[11px] text-rail-faint group-focus-within:invisible group-hover:invisible max-md:mr-12"
-          :class="pinned ? 'mr-6' : ''"
+          class="min-w-10 shrink-0 text-right font-mono text-[11px] text-rail-faint group-focus-within:invisible group-hover:invisible max-md:mr-[4.625rem] md:group-focus-within:mr-[1.625rem] md:group-hover:mr-[1.625rem]"
+          :class="[pinned ? 'mr-6' : '', renaming ? 'invisible' : '']"
           data-test="session-time"
           >{{ ago(session.updatedAt, now) }}</span
         >
@@ -115,6 +126,27 @@ const onHover =
         <BackgroundCount :items="session.background ?? []" />
       </span>
     </RouterLink>
+    <RenameField
+      v-if="renaming"
+      class="absolute top-1.5 right-[5.125rem] left-[calc(0.625rem+1px+18px)] h-6 rounded-md border border-line-strong bg-rail-raise px-1.5 text-[13px] text-rail-fg focus:border-accent focus:outline-none"
+      :value="session.title"
+      :placeholder="texts.untitledConversation"
+      :busy="renameBusy"
+      @save="rename.save"
+      @cancel="rename.cancel"
+    />
+    <button
+      ref="renameButton"
+      type="button"
+      :class="[btn, onHover, 'right-[3.625rem] hover:text-rail-fg']"
+      :aria-label="texts.rename"
+      :data-tip="texts.rename"
+      :disabled="renameBusy"
+      data-test="rename-session"
+      @click="rename.start"
+    >
+      <Icon name="pencil" :size="13" />
+    </button>
     <button
       type="button"
       :class="[btn, onHover, 'right-8 hover:text-error']"
@@ -143,6 +175,14 @@ const onHover =
       data-test="pin-error"
     >
       {{ pinError }}
+    </p>
+    <p
+      v-if="renameError"
+      class="px-2.5 pt-1 text-[11.5px] text-error"
+      role="alert"
+      data-test="rename-error"
+    >
+      {{ renameError }}
     </p>
   </li>
 </template>

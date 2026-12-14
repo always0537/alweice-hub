@@ -19,6 +19,7 @@ import {
   listSessions,
   markSeen,
   removeAgent,
+  renameSession,
   resumeSession,
   sendCommand,
   sendPrompt,
@@ -330,6 +331,34 @@ describe('session calls', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('rename call', async () => {
+    session.phase = 'ready'
+    sessionsState.sessions = [sessionOf('S1')]
+    const renamed = sessionOf('S1', { title: 'x' })
+    answer('PUT /api/sessions/S1/title', { status: 200, body: renamed })
+    expect(await renameSession('S1', 'x')).toEqual(renamed)
+    const put = calls.at(-1)!
+    expect(put).toMatchObject({ method: 'PUT', path: '/api/sessions/S1/title' })
+    expect(put.headers['Content-Type']).toBe('application/json')
+    expect(JSON.parse(put.body!)).toEqual({ title: 'x' })
+    // The list waits for the core's session.updated.
+    expect(sessionsState.sessions).toEqual([sessionOf('S1')])
+
+    answer(
+      'PUT /api/sessions/S1/title',
+      error(400, 'BAD_REQUEST', 'The name can be at most 200 characters.'),
+    )
+    const refused = renameSession('S1', 'x')
+    await expect(refused).rejects.toBeInstanceOf(ApiError)
+    await expect(refused).rejects.toMatchObject({
+      status: 400,
+      message: 'The name can be at most 200 characters.',
+    })
+
+    answer('PUT /api/sessions/S1/title', 'network-error')
+    await expect(renameSession('S1', 'x')).rejects.toBeInstanceOf(Unreachable)
   })
 })
 
