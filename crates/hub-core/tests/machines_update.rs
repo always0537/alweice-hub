@@ -5,14 +5,19 @@
 
 mod common;
 
-use std::time::Duration;
+use std::net::{IpAddr, Ipv4Addr};
+use std::time::{Duration, Instant};
 
 use common::machines::{
     CONNECT_WITHIN, NO_RELEASE, Rig, browser, connect_to, eventually, rig, with_token,
 };
 use common::{TestCore, live, next, req, sign_in, try_connect};
+use hub_client::testing::fake_release::FakeRelease;
+use hub_client::testing::release;
+use hub_client::testing::signer::TestSigner;
 use hub_core::machines::{MachineState, Route};
 use hub_core::self_update::UpdateResult;
+use hub_ssh::testing::{Account, Sshd};
 use serde_json::{Value, json};
 
 const WITHIN: Duration = Duration::from_secs(20);
@@ -288,5 +293,293 @@ fn connecting_puts_back_an_update_cut_off_in_the_middle_of_the_swap() {
         json!({"status": "failed", "step": null,
                "message": "The update was interrupted; went back to 0.0.1.",
                "log": null, "kept": "0.0.1", "rollbackFailed": false})
+    );
+}
+
+/// The container's Release name (the container is x86_64 Linux).
+const ASSET: &str = "alweice-hub-x86_64-unknown-linux-musl";
+/// A container update: the download, the swap, the new core starting (or the old one again).
+const UPDATE_WITHIN: Duration = Duration::from_secs(180);
+
+/// Machine `m1`, the container's hub at `0.0.1`, connected, and a Release server it updates
+/// from, whose releases `signer` signs.
+struct OldRemote {
+    r: Rig,
+    server: FakeRelease,
+    signer: TestSigner,
+}
+
+impl OldRemote {
+    /// `None` (said why) when the container tests cannot run here.
+    fn start() -> Option<OldRemote> {
+        let mut r = rig(true)?;
+        let server = FakeRelease::start_on(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let signer = TestSigner::from_seed([1; 32]);
+        let base = server.base_for(Sshd::host_gateway());
+        old_remote(&r);
+        r.sh(&format!(
+            "cd ~/.alweice-hub/bin && printf '%s' '{base}/latest.json' > alweice-hub.test-latest-url \
+             && printf '%s' '{}' > alweice-hub.test-update-key",
+            signer.public_key_hex()
+        ));
+        // For the remote core, which the connection's `start` starts over SSH, and the update
+        // it starts in turn.
+        r.sshd
+            .set_session_env(&[("HUB_TEST_RELEASE_BASE", base.as_str())]);
+        r.add_container("m1");
+        r.c.restart();
+        r.wait_state("m1", MachineState::Connected, CONNECT_WITHIN);
+        Some(OldRemote { r, server, signer })
+    }
+
+    /// Publishes `version` of the container's executable, signed by `signer`, as the latest.
+    fn publish_by(&self, signer: &TestSigner, version: &str, extra: &[(&str, &[u8])]) {
+        let exe = std::fs::read(Sshd::linux_exe().unwrap()).unwrap();
+        release::publish(&self.server, signer, version, ASSET, &exe, true, extra);
+    }
+
+    fn publish(&self, version: &str, extra: &[(&str, &[u8])]) {
+        self.publish_by(&self.signer, version, extra);
+    }
+
+    /// Updates `m1` and waits for the result; with it, the `machine.state` and `machine.update`
+    /// events of `m1` from when it was asked (the `running` one first).
+    fn update(&self) -> (Value, Vec<Value>) {
+        let c = &self.r.c;
+        {
+            let _runtime = c.rt.enter();
+            c.machines().update(&m1()).unwrap();
+        }
+        let deadline = Instant::now() + UPDATE_WITHIN;
+        while c.machines().is_updating(&m1()) {
+            assert!(
+                Instant::now() < deadline,
+                "no result within {UPDATE_WITHIN:?}\n{}",
+                self.remote_log()
+            );
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let mut socket = try_connect(c, "since=0", &[("Authorization", &c.bearer())]).unwrap();
+        assert_eq!(next(&mut socket)["type"], "hello");
+        let mut events: Vec<Value> = Vec::new();
+        loop {
+            let event = next(&mut socket);
+            let kind = event["type"].as_str().unwrap_or_default();
+            if event["data"]["id"] != "m1" {
+                continue;
+            }
+            if kind == "machine.update" && event["data"]["status"] == "running" {
+                events.clear();
+            }
+            if kind == "machine.update" || kind == "machine.state" {
+                events.push(event.clone());
+            }
+            if kind == "machine.update" && event["data"]["status"] != "running" {
+                let mut result = event["data"].clone();
+                result.as_object_mut().unwrap().remove("id");
+                return (result, events);
+            }
+        }
+    }
+
+    /// The remote hub's own log, for a failure's message.
+    fn remote_log(&self) -> String {
+        let out = self
+            .r
+            .sshd
+            .exec(Account::Key, "cat ~/.alweice-hub/logs/core.log");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+}
+
+fn is_remote_core_log(log: &Value) -> bool {
+    log.as_str()
+        .is_some_and(|l| l.ends_with("/.alweice-hub/logs/core.log"))
+}
+
+#[test]
+fn a_container_machine_updates_to_the_next_version() {
+    let Some(o) = OldRemote::start() else {
+        return;
+    };
+    let r = &o.r;
+    o.publish("0.0.2", &[]);
+    let warnings = r.view("m1").warnings;
+    let config = r.sh("~/.alweice-hub/bin/alweice-hub config list");
+    let (result, events) = o.update();
+    assert_eq!(
+        result,
+        json!({"status": "done", "from": "0.0.1", "to": "0.0.2"}),
+        "{}",
+        o.remote_log()
+    );
+    let new_state = events
+        .iter()
+        .position(|e| e["type"] == "machine.state" && e["data"]["remoteVersion"] == "0.0.2")
+        .expect("a machine.state with the new version");
+    assert!(new_state < events.len() - 1, "{events:#?}");
+    let view = r.view("m1");
+    assert_eq!(
+        (view.state, view.compatible, view.warnings),
+        (MachineState::Connected, true, warnings)
+    );
+    assert_eq!(r.sh("~/.alweice-hub/bin/alweice-hub config list"), config);
+    assert_eq!(
+        r.sh("test -e ~/.alweice-hub/bin/alweice-web && echo there || true"),
+        ""
+    );
+    // Through the same forward, without connecting again.
+    let resp = with_token(&r.c, "GET", "/api/machines/m1/api/hub", None);
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    assert_eq!(resp.json()["version"], "0.0.2");
+}
+
+#[test]
+fn a_failed_download_keeps_the_old_version() {
+    let Some(o) = OldRemote::start() else {
+        return;
+    };
+    o.publish("0.0.2", &[]);
+    o.server.not_found("0.0.2", ASSET);
+    let (result, _) = o.update();
+    // Nothing was swapped: `kept` is null (PRD35-S1 V7), the old version stays.
+    assert_eq!(
+        (&result["status"], &result["step"], &result["kept"]),
+        (&json!("failed"), &json!("download"), &Value::Null),
+        "{result}"
+    );
+    assert!(is_remote_core_log(&result["log"]), "{result}");
+    let view = o.r.view("m1");
+    assert_eq!(
+        (view.state, view.remote_version.as_deref()),
+        (MachineState::Connected, Some("0.0.1"))
+    );
+}
+
+#[test]
+fn a_release_signed_by_another_key_is_not_installed() {
+    let Some(o) = OldRemote::start() else {
+        return;
+    };
+    o.publish_by(&TestSigner::from_seed([2; 32]), "0.0.2", &[]);
+    let (result, _) = o.update();
+    assert_eq!(
+        (&result["status"], &result["step"]),
+        (&json!("failed"), &json!("verify")),
+        "{result}"
+    );
+    let view = o.r.view("m1");
+    assert_eq!(
+        (view.state, view.remote_version.as_deref()),
+        (MachineState::Connected, Some("0.0.1"))
+    );
+    let resp = with_token(&o.r.c, "GET", "/api/machines/m1/api/hub", None);
+    assert_eq!(resp.status, 200, "{}", resp.body);
+}
+
+#[test]
+fn a_new_version_that_does_not_start_goes_back_to_the_old_one() {
+    let Some(o) = OldRemote::start() else {
+        return;
+    };
+    let fail_serve = format!("{ASSET}.test-fail-serve");
+    o.publish("0.0.2", &[(&fail_serve, b"")]);
+    let (result, _) = o.update();
+    assert_eq!(
+        (
+            &result["status"],
+            &result["kept"],
+            &result["rollbackFailed"]
+        ),
+        (&json!("failed"), &json!("0.0.1"), &json!(false)),
+        "{result}"
+    );
+    assert!(
+        result["message"].as_str().unwrap().contains("Kept 0.0.1."),
+        "{result}"
+    );
+    let view = o.r.view("m1");
+    assert_eq!(
+        (view.state, view.remote_version.as_deref()),
+        (MachineState::Connected, Some("0.0.1"))
+    );
+}
+
+#[test]
+fn a_remote_that_cannot_go_back_either_is_read_from_its_result_file() {
+    let Some(o) = OldRemote::start() else {
+        return;
+    };
+    let fail_serve = format!("{ASSET}.test-fail-serve");
+    o.publish("0.0.2", &[(&fail_serve, b"")]);
+    // The old version fails too once it is started again (the one running now already has).
+    o.r.sh("touch ~/.alweice-hub/bin/alweice-hub.test-fail-serve");
+    let (result, events) = o.update();
+    assert_eq!(
+        (&result["status"], &result["rollbackFailed"]),
+        (&json!("failed"), &json!(true)),
+        "{result}"
+    );
+    assert_eq!(
+        result["message"].as_str().unwrap().lines().last(),
+        Some("Could not go back to 0.0.1; run the install command again to repair."),
+        "{result}"
+    );
+    let last_two: Vec<(&Value, &Value, &Value)> = events[events.len() - 2..]
+        .iter()
+        .map(|e| (&e["type"], &e["data"]["state"], &e["data"]["reason"]))
+        .collect();
+    assert_eq!(
+        last_two,
+        [
+            (
+                &json!("machine.state"),
+                &json!("offline"),
+                &json!("start_failed")
+            ),
+            (&json!("machine.update"), &Value::Null, &Value::Null),
+        ],
+        "{events:#?}"
+    );
+}
+
+#[test]
+fn a_remote_on_the_latest_version_stays_as_it_is() {
+    let Some(o) = OldRemote::start() else {
+        return;
+    };
+    o.publish("0.0.1", &[]);
+    let pid = o.r.sshd.hub_status(Account::Key)["pid"].clone();
+    let (result, _) = o.update();
+    assert_eq!(
+        result,
+        json!({"status": "up_to_date", "version": "0.0.1"}),
+        "{}",
+        o.remote_log()
+    );
+    assert_eq!(o.r.sshd.hub_status(Account::Key)["pid"], pid);
+}
+
+#[test]
+fn a_remote_install_under_way_refuses_the_update() {
+    let Some(o) = OldRemote::start() else {
+        return;
+    };
+    o.publish("0.0.2", &[]);
+    // Another install holds the lock: `flock` as `install` takes it.
+    o.r.sh("setsid nohup flock ~/.alweice-hub/install.lock -c 'sleep 120' >/dev/null 2>&1 &");
+    eventually(WITHIN, "the install lock is held", || {
+        o.r.sshd
+            .exec(Account::Key, "flock -n ~/.alweice-hub/install.lock true")
+            .status
+            .code()
+            == Some(1)
+    });
+    let (result, _) = o.update();
+    assert_eq!(
+        result,
+        json!({"status": "failed", "step": null,
+               "message": "Another install or uninstall is running. Try again when it finishes.",
+               "log": null, "kept": null, "rollbackFailed": false})
     );
 }
