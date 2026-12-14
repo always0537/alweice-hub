@@ -30,7 +30,6 @@ mod tests;
 
 /// A notice about a session of a remote machine, as its relay took it in.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct RemoteNotice {
     pub machine: MachineId,
     pub session: String,

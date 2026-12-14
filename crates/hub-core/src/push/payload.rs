@@ -28,7 +28,6 @@ pub(crate) fn notice(kind: NoticeKind, session: &str, title: &str) -> Vec<u8> {
 }
 
 /// A notice about `session` of the remote machine whose id is `machine` and name `name`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn remote_notice(
     kind: NoticeKind,
     session: &str,
@@ -57,7 +56,6 @@ pub(crate) fn topic(session: &str) -> String {
 /// The push `Topic` of the notices of `session` on the remote machine `machine` (its id): as
 /// [`topic`], of `"<machine>:<session>"`, so the same session id on two machines never shares
 /// one.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn remote_topic(machine: &str, session: &str) -> String {
     topic(&format!("{machine}:{session}"))
 }
