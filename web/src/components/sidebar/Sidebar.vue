@@ -18,7 +18,7 @@ import { selectedSessionId } from '../../selected'
 import { signOut } from '../../signOut'
 import { texts } from '../../texts'
 import { useTheme } from '../../theme'
-import { openAgentSettings, openDevices, openNewConversation } from '../../ui'
+import { openAgentSettings, openDevices, openMachines, openNewConversation } from '../../ui'
 import { clampWidth, SIDEBAR_WIDTH } from '../../useSidebarLayout'
 import markColor from '../../assets/alweice-mark-small.svg'
 import markWhite from '../../assets/alweice-mark-white.svg'
@@ -414,6 +414,16 @@ const footBtn =
         @click="openDevices()"
       >
         <Icon name="devices" />
+      </button>
+      <button
+        type="button"
+        :class="footBtn"
+        :aria-label="texts.machines"
+        :data-tip="texts.machines"
+        data-test="machines"
+        @click="openMachines()"
+      >
+        <Icon name="server" />
       </button>
       <button
         type="button"

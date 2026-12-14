@@ -3,6 +3,7 @@ import { computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AgentSettings from './components/dialogs/AgentSettings.vue'
 import Devices from './components/dialogs/Devices.vue'
+import Machines from './components/dialogs/Machines.vue'
 import NewConversation from './components/dialogs/NewConversation.vue'
 import PasskeyPrompt from './components/dialogs/PasskeyPrompt.vue'
 import EmptyState from './components/EmptyState.vue'
@@ -209,6 +210,7 @@ onMounted(async () => {
     />
     <PasskeyPrompt v-else-if="ui.dialog === 'passkeyPrompt'" @close="closeDialog()" />
     <Devices v-else-if="ui.dialog === 'devices'" @close="closeDialog()" />
+    <Machines v-else-if="ui.dialog === 'machines'" @close="closeDialog()" />
     <Tooltip />
   </div>
   <main v-else class="mx-auto max-w-xl px-6 py-10">

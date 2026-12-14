@@ -5,7 +5,19 @@ import { reactive } from 'vue'
 import type { MachineId } from './api'
 
 /** The dialog that is open; one at a time. */
-export type UiDialog = 'none' | 'agentSettings' | 'newConversation' | 'passkeyPrompt' | 'devices'
+export type UiDialog =
+  | 'none'
+  | 'agentSettings'
+  | 'newConversation'
+  | 'passkeyPrompt'
+  | 'devices'
+  | 'machines'
+
+/** Where the machines dialog opens (PRD-33): at a machine's fix, or at adding one. */
+export interface MachinesOpts {
+  machine?: MachineId
+  action?: 'password' | 'redeploy' | 'accept_host_key' | 'add'
+}
 
 export const ui = reactive({
   /** The narrow-screen drawer with the sidebar is open. */
@@ -15,6 +27,8 @@ export const ui = reactive({
   preset: null as { cwd: string } | null,
   /** The machine Agent settings and New conversation are about (PRD-33). */
   machine: 'local' as MachineId,
+  /** Where the machines dialog opens; `null` at its list. */
+  machinesOpts: null as MachinesOpts | null,
 })
 
 /** Opens Agent settings of machine `m` (in place of any other dialog). */
@@ -50,11 +64,21 @@ export function openDevices(): void {
   ui.preset = null
 }
 
+/** Opens the machines dialog (PRD-33), at `opts`' machine and fix, or at adding one. */
+export function openMachines(opts?: MachinesOpts): void {
+  ui.drawer = false
+  ui.dialog = 'machines'
+  ui.preset = null
+  // A new object each time: a dialog already open goes to it again.
+  ui.machinesOpts = opts ? { ...opts } : null
+}
+
 /** Closes whichever dialog is open. */
 export function closeDialog(): void {
   ui.dialog = 'none'
   ui.preset = null
   ui.machine = 'local'
+  ui.machinesOpts = null
 }
 
 /** Opens or closes the narrow-screen drawer. */
