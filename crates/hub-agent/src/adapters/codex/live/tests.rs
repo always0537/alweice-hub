@@ -911,3 +911,118 @@ async fn live_skips_unknown_notifications() {
         ]
     );
 }
+
+/// The `turn/start` lines the fake read, in order.
+fn turn_starts(cli: &Path) -> Vec<Value> {
+    sent(cli)
+        .into_iter()
+        .filter(|line| line["method"] == "turn/start")
+        .map(|line| line["params"].clone())
+        .collect()
+}
+
+/// A rule that runs each turn to its end at once.
+fn quick_turns() -> Vec<(String, Vec<String>)> {
+    let mut lines = turn_begins("t1");
+    lines.push(turn_ends("t1", "completed"));
+    vec![on("turn/start", lines)]
+}
+
+#[tokio::test]
+async fn live_mode_rides_on_the_next_turn() {
+    let fake = Fake::new();
+    let (mut live, cli) = started(&fake, quick_turns()).await;
+    let reply = live.set_mode("read-only").await.unwrap();
+    assert_eq!(reply.await, Ok(Ok(())));
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::ModeChanged {
+            mode: "read-only".to_string()
+        })
+    );
+    live.prompt("one").await.unwrap();
+    turn(&mut live).await;
+    live.prompt("two").await.unwrap();
+    turn(&mut live).await;
+
+    let starts = turn_starts(&cli);
+    assert_eq!(starts[0]["approvalPolicy"], "on-request");
+    assert_eq!(
+        starts[0]["sandboxPolicy"],
+        json!({"type": "readOnly", "networkAccess": false})
+    );
+    assert!(starts[0].get("permissions").is_none());
+    for key in ["approvalPolicy", "sandboxPolicy", "model", "permissions"] {
+        assert!(starts[1].get(key).is_none(), "{key}");
+    }
+}
+
+#[tokio::test]
+async fn live_mode_shapes() {
+    let fake = Fake::new();
+    let cli = fake.codex(quick_turns());
+    let mut live = fake.start_with(None, Some(fake.agent_mcp())).await.unwrap();
+    assert_eq!(live.next_event().await, Some(ready()));
+    for mode in ["auto", "full-access"] {
+        live.set_mode(mode).await.unwrap();
+        live.prompt(mode).await.unwrap();
+        turn(&mut live).await;
+    }
+
+    let starts = turn_starts(&cli);
+    assert_eq!(starts[0]["approvalPolicy"], "on-request");
+    assert_eq!(
+        starts[0]["sandboxPolicy"],
+        json!({
+            "type": "workspaceWrite",
+            "writableRoots": [fake.drafts().to_string_lossy()],
+            "networkAccess": false,
+            "excludeTmpdirEnvVar": false,
+            "excludeSlashTmp": false,
+        })
+    );
+    assert_eq!(starts[1]["approvalPolicy"], "never");
+    assert_eq!(
+        starts[1]["sandboxPolicy"],
+        json!({"type": "dangerFullAccess"})
+    );
+}
+
+#[tokio::test]
+async fn live_unknown_mode() {
+    let fake = Fake::new();
+    let (mut live, cli) = started(&fake, quick_turns()).await;
+    assert_eq!(
+        live.set_mode("bogus").await.err(),
+        Some(DriverError::Rejected("unknown mode".to_string()))
+    );
+    live.prompt("x").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            SessionEvent::TurnEnded(TurnEnd::Done)
+        ]
+    );
+    let starts = turn_starts(&cli);
+    for key in ["approvalPolicy", "sandboxPolicy", "model"] {
+        assert!(starts[0].get(key).is_none(), "{key}");
+    }
+}
+
+#[tokio::test]
+async fn live_model_rides_on_the_next_turn() {
+    let fake = Fake::new();
+    let (mut live, cli) = started(&fake, quick_turns()).await;
+    let reply = live.set_model("gpt-5.6-luna").await.unwrap();
+    assert_eq!(reply.await, Ok(Ok(())));
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::ModelChanged {
+            model: "gpt-5.6-luna".to_string()
+        })
+    );
+    live.prompt("x").await.unwrap();
+    turn(&mut live).await;
+    assert_eq!(turn_starts(&cli)[0]["model"], "gpt-5.6-luna");
+}

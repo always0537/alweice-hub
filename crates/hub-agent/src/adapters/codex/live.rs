@@ -36,6 +36,12 @@ pub(super) struct CodexLive {
     /// This conversation's thread; notifications of any other thread are a child's.
     thread_id: String,
     cwd: PathBuf,
+    /// The Hub's extra folders, writable in the default mode.
+    extra_dirs: Vec<String>,
+    /// The mode and model picked since the last turn started: Codex takes them with the next
+    /// `turn/start` and keeps them for the turns after it.
+    next_mode: Option<String>,
+    next_model: Option<String>,
     /// Events read but not handed out yet.
     queue: VecDeque<SessionEvent>,
     /// Lines to write on stdin before reading on. Kept here so a `next_event` cancelled part
@@ -58,6 +64,38 @@ pub(super) struct CodexLive {
 /// A request of the Hub's whose response is waited for.
 enum Waiting {
     TurnStart,
+}
+
+/// What a mode sets on the next turn: its approval policy and sandbox policy (ADR-31-4). A
+/// permission profile is never sent: Codex refuses one together with a sandbox policy, and a
+/// profile cannot add the Hub's folders as writable.
+fn mode_policies(mode: &str, extra_dirs: &[String]) -> Option<(&'static str, Value)> {
+    Some(match mode {
+        "read-only" => (
+            "on-request",
+            json!({"type": "readOnly", "networkAccess": false}),
+        ),
+        AUTO_MODE => (
+            "on-request",
+            json!({
+                "type": "workspaceWrite",
+                "writableRoots": extra_dirs,
+                "networkAccess": false,
+                "excludeTmpdirEnvVar": false,
+                "excludeSlashTmp": false,
+            }),
+        ),
+        "full-access" => ("never", json!({"type": "dangerFullAccess"})),
+        _ => return None,
+    })
+}
+
+/// A [`Reply`] that is already `Ok`.
+fn done() -> Reply {
+    let (reply, receiver) = tokio::sync::oneshot::channel();
+    // The receiver is held here, so the send cannot fail.
+    let _ = reply.send(Ok(()));
+    receiver
 }
 
 /// Now, in Unix milliseconds.
@@ -86,11 +124,14 @@ fn turn_end(params: &Value) -> TurnEnd {
 }
 
 impl CodexLive {
-    fn new(client: RpcClient, thread_id: String, cwd: &Path) -> CodexLive {
+    fn new(client: RpcClient, thread_id: String, cwd: &Path, extra_dirs: Vec<String>) -> CodexLive {
         CodexLive {
             client,
             thread_id,
             cwd: cwd.to_path_buf(),
+            extra_dirs,
+            next_mode: None,
+            next_model: None,
             queue: VecDeque::new(),
             outbox: VecDeque::new(),
             pending: HashMap::new(),
@@ -517,7 +558,8 @@ pub(super) async fn start(
             "{method} response has no thread id"
         )));
     };
-    let mut live = CodexLive::new(client, thread_id.to_string(), &spec.cwd);
+    let extra_dirs = extra_dirs(spec.agent_mcp.as_ref());
+    let mut live = CodexLive::new(client, thread_id.to_string(), &spec.cwd, extra_dirs);
     if spec.resume.is_some() {
         let raw = thread
             .and_then(|thread| thread.get("path"))
@@ -572,10 +614,20 @@ impl LiveSession for CodexLive {
     /// Sends `turn/start` and does not wait: `turn/started` starts the turn's events.
     async fn prompt(&mut self, text: &str) -> Result<(), DriverError> {
         self.flush().await;
-        let params = json!({
+        let mut params = json!({
             "threadId": self.thread_id,
             "input": [{"type": "text", "text": text, "text_elements": []}],
         });
+        // Sent once, whether or not this turn goes well: Codex keeps what it took.
+        if let Some(mode) = self.next_mode.take()
+            && let Some((approval, sandbox)) = mode_policies(&mode, &self.extra_dirs)
+        {
+            params["approvalPolicy"] = json!(approval);
+            params["sandboxPolicy"] = sandbox;
+        }
+        if let Some(model) = self.next_model.take() {
+            params["model"] = json!(model);
+        }
         let id = self.client.request("turn/start", params).await?;
         self.pending.insert(id, Waiting::TurnStart);
         Ok(())
@@ -590,14 +642,26 @@ impl LiveSession for CodexLive {
         Err(not_yet())
     }
 
+    /// Taken with the next `turn/start`, so it takes effect at once as far as the Hub is
+    /// concerned.
     async fn set_model(&mut self, model: &str) -> Result<Reply, DriverError> {
-        let _ = model;
-        Err(not_yet())
+        self.next_model = Some(model.to_string());
+        self.queue.push_back(SessionEvent::ModelChanged {
+            model: model.to_string(),
+        });
+        Ok(done())
     }
 
+    /// As `set_model`.
     async fn set_mode(&mut self, mode: &str) -> Result<Reply, DriverError> {
-        let _ = mode;
-        Err(not_yet())
+        if mode_policies(mode, &self.extra_dirs).is_none() {
+            return Err(DriverError::Rejected("unknown mode".to_string()));
+        }
+        self.next_mode = Some(mode.to_string());
+        self.queue.push_back(SessionEvent::ModeChanged {
+            mode: mode.to_string(),
+        });
+        Ok(done())
     }
 
     /// Codex ends at the end of its stdin.
