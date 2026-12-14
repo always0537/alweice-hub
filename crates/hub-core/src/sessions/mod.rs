@@ -720,7 +720,9 @@ impl Sessions {
     /// Opens a session. A running one: what its actor holds (once its start is over, K23); the
     /// history is not read. An ended one: its conversation, read now from the agent's own
     /// history; the agent's status is not checked first; when the history cannot be read the
-    /// session is `unavailable`. The title and time the history holds replace the stored ones.
+    /// session is `unavailable`. The time the history holds replaces the stored one, and its
+    /// title is taken by the rule of `db::take_title` (a name the user gave is kept over a title
+    /// the agent made up); a change is sent as `session.updated`.
     pub async fn items(&self, id: &str) -> Result<ItemsView, SessionError> {
         if let Some(snapshot) = self.live_items(id).await {
             let key = id.to_string();
@@ -799,16 +801,18 @@ impl Sessions {
                 return Ok(ended(Vec::new(), true, self.view(row).await?));
             }
         };
-        let title = transcript.title.filter(|t| *t != row.title);
-        let updated_at = transcript.updated_at.filter(|t| *t != row.updated_at);
-        let row = if title.is_none() && updated_at.is_none() {
-            row
-        } else {
-            let key = row.id.clone();
-            self.with_db(move |conn| db::update(conn, &key, title.as_deref(), updated_at))
-                .await?
-        };
-        Ok(ended(transcript.items, false, self.view(row).await?))
+        let key = row.id.clone();
+        let (title, by_user) = (transcript.title, transcript.title_by_user);
+        let time = db::TitleTime::FromRecord(transcript.updated_at);
+        let (row, written) = self
+            .with_db(move |conn| db::take_title(conn, &key, title.as_deref(), by_user, time))
+            .await?;
+        let view = self.view(row).await?;
+        if written {
+            let data = serde_json::to_value(&view).unwrap_or_default();
+            self.publish("session.updated", Some(&view.id), data);
+        }
+        Ok(ended(transcript.items, false, view))
     }
 }
 

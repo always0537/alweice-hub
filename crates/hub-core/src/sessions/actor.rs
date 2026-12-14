@@ -422,7 +422,7 @@ impl Actor {
                 self.in_flight.clear();
                 self.sessions.quotas().turn_ended(&self.agent_id);
                 self.update_state();
-                self.touch(None).await;
+                self.touch().await;
                 self.send_next().await;
             }
             SessionEvent::ModelChanged { model } => {
@@ -454,37 +454,67 @@ impl Actor {
             // left alone.
             SessionEvent::ReplyArrived {} => {
                 self.sessions.attention_done(&self.id).await;
-                self.touch(None).await;
+                self.touch().await;
             }
-            SessionEvent::Title { title, .. } => {
+            SessionEvent::Title { title, by_user } => {
                 self.forward(&event);
-                self.touch(Some(title.clone())).await;
+                self.take_title(title.clone(), *by_user).await;
             }
             _ => self.forward(&event),
         }
     }
 
     /// A session started without a first message has no title: the first prompt gives it one,
-    /// as a first message would have.
+    /// as a first message would have, unless it was named meanwhile.
     async fn title_if_untitled(&mut self, text: &str) {
-        let id = self.id.clone();
-        let untitled = self
+        let (id, now) = (self.id.clone(), self.sessions.clock.now());
+        let title = super::live::title_of(text);
+        let stored = self
             .sessions
-            .with_db(move |conn| db::find(conn, &id))
-            .await
-            .is_ok_and(|row| row.is_some_and(|r| r.title.is_empty()));
-        if untitled {
-            self.touch(Some(super::live::title_of(text))).await;
+            .with_db(move |conn| db::title_if_untitled(conn, &id, &title, now))
+            .await;
+        match stored {
+            Ok(None) => {}
+            Ok(Some(row)) => self.publish_updated(Ok(row)).await,
+            Err(e) => self.publish_updated(Err(e)).await,
         }
     }
 
-    /// Stores the time (and a new title) of the session and sends `session.updated`.
-    async fn touch(&mut self, title: Option<String>) {
+    /// A title the agent gave: stored when the rule takes it (`db::take_title`), with the time
+    /// of now, and then sent as `session.updated`.
+    async fn take_title(&mut self, title: String, by_user: bool) {
         let (id, now) = (self.id.clone(), self.sessions.clock.now());
         let stored = self
             .sessions
-            .with_db(move |conn| db::update(conn, &id, title.as_deref(), Some(now)))
+            .with_db(move |conn| {
+                db::take_title(
+                    conn,
+                    &id,
+                    Some(&title),
+                    by_user,
+                    db::TitleTime::NowIfTaken(now),
+                )
+            })
             .await;
+        match stored {
+            Ok((_, false)) => {}
+            Ok((row, true)) => self.publish_updated(Ok(row)).await,
+            Err(e) => self.publish_updated(Err(e)).await,
+        }
+    }
+
+    /// Stores the time of the session and sends `session.updated`.
+    async fn touch(&mut self) {
+        let (id, now) = (self.id.clone(), self.sessions.clock.now());
+        let stored = self
+            .sessions
+            .with_db(move |conn| db::touch(conn, &id, now))
+            .await;
+        self.publish_updated(stored).await;
+    }
+
+    /// Sends `session.updated` with the row a write left, or logs why the write failed.
+    async fn publish_updated(&mut self, stored: Result<db::Row, SessionError>) {
         let view = match stored {
             Ok(row) => self.sessions.view(row).await,
             Err(e) => Err(e),

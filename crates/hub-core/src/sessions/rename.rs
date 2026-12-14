@@ -33,4 +33,4 @@ pub(crate) fn graphemes(name: &str) -> usize {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

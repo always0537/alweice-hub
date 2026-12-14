@@ -1102,7 +1102,7 @@ fn closes(fx: &Fixture) -> usize {
 }
 
 /// Goes through the actor, so whatever it was sent before is handled.
-async fn sync(sessions: &Sessions, id: &str) {
+pub(crate) async fn sync(sessions: &Sessions, id: &str) {
     let _ = sessions.items(id).await;
 }
 

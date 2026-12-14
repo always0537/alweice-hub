@@ -827,6 +827,7 @@ async fn items_updates_title_and_time() {
         S2: {"items": [], "title": null, "updatedAt": null},
     }}));
     let sessions = fx.open();
+    let mut sub = live::tests::subscribe(&sessions).await;
     assert_eq!(ids(&sessions.list().await.unwrap().0), ["01B", "01A"]);
     let view = sessions.items("01A").await.unwrap();
     assert!(!view.unavailable);
@@ -835,6 +836,13 @@ async fn items_updates_title_and_time() {
     let list = sessions.list().await.unwrap().0;
     assert_eq!(ids(&list), ["01A", "01B"]);
     assert_eq!(list[0], view.session);
+    // Other windows see the change; the agent made the title up, so it is not the user's.
+    let updated = live::tests::until_kind(&mut sub, "session.updated").await;
+    assert_eq!(
+        updated.last().unwrap()["data"],
+        serde_json::to_value(&view.session).unwrap()
+    );
+    assert_eq!(rename::tests::stored(&fx, "01A").2, 0);
 
     // No title or time in the record: the stored ones stay.
     let view = sessions.items("01B").await.unwrap();
@@ -862,6 +870,22 @@ async fn items_updates_title_and_time() {
     let rows = fx.rows();
     assert_eq!((rows[0].3.as_str(), rows[0].4), ("New", 999));
     assert_eq!((rows[1].3.as_str(), rows[1].4), ("B", 300));
+
+    // A name the user gave in the agent: taken, and marked as the user's.
+    fx.write_script(json!({"history": {
+        S1: {"items": [], "title": "Named", "titleByUser": true, "updatedAt": 999},
+    }}));
+    let view = sessions.items("01A").await.unwrap();
+    assert_eq!(view.session.title, "Named");
+    assert_eq!(rename::tests::stored(&fx, "01A"), ("Named".into(), 999, 1));
+    let updated = live::tests::until(&mut sub, "session.updated", |e| {
+        e["data"]["title"] == "Named"
+    })
+    .await;
+    assert_eq!(
+        updated.last().unwrap()["data"],
+        serde_json::to_value(&view.session).unwrap()
+    );
 }
 
 #[tokio::test]

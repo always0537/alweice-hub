@@ -176,25 +176,105 @@ pub(super) fn insert(conn: &mut Connection, new: &NewSession) -> Result<Row, Ses
     Ok(row)
 }
 
-/// Writes the title and time a session's record holds (`None`: leave that column) and returns
-/// the row as it is now; `SessionNotFound` when it is gone.
-pub(super) fn update(
-    conn: &Connection,
-    id: &str,
-    title: Option<&str>,
-    updated_at: Option<i64>,
-) -> Result<Row, SessionError> {
+/// Sets the time of a session's last change and returns the row as it is now;
+/// `SessionNotFound` when it is gone.
+pub(super) fn touch(conn: &Connection, id: &str, now: i64) -> Result<Row, SessionError> {
     let changed = conn
         .execute(
-            "UPDATE sessions SET title = COALESCE(?2, title), updated_at = COALESCE(?3, updated_at)
-             WHERE id = ?1",
-            params![id, title, updated_at],
+            "UPDATE sessions SET updated_at = ?2 WHERE id = ?1",
+            params![id, now],
         )
         .map_err(internal)?;
     if changed == 0 {
         return Err(SessionError::SessionNotFound);
     }
     find(conn, id)?.ok_or(SessionError::SessionNotFound)
+}
+
+/// Gives a session without a title the one its first prompt makes. `None`: it has a title
+/// already (or is gone), and nothing was written.
+pub(super) fn title_if_untitled(
+    conn: &Connection,
+    id: &str,
+    title: &str,
+    now: i64,
+) -> Result<Option<Row>, SessionError> {
+    let changed = conn
+        .execute(
+            "UPDATE sessions SET title = ?2, updated_at = ?3 WHERE id = ?1 AND title = ''",
+            params![id, title, now],
+        )
+        .map_err(internal)?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    find(conn, id)
+}
+
+/// The time to store when an agent's title is taken.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum TitleTime {
+    /// A running session: this time, only when the title is taken.
+    NowIfTaken(i64),
+    /// An ended session read again: the time its record holds, whether the title is taken or
+    /// not (`None`: the record has none).
+    FromRecord(Option<i64>),
+}
+
+/// Takes a title the agent gave a session, unless the user named the session and the agent
+/// made this title up (ADR-30-1). A title the user gave (`by_user`) is always taken and marks
+/// the name as the user's; the same title by the user only sets that mark. Returns the row as it
+/// is now and whether its title or time was written (setting only the mark is not a write).
+pub(super) fn take_title(
+    conn: &mut Connection,
+    id: &str,
+    title: Option<&str>,
+    by_user: bool,
+    time: TitleTime,
+) -> Result<(Row, bool), SessionError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(internal)?;
+    let (current, named_by_user): (String, bool) = tx
+        .query_row(
+            "SELECT title, title_by_user FROM sessions WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(internal)?
+        .ok_or(SessionError::SessionNotFound)?;
+    let title = title.filter(|t| !t.is_empty());
+    let taken = title.filter(|t| *t != current && (by_user || !named_by_user));
+    if by_user && title.is_some() && !named_by_user {
+        tx.execute("UPDATE sessions SET title_by_user = 1 WHERE id = ?1", [id])
+            .map_err(internal)?;
+    }
+    if let Some(taken) = taken {
+        tx.execute(
+            "UPDATE sessions SET title = ?2 WHERE id = ?1",
+            params![id, taken],
+        )
+        .map_err(internal)?;
+    }
+    let at = match time {
+        TitleTime::NowIfTaken(now) => taken.map(|_| now),
+        TitleTime::FromRecord(at) => at,
+    };
+    let timed = match at {
+        Some(at) => {
+            tx.execute(
+                "UPDATE sessions SET updated_at = ?2 WHERE id = ?1 AND updated_at <> ?2",
+                params![id, at],
+            )
+            .map_err(internal)?
+                > 0
+        }
+        None => false,
+    };
+    let row = find(&tx, id)?.ok_or(SessionError::SessionNotFound)?;
+    tx.commit().map_err(internal)?;
+    Ok((row, taken.is_some() || timed))
 }
 
 /// A session's marks as a write left them (`RETURNING`).
