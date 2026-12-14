@@ -718,6 +718,10 @@ pub(crate) fn enable_linger_no_ask(_user: &str) -> io::Result<()> {
     Err(unsupported())
 }
 
+pub(crate) fn linger_without_user_bus(_user: &str) -> Option<bool> {
+    None
+}
+
 pub(crate) fn current_user_name() -> io::Result<String> {
     Err(unsupported())
 }

@@ -301,6 +301,12 @@ pub trait Platform: Send + Sync {
     /// Whether `/var/lib/systemd/linger/<user>` exists. Windows: false.
     fn linger_enabled(&self, user: &str) -> bool;
 
+    /// Whether linger is on, asked without a user manager to talk to: `loginctl show-user
+    /// <user> -p Linger --value` (5 s at most). `Some(true)` when it succeeds and prints `yes`;
+    /// `Some(false)` for any other answer, a non-zero exit or a timeout; `None` when there is
+    /// no `loginctl` (no systemd). Windows: `None`.
+    fn linger_without_user_bus(&self, user: &str) -> Option<bool>;
+
     /// The effective user's name from the password database. Windows: unsupported.
     fn current_user_name(&self) -> io::Result<String>;
 
@@ -517,6 +523,10 @@ impl Platform for NativePlatform {
 
     fn linger_enabled(&self, user: &str) -> bool {
         manage::linger_enabled(user)
+    }
+
+    fn linger_without_user_bus(&self, user: &str) -> Option<bool> {
+        manage::linger_without_user_bus(user)
     }
 
     fn current_user_name(&self) -> io::Result<String> {

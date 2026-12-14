@@ -58,6 +58,9 @@ pub struct FakeState {
     /// Whether `enable_linger_no_ask` succeeds.
     pub linger_allowed: bool,
     pub linger: BTreeSet<String>,
+    /// What `linger_without_user_bus` answers for every user (`None`, no `loginctl`, unless a test
+    /// sets it).
+    pub linger_without_bus: Option<bool>,
     pub user: String,
     /// The folders `user_path_add` put on PATH.
     pub user_path: Vec<PathBuf>,
@@ -86,6 +89,7 @@ impl Default for FakeState {
             stopped_units: Vec::new(),
             linger_allowed: true,
             linger: BTreeSet::new(),
+            linger_without_bus: None,
             user: "tester".to_string(),
             user_path: Vec::new(),
             can_delete_running_exe: true,
@@ -317,6 +321,10 @@ impl Platform for FakePlatform {
 
     fn linger_enabled(&self, user: &str) -> bool {
         self.state().linger.contains(user)
+    }
+
+    fn linger_without_user_bus(&self, _user: &str) -> Option<bool> {
+        self.state().linger_without_bus
     }
 
     fn current_user_name(&self) -> io::Result<String> {

@@ -281,13 +281,21 @@ pub fn unregister(ctx: &Ctx) -> Result<(), String> {
     }
 }
 
-/// Linux with systemd: whether linger is on for this user (`None` elsewhere).
+/// Linux: whether linger is on for this user; `None` on Windows and without systemd. Without a
+/// user manager to reach (a session without one, as over SSH), `loginctl` is asked instead.
 pub fn linger(ctx: &Ctx) -> Option<bool> {
-    if ctx.mechanism() != Mechanism::UserService {
-        return None;
+    let p = ctx.platform;
+    match ctx.mechanism() {
+        Mechanism::RunValue => None,
+        Mechanism::UserService => {
+            let user = p.current_user_name().ok()?;
+            Some(p.linger_enabled(&user))
+        }
+        Mechanism::None => {
+            let user = p.current_user_name().ok()?;
+            p.linger_without_user_bus(&user)
+        }
     }
-    let user = ctx.platform.current_user_name().ok()?;
-    Some(ctx.platform.linger_enabled(&user))
 }
 
 /// The `status` line for login start on and linger off.
