@@ -10,6 +10,7 @@ use tempfile::TempDir;
 
 use super::{CLIENT_NAME, ShortLived, command, handshake, spawn};
 use crate::adapters::codex::Codex;
+use crate::adapters::codex::tests::{early_exit_codex, wait_gone};
 use crate::session::{AgentCtx, DriverError};
 use crate::{AgentEnv, AgentKind};
 
@@ -97,16 +98,6 @@ fn recorded(cli: &Path) -> Vec<Value> {
         .iter()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
-}
-
-/// Waits up to 5 seconds for `pid` to be gone.
-fn wait_gone(pid: u32) {
-    let platform = hub_platform::native();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while platform.is_alive(pid) {
-        assert!(Instant::now() < deadline, "pid {pid} is still alive");
-        std::thread::sleep(Duration::from_millis(50));
-    }
 }
 
 #[tokio::test]
@@ -272,34 +263,6 @@ async fn short_lived_calls() {
         Err(DriverError::Rejected("nope".to_string()))
     );
     codex.end().await;
-}
-
-/// Puts into `bin` a `codex` that does not read stdin: it prints `boom` to stderr and exits
-/// with 1 at once.
-#[cfg(windows)]
-fn early_exit_codex(bin: &Path) {
-    // `>&2 echo boom`, not `echo boom 1>&2`: cmd prints the space before the redirection too.
-    let text = "@echo off\r\n>&2 echo boom\r\nexit /b 1\r\n";
-    std::fs::write(bin.join(format!("{}.cmd", Codex.executable())), text).unwrap();
-}
-
-#[cfg(unix)]
-fn early_exit_codex(bin: &Path) {
-    use std::io::Write;
-    use std::process::Stdio;
-    let text = "#!/bin/sh\necho boom >&2\nexit 1\n";
-    // Written by a `sh` of its own, never opened for writing in this process: a child another
-    // test thread starts meanwhile would hold it open, and running it would fail (ETXTBSY).
-    let mut child = std::process::Command::new("/bin/sh")
-        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
-        .arg(bin.join(Codex.executable()))
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(text.as_bytes()).unwrap();
-    drop(stdin);
-    assert!(child.wait().unwrap().success());
 }
 
 #[tokio::test]
