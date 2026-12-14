@@ -23,6 +23,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0010_devices.sql"),
     include_str!("../migrations/0011_push.sql"),
     include_str!("../migrations/0012_session_title_by_user.sql"),
+    include_str!("../migrations/0013_hub_meta.sql"),
 ];
 
 pub const NEWER_MESSAGE: &str = "This data folder was created by a newer version.";
@@ -62,7 +63,41 @@ pub(crate) fn open_with(data_dir: &Path, migrations: &[&str]) -> Result<Connecti
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
     migrate(&mut conn, migrations)?;
+    ensure_hub_id(&conn)?;
     Ok(conn)
+}
+
+fn has_hub_meta(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'hub_meta')",
+        [],
+        |r| r.get(0),
+    )
+}
+
+/// Gives this install its id the first time the database is opened with `hub_meta`. A database
+/// held at an older version (tests opening with fewer upgrades) has no table and gets none.
+fn ensure_hub_id(conn: &Connection) -> rusqlite::Result<()> {
+    if !has_hub_meta(conn)? {
+        return Ok(());
+    }
+    // `OR IGNORE` on the single row's key: when two processes open a new database at once, the
+    // id written first stays.
+    conn.execute(
+        "INSERT OR IGNORE INTO hub_meta (id, hub_id) VALUES (1, ?1)",
+        [ulid::Ulid::new().to_string()],
+    )?;
+    Ok(())
+}
+
+/// This install's id (a ULID) from `hub_meta`; `None` when the database has no such table yet
+/// or no row in it.
+pub fn hub_id(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    if !has_hub_meta(conn)? {
+        return Ok(None);
+    }
+    conn.query_row("SELECT hub_id FROM hub_meta WHERE id = 1", [], |r| r.get(0))
+        .optional()
 }
 
 /// Test builds only (`<exe>.test-bump-db`): opens and upgrades the database as [`open`] does,
@@ -131,7 +166,7 @@ mod tests {
     fn store_new_folder_gets_the_latest_version() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 12);
+        assert_eq!(version(&conn).unwrap(), 13);
         assert_eq!(
             tables(&conn),
             vec![
@@ -139,6 +174,7 @@ mod tests {
                 "auth",
                 "default_agent",
                 "folders",
+                "hub_meta",
                 "login_sessions",
                 "pictures",
                 "push_subscriptions",
@@ -163,7 +199,7 @@ mod tests {
         drop(conn);
         // The upgrades use plain CREATE TABLE: running them again would fail.
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 12);
+        assert_eq!(version(&conn).unwrap(), 13);
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM auth", [], |r| r.get(0))
             .unwrap();
@@ -210,7 +246,7 @@ mod tests {
             .unwrap();
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 12);
+        assert_eq!(version(&conn).unwrap(), 13);
         assert!(tables(&conn).contains(&"agents".to_string()));
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM auth", [], |r| r.get(0))
@@ -294,7 +330,7 @@ mod tests {
         assert!(!tables(&conn).contains(&"sessions".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 12);
+        assert_eq!(version(&conn).unwrap(), 13);
         assert!(tables(&conn).contains(&"sessions".to_string()));
         assert!(tables(&conn).contains(&"default_agent".to_string()));
         let name: String = conn
@@ -323,7 +359,7 @@ mod tests {
         assert!(tables(&conn).contains(&"session_resumes".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 12);
+        assert_eq!(version(&conn).unwrap(), 13);
         assert!(!tables(&conn).contains(&"session_resumes".to_string()));
         let index: i64 = conn
             .query_row(
@@ -385,7 +421,7 @@ mod tests {
         // A new folder: the three columns.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 12);
+        assert_eq!(version(&conn).unwrap(), 13);
         assert_eq!(marks(&conn), expected);
         drop(conn);
 
@@ -401,7 +437,7 @@ mod tests {
         assert!(marks(&conn).is_empty());
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 12);
+        assert_eq!(version(&conn).unwrap(), 13);
         assert_eq!(marks(&conn), expected);
         type Upgraded = (
             String,
@@ -491,7 +527,7 @@ mod tests {
         // A new folder: the table and its columns.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 12);
+        assert_eq!(version(&conn).unwrap(), 13);
         assert_eq!(columns(&conn), expected);
         drop(conn);
 
@@ -512,11 +548,18 @@ mod tests {
         before.retain(|t| t != "session_resumes");
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 12);
+        assert_eq!(version(&conn).unwrap(), 13);
         let mut after = tables(&conn);
         // Later upgrades add tables of their own.
         after.retain(|t| {
-            !["folders", "pictures", "push_subscriptions", "push_vapid"].contains(&t.as_str())
+            ![
+                "folders",
+                "hub_meta",
+                "pictures",
+                "push_subscriptions",
+                "push_vapid",
+            ]
+            .contains(&t.as_str())
         });
         assert_eq!(after, before);
         assert_eq!(columns(&conn), expected);
@@ -591,10 +634,12 @@ mod tests {
         assert!(!before.contains(&"pictures".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 12);
+        assert_eq!(version(&conn).unwrap(), 13);
         let mut after = tables(&conn);
         // Later upgrades add tables of their own.
-        after.retain(|t| !["pictures", "push_subscriptions", "push_vapid"].contains(&t.as_str()));
+        after.retain(|t| {
+            !["hub_meta", "pictures", "push_subscriptions", "push_vapid"].contains(&t.as_str())
+        });
         assert_eq!(after, before);
         assert_eq!(columns(&conn), expected);
         assert_eq!(indexes(&conn), index);
@@ -610,7 +655,7 @@ mod tests {
     fn store_login_sessions_have_device_columns() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 12);
+        assert_eq!(version(&conn).unwrap(), 13);
         let mut stmt = conn
             .prepare(
                 "SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('login_sessions')
@@ -677,7 +722,7 @@ mod tests {
         .unwrap();
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 12);
+        assert_eq!(version(&conn).unwrap(), 13);
         type Row = (
             String,
             i64,
@@ -803,7 +848,7 @@ mod tests {
         // A new folder: both tables, their columns and the index.
         let dir = tempfile::tempdir().unwrap();
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 12);
+        assert_eq!(version(&conn).unwrap(), 13);
         assert_eq!(columns(&conn, "push_subscriptions"), subscriptions);
         assert_eq!(columns(&conn, "push_vapid"), vapid);
         assert_eq!(indexes(&conn), index);
@@ -840,9 +885,9 @@ mod tests {
         assert!(!before.contains(&"push_subscriptions".to_string()));
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 12);
+        assert_eq!(version(&conn).unwrap(), 13);
         let mut after = tables(&conn);
-        after.retain(|t| t != "push_subscriptions" && t != "push_vapid");
+        after.retain(|t| t != "hub_meta" && t != "push_subscriptions" && t != "push_vapid");
         assert_eq!(after, before);
         assert_eq!(columns(&conn, "push_subscriptions"), subscriptions);
         assert_eq!(columns(&conn, "push_vapid"), vapid);
@@ -889,8 +934,11 @@ mod tests {
         let before = tables(&conn);
         drop(conn);
         let conn = open(dir.path()).unwrap();
-        assert_eq!(version(&conn).unwrap(), 12);
-        assert_eq!(tables(&conn), before);
+        assert_eq!(version(&conn).unwrap(), 13);
+        let mut after = tables(&conn);
+        // 0013 adds a table of its own.
+        after.retain(|t| t != "hub_meta");
+        assert_eq!(after, before);
         let row: (String, String, i64, i64) = conn
             .query_row(
                 "SELECT id, title, updated_at, title_by_user FROM sessions",
@@ -903,6 +951,77 @@ mod tests {
             .query_row("SELECT name FROM login_sessions", [], |r| r.get(0))
             .unwrap();
         assert_eq!(login, "Chrome on Windows");
+    }
+
+    fn hub_meta_rows(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM hub_meta", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn migrates_to_hub_meta() {
+        // A new folder: one row holding a ULID.
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open(dir.path()).unwrap();
+        assert_eq!(version(&conn).unwrap(), 13);
+        assert_eq!(hub_meta_rows(&conn), 1);
+        let id = hub_id(&conn).unwrap().unwrap();
+        ulid::Ulid::from_string(&id).unwrap();
+        // The table holds one row only.
+        assert!(
+            conn.execute("INSERT INTO hub_meta (id, hub_id) VALUES (2, 'x')", [])
+                .is_err()
+        );
+        drop(conn);
+
+        // A database at version 12 is upgraded: it gets an id, and its rows stay.
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open_with(dir.path(), &MIGRATIONS[..12]).unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, agent_id, agent_session_id, cwd, title, updated_at)
+             VALUES ('01A', 'a1', 's1', '/w', 'One', 7)",
+            [],
+        )
+        .unwrap();
+        let before = tables(&conn);
+        drop(conn);
+        let conn = open(dir.path()).unwrap();
+        assert_eq!(version(&conn).unwrap(), 13);
+        let mut after = tables(&conn);
+        after.retain(|t| t != "hub_meta");
+        assert_eq!(after, before);
+        assert_eq!(hub_meta_rows(&conn), 1);
+        ulid::Ulid::from_string(&hub_id(&conn).unwrap().unwrap()).unwrap();
+        let row: (String, String, i64) = conn
+            .query_row("SELECT id, title, updated_at FROM sessions", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(row, ("01A".into(), "One".into(), 7));
+    }
+
+    #[test]
+    fn hub_id_stays_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = hub_id(&open(dir.path()).unwrap()).unwrap().unwrap();
+        let conn = open(dir.path()).unwrap();
+        assert_eq!(hub_id(&conn).unwrap().unwrap(), first);
+        assert_eq!(hub_meta_rows(&conn), 1);
+    }
+
+    #[test]
+    fn hub_id_is_none_without_hub_meta() {
+        // An empty database: no upgrade has run.
+        let dir = tempfile::tempdir().unwrap();
+        let conn = Connection::open(dir.path().join(DB_FILE)).unwrap();
+        assert_eq!(hub_id(&conn).unwrap(), None);
+        drop(conn);
+
+        // A database held at a version before hub_meta opens without one.
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open_with(dir.path(), &MIGRATIONS[..12]).unwrap();
+        assert!(!tables(&conn).contains(&"hub_meta".to_string()));
+        assert_eq!(hub_id(&conn).unwrap(), None);
     }
 
     #[test]
