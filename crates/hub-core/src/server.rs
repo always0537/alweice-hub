@@ -188,6 +188,10 @@ pub struct TestHooks {
     /// for tests that run the core in-process.
     #[cfg(feature = "test-hooks")]
     pub relay_grace: Option<Duration>,
+    /// How long a relay may answer no ping before its socket is closed; `None` is 30 seconds.
+    /// Only for tests that run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub relay_pong_timeout: Option<Duration>,
 }
 
 impl TestHooks {
@@ -338,6 +342,15 @@ impl TestHooks {
             return grace;
         }
         crate::events::RELAY_GRACE
+    }
+
+    /// How long a relay may answer no ping before its socket is closed.
+    pub(crate) fn relay_pong_timeout(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(timeout) = self.relay_pong_timeout {
+            return timeout;
+        }
+        crate::events::RELAY_PONG_TIMEOUT
     }
 
     /// The version this core reports.

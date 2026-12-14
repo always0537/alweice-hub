@@ -12,7 +12,9 @@
 //! look at it: above 0, the socket holds one browser in `AppState::browsers`, so the quota
 //! service reads as for a browser here; 0 lets that go. A message of any other shape is
 //! dropped and the socket stays open. While a relay is there this core pushes none of its own
-//! notices, and the last one still counts for [`RELAY_GRACE`] after it ends (see `relays`).
+//! notices, and the last one still counts for [`RELAY_GRACE`] after it ends (see `relays`). A
+//! relay that answers no ping for [`RELAY_PONG_TIMEOUT`] since its last pong (or since it
+//! connected) is closed with `1001`; a browser's socket is not checked for pongs.
 //!
 //! The remote machines' events (DESIGN-33 I5) come on the same socket, for a web app that says
 //! it knows them: one with an `m` key in the query, `m=<id>:<run>:<seq>` once per machine it has
@@ -33,9 +35,10 @@
 //! checks the sign-in first (gone: [`SIGNED_OUT`]) and then the lock. A locked device cannot
 //! open a socket either: the gate answers `423`.
 //!
-//! A socket the server closes for falling behind, for a sign-in that is gone or a device that is
-//! locked, and one whose send fails, leaves a line in the log ([`LAGGED_LOG`], [`SIGNED_OUT_LOG`],
-//! [`LOCKED_LOG`], [`SEND_FAILED_LOG`]),
+//! A socket the server closes for falling behind, for a sign-in that is gone, a device that is
+//! locked or a relay that stopped answering pings, and one whose send fails, leaves a line in the
+//! log ([`LAGGED_LOG`], [`SIGNED_OUT_LOG`], [`LOCKED_LOG`], [`RELAY_PONG_TIMEOUT_LOG`],
+//! [`SEND_FAILED_LOG`]),
 //! so a window that showed "Reconnecting…" can be told apart later. A client that closes its
 //! socket (a page closed or reloaded) and the server stopping are not logged: they are routine.
 
@@ -83,6 +86,10 @@ pub const LOCKED: u16 = 4423;
 /// its pushes that long, for a relay that reconnects.
 pub const RELAY_GRACE: Duration = Duration::from_secs(5);
 
+/// How long a relay may answer no ping before its socket is closed (DESIGN-34 I2): it then
+/// counts as gone, a connection that broke without a word.
+pub const RELAY_PONG_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Logged when a client fell too far behind and its socket was closed with `1001`.
 pub const LAGGED_LOG: &str =
     "Closed an event socket: the client fell too far behind reading events.";
@@ -92,6 +99,10 @@ pub const SIGNED_OUT_LOG: &str = "Closed an event socket: its sign-in is no long
 pub const LOCKED_LOG: &str = "Closed an event socket: its device is locked.";
 /// Logged when sending to a socket failed (the connection was gone).
 pub const SEND_FAILED_LOG: &str = "An event socket broke: sending to it failed.";
+/// Logged when a relay answered no ping for [`RELAY_PONG_TIMEOUT`] and its socket was closed
+/// with `1001`.
+pub const RELAY_PONG_TIMEOUT_LOG: &str =
+    "Closed an event socket: the Hub relaying it stopped answering pings.";
 
 /// How long closing a socket may take: sending the close frame and reading the answer.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
@@ -295,6 +306,8 @@ async fn stream(
     // Off after a check that could not read the database, until the next ping: the time may
     // have passed already, and waiting for it would not wait.
     let mut watch_due = true;
+    let pong_timeout = state.config.hooks.relay_pong_timeout();
+    let mut last_pong = Instant::now();
     loop {
         let due = sign_in
             .as_deref()
@@ -322,6 +335,10 @@ async fn stream(
             }
             message = socket.recv() => match message {
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                Some(Ok(Message::Pong(_))) => {
+                    last_pong = Instant::now();
+                    continue;
+                }
                 Some(Ok(Message::Text(text))) if relay.is_some() => {
                     if let (Some(relay), Some(browsers)) = (relay.as_mut(), viewers(&text)) {
                         relay.viewers(browsers);
@@ -331,6 +348,12 @@ async fn stream(
                 // Anything else a client sends means nothing here.
                 Some(Ok(_)) => continue,
             },
+            // Only a relay is closed for answering no ping.
+            () = tokio::time::sleep_until(last_pong + pong_timeout), if relay.is_some() => {
+                state.log.info(RELAY_PONG_TIMEOUT_LOG);
+                close(&mut socket, close_code::AWAY).await;
+                return;
+            }
             // Only a browser's socket watches the locks.
             _ = lock_changes.changed(), if sign_in.is_some() => None,
             () = lock_due(&*state.config.clock, due), if sign_in.is_some() && watch_due => None,
