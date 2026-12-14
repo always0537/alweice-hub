@@ -5,6 +5,7 @@
 //! held for database work; looking at folders, PATH and CLIs happens on other blocking threads.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
@@ -15,7 +16,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, put};
 use hub_agent::registry::{self, Agent, NewAgent, Record};
-use hub_agent::{AgentEnv, AgentError, ErrorClass, adapters};
+use hub_agent::session::AgentCtx;
+use hub_agent::{AgentEnv, AgentError, AgentKind, ErrorClass, adapters};
 use serde_json::{Value, json};
 
 use crate::body::{object, string_field};
@@ -27,6 +29,10 @@ pub const AGENTS_PATH: &str = "/api/agents";
 pub const SCAN_PATH: &str = "/api/agents/scan";
 pub const AGENT_PATH: &str = "/api/agents/{id}";
 pub const DEFAULT_PATH: &str = "/api/agents/default";
+pub const ACCOUNT_PATH: &str = "/api/agents/{id}/account";
+
+/// A stuck read (a hung network drive, say) must not keep the usage panel waiting.
+const ACCOUNT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -35,6 +41,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(SCAN_PATH, get(scan))
         .route(DEFAULT_PATH, put(set_default))
         .route(AGENT_PATH, patch(rename).delete(remove))
+        .route(ACCOUNT_PATH, get(account))
 }
 
 impl AppState {
@@ -91,6 +98,9 @@ impl AppState {
         Ok(shown.remove(0))
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 fn either(result: Result<Response, Response>) -> Response {
     result.unwrap_or_else(|resp| resp)
@@ -280,4 +290,38 @@ async fn remove(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> R
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => state.session_error("remove agent", e),
     }
+}
+
+/// `GET /api/agents/{id}/account`: the e-mail of the account the agent is signed in with, read
+/// on each request (never cached or logged); `null` when there is none or it cannot be read.
+async fn account(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    either(
+        async {
+            let env = state.agent_env()?;
+            let record = state
+                .with_db("read agent", move |c| registry::record(c, &id))
+                .await?;
+            let email = match adapters::find(&record.kind) {
+                None => None,
+                Some(kind) => {
+                    let ctx = AgentCtx {
+                        env: &env,
+                        dir: record.dir.as_deref().map(std::path::Path::new),
+                    };
+                    email_within(kind, ctx, ACCOUNT_TIMEOUT).await
+                }
+            };
+            Ok(Json(json!({ "email": email })).into_response())
+        }
+        .await,
+    )
+}
+
+/// The kind's e-mail, or `None` once `limit` has passed. A read already on a blocking thread
+/// finishes on its own; only its answer is no longer waited for.
+async fn email_within(kind: &dyn AgentKind, ctx: AgentCtx<'_>, limit: Duration) -> Option<String> {
+    tokio::time::timeout(limit, kind.account_email(ctx))
+        .await
+        .ok()
+        .flatten()
 }

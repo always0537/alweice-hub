@@ -350,3 +350,53 @@ fn error_texts() {
         assert_eq!(err.to_string(), message);
     }
 }
+
+/// A kind that only implements what it must, to see the trait's defaults.
+struct Plain;
+
+impl AgentKind for Plain {
+    fn kind(&self) -> &'static str {
+        "plain"
+    }
+    fn kind_name(&self) -> &'static str {
+        "Plain"
+    }
+    fn executable(&self) -> &'static str {
+        "plain"
+    }
+    fn custom_dir(&self) -> Option<&'static str> {
+        None
+    }
+    fn default_dir(&self, home: &Path) -> PathBuf {
+        home.join(".plain")
+    }
+    fn candidate_dirs(&self, _home: &Path) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    fn signed_in(&self, _home: &Path, _dir: Option<&Path>) -> bool {
+        true
+    }
+    fn hint(&self, _status: Status, _dir_path: &Path, _is_default: bool) -> Option<String> {
+        None
+    }
+    fn sessions(&self) -> &dyn session::SessionDriver {
+        &session::UNSUPPORTED
+    }
+    fn quota(&self) -> Option<&dyn quota::QuotaReader> {
+        None
+    }
+}
+
+#[tokio::test]
+async fn account_email_defaults_to_none() {
+    let home = tempfile::tempdir().unwrap();
+    let env = AgentEnv {
+        home: home.path().to_path_buf(),
+        search_path: None,
+    };
+    let ctx = session::AgentCtx {
+        env: &env,
+        dir: None,
+    };
+    assert_eq!(Plain.account_email(ctx).await, None);
+}

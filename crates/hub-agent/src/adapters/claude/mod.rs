@@ -4,6 +4,9 @@
 //! `oauthAccount`. The default account's `.claude.json` is in the home folder
 //! (`~/.claude.json`), not in `~/.claude/`; another folder has its own inside it.
 //!
+//! The account's e-mail is `oauthAccount.emailAddress` in that same `.claude.json` (the field
+//! as of Claude Code 2.1.346); nothing else in the file is kept.
+//!
 //! The account's quota is read from Anthropic's usage endpoint with the folder's access token
 //! (see `quota.rs`).
 
@@ -11,10 +14,12 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Deserializer;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
-use crate::session::SessionDriver;
+use crate::account::clean_email;
+use crate::quota::BoxFuture;
+use crate::session::{AgentCtx, SessionDriver};
 use crate::{AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 
 mod live;
@@ -68,6 +73,32 @@ fn has_account_key(file: &Path) -> bool {
     de.deserialize_map(HasKey(ACCOUNT_KEY)).unwrap_or(false) && de.end().is_ok()
 }
 
+fn state_file(home: &Path, dir: Option<&Path>) -> PathBuf {
+    match dir {
+        None => home.join(STATE_FILE),
+        Some(d) => d.join(STATE_FILE),
+    }
+}
+
+/// Only the e-mail is declared, so the rest of the file (tokens included) is skipped, not kept.
+#[derive(Deserialize)]
+struct State {
+    #[serde(rename = "oauthAccount")]
+    account: Option<Account>,
+}
+
+#[derive(Deserialize)]
+struct Account {
+    #[serde(rename = "emailAddress")]
+    email: Option<String>,
+}
+
+fn email_in(file: &Path) -> Option<String> {
+    let bytes = fs::read(file).ok()?;
+    let state: State = serde_json::from_slice(&bytes).ok()?;
+    clean_email(&state.account?.email?)
+}
+
 impl AgentKind for Claude {
     fn kind(&self) -> &'static str {
         "claude"
@@ -110,11 +141,7 @@ impl AgentKind for Claude {
         if folder.join(CREDENTIALS_FILE).exists() {
             return true;
         }
-        let state = match dir {
-            None => home.join(STATE_FILE),
-            Some(d) => d.join(STATE_FILE),
-        };
-        has_account_key(&state)
+        has_account_key(&state_file(home, dir))
     }
 
     fn hint(&self, status: Status, dir_path: &Path, is_default: bool) -> Option<String> {
@@ -136,5 +163,15 @@ impl AgentKind for Claude {
 
     fn quota(&self) -> Option<&dyn crate::quota::QuotaReader> {
         Some(&quota::CLAUDE_QUOTA)
+    }
+
+    fn account_email<'a>(&'a self, ctx: AgentCtx<'a>) -> BoxFuture<'a, Option<String>> {
+        let file = state_file(&ctx.env.home, ctx.dir);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || email_in(&file))
+                .await
+                .ok()
+                .flatten()
+        })
     }
 }

@@ -10,6 +10,10 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use quota::BoxFuture;
+use session::AgentCtx;
+
+mod account;
 pub mod adapters;
 pub mod agent_mcp;
 mod error;
@@ -49,6 +53,12 @@ pub trait AgentKind: Send + Sync {
     fn sessions(&self) -> &dyn session::SessionDriver;
     /// How this kind's account quota is read; `None` for a kind that has none.
     fn quota(&self) -> Option<&dyn quota::QuotaReader>;
+    /// The e-mail of the account signed in at `ctx`, for the usage panel; `None` when there is
+    /// none or it cannot be read. Never logs, never returns anything else from the files it reads.
+    fn account_email<'a>(&'a self, ctx: AgentCtx<'a>) -> BoxFuture<'a, Option<String>> {
+        let _ = ctx;
+        Box::pin(async { None })
+    }
 }
 
 /// An agent's state, checked each time agents are listed, in this order.
