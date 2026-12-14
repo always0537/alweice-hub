@@ -1936,8 +1936,10 @@ async fn live_title_after_each_turn() {
             by_user: true,
         })
     );
+    // Once more, nothing: a title read after a turn comes before the next turn's events, so
+    // the turn after that one shows none was sent.
     one_turn(&mut live).await;
-    no_event(&mut live).await;
+    one_turn(&mut live).await;
 }
 
 const ON_RENAME: &str = "\"rename_session\"";

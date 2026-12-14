@@ -1687,7 +1687,7 @@ async fn run_command_is_not_supported_by_default() {
     assert!(next.is_err(), "an event came: {next:?}");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn rename_defaults_to_not_supported() {
     let home = tempfile::tempdir().unwrap();
     let env = crate::AgentEnv {

@@ -974,7 +974,7 @@ async fn script_switches_reply_through_next_event() {
     assert_eq!(id_calls.len(), 6);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn script_rename_answers_as_told() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("script.json");
