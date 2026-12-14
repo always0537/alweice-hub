@@ -2,15 +2,23 @@
 // the rows, what a window shows at a given time and whether the panel is open.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
-import type { Agent, AgentQuota, QuotaWindow, Session } from '../src/api'
+import {
+  getAgentAccount,
+  type Agent,
+  type AgentQuota,
+  type QuotaWindow,
+  type Session,
+} from '../src/api'
 import { session } from '../src/session'
 import { resetSessions, sessionsState, startSessions } from '../src/sessions'
 import {
+  askEmails,
   formatClock,
   formatCountdown,
   loadQuotas,
   panelAgents,
   readPanelExpanded,
+  resetUsage,
   savePanelExpanded,
   usageRows,
   usageState,
@@ -309,5 +317,72 @@ describe('usage data', () => {
     expect(drawn).not.toBe(rows)
     drawn.pop()
     expect(rows).toEqual([a, b])
+  })
+})
+
+describe('account e-mails', () => {
+  const accountCalls = () => calls.filter((c) => c.path.endsWith('/account')).map((c) => c.path)
+  const mail = (email: string | null) => ({ status: 200, body: { email } })
+
+  it('account e-mails are asked once', async () => {
+    answer('GET /api/agents/A1/account', mail('a@example.com'))
+    answer('GET /api/agents/A2/account', mail(null))
+    answer('GET /api/agents/A%2F1%20x/account', mail('x@example.com'))
+    expect(await getAgentAccount('A1')).toBe('a@example.com')
+    expect(await getAgentAccount('A2')).toBeNull()
+    expect(await getAgentAccount('A/1 x')).toBe('x@example.com')
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      'GET /api/agents/A1/account',
+      'GET /api/agents/A2/account',
+      'GET /api/agents/A%2F1%20x/account',
+    ])
+    calls.length = 0
+
+    const a1 = later()
+    answer('GET /api/agents/A1/account', a1.reply)
+    const first = askEmails(['A1', 'A1', 'A2'])
+    const second = askEmails(['A1'])
+    await flushPromises()
+    expect(accountCalls()).toEqual(['/api/agents/A1/account', '/api/agents/A2/account'])
+    a1.give(mail('a@example.com'))
+    await Promise.all([first, second])
+    expect(usageState.emails).toEqual({ A1: 'a@example.com', A2: null })
+    await askEmails(['A1', 'A2'])
+    expect(accountCalls()).toHaveLength(2)
+  })
+
+  it('account e-mail failures are null', async () => {
+    session.phase = 'ready'
+    answer('GET /api/agents/A1/account', error(500, 'INTERNAL', 'Internal error.'))
+    answer('GET /api/agents/A2/account', error(404, 'NOT_FOUND', 'Agent not found.'))
+    answer('GET /api/agents/A3/account', 'network-error')
+    await askEmails(['A1', 'A2', 'A3'])
+    expect(usageState.emails).toEqual({ A1: null, A2: null, A3: null })
+    expect(session.phase).not.toBe('unreachable')
+  })
+
+  it('signing out drops e-mails', async () => {
+    const a1 = later()
+    answer('GET /api/agents/A1/account', a1.reply, mail('b@example.com'))
+    const asked = askEmails(['A1'])
+    await flushPromises()
+    resetUsage()
+    a1.give(mail('a@example.com'))
+    await asked
+    expect(usageState.emails).toEqual({})
+    await askEmails(['A1'])
+    expect(accountCalls()).toEqual(['/api/agents/A1/account', '/api/agents/A1/account'])
+    expect(usageState.emails).toEqual({ A1: 'b@example.com' })
+  })
+
+  it('a quota reload keeps the e-mail answer', async () => {
+    const a1 = later()
+    answer('GET /api/agents/A1/account', a1.reply)
+    const asked = askEmails(['A1'])
+    await flushPromises()
+    await loadQuotas()
+    a1.give(mail('a@example.com'))
+    await asked
+    expect(usageState.emails).toEqual({ A1: 'a@example.com' })
   })
 })

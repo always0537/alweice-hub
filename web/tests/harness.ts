@@ -170,7 +170,11 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
     body: init.body as string | undefined,
   })
   const queue = replies[`${method} ${path}`] ?? []
-  const reply = queue.length > 1 ? queue.shift()! : queue[0]
+  let reply = queue.length > 1 ? queue.shift()! : queue[0]
+  // The usage panel asks for the e-mail of every agent it draws: none, unless a test says.
+  if (reply === undefined && method === 'GET' && /^\/api\/agents\/[^/]+\/account$/.test(path)) {
+    reply = { status: 200, body: { email: null } }
+  }
   if (reply === undefined) throw new Error(`no answer for ${method} ${path}`)
   if (reply === 'network-error') return Promise.reject(new TypeError('Failed to fetch'))
   // Never settles, also not when the request is aborted.

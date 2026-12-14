@@ -8,10 +8,14 @@
 // and kept; once the snapshot arrives it replaces everything, and those newer than it are applied
 // again, so none is lost.
 //
+// Each agent's account e-mail, asked once a page for the rows the panel draws; signing out forgets
+// them.
+//
 // And whether the usage panel is open, kept in this browser's localStorage.
 
 import { reactive } from 'vue'
 import {
+  getAgentAccount,
   getQuotas,
   listKinds,
   type Agent,
@@ -29,6 +33,11 @@ export const usageState = reactive({
   quotas: {} as Record<string, AgentQuota>,
   /** The kinds of agent in the core's order (`GET /api/agent-kinds`). */
   kinds: [] as string[],
+  /**
+   * Each agent's account e-mail, by agent id: no key, not asked yet this page; `null`, asked and
+   * there is none (or asking failed).
+   */
+  emails: {} as Record<string, string | null>,
 })
 
 // Bumped on every load and on sign-out, so an answer that arrives late is dropped.
@@ -37,6 +46,11 @@ let generation = 0
 let quotaSeq = 0
 // The quota events received while a snapshot loads.
 let whileLoading: AgentEvent[] | null = null
+// The e-mails' own counterpart of `generation`, bumped only on sign-out: `loadQuotas` bumps
+// `generation` on every resync, which would drop an e-mail answered meanwhile.
+let emailGeneration = 0
+// The agent ids whose e-mail is being asked.
+const asking = new Set<string>()
 
 /**
  * Loads the snapshot of every agent's quota and the order of the kinds. Resolves to the
@@ -74,6 +88,30 @@ export function resetUsage(): void {
   whileLoading = null
   usageState.quotas = {}
   usageState.kinds = []
+  emailGeneration++
+  asking.clear()
+  usageState.emails = {}
+}
+
+/**
+ * Asks for the e-mail of each agent in `agentIds` not asked yet this page and not being asked,
+ * once each. A failure is kept as no e-mail, without the app's "Can't reach": the e-mail is extra,
+ * and the panel just leaves its line out (PRD-32 decision 4). Resolves once every answer is kept.
+ */
+export async function askEmails(agentIds: readonly string[]): Promise<void> {
+  const mine = emailGeneration
+  const ask = [...new Set(agentIds)].filter(
+    (id) => !Object.hasOwn(usageState.emails, id) && !asking.has(id),
+  )
+  await Promise.all(
+    ask.map(async (id) => {
+      asking.add(id)
+      const email = await getAgentAccount(id).catch(() => null)
+      if (mine !== emailGeneration) return
+      asking.delete(id)
+      usageState.emails = { ...usageState.emails, [id]: email }
+    }),
+  )
 }
 
 /**
