@@ -13,10 +13,10 @@ import { containerUnavailable, REMOTE_E2E, REMOTE_WORK, Sshd } from './sshd'
 // Slow on purpose: it starts a container, installs a Hub in it and adds it over SSH (up to a few
 // minutes for the add job), so it gets a timeout of its own.
 //
-// What S6's own screens cannot reach yet is done through the API this machine forwards: the
-// machine is added through the add flow's endpoints (the machine dialog is PRD33-S7), and the
-// conversation is started and the container's folders read through the forward (New
-// conversation for another machine opens from the sidebar's machine row, PRD33-S8).
+// Setting up goes through the API this machine forwards, not the screens: the machine is added
+// through the add flow's endpoints, and the conversation is started and the container's folders
+// read through the forward. Adding a machine in the browser, and New conversation from its
+// sidebar row reading its folders, are in remote-sidebar.spec.ts.
 const AGENT = 'e2e remote'
 const REPLY = 'Answered in the container.'
 const PICTURE = '<body style="margin:0;background:#fff;color:#111"><div style="height:200px">Hi</div></body>'
