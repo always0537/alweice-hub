@@ -110,8 +110,7 @@ pub trait QuotaReader: Send + Sync {
 /// addresses and long token-like strings replaced, cut to [`MESSAGE_CHARS`] characters with
 /// `…`. Empty when nothing is left.
 ///
-/// ported from orca `formatAgyErrorForDisplay` (the rules, not the code), written by hand
-/// without a regex crate: one function is not worth a crate.
+/// Written by hand without a regex crate: one function is not worth a crate.
 pub fn mask(text: &str) -> String {
     let plain = strip_controls(text);
     let line = plain.split_whitespace().collect::<Vec<_>>().join(" ");

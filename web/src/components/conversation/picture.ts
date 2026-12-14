@@ -142,8 +142,7 @@ export class NavigationWatch {
 }
 
 /**
- * The height a frame gets from the heights its page reports (after Orca's
- * `native-chat-visual-height-governor.ts`):
+ * The height a frame gets from the heights its page reports:
  * - kept between MIN_HEIGHT_PX and `max()` (the enlarged view has no upper limit);
  * - at most HEIGHTS_PER_SECOND applied in any second; past that only the last one offered is
  *   kept, to be applied at `due()` by `flush()`;
