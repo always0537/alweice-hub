@@ -1,17 +1,28 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { effectScope } from 'vue'
+import { defineComponent, effectScope, h, ref } from 'vue'
 import { createMemoryHistory, type Router } from 'vue-router'
-import type { Agent, BackgroundItem, Session, SessionFolder } from '../src/api'
+import type { Agent, BackgroundItem, MachineView, Session, SessionFolder } from '../src/api'
+import MachineRow from '../src/components/sidebar/MachineRow.vue'
+import MachineSection from '../src/components/sidebar/MachineSection.vue'
 import Sidebar from '../src/components/sidebar/Sidebar.vue'
 import { agentLogos } from '../src/components/ui/agentLogos'
 import { lockState } from '../src/lock'
 import { makeRouter } from '../src/router'
 import { session } from '../src/session'
-import { addSession, sessionsState, startSeenReporter } from '../src/sessions'
+import { machineOf } from '../src/machines'
+import {
+  addSession,
+  resetSessions,
+  sessionsState,
+  startSeenReporter,
+  startSessions,
+  type SessionStatus,
+} from '../src/sessions'
+import { texts } from '../src/texts'
 import { useTheme } from '../src/theme'
 import { closeDialog, ui } from '../src/ui'
-import { answer, calls, error, later, sessionOf, useFakeCore } from './harness'
+import { answer, calls, error, lastSocket, later, sessionOf, useFakeCore } from './harness'
 
 useFakeCore()
 
@@ -1373,5 +1384,580 @@ describe('sidebar', () => {
     expect(cardIds()).toEqual(['S2', 'S3', 'S1'])
     expect(toggleOf('pinned-toggle').attributes('aria-expanded')).toBe('true')
     expect(saved()).toEqual([])
+  })
+})
+
+// The other machines (PRD-33).
+
+const machine = (id: string, over: Partial<MachineView> = {}): MachineView => ({
+  id,
+  name: `box-${id}`,
+  target: `wc@${id}`,
+  os: 'linux',
+  state: 'connected',
+  reason: null,
+  actions: [],
+  warnings: [],
+  compatible: true,
+  remoteVersion: '0.8.0',
+  remoteApi: 1,
+  ...over,
+})
+const okList = (sessions: Session[], over: object = {}) => ({
+  status: 200,
+  body: { sessions, seq: 1, run: 'RM', ...over },
+})
+
+/**
+ * Signs in with these machines (as `GET /api/machines` lists them), each with the conversations
+ * and agents given (none, unless said), and connects the events.
+ */
+async function withMachines(
+  machines: MachineView[],
+  lists: Record<string, Session[]> = {},
+  agents: Record<string, Agent[]> = {},
+) {
+  answer('GET /api/machines', { status: 200, body: { machines, configHosts: [] } })
+  for (const m of machines) {
+    answer(
+      `GET /api/machines/${m.id}/api/sessions`,
+      okList(lists[m.id] ?? [], { offline: m.state === 'offline', incompatible: !m.compatible }),
+    )
+    answer(
+      `GET /api/machines/${m.id}/api/agents`,
+      m.state === 'offline'
+        ? error(503, 'MACHINE_OFFLINE', 'offline')
+        : { status: 200, body: { agents: agents[m.id] ?? [] } },
+    )
+  }
+  answer('GET /api/sessions', okList(lists.local ?? []))
+  await startSessions()
+  lastSocket().serverOpen()
+  lastSocket().serverSend({
+    machine: 'local',
+    seq: 0,
+    type: 'hello',
+    session: null,
+    data: { run: 'R', machines: Object.fromEntries(machines.map((m) => [m.id, 'RM'])) },
+  })
+  await flushPromises()
+}
+
+/** A `machine.*` event of the local core. */
+function machineEvent(type: string, id: string, data: object) {
+  lastSocket().serverSend({
+    machine: 'local',
+    seq: ++eventSeq,
+    type,
+    session: null,
+    data: { id, ...data },
+  })
+}
+let eventSeq = 1
+
+describe('machine title row (PRD-33)', () => {
+  /** The row of machine `m`, kept to the machine as listed, collapsed as `collapsed` says. */
+  async function mountRow(
+    m: string,
+    opts: { collapsed?: boolean; count?: number; worst?: SessionStatus | null } = {},
+  ) {
+    const collapsed = ref(opts.collapsed ?? false)
+    router = makeRouter(createMemoryHistory())
+    await router.push('/')
+    w = mount(
+      defineComponent({
+        setup: () => () =>
+          h(MachineRow, {
+            machine: m,
+            view: m === 'local' ? null : machineOf(m),
+            collapsed: collapsed.value,
+            count: opts.count ?? 0,
+            worst: opts.worst ?? null,
+            onToggle: () => (collapsed.value = !collapsed.value),
+          }),
+      }),
+      { global: { plugins: [router] }, attachTo: document.body },
+    )
+    await flushPromises()
+    return collapsed
+  }
+  const rowText = (t: string) => w.find(`[data-test=${t}]`)
+
+  it('state and reason (V4)', async () => {
+    await withMachines([machine('a', { state: 'connecting' })])
+    await mountRow('a')
+    expect(rowText('rail-machine-name').text()).toBe('box-a')
+    expect(rowText('rail-machine-state').text()).toBe(texts.machineState.connecting)
+    expect(rowText('rail-machine-reason').exists()).toBe(false)
+
+    machineEvent('machine.state', 'a', { state: 'connected', reason: null, actions: [] })
+    await flushPromises()
+    expect(rowText('rail-machine-state').text()).toBe('Connected')
+    expect(rowText('rail-machine-reconnect').exists()).toBe(false)
+
+    machineEvent('machine.state', 'a', {
+      state: 'offline',
+      reason: 'auth_failed',
+      actions: ['reconnect', 'password'],
+    })
+    await flushPromises()
+    expect(rowText('rail-machine-state').text()).toBe('Offline')
+    expect(rowText('rail-machine-reason').text()).toBe(texts.machineReason.auth_failed)
+    expect(rowText('rail-machine-reason').text()).toBe('Sign-in failed')
+  })
+
+  it('this machine has its name alone', async () => {
+    await withMachines([machine('a')])
+    await mountRow('local')
+    expect(rowText('rail-machine-name').text()).toBe('This computer')
+    const absent = [
+      'rail-machine-state',
+      'rail-machine-reconnect',
+      'rail-machine-fix',
+      'rail-machine-new',
+    ]
+    for (const t of absent) {
+      expect(rowText(t).exists()).toBe(false)
+    }
+  })
+
+  it('collapse with count and worst (V5, V6)', async () => {
+    await withMachines([machine('a')])
+    const collapsed = await mountRow('a', { count: 2, worst: 'waiting' })
+    const toggle = rowText('rail-machine-toggle')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(toggle.attributes('aria-label')).toBe('Collapse box-a')
+    expect(rowText('rail-machine-count').exists()).toBe(false)
+    expect(rowText('rail-machine-worst').exists()).toBe(false)
+
+    await toggle.trigger('click')
+    expect(collapsed.value).toBe(true)
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(toggle.attributes('aria-label')).toBe('Expand box-a')
+    expect(rowText('rail-machine-count').text()).toBe('2')
+    expect(rowText('rail-machine-worst').attributes('aria-label')).toBe(texts.statusMark.waiting)
+  })
+
+  it('reconnect (V7)', async () => {
+    await withMachines([machine('a', { state: 'offline', reason: 'unreachable' })])
+    await mountRow('a')
+    const pending = later()
+    answer('POST /api/machines/a/connect', pending.reply)
+    await rowText('rail-machine-reconnect').trigger('click')
+    expect(calls.filter((c) => c.method === 'POST').map((c) => [c.path, c.body])).toEqual([
+      ['/api/machines/a/connect', '{}'],
+    ])
+    expect(rowText('rail-machine-reconnect').attributes('disabled')).toBeDefined()
+    pending.give({ status: 202, body: {} })
+    await flushPromises()
+
+    machineEvent('machine.state', 'a', { state: 'connecting', reason: null, actions: [] })
+    await flushPromises()
+    expect(rowText('rail-machine-reconnect').exists()).toBe(false)
+    machineEvent('machine.state', 'a', { state: 'offline', reason: 'unreachable', actions: [] })
+    await flushPromises()
+
+    answer('POST /api/machines/a/connect', error(409, 'MACHINE_BUSY', 'Busy.'))
+    await rowText('rail-machine-reconnect').trigger('click')
+    await flushPromises()
+    expect(rowText('rail-machine-reconnect-error').text()).toBe('Busy.')
+    machineEvent('machine.state', 'a', { state: 'connecting', reason: null, actions: [] })
+    await flushPromises()
+    expect(rowText('rail-machine-reconnect-error').exists()).toBe(false)
+  })
+
+  it('fixes open the machines dialog (V8)', async () => {
+    const cases = [
+      ['password', 'Enter password again'],
+      ['redeploy', 'Redeploy'],
+      ['accept_host_key', 'Check the new host key'],
+    ] as const
+    for (const [action, label] of cases) {
+      closeDialog()
+      await withMachines([
+        machine('a', { state: 'offline', reason: 'x', actions: ['reconnect', action] }),
+      ])
+      await mountRow('a')
+      const fix = rowText('rail-machine-fix')
+      expect(fix.text()).toBe(label)
+      await fix.trigger('click')
+      expect(ui.dialog).toBe('machines')
+      expect(ui.machinesOpts).toEqual({ machine: 'a', action })
+      w.unmount()
+      resetSessions()
+    }
+  })
+
+  it('a version that does not match (V9)', async () => {
+    answer('GET /api/hub', { status: 200, body: { api: 1, version: '0.8.0', pid: 1 } })
+    await withMachines([machine('a', { compatible: false, remoteVersion: '0.9.0', remoteApi: 2 })])
+    await mountRow('a')
+    expect(rowText('rail-machine-state').text()).toBe('Connected')
+    expect(rowText('rail-machine-incompatible').text()).toBe(
+      texts.machineIncompatible('0.8.0', '0.9.0'),
+    )
+    expect(rowText('rail-machine-incompatible').text()).toBe(
+      "Version doesn't match: this Hub 0.8.0, the machine 0.9.0",
+    )
+    expect(rowText('rail-machine-new').attributes('disabled')).toBeDefined()
+    expect(rowText('rail-machine-reconnect').exists()).toBe(false)
+  })
+
+  it('new conversation on the machine (V14)', async () => {
+    await withMachines([machine('a')])
+    await mountRow('a')
+    const plus = rowText('rail-machine-new')
+    expect(plus.attributes('aria-label')).toBe('New conversation on box-a')
+    await plus.trigger('click')
+    expect(ui.dialog).toBe('newConversation')
+    expect(ui.machine).toBe('a')
+
+    closeDialog()
+    machineEvent('machine.state', 'a', { state: 'offline', reason: 'unreachable', actions: [] })
+    await flushPromises()
+    expect(rowText('rail-machine-new').attributes('disabled')).toBeDefined()
+    await rowText('rail-machine-new').trigger('click')
+    expect(ui.dialog).toBe('none')
+  })
+
+  it('a rename shows at once (V15)', async () => {
+    await withMachines([machine('a')])
+    await mountRow('a')
+    const before = calls.length
+    machineEvent('machine.renamed', 'a', { name: 'gpu' })
+    await flushPromises()
+    expect(rowText('rail-machine-name').text()).toBe('gpu')
+    expect(rowText('rail-machine-state').text()).toBe('Connected')
+    expect(calls.length).toBe(before)
+  })
+})
+
+describe('machine notices (PRD-33)', () => {
+  /** Machine `m`'s section, open, with one row standing for its conversations. */
+  async function mountSection(m: string) {
+    router = makeRouter(createMemoryHistory())
+    await router.push('/')
+    w = mount(
+      defineComponent({
+        setup: () => () =>
+          h(
+            MachineSection,
+            { machine: m, view: machineOf(m), collapsed: false, count: 1, worst: 'idle' },
+            () => h('p', { 'data-test': 'conversations' }),
+          ),
+      }),
+      { global: { plugins: [router] }, attachTo: document.body },
+    )
+    await flushPromises()
+  }
+
+  it('warnings show until they go (V10)', async () => {
+    await withMachines([machine('a', { warnings: [{ kind: 'linger', user: 'wc' }] })])
+    await mountSection('a')
+    const warning = w.get('[data-test=rail-machine-warning]')
+    expect(warning.text()).toBe(texts.machineWarning({ kind: 'linger', user: 'wc' }))
+    expect(warning.text()).toContain('sudo loginctl enable-linger wc')
+
+    machineEvent('machine.state', 'a', { state: 'connected', warnings: [] })
+    await flushPromises()
+    expect(w.find('[data-test=rail-machine-warning]').exists()).toBe(false)
+  })
+
+  it('no agent ready (V11)', async () => {
+    const agent = (status: Agent['status']) => ({ ...agentOf('A1', 'claude', 'work'), status })
+    const cases: [MachineView, Agent[], boolean][] = [
+      [machine('a'), [], true],
+      [machine('a'), [agent('not_signed_in')], true],
+      [machine('a'), [agent('not_signed_in'), agent('ok')], false],
+      [machine('a', { state: 'offline', reason: 'unreachable' }), [], false],
+      [machine('a', { compatible: false, remoteVersion: '0.9.0' }), [], false],
+    ]
+    for (const [view, agents, shown] of cases) {
+      closeDialog()
+      await withMachines([view], {}, { a: agents })
+      await mountSection('a')
+      const hint = w.find('[data-test=rail-machine-no-agent]')
+      expect(hint.exists(), JSON.stringify([view.state, view.compatible, agents])).toBe(shown)
+      if (shown) {
+        expect(hint.text()).toContain(texts.noReadyAgentOnMachine)
+        await hint.get('[data-test=rail-machine-register-agent]').trigger('click')
+        expect(hint.get('[data-test=rail-machine-register-agent]').text()).toBe('Register agent')
+        expect(ui.dialog).toBe('agentSettings')
+        expect(ui.machine).toBe('a')
+      }
+      w.unmount()
+      resetSessions()
+    }
+  })
+
+  it('title, warnings, hint, then conversations (V12)', async () => {
+    await withMachines([machine('a', { warnings: [{ kind: 'session_bound' }] })])
+    await mountSection('a')
+    const order = w
+      .findAll('[data-test]')
+      .map((n) => n.attributes('data-test'))
+      .filter((t) =>
+        ['rail-machine-row', 'rail-machine-warning', 'rail-machine-no-agent', 'conversations'].includes(t!),
+      )
+    expect(order).toEqual(['rail-machine-row', 'rail-machine-warning', 'rail-machine-no-agent', 'conversations'])
+  })
+})
+
+describe('machines in the sidebar (PRD-33)', () => {
+  /** The sidebar on `path`, signed in with these machines and lists. */
+  async function mountWithMachines(
+    path: string,
+    machines: MachineView[],
+    lists: Record<string, Session[]> = {},
+    agents: Record<string, Agent[]> = {},
+  ) {
+    await withMachines(machines, lists, agents)
+    await mountLayered(path)
+  }
+  async function mountLayered(path: string) {
+    router = makeRouter(createMemoryHistory())
+    await router.push(path)
+    w = mount(Sidebar, {
+      props: { width: 280, 'onUpdate:width': (v: number) => w.setProps({ width: v }) },
+      global: { plugins: [router] },
+      attachTo: document.body,
+    })
+    await settle()
+  }
+  /** Like reloading the page with the same lists. */
+  async function reload() {
+    const path = router.currentRoute.value.fullPath
+    w.unmount()
+    await mountLayered(path)
+  }
+  const sectionOf = (m: string) => w.get(`[data-test=rail-machine][data-machine="${m}"]`)
+  const hrefsIn = (m: string) =>
+    sectionOf(m)
+      .findAll('[data-test=session]')
+      .map((c) => c.attributes('href'))
+  /** The title rows and cards, top to bottom. */
+  const outline = () =>
+    w
+      .findAll('[data-test=rail-machine-name], [data-test=session]')
+      .map((n) => (n.attributes('data-test') === 'session' ? n.attributes('href') : n.text()))
+  const savedMachines = () => localStorage.getItem('alweice-hub-sidebar-machines')
+
+  const APP = inRepo('/r/app', '/r/app', 'main')
+  const TOOL = inRepo('/r/tool', '/r/tool', 'main')
+  const NOTES = plain('/n/notes')
+
+  it('no other machine: no machine rows (V1)', async () => {
+    await mountWithMachines('/', [], { local: [sessionIn('L1', APP)] })
+    expect(w.find('[data-test=rail-machine]').exists()).toBe(false)
+    expect(w.find('[data-test=rail-machine-row]').exists()).toBe(false)
+    expect(cardIds()).toEqual(['L1'])
+    expect(projectNames()).toEqual(['app · main'])
+  })
+
+  it('machines first, each with its own conversations (V2)', async () => {
+    await mountWithMachines('/', [machine('a'), machine('b')], {
+      local: [sessionIn('L1', APP)],
+      a: [sessionIn('A2', TOOL), sessionIn('A1', APP)],
+    })
+    expect(outline()).toEqual([
+      'This computer',
+      '/sessions/L1',
+      'box-a',
+      '/m/a/sessions/A2',
+      '/m/a/sessions/A1',
+      'box-b',
+    ])
+    expect(hrefsIn('local')).toEqual(['/sessions/L1'])
+    // Each machine has its own projects: `app` is twice, once on each.
+    expect(projectNames()).toEqual(['app · main', 'tool · main', 'app · main'])
+    expect(sectionOf('b').find('[data-test=sidebar-no-sessions]').text()).toBe(
+      'No conversations on this machine yet',
+    )
+  })
+
+  it('each machine its own pinned section and grouping (V3)', async () => {
+    await mountWithMachines('/', [machine('a')], {
+      local: [
+        sessionIn('L3', APP, { pinnedAt: 5 }),
+        sessionIn('L2', TOOL),
+        sessionIn('L1', NOTES),
+      ],
+      a: [sessionIn('A3', NOTES), sessionIn('A2', APP, { pinnedAt: 7 }), sessionIn('A1', TOOL)],
+    })
+    for (const [m, pinned, names] of [
+      ['local', 'L3', ['tool · main', 'notes']],
+      ['a', 'A2', ['notes', 'tool · main']],
+    ] as const) {
+      const section = sectionOf(m)
+      const groups = section.findAll('[data-test=pinned], [data-test=project]')
+      expect(groups[0]!.attributes('data-test')).toBe('pinned')
+      expect(groups[0]!.findAll('[data-test=session]').map((c) => c.text())).toHaveLength(1)
+      expect(groups[0]!.get('[data-test=session]').attributes('href')).toContain(pinned)
+      expect(section.findAll('[data-test=project-name]').map((n) => n.text())).toEqual(names)
+    }
+
+    // Collapsing one machine's pinned section leaves the other's open.
+    await sectionOf('a').get('[data-test=pinned-toggle]').trigger('click')
+    expect(saved()).toEqual(['m:a:pinned'])
+    expect(sectionOf('a').findAll('[data-test=session]')).toHaveLength(2)
+    expect(sectionOf('local').findAll('[data-test=session]')).toHaveLength(3)
+
+    // Grouped by status, on every machine.
+    await w.get('[data-test=view-options]').trigger('click')
+    await w.get('[data-test=group-by-status]').trigger('click')
+    for (const m of ['local', 'a']) {
+      expect(sectionOf(m).findAll('[data-test=status-group]').length).toBeGreaterThan(0)
+      expect(sectionOf(m).find('[data-test=project]').exists()).toBe(false)
+    }
+  })
+
+  it('collapse a machine, kept on reload (V5, V6)', async () => {
+    localStorage.removeItem('alweice-hub-sidebar-machines')
+    await mountWithMachines(
+      '/',
+      [machine('a', { warnings: [{ kind: 'linger', user: 'wc' }] })],
+      {
+        local: [sessionIn('L1', APP)],
+        a: [sessionIn('A2', APP, { state: 'waiting' }), sessionIn('A1', TOOL)],
+      },
+    )
+    const a = () => sectionOf('a')
+    expect(a().find('[data-test=rail-machine-warning]').exists()).toBe(true)
+    expect(a().find('[data-test=rail-machine-no-agent]').exists()).toBe(true)
+    expect(savedMachines()).toBeNull()
+
+    await a().get('[data-test=rail-machine-toggle]').trigger('click')
+    expect(savedMachines()).toBe('["a"]')
+    for (const t of ['rail-machine-warning', 'rail-machine-no-agent', 'session', 'project']) {
+      expect(a().find(`[data-test=${t}]`).exists()).toBe(false)
+    }
+    expect(a().get('[data-test=rail-machine-count]').text()).toBe('2')
+    expect(a().get('[data-test=rail-machine-worst]').attributes('aria-label')).toBe(
+      texts.statusMark.waiting,
+    )
+    expect(hrefsIn('local')).toEqual(['/sessions/L1'])
+
+    await reload()
+    expect(a().get('[data-test=rail-machine-toggle]').attributes('aria-expanded')).toBe('false')
+    expect(a().find('[data-test=session]').exists()).toBe(false)
+
+    await a().get('[data-test=rail-machine-toggle]').trigger('click')
+    expect(savedMachines()).toBe('[]')
+    expect(hrefsIn('a')).toEqual(['/m/a/sessions/A2', '/m/a/sessions/A1'])
+  })
+
+  it("a machine gone from the list loses what was kept of it", async () => {
+    localStorage.setItem('alweice-hub-sidebar-machines', '["a","gone"]')
+    localStorage.setItem(
+      'alweice-hub-sidebar-view',
+      '{"groupBy":"project","sortBy":"added","collapsed":["m:a:pj:/r/app","m:a:pj:/r/old","m:gone:pinned","pj:/r/app"]}',
+    )
+    await mountWithMachines('/', [machine('a')], {
+      local: [sessionIn('L1', APP)],
+      a: [sessionIn('A1', APP)],
+    })
+    expect(savedMachines()).toBe('["a"]')
+    expect(saved()).toEqual(['m:a:pj:/r/app', 'pj:/r/app'])
+  })
+
+  it('an offline machine keeps its cards, greyed (V13)', async () => {
+    await mountWithMachines('/', [machine('a', { state: 'offline', reason: 'unreachable' })], {
+      local: [sessionIn('L1', APP)],
+      a: [sessionIn('A2', APP), sessionIn('A1', TOOL)],
+    })
+    const cardsOfA = sectionOf('a').findAll('li')
+    expect(cardsOfA).toHaveLength(2)
+    expect(cardsOfA.map((c) => c.attributes('data-offline'))).toEqual(['true', 'true'])
+    expect(sectionOf('local').get('li').attributes('data-offline')).toBeUndefined()
+    // Its folders' + cannot start a conversation either.
+    expect(
+      sectionOf('a')
+        .findAll('[data-test=new-in-folder]')
+        .map((b) => b.attributes('disabled')),
+    ).toEqual(['', ''])
+
+    await sectionOf('a').get('[data-test=session]').trigger('click')
+    await settle()
+    expect(router.currentRoute.value.fullPath).toBe('/m/a/sessions/A2')
+  })
+
+  it("a machine whose version does not match greys its cards (V9)", async () => {
+    await mountWithMachines(
+      '/',
+      [machine('a', { compatible: false, remoteVersion: '0.9.0', remoteApi: 2 })],
+      { local: [sessionIn('L1', APP)], a: [sessionIn('A1', APP)] },
+    )
+    expect(sectionOf('a').get('[data-test=rail-machine-incompatible]').text()).toBe(
+      "Version doesn't match: this Hub 0.8.0, the machine 0.9.0",
+    )
+    expect(sectionOf('a').get('li').attributes('data-offline')).toBe('true')
+    expect(sectionOf('a').get('[data-test=rail-machine-new]').attributes('disabled')).toBe('')
+  })
+
+  it("a machine's cards act on that machine", async () => {
+    await mountWithMachines('/', [machine('a')], {
+      local: [sessionIn('L1', APP)],
+      a: [sessionIn('A1', APP, { agentId: 'RA', agentName: 'far' })],
+    }, { a: [agentOf('RA', 'claude', 'far')] })
+    const card = sectionOf('a').get('li')
+    expect(card.find('[data-test=session-agent]').text()).toBe('far')
+    expect(card.find('svg').exists()).toBe(true)
+
+    answer('PUT /api/machines/a/api/sessions/A1/pin', {
+      status: 200,
+      body: sessionIn('A1', APP, { pinnedAt: 9 }),
+    })
+    await card.get('[data-test=pin-session]').trigger('click')
+    await flushPromises()
+    expect(puts()).toEqual([['/api/machines/a/api/sessions/A1/pin', '{"pinned":true}']])
+
+    answer('DELETE /api/machines/a/api/sessions/A1', { status: 204 })
+    await card.get('[data-test=delete-session]').trigger('click')
+    await w.get('[data-test=confirm-remove-session]').trigger('click')
+    await flushPromises()
+    expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual([
+      '/api/machines/a/api/sessions/A1',
+    ])
+    expect(sectionOf('a').find('[data-test=session]').exists()).toBe(false)
+    expect(hrefsIn('local')).toEqual(['/sessions/L1'])
+
+    await sectionOf('local').get('[data-test=new-in-folder]').trigger('click')
+    expect(ui.machine).toBe('local')
+  })
+
+  it('the open conversation of a collapsed machine opens it (V16)', async () => {
+    localStorage.setItem('alweice-hub-sidebar-machines', '["a"]')
+    localStorage.setItem(
+      'alweice-hub-sidebar-view',
+      '{"groupBy":"project","sortBy":"added","collapsed":["m:a:pj:/r/app","pj:/r/app"]}',
+    )
+    await mountWithMachines('/m/a/sessions/S1', [machine('a')], {
+      local: [sessionIn('S1', APP)],
+      a: [sessionIn('S1', APP), sessionIn('S2', TOOL)],
+    })
+    expect(savedMachines()).toBe('[]')
+    expect(saved()).toEqual(['pj:/r/app'])
+    const selected = w.findAll('[aria-current=page]')
+    expect(selected.map((c) => c.attributes('href'))).toEqual(['/m/a/sessions/S1'])
+    // The same id on this machine is another conversation: not selected, its group stays shut.
+    expect(sectionOf('local').find('[data-test=session]').exists()).toBe(false)
+  })
+
+  it('search goes through every machine (V17)', async () => {
+    await mountWithMachines('/', [machine('a'), machine('b')], {
+      local: [sessionIn('L1', APP, { title: 'local work' })],
+      a: [sessionIn('A1', APP, { title: 'needle here' }), sessionIn('A2', TOOL)],
+      b: [sessionIn('B1', TOOL)],
+    })
+    await w.get('[data-test=search]').setValue('needle')
+    expect(outline()).toEqual(['box-a', '/m/a/sessions/A1'])
+    expect(w.find('[data-test=no-matching]').exists()).toBe(false)
+
+    await w.get('[data-test=search]').setValue('nothing at all')
+    expect(outline()).toEqual([])
+    expect(w.get('[data-test=no-matching]').text()).toBe(texts.noMatching)
+
+    await w.get('[data-test=clear-search]').trigger('click')
+    expect(textsOf('rail-machine-name')).toEqual(['This computer', 'box-a', 'box-b'])
   })
 })

@@ -29,6 +29,7 @@ import {
 } from 'vue'
 import type { RouteLocationRaw, Router } from 'vue-router'
 import {
+  getHubInfo,
   listAgents,
   listMachines,
   listSessions,
@@ -215,6 +216,14 @@ function forgetMachine(m: MachineId) {
 
 /** Reads the machines, then each one's list and agents. Resolves once all are back. */
 async function loadMachines(mine: number): Promise<void> {
+  // Read with the machines, not only once: a core updated in place comes back with a resync.
+  void getHubInfo().then(
+    ({ version }) => {
+      if (mine === generation) machinesState.localVersion = version
+    },
+    // Shown by the API layer; the version read before stays.
+    () => {},
+  )
   let machines: MachineView[]
   try {
     machines = (await listMachines()).machines
@@ -593,9 +602,12 @@ export function addSession(s: Session, m: MachineId = 'local'): void {
   putSession(old ? withMarksOf(s, old) : filled(s), m)
 }
 
-/** The kind of a registered agent, for its logo; `''` for an agent not (or no longer) known. */
-export function kindOf(agentId: string): string {
-  return sessionsState.agents?.find((a) => a.id === agentId)?.kind ?? ''
+/**
+ * The kind of an agent registered on machine `m`, for its logo; `''` for an agent not (or no
+ * longer) known.
+ */
+export function kindOf(agentId: string, m: MachineId = 'local'): string {
+  return sessionsOf(m).agents?.find((a) => a.id === agentId)?.kind ?? ''
 }
 
 /** What a session's status mark shows. */

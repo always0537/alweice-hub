@@ -944,6 +944,11 @@ export interface MachineView {
   remoteApi: number | null
 }
 
+export async function getHubInfo(): Promise<{ api: number; version: string; pid: number }> {
+  const res = await request('GET', '/api/hub')
+  return (await res.json()) as { api: number; version: string; pid: number }
+}
+
 /** The machines, in the order they were added (this one is not on it), and `~/.ssh/config`'s hosts. */
 export async function listMachines(): Promise<{ machines: MachineView[]; configHosts: string[] }> {
   const res = await request('GET', '/api/machines')

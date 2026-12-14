@@ -3,13 +3,13 @@
 // that is already gone (404) counts as removed; any other refusal shows the core's message and
 // leaves the list alone.
 import { computed, ref } from 'vue'
-import { ApiError, deleteSession, type Session } from '../../api'
+import { ApiError, deleteSession, type MachineId, type Session } from '../../api'
 import { removeSessions, titleOf } from '../../sessions'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
 import Modal from '../ui/Modal.vue'
 
-const { session } = defineProps<{ session: Session }>()
+const { session, machine = 'local' } = defineProps<{ session: Session; machine?: MachineId }>()
 const emit = defineEmits<{ close: [] }>()
 
 const title = computed(() => titleOf(session))
@@ -29,7 +29,7 @@ async function remove() {
   error.value = ''
   const id = session.id
   try {
-    await deleteSession(id)
+    await deleteSession(id, machine)
   } catch (e) {
     busy.value = false
     // Unreachable and signed out are shown by the app.
@@ -41,7 +41,7 @@ async function remove() {
     // Already gone: nothing left to remove.
   }
   busy.value = false
-  removeSessions([id])
+  removeSessions([id], machine)
   emit('close')
 }
 </script>

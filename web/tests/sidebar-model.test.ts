@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { Session, SessionFolder } from '../src/api'
 import {
+  buildMachines,
   buildTree,
+  keysStillThere,
   type Filter,
   type Prefs,
   type Project,
@@ -462,5 +464,124 @@ describe('order and keys', () => {
     expect(byStatus.keysOf[ulid(6)]).toEqual(['pinned'])
     expect(byStatus.keysOf[ulid(4)]).toEqual(['st:waiting'])
     expect(byStatus.keysOf[ulid(1)]).toEqual(['st:ended'])
+  })
+})
+
+describe('machines (PRD-33)', () => {
+  const machinePrefs = (collapsed: string[] = []): Prefs => ({ ...P, collapsed })
+
+  it('each machine has its own tree, pinned section and keys (V3)', () => {
+    const lists: Record<string, Session[]> = {
+      local: [s(4, MAIN, { pinnedAt: at(1) }), s(3, MAIN), s(2, OTHER)],
+      a: [s(14, MAIN), s(13, OTHER, { pinnedAt: at(2) }), s(12, NOTES)],
+    }
+    const machines = buildMachines(
+      ['local', 'a', 'b'],
+      (m) => lists[m] ?? null,
+      null,
+      machinePrefs(['pinned', 'm:a:pj:R2']),
+      ALL,
+      [],
+    )
+    expect(machines.map((x) => [x.machine, x.count])).toEqual([
+      ['local', 3],
+      ['a', 3],
+      ['b', 0],
+    ])
+    const [local, a, b] = machines.map((x) => x.tree)
+    expect(local!.pinned).toMatchObject({ key: 'pinned', collapsed: true })
+    expect(ids(local!.pinned!.cards)).toEqual([ulid(4)])
+    expect((local!.groups as Project[]).map((g) => [g.key, g.collapsed])).toEqual([
+      ['pj:R1', false],
+      ['pj:R2', false],
+    ])
+    expect(a!.pinned).toMatchObject({ key: 'm:a:pinned', collapsed: false })
+    expect(ids(a!.pinned!.cards)).toEqual([ulid(13)])
+    expect((a!.groups as Project[]).map((g) => [g.key, g.collapsed])).toEqual([
+      ['m:a:pj:R1', false],
+      ['m:a:pj:/home/me/notes', false],
+    ])
+    expect(a!.keysOf[ulid(14)]).toEqual(['m:a:pj:R1'])
+    expect(b!.pinned).toBeNull()
+    expect(b!.groups).toEqual([])
+
+    const byStatus = buildMachines(['local', 'a'], (m) => lists[m] ?? null, null, S, ALL, [])
+    expect(byStatus[1]!.tree.groups.map((g) => g.key)).toEqual(['m:a:st:idle'])
+    const lastSent = buildMachines(
+      ['a'],
+      () => [s(1, MAIN, { lastSentAt: at(9) }), s(2, MAIN)],
+      null,
+      { ...P, sortBy: 'lastSent' },
+      ALL,
+      [],
+    )
+    expect(lastSent[0]!.tree.order).toEqual([ulid(1), ulid(2)])
+  })
+
+  it("only the open machine's conversation is open", () => {
+    const done = { attention: 'done' as const }
+    const lists: Record<string, Session[]> = {
+      local: [s(1, MAIN, done)],
+      a: [s(1, MAIN, done)],
+    }
+    const statusIn = (open: { machine: string; id: string } | null) =>
+      buildMachines(['local', 'a'], (m) => lists[m]!, open, P, ALL, []).map((x) => x.worst)
+    expect(statusIn(null)).toEqual(['done', 'done'])
+    expect(statusIn({ machine: 'a', id: ulid(1) })).toEqual(['done', 'idle'])
+    expect(statusIn({ machine: 'local', id: ulid(1) })).toEqual(['idle', 'done'])
+  })
+
+  it('a machine counts and lights what it shows (V6)', () => {
+    const list = [
+      s(3, MAIN, { state: 'running' }),
+      s(2, OTHER, { state: 'waiting' }),
+      s(1, NOTES, { pinnedAt: at(1), state: 'running', attention: 'failed' }),
+    ]
+    const [a] = buildMachines(['a'], () => list, null, P, ALL, ['a'])
+    expect(a).toMatchObject({ machine: 'a', collapsed: true, count: 3, worst: 'waiting' })
+    const [idle] = buildMachines(['a'], () => [list[0]!], null, P, ALL, ['b'])
+    expect(idle).toMatchObject({ collapsed: false, count: 1, worst: 'idle' })
+    const [found] = buildMachines(['a'], () => list, null, P, { query: 'notes' }, [])
+    expect(found).toMatchObject({ count: 1, worst: 'failed' })
+    const [none] = buildMachines(['a'], () => null, null, P, ALL, [])
+    expect(none).toMatchObject({ count: 0, worst: null })
+  })
+
+  it('keys still there', () => {
+    const lists = [
+      { machine: 'local', sessions: [s(1, MAIN)] },
+      { machine: 'a', sessions: [s(2, WT1), s(3, MAIN)] },
+      { machine: 'b', sessions: null },
+    ]
+    const collapsed = [
+      'pj:R1',
+      'pj:R9',
+      'm:a:pj:R1',
+      'm:a:ws:/w/app-feat-x',
+      'm:a:pj:R2',
+      'm:a:st:idle',
+      'm:b:pj:R5',
+      'm:gone:pj:R1',
+    ]
+    const kept = keysStillThere(collapsed, lists, true)
+    expect(collapsed.filter((k) => kept.has(k))).toEqual([
+      'pj:R1',
+      'm:a:pj:R1',
+      'm:a:ws:/w/app-feat-x',
+      'm:a:st:idle',
+      'm:b:pj:R5',
+    ])
+    expect(kept.has('pinned') && kept.has('m:a:pinned') && kept.has('st:waiting')).toBe(true)
+    // While the machines are not known yet, a machine missing from the lists keeps its keys.
+    const early = keysStillThere(collapsed, lists.slice(0, 1), false)
+    expect(collapsed.filter((k) => early.has(k))).toEqual([
+      'pj:R1',
+      'm:a:pj:R1',
+      'm:a:ws:/w/app-feat-x',
+      'm:a:pj:R2',
+      'm:a:st:idle',
+      'm:b:pj:R5',
+      'm:gone:pj:R1',
+    ])
   })
 })

@@ -5,9 +5,10 @@
 // is wrong with the folder (git can't be read, the folder is gone) and, while collapsed, how many
 // conversations it holds and the status that most needs you (not for a status group, whose
 // conversations all have the same). A row that stands for one folder (a workspace, or a project
-// with a single workspace) ends with + to start a conversation there, disabled while the folder
-// is not found. Everything shown comes from the sidebar's tree.
+// with a single workspace) ends with + to start a conversation there, on the row's machine,
+// disabled while the folder is not found or the machine cannot start one (PRD-33). Everything shown comes from the sidebar's tree.
 import { computed } from 'vue'
+import type { MachineId } from '../../api'
 import type { SessionStatus } from '../../sessions'
 import { texts } from '../../texts'
 import { openNewConversation } from '../../ui'
@@ -16,7 +17,13 @@ import type { IconName } from '../ui/icons'
 import StatusMark from '../ui/StatusMark.vue'
 import type { Workspace } from './model'
 
-const { kind, workspace, collapsed } = defineProps<{
+const {
+  kind,
+  workspace,
+  collapsed,
+  machine = 'local',
+  unusable = false,
+} = defineProps<{
   kind: 'project' | 'workspace' | 'status-group' | 'pinned'
   /** All the row's name shows. */
   label: string
@@ -31,6 +38,10 @@ const { kind, workspace, collapsed } = defineProps<{
   count: number
   /** The status shown while collapsed; `null` for none. */
   worst: SessionStatus | null
+  /** Where + starts a conversation; this one unless given. */
+  machine?: MachineId
+  /** The machine is offline or its Hub's version does not match. */
+  unusable?: boolean
 }>()
 const emit = defineEmits<{ toggle: [] }>()
 
@@ -112,9 +123,9 @@ const newInText = computed(() =>
       class="grid size-6 shrink-0 place-items-center rounded-md text-rail-muted opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100 hover:bg-rail-raise hover:text-rail-fg focus-visible:opacity-100 disabled:cursor-not-allowed disabled:text-rail-faint disabled:hover:bg-transparent max-md:opacity-100"
       :aria-label="newInText"
       :data-tip="newInText"
-      :disabled="workspace.missing"
+      :disabled="workspace.missing || unusable"
       data-test="new-in-folder"
-      @click="openNewConversation({ cwd: workspace.newIn })"
+      @click="openNewConversation({ cwd: workspace.newIn, machine })"
     >
       <Icon name="plus" :size="14" />
     </button>

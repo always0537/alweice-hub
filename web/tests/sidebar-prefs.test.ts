@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useMachinePrefs } from '../src/components/sidebar/machinePrefs'
 import { usePrefs } from '../src/components/sidebar/prefs'
 
 const KEY = 'alweice-hub-sidebar-view'
@@ -105,5 +106,45 @@ describe('usePrefs', () => {
     p.setSortBy('added')
     expect(setItem).toHaveBeenCalledTimes(2)
     expect(p.prefs.value.collapsed).toEqual(['st:idle'])
+  })
+})
+
+describe('useMachinePrefs (PRD-33)', () => {
+  const MACHINES_KEY = 'alweice-hub-sidebar-machines'
+
+  it('collapsed machines are kept (V5)', () => {
+    const p = useMachinePrefs()
+    expect(p.collapsed.value).toEqual([])
+    expect(localStorage.getItem(MACHINES_KEY)).toBeNull()
+
+    p.toggle('a')
+    expect(localStorage.getItem(MACHINES_KEY)).toBe('["a"]')
+    expect(useMachinePrefs().collapsed.value).toEqual(['a'])
+    p.toggle('local')
+    p.toggle('a')
+    expect(localStorage.getItem(MACHINES_KEY)).toBe('["local"]')
+    p.toggle('local')
+    expect(localStorage.getItem(MACHINES_KEY)).toBe('[]')
+    expect(useMachinePrefs().collapsed.value).toEqual([])
+  })
+
+  it('expand, keepOnly and bad data', () => {
+    localStorage.setItem(MACHINES_KEY, '["a","b",3,null]')
+    const setItem = vi.spyOn(Storage.prototype, 'setItem')
+    const p = useMachinePrefs()
+    expect(p.collapsed.value).toEqual(['a', 'b'])
+    p.expand('x')
+    p.keepOnly(new Set(['a', 'b', 'c']))
+    expect(setItem).not.toHaveBeenCalled()
+    p.expand('a')
+    expect(p.collapsed.value).toEqual(['b'])
+    p.keepOnly(new Set(['local']))
+    expect(p.collapsed.value).toEqual([])
+    expect(localStorage.getItem(MACHINES_KEY)).toBe('[]')
+
+    for (const saved of ['not json', '{"a":1}', '"a"', 'null']) {
+      localStorage.setItem(MACHINES_KEY, saved)
+      expect(useMachinePrefs().collapsed.value).toEqual([])
+    }
   })
 })

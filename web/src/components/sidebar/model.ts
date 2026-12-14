@@ -20,8 +20,11 @@
 //
 // The search (`query`) applies before grouping, and `count` and `worst` describe what is left.
 // `order` and `keysOf` ignore the search: they are worked out from the whole list.
+//
+// With other machines (PRD-33), `buildMachines` builds one tree per machine, each on its own: a
+// machine's conversations never land in another's groups, and each has its own pinned section.
 
-import type { Session, SessionFolder } from '../../api'
+import type { MachineId, Session, SessionFolder } from '../../api'
 import { STATUS_ORDER, statusOf, titleOf, type SessionStatus } from '../../sessions'
 import { texts } from '../../texts'
 
@@ -45,7 +48,7 @@ export interface Card {
   where: string
 }
 export interface Workspace {
-  /** `'ws:' + folder.key` */
+  /** `'ws:' + folder.key`, after the machine's prefix (`keyPrefix`). */
   key: string
   icon: 'main' | 'worktree' | 'folder'
   /** The branch (or `detached @ sha`), after the subpath if any; a folder not in git: its name. */
@@ -62,7 +65,10 @@ export interface Workspace {
   worst: SessionStatus
 }
 export interface Project {
-  /** `'pj:' + repo.key`; a folder not in git (or not known yet): `'pj:' + folder.key`. */
+  /**
+   * `'pj:' + repo.key`; a folder not in git (or not known yet): `'pj:' + folder.key`; after the
+   * machine's prefix (`keyPrefix`).
+   */
   key: string
   name: string
   /** The parent folder's name when another project has the same name (from the whole list). */
@@ -78,7 +84,7 @@ export interface Project {
   worst: SessionStatus
 }
 export interface StatusGroup {
-  /** `'st:' + status` */
+  /** `'st:' + status`, after the machine's prefix (`keyPrefix`). */
   key: string
   status: SessionStatus
   cards: Card[]
@@ -86,7 +92,8 @@ export interface StatusGroup {
   count: number
 }
 export interface Pinned {
-  key: 'pinned'
+  /** `'pinned'`, after the machine's prefix (`keyPrefix`). */
+  key: string
   cards: Card[]
   collapsed: boolean
   count: number
@@ -203,12 +210,14 @@ interface Context {
   collapsed: Set<string>
   /** The hint of each project whose name another project has too. */
   hints: Map<string, string | null>
+  /** Put before every collapse key: the machine's `keyPrefix`. */
+  prefix: string
 }
 
 function workspaceOf(cards: Card[], ctx: Context): Workspace {
   const s = cards[0]!.session
   const f = s.folder
-  const key = `ws:${f.key}`
+  const key = `${ctx.prefix}ws:${f.key}`
   let tip = s.cwd
   if (f.gitError !== null) tip = texts.cantReadGitWhy(f.gitError)
   else if (inGit(f) && f.branch === null) tip = `${s.cwd}\n${texts.notOnAnyBranch}`
@@ -235,7 +244,7 @@ function workspaceOf(cards: Card[], ctx: Context): Workspace {
 function projectsOf(cards: Card[], ctx: Context): Project[] {
   return groupBy(cards, (c) => projectKey(c.session)).map((mine) => {
     const s = mine[0]!.session
-    const key = projectKey(s)
+    const key = ctx.prefix + projectKey(s)
     const name = projectName(s)
     const workspaces = groupBy(mine, (c) => c.session.folder.key).map((w) => workspaceOf(w, ctx))
     const single = workspaces.length === 1 ? workspaces[0]! : null
@@ -263,7 +272,7 @@ function statusGroupsOf(cards: Card[], ctx: Context): StatusGroup[] {
       .filter((c) => c.status === status)
       .map((c) => ({ ...c, showWhere: true }))
     if (mine.length === 0) return []
-    const key = `st:${status}`
+    const key = `${ctx.prefix}st:${status}`
     return [{ key, status, cards: mine, collapsed: ctx.collapsed.has(key), count: mine.length }]
   })
 }
@@ -280,9 +289,9 @@ function layout(ctx: Context, filter: Filter): Pick<Tree, 'pinned' | 'groups'> {
     pinnedCards.length === 0
       ? null
       : {
-          key: PINNED_KEY,
+          key: ctx.prefix + PINNED_KEY,
           cards: pinnedCards,
-          collapsed: ctx.collapsed.has(PINNED_KEY),
+          collapsed: ctx.collapsed.has(ctx.prefix + PINNED_KEY),
           count: pinnedCards.length,
           worst: worstOf(pinnedCards),
         }
@@ -292,7 +301,8 @@ function layout(ctx: Context, filter: Filter): Pick<Tree, 'pinned' | 'groups'> {
 
 /** The cards of a group, top to bottom, with the collapse keys they are under. */
 function walk(tree: Pick<Tree, 'pinned' | 'groups'>): [Card, string[]][] {
-  const out: [Card, string[]][] = (tree.pinned?.cards ?? []).map((c) => [c, [PINNED_KEY]])
+  const { pinned } = tree
+  const out: [Card, string[]][] = pinned ? pinned.cards.map((c) => [c, [pinned.key]]) : []
   for (const g of tree.groups) {
     if ('status' in g) {
       for (const c of g.cards) out.push([c, [g.key]])
@@ -321,11 +331,21 @@ function hintsOf(sessions: Session[]): Map<string, string | null> {
   return hints
 }
 
+/**
+ * What every collapse key of machine `m`'s tree starts with. This machine's keys have none, so
+ * what was collapsed before there were other machines stays collapsed.
+ */
+export function keyPrefix(m: MachineId): string {
+  return m === 'local' ? '' : `m:${m}:`
+}
+
+/** `openId` is the open conversation of the machine `sessions` are of; `prefix` its `keyPrefix`. */
 export function buildTree(
   sessions: Session[],
   openId: string | null,
   prefs: Prefs,
   filter: Filter,
+  prefix = '',
 ): Tree {
   const compare = comparer(prefs.sortBy)
   const cards = sessions
@@ -336,6 +356,7 @@ export function buildTree(
     prefs,
     collapsed: new Set(prefs.collapsed),
     hints: hintsOf(sessions),
+    prefix,
   }
 
   const whole = walk(layout(ctx, NO_FILTER))
@@ -347,4 +368,87 @@ export function buildTree(
     order: whole.map(([c]) => c.session.id),
     keysOf,
   }
+}
+
+/** One machine in the sidebar, with the tree of its conversations. */
+export interface MachineTree {
+  machine: MachineId
+  tree: Tree
+  collapsed: boolean
+  /** How many conversations its tree shows, after the search. */
+  count: number
+  /** The status, of those its tree shows, that most needs you; `null` when it shows none. */
+  worst: SessionStatus | null
+}
+
+/**
+ * Every machine's tree, in `order`, each built on its own with the same view preferences: its
+ * own pinned section, groups and collapse keys (`keyPrefix`). `open` is the open conversation,
+ * of whichever machine; only that machine's tree counts it as open. A machine whose list is not
+ * known yet (`listOf` gives `null`) has an empty tree. `collapsedMachines` are the machines
+ * collapsed.
+ */
+export function buildMachines(
+  order: readonly MachineId[],
+  listOf: (m: MachineId) => Session[] | null,
+  open: { machine: MachineId; id: string } | null,
+  prefs: Prefs,
+  filter: Filter,
+  collapsedMachines: readonly MachineId[],
+): MachineTree[] {
+  return order.map((machine) => {
+    const openId = open !== null && open.machine === machine ? open.id : null
+    const tree = buildTree(listOf(machine) ?? [], openId, prefs, filter, keyPrefix(machine))
+    const cards = walk(tree).map(([c]) => c)
+    return {
+      machine,
+      tree,
+      collapsed: collapsedMachines.includes(machine),
+      count: cards.length,
+      worst: cards.length > 0 ? worstOf(cards) : null,
+    }
+  })
+}
+
+/**
+ * The collapse keys that still stand for a group, of those `collapsed`: the pinned section and
+ * the status groups of every machine on `lists`, and the projects and workspaces its list has
+ * (grouped by project whatever the grouping shown, so grouping by status for a while keeps them;
+ * the search aside, so searching never drops one). A machine whose list is not known yet
+ * (`sessions` is `null`) keeps all its keys, and while the machines are not known yet
+ * (`machinesKnown`) so does every other machine.
+ */
+export function keysStillThere(
+  collapsed: readonly string[],
+  lists: readonly { machine: MachineId; sessions: Session[] | null }[],
+  machinesKnown: boolean,
+): Set<string> {
+  const present = new Set<string>()
+  const unknown = new Set<string>()
+  const prefixes = new Set<string>()
+  for (const { machine, sessions } of lists) {
+    const prefix = keyPrefix(machine)
+    prefixes.add(prefix)
+    if (sessions === null) {
+      unknown.add(prefix)
+      continue
+    }
+    present.add(prefix + PINNED_KEY)
+    for (const s of STATUS_ORDER) present.add(`${prefix}st:${s}`)
+    const byProject: Prefs = { groupBy: 'project', sortBy: 'added', collapsed: [] }
+    const tree = buildTree(sessions, null, byProject, NO_FILTER, prefix)
+    for (const keys of Object.values(tree.keysOf)) for (const k of keys) present.add(k)
+  }
+  for (const k of collapsed) {
+    const prefix = machinePrefixOf(k)
+    if (unknown.has(prefix) || (!machinesKnown && !prefixes.has(prefix))) present.add(k)
+  }
+  return present
+}
+
+/** The `keyPrefix` a collapse key starts with: `''` for a key of this machine. */
+function machinePrefixOf(key: string): string {
+  if (!key.startsWith('m:')) return ''
+  const end = key.indexOf(':', 2)
+  return end < 0 ? '' : key.slice(0, end + 1)
 }

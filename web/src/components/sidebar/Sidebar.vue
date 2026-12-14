@@ -8,13 +8,18 @@
 // list; Agent settings, Devices, the theme, Lock now and Sign out below, and the agents' quota
 // (`UsagePanel`) sits above the footer, outside the list's scrolling. The address is the only
 // "selected": the sidebar never keeps its own.
+//
+// With other machines (PRD-33) the machines come first: this one, then the others in the order
+// they were added, each with its title row and its own tree (`buildMachines`) under it. Without
+// any, the list is this machine's tree alone, as it always was.
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import type { Session } from '../../api'
+import type { MachineId, Session } from '../../api'
 import { lockNow } from '../../lock'
 import { useNow } from '../../now'
-import { openId, sessionsState, STATUS_ORDER } from '../../sessions'
-import { selectedSessionId } from '../../selected'
+import { machineOf, machinesState } from '../../machines'
+import { openSession, sessionsOf, sessionsState } from '../../sessions'
+import { selectedMachine, selectedSessionId } from '../../selected'
 import { signOut } from '../../signOut'
 import { texts } from '../../texts'
 import { useTheme } from '../../theme'
@@ -23,12 +28,12 @@ import { clampWidth, SIDEBAR_WIDTH } from '../../useSidebarLayout'
 import markColor from '../../assets/alweice-mark-small.svg'
 import markWhite from '../../assets/alweice-mark-white.svg'
 import Icon from '../ui/Icon.vue'
-import StatusMark from '../ui/StatusMark.vue'
 import DeleteConversation from './DeleteConversation.vue'
-import GroupRow from './GroupRow.vue'
-import { buildTree, type Project, type StatusGroup } from './model'
+import { useMachinePrefs } from './machinePrefs'
+import MachineSection from './MachineSection.vue'
+import { buildMachines, keysStillThere } from './model'
 import { usePrefs } from './prefs'
-import SessionCard from './SessionCard.vue'
+import TreeGroups from './TreeGroups.vue'
 import UsagePanel from './UsagePanel.vue'
 import ViewOptions from './ViewOptions.vue'
 
@@ -40,6 +45,7 @@ const router = useRouter()
 const theme = useTheme()
 
 const selectedId = computed(() => selectedSessionId(route) ?? '')
+const selectedOn = computed(() => selectedMachine(route))
 
 // The cards' relative times count from this, moved on every 30 seconds.
 const now = useNow(30_000)
@@ -47,45 +53,67 @@ const now = useNow(30_000)
 const query = ref('')
 const filtering = computed(() => query.value.trim() !== '')
 
-const all = computed(() => sessionsState.sessions ?? [])
-
-// The view preferences (grouping, sorting, which groups are collapsed), read once here.
+// The view preferences (grouping, sorting, which groups are collapsed) and the machines
+// collapsed, read once here.
 const { prefs, setGroupBy, setSortBy, toggle, expand, keepOnly } = usePrefs()
-const tree = computed(() => buildTree(all.value, openId.value, prefs.value, { query: query.value }))
-// The tree's groups, typed by the grouping chosen.
-const projects = computed(() =>
-  prefs.value.groupBy === 'project' ? (tree.value.groups as Project[]) : [],
+const machinePrefs = useMachinePrefs()
+
+/** Whether the machines are shown: only once there is another one. */
+const layered = computed(() => machinesState.list.length > 0)
+const machines = computed(() =>
+  buildMachines(
+    layered.value ? machinesState.order : ['local'],
+    (m) => sessionsOf(m).sessions,
+    openSession.value,
+    prefs.value,
+    { query: query.value },
+    machinePrefs.collapsed.value,
+  ),
 )
-const statusGroups = computed(() =>
-  prefs.value.groupBy === 'status' ? (tree.value.groups as StatusGroup[]) : [],
+/** This machine's tree, shown alone without other machines. */
+const tree = computed(() => machines.value[0]!.tree)
+// While searching, a machine with nothing found is left out, as a group is.
+const shownMachines = computed(() =>
+  machines.value.filter((x) => !filtering.value || x.count > 0),
 )
 
-/** The tooltip of a project's row: its folder's, or the repo's main checkout. */
-function projectTip(p: Project): string {
-  if (p.single) return p.single.tip
-  const first = p.workspaces[0]?.cards[0]?.session
-  return first ? (first.folder.repo?.root ?? first.cwd) : ''
+function unusable(m: MachineId): boolean {
+  const view = machineOf(m)
+  return view !== null && (view.state === 'offline' || !view.compatible)
 }
 
-// Collapsed groups: remembered, dropped once a group is no longer on the list, and opened for
-// the selected conversation (from the address, or one just started or added). The keys on the
-// list come from the whole list, search aside, so searching never drops one; and those of
-// the projects and workspaces from the list grouped by project, whatever the grouping shown, so
-// grouping by status for a while keeps them.
-const projectKeys = computed(
-  () =>
-    buildTree(
-      all.value,
-      null,
-      { groupBy: 'project', sortBy: 'added', collapsed: [] },
-      { query: '' },
-    ).keysOf,
-)
+type Empty = 'noAgents' | 'loading' | 'none'
+const EMPTY: Record<Empty, { test: string; text: string }> = {
+  noAgents: { test: 'sidebar-no-agents', text: texts.sidebarNoAgents },
+  loading: { test: 'sessions-loading', text: texts.loading },
+  none: { test: 'sidebar-no-sessions', text: texts.sidebarNoConversations },
+}
+
+/**
+ * What machine `m`'s list shows while it holds no conversation; `null` while it holds some. For
+ * another machine, nothing while its list cannot be read (it says why on its title row), and no
+ * "no agents" (its own hint says more).
+ */
+function emptyOf(m: MachineId): Empty | null {
+  const st = sessionsOf(m)
+  if ((st.sessions?.length ?? 0) > 0) return null
+  if (m === 'local') {
+    if (st.hasAgents === false) return 'noAgents'
+    return st.sessions === null || st.hasAgents === null ? 'loading' : 'none'
+  }
+  if (st.sessions === null) return unusable(m) ? null : 'loading'
+  return 'none'
+}
+
+// Collapsed groups: remembered, dropped once a group is no longer on its machine's list, and
+// opened for the selected conversation (from the address, or one just started or added).
+// Which keys are still there is worked out from the whole lists (`keysStillThere`); a machine
+// whose list is not read yet keeps its own.
 watch(
   () => {
     if (sessionsState.sessions === null) return null
-    const present = new Set(['pinned', ...STATUS_ORDER.map((s) => `st:${s}`)])
-    for (const keys of Object.values(projectKeys.value)) for (const k of keys) present.add(k)
+    const lists = machinesState.order.map((m) => ({ machine: m, sessions: sessionsOf(m).sessions }))
+    const present = keysStillThere(prefs.value.collapsed, lists, machinesState.loaded)
     return [...present].sort().join('\n')
   },
   (present) => {
@@ -93,19 +121,32 @@ watch(
   },
   { immediate: true },
 )
-// Watching the keys too, not the id alone: a conversation just started is on the address before
-// it is on the list, and its groups open once it is.
-const selectedKeys = computed(() => tree.value.keysOf[selectedId.value] ?? [])
+// The machines collapsed: those no longer on the list are dropped once it is read.
 watch(
-  () => `${selectedId.value}\n${selectedKeys.value.join(',')}`,
+  () => (machinesState.loaded ? machinesState.order.join('\n') : null),
+  (order) => {
+    if (order !== null) machinePrefs.keepOnly(new Set(order.split('\n')))
+  },
+  { immediate: true },
+)
+// Watching the keys too, not the id alone: a conversation just started is on the address before
+// it is on the list, and its groups (and its machine) open once it is.
+const selectedKeys = computed(
+  () =>
+    machines.value.find((x) => x.machine === selectedOn.value)?.tree.keysOf[selectedId.value] ?? [],
+)
+watch(
+  () => `${selectedOn.value}\n${selectedId.value}\n${selectedKeys.value.join(',')}`,
   () => {
-    if (selectedKeys.value.length > 0) expand(selectedKeys.value)
+    if (selectedKeys.value.length === 0) return
+    expand(selectedKeys.value)
+    machinePrefs.expand(selectedOn.value)
   },
   { immediate: true },
 )
 
 // Deleting, after asking.
-const deleting = ref<Session | null>(null)
+const deleting = ref<{ session: Session; machine: MachineId } | null>(null)
 
 const nextTheme = computed(() => (theme.value === 'monokai' ? 'light' : 'monokai'))
 const toggleTheme = () => (theme.value = nextTheme.value)
@@ -226,170 +267,69 @@ const footBtn =
     </div>
 
     <div class="scroll-thin min-h-0 flex-1 overflow-y-auto px-2.5 pb-4">
-      <template v-if="all.length === 0">
+      <template v-if="!layered">
         <p
-          v-if="sessionsState.hasAgents === false"
+          v-if="emptyOf('local')"
           class="px-2 py-2 text-[12.5px] text-rail-faint"
-          data-test="sidebar-no-agents"
+          :data-test="EMPTY[emptyOf('local')!].test"
         >
-          {{ texts.sidebarNoAgents }}
+          {{ EMPTY[emptyOf('local')!].text }}
         </p>
-        <p
-          v-else-if="sessionsState.sessions === null || sessionsState.hasAgents === null"
-          class="px-2 py-2 text-[12.5px] text-rail-faint"
-          data-test="sessions-loading"
+        <div
+          v-else-if="filtering && tree.pinned === null && tree.groups.length === 0"
+          class="px-3 py-6 text-center text-[13px] text-rail-muted"
+          data-test="no-matching"
         >
-          {{ texts.loading }}
-        </p>
-        <p v-else class="px-2 py-2 text-[12.5px] text-rail-faint" data-test="sidebar-no-sessions">
-          {{ texts.sidebarNoConversations }}
-        </p>
-      </template>
-      <div
-        v-else-if="filtering && tree.pinned === null && tree.groups.length === 0"
-        class="px-3 py-6 text-center text-[13px] text-rail-muted"
-        data-test="no-matching"
-      >
-        <p>{{ texts.noMatching }}</p>
-      </div>
-
-      <section v-if="tree.pinned" class="mt-1.5" data-test="pinned">
-        <GroupRow
-          kind="pinned"
-          :label="texts.pinned"
-          :workspace="null"
-          :collapsed="tree.pinned.collapsed"
-          :count="tree.pinned.count"
-          :worst="tree.pinned.worst"
-          @toggle="toggle(tree.pinned.key)"
-        >
-          <template #icon>
-            <Icon name="pinFilled" :size="14" class="shrink-0 text-rail-faint" />
-          </template>
-        </GroupRow>
-        <ul
-          v-if="!tree.pinned.collapsed"
-          class="ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2.5"
-          data-test="card-list"
-        >
-          <SessionCard
-            v-for="c in tree.pinned.cards"
-            :key="c.session.id"
-            :session="c.session"
-            :status="c.status"
-            :show-where="c.showWhere"
-            :where="c.where"
-            :selected="c.session.id === selectedId"
-            :now="now"
-            @delete="deleting = c.session"
-          />
-        </ul>
-      </section>
-
-      <section v-for="p in projects" :key="p.key" class="mt-1.5" data-test="project">
-        <GroupRow
-          kind="project"
-          :label="p.title"
-          :hint="p.hint"
-          :tip="projectTip(p)"
-          :workspace="p.single"
-          :collapsed="p.collapsed"
-          :count="p.count"
-          :worst="p.worst"
-          @toggle="toggle(p.key)"
+          <p>{{ texts.noMatching }}</p>
+        </div>
+        <TreeGroups
+          :tree="tree"
+          :group-by="prefs.groupBy"
+          machine="local"
+          :selected-id="selectedOn === 'local' ? selectedId : ''"
+          :now="now"
+          :dimmed="false"
+          @toggle="toggle"
+          @delete="(session) => (deleting = { session, machine: 'local' })"
         />
-        <template v-if="!p.collapsed">
-          <ul
-            v-if="p.single"
-            class="ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2.5"
-            data-test="card-list"
-          >
-            <SessionCard
-              v-for="c in p.single.cards"
-              :key="c.session.id"
-              :session="c.session"
-              :status="c.status"
-              :show-where="c.showWhere"
-              :where="c.where"
-              :selected="c.session.id === selectedId"
-              :now="now"
-              @delete="deleting = c.session"
-            />
-          </ul>
-          <div
-            v-for="ws in p.workspaces"
-            :key="ws.key"
-            class="ml-1.5 border-l border-rail-line pl-2"
-            data-test="workspace"
-          >
-            <GroupRow
-              kind="workspace"
-              :label="ws.label"
-              :tip="ws.tip"
-              :workspace="ws"
-              :collapsed="ws.collapsed"
-              :count="ws.count"
-              :worst="ws.worst"
-              @toggle="toggle(ws.key)"
-            />
-            <ul
-              v-if="!ws.collapsed"
-              class="ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2.5"
-              data-test="card-list"
-            >
-              <SessionCard
-                v-for="c in ws.cards"
-                :key="c.session.id"
-                :session="c.session"
-                :status="c.status"
-                :show-where="c.showWhere"
-                :where="c.where"
-                :selected="c.session.id === selectedId"
-                :now="now"
-                @delete="deleting = c.session"
-              />
-            </ul>
-          </div>
-        </template>
-      </section>
-
-      <section
-        v-for="g in statusGroups"
-        :key="g.key"
-        class="mt-1.5"
-        :data-status="g.status"
-        data-test="status-group"
-      >
-        <GroupRow
-          kind="status-group"
-          :label="texts.statusGroup[g.status]"
-          :workspace="null"
-          :collapsed="g.collapsed"
-          :count="g.count"
-          :worst="null"
-          @toggle="toggle(g.key)"
+      </template>
+      <template v-else>
+        <div
+          v-if="filtering && shownMachines.length === 0"
+          class="px-3 py-6 text-center text-[13px] text-rail-muted"
+          data-test="no-matching"
         >
-          <!-- The row's name says the status already. -->
-          <template #icon><StatusMark :status="g.status" aria-hidden="true" /></template>
-        </GroupRow>
-        <ul
-          v-if="!g.collapsed"
-          class="ml-1.5 flex flex-col gap-1.5 border-l border-rail-line pt-0.5 pl-2.5"
-          data-test="card-list"
+          <p>{{ texts.noMatching }}</p>
+        </div>
+        <MachineSection
+          v-for="x in shownMachines"
+          :key="x.machine"
+          :machine="x.machine"
+          :view="machineOf(x.machine)"
+          :collapsed="x.collapsed"
+          :count="x.count"
+          :worst="x.worst"
+          @toggle="machinePrefs.toggle(x.machine)"
         >
-          <SessionCard
-            v-for="c in g.cards"
-            :key="c.session.id"
-            :session="c.session"
-            :status="c.status"
-            :show-where="c.showWhere"
-            :where="c.where"
-            :selected="c.session.id === selectedId"
+          <p
+            v-if="emptyOf(x.machine)"
+            class="px-2 py-2 text-[12.5px] text-rail-faint"
+            :data-test="EMPTY[emptyOf(x.machine)!].test"
+          >
+            {{ EMPTY[emptyOf(x.machine)!].text }}
+          </p>
+          <TreeGroups
+            :tree="x.tree"
+            :group-by="prefs.groupBy"
+            :machine="x.machine"
+            :selected-id="selectedOn === x.machine ? selectedId : ''"
             :now="now"
-            @delete="deleting = c.session"
+            :dimmed="unusable(x.machine)"
+            @toggle="toggle"
+            @delete="(session) => (deleting = { session, machine: x.machine })"
           />
-        </ul>
-      </section>
+        </MachineSection>
+      </template>
     </div>
 
     <UsagePanel />
@@ -477,6 +417,11 @@ const footBtn =
       />
     </div>
 
-    <DeleteConversation v-if="deleting" :session="deleting" @close="deleting = null" />
+    <DeleteConversation
+      v-if="deleting"
+      :session="deleting.session"
+      :machine="deleting.machine"
+      @close="deleting = null"
+    />
   </aside>
 </template>
