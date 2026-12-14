@@ -3,9 +3,13 @@
 //! sign-in is still valid. Every device gets it (decision 13); each send runs on its own, so a
 //! slow push service holds up no other device and no later notice (decision 24). No retry:
 //! `Push::send` logs what did not get through and marks a gone subscription.
+//!
+//! Before pushing, each notice also goes on the bus as a `session.notice` event with the title
+//! read for it (DESIGN-34 I1): a Hub that relays this core gets it there and pushes it itself.
 
 use std::sync::{Arc, Weak};
 
+use serde_json::json;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 
@@ -48,6 +52,11 @@ async fn run(
                 String::new()
             }
         };
+        live.publish(
+            "session.notice",
+            Some(&notice.session),
+            json!({ "kind": notice.kind.as_str(), "title": title }),
+        );
         drop(live);
         let subscriptions = match push.live().await {
             Ok(subscriptions) => subscriptions,
