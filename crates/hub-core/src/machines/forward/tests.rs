@@ -166,3 +166,41 @@ fn only_the_remotes_sign_in_answers_are_auth_errors() {
     ));
     assert!(!is_auth_error(StatusCode::NOT_FOUND, b""));
 }
+
+#[test]
+fn a_picture_pages_policy_names_this_core() {
+    let remote = "127.0.0.1:9000";
+    let policy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' \
+                  http://127.0.0.1:9000/picture-lib/ https://127.0.0.1:9000/picture-lib/; \
+                  img-src data: blob:; frame-ancestors http://127.0.0.1:9000 https://127.0.0.1:9000";
+    assert_eq!(
+        point_csp_here(policy, remote, "127.0.0.1:7801"),
+        "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' \
+         http://127.0.0.1:7801/picture-lib/ https://127.0.0.1:7801/picture-lib/; \
+         img-src data: blob:; frame-ancestors http://127.0.0.1:7801 https://127.0.0.1:7801"
+    );
+    // Through a proxy name.
+    assert_eq!(
+        point_csp_here(
+            "frame-ancestors https://127.0.0.1:9000;",
+            remote,
+            "hub.example"
+        ),
+        "frame-ancestors https://hub.example;"
+    );
+    // Only that whole name and port.
+    let others = "frame-ancestors http://127.0.0.1:90001 http://127.0.0.1:9000.evil \
+                  http://127.0.0.1:900 http://localhost:9000";
+    assert_eq!(point_csp_here(others, remote, "127.0.0.1:7801"), others);
+}
+
+#[test]
+fn only_a_picture_view_is_a_picture_page() {
+    assert!(is_picture_page(
+        "pictures/0123456789abcdef0123456789abcdef/view"
+    ));
+    assert!(!is_picture_page("pictures/0123/view/x"));
+    assert!(!is_picture_page("pictures/0123"));
+    assert!(!is_picture_page("pictures//view"));
+    assert!(!is_picture_page("sessions/x/view"));
+}

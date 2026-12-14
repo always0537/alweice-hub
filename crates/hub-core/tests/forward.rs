@@ -445,3 +445,53 @@ fn a_forward_nobody_listens_on_is_502() {
         MachineState::Connected
     );
 }
+
+#[test]
+fn a_remote_picture_pages_policy_points_at_this_core() {
+    let a = TestCore::start(&[]);
+    let b = TestCore::start(&[]);
+    connect_to(&a, "m1", &b);
+    let stored = post(
+        &b,
+        "/api/test/pictures",
+        &json!({"session": "S1", "path": "/d/flow.html", "title": "Flow",
+                "html": "<p>remote picture</p>", "createdAt": null})
+        .to_string(),
+    );
+    assert_eq!(stored.status, 200, "{}", stored.body);
+    let id = stored.json()["id"].as_str().unwrap().to_string();
+    let direct = get(&b, &format!("/api/pictures/{id}/view"));
+    let theirs = direct
+        .header("content-security-policy")
+        .unwrap()
+        .to_string();
+
+    let here = format!("127.0.0.1:{}", a.port);
+    let r = a.req(
+        "GET",
+        &format!("/api/machines/m1/api/pictures/{id}/view"),
+        &[("Host", &here), ("Authorization", &a.bearer())],
+        None,
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("<p>remote picture</p>"), "{}", r.body);
+    assert_eq!(r.body, direct.body);
+    let policy = r.header("content-security-policy").unwrap();
+    let there = format!("127.0.0.1:{}", b.port);
+    assert!(!policy.contains(&there), "{policy}");
+    assert_eq!(
+        policy,
+        theirs
+            .replace(&format!("http://{there}"), &format!("http://{here}"))
+            .replace(&format!("https://{there}"), &format!("https://{here}"))
+    );
+    assert!(
+        policy.contains(&format!("frame-ancestors http://{here} https://{here}")),
+        "{policy}"
+    );
+    assert!(policy.starts_with("sandbox allow-scripts;"), "{policy}");
+
+    // Any other forwarded answer keeps the remote's policy as it is.
+    let r = get(&a, &format!("/api/machines/m1/api/pictures/{id}"));
+    assert_eq!(r.status, 200, "{}", r.body);
+}

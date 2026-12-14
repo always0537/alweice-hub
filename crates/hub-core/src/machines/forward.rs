@@ -119,6 +119,41 @@ pub(crate) fn response_headers(incoming: &HeaderMap) -> HeaderMap {
     without(incoming, &[header::SET_COOKIE])
 }
 
+/// `pictures/<id>/view`: a picture page, whose policy names the hub that serves it.
+fn is_picture_page(rest: &str) -> bool {
+    matches!(
+        rest.split('/').collect::<Vec<_>>().as_slice(),
+        ["pictures", id, "view"] if !id.is_empty()
+    )
+}
+
+/// A remote picture page's policy (DESIGN-33 I4): every `http://<remote>` and `https://<remote>`
+/// in it becomes `http://<here>` and `https://<here>`, so `frame-ancestors` lets this core's
+/// page frame it and `script-src` loads `/picture-lib/` from this core. Every other source and
+/// directive stays as it is. A name followed by more of a port (`:80` in `:8000`) is not it.
+pub(crate) fn point_csp_here(policy: &str, remote: &str, here: &str) -> String {
+    let mut out = policy.to_string();
+    for scheme in ["http://", "https://"] {
+        let from = format!("{scheme}{remote}");
+        let to = format!("{scheme}{here}");
+        let mut done = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(at) = rest.find(&from) {
+            let after = &rest[at + from.len()..];
+            let whole = !after.starts_with(|c: char| {
+                c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':'
+            });
+            let before_ok = at == 0 || !rest[..at].ends_with(|c: char| c.is_ascii_alphanumeric());
+            done.push_str(&rest[..at]);
+            done.push_str(if whole && before_ok { &to } else { &from });
+            rest = after;
+        }
+        done.push_str(rest);
+        out = done;
+    }
+    out
+}
+
 /// `<rest>` as the client sent it (not decoded): `/api/machines/<id>/api/<rest>`.
 fn raw_rest(path: &str) -> Option<&str> {
     let after = path.strip_prefix("/api/machines/")?;
@@ -164,11 +199,16 @@ async fn forward(
         .map(|q| format!("?{q}"))
         .unwrap_or_default();
     let path = format!("/api/{raw}{query}");
+    let page_host = is_picture_page(&rest)
+        .then(|| parts.headers.get(header::HOST))
+        .flatten()
+        .and_then(|h| h.to_str().ok());
     let out = Outgoing {
         method: &parts.method,
         path: &path,
         headers: &parts.headers,
         body,
+        page_host,
     };
     match send(&state, &first, &out).await {
         Ok(Tried::Answer(resp)) => return resp,
@@ -205,6 +245,8 @@ struct Outgoing<'a> {
     path: &'a str,
     headers: &'a HeaderMap,
     body: Bytes,
+    /// For a picture page: the `Host` it was asked for here, which its policy is to name.
+    page_host: Option<&'a str>,
 }
 
 enum Tried {
@@ -262,6 +304,14 @@ async fn send(state: &AppState, to: &Target, out: &Outgoing<'_>) -> Result<Tried
         }
         _ => Body::new(incoming),
     };
+    let mut headers = headers;
+    if let Some(here) = out.page_host
+        && let Some(policy) = headers.get(header::CONTENT_SECURITY_POLICY)
+        && let Ok(policy) = policy.to_str()
+        && let Ok(policy) = HeaderValue::from_str(&point_csp_here(policy, &to.host, here))
+    {
+        headers.insert(header::CONTENT_SECURITY_POLICY, policy);
+    }
     let mut answer = Response::new(body);
     *answer.status_mut() = parts.status;
     *answer.headers_mut() = headers;
