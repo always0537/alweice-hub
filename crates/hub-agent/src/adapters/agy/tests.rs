@@ -13,8 +13,8 @@ use super::acp::{AcpClient, AcpMessage, MessageOrExit, RpcError};
 use super::sessions::{self, ShortLived};
 use crate::adapters::rfc3339;
 use crate::session::{
-    AgentCtx, DriverError, ExistingSession, Item, SessionEvent, StdioProcess, TodoEntry, TodoOp,
-    TodoStatus, ToolKind, ToolPicture, ToolTodos, input_json,
+    AgentCtx, DriverError, ExistingSession, Item, Renamed, SessionEvent, StdioProcess, TodoEntry,
+    TodoOp, TodoStatus, ToolKind, ToolPicture, ToolTodos, input_json,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -855,6 +855,48 @@ async fn missing_session_is_history_missing() {
         sessions::history(&fake.env(), S1, &work).await,
         Err(DriverError::HistoryMissing)
     );
+}
+
+/// Every file under `dir`, with its content, sorted by path.
+fn files_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(next) = todo.pop() {
+        for entry in std::fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                todo.push(path);
+            } else {
+                let content = std::fs::read(&path).unwrap();
+                out.push((path, content));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[tokio::test]
+async fn rename_is_not_supported_and_touches_nothing() {
+    let fake = Fake::new();
+    let work = work_dir(&fake);
+    let record = fake.home.join(".gemini/antigravity/conversations/s1.pb");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, b"agy's own record").unwrap();
+    let cli = fake.agy(&[]);
+    let root = fake.home.parent().unwrap().to_path_buf();
+    let before = files_under(&root);
+    let env = fake.env();
+    let ctx = AgentCtx {
+        env: &env,
+        dir: None,
+    };
+    assert_eq!(
+        Agy.sessions().rename(ctx, S1, &work, "x").await,
+        Ok(Renamed::NotSupported)
+    );
+    assert_eq!(files_under(&root), before);
+    assert!(read_recording(&cli).is_err(), "agy was run");
 }
 
 #[tokio::test]

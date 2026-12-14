@@ -1688,6 +1688,45 @@ async fn run_command_is_not_supported_by_default() {
 }
 
 #[tokio::test]
+async fn rename_defaults_to_not_supported() {
+    let home = tempfile::tempdir().unwrap();
+    let env = crate::AgentEnv {
+        home: home.path().to_path_buf(),
+        search_path: None,
+    };
+    let ctx = AgentCtx {
+        env: &env,
+        dir: None,
+    };
+    let driver: &dyn SessionDriver = &UNSUPPORTED;
+    assert_eq!(
+        driver
+            .rename(
+                ctx,
+                "8f1c2a4e-0000-4000-8000-000000000001",
+                home.path(),
+                "x"
+            )
+            .await,
+        Ok(Renamed::NotSupported)
+    );
+    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+
+    let mut live = Bare;
+    assert!(matches!(live.rename("x").await, Ok(None)));
+    let next = tokio::time::timeout(std::time::Duration::from_millis(20), live.next_event()).await;
+    assert!(next.is_err(), "an event came: {next:?}");
+}
+
+#[test]
+fn io_error_text() {
+    assert_eq!(
+        DriverError::Io("disk full".into()).to_string(),
+        "couldn't write the agent's record: disk full"
+    );
+}
+
+#[tokio::test]
 async fn stop_task_is_refused_by_default() {
     let mut live = Bare;
     assert!(matches!(

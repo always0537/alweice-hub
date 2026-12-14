@@ -1134,6 +1134,30 @@ async fn live_switches_reply_through_next_event() {
 }
 
 #[tokio::test]
+async fn live_rename_is_not_supported() {
+    let fake = Fake::new();
+    let cli = fake.agy(vec![on(
+        "session/prompt",
+        vec![result_of(&json!({"stopReason": "end_turn"}))],
+    )]);
+    let mut live = started(&fake).await;
+    let sent_before = recorded(&cli).len();
+
+    assert!(matches!(live.rename("New name").await, Ok(None)));
+    live.prompt("hi").await.unwrap();
+    let events = turn(&mut live).await;
+    assert_eq!(events.first(), Some(&SessionEvent::TurnStarted {}));
+    assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
+
+    let sent = closed(&mut live, &cli).await;
+    let after: Vec<&str> = sent[sent_before..]
+        .iter()
+        .filter_map(|l| l["method"].as_str())
+        .collect();
+    assert_eq!(after, ["session/prompt", "session/close"], "{sent:#?}");
+}
+
+#[tokio::test]
 async fn live_set_model_without_models() {
     let fake = Fake::new();
     let cli = fake.agy_with(CliScript {

@@ -18,8 +18,8 @@
 //! ```
 //!
 //! Missing keys are empty (`[]`, `null`, `false`, `{}`). An error is `{"kind", "message"}`, `kind`
-//! one of `history_missing`, `cli_not_found`, `spawn`, `protocol`, `rejected`, `exited` (the
-//! [`DriverError`] of that name; `message` is its text, where it has one). A hang never
+//! one of `history_missing`, `cli_not_found`, `spawn`, `protocol`, `rejected`, `exited`, `io`
+//! (the [`DriverError`] of that name; `message` is its text, where it has one). A hang never
 //! answers. A script that cannot be read or is not of this shape is
 //! `DriverError::Protocol("script: <why>")`.
 //!
@@ -515,6 +515,7 @@ impl ScriptError {
             "protocol" => DriverError::Protocol(message),
             "rejected" => DriverError::Rejected(message),
             "exited" => DriverError::Exited,
+            "io" => DriverError::Io(message),
             other => script_error(&format!("unknown error kind {other:?}")),
         }
     }

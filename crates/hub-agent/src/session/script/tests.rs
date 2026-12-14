@@ -174,6 +174,10 @@ async fn script_errors_map_to_driver_errors() {
             json!({"kind": "exited", "message": "ignored"}),
             DriverError::Exited,
         ),
+        (
+            json!({"kind": "io", "message": "m"}),
+            DriverError::Io("m".into()),
+        ),
     ];
     for (error, want) in cases {
         write(
