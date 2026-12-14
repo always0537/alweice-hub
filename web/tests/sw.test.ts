@@ -25,14 +25,14 @@ type FakePort = { reply(data: unknown): void }
 /** A tab: `answer` is what it replies when asked whether it views a conversation. */
 function tab(
   visibilityState: DocumentVisibilityState,
-  answer: ((session: string) => unknown) | 'silent' = 'silent',
+  answer: ((session: string, machine: string) => unknown) | 'silent' = 'silent',
 ) {
   return {
     visibilityState,
     postMessage: vi.fn((message: unknown, transfer?: unknown[]) => {
-      const m = message as { type: string; session: string }
+      const m = message as { type: string; session: string; machine: string }
       if (m.type !== 'alweice-viewing?' || answer === 'silent') return
-      ;(transfer![0] as FakePort).reply(answer(m.session))
+      ;(transfer![0] as FakePort).reply(answer(m.session, m.machine))
     }),
     focus: vi.fn(async () => {}),
   } satisfies SwWindow
@@ -160,7 +160,7 @@ describe('a push', () => {
       ...ICONS,
       tag: 'session-S1',
       renotify: true,
-      data: { session: 'S1' },
+      data: { session: 'S1', machine: null },
     })
   })
 
@@ -176,7 +176,7 @@ describe('a push', () => {
         ...ICONS,
         tag: 'session-S1',
         renotify: true,
-        data: { session: 'S1' },
+        data: { session: 'S1', machine: null },
       })
     }
   })
@@ -195,7 +195,7 @@ describe('a push', () => {
       body: 'Notifications are on for this device.',
       ...ICONS,
       tag: 'alweice-test',
-      data: { session: null },
+      data: { session: null, machine: null },
     })
     expect(scope.clients.matchAll).not.toHaveBeenCalled()
     expect(viewer.postMessage).not.toHaveBeenCalled()
@@ -224,7 +224,7 @@ describe('a push', () => {
           body: 'Something changed in Alweice Hub.',
           ...ICONS,
           tag: 'alweice-other',
-          data: { session: null },
+          data: { session: null, machine: null },
         },
       )
       expect(scope.clients.matchAll).not.toHaveBeenCalled()
@@ -284,9 +284,80 @@ describe('a push', () => {
       includeUncontrolled: true,
     })
     const [message, transfer] = shown.postMessage.mock.calls[0]!
-    expect(message).toEqual({ type: 'alweice-viewing?', session: 'S1' })
+    expect(message).toEqual({ type: 'alweice-viewing?', session: 'S1', machine: 'local' })
     expect(transfer).toHaveLength(1)
     expect(typeof (transfer![0] as FakePort).reply).toBe('function')
+  })
+})
+
+describe("another machine's push (PRD-34)", () => {
+  const remote = { ...done, title: 'Fix', machine: { id: 'a', name: 'dev-box' } }
+
+  it('says the machine, and its tag and data hold it', async () => {
+    for (const [kind, body] of [
+      ['needs_you', 'Needs you · dev-box'],
+      ['done', 'Done · dev-box'],
+      ['failed', 'Failed · dev-box'],
+    ]) {
+      const scope = scopeWith([])
+      await push(scope, { ...remote, kind })
+      expect(scope.registration.showNotification).toHaveBeenCalledExactlyOnceWith('Fix', {
+        body,
+        ...ICONS,
+        tag: 'session-a:S1',
+        renotify: true,
+        data: { session: 'S1', machine: 'a' },
+      })
+    }
+    const untitled = scopeWith([])
+    await push(untitled, { ...remote, title: '' })
+    expect(untitled.registration.showNotification.mock.calls[0]![0]).toBe('New conversation')
+  })
+
+  it("a machine it can't read is something it can't read", async () => {
+    for (const machine of ['a', { id: 'a' }, { id: 1, name: 'x' }, { id: 'a', name: 2 }, null]) {
+      const viewer = tab('visible', () => ({ viewing: true }))
+      const scope = scopeWith([viewer])
+      await push(scope, { ...remote, machine })
+      expect(scope.registration.showNotification, JSON.stringify(machine)).toHaveBeenCalledWith(
+        'Alweice Hub',
+        {
+          body: 'Something changed in Alweice Hub.',
+          ...ICONS,
+          tag: 'alweice-other',
+          data: { session: null, machine: null },
+        },
+      )
+      expect(scope.clients.matchAll).not.toHaveBeenCalled()
+    }
+  })
+
+  it('asks the tabs about that machine', async () => {
+    const shown = tab('visible', () => ({ viewing: false }))
+    const scope = scopeWith([shown])
+    await push(scope, remote)
+    expect(shown.postMessage.mock.calls[0]![0]).toEqual({
+      type: 'alweice-viewing?',
+      session: 'S1',
+      machine: 'a',
+    })
+    expect(scope.registration.showNotification).toHaveBeenCalledOnce()
+
+    // A tab viewing that machine's S1 stops it; one viewing this machine's S1 does not.
+    const viewer = tab('visible', (session, machine) => ({
+      viewing: session === 'S1' && machine === 'a',
+    }))
+    const there = scopeWith([viewer])
+    await push(there, remote)
+    expect(there.registration.showNotification).not.toHaveBeenCalled()
+    const here = scopeWith([viewer])
+    await push(here, done)
+    expect(viewer.postMessage.mock.calls.at(-1)![0]).toEqual({
+      type: 'alweice-viewing?',
+      session: 'S1',
+      machine: 'local',
+    })
+    expect(here.registration.showNotification).toHaveBeenCalledOnce()
   })
 })
 
@@ -305,6 +376,7 @@ describe('a click on a notice', () => {
     expect(first.postMessage).toHaveBeenCalledExactlyOnceWith({
       type: 'alweice-open',
       session: 'S1',
+      machine: 'local',
     })
     expect(second.focus).not.toHaveBeenCalled()
     expect(second.postMessage).not.toHaveBeenCalled()
@@ -324,6 +396,47 @@ describe('a click on a notice', () => {
     expect(odd.clients.openWindow).toHaveBeenCalledWith(
       '/sessions/..%2Fx%3Fy%23z?from=notification',
     )
+  })
+
+  it("a click on another machine's notice (PRD-34)", async () => {
+    const none = scopeWith([])
+    await click(none, { session: 'S1', machine: 'a' })
+    expect(none.clients.openWindow).toHaveBeenCalledExactlyOnceWith(
+      '/m/a/sessions/S1?from=notification',
+    )
+    // Both ids are escaped.
+    const odd = scopeWith([])
+    await click(odd, { session: 'S/1', machine: 'a b' })
+    expect(odd.clients.openWindow).toHaveBeenCalledWith('/m/a%20b/sessions/S%2F1?from=notification')
+    const local = scopeWith([])
+    await click(local, { session: 'S1', machine: null })
+    expect(local.clients.openWindow).toHaveBeenCalledWith('/sessions/S1?from=notification')
+
+    const first = tab('visible')
+    const some = scopeWith([first, tab('visible')])
+    await click(some, { session: 'S1', machine: 'a' })
+    expect(first.focus).toHaveBeenCalledOnce()
+    expect(first.postMessage).toHaveBeenCalledExactlyOnceWith({
+      type: 'alweice-open',
+      session: 'S1',
+      machine: 'a',
+    })
+
+    // A machine that is not a string (or none, from an older worker): this machine's.
+    for (const data of [
+      { session: 'S1', machine: null },
+      { session: 'S1' },
+      { session: 'S1', machine: 5 },
+      { session: 'S1', machine: { id: 'a' } },
+    ]) {
+      const t = tab('visible')
+      await click(scopeWith([t]), data)
+      expect(t.postMessage, JSON.stringify(data)).toHaveBeenCalledExactlyOnceWith({
+        type: 'alweice-open',
+        session: 'S1',
+        machine: 'local',
+      })
+    }
   })
 
   it('a click on a notice without a conversation', async () => {

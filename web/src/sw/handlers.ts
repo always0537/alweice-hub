@@ -4,15 +4,24 @@
 // handler: nothing is cached and every request goes to the network (PRD-25 decision 9), so an
 // updated Hub is what opens next time.
 //
+// A conversation of another machine this Hub manages (PRD-34) comes with that machine's id and
+// name: its notice says the machine after what happened ("Needs you · dev-box"), its tag holds
+// the machine, and the question to the tabs and the click both carry it, so a tab compares and
+// opens the conversation of that machine, never this machine's one with the same id. A
+// conversation of this machine is `local` in what goes to the tabs.
+//
 // The repo's TypeScript has only the DOM's types, not the worker's (no ServiceWorkerGlobalScope,
 // PushEvent and the like), so the worker is described here by just what it uses. Each function
 // takes that scope and the event, which also lets the tests hand in fakes.
 //
 // It talks to the core only to give it a subscription the browser replaced
 // (`pushsubscriptionchange`), with plain `fetch`: the page's api.ts would bring Vue and the page's
-// state into the worker.
+// state into the worker (its types alone are taken). paths.ts gives the addresses and tags the
+// page uses too.
 
+import type { MachineId } from '../api'
 import { fromBase64url } from '../base64url'
+import { noticeTag, sessionPath } from '../paths'
 import { texts } from '../texts'
 
 /** How long a visible tab has to say whether it is looking at the conversation. */
@@ -86,11 +95,17 @@ export interface SwScope {
   ): void
 }
 
+/** A conversation of a machine, as the worker asks the tabs about it and opens it. */
+export interface NoticeOf {
+  session: string
+  machine: MachineId
+}
+
 /** What to show for a push, and the conversation to ask the tabs about first (if any). */
 export interface Notice {
   title: string
   options: NoticeOptions
-  ask: string | null
+  ask: NoticeOf | null
 }
 
 const ICONS = { icon: '/icons/icon-192.png', badge: '/icons/badge-96.png' }
@@ -100,42 +115,71 @@ const isSessionKind = (kind: unknown): kind is SessionKind =>
   typeof kind === 'string' && Object.hasOwn(texts.pushKind, kind)
 
 /**
- * The notification for a push's content (DESIGN-25 I6): `{ v: 1, kind, session, title }`.
- * Something it cannot read (another version, a field missing, not JSON) still shows one, as
- * every push must: only a core and web app of different versions send that.
+ * The push's `machine`: `null` when there is none (a conversation of this machine), `undefined`
+ * when it is there but not `{ id, name }` as strings.
+ */
+function machineOf(push: Record<string, unknown>): { id: string; name: string } | null | undefined {
+  if (!Object.hasOwn(push, 'machine')) return null
+  const m = push.machine as { id?: unknown; name?: unknown } | null
+  return typeof m === 'object' && m !== null && typeof m.id === 'string' && typeof m.name === 'string'
+    ? { id: m.id, name: m.name }
+    : undefined
+}
+
+/**
+ * The notification for a push's content (DESIGN-25 I6): `{ v: 1, kind, session, title }`, and
+ * `machine: { id, name }` for another machine's conversation (DESIGN-34 I3). Something it cannot
+ * read (another version, a field missing, not JSON) still shows one, as every push must: only a
+ * core and web app of different versions send that. `data` always has `session` and `machine`
+ * (`null` for this machine's), for the click.
  */
 export function noticeFor(data: unknown): Notice {
   const push = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>
   if (push.v === 1 && push.kind === 'test') {
     return {
       title: texts.appName,
-      options: { body: texts.pushTestBody, ...ICONS, tag: 'alweice-test', data: { session: null } },
+      options: {
+        body: texts.pushTestBody,
+        ...ICONS,
+        tag: 'alweice-test',
+        data: { session: null, machine: null },
+      },
       ask: null,
     }
   }
   const { session, title } = push
+  const machine = machineOf(push)
   if (
     push.v === 1 &&
     isSessionKind(push.kind) &&
     typeof session === 'string' &&
-    typeof title === 'string'
+    typeof title === 'string' &&
+    machine !== undefined
   ) {
+    const kind = texts.pushKind[push.kind]
+    const m: MachineId = machine?.id ?? 'local'
     return {
       title: title || texts.untitledConversation,
       options: {
-        body: texts.pushKind[push.kind],
+        // The machine's name goes in the body only, as text.
+        body: machine === null ? kind : texts.pushKindOn(kind, machine.name),
         ...ICONS,
         // One notice per conversation on this device: a newer one takes its place, and sounds.
-        tag: `session-${session}`,
+        tag: noticeTag(m, session),
         renotify: true,
-        data: { session },
+        data: { session, machine: machine?.id ?? null },
       },
-      ask: session,
+      ask: { session, machine: m },
     }
   }
   return {
     title: texts.appName,
-    options: { body: texts.pushOtherBody, ...ICONS, tag: 'alweice-other', data: { session: null } },
+    options: {
+      body: texts.pushOtherBody,
+      ...ICONS,
+      tag: 'alweice-other',
+      data: { session: null, machine: null },
+    },
     ask: null,
   }
 }
@@ -153,10 +197,10 @@ function readPush(data: PushEventLike['data']): unknown {
 const newMessageChannel = (): Channel => new MessageChannel()
 
 /**
- * Asks one tab whether it is looking at `session`; no answer within `VIEWING_TIMEOUT_MS`
+ * Asks one tab whether it is looking at that conversation; no answer within `VIEWING_TIMEOUT_MS`
  * (an older page that does not know the question) counts as no.
  */
-function askTab(tab: SwWindow, session: string, newChannel: () => Channel): Promise<boolean> {
+function askTab(tab: SwWindow, ask: NoticeOf, newChannel: () => Channel): Promise<boolean> {
   return new Promise((resolve) => {
     const channel = newChannel()
     let settled = false
@@ -174,7 +218,10 @@ function askTab(tab: SwWindow, session: string, newChannel: () => Channel): Prom
       settle(typeof answer === 'object' && answer !== null && answer.viewing === true)
     }
     try {
-      tab.postMessage({ type: 'alweice-viewing?', session }, [channel.port2])
+      tab.postMessage(
+        { type: 'alweice-viewing?', session: ask.session, machine: ask.machine },
+        [channel.port2],
+      )
     } catch {
       settle(false)
     }
@@ -182,18 +229,18 @@ function askTab(tab: SwWindow, session: string, newChannel: () => Channel): Prom
 }
 
 /**
- * Whether a tab in front on this device is looking at `session` (ADR-25-3). Every visible tab
- * is asked at once, including tabs not controlled yet (the first registration); hidden ones are
- * not asked.
+ * Whether a tab in front on this device is looking at that conversation (ADR-25-3). Every visible
+ * tab is asked at once, including tabs not controlled yet (the first registration); hidden ones
+ * are not asked.
  */
 async function someTabViews(
   scope: SwScope,
-  session: string,
+  ask: NoticeOf,
   newChannel: () => Channel,
 ): Promise<boolean> {
   const tabs = await scope.clients.matchAll({ type: 'window', includeUncontrolled: true })
   const visible = tabs.filter((t) => t.visibilityState === 'visible')
-  const answers = await Promise.all(visible.map((t) => askTab(t, session, newChannel)))
+  const answers = await Promise.all(visible.map((t) => askTab(t, ask, newChannel)))
   return answers.includes(true)
 }
 
@@ -222,32 +269,40 @@ export function onPush(
   event.waitUntil(showPush(scope, readPush(event.data), newChannel))
 }
 
-async function openFromNotice(scope: SwScope, session: string | null): Promise<void> {
+async function openFromNotice(scope: SwScope, open: NoticeOf | null): Promise<void> {
   // Most recently focused first.
   const [tab] = await scope.clients.matchAll({ type: 'window', includeUncontrolled: true })
   if (tab === undefined) {
-    // The path is made of the conversation's id only, never of what the push said otherwise.
+    // The path is made of the machine's and the conversation's ids only, never of what the push
+    // said otherwise.
     const path =
-      session === null ? '/' : `/sessions/${encodeURIComponent(session)}?from=notification`
+      open === null ? '/' : `${sessionPath(open.machine, open.session)}?from=notification`
     await scope.clients.openWindow(path)
     return
   }
   await tab.focus().catch(() => {})
-  if (session !== null) tab.postMessage({ type: 'alweice-open', session })
+  if (open !== null) {
+    tab.postMessage({ type: 'alweice-open', session: open.session, machine: open.machine })
+  }
 }
 
 /**
  * `notificationclick`: closes the notice and brings the most recent tab to its conversation,
- * or opens one when there is no tab (DESIGN-25 I8).
+ * or opens one when there is no tab (DESIGN-25 I8). A `machine` that is not a string (a notice
+ * an older worker showed has none) is this machine.
  */
 export function onNotificationClick(scope: SwScope, event: ClickEventLike): void {
   event.notification.close()
-  const data = event.notification.data as { session?: unknown } | null
-  const session =
-    typeof data === 'object' && data !== null && typeof data.session === 'string'
-      ? data.session
+  const data = event.notification.data as { session?: unknown; machine?: unknown } | null
+  const known = typeof data === 'object' && data !== null
+  const open: NoticeOf | null =
+    known && typeof data.session === 'string'
+      ? {
+          session: data.session,
+          machine: typeof data.machine === 'string' ? data.machine : 'local',
+        }
       : null
-  event.waitUntil(openFromNotice(scope, session))
+  event.waitUntil(openFromNotice(scope, open))
 }
 
 async function resubscribe(scope: SwScope, event: SubscriptionChangeEventLike): Promise<void> {
