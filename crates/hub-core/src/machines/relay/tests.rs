@@ -128,3 +128,23 @@ fn a_relayed_event_is_the_remotes_with_the_machine_id() {
                "data": {"n": 7}})
     );
 }
+
+#[test]
+fn viewers_are_told_again_between_none_and_some() {
+    assert!(viewers_due(0, 1));
+    assert!(viewers_due(2, 0));
+    assert!(!viewers_due(1, 2));
+    assert!(!viewers_due(2, 1));
+    assert!(!viewers_due(0, 0));
+}
+
+#[test]
+fn the_viewers_message() {
+    let Message::Text(text) = viewers(2) else {
+        panic!("not text");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap(),
+        json!({"type": "viewers", "browsers": 2})
+    );
+}

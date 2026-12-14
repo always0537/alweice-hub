@@ -12,6 +12,10 @@
 //! the machine connects, when the relay first reaches it, and after that only when the remote
 //! started over (another `run`, or `resync`).
 //!
+//! The socket says it is a relay (`relay=1`, DESIGN-34 I2), and tells the remote whether any
+//! browser looks at this core (`viewers`): the remote then reads its quotas as if one looked at
+//! it, and leaves pushing its notices to this core.
+//!
 //! What starts and ends the tasks is this core's own bus: `machine.state` (and
 //! `machine.removed`). The same task keeps the machine's session list for the forwarding
 //! (`cache`).
@@ -24,8 +28,8 @@ use axum::http::{HeaderValue, StatusCode, header};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
-use tokio::sync::broadcast;
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -226,6 +230,8 @@ struct Inner {
     // Read from the next commit on, once the relay sends what it takes in.
     #[allow(dead_code)]
     notices: UnboundedSender<RemoteNotice>,
+    /// `AppState::browsers`: how many browsers look at this core, for `viewers`.
+    browsers: watch::Receiver<usize>,
     tasks: Mutex<HashMap<MachineId, JoinHandle<()>>>,
     supervisor: Mutex<Option<JoinHandle<()>>>,
 }
@@ -242,11 +248,13 @@ pub struct Relay {
 
 impl Relay {
     /// Starts following `sessions`' bus for the machines' states; the remotes' notices go to
-    /// `notices`. `capacity`: how far a subscriber may fall behind, as on the bus.
+    /// `notices`, and each remote is told whether `browsers` (this core's) is above 0.
+    /// `capacity`: how far a subscriber may fall behind, as on the bus.
     pub(crate) fn start(
         machines: Machines,
         sessions: &Arc<Sessions>,
         notices: UnboundedSender<RemoteNotice>,
+        browsers: watch::Receiver<usize>,
         capacity: usize,
     ) -> Relay {
         let relay = Relay {
@@ -254,6 +262,7 @@ impl Relay {
                 buffers: Mutex::new(Buffers::new(capacity)),
                 machines,
                 notices,
+                browsers,
                 tasks: Mutex::default(),
                 supervisor: Mutex::default(),
             }),
@@ -412,7 +421,9 @@ impl Relay {
     }
 
     /// Takes in one socket's events until it ends. `announce`: `machine.resync` is still due
-    /// for this connection of the machine.
+    /// for this connection of the machine. Tells the remote how many browsers look at this
+    /// core (`viewers`) once the socket is open, then each time that goes from none to some or
+    /// back.
     async fn read(
         &self,
         id: &str,
@@ -420,53 +431,94 @@ impl Relay {
         announce: &mut bool,
         list: &Coalesced,
     ) {
-        use futures_util::StreamExt;
+        use futures_util::{SinkExt, StreamExt};
+        let mut browsers = self.inner.browsers.clone();
+        let mut told = *browsers.borrow_and_update();
+        if socket.send(viewers(told)).await.is_err() {
+            return;
+        }
+        // Gone only when the core is: the relay is about to end too.
+        let mut counting = true;
         // Set right after `machine.resync` went out for `hello`, so the `resync` that follows
         // it does not send a second one.
         let mut announced = false;
-        while let Some(Ok(message)) = socket.next().await {
-            let text = match message {
-                Message::Text(text) => text,
-                Message::Close(_) => return,
-                _ => continue,
-            };
-            let Ok(event) = serde_json::from_str::<Value>(&text) else {
-                continue;
-            };
-            let seq = event["seq"].as_u64().unwrap_or(0);
-            match event["type"].as_str() {
-                Some("hello") => {
-                    let run = event["data"]["run"].as_str().unwrap_or_default();
-                    let other = locked(&self.inner.buffers).hello(id, run);
-                    announced = *announce || other;
-                    if announced {
-                        *announce = false;
-                        self.resync_browsers(id);
-                    }
-                }
-                Some("resync") => {
-                    locked(&self.inner.buffers).resync(id, seq);
-                    if !announced {
-                        self.resync_browsers(id);
-                    }
-                    announced = false;
-                }
-                Some(kind) => {
-                    announced = false;
-                    let relayed = RemoteEvent {
-                        machine: id.to_string(),
-                        seq,
-                        kind: kind.to_string(),
-                        session: event["session"].as_str().map(str::to_string),
-                        data: event.get("data").cloned().unwrap_or(Value::Null),
+        loop {
+            // Both are cancel-safe. The remote's socket is read all along (also while the count
+            // changes): tungstenite answers its pings only as it reads, and a relay that
+            // answers none is closed by the remote.
+            tokio::select! {
+                message = socket.next() => {
+                    let Some(Ok(message)) = message else {
+                        return;
                     };
-                    locked(&self.inner.buffers).push(relayed);
-                    if cache::changes_the_list(kind) {
-                        list.poke();
+                    match message {
+                        Message::Text(text) => self.take(id, &text, announce, &mut announced, list),
+                        Message::Close(_) => return,
+                        _ => {}
                     }
                 }
-                None => {}
+                changed = browsers.changed(), if counting => {
+                    if changed.is_err() {
+                        counting = false;
+                        continue;
+                    }
+                    let now = *browsers.borrow_and_update();
+                    if viewers_due(told, now) {
+                        told = now;
+                        if socket.send(viewers(now)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    /// One text message of the remote's socket.
+    fn take(
+        &self,
+        id: &str,
+        text: &str,
+        announce: &mut bool,
+        announced: &mut bool,
+        list: &Coalesced,
+    ) {
+        let Ok(event) = serde_json::from_str::<Value>(text) else {
+            return;
+        };
+        let seq = event["seq"].as_u64().unwrap_or(0);
+        match event["type"].as_str() {
+            Some("hello") => {
+                let run = event["data"]["run"].as_str().unwrap_or_default();
+                let other = locked(&self.inner.buffers).hello(id, run);
+                *announced = *announce || other;
+                if *announced {
+                    *announce = false;
+                    self.resync_browsers(id);
+                }
+            }
+            Some("resync") => {
+                locked(&self.inner.buffers).resync(id, seq);
+                if !*announced {
+                    self.resync_browsers(id);
+                }
+                *announced = false;
+            }
+            Some(kind) => {
+                *announced = false;
+                let relayed = RemoteEvent {
+                    machine: id.to_string(),
+                    seq,
+                    kind: kind.to_string(),
+                    session: event["session"].as_str().map(str::to_string),
+                    data: event.get("data").cloned().unwrap_or(Value::Null),
+                };
+                locked(&self.inner.buffers).push(relayed);
+                if cache::changes_the_list(kind) {
+                    list.poke();
+                }
+            }
+            None => {}
         }
     }
 
@@ -485,8 +537,8 @@ enum OpenError {
     Failed,
 }
 
-/// Opens `ws://<forward>/api/events?since=<since>&run=<run>` as the remote expects it: its
-/// `Host` and token.
+/// Opens `ws://<forward>/api/events?since=<since>&run=<run>&relay=1` as the remote expects it:
+/// its `Host` and token. `relay=1` tells it a Hub relays it, which pushes its notices.
 async fn open(
     base: &str,
     host: &str,
@@ -499,6 +551,7 @@ async fn open(
     if let Some(run) = run {
         url.push_str(&format!("&run={run}"));
     }
+    url.push_str("&relay=1");
     let mut request = url.into_client_request().map_err(|_| OpenError::Failed)?;
     let headers = request.headers_mut();
     headers.insert(
@@ -531,4 +584,19 @@ async fn open(
     tokio::time::timeout(OPEN_TIMEOUT, opening)
         .await
         .unwrap_or(Err(OpenError::Failed))
+}
+
+/// The `viewers` message saying this core has `browsers` browsers (DESIGN-34 I2).
+fn viewers(browsers: usize) -> Message {
+    Message::Text(
+        json!({ "type": "viewers", "browsers": browsers })
+            .to_string()
+            .into(),
+    )
+}
+
+/// Whether the remote is told again, having been told `told` and the count now `now`: only
+/// whether there is any browser matters to it.
+fn viewers_due(told: usize, now: usize) -> bool {
+    (told > 0) != (now > 0)
 }

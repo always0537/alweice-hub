@@ -732,6 +732,7 @@ pub async fn serve(
         (*machines).clone(),
         &sessions,
         remote_tx,
+        browsers_tx.subscribe(),
         config
             .hooks
             .events_capacity()
