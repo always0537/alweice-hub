@@ -485,6 +485,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .route(auth::LOGOUT_PATH, post(auth::logout))
         .route(hub::HUB_PATH, get(hub::info))
         .route(hub::STOP_PATH, post(hub::stop))
+        .route(hub::UPDATE_PATH, post(hub::update).get(hub::update_state))
         .route(agent_mcp::MCP_PATH, post(agent_mcp::handle))
         .merge(agents::routes())
         .merge(dirs::routes())
@@ -752,7 +753,7 @@ pub async fn serve(
         add_jobs: Jobs::default(),
         self_update,
     });
-    let app = router(state);
+    let app = router(state.clone());
     let (stop, stopped) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
         axum::serve(listener, app)
@@ -763,6 +764,8 @@ pub async fn serve(
     });
     // After the routes are up; no machine waits for another.
     machines.connect_all();
+    // In the background: only `GET /api/hub/update` waits for it.
+    tokio::spawn(async move { state.self_update.take_over().await });
     Ok(RunningServer {
         addr,
         web_found,

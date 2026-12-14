@@ -189,6 +189,17 @@ impl ApiError {
         )
     }
 
+    /// This machine's update (PRD-35) is already running: `message` is the core's own line, or
+    /// the line `update` printed when another install holds the install lock.
+    pub fn update_running(message: impl Into<String>) -> ApiError {
+        Self::new(StatusCode::CONFLICT, "UPDATE_RUNNING", message)
+    }
+
+    /// `update --background` did not start; `message` says why.
+    pub fn update_start_failed(message: impl Into<String>) -> ApiError {
+        Self::new(StatusCode::BAD_GATEWAY, "UPDATE_START_FAILED", message)
+    }
+
     pub fn bad_host() -> ApiError {
         Self::new(StatusCode::MISDIRECTED_REQUEST, "BAD_HOST", "Unknown host.")
     }
