@@ -118,6 +118,13 @@ describe('Markdown', () => {
     expect(other.text()).toBe('Copy code')
   })
 
+  it('inline code is code while the answer still streams', () => {
+    const w = render('看 `foo()` 然後', true)
+    expect(w.classes()).toContain('is-streaming')
+    expect(w.find('p code').exists()).toBe(true)
+    expect(w.find('p code').text()).toBe('foo()')
+  })
+
   it('half a code block heals once it closes', async () => {
     const half = 'a\n```js\nconst x = 1\n\n# not heading'
     const w = render(half, true)
