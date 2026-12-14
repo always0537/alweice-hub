@@ -9,12 +9,13 @@ use serde_json::{Value, json};
 
 use super::background::Tracker;
 use super::server::{handshake, spawn};
-use super::{items, limits, rollout, sessions};
+use super::{items, limits, requests, rollout, sessions};
 use crate::adapters::jsonrpc::{METHOD_NOT_FOUND, MessageOrExit, RpcClient, RpcError, RpcMessage};
+use crate::adapters::relative::relative_to;
 use crate::agent_mcp::SERVER_NAME;
 use crate::session::{
-    AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, Item, LiveSession, Reply, SessionEvent,
-    StartSpec, ToolKind, TurnEnd, valid_session_id,
+    AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, Item, LiveSession, Reply, Request,
+    RequestOutcome, SessionEvent, StartSpec, ToolKind, TurnEnd, valid_session_id,
 };
 
 #[cfg(test)]
@@ -57,8 +58,63 @@ pub(super) struct CodexLive {
     thinking: Option<(String, i64)>,
     /// The last title handed out.
     title: Option<String>,
+    /// Codex's requests (of this thread or a child's) waiting for an answer, oldest first.
+    requests: Vec<Asked>,
+    /// The files of each file change still running, by item id, as a file change approval
+    /// names them: the approval itself does not.
+    file_changes: HashMap<String, Vec<String>>,
     /// `Exited` has been handed out.
     exited: bool,
+}
+
+/// A request of Codex's waiting for an answer.
+struct Asked {
+    /// Codex's JSON-RPC id, a number or a string, sent back as it is.
+    rpc_id: Value,
+    method: String,
+    params: Value,
+    /// As handed out.
+    request: Request,
+}
+
+/// The Hub's id for the request Codex sent with JSON-RPC id `id`: `c0`, `c1`, …
+fn request_id(id: &Value) -> String {
+    match id {
+        Value::String(id) => format!("c{id}"),
+        other => format!("c{other}"),
+    }
+}
+
+/// The label of an answer: the option's, or for questions the picked labels of each question,
+/// in the request's order.
+fn answer_label(request: &Request, answer: &Answer) -> String {
+    match answer {
+        Answer::Option { option_id } => request
+            .options
+            .iter()
+            .find(|option| option.id == *option_id)
+            .map(|option| option.label.clone())
+            .unwrap_or_else(|| option_id.clone()),
+        Answer::Answers { answers } => request
+            .questions
+            .iter()
+            .filter_map(|question| {
+                let picked = answers.get(&question.id)?;
+                let labels: Vec<&str> = picked
+                    .iter()
+                    .map(|id| {
+                        question
+                            .options
+                            .iter()
+                            .find(|option| option.id == *id)
+                            .map_or(id.as_str(), |option| option.label.as_str())
+                    })
+                    .collect();
+                Some(labels.join(", "))
+            })
+            .collect::<Vec<_>>()
+            .join("; "),
+    }
 }
 
 /// A request of the Hub's whose response is waited for.
@@ -139,6 +195,8 @@ impl CodexLive {
             plans: (String::new(), 0),
             thinking: None,
             title: None,
+            requests: Vec::new(),
+            file_changes: HashMap::new(),
             exited: false,
         }
     }
@@ -174,7 +232,13 @@ impl CodexLive {
                     self.responded(waiting, result);
                 }
             }
-            RpcMessage::Request { id, .. } => self.refuse(id),
+            RpcMessage::Request { id, method, params } => self.ask(id, method, params),
+            // Codex took back a request (or confirms one answered): of whichever thread.
+            RpcMessage::Notification { method, params } if method == "serverRequest/resolved" => {
+                if let Some(id) = params.get("requestId") {
+                    self.withdrawn(&request_id(id));
+                }
+            }
             RpcMessage::Notification { method, params } => {
                 match params.get("threadId").and_then(Value::as_str) {
                     Some(thread) if thread == self.thread_id => self.own(&method, &params),
@@ -185,6 +249,51 @@ impl CodexLive {
                     None => self.account(&method, &params),
                 }
             }
+        }
+    }
+
+    /// Hands out a request of Codex's, of this thread or a child's (PRD decision 7); one this
+    /// does not know is refused.
+    fn ask(&mut self, rpc_id: Value, method: String, params: Value) {
+        let thread = params.get("threadId").and_then(Value::as_str);
+        let prefix = thread
+            .and_then(|thread| self.tracker.agent_path(thread))
+            .map(|path| format!("{path}: "))
+            .unwrap_or_default();
+        let files = str_at(&params, "/itemId").and_then(|item| self.file_changes.get(item));
+        let request_id = request_id(&rpc_id);
+        let Some(request) = requests::to_request(
+            &request_id,
+            &method,
+            &params,
+            &prefix,
+            files.map(Vec::as_slice),
+        ) else {
+            self.refuse(rpc_id);
+            return;
+        };
+        self.queue.push_back(SessionEvent::Request(request.clone()));
+        self.requests.push(Asked {
+            rpc_id,
+            method,
+            params,
+            request,
+        });
+    }
+
+    /// A request Codex resolved: closed as cancelled when the Hub had not answered it.
+    fn withdrawn(&mut self, request_id: &str) {
+        if let Some(at) = self
+            .requests
+            .iter()
+            .position(|asked| asked.request.request_id == request_id)
+        {
+            self.requests.remove(at);
+            self.queue.push_back(SessionEvent::RequestClosed {
+                request_id: request_id.to_string(),
+                outcome: RequestOutcome::Cancelled,
+                label: None,
+            });
         }
     }
 
@@ -233,15 +342,37 @@ impl CodexLive {
     }
 
     fn item_started(&mut self, thread: &str, params: &Value) {
-        if let Some(item) = params.get("item") {
-            let turn = str_at(params, "/turnId").unwrap_or_default();
-            self.tracker.item_started(thread, turn, item, now_ms());
+        let Some(item) = params.get("item") else {
+            return;
+        };
+        let turn = str_at(params, "/turnId").unwrap_or_default();
+        self.tracker.item_started(thread, turn, item, now_ms());
+        if str_at(item, "/type") == Some("fileChange")
+            && let Some(id) = str_at(item, "/id")
+        {
+            let cwd = self.cwd.to_string_lossy();
+            let files = item
+                .get("changes")
+                .and_then(Value::as_array)
+                .map(|changes| {
+                    changes
+                        .iter()
+                        .filter_map(|change| str_at(change, "/path"))
+                        .map(|path| relative_to(path, &cwd).unwrap_or_else(|| path.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.file_changes.insert(id.to_string(), files);
         }
     }
 
     fn item_completed(&mut self, thread: &str, params: &Value) {
-        if let Some(item) = params.get("item") {
-            self.tracker.item_completed(thread, item);
+        let Some(item) = params.get("item") else {
+            return;
+        };
+        self.tracker.item_completed(thread, item);
+        if let Some(id) = str_at(item, "/id") {
+            self.file_changes.remove(id);
         }
     }
 
@@ -637,9 +768,32 @@ impl LiveSession for CodexLive {
         Err(not_yet())
     }
 
+    /// The answer was checked against the request by the caller; it goes back to Codex's own
+    /// JSON-RPC id.
     async fn answer(&mut self, request_id: &str, answer: Answer) -> Result<(), DriverError> {
-        let _ = (request_id, answer);
-        Err(not_yet())
+        let Some(at) = self
+            .requests
+            .iter()
+            .position(|asked| asked.request.request_id == request_id)
+        else {
+            return Err(DriverError::Protocol(format!(
+                "no pending request {request_id}"
+            )));
+        };
+        let asked = &self.requests[at];
+        let result = requests::to_result(&asked.method, &asked.params, &answer);
+        let label = answer_label(&asked.request, &answer);
+        let rpc_id = asked.rpc_id.clone();
+        // Refusals read before this go first.
+        self.flush().await;
+        self.client.respond(&rpc_id, result).await?;
+        self.requests.remove(at);
+        self.queue.push_back(SessionEvent::RequestClosed {
+            request_id: request_id.to_string(),
+            outcome: RequestOutcome::Answered,
+            label: Some(label),
+        });
+        Ok(())
     }
 
     /// Taken with the next `turn/start`, so it takes effect at once as far as the Hub is

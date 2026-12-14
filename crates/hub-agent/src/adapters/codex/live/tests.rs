@@ -10,8 +10,8 @@ use tempfile::TempDir;
 
 use super::super::{Codex, items, rollout};
 use crate::session::{
-    AgentCtx, AgentMcpSpec, Choice, DriverError, LiveSession, SessionEvent, StartSpec, TodoOp,
-    ToolKind, TurnEnd,
+    AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, LiveSession, Request, RequestOutcome,
+    SessionEvent, StartSpec, TodoOp, ToolKind, TurnEnd,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -226,6 +226,28 @@ fn request<'a>(sent: &'a [Value], method: &str) -> &'a Value {
     sent.iter()
         .find(|line| line["method"] == method)
         .unwrap_or_else(|| panic!("no {method} in {sent:?}"))
+}
+
+/// Waits (up to 5 seconds) until the fake has read a line that `found` accepts; returns it.
+async fn wait_sent(cli: &Path, found: impl Fn(&Value) -> bool) -> Value {
+    let started = Instant::now();
+    loop {
+        if let Ok(recording) = read_recording(cli)
+            && let Some(line) = recording
+                .stdin
+                .iter()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|line| found(line))
+        {
+            return line;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "not sent: {:?}",
+            read_recording(cli).map(|r| r.stdin)
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// Waits (up to 5 seconds) until the process `pid` is gone.
@@ -1025,4 +1047,290 @@ async fn live_model_rides_on_the_next_turn() {
     live.prompt("x").await.unwrap();
     turn(&mut live).await;
     assert_eq!(turn_starts(&cli)[0]["model"], "gpt-5.6-luna");
+}
+
+/// The events up to and with the next `Request`, and that request.
+async fn until_request(live: &mut Box<dyn LiveSession>) -> (Vec<SessionEvent>, Request) {
+    let mut events = Vec::new();
+    loop {
+        let event = live.next_event().await.unwrap();
+        if let SessionEvent::Request(request) = &event {
+            let request = request.clone();
+            events.push(event);
+            return (events, request);
+        }
+        events.push(event);
+    }
+}
+
+fn option(id: &str) -> Answer {
+    Answer::Option {
+        option_id: id.to_string(),
+    }
+}
+
+fn closed(request_id: &str, outcome: RequestOutcome, label: Option<&str>) -> SessionEvent {
+    SessionEvent::RequestClosed {
+        request_id: request_id.to_string(),
+        outcome,
+        label: label.map(str::to_string),
+    }
+}
+
+/// The line the fake read that answers Codex's request `id`, once it has.
+async fn answer_to(cli: &Path, id: i64) -> Value {
+    wait_sent(cli, |line| line["id"] == id && line.get("method").is_none()).await
+}
+
+/// The `result` of the `out` line of a recorded sample that answered a request: the same as
+/// what the Hub must send.
+fn recorded_answer(result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": 0, "result": result})
+}
+
+#[tokio::test]
+async fn live_permission_requests() {
+    let fake = Fake::new();
+    let rules = vec![
+        on("turn/start", fake.jsonl("requests_approval_turn.jsonl")),
+        (
+            r#""decision":"accept""#.to_string(),
+            fake.jsonl("requests_approval_accepted.jsonl"),
+        ),
+        (
+            r#""decision":"decline""#.to_string(),
+            fake.jsonl("requests_approval_declined.jsonl"),
+        ),
+    ];
+    let (mut live, cli) = started(&fake, rules).await;
+    live.prompt("x").await.unwrap();
+
+    let (_, request) = until_request(&mut live).await;
+    assert_eq!(request.request_id, "c0");
+    assert_eq!(request.title, "Run mkdir newdir");
+    live.answer("c0", option("accept")).await.unwrap();
+    assert_eq!(
+        answer_to(&cli, 0).await,
+        recorded_answer(json!({"decision": "accept"}))
+    );
+
+    let (events, request) = until_request(&mut live).await;
+    assert_eq!(
+        events[0],
+        closed("c0", RequestOutcome::Answered, Some("Allow once"))
+    );
+    // Codex confirms the answered request: nothing more is closed.
+    assert!(
+        !events[1..]
+            .iter()
+            .any(|e| matches!(e, SessionEvent::RequestClosed { .. })),
+        "{events:?}"
+    );
+    assert_eq!(request.request_id, "c1");
+    // Outside the working folder: the path as Codex gave it.
+    assert_eq!(
+        request.title,
+        format!("Edit {}", fake.outside_file().to_string_lossy())
+    );
+    live.answer("c1", option("decline")).await.unwrap();
+    let answer = answer_to(&cli, 1).await;
+    assert_eq!(answer["result"], json!({"decision": "decline"}));
+
+    let events = turn(&mut live).await;
+    assert_eq!(
+        events[0],
+        closed("c1", RequestOutcome::Answered, Some("Deny"))
+    );
+    assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
+}
+
+#[tokio::test]
+async fn live_elicitation_and_question() {
+    let fake = Fake::new();
+    let rules = vec![
+        on("turn/start", fake.jsonl("requests_mcp_turn.jsonl")),
+        (
+            r#""action":"accept""#.to_string(),
+            fake.jsonl("requests_mcp_accepted.jsonl"),
+        ),
+    ];
+    let (mut live, cli) = started(&fake, rules).await;
+    live.prompt("x").await.unwrap();
+    let (_, request) = until_request(&mut live).await;
+    assert_eq!(request.request_id, "c0");
+    assert_eq!(
+        request.title,
+        "Allow the hub MCP server to run tool \"hub_echo\"?"
+    );
+    live.answer("c0", option("accept")).await.unwrap();
+    // mcp_inject.jsonl:46.
+    assert_eq!(
+        answer_to(&cli, 0).await,
+        recorded_answer(json!({"action": "accept", "content": null, "_meta": null}))
+    );
+    let events = turn(&mut live).await;
+    assert_eq!(
+        events[0],
+        closed("c0", RequestOutcome::Answered, Some("Allow"))
+    );
+    assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
+
+    let fake = Fake::new();
+    let rules = vec![
+        on("turn/start", fake.jsonl("requests_question_turn.jsonl")),
+        (
+            r#""answers""#.to_string(),
+            fake.jsonl("requests_question_answered.jsonl"),
+        ),
+    ];
+    let (mut live, cli) = started(&fake, rules).await;
+    live.prompt("x").await.unwrap();
+    let (_, request) = until_request(&mut live).await;
+    assert_eq!(request.title, "Language");
+    let answers = [(
+        "language".to_string(),
+        vec!["Python (Recommended)".to_string()],
+    )];
+    live.answer(
+        "c0",
+        Answer::Answers {
+            answers: answers.into_iter().collect(),
+        },
+    )
+    .await
+    .unwrap();
+    // user_input.jsonl:41.
+    assert_eq!(
+        answer_to(&cli, 0).await,
+        recorded_answer(json!({"answers": {"language": {"answers": ["Python (Recommended)"]}}}))
+    );
+    let events = turn(&mut live).await;
+    assert_eq!(
+        events[0],
+        closed("c0", RequestOutcome::Answered, Some("Python (Recommended)"))
+    );
+    assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
+}
+
+#[tokio::test]
+async fn live_child_requests_are_shown() {
+    let fake = Fake::new();
+    let rules = vec![
+        on("turn/start", fake.jsonl("requests_child_turn.jsonl")),
+        (
+            r#""decision":"accept""#.to_string(),
+            fake.jsonl("requests_child_accepted.jsonl"),
+        ),
+    ];
+    let (mut live, cli) = started(&fake, rules).await;
+    live.prompt("x").await.unwrap();
+    let (_, request) = until_request(&mut live).await;
+    assert_eq!(request.request_id, "c0");
+    assert_eq!(request.title, "/root/make_sub1: Run mkdir sub1");
+    live.answer("c0", option("accept")).await.unwrap();
+    assert_eq!(
+        answer_to(&cli, 0).await,
+        recorded_answer(json!({"decision": "accept"}))
+    );
+    let events = turn(&mut live).await;
+    assert_eq!(
+        events[0],
+        closed("c0", RequestOutcome::Answered, Some("Allow once"))
+    );
+    assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
+}
+
+/// A command approval of this thread with Codex's JSON-RPC id `id`.
+fn command_approval(id: i64, turn: &str) -> String {
+    json!({
+        "method": "item/commandExecution/requestApproval",
+        "id": id,
+        "params": {
+            "threadId": ID,
+            "turnId": turn,
+            "itemId": format!("exec-{id}"),
+            "command": "ls",
+            "commandActions": [{"type": "unknown", "command": "ls"}],
+        },
+    })
+    .to_string()
+}
+
+fn resolved(id: i64) -> String {
+    note(
+        "serverRequest/resolved",
+        json!({"threadId": ID, "requestId": id}),
+    )
+}
+
+#[tokio::test]
+async fn live_resolved_requests_close() {
+    let fake = Fake::new();
+    // Codex takes back a request not answered yet.
+    let mut first = turn_begins("t1");
+    first.extend([
+        command_approval(0, "t1"),
+        resolved(0),
+        turn_ends("t1", "completed"),
+    ]);
+    // Codex confirms a request answered.
+    let mut second = turn_begins("t2");
+    second.push(command_approval(1, "t2"));
+    let rules = vec![
+        (r#""text":"second""#.to_string(), second),
+        on("turn/start", first),
+        (
+            r#""decision":"accept""#.to_string(),
+            vec![resolved(1), turn_ends("t2", "completed")],
+        ),
+    ];
+    let (mut live, _cli) = started(&fake, rules).await;
+
+    live.prompt("first").await.unwrap();
+    let events = turn(&mut live).await;
+    assert_eq!(
+        events[2..],
+        [
+            closed("c0", RequestOutcome::Cancelled, None),
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+
+    live.prompt("second").await.unwrap();
+    until_request(&mut live).await;
+    live.answer("c1", option("accept")).await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            closed("c1", RequestOutcome::Answered, Some("Allow once")),
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn live_unknown_requests_get_method_not_found() {
+    let fake = Fake::new();
+    let mut lines = turn_begins("t1");
+    lines.extend([
+        r#"{"method":"item/tool/call","id":7,"params":{}}"#.to_string(),
+        turn_ends("t1", "completed"),
+    ]);
+    let (mut live, cli) = started(&fake, vec![on("turn/start", lines)]).await;
+    live.prompt("x").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            SessionEvent::TurnEnded(TurnEnd::Done)
+        ]
+    );
+    assert_eq!(
+        answer_to(&cli, 7).await,
+        json!({"jsonrpc": "2.0", "id": 7, "error": {"code": -32601, "message": "Method not found"}})
+    );
+    assert_eq!(
+        live.answer("c9", option("accept")).await,
+        Err(DriverError::Protocol("no pending request c9".to_string()))
+    );
 }
