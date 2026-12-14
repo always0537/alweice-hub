@@ -17,7 +17,7 @@ use common::machines::{CONNECT_WITHIN, NO_RELEASE, Rig, browser, free_port, rig,
 use common::{Socket, TestCore, files_under, next, read_message, sign_in, try_connect};
 use hub_client::testing::fake_release::FakeRelease;
 use hub_client::testing::scripts::{render_scripts, sha256sums};
-use hub_core::machines::MachineState;
+use hub_core::machines::{MachineState, Reason};
 use hub_ssh::testing::{Account, PASSWORD, Sshd};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{self, Message};
@@ -314,8 +314,9 @@ fn probing_a_machine_that_does_not_answer_is_timeout() {
     let Some(mut r) = rig(false) else {
         return;
     };
+    let quiet = Quiet::new(&mut r);
     let cookie = ready(&mut r, "");
-    r.sshd.disconnect_network();
+    quiet.now(&r);
     let body = probe_body(&r.sshd.target(Account::Key));
     let resp = browser(&r.c, &cookie, "POST", "/api/machines/probe", Some(&body));
     assert_eq!(
@@ -332,6 +333,8 @@ fn the_writes_take_a_browser() {
     let writes = [
         ("POST", "/api/machines/probe", probe_body("u@h")),
         ("POST", "/api/machines", add_body("p", "box", None)),
+        ("DELETE", "/api/machines/jobs/x", String::new()),
+        ("POST", "/api/machines/m/redeploy", "{}".to_string()),
     ];
     for (method, path, body) in writes {
         let r = with_token(&c, method, path, Some(&body));
@@ -527,9 +530,10 @@ fn a_machine_gone_quiet_after_the_probe_is_timeout() {
     let Some(mut r) = rig(false) else {
         return;
     };
+    let quiet = Quiet::new(&mut r);
     let cookie = ready(&mut r, "");
     let probed = probe(&r.c, &cookie, &r.sshd.target(Account::Key));
-    r.sshd.disconnect_network();
+    quiet.now(&r);
     let mut socket = watch(&r.c);
     let job = start(
         &r.c,
@@ -730,6 +734,8 @@ fn the_same_machine_is_added_once_at_a_time() {
         resp.json()["error"]["message"],
         "This machine is already being added."
     );
+    cancel(&r.c, &cookie, &job);
+    assert_failed(&until_end(&mut socket, &job), "CANCELLED");
 }
 
 // ---- hub and connect_hub ----
@@ -1017,4 +1023,279 @@ fn a_hub_installed_by_a_job_that_fails_later_is_removed() {
     assert_eq!(rows(&r.c), 1);
     assert!(host_key_lines(&r.c).is_empty());
     sh_ok(&r.sshd, Account::Key, "test ! -e ~/.alweice-hub");
+}
+
+// ---- cancelling and redeploying ----
+
+fn cancel(c: &TestCore, cookie: &str, job: &str) {
+    let path = format!("/api/machines/jobs/{job}");
+    let r = browser(c, cookie, "DELETE", &path, None);
+    assert_eq!(r.status, 204, "{}", r.body);
+}
+
+#[test]
+fn cancelling_a_job_that_is_not_there_is_not_found() {
+    let c = core();
+    let cookie = sign_in(&c);
+    let r = browser(&c, &cookie, "DELETE", "/api/machines/jobs/nope", None);
+    assert_eq!(
+        (r.status, r.code()),
+        (404, "NOT_FOUND".into()),
+        "{}",
+        r.body
+    );
+}
+
+#[test]
+fn redeploying_a_machine_not_on_the_list_is_machine_not_found() {
+    let c = core();
+    let cookie = sign_in(&c);
+    let r = browser(
+        &c,
+        &cookie,
+        "POST",
+        "/api/machines/nope/redeploy",
+        Some("{}"),
+    );
+    assert_eq!(
+        (r.status, r.code()),
+        (404, "MACHINE_NOT_FOUND".into()),
+        "{}",
+        r.body
+    );
+}
+
+#[test]
+fn a_job_cancelled_at_once_leaves_nothing() {
+    let Some(mut r) = rig(false) else {
+        return;
+    };
+    let cookie = ready(&mut r, "");
+    let probed = probe(&r.c, &cookie, &r.sshd.target(Account::Key));
+    let mut socket = watch(&r.c);
+    let job = start(
+        &r.c,
+        &cookie,
+        probed["probe"].as_str().unwrap(),
+        "box",
+        None,
+    );
+    cancel(&r.c, &cookie, &job);
+    let events = until_end(&mut socket, &job);
+    let failed = assert_failed(&events, "CANCELLED");
+    assert_eq!(failed["error"]["message"], "Cancelled.");
+    assert_eq!(rows(&r.c), 0);
+    assert!(host_key_lines(&r.c).is_empty());
+    // Gone: cancelling it again finds nothing.
+    let path = format!("/api/machines/jobs/{job}");
+    assert_eq!(browser(&r.c, &cookie, "DELETE", &path, None).status, 404);
+}
+
+#[test]
+fn a_cancelled_install_is_ended_and_removed() {
+    let Some(release) = Release::start() else {
+        return;
+    };
+    release.hang();
+    let Some((r, cookie)) = deploy_rig(&release) else {
+        return;
+    };
+    let probed = probe(&r.c, &cookie, &r.sshd.target(Account::Key));
+    let mut socket = watch(&r.c);
+    let job = start(
+        &r.c,
+        &cookie,
+        probed["probe"].as_str().unwrap(),
+        "box",
+        None,
+    );
+    until_step(&mut socket, &job, "install");
+    // The download hangs: the install is under way.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !r.sshd.exec(Account::Key, "pgrep -x curl").status.success() {
+        assert!(Instant::now() < deadline, "no download");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    cancel(&r.c, &cookie, &job);
+    let events = until_end(&mut socket, &job);
+    assert_failed(&events, "CANCELLED");
+    assert!(!installing(&r.sshd));
+    assert!(!r.sshd.exec(Account::Key, "pgrep -x curl").status.success());
+    sh_ok(&r.sshd, Account::Key, "test ! -e ~/.alweice-hub");
+    assert_eq!(rows(&r.c), 0);
+    assert!(host_key_lines(&r.c).is_empty());
+}
+
+#[test]
+fn cancelling_leaves_a_hub_that_was_there_running() {
+    let Some(mut r) = rig(true) else {
+        return;
+    };
+    let hold = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    r.c.add_hold = Some(hold.clone());
+    let cookie = ready(&mut r, "");
+    let before = r.sshd.hub_status(Account::Key);
+    let probed = probe(&r.c, &cookie, &r.sshd.target(Account::Key));
+    let mut socket = watch(&r.c);
+    let job = start(
+        &r.c,
+        &cookie,
+        probed["probe"].as_str().unwrap(),
+        "box",
+        None,
+    );
+    until_step(&mut socket, &job, "hub");
+    // The job's forward is open (its remote command waits): the job holds after the hubId.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !r.remote_cat() {
+        assert!(Instant::now() < deadline, "no forward");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    cancel(&r.c, &cookie, &job);
+    let events = until_end(&mut socket, &job);
+    assert_failed(&events, "CANCELLED");
+    assert_eq!(rows(&r.c), 0);
+    assert!(host_key_lines(&r.c).is_empty());
+    let after = r.sshd.hub_status(Account::Key);
+    assert_eq!(
+        (after["running"].clone(), after["pid"].clone()),
+        (json!(true), before["pid"].clone())
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while r.remote_cat() {
+        assert!(Instant::now() < deadline, "the forward is still open");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[test]
+fn redeploying_installs_the_missing_hub_and_connects() {
+    let Some(release) = Release::start() else {
+        return;
+    };
+    let Some((mut r, _)) = deploy_rig(&release) else {
+        return;
+    };
+    r.add_container("m");
+    r.c.restart();
+    let cookie = sign_in(&r.c);
+    let view = r.wait_state("m", MachineState::Offline, CONNECT_WITHIN);
+    assert_eq!(view.reason, Some(Reason::HubMissing));
+    let mut socket = watch(&r.c);
+    let resp = browser(
+        &r.c,
+        &cookie,
+        "POST",
+        "/api/machines/m/redeploy",
+        Some("{}"),
+    );
+    assert_eq!(resp.status, 202, "{}", resp.body);
+    let job = resp.json()["job"].as_str().unwrap().to_string();
+    assert_eq!(resp.json(), json!({ "job": job }));
+    let events = until_end(&mut socket, &job);
+    assert!(running_steps(&events).contains(&"install"), "{events:?}");
+    assert_eq!(
+        events.last().unwrap()["data"],
+        json!({ "job": job, "status": "done", "machine": "m" })
+    );
+    assert!(events.iter().all(|e| e["type"] != "machine.added"));
+    assert_eq!(r.view("m").state, MachineState::Connected);
+    assert_eq!(rows(&r.c), 1);
+    assert_eq!(r.sshd.hub_status(Account::Key)["running"], true);
+}
+
+/// Makes the container stop answering, as a machine dropping off the network does. Elsewhere
+/// the container's network goes down; on Linux that is refused at once ("No route to host"),
+/// so there the core runs an `ssh` that, from [`Quiet::now`] on, does what ssh does when
+/// nothing answers: it waits out its `ConnectTimeout` (10 s) and says the connection timed out.
+/// `ssh -G` (reading the config) connects nowhere and runs as it is.
+struct Quiet {
+    flag: Option<PathBuf>,
+}
+
+impl Quiet {
+    /// Before the core's next restart.
+    fn new(r: &mut Rig) -> Quiet {
+        if hub_platform::host_os() != hub_platform::HostOs::Linux {
+            return Quiet { flag: None };
+        }
+        let path = std::env::var_os("PATH");
+        let find = |name| hub_platform::find_executable(name, path.as_deref()).unwrap();
+        let flag = r.c.dir.path().join("quiet");
+        let script = r.c.dir.path().join("quiet-ssh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ncase \" $* \" in *\" -G \"*) ;; *) if [ -e '{}' ]; then sleep 10; \
+                 echo 'ssh: connect to host 127.0.0.1 port 22: Connection timed out' >&2; \
+                 exit 255; fi ;; esac\nexec '{}' \"$@\"\n",
+                flag.display(),
+                find("ssh").display()
+            ),
+        )
+        .unwrap();
+        let chmod = std::process::Command::new("chmod")
+            .arg("755")
+            .arg(&script)
+            .status()
+            .unwrap();
+        assert!(chmod.success());
+        r.c.ssh_programs = Some((script, find("ssh-keygen")));
+        Quiet { flag: Some(flag) }
+    }
+
+    fn now(&self, r: &Rig) {
+        match &self.flag {
+            Some(flag) => std::fs::write(flag, "").unwrap(),
+            None => r.sshd.disconnect_network(),
+        }
+    }
+}
+
+#[test]
+fn a_data_folder_that_was_there_is_kept_when_a_job_fails_after_installing() {
+    let Some(release) = Release::start() else {
+        return;
+    };
+    let Some(mut r) = rig(true) else {
+        return;
+    };
+    // Uninstalled without --purge: the data stays, the machine has no hub.
+    sh_ok(
+        &r.sshd,
+        Account::Key,
+        "~/.alweice-hub/bin/alweice-hub uninstall && touch ~/.alweice-hub/kept \
+         && test ! -e ~/.alweice-hub/bin/alweice-hub",
+    );
+    r.c.db()
+        .execute(
+            "INSERT INTO machines (id, name, target, host_key_alias, remote_hub_id, dedupe_key,
+                                   os, created_at)
+             VALUES ('m', 'listed', ?1, 'alweice-listed', 'dup-for-test', 'dup-for-test',
+                     'linux', 1)",
+            [format!("u@127.0.0.1:{}", free_port())],
+        )
+        .unwrap();
+    r.c.add_hub_id = Some("dup-for-test".into());
+    r.c.install_base = Some(release.base.clone());
+    let cookie = ready(&mut r, "");
+    let probed = probe(&r.c, &cookie, &r.sshd.target(Account::Key));
+    let mut socket = watch(&r.c);
+    let job = start(
+        &r.c,
+        &cookie,
+        probed["probe"].as_str().unwrap(),
+        "box",
+        None,
+    );
+    let events = until_end(&mut socket, &job);
+    assert!(running_steps(&events).contains(&"install"), "{events:?}");
+    assert_failed(&events, "DUPLICATE");
+    // The hub the job installed is gone again; the data it found is not.
+    sh_ok(
+        &r.sshd,
+        Account::Key,
+        "test -e ~/.alweice-hub/kept && test ! -e ~/.alweice-hub/bin/alweice-hub",
+    );
+    assert!(!remote_hub_runs(&r.sshd));
 }

@@ -161,6 +161,11 @@ pub struct TestHooks {
     /// tests that run the core in-process.
     #[cfg(feature = "test-hooks")]
     pub ssh_config: Option<PathBuf>,
+    /// The `ssh` and `ssh-keygen` the machines run instead of the ones found on this machine
+    /// (a test's `ssh` that stops answering, as a machine gone quiet does). Only for tests that
+    /// run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub ssh_programs: Option<(PathBuf, PathBuf)>,
     /// How long a remote core may take to answer through a new forward; `None` is 30 seconds.
     /// Only for tests that run the core in-process.
     #[cfg(feature = "test-hooks")]
@@ -174,6 +179,10 @@ pub struct TestHooks {
     /// that run the core in-process.
     #[cfg(feature = "test-hooks")]
     pub add_hub_id: Option<String>,
+    /// The `hub` step of adding a machine waits for a permit of this once it has read the
+    /// `hubId`, so a test can cancel it there. Only for tests that run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub add_hold: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl TestHooks {
@@ -270,10 +279,15 @@ impl TestHooks {
 
     /// The SSH calls for the machines, with the test's ssh config when there is one.
     fn ssh(&self, data_dir: PathBuf, askpass_exe: PathBuf) -> hub_ssh::Ssh {
-        let ssh = hub_ssh::Ssh::new(data_dir, askpass_exe);
+        #[allow(unused_mut)]
+        let mut ssh = hub_ssh::Ssh::new(data_dir, askpass_exe);
+        #[cfg(feature = "test-hooks")]
+        if let Some((program, keygen)) = &self.ssh_programs {
+            ssh = ssh.with_ssh_program(program.clone(), keygen.clone());
+        }
         #[cfg(feature = "test-hooks")]
         if let Some(config) = &self.ssh_config {
-            return ssh.with_config_file(config.clone());
+            ssh = ssh.with_config_file(config.clone());
         }
         ssh
     }
@@ -300,6 +314,14 @@ impl TestHooks {
     pub(crate) fn add_hub_id(&self) -> Option<&str> {
         #[cfg(feature = "test-hooks")]
         return self.add_hub_id.as_deref();
+        #[cfg(not(feature = "test-hooks"))]
+        None
+    }
+
+    /// What the `hub` step of adding a machine waits for, when a test set it.
+    pub(crate) fn add_hold(&self) -> Option<Arc<tokio::sync::Semaphore>> {
+        #[cfg(feature = "test-hooks")]
+        return self.add_hold.clone();
         #[cfg(not(feature = "test-hooks"))]
         None
     }

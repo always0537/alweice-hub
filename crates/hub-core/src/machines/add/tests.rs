@@ -218,3 +218,57 @@ fn a_remote_core_out_of_reach_ends_the_hub_step_with_its_code() {
         assert_eq!(open_error(offline(reason)).code, code, "{reason:?}");
     }
 }
+
+#[test]
+fn only_a_hub_this_job_installed_is_removed_and_only_when_it_is_not_kept() {
+    use Step::*;
+    // A hub that was there before: never.
+    for step in [Connect, System, Hub, ConnectHub] {
+        for cancelled in [false, true] {
+            for adding in [false, true] {
+                assert!(!purges(false, step, cancelled, adding), "{step:?}");
+            }
+        }
+    }
+    // Cancelled once the install began, adding or redeploying.
+    for step in [Install, Hub, ConnectHub] {
+        assert!(purges(true, step, true, true), "{step:?}");
+        assert!(purges(true, step, true, false), "{step:?}");
+    }
+    // A failed install keeps its log there.
+    assert!(!purges(true, Install, false, true));
+    // Adding that fails after the install: no machine, so no hub left behind.
+    assert!(purges(true, Hub, false, true));
+    assert!(purges(true, ConnectHub, false, true));
+    // A redeploy that fails later keeps it: the machine is still on the list.
+    assert!(!purges(true, Hub, false, false));
+    assert!(!purges(true, ConnectHub, false, false));
+}
+
+#[test]
+fn a_cancel_reaches_the_job_once() {
+    let jobs = Jobs::default();
+    let (id, cancelled) = jobs.start("wc@h:22".into()).unwrap();
+    assert!(!*cancelled.borrow());
+    assert!(jobs.cancel(&id));
+    assert!(*cancelled.borrow());
+    assert!(!jobs.cancel("nope"));
+    jobs.finish(&id);
+    assert!(!jobs.cancel(&id));
+}
+
+#[test]
+fn a_data_folder_that_was_there_outlives_the_removal() {
+    for kind in [RemoteKind::Linux, RemoteKind::Windows] {
+        let kept = removal(kind, true).to_ssh_arg();
+        let made = removal(kind, false).to_ssh_arg();
+        assert_eq!(kept, kind.uninstall().to_ssh_arg());
+        assert_eq!(made, kind.purge().to_ssh_arg());
+    }
+    assert!(
+        !RemoteKind::Linux
+            .uninstall()
+            .to_ssh_arg()
+            .contains("--purge")
+    );
+}

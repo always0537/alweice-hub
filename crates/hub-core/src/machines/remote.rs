@@ -68,6 +68,27 @@ impl RemoteKind {
         }
     }
 
+    /// Whether the remote hub's data folder is there (a hub uninstalled without `--purge`
+    /// leaves it): sh exits 0 or 1, PowerShell prints `True` or `False`.
+    pub(crate) fn has_data(self) -> RemoteCmd {
+        match self {
+            RemoteKind::Linux => RemoteCmd::sh(r#"test -d "$HOME/.alweice-hub""#),
+            RemoteKind::Windows => {
+                RemoteCmd::powershell(r#"Test-Path "$env:USERPROFILE\.alweice-hub""#)
+            }
+        }
+    }
+
+    /// Removes the remote hub and keeps its data folder.
+    pub(crate) fn uninstall(self) -> RemoteCmd {
+        match self {
+            RemoteKind::Linux => RemoteCmd::sh(r#""$HOME/.alweice-hub/bin/alweice-hub" uninstall"#),
+            RemoteKind::Windows => RemoteCmd::powershell(
+                r#"& "$env:USERPROFILE\.alweice-hub\bin\alweice-hub.exe" uninstall"#,
+            ),
+        }
+    }
+
     /// Removes the remote hub and its data folder.
     pub(crate) fn purge(self) -> RemoteCmd {
         match self {
@@ -99,6 +120,21 @@ impl RemoteKind {
             ),
         };
         cmd.url("base", base)
+    }
+
+    /// Ends a running [`RemoteKind::install`] and everything it started, and waits until it
+    /// has. Both wait up to 5 seconds for the pid file (the install may only be starting). Linux
+    /// sends TERM to the group, and KILL after 10 seconds; Windows stops the shell and every
+    /// process under it, children first. Nothing to end is not an error.
+    pub(crate) fn stop_install(self) -> RemoteCmd {
+        match self {
+            RemoteKind::Linux => RemoteCmd::sh(
+                r#"f="$HOME/.alweice-hub-install.pid"; i=0; while [ ! -s "$f" ] && [ $i -lt 5 ]; do sleep 1; i=$((i+1)); done; [ -s "$f" ] || exit 0; g=$(cat "$f"); case "$g" in ""|*[!0-9]*) exit 0;; esac; kill -TERM -"$g" 2>/dev/null; i=0; while kill -0 -"$g" 2>/dev/null; do if [ $i -ge 10 ]; then kill -KILL -"$g" 2>/dev/null; break; fi; sleep 1; i=$((i+1)); done; rm -f "$f"; exit 0"#,
+            ),
+            RemoteKind::Windows => RemoteCmd::powershell(
+                r#"$f = "$env:USERPROFILE\.alweice-hub-install.pid"; for ($i = 0; ($i -lt 5) -and -not (Test-Path $f); $i++) { Start-Sleep -Seconds 1 }; if (-not (Test-Path $f)) { exit 0 }; $root = [int](Get-Content -Raw $f).Trim(); function Stop-Tree([int]$Id) { Get-CimInstance Win32_Process -Filter "ParentProcessId=$Id" | ForEach-Object { Stop-Tree $_.ProcessId }; Stop-Process -Id $Id -Force -ErrorAction SilentlyContinue }; Stop-Tree $root; Remove-Item -Force $f -ErrorAction SilentlyContinue; exit 0"#,
+            ),
+        }
     }
 
     /// The forward's remote command: starts the core when it is not running, then waits until

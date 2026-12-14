@@ -378,6 +378,11 @@ impl ApiError {
         )
     }
 
+    /// The user cancelled the job.
+    pub fn cancelled() -> ApiError {
+        Self::new(StatusCode::CONFLICT, "CANCELLED", "Cancelled.")
+    }
+
     /// `log` is the install's log on the machine, when its output named one.
     pub fn install_failed(log: Option<&str>) -> ApiError {
         let message = match log {

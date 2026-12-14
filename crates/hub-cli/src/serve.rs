@@ -40,11 +40,13 @@ fn hooks() -> TestHooks {
             .and_then(|v| v.parse::<i64>().ok())
             .filter(|secs| *secs > 0),
         ssh_config: None,
+        ssh_programs: None,
         remote_start_wait: None,
         install_base: std::env::var("HUB_TEST_INSTALL_BASE")
             .ok()
             .filter(|v| !v.is_empty()),
         add_hub_id: None,
+        add_hold: None,
     }
 }
 
