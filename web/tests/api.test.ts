@@ -30,6 +30,8 @@ import {
   TIMEOUT_MS,
   SLOW_TIMEOUT_MS,
   acceptHostKey,
+  addMachine,
+  probeTarget,
   connectMachine,
   probeHostKey,
   redeployMachine,
@@ -770,5 +772,47 @@ describe('machine management calls (PRD-33)', () => {
     expect(e).toBeInstanceOf(ApiError)
     expect(e).toMatchObject({ code: 'UNREACHABLE', message: "Couldn't reach a.lan:22." })
     expect(session.phase).toBe('ready')
+  })
+})
+
+describe('adding a machine (PRD-33)', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('probeTarget and addMachine', async () => {
+    const found = {
+      probe: 'P',
+      resolved: { host: 'h', port: 22, user: 'u' },
+      keyType: 'ssh-ed25519',
+      fingerprint: 'SHA256:x',
+      keyWorks: false,
+      suggestedName: 'h',
+    }
+    answer('POST /api/machines/probe', { status: 200, body: found })
+    answer('POST /api/machines', { status: 202, body: { job: 'J' } })
+    expect(await probeTarget('u@h')).toEqual(found)
+    expect(await addMachine('P', 'box')).toEqual({ job: 'J' })
+    expect(await addMachine('P', 'box', 'pw')).toEqual({ job: 'J' })
+    expect(calls.map((c) => `${c.method} ${c.path} ${c.body}`)).toEqual([
+      'POST /api/machines/probe {"target":"u@h"}',
+      'POST /api/machines {"probe":"P","name":"box"}',
+      'POST /api/machines {"probe":"P","name":"box","password":"pw"}',
+    ])
+  })
+
+  it('probeTarget waits as long as the core may take', async () => {
+    vi.useFakeTimers()
+    session.phase = 'ready'
+    answer('POST /api/machines/probe', 'pending')
+    let settled = false
+    probeTarget('h').then(
+      () => (settled = true),
+      () => (settled = true),
+    )
+    await vi.advanceTimersByTimeAsync(SLOW_TIMEOUT_MS - 1)
+    expect(settled).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(settled).toBe(true)
   })
 })

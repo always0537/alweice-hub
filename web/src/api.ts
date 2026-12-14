@@ -991,6 +991,42 @@ export async function acceptHostKey(id: string, probe: string): Promise<void> {
   await request('POST', machineAt(id, '/host-key'), { probe })
 }
 
+/** What the core found at an SSH target, for adding it as a machine. */
+export interface TargetProbe {
+  /** Names this check while it lasts, for `addMachine`. */
+  probe: string
+  /** Where the target leads, after `~/.ssh/config`. */
+  resolved: { host: string; port: number; user: string }
+  keyType: string
+  fingerprint: string
+  /** Whether a key of this computer already signs in there (otherwise a password will be asked). */
+  keyWorks: boolean
+  suggestedName: string
+}
+
+/**
+ * Reads the host key at `target` (a Host of `~/.ssh/config`, or `user@host[:port]`); the core
+ * runs `ssh -G`, then waits up to 20 seconds for the key.
+ */
+export async function probeTarget(target: string): Promise<TargetProbe> {
+  const res = await request('POST', '/api/machines/probe', { target }, SLOW_TIMEOUT_MS)
+  return (await res.json()) as TargetProbe
+}
+
+/**
+ * Adds the machine `probe` checked, trusting the host key it read; its progress comes as
+ * `machine.add` events of `job`. `password` is used once, to put this Hub's key on it.
+ */
+export async function addMachine(
+  probe: string,
+  name: string,
+  password?: string,
+): Promise<{ job: string }> {
+  const body = password === undefined ? { probe, name } : { probe, name, password }
+  const res = await request('POST', '/api/machines', body)
+  return (await res.json()) as { job: string }
+}
+
 /** Installs the Hub on the machine again; its progress comes as `machine.add` events of `job`. */
 export async function redeployMachine(id: string): Promise<{ job: string }> {
   const res = await request('POST', machineAt(id, '/redeploy'), {})

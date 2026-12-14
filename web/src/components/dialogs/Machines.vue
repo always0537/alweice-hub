@@ -26,6 +26,7 @@ import { session } from '../../session'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
 import Modal from '../ui/Modal.vue'
+import AddMachine from './AddMachine.vue'
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -260,6 +261,15 @@ watch(
 const stepText = (step: string | undefined) =>
   step === undefined ? '' : texts.addStep[step === 'connect_hub' ? 'hub' : (step as keyof typeof texts.addStep)]
 
+// Adding a machine takes the dialog's place of the list until it is done or cancelled.
+const adding = ref(false)
+
+function startAdding() {
+  renamingId.value = null
+  closePanel()
+  adding.value = true
+}
+
 const input =
   'h-8 w-full min-w-0 rounded-lg border border-line bg-bg px-2.5 text-[13px] text-fg focus:border-accent focus:outline-none'
 </script>
@@ -267,7 +277,8 @@ const input =
 <template>
   <Modal :title="texts.machines" @close="emit('close')">
     <div class="flex flex-col gap-3">
-      <p v-if="machines.length === 0" class="text-[13px] text-muted" data-test="machines-empty">
+      <AddMachine v-if="adding" @cancel="adding = false" />
+      <p v-else-if="machines.length === 0" class="text-[13px] text-muted" data-test="machines-empty">
         {{ texts.noMachines }}
       </p>
       <ul v-else class="divide-y divide-line rounded-lg border border-line">
@@ -479,7 +490,9 @@ const input =
           </div>
         </li>
       </ul>
-      <Btn class="self-start" data-test="machine-add">{{ texts.addMachine }}</Btn>
+      <Btn v-if="!adding" class="self-start" data-test="machine-add" @click="startAdding">
+        {{ texts.addMachine }}
+      </Btn>
     </div>
   </Modal>
 </template>

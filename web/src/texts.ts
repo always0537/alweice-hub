@@ -84,6 +84,11 @@ export const texts = {
   machines: 'Machines',
   noMachines: 'No other machines added yet.',
   addMachine: 'Add machine',
+  machineTargetLabel: 'SSH host',
+  machineTargetHint: 'A Host from your SSH config, or user@host[:port]',
+  next: 'Next',
+  confirmFingerprint: "Check that this is your machine's host key:",
+  addMachineConfirm: 'Add',
   machineState: {
     connected: 'Connected',
     connecting: 'Connecting…',

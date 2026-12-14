@@ -2,6 +2,7 @@
 // what the `machine.*` events change in it.
 import { describe, expect, it } from 'vitest'
 import type { MachineView } from '../src/api'
+import { session } from '../src/session'
 import { texts } from '../src/texts'
 import { ui } from '../src/ui'
 import { answer, calls, error, lastSocket, open, settle, state, useFakeCore, wrapper } from './harness'
@@ -334,5 +335,86 @@ describe('managing a machine (PRD-33)', () => {
       'POST /api/machines/a/host-key/probe {}',
       'POST /api/machines/a/host-key {"probe":"P1"}',
     ])
+  })
+})
+
+const PROBE = {
+  probe: 'P1',
+  resolved: { host: 'dev.lan', port: 22, user: 'wc' },
+  keyType: 'ssh-ed25519',
+  fingerprint: 'SHA256:abcdef',
+  keyWorks: true,
+  suggestedName: 'dev-box',
+}
+const addCalls = () =>
+  calls
+    .filter((c) => c.method === 'POST' && c.path.startsWith('/api/machines') && !c.path.includes('/a/'))
+    .map((c) => `${c.method} ${c.path} ${c.body}`)
+
+/** The machines dialog at adding one, with `configHosts` from `~/.ssh/config`. */
+async function startAdding(configHosts: string[] = ['dev-box', 'gpu']) {
+  await openMachines([], configHosts)
+  await wrapper.get('[data-test=machine-add]').trigger('click')
+  await settle()
+}
+
+/** Types `target` and presses Next. */
+async function next(target: string) {
+  await wrapper.get('[data-test=add-machine-target]').setValue(target)
+  await wrapper.get('[data-test=add-machine-target]').trigger('submit')
+  await settle()
+}
+
+describe('adding a machine (PRD-33)', () => {
+  it('checks the target, offering the config hosts; failures keep the step (V10)', async () => {
+    await startAdding()
+    const target = wrapper.get('[data-test=add-machine-target]')
+    const list = wrapper.get('[data-test=add-machine-hosts]')
+    expect(target.attributes('list')).toBe(list.attributes('id'))
+    expect(list.findAll('option').map((o) => o.attributes('value'))).toEqual(['dev-box', 'gpu'])
+    expect(wrapper.text()).toContain('SSH host')
+    expect(wrapper.text()).toContain('A Host from your SSH config, or user@host[:port]')
+    expect(wrapper.get('[data-test=add-machine-next]').text()).toBe('Next')
+
+    const failures = [
+      error(400, 'INVALID_TARGET', 'That is not an SSH target.'),
+      error(502, 'UNREACHABLE', "Couldn't reach dev.lan:22."),
+      error(502, 'TIMEOUT', "dev.lan:22 didn't answer in time."),
+      error(409, 'SSH_MISSING', 'There is no ssh on this computer.'),
+    ]
+    for (const f of failures) {
+      answer('POST /api/machines/probe', f)
+      await next('dev-box')
+      expect(wrapper.get('[data-test=add-machine-error]').text()).toBe(f.body.error.message)
+      expect(wrapper.find('[data-test=add-machine-target]').exists()).toBe(true)
+      expect(session.phase).toBe('ready')
+    }
+    expect(addCalls()).toEqual(Array(4).fill('POST /api/machines/probe {"target":"dev-box"}'))
+  })
+
+  it('shows the host key and the name; adds only once confirmed (V11)', async () => {
+    await startAdding()
+    answer('POST /api/machines/probe', ok(PROBE))
+    await next('dev-box')
+    expect(wrapper.text()).toContain("Check that this is your machine's host key:")
+    expect(wrapper.get('[data-test=add-machine-who]').text()).toBe('wc@dev.lan:22')
+    expect(wrapper.get('[data-test=add-machine-fingerprint]').text()).toBe(
+      'ssh-ed25519 SHA256:abcdef',
+    )
+    const name = () => wrapper.get('[data-test=add-machine-name]').element as HTMLInputElement
+    expect(name().value).toBe('dev-box')
+
+    // Not this machine's key: back to the target, nothing added.
+    await wrapper.get('[data-test=add-machine-reject]').trigger('click')
+    expect(wrapper.find('[data-test=add-machine-target]').exists()).toBe(true)
+    expect(addCalls()).toEqual(['POST /api/machines/probe {"target":"dev-box"}'])
+
+    await next('dev-box')
+    await wrapper.get('[data-test=add-machine-name]').setValue('dev')
+    answer('POST /api/machines', { status: 202, body: { job: 'J1' } })
+    expect(wrapper.get('[data-test=add-machine-confirm]').text()).toBe('Add')
+    await wrapper.get('[data-test=add-machine-confirm]').trigger('submit')
+    await settle()
+    expect(addCalls().at(-1)).toBe('POST /api/machines {"probe":"P1","name":"dev"}')
   })
 })
