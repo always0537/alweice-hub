@@ -444,6 +444,16 @@ impl Machines {
         entries.into_iter().map(Entry::view).collect()
     }
 
+    /// One machine as the list shows it.
+    pub fn get(&self, id: &MachineId) -> Option<MachineView> {
+        self.inner.table().entries.get(id).map(Entry::view)
+    }
+
+    /// The row of a machine on the list, as the list holds it.
+    pub(crate) fn row(&self, id: &MachineId) -> Option<MachineRow> {
+        self.inner.table().entries.get(id).map(|e| e.row.clone())
+    }
+
     /// Connects every machine, all at once, each in its own task.
     pub(crate) fn connect_all(&self) {
         let ids: Vec<MachineId> = self.inner.table().entries.keys().cloned().collect();

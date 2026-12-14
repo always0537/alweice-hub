@@ -6,8 +6,11 @@
 mod common;
 
 use std::net::TcpListener;
+use std::time::{Duration, Instant};
 
-use common::{JSON, Resp, TestCore, origin, sign_in};
+use common::{JSON, Resp, TestCore, next, origin, sign_in, try_connect};
+use rusqlite::OptionalExtension;
+use serde_json::{Value, json};
 
 /// A core with a password and an ssh config of its own holding `ssh_config`.
 fn core(ssh_config: &str) -> TestCore {
@@ -121,4 +124,162 @@ fn no_machines_is_an_empty_list() {
         r.json(),
         serde_json::json!({"machines": [], "configHosts": ["dev-box"]})
     );
+}
+
+fn machines(c: &TestCore) -> Value {
+    let r = with_token(c, "GET", "/api/machines", None);
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()
+}
+
+fn listed(c: &TestCore, id: &str) -> Option<Value> {
+    machines(c)["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == id)
+        .cloned()
+}
+
+/// Waits until every machine has gone offline after the start (it then has a reason).
+fn wait_offline(c: &TestCore) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let list = machines(c);
+        let all = list["machines"].as_array().unwrap();
+        if all
+            .iter()
+            .all(|m| m["state"] == "offline" && !m["reason"].is_null())
+        {
+            return;
+        }
+        assert!(Instant::now() < deadline, "not offline: {list}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// A core with machine `m` (named `box`), offline.
+fn core_with_machine() -> TestCore {
+    let mut c = core("");
+    add_row(&c, "m", "box", 1);
+    c.restart();
+    wait_offline(&c);
+    c
+}
+
+fn db_name(c: &TestCore, id: &str) -> Option<String> {
+    c.db()
+        .query_row("SELECT name FROM machines WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()
+        .unwrap()
+}
+
+/// Every event from the start of this run up to and with the first of `kind`.
+fn events_until(c: &TestCore, kind: &str) -> Vec<Value> {
+    let mut socket = try_connect(c, "since=0", &[("Authorization", &c.bearer())]).unwrap();
+    assert_eq!(next(&mut socket)["type"], "hello");
+    let mut events = Vec::new();
+    loop {
+        let event = next(&mut socket);
+        let done = event["type"] == kind;
+        events.push(event);
+        if done {
+            return events;
+        }
+    }
+}
+
+fn of_type<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
+    events.iter().filter(|e| e["type"] == kind).collect()
+}
+
+#[test]
+fn renaming_takes_a_browser() {
+    let c = core_with_machine();
+    let r = with_token(&c, "PATCH", "/api/machines/m", Some(r#"{"name":"gpu"}"#));
+    assert_eq!(
+        (r.status, r.code()),
+        (403, "BROWSER_ONLY".into()),
+        "{}",
+        r.body
+    );
+    assert_eq!(db_name(&c, "m").as_deref(), Some("box"));
+    assert_eq!(listed(&c, "m").unwrap()["name"], "box");
+}
+
+#[test]
+fn renaming_a_machine_not_on_the_list_is_machine_not_found() {
+    let c = core_with_machine();
+    let cookie = sign_in(&c);
+    let r = browser(
+        &c,
+        &cookie,
+        "PATCH",
+        "/api/machines/nope",
+        Some(r#"{"name":"gpu"}"#),
+    );
+    assert_eq!(
+        (r.status, r.code()),
+        (404, "MACHINE_NOT_FOUND".into()),
+        "{}",
+        r.body
+    );
+}
+
+#[test]
+fn renaming_changes_the_name_and_says_so() {
+    let c = core_with_machine();
+    let before = listed(&c, "m").unwrap();
+    let cookie = sign_in(&c);
+    let r = browser(
+        &c,
+        &cookie,
+        "PATCH",
+        "/api/machines/m",
+        Some(r#"{"name":"  gpu  "}"#),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    let mut expected = before.clone();
+    expected["name"] = "gpu".into();
+    assert_eq!(r.json(), expected);
+    assert_eq!(db_name(&c, "m").as_deref(), Some("gpu"));
+    assert_eq!(listed(&c, "m").unwrap(), expected);
+    let m = c
+        .machines()
+        .list()
+        .into_iter()
+        .find(|v| v.id == "m")
+        .unwrap();
+    assert_eq!(m.name, "gpu");
+
+    let events = events_until(&c, "machine.renamed");
+    let renamed = events.last().unwrap();
+    assert_eq!(renamed["machine"], "local");
+    assert_eq!(renamed["session"], Value::Null);
+    assert_eq!(renamed["data"], json!({"id": "m", "name": "gpu"}));
+    // Only the start's: connecting, then offline.
+    let states: Vec<&Value> = of_type(&events, "machine.state")
+        .into_iter()
+        .map(|e| &e["data"]["state"])
+        .collect();
+    assert_eq!(states, [&json!("connecting"), &json!("offline")]);
+}
+
+#[test]
+fn a_bad_name_changes_nothing() {
+    let c = core_with_machine();
+    let cookie = sign_in(&c);
+    let long = json!({ "name": "a".repeat(41) }).to_string();
+    for body in [r#"{"name":"   "}"#, long.as_str(), r#"{"name":5}"#] {
+        let r = browser(&c, &cookie, "PATCH", "/api/machines/m", Some(body));
+        assert_eq!((r.status, r.code()), (400, "INVALID_NAME".into()), "{body}");
+        assert_eq!(
+            r.json()["error"]["message"],
+            "A machine name is 1 to 40 characters."
+        );
+    }
+    assert_eq!(db_name(&c, "m").as_deref(), Some("box"));
+    assert_eq!(listed(&c, "m").unwrap()["name"], "box");
 }

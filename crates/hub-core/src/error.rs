@@ -211,6 +211,54 @@ impl ApiError {
         )
     }
 
+    // The machine routes (PRD-33) and adding a machine share the five below. A failure out on
+    // the remote side is 502 with this body, never 504 or another 5xx: the web app takes those
+    // for the whole Hub being unreachable.
+
+    /// A machine name that is not 1 to 40 characters once trimmed.
+    pub fn invalid_name() -> ApiError {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "INVALID_NAME",
+            "A machine name is 1 to 40 characters.",
+        )
+    }
+
+    /// A host key check (probe) that is not there: never made, expired, used, or another
+    /// machine's.
+    pub fn probe_expired() -> ApiError {
+        Self::new(
+            StatusCode::NOT_FOUND,
+            "PROBE_EXPIRED",
+            "That host key check has expired. Check the host key again.",
+        )
+    }
+
+    pub fn unreachable() -> ApiError {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            "UNREACHABLE",
+            "Can't reach this machine.",
+        )
+    }
+
+    pub fn timeout() -> ApiError {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            "TIMEOUT",
+            "This machine didn't answer in time.",
+        )
+    }
+
+    /// No usable OpenSSH client on this computer.
+    pub fn ssh_missing() -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "SSH_MISSING",
+            "This computer has no ssh. Install the OpenSSH client.",
+        )
+    }
+
     /// Not in the API's list of common codes; `OPTIONS` (no CORS) and wrong methods get it.
     pub fn method_not_allowed() -> ApiError {
         Self::new(
