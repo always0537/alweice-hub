@@ -57,6 +57,7 @@ import {
 import { lockState } from './lock'
 import { onConversation, selectedMachine, selectedSessionId } from './selected'
 import { machinesState, resetMachines } from './machines'
+import { sessionPath } from './paths'
 import { session } from './session'
 import { texts } from './texts'
 import { loadQuotas, resetUsage } from './usage'
@@ -620,8 +621,7 @@ export const STATUS_ORDER: readonly SessionStatus[] = [
 
 /** Where conversation `id` of machine `m` opens. */
 export function sessionRoute(m: MachineId, id: string): RouteLocationRaw {
-  const path = `/sessions/${encodeURIComponent(id)}`
-  return m === 'local' ? path : `/m/${encodeURIComponent(m)}${path}`
+  return sessionPath(m, id)
 }
 
 const openConversationRef = ref<{ machine: MachineId; id: string } | null>(null)
