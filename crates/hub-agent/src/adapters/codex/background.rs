@@ -6,8 +6,12 @@
 //! running, not in the background). Codex cannot tell a command the model waits on from one it
 //! left running, so "started in this turn" is the line drawn when a turn is stopped.
 //!
-//! A child conversation is a thread the main conversation's `subAgentActivity` started; any
-//! other thread counts as the main conversation, so the main conversation's id is not needed.
+//! A child conversation is a thread the main conversation's `subAgentActivity` started. The
+//! threads a child (or one of theirs) starts are not followed: their notifications are ignored.
+//! Any other thread counts as the main conversation, so the main conversation's id is not needed.
+//!
+//! A child's commands are covered by the subagent while its turn runs; one still running after
+//! that turn ended is listed like a command of the main conversation.
 
 // The live session feeds this the notifications and sends the list as events; until then only
 // tests call it.
@@ -51,6 +55,8 @@ pub(super) struct Tracker {
     commands: Vec<Command>,
     /// In the order they were started.
     children: Vec<Child>,
+    /// Threads started by a child or by one of these: not followed.
+    ignored: Vec<String>,
 }
 
 fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -73,6 +79,16 @@ impl Tracker {
 
     fn child_mut(&mut self, thread_id: &str) -> Option<&mut Child> {
         self.children.iter_mut().find(|c| c.thread_id == thread_id)
+    }
+
+    fn is_ignored(&self, thread_id: &str) -> bool {
+        self.ignored.iter().any(|t| t == thread_id)
+    }
+
+    /// A command of a child conversation whose turn is running shows as the subagent instead.
+    fn shown_by_subagent(&self, command: &Command) -> bool {
+        self.child(&command.thread_id)
+            .is_some_and(|child| child.turn.is_some())
     }
 
     /// A turn of the main conversation started.
@@ -99,7 +115,9 @@ impl Tracker {
     ) -> bool {
         let before = self.items();
         match str_field(item, "type") {
-            Some(COMMAND) => self.command_started(thread_id, turn_id, item, now_ms),
+            Some(COMMAND) if !self.is_ignored(thread_id) => {
+                self.command_started(thread_id, turn_id, item, now_ms)
+            }
             Some(SUBAGENT) => self.subagent_started(thread_id, item),
             _ => {}
         }
@@ -125,14 +143,17 @@ impl Tracker {
     }
 
     fn subagent_started(&mut self, thread_id: &str, item: &Value) {
-        // Only the main conversation's children are followed, not theirs.
-        if self.child(thread_id).is_some() || str_field(item, "kind") != Some("started") {
+        if str_field(item, "kind") != Some("started") {
             return;
         }
         let Some(child_id) = str_field(item, "agentThreadId") else {
             return;
         };
-        if self.child(child_id).is_some() {
+        if self.child(child_id).is_some() || self.is_ignored(child_id) {
+            return;
+        }
+        if self.child(thread_id).is_some() || self.is_ignored(thread_id) {
+            self.ignored.push(child_id.to_string());
             return;
         }
         self.children.push(Child {
@@ -200,7 +221,7 @@ impl Tracker {
     }
 
     /// Background commands in the order they started, then subagents in the order they were
-    /// started. A child conversation's own commands are not listed: the subagent is.
+    /// started.
     pub fn items(&self) -> Vec<BackgroundItem> {
         if self.turn.is_some() {
             return Vec::new();
@@ -208,7 +229,7 @@ impl Tracker {
         let commands = self
             .commands
             .iter()
-            .filter(|c| !c.stopping && self.child(&c.thread_id).is_none())
+            .filter(|c| !c.stopping && !self.shown_by_subagent(c))
             .map(|c| BackgroundItem {
                 id: c.item_id.clone(),
                 kind: BackgroundKind::Shell,
@@ -234,6 +255,14 @@ impl Tracker {
             .iter()
             .find(|c| c.item_id == item_id)
             .and_then(|c| c.process_id.clone())
+    }
+
+    /// The thread a command runs in.
+    pub fn thread_of(&self, item_id: &str) -> Option<String> {
+        self.commands
+            .iter()
+            .find(|c| c.item_id == item_id)
+            .map(|c| c.thread_id.clone())
     }
 
     /// The running turn of a child conversation.

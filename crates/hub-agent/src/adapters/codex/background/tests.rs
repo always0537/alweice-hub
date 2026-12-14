@@ -1,4 +1,4 @@
-//! Codex's background work, from notifications Codex 0.149.1 sent
+//! Codex's background work, from notifications recorded from Codex 0.149.1
 //! (`tests/fixtures/codex/background_*.jsonl`) and a few written by hand in the same shapes.
 
 use std::path::Path;
@@ -173,7 +173,7 @@ fn stopping_commands_are_not_background() {
     assert_eq!(feed.items(), []);
 }
 
-/// Written by hand, in the shapes of `background.jsonl` lines 13, 20 and 58.
+/// Written by hand, in the shapes of `turn/started` and `turn/completed` Codex sends.
 fn turn(method: &str, turn_id: &str, status: &str) -> Value {
     json!({
         "method": method,
@@ -181,11 +181,16 @@ fn turn(method: &str, turn_id: &str, status: &str) -> Value {
     })
 }
 
-/// Written by hand, in the shape of `background.jsonl` line 20.
+/// Written by hand, in the shape of a command's `item/started` Codex sends.
 fn command_started(turn_id: &str, item_id: &str, process_id: &str) -> Value {
+    command_in(THREAD, turn_id, item_id, process_id)
+}
+
+/// Written by hand, in the shape of a command's `item/started` Codex sends.
+fn command_in(thread_id: &str, turn_id: &str, item_id: &str, process_id: &str) -> Value {
     json!({
         "method": "item/started",
-        "params": {"threadId": THREAD, "turnId": turn_id, "item": {
+        "params": {"threadId": thread_id, "turnId": turn_id, "item": {
             "type": "commandExecution",
             "id": item_id,
             "command": "ping -t 127.0.0.1",
@@ -221,7 +226,7 @@ fn stopping_only_marks_this_turn() {
 
 #[test]
 fn process_id_may_be_unknown() {
-    // `approval.jsonl` line 36: a command waiting for approval has no session yet.
+    // Recorded from Codex 0.149.1: a command waiting for approval has no session yet.
     let item = json!({
         "type": "commandExecution",
         "id": "exec-a1979df9-54f3-4241-955f-d84103d8e74a",
@@ -328,7 +333,7 @@ fn subagent_running_after_the_turn_is_background() {
     assert_eq!(feed.items(), []);
 }
 
-/// Written by hand, in the shape of `subagent_bg.jsonl` line 25.
+/// Written by hand, in the shape of a `turn/*` notification Codex sends.
 fn thread_turn(method: &str, thread_id: &str, turn_id: &str) -> Value {
     json!({
         "method": method,
@@ -336,7 +341,7 @@ fn thread_turn(method: &str, thread_id: &str, turn_id: &str) -> Value {
     })
 }
 
-/// Written by hand, in the shape of `subagent_bg.jsonl` line 21.
+/// Written by hand, in the shape of the `subAgentActivity` item Codex sends.
 fn subagent_started(thread_id: &str, turn_id: &str, child: &str, path: &str) -> Value {
     json!({
         "method": "item/started",
@@ -469,5 +474,83 @@ fn nothing_is_background_while_a_turn_runs() {
     assert_eq!(
         feed.items(),
         [subagent(PING_CHECK, "/root/ping_check", child_started)]
+    );
+}
+
+#[test]
+fn subagent_command_left_running_is_background() {
+    let msgs = fixture("background_stop_subagent.jsonl");
+    let child = msgs[3]["params"]["threadId"].as_str().unwrap();
+    let ping = "exec-172c3137-54af-4ad1-8731-d339f605818b";
+    let mut feed = Feed::new();
+    feed.feed_all(&msgs[0..6]);
+    assert_eq!(feed.items(), [subagent(child, "/root/run_ping", 4000)]);
+    assert_eq!(feed.tracker.thread_of(ping).as_deref(), Some(child));
+
+    // The child's turn ends with its `ping -n 30` still running, which was not marked stopping.
+    assert_eq!(feed.feed(&msgs[6]), Some(true));
+    assert_eq!(feed.items(), [shell(ping, "ping -n 30 127.0.0.1", 6000)]);
+    assert_eq!(feed.tracker.thread_of(ping).as_deref(), Some(child));
+
+    assert_eq!(feed.feed(&msgs[7]), Some(true));
+    assert_eq!(feed.items(), []);
+    assert_eq!(feed.tracker.thread_of(ping), None);
+}
+
+#[test]
+fn grandchildren_are_ignored() {
+    // Written by hand: the child starts a subagent of its own, which starts another.
+    let grandchild = "01a272b9-1111-7000-8000-000000000000";
+    let great = "01a272b9-2222-7000-8000-000000000000";
+    let mut feed = Feed::new();
+    feed.feed_all(&[
+        thread_turn("turn/started", MAIN, "turn-1"),
+        subagent_started(MAIN, "turn-1", PING_CHECK, "/root/ping_check"),
+        thread_turn("turn/started", PING_CHECK, "child-turn-1"),
+        subagent_started(
+            PING_CHECK,
+            "child-turn-1",
+            grandchild,
+            "/root/ping_check/deeper",
+        ),
+        thread_turn("turn/completed", MAIN, "turn-1"),
+    ]);
+    let listed = [subagent(PING_CHECK, "/root/ping_check", 3000)];
+    assert_eq!(feed.items(), listed);
+
+    assert_eq!(
+        feed.feed(&subagent_started(
+            grandchild,
+            "turn-g",
+            great,
+            "/root/ping_check/deeper/more"
+        )),
+        Some(false)
+    );
+    for (thread_id, item_id) in [(grandchild, "exec-g"), (great, "exec-gg")] {
+        assert_eq!(
+            feed.feed(&command_in(thread_id, "turn-g", item_id, "2001")),
+            Some(false)
+        );
+        assert_eq!(feed.tracker.thread_of(item_id), None);
+        assert_eq!(feed.tracker.process_id(item_id), None);
+        assert_eq!(feed.tracker.agent_path(thread_id), None);
+        assert_eq!(
+            feed.feed(&thread_turn("turn/started", thread_id, "turn-g")),
+            Some(false)
+        );
+    }
+    assert_eq!(feed.items(), listed);
+
+    assert_eq!(
+        feed.feed(&thread_turn("turn/completed", PING_CHECK, "child-turn-1")),
+        Some(true)
+    );
+    assert_eq!(feed.items(), []);
+    let completed = json!({"type": "commandExecution", "id": "exec-g", "status": "completed"});
+    assert!(!feed.tracker.item_completed(grandchild, &completed));
+    assert_eq!(
+        feed.tracker.mark_stopping(grandchild, "turn-g"),
+        Vec::<String>::new()
     );
 }
