@@ -5,15 +5,18 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, VerifyingKey};
+use serde_json::json;
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 use super::crypto::{self, EncryptError, MAX_PAYLOAD, RECORD_SIZE};
 use super::testing::TestBrowser;
 use super::vapid::{SUBJECT, TOKEN_LIFETIME, audience};
-use super::{NewSubscription, Push, SaveError, Subscription, check_endpoint};
+use super::{NewSubscription, Push, SaveError, Subscription, check_endpoint, payload};
 use crate::clock::{Clock, ManualClock};
 use crate::log::Log;
 use crate::server::Db;
+use crate::sessions::NoticeKind;
 
 /// A base64url value as RFC 8291 prints it: wrapped, with whitespace that is not part of it.
 fn b64(text: &str) -> Vec<u8> {
@@ -319,6 +322,54 @@ fn audience_is_the_origin() {
     );
     assert_eq!(audience("not a url"), None);
     assert_eq!(audience("/only/a/path"), None);
+}
+
+// ---- Payload ----
+
+fn parsed(body: &[u8]) -> serde_json::Value {
+    serde_json::from_slice(body).unwrap()
+}
+
+#[test]
+fn a_remote_notice_names_the_machine() {
+    let body = payload::remote_notice(NoticeKind::Done, "S", "T", "m1", "dev-box");
+    assert_eq!(
+        parsed(&body),
+        json!({"v": 1, "kind": "done", "session": "S", "title": "T",
+               "machine": {"id": "m1", "name": "dev-box"}})
+    );
+    // No title stays "".
+    let body = payload::remote_notice(NoticeKind::NeedsYou, "S", "", "m1", "dev-box");
+    assert_eq!(
+        parsed(&body),
+        json!({"v": 1, "kind": "needs_you", "session": "S", "title": "",
+               "machine": {"id": "m1", "name": "dev-box"}})
+    );
+}
+
+#[test]
+fn a_local_notice_has_no_machine() {
+    let body = payload::notice(NoticeKind::Failed, "S", "T");
+    assert_eq!(
+        parsed(&body),
+        json!({"v": 1, "kind": "failed", "session": "S", "title": "T"})
+    );
+}
+
+#[test]
+fn a_remote_topic_hashes_the_machine_and_the_session() {
+    let topic = payload::remote_topic("m1", "S");
+    assert_eq!(
+        topic,
+        URL_SAFE_NO_PAD.encode(&Sha256::digest("m1:S".as_bytes())[..24])
+    );
+    assert_eq!(topic.len(), 32);
+    assert_ne!(topic, payload::remote_topic("m2", "S"));
+    // The local one is the session's alone, as before.
+    assert_eq!(
+        payload::topic("S"),
+        URL_SAFE_NO_PAD.encode(&Sha256::digest("S".as_bytes())[..24])
+    );
 }
 
 // ---- Subscriptions ----

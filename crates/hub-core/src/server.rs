@@ -673,7 +673,6 @@ pub async fn serve(
     let sessions = Arc::new(sessions);
     let (browsers_tx, browsers) = watch::channel(0);
     let (relays, released) = Relays::new(browsers_tx.clone(), config.hooks.relay_grace());
-    push::notifier::spawn(&sessions, push.clone(), notices, relays.clone(), released);
     sessions.start_quotas(QuotaSettings {
         probe_dir: config.data_dir.join("quota-probe"),
         reader_override: config.hooks.quota_reader(),
@@ -715,10 +714,25 @@ pub async fn serve(
             },
         ))
     };
+    // The relays give the notifier the notices of the remote machines' sessions (DESIGN-34 I3).
+    let (remote_tx, remote) = tokio::sync::mpsc::unbounded_channel();
+    push::notifier::spawn(
+        &sessions,
+        push.clone(),
+        notices,
+        relays.clone(),
+        push::notifier::Inputs {
+            released,
+            remote,
+            machines: (*machines).clone(),
+        },
+    );
     // Before the machines connect: it follows their states from the bus.
     let relay = Relay::start(
         (*machines).clone(),
         &sessions,
+        remote_tx,
+        browsers_tx.subscribe(),
         config
             .hooks
             .events_capacity()

@@ -13,7 +13,9 @@ use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::extract::{RawQuery, State};
 use axum::response::IntoResponse;
 use axum::routing::get;
+use common::live;
 use common::machines::{connect_route, connect_to, eventually, route_to};
+use common::quota::{browser, close};
 use common::{Socket, TestCore, next, try_connect};
 use hub_core::machines::Route;
 use hub_core::machines::relay::Cursor;
@@ -87,9 +89,20 @@ fn the_session_list_is_kept_and_follows_the_remotes_changes() {
     assert_eq!(cached().unwrap()["seq"], b.sessions().seq());
 }
 
+/// How a fake remote's event socket ends.
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    /// It stays open, reading what the relay says.
+    Open,
+    /// It closes once its messages are sent and the relay said something: closing with what
+    /// the relay said unread resets the connection, which may drop messages the relay has
+    /// not read yet.
+    Close,
+}
+
 /// How a fake remote's event socket goes, per connection (from 0): the messages it sends, and
-/// whether it then closes.
-type Script = Arc<dyn Fn(usize) -> (Vec<Value>, bool) + Send + Sync>;
+/// how it ends.
+type Script = Arc<dyn Fn(usize) -> (Vec<Value>, End) + Send + Sync>;
 
 #[derive(Default)]
 struct Noted {
@@ -97,6 +110,8 @@ struct Noted {
     queries: Vec<String>,
     /// How many times `GET /api/sessions` was read.
     lists: usize,
+    /// The text messages the relay sent, with the connection (from 0) each came on.
+    told: Vec<(usize, Value)>,
 }
 
 struct FakeEvents {
@@ -111,6 +126,10 @@ impl FakeEvents {
 
     fn lists(&self) -> usize {
         self.noted.lock().unwrap().lists
+    }
+
+    fn told(&self) -> Vec<(usize, Value)> {
+        self.noted.lock().unwrap().told.clone()
     }
 }
 
@@ -137,7 +156,7 @@ fn fake_events(c: &TestCore, script: Script) -> FakeEvents {
                         noted.queries.push(query.unwrap_or_default());
                         noted.queries.len() - 1
                     };
-                    let (messages, close) = script(n);
+                    let (messages, end) = script(n);
                     upgrade.on_upgrade(move |mut socket| async move {
                         for m in messages {
                             if socket
@@ -148,11 +167,16 @@ fn fake_events(c: &TestCore, script: Script) -> FakeEvents {
                                 return;
                             }
                         }
-                        if close {
-                            let _ = socket.send(Message::Close(None)).await;
-                            return;
+                        while let Some(Ok(message)) = socket.recv().await {
+                            if let Message::Text(text) = message {
+                                let said = serde_json::from_str(&text).unwrap();
+                                noted.lock().unwrap().told.push((n, said));
+                                if end == End::Close {
+                                    let _ = socket.send(Message::Close(None)).await;
+                                    return;
+                                }
+                            }
                         }
-                        while let Some(Ok(_)) = socket.recv().await {}
                     })
                 },
             ),
@@ -187,7 +211,7 @@ fn a_burst_of_list_changes_is_read_at_most_every_two_seconds() {
             let mut messages = vec![hello("R1")];
             messages.extend((1..=10).map(|seq| remote_event(seq, "session.updated")));
             messages.push(remote_event(11, "session.text"));
-            (messages, false)
+            (messages, End::Open)
         }),
     );
     connect_route(&a, "m1", route_to(fake.port, "t"));
@@ -218,7 +242,7 @@ fn streamed_events_do_not_read_the_list_again() {
         Arc::new(|_| {
             let mut messages = vec![hello("R1")];
             messages.extend((1..=5).map(|seq| remote_event(seq, "session.text")));
-            (messages, false)
+            (messages, End::Open)
         }),
     );
     connect_route(&a, "m1", route_to(fake.port, "t"));
@@ -301,7 +325,7 @@ fn a_lost_event_socket_is_opened_again_from_where_it_was() {
                     remote_event(1, "session.text"),
                     remote_event(2, "session.text"),
                 ],
-                true,
+                End::Close,
             ),
             _ => (
                 vec![
@@ -309,7 +333,7 @@ fn a_lost_event_socket_is_opened_again_from_where_it_was() {
                     json!({"machine": "local", "seq": 5, "type": "resync", "session": null,
                            "data": {}}),
                 ],
-                false,
+                End::Open,
             ),
         }),
     );
@@ -325,9 +349,10 @@ fn a_lost_event_socket_is_opened_again_from_where_it_was() {
         "{:?}",
         opened.elapsed()
     );
+    // Each says it is a relay, the first and every one opened again.
     let queries = fake.queries();
-    assert_eq!(queries[0], "since=0");
-    assert_eq!(queries[1], "since=2&run=R1");
+    assert_eq!(queries[0], "since=0&relay=1");
+    assert_eq!(queries[1], "since=2&run=R1&relay=1");
 
     // connected, resync for connecting, resync for the new run; no other state.
     let mut events = Vec::new();
@@ -360,6 +385,51 @@ fn a_lost_event_socket_is_opened_again_from_where_it_was() {
     );
     // No more resync or state for m1 while nothing changes.
     expect_quiet(&mut watch, "m1", Duration::from_millis(1500));
+}
+
+fn viewers(n: u64) -> Value {
+    json!({"type": "viewers", "browsers": n})
+}
+
+#[test]
+fn the_relay_tells_the_remote_whether_any_browser_looks() {
+    let a = live::core();
+    let fake = fake_events(&a, Arc::new(|_| (vec![hello("R1")], End::Open)));
+    connect_route(&a, "m1", route_to(fake.port, "t"));
+    let fake = &fake;
+    let told = |n: usize| move || fake.told().len() >= n;
+    eventually(Duration::from_secs(5), "told on opening", told(1));
+    let first = browser(&a);
+    eventually(Duration::from_secs(5), "told of the first browser", told(2));
+    let second = browser(&a);
+    live::wait_until("two browsers", || a.browsers() == 2);
+    close(first);
+    close(second);
+    eventually(Duration::from_secs(5), "told of none", told(3));
+    // Nothing for the second browser: only none or some matters.
+    assert_eq!(
+        fake.told(),
+        [(0, viewers(0)), (0, viewers(1)), (0, viewers(0))]
+    );
+}
+
+#[test]
+fn a_socket_opened_again_tells_the_viewers_again() {
+    let a = live::core();
+    let _browser = browser(&a);
+    live::wait_until("a browser", || a.browsers() == 1);
+    let fake = fake_events(
+        &a,
+        Arc::new(|n| {
+            let end = if n == 0 { End::Close } else { End::Open };
+            (vec![hello("R1")], end)
+        }),
+    );
+    connect_route(&a, "m1", route_to(fake.port, "t"));
+    eventually(Duration::from_secs(10), "told on both sockets", || {
+        fake.told().len() >= 2
+    });
+    assert_eq!(fake.told()[..2], [(0, viewers(1)), (1, viewers(1))]);
 }
 
 /// Reads `socket` for `within`; fails on any event about `id`.
@@ -539,7 +609,9 @@ fn another_run_or_no_cursor_reads_the_machine_again() {
     let b = TestCore::start(&[]);
     drop(relayed(&a, &b));
     let a_run = a.sessions().run().to_string();
-    b.sessions().publish("session.text", Some("S1"), json!({}));
+    let theirs = b.sessions().publish("session.text", Some("S1"), json!({}));
+    // Taken in before the sockets open, so none of them gets it as a new event.
+    wait_relayed(&a, b.sessions().run(), theirs);
     for m in [
         "m=m1:01JOTHERRUN:1",
         "m=",

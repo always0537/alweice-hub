@@ -1,6 +1,8 @@
 use serde_json::json;
 
 use super::*;
+use crate::push::notifier::RemoteNotice;
+use crate::sessions::NoticeKind;
 
 fn event(id: &str, seq: u64) -> RemoteEvent {
     RemoteEvent {
@@ -126,5 +128,141 @@ fn a_relayed_event_is_the_remotes_with_the_machine_id() {
         serde_json::to_value(&e).unwrap(),
         json!({"machine": "m1", "seq": 7, "type": "session.text", "session": "S1",
                "data": {"n": 7}})
+    );
+}
+
+#[test]
+fn viewers_are_told_again_between_none_and_some() {
+    assert!(viewers_due(0, 1));
+    assert!(viewers_due(2, 0));
+    assert!(!viewers_due(1, 2));
+    assert!(!viewers_due(2, 1));
+    assert!(!viewers_due(0, 0));
+}
+
+#[test]
+fn the_viewers_message() {
+    let Message::Text(text) = viewers(2) else {
+        panic!("not text");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap(),
+        json!({"type": "viewers", "browsers": 2})
+    );
+}
+
+/// Whether each of `seqs` is a new notice for `cut`.
+fn new_ones(cut: &Cut, seqs: &[u64]) -> Vec<bool> {
+    seqs.iter().map(|&seq| cut.is_new(seq)).collect()
+}
+
+#[test]
+fn the_notices_up_to_the_first_hello_are_not_new() {
+    let mut cut = Cut::default();
+    assert!(!cut.is_new(1), "before any hello");
+    cut.hello("R1", Some(10));
+    assert_eq!(new_ones(&cut, &[8, 10, 11]), [false, false, true]);
+    // Opened again in the same run: it goes on from there, replayed ones too.
+    cut.hello("R1", Some(15));
+    assert_eq!(new_ones(&cut, &[12, 13, 16]), [true, true, true]);
+}
+
+#[test]
+fn a_remote_that_started_over_moves_the_cut() {
+    let mut cut = Cut::default();
+    cut.hello("R1", Some(10));
+    // `resync` after a new run's hello.
+    cut.hello("R2", Some(3));
+    cut.resync();
+    assert_eq!(new_ones(&cut, &[2, 4]), [false, true]);
+    // `resync` in the same run: to that socket's hello too.
+    cut.hello("R2", Some(9));
+    assert_eq!(new_ones(&cut, &[8]), [true]);
+    cut.resync();
+    assert_eq!(new_ones(&cut, &[8, 9, 10]), [false, false, true]);
+    // Another run without `resync`.
+    cut.hello("R3", Some(5));
+    assert_eq!(new_ones(&cut, &[5, 6]), [false, true]);
+}
+
+#[test]
+fn each_connected_period_has_its_own_cut() {
+    let mut cut = Cut::default();
+    cut.hello("R1", Some(10));
+    // Offline: the relay task and its cut end; the next connection starts a new one.
+    drop(cut);
+    let mut cut = Cut::default();
+    cut.hello("R1", Some(20));
+    assert_eq!(new_ones(&cut, &[18, 21]), [false, true]);
+}
+
+#[test]
+fn a_hello_without_a_seq_makes_no_notice_new() {
+    let mut cut = Cut::default();
+    cut.hello("R1", None);
+    assert_eq!(new_ones(&cut, &[1, 100]), [false, false]);
+    let mut cut = Cut::default();
+    cut.hello("R1", Some(10));
+    cut.hello("R1", None);
+    assert_eq!(new_ones(&cut, &[11]), [false]);
+}
+
+fn notice_event(session: Option<&str>, data: Value) -> RemoteEvent {
+    RemoteEvent {
+        machine: "m1".to_string(),
+        seq: 11,
+        kind: NOTICE.to_string(),
+        session: session.map(str::to_string),
+        data,
+    }
+}
+
+#[test]
+fn a_well_formed_notice_is_taken() {
+    let event = notice_event(Some("S"), json!({"kind": "needs_you", "title": "Fix it"}));
+    assert_eq!(
+        remote_notice(&event),
+        Ok(RemoteNotice {
+            machine: "m1".to_string(),
+            session: "S".to_string(),
+            kind: NoticeKind::NeedsYou,
+            title: "Fix it".to_string(),
+        })
+    );
+    for (word, kind) in [("done", NoticeKind::Done), ("failed", NoticeKind::Failed)] {
+        let event = notice_event(Some("S"), json!({"kind": word, "title": ""}));
+        assert_eq!(remote_notice(&event).unwrap().kind, kind);
+    }
+}
+
+#[test]
+fn a_missing_or_odd_title_is_none() {
+    for data in [json!({"kind": "done"}), json!({"kind": "done", "title": 7})] {
+        let notice = remote_notice(&notice_event(Some("S"), data)).unwrap();
+        assert_eq!((notice.kind, notice.title.as_str()), (NoticeKind::Done, ""));
+    }
+}
+
+#[test]
+fn an_unknown_kind_or_odd_data_is_dropped_and_logged_without_the_title() {
+    let newer = remote_notice(&notice_event(
+        Some("S"),
+        json!({"kind": "later", "title": "x"}),
+    ))
+    .unwrap_err();
+    assert_eq!(
+        newer,
+        "Dropped a notice from machine m1: unknown kind \"later\"."
+    );
+    let odd = remote_notice(&notice_event(Some("S"), json!(["later", "x"]))).unwrap_err();
+    assert_eq!(
+        odd,
+        "Dropped a notice from machine m1: its data is not an object."
+    );
+    let nowhere =
+        remote_notice(&notice_event(None, json!({"kind": "done", "title": "x"}))).unwrap_err();
+    assert_eq!(
+        nowhere,
+        "Dropped a notice from machine m1: no session for kind \"done\"."
     );
 }

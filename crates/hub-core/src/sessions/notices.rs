@@ -27,6 +27,13 @@ impl NoticeKind {
             NoticeKind::Failed => "failed",
         }
     }
+
+    /// The kind whose word is `word` ([`NoticeKind::as_str`]), if any.
+    pub(crate) fn from_word(word: &str) -> Option<NoticeKind> {
+        [NoticeKind::NeedsYou, NoticeKind::Done, NoticeKind::Failed]
+            .into_iter()
+            .find(|kind| kind.as_str() == word)
+    }
 }
 
 /// A notice about one session.
