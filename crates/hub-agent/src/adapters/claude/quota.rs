@@ -5,10 +5,6 @@
 //! credentials file is only read: the token is never refreshed or written back (refreshing
 //! rotates the refresh token and could sign the user's Claude Code out). An expired token is
 //! [`QuotaError::Stale`]: Claude Code renews it the next time it uses the account.
-//!
-//! The request is ported from orca
-//! src/main/rate-limits/providers/claude/claude-oauth-usage-request.ts, and the status codes
-//! (401, 403 with user:profile, 429) from claude-usage-error-classification.ts.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -137,8 +133,8 @@ fn credentials(account_dir: &Path, now_ms: i64) -> Result<String, QuotaError> {
     Ok(token.to_string())
 }
 
-/// One request to `url` with `token`: the status, the `Retry-After` seconds (only a whole
-/// number of seconds) and the body. `Err` is the error's text (never holds the token).
+/// Asks `url` once with `token`. `Ok` holds the status, the `Retry-After` seconds and the body,
+/// whatever the status; `Err` is text for the network-error path and never holds the token.
 fn fetch(
     url: &str,
     token: &str,
@@ -146,6 +142,8 @@ fn fetch(
     total: Duration,
 ) -> Result<(u16, Option<u64>, String), String> {
     let agent = hub_http::agent(url, connect, total)?;
+    // ureq turns 4xx and 5xx into errors by default, which would hide the 403 body and the
+    // 429 `Retry-After` that `classify` needs.
     let mut response = agent
         .get(url)
         .header("Authorization", format!("Bearer {token}"))
@@ -159,9 +157,9 @@ fn fetch(
     let status = response.status().as_u16();
     let retry_after = response
         .headers()
-        .get("retry-after")
+        .get("Retry-After")
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok());
+        .and_then(retry_after_seconds);
     let body = response
         .body_mut()
         .read_to_string()
@@ -169,15 +167,21 @@ fn fetch(
     Ok((status, retry_after, body))
 }
 
-/// The answer of the usage endpoint as a [`Quota`] or the [`QuotaError`] its status means.
+/// A `Retry-After` value as whole seconds; the HTTP-date form is not used.
+fn retry_after_seconds(value: &str) -> Option<u64> {
+    value.trim().parse().ok()
+}
+
+/// What a usage endpoint answer with `status` means for the quota.
 fn classify(status: u16, retry_after: Option<u64>, body: &str) -> Result<Quota, QuotaError> {
     match status {
         200 => parse_usage(body),
-        401 => Err(QuotaError::NotSignedIn),
+        // A 403 is a missing scope only when the body says so; any other 403 means the token
+        // is no good, like a 401.
         403 if body.contains("user:profile") => Err(QuotaError::unavailable(
             "token lacks the user:profile scope",
         )),
-        403 => Err(QuotaError::NotSignedIn),
+        401 | 403 => Err(QuotaError::NotSignedIn),
         429 => Err(QuotaError::Unavailable {
             message: "rate limited".to_string(),
             retry_after,

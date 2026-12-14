@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 
-use super::{CLAUDE_QUOTA, USAGE_URL, credentials, read_with};
+use super::{CLAUDE_QUOTA, USAGE_URL, credentials, read_with, retry_after_seconds};
 use crate::AgentEnv;
 use crate::quota::{MAIN_GROUP, Quota, QuotaError, QuotaGroup, QuotaReader, QuotaWindow};
 
@@ -523,4 +523,14 @@ async fn read_uses_the_agent_folder() {
 #[test]
 fn usage_url_is_fixed() {
     assert_eq!(USAGE_URL, "https://api.anthropic.com/api/oauth/usage");
+}
+
+#[test]
+fn retry_after_is_trimmed_and_whole_seconds() {
+    assert_eq!(retry_after_seconds("120"), Some(120));
+    assert_eq!(retry_after_seconds(" 120 "), Some(120));
+    assert_eq!(retry_after_seconds("1.5"), None);
+    assert_eq!(retry_after_seconds("-5"), None);
+    assert_eq!(retry_after_seconds(""), None);
+    assert_eq!(retry_after_seconds("Wed, 21 Oct 2026 07:28:00 GMT"), None);
 }
