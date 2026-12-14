@@ -17,13 +17,43 @@ There is one switch per device. Once on, the device gets all three kinds:
 - **Done**: a conversation finished its turn.
 - **Failed**: a conversation stopped with an error.
 
-A notification shows only the conversation's title and one of those three words, never what was
-said in the conversation. The device that has that conversation open in front of you shows
-nothing; and when you open a conversation on a device, its notifications on that device go away.
+A notification shows only the conversation's title and one of those three words; for a
+conversation on another machine, the word is followed by that machine's name (for example
+`Needs you · dev-box`, see below). It never shows what was said in the conversation. The device
+that has that conversation open in front of you shows nothing; and when you open a conversation
+on a device, its notifications on that device go away.
 
 Each row of **Devices** says whether that device has notifications on (`Notifications on` or
 `Notifications off`). You cannot turn another device's notifications off from here; to cut a
 device off, remove it from **Devices** (this signs it out).
+
+## Conversations on other machines
+
+The conversations on the other machines added to this Hub (the ones under **Machines**) notify
+too: this Hub sends their notifications to every device that turned notifications on here. The
+other machine needs nothing turned on for this.
+
+- The notification says the machine after what happened, for example `Needs you · dev-box`. It
+  uses the machine's name at the moment the notification shows; renaming the machine later does
+  not change a notification already shown.
+- Clicking it opens that conversation on that machine.
+
+In these cases such a notification does not come, does not come again, or comes late, and
+nothing is broken:
+
+- **The machine is offline**, or the sidebar says its version doesn't match this Hub's: nothing
+  comes from it until it is connected again.
+- **After reconnecting to the machine, or after this Hub restarts**, nothing shows again for what
+  happened before it connected.
+- **The connection to the machine drops for a moment and comes back by itself:** what happened
+  meanwhile still shows, only a little later.
+- **The Alweice Hub on that machine is too old:** its conversations do not notify. Update Alweice
+  Hub on that machine.
+- **A device that turned notifications on at that machine's own Hub address** (before it was
+  added here) gets nothing from that machine while this Hub is connected to it: each thing
+  notifies once, from here. While this Hub is not connected to it (offline, shut down, or removed
+  from **Machines**), that machine notifies by itself again as before. When the network drops
+  suddenly, it may take up to about 35 seconds before that machine notifies by itself again.
 
 ## What it needs
 
@@ -91,6 +121,8 @@ itself: there is no need to turn them on again.
   Allow them again in the browser's settings for the Hub's site.
 - **The push service ended the subscription.** The device's row then says
   `Notifications stopped on this device.`; choose **Turn on notifications** again.
+- **A conversation on another machine.** See
+  [Conversations on other machines](#conversations-on-other-machines) for when those do not come.
 - **Sending failed.** Why a notification could not be sent is written only to the Hub's log
   (`logs/core.log` in the Hub's data folder); the web app does not show it.
 
