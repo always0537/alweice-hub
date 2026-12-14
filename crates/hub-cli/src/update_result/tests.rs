@@ -199,3 +199,97 @@ fn reads_back_what_it_writes() {
         assert_eq!(read(&path), Found::Ended(result));
     }
 }
+
+/// `judge` over the given reads, in order, with `same_process` always answering `alive`.
+fn judged(reads: Vec<Found>, alive: bool) -> (Option<UpdateResult>, usize) {
+    let mut reads = reads.into_iter();
+    let mut count = 0;
+    let result = judge(
+        || {
+            count += 1;
+            reads.next().expect("read once too often")
+        },
+        |_, _| alive,
+    );
+    (result, count)
+}
+
+fn running() -> Found {
+    Found::Running {
+        pid: 4321,
+        started_at: 1_765_700_000_123,
+    }
+}
+
+#[test]
+fn judge_cases() {
+    let done = UpdateResult::Done {
+        from: Some("0.8.0".into()),
+        to: "0.9.0".into(),
+    };
+    assert_eq!(judged(vec![Found::Missing], false), (None, 1));
+    assert_eq!(
+        judged(vec![Found::Unreadable], false),
+        (Some(UpdateResult::Failed(Failed::plain(UNREADABLE))), 1)
+    );
+    assert_eq!(
+        judged(vec![Found::Ended(done.clone())], false),
+        (Some(done.clone()), 1)
+    );
+    assert_eq!(
+        judged(vec![running()], true),
+        (
+            Some(UpdateResult::Running {
+                pid: 4321,
+                started_at: 1_765_700_000_123
+            }),
+            1
+        )
+    );
+    assert_eq!(
+        judged(vec![running(), running()], false),
+        (
+            Some(UpdateResult::Failed(Failed::plain(ENDED_WITHOUT_RESULT))),
+            2
+        )
+    );
+    assert_eq!(
+        judged(vec![running(), Found::Ended(done.clone())], false),
+        (Some(done), 2),
+        "the result written just after the first read"
+    );
+}
+
+#[test]
+fn a_new_live_update_on_the_second_read_is_running() {
+    let mut reads = vec![
+        running(),
+        Found::Running {
+            pid: 99,
+            started_at: 5,
+        },
+    ]
+    .into_iter();
+    let result = judge(|| reads.next().unwrap(), |pid, _| pid == 99);
+    assert_eq!(
+        result,
+        Some(UpdateResult::Running {
+            pid: 99,
+            started_at: 5
+        })
+    );
+}
+
+#[test]
+fn background_ended_cases() {
+    let busy = hub_client::install_lock::BUSY;
+    assert_eq!(background_ended(true, ""), Ok(()));
+    assert_eq!(
+        background_ended(false, &format!("{busy}\n")),
+        Err(NotStarted::Busy(busy.to_string()))
+    );
+    assert_eq!(
+        background_ended(false, "The update did not start.\r\n"),
+        Err(NotStarted::Other("The update did not start.".to_string()))
+    );
+}

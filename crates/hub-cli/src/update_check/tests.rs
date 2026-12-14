@@ -100,3 +100,21 @@ fn write_then_read() {
         .collect();
     assert_eq!(names, [UPDATE_FILE]);
 }
+
+#[test]
+fn known_latest_cases() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(known_latest(true, dir.path()), None, "no update.json");
+    std::fs::write(dir.path().join(UPDATE_FILE), r#"{"latest":"0.9.0"}"#).unwrap();
+    assert_eq!(known_latest(true, dir.path()), Some("0.9.0".to_string()));
+    assert_eq!(known_latest(false, dir.path()), None, "the check is off");
+}
+
+#[test]
+fn is_newer_cases() {
+    assert!(is_newer("0.10.0", "0.9.9"));
+    assert!(!is_newer("0.9.9", "0.10.0"));
+    assert!(!is_newer("0.9.0", "0.9.0"));
+    assert!(!is_newer("v1", "0.1.0"));
+    assert!(!is_newer("0.1.0", "v1"));
+}

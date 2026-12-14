@@ -10,7 +10,31 @@ fn opts(dir: &Path) -> ServeOptions {
         home: Some(dir.join("home")),
         search_path: None,
         hooks: TestHooks::default(),
+        updater: Arc::new(NoUpdate),
     }
+}
+
+/// Never asked: these tests do not update.
+struct NoUpdate;
+
+impl Updater for NoUpdate {
+    fn latest(&self) -> Option<String> {
+        None
+    }
+
+    fn is_newer(&self, _: &str, _: &str) -> bool {
+        false
+    }
+
+    fn start(&self) -> Result<(), crate::self_update::StartFailure> {
+        unreachable!()
+    }
+
+    fn result(&self) -> Option<crate::self_update::UpdateResult> {
+        None
+    }
+
+    fn clear(&self) {}
 }
 
 fn record(pid: u32, port: u16, started_at: Option<u64>) -> CoreFile {

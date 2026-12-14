@@ -2,15 +2,84 @@
 //! background, with `--data-dir`.
 
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 
 use hub_core::clock::SystemClock;
+use hub_core::self_update::{StartFailure, UpdateResult, Updater};
 use hub_core::server::TestHooks;
 use hub_core::startup::{self, ServeOptions, StartError};
+use hub_platform::Platform;
 
-use crate::paths;
-use crate::update_check;
+use crate::autostart::Ctx;
+use crate::update_result::{self, NotStarted};
+use crate::{manage, paths, update_check};
+
+/// The core's own update, through the installed executable's `update --background` and the
+/// result file it leaves. All the deciding is in `update_check` and `update_result`; this only
+/// turns their answers into the core's types.
+struct InstalledUpdater {
+    platform: Arc<dyn Platform>,
+    data_dir: PathBuf,
+}
+
+impl Updater for InstalledUpdater {
+    fn latest(&self) -> Option<String> {
+        // A config.json that cannot be read counts as the check being off.
+        let check = hub_core::config::load(&self.data_dir).is_ok_and(|c| c.update_check);
+        update_check::known_latest(check, &self.data_dir)
+    }
+
+    fn is_newer(&self, a: &str, b: &str) -> bool {
+        update_check::is_newer(a, b)
+    }
+
+    fn start(&self) -> Result<(), StartFailure> {
+        // Always the installed one with fixed arguments. HUB_DATA_DIR is set because a core
+        // started by systemd only has `--data-dir`, and `update` would otherwise update the
+        // default data folder.
+        let output = Command::new(paths::installed_exe(&self.data_dir))
+            .arg("update")
+            .arg("--background")
+            .env("HUB_DATA_DIR", &self.data_dir)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| StartFailure::Other(e.to_string()))?;
+        update_result::background_ended(
+            output.status.success(),
+            &String::from_utf8_lossy(&output.stderr),
+        )
+        .map_err(|e| match e {
+            NotStarted::Busy(m) => StartFailure::Busy(m),
+            NotStarted::Other(m) => StartFailure::Other(m),
+        })
+    }
+
+    fn result(&self) -> Option<UpdateResult> {
+        let file = self.data_dir.join(update_result::FILE);
+        let ctx = Ctx::new(&*self.platform, self.data_dir.clone());
+        let found = update_result::judge(
+            || update_result::read(&file),
+            |pid, started_at| manage::same_process(&ctx, pid, started_at),
+        )?;
+        Some(match found {
+            update_result::UpdateResult::Running { .. } => UpdateResult::Running,
+            update_result::UpdateResult::Done { from, to } => UpdateResult::Done { from, to },
+            update_result::UpdateResult::UpToDate { version } => UpdateResult::UpToDate { version },
+            update_result::UpdateResult::Failed(f) => UpdateResult::Failed {
+                step: f.step,
+                message: f.message,
+                log: f.log,
+                kept: f.kept,
+                rollback_failed: f.rollback_failed,
+            },
+        })
+    }
+
+    fn clear(&self) {
+        let _ = std::fs::remove_file(self.data_dir.join(update_result::FILE));
+    }
+}
 
 /// The `HUB_TEST_*` switches the core reads (test builds only).
 #[cfg(feature = "test-hooks")]
@@ -144,6 +213,10 @@ pub fn run(port: Option<u16>, web_dir: Option<PathBuf>, data_dir: Option<PathBuf
             home,
             search_path: paths::search_path(),
             hooks: hooks(),
+            updater: Arc::new(InstalledUpdater {
+                platform: platform.clone(),
+                data_dir: data_dir.clone(),
+            }),
         };
         // Listen for Ctrl+C before core.json exists and the address is printed.
         let shutdown = platform.wait_for_shutdown();

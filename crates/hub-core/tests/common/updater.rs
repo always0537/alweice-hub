@@ -1,0 +1,83 @@
+//! An [`Updater`] whose answers a test sets, and that counts what the core asked of it.
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use hub_core::self_update::{StartFailure, UpdateResult, Updater};
+
+#[derive(Default)]
+pub struct FakeUpdater {
+    latest: Mutex<Option<String>>,
+    start: Mutex<Option<StartFailure>>,
+    /// What `result()` answers, in order; the last one again once the list is down to it.
+    /// Empty answers `None`.
+    results: Mutex<VecDeque<Option<UpdateResult>>>,
+    /// How long `result()` takes.
+    result_delay: Mutex<Duration>,
+    starts: Mutex<usize>,
+    clears: Mutex<usize>,
+}
+
+impl FakeUpdater {
+    pub fn set_latest(&self, latest: Option<&str>) {
+        *self.latest.lock().unwrap() = latest.map(str::to_string);
+    }
+
+    /// `None`: `start()` succeeds.
+    pub fn set_start(&self, failure: Option<StartFailure>) {
+        *self.start.lock().unwrap() = failure;
+    }
+
+    pub fn set_results(&self, results: Vec<Option<UpdateResult>>) {
+        *self.results.lock().unwrap() = results.into();
+    }
+
+    pub fn set_result_delay(&self, delay: Duration) {
+        *self.result_delay.lock().unwrap() = delay;
+    }
+
+    pub fn starts(&self) -> usize {
+        *self.starts.lock().unwrap()
+    }
+
+    pub fn clears(&self) -> usize {
+        *self.clears.lock().unwrap()
+    }
+}
+
+impl Updater for FakeUpdater {
+    fn latest(&self) -> Option<String> {
+        self.latest.lock().unwrap().clone()
+    }
+
+    fn is_newer(&self, a: &str, b: &str) -> bool {
+        let parse =
+            |v: &str| -> Option<Vec<u64>> { v.split('.').map(|n| n.parse().ok()).collect() };
+        matches!((parse(a), parse(b)), (Some(a), Some(b)) if a > b)
+    }
+
+    fn start(&self) -> Result<(), StartFailure> {
+        *self.starts.lock().unwrap() += 1;
+        match self.start.lock().unwrap().clone() {
+            None => Ok(()),
+            Some(failure) => Err(failure),
+        }
+    }
+
+    fn result(&self) -> Option<UpdateResult> {
+        std::thread::sleep(*self.result_delay.lock().unwrap());
+        let mut results = self.results.lock().unwrap();
+        if results.len() > 1 {
+            results.pop_front().flatten()
+        } else {
+            results.front().cloned().flatten()
+        }
+    }
+
+    /// Like deleting the file: `result()` answers `None` from now on.
+    fn clear(&self) {
+        *self.clears.lock().unwrap() += 1;
+        self.results.lock().unwrap().clear();
+    }
+}

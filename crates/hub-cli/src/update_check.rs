@@ -26,6 +26,20 @@ pub fn read_latest(data_dir: &Path) -> Option<Version> {
     Version::parse(value.as_object()?.get("latest")?.as_str()?)
 }
 
+/// The latest version the core offers to update to: `latest` from `update.json` while the update
+/// check is on; `None` otherwise.
+pub fn known_latest(update_check: bool, data_dir: &Path) -> Option<String> {
+    update_check
+        .then(|| read_latest(data_dir))
+        .flatten()
+        .map(|v| v.to_string())
+}
+
+/// Whether `a` is a newer version than `b`; `false` when either is not a version.
+pub fn is_newer(a: &str, b: &str) -> bool {
+    matches!((Version::parse(a), Version::parse(b)), (Some(a), Some(b)) if a > b)
+}
+
 /// The version `status` tells about: `latest` when the update check is on and `latest` is newer
 /// than the installed version (`bin/VERSION`); `None` otherwise, also when either cannot be read.
 pub fn new_version(

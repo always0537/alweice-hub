@@ -137,6 +137,7 @@ fn stop_with_the_token_ends_the_core_and_removes_core_json() {
                 home: None,
                 search_path: None,
                 hooks: TestHooks::default(),
+                updater: Arc::new(common::updater::FakeUpdater::default()),
             },
             &platform,
             Arc::new(SystemClock),

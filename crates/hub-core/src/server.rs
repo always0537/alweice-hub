@@ -57,6 +57,7 @@ use crate::quotas::{self, QuotaSettings, ReadOverride};
 #[cfg(feature = "test-hooks")]
 pub use crate::quotas::{ReadStart, ReadStarts};
 use crate::relays::Relays;
+use crate::self_update::{SelfUpdate, Updater};
 use crate::sessions::Sessions;
 use crate::sessions_api;
 use crate::web::WebFiles;
@@ -89,6 +90,8 @@ pub struct ServerConfig {
     /// The `alweice-hub` executable, which ssh runs as its askpass program when a password is
     /// given (adding a machine). Not checked: nothing else needs it.
     pub askpass_exe: PathBuf,
+    /// How the core updates its own install; the executable hands it in.
+    pub updater: Arc<dyn Updater>,
 }
 
 impl ServerConfig {
@@ -425,6 +428,8 @@ pub struct AppState {
     pub(crate) probes: Probes,
     /// The jobs adding (or redeploying) a machine that are under way (PRD-33).
     pub(crate) add_jobs: Jobs,
+    /// This machine's own update (PRD-35).
+    pub(crate) self_update: SelfUpdate,
 }
 
 impl AppState {
@@ -723,6 +728,7 @@ pub async fn serve(
     let probes = Probes::new(config.clock.clone());
     #[cfg(feature = "test-hooks")]
     let counts = (relays.count(), browsers_tx.subscribe());
+    let self_update = SelfUpdate::new(config.updater.clone());
     let state = Arc::new(AppState {
         port: addr.port(),
         log,
@@ -744,6 +750,7 @@ pub async fn serve(
         relay: relay.clone(),
         probes,
         add_jobs: Jobs::default(),
+        self_update,
     });
     let app = router(state);
     let (stop, stopped) = oneshot::channel::<()>();
