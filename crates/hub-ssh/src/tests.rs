@@ -38,6 +38,18 @@ async fn without_ssh_every_call_is_ssh_missing() {
         Err(SshError::SshMissing)
     );
     assert_eq!(ssh.detect_os(&pinned).await, Err(SshError::SshMissing));
+    let linux = RemoteOs::Linux {
+        arch: "x86_64".into(),
+    };
+    let password = Secret::new("pw".into());
+    assert_eq!(
+        ssh.detect_os_with_password(&pinned, &password).await,
+        Err(SshError::SshMissing)
+    );
+    assert_eq!(
+        ssh.install_key(&pinned, password, &linux).await,
+        Err(SshError::SshMissing)
+    );
 }
 
 #[test]
@@ -113,4 +125,72 @@ async fn pin_and_forget_report_io_errors_of_the_hubs_files() {
         ssh.probe(&probe.target).await,
         Err(SshError::Io(_))
     ));
+}
+
+/// An `ssh` that only answers `-V`, as `name`.
+fn fake_ssh(dir: &std::path::Path, version: &str) -> Ssh {
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let ssh = hub_platform::testing::write_failing_cli(&bin, "ssh", version, 0).unwrap();
+    Ssh::new(dir.to_path_buf(), PathBuf::from("alweice-hub"))
+        .with_ssh_program(ssh, bin.join("no-ssh-keygen"))
+}
+
+#[tokio::test]
+async fn install_key_needs_openssh_8_4() {
+    let dir = tempfile::tempdir().unwrap();
+    let ssh = fake_ssh(dir.path(), "OpenSSH_for_Windows_8.1p1, LibreSSL 3.0.2");
+    let pinned = Pinned {
+        target: parse_target("h").unwrap(),
+        alias: "alweice-01test".into(),
+    };
+    let linux = RemoteOs::Linux {
+        arch: "x86_64".into(),
+    };
+    assert_eq!(
+        ssh.install_key(&pinned, Secret::new("pw".into()), &linux)
+            .await,
+        Err(SshError::SshMissing)
+    );
+}
+
+#[tokio::test]
+async fn install_key_reports_io_errors_of_the_hubs_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let ssh = fake_ssh(dir.path(), "OpenSSH_9.6p1 Ubuntu-3ubuntu13.20");
+    // A file where `<data>/ssh` should be.
+    std::fs::write(dir.path().join("ssh"), "x").unwrap();
+    let pinned = Pinned {
+        target: parse_target("h").unwrap(),
+        alias: "alweice-01test".into(),
+    };
+    let linux = RemoteOs::Linux {
+        arch: "x86_64".into(),
+    };
+    assert!(matches!(
+        ssh.install_key(&pinned, Secret::new("pw".into()), &linux)
+            .await,
+        Err(SshError::Io(_))
+    ));
+}
+
+#[test]
+fn askpass_answers_only_the_prompts_for_the_machine() {
+    let alias = "alweice-01kfz0abcd";
+    assert!(askpass_reply(
+        &format!("pwuser@{alias}'s password: "),
+        alias
+    ));
+    assert!(askpass_reply(
+        &format!("(pwuser@{alias}) Password: "),
+        alias
+    ));
+    // A jump host's ssh asks under its own name.
+    assert!(!askpass_reply("jumper@bastion's password: ", alias));
+    assert!(!askpass_reply("(jumper@bastion) Password: ", alias));
+    assert!(!askpass_reply(
+        &format!("Enter passphrase for key '/home/u/.ssh/{alias}': "),
+        alias
+    ));
+    assert!(!askpass_reply("pwuser@'s password: ", ""));
 }

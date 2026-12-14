@@ -4,7 +4,7 @@
 //!
 //! Remote commands are fixed templates ([`RemoteCmd`]) with checked parameters, never free text.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,6 +17,7 @@ mod detect;
 mod error;
 mod find;
 mod hostkey;
+mod install;
 mod remote;
 mod run;
 mod secret;
@@ -31,6 +32,25 @@ pub use target::{Target, parse_target};
 
 #[cfg(test)]
 mod tests;
+
+/// The environment variable that carries the password from the hub to `alweice-hub` run as
+/// ssh's askpass program; `alweice-hub` looks for it before reading arguments and prints it
+/// when [`askpass_reply`] allows.
+pub const ASKPASS_ENV: &str = "ALWEICE_HUB_ASKPASS_PASSWORD";
+
+/// The alias of the machine the password is for, next to [`ASKPASS_ENV`]: see [`askpass_reply`].
+pub const ASKPASS_HOST_ENV: &str = "ALWEICE_HUB_ASKPASS_HOST";
+
+/// Whether `alweice-hub`, run by ssh as its askpass program with `prompt`, may answer with the
+/// password meant for the machine `alias`. ssh names the host in its password prompts by its
+/// `HostKeyAlias` (`user@alias's password: `, `(user@alias) Password: `); a jump host's ssh
+/// (`ProxyJump`), which inherits the environment but not the alias, asks with another name and
+/// must never get the target's password.
+pub fn askpass_reply(prompt: &str, alias: &str) -> bool {
+    !alias.is_empty()
+        && (prompt.contains(&format!("@{alias}'s password"))
+            || prompt.contains(&format!("@{alias}) ")))
+}
 
 /// How long a probe or a remote command may take unless the caller says otherwise.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -80,7 +100,6 @@ pub struct Ssh {
     /// making the key), so machines added or connected at the same time do not undo each other.
     /// Shared by the clones; never held while ssh talks to a machine.
     files: std::sync::Arc<tokio::sync::Mutex<()>>,
-    #[allow(dead_code)]
     askpass_exe: PathBuf,
     config_file: Option<PathBuf>,
     programs: Option<(PathBuf, PathBuf)>,
@@ -210,7 +229,7 @@ impl Ssh {
         p: &Pinned,
         purpose: Purpose,
         cmd: &RemoteCmd,
-        env: &[(&str, &str)],
+        env: &[(&str, &OsStr)],
         timeout: Duration,
     ) -> Result<Output, SshError> {
         let args = self.args(
@@ -314,11 +333,117 @@ impl Ssh {
         self.detect(p, Purpose::Exec, &[]).await
     }
 
+    /// [`Ssh::detect_os`] for an account that only takes a password, before the hub's key is on
+    /// it: the same two questions, each logging in with `password` (see [`Ssh::install_key`]).
+    pub async fn detect_os_with_password(
+        &self,
+        p: &Pinned,
+        password: &Secret,
+    ) -> Result<RemoteOs, SshError> {
+        self.check_askpass_support().await?;
+        let env = self.askpass_env(password, &p.alias);
+        self.detect(p, Purpose::Password, &env.as_slice_refs())
+            .await
+    }
+
+    /// Puts the hub's public key on the machine for the login account, logging in once with
+    /// `password`. The key (`<data folder>/ssh/id_ed25519`) is made first when missing. The
+    /// password goes only to the ssh child, through its environment, for `alweice-hub` to hand
+    /// to ssh as its askpass program; it is never on a command line or in a file. Existing
+    /// keys on the machine are kept; the hub's is added once.
+    pub async fn install_key(
+        &self,
+        p: &Pinned,
+        password: Secret,
+        os: &RemoteOs,
+    ) -> Result<(), SshError> {
+        self.check_askpass_support().await?;
+        let public = self.ensure_key().await?;
+        let cmd = install::add_key_command(os, &public)?;
+        let env = self.askpass_env(&password, &p.alias);
+        self.remote(
+            p,
+            Purpose::Password,
+            &cmd,
+            &env.as_slice_refs(),
+            DEFAULT_TIMEOUT,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// `SshMissing` unless this ssh is OpenSSH 8.4 or later (`SSH_ASKPASS_REQUIRE`).
+    async fn check_askpass_support(&self) -> Result<(), SshError> {
+        let done = run::run(
+            &self.ssh_program()?,
+            vec!["-V".into()],
+            &[],
+            DEFAULT_TIMEOUT,
+        )
+        .await?;
+        let text = format!("{}{}", done.stderr, done.stdout);
+        if install::has_askpass_require(&text) {
+            Ok(())
+        } else {
+            Err(SshError::SshMissing)
+        }
+    }
+
+    fn askpass_env(&self, password: &Secret, alias: &str) -> AskpassEnv {
+        AskpassEnv(vec![
+            ("SSH_ASKPASS", self.askpass_exe.clone().into_os_string()),
+            ("SSH_ASKPASS_REQUIRE", "force".into()),
+            (ASKPASS_ENV, password.expose().into()),
+            (ASKPASS_HOST_ENV, alias.into()),
+        ])
+    }
+
+    /// The hub's public key line, after making the key pair when there is none.
+    async fn ensure_key(&self) -> Result<String, SshError> {
+        let _files = self.files.lock().await;
+        self.make_ssh_dir().await?;
+        let key = self.key_file();
+        let public = key.with_extension("pub");
+        if !tokio::fs::try_exists(&key).await.unwrap_or(false) {
+            let _ = tokio::fs::remove_file(&public).await;
+            let mut args: Vec<OsString> =
+                ["-q", "-t", "ed25519", "-N", "", "-C", "alweice-hub", "-f"]
+                    .into_iter()
+                    .map(OsString::from)
+                    .collect();
+            args.push(key.clone().into_os_string());
+            let done = run::run(&self.program("ssh-keygen")?, args, &[], DEFAULT_TIMEOUT).await?;
+            if done.code != Some(0) {
+                return Err(SshError::Io(format!(
+                    "ssh-keygen could not make {}: {}",
+                    key.display(),
+                    done.stderr.trim()
+                )));
+            }
+            // ssh refuses a private key others can read; write it again with the permissions
+            // the hub gives its own private files, whatever ssh-keygen left.
+            let bytes = tokio::fs::read(&key)
+                .await
+                .map_err(|e| hostkey::io_error("cannot read", &key, e))?;
+            let path = key.clone();
+            tokio::task::spawn_blocking(move || {
+                hub_platform::native().write_private_file(&path, &bytes)
+            })
+            .await
+            .map_err(|e| SshError::Io(e.to_string()))?
+            .map_err(|e| hostkey::io_error("cannot write", &key, e))?;
+        }
+        let line = tokio::fs::read_to_string(&public)
+            .await
+            .map_err(|e| hostkey::io_error("cannot read", &public, e))?;
+        Ok(line.trim().to_string())
+    }
+
     async fn detect(
         &self,
         p: &Pinned,
         purpose: Purpose,
-        env: &[(&str, &str)],
+        env: &[(&str, &OsStr)],
     ) -> Result<RemoteOs, SshError> {
         let first = self
             .remote(p, purpose, &RemoteCmd::detect(), env, DEFAULT_TIMEOUT)
@@ -340,6 +465,18 @@ impl Ssh {
                 &second.stderr,
             )
         })
+    }
+}
+
+/// The variables of a password login, for [`run::run`].
+struct AskpassEnv(Vec<(&'static str, OsString)>);
+
+impl AskpassEnv {
+    fn as_slice_refs(&self) -> Vec<(&str, &OsStr)> {
+        self.0
+            .iter()
+            .map(|(name, value)| (*name, value.as_os_str()))
+            .collect()
     }
 }
 

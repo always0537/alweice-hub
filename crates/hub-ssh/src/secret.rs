@@ -12,7 +12,6 @@ impl Secret {
         Secret(password)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn expose(&self) -> &str {
         &self.0
     }

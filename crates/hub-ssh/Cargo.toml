@@ -33,3 +33,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "ssh"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "install_key"
+required-features = ["test-hooks"]

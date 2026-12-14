@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::Path;
 use std::process::Stdio;
@@ -69,7 +69,7 @@ pub(crate) fn text(mut bytes: &[u8]) -> String {
 pub(crate) async fn run(
     program: &Path,
     args: Vec<OsString>,
-    env: &[(&str, &str)],
+    env: &[(&str, &OsStr)],
     timeout: Duration,
 ) -> Result<Finished, SshError> {
     let mut cmd = tokio::process::Command::new(program);

@@ -19,15 +19,22 @@ pub struct Env {
 
 impl Env {
     /// `None` (the test returns) without `HUB_TEST_SSHD_IMAGE`. The hub's key is the
-    /// container's client key; `askpass` is the `alweice-hub` to run for a password.
+    /// container's client key; `askpass` is the `alweice-hub` ssh runs for a password.
     pub fn start(askpass: PathBuf) -> Option<Env> {
+        let env = Env::start_without_key(|| askpass)?;
+        env.sshd.put_hub_key(env.data.path());
+        Some(env)
+    }
+
+    /// [`Env::start`] with no key of the hub's yet. `askpass` is called only when the container
+    /// runs (`hub_ssh::testing::hub_exe` panics when the executable was not built).
+    pub fn start_without_key(askpass: impl FnOnce() -> PathBuf) -> Option<Env> {
         let sshd = Sshd::start()?;
         let data = tempfile::tempdir().unwrap();
         let config_dir = tempfile::tempdir().unwrap();
         let config = config_dir.path().join("config");
         std::fs::write(&config, "").unwrap();
-        sshd.put_hub_key(data.path());
-        let ssh = Ssh::new(data.path().to_path_buf(), askpass).with_config_file(config.clone());
+        let ssh = Ssh::new(data.path().to_path_buf(), askpass()).with_config_file(config.clone());
         Some(Env {
             sshd,
             data,
