@@ -340,6 +340,8 @@ pub struct AppState {
     pub(crate) push: Arc<Push>,
     /// The remote machines (PRD-33) and their connections.
     pub(crate) machines: Arc<Machines>,
+    /// The events of the connected machines (PRD-33), for the event sockets.
+    pub(crate) relay: Relay,
     /// The host key checks waiting for the user (PRD-33); empty at start.
     pub(crate) probes: Probes,
 }
@@ -639,6 +641,7 @@ pub async fn serve(
         passkey_challenges: Challenges::default(),
         push,
         machines: machines.clone(),
+        relay: relay.clone(),
         probes,
     });
     let app = router(state);

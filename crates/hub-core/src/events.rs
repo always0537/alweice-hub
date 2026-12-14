@@ -1,9 +1,18 @@
-//! `GET /api/events?since=<seq>&run=<run id>`: the sessions' events over one WebSocket
+//! `GET /api/events?since=<seq>&run=<run id>[&m=<id>:<run>:<seq>…]`: the sessions' events over one WebSocket
 //! (DESIGN-05 I3). The sign-in gate and the request checks (Host, and `Origin` for an upgrade)
 //! run before the upgrade. The server only sends: `hello` first, then `resync` or the events
 //! after `since`, then every new event, each as one text message holding the event's JSON. What
 //! the client sends is read and dropped. A client that falls too far behind is closed with
 //! `1001`, and so is every client when the server stops.
+//!
+//! The remote machines' events (DESIGN-33 I5) come on the same socket, for a web app that says
+//! it knows them: one with an `m` key in the query, `m=<id>:<run>:<seq>` once per machine it has
+//! seen (an empty `m=` when none). Each machine's events keep that machine's own `seq` and `run`
+//! with `machine` set to its id, so each is replayed from its own cursor: what came after it, or
+//! (another run, too old, no cursor) `machine.resync` with `data.id` that machine, sent to this
+//! socket alone with this core's `seq` of the moment. `hello` names the run of every machine
+//! relayed now in `data.machines`. A web app without `m` gets this core's events only, as before.
+//! Falling behind on either kind closes the socket with `1001`.
 //!
 //! Every [`PING_EVERY`] the server sends a ping and checks a browser's sign-in again (K25):
 //! once it is gone (signed out, the password set again, expired) the socket is closed with
@@ -28,18 +37,24 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::extract::{Query, State};
+use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Extension, Router};
 use serde::Deserialize;
+use serde_json::json;
 use tokio::sync::watch;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::auth::Auth;
 use crate::clock::Clock;
 use crate::error::ApiError;
+use crate::machines::relay::{Cursor, RemoteSubscription};
 use crate::server::AppState;
 use crate::sessions::Subscription;
+
+#[cfg(test)]
+mod tests;
 
 pub const EVENTS_PATH: &str = "/api/events";
 
@@ -92,11 +107,73 @@ fn parse_query(
     Ok((since, query.run))
 }
 
+/// The `m=<id>:<run>:<seq>` of the query (DESIGN-33 I5), decoded; `None` when there is no `m`
+/// key at all: an older web app, which gets this core's events only. Values that do not parse
+/// (and an empty `m=`, which a newer web app sends when it knows no machine) are left out. A
+/// run is a ULID, so the last two `:` split it.
+fn machine_cursors(uri: &Uri) -> Option<Vec<Cursor>> {
+    let pairs = Query::<Vec<(String, String)>>::try_from_uri(uri)
+        .map(|Query(p)| p)
+        .unwrap_or_default();
+    let values: Vec<&str> = pairs
+        .iter()
+        .filter(|(k, _)| k == "m")
+        .map(|(_, v)| v.as_str())
+        .collect();
+    if values.is_empty() {
+        return None;
+    }
+    let cursors = values
+        .into_iter()
+        .filter_map(|v| {
+            let mut parts = v.rsplitn(3, ':');
+            let seq = parts.next()?;
+            let run = parts.next()?;
+            let id = parts.next()?;
+            let seq = seq
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| seq.parse::<u64>().ok())
+                .flatten()?;
+            (!id.is_empty() && !run.is_empty()).then(|| Cursor {
+                id: id.to_string(),
+                run: run.to_string(),
+                seq,
+            })
+        })
+        .collect();
+    Some(cursors)
+}
+
+/// What one socket sends: this core's events and, for a newer web app, the machines'.
+struct Feed {
+    local: Subscription,
+    remote: Option<RemoteSubscription>,
+}
+
+impl Feed {
+    /// The next event as JSON; `None` once either side cut the socket off for falling behind.
+    /// Cancel-safe.
+    async fn next(&mut self) -> Option<Result<String, serde_json::Error>> {
+        let Some(remote) = self.remote.as_mut() else {
+            return self.local.next().await.map(|e| serde_json::to_string(&*e));
+        };
+        // This core's side first: `machine.resync` goes out on it before the machine's events
+        // it announces, and must reach the socket before them.
+        tokio::select! {
+            biased;
+            e = self.local.next() => e.map(|e| serde_json::to_string(&*e)),
+            e = remote.next() => e.map(|e| serde_json::to_string(&*e)),
+        }
+    }
+}
+
 async fn events(
     State(state): State<Arc<AppState>>,
     auth: Option<Extension<Auth>>,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
     query: Result<Query<EventsQuery>, QueryRejection>,
+    uri: Uri,
 ) -> Response {
     let Ok(upgrade) = upgrade else {
         return ApiError::bad_request("Connect with a WebSocket.").into_response();
@@ -105,12 +182,27 @@ async fn events(
         Ok(q) => q,
         Err(e) => return e.into_response(),
     };
+    let cursors = machine_cursors(&uri);
     // The gate let it through, so it is the token or a sign-in cookie.
     let sign_in = match auth {
         Some(Extension(Auth::Cookie { id_hash })) => Some(id_hash),
         Some(Extension(Auth::Bearer)) | None => None,
     };
-    let subscription = state.sessions.subscribe(since, run.as_deref());
+    // The machines' side first: a machine that starts over in between is told about on the
+    // bus, which this subscription then still gets.
+    let remote = cursors.as_ref().map(|c| state.relay.subscribe(c));
+    let runs = match &remote {
+        Some(r) => r.runs.clone(),
+        None => state.relay.runs(),
+    };
+    let mut local = state.sessions.subscribe(since, run.as_deref());
+    local.add_to_hello("machines", json!(runs));
+    if let Some(remote) = &remote {
+        for id in &remote.resync {
+            local.add_after_replay("machine.resync", json!({ "id": id }));
+        }
+    }
+    let subscription = Feed { local, remote };
     // Counted from now: dropped with the callback when the upgrade does not happen.
     let open = Counted::new(&state.sockets);
     // A browser's socket is counted again, for the quota service; the CLI's is not.
@@ -144,7 +236,7 @@ impl Drop for Counted {
 /// browser's sign-in; `None` for the token.
 async fn stream(
     mut socket: WebSocket,
-    mut subscription: Subscription,
+    mut subscription: Feed,
     state: Arc<AppState>,
     sign_in: Option<String>,
 ) {
@@ -177,7 +269,7 @@ async fn stream(
                     close(&mut socket, close_code::AWAY).await;
                     return;
                 };
-                match serde_json::to_string(&*event) {
+                match event {
                     Ok(text) => Some(Message::Text(text.into())),
                     Err(e) => {
                         state.log.error(&format!("Cannot send an event: {e}"));

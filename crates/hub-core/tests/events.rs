@@ -126,7 +126,7 @@ fn events_stream_and_replay() {
     assert_eq!(
         next(&mut socket),
         json!({"machine": "local", "seq": 0, "type": "hello", "session": null,
-               "data": {"run": run}})
+               "data": {"run": run, "machines": {}}})
     );
 
     let session = create(&c, &agent, "hi");

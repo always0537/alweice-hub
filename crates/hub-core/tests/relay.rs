@@ -194,9 +194,18 @@ fn a_burst_of_list_changes_is_read_at_most_every_two_seconds() {
     eventually(Duration::from_secs(5), "the first read", || {
         fake.lists() >= 1
     });
+    let first = Instant::now();
     // The ten changes came right after the read on connecting: one more read, two seconds on.
-    std::thread::sleep(Duration::from_millis(3500));
-    assert_eq!(fake.lists(), 2);
+    eventually(Duration::from_secs(5), "the second read", || {
+        fake.lists() >= 2
+    });
+    assert!(
+        first.elapsed() >= Duration::from_millis(1500),
+        "{:?}",
+        first.elapsed()
+    );
+    // And no third. The rule itself is tested on a paused clock (machines/cache/tests.rs); this
+    // one runs the real relay against a real socket, so only the real clock can wait for it.
     std::thread::sleep(Duration::from_millis(2500));
     assert_eq!(fake.lists(), 2);
 }
@@ -213,16 +222,9 @@ fn streamed_events_do_not_read_the_list_again() {
         }),
     );
     connect_route(&a, "m1", route_to(fake.port, "t"));
-    eventually(Duration::from_secs(5), "the events relayed", || {
-        a.relay()
-            .subscribe(&[Cursor {
-                id: "m1".into(),
-                run: "R1".into(),
-                seq: 0,
-            }])
-            .resync
-            .is_empty()
-    });
+    wait_relayed(&a, "R1", 5);
+    // Longer than a coalesced read would take to come: the real relay on a real socket, so only
+    // the real clock can wait for it.
     std::thread::sleep(Duration::from_millis(2500));
     assert_eq!(fake.lists(), 1);
 }
@@ -265,6 +267,26 @@ fn a_remote_event_comes_after_the_machine_connected_and_resync() {
         json!({"machine": "m1", "seq": seq, "type": "session.text", "session": "S1",
                "data": {"text": "hi"}})
     );
+}
+
+/// Waits until the relay of `a` has taken in event `seq` of `m1` in run `run`.
+fn wait_relayed(a: &TestCore, run: &str, seq: u64) {
+    let mut relayed = a.relay().subscribe(&[Cursor {
+        id: "m1".into(),
+        run: run.into(),
+        seq: 0,
+    }]);
+    let reached = a.rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(e) = relayed.next().await {
+                if e.seq >= seq {
+                    return;
+                }
+            }
+        })
+        .await
+    });
+    assert!(reached.is_ok(), "event {seq} of m1 was not relayed");
 }
 
 #[test]
@@ -341,6 +363,7 @@ fn a_lost_event_socket_is_opened_again_from_where_it_was() {
 }
 
 /// Reads `socket` for `within`; fails on any event about `id`.
+/// Real clock: the relay and its remote run on real sockets in the core's runtime.
 fn expect_quiet(socket: &mut Socket, id: &str, within: Duration) {
     let stream = socket.get_mut();
     stream.set_read_timeout(Some(within)).unwrap();
@@ -392,4 +415,180 @@ fn a_remote_that_refuses_the_relay_takes_the_machine_offline() {
         a.machines().get(&"m1".to_string()).unwrap().reason
             == Some(hub_core::machines::Reason::HubMissing)
     });
+}
+
+// ---- this core's /api/events with each machine's cursor ----
+
+fn open(c: &TestCore, query: &str) -> Socket {
+    try_connect(c, query, &[("Authorization", &c.bearer())]).unwrap()
+}
+
+/// Reads until `done` says the last one read is it; all of them.
+fn read_until(socket: &mut Socket, done: impl Fn(&Value) -> bool) -> Vec<Value> {
+    let mut events = Vec::new();
+    loop {
+        let event = next(socket);
+        let last = done(&event);
+        events.push(event);
+        if last {
+            return events;
+        }
+    }
+}
+
+fn is_resync_of(e: &Value, id: &str) -> bool {
+    e["type"] == "machine.resync" && e["data"]["id"] == id
+}
+
+/// `m1` of `a` connected to `b` and relayed, read on a newer socket until `machine.resync`.
+fn relayed(a: &TestCore, b: &TestCore) -> Socket {
+    let mut socket = open(a, "since=0&m=");
+    connect_to(a, "m1", b);
+    read_until(&mut socket, |e| is_resync_of(e, "m1"));
+    socket
+}
+
+#[test]
+fn a_newer_socket_gets_connected_then_resync_then_the_remotes_events() {
+    let a = TestCore::start(&[]);
+    let b = TestCore::start(&[]);
+    let mut socket = open(&a, "since=0&m=");
+    let hello = next(&mut socket);
+    assert_eq!(
+        hello["data"],
+        json!({"run": a.sessions().run(), "machines": {}})
+    );
+    connect_to(&a, "m1", &b);
+    let before = read_until(&mut socket, |e| is_resync_of(e, "m1"));
+    let seq = b
+        .sessions()
+        .publish("session.text", Some("S1"), json!({"text": "hi"}));
+    let after = read_until(&mut socket, |e| e["machine"] == "m1");
+    let events: Vec<Value> = before.into_iter().chain(after).collect();
+    let about: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["data"]["id"] == "m1" || e["machine"] == "m1")
+        .collect();
+    assert_eq!(about.len(), 3, "{about:#?}");
+    assert_eq!(about[0]["type"], "machine.state");
+    assert_eq!(about[0]["data"]["state"], "connected");
+    assert_eq!(
+        about[1],
+        &json!({"machine": "local", "seq": about[1]["seq"], "type": "machine.resync",
+                "session": null, "data": {"id": "m1"}})
+    );
+    assert!(about[0]["seq"].as_u64() < about[1]["seq"].as_u64());
+    // B's own, as B numbered it; B's `hello` was not passed on.
+    assert_eq!(
+        about[2],
+        &json!({"machine": "m1", "seq": seq, "type": "session.text", "session": "S1",
+                "data": {"text": "hi"}})
+    );
+}
+
+#[test]
+fn each_machine_resumes_from_its_own_cursor() {
+    let a = TestCore::start(&[]);
+    let b = TestCore::start(&[]);
+    let mut socket = relayed(&a, &b);
+    let local_seq = a.sessions().seq();
+    let a_run = a.sessions().run().to_string();
+    let b_run = b.sessions().run().to_string();
+    for n in 0..2 {
+        b.sessions()
+            .publish("session.text", Some("S1"), json!({ "n": n }));
+    }
+    let seen = read_until(&mut socket, |e| e["machine"] == "m1" && e["data"]["n"] == 1);
+    let last = seen.last().unwrap()["seq"].as_u64().unwrap();
+    drop(socket);
+
+    let missed: Vec<u64> = (2..5)
+        .map(|n| {
+            b.sessions()
+                .publish("session.text", Some("S1"), json!({ "n": n }))
+        })
+        .collect();
+    let query = format!("since={local_seq}&run={a_run}&m=m1:{b_run}:{last}");
+    let mut socket = open(&a, &query);
+    let hello = next(&mut socket);
+    assert_eq!(
+        hello["data"],
+        json!({"run": a_run, "machines": {"m1": b_run}})
+    );
+    for seq in &missed {
+        let e = next(&mut socket);
+        assert_eq!(
+            (e["machine"].as_str(), e["seq"].as_u64()),
+            (Some("m1"), Some(*seq)),
+            "{e}"
+        );
+    }
+    // Nothing more: the next is this core's own new one.
+    let mine = a.sessions().publish("session.added", None, json!({}));
+    let e = next(&mut socket);
+    assert_eq!(
+        (e["machine"].as_str(), e["seq"].as_u64()),
+        (Some("local"), Some(mine)),
+        "{e}"
+    );
+}
+
+#[test]
+fn another_run_or_no_cursor_reads_the_machine_again() {
+    let a = TestCore::start(&[]);
+    let b = TestCore::start(&[]);
+    drop(relayed(&a, &b));
+    let a_run = a.sessions().run().to_string();
+    b.sessions().publish("session.text", Some("S1"), json!({}));
+    for m in [
+        "m=m1:01JOTHERRUN:1",
+        "m=",
+        "m=m2:01JX:1",
+        "m=m2:01JX:1&m=m1:01JOTHERRUN:1",
+    ] {
+        let local_seq = a.sessions().seq();
+        let mut socket = open(&a, &format!("since={local_seq}&run={a_run}&{m}"));
+        assert_eq!(next(&mut socket)["type"], "hello");
+        let resync = next(&mut socket);
+        assert_eq!(
+            resync,
+            json!({"machine": "local", "seq": local_seq, "type": "machine.resync",
+                   "session": null, "data": {"id": "m1"}}),
+            "{m}"
+        );
+        // It took no number of this core's: the next one is the one after.
+        let mine = a.sessions().publish("session.added", None, json!({}));
+        assert_eq!(mine, local_seq + 1);
+        let e = next(&mut socket);
+        assert_eq!(
+            (e["machine"].as_str(), e["seq"].as_u64()),
+            (Some("local"), Some(mine)),
+            "{m}: {e}"
+        );
+    }
+}
+
+#[test]
+fn an_older_web_app_gets_this_cores_events_only() {
+    let a = TestCore::start(&[]);
+    let b = TestCore::start(&[]);
+    drop(relayed(&a, &b));
+    let b_run = b.sessions().run().to_string();
+    let mut socket = open(&a, "since=0");
+    let hello = next(&mut socket);
+    assert_eq!(
+        hello["data"],
+        json!({"run": a.sessions().run(), "machines": {"m1": b_run}})
+    );
+    let theirs = b.sessions().publish("session.text", Some("S1"), json!({}));
+    // Taken in before this core's own event, so the socket would have had it by then.
+    wait_relayed(&a, &b_run, theirs);
+    let mine = a.sessions().publish("session.added", None, json!({}));
+    let events = read_until(&mut socket, |e| e["seq"] == mine && e["machine"] == "local");
+    assert!(
+        events.iter().all(|e| e["machine"] == "local"),
+        "{events:#?}"
+    );
+    // `machine.*` are this core's and do come.
+    assert!(events.iter().any(|e| is_resync_of(e, "m1")), "{events:#?}");
 }

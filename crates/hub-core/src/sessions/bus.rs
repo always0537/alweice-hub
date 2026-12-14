@@ -128,6 +128,7 @@ impl Bus {
         }
         Subscription {
             backlog,
+            seq: state.seq,
             receiver: Some(state.sender.subscribe()),
         }
     }
@@ -136,11 +137,30 @@ impl Bus {
 /// What one subscriber gets, in order.
 pub struct Subscription {
     backlog: VecDeque<Arc<BusEvent>>,
+    /// The bus's `seq` when it subscribed.
+    seq: u64,
     /// `None` once cut off.
     receiver: Option<broadcast::Receiver<Arc<BusEvent>>>,
 }
 
 impl Subscription {
+    /// Adds `key` to the `data` of `hello`.
+    pub(crate) fn add_to_hello(&mut self, key: &str, value: Value) {
+        if let Some(hello) = self.backlog.front_mut()
+            && hello.kind == "hello"
+            && let Some(data) = Arc::make_mut(hello).data.as_object_mut()
+        {
+            data.insert(key.to_string(), value);
+        }
+    }
+
+    /// A message for this subscriber alone, after the replay. It takes the `seq` the bus had
+    /// when it subscribed, as `resync` does, not a new one: the others would see a gap.
+    pub(crate) fn add_after_replay(&mut self, kind: &str, data: Value) {
+        self.backlog
+            .push_back(Arc::new(BusEvent::new(self.seq, kind, None, data)));
+    }
+
     /// The next message. `None` for good once the subscriber fell too far behind (or the
     /// sessions are gone): the connection is to be closed then. Cancel-safe.
     pub async fn next(&mut self) -> Option<Arc<BusEvent>> {
