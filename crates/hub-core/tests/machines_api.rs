@@ -1,16 +1,23 @@
 //! `/api/machines*` (PRD-33 C5). Most tests need no machine to reach: their machines are rows
-//! whose target nobody listens on, so they go offline right after the core starts.
+//! whose target nobody listens on, so they go offline right after the core starts. The rest run
+//! against the sshd container (`common::machines`; needs `HUB_TEST_SSHD_IMAGE`), those with a
+//! remote hub on Linux only.
 
 #![cfg(feature = "test-hooks")]
 
 mod common;
 
-use std::net::TcpListener;
 use std::time::{Duration, Instant};
 
-use common::{JSON, Resp, TestCore, next, origin, sign_in, try_connect};
+use common::machines::{CONNECT_WITHIN, Rig, eventually, free_port, listens, rig};
+use common::{
+    JSON, Resp, Socket, TestCore, files_under, next, origin, read_message, sign_in, try_connect,
+};
+use hub_core::machines::{MachineState, Reason};
+use hub_ssh::testing::{Account, PASSWORD, Sshd};
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::{self, Message};
 
 /// A core with a password and an ssh config of its own holding `ssh_config`.
 fn core(ssh_config: &str) -> TestCore {
@@ -21,14 +28,6 @@ fn core(ssh_config: &str) -> TestCore {
     c.ssh_config = Some(config);
     c.restart();
     c
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 /// A `machines` row whose target nobody listens on. Takes effect on `restart()`.
@@ -282,4 +281,367 @@ fn a_bad_name_changes_nothing() {
     }
     assert_eq!(db_name(&c, "m").as_deref(), Some("box"));
     assert_eq!(listed(&c, "m").unwrap()["name"], "box");
+}
+
+const KEY_M: &str =
+    "alweice-m ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm";
+const KEY_OTHER: &str = "alweice-other ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOoooooooooooooooooooooooooooooooooooooooooo";
+
+fn known_hosts(c: &TestCore) -> std::path::PathBuf {
+    c.data_dir().join("ssh").join("known_hosts")
+}
+
+fn write_known_hosts(c: &TestCore) {
+    std::fs::create_dir_all(known_hosts(c).parent().unwrap()).unwrap();
+    std::fs::write(known_hosts(c), format!("{KEY_OTHER}\n{KEY_M}\n")).unwrap();
+}
+
+fn db_rows(c: &TestCore) -> i64 {
+    c.db()
+        .query_row("SELECT COUNT(*) FROM machines", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// The writes of the machine routes besides renaming, with a body each takes.
+fn other_writes(id: &str) -> [(&'static str, String, &'static str); 4] {
+    [
+        ("DELETE", format!("/api/machines/{id}"), "{}"),
+        ("POST", format!("/api/machines/{id}/connect"), "{}"),
+        ("POST", format!("/api/machines/{id}/host-key/probe"), "{}"),
+        (
+            "POST",
+            format!("/api/machines/{id}/host-key"),
+            r#"{"probe":"01JF0000000000000000000000"}"#,
+        ),
+    ]
+}
+
+#[test]
+fn removing_and_connecting_take_a_browser() {
+    let c = core_with_machine();
+    write_known_hosts(&c);
+    let before = listed(&c, "m").unwrap();
+    for (method, path, body) in other_writes("m").iter().take(2) {
+        let r = with_token(&c, method, path, Some(body));
+        assert_eq!(
+            (r.status, r.code()),
+            (403, "BROWSER_ONLY".into()),
+            "{method} {path}: {}",
+            r.body
+        );
+    }
+    assert_eq!(db_rows(&c), 1);
+    assert_eq!(listed(&c, "m").unwrap(), before);
+    assert_eq!(
+        std::fs::read_to_string(known_hosts(&c)).unwrap(),
+        format!("{KEY_OTHER}\n{KEY_M}\n")
+    );
+}
+
+#[test]
+fn removing_or_connecting_a_machine_not_on_the_list_is_machine_not_found() {
+    let c = core_with_machine();
+    let cookie = sign_in(&c);
+    for (method, path, body) in other_writes("nope").iter().take(2) {
+        let r = browser(&c, &cookie, method, path, Some(body));
+        assert_eq!(
+            (r.status, r.code()),
+            (404, "MACHINE_NOT_FOUND".into()),
+            "{method} {path}: {}",
+            r.body
+        );
+    }
+    assert_eq!(db_rows(&c), 1);
+}
+
+#[test]
+fn removing_takes_the_machine_and_its_host_key_off_this_hub() {
+    let mut c = core("");
+    add_row(&c, "m", "box", 1);
+    add_row(&c, "other", "other", 2);
+    c.restart();
+    wait_offline(&c);
+    write_known_hosts(&c);
+    let cookie = sign_in(&c);
+
+    let r = browser(&c, &cookie, "DELETE", "/api/machines/m", None);
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_eq!(db_name(&c, "m"), None);
+    assert_eq!(db_name(&c, "other").as_deref(), Some("other"));
+    assert!(listed(&c, "m").is_none());
+    assert!(c.machines().get(&"m".to_string()).is_none());
+    assert_eq!(
+        std::fs::read_to_string(known_hosts(&c)).unwrap(),
+        format!("{KEY_OTHER}\n")
+    );
+    let events = events_until(&c, "machine.removed");
+    let removed = events.last().unwrap();
+    assert_eq!(removed["machine"], "local");
+    assert_eq!(removed["data"], json!({"id": "m", "name": "box"}));
+
+    // Gone for good: not back after a restart, and a second removal finds nothing.
+    let r = browser(&c, &cookie, "DELETE", "/api/machines/m", None);
+    assert_eq!(r.code(), "MACHINE_NOT_FOUND");
+    c.restart();
+    assert!(listed(&c, "m").is_none());
+    assert!(listed(&c, "other").is_some());
+}
+
+#[test]
+fn a_reconnect_password_must_be_a_non_empty_string() {
+    let c = core_with_machine();
+    let cookie = sign_in(&c);
+    for body in [
+        r#"{"password":""}"#,
+        r#"{"password":5}"#,
+        r#"{"password":null}"#,
+        "[]",
+    ] {
+        let r = browser(&c, &cookie, "POST", "/api/machines/m/connect", Some(body));
+        assert_eq!((r.status, r.code()), (400, "BAD_REQUEST".into()), "{body}");
+    }
+}
+
+#[test]
+fn reconnecting_answers_at_once_and_tries_in_the_background() {
+    let c = core_with_machine();
+    let cookie = sign_in(&c);
+    let r = browser(&c, &cookie, "POST", "/api/machines/m/connect", Some("{}"));
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert_eq!(r.json(), json!({}));
+    // The start's attempt, then this one: nobody listens, so offline again.
+    let mut socket = try_connect(&c, "since=0", &[("Authorization", &c.bearer())]).unwrap();
+    assert_eq!(next(&mut socket)["type"], "hello");
+    let mut states = Vec::new();
+    while states.len() < 4 {
+        let event = next(&mut socket);
+        if event["type"] == "machine.state" {
+            states.push(event["data"]["state"].as_str().unwrap().to_string());
+        }
+    }
+    assert_eq!(states, ["connecting", "offline", "connecting", "offline"]);
+}
+
+// ---- against the sshd container ----
+
+const OTHER_KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee kept@box";
+
+/// An event socket that gets only what comes from now on.
+fn watch(c: &TestCore) -> Socket {
+    let mut socket =
+        try_connect(c, "since=999999999999", &[("Authorization", &c.bearer())]).unwrap();
+    assert_eq!(next(&mut socket)["type"], "hello");
+    socket
+}
+
+/// The `data` of the next `n` `machine.state` events of `id`; read timeouts in between are
+/// waited out up to `within`.
+fn next_states(socket: &mut Socket, id: &str, n: usize, within: Duration) -> Vec<Value> {
+    let deadline = Instant::now() + within;
+    let mut out = Vec::new();
+    while out.len() < n {
+        assert!(Instant::now() < deadline, "not within {within:?}: {out:?}");
+        match read_message(socket) {
+            Ok(Message::Text(text)) => {
+                let event: Value = serde_json::from_str(&text).unwrap();
+                if event["type"] == "machine.state" && event["data"]["id"] == id {
+                    out.push(event["data"].clone());
+                }
+            }
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(e) => panic!("{e}"),
+        }
+    }
+    out
+}
+
+fn state_of(data: &Value) -> (&str, &Value) {
+    (data["state"].as_str().unwrap(), &data["reason"])
+}
+
+/// A signed-in browser of the rig's core (after its last `restart()`).
+fn rig_cookie(r: &Rig) -> String {
+    r.c.set_password(common::live::PASSWORD);
+    sign_in(&r.c)
+}
+
+fn connect_body(password: Option<&str>) -> String {
+    match password {
+        Some(p) => json!({ "password": p }).to_string(),
+        None => "{}".to_string(),
+    }
+}
+
+/// `pwuser`'s `authorized_keys`: one line that is not the hub's.
+fn give_pwuser_a_key(r: &Rig) {
+    let out = r.sshd.exec(
+        Account::Password,
+        &format!(
+            "mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '{OTHER_KEY}' > ~/.ssh/authorized_keys \
+             && chmod 600 ~/.ssh/authorized_keys"
+        ),
+    );
+    assert!(out.status.success(), "{out:?}");
+}
+
+fn pwuser_keys(r: &Rig) -> String {
+    let out = r.sshd.exec(Account::Password, "cat ~/.ssh/authorized_keys");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The key part (type and base64) of the hub's public key.
+fn hub_public_key(r: &Rig) -> String {
+    let text = std::fs::read_to_string(r.c.data_dir().join("ssh").join("id_ed25519.pub")).unwrap();
+    text.split_whitespace()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// No file under the core's folder (the database, the log, the ssh files) holds `secret`.
+fn nowhere_on_disk(r: &Rig, secret: &str) {
+    for file in files_under(r.c.dir.path()) {
+        let bytes = std::fs::read(&file).unwrap_or_default();
+        assert!(
+            !bytes.windows(secret.len()).any(|w| w == secret.as_bytes()),
+            "{} holds the password",
+            file.display()
+        );
+    }
+}
+
+#[test]
+fn removing_a_connected_machine_leaves_its_hub_running() {
+    let Some(mut r) = rig(true) else {
+        return;
+    };
+    r.add_container("m");
+    r.c.restart();
+    r.wait_state("m", MachineState::Connected, CONNECT_WITHIN);
+    let port = r.local_port("m");
+    assert!(r.remote_cat());
+    let cookie = rig_cookie(&r);
+
+    let resp = browser(&r.c, &cookie, "DELETE", "/api/machines/m", None);
+    assert_eq!(resp.status, 204, "{}", resp.body);
+    assert!(r.c.machines().list().is_empty());
+    eventually(Duration::from_secs(10), "the forward's port closed", || {
+        !listens(port)
+    });
+    eventually(Duration::from_secs(10), "no remote cat", || !r.remote_cat());
+    let status = r.sshd.hub_status(Account::Key);
+    assert_eq!(status["running"], true, "{status}");
+}
+
+#[test]
+fn reconnecting_connects_an_offline_machine() {
+    let Some(mut r) = rig(true) else {
+        return;
+    };
+    r.add_container("m");
+    r.c.restart();
+    r.wait_state("m", MachineState::Connected, CONNECT_WITHIN);
+    r.disconnect("m", Reason::Disconnected);
+    let cookie = rig_cookie(&r);
+    let mut socket = watch(&r.c);
+
+    let resp = browser(&r.c, &cookie, "POST", "/api/machines/m/connect", Some("{}"));
+    assert_eq!(resp.status, 202, "{}", resp.body);
+    assert_eq!(resp.json(), json!({}));
+    let states = next_states(&mut socket, "m", 2, CONNECT_WITHIN);
+    let states: Vec<&str> = states.iter().map(|s| state_of(s).0).collect();
+    assert_eq!(states, ["connecting", "connected"]);
+}
+
+/// A machine for `pwuser`, whose `authorized_keys` does not have the hub's key: offline,
+/// `auth_failed`. With `remote_hub` (when there is a Linux `alweice-hub`), `pwuser` has a hub.
+fn password_rig() -> Option<(Rig, bool)> {
+    let mut r = rig(false)?;
+    let remote_hub = Sshd::linux_exe().is_some();
+    if remote_hub {
+        r.sshd.install_hub(Account::Password);
+    }
+    give_pwuser_a_key(&r);
+    r.add_container_as("m", Account::Password);
+    r.c.restart();
+    let view = r.wait_state("m", MachineState::Offline, CONNECT_WITHIN);
+    assert_eq!(view.reason, Some(Reason::AuthFailed), "{}", r.log());
+    Some((r, remote_hub))
+}
+
+#[test]
+fn reconnecting_with_the_password_puts_the_hubs_key_there() {
+    let Some((mut r, remote_hub)) = password_rig() else {
+        return;
+    };
+    let cookie = rig_cookie(&r);
+    let mut socket = watch(&r.c);
+    let body = connect_body(Some(PASSWORD));
+    let resp = browser(
+        &r.c,
+        &cookie,
+        "POST",
+        "/api/machines/m/connect",
+        Some(&body),
+    );
+    assert_eq!(resp.status, 202, "{}", resp.body);
+    let states = next_states(&mut socket, "m", 2, CONNECT_WITHIN);
+    assert_eq!(state_of(&states[0]).0, "connecting");
+    if remote_hub {
+        assert_eq!(state_of(&states[1]).0, "connected", "{}", r.log());
+    } else {
+        // The key is in; only the hub this container lacks stops it.
+        assert_eq!(
+            state_of(&states[1]),
+            ("offline", &json!("hub_missing")),
+            "{}",
+            r.log()
+        );
+    }
+    let keys = pwuser_keys(&r);
+    assert!(keys.contains(OTHER_KEY), "{keys}");
+    assert!(keys.contains(&hub_public_key(&r)), "{keys}");
+    assert_eq!(keys.lines().count(), 2, "{keys}");
+    nowhere_on_disk(&r, PASSWORD);
+
+    // From now on the hub's key logs in.
+    r.c.restart();
+    if remote_hub {
+        r.wait_state("m", MachineState::Connected, CONNECT_WITHIN);
+    } else {
+        let view = r.wait_state("m", MachineState::Offline, CONNECT_WITHIN);
+        assert_eq!(view.reason, Some(Reason::HubMissing));
+    }
+    nowhere_on_disk(&r, PASSWORD);
+}
+
+#[test]
+fn a_wrong_password_is_auth_failed() {
+    let Some((r, _)) = password_rig() else {
+        return;
+    };
+    let cookie = rig_cookie(&r);
+    let wrong = "not-the-Pw-91";
+    let mut socket = watch(&r.c);
+    let body = connect_body(Some(wrong));
+    let resp = browser(
+        &r.c,
+        &cookie,
+        "POST",
+        "/api/machines/m/connect",
+        Some(&body),
+    );
+    assert_eq!(resp.status, 202, "{}", resp.body);
+    let states = next_states(&mut socket, "m", 2, CONNECT_WITHIN);
+    assert_eq!(state_of(&states[0]).0, "connecting");
+    assert_eq!(state_of(&states[1]), ("offline", &json!("auth_failed")));
+    assert_eq!(states[1]["actions"], json!(["password"]));
+    assert_eq!(pwuser_keys(&r).trim(), OTHER_KEY);
+    nowhere_on_disk(&r, wrong);
 }
