@@ -9,8 +9,8 @@ use tempfile::TempDir;
 use tokio::process::Command;
 
 use super::Agy;
-use super::acp::{AcpClient, AcpMessage, MessageOrExit, RpcError};
 use super::sessions::{self, ShortLived};
+use crate::adapters::jsonrpc::{Header, MessageOrExit, RpcClient, RpcError, RpcMessage};
 use crate::adapters::rfc3339;
 use crate::session::{
     AgentCtx, DriverError, ExistingSession, Item, Renamed, SessionEvent, StdioProcess, TodoEntry,
@@ -24,14 +24,14 @@ pub(super) fn lines(items: &[&str]) -> Vec<String> {
 }
 
 /// An ACP client on a fake CLI called `fake-acp` in `dir`.
-fn acp_client(dir: &Path, script: &CliScript) -> (AcpClient, PathBuf) {
+fn acp_client(dir: &Path, script: &CliScript) -> (RpcClient, PathBuf) {
     let cli = write_recording_cli(dir, "fake-acp", script).unwrap();
     let process = StdioProcess::spawn(Command::new(&cli)).unwrap();
-    (AcpClient::new(process), cli)
+    (RpcClient::new(process, Header::Required), cli)
 }
 
 /// Ends the fake CLI (stdin closed, it exits) and returns the lines it read, parsed.
-async fn sent_lines(mut client: AcpClient, cli: &Path) -> Vec<Value> {
+async fn sent_lines(mut client: RpcClient, cli: &Path) -> Vec<Value> {
     client.process().close_stdin();
     client.process().wait_exit().await;
     recorded(cli)
@@ -60,25 +60,22 @@ async fn acp_request_and_response() {
     let (mut client, cli) = acp_client(dir.path(), &script);
 
     let first = client
-        .send_request("initialize", json!({"protocolVersion": 1}))
+        .request("initialize", json!({"protocolVersion": 1}))
         .await
         .unwrap();
     assert_eq!(first, 1);
     assert_eq!(
         client.next_message().await,
-        Some(AcpMessage::Response {
+        Some(RpcMessage::Response {
             id: 1,
             result: Ok(json!({"ok": true}))
         })
     );
-    let second = client
-        .send_request("session/list", json!({}))
-        .await
-        .unwrap();
+    let second = client.request("session/list", json!({})).await.unwrap();
     assert_eq!(second, 2);
     assert_eq!(
         client.next_message().await,
-        Some(AcpMessage::Response {
+        Some(RpcMessage::Response {
             id: 2,
             result: Ok(json!({"ok": true}))
         })
@@ -108,7 +105,7 @@ async fn acp_message_then_exit() {
 
     assert_eq!(
         client.next_message_or_exit().await,
-        MessageOrExit::Message(AcpMessage::Response {
+        MessageOrExit::Message(RpcMessage::Response {
             id: 1,
             result: Ok(json!({"ok": true}))
         })
@@ -137,13 +134,10 @@ async fn acp_error_response() {
     };
     let (mut client, _cli) = acp_client(dir.path(), &script);
 
-    let id = client
-        .send_request("session/load", json!({}))
-        .await
-        .unwrap();
+    let id = client.request("session/load", json!({})).await.unwrap();
     assert_eq!(
         client.next_message().await,
-        Some(AcpMessage::Response {
+        Some(RpcMessage::Response {
             id,
             result: Err(RpcError {
                 code: -32002,
@@ -167,12 +161,12 @@ async fn acp_notifications_and_agent_requests() {
 
     assert_eq!(
         client.next_message().await,
-        Some(AcpMessage::Notification {
+        Some(RpcMessage::Notification {
             method: "session/update".to_string(),
             params: json!({"sessionId": "s1", "update": {"sessionUpdate": "plan"}}),
         })
     );
-    let Some(AcpMessage::Request { id, method, params }) = client.next_message().await else {
+    let Some(RpcMessage::Request { id, method, params }) = client.next_message().await else {
         panic!("expected a request");
     };
     assert_eq!(id, json!("x1"));
@@ -184,11 +178,11 @@ async fn acp_notifications_and_agent_requests() {
         .await
         .unwrap();
     client
-        .respond_result(&json!(7), json!({"outcome": "x"}))
+        .respond(&json!(7), json!({"outcome": "x"}))
         .await
         .unwrap();
     client
-        .send_notification("session/cancel", json!({"sessionId": "s1"}))
+        .notify("session/cancel", json!({"sessionId": "s1"}))
         .await
         .unwrap();
 
@@ -225,7 +219,7 @@ async fn acp_skips_lines_it_does_not_know() {
 
     assert_eq!(
         client.next_message().await,
-        Some(AcpMessage::Notification {
+        Some(RpcMessage::Notification {
             method: "next".to_string(),
             params: json!({"n": 1}),
         })

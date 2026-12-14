@@ -8,9 +8,9 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 
 use super::Agy;
-use super::acp::{AcpClient, AcpMessage, METHOD_NOT_FOUND, RpcError};
 use super::tools::Tools;
 use crate::AgentEnv;
+use crate::adapters::jsonrpc::{Header, RpcClient, RpcError};
 use crate::adapters::rfc3339;
 use crate::session::{
     AgentCtx, DriverError, ExistingSession, Folder, Item, LiveSession, SessionDriver, SessionEvent,
@@ -21,12 +21,12 @@ use crate::session::{
 const END_WAIT: Duration = Duration::from_secs(3);
 
 /// Finds `agy` on PATH and runs `agy acp` in `dir`: no shell, the one fixed argument.
-pub(super) fn spawn_acp(env: &AgentEnv, dir: &Path) -> Result<AcpClient, DriverError> {
+pub(super) fn spawn_acp(env: &AgentEnv, dir: &Path) -> Result<RpcClient, DriverError> {
     let exe = env.find_cli(&Agy).ok_or(DriverError::CliNotFound)?;
     let mut cmd = Command::new(exe);
     cmd.arg("acp").current_dir(dir);
     let process = StdioProcess::spawn(cmd).map_err(|e| DriverError::Spawn(e.to_string()))?;
-    Ok(AcpClient::new(process))
+    Ok(RpcClient::new(process, Header::Required))
 }
 
 /// The parameters of `initialize`. No `fs` or `terminal`: agy reads files and runs commands
@@ -47,7 +47,7 @@ pub(super) fn check_initialized(result: &Value) -> Result<(), DriverError> {
 
 /// A running `agy acp`, initialized. Dropping it kills it and everything it started.
 pub(super) struct ShortLived {
-    client: AcpClient,
+    client: RpcClient,
 }
 
 impl ShortLived {
@@ -75,52 +75,20 @@ impl ShortLived {
         &mut self,
         method: &str,
         params: Value,
-        mut on_notification: impl FnMut(&str, &Value),
+        on_notification: impl FnMut(&str, &Value),
     ) -> Result<Result<Value, RpcError>, DriverError> {
-        let Ok(id) = self.client.send_request(method, params).await else {
-            return Err(self.ended().await);
-        };
-        loop {
-            match self.client.next_message().await {
-                None => return Err(self.ended().await),
-                Some(AcpMessage::Response { id: got, result }) if got == id => return Ok(result),
-                Some(AcpMessage::Response { .. }) => {}
-                Some(AcpMessage::Request { id, .. }) => {
-                    // Failing to send means the process is ending: its stdout says so next.
-                    let _ = self
-                        .client
-                        .respond_error(&id, METHOD_NOT_FOUND, "Method not found")
-                        .await;
-                }
-                Some(AcpMessage::Notification { method, params }) => {
-                    on_notification(&method, &params);
-                }
-            }
-        }
+        self.client.call(method, params, on_notification).await
     }
 
     /// Sends a request without waiting for its response.
     async fn send(&mut self, method: &str, params: Value) {
         // Not sent means the process has ended, where `end` takes it anyway.
-        let _ = self.client.send_request(method, params).await;
-    }
-
-    /// Why the process ended before it answered.
-    async fn ended(&mut self) -> DriverError {
-        let exit = self.client.process().wait_exit().await;
-        DriverError::Spawn(exit.reason().unwrap_or_else(|| "exit code 0".to_string()))
+        let _ = self.client.request(method, params).await;
     }
 
     /// Closes stdin, gives the process 3 seconds to end, then kills it.
-    pub(super) async fn end(mut self) {
-        let process = self.client.process();
-        process.close_stdin();
-        if tokio::time::timeout(END_WAIT, process.wait_exit())
-            .await
-            .is_err()
-        {
-            process.kill();
-        }
+    pub(super) async fn end(self) {
+        self.client.end(END_WAIT).await;
     }
 }
 

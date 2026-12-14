@@ -4,6 +4,7 @@ use crate::AgentKind;
 
 mod agy;
 mod claude;
+mod jsonrpc;
 mod rfc3339;
 
 #[cfg(test)]
