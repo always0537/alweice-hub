@@ -421,6 +421,38 @@ fn status_reports_the_hub_id_of_a_running_core() {
     assert!(d.run(&["stop"]).status.success());
 }
 
+/// `start` run inside a job that ends its processes when closed and lets none leave, as an SSH
+/// session's is: the core cannot break away, so it reports being bound.
+#[cfg(windows)]
+#[test]
+fn status_reports_a_core_bound_to_its_session() {
+    let d = DataDir::new();
+    set_port(&d, free_port());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut cmd = tokio::process::Command::from(common::hub(&d.path(), &["start"]));
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (child, group) = rt
+        .block_on(async { hub_platform::spawn_grouped(cmd) })
+        .unwrap();
+    let out = rt.block_on(child.wait_with_output()).unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    // The job is still open (`group`), so the core in it still runs.
+    assert_eq!(status_json(&d)["boundToSession"], true);
+    assert!(d.run(&["stop"]).status.success());
+    group.kill();
+
+    // Started from this process, the core is bound only when this process is: a test run from
+    // inside such a job (some terminals, agent tools, CI runners) has one the core cannot leave
+    // either.
+    let here = hub_platform::native().bound_to_session();
+    assert!(start(&d).status.success());
+    assert_eq!(status_json(&d)["boundToSession"], here);
+    assert!(d.run(&["stop"]).status.success());
+}
+
 #[test]
 fn start_on_a_used_port_says_how_to_pick_another() {
     let d = DataDir::new();

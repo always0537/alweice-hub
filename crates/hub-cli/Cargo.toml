@@ -33,7 +33,8 @@ unicode-width = "0.2.3"
 [dev-dependencies]
 # The tests build a fake web app archive and its SHA256SUMS.
 flate2 = "1.1.11"
-hub-platform = { workspace = true, features = ["fake"] }
+# `process`: spawn_grouped, for a `start` run inside a job that lets nothing break away.
+hub-platform = { workspace = true, features = ["fake", "process"] }
 sha2 = "0.11.3"
 tar = { version = "0.4.46", default-features = false }
 tempfile.workspace = true

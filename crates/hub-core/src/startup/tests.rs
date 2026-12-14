@@ -19,6 +19,7 @@ fn record(pid: u32, port: u16, started_at: Option<u64>) -> CoreFile {
         port,
         started_at,
         hub_id: None,
+        bound_to_session: false,
     }
 }
 
@@ -42,17 +43,18 @@ fn core_file_reading() {
     );
     assert_eq!(
         fs::read_to_string(dir.path().join(CORE_FILE)).unwrap(),
-        r#"{"pid":7,"port":7801,"startedAt":1765090000123}"#
+        r#"{"pid":7,"port":7801,"startedAt":1765090000123,"boundToSession":false}"#
     );
     let with_id = CoreFile {
         hub_id: Some("01JF3Q8V7N2M4K5P6R7S8T9V0W".to_string()),
+        bound_to_session: true,
         ..record(7, 7801, Some(1_765_090_000_123))
     };
     write_core_file(dir.path(), &with_id).unwrap();
     assert_eq!(read_core_file(dir.path()), Some(with_id));
     assert_eq!(
         fs::read_to_string(dir.path().join(CORE_FILE)).unwrap(),
-        r#"{"pid":7,"port":7801,"startedAt":1765090000123,"hubId":"01JF3Q8V7N2M4K5P6R7S8T9V0W"}"#
+        r#"{"pid":7,"port":7801,"startedAt":1765090000123,"hubId":"01JF3Q8V7N2M4K5P6R7S8T9V0W","boundToSession":true}"#
     );
 }
 
@@ -100,6 +102,26 @@ async fn start_listens_on_loopback_and_writes_core_json() {
     let log = fs::read_to_string(data.join("logs").join("core.log")).unwrap();
     assert!(log.contains(" INFO Started: pid "), "{log}");
     assert!(log.contains(" INFO Stopped."), "{log}");
+}
+
+#[tokio::test]
+async fn core_json_says_whether_the_core_is_bound_to_its_session() {
+    for bound in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let platform = FakePlatform::new(dir.path());
+        platform.state().bound_to_session = bound;
+        let running = start(opts(dir.path()), &platform, Arc::new(SystemClock))
+            .await
+            .unwrap();
+        let data = dir.path().join("data");
+        assert_eq!(read_core_file(&data).unwrap().bound_to_session, bound);
+        let text = fs::read_to_string(data.join(CORE_FILE)).unwrap();
+        assert!(
+            text.contains(&format!(r#""boundToSession":{bound}"#)),
+            "{text}"
+        );
+        running.run_until(async { Ok(()) }).await.unwrap();
+    }
 }
 
 #[tokio::test]

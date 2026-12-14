@@ -44,6 +44,8 @@ pub struct FakeState {
     pub terminated: Vec<u32>,
     pub spawned: Vec<Spawned>,
     pub next_pid: u32,
+    /// What `bound_to_session` says (false unless a test sets it).
+    pub bound_to_session: bool,
     /// What `has_run_values` says (false, like Linux, unless a test sets it).
     pub has_run_values: bool,
     pub run_values: BTreeMap<String, String>,
@@ -73,6 +75,7 @@ impl Default for FakeState {
             terminated: Vec::new(),
             spawned: Vec::new(),
             next_pid: 40_000,
+            bound_to_session: false,
             has_run_values: false,
             run_values: BTreeMap::new(),
             disabled_in_task_manager: BTreeSet::new(),
@@ -203,6 +206,10 @@ impl Platform for FakePlatform {
             pid,
         });
         Ok(pid)
+    }
+
+    fn bound_to_session(&self) -> bool {
+        self.state().bound_to_session
     }
 
     fn has_run_values(&self) -> bool {

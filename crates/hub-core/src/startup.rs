@@ -107,8 +107,8 @@ impl fmt::Display for StartError {
 
 impl std::error::Error for StartError {}
 
-/// The content of `core.json`:
-/// `{"pid":1234,"port":7800,"startedAt":1765090000123,"hubId":"01JF3Q8V7N2M4K5P6R7S8T9V0W"}`.
+/// The content of `core.json`: `{"pid":1234,"port":7800,"startedAt":1765090000123,
+/// "hubId":"01JF3Q8V7N2M4K5P6R7S8T9V0W","boundToSession":false}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoreFile {
     pub pid: u32,
@@ -122,6 +122,10 @@ pub struct CoreFile {
     /// `None` when it could not be read, and in a `core.json` written before it was recorded.
     #[serde(rename = "hubId", default, skip_serializing_if = "Option::is_none")]
     pub hub_id: Option<String>,
+    /// Whether the core ends when the session that started it ends ([`Platform::bound_to_session`],
+    /// asked once at start). False in a `core.json` written before it was recorded.
+    #[serde(rename = "boundToSession", default)]
+    pub bound_to_session: bool,
 }
 
 pub fn read_core_file(data_dir: &Path) -> Option<CoreFile> {
@@ -297,6 +301,7 @@ pub async fn start(
         port,
         started_at: Some(started_at),
         hub_id,
+        bound_to_session: platform.bound_to_session(),
     };
     if let Err(e) = write_core_file(&dir, &record) {
         let _ = server.stop().await;

@@ -284,6 +284,11 @@ pub(crate) fn current_user_name() -> io::Result<String> {
     }
 }
 
+/// No job objects here: a process started with `setsid` outlives the session.
+pub(crate) fn bound_to_session() -> bool {
+    false
+}
+
 pub(crate) fn run_value_get(_name: &str) -> io::Result<Option<String>> {
     Err(unsupported())
 }

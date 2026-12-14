@@ -233,6 +233,14 @@ pub trait Platform: Send + Sync {
         env_remove: &[&str],
     ) -> io::Result<u32>;
 
+    /// Whether this process ends when the session that started it ends. Windows: it is in a
+    /// job (`IsProcessInJob`) whose limits hold `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and neither
+    /// `JOB_OBJECT_LIMIT_BREAKAWAY_OK` nor `JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK` (an SSH
+    /// session's job, which `spawn_detached` could not leave); false when any call fails. Being
+    /// in a job alone says nothing: Explorer, the Task Scheduler and some terminals put
+    /// programs in jobs that let them go. Linux: false.
+    fn bound_to_session(&self) -> bool;
+
     // --- Windows login start: a value under the current user's Run key ---
 
     /// Whether login start is a Run value here (Windows: true; Linux: false).
@@ -436,6 +444,10 @@ impl Platform for NativePlatform {
         env_remove: &[&str],
     ) -> io::Result<u32> {
         manage::spawn_detached(exe, args, cwd, env_remove)
+    }
+
+    fn bound_to_session(&self) -> bool {
+        manage::bound_to_session()
     }
 
     fn has_run_values(&self) -> bool {

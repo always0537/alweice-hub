@@ -102,6 +102,10 @@ pub struct CoreFile {
     /// The id of the Hub install the core runs for; `None` when the core did not record it.
     #[serde(rename = "hubId", default)]
     pub hub_id: Option<String>,
+    /// Whether the core ends when the session that started it ends; false when the core did
+    /// not record it.
+    #[serde(rename = "boundToSession", default)]
+    pub bound_to_session: bool,
 }
 
 /// `core.json` in `data_dir`; `None` when it is missing or unreadable.

@@ -368,6 +368,9 @@ pub struct Status {
     pub new_version: Option<String>,
     /// The running core's `hubId` from `core.json` (JSON only); `None` when it is not running.
     pub hub_id: Option<String>,
+    /// The running core's `boundToSession` from `core.json` (JSON only); false when it is not
+    /// running.
+    pub bound_to_session: bool,
 }
 
 pub fn gather(ctx: &Ctx, config: &Config) -> Status {
@@ -387,6 +390,7 @@ pub fn gather(ctx: &Ctx, config: &Config) -> Status {
             crate::install::installed_version(&ctx.data_dir).as_deref(),
         )
         .map(|v| v.to_string()),
+        bound_to_session: core.as_ref().is_some_and(|c| c.bound_to_session),
         hub_id: core.and_then(|c| c.hub_id),
     }
 }
@@ -446,6 +450,7 @@ pub fn status_json(s: &Status) -> serde_json::Value {
         "linger": s.linger,
         "webInstalled": s.web.0,
         "hubId": s.hub_id,
+        "boundToSession": s.bound_to_session,
     })
 }
 
