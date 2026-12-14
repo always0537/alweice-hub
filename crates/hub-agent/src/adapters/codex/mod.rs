@@ -14,6 +14,7 @@ use crate::{AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 
 mod items;
 mod limits;
+mod requests;
 mod server;
 
 #[cfg(test)]
