@@ -27,6 +27,17 @@ async fn without_ssh_every_call_is_ssh_missing() {
     let ssh = missing_ssh(dir.path());
     let target = parse_target("dev-box").unwrap();
     assert_eq!(ssh.resolve(&target).await, Err(SshError::SshMissing));
+    assert_eq!(ssh.probe(&target).await, Err(SshError::SshMissing));
+    let pinned = Pinned {
+        target,
+        alias: "alweice-01TEST".into(),
+    };
+    let cmd = RemoteCmd::sh("true");
+    assert_eq!(
+        ssh.exec(&pinned, &cmd, DEFAULT_TIMEOUT).await,
+        Err(SshError::SshMissing)
+    );
+    assert_eq!(ssh.detect_os(&pinned).await, Err(SshError::SshMissing));
 }
 
 #[test]
@@ -37,4 +48,69 @@ fn config_hosts_reads_the_given_config_file() {
     let ssh =
         Ssh::new(dir.path().to_path_buf(), PathBuf::from("alweice-hub")).with_config_file(config);
     assert_eq!(ssh.config_hosts(), ["one", "two"]);
+}
+
+#[test]
+fn the_detect_line_is_sent_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let ssh = Ssh::new(dir.path().to_path_buf(), PathBuf::from("alweice-hub"));
+    let pinned = Pinned {
+        target: parse_target("u@h:2222").unwrap(),
+        alias: "alweice-01TEST".into(),
+    };
+    let args = ssh.args(
+        &ssh.known_hosts(),
+        &pinned.alias,
+        Purpose::Exec,
+        &pinned.target.destination(),
+        &RemoteCmd::detect().to_ssh_arg(),
+    );
+    let last: Vec<String> = args[args.len() - 3..]
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        last,
+        ["--", "ssh://u@h:2222", "echo hub-detect %OS% $PSHOME"]
+    );
+}
+
+#[test]
+fn the_hubs_key_is_offered_once_it_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let ssh = Ssh::new(dir.path().to_path_buf(), PathBuf::from("alweice-hub"));
+    let offered = |ssh: &Ssh| {
+        ssh.args(&ssh.known_hosts(), "a", Purpose::Exec, "h", "exit")
+            .iter()
+            .any(|a| a.to_string_lossy().starts_with("IdentityFile="))
+    };
+    assert!(!offered(&ssh));
+    std::fs::create_dir_all(dir.path().join("ssh")).unwrap();
+    std::fs::write(dir.path().join("ssh").join("id_ed25519"), "key").unwrap();
+    assert!(offered(&ssh));
+}
+
+#[tokio::test]
+async fn pin_and_forget_report_io_errors_of_the_hubs_files() {
+    let dir = tempfile::tempdir().unwrap();
+    // A file where `<data>/ssh` should be.
+    std::fs::write(dir.path().join("ssh"), "x").unwrap();
+    let ssh = Ssh::new(dir.path().to_path_buf(), PathBuf::from("alweice-hub"));
+    let probe = Probe {
+        target: parse_target("h").unwrap(),
+        alias: "alweice-01TEST".into(),
+        key_type: "ssh-ed25519".into(),
+        fingerprint: "SHA256:x".into(),
+        host_key_line: "alweice-01TEST ssh-ed25519 AAAA".into(),
+        key_works: true,
+    };
+    assert!(matches!(ssh.pin(&probe).await, Err(SshError::Io(_))));
+    assert!(matches!(
+        ssh.forget_host_key("alweice-01TEST").await,
+        Err(SshError::Io(_))
+    ));
+    assert!(matches!(
+        ssh.probe(&probe.target).await,
+        Err(SshError::Io(_))
+    ));
 }

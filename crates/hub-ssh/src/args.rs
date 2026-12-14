@@ -75,11 +75,14 @@ pub(crate) fn options(fixed: &Fixed, purpose: Purpose) -> Vec<OsString> {
         &mut out,
         format!("UserKnownHostsFile={}", path_value(fixed.known_hosts)),
     );
-    let strict = match purpose {
-        Purpose::Probe => "accept-new",
-        _ => "yes",
-    };
-    option(&mut out, format!("StrictHostKeyChecking={strict}"));
+    match purpose {
+        Purpose::Probe => {
+            option(&mut out, "StrictHostKeyChecking=accept-new");
+            // The line must keep the alias in clear: `pin` and `forget_host_key` look for it.
+            option(&mut out, "HashKnownHosts=no");
+        }
+        _ => option(&mut out, "StrictHostKeyChecking=yes"),
+    }
     option(&mut out, format!("HostKeyAlias={}", fixed.alias));
     if let Some(identity) = fixed.identity {
         option(&mut out, format!("IdentityFile={}", path_value(identity)));

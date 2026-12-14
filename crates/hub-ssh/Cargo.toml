@@ -17,6 +17,7 @@ hub-platform = { workspace = true, features = ["process"] }
 serde_json = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["process", "io-util", "time", "fs", "rt"] }
+ulid = "1.2.1"
 
 [dev-dependencies]
 # FakeRelease, which a container reaches over the network.
@@ -27,4 +28,8 @@ tokio = { workspace = true, features = ["process", "io-util", "time", "fs", "rt"
 
 [[test]]
 name = "sshd"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "ssh"
 required-features = ["test-hooks"]

@@ -14,10 +14,15 @@ pub enum RemoteOs {
     Windows { build: u32, arch: String },
 }
 
+/// See [`RemoteCmd::detect`].
+pub(crate) const DETECT_LINE: &str = "echo hub-detect %OS% $PSHOME";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shell {
+enum Form {
     Sh,
     PowerShell,
+    /// [`RemoteCmd::detect`]: sent as it is.
+    Detect,
 }
 
 /// A command for the remote machine: a template written in the program, with `{name}`
@@ -25,7 +30,7 @@ enum Shell {
 /// in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteCmd {
-    shell: Shell,
+    form: Form,
     text: String,
 }
 
@@ -34,7 +39,7 @@ impl RemoteCmd {
     /// zsh, ...) only has to read one quoted word.
     pub fn sh(template: &'static str) -> RemoteCmd {
         RemoteCmd {
-            shell: Shell::Sh,
+            form: Form::Sh,
             text: template.to_string(),
         }
     }
@@ -43,12 +48,27 @@ impl RemoteCmd {
     /// remote's default shell expands anything in it.
     pub fn powershell(template: &'static str) -> RemoteCmd {
         RemoteCmd {
-            shell: Shell::PowerShell,
+            form: Form::PowerShell,
             text: template.to_string(),
         }
     }
 
+    /// The one command `detect_os` sends before it knows the remote shell, so it is sent as it
+    /// is: no `sh -c`, no `-EncodedCommand`, and nothing can be filled in (the fill methods
+    /// panic on it). sh prints `hub-detect %OS%`, cmd `hub-detect Windows_NT $PSHOME`,
+    /// PowerShell three lines: `hub-detect`, `%OS%` and its `$PSHOME` folder.
+    pub fn detect() -> RemoteCmd {
+        RemoteCmd {
+            form: Form::Detect,
+            text: DETECT_LINE.to_string(),
+        }
+    }
+
     fn fill(mut self, name: &'static str, value: &str) -> RemoteCmd {
+        assert!(
+            self.form != Form::Detect,
+            "the detect command takes no parameters"
+        );
         let placeholder = format!("{{{name}}}");
         assert!(
             self.text.contains(&placeholder),
@@ -92,9 +112,10 @@ impl RemoteCmd {
 
     /// The one argument given to `ssh` after the destination.
     pub fn to_ssh_arg(&self) -> String {
-        match self.shell {
-            Shell::Sh => format!("sh -c '{}'", self.text.replace('\'', r"'\''")),
-            Shell::PowerShell => {
+        match self.form {
+            Form::Detect => self.text.clone(),
+            Form::Sh => format!("sh -c '{}'", self.text.replace('\'', r"'\''")),
+            Form::PowerShell => {
                 let utf16: Vec<u8> = self
                     .text
                     .encode_utf16()

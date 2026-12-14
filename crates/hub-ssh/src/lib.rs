@@ -4,14 +4,19 @@
 //!
 //! Remote commands are fixed templates ([`RemoteCmd`]) with checked parameters, never free text.
 
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use args::Purpose;
 
 mod args;
 mod classify;
 mod config;
+mod detect;
 mod error;
 mod find;
+mod hostkey;
 mod remote;
 mod run;
 mod secret;
@@ -46,11 +51,35 @@ pub struct Resolved {
     pub user: String,
 }
 
+/// A machine whose host key the hub has pinned: every run to it checks the key in the hub's
+/// `known_hosts` under `alias`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pinned {
+    pub target: Target,
+    pub alias: String,
+}
+
+/// What [`Ssh::probe`] found: the host key the machine showed (`host_key_line` is its
+/// `known_hosts` line under `alias`, `fingerprint` the `SHA256:` one to show the user), and
+/// whether the keys logged in. `target` is what was probed, for [`Ssh::pin`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe {
+    pub target: Target,
+    pub alias: String,
+    pub key_type: String,
+    pub fingerprint: String,
+    pub host_key_line: String,
+    pub key_works: bool,
+}
+
 /// The SSH calls, for one hub data folder. Cheap to clone (it is a few paths).
 #[derive(Debug, Clone)]
 pub struct Ssh {
-    #[allow(dead_code)]
     data_dir: PathBuf,
+    /// Held while the hub's own files in `<data folder>/ssh` are read and rewritten (`known_hosts`,
+    /// making the key), so machines added or connected at the same time do not undo each other.
+    /// Shared by the clones; never held while ssh talks to a machine.
+    files: std::sync::Arc<tokio::sync::Mutex<()>>,
     #[allow(dead_code)]
     askpass_exe: PathBuf,
     config_file: Option<PathBuf>,
@@ -63,6 +92,7 @@ impl Ssh {
     pub fn new(data_dir: PathBuf, askpass_exe: PathBuf) -> Ssh {
         Ssh {
             data_dir,
+            files: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             askpass_exe,
             config_file: None,
             programs: None,
@@ -113,14 +143,14 @@ impl Ssh {
         config::read_hosts(&path)
     }
 
-    fn config_args(&self) -> Vec<std::ffi::OsString> {
+    fn config_args(&self) -> Vec<OsString> {
         match &self.config_file {
             Some(path) => vec!["-F".into(), path.into()],
             None => Vec::new(),
         }
     }
 
-    /// Where the target really goes (`ssh -G`, which reads the config but does not connect).
+    /// Where `ssh -G` says the target goes (it reads the config but does not connect).
     pub async fn resolve(&self, t: &Target) -> Result<Resolved, SshError> {
         let mut args = self.config_args();
         args.push("-G".into());
@@ -130,6 +160,186 @@ impl Ssh {
         let out = classify::classify(done.code, done.stdout, done.stderr)?;
         parse_resolved(&out.stdout)
             .ok_or_else(|| classify::remote(Some(0), &out.stdout, &out.stderr))
+    }
+
+    fn ssh_dir(&self) -> PathBuf {
+        self.data_dir.join("ssh")
+    }
+
+    fn known_hosts(&self) -> PathBuf {
+        self.ssh_dir().join("known_hosts")
+    }
+
+    fn key_file(&self) -> PathBuf {
+        self.ssh_dir().join("id_ed25519")
+    }
+
+    /// `<data folder>/ssh`, made when missing (only this user may read it).
+    async fn make_ssh_dir(&self) -> Result<PathBuf, SshError> {
+        let dir = self.ssh_dir();
+        let make = dir.clone();
+        tokio::task::spawn_blocking(move || hub_platform::native().create_private_dir(&make))
+            .await
+            .map_err(|e| SshError::Io(e.to_string()))?
+            .map_err(|e| hostkey::io_error("cannot create", &dir, e))?;
+        Ok(dir)
+    }
+
+    /// The whole `ssh` argument list for a run against `alias`.
+    fn args(
+        &self,
+        known_hosts: &Path,
+        alias: &str,
+        purpose: Purpose,
+        destination: &str,
+        remote: &str,
+    ) -> Vec<OsString> {
+        let key = self.key_file();
+        let fixed = args::Fixed {
+            config_file: self.config_file.as_deref(),
+            known_hosts,
+            alias,
+            identity: key.is_file().then_some(key.as_path()),
+        };
+        args::command(&fixed, purpose, destination, remote)
+    }
+
+    /// Runs `cmd` on the pinned machine; its output when it exits 0.
+    async fn remote(
+        &self,
+        p: &Pinned,
+        purpose: Purpose,
+        cmd: &RemoteCmd,
+        env: &[(&str, &str)],
+        timeout: Duration,
+    ) -> Result<Output, SshError> {
+        let args = self.args(
+            &self.known_hosts(),
+            &p.alias,
+            purpose,
+            &p.target.destination(),
+            &cmd.to_ssh_arg(),
+        );
+        let done = run::run(&self.ssh_program()?, args, env, timeout).await?;
+        classify::classify(done.code, done.stdout, done.stderr)
+    }
+
+    /// Connects once, taking whatever host key the machine shows (into a temporary file, never
+    /// the hub's `known_hosts`), and tries the keys. The caller shows the fingerprint and
+    /// [`Ssh::pin`]s it when the user accepts it. A machine that refuses the keys is still a
+    /// probe, with `key_works == false`.
+    pub async fn probe(&self, t: &Target) -> Result<Probe, SshError> {
+        let dir = self.make_ssh_dir().await?;
+        // Lower case: ssh writes the alias into known_hosts lower-cased.
+        let id = ulid::Ulid::new().to_string().to_lowercase();
+        let alias = format!("alweice-{id}");
+        let temp = dir.join(format!("probe-{id}"));
+        let result = self.probe_into(t, &alias, &temp).await;
+        let _ = tokio::fs::remove_file(&temp).await;
+        result
+    }
+
+    async fn probe_into(&self, t: &Target, alias: &str, temp: &Path) -> Result<Probe, SshError> {
+        let args = self.args(temp, alias, Purpose::Probe, &t.destination(), "exit");
+        let done = run::run(&self.ssh_program()?, args, &[], DEFAULT_TIMEOUT).await?;
+        let key_works = done.code == Some(0);
+        let Some(host_key_line) = hostkey::first_line(temp).await? else {
+            return Err(
+                match classify::classify(done.code, done.stdout, done.stderr) {
+                    Err(e) => e,
+                    Ok(out) => classify::remote(Some(0), &out.stdout, &out.stderr),
+                },
+            );
+        };
+        let listing = run::run(
+            &self.program("ssh-keygen")?,
+            vec!["-lf".into(), temp.into()],
+            &[],
+            DEFAULT_TIMEOUT,
+        )
+        .await?;
+        let listing = classify::classify(listing.code, listing.stdout, listing.stderr)?;
+        let fingerprint = listing
+            .stdout
+            .split_whitespace()
+            .find(|word| word.starts_with("SHA256:"))
+            .ok_or_else(|| classify::remote(Some(0), &listing.stdout, &listing.stderr))?
+            .to_string();
+        Ok(Probe {
+            target: t.clone(),
+            alias: alias.to_string(),
+            key_type: hostkey::key_type_of(&host_key_line)
+                .unwrap_or_default()
+                .to_string(),
+            fingerprint,
+            host_key_line,
+            key_works,
+        })
+    }
+
+    /// Puts the probed host key in the hub's `known_hosts` (replacing an earlier one for the
+    /// alias); from then on every run to the machine checks it.
+    pub async fn pin(&self, p: &Probe) -> Result<Pinned, SshError> {
+        let _files = self.files.lock().await;
+        self.make_ssh_dir().await?;
+        hostkey::add(&self.known_hosts(), &p.alias, &p.host_key_line).await?;
+        Ok(Pinned {
+            target: p.target.clone(),
+            alias: p.alias.clone(),
+        })
+    }
+
+    /// Takes the alias's line out of the hub's `known_hosts`; none there is not an error.
+    pub async fn forget_host_key(&self, alias: &str) -> Result<(), SshError> {
+        let _files = self.files.lock().await;
+        hostkey::remove(&self.known_hosts(), alias).await
+    }
+
+    /// Runs `cmd` on the pinned machine, logging in with keys. `Ok` only when it exits 0;
+    /// another exit is [`SshError::Remote`]. At most `timeout` ([`DEFAULT_TIMEOUT`] unless the
+    /// caller knows better); then ssh and everything it started are ended.
+    pub async fn exec(
+        &self,
+        p: &Pinned,
+        cmd: &RemoteCmd,
+        timeout: Duration,
+    ) -> Result<Output, SshError> {
+        self.remote(p, Purpose::Exec, cmd, &[], timeout).await
+    }
+
+    /// The remote system: first the remote login shell (sh, cmd or PowerShell) from
+    /// [`RemoteCmd::detect`], then `uname -sm` or the Windows build and architecture. Another
+    /// system (macOS) or shell is [`SshError::Remote`] holding what the remote printed.
+    pub async fn detect_os(&self, p: &Pinned) -> Result<RemoteOs, SshError> {
+        self.detect(p, Purpose::Exec, &[]).await
+    }
+
+    async fn detect(
+        &self,
+        p: &Pinned,
+        purpose: Purpose,
+        env: &[(&str, &str)],
+    ) -> Result<RemoteOs, SshError> {
+        let first = self
+            .remote(p, purpose, &RemoteCmd::detect(), env, DEFAULT_TIMEOUT)
+            .await?;
+        let Some(shell) = detect::shell(&first.stdout) else {
+            return Err(classify::remote(
+                Some(first.code),
+                &first.stdout,
+                &first.stderr,
+            ));
+        };
+        let second = self
+            .remote(p, purpose, &detect::question(shell), env, DEFAULT_TIMEOUT)
+            .await?;
+        detect::os(shell, &second.stdout).ok_or_else(|| {
+            classify::remote(
+                Some(second.code),
+                &format!("{}{}", first.stdout, second.stdout),
+                &second.stderr,
+            )
+        })
     }
 }
 

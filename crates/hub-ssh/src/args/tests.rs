@@ -110,6 +110,7 @@ fn probe_accepts_a_new_key() {
     let args = command(&fixed(&f, true), Purpose::Probe, "dev-box", "exit");
     assert_fixed(&args, "probe");
     assert!(has(&args, "StrictHostKeyChecking=accept-new"));
+    assert!(has(&args, "HashKnownHosts=no"));
     assert!(!has(&args, "StrictHostKeyChecking=yes"));
     assert!(has(&args, "BatchMode=yes"));
 }

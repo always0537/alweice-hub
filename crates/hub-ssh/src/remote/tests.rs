@@ -102,3 +102,17 @@ fn key_lines_take_only_public_key_characters() {
         );
     }
 }
+
+#[test]
+fn the_detect_line_is_sent_unwrapped() {
+    assert_eq!(
+        RemoteCmd::detect().to_ssh_arg(),
+        "echo hub-detect %OS% $PSHOME"
+    );
+}
+
+#[test]
+#[should_panic(expected = "takes no parameters")]
+fn nothing_can_be_filled_into_the_detect_line() {
+    let _ = RemoteCmd::detect().port("port", 22);
+}
