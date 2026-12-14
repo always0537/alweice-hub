@@ -25,6 +25,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::sync::broadcast;
+use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -34,6 +35,7 @@ use super::cache::{self, Coalesced};
 use super::forward::is_auth_error;
 use super::{MachineId, MachineState, Machines, Reason, Route};
 use crate::events::EVENTS_PATH;
+use crate::push::notifier::RemoteNotice;
 use crate::sessions::Sessions;
 
 #[cfg(test)]
@@ -220,6 +222,10 @@ impl RemoteSubscription {
 struct Inner {
     buffers: Mutex<Buffers>,
     machines: Machines,
+    /// Where the remotes' `session.notice`s go to be pushed (the notifier).
+    // Read from the next commit on, once the relay sends what it takes in.
+    #[allow(dead_code)]
+    notices: UnboundedSender<RemoteNotice>,
     tasks: Mutex<HashMap<MachineId, JoinHandle<()>>>,
     supervisor: Mutex<Option<JoinHandle<()>>>,
 }
@@ -235,13 +241,19 @@ pub struct Relay {
 }
 
 impl Relay {
-    /// Starts following `sessions`' bus for the machines' states. `capacity`: how far a
-    /// subscriber may fall behind, as on the bus.
-    pub(crate) fn start(machines: Machines, sessions: &Arc<Sessions>, capacity: usize) -> Relay {
+    /// Starts following `sessions`' bus for the machines' states; the remotes' notices go to
+    /// `notices`. `capacity`: how far a subscriber may fall behind, as on the bus.
+    pub(crate) fn start(
+        machines: Machines,
+        sessions: &Arc<Sessions>,
+        notices: UnboundedSender<RemoteNotice>,
+        capacity: usize,
+    ) -> Relay {
         let relay = Relay {
             inner: Arc::new(Inner {
                 buffers: Mutex::new(Buffers::new(capacity)),
                 machines,
+                notices,
                 tasks: Mutex::default(),
                 supervisor: Mutex::default(),
             }),
