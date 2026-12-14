@@ -37,3 +37,5 @@ hub-platform = { workspace = true, features = ["fake"] }
 sha2 = "0.11.3"
 tar = { version = "0.4.46", default-features = false }
 tempfile.workspace = true
+# Checks that `status --json` reports a valid hub id.
+ulid = "1.2.1"

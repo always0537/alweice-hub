@@ -99,6 +99,9 @@ pub struct CoreFile {
     /// core from before it was recorded.
     #[serde(rename = "startedAt", default)]
     pub started_at: Option<u64>,
+    /// The id of the Hub install the core runs for; `None` when the core did not record it.
+    #[serde(rename = "hubId", default)]
+    pub hub_id: Option<String>,
 }
 
 /// `core.json` in `data_dir`; `None` when it is missing or unreadable.

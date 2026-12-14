@@ -23,6 +23,7 @@ fn status(login: LoginState, setting: bool, linger: Option<bool>) -> Status {
         linger,
         web: (false, None),
         new_version: None,
+        hub_id: None,
     }
 }
 
@@ -133,7 +134,7 @@ fn json_fields() {
         serde_json::json!({
             "version": "0.3.0", "api": 1, "running": false, "pid": null,
             "runningVersion": null, "port": 7800, "autostart": true, "linger": null,
-            "webInstalled": false
+            "webInstalled": false, "hubId": null
         })
     );
     s.running = Some(HubInfo {
@@ -143,7 +144,9 @@ fn json_fields() {
     });
     s.linger = Some(false);
     s.login = LoginState::DisabledInTaskManager;
+    s.hub_id = Some("01JF3Q8V7N2M4K5P6R7S8T9V0W".to_string());
     let v = status_json(&s);
+    assert_eq!(v["hubId"], "01JF3Q8V7N2M4K5P6R7S8T9V0W");
     assert_eq!(v["running"], true);
     assert_eq!(v["pid"], 9);
     assert_eq!(v["runningVersion"], "0.3.0");
@@ -168,6 +171,7 @@ fn json_fields() {
         "autostart",
         "linger",
         "webInstalled",
+        "hubId",
     ];
     want.sort();
     assert_eq!(keys, want);
@@ -226,6 +230,7 @@ fn r2_creation_time_within_a_second() {
         pid: 77,
         port: 1,
         started_at: Some(t),
+        hub_id: None,
     };
     let t = hub_platform::FAKE_STARTED_AT;
     // Nothing answers on port 1, so only the creation time decides.

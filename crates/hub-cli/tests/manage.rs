@@ -397,6 +397,30 @@ fn start_status_and_stop() {
     assert_eq!(status_json(&d)["running"], false);
 }
 
+fn hub_id(d: &DataDir) -> serde_json::Value {
+    status_json(d)["hubId"].clone()
+}
+
+#[test]
+fn status_reports_the_hub_id_of_a_running_core() {
+    let d = DataDir::new();
+    set_port(&d, free_port());
+    // A new folder: no core has run yet.
+    assert_eq!(hub_id(&d), serde_json::Value::Null);
+
+    assert!(start(&d).status.success());
+    let first = hub_id(&d);
+    let id = first.as_str().unwrap();
+    ulid::Ulid::from_string(id).unwrap();
+
+    assert!(d.run(&["stop"]).status.success());
+    assert_eq!(hub_id(&d), serde_json::Value::Null);
+
+    assert!(start(&d).status.success());
+    assert_eq!(hub_id(&d), first);
+    assert!(d.run(&["stop"]).status.success());
+}
+
 #[test]
 fn start_on_a_used_port_says_how_to_pick_another() {
     let d = DataDir::new();

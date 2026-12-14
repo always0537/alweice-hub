@@ -18,6 +18,7 @@ fn record(pid: u32, port: u16, started_at: Option<u64>) -> CoreFile {
         pid,
         port,
         started_at,
+        hub_id: None,
     }
 }
 
@@ -42,6 +43,16 @@ fn core_file_reading() {
     assert_eq!(
         fs::read_to_string(dir.path().join(CORE_FILE)).unwrap(),
         r#"{"pid":7,"port":7801,"startedAt":1765090000123}"#
+    );
+    let with_id = CoreFile {
+        hub_id: Some("01JF3Q8V7N2M4K5P6R7S8T9V0W".to_string()),
+        ..record(7, 7801, Some(1_765_090_000_123))
+    };
+    write_core_file(dir.path(), &with_id).unwrap();
+    assert_eq!(read_core_file(dir.path()), Some(with_id));
+    assert_eq!(
+        fs::read_to_string(dir.path().join(CORE_FILE)).unwrap(),
+        r#"{"pid":7,"port":7801,"startedAt":1765090000123,"hubId":"01JF3Q8V7N2M4K5P6R7S8T9V0W"}"#
     );
 }
 
@@ -68,13 +79,14 @@ async fn start_listens_on_loopback_and_writes_core_json() {
     );
     assert!(!running.web_found());
     // The creation time comes from the platform (the fake's fixed value), not the clock.
+    let hub_id = store::hub_id(&store::open(&data).unwrap()).unwrap();
+    assert!(hub_id.is_some());
     assert_eq!(
         read_core_file(&data),
-        Some(record(
-            std::process::id(),
-            running.port(),
-            Some(FAKE_STARTED_AT)
-        ))
+        Some(CoreFile {
+            hub_id,
+            ..record(std::process::id(), running.port(), Some(FAKE_STARTED_AT))
+        })
     );
     assert_eq!(fs::read_to_string(data.join(TOKEN_FILE)).unwrap().len(), 43);
     assert!(data.join(store::DB_FILE).is_file());
@@ -88,6 +100,26 @@ async fn start_listens_on_loopback_and_writes_core_json() {
     let log = fs::read_to_string(data.join("logs").join("core.log")).unwrap();
     assert!(log.contains(" INFO Started: pid "), "{log}");
     assert!(log.contains(" INFO Stopped."), "{log}");
+}
+
+#[tokio::test]
+async fn core_json_keeps_the_hub_id_across_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let platform = FakePlatform::new(dir.path());
+    let data = dir.path().join("data");
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let running = start(opts(dir.path()), &platform, Arc::new(SystemClock))
+            .await
+            .unwrap();
+        seen.push(read_core_file(&data).unwrap().hub_id.unwrap());
+        running.run_until(async { Ok(()) }).await.unwrap();
+    }
+    assert_eq!(seen[0], seen[1]);
+    assert_eq!(
+        store::hub_id(&store::open(&data).unwrap()).unwrap(),
+        Some(seen[0].clone())
+    );
 }
 
 #[tokio::test]
