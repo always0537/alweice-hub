@@ -427,3 +427,50 @@ test('the narrowest sidebar still shows every number', async ({ page }) => {
     expect(await el.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true)
   }
 })
+
+test('the account e-mail goes under the name', async ({ page }) => {
+  writeScript({ live: { prompts: [] } })
+  await signIn(page)
+  const width = await sidebarOf(page).evaluate((el) => el.getBoundingClientRect().width)
+  secondFolder()
+  // 200 characters: far wider than the sidebar.
+  const email = `${'a'.repeat(188)}@example.com`
+  writeFileSync(
+    join(home, FOLDER2, '.claude.json'),
+    JSON.stringify({ oauthAccount: { emailAddress: email } }),
+  )
+  await addAgent(page, `~/${FOLDER2}`, AGENT2)
+  const id2 = await agentIdOf(page, AGENT2)
+  writeQuotaScript({ [id2]: { quota: CLAUDE } })
+  await newSession(page, AGENT2)
+
+  const line = rowOf(page, id2).getByTestId('usage-email')
+  const name = rowOf(page, id2).getByTestId('usage-name')
+  /** One line, cut short. */
+  const oneLine = async () => {
+    const lineHeight = (await line.boundingBox())!.height
+    const nameHeight = (await name.boundingBox())!.height
+    expect(lineHeight).toBeLessThanOrEqual(nameHeight + 1)
+    expect(await line.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)
+  }
+
+  // Folded, on its conversation.
+  await expect(line).toHaveText(email)
+  await expect(line).toHaveAttribute('data-tip', email)
+  await oneLine()
+  await expect(await tipOn(page, line)).toContainText(email)
+
+  // Open: the same line, and `Current` still fits the block.
+  await toggleOf(page).click()
+  await expect(toggleOf(page)).toHaveAttribute('aria-expanded', 'true')
+  await expect(line).toHaveText(email)
+  await oneLine()
+  const current = rowOf(page, id2).getByTestId('usage-current')
+  await expect(current).toBeVisible()
+  const currentBox = (await current.boundingBox())!
+  const rowBox = (await rowOf(page, id2).boundingBox())!
+  expect(currentBox.x + currentBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width + 0.5)
+
+  const after = await sidebarOf(page).evaluate((el) => el.getBoundingClientRect().width)
+  expect(Math.abs(after - width)).toBeLessThanOrEqual(0.5)
+})

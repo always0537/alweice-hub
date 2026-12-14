@@ -1,6 +1,6 @@
 // The usage panel in the sidebar: where it sits, the title row that folds and opens it, which
 // agents it draws for the address, the logos, the windows and their bars, the short words, the
-// faded windows, the countdowns and the hovers. Heights and widths are e2e's: jsdom has no
+// faded windows, the countdowns, the hovers and the account e-mails. Heights and widths are e2e's: jsdom has no
 // layout.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
@@ -10,9 +10,10 @@ import type { Agent, AgentQuota, Quota, QuotaError, Session } from '../src/api'
 import Sidebar from '../src/components/sidebar/Sidebar.vue'
 import { agentLogos } from '../src/components/ui/agentLogos'
 import { makeRouter } from '../src/router'
-import { sessionsState } from '../src/sessions'
-import { formatClock, usageState } from '../src/usage'
-import { sessionOf, useFakeCore } from './harness'
+import { session } from '../src/session'
+import { sessionsState, startSessions } from '../src/sessions'
+import { formatClock, resetUsage, usageState } from '../src/usage'
+import { answer, calls, error, sessionOf, useFakeCore } from './harness'
 
 useFakeCore()
 
@@ -494,5 +495,127 @@ describe('usage panel', () => {
     for (const win of panel().findAll('[data-test=usage-window]')) {
       expect(win.findAll('[data-test=usage-percent]')).toHaveLength(1)
     }
+  })
+})
+
+describe('usage panel e-mails', () => {
+  const mail = (email: string | null) => ({ status: 200, body: { email } })
+  const accountCalls = () => calls.filter((c) => c.path.endsWith('/account')).map((c) => c.path)
+  const emailOf = (agentId: string) => rowOf(agentId).find('[data-test=usage-email]')
+
+  it('the e-mail goes under the name', async () => {
+    at(NOW)
+    leftOpen()
+    answer('GET /api/agents/A1/account', mail('a@example.com'))
+    await mountSidebar([S1(), S2()], [quotaOf('A1', CLAUDE), quotaOf('A2', null)])
+    const email = rowOf('A1').get('[data-test=usage-email]')
+    expect(email.text()).toBe('a@example.com')
+    expect(email.attributes('data-tip')).toBe('a@example.com')
+    expect(email.classes()).toEqual(expect.arrayContaining(['truncate', 'text-rail-muted']))
+    const children = [...rowOf('A1').element.children]
+    const nameAt = children.findIndex((c) => c.querySelector('[data-test=usage-name]'))
+    const firstWindow = children.findIndex((c) => c.matches('[data-test=usage-window]'))
+    expect(nameAt).toBeGreaterThanOrEqual(0)
+    expect(children.indexOf(email.element)).toBe(nameAt + 1)
+    expect(firstWindow).toBeGreaterThan(nameAt + 1)
+    expect(children[nameAt]!.contains(email.element)).toBe(false)
+    // A2 has no e-mail: no line.
+    expect(emailOf('A2').exists()).toBe(false)
+    w!.unmount()
+
+    // Markup in the e-mail is text.
+    answer('GET /api/agents/A1/account', mail('<b>a</b>@example.com'))
+    resetUsage()
+    await mountSidebar([S1()], [], '/sessions/S1')
+    const marked = rowOf('A1').get('[data-test=usage-email]')
+    expect(marked.find('b').exists()).toBe(false)
+    expect(marked.text()).toBe('<b>a</b>@example.com')
+  })
+
+  it('no e-mail, no line', async () => {
+    at(NOW)
+    session.phase = 'ready'
+    leftOpen()
+    answer('GET /api/agents/A1/account', mail(null))
+    answer('GET /api/agents/A2/account', error(500, 'INTERNAL', 'Internal error.'))
+    answer('GET /api/agents/A3/account', error(404, 'NOT_FOUND', 'Agent not found.'))
+    const S3 = sessionOf('S3', { agentId: 'A3', agentName: 'gone' })
+    await mountSidebar([S1(), S2(), S3], [quotaOf('A1', CLAUDE), quotaOf('A2', AGY)])
+    expect(accountCalls().sort()).toEqual([
+      '/api/agents/A1/account',
+      '/api/agents/A2/account',
+      '/api/agents/A3/account',
+    ])
+    for (const id of ['A1', 'A2', 'A3']) expect(emailOf(id).exists(), id).toBe(false)
+    expect(rowOf('A1').findAll('[data-test=usage-window]')).toHaveLength(3)
+    expect(rowOf('A2').findAll('[data-test=usage-window]')).toHaveLength(4)
+    expect(rowOf('A3').get('[data-test=usage-short]').text()).toBe('Loading…')
+    expect(session.phase).not.toBe('unreachable')
+  })
+
+  it('the e-mail shows whatever the quota is', async () => {
+    at(NOW)
+    answer('GET /api/agents/A1/account', mail('a@example.com'))
+    const cases: [string, AgentQuota[]][] = [
+      ['loading', []],
+      ['not signed in', [quotaOf('A1', null, { kind: 'not_signed_in', hint: null })]],
+      ['unavailable', [quotaOf('A1', null, { kind: 'unavailable', message: 'rate limited' })]],
+      ['faded', [quotaOf('A1', CLAUDE, { kind: 'unavailable', message: 'rate limited' })]],
+    ]
+    for (const [what, quotas] of cases) {
+      await mountSidebar([S1()], quotas, '/sessions/S1')
+      const email = rowOf('A1').get('[data-test=usage-email]')
+      expect(email.text(), what).toBe('a@example.com')
+      for (let el: Element | null = email.element; el; el = el.parentElement) {
+        expect(el.classList.contains('opacity-45'), what).toBe(false)
+      }
+      w!.unmount()
+    }
+    // The last case did fade its windows.
+    await mountSidebar([S1()], cases[3]![1], '/sessions/S1')
+    expect(rowOf('A1').findAll('.opacity-45').length).toBeGreaterThan(0)
+  })
+
+  it('folded, only the drawn agent is asked', async () => {
+    at(NOW)
+    answer('GET /api/agents/A1/account', mail('a@example.com'))
+    answer('GET /api/agents/A2/account', mail('b@example.com'))
+    await mountSidebar([S1(), S2()], [quotaOf('A1', CLAUDE), quotaOf('A2', AGY)], '/sessions/S1')
+    expect(accountCalls()).toEqual(['/api/agents/A1/account'])
+    expect(emailOf('A1').text()).toBe('a@example.com')
+
+    await toggle().trigger('click')
+    await settle()
+    expect(accountCalls()).toEqual(['/api/agents/A1/account', '/api/agents/A2/account'])
+    expect(emailOf('A2').text()).toBe('b@example.com')
+
+    await toggle().trigger('click')
+    await settle()
+    await toggle().trigger('click')
+    await settle()
+    expect(accountCalls()).toHaveLength(2)
+    expect(emailOf('A1').text()).toBe('a@example.com')
+    expect(emailOf('A2').text()).toBe('b@example.com')
+  })
+
+  it('e-mails are asked once a page', async () => {
+    at(NOW)
+    session.phase = 'ready'
+    session.signedIn = true
+    answer('GET /api/agents/A1/account', mail('a@example.com'))
+    await mountSidebar([S1()], [quotaOf('A1', CLAUDE)], '/sessions/S1')
+    expect(accountCalls()).toEqual(['/api/agents/A1/account'])
+
+    answer('GET /api/sessions', { status: 200, body: { sessions: [S1()], seq: 1, run: 'R' } })
+    answer('GET /api/agents', { status: 200, body: { agents: AGENTS } })
+    await startSessions()
+    await settle()
+    expect(accountCalls()).toHaveLength(1)
+    expect(emailOf('A1').text()).toBe('a@example.com')
+
+    resetUsage()
+    await settle()
+    expect(accountCalls()).toEqual(['/api/agents/A1/account', '/api/agents/A1/account'])
+    expect(emailOf('A1').text()).toBe('a@example.com')
   })
 })

@@ -298,6 +298,17 @@ export async function removeAgent(id: string): Promise<void> {
   await request('DELETE', `/api/agents/${encodeURIComponent(id)}`, undefined, LONG_TIMEOUT_MS)
 }
 
+/**
+ * The e-mail of the account an agent is signed in with; `null` when the core reads none. Quiet:
+ * a failure only throws, and the caller decides what it means.
+ */
+export async function getAgentAccount(id: string): Promise<string | null> {
+  const path = `/api/agents/${encodeURIComponent(id)}/account`
+  const res = await request('GET', path, undefined, SLOW_TIMEOUT_MS, { quiet: true })
+  const { email } = (await res.json()) as { email?: unknown }
+  return typeof email === 'string' ? email : null
+}
+
 /** What kind of background work an item is. */
 export type BackgroundKind = 'subagent' | 'shell' | 'monitor' | 'scheduled'
 
