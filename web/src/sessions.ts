@@ -29,6 +29,7 @@ import {
 } from 'vue'
 import type { RouteLocationRaw, Router } from 'vue-router'
 import {
+  getHubInfo,
   listAgents,
   listMachines,
   listSessions,
@@ -215,6 +216,14 @@ function forgetMachine(m: MachineId) {
 
 /** Reads the machines, then each one's list and agents. Resolves once all are back. */
 async function loadMachines(mine: number): Promise<void> {
+  // Read with the machines, not only once: a core updated in place comes back with a resync.
+  void getHubInfo().then(
+    ({ version }) => {
+      if (mine === generation) machinesState.localVersion = version
+    },
+    // Shown by the API layer; the version read before stays.
+    () => {},
+  )
   let machines: MachineView[]
   try {
     machines = (await listMachines()).machines

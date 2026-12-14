@@ -23,6 +23,9 @@ export const machinesState = reactive({
   loaded: false,
   /** Each job adding a machine, by job id. */
   jobs: {} as Record<string, MachineJob>,
+  /** This machine's Hub version, shown beside another machine's that does not match; `null`
+   *  until read. */
+  localVersion: null as string | null,
 })
 
 /** The machine `id` on the list; `null` for `local` and for one not (or no longer) on it. */
@@ -36,4 +39,5 @@ export function resetMachines(): void {
   machinesState.order = ['local']
   machinesState.loaded = false
   machinesState.jobs = {}
+  machinesState.localVersion = null
 }

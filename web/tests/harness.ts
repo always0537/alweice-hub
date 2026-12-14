@@ -459,6 +459,8 @@ export function useFakeCore() {
     answer('GET /api/quotas', { status: 200, body: { seq: 0, quotas: [] } })
     // No other machines (PRD-33), unless a test adds some.
     answer('GET /api/machines', { status: 200, body: { machines: [], configHosts: [] } })
+    // This machine's Hub, read with the machines (PRD-33).
+    answer('GET /api/hub', { status: 200, body: { api: 1, version: '0.8.0', pid: 1 } })
     // The Hub's command list, read once signed in (PRD-21).
     answer('GET /api/commands', { status: 200, body: { commands: [COMPACT] } })
   })

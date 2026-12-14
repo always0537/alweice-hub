@@ -1,17 +1,27 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { effectScope } from 'vue'
+import { defineComponent, effectScope, h, ref } from 'vue'
 import { createMemoryHistory, type Router } from 'vue-router'
-import type { Agent, BackgroundItem, Session, SessionFolder } from '../src/api'
+import type { Agent, BackgroundItem, MachineView, Session, SessionFolder } from '../src/api'
+import MachineRow from '../src/components/sidebar/MachineRow.vue'
 import Sidebar from '../src/components/sidebar/Sidebar.vue'
 import { agentLogos } from '../src/components/ui/agentLogos'
 import { lockState } from '../src/lock'
 import { makeRouter } from '../src/router'
 import { session } from '../src/session'
-import { addSession, sessionsState, startSeenReporter } from '../src/sessions'
+import { machineOf } from '../src/machines'
+import {
+  addSession,
+  resetSessions,
+  sessionsState,
+  startSeenReporter,
+  startSessions,
+  type SessionStatus,
+} from '../src/sessions'
+import { texts } from '../src/texts'
 import { useTheme } from '../src/theme'
 import { closeDialog, ui } from '../src/ui'
-import { answer, calls, error, later, sessionOf, useFakeCore } from './harness'
+import { answer, calls, error, lastSocket, later, sessionOf, useFakeCore } from './harness'
 
 useFakeCore()
 
@@ -1373,5 +1383,244 @@ describe('sidebar', () => {
     expect(cardIds()).toEqual(['S2', 'S3', 'S1'])
     expect(toggleOf('pinned-toggle').attributes('aria-expanded')).toBe('true')
     expect(saved()).toEqual([])
+  })
+})
+
+// The other machines (PRD-33).
+
+const machine = (id: string, over: Partial<MachineView> = {}): MachineView => ({
+  id,
+  name: `box-${id}`,
+  target: `wc@${id}`,
+  os: 'linux',
+  state: 'connected',
+  reason: null,
+  actions: [],
+  warnings: [],
+  compatible: true,
+  remoteVersion: '0.8.0',
+  remoteApi: 1,
+  ...over,
+})
+const okList = (sessions: Session[], over: object = {}) => ({
+  status: 200,
+  body: { sessions, seq: 1, run: 'RM', ...over },
+})
+
+/**
+ * Signs in with these machines (as `GET /api/machines` lists them), each with the conversations
+ * and agents given (none, unless said), and connects the events.
+ */
+async function withMachines(
+  machines: MachineView[],
+  lists: Record<string, Session[]> = {},
+  agents: Record<string, Agent[]> = {},
+) {
+  answer('GET /api/machines', { status: 200, body: { machines, configHosts: [] } })
+  for (const m of machines) {
+    answer(
+      `GET /api/machines/${m.id}/api/sessions`,
+      okList(lists[m.id] ?? [], { offline: m.state === 'offline', incompatible: !m.compatible }),
+    )
+    answer(
+      `GET /api/machines/${m.id}/api/agents`,
+      m.state === 'offline'
+        ? error(503, 'MACHINE_OFFLINE', 'offline')
+        : { status: 200, body: { agents: agents[m.id] ?? [] } },
+    )
+  }
+  answer('GET /api/sessions', okList(lists.local ?? []))
+  await startSessions()
+  lastSocket().serverOpen()
+  lastSocket().serverSend({
+    machine: 'local',
+    seq: 0,
+    type: 'hello',
+    session: null,
+    data: { run: 'R', machines: Object.fromEntries(machines.map((m) => [m.id, 'RM'])) },
+  })
+  await flushPromises()
+}
+
+/** A `machine.*` event of the local core. */
+function machineEvent(type: string, id: string, data: object) {
+  lastSocket().serverSend({
+    machine: 'local',
+    seq: ++eventSeq,
+    type,
+    session: null,
+    data: { id, ...data },
+  })
+}
+let eventSeq = 1
+
+describe('machine title row (PRD-33)', () => {
+  /** The row of machine `m`, kept to the machine as listed, collapsed as `collapsed` says. */
+  async function mountRow(
+    m: string,
+    opts: { collapsed?: boolean; count?: number; worst?: SessionStatus | null } = {},
+  ) {
+    const collapsed = ref(opts.collapsed ?? false)
+    router = makeRouter(createMemoryHistory())
+    await router.push('/')
+    w = mount(
+      defineComponent({
+        setup: () => () =>
+          h(MachineRow, {
+            machine: m,
+            view: m === 'local' ? null : machineOf(m),
+            collapsed: collapsed.value,
+            count: opts.count ?? 0,
+            worst: opts.worst ?? null,
+            onToggle: () => (collapsed.value = !collapsed.value),
+          }),
+      }),
+      { global: { plugins: [router] }, attachTo: document.body },
+    )
+    await flushPromises()
+    return collapsed
+  }
+  const rowText = (t: string) => w.find(`[data-test=${t}]`)
+
+  it('state and reason (V4)', async () => {
+    await withMachines([machine('a', { state: 'connecting' })])
+    await mountRow('a')
+    expect(rowText('machine-name').text()).toBe('box-a')
+    expect(rowText('machine-state').text()).toBe(texts.machineState.connecting)
+    expect(rowText('machine-reason').exists()).toBe(false)
+
+    machineEvent('machine.state', 'a', { state: 'connected', reason: null, actions: [] })
+    await flushPromises()
+    expect(rowText('machine-state').text()).toBe('Connected')
+    expect(rowText('machine-reconnect').exists()).toBe(false)
+
+    machineEvent('machine.state', 'a', {
+      state: 'offline',
+      reason: 'auth_failed',
+      actions: ['reconnect', 'password'],
+    })
+    await flushPromises()
+    expect(rowText('machine-state').text()).toBe('Offline')
+    expect(rowText('machine-reason').text()).toBe(texts.machineReason.auth_failed)
+    expect(rowText('machine-reason').text()).toBe('Sign-in failed')
+  })
+
+  it('this machine has its name alone', async () => {
+    await withMachines([machine('a')])
+    await mountRow('local')
+    expect(rowText('machine-name').text()).toBe('This computer')
+    for (const t of ['machine-state', 'machine-reconnect', 'machine-fix', 'machine-new']) {
+      expect(rowText(t).exists()).toBe(false)
+    }
+  })
+
+  it('collapse with count and worst (V5, V6)', async () => {
+    await withMachines([machine('a')])
+    const collapsed = await mountRow('a', { count: 2, worst: 'waiting' })
+    const toggle = rowText('machine-toggle')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(toggle.attributes('aria-label')).toBe('Collapse box-a')
+    expect(rowText('machine-count').exists()).toBe(false)
+    expect(rowText('machine-worst').exists()).toBe(false)
+
+    await toggle.trigger('click')
+    expect(collapsed.value).toBe(true)
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(toggle.attributes('aria-label')).toBe('Expand box-a')
+    expect(rowText('machine-count').text()).toBe('2')
+    expect(rowText('machine-worst').attributes('aria-label')).toBe(texts.statusMark.waiting)
+  })
+
+  it('reconnect (V7)', async () => {
+    await withMachines([machine('a', { state: 'offline', reason: 'unreachable' })])
+    await mountRow('a')
+    const pending = later()
+    answer('POST /api/machines/a/connect', pending.reply)
+    await rowText('machine-reconnect').trigger('click')
+    expect(calls.filter((c) => c.method === 'POST').map((c) => [c.path, c.body])).toEqual([
+      ['/api/machines/a/connect', '{}'],
+    ])
+    expect(rowText('machine-reconnect').attributes('disabled')).toBeDefined()
+    pending.give({ status: 202, body: {} })
+    await flushPromises()
+
+    machineEvent('machine.state', 'a', { state: 'connecting', reason: null, actions: [] })
+    await flushPromises()
+    expect(rowText('machine-reconnect').exists()).toBe(false)
+    machineEvent('machine.state', 'a', { state: 'offline', reason: 'unreachable', actions: [] })
+    await flushPromises()
+
+    answer('POST /api/machines/a/connect', error(409, 'MACHINE_BUSY', 'Busy.'))
+    await rowText('machine-reconnect').trigger('click')
+    await flushPromises()
+    expect(rowText('machine-reconnect-error').text()).toBe('Busy.')
+    machineEvent('machine.state', 'a', { state: 'connecting', reason: null, actions: [] })
+    await flushPromises()
+    expect(rowText('machine-reconnect-error').exists()).toBe(false)
+  })
+
+  it('fixes open the machines dialog (V8)', async () => {
+    const cases = [
+      ['password', 'Enter password again'],
+      ['redeploy', 'Redeploy'],
+      ['accept_host_key', 'Check the new host key'],
+    ] as const
+    for (const [action, label] of cases) {
+      closeDialog()
+      await withMachines([
+        machine('a', { state: 'offline', reason: 'x', actions: ['reconnect', action] }),
+      ])
+      await mountRow('a')
+      const fix = rowText('machine-fix')
+      expect(fix.text()).toBe(label)
+      await fix.trigger('click')
+      expect(ui.dialog).toBe('machines')
+      expect(ui.machinesOpts).toEqual({ machine: 'a', action })
+      w.unmount()
+      resetSessions()
+    }
+  })
+
+  it('a version that does not match (V9)', async () => {
+    answer('GET /api/hub', { status: 200, body: { api: 1, version: '0.8.0', pid: 1 } })
+    await withMachines([machine('a', { compatible: false, remoteVersion: '0.9.0', remoteApi: 2 })])
+    await mountRow('a')
+    expect(rowText('machine-state').text()).toBe('Connected')
+    expect(rowText('machine-incompatible').text()).toBe(
+      texts.machineIncompatible('0.8.0', '0.9.0'),
+    )
+    expect(rowText('machine-incompatible').text()).toBe(
+      "Version doesn't match: this Hub 0.8.0, the machine 0.9.0",
+    )
+    expect(rowText('machine-new').attributes('disabled')).toBeDefined()
+    expect(rowText('machine-reconnect').exists()).toBe(false)
+  })
+
+  it('new conversation on the machine (V14)', async () => {
+    await withMachines([machine('a')])
+    await mountRow('a')
+    const plus = rowText('machine-new')
+    expect(plus.attributes('aria-label')).toBe('New conversation on box-a')
+    await plus.trigger('click')
+    expect(ui.dialog).toBe('newConversation')
+    expect(ui.machine).toBe('a')
+
+    closeDialog()
+    machineEvent('machine.state', 'a', { state: 'offline', reason: 'unreachable', actions: [] })
+    await flushPromises()
+    expect(rowText('machine-new').attributes('disabled')).toBeDefined()
+    await rowText('machine-new').trigger('click')
+    expect(ui.dialog).toBe('none')
+  })
+
+  it('a rename shows at once (V15)', async () => {
+    await withMachines([machine('a')])
+    await mountRow('a')
+    const before = calls.length
+    machineEvent('machine.renamed', 'a', { name: 'gpu' })
+    await flushPromises()
+    expect(rowText('machine-name').text()).toBe('gpu')
+    expect(rowText('machine-state').text()).toBe('Connected')
+    expect(calls.length).toBe(before)
   })
 })

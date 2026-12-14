@@ -132,6 +132,16 @@ export const texts = {
     install: 'Install Alweice Hub',
     hub: 'Connect to Alweice Hub',
   },
+  // The machines in the sidebar (PRD-33).
+  localMachine: 'This computer',
+  machineIncompatible: (local: string, remote: string) =>
+    `Version doesn't match: this Hub ${local}, the machine ${remote}`,
+  noReadyAgentOnMachine:
+    'No agent is ready on this machine. SSH into it, install and sign in to an agent CLI, then register it here.',
+  registerAgent: 'Register agent',
+  collapseMachine: (name: string) => `Collapse ${name}`,
+  expandMachine: (name: string) => `Expand ${name}`,
+  newConversationOn: (name: string) => `New conversation on ${name}`,
   conversationGone: 'That conversation no longer exists.',
   unreachable: "Can't reach Alweice Hub. Is it running? Start it with alweice-hub start.",
   machineUnreachable: "Can't reach this machine.",
