@@ -1,5 +1,19 @@
 //! The remote machines this Hub manages over SSH (PRD-33): each one's connection state, and the
 //! steps that connect it.
+//!
+//! A connection is one long-running ssh forward to the remote hub's port. Its remote command
+//! starts the remote core when it is not running and then waits for its stdin, which the forward
+//! holds: a remote core the user's account cannot keep alive (no linger, or bound to the login
+//! session) lives as long as this forward, which is what the warnings say. The local end of the
+//! forward answers as soon as ssh listens, so the remote core is asked through it
+//! (`/api/auth/state`) until it answers; only then are its `hubId` (which it reports only while
+//! running), token and API read.
+//!
+//! A machine goes offline when its forward ends (or by `disconnect`). Nothing connects it again
+//! by itself: only the core starting (each machine once, all at once) and `connect` do.
+//!
+//! `machine.*` events are this core's own: they go out on the local bus with the local `seq`
+//! (envelope `machine` is `"local"`), and `data.id` names the machine.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};

@@ -3,6 +3,9 @@
 //! `/mcp`, the agents' MCP endpoint, is outside `/api`: it gets no Origin, Content-Type or
 //! sign-in check (only Host, method and the body limit) and checks the key of the request itself
 //! (see `agent_mcp`).
+//!
+//! Serving also connects every remote machine once (see `machines`); stopping ends their
+//! forwards.
 
 use std::collections::HashSet;
 use std::ffi::OsString;

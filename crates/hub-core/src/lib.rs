@@ -1,4 +1,5 @@
-//! The core: HTTP server, request checks, sign-in, the database and the web files.
+//! The core: HTTP server, request checks, sign-in, the database, the web files and the
+//! connections to remote machines.
 
 pub mod agent_mcp;
 pub mod agents;
