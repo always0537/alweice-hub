@@ -207,6 +207,10 @@ enum Waiting {
         reply: Option<ReplySender>,
         item: String,
     },
+    /// `thread/name/set` of this thread.
+    Rename {
+        reply: ReplySender,
+    },
 }
 
 /// The JSON-RPC error Codex answers `turn/interrupt` with when the turn has already ended.
@@ -560,6 +564,13 @@ impl CodexLive {
                 Ok(_) => self.not_stopped(&item, reply, NOT_STOPPED.to_string()),
                 Err(e) => self.not_stopped(&item, reply, e.message),
             },
+            // The new name reaches the Hub through the `thread/name/updated` Codex sends next.
+            Waiting::Rename { reply } => answer_reply(
+                Some(reply),
+                result
+                    .map(|_| ())
+                    .map_err(|e| DriverError::Rejected(e.message)),
+            ),
         }
     }
 
@@ -1291,6 +1302,20 @@ impl LiveSession for CodexLive {
             mode: mode.to_string(),
         });
         Ok(done())
+    }
+
+    /// `thread/name/set`, which Codex takes during a turn too without touching the turn.
+    async fn rename(&mut self, title: &str) -> Result<Option<Reply>, DriverError> {
+        // Once the exit is read stdin may still take a line, and its answer would never come.
+        if self.exited {
+            return Err(DriverError::Exited);
+        }
+        self.flush().await;
+        let params = json!({"threadId": self.thread_id, "name": title});
+        let id = self.client.request("thread/name/set", params).await?;
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        self.pending.insert(id, Waiting::Rename { reply });
+        Ok(Some(receiver))
     }
 
     /// Codex ends at the end of its stdin.

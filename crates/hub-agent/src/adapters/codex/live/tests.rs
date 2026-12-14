@@ -2244,3 +2244,146 @@ fn child_refusals_never_end_the_child_turn() {
         assert_eq!(super::refusal(method, &params), expected, "{method}");
     }
 }
+
+/// This thread's `thread/name/updated` to `name`, as Codex sends it after `thread/name/set`.
+fn name_updated(name: &str) -> String {
+    note(
+        "thread/name/updated",
+        json!({"threadId": ID, "threadName": name}),
+    )
+}
+
+/// The rename's `Reply`: `rename` must not say it is unsupported.
+async fn renaming(live: &mut Box<dyn LiveSession>, title: &str) -> Reply {
+    live.rename(title)
+        .await
+        .unwrap()
+        .expect("Codex renames a running conversation")
+}
+
+fn titles(events: &[SessionEvent]) -> Vec<&SessionEvent> {
+    events
+        .iter()
+        .filter(|event| matches!(event, SessionEvent::Title { .. }))
+        .collect()
+}
+
+#[tokio::test]
+async fn live_rename_sets_the_name() {
+    let fake = Fake::new();
+    let rules = vec![on(
+        "thread/name/set",
+        vec![reply(&json!({})), name_updated("新名字")],
+    )];
+    let (mut live, cli) = started(&fake, rules).await;
+
+    let renamed = renaming(&mut live, "新名字").await;
+    let (answer, events) = reply_of(&mut live, renamed).await;
+    assert_eq!(answer, Ok(()));
+
+    let set = request(&sent(&cli), "thread/name/set").clone();
+    assert!(set["id"].is_u64(), "{set}");
+    assert_eq!(
+        set,
+        json!({
+            "jsonrpc": "2.0",
+            "id": set["id"],
+            "method": "thread/name/set",
+            "params": {"threadId": ID, "name": "新名字"},
+        })
+    );
+    let events = seen(&mut live, events, |e| {
+        matches!(e, SessionEvent::Title { .. })
+    })
+    .await;
+    assert_eq!(
+        titles(&events),
+        vec![&SessionEvent::Title {
+            title: "新名字".to_string(),
+            by_user: true,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn live_rename_error_is_rejected() {
+    let fake = Fake::new();
+    let rules = vec![on("thread/name/set", vec![error_reply(-32600, "bad")])];
+    let (mut live, _cli) = started(&fake, rules).await;
+
+    let renamed = renaming(&mut live, "x").await;
+    let (answer, mut events) = reply_of(&mut live, renamed).await;
+    assert_eq!(answer, Err(DriverError::Rejected("bad".to_string())));
+
+    live.close().await;
+    while let Some(event) = live.next_event().await {
+        events.push(event);
+    }
+    assert!(titles(&events).is_empty(), "{events:?}");
+}
+
+#[tokio::test]
+async fn live_rename_during_a_turn() {
+    let fake = Fake::new();
+    // The turn ends only after the rename is answered, so the rename lands inside it.
+    let rules = vec![
+        on("turn/start", turn_begins("t1")),
+        on(
+            "thread/name/set",
+            vec![
+                reply(&json!({})),
+                name_updated("mid-turn"),
+                turn_ends("t1", "completed"),
+            ],
+        ),
+    ];
+    let (mut live, cli) = started(&fake, rules).await;
+    live.prompt("x").await.unwrap();
+    assert_eq!(live.next_event().await, Some(SessionEvent::TurnStarted {}));
+
+    let renamed = renaming(&mut live, "mid-turn").await;
+    let (answer, events) = reply_of(&mut live, renamed).await;
+    assert_eq!(answer, Ok(()));
+    let events = to_turn_end(&mut live, events).await;
+    assert_eq!(
+        events,
+        vec![
+            SessionEvent::Title {
+                title: "mid-turn".to_string(),
+                by_user: true,
+            },
+            SessionEvent::TurnEnded(TurnEnd::Done),
+        ]
+    );
+    assert!(
+        !methods(&sent(&cli)).contains(&"turn/interrupt"),
+        "{:?}",
+        sent(&cli)
+    );
+}
+
+#[tokio::test]
+async fn live_rename_after_exit() {
+    let fake = Fake::new();
+    let (mut live, _cli) = started(&fake, vec![]).await;
+    live.kill();
+    assert!(matches!(
+        live.next_event().await,
+        Some(SessionEvent::Exited { .. })
+    ));
+    assert!(matches!(live.rename("x").await, Err(DriverError::Exited)));
+
+    // No rule for `thread/name/set`: the answer never comes before the exit.
+    let fake = Fake::new();
+    let (mut live, _cli) = started(&fake, vec![]).await;
+    let renamed = renaming(&mut live, "x").await;
+    live.kill();
+    loop {
+        match live.next_event().await {
+            Some(SessionEvent::Exited { .. }) => break,
+            Some(_) => {}
+            None => panic!("ended without Exited"),
+        }
+    }
+    assert!(renamed.await.is_err());
+}
