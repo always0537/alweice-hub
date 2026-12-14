@@ -1,0 +1,5 @@
+{"type":"system","subtype":"session_title_changed","title":"閒置時改名","uuid":"2f3bb380-24ca-4441-8579-ed8a3c6ce1bf","session_id":"352802bd-91ee-44c1-8c4d-8c72e39f0d23","written_at":"2026-12-14T02:15:48.767Z"}
+{"type":"control_response","response":{"subtype":"success","request_id":"req_2"}}
+{"type":"system","subtype":"session_title_changed","title":"一輪進行中改名","uuid":"ea280fdc-54ab-4f92-9f56-37446ebbe138","session_id":"352802bd-91ee-44c1-8c4d-8c72e39f0d23","written_at":"2026-12-14T02:15:49.600Z"}
+{"type":"control_response","response":{"subtype":"success","request_id":"req_3"}}
+{"type":"control_response","response":{"subtype":"error","request_id":"req_4","error":"session_id is not the current session"}}

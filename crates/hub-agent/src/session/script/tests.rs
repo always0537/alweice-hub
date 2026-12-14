@@ -78,6 +78,7 @@ async fn script_answers_listing_and_history() {
                 Item::plain_tool("Read a.rs", Some(true), None),
             ],
             title: Some("Refactor main".into()),
+            title_by_user: false,
             updated_at: Some(1765181000),
         }
     );
@@ -102,9 +103,30 @@ async fn missing_keys_are_empty() {
         Ok(Transcript {
             items: vec![],
             title: None,
+            title_by_user: false,
             updated_at: None,
         })
     );
+}
+
+#[tokio::test]
+async fn history_title_by_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    write(
+        &path,
+        &json!({"history": {
+            ID1: {"items": [], "title": "My name", "titleByUser": true},
+            ID2: {"items": [], "title": "Claude's own", "titleByUser": false},
+            ID3: {"items": [], "title": "Claude's own"}
+        }}),
+    );
+    let driver = ScriptDriver::new(path);
+    let env = env(dir.path());
+    for (id, want) in [(ID1, true), (ID2, false), (ID3, false)] {
+        let transcript = driver.history(ctx(&env), id, dir.path()).await.unwrap();
+        assert_eq!(transcript.title_by_user, want, "{id}");
+    }
 }
 
 #[tokio::test]
@@ -151,6 +173,10 @@ async fn script_errors_map_to_driver_errors() {
         (
             json!({"kind": "exited", "message": "ignored"}),
             DriverError::Exited,
+        ),
+        (
+            json!({"kind": "io", "message": "m"}),
+            DriverError::Io("m".into()),
         ),
     ];
     for (error, want) in cases {
@@ -948,6 +974,131 @@ async fn script_switches_reply_through_next_event() {
     assert_eq!(id_calls.len(), 6);
 }
 
+#[tokio::test(start_paused = true)]
+async fn script_rename_answers_as_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    let driver = ScriptDriver::new(path.clone());
+    let env = env(dir.path());
+    let cases = [
+        (json!({"rename": {"result": "done"}}), Ok(Renamed::Done)),
+        (
+            json!({"rename": {"result": "not_supported"}}),
+            Ok(Renamed::NotSupported),
+        ),
+        (json!({}), Ok(Renamed::NotSupported)),
+        (
+            json!({"rename": {"result": "done", "error": {"kind": "io", "message": "m"}}}),
+            Err(DriverError::Io("m".into())),
+        ),
+    ];
+    for (script, want) in cases {
+        write(&path, &script);
+        assert_eq!(
+            driver.rename(ctx(&env), ID1, dir.path(), "N").await,
+            want,
+            "{script}"
+        );
+    }
+
+    write(
+        &path,
+        &json!({"rename": {"result": "done", "error": {"kind": "io"}, "hang": true}}),
+    );
+    let rename = driver.rename(ctx(&env), ID1, dir.path(), "N");
+    assert!(tokio::time::timeout(QUIET, rename).await.is_err());
+
+    // Recorded before the script is read; a script that cannot be read is a protocol error.
+    std::fs::remove_file(&path).unwrap();
+    assert!(matches!(
+        driver.rename(ctx(&env), ID1, dir.path(), "N").await,
+        Err(DriverError::Protocol(m)) if m.starts_with("script: ")
+    ));
+    let renames = driver
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, ScriptCall::Rename { .. }))
+        .count();
+    assert_eq!(renames, 6);
+}
+
+#[tokio::test(start_paused = true)]
+async fn script_live_rename_answers_as_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.json");
+    let driver = ScriptDriver::new(path.clone());
+    let env = env(dir.path());
+    let prompts = json!([{"steps": [
+        {"type": "title", "data": {"title": "Claude's own", "byUser": false}},
+        {"type": "turn_ended", "data": {"reason": "done"}}
+    ]}]);
+
+    // `ok`: only the answer, then a prompt's turn has nothing more than its steps.
+    write(
+        &path,
+        &json!({"live": {"rename": {"reply": "ok"}, "prompts": prompts}}),
+    );
+    let mut live = ready(&driver, &env, dir.path()).await;
+    let mut rx = live.rename("My name").await.unwrap().expect("a reply");
+    assert!(rx.try_recv().is_err(), "replied before next_event");
+    quiet(&mut live).await;
+    assert_eq!(rx.try_recv(), Ok(Ok(())));
+    live.prompt("hi").await.unwrap();
+    assert_eq!(next(&mut live).await, SessionEvent::TurnStarted {});
+    assert_eq!(
+        next(&mut live).await,
+        SessionEvent::Title {
+            title: "Claude's own".into(),
+            by_user: false,
+        }
+    );
+    assert_eq!(next(&mut live).await, done());
+    quiet(&mut live).await;
+
+    // `ok` after `delayMs`.
+    write(
+        &path,
+        &json!({"live": {"rename": {"reply": "ok", "delayMs": 300}}}),
+    );
+    let mut rx = live.rename("My name").await.unwrap().expect("a reply");
+    quiet(&mut live).await;
+    assert!(rx.try_recv().is_err(), "replied before its delay");
+    let rest = tokio::time::timeout(Duration::from_millis(400), live.next_event()).await;
+    assert!(rest.is_err(), "unexpected {rest:?}");
+    assert_eq!(rx.try_recv(), Ok(Ok(())));
+
+    // `reject`.
+    write(
+        &path,
+        &json!({"live": {"rename": {"reply": "reject", "message": "no"}}}),
+    );
+    let rx = live.rename("My name").await.unwrap().expect("a reply");
+    quiet(&mut live).await;
+    assert_eq!(rx.await, Ok(Err(DriverError::Rejected("no".into()))));
+
+    // `not_supported`, or nothing said.
+    for script in [
+        json!({"live": {"rename": {"reply": "not_supported"}}}),
+        json!({"live": {}}),
+    ] {
+        write(&path, &script);
+        assert!(matches!(live.rename("My name").await, Ok(None)), "{script}");
+    }
+    quiet(&mut live).await;
+
+    // `hang`: never; the sender goes when the session ends, and then it is exited.
+    write(&path, &json!({"live": {"rename": {"reply": "hang"}}}));
+    let mut rx = live.rename("My name").await.unwrap().expect("a reply");
+    assert!(tokio::time::timeout(QUIET, &mut rx).await.is_err());
+    live.kill();
+    assert!(matches!(next(&mut live).await, SessionEvent::Exited { .. }));
+    assert!(rx.await.is_err(), "the sender was dropped");
+    assert_eq!(
+        live.rename("My name").await.err(),
+        Some(DriverError::Exited)
+    );
+}
+
 #[tokio::test]
 async fn script_sessions_end_by_close_kill_or_themselves() {
     let dir = tempfile::tempdir().unwrap();
@@ -1200,6 +1351,38 @@ async fn script_appends_calls_to_the_log() {
     assert_eq!(
         log_lines(&log).last().unwrap(),
         &json!({"call": "stop_task", "agentSessionId": id, "taskId": "b1"})
+    );
+
+    // Renames: of a live session, and of one not running.
+    write(
+        &path,
+        &json!({"log": log, "live": {"rename": {"reply": "ok"}}}),
+    );
+    std::fs::remove_file(&log).unwrap();
+    let mut live = ready(&driver, &env, dir.path()).await;
+    let id = live.agent_session_id().to_string();
+    drop(live.rename("Live name").await.unwrap());
+    let _ = driver.rename(ctx(&env), ID1, &cwd, "Kept name").await;
+    assert_eq!(
+        log_lines(&log)[1..],
+        [
+            json!({"call": "live_rename", "agentSessionId": id, "title": "Live name"}),
+            json!({"call": "rename", "agentSessionId": ID1, "title": "Kept name"}),
+        ]
+    );
+    let calls = driver.calls();
+    assert_eq!(
+        calls[calls.len() - 2..],
+        [
+            ScriptCall::LiveRename {
+                agent_session_id: id,
+                title: "Live name".into(),
+            },
+            ScriptCall::Rename {
+                agent_session_id: ID1.into(),
+                title: "Kept name".into(),
+            },
+        ]
     );
 }
 

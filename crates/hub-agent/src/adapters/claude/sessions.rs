@@ -8,11 +8,14 @@ use std::path::{Path, PathBuf};
 
 use super::Claude;
 use super::paths::{canonicalize_path, find_project_dir, modified_secs, read_session_file};
-use super::title::{LITE_READ_BUF_SIZE, extract_json_string_field, head_and_tail, title_of};
+use super::rename::rename_session;
+use super::title::{
+    LITE_READ_BUF_SIZE, custom_title_of, extract_json_string_field, head_and_tail, title_of,
+};
 use super::transcript::transcript_items;
 use crate::session::{
-    AgentCtx, DriverError, ExistingSession, LiveSession, SessionDriver, StartSpec, Transcript,
-    valid_session_id,
+    AgentCtx, DriverError, ExistingSession, LiveSession, Renamed, SessionDriver, StartSpec,
+    Transcript, valid_session_id,
 };
 
 /// Reads Claude Code's sessions. Keeps no timer: callers bound each call.
@@ -171,6 +174,7 @@ pub(super) fn read_history(
     Ok(Transcript {
         items: transcript_items(&file.content),
         title: title_of(&head, &tail),
+        title_by_user: custom_title_of(&head, &tail).is_some(),
         updated_at: file.modified,
     })
 }
@@ -214,5 +218,25 @@ impl SessionDriver for ClaudeSessions {
         spec: StartSpec,
     ) -> Result<Box<dyn LiveSession>, DriverError> {
         super::live::start(ctx, spec).await
+    }
+
+    /// See [`rename_session`].
+    async fn rename(
+        &self,
+        ctx: AgentCtx<'_>,
+        agent_session_id: &str,
+        cwd: &Path,
+        title: &str,
+    ) -> Result<Renamed, DriverError> {
+        if !valid_session_id(agent_session_id) {
+            return Err(DriverError::HistoryMissing);
+        }
+        let account = account_dir(ctx);
+        let cwd = cwd.to_path_buf();
+        let id = agent_session_id.to_string();
+        let title = title.to_string();
+        tokio::task::spawn_blocking(move || rename_session(&account, &cwd, &id, &title))
+            .await
+            .map_err(|e| DriverError::Protocol(format!("writing the session file failed: {e}")))?
     }
 }

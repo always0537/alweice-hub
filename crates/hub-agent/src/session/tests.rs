@@ -446,8 +446,16 @@ fn live_events_serialize_as_designed() {
         (
             SessionEvent::Title {
                 title: "重構 main.rs 的錯誤處理".into(),
+                by_user: false,
             },
-            json!({"type": "title", "data": {"title": "重構 main.rs 的錯誤處理"}}),
+            json!({"type": "title", "data": {"title": "重構 main.rs 的錯誤處理", "byUser": false}}),
+        ),
+        (
+            SessionEvent::Title {
+                title: "PRD-30 調查".into(),
+                by_user: true,
+            },
+            json!({"type": "title", "data": {"title": "PRD-30 調查", "byUser": true}}),
         ),
         (
             SessionEvent::Exited {
@@ -464,6 +472,19 @@ fn live_events_serialize_as_designed() {
         assert_eq!(to_json(&event), want);
         assert_eq!(serde_json::from_value::<SessionEvent>(want).unwrap(), event);
     }
+}
+
+#[test]
+fn title_without_by_user_reads_as_false() {
+    let event: SessionEvent =
+        serde_json::from_value(json!({"type": "title", "data": {"title": "x"}})).unwrap();
+    assert_eq!(
+        event,
+        SessionEvent::Title {
+            title: "x".into(),
+            by_user: false,
+        }
+    );
 }
 
 #[test]
@@ -786,7 +807,10 @@ fn folder_push_user_keeps_sent() {
         SessionEvent::ModeChanged {
             mode: "plan".into(),
         },
-        SessionEvent::Title { title: "T".into() },
+        SessionEvent::Title {
+            title: "T".into(),
+            by_user: false,
+        },
         SessionEvent::Exited { reason: None },
     ] {
         folder.push_event(&event);
@@ -1661,6 +1685,45 @@ async fn run_command_is_not_supported_by_default() {
     );
     let next = tokio::time::timeout(std::time::Duration::from_millis(20), live.next_event()).await;
     assert!(next.is_err(), "an event came: {next:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn rename_defaults_to_not_supported() {
+    let home = tempfile::tempdir().unwrap();
+    let env = crate::AgentEnv {
+        home: home.path().to_path_buf(),
+        search_path: None,
+    };
+    let ctx = AgentCtx {
+        env: &env,
+        dir: None,
+    };
+    let driver: &dyn SessionDriver = &UNSUPPORTED;
+    assert_eq!(
+        driver
+            .rename(
+                ctx,
+                "8f1c2a4e-0000-4000-8000-000000000001",
+                home.path(),
+                "x"
+            )
+            .await,
+        Ok(Renamed::NotSupported)
+    );
+    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+
+    let mut live = Bare;
+    assert!(matches!(live.rename("x").await, Ok(None)));
+    let next = tokio::time::timeout(std::time::Duration::from_millis(20), live.next_event()).await;
+    assert!(next.is_err(), "an event came: {next:?}");
+}
+
+#[test]
+fn io_error_text() {
+    assert_eq!(
+        DriverError::Io("disk full".into()).to_string(),
+        "couldn't write the agent's record: disk full"
+    );
 }
 
 #[tokio::test]

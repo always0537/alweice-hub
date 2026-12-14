@@ -10,18 +10,21 @@
 //!   "listError": null,
 //!   "listHang": false,
 //!   "history": {
-//!     "8f1c...0001": {"items": [{"type": "user", "text": "hi"}], "title": "Refactor main", "updatedAt": 1765181000},
+//!     "8f1c...0001": {"items": [{"type": "user", "text": "hi"}], "title": "Refactor main", "titleByUser": true, "updatedAt": 1765181000},
 //!     "8f1c...0002": {"error": {"kind": "history_missing"}},
 //!     "8f1c...0003": {"hang": true}
-//!   }
+//!   },
+//!   "rename": {"result": "done", "error": null, "hang": false}
 //! }
 //! ```
 //!
 //! Missing keys are empty (`[]`, `null`, `false`, `{}`). An error is `{"kind", "message"}`, `kind`
-//! one of `history_missing`, `cli_not_found`, `spawn`, `protocol`, `rejected`, `exited` (the
-//! [`DriverError`] of that name; `message` is its text, where it has one). A hang never
+//! one of `history_missing`, `cli_not_found`, `spawn`, `protocol`, `rejected`, `exited`, `io`
+//! (the [`DriverError`] of that name; `message` is its text, where it has one). A hang never
 //! answers. A script that cannot be read or is not of this shape is
-//! `DriverError::Protocol("script: <why>")`.
+//! `DriverError::Protocol("script: <why>")`. `rename` answers [`SessionDriver::rename`]: with
+//! `hang` it never answers, else an `error` is returned, else `result`: `done` or
+//! `not_supported` (also when missing).
 //!
 //! Live sessions (DESIGN-05 K113), under the key `live`:
 //!
@@ -59,6 +62,7 @@
 //!     "stopTask": [{"match": "b1", "reply": "ok", "message": "", "delayMs": 0, "steps": []}],
 //!     "setModel": {"reply": "ok", "message": "", "delayMs": 0},
 //!     "setMode": {"reply": "ok", "message": "", "delayMs": 0},
+//!     "rename": {"reply": "ok", "message": "", "delayMs": 0},
 //!     "close": {"exit": true}
 //!   }
 //! }
@@ -66,8 +70,8 @@
 //!
 //! A step is the JSON of a [`super::SessionEvent`], or `{"delayMs": N}` (the next step comes N
 //! milliseconds later, on Tokio's clock). Missing keys take the values shown above, except
-//! that `start` has no models or modes (`[]`, `null`) and `prompts`, `answers`, `commands` and
-//! `stopTask` are `[]`.
+//! that `start` has no models or modes (`[]`, `null`), `prompts`, `answers`, `commands` and
+//! `stopTask` are `[]`, and `rename` is `{"reply": "not_supported"}`.
 //! For example, a step can be `{"type":"background","data":{"items":[…]}}` or
 //! `{"type":"reply_arrived","data":{}}`; and a `turn_ended` followed by `{"delayMs": N}` and
 //! `{"type":"turn_started","data":{}}` is a turn the agent starts by itself.
@@ -93,11 +97,13 @@
 //!   (`compact_started` manual for `compact`), then the rule's `steps`; with no rule,
 //!   `compact_ended` ok and `turn_ended` done. An interrupt does not add `compact_ended`: to
 //!   play a CLI reporting the compaction failed, put it in `interrupt.steps`.
-//! - `interrupt`, `setModel`, `setMode` return a [`super::Reply`] at once; `reply` says what it
-//!   gets (`ok`, `reject` with `message`, or `hang`: never), `delayMs` after the steps before
-//!   it. An interrupt that is `ok` drops the steps not handed out yet, cancels the open
-//!   requests, puts its `steps`, then `turn_ended` interrupted when `endTurn` and a turn is
-//!   running. A switch that is `ok` hands out `model_changed`/`mode_changed`.
+//! - `interrupt`, `setModel`, `setMode` and `rename` return a [`super::Reply`] at once; `reply`
+//!   says what it gets (`ok`, `reject` with `message`, or `hang`: never), `delayMs` after the
+//!   steps before it. An interrupt that is `ok` drops the steps not handed out yet, cancels the
+//!   open requests, puts its `steps`, then `turn_ended` interrupted when `endTurn` and a turn is
+//!   running. A switch that is `ok` hands out `model_changed`/`mode_changed`; a `rename` that is
+//!   `ok` hands out nothing. Unlike the others, `rename` defaults to `not_supported`: no
+//!   [`super::Reply`] (`Ok(None)`).
 //! - `stop_task` takes the first rule of `stopTask` with no `match` or whose `match` is in the
 //!   task id (no rule: `{"reply": "ok", "steps": []}`), and returns a [`super::Reply`] at once:
 //!   `ok` gets `Ok` (after `delayMs`), then the rule's `steps` follow (for example a
@@ -109,7 +115,9 @@
 //!
 //! A top-level `"log": "<path>"` appends each call, once the script is read, as one line of
 //! JSON to that file: `{"call":"prompt","agentSessionId":"8f1c...","text":"hi"}` (the
-//! [`ScriptCall`], its fields in camelCase). `kill` reads no script: it uses the path the
+//! [`ScriptCall`], its fields in camelCase). A rename is
+//! `{"call":"rename","agentSessionId":"8f1c...","title":"My name"}`, and in a live session
+//! `{"call":"live_rename",…}` with the same fields. `kill` reads no script: it uses the path the
 //! session read last. It lets a test in another process (the core run by the browser tests)
 //! see which calls were made.
 //! A `start` given the Hub's MCP endpoint ([`super::AgentMcpSpec`]) logs it under `agentMcp`:
@@ -126,7 +134,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     AgentCtx, AgentMcpSpec, Answer, Choice, DriverError, ExistingSession, Item, LiveSession,
-    SessionDriver, SessionEvent, StartSpec, Transcript,
+    Renamed, SessionDriver, SessionEvent, StartSpec, Transcript,
 };
 
 mod live;
@@ -192,6 +200,17 @@ pub enum ScriptCall {
     SetMode {
         agent_session_id: String,
         mode: String,
+    },
+    /// A rename of a session not running:
+    /// `{"call":"rename","agentSessionId":"8f1c...","title":"My name"}`.
+    Rename {
+        agent_session_id: String,
+        title: String,
+    },
+    /// A rename of a live session: `{"call":"live_rename","agentSessionId":"8f1c...","title":"My name"}`.
+    LiveRename {
+        agent_session_id: String,
+        title: String,
     },
     Close {
         agent_session_id: String,
@@ -317,6 +336,7 @@ struct Script {
     list_error: Option<ScriptError>,
     list_hang: bool,
     history: HashMap<String, serde_json::Value>,
+    rename: RenameScript,
     live: LiveScript,
     log: Option<PathBuf>,
 }
@@ -333,6 +353,7 @@ struct LiveScript {
     stop_task: Vec<StopTaskRule>,
     set_model: SwitchScript,
     set_mode: SwitchScript,
+    rename: LiveRenameScript,
     close: CloseScript,
 }
 
@@ -430,6 +451,43 @@ struct SwitchScript {
     delay_ms: u64,
 }
 
+/// What [`SessionDriver::rename`] gets: with `hang` no answer, else `error`, else `result`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RenameScript {
+    result: RenameResult,
+    error: Option<ScriptError>,
+    hang: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RenameResult {
+    Done,
+    #[default]
+    NotSupported,
+}
+
+/// What a live session's `rename` gets. Not a [`SwitchScript`]: when missing it is
+/// `not_supported`, not `ok`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct LiveRenameScript {
+    reply: LiveRenameReply,
+    message: String,
+    delay_ms: u64,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LiveRenameReply {
+    Ok,
+    Reject,
+    Hang,
+    #[default]
+    NotSupported,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct InterruptScript {
@@ -515,6 +573,7 @@ impl ScriptError {
             "protocol" => DriverError::Protocol(message),
             "rejected" => DriverError::Rejected(message),
             "exited" => DriverError::Exited,
+            "io" => DriverError::Io(message),
             other => script_error(&format!("unknown error kind {other:?}")),
         }
     }
@@ -534,6 +593,8 @@ struct RecordedHistory {
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
+    title_by_user: bool,
+    #[serde(default)]
     updated_at: Option<i64>,
 }
 
@@ -549,6 +610,7 @@ fn history_entry(value: serde_json::Value) -> Result<HistoryEntry, DriverError> 
     Ok(HistoryEntry::Found(Transcript {
         items: recorded.items,
         title: recorded.title,
+        title_by_user: recorded.title_by_user,
         updated_at: recorded.updated_at,
     }))
 }
@@ -649,5 +711,29 @@ impl SessionDriver for ScriptDriver {
             agent_session_id,
             steps,
         )))
+    }
+
+    async fn rename(
+        &self,
+        _ctx: AgentCtx<'_>,
+        agent_session_id: &str,
+        _cwd: &Path,
+        title: &str,
+    ) -> Result<Renamed, DriverError> {
+        let script = self.read(ScriptCall::Rename {
+            agent_session_id: agent_session_id.to_string(),
+            title: title.to_string(),
+        })?;
+        let rename = script.rename;
+        if rename.hang {
+            return std::future::pending().await;
+        }
+        if let Some(error) = &rename.error {
+            return Err(error.to_driver_error());
+        }
+        Ok(match rename.result {
+            RenameResult::Done => Renamed::Done,
+            RenameResult::NotSupported => Renamed::NotSupported,
+        })
     }
 }

@@ -49,9 +49,9 @@ impl std::fmt::Debug for AgentMcpSpec {
 }
 
 /// The answer of the agent to [`LiveSession::interrupt`], [`LiveSession::stop_task`],
-/// [`LiveSession::set_model`] or [`LiveSession::set_mode`]: `Ok(())` once it took effect,
-/// `Err(DriverError::Rejected(..))` when the agent refused. The sender is dropped when the CLI
-/// ends first (the caller takes that as exited).
+/// [`LiveSession::set_model`], [`LiveSession::set_mode`] or [`LiveSession::rename`]: `Ok(())`
+/// once it took effect, `Err(DriverError::Rejected(..))` when the agent refused. The sender is
+/// dropped when the CLI ends first (the caller takes that as exited).
 pub type Reply = tokio::sync::oneshot::Receiver<Result<(), DriverError>>;
 
 /// A session whose agent CLI is running.
@@ -64,8 +64,8 @@ pub type Reply = tokio::sync::oneshot::Receiver<Result<(), DriverError>>;
 /// `next_event` still gets whole events after another branch of a `select!` won.
 ///
 /// No method keeps a timer: the caller bounds the waits (the 8 seconds of `set_*`,
-/// `interrupt` and `stop_task` are the caller's). `prompt`, `run_command` and `answer` only
-/// send.
+/// `interrupt`, `stop_task` and `rename` are the caller's). `prompt`, `run_command` and
+/// `answer` only send.
 #[async_trait::async_trait]
 pub trait LiveSession: Send {
     /// The agent's id for this session.
@@ -120,6 +120,14 @@ pub trait LiveSession: Send {
 
     /// As [`set_model`](Self::set_model), for the mode; the event is `mode_changed`.
     async fn set_mode(&mut self, mode: &str) -> Result<Reply, DriverError>;
+
+    /// Asks the agent to take `title` as the user's own name of the session. Like `set_model`:
+    /// only sends and returns a `Reply` at once; the answer comes back through `next_event`.
+    /// `Ok(None)` when the agent has no public way to do it; the default.
+    async fn rename(&mut self, title: &str) -> Result<Option<Reply>, DriverError> {
+        let _ = title;
+        Ok(None)
+    }
 
     /// Asks the agent to end by itself (closes stdin, or the protocol's close). Does not wait.
     async fn close(&mut self);

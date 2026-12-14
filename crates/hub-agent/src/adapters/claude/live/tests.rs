@@ -18,8 +18,8 @@ use super::super::transcript::transcript_items;
 use super::{ChildEnv, Launch, args, child_env};
 use crate::session::{
     AgentCtx, AgentMcpSpec, BackgroundItem, BackgroundKind, Choice, DriverError, HubCommand, Item,
-    LiveSession, SessionDriver, SessionEvent, StartSpec, TodoEntry, TodoOp, TodoStatus, ToolKind,
-    ToolTodos, Trigger, TurnEnd, fold, valid_session_id,
+    LiveSession, Reply, SessionDriver, SessionEvent, StartSpec, TodoEntry, TodoOp, TodoStatus,
+    ToolKind, ToolTodos, Trigger, TurnEnd, fold, valid_session_id,
 };
 use crate::{AgentEnv, AgentKind};
 
@@ -1893,7 +1893,8 @@ async fn live_title_after_each_turn() {
     assert_eq!(
         live.next_event().await,
         Some(SessionEvent::Title {
-            title: "A".to_string()
+            title: "A".to_string(),
+            by_user: false,
         })
     );
 
@@ -1908,9 +1909,156 @@ async fn live_title_after_each_turn() {
     assert_eq!(
         live.next_event().await,
         Some(SessionEvent::Title {
-            title: "C".to_string()
+            title: "C".to_string(),
+            by_user: true,
         })
     );
+
+    // Claude names it "X"; then the user renames it to the same "X": sent again, now as the
+    // user's own; once more, nothing.
+    let ai_x = row(json!({"type": "ai-title", "aiTitle": "X", "sessionId": id}));
+    std::fs::write(&path, format!("{user}{ai_x}")).unwrap();
+    one_turn(&mut live).await;
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Title {
+            title: "X".to_string(),
+            by_user: false,
+        })
+    );
+    let custom_x = row(json!({"type": "custom-title", "customTitle": "X", "sessionId": id}));
+    std::fs::write(&path, format!("{user}{ai_x}{custom_x}")).unwrap();
+    one_turn(&mut live).await;
+    assert_eq!(
+        live.next_event().await,
+        Some(SessionEvent::Title {
+            title: "X".to_string(),
+            by_user: true,
+        })
+    );
+    // Once more, nothing: a title read after a turn comes before the next turn's events, so
+    // the turn after that one shows none was sent.
+    one_turn(&mut live).await;
+    one_turn(&mut live).await;
+}
+
+const ON_RENAME: &str = "\"rename_session\"";
+
+/// Claude Code 2.1.346's answers to `rename_session` (`rename_session.jsonl`): when idle (its
+/// `session_title_changed`, then success), during a turn (the same), and for another session's
+/// id (an error); each with its request id made the fake's `{{request_id}}`.
+fn rename_answers() -> [Vec<String>; 3] {
+    let lines = live_lines("rename_session.jsonl");
+    [
+        answering(&lines[0..2], "req_2"),
+        answering(&lines[2..4], "req_3"),
+        answering(&lines[4..5], "req_4"),
+    ]
+}
+
+/// Runs `next_event` until `reply` is answered (up to 5 seconds) and returns the answer;
+/// fails on any event meanwhile.
+async fn answer_of(live: &mut Box<dyn LiveSession>, mut reply: Reply) -> Result<(), DriverError> {
+    let wait = async {
+        tokio::select! {
+            event = live.next_event() => panic!("unexpected {event:?}"),
+            answer = &mut reply => answer.expect("the reply was dropped"),
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), wait)
+        .await
+        .expect("an answer in time")
+}
+
+#[tokio::test]
+async fn live_rename_sends_rename_session() {
+    let fake = Fake::new();
+    let [idle, _, _] = rename_answers();
+    let cli = claude_on(&fake, vec![(ON_RENAME.to_string(), idle)]);
+    let mut live = started(&fake).await;
+    let id = live.agent_session_id().to_string();
+
+    let reply = live.rename("PRD-30 調查").await.unwrap().expect("a reply");
+    let line = wait_sent(&cli, |l| l["request"]["subtype"] == "rename_session").await;
+    assert_eq!(
+        line,
+        json!({"type": "control_request", "request_id": line["request_id"], "request": {
+            "subtype": "rename_session", "title": "PRD-30 調查", "source": "host", "session_id": id}})
+    );
+    assert!(line["request_id"].is_string());
+    // `next_event` reads the answer and hands out nothing: `session_title_changed` is skipped.
+    assert_eq!(answer_of(&mut live, reply).await, Ok(()));
+}
+
+#[tokio::test]
+async fn live_rename_error_is_rejected() {
+    let fake = Fake::new();
+    let [_, _, refused] = rename_answers();
+    claude_on(&fake, vec![(ON_RENAME.to_string(), refused)]);
+    let mut live = started(&fake).await;
+
+    let reply = live.rename("錯的 id").await.unwrap().expect("a reply");
+    assert_eq!(
+        answer_of(&mut live, reply).await,
+        Err(DriverError::Rejected(
+            "session_id is not the current session".to_string()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn live_rename_during_a_turn() {
+    let fake = Fake::new();
+    let [_, during, _] = rename_answers();
+    let result = json!({"type": "result", "subtype": "success", "is_error": false});
+    let mut answer = during;
+    answer.push(result.to_string());
+    // The prompt starts a turn that ends only after the rename was answered.
+    let cli = claude_on(
+        &fake,
+        vec![("go.".to_string(), vec![]), (ON_RENAME.to_string(), answer)],
+    );
+    let mut live = started(&fake).await;
+
+    live.prompt("go.").await.unwrap();
+    wait_sent(&cli, |l| l["type"] == "user").await;
+    let mut reply = live
+        .rename("一輪進行中改名")
+        .await
+        .unwrap()
+        .expect("a reply");
+    assert_eq!(
+        turn(&mut live).await,
+        [
+            SessionEvent::TurnStarted {},
+            SessionEvent::TurnEnded(TurnEnd::Done)
+        ]
+    );
+    assert_eq!(reply.try_recv(), Ok(Ok(())));
+    assert!(
+        sent(&cli)
+            .iter()
+            .all(|l| l["request"]["subtype"] != "interrupt"),
+        "an interrupt was sent"
+    );
+}
+
+#[tokio::test]
+async fn live_rename_after_exit() {
+    // The CLI ends before it answers: the reply's sender is dropped.
+    let fake = Fake::new();
+    claude_on(&fake, vec![]);
+    let mut live = started(&fake).await;
+    let reply = live.rename("N").await.unwrap().expect("a reply");
+    live.close().await;
+    assert_eq!(
+        until_exited(&mut live).await,
+        [SessionEvent::Exited { reason: None }]
+    );
+    assert!(reply.await.is_err());
+
+    // Once it has ended.
+    assert_eq!(live.rename("N").await.err(), Some(DriverError::Exited));
 }
 
 #[tokio::test]

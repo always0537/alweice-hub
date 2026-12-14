@@ -1,12 +1,14 @@
 //! A live Claude Code session: `claude` kept running, driven over stream-json on stdin and
 //! stdout and the control protocol (`initialize`, `can_use_tool`, `hook_callback`, `interrupt`,
-//! `set_model`, `set_permission_mode`, `stop_task`, and `get_context_usage`: once at the
-//! start, for the model and the context in use, and once after the `result` of a manual
-//! compaction that succeeded, for the context left).
+//! `set_model`, `set_permission_mode`, `stop_task`, `rename_session`, and `get_context_usage`:
+//! once at the start, for the model and the context in use, and once after the `result` of a
+//! manual compaction that succeeded, for the context left).
 //!
 //! The official Claude Agent SDK (Python) is the only description of that protocol, so what it
 //! does is ported from it; each ported function names its source and the SDK version, and
-//! says why where it differs.
+//! says why where it differs. The one exception is `rename_session`, which the SDK does not
+//! send (0.2.193): its shape is the one Claude Code 2.1.346 answered in a recording, and
+//! its [`LiveSession::rename`] is the Hub's own.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
@@ -19,7 +21,7 @@ use tokio::task::JoinHandle;
 use super::Claude;
 use super::paths::read_session_file;
 use super::sessions::{account_dir, read_history};
-use super::title::{agent_title_of, head_and_tail};
+use super::title::{agent_title_of, custom_title_of, head_and_tail};
 use crate::AgentKind;
 use crate::agent_mcp::SERVER_NAME;
 use crate::session::{
@@ -226,6 +228,7 @@ enum Pending {
         String,
     ),
     StopTask(tokio::sync::oneshot::Sender<Result<(), DriverError>>),
+    Rename(tokio::sync::oneshot::Sender<Result<(), DriverError>>),
     /// `get_context_usage` after a compaction: its answer becomes a `Usage` event.
     Usage,
 }
@@ -262,9 +265,9 @@ pub(super) struct ClaudeLive {
     cwd: PathBuf,
     /// The title read after the last turn, while it is being read. Kept here so a cancelled
     /// `next_event` goes on waiting for it (K44).
-    title_task: Option<JoinHandle<Option<String>>>,
-    /// The last title handed out.
-    title: Option<String>,
+    title_task: Option<JoinHandle<Option<(String, bool)>>>,
+    /// The last title handed out, with whether it was the user's own name.
+    title: Option<(String, bool)>,
     /// Events read but not handed out yet.
     queue: VecDeque<SessionEvent>,
     /// Lines to write on stdin before reading on: answers to the CLI's control requests, and
@@ -477,12 +480,13 @@ impl ClaudeLive {
         }
     }
 
-    /// The CLI's answer to an interrupt, a switch or a stop: hands it to the waiting [`Reply`],
-    /// and a switch that took effect becomes an event. A stop does not: the task's end comes
-    /// later in the stream (`task_updated`, `background_tasks_changed`). The answer to
-    /// `get_context_usage` after a compaction becomes a `Usage` event, from its `response`
-    /// ([`starting_usage`]); an error answer, or one without the usage, none. An answer
-    /// nothing waits for is skipped.
+    /// The CLI's answer to an interrupt, a switch, a stop or a rename: hands it to the waiting
+    /// [`Reply`], and a switch that took effect becomes an event. A stop does not: the task's end
+    /// comes later in the stream (`task_updated`, `background_tasks_changed`). Nor does a
+    /// rename: the name comes back as a `Title` when the file is read after the next turn. The
+    /// answer to `get_context_usage` after a compaction becomes a `Usage` event, from its
+    /// `response` ([`starting_usage`]); an error answer, or one without the usage, none. An
+    /// answer nothing waits for is skipped.
     ///
     /// ported from claude-agent-sdk 0.2.190 _internal/query.py _read_messages (an `error`
     /// answer is the error, its text `error` or `Unknown error`) and _send_control_request
@@ -523,7 +527,7 @@ impl ClaudeLive {
                     self.queue.push_back(SessionEvent::ModeChanged { mode });
                 }
             }
-            Pending::StopTask(reply) => {
+            Pending::StopTask(reply) | Pending::Rename(reply) => {
                 let _ = reply.send(result);
             }
             Pending::Usage => {
@@ -545,14 +549,17 @@ impl ClaudeLive {
         self.title_task = Some(tokio::task::spawn_blocking(move || {
             let file = read_session_file(&account, &cwd, &id)?;
             let (head, tail) = head_and_tail(file.content.as_bytes());
-            agent_title_of(&head, &tail)
+            let by_user = custom_title_of(&head, &tail).is_some();
+            agent_title_of(&head, &tail).map(|title| (title, by_user))
         }));
     }
 
-    /// The title read after the last turn, when there is one and it is not the last one
-    /// handed out. Only the user's or Claude's own title: the first prompt, which the caller
-    /// already shows, is not a title here.
-    async fn new_title(&mut self) -> Option<String> {
+    /// The title read after the last turn, with whether it is the user's own name, when there
+    /// is one and the pair is not the last one handed out. The same text now named by the user
+    /// is new: the core keeps a name the user gave from being replaced by Claude's next title.
+    /// Only the user's or Claude's own title: the first prompt, which the caller already shows,
+    /// is not a title here.
+    async fn new_title(&mut self) -> Option<(String, bool)> {
         let task = self.title_task.as_mut()?;
         let title = task.await.ok().flatten();
         self.title_task = None;
@@ -804,8 +811,8 @@ impl LiveSession for ClaudeLive {
     async fn next_event(&mut self) -> Option<SessionEvent> {
         loop {
             self.flush().await;
-            if let Some(title) = self.new_title().await {
-                return Some(SessionEvent::Title { title });
+            if let Some((title, by_user)) = self.new_title().await {
+                return Some(SessionEvent::Title { title, by_user });
             }
             if let Some(event) = self.queue.pop_front() {
                 if matches!(event, SessionEvent::TurnEnded(_)) {
@@ -933,6 +940,28 @@ impl LiveSession for ClaudeLive {
         let request = json!({"subtype": "set_permission_mode", "mode": mode});
         self.send_pending(request, |reply| Pending::Mode(reply, owned))
             .await
+    }
+
+    /// The control request `rename_session`, as Claude Code 2.1.346 took and answered it in a
+    /// recording (the SDK, 0.2.193, has no such request). Not the SDK's way to rename, which
+    /// appends a `custom-title` line to the session's file (see `rename.rs`), on purpose: a
+    /// running CLI holds the name itself and writes it into the file again at the end of each
+    /// turn (as in the recording). It takes in a name another process appended only when it
+    /// next reads the end of the file (the SDK and the CLI say: after about 32 KB of its own
+    /// writes, or at a compaction), so until then the old name it writes again is the last line
+    /// and wins. Asking the CLI changes the name at once. It answers at once, during a turn
+    /// too, and the turn goes on (`in_turn` and `interrupted` stay as they are). Its
+    /// `session_title_changed` message is skipped like any `system` message not known, and a
+    /// success makes no event: the name comes back with `by_user` when the file is read after
+    /// the next turn.
+    async fn rename(&mut self, title: &str) -> Result<Option<Reply>, DriverError> {
+        let request = json!({
+            "subtype": "rename_session",
+            "title": title,
+            "source": "host",
+            "session_id": self.session_id,
+        });
+        self.send_pending(request, Pending::Rename).await.map(Some)
     }
 
     async fn close(&mut self) {

@@ -188,9 +188,14 @@ pub enum SessionEvent {
     /// A reply the agent sent by itself while no turn ran has been sent in full; its text came
     /// as `text` events. `{"type":"reply_arrived","data":{}}`. Adds no item.
     ReplyArrived {},
-    /// The agent's title for the session.
+    /// The agent's title for the session:
+    /// `{"type":"title","data":{"title":"PRD-30 調查","byUser":true}}`. `by_user` is whether the
+    /// agent's record shows the user gave this name themselves (a rename), not the agent; `false`
+    /// when the agent cannot tell, and when it is missing from the JSON.
     Title {
         title: String,
+        #[serde(default)]
+        by_user: bool,
     },
     /// The CLI ended; `reason` (from [`ExitInfo::reason`]) is `null` when it exited with 0.
     /// Always the last event of a live session.
@@ -405,6 +410,9 @@ pub struct Transcript {
     pub items: Vec<Item>,
     /// `None` when the record has none.
     pub title: Option<String>,
+    /// Whether the record shows `title` is a name the user gave themselves (a rename), not one
+    /// the agent made or the first prompt; `false` when it cannot tell or there is no title.
+    pub title_by_user: bool,
     /// Unix seconds; `None` when the record has none.
     pub updated_at: Option<i64>,
 }
@@ -437,6 +445,8 @@ pub enum DriverError {
     Rejected(String),
     /// The CLI has exited.
     Exited,
+    /// Writing the agent's own record failed; the text of the I/O error.
+    Io(String),
 }
 
 impl fmt::Display for DriverError {
@@ -448,6 +458,7 @@ impl fmt::Display for DriverError {
             DriverError::HistoryMissing => f.write_str("the session has no record"),
             DriverError::Rejected(why) => write!(f, "the agent refused: {why}"),
             DriverError::Exited => f.write_str("the agent's CLI has exited"),
+            DriverError::Io(why) => write!(f, "couldn't write the agent's record: {why}"),
         }
     }
 }
@@ -503,6 +514,29 @@ pub trait SessionDriver: Send + Sync {
         let _ = (ctx, spec);
         Err(not_supported())
     }
+
+    /// Writes `title` as the user's own name of the session into the agent's own record, the
+    /// way the agent's public rename does. `Ok(Renamed::NotSupported)` when the agent has no
+    /// public way to do it; the default.
+    async fn rename(
+        &self,
+        ctx: AgentCtx<'_>,
+        agent_session_id: &str,
+        cwd: &Path,
+        title: &str,
+    ) -> Result<Renamed, DriverError> {
+        let _ = (ctx, agent_session_id, cwd, title);
+        Ok(Renamed::NotSupported)
+    }
+}
+
+/// What [`SessionDriver::rename`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Renamed {
+    /// The name is written in the agent's record.
+    Done,
+    /// The agent has no public way to rename a session; nothing was touched.
+    NotSupported,
 }
 
 /// The error of an agent whose adapter cannot read sessions yet.
@@ -511,7 +545,7 @@ pub fn not_supported() -> DriverError {
 }
 
 /// The driver of an agent whose adapter cannot read sessions yet: every call is
-/// [`not_supported`], `start` included.
+/// [`not_supported`], `start` included; `rename` is [`Renamed::NotSupported`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Unsupported;
 

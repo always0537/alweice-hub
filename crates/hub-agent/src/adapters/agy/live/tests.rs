@@ -1134,6 +1134,30 @@ async fn live_switches_reply_through_next_event() {
 }
 
 #[tokio::test]
+async fn live_rename_is_not_supported() {
+    let fake = Fake::new();
+    let cli = fake.agy(vec![on(
+        "session/prompt",
+        vec![result_of(&json!({"stopReason": "end_turn"}))],
+    )]);
+    let mut live = started(&fake).await;
+    let sent_before = recorded(&cli).len();
+
+    assert!(matches!(live.rename("New name").await, Ok(None)));
+    live.prompt("hi").await.unwrap();
+    let events = turn(&mut live).await;
+    assert_eq!(events.first(), Some(&SessionEvent::TurnStarted {}));
+    assert_eq!(events.last(), Some(&SessionEvent::TurnEnded(TurnEnd::Done)));
+
+    let sent = closed(&mut live, &cli).await;
+    let after: Vec<&str> = sent[sent_before..]
+        .iter()
+        .filter_map(|l| l["method"].as_str())
+        .collect();
+    assert_eq!(after, ["session/prompt", "session/close"], "{sent:#?}");
+}
+
+#[tokio::test]
 async fn live_set_model_without_models() {
     let fake = Fake::new();
     let cli = fake.agy_with(CliScript {
@@ -1193,7 +1217,8 @@ async fn live_agent_mode_and_title_updates() {
             SessionEvent::TurnStarted {},
             usage(0, 1048576),
             SessionEvent::Title {
-                title: "Read Folder File List".to_string()
+                title: "Read Folder File List".to_string(),
+                by_user: false,
             },
             usage(11727, 1048576),
             tool_call(
@@ -1208,7 +1233,8 @@ async fn live_agent_mode_and_title_updates() {
                 mode: "plan".to_string()
             },
             SessionEvent::Title {
-                title: "T".to_string()
+                title: "T".to_string(),
+                by_user: false,
             },
             SessionEvent::TurnEnded(TurnEnd::Done),
         ]
@@ -2323,7 +2349,8 @@ async fn live_compaction_ends_with_the_turn() {
     let events = turn(&mut live).await;
     assert!(
         events.contains(&SessionEvent::Title {
-            title: "Compact Output Mode".to_string()
+            title: "Compact Output Mode".to_string(),
+            by_user: false,
         }),
         "{events:#?}"
     );

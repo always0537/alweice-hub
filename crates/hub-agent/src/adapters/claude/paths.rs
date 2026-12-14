@@ -179,11 +179,14 @@ fn try_read(path: PathBuf) -> Option<SessionFile> {
     })
 }
 
-/// Finds `<id>.jsonl` of a session in `cwd` and reads it: first in the project folder of `cwd`,
-/// then in every other project folder. `None` when `id` is not a UUID (without touching the
-/// file system) or no non-empty file is found.
+/// Finds `<id>.jsonl` of a session in `cwd`: first in the project folder of `cwd`, then in
+/// every other project folder; the first path `try_at` takes wins, with what it gave. `None`
+/// when `id` is not a UUID (without touching the file system) or `try_at` takes none. Reading
+/// a session and writing its new name both find the file here, so a name written is the one
+/// read back.
 ///
-/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _read_session_file
+/// ported from claude-agent-sdk 0.2.190 _internal/sessions.py _read_session_file (the search;
+/// what makes a candidate count is `try_at`'s)
 ///
 /// Differences, each on purpose:
 /// - No git worktree lookup and no `git` run: the Hub shows only the sessions of exactly the
@@ -191,7 +194,12 @@ fn try_read(path: PathBuf) -> Option<SessionFile> {
 /// - When the project folder does not have it, every `projects/*/` folder is searched (the
 ///   SDK does that only when no folder is given): encoded names collide and long ones are cut,
 ///   so a session the user just added is not reported missing.
-pub(super) fn read_session_file(account: &Path, cwd: &Path, id: &str) -> Option<SessionFile> {
+pub(super) fn find_session<T>(
+    account: &Path,
+    cwd: &Path,
+    id: &str,
+    mut try_at: impl FnMut(PathBuf) -> Option<T>,
+) -> Option<T> {
     if !valid_session_id(id) {
         return None;
     }
@@ -199,16 +207,22 @@ pub(super) fn read_session_file(account: &Path, cwd: &Path, id: &str) -> Option<
     let canonical = canonicalize_path(cwd);
     let project = find_project_dir(account, &canonical);
     if let Some(dir) = &project
-        && let Some(found) = try_read(dir.join(&file_name))
+        && let Some(found) = try_at(dir.join(&file_name))
     {
         return Some(found);
     }
     // Same as the SDK's search when no folder is given: every entry of `projects/`, in the
-    // order the file system lists them, first non-empty file wins.
+    // order the file system lists them, first file taken wins.
     let entries = fs::read_dir(projects_dir(account)).ok()?;
     entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|dir| project.as_ref() != Some(dir))
-        .find_map(|dir| try_read(dir.join(&file_name)))
+        .find_map(|dir| try_at(dir.join(&file_name)))
+}
+
+/// Finds `<id>.jsonl` of a session in `cwd` ([`find_session`]) and reads it: the first
+/// non-empty file that can be read. `None` when `id` is not a UUID or there is none.
+pub(super) fn read_session_file(account: &Path, cwd: &Path, id: &str) -> Option<SessionFile> {
+    find_session(account, cwd, id, try_read)
 }

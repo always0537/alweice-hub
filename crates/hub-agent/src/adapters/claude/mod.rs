@@ -20,6 +20,7 @@ use crate::{AgentKind, Status, cli_not_found_hint, dir_missing_hint};
 mod live;
 mod paths;
 mod quota;
+mod rename;
 mod sessions;
 mod title;
 mod tool_details;

@@ -474,6 +474,8 @@ async fn read_history(
     Ok(Transcript {
         items: replay.items(),
         title: entry.as_ref().map(title_of),
+        // agy's records do not tell a name the user gave from one agy made.
+        title_by_user: false,
         updated_at: entry.as_ref().and_then(updated_at_of),
     })
 }
