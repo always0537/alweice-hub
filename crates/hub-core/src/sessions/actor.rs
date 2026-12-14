@@ -73,6 +73,11 @@ pub(super) enum Command {
     },
     /// Ends the session: asks the CLI to end, and kills it after `grace` (decision 15).
     End { grace: Duration },
+    /// Asks the agent to take a new name of the session (PRD-30); answers once the agent did.
+    Rename {
+        title: String,
+        reply: oneshot::Sender<Result<LiveRename, SessionError>>,
+    },
     /// The content as it is now.
     Items { reply: oneshot::Sender<Snapshot> },
 }
@@ -98,6 +103,7 @@ enum Then {
         &'static str,
         oneshot::Sender<Result<String, SessionError>>,
     ),
+    Rename(oneshot::Sender<Result<LiveRename, SessionError>>),
 }
 
 /// The first wait that is over: its index, and the reply (`None` when its deadline passed; a
@@ -422,7 +428,7 @@ impl Actor {
                 self.in_flight.clear();
                 self.sessions.quotas().turn_ended(&self.agent_id);
                 self.update_state();
-                self.touch(None).await;
+                self.touch().await;
                 self.send_next().await;
             }
             SessionEvent::ModelChanged { model } => {
@@ -454,37 +460,67 @@ impl Actor {
             // left alone.
             SessionEvent::ReplyArrived {} => {
                 self.sessions.attention_done(&self.id).await;
-                self.touch(None).await;
+                self.touch().await;
             }
-            SessionEvent::Title { title, .. } => {
+            SessionEvent::Title { title, by_user } => {
                 self.forward(&event);
-                self.touch(Some(title.clone())).await;
+                self.take_title(title.clone(), *by_user).await;
             }
             _ => self.forward(&event),
         }
     }
 
     /// A session started without a first message has no title: the first prompt gives it one,
-    /// as a first message would have.
+    /// as a first message would have, unless it was named meanwhile.
     async fn title_if_untitled(&mut self, text: &str) {
-        let id = self.id.clone();
-        let untitled = self
+        let (id, now) = (self.id.clone(), self.sessions.clock.now());
+        let title = super::live::title_of(text);
+        let stored = self
             .sessions
-            .with_db(move |conn| db::find(conn, &id))
-            .await
-            .is_ok_and(|row| row.is_some_and(|r| r.title.is_empty()));
-        if untitled {
-            self.touch(Some(super::live::title_of(text))).await;
+            .with_db(move |conn| db::title_if_untitled(conn, &id, &title, now))
+            .await;
+        match stored {
+            Ok(None) => {}
+            Ok(Some(row)) => self.publish_updated(Ok(row)).await,
+            Err(e) => self.publish_updated(Err(e)).await,
         }
     }
 
-    /// Stores the time (and a new title) of the session and sends `session.updated`.
-    async fn touch(&mut self, title: Option<String>) {
+    /// A title the agent gave: stored when the rule takes it (`db::take_title`), with the time
+    /// of now, and then sent as `session.updated`.
+    async fn take_title(&mut self, title: String, by_user: bool) {
         let (id, now) = (self.id.clone(), self.sessions.clock.now());
         let stored = self
             .sessions
-            .with_db(move |conn| db::update(conn, &id, title.as_deref(), Some(now)))
+            .with_db(move |conn| {
+                db::take_title(
+                    conn,
+                    &id,
+                    Some(&title),
+                    by_user,
+                    db::TitleTime::NowIfTaken(now),
+                )
+            })
             .await;
+        match stored {
+            Ok((_, false)) => {}
+            Ok((row, true)) => self.publish_updated(Ok(row)).await,
+            Err(e) => self.publish_updated(Err(e)).await,
+        }
+    }
+
+    /// Stores the time of the session and sends `session.updated`.
+    async fn touch(&mut self) {
+        let (id, now) = (self.id.clone(), self.sessions.clock.now());
+        let stored = self
+            .sessions
+            .with_db(move |conn| db::touch(conn, &id, now))
+            .await;
+        self.publish_updated(stored).await;
+    }
+
+    /// Sends `session.updated` with the row a write left, or logs why the write failed.
+    async fn publish_updated(&mut self, stored: Result<db::Row, SessionError>) {
         let view = match stored {
             Ok(row) => self.sessions.view(row).await,
             Err(e) => Err(e),
@@ -534,6 +570,7 @@ impl Actor {
             }
             Command::SetModel { model, reply } => self.set_model(model, reply).await,
             Command::SetMode { mode, reply } => self.set_mode(mode, reply).await,
+            Command::Rename { title, reply } => self.rename(title, reply).await,
             Command::Items { reply } => {
                 let _ = reply.send(self.snapshot());
             }
@@ -564,6 +601,28 @@ impl Actor {
         }
         let sent = self.live.set_mode(&mode).await;
         self.wait_switch(sent, mode, "set_mode", reply);
+    }
+
+    /// Asks the agent to take a new name of the session; the answer comes once the agent
+    /// replied (or did not within [`REPLY_TIMEOUT`]). A turn running goes on.
+    async fn rename(
+        &mut self,
+        title: String,
+        reply: oneshot::Sender<Result<LiveRename, SessionError>>,
+    ) {
+        match self.live.rename(&title).await {
+            Ok(None) => {
+                let _ = reply.send(Ok(LiveRename::NotSupported));
+            }
+            Ok(Some(answer)) => self.waits.push(Wait {
+                reply: answer,
+                deadline: Box::pin(tokio::time::sleep(REPLY_TIMEOUT)),
+                then: Then::Rename(reply),
+            }),
+            Err(e) => {
+                let _ = reply.send(live_rename_outcome(Some(Err(e))));
+            }
+        }
     }
 
     /// Waits for the agent's answer to a switch, in the `select!`; the `model_changed` or
@@ -725,6 +784,9 @@ impl Actor {
                     Some(Err(e)) => Err(self.command_error(e)),
                 };
                 let _ = reply.send(result);
+            }
+            Then::Rename(reply) => {
+                let _ = reply.send(live_rename_outcome(result));
             }
         }
     }
@@ -996,6 +1058,32 @@ impl Actor {
             self.sessions
                 .publish("session.updated", Some(&self.id), data);
         }
+    }
+}
+
+/// What a running session did with a new name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum LiveRename {
+    Done,
+    /// The agent has no way to take a name while it runs.
+    NotSupported,
+    /// Holds the reason.
+    Failed(String),
+}
+
+/// The outcome of a rename sent to the agent: `None` when it did not answer in time, else its
+/// answer. An agent whose CLI ended (`Exited`, also a reply whose sender was dropped) is
+/// `SessionEnded`: the name is then written while the session does not run.
+pub(super) fn live_rename_outcome(
+    result: Option<Result<(), DriverError>>,
+) -> Result<LiveRename, SessionError> {
+    match result {
+        None => Ok(LiveRename::Failed(
+            "no reply to rename within 8s".to_string(),
+        )),
+        Some(Ok(())) => Ok(LiveRename::Done),
+        Some(Err(DriverError::Exited)) => Err(SessionError::SessionEnded),
+        Some(Err(e)) => Ok(LiveRename::Failed(e.to_string())),
     }
 }
 
