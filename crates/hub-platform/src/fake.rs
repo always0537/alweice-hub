@@ -23,7 +23,7 @@ struct Shutdown {
 /// What `FakePlatform::process_started_at` reports for every pid unless a test sets another.
 pub const FAKE_STARTED_AT: u64 = 1_700_000_000_000;
 
-/// One `spawn_detached` call.
+/// One `spawn_detached` or `spawn_outside_service` call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spawned {
     pub exe: PathBuf,
@@ -31,6 +31,8 @@ pub struct Spawned {
     pub cwd: PathBuf,
     pub env_remove: Vec<String>,
     pub pid: u32,
+    /// `spawn_outside_service`'s `under_service`; `None` for `spawn_detached`.
+    pub under_service: Option<bool>,
 }
 
 /// The fake's processes and OS settings; tests read and change it through
@@ -43,6 +45,8 @@ pub struct FakeState {
     pub alive: Option<BTreeSet<u32>>,
     pub terminated: Vec<u32>,
     pub spawned: Vec<Spawned>,
+    /// Whether `spawn_outside_service` fails (records nothing) instead.
+    pub spawn_outside_service_fails: bool,
     pub next_pid: u32,
     /// What `bound_to_session` says (false unless a test sets it).
     pub bound_to_session: bool,
@@ -77,6 +81,7 @@ impl Default for FakeState {
             alive: None,
             terminated: Vec::new(),
             spawned: Vec::new(),
+            spawn_outside_service_fails: false,
             next_pid: 40_000,
             bound_to_session: false,
             has_run_values: false,
@@ -106,6 +111,31 @@ pub struct FakePlatform {
 }
 
 impl FakePlatform {
+    fn record_spawn(
+        &self,
+        exe: &Path,
+        args: &[OsString],
+        cwd: &Path,
+        env_remove: &[&str],
+        under_service: Option<bool>,
+    ) -> u32 {
+        let mut state = self.state();
+        let pid = state.next_pid;
+        state.next_pid += 1;
+        if let Some(alive) = state.alive.as_mut() {
+            alive.insert(pid);
+        }
+        state.spawned.push(Spawned {
+            exe: exe.to_path_buf(),
+            args: args.to_vec(),
+            cwd: cwd.to_path_buf(),
+            env_remove: env_remove.iter().map(|s| s.to_string()).collect(),
+            pid,
+            under_service,
+        });
+        pid
+    }
+
     pub fn new(home: impl Into<PathBuf>) -> FakePlatform {
         FakePlatform {
             home: Some(home.into()),
@@ -196,20 +226,23 @@ impl Platform for FakePlatform {
         cwd: &Path,
         env_remove: &[&str],
     ) -> io::Result<u32> {
-        let mut state = self.state();
-        let pid = state.next_pid;
-        state.next_pid += 1;
-        if let Some(alive) = state.alive.as_mut() {
-            alive.insert(pid);
+        Ok(self.record_spawn(exe, args, cwd, env_remove, None))
+    }
+
+    fn spawn_outside_service(
+        &self,
+        exe: &Path,
+        args: &[OsString],
+        cwd: &Path,
+        env_remove: &[&str],
+        under_service: bool,
+    ) -> io::Result<u32> {
+        if self.state().spawn_outside_service_fails {
+            return Err(io::Error::other(
+                "cannot start systemd-run: off in this fake",
+            ));
         }
-        state.spawned.push(Spawned {
-            exe: exe.to_path_buf(),
-            args: args.to_vec(),
-            cwd: cwd.to_path_buf(),
-            env_remove: env_remove.iter().map(|s| s.to_string()).collect(),
-            pid,
-        });
-        Ok(pid)
+        Ok(self.record_spawn(exe, args, cwd, env_remove, Some(under_service)))
     }
 
     fn bound_to_session(&self) -> bool {
@@ -432,6 +465,44 @@ mod tests {
         assert_eq!(spawned.len(), 1);
         assert_eq!(spawned[0].env_remove, vec!["HUB_PORT".to_string()]);
         assert_eq!(spawned[0].pid, pid);
+        assert_eq!(spawned[0].under_service, None);
+    }
+
+    #[test]
+    fn spawn_outside_service_records_where_it_runs_or_fails() {
+        let p = FakePlatform::new("/h");
+        p.state().alive = Some(BTreeSet::new());
+        let args = [OsString::from("update")];
+        for under_service in [true, false] {
+            let pid = p
+                .spawn_outside_service(
+                    Path::new("/d/bin/x"),
+                    &args,
+                    Path::new("/d"),
+                    &[],
+                    under_service,
+                )
+                .unwrap();
+            assert!(p.is_alive(pid));
+            let last = p.state().spawned.last().cloned().unwrap();
+            assert_eq!(
+                last,
+                Spawned {
+                    exe: PathBuf::from("/d/bin/x"),
+                    args: args.to_vec(),
+                    cwd: PathBuf::from("/d"),
+                    env_remove: Vec::new(),
+                    pid,
+                    under_service: Some(under_service),
+                }
+            );
+        }
+        p.state().spawn_outside_service_fails = true;
+        assert!(
+            p.spawn_outside_service(Path::new("/d/bin/x"), &args, Path::new("/d"), &[], true)
+                .is_err()
+        );
+        assert_eq!(p.state().spawned.len(), 2);
     }
 
     #[test]

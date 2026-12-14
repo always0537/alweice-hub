@@ -269,6 +269,25 @@ pub trait Platform: Send + Sync {
         env_remove: &[&str],
     ) -> io::Result<u32>;
 
+    /// `spawn_detached`, out of reach of the systemd user service this process may run in, so
+    /// stopping that service does not end it.
+    ///
+    /// - Linux with `under_service` (the caller runs in the core's user service): runs
+    ///   `systemd-run --user --scope --collect --quiet -- <exe> <args>` with `spawn_detached`.
+    ///   systemd-run makes a scope of its own under the user manager and then becomes `exe`
+    ///   itself, so the pid returned is `exe`'s. No `systemd-run` on PATH fails here; one that
+    ///   starts and then fails (no user manager to talk to) is not noticed here, which is the
+    ///   caller's to find out.
+    /// - Linux without `under_service`, and Windows: `spawn_detached` as it is.
+    fn spawn_outside_service(
+        &self,
+        exe: &Path,
+        args: &[OsString],
+        cwd: &Path,
+        env_remove: &[&str],
+        under_service: bool,
+    ) -> io::Result<u32>;
+
     /// Whether this process ends when the session that started it ends. Windows: it is in a
     /// job (`IsProcessInJob`) whose limits hold `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and neither
     /// `JOB_OBJECT_LIMIT_BREAKAWAY_OK` nor `JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK` (an SSH
@@ -486,6 +505,17 @@ impl Platform for NativePlatform {
         env_remove: &[&str],
     ) -> io::Result<u32> {
         manage::spawn_detached(exe, args, cwd, env_remove)
+    }
+
+    fn spawn_outside_service(
+        &self,
+        exe: &Path,
+        args: &[OsString],
+        cwd: &Path,
+        env_remove: &[&str],
+        under_service: bool,
+    ) -> io::Result<u32> {
+        manage::spawn_outside_service(exe, args, cwd, env_remove, under_service)
     }
 
     fn bound_to_session(&self) -> bool {
