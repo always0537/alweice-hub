@@ -89,6 +89,8 @@ export const texts = {
   next: 'Next',
   confirmFingerprint: "Check that this is your machine's host key:",
   addMachineConfirm: 'Add',
+  tryAgain: 'Try again',
+  showLog: 'Show log',
   machineState: {
     connected: 'Connected',
     connecting: 'Connecting…',

@@ -1027,6 +1027,14 @@ export async function addMachine(
   return (await res.json()) as { job: string }
 }
 
+/**
+ * Stops a job adding a machine; it then ends `failed` `CANCELLED`, undoing what it did. A job
+ * already over answers 404.
+ */
+export async function cancelAddJob(job: string): Promise<void> {
+  await request('DELETE', `/api/machines/jobs/${encodeURIComponent(job)}`)
+}
+
 /** Installs the Hub on the machine again; its progress comes as `machine.add` events of `job`. */
 export async function redeployMachine(id: string): Promise<{ job: string }> {
   const res = await request('POST', machineAt(id, '/redeploy'), {})

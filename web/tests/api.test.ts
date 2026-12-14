@@ -31,6 +31,7 @@ import {
   SLOW_TIMEOUT_MS,
   acceptHostKey,
   addMachine,
+  cancelAddJob,
   probeTarget,
   connectMachine,
   probeHostKey,
@@ -815,4 +816,10 @@ describe('adding a machine (PRD-33)', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(settled).toBe(true)
   })
+})
+
+it('cancelAddJob stops the job (PRD-33)', async () => {
+  answer('DELETE /api/machines/jobs/J%201', { status: 204 })
+  await cancelAddJob('J 1')
+  expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(['DELETE /api/machines/jobs/J%201'])
 })

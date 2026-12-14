@@ -27,6 +27,7 @@ import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
 import Modal from '../ui/Modal.vue'
 import AddMachine from './AddMachine.vue'
+import MachineProgress from './MachineProgress.vue'
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -257,10 +258,6 @@ watch(
   },
 )
 
-/** The step a job is at, as the progress shows it. */
-const stepText = (step: string | undefined) =>
-  step === undefined ? '' : texts.addStep[step === 'connect_hub' ? 'hub' : (step as keyof typeof texts.addStep)]
-
 // Adding a machine takes the dialog's place of the list until it is done or cancelled.
 const adding = ref(false)
 
@@ -277,7 +274,7 @@ const input =
 <template>
   <Modal :title="texts.machines" @close="emit('close')">
     <div class="flex flex-col gap-3">
-      <AddMachine v-if="adding" @cancel="adding = false" />
+      <AddMachine v-if="adding" @cancel="adding = false" @done="adding = false" />
       <p v-else-if="machines.length === 0" class="text-[13px] text-muted" data-test="machines-empty">
         {{ texts.noMachines }}
       </p>
@@ -345,9 +342,9 @@ const input =
           <p v-if="errors[m.id]" class="text-xs text-error" role="alert" data-test="machine-error">
             {{ errors[m.id] }}
           </p>
-          <p v-if="redeploys[m.id] !== undefined" class="text-xs text-fg-2" data-test="machine-progress">
-            {{ stepText(redeployJob(m.id)?.step) }}
-          </p>
+          <div v-if="redeploys[m.id] !== undefined" data-test="machine-progress">
+            <MachineProgress :job="redeployJob(m.id)" />
+          </div>
           <div v-if="!isOpen(m.id, 'remove')" class="flex flex-wrap gap-1.5">
             <Btn
               size="sm"

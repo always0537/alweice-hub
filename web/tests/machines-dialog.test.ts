@@ -284,7 +284,9 @@ describe('managing a machine (PRD-33)', () => {
     await settle()
     expect(callsTo('/api/machines/a')).toEqual(['POST /api/machines/a/redeploy {}'])
     await send('machine.add', { job: 'J1', step: 'install', status: 'running' })
-    expect(row('a').get('[data-test=machine-progress]').text()).toContain('Install Alweice Hub')
+    expect(row('a').get('[data-test=machine-progress] [aria-current=step]').text()).toBe(
+      'Install Alweice Hub',
+    )
     await send('machine.add', { job: 'J1', status: 'done', machine: 'a' })
     await send('machine.state', stateEvent('a', { state: 'connected' }))
     expect(row('a').find('[data-test=machine-progress]').exists()).toBe(false)
@@ -416,5 +418,214 @@ describe('adding a machine (PRD-33)', () => {
     await wrapper.get('[data-test=add-machine-confirm]').trigger('submit')
     await settle()
     expect(addCalls().at(-1)).toBe('POST /api/machines {"probe":"P1","name":"dev"}')
+  })
+})
+
+/** The steps shown, each with its state. */
+const steps = () =>
+  wrapper
+    .findAll('[data-test=machine-step]')
+    .map((s) => `${s.text()}: ${s.attributes('data-state')}`)
+
+/** At the job `J1` adding `dev-box`, before any of its events. */
+async function startJob(job = 'J1') {
+  await startAdding()
+  answer('POST /api/machines/probe', ok(PROBE))
+  await next('dev-box')
+  answer('POST /api/machines', { status: 202, body: { job } })
+  await wrapper.get('[data-test=add-machine-confirm]').trigger('submit')
+  await settle()
+}
+const progress = (job: string, step: string) =>
+  send('machine.add', { job, step, status: 'running' })
+const jobCalls = () =>
+  calls.filter((c) => c.path.startsWith('/api/machines/jobs/')).map((c) => `${c.method} ${c.path}`)
+
+describe('a machine being added (PRD-33)', () => {
+  it('shows the four steps as the job goes (V12)', async () => {
+    await startJob()
+    expect(steps()).toEqual([
+      'Connect: current',
+      'Check the system: pending',
+      'Install Alweice Hub: pending',
+      'Connect to Alweice Hub: pending',
+    ])
+    await progress('J1', 'connect')
+    await progress('J1', 'system')
+    expect(steps()).toEqual([
+      'Connect: done',
+      'Check the system: current',
+      'Install Alweice Hub: pending',
+      'Connect to Alweice Hub: pending',
+    ])
+    expect(wrapper.get('[aria-current=step]').text()).toBe('Check the system')
+    await progress('J1', 'install')
+    expect(steps()[2]).toBe('Install Alweice Hub: current')
+    await progress('J1', 'hub')
+    expect(steps()).toEqual([
+      'Connect: done',
+      'Check the system: done',
+      'Install Alweice Hub: done',
+      'Connect to Alweice Hub: current',
+    ])
+    await progress('J1', 'connect_hub')
+    expect(steps()[3]).toBe('Connect to Alweice Hub: current')
+  })
+
+  it('a step skipped (no install) shows as done (V12)', async () => {
+    await startJob()
+    await progress('J1', 'system')
+    await progress('J1', 'connect_hub')
+    expect(steps()).toEqual([
+      'Connect: done',
+      'Check the system: done',
+      'Install Alweice Hub: done',
+      'Connect to Alweice Hub: current',
+    ])
+  })
+
+  it('asks for the password once, then goes on with a new job (V13)', async () => {
+    await startJob()
+    await progress('J1', 'connect')
+    await send('machine.add', { job: 'J1', status: 'needs_password' })
+    expect(wrapper.find('[data-test=machine-steps]').exists()).toBe(false)
+    const field = wrapper.get('[data-test=add-machine-password]')
+    expect(field.attributes('type')).toBe('password')
+    expect(field.attributes('autocomplete')).toBe('off')
+    expect(document.activeElement).toBe(field.element)
+    expect(wrapper.text()).toContain('Password for wc@dev.lan')
+    expect(wrapper.text()).toContain("Used once to put this Hub's key on the machine. It isn't saved.")
+
+    answer('POST /api/machines', { status: 202, body: { job: 'J2' } })
+    await field.setValue('hunter2')
+    await wrapper.get('[data-test=add-machine-password-form]').trigger('submit')
+    await settle()
+    expect(addCalls().at(-1)).toBe(
+      'POST /api/machines {"probe":"P1","name":"dev-box","password":"hunter2"}',
+    )
+    await progress('J2', 'install')
+    expect(steps()[2]).toBe('Install Alweice Hub: current')
+    // The job that asked is over: closing now cancels the new one only.
+    await wrapper.get('[aria-label=Close]').trigger('click')
+    await settle()
+    expect(jobCalls()).toEqual(['DELETE /api/machines/jobs/J2'])
+  })
+
+  it('done: back at the list with the new machine on it (V14)', async () => {
+    await startJob()
+    await progress('J1', 'hub')
+    answer('GET /api/machines', ok({ machines: [machine('c', { name: 'dev-box' })], configHosts: [] }))
+    answer('GET /api/machines/c/api/sessions', ok({ sessions: [], seq: 0, run: 'R-c' }))
+    answer('GET /api/machines/c/api/agents', ok({ agents: [] }))
+    await send('machine.added', { id: 'c', name: 'dev-box' })
+    await send('machine.add', { job: 'J1', status: 'done', machine: 'c' })
+    expect(wrapper.find('[data-test=add-machine]').exists()).toBe(false)
+    expect(textsOf('[data-test=machine-name]')).toEqual(['dev-box'])
+    // Over: closing sends nothing.
+    await wrapper.get('[aria-label=Close]').trigger('click')
+    await settle()
+    expect(jobCalls()).toEqual([])
+  })
+
+  it('failed: the reason, the log, and a way back to try again (V15)', async () => {
+    await startJob()
+    await progress('J1', 'install')
+    await send('machine.add', {
+      job: 'J1',
+      status: 'failed',
+      error: { code: 'INSTALL_FAILED', message: "Couldn't install Alweice Hub.", log: 'line 1\nline 2' },
+    })
+    expect(wrapper.get('[data-test=add-machine-failure]').text()).toBe(
+      "Couldn't install Alweice Hub.",
+    )
+    const log = wrapper.get('[data-test=add-machine-log]')
+    expect(log.get('summary').text()).toBe('Show log')
+    expect(log.get('pre').text()).toBe('line 1\nline 2')
+    expect(log.get('pre').classes()).toContain('font-mono')
+    expect(log.get('pre').classes()).toContain('overflow-auto')
+
+    // Try again: the target and the name kept.
+    expect(wrapper.get('[data-test=add-machine-retry]').text()).toBe('Try again')
+    await wrapper.get('[data-test=add-machine-retry]').trigger('click')
+    expect((wrapper.get('[data-test=add-machine-target]').element as HTMLInputElement).value).toBe(
+      'dev-box',
+    )
+    answer('POST /api/machines/probe', ok(PROBE))
+    await next('dev-box')
+    await wrapper.get('[data-test=add-machine-name]').setValue('mine')
+    answer('POST /api/machines', { status: 202, body: { job: 'J2' } })
+    await wrapper.get('[data-test=add-machine-confirm]').trigger('submit')
+    await settle()
+    await send('machine.add', {
+      job: 'J2',
+      status: 'failed',
+      error: { code: 'DUPLICATE', message: 'dev.lan is already added as "dev".' },
+    })
+    expect(wrapper.get('[data-test=add-machine-failure]').text()).toBe(
+      'dev.lan is already added as "dev".',
+    )
+    expect(wrapper.find('[data-test=add-machine-log]').exists()).toBe(false)
+    await wrapper.get('[data-test=add-machine-retry]').trigger('click')
+    answer('POST /api/machines/probe', ok(PROBE))
+    await next('dev-box')
+    expect((wrapper.get('[data-test=add-machine-name]').element as HTMLInputElement).value).toBe(
+      'mine',
+    )
+    expect(jobCalls()).toEqual([])
+  })
+
+  it('Cancel stops the job, which then says it was cancelled (V16)', async () => {
+    await startJob()
+    await progress('J1', 'system')
+    answer('DELETE /api/machines/jobs/J1', { status: 204 })
+    expect(wrapper.get('[data-test=add-machine-cancel]').text()).toBe('Cancel')
+    await wrapper.get('[data-test=add-machine-cancel]').trigger('click')
+    await settle()
+    expect(jobCalls()).toEqual(['DELETE /api/machines/jobs/J1'])
+    await send('machine.add', {
+      job: 'J1',
+      status: 'failed',
+      error: { code: 'CANCELLED', message: 'Cancelled.' },
+    })
+    expect(wrapper.get('[data-test=add-machine-failure]').text()).toBe('Cancelled.')
+    // Over: closing sends nothing more.
+    await wrapper.get('[aria-label=Close]').trigger('click')
+    await settle()
+    expect(jobCalls()).toEqual(['DELETE /api/machines/jobs/J1'])
+  })
+
+  it('closing the dialog while the job runs cancels it (V16)', async () => {
+    for (const close of ['button', 'escape'] as const) {
+      calls.length = 0
+      await startJob()
+      await progress('J1', 'connect')
+      answer('DELETE /api/machines/jobs/J1', { status: 204 })
+      if (close === 'button') await wrapper.get('[aria-label=Close]').trigger('click')
+      else wrapper.get('dialog').element.dispatchEvent(new Event('cancel', { cancelable: true }))
+      await settle()
+      expect(ui.dialog).toBe('none')
+      expect(jobCalls()).toEqual(['DELETE /api/machines/jobs/J1'])
+      wrapper.unmount()
+    }
+  })
+
+  it('closing before the first event still cancels; after failing, nothing (V16)', async () => {
+    await startJob()
+    answer('DELETE /api/machines/jobs/J1', { status: 204 })
+    await wrapper.get('[aria-label=Close]').trigger('click')
+    await settle()
+    expect(jobCalls()).toEqual(['DELETE /api/machines/jobs/J1'])
+    wrapper.unmount()
+
+    calls.length = 0
+    await startJob('J3')
+    await send('machine.add', {
+      job: 'J3',
+      status: 'failed',
+      error: { code: 'UNREACHABLE', message: "Couldn't reach dev.lan:22." },
+    })
+    await wrapper.get('[aria-label=Close]').trigger('click')
+    await settle()
+    expect(jobCalls()).toEqual([])
   })
 })
