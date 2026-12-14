@@ -12,7 +12,8 @@
 //! whose element `i` is for the worker with `parallelIndex` `i`, with the core's `url` and
 //! `password`, and the paths of its `sessionScript` (the tests rewrite it), `quotaScript`,
 //! `workDir` and `home` (a test takes the signed-in account's `.credentials.json` away to see the
-//! agent as not signed in, then puts it back).
+//! agent as not signed in, then puts it back), and its data folder `dataDir` (the remote-machine
+//! test gives the core its own SSH key there).
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -227,6 +228,7 @@ struct CoreInfo {
     quota_script: PathBuf,
     work: PathBuf,
     home: PathBuf,
+    data: PathBuf,
 }
 
 /// `cores.json`: element `i` for the worker with `parallelIndex` `i`.
@@ -242,6 +244,7 @@ fn cores_json(cores: &[CoreInfo]) -> String {
                 "quotaScript": path(&c.quota_script),
                 "workDir": path(&c.work),
                 "home": path(&c.home),
+                "dataDir": path(&c.data),
             })
         })
         .collect();
@@ -307,13 +310,15 @@ pub fn run(workers: usize) -> bool {
         .iter()
         .zip(machines)
         .zip(passwords)
-        .map(|(((_, url), machine), password)| CoreInfo {
+        .zip(&dirs)
+        .map(|((((_, url), machine), password), dir)| CoreInfo {
             url: url.clone(),
             password,
             session_script: machine.script,
             quota_script: machine.quota_script,
             work: machine.work,
             home: machine.home,
+            data: dir.join("data"),
         })
         .collect();
     let cores_file = temp.0.join("cores.json");
@@ -439,6 +444,7 @@ mod tests {
                     quota_script: dir.join("quota-script.json"),
                     work: dir.join("work"),
                     home: dir.join("home"),
+                    data: dir.join("data"),
                 }
             })
             .collect();
@@ -452,6 +458,7 @@ mod tests {
             assert_eq!(
                 keys,
                 [
+                    "dataDir",
                     "home",
                     "password",
                     "quotaScript",
@@ -469,6 +476,7 @@ mod tests {
             assert_eq!(field("quotaScript"), dir.join("quota-script.json"));
             assert_eq!(field("workDir"), dir.join("work"));
             assert_eq!(field("home"), dir.join("home"));
+            assert_eq!(field("dataDir"), dir.join("data"));
         }
         assert_ne!(array[0]["password"], array[1]["password"]);
     }
