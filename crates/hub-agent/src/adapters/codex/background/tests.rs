@@ -37,7 +37,6 @@ impl Feed {
         }
     }
 
-    /// When the next notification will be fed.
     fn next_ms(&self) -> i64 {
         1000 * (self.fed + 1)
     }

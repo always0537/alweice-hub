@@ -257,7 +257,7 @@ impl Tracker {
             .and_then(|c| c.process_id.clone())
     }
 
-    /// The thread a command runs in.
+    /// A command of a child conversation is stopped through that thread, not the main one.
     pub fn thread_of(&self, item_id: &str) -> Option<String> {
         self.commands
             .iter()
@@ -265,7 +265,7 @@ impl Tracker {
             .map(|c| c.thread_id.clone())
     }
 
-    /// The running turn of a child conversation.
+    /// `None` between turns, as for a thread that is not a followed child.
     pub fn child_turn(&self, thread_id: &str) -> Option<String> {
         self.child(thread_id)?
             .turn
