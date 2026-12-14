@@ -9,8 +9,8 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::{
-    LiveScript, Recorder, ReplyKind, ScriptCall, ScriptStep, SwitchScript, append_to_log,
-    first_command_match, first_match, stop_task_rule,
+    LiveRenameReply, LiveScript, Recorder, ReplyKind, ScriptCall, ScriptStep, SwitchScript,
+    append_to_log, first_command_match, first_match, stop_task_rule,
 };
 use crate::session::command::text_of;
 use crate::session::{
@@ -419,6 +419,28 @@ impl LiveSession for ScriptLive {
             mode: mode.to_string(),
         };
         self.switch(call, |script| script.set_mode, event).await
+    }
+
+    async fn rename(&mut self, title: &str) -> Result<Option<Reply>, DriverError> {
+        if self.ended {
+            return Err(DriverError::Exited);
+        }
+        let script = self
+            .command(ScriptCall::LiveRename {
+                agent_session_id: self.id(),
+                title: title.to_string(),
+            })?
+            .rename;
+        let reply = match script.reply {
+            LiveRenameReply::NotSupported => return Ok(None),
+            LiveRenameReply::Ok => ReplyKind::Ok,
+            LiveRenameReply::Reject => ReplyKind::Reject,
+            LiveRenameReply::Hang => ReplyKind::Hang,
+        };
+        let (sender, receiver) = oneshot::channel();
+        // As with the agents, a rename that is `ok` hands out no event.
+        self.queue_reply(reply, &script.message, script.delay_ms, sender, None);
+        Ok(Some(receiver))
     }
 
     async fn close(&mut self) {
