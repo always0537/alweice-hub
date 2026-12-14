@@ -9,8 +9,28 @@
 // - 423 LOCKED (this device is locked) → the handler registered with `onLocked` is told (the page
 //   shows the lock screen), then an ApiError as in the next case;
 // - anything else → an ApiError whose message (written by the core) the caller shows.
+//
+// A call can go to another machine (PRD-33): the local core forwards `/api/machines/<id>/api/…`
+// to that machine's Hub. Such a call never makes the whole app "Can't reach": failing to reach
+// it, a timeout or any 5xx is an ApiError (`MACHINE_UNREACHABLE` when the answer has no error
+// body), since only that machine is gone. Sign-in and lock answers still come from the local core
+// (a remote 401 never reaches the browser), so they are handled as above. The calls that the core
+// does not forward (signing in, locking, devices, passkeys, pushes) take no machine.
 
 import { session } from './session'
+import { texts } from './texts'
+
+/** A machine the Hub manages: `'local'` for the one it runs on, otherwise its id. */
+export type MachineId = 'local' | (string & {})
+
+/**
+ * `path` (starting with `/api`) as asked of machine `m`:
+ * the core forwards `/api/machines/<id>/api/…`.
+ */
+export function machinePath(m: MachineId, path: string): string {
+  if (m === 'local') return path
+  return `/api/machines/${encodeURIComponent(m)}${path}`
+}
 
 /** The API version this web app was built for; `GET /api/auth/state` must report the same. */
 export const API_VERSION = 1
@@ -84,6 +104,11 @@ export const SLOW_TIMEOUT_MS = 40_000
  */
 export const LONG_TIMEOUT_MS = 60_000
 
+/** Another machine could not be reached through the core, or failed without saying why. */
+function machineUnreachable(status: number): ApiError {
+  return new ApiError(status, 'MACHINE_UNREACHABLE', texts.machineUnreachable)
+}
+
 function unreachable(): Unreachable {
   session.phase = 'unreachable'
   return new Unreachable()
@@ -94,14 +119,18 @@ function unreachable(): Unreachable {
  * body: the core refuses anything else. No answer within `timeoutMs` counts as unreachable.
  * `keepalive`: the request goes on when the page unloads (closed, or left for another page).
  * `quiet`: failing to reach the core, a timeout or a 5xx only throws `Unreachable`; the app does
- * not show "Can't reach".
+ * not show "Can't reach". `machine`: which machine is asked (`path` is then forwarded to it).
  */
 export async function request(
   method: string,
   path: string,
   body?: unknown,
   timeoutMs = TIMEOUT_MS,
-  { keepalive = false, quiet = false }: { keepalive?: boolean; quiet?: boolean } = {},
+  {
+    keepalive = false,
+    quiet = false,
+    machine = 'local',
+  }: { keepalive?: boolean; quiet?: boolean; machine?: MachineId } = {},
 ): Promise<Response> {
   const controller = new AbortController()
   const init: RequestInit = {
@@ -125,15 +154,17 @@ export async function request(
   let res: Response
   let err: ApiError | null
   try {
-    res = await Promise.race([fetch(path, init), timeout])
+    res = await Promise.race([fetch(machinePath(machine, path), init), timeout])
     // The body is read under the same deadline: a core can stall after the headers.
     err = res.ok ? null : await Promise.race([errorBody(res), timeout])
   } catch {
+    if (machine !== 'local') throw machineUnreachable(0)
     throw quiet ? new Unreachable() : unreachable()
   } finally {
     clearTimeout(timer)
   }
   if (res.ok) return res
+  if (machine !== 'local' && res.status >= 500) throw err ?? machineUnreachable(res.status)
   if (res.status >= 500 && !(err && (res.status === 502 || res.status === 503))) {
     throw quiet ? new Unreachable() : unreachable()
   }
@@ -241,32 +272,32 @@ export interface ScanResult {
   candidates: Candidate[]
 }
 
-export async function listAgents(): Promise<Agent[]> {
-  const res = await request('GET', '/api/agents')
+export async function listAgents(m: MachineId = 'local'): Promise<Agent[]> {
+  const res = await request('GET', '/api/agents', undefined, TIMEOUT_MS, { machine: m })
   return ((await res.json()) as { agents: Agent[] }).agents
 }
 
 /** The agents, and the one New conversation picks first (`null`: none set). */
-export async function listAgentsWithDefault(): Promise<{
+export async function listAgentsWithDefault(m: MachineId = 'local'): Promise<{
   agents: Agent[]
   defaultAgentId: string | null
 }> {
-  const res = await request('GET', '/api/agents')
+  const res = await request('GET', '/api/agents', undefined, TIMEOUT_MS, { machine: m })
   return (await res.json()) as { agents: Agent[]; defaultAgentId: string | null }
 }
 
 /** Makes `id` the default agent, or sets none with `null`. */
-export async function setDefaultAgent(id: string | null): Promise<void> {
-  await request('PUT', '/api/agents/default', { id })
+export async function setDefaultAgent(id: string | null, m: MachineId = 'local'): Promise<void> {
+  await request('PUT', '/api/agents/default', { id }, TIMEOUT_MS, { machine: m })
 }
 
-export async function listKinds(): Promise<AgentKind[]> {
-  const res = await request('GET', '/api/agent-kinds')
+export async function listKinds(m: MachineId = 'local'): Promise<AgentKind[]> {
+  const res = await request('GET', '/api/agent-kinds', undefined, TIMEOUT_MS, { machine: m })
   return ((await res.json()) as { kinds: AgentKind[] }).kinds
 }
 
-export async function scanAgents(): Promise<ScanResult> {
-  const res = await request('GET', '/api/agents/scan')
+export async function scanAgents(m: MachineId = 'local'): Promise<ScanResult> {
+  const res = await request('GET', '/api/agents/scan', undefined, TIMEOUT_MS, { machine: m })
   return (await res.json()) as ScanResult
 }
 
@@ -279,32 +310,45 @@ export interface DirListing {
 }
 
 /** Lists the subfolders of `path` (the home folder when it's empty). */
-export async function listDirs(path = ''): Promise<DirListing> {
-  const res = await request('GET', `/api/dirs?path=${encodeURIComponent(path)}`)
+export async function listDirs(path = '', m: MachineId = 'local'): Promise<DirListing> {
+  const res = await request(
+    'GET',
+    `/api/dirs?path=${encodeURIComponent(path)}`,
+    undefined,
+    TIMEOUT_MS,
+    { machine: m },
+  )
   return (await res.json()) as DirListing
 }
 
-export async function addAgent(kind: string, dir: string | null, name: string): Promise<Agent> {
-  const res = await request('POST', '/api/agents', { kind, dir, name })
+export async function addAgent(
+  kind: string,
+  dir: string | null,
+  name: string,
+  m: MachineId = 'local',
+): Promise<Agent> {
+  const res = await request('POST', '/api/agents', { kind, dir, name }, TIMEOUT_MS, { machine: m })
   return (await res.json()) as Agent
 }
 
-export async function renameAgent(id: string, name: string): Promise<Agent> {
-  const res = await request('PATCH', `/api/agents/${encodeURIComponent(id)}`, { name })
+export async function renameAgent(id: string, name: string, m: MachineId = 'local'): Promise<Agent> {
+  const path = `/api/agents/${encodeURIComponent(id)}`
+  const res = await request('PATCH', path, { name }, TIMEOUT_MS, { machine: m })
   return (await res.json()) as Agent
 }
 
-export async function removeAgent(id: string): Promise<void> {
-  await request('DELETE', `/api/agents/${encodeURIComponent(id)}`, undefined, LONG_TIMEOUT_MS)
+export async function removeAgent(id: string, m: MachineId = 'local'): Promise<void> {
+  const path = `/api/agents/${encodeURIComponent(id)}`
+  await request('DELETE', path, undefined, LONG_TIMEOUT_MS, { machine: m })
 }
 
 /**
  * The e-mail of the account an agent is signed in with; `null` when the core reads none. Quiet:
  * a failure only throws, and the caller decides what it means.
  */
-export async function getAgentAccount(id: string): Promise<string | null> {
+export async function getAgentAccount(id: string, m: MachineId = 'local'): Promise<string | null> {
   const path = `/api/agents/${encodeURIComponent(id)}/account`
-  const res = await request('GET', path, undefined, SLOW_TIMEOUT_MS, { quiet: true })
+  const res = await request('GET', path, undefined, SLOW_TIMEOUT_MS, { quiet: true, machine: m })
   const { email } = (await res.json()) as { email?: unknown }
   return typeof email === 'string' ? email : null
 }
@@ -580,6 +624,12 @@ export interface SessionList {
   sessions: Session[]
   seq: number
   run: string
+  /**
+   * Another machine's list only: the core cannot reach it (`offline`) or its Hub's API differs
+   * (`incompatible`), and the list is the one the core kept from when it last could (`seq` 0).
+   */
+  offline?: boolean
+  incompatible?: boolean
 }
 
 /** One window of an agent's quota: how much is used, in basis points, and when it resets. */
@@ -628,8 +678,8 @@ export interface QuotaList {
 }
 
 /** The quota of every agent with a conversation on Hub's list, with the `seq` it includes. */
-export async function getQuotas(): Promise<QuotaList> {
-  const res = await request('GET', '/api/quotas')
+export async function getQuotas(m: MachineId = 'local'): Promise<QuotaList> {
+  const res = await request('GET', '/api/quotas', undefined, TIMEOUT_MS, { machine: m })
   return (await res.json()) as QuotaList
 }
 
@@ -643,8 +693,8 @@ export interface ExistingSession {
 }
 
 /** Hub's sessions, with the `seq` of the last event the list includes. */
-export async function listSessions(): Promise<SessionList> {
-  const res = await request('GET', '/api/sessions')
+export async function listSessions(m: MachineId = 'local'): Promise<SessionList> {
+  const res = await request('GET', '/api/sessions', undefined, TIMEOUT_MS, { machine: m })
   return (await res.json()) as SessionList
 }
 
@@ -656,13 +706,14 @@ export async function listSessions(): Promise<SessionList> {
 export async function getItems(
   id: string,
   { quiet = false }: { quiet?: boolean } = {},
+  m: MachineId = 'local',
 ): Promise<ItemsView> {
   const res = await request(
     'GET',
     `/api/sessions/${encodeURIComponent(id)}/items`,
     undefined,
     SLOW_TIMEOUT_MS,
-    { quiet },
+    { quiet, machine: m },
   )
   return (await res.json()) as ItemsView
 }
@@ -671,8 +722,9 @@ export async function getItems(
  * Takes a session off Hub's list (ending it first when it runs); the agent's history is not
  * touched.
  */
-export async function deleteSession(id: string): Promise<void> {
-  await request('DELETE', `/api/sessions/${encodeURIComponent(id)}`, undefined, LONG_TIMEOUT_MS)
+export async function deleteSession(id: string, m: MachineId = 'local'): Promise<void> {
+  const path = `/api/sessions/${encodeURIComponent(id)}`
+  await request('DELETE', path, undefined, LONG_TIMEOUT_MS, { machine: m })
 }
 
 const sessionPath = (id: string, rest: string) => `/api/sessions/${encodeURIComponent(id)}/${rest}`
@@ -681,14 +733,20 @@ const sessionPath = (id: string, rest: string) => `/api/sessions/${encodeURIComp
  * Starts the agent's CLI in `cwd` and sends it `text`. Not sent twice: a second call would start
  * a second session.
  */
-export async function createSession(agentId: string, cwd: string, text: string): Promise<Session> {
-  const res = await request('POST', '/api/sessions', { agentId, cwd, text }, SLOW_TIMEOUT_MS)
+export async function createSession(
+  agentId: string,
+  cwd: string,
+  text: string,
+  m: MachineId = 'local',
+): Promise<Session> {
+  const body = { agentId, cwd, text }
+  const res = await request('POST', '/api/sessions', body, SLOW_TIMEOUT_MS, { machine: m })
   return (await res.json()) as Session
 }
 
 /** Sends a prompt (queued while a turn runs); answers its queue id. */
-export async function sendPrompt(id: string, text: string): Promise<string> {
-  const res = await request('POST', sessionPath(id, 'prompts'), { text })
+export async function sendPrompt(id: string, text: string, m: MachineId = 'local'): Promise<string> {
+  const res = await request('POST', sessionPath(id, 'prompts'), { text }, TIMEOUT_MS, { machine: m })
   return ((await res.json()) as { queueId: string }).queueId
 }
 
@@ -697,10 +755,11 @@ export async function sendPrompt(id: string, text: string): Promise<string> {
  * the read on signing in): failing to reach the core, a timeout or a 5xx only throws
  * `Unreachable`, without showing "Can't reach".
  */
-export async function getCommands({ quiet = false }: { quiet?: boolean } = {}): Promise<
-  CommandSpec[]
-> {
-  const res = await request('GET', '/api/commands', undefined, TIMEOUT_MS, { quiet })
+export async function getCommands(
+  { quiet = false }: { quiet?: boolean } = {},
+  m: MachineId = 'local',
+): Promise<CommandSpec[]> {
+  const res = await request('GET', '/api/commands', undefined, TIMEOUT_MS, { quiet, machine: m })
   return ((await res.json()) as { commands: CommandSpec[] }).commands
 }
 
@@ -712,10 +771,11 @@ export async function getCommands({ quiet = false }: { quiet?: boolean } = {}): 
 export async function sendCommand(
   id: string,
   { name, args }: { name: string; args?: string },
+  m: MachineId = 'local',
 ): Promise<string> {
   const body: { name: string; args?: string } = { name }
   if (args !== undefined) body.args = args
-  const res = await request('POST', sessionPath(id, 'commands'), body)
+  const res = await request('POST', sessionPath(id, 'commands'), body, TIMEOUT_MS, { machine: m })
   return ((await res.json()) as { queueId: string }).queueId
 }
 
@@ -723,26 +783,32 @@ export async function sendCommand(
  * Takes a queued command off the queue (204). Not queued any more → 404 `NOT_QUEUED`; a prompt,
  * or a command that cannot be cancelled → 409 `NOT_CANCELLABLE`.
  */
-export async function cancelQueued(id: string, queueId: string): Promise<void> {
-  await request('DELETE', sessionPath(id, `queue/${encodeURIComponent(queueId)}`))
+export async function cancelQueued(id: string, queueId: string, m: MachineId = 'local'): Promise<void> {
+  const path = sessionPath(id, `queue/${encodeURIComponent(queueId)}`)
+  await request('DELETE', path, undefined, TIMEOUT_MS, { machine: m })
 }
 
 /** Asks the agent to stop the turn; answered once it did. */
-export async function interruptSession(id: string): Promise<void> {
-  await request('POST', sessionPath(id, 'interrupt'), {})
+export async function interruptSession(id: string, m: MachineId = 'local'): Promise<void> {
+  await request('POST', sessionPath(id, 'interrupt'), {}, TIMEOUT_MS, { machine: m })
 }
 
 /** Asks the agent to stop one piece of background work; answered once it took it (PRD-20). */
-export async function stopBackgroundTask(sessionId: string, taskId: string): Promise<void> {
-  await request('POST', sessionPath(sessionId, `background/${encodeURIComponent(taskId)}/stop`), {})
+export async function stopBackgroundTask(
+  sessionId: string,
+  taskId: string,
+  m: MachineId = 'local',
+): Promise<void> {
+  const path = sessionPath(sessionId, `background/${encodeURIComponent(taskId)}/stop`)
+  await request('POST', path, {}, TIMEOUT_MS, { machine: m })
 }
 
 /**
  * Pins or unpins a session; answers the session as the core now has it. The list changes when
  * the core's `session.patch` arrives, not here.
  */
-export async function setPinned(id: string, pinned: boolean): Promise<Session> {
-  const res = await request('PUT', sessionPath(id, 'pin'), { pinned })
+export async function setPinned(id: string, pinned: boolean, m: MachineId = 'local'): Promise<Session> {
+  const res = await request('PUT', sessionPath(id, 'pin'), { pinned }, TIMEOUT_MS, { machine: m })
   return (await res.json()) as Session
 }
 
@@ -750,56 +816,67 @@ export async function setPinned(id: string, pinned: boolean): Promise<Session> {
  * Renames a session; answers the session as the core now has it. The list changes when the
  * core's `session.updated` arrives, not here.
  */
-export async function renameSession(id: string, title: string): Promise<Session> {
-  const res = await request('PUT', sessionPath(id, 'title'), { title })
+export async function renameSession(id: string, title: string, m: MachineId = 'local'): Promise<Session> {
+  const res = await request('PUT', sessionPath(id, 'title'), { title }, TIMEOUT_MS, { machine: m })
   return (await res.json()) as Session
 }
 
 /** Tells the core the session's result was seen. Never fails. */
-export async function markSeen(id: string): Promise<void> {
+export async function markSeen(id: string, m: MachineId = 'local'): Promise<void> {
   try {
     // Kept alive: a result seen just before the page is left (or reloaded) still counts as seen.
-    await request('POST', sessionPath(id, 'seen'), {}, TIMEOUT_MS, { keepalive: true })
+    await request('POST', sessionPath(id, 'seen'), {}, TIMEOUT_MS, { keepalive: true, machine: m })
   } catch {
     // Not sent again: the next time the result is seen sends it anew, and a 404 means the
     // session was just removed. Failures that concern the whole app were shown by request().
   }
 }
 
-export async function answerRequest(id: string, requestId: string, answer: Answer): Promise<void> {
-  await request('POST', sessionPath(id, `requests/${encodeURIComponent(requestId)}`), answer)
+export async function answerRequest(
+  id: string,
+  requestId: string,
+  answer: Answer,
+  m: MachineId = 'local',
+): Promise<void> {
+  const path = sessionPath(id, `requests/${encodeURIComponent(requestId)}`)
+  await request('POST', path, answer, TIMEOUT_MS, { machine: m })
 }
 
 /** Switches the model; answered with the model once the agent switched. */
-export async function setModel(id: string, model: string): Promise<string> {
-  const res = await request('PUT', sessionPath(id, 'model'), { model })
+export async function setModel(id: string, model: string, m: MachineId = 'local'): Promise<string> {
+  const res = await request('PUT', sessionPath(id, 'model'), { model }, TIMEOUT_MS, { machine: m })
   return ((await res.json()) as { model: string }).model
 }
 
 /** Switches the mode; answered with the mode once the agent switched. */
-export async function setMode(id: string, mode: string): Promise<string> {
-  const res = await request('PUT', sessionPath(id, 'mode'), { mode })
+export async function setMode(id: string, mode: string, m: MachineId = 'local'): Promise<string> {
+  const res = await request('PUT', sessionPath(id, 'mode'), { mode }, TIMEOUT_MS, { machine: m })
   return ((await res.json()) as { mode: string }).mode
 }
 
 /** Asks the agent's CLI to end; answered without waiting for it. */
-export async function endSession(id: string): Promise<void> {
-  await request('POST', sessionPath(id, 'end'), {})
+export async function endSession(id: string, m: MachineId = 'local'): Promise<void> {
+  await request('POST', sessionPath(id, 'end'), {}, TIMEOUT_MS, { machine: m })
 }
 
 /** Starts the agent's CLI on the session again. */
-export async function resumeSession(id: string): Promise<Session> {
-  const res = await request('POST', sessionPath(id, 'resume'), {}, SLOW_TIMEOUT_MS)
+export async function resumeSession(id: string, m: MachineId = 'local'): Promise<Session> {
+  const res = await request('POST', sessionPath(id, 'resume'), {}, SLOW_TIMEOUT_MS, { machine: m })
   return (await res.json()) as Session
 }
 
 /** The sessions an agent has in its own history for the folder `cwd`. */
-export async function listExisting(agentId: string, cwd: string): Promise<ExistingSession[]> {
+export async function listExisting(
+  agentId: string,
+  cwd: string,
+  m: MachineId = 'local',
+): Promise<ExistingSession[]> {
   const res = await request(
     'GET',
     `/api/agents/${encodeURIComponent(agentId)}/existing-sessions?cwd=${encodeURIComponent(cwd)}`,
     undefined,
     SLOW_TIMEOUT_MS,
+    { machine: m },
   )
   return ((await res.json()) as { sessions: ExistingSession[] }).sessions
 }
@@ -809,12 +886,14 @@ export async function importSession(
   agentId: string,
   agentSessionId: string,
   cwd: string,
+  m: MachineId = 'local',
 ): Promise<Session> {
   const res = await request(
     'POST',
     '/api/sessions/import',
     { agentId, agentSessionId, cwd },
     SLOW_TIMEOUT_MS,
+    { machine: m },
   )
   return (await res.json()) as Session
 }
@@ -824,16 +903,51 @@ export async function importSession(
  * answers 404 (gone, or older than 30 days). Any other answer throws its ApiError; a core that
  * cannot be reached throws `Unreachable` without the app's "Can't reach" (`quiet`).
  */
-export async function getPicture(id: string): Promise<'present' | 'expired'> {
+export async function getPicture(id: string, m: MachineId = 'local'): Promise<'present' | 'expired'> {
   try {
     await request('GET', `/api/pictures/${encodeURIComponent(id)}`, undefined, TIMEOUT_MS, {
       quiet: true,
+      machine: m,
     })
     return 'present'
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) return 'expired'
     throw e
   }
+}
+
+/** How the core's connection to a machine is. */
+export type MachineState = 'connected' | 'connecting' | 'offline'
+
+/** Something about a machine its user may want to fix (`user`: whose account it concerns). */
+export interface MachineWarning {
+  kind: 'linger' | 'session_bound'
+  user?: string
+}
+
+/**
+ * A machine the Hub manages, as `GET /api/machines` lists it. `reason` says why it is not
+ * connected (`null` when it is); `actions` what the user can do about it. `compatible` is false
+ * when its Hub's API differs from this one's; the version and API are `null` until known.
+ */
+export interface MachineView {
+  id: string
+  name: string
+  target: string
+  os: 'linux' | 'windows'
+  state: MachineState
+  reason: string | null
+  actions: string[]
+  warnings: MachineWarning[]
+  compatible: boolean
+  remoteVersion: string | null
+  remoteApi: number | null
+}
+
+/** The machines, in the order they were added (this one is not on it), and `~/.ssh/config`'s hosts. */
+export async function listMachines(): Promise<{ machines: MachineView[]; configHosts: string[] }> {
+  const res = await request('GET', '/api/machines')
+  return (await res.json()) as { machines: MachineView[]; configHosts: string[] }
 }
 
 // Passkeys (PRD-27): setting one up for this device and unlocking with it. The binary fields are

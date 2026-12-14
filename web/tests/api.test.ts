@@ -29,7 +29,17 @@ import {
   stopBackgroundTask,
   TIMEOUT_MS,
   Unreachable,
+  addAgent,
+  getPicture,
+  getPushKey,
+  listDevices,
+  listDirs,
+  listMachines,
+  login,
+  request,
+  type MachineView,
 } from '../src/api'
+import { texts } from '../src/texts'
 import { lockState } from '../src/lock'
 import { session } from '../src/session'
 import { sessionsState } from '../src/sessions'
@@ -530,5 +540,167 @@ describe('command calls', () => {
     const noList = await getCommands().catch((e: unknown) => e)
     expect(noList).toBeInstanceOf(ApiError)
     expect(noList).toMatchObject({ status: 400, code: 'BAD_REQUEST', message: 'No list' })
+  })
+})
+
+describe('calls to another machine (PRD-33)', () => {
+  it('request goes to the machine: local as before, another through the core (V1)', async () => {
+    answer('GET /api/sessions', { status: 200, body: { sessions: [], seq: 0, run: 'R' } })
+    answer('GET /api/machines/01JX/api/sessions', {
+      status: 200,
+      body: { sessions: [], seq: 3, run: 'R1' },
+    })
+    answer('GET /api/machines/a%2Fb/api/sessions', {
+      status: 200,
+      body: { sessions: [], seq: 0, run: '' },
+    })
+    await request('GET', '/api/sessions', undefined, TIMEOUT_MS, { machine: 'local' })
+    await request('GET', '/api/sessions', undefined, TIMEOUT_MS, { machine: '01JX' })
+    await listSessions('a/b')
+    expect(calls.map((c) => c.path)).toEqual([
+      '/api/sessions',
+      '/api/machines/01JX/api/sessions',
+      '/api/machines/a%2Fb/api/sessions',
+    ])
+  })
+
+  it('every forwarded call takes the machine; without it, the local path (V2)', async () => {
+    const S = { ...S1, state: 'ended' }
+    const view = { items: [], unavailable: false, session: S, pending: [], queued: [] }
+    for (const prefix of ['', '/api/machines/a']) {
+      answer(`GET ${prefix}/api/sessions`, { status: 200, body: { sessions: [], seq: 0, run: 'R' } })
+      answer(`GET ${prefix}/api/sessions/S1/items`, { status: 200, body: { ...view, seq: 1 } })
+      answer(`POST ${prefix}/api/sessions`, { status: 200, body: S })
+      answer(`POST ${prefix}/api/sessions/S1/prompts`, { status: 200, body: { queueId: 'q1' } })
+      answer(`GET ${prefix}/api/dirs?path=%2Fhome`, {
+        status: 200,
+        body: { path: '/home', parent: '/', dirs: [], roots: ['/'] },
+      })
+      answer(`POST ${prefix}/api/agents`, { status: 200, body: { id: 'A1' } })
+      answer(`GET ${prefix}/api/pictures/P1`, { status: 200, body: {} })
+      answer(`GET ${prefix}/api/commands`, { status: 200, body: { commands: [COMPACT] } })
+    }
+    const run = async (m?: string) => {
+      await listSessions(m)
+      await getItems('S1', {}, m)
+      await createSession('A1', '/w', 'hi', m)
+      await sendPrompt('S1', 'hello', m)
+      await listDirs('/home', m)
+      await addAgent('claude', null, 'work', m)
+      await getPicture('P1', m)
+      await getCommands({}, m)
+    }
+    await run()
+    const local = calls.splice(0)
+    await run('a')
+    const remote = calls.splice(0)
+    expect(remote.map((c) => c.path)).toEqual(local.map((c) => `/api/machines/a${c.path}`))
+    expect(remote.map((c) => c.method)).toEqual(local.map((c) => c.method))
+    expect(remote.map((c) => c.body)).toEqual(local.map((c) => c.body))
+    expect(local.map((c) => c.path)).toEqual([
+      '/api/sessions',
+      '/api/sessions/S1/items',
+      '/api/sessions',
+      '/api/sessions/S1/prompts',
+      '/api/dirs?path=%2Fhome',
+      '/api/agents',
+      '/api/pictures/P1',
+      '/api/commands',
+    ])
+  })
+
+  it('the calls the core does not forward stay local, whatever is passed (V2)', async () => {
+    answer('POST /api/auth/login', { status: 204 })
+    answer('GET /api/devices', { status: 200, body: { devices: [] } })
+    answer('GET /api/push/key', { status: 200, body: { publicKey: 'k' } })
+    const extra = (fn: unknown, ...args: unknown[]) =>
+      (fn as (...a: unknown[]) => Promise<unknown>)(...args)
+    await extra(login, 'pw', 'a')
+    await extra(postActivity, 'a')
+    await extra(listDevices, 'a')
+    await extra(getPushKey, 'a')
+    expect(calls.map((c) => c.path)).toEqual([
+      '/api/auth/login',
+      '/api/activity',
+      '/api/devices',
+      '/api/push/key',
+    ])
+  })
+
+  it('listMachines reads the machines and the config hosts (V3)', async () => {
+    const box: MachineView = {
+      id: '01JX',
+      name: 'box',
+      target: 'wc@box',
+      os: 'linux',
+      state: 'connected',
+      reason: null,
+      actions: [],
+      warnings: [{ kind: 'linger', user: 'wc' }],
+      compatible: true,
+      remoteVersion: '0.8.0',
+      remoteApi: 1,
+    }
+    answer('GET /api/machines', { status: 200, body: { machines: [box], configHosts: ['dev'] } })
+    expect(await listMachines()).toEqual({ machines: [box], configHosts: ['dev'] })
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(['GET /api/machines'])
+  })
+
+  describe('failures (V3b)', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it("another machine's failures are API errors; the app stays reachable", async () => {
+      session.phase = 'ready'
+      const path = 'GET /api/machines/a/api/sessions'
+
+      answer(path, { status: 500 })
+      const noBody = await listSessions('a').catch((e) => e)
+      expect(noBody).toBeInstanceOf(ApiError)
+      expect(noBody).toMatchObject({
+        status: 500,
+        code: 'MACHINE_UNREACHABLE',
+        message: texts.machineUnreachable,
+      })
+
+      answer(path, error(504, 'X', 'm'))
+      const withBody = await listSessions('a').catch((e) => e)
+      expect(withBody).toBeInstanceOf(ApiError)
+      expect(withBody).toMatchObject({ status: 504, code: 'X', message: 'm' })
+
+      answer(path, 'network-error')
+      const down = await listSessions('a').catch((e) => e)
+      expect(down).toBeInstanceOf(ApiError)
+      expect(down).toMatchObject({ status: 0, code: 'MACHINE_UNREACHABLE' })
+
+      vi.useFakeTimers()
+      answer(path, 'pending')
+      const slow = listSessions('a').catch((e) => e)
+      await vi.advanceTimersByTimeAsync(TIMEOUT_MS)
+      const timedOut = await slow
+      expect(timedOut).toBeInstanceOf(ApiError)
+      expect(timedOut).toMatchObject({ status: 0, code: 'MACHINE_UNREACHABLE' })
+
+      expect(session.phase).toBe('ready')
+    })
+
+    it("this machine's failures still make the app unreachable", async () => {
+      const path = 'GET /api/sessions'
+      for (const reply of [{ status: 500 }, error(504, 'X', 'm'), 'network-error' as const]) {
+        session.phase = 'ready'
+        answer(path, reply)
+        await expect(listSessions('local')).rejects.toBeInstanceOf(Unreachable)
+        expect(session.phase).toBe('unreachable')
+      }
+
+      vi.useFakeTimers()
+      session.phase = 'ready'
+      answer(path, 'pending')
+      const slow = listSessions('local').catch((e) => e)
+      await vi.advanceTimersByTimeAsync(TIMEOUT_MS)
+      expect(await slow).toBeInstanceOf(Unreachable)
+      expect(session.phase).toBe('unreachable')
+    })
   })
 })
