@@ -189,6 +189,13 @@ enum Call {
         token: Option<String>,
         reply: oneshot::Sender<Result<Answer, String>>,
     },
+    Post {
+        port: u16,
+        host: String,
+        path: String,
+        token: Option<String>,
+        reply: oneshot::Sender<Result<Answer, String>>,
+    },
     User {
         reply: oneshot::Sender<Option<String>>,
     },
@@ -200,6 +207,7 @@ impl std::fmt::Debug for Call {
             Call::Exec { cmd, .. } => write!(f, "Exec({cmd})"),
             Call::Forward { port, .. } => write!(f, "Forward({port})"),
             Call::Get { path, .. } => write!(f, "Get({path})"),
+            Call::Post { path, .. } => write!(f, "Post({path})"),
             Call::User { .. } => f.write_str("User"),
         }
     }
@@ -258,6 +266,29 @@ impl Remote for FakeRemote {
             token.map(str::to_string),
         );
         ask(&self.calls, |reply| Call::Get {
+            port: local_port,
+            host,
+            path,
+            token,
+            reply,
+        })
+        .await
+    }
+
+    async fn post(
+        &self,
+        local_port: u16,
+        host: &str,
+        path: &str,
+        token: Option<&str>,
+        _timeout: Duration,
+    ) -> Result<Answer, String> {
+        let (host, path, token) = (
+            host.to_string(),
+            path.to_string(),
+            token.map(str::to_string),
+        );
+        ask(&self.calls, |reply| Call::Post {
             port: local_port,
             host,
             path,
@@ -1246,4 +1277,589 @@ async fn connect_for_test_can_make_it_incompatible() {
     assert_eq!(view.state, MachineState::Connected);
     assert!(!view.compatible);
     assert_eq!(h.machines.route(&"m1".to_string()), Route::Incompatible);
+}
+
+// ---- updating a remote hub (PRD-35) ----
+
+use super::update::{LOST, POLL_EVERY, QUIET_FOR, READ_FILE_EVERY};
+use crate::self_update::{ENDED_WITHOUT_RESULT, UpdateResult};
+
+const UPDATE: &str = "/api/hub/update";
+
+fn answer(status: u16, body: Value) -> Result<Answer, String> {
+    Ok((status, Bytes::from(body.to_string())))
+}
+
+fn no_answer() -> Result<Answer, String> {
+    Err("connection refused".into())
+}
+
+fn error_body(code: &str, message: &str) -> Value {
+    json!({"error": {"code": code, "message": message}})
+}
+
+fn failed(message: &str) -> Value {
+    json!({"status": "failed", "step": null, "message": message, "log": null, "kept": null,
+           "rollbackFailed": false})
+}
+
+/// `data` of `machine.update` for `m1`.
+fn update_of_m1(mut result: Value) -> Value {
+    result["id"] = json!("m1");
+    result
+}
+
+fn m1() -> MachineId {
+    "m1".to_string()
+}
+
+impl Harness {
+    fn kinds(&self) -> Vec<(String, Value)> {
+        self.events.lock().unwrap().clone()
+    }
+
+    fn forget_events(&self) {
+        self.events.lock().unwrap().clear();
+    }
+
+    /// The next call within `within`; `None` when there is none (time is paused: `within`
+    /// passes only once nothing else is due).
+    async fn next_within(&mut self, within: Duration) -> Option<Call> {
+        tokio::time::timeout(within, self.calls.recv())
+            .await
+            .ok()
+            .flatten()
+    }
+
+    async fn expect_post(&mut self, token: &str) -> oneshot::Sender<Result<Answer, String>> {
+        match self.next().await {
+            Call::Post {
+                port,
+                host,
+                path,
+                token: t,
+                reply,
+            } => {
+                assert_eq!(
+                    (port, host.as_str(), path.as_str(), t.as_deref()),
+                    (4100, "127.0.0.1:7800", UPDATE, Some(token))
+                );
+                reply
+            }
+            other => panic!("expected the POST, got {other:?}"),
+        }
+    }
+
+    async fn expect_get(&mut self, token: &str) -> oneshot::Sender<Result<Answer, String>> {
+        match self.next().await {
+            Call::Get {
+                port,
+                host,
+                path,
+                token: t,
+                reply,
+            } => {
+                assert_eq!(
+                    (port, host.as_str(), path.as_str(), t.as_deref()),
+                    (4100, "127.0.0.1:7800", UPDATE, Some(token))
+                );
+                reply
+            }
+            other => panic!("expected GET {UPDATE}, got {other:?}"),
+        }
+    }
+
+    /// `m1` connected, updating, and its `POST` answered 202; the events so far forgotten.
+    async fn updating(&mut self) -> ForwardControl {
+        let forward = self.connected("m1", "hub-m1").await;
+        self.machines.update(&m1()).unwrap();
+        self.expect_post("tok-1")
+            .await
+            .send(answer(202, json!({"status": "running"})))
+            .unwrap();
+        self.forget_events();
+        forward
+    }
+
+    /// Lets the update's task run until nothing is due.
+    async fn settle(&mut self) {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_is_asked_for_every_two_seconds_until_it_ends() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let _forward = h.connected("m1", "hub-m1").await;
+    h.forget_events();
+    h.machines.update(&m1()).unwrap();
+    // At once, before the remote is asked.
+    assert!(h.machines.is_updating(&m1()));
+    assert_eq!(h.machines.update_of(&m1()), Some(UpdateResult::Running));
+    assert_eq!(
+        h.kinds(),
+        vec![(
+            "machine.update".to_string(),
+            json!({"id": "m1", "status": "running"})
+        )]
+    );
+    h.expect_post("tok-1")
+        .await
+        .send(answer(202, json!({"status": "running"})))
+        .unwrap();
+    h.forget_events();
+    let started = tokio::time::Instant::now();
+    // The remote core restarting: no answer, 502; then the new one says it still runs.
+    let replies = [
+        no_answer(),
+        answer(502, json!({})),
+        answer(200, json!({"status": "running"})),
+        answer(
+            200,
+            json!({"status": "done", "from": "0.8.0", "to": "0.9.0"}),
+        ),
+    ];
+    for (i, reply) in replies.into_iter().enumerate() {
+        let get = h.expect_get("tok-1").await;
+        assert_eq!(started.elapsed(), POLL_EVERY * (i as u32 + 1));
+        get.send(reply).unwrap();
+    }
+    // The steps through the same forward again: the new core has a new token.
+    h.after_forward(
+        &status_json(Some("hub-m1"), json!(true), false),
+        "tok-2",
+        API_VERSION,
+    )
+    .await;
+    h.settle().await;
+    let done = json!({"id": "m1", "status": "done", "from": "0.8.0", "to": "0.9.0"});
+    let events = h.kinds();
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(
+        (events[0].0.as_str(), &events[0].1["state"]),
+        ("machine.state", &json!("connected"))
+    );
+    assert_eq!(events[1], ("machine.update".to_string(), done));
+    assert!(!h.machines.is_updating(&m1()));
+    assert_eq!(
+        h.machines.update_of(&m1()),
+        Some(UpdateResult::Done {
+            from: Some("0.8.0".into()),
+            to: "0.9.0".into()
+        })
+    );
+    assert!(matches!(
+        h.machines.route(&m1()),
+        Route::Up { token, .. } if token == "tok-2"
+    ));
+    assert!(h.next_within(Duration::from_secs(60)).await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_without_a_result_or_never_sent_fails() {
+    // The remote's result vanished: no steps again.
+    let mut h = harness(vec![row("m1", 1)]);
+    let _forward = h.updating().await;
+    h.expect_get("tok-1")
+        .await
+        .send(answer(200, Value::Null))
+        .unwrap();
+    h.settle().await;
+    assert_eq!(
+        h.kinds(),
+        vec![(
+            "machine.update".to_string(),
+            update_of_m1(failed(ENDED_WITHOUT_RESULT))
+        )]
+    );
+    assert!(!h.machines.is_updating(&m1()));
+    assert!(h.next_within(Duration::from_secs(60)).await.is_none());
+
+    // The POST got no answer.
+    let mut h = harness(vec![row("m1", 1)]);
+    let _forward = h.connected("m1", "hub-m1").await;
+    h.forget_events();
+    h.machines.update(&m1()).unwrap();
+    h.expect_post("tok-1").await.send(no_answer()).unwrap();
+    h.settle().await;
+    assert_eq!(
+        h.kinds()[1],
+        ("machine.update".to_string(), update_of_m1(failed(LOST)))
+    );
+    assert!(!h.machines.is_updating(&m1()));
+    assert_eq!(
+        h.machines.update_of(&m1()),
+        Some(UpdateResult::failed(LOST))
+    );
+    assert!(h.next_within(Duration::from_secs(60)).await.is_none());
+}
+
+/// Answers every `GET` with no answer and every `exec` with `exec`, until `exec` says stop or
+/// `until` has passed since `started`; returns when each call came and what it was.
+async fn silent_remote(
+    h: &mut Harness,
+    started: tokio::time::Instant,
+    until: Duration,
+    mut get: impl FnMut(Duration) -> Result<Answer, String>,
+    mut exec: impl FnMut(Duration) -> (Result<Output, SshError>, bool),
+) -> Vec<(Duration, &'static str)> {
+    let mut seen = Vec::new();
+    while started.elapsed() < until {
+        let Some(call) = h.next_within(until - started.elapsed()).await else {
+            break;
+        };
+        let at = started.elapsed();
+        match call {
+            Call::Get { path, reply, .. } => {
+                assert_eq!(path, UPDATE);
+                seen.push((at, "get"));
+                reply.send(get(at)).unwrap();
+            }
+            Call::Exec { cmd, reply } => {
+                assert!(cmd.contains(".alweice-hub/update-result.json"), "{cmd}");
+                seen.push((at, "exec"));
+                let (out, stop) = exec(at);
+                reply.send(out).unwrap();
+                if stop {
+                    break;
+                }
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    seen
+}
+
+fn execs(seen: &[(Duration, &str)]) -> Vec<u64> {
+    seen.iter()
+        .filter(|(_, what)| *what == "exec")
+        .map(|(at, _)| at.as_secs())
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_remote_core_has_its_result_file_read() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let mut forward = h.updating().await;
+    let started = tokio::time::Instant::now();
+    let rolled_back = json!({"status": "failed", "step": "start", "message": "boom",
+        "log": "/home/wc/.alweice-hub/logs/core.log", "kept": null, "rollbackFailed": true});
+    let file = rolled_back.to_string();
+    let mut reads = 0;
+    let seen = silent_remote(
+        &mut h,
+        started,
+        Duration::from_secs(120),
+        |_| no_answer(),
+        |_| {
+            reads += 1;
+            if reads == 1 {
+                (ok(r#"{"status":"running","pid":5,"startedAt":1}"#), false)
+            } else {
+                (ok(&file), true)
+            }
+        },
+    )
+    .await;
+    // Only GETs, every 2 s, for 30 s; then the file as well, every 10 s.
+    assert_eq!(execs(&seen), vec![30, 40]);
+    let gets: Vec<u64> = seen
+        .iter()
+        .filter(|(_, w)| *w == "get")
+        .map(|(at, _)| at.as_secs())
+        .collect();
+    assert_eq!(gets, (1..=20).map(|i| i * 2).collect::<Vec<u64>>());
+    forward.wait_closed().await;
+    h.settle().await;
+    let events = h.kinds();
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(
+        (
+            events[0].0.as_str(),
+            &events[0].1["state"],
+            &events[0].1["reason"]
+        ),
+        ("machine.state", &json!("offline"), &json!("start_failed"))
+    );
+    assert_eq!(
+        events[1],
+        ("machine.update".to_string(), update_of_m1(rolled_back))
+    );
+    assert!(!h.machines.is_updating(&m1()));
+    assert!(matches!(
+        h.machines.update_of(&m1()),
+        Some(UpdateResult::Failed {
+            rollback_failed: true,
+            ..
+        })
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_result_file_is_waited_on_without_end() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let _forward = h.updating().await;
+    let started = tokio::time::Instant::now();
+    let seen = silent_remote(
+        &mut h,
+        started,
+        Duration::from_secs(300),
+        |_| no_answer(),
+        |_| (Err(remote_error(1, "No such file or directory")), false),
+    )
+    .await;
+    assert_eq!(
+        execs(&seen),
+        (0..27).map(|i| 30 + i * 10).collect::<Vec<u64>>()
+    );
+    assert!(h.kinds().is_empty());
+    assert!(h.machines.is_updating(&m1()));
+    assert_eq!(h.view("m1").state, MachineState::Connected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_from_the_remote_core_starts_the_30_seconds_over() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let _forward = h.updating().await;
+    let started = tokio::time::Instant::now();
+    let seen = silent_remote(
+        &mut h,
+        started,
+        Duration::from_secs(70),
+        |at| {
+            if at == Duration::from_secs(20) {
+                answer(200, json!({"status": "running"}))
+            } else {
+                no_answer()
+            }
+        },
+        |_| (ok(""), false),
+    )
+    .await;
+    assert_eq!(execs(&seen), vec![50, 60]);
+    assert!(QUIET_FOR == Duration::from_secs(30) && READ_FILE_EVERY == Duration::from_secs(10));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_token_is_read_again_without_going_offline() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let _forward = h.connected("m1", "hub-m1").await;
+    h.machines.update(&m1()).unwrap();
+    // The POST: once refused, then sent again with the token read again.
+    h.expect_post("tok-1")
+        .await
+        .send(answer(401, json!({})))
+        .unwrap();
+    h.answer_exec(".alweice-hub/token", ok("tok-2\n")).await;
+    h.expect_post("tok-2")
+        .await
+        .send(answer(202, json!({"status": "running"})))
+        .unwrap();
+    // The GETs: 401, then 403 NO_PASSWORD.
+    h.expect_get("tok-2")
+        .await
+        .send(answer(401, json!({})))
+        .unwrap();
+    h.answer_exec(".alweice-hub/token", ok("tok-3\n")).await;
+    h.expect_get("tok-3")
+        .await
+        .send(answer(403, error_body("NO_PASSWORD", "No password.")))
+        .unwrap();
+    h.answer_exec(".alweice-hub/token", ok("tok-4\n")).await;
+    h.expect_get("tok-4")
+        .await
+        .send(answer(200, json!({"status": "running"})))
+        .unwrap();
+    // A token that cannot be read again: still only tried again.
+    h.expect_get("tok-4")
+        .await
+        .send(answer(401, json!({})))
+        .unwrap();
+    h.answer_exec(".alweice-hub/token", Err(SshError::Timeout))
+        .await;
+    h.expect_get("tok-4")
+        .await
+        .send(answer(200, json!({"status": "running"})))
+        .unwrap();
+    assert!(h.machines.is_updating(&m1()));
+    assert_eq!(h.view("m1").state, MachineState::Connected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_remote_that_will_not_update_says_why() {
+    for (status, code) in [(409, "UPDATE_RUNNING"), (502, "UPDATE_START_FAILED")] {
+        let mut h = harness(vec![row("m1", 1)]);
+        let _forward = h.connected("m1", "hub-m1").await;
+        h.machines.update(&m1()).unwrap();
+        h.forget_events();
+        h.expect_post("tok-1")
+            .await
+            .send(answer(status, error_body(code, "Not now.")))
+            .unwrap();
+        h.settle().await;
+        assert_eq!(
+            h.kinds(),
+            vec![(
+                "machine.update".to_string(),
+                update_of_m1(failed("Not now."))
+            )],
+            "{status}"
+        );
+        assert!(!h.machines.is_updating(&m1()));
+        assert!(h.next_within(Duration::from_secs(60)).await.is_none());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn update_refuses_an_unknown_offline_connecting_or_updating_machine() {
+    let mut h = harness(vec![row("m1", 1), row("m2", 2), row("m3", 3)]);
+    assert_eq!(
+        h.machines.update(&"nope".to_string()),
+        Err(UpdateRefused::NotFound)
+    );
+    // Never connected.
+    assert_eq!(
+        h.machines.update(&"m2".to_string()),
+        Err(UpdateRefused::Offline)
+    );
+    // Connecting.
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.connect(&"m3".to_string()).await });
+    let Call::Exec { .. } = h.next().await else {
+        panic!("expected the first status");
+    };
+    assert_eq!(
+        h.machines.update(&"m3".to_string()),
+        Err(UpdateRefused::Offline)
+    );
+    task.abort();
+    let _forward = h.connected("m1", "hub-m1").await;
+    h.machines.update(&m1()).unwrap();
+    h.forget_events();
+    assert_eq!(h.machines.update(&m1()), Err(UpdateRefused::Running));
+    let _post = h.expect_post("tok-1").await;
+    assert!(h.kinds().is_empty());
+    assert!(h.next_within(Duration::from_secs(60)).await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn losing_the_machine_while_it_updates_stops_following_it() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let _forward = h.updating().await;
+    h.expect_get("tok-1")
+        .await
+        .send(answer(200, json!({"status": "running"})))
+        .unwrap();
+    // A GET under way when the machine goes offline.
+    let get = h.expect_get("tok-1").await;
+    h.machines.disconnect(&m1(), Reason::Disconnected).await;
+    assert!(!h.machines.is_updating(&m1()));
+    assert_eq!(h.machines.update_of(&m1()), None);
+    let _ = get.send(answer(
+        200,
+        json!({"status": "done", "from": "0.8.0", "to": "0.9.0"}),
+    ));
+    h.settle().await;
+    assert!(h.next_within(Duration::from_secs(60)).await.is_none());
+    let events = h.kinds();
+    assert!(
+        events.iter().all(|(kind, _)| kind == "machine.state"),
+        "{events:?}"
+    );
+    assert_eq!(h.machines.update_of(&m1()), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_forward_ending_while_it_updates_stops_following_it() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let forward = h.updating().await;
+    forward.end.send(SshError::Timeout).unwrap();
+    h.settle().await;
+    assert_eq!(h.view("m1").state, MachineState::Offline);
+    assert_eq!(h.machines.update_of(&m1()), None);
+    assert!(h.next_within(Duration::from_secs(60)).await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_incompatible_machine_can_be_updated() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.connect(&m1()).await });
+    let _forward = h.up_to_forward(4100).await;
+    h.after_forward(
+        &status_json(Some("hub-m1"), json!(true), false),
+        "tok-1",
+        API_VERSION + 1,
+    )
+    .await;
+    task.await.unwrap();
+    assert_eq!(h.machines.route(&m1()), Route::Incompatible);
+    assert_eq!(h.machines.update(&m1()), Ok(()));
+    h.expect_post("tok-1")
+        .await
+        .send(answer(202, json!({"status": "running"})))
+        .unwrap();
+    h.expect_get("tok-1")
+        .await
+        .send(answer(
+            200,
+            json!({"status": "up_to_date", "version": "0.8.0"}),
+        ))
+        .unwrap();
+    // Compatible now.
+    h.after_forward(
+        &status_json(Some("hub-m1"), json!(true), false),
+        "tok-1",
+        API_VERSION,
+    )
+    .await;
+    h.settle().await;
+    assert!(h.view("m1").compatible);
+    assert!(matches!(h.machines.route(&m1()), Route::Up { .. }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_remote_core_that_does_not_come_back_is_start_failed_then_the_result() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let mut forward = h.updating().await;
+    h.expect_get("tok-1")
+        .await
+        .send(answer(
+            200,
+            json!({"status": "done", "from": "0.8.0", "to": "0.9.0"}),
+        ))
+        .unwrap();
+    let started = tokio::time::Instant::now();
+    while let Some(call) = h.next_within(Duration::from_secs(5)).await {
+        match call {
+            Call::Get { path, reply, .. } => {
+                assert_eq!(path, "/api/auth/state");
+                reply.send(no_answer()).unwrap();
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(started.elapsed() >= START_WAIT);
+    forward.wait_closed().await;
+    let events = h.kinds();
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(
+        (
+            events[0].0.as_str(),
+            &events[0].1["state"],
+            &events[0].1["reason"]
+        ),
+        ("machine.state", &json!("offline"), &json!("start_failed"))
+    );
+    assert_eq!(
+        events[1],
+        (
+            "machine.update".to_string(),
+            json!({"id": "m1", "status": "done", "from": "0.8.0", "to": "0.9.0"})
+        )
+    );
+    assert!(!h.machines.is_updating(&m1()));
 }
