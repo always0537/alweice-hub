@@ -455,30 +455,9 @@ pub fn hub_at(exe: &Path, data: &Path, args: &[&str]) -> Command {
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The body of the fake web app's `index.html`: "the sign-in page" for these tests.
-pub const APP_DIV: &str = r#"<div id="app"></div>"#;
+pub const APP_DIV: &str = hub_client::testing::release::APP_DIV;
 
-/// A fake `alweice-web.tar.gz`: `index.html`, `assets/x.js` and `version.txt`.
+/// A fake `alweice-web.tar.gz` (`hub_client::testing::release::web_tarball`).
 pub fn web_tarball(version: &str) -> Vec<u8> {
-    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
-        Vec::new(),
-        flate2::Compression::default(),
-    ));
-    let files: [(&str, String); 3] = [
-        (
-            "index.html",
-            format!("<!doctype html><title>Alweice Hub</title>{APP_DIV}"),
-        ),
-        ("assets/x.js", "console.log(1)".to_string()),
-        ("version.txt", format!("{version}\n")),
-    ];
-    for (name, body) in files {
-        let mut header = tar::Header::new_gnu();
-        header.set_size(body.len() as u64);
-        header.set_mode(0o644);
-        header.set_cksum();
-        builder
-            .append_data(&mut header, name, body.as_bytes())
-            .unwrap();
-    }
-    builder.into_inner().unwrap().finish().unwrap()
+    hub_client::testing::release::web_tarball(version)
 }

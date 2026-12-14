@@ -137,16 +137,33 @@ impl RemoteKind {
         }
     }
 
+    /// Prints the remote hub's update result file (PRD-35), for when its core does not answer.
+    /// No file is a failure (sh) or nothing printed (PowerShell).
+    pub(crate) fn update_result(self) -> RemoteCmd {
+        match self {
+            RemoteKind::Linux => RemoteCmd::sh(r#"cat "$HOME/.alweice-hub/update-result.json""#),
+            RemoteKind::Windows => RemoteCmd::powershell(
+                r#"Get-Content -Raw "$env:USERPROFILE\.alweice-hub\update-result.json""#,
+            ),
+        }
+    }
+
     /// The forward's remote command: starts the core when it is not running, then waits until
     /// its stdin closes, which is when the forward ends. Not a `sleep` loop: without a terminal
     /// a lost connection sends it no SIGHUP, and one would be left behind per connection.
+    ///
+    /// `update --recover` first (PRD-35, ADR-35-1): a remote core that lived only as long as
+    /// the last forward (no linger, or bound to the login session) may have been ended in the
+    /// middle of swapping versions; this puts the old one back before it starts. Its output and
+    /// exit code are dropped: whether a core then answers is what the steps after the forward
+    /// find out, as before.
     pub(crate) fn hold(self) -> RemoteCmd {
         match self {
             RemoteKind::Linux => RemoteCmd::sh(
-                r#""$HOME/.alweice-hub/bin/alweice-hub" start >/dev/null 2>&1; cat >/dev/null"#,
+                r#""$HOME/.alweice-hub/bin/alweice-hub" update --recover >/dev/null 2>&1; "$HOME/.alweice-hub/bin/alweice-hub" start >/dev/null 2>&1; cat >/dev/null"#,
             ),
             RemoteKind::Windows => RemoteCmd::powershell(
-                r#"& "$env:USERPROFILE\.alweice-hub\bin\alweice-hub.exe" start *> $null; [void][Console]::In.ReadToEnd()"#,
+                r#"& "$env:USERPROFILE\.alweice-hub\bin\alweice-hub.exe" update --recover *> $null; & "$env:USERPROFILE\.alweice-hub\bin\alweice-hub.exe" start *> $null; [void][Console]::In.ReadToEnd()"#,
             ),
         }
     }
@@ -177,6 +194,16 @@ pub(crate) trait Remote: Send + Sync {
     /// `GET http://127.0.0.1:<local_port><path>` with `Host: <host>` and, when given, the bearer
     /// token; an `Err` says why there was no answer within `timeout`.
     async fn get(
+        &self,
+        local_port: u16,
+        host: &str,
+        path: &str,
+        token: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Answer, String>;
+    /// `POST http://127.0.0.1:<local_port><path>` with the JSON body `{}`, otherwise as
+    /// [`Remote::get`].
+    async fn post(
         &self,
         local_port: u16,
         host: &str,
@@ -233,12 +260,45 @@ impl Remote for SshRemote {
         token: Option<&str>,
         timeout: Duration,
     ) -> Result<Answer, String> {
-        let mut req =
-            Request::get(format!("http://127.0.0.1:{local_port}{path}")).header(header::HOST, host);
+        let req = Request::get(format!("http://127.0.0.1:{local_port}{path}"));
+        self.send(req, host, token, Body::empty(), timeout).await
+    }
+
+    async fn post(
+        &self,
+        local_port: u16,
+        host: &str,
+        path: &str,
+        token: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Answer, String> {
+        let req = Request::post(format!("http://127.0.0.1:{local_port}{path}"))
+            .header(header::CONTENT_TYPE, "application/json");
+        self.send(req, host, token, Body::from("{}"), timeout).await
+    }
+
+    async fn login_user(&self, t: &Target) -> Option<String> {
+        if let Some(user) = &t.user {
+            return Some(user.clone());
+        }
+        self.ssh.resolve(t).await.ok().map(|r| r.user)
+    }
+}
+
+impl SshRemote {
+    async fn send(
+        &self,
+        req: axum::http::request::Builder,
+        host: &str,
+        token: Option<&str>,
+        body: Body,
+        timeout: Duration,
+    ) -> Result<Answer, String> {
+        let mut req = req.header(header::HOST, host);
         if let Some(token) = token {
             req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
         }
-        let req = req.body(Body::empty()).map_err(|e| e.to_string())?;
+        let req = req.body(body).map_err(|e| e.to_string())?;
         let answer = async {
             let resp = self.http.request(req).await.map_err(|e| e.to_string())?;
             let status = resp.status().as_u16();
@@ -253,12 +313,5 @@ impl Remote for SshRemote {
         tokio::time::timeout(timeout, answer)
             .await
             .unwrap_or_else(|_| Err("no answer in time".to_string()))
-    }
-
-    async fn login_user(&self, t: &Target) -> Option<String> {
-        if let Some(user) = &t.user {
-            return Some(user.clone());
-        }
-        self.ssh.resolve(t).await.ok().map(|r| r.user)
     }
 }

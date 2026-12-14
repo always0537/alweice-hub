@@ -9,13 +9,13 @@
 use std::path::Path;
 
 use hub_client::testing::fake_release::FakeRelease;
+use hub_client::testing::release;
 use hub_client::testing::signer::TestSigner;
-use hub_client::version::Version;
 
-use super::{sha256sums, sidecar, web_tarball};
+use super::sidecar;
 
 /// The web app archive on every Release.
-pub const ARCHIVE: &str = "alweice-web.tar.gz";
+pub const ARCHIVE: &str = release::ARCHIVE;
 
 /// This machine's release asset name (`hub_platform::release_asset_name().unwrap()`).
 pub fn asset() -> &'static str {
@@ -27,13 +27,9 @@ pub fn sidecar_asset(ending: &str) -> String {
     format!("{}.{ending}", asset())
 }
 
-/// Publishes `version` on `server`, signed by `signer`, and makes it the latest:
-/// `<asset>` (this build's bytes, `env!("CARGO_BIN_EXE_alweice-hub")`),
-/// `<asset>.test-version` (= `version`), `alweice-web.tar.gz` when `web`
-/// (`super::web_tarball(version)`), every `(name, bytes)` in `extra`;
-/// `SHA256SUMS` over all of them (`super::sha256sums`);
-/// `SHA256SUMS.sig` = `signer.sig_file(&Version::parse(version).unwrap(), sums)`;
-/// then `server.put_latest(version)`.
+/// Publishes `version` on `server`, signed by `signer`, and makes it the latest
+/// (`hub_client::testing::release::publish`), with this build
+/// (`env!("CARGO_BIN_EXE_alweice-hub")`) as `<asset>`.
 pub fn publish(
     server: &FakeRelease,
     signer: &TestSigner,
@@ -41,33 +37,8 @@ pub fn publish(
     web: bool,
     extra: &[(&str, &[u8])],
 ) {
-    let mut files: Vec<(String, Vec<u8>)> = vec![
-        (
-            asset().to_string(),
-            std::fs::read(env!("CARGO_BIN_EXE_alweice-hub")).unwrap(),
-        ),
-        (sidecar_asset("test-version"), version.as_bytes().to_vec()),
-    ];
-    if web {
-        files.push((ARCHIVE.to_string(), web_tarball(version)));
-    }
-    files.extend(
-        extra
-            .iter()
-            .map(|(name, bytes)| (name.to_string(), bytes.to_vec())),
-    );
-    for (name, bytes) in &files {
-        server.put(version, name, bytes);
-    }
-    let listed: Vec<(&str, &[u8])> = files
-        .iter()
-        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
-        .collect();
-    let sums = sha256sums(&listed);
-    server.put(version, "SHA256SUMS", sums.as_bytes());
-    let sig = signer.sig_file(&Version::parse(version).unwrap(), sums.as_bytes());
-    server.put(version, "SHA256SUMS.sig", sig.as_bytes());
-    server.put_latest(version);
+    let exe = std::fs::read(env!("CARGO_BIN_EXE_alweice-hub")).unwrap();
+    release::publish(server, signer, version, asset(), &exe, web, extra);
 }
 
 /// Points an installed test build at `server` and `signer`'s key: writes

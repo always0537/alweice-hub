@@ -44,15 +44,23 @@ fn under(rest: &str, prefix: &str) -> bool {
 }
 
 /// Whether the remote's `/api/<rest>` is passed on. Not: `events` (this core relays them),
-/// `hub/stop`, `auth/*`, `activity`, `lock`, `unlock*`, `devices*`, `passkey/*`, `push/*` (this
-/// browser's sign-in, lock, devices and pushes are this core's), nor a path with a `.` or `..`
-/// segment, which could name one of those once resolved.
+/// `hub/stop`, `hub/update` (only this core updates a remote, with the remote token; PRD-35),
+/// `auth/*`, `activity`, `lock`, `unlock*`, `devices*`, `passkey/*`, `push/*` (this browser's
+/// sign-in, lock, devices and pushes are this core's), nor a path with a `.` or `..` segment,
+/// which could name one of those once resolved.
 pub(crate) fn is_forwarded(rest: &str) -> bool {
     if rest.split('/').any(|s| s == "." || s == "..") {
         return false;
     }
     let refused = [
-        "events", "hub/stop", "auth", "activity", "lock", "passkey", "push",
+        "events",
+        "hub/stop",
+        "hub/update",
+        "auth",
+        "activity",
+        "lock",
+        "passkey",
+        "push",
     ];
     !(refused.iter().any(|p| under(rest, p))
         || rest.starts_with("unlock")

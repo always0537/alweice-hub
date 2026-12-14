@@ -4,7 +4,11 @@
 use rusqlite::params;
 use tokio::sync::oneshot;
 
-use super::{Entry, Link, MachineId, MachineRow, MachineState, Machines, Route};
+use super::update::Reread;
+use super::{
+    Entry, HUB_TIMEOUT, Link, MachineId, MachineRow, MachineState, Machines, OpenError, Route,
+    parse_hub, start_failed,
+};
 
 impl Machines {
     /// Puts `row` on the list (and in `machines`, unless a row with its id is there) and makes it
@@ -53,7 +57,10 @@ impl Machines {
                 .or_insert_with(|| Entry::new(row.clone()));
             entry.row = row;
             let (stop, stopped) = oneshot::channel::<()>();
+            let port_of = |s: &str| s.rsplit(':').next().and_then(|p| p.parse().ok());
             let old = entry.link.replace(Link {
+                local_port: port_of(&base).unwrap_or(0),
+                remote_port: port_of(&host).unwrap_or(0),
                 base,
                 host,
                 token,
@@ -74,6 +81,7 @@ impl Machines {
             };
             entry.remote_api = Some(api);
             entry.remote_version = Some("0.0.0-test".to_string());
+            entry.forget_running_update();
             entry.for_test = true;
             self.inner.emit(entry);
             old
@@ -90,6 +98,42 @@ impl Machines {
             .table()
             .next_tokens
             .insert(id.clone(), token.to_string());
+    }
+
+    /// The steps through the forward after an update, for a machine of `connect_for_test`: it
+    /// has no SSH, so only `GET /api/hub` is read again; the token and warnings stay.
+    pub(super) async fn reread_for_test(
+        &self,
+        local_port: u16,
+        host: &str,
+        token: &str,
+        wanted: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<Reread, OpenError> {
+        let hub = self
+            .inner
+            .remote
+            .get(
+                local_port,
+                host,
+                crate::hub::HUB_PATH,
+                Some(token),
+                HUB_TIMEOUT,
+            )
+            .await;
+        if !wanted() {
+            return Err(OpenError::Abandoned);
+        }
+        let (api, version) = match hub {
+            Ok((200, body)) => parse_hub(&body),
+            _ => None,
+        }
+        .ok_or_else(|| start_failed("GET /api/hub gave no api"))?;
+        Ok(Reread {
+            token: None,
+            warnings: None,
+            api,
+            version,
+        })
     }
 
     /// `refresh_token` of a machine of `connect_for_test`; `None` for any other machine.

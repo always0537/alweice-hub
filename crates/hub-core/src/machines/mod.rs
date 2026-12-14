@@ -10,7 +10,9 @@
 //! running), token and API read.
 //!
 //! A machine goes offline when its forward ends (or by `disconnect`). Nothing connects it again
-//! by itself: only the core starting (each machine once, all at once) and `connect` do.
+//! by itself: only the core starting (each machine once, all at once) and `connect` do. That holds
+//! while its hub updates too (`update`): the remote core is away then, but the forward is not,
+//! so requests that get no answer are only tried again.
 //!
 //! `machine.*` events are this core's own: they go out on the local bus with the local `seq`
 //! (envelope `machine` is `"local"`), and `data.id` names the machine.
@@ -39,9 +41,13 @@ mod remote;
 mod rules;
 #[cfg(feature = "test-hooks")]
 mod testing;
+mod update;
 
 use remote::RemoteKind;
 pub(crate) use remote::{Forward, HttpClient, Remote, SshRemote, http_client};
+pub use update::UpdateRefused;
+
+use crate::self_update::UpdateResult;
 
 #[cfg(test)]
 mod tests;
@@ -212,6 +218,10 @@ struct Link {
     base: String,
     host: String,
     token: String,
+    /// The forward's local end, which `base` names.
+    local_port: u16,
+    /// The remote core's port, which `host` names.
+    remote_port: u16,
     stop: oneshot::Sender<()>,
     watcher: JoinHandle<()>,
 }
@@ -236,6 +246,9 @@ struct Entry {
     /// `attach` takes a new one, and an attempt whose number is no longer here gives up.
     generation: u64,
     link: Option<Link>,
+    /// The remote hub's update (PRD-35): `Running` from `update` until its result, which then
+    /// stays until the next `update`. Losing the connection while it runs forgets it.
+    update: Option<UpdateResult>,
     /// Connected by `connect_for_test`: its token comes from `set_token_for_test`.
     #[cfg(feature = "test-hooks")]
     for_test: bool,
@@ -253,6 +266,7 @@ impl Entry {
             remote_api: None,
             generation: 0,
             link: None,
+            update: None,
             #[cfg(feature = "test-hooks")]
             for_test: false,
         }
@@ -284,7 +298,16 @@ impl Entry {
         self.state = MachineState::Offline;
         self.reason = Some(reason);
         self.warnings.clear();
+        self.forget_running_update();
         self.link.take()
+    }
+
+    /// The connection an update runs through is gone: it is followed no more and has no result
+    /// here (PRD-35 decision 19).
+    fn forget_running_update(&mut self) {
+        if self.update == Some(UpdateResult::Running) {
+            self.update = None;
+        }
     }
 }
 
@@ -710,6 +733,7 @@ impl Machines {
                 .values_mut()
                 .filter_map(|e| {
                     e.generation = generation;
+                    e.forget_running_update();
                     e.link.take()
                 })
                 .collect()
@@ -934,7 +958,8 @@ impl Machines {
         let (stop, stopped) = oneshot::channel::<()>();
         let weak: Weak<Inner> = Arc::downgrade(&self.inner);
         let watched_id = id.clone();
-        let base = format!("http://127.0.0.1:{}", forward.local_port());
+        let local_port = forward.local_port();
+        let base = format!("http://127.0.0.1:{local_port}");
         let watcher = tokio::spawn(async move {
             let ended = tokio::select! {
                 e = forward.closed() => Some(e),
@@ -957,6 +982,8 @@ impl Machines {
         entry.compatible = rules::compatible(api);
         entry.remote_version = Some(version);
         entry.remote_api = Some(api);
+        // A running update followed the forward this one replaces.
+        entry.forget_running_update();
         #[cfg(feature = "test-hooks")]
         {
             entry.for_test = false;
@@ -965,6 +992,8 @@ impl Machines {
             base,
             host: format!("127.0.0.1:{remote_port}"),
             token,
+            local_port,
+            remote_port,
             stop,
             watcher,
         });

@@ -83,6 +83,9 @@ pub enum Begin {
 
 pub const ENDED_WITHOUT_RESULT: &str = "The update ended without a result.";
 
+/// Why an update is refused while one runs: this machine's, or a remote machine's (PRD-35).
+pub const ALREADY_UPDATING: &str = "An update is already running. Wait for it to finish.";
+
 /// How often the result file is read while an update runs.
 const POLL: Duration = Duration::from_secs(1);
 

@@ -324,7 +324,11 @@ impl Relay {
             return;
         };
         if data["state"] == "connected" && data["compatible"] == true {
-            self.begin(id);
+            // Said again while connected (after a remote update, PRD-35): the relay that runs
+            // follows the remote core's restart by itself.
+            if !self.is_running(id) {
+                self.begin(id);
+            }
         } else {
             self.end(id, false);
         }
@@ -344,17 +348,20 @@ impl Relay {
             self.end(&id, true);
         }
         for m in &machines {
-            let running = locked(&self.inner.tasks)
-                .get(&m.id)
-                .is_some_and(|t| !t.is_finished());
             if m.state == MachineState::Connected && m.compatible {
-                if !running {
+                if !self.is_running(&m.id) {
                     self.begin(&m.id);
                 }
             } else {
                 self.end(&m.id, false);
             }
         }
+    }
+
+    fn is_running(&self, id: &str) -> bool {
+        locked(&self.inner.tasks)
+            .get(id)
+            .is_some_and(|t| !t.is_finished())
     }
 
     /// The machine just connected: a new relay for it.

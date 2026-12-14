@@ -7,6 +7,8 @@ fn this_cores_own_routes_are_not_forwarded() {
     for rest in [
         "events",
         "hub/stop",
+        "hub/update",
+        "hub/update/x",
         "auth/state",
         "auth/login",
         "auth/logout",
@@ -38,6 +40,7 @@ fn this_cores_own_routes_are_not_forwarded() {
         "lockers",
         "pushed",
         "hub/stopped",
+        "hub/updates",
         "authors",
     ] {
         assert!(is_forwarded(rest), "{rest}");
