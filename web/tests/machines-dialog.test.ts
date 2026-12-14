@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { MachineView } from '../src/api'
 import { session } from '../src/session'
 import { texts } from '../src/texts'
-import { ui } from '../src/ui'
+import { openMachines as openMachinesAt, ui } from '../src/ui'
 import { answer, calls, error, lastSocket, open, settle, state, useFakeCore, wrapper } from './harness'
 
 useFakeCore()
@@ -627,5 +627,58 @@ describe('a machine being added (PRD-33)', () => {
     await wrapper.get('[aria-label=Close]').trigger('click')
     await settle()
     expect(jobCalls()).toEqual([])
+  })
+})
+
+describe('openMachines (PRD-33)', () => {
+  /** Signed in with machine `a` offline for `reason`, the dialog closed. */
+  async function signedIn(reason: string, action: string) {
+    await openMachines([machine('b'), machine('a', offline(reason, [action]))])
+    await wrapper.get('[aria-label=Close]').trigger('click')
+    await settle()
+    expect(ui.dialog).toBe('none')
+  }
+
+  it('at a machine: the password field, focused (V17)', async () => {
+    await signedIn('auth_failed', 'password')
+    openMachinesAt({ machine: 'a', action: 'password' })
+    await settle()
+    expect(ui.dialog).toBe('machines')
+    const field = row('a').get('[data-test=machine-password-input]')
+    expect(document.activeElement).toBe(field.element)
+    expect(row('b').find('[data-test=machine-password-input]').exists()).toBe(false)
+  })
+
+  it('at a machine: redeploying, started at once (V17)', async () => {
+    await signedIn('hub_missing', 'redeploy')
+    answer('POST /api/machines/a/redeploy', { status: 202, body: { job: 'J1' } })
+    openMachinesAt({ machine: 'a', action: 'redeploy' })
+    await settle()
+    expect(callsTo('/api/machines/a')).toEqual(['POST /api/machines/a/redeploy {}'])
+    expect(row('a').find('[data-test=machine-steps]').exists()).toBe(true)
+  })
+
+  it('at a machine: its new host key, being read (V17)', async () => {
+    await signedIn('host_key_changed', 'accept_host_key')
+    answer('POST /api/machines/a/host-key/probe', ok({ probe: 'P', fingerprint: 'SHA256:z', keyType: 'ssh-rsa' }))
+    openMachinesAt({ machine: 'a', action: 'accept_host_key' })
+    await settle()
+    expect(callsTo('/api/machines/a')).toEqual(['POST /api/machines/a/host-key/probe {}'])
+    expect(row('a').get('[data-test=machine-host-key-fingerprint]').text()).toBe('ssh-rsa SHA256:z')
+  })
+
+  it('at adding one (V17)', async () => {
+    await signedIn('unreachable', 'reconnect')
+    openMachinesAt({ action: 'add' })
+    await settle()
+    expect(wrapper.find('[data-test=add-machine-target]').exists()).toBe(true)
+    expect(wrapper.find('[data-test=machine]').exists()).toBe(false)
+
+    // Opened again at a machine while open: there.
+    answer('POST /api/machines/a/redeploy', { status: 202, body: { job: 'J1' } })
+    openMachinesAt({ machine: 'a' })
+    await settle()
+    expect(wrapper.find('[data-test=add-machine]').exists()).toBe(false)
+    expect(rows()).toHaveLength(2)
   })
 })

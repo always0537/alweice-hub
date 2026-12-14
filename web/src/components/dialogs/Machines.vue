@@ -24,6 +24,7 @@ import {
 import { machineOf, machinesState } from '../../machines'
 import { session } from '../../session'
 import { texts } from '../../texts'
+import { ui } from '../../ui'
 import Btn from '../ui/Btn.vue'
 import Modal from '../ui/Modal.vue'
 import AddMachine from './AddMachine.vue'
@@ -266,6 +267,31 @@ function startAdding() {
   closePanel()
   adding.value = true
 }
+
+// Opened at a machine's fix (the sidebar's repair links) or at adding one: done at once. A
+// redeploy starts without a further question, as its button here does; the link that opened the
+// dialog was the question.
+watch(
+  () => ui.machinesOpts,
+  async (opts) => {
+    if (opts?.action === 'add') {
+      startAdding()
+      return
+    }
+    const m = opts?.machine === undefined ? null : machineOf(opts.machine)
+    if (!m) return
+    adding.value = false
+    await nextTick()
+    const rowEl = [...document.querySelectorAll<HTMLElement>('[data-test=machine]')].find(
+      (el) => el.dataset.id === m.id,
+    )
+    rowEl?.scrollIntoView?.({ block: 'nearest' })
+    if (opts?.action === 'password') await startPassword(m)
+    else if (opts?.action === 'redeploy') await redeploy(m)
+    else if (opts?.action === 'accept_host_key') await checkHostKey(m)
+  },
+  { immediate: true },
+)
 
 const input =
   'h-8 w-full min-w-0 rounded-lg border border-line bg-bg px-2.5 text-[13px] text-fg focus:border-accent focus:outline-none'
