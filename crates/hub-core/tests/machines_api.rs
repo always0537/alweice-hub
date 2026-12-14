@@ -9,10 +9,10 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::machines::{CONNECT_WITHIN, Rig, eventually, free_port, listens, rig};
-use common::{
-    JSON, Resp, Socket, TestCore, files_under, next, origin, read_message, sign_in, try_connect,
+use common::machines::{
+    CONNECT_WITHIN, Rig, browser, eventually, free_port, listens, rig, with_token,
 };
+use common::{Resp, Socket, TestCore, files_under, next, read_message, sign_in, try_connect};
 use hub_core::machines::{MachineState, Reason};
 use hub_ssh::testing::{Account, PASSWORD, Sshd};
 use rusqlite::OptionalExtension;
@@ -47,28 +47,6 @@ fn add_row(c: &TestCore, id: &str, name: &str, created_at: i64) {
             ],
         )
         .unwrap();
-}
-
-/// A request signed in as the browser: the cookie, and for a write the page's `Origin` and a
-/// JSON body.
-fn browser(c: &TestCore, cookie: &str, method: &str, path: &str, body: Option<&str>) -> Resp {
-    let origin = origin(c);
-    let mut headers = vec![("Cookie", cookie)];
-    if method != "GET" {
-        headers.push(("Origin", &origin));
-        headers.push(JSON);
-    }
-    c.req(method, path, &headers, body)
-}
-
-/// The same with the CLI's token.
-fn with_token(c: &TestCore, method: &str, path: &str, body: Option<&str>) -> Resp {
-    let bearer = c.bearer();
-    let mut headers = vec![("Authorization", bearer.as_str())];
-    if method != "GET" {
-        headers.push(JSON);
-    }
-    c.req(method, path, &headers, body)
 }
 
 #[test]

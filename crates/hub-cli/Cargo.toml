@@ -14,7 +14,8 @@ path = "src/main.rs"
 # HUB_TEST_NO_SYSTEMD, HUB_TEST_REPORT_CONSOLE, HUB_TEST_RUN_VALUE, HUB_TEST_SERVICE_NAME,
 # HUB_TEST_PATH_VALUE, HUB_TEST_SESSION_SCRIPT, HUB_TEST_QUOTA_SCRIPT,
 # HUB_TEST_AUTO_PORT_FIRST and HUB_TEST_AUTO_PORT_COUNT (where `install --port auto` starts and
-# how many ports it tries), and
+# how many ports it tries), HUB_TEST_INSTALL_BASE (where a machine being added downloads the
+# install script), and
 # through hub-client HUB_TEST_RELEASE_BASE) and the <executable>.test-version,
 # .test-fail-serve, .test-bump-db and .test-check-delay files next to the executable (and
 # through hub-client <executable>.test-update-key and <executable>.test-latest-url; all of them

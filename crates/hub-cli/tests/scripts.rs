@@ -16,12 +16,12 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::Mutex;
 use std::sync::mpsc::channel;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::{DataDir, VERSION, exe_at, free_port, text};
 use hub_client::testing::fake_release::FakeRelease;
+use hub_client::testing::scripts::render_scripts;
 
 const ARCHIVE: &str = "alweice-web.tar.gz";
 
@@ -39,63 +39,6 @@ fn suffix() -> String {
         .subsec_nanos();
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     format!("{}-{nanos}-{n}", std::process::id())
-}
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .unwrap()
-        .to_path_buf()
-}
-
-/// One `cargo run -p xtask` at a time.
-static RENDER: Mutex<()> = Mutex::new(());
-
-/// Variables cargo sets for the package under test (`CARGO_PKG_NAME`, `CARGO_MANIFEST_DIR`,
-/// ...), which must not reach a nested cargo: ring, which xtask uses through hub-client, is
-/// fingerprinted with some of them, so cargo would rebuild xtask, and on Windows that fails while
-/// `cargo xtask ci` is running the executable. Same list as `is_package_variable` in
-/// `xtask/src/ci.rs`, which strips them from the cargo commands xtask runs.
-fn is_package_variable(name: &str) -> bool {
-    const PREFIXES: &[&str] = &["CARGO_PKG_", "CARGO_MANIFEST_", "CARGO_BIN_"];
-    const NAMES: &[&str] = &[
-        "CARGO_CRATE_NAME",
-        "CARGO_PRIMARY_PACKAGE",
-        "CARGO_TARGET_TMPDIR",
-        "CARGO_RUSTC_CURRENT_DIR",
-        "OUT_DIR",
-    ];
-    PREFIXES.iter().any(|p| name.starts_with(p)) || NAMES.contains(&name)
-}
-
-/// `cargo xtask render-scripts --version <VERSION> --base <base> --out <out>`, without the
-/// package variables of this test (see `is_package_variable`).
-fn render(base: &str, out: &Path) {
-    let _one = RENDER.lock().unwrap_or_else(|p| p.into_inner());
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-    let mut cmd = Command::new(cargo);
-    for (name, _) in std::env::vars_os() {
-        if name.to_str().is_some_and(is_package_variable) {
-            cmd.env_remove(name);
-        }
-    }
-    let status = cmd
-        .args([
-            "run",
-            "--quiet",
-            "--package",
-            "xtask",
-            "--",
-            "render-scripts",
-        ])
-        .args(["--version", VERSION, "--base", base, "--out"])
-        .arg(out)
-        .current_dir(repo_root())
-        .stdout(Stdio::null())
-        .status()
-        .unwrap();
-    assert!(status.success(), "render-scripts failed");
 }
 
 /// Runs `cmd`; the test fails when it, or something it started, keeps stdout or stderr open
@@ -155,7 +98,7 @@ impl Setup {
             common::sha256sums(&assets).as_bytes(),
         );
         let scripts = root.join("scripts");
-        render(&server.base(), &scripts);
+        render_scripts(VERSION, &server.base(), &scripts);
         let s = suffix();
         Setup {
             names: Names {

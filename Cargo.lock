@@ -986,6 +986,7 @@ dependencies = [
  "futures-util",
  "http-body-util",
  "hub-agent",
+ "hub-client",
  "hub-http",
  "hub-platform",
  "hub-ssh",

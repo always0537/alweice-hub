@@ -43,11 +43,12 @@ const NAME_MAX_CHARS: usize = 40;
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route(MACHINES_PATH, get(list))
+        .route(MACHINES_PATH, get(list).post(super::add::add))
         .route(MACHINE_PATH, patch(rename).delete(remove))
         .route(CONNECT_PATH, post(connect))
         .route(HOST_KEY_PROBE_PATH, post(check_host_key))
         .route(HOST_KEY_PATH, post(accept_host_key))
+        .merge(super::add::routes())
 }
 
 /// A machine name as given (renaming, adding), without the spaces around it, or
@@ -214,20 +215,19 @@ async fn connect(
     (StatusCode::ACCEPTED, Json(json!({}))).into_response()
 }
 
-/// What a host key check that could not be made answers. Nothing about the machine changes.
-fn probe_failed(state: &AppState, name: &str, e: SshError) -> ApiError {
+/// What a host key check (probe) that could not be made answers; `what` names it for the log
+/// ("check the host key of machine x"). Nothing is trusted or changed.
+pub(super) fn probe_failed(state: &AppState, what: &str, e: SshError) -> ApiError {
+    if let SshError::Io(_) = e {
+        return state.internal(what, e);
+    }
+    state.log.info(&format!("Couldn't {what}: {e}"));
     match e {
-        SshError::Io(_) => state.internal(&format!("check the host key of machine {name}"), e),
-        e => {
-            state.log.info(&format!(
-                "Couldn't check the host key of machine {name}: {e}"
-            ));
-            match e {
-                SshError::Timeout => ApiError::timeout(),
-                SshError::SshMissing => ApiError::ssh_missing(),
-                _ => ApiError::unreachable(),
-            }
-        }
+        SshError::Timeout => ApiError::timeout(),
+        SshError::SshMissing => ApiError::ssh_missing(),
+        // A jump host's key, which the user's own known_hosts must hold.
+        SshError::HostKeyUnknown => ApiError::host_key_unknown(),
+        _ => ApiError::unreachable(),
     }
 }
 
@@ -245,13 +245,14 @@ async fn check_host_key(
     let Some(row) = state.machines.row(&id) else {
         return ApiError::machine_not_found().into_response();
     };
+    let what = format!("check the host key of machine {}", row.name);
     let target = match parse_target(&row.target) {
         Ok(target) => target,
-        Err(e) => return probe_failed(&state, &row.name, e).into_response(),
+        Err(e) => return probe_failed(&state, &what, e).into_response(),
     };
     let probe = match state.machines.ssh().probe(&target).await {
         Ok(probe) => probe,
-        Err(e) => return probe_failed(&state, &row.name, e).into_response(),
+        Err(e) => return probe_failed(&state, &what, e).into_response(),
     };
     let (fingerprint, key_type) = (probe.fingerprint.clone(), probe.key_type.clone());
     let probe_id = state.probes.put(Probed::new(probe, target, None, Some(id)));

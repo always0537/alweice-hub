@@ -29,6 +29,7 @@ use tokio::task::JoinHandle;
 use crate::log::Log;
 use crate::server::Db;
 
+pub(crate) mod add;
 pub(crate) mod api;
 mod cache;
 pub(crate) mod forward;
@@ -177,7 +178,7 @@ pub(crate) struct Opened {
     pub remote_port: u16,
     /// `None` from a remote too old to report one.
     pub hub_id: Option<String>,
-    // Read by adding a machine (PRD33-S9), which comes later.
+    // Nothing reads these two yet: what they mean reaches the user through `warnings`.
     #[allow(dead_code)]
     pub bound_to_session: bool,
     #[allow(dead_code)]
@@ -724,15 +725,12 @@ impl Machines {
 
     /// The first half of the connection steps, for a machine not on the list yet (adding one):
     /// see [`Opened`].
-    // Adding machines (PRD33-S9) comes later.
-    #[allow(dead_code)]
     pub(crate) async fn open(&self, p: &Pinned, os: &str) -> Result<Opened, OpenError> {
         self.open_while(p, os, &|| true).await
     }
 
     /// The second half: `opened` becomes the connection of machine `id` (on the list), which
     /// is then connected; any attempt to connect it that is under way gives up.
-    #[allow(dead_code)]
     pub(crate) async fn attach(&self, id: &MachineId, opened: Opened) {
         self.attach_as(id, opened, None).await;
     }

@@ -296,6 +296,102 @@ impl ApiError {
         )
     }
 
+    /// A target to add that is neither a `Host` of the ssh config nor `user@host[:port]`.
+    pub fn invalid_target() -> ApiError {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "INVALID_TARGET",
+            "Enter an SSH host from your config or user@host[:port].",
+        )
+    }
+
+    /// ssh could not check a host key it needs before the machine's own: a jump host's.
+    pub fn host_key_unknown() -> ApiError {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            "HOST_KEY_UNKNOWN",
+            "The jump host's key is not trusted yet. Connect to it once with ssh in a terminal first.",
+        )
+    }
+
+    /// The machine's host key is not the one the user checked.
+    pub fn host_key_mismatch() -> ApiError {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            "HOST_KEY_MISMATCH",
+            "The host key changed since you checked it. Check it again.",
+        )
+    }
+
+    /// The machine refused the hub's keys and the password.
+    pub fn auth_failed() -> ApiError {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            "AUTH_FAILED",
+            "Wrong password, or this account doesn't accept it.",
+        )
+    }
+
+    /// The same machine (`user@host:port` as the ssh config resolves it) is being added already.
+    pub fn duplicate_job() -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "DUPLICATE",
+            "This machine is already being added.",
+        )
+    }
+
+    // The ones below only end a job of adding a machine (`machine.add` `failed`); their status
+    // is never sent.
+
+    pub fn root_user() -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "ROOT_USER",
+            "Alweice Hub doesn't run as root. Use another account.",
+        )
+    }
+
+    pub fn unsupported_os() -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "UNSUPPORTED_OS",
+            "This system isn't supported. Supported: Windows 11 24H2+ x64, Linux x86_64, Linux aarch64.",
+        )
+    }
+
+    /// The hub being added is on the list already, as `name`.
+    pub fn duplicate(name: &str) -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "DUPLICATE",
+            format!("This Hub is already on the list as \"{name}\"."),
+        )
+    }
+
+    /// The hub being added is the one answering.
+    pub fn self_hub() -> ApiError {
+        Self::new(
+            StatusCode::CONFLICT,
+            "SELF",
+            "This is the Hub you're using now.",
+        )
+    }
+
+    /// The user cancelled the job.
+    pub fn cancelled() -> ApiError {
+        Self::new(StatusCode::CONFLICT, "CANCELLED", "Cancelled.")
+    }
+
+    /// `log` is the install's log on the machine, when its output named one.
+    pub fn install_failed(log: Option<&str>) -> ApiError {
+        let message = match log {
+            Some(log) => format!("Install failed on the machine. Log: {log}"),
+            None => "Install failed on the machine.".to_string(),
+        };
+        Self::new(StatusCode::BAD_GATEWAY, "INSTALL_FAILED", message)
+    }
+
     /// Not in the API's list of common codes; `OPTIONS` (no CORS) and wrong methods get it.
     pub fn method_not_allowed() -> ApiError {
         Self::new(

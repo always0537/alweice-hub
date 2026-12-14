@@ -46,6 +46,7 @@ use crate::guard;
 use crate::hub;
 use crate::lock::{self, Locks};
 use crate::log::Log;
+use crate::machines::add::Jobs;
 use crate::machines::probes::Probes;
 use crate::machines::relay::Relay;
 use crate::machines::{self, Machines};
@@ -160,10 +161,28 @@ pub struct TestHooks {
     /// tests that run the core in-process.
     #[cfg(feature = "test-hooks")]
     pub ssh_config: Option<PathBuf>,
+    /// The `ssh` and `ssh-keygen` the machines run instead of the ones found on this machine
+    /// (a test's `ssh` that stops answering, as a machine gone quiet does). Only for tests that
+    /// run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub ssh_programs: Option<(PathBuf, PathBuf)>,
     /// How long a remote core may take to answer through a new forward; `None` is 30 seconds.
     /// Only for tests that run the core in-process.
     #[cfg(feature = "test-hooks")]
     pub remote_start_wait: Option<Duration>,
+    /// `HUB_TEST_INSTALL_BASE`: where a machine being added downloads the install script from,
+    /// instead of the GitHub Pages site (`<base>/install.sh`, `<base>/install.ps1`).
+    #[cfg(feature = "test-hooks")]
+    pub install_base: Option<String>,
+    /// The `hubId` the `hub` step of adding a machine reads instead of the remote's (a hub
+    /// installed by the test itself has an id the test cannot know beforehand). Only for tests
+    /// that run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub add_hub_id: Option<String>,
+    /// The `hub` step of adding a machine waits for a permit of this once it has read the
+    /// `hubId`, so a test can cancel it there. Only for tests that run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub add_hold: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl TestHooks {
@@ -260,10 +279,15 @@ impl TestHooks {
 
     /// The SSH calls for the machines, with the test's ssh config when there is one.
     fn ssh(&self, data_dir: PathBuf, askpass_exe: PathBuf) -> hub_ssh::Ssh {
-        let ssh = hub_ssh::Ssh::new(data_dir, askpass_exe);
+        #[allow(unused_mut)]
+        let mut ssh = hub_ssh::Ssh::new(data_dir, askpass_exe);
+        #[cfg(feature = "test-hooks")]
+        if let Some((program, keygen)) = &self.ssh_programs {
+            ssh = ssh.with_ssh_program(program.clone(), keygen.clone());
+        }
         #[cfg(feature = "test-hooks")]
         if let Some(config) = &self.ssh_config {
-            return ssh.with_config_file(config.clone());
+            ssh = ssh.with_config_file(config.clone());
         }
         ssh
     }
@@ -275,6 +299,31 @@ impl TestHooks {
             return wait;
         }
         machines::START_WAIT
+    }
+
+    /// Where a machine being added downloads the install script from.
+    pub(crate) fn install_base(&self) -> &str {
+        #[cfg(feature = "test-hooks")]
+        if let Some(base) = &self.install_base {
+            return base;
+        }
+        machines::add::INSTALL_BASE
+    }
+
+    /// The `hubId` adding a machine reads instead of the remote's, when a test set one.
+    pub(crate) fn add_hub_id(&self) -> Option<&str> {
+        #[cfg(feature = "test-hooks")]
+        return self.add_hub_id.as_deref();
+        #[cfg(not(feature = "test-hooks"))]
+        None
+    }
+
+    /// What the `hub` step of adding a machine waits for, when a test set it.
+    pub(crate) fn add_hold(&self) -> Option<Arc<tokio::sync::Semaphore>> {
+        #[cfg(feature = "test-hooks")]
+        return self.add_hold.clone();
+        #[cfg(not(feature = "test-hooks"))]
+        None
     }
 
     /// The version this core reports.
@@ -344,6 +393,8 @@ pub struct AppState {
     pub(crate) relay: Relay,
     /// The host key checks waiting for the user (PRD-33); empty at start.
     pub(crate) probes: Probes,
+    /// The jobs adding (or redeploying) a machine that are under way (PRD-33).
+    pub(crate) add_jobs: Jobs,
 }
 
 impl AppState {
@@ -643,6 +694,7 @@ pub async fn serve(
         machines: machines.clone(),
         relay: relay.clone(),
         probes,
+        add_jobs: Jobs::default(),
     });
     let app = router(state);
     let (stop, stopped) = oneshot::channel::<()>();

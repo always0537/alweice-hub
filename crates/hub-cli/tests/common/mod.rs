@@ -8,6 +8,9 @@ pub mod install_env;
 #[cfg(feature = "test-hooks")]
 pub mod update_env;
 
+#[cfg(feature = "test-hooks")]
+pub use hub_client::testing::scripts::sha256sums;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -478,21 +481,4 @@ pub fn web_tarball(version: &str) -> Vec<u8> {
             .unwrap();
     }
     builder.into_inner().unwrap().finish().unwrap()
-}
-
-/// SHA-256 as 64 lowercase hex characters.
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::Digest;
-    sha2::Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-/// A `SHA256SUMS` for the files.
-pub fn sha256sums(files: &[(&str, &[u8])]) -> String {
-    files
-        .iter()
-        .map(|(name, bytes)| format!("{}  {name}\n", sha256_hex(bytes)))
-        .collect()
 }

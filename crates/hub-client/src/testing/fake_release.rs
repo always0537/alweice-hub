@@ -13,8 +13,8 @@
 //! ```
 //!
 //! [`FakeRelease::start_on`] `0.0.0.0` serves containers too, and `put_file` serves any path.
-//! Paths nothing was `put` for answer 404 too. Each connection serves one request and closes
-//! once the client has closed its side.
+//! Paths nothing was `put` for answer 404 too, and `hang` makes one never answer. Each connection
+//! serves one request and closes once the client has closed its side.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -29,12 +29,16 @@ enum Answer {
     Bytes(Vec<u8>),
     NotFound,
     Redirect(String),
+    /// Keeps the connection open and never answers.
+    Hang,
 }
 
 #[derive(Default)]
 struct State {
     answers: HashMap<String, Answer>,
     requests: Vec<String>,
+    /// The connections of `Hang` answers, held open until the server is dropped.
+    held: Vec<TcpStream>,
 }
 
 pub struct FakeRelease {
@@ -88,6 +92,10 @@ fn respond(mut stream: TcpStream, state: &Mutex<State>) {
             .unwrap_or(Answer::NotFound)
     };
     let (head, body) = match answer {
+        Answer::Hang => {
+            state.lock().expect("fake release state").held.push(stream);
+            return;
+        }
         Answer::Bytes(bytes) => (
             format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -188,6 +196,11 @@ impl FakeRelease {
     /// Answers 404 at `/v<version>/<name>`.
     pub fn not_found(&self, version: &str, name: &str) {
         self.set(version, name, Answer::NotFound);
+    }
+
+    /// Accepts requests for `/v<version>/<name>` and never answers them: a download that hangs.
+    pub fn hang(&self, version: &str, name: &str) {
+        self.set(version, name, Answer::Hang);
     }
 
     /// Answers `302 Found` to `location` at `/v<version>/<name>`.

@@ -18,8 +18,8 @@ pub fn npm_program(name: &str) -> String {
 /// Variables `cargo run` sets for the package it runs (`CARGO_PKG_NAME`, `CARGO_MANIFEST_DIR`,
 /// ...). ring, which xtask uses through hub-client, is fingerprinted with some of them, so a
 /// nested cargo that sees them rebuilds ring and everything above it, xtask included; on Windows
-/// that fails while `cargo xtask` is running the executable. `crates/hub-cli/tests/scripts.rs`
-/// keeps the same list for the cargo it runs.
+/// that fails while `cargo xtask` is running the executable.
+/// `crates/hub-client/src/testing/scripts.rs` keeps the same list for the cargo it runs.
 fn is_package_variable(name: &str) -> bool {
     const PREFIXES: &[&str] = &["CARGO_PKG_", "CARGO_MANIFEST_", "CARGO_BIN_"];
     const NAMES: &[&str] = &[

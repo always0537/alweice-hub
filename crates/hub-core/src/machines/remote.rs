@@ -57,6 +57,86 @@ impl RemoteKind {
         }
     }
 
+    /// Whether the remote hub's executable is there: sh exits 0 or 1, PowerShell prints `True`
+    /// or `False`.
+    pub(crate) fn has_hub(self) -> RemoteCmd {
+        match self {
+            RemoteKind::Linux => RemoteCmd::sh(r#"test -x "$HOME/.alweice-hub/bin/alweice-hub""#),
+            RemoteKind::Windows => RemoteCmd::powershell(
+                r#"Test-Path "$env:USERPROFILE\.alweice-hub\bin\alweice-hub.exe""#,
+            ),
+        }
+    }
+
+    /// Whether the remote hub's data folder is there (a hub uninstalled without `--purge`
+    /// leaves it): sh exits 0 or 1, PowerShell prints `True` or `False`.
+    pub(crate) fn has_data(self) -> RemoteCmd {
+        match self {
+            RemoteKind::Linux => RemoteCmd::sh(r#"test -d "$HOME/.alweice-hub""#),
+            RemoteKind::Windows => {
+                RemoteCmd::powershell(r#"Test-Path "$env:USERPROFILE\.alweice-hub""#)
+            }
+        }
+    }
+
+    /// Removes the remote hub and keeps its data folder.
+    pub(crate) fn uninstall(self) -> RemoteCmd {
+        match self {
+            RemoteKind::Linux => RemoteCmd::sh(r#""$HOME/.alweice-hub/bin/alweice-hub" uninstall"#),
+            RemoteKind::Windows => RemoteCmd::powershell(
+                r#"& "$env:USERPROFILE\.alweice-hub\bin\alweice-hub.exe" uninstall"#,
+            ),
+        }
+    }
+
+    /// Removes the remote hub and its data folder.
+    pub(crate) fn purge(self) -> RemoteCmd {
+        match self {
+            RemoteKind::Linux => {
+                RemoteCmd::sh(r#""$HOME/.alweice-hub/bin/alweice-hub" uninstall --purge"#)
+            }
+            RemoteKind::Windows => RemoteCmd::powershell(
+                r#"& "$env:USERPROFILE\.alweice-hub\bin\alweice-hub.exe" uninstall --purge"#,
+            ),
+        }
+    }
+
+    /// Downloads the install script from `base` and runs it with `--port auto` (the remote's
+    /// own ports are unknown here), the pid of the shell running it in
+    /// `~/.alweice-hub-install.pid` meanwhile, for [`RemoteKind::stop_install`].
+    ///
+    /// Linux: `setsid` makes that shell the leader of a process group of its own, so the whole
+    /// install (the download, `alweice-hub install`) can be ended at once by the group. `-w`, or
+    /// `setsid` returns at once when it has to fork and ssh would say the install is done. The
+    /// script is read whole before it runs: in `curl | sh` a failed download would end `sh`
+    /// with 0.
+    pub(crate) fn install(self, base: &str) -> Result<RemoteCmd, SshError> {
+        let cmd = match self {
+            RemoteKind::Linux => RemoteCmd::sh(
+                r#"setsid -w sh -c 'echo $$ > "$HOME/.alweice-hub-install.pid"; if command -v curl >/dev/null 2>&1; then s=$(curl -fsSL {base}/install.sh); else s=$(wget -qO- {base}/install.sh); fi && printf "%s\n" "$s" | sh -s -- --port auto; code=$?; rm -f "$HOME/.alweice-hub-install.pid"; exit $code'"#,
+            ),
+            RemoteKind::Windows => RemoteCmd::powershell(
+                r#"Set-Content -Path "$env:USERPROFILE\.alweice-hub-install.pid" -Value $PID; $env:ALWEICE_HUB_PORT = 'auto'; try { irm {base}/install.ps1 | iex; $code = 0 } catch { Write-Error $_; $code = 1 } finally { Remove-Item -Force "$env:USERPROFILE\.alweice-hub-install.pid" -ErrorAction SilentlyContinue }; exit $code"#,
+            ),
+        };
+        cmd.url("base", base)
+    }
+
+    /// Ends a running [`RemoteKind::install`] and everything it started, and waits until it
+    /// has. Both wait up to 5 seconds for the pid file (the install may only be starting). Linux
+    /// sends TERM to the group, and KILL after 10 seconds; Windows stops the shell and every
+    /// process under it, children first. Nothing to end is not an error.
+    pub(crate) fn stop_install(self) -> RemoteCmd {
+        match self {
+            RemoteKind::Linux => RemoteCmd::sh(
+                r#"f="$HOME/.alweice-hub-install.pid"; i=0; while [ ! -s "$f" ] && [ $i -lt 5 ]; do sleep 1; i=$((i+1)); done; [ -s "$f" ] || exit 0; g=$(cat "$f"); case "$g" in ""|*[!0-9]*) exit 0;; esac; kill -TERM -"$g" 2>/dev/null; i=0; while kill -0 -"$g" 2>/dev/null; do if [ $i -ge 10 ]; then kill -KILL -"$g" 2>/dev/null; break; fi; sleep 1; i=$((i+1)); done; rm -f "$f"; exit 0"#,
+            ),
+            RemoteKind::Windows => RemoteCmd::powershell(
+                r#"$f = "$env:USERPROFILE\.alweice-hub-install.pid"; for ($i = 0; ($i -lt 5) -and -not (Test-Path $f); $i++) { Start-Sleep -Seconds 1 }; if (-not (Test-Path $f)) { exit 0 }; $root = [int](Get-Content -Raw $f).Trim(); function Stop-Tree([int]$Id) { Get-CimInstance Win32_Process -Filter "ParentProcessId=$Id" | ForEach-Object { Stop-Tree $_.ProcessId }; Stop-Process -Id $Id -Force -ErrorAction SilentlyContinue }; Stop-Tree $root; Remove-Item -Force $f -ErrorAction SilentlyContinue; exit 0"#,
+            ),
+        }
+    }
+
     /// The forward's remote command: starts the core when it is not running, then waits until
     /// its stdin closes, which is when the forward ends. Not a `sleep` loop: without a terminal
     /// a lost connection sends it no SIGHUP, and one would be left behind per connection.
