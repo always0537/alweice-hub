@@ -18,7 +18,9 @@ mod background;
 mod items;
 mod limits;
 mod requests;
+mod rollout;
 mod server;
+mod sessions;
 
 #[cfg(test)]
 mod tests;
@@ -106,7 +108,7 @@ impl AgentKind for Codex {
     }
 
     fn sessions(&self) -> &dyn SessionDriver {
-        &crate::session::UNSUPPORTED
+        &sessions::CODEX_SESSIONS
     }
 
     fn quota(&self) -> Option<&dyn crate::quota::QuotaReader> {

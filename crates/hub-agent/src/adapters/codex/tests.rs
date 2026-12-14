@@ -106,7 +106,8 @@ async fn sessions_and_quota_come_later() {
         env: &env,
         dir: None,
     };
-    assert_eq!(
+    // Sessions are read now (no codex on PATH here); quota still comes later.
+    assert_ne!(
         Codex.sessions().list_existing(ctx, home.path()).await,
         Err(not_supported())
     );
