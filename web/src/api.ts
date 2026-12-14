@@ -950,6 +950,97 @@ export async function listMachines(): Promise<{ machines: MachineView[]; configH
   return (await res.json()) as { machines: MachineView[]; configHosts: string[] }
 }
 
+// Managing the other machines. These are the local core's own endpoints (`/api/machines/<id>/…`
+// without a further `/api`), so none of them takes a machine.
+
+const machineAt = (id: string, rest = '') => `/api/machines/${encodeURIComponent(id)}${rest}`
+
+export async function renameMachine(id: string, name: string): Promise<MachineView> {
+  const res = await request('PATCH', machineAt(id), { name })
+  return (await res.json()) as MachineView
+}
+
+/** Forgets the machine; its Hub keeps running there. */
+export async function removeMachine(id: string): Promise<void> {
+  await request('DELETE', machineAt(id))
+}
+
+/**
+ * Connects to the machine again; with `password`, first puts this Hub's key on it. How it went
+ * comes as `machine.state` events.
+ */
+export async function connectMachine(id: string, password?: string): Promise<void> {
+  await request('POST', machineAt(id, '/connect'), password === undefined ? {} : { password })
+}
+
+/** A host key the core read from a machine, to be accepted by `probe` while it lasts. */
+export interface HostKeyProbe {
+  probe: string
+  fingerprint: string
+  keyType: string
+}
+
+/** Reads the machine's host key as it is now (the core waits up to 20 seconds for it). */
+export async function probeHostKey(id: string): Promise<HostKeyProbe> {
+  const res = await request('POST', machineAt(id, '/host-key/probe'), {}, SLOW_TIMEOUT_MS)
+  return (await res.json()) as HostKeyProbe
+}
+
+/** Trusts the host key `probe` read from now on. */
+export async function acceptHostKey(id: string, probe: string): Promise<void> {
+  await request('POST', machineAt(id, '/host-key'), { probe })
+}
+
+/** What the core found at an SSH target, for adding it as a machine. */
+export interface TargetProbe {
+  /** Names this check while it lasts, for `addMachine`. */
+  probe: string
+  /** Where the target leads, after `~/.ssh/config`. */
+  resolved: { host: string; port: number; user: string }
+  keyType: string
+  fingerprint: string
+  /** Whether a key of this computer already signs in there (otherwise a password will be asked). */
+  keyWorks: boolean
+  suggestedName: string
+}
+
+/**
+ * Reads the host key at `target` (a Host of `~/.ssh/config`, or `user@host[:port]`); the core
+ * runs `ssh -G`, then waits up to 20 seconds for the key.
+ */
+export async function probeTarget(target: string): Promise<TargetProbe> {
+  const res = await request('POST', '/api/machines/probe', { target }, SLOW_TIMEOUT_MS)
+  return (await res.json()) as TargetProbe
+}
+
+/**
+ * Adds the machine `probe` checked, trusting the host key it read; its progress comes as
+ * `machine.add` events of `job`. `password` is used once, to put this Hub's key on it.
+ */
+export async function addMachine(
+  probe: string,
+  name: string,
+  password?: string,
+): Promise<{ job: string }> {
+  const body = password === undefined ? { probe, name } : { probe, name, password }
+  const res = await request('POST', '/api/machines', body)
+  return (await res.json()) as { job: string }
+}
+
+/**
+ * Stops a job adding a machine; it then ends `failed` `CANCELLED`, undoing what it did. A job
+ * already over answers 404.
+ */
+export async function cancelAddJob(job: string): Promise<void> {
+  await request('DELETE', `/api/machines/jobs/${encodeURIComponent(job)}`)
+}
+
+/** Installs the Hub on the machine again; its progress comes as `machine.add` events of `job`. */
+export async function redeployMachine(id: string): Promise<{ job: string }> {
+  const res = await request('POST', machineAt(id, '/redeploy'), {})
+  return (await res.json()) as { job: string }
+}
+
 // Passkeys (PRD-27): setting one up for this device and unlocking with it. The binary fields are
 // base64url without padding; webauthn.ts turns them into bytes for the browser and back.
 

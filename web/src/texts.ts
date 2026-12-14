@@ -1,6 +1,6 @@
 // Every text the web app shows. Error messages and hints from the core are shown as the core
 // sent them.
-import type { BackgroundKind } from './api'
+import type { BackgroundKind, MachineState, MachineView, MachineWarning } from './api'
 import type { Summary, SummaryKind } from './components/conversation/turns'
 
 /** `1 edit`, `2 edits`. */
@@ -80,6 +80,58 @@ export const texts = {
   passkeyUseLocalhost: (port: string) =>
     `Fingerprint unlock works at http://localhost${port ? ':' + port : ''}. Open the Hub there to set it up.`,
   passkeyNeedsHostname: 'Fingerprint unlock needs a web address with a name, not an IP address.',
+  // The machines dialog (PRD-33).
+  machines: 'Machines',
+  noMachines: 'No other machines added yet.',
+  addMachine: 'Add machine',
+  machineTargetLabel: 'SSH host',
+  machineTargetHint: 'A Host from your SSH config, or user@host[:port]',
+  next: 'Next',
+  confirmFingerprint: "Check that this is your machine's host key:",
+  addMachineConfirm: 'Add',
+  tryAgain: 'Try again',
+  showLog: 'Show log',
+  machineState: {
+    connected: 'Connected',
+    connecting: 'Connecting…',
+    offline: 'Offline',
+  } satisfies Record<MachineState, string>,
+  // A reason a newer core names that this list lacks is not shown.
+  machineReason: {
+    unreachable: "Can't reach it",
+    timeout: "It didn't answer in time",
+    auth_failed: 'Sign-in failed',
+    host_key_changed: 'Host key changed',
+    host_key_unknown: "The jump host's key isn't trusted",
+    hub_missing: 'Alweice Hub is missing',
+    start_failed: "Alweice Hub didn't start",
+    ssh_missing: 'No ssh on this computer',
+    disconnected: 'Disconnected',
+  } as Record<string, string | undefined>,
+  machineOs: { linux: 'Linux', windows: 'Windows' } satisfies Record<MachineView['os'], string>,
+  machineWarning: (w: MachineWarning) =>
+    w.kind === 'linger'
+      ? `If this computer disconnects, the machine's Alweice Hub and conversations stop. To keep them running, run: sudo loginctl enable-linger ${w.user}`
+      : "If this computer disconnects, the machine's Alweice Hub and conversations stop: it runs inside this computer's SSH session.",
+  reconnect: 'Reconnect',
+  enterPassword: 'Enter password again',
+  enterPasswordFor: (who: string) => `Password for ${who}`,
+  passwordUsedOnce: "Used once to put this Hub's key on the machine. It isn't saved.",
+  redeploy: 'Redeploy',
+  checkHostKey: 'Check the new host key',
+  hostKeyChangedWarning:
+    "This machine's host key changed. Someone may be pretending to be it. Accept the new key only if you know why it changed.",
+  acceptHostKey: 'Accept the new key',
+  checkingMachine: 'Checking…',
+  removeMachineConfirm: (name: string) =>
+    `Remove "${name}"? Alweice Hub on it keeps running and is not uninstalled.`,
+  // The steps of adding a machine (and of installing its Hub again), in order.
+  addStep: {
+    connect: 'Connect',
+    system: 'Check the system',
+    install: 'Install Alweice Hub',
+    hub: 'Connect to Alweice Hub',
+  },
   conversationGone: 'That conversation no longer exists.',
   unreachable: "Can't reach Alweice Hub. Is it running? Start it with alweice-hub start.",
   machineUnreachable: "Can't reach this machine.",
