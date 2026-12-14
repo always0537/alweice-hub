@@ -95,6 +95,7 @@ fn every_agent_route_needs_sign_in() {
         ("PATCH", "/api/agents/x"),
         ("DELETE", "/api/agents/x"),
         ("PUT", "/api/agents/default"),
+        ("GET", "/api/agents/x/account"),
     ] {
         let headers: &[(&str, &str)] = if method == "GET" { &[] } else { &[JSON] };
         let body = (method != "GET").then_some("{}");
@@ -433,7 +434,7 @@ fn without_a_home_folder_only_the_agent_routes_fail() {
     let mut c = core();
     c.no_home = true;
     c.restart();
-    for path in ["/api/agents", "/api/agents/scan"] {
+    for path in ["/api/agents", "/api/agents/scan", "/api/agents/x/account"] {
         let r = get(&c, path);
         assert_eq!(r.status, 500, "{path}");
         assert_eq!(r.code(), "INTERNAL");
@@ -507,4 +508,118 @@ fn removing_the_default_agent_leaves_no_default() {
     );
     assert_eq!(r.status, 204, "{}", r.body);
     assert_eq!(default_id(&c), Value::Null);
+}
+
+fn write_email(file: &Path, email: &str) {
+    fs::write(
+        file,
+        json!({ "oauthAccount": { "emailAddress": email } }).to_string(),
+    )
+    .unwrap();
+}
+
+fn account_of(c: &TestCore, agent: &Value) -> Resp {
+    get(
+        c,
+        &format!("/api/agents/{}/account", agent["id"].as_str().unwrap()),
+    )
+}
+
+/// Two Claude agents, the default folder's signed in as `a@example.com` and
+/// `~/.claude-person`'s as `b@example.com`.
+fn two_accounts(c: &TestCore) -> (Value, Value) {
+    write_email(&c.home().join(".claude.json"), "a@example.com");
+    write_email(
+        &c.home().join(".claude-person").join(".claude.json"),
+        "b@example.com",
+    );
+    (
+        added(c, "claude", None, "work"),
+        added(c, "claude", Some("~/.claude-person"), "person"),
+    )
+}
+
+#[test]
+fn account_email_per_agent() {
+    let c = core();
+    let (work, person) = two_accounts(&c);
+    for (agent, email) in [(&work, "a@example.com"), (&person, "b@example.com")] {
+        let r = account_of(&c, agent);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(r.json(), json!({ "email": email }));
+    }
+}
+
+#[test]
+fn account_email_is_read_on_each_request() {
+    let c = core();
+    let state = c.home().join(".claude.json");
+    write_email(&state, "a@example.com");
+    let a = added(&c, "claude", None, "work");
+    assert_eq!(
+        account_of(&c, &a).json(),
+        json!({ "email": "a@example.com" })
+    );
+    write_email(&state, "c@example.com");
+    assert_eq!(
+        account_of(&c, &a).json(),
+        json!({ "email": "c@example.com" })
+    );
+    fs::write(&state, r#"{"numStartups":3}"#).unwrap();
+    let r = account_of(&c, &a);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json(), json!({ "email": null }));
+}
+
+#[test]
+fn account_email_of_a_broken_file_is_null() {
+    let c = core();
+    fs::write(c.home().join(".claude.json"), r#"{"oauthAccount": {"#).unwrap();
+    let a = added(&c, "claude", None, "work");
+    let r = account_of(&c, &a);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json(), json!({ "email": null }));
+}
+
+#[test]
+fn account_email_errors() {
+    let c = core();
+    assert_error(
+        &get(&c, "/api/agents/nope/account"),
+        404,
+        "NOT_FOUND",
+        "Agent not found.",
+    );
+    c.db()
+        .execute(
+            "INSERT INTO agents (id, kind, dir, dir_key, name, name_key) \
+             VALUES ('gone1', 'gone', NULL, '', 'old', 'old')",
+            [],
+        )
+        .unwrap();
+    let r = get(&c, "/api/agents/gone1/account");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json(), json!({ "email": null }));
+}
+
+#[test]
+fn account_email_is_not_logged() {
+    let c = core();
+    let (work, person) = two_accounts(&c);
+    assert_eq!(
+        account_of(&c, &work).json(),
+        json!({ "email": "a@example.com" })
+    );
+    assert_eq!(
+        account_of(&c, &person).json(),
+        json!({ "email": "b@example.com" })
+    );
+    fs::write(c.home().join(".claude.json"), r#"{"oauthAccount": {"#).unwrap();
+    assert_eq!(account_of(&c, &work).json(), json!({ "email": null }));
+    for file in files_under(&c.data_dir().join("logs")) {
+        let text = String::from_utf8_lossy(&fs::read(&file).unwrap()).into_owned();
+        for email in ["a@example.com", "b@example.com"] {
+            assert!(!text.contains(email), "{} has {email}", file.display());
+        }
+    }
 }
