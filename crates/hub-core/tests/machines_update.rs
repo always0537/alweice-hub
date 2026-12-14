@@ -7,8 +7,9 @@ mod common;
 
 use std::time::Duration;
 
-use common::machines::{connect_to, eventually};
-use common::{TestCore, next, try_connect};
+use common::machines::{NO_RELEASE, browser, connect_to, eventually, with_token};
+use common::{TestCore, live, next, sign_in, try_connect};
+use hub_core::machines::MachineState;
 use hub_core::self_update::UpdateResult;
 use serde_json::{Value, json};
 
@@ -135,4 +136,94 @@ fn the_state_said_again_after_an_update_keeps_the_relay_that_runs() {
         }
     }
     assert_eq!(resyncs, 1);
+}
+
+fn signed_in(c: &TestCore) -> String {
+    c.set_password(live::PASSWORD);
+    sign_in(c)
+}
+
+#[test]
+fn a_remote_update_is_not_forwarded() {
+    let (a, b) = pair();
+    let cookie = signed_in(&a);
+    let path = "/api/machines/m1/api/hub/update";
+    for method in ["GET", "POST"] {
+        let body = (method == "POST").then_some("{}");
+        for r in [
+            browser(&a, &cookie, method, path, body),
+            with_token(&a, method, path, body),
+        ] {
+            assert_eq!(
+                (r.status, r.code()),
+                (404, "NOT_FORWARDED".to_string()),
+                "{method}: {}",
+                r.body
+            );
+        }
+    }
+    assert_eq!(b.updater.starts(), 0);
+}
+
+#[test]
+fn reconnecting_removing_or_redeploying_waits_for_the_update() {
+    let (a, b) = pair();
+    b.updater.set_results(vec![Some(UpdateResult::Running)]);
+    let cookie = signed_in(&a);
+    update(&a);
+    eventually(WITHIN, "B was asked to update", || b.updater.starts() == 1);
+    let refused = [
+        ("POST", "/api/machines/m1/connect"),
+        ("DELETE", "/api/machines/m1"),
+        ("POST", "/api/machines/m1/redeploy"),
+    ];
+    for (method, path) in refused {
+        let r = browser(&a, &cookie, method, path, Some("{}"));
+        assert_eq!(
+            (r.status, r.code()),
+            (409, "UPDATE_RUNNING".to_string()),
+            "{method} {path}: {}",
+            r.body
+        );
+        assert_eq!(
+            r.json()["error"]["message"],
+            "An update is already running. Wait for it to finish."
+        );
+    }
+    let view = a.machines().get(&m1()).expect("still on the list");
+    assert_eq!(view.state, MachineState::Connected);
+    assert!(a.machines().is_updating(&m1()));
+    // Renaming does not touch the remote.
+    let r = browser(
+        &a,
+        &cookie,
+        "PATCH",
+        "/api/machines/m1",
+        Some(r#"{"name":"x"}"#),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(a.machines().get(&m1()).unwrap().name, "x");
+}
+
+#[test]
+fn without_an_update_they_go_ahead() {
+    let mut a = TestCore::start(&[]);
+    // The redeploy job runs on: an empty ssh config, and nothing to download from.
+    let config = a.dir.path().join("ssh_config");
+    std::fs::write(&config, "").unwrap();
+    a.ssh_config = Some(config);
+    a.install_base = Some(NO_RELEASE.to_string());
+    a.restart();
+    let b = TestCore::start(&[]);
+    for id in ["m1", "m2", "m3"] {
+        connect_to(&a, id, &b);
+    }
+    let cookie = signed_in(&a);
+    let r = browser(&a, &cookie, "POST", "/api/machines/m1/connect", Some("{}"));
+    assert_eq!(r.status, 202, "{}", r.body);
+    let r = browser(&a, &cookie, "DELETE", "/api/machines/m2", None);
+    assert_eq!(r.status, 204, "{}", r.body);
+    let r = browser(&a, &cookie, "POST", "/api/machines/m3/redeploy", Some("{}"));
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert!(r.json()["job"].is_string());
 }

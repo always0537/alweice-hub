@@ -375,6 +375,9 @@ async fn redeploy(
     let Some(row) = state.machines.row(&id) else {
         return ApiError::machine_not_found().into_response();
     };
+    if let Some(resp) = super::api::updating(&state, &id) {
+        return resp;
+    }
     let Some((job_id, cancelled)) = state.add_jobs.start(format!("machine {id}")) else {
         return ApiError::duplicate_job().into_response();
     };

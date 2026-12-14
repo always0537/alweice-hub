@@ -18,14 +18,12 @@ use serde_json::json;
 use crate::API_VERSION;
 use crate::auth::Auth;
 use crate::error::ApiError;
-use crate::self_update::{Begin, UpdateResult};
+use crate::self_update::{ALREADY_UPDATING, Begin, UpdateResult};
 use crate::server::AppState;
 
 pub const HUB_PATH: &str = "/api/hub";
 pub const STOP_PATH: &str = "/api/hub/stop";
 pub const UPDATE_PATH: &str = "/api/hub/update";
-
-const ALREADY_UPDATING: &str = "An update is already running. Wait for it to finish.";
 
 /// `{"api":1,"version":"0.3.0","pid":1234}`, with a sign-in cookie or the token.
 pub(crate) async fn info(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {

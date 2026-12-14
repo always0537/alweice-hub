@@ -26,6 +26,7 @@ use crate::auth::Auth;
 use crate::body::{object, string_field};
 use crate::error::ApiError;
 use crate::lock::browser_sign_in;
+use crate::self_update::ALREADY_UPDATING;
 use crate::server::AppState;
 
 #[cfg(test)]
@@ -49,6 +50,16 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(HOST_KEY_PROBE_PATH, post(check_host_key))
         .route(HOST_KEY_PATH, post(accept_host_key))
         .merge(super::add::routes())
+}
+
+/// `409 UPDATE_RUNNING` while the machine's hub updates (PRD-35 decision 20): reconnecting,
+/// removing or redeploying it would act on the remote hub in the middle of that. Renaming does
+/// not touch the remote and is not held back.
+pub(super) fn updating(state: &AppState, id: &MachineId) -> Option<Response> {
+    state
+        .machines
+        .is_updating(id)
+        .then(|| ApiError::update_running(ALREADY_UPDATING).into_response())
 }
 
 /// A machine name as given (renaming, adding), without the spaces around it, or
@@ -140,6 +151,9 @@ async fn remove(
     let Some(row) = state.machines.row(&id) else {
         return ApiError::machine_not_found().into_response();
     };
+    if let Some(resp) = updating(&state, &id) {
+        return resp;
+    }
     // A connected machine says it went offline (`disconnected`) just before `machine.removed`.
     state.machines.disconnect(&id, Reason::Disconnected).await;
     let row_id = id.clone();
@@ -200,6 +214,9 @@ async fn connect(
     }
     if state.machines.row(&id).is_none() {
         return ApiError::machine_not_found().into_response();
+    }
+    if let Some(resp) = updating(&state, &id) {
+        return resp;
     }
     let password = match reconnect_password(body) {
         Ok(password) => password,
