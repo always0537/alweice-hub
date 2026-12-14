@@ -2010,18 +2010,11 @@ async fn live_interrupt_leaves_subagents() {
 async fn live_interrupt_leaves_child_requests() {
     let fake = Fake::new();
     let main_turn = "01a272c5-d115-7233-b008-bf9d1c8a4a32";
-    let child = "01a272c5-e43e-7b12-853e-24ed8feade9f";
-    // Hand-written: Codex's answer to the Stop and the end of the main turn; then, once the
-    // child's approval is answered, Codex's confirmation of it.
+    // Hand-written: Codex's answer to the Stop and the end of the main turn.
     let stopped = vec![reply(&json!({})), turn_ends(main_turn, "interrupted")];
-    let confirmed = vec![note(
-        "serverRequest/resolved",
-        json!({"threadId": child, "requestId": 0}),
-    )];
     let rules = vec![
         on("turn/start", fake.jsonl("requests_child_turn.jsonl")),
         on("turn/interrupt", stopped),
-        (r#""decision":"accept""#.to_string(), confirmed),
     ];
     let (mut live, cli) = started(&fake, rules).await;
     live.prompt("x").await.unwrap();
@@ -2033,35 +2026,77 @@ async fn live_interrupt_leaves_child_requests() {
     let (answer, events) = reply_of(&mut live, stopping).await;
     assert_eq!(answer, Ok(()));
     let events = to_turn_end(&mut live, events).await;
+    // Refused when the main turn ends, just before its end, so the subagent goes on (W38).
     assert_eq!(
-        events.last(),
-        Some(&SessionEvent::TurnEnded(TurnEnd::Interrupted))
+        events[events.len() - 2..],
+        [
+            closed("c0", RequestOutcome::Cancelled, None),
+            SessionEvent::TurnEnded(TurnEnd::Interrupted),
+        ]
     );
-    assert!(
-        !events
-            .iter()
-            .any(|e| matches!(e, SessionEvent::RequestClosed { .. })),
-        "{events:?}"
+    assert_eq!(
+        answer_to(&cli, 0).await,
+        json!({"jsonrpc": "2.0", "id": 0, "result": {"decision": "decline"}})
     );
-    // Nothing answered the child's request: the Stop went out with nothing before it.
+    // The Stop itself went out with nothing before it: the child's request was left alone.
     let after_turn = sent_from(&cli, "turn/start");
-    assert_eq!(after_turn.len(), 2, "{after_turn:?}");
     assert_eq!(after_turn[1]["method"], "turn/interrupt");
     assert_eq!(
         after_turn[1]["params"],
         json!({"threadId": ID, "turnId": main_turn})
     );
+    assert_eq!(after_turn.len(), 3, "{after_turn:?}");
+    assert_eq!(
+        live.answer("c0", option("accept")).await,
+        Err(DriverError::Protocol("no pending request c0".to_string()))
+    );
+}
 
-    // Answered later, as any request.
-    live.answer("c0", option("accept")).await.unwrap();
+#[tokio::test]
+async fn live_turn_end_closes_child_questions() {
+    let fake = Fake::new();
+    let child = "01a272c5-e43e-7b12-853e-24ed8feade9f";
+    let question = json!({
+        "method": "item/tool/requestUserInput",
+        "id": 0,
+        "params": {
+            "threadId": child,
+            "turnId": "c-t1",
+            "itemId": "call_1",
+            "questions": [{"id": "q", "header": "Pick", "question": "Which?", "options": [{"label": "A"}]}],
+        },
+    })
+    .to_string();
+    let mut first = turn_begins("t1");
+    first.extend([question, turn_ends("t1", "completed")]);
+    let mut second = turn_begins("t2");
+    second.push(turn_ends("t2", "completed"));
+    let rules = vec![
+        (r#""text":"second""#.to_string(), second),
+        on("turn/start", first),
+    ];
+    let (mut live, cli) = started(&fake, rules).await;
+    live.prompt("first").await.unwrap();
+    let events = turn(&mut live).await;
     assert_eq!(
-        answer_to(&cli, 0).await,
-        recorded_answer(json!({"decision": "accept"}))
+        briefs(&events),
+        vec![
+            "turn_started".to_string(),
+            format!("{:?}", events[1]),
+            format!("{:?}", closed("c0", RequestOutcome::Cancelled, None)),
+            "turn_ended Done".to_string(),
+        ]
     );
-    assert_eq!(
-        live.next_event().await,
-        Some(closed("c0", RequestOutcome::Answered, Some("Allow once")))
-    );
+    assert!(matches!(&events[1], SessionEvent::Request(r) if r.request_id == "c0"));
+    // A question has no refusal: nothing answers it. A later turn's lines are read after
+    // anything queued at the end of this one.
+    live.prompt("second").await.unwrap();
+    turn(&mut live).await;
+    let answers: Vec<Value> = sent(&cli)
+        .into_iter()
+        .filter(|line| line["id"] == 0 && line.get("method").is_none())
+        .collect();
+    assert!(answers.is_empty(), "{answers:?}");
 }
 
 #[tokio::test]
@@ -2178,4 +2213,34 @@ async fn live_refused_turn_without_a_switch_changes_nothing() {
             }),
         ]
     );
+}
+
+#[test]
+fn child_refusals_never_end_the_child_turn() {
+    let params =
+        json!({"threadId": "child", "mode": "form", "permissions": {"network": {"enabled": true}}});
+    let cases = [
+        (
+            "item/commandExecution/requestApproval",
+            Some(json!({"decision": "decline"})),
+        ),
+        (
+            "item/fileChange/requestApproval",
+            Some(json!({"decision": "decline"})),
+        ),
+        ("execCommandApproval", Some(json!({"decision": "denied"}))),
+        ("applyPatchApproval", Some(json!({"decision": "denied"}))),
+        (
+            "mcpServer/elicitation/request",
+            Some(json!({"action": "decline", "content": null, "_meta": null})),
+        ),
+        (
+            "item/permissions/requestApproval",
+            Some(json!({"permissions": {}, "scope": "turn"})),
+        ),
+        ("item/tool/requestUserInput", None),
+    ];
+    for (method, expected) in cases {
+        assert_eq!(super::refusal(method, &params), expected, "{method}");
+    }
 }

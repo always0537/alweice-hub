@@ -158,6 +158,29 @@ enum Out {
 /// What a [`Reply`] is answered through.
 type ReplySender = tokio::sync::oneshot::Sender<Result<(), DriverError>>;
 
+/// How a child's request is refused so the child goes on (W38): never `cancel` or the legacy
+/// `abort`, which end its turn. A question has no way to refuse it: `None`.
+fn refusal(method: &str, params: &Value) -> Option<Value> {
+    let option = |id: &str| Answer::Option {
+        option_id: id.to_string(),
+    };
+    match method {
+        // Written out rather than through `to_result`: a request whose own list leaves out
+        // `decline` would get `cancel` there.
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+            Some(json!({"decision": "decline"}))
+        }
+        "execCommandApproval" | "applyPatchApproval" => Some(json!({"decision": "denied"})),
+        "mcpServer/elicitation/request" => {
+            Some(requests::to_result(method, params, &option("decline")))
+        }
+        "item/permissions/requestApproval" => {
+            Some(requests::to_result(method, params, &option("deny")))
+        }
+        _ => None,
+    }
+}
+
 /// A request of the Hub's whose response is waited for.
 enum Waiting {
     /// With the mode and model it carried, if any.
@@ -465,10 +488,7 @@ impl CodexLive {
                 // the turn `prompt` began, so it gets one with its end.
                 self.turn_refused();
                 self.queue.push_back(SessionEvent::TurnStarted {});
-                self.queue
-                    .push_back(SessionEvent::TurnEnded(TurnEnd::Error {
-                        message: e.message,
-                    }));
+                self.turn_ended(TurnEnd::Error { message: e.message });
             }
             // `run_command` returned `Ok` and the caller waits for its turn: a refusal is that
             // turn, a compaction that failed (DESIGN W6).
@@ -482,8 +502,8 @@ impl CodexLive {
                             trigger: Trigger::Manual,
                         },
                         SessionEvent::CompactEnded { ok: false },
-                        SessionEvent::TurnEnded(TurnEnd::Error { message: e.message }),
                     ]);
+                    self.turn_ended(TurnEnd::Error { message: e.message });
                 }
             }
             Waiting::Interrupt {
@@ -649,7 +669,7 @@ impl CodexLive {
                         });
                     }
                 }
-                self.queue.push_back(SessionEvent::TurnEnded(end));
+                self.turn_ended(end);
             }
             "item/started" => {
                 self.item_started(&self.thread_id.clone(), params);
@@ -751,6 +771,32 @@ impl CodexLive {
         }
     }
 
+    /// Hands out the end of this thread's turn. The core closes every request still open when
+    /// a turn ends and tells the agent nothing, so a child's request left open (W36) would
+    /// keep its subagent waiting for good: each is refused first, in a way that lets the
+    /// subagent go on, and closed (W38).
+    fn turn_ended(&mut self, end: TurnEnd) {
+        let (own, children): (Vec<Asked>, Vec<Asked>) = std::mem::take(&mut self.requests)
+            .into_iter()
+            .partition(|asked| self.is_own(&asked.params));
+        self.requests = own;
+        for asked in children {
+            if let Some(result) = refusal(&asked.method, &asked.params) {
+                self.outbox.push_back(Out::Line(json!({
+                    "jsonrpc": "2.0",
+                    "id": asked.rpc_id,
+                    "result": result,
+                })));
+            }
+            self.queue.push_back(SessionEvent::RequestClosed {
+                request_id: asked.request.request_id,
+                outcome: RequestOutcome::Cancelled,
+                label: None,
+            });
+        }
+        self.queue.push_back(SessionEvent::TurnEnded(end));
+    }
+
     /// Whether a request is this thread's: any other thread's is a child's.
     fn is_own(&self, params: &Value) -> bool {
         str_at(params, "/threadId").is_none_or(|thread| thread == self.thread_id)
@@ -769,8 +815,8 @@ impl CodexLive {
     /// they never show as background on their way out; then `turn/interrupt`, whose response
     /// stops those commands (Codex leaves them running).
     ///
-    /// A subagent goes on (PRD decision 10), so its requests stay open to be answered later:
-    /// a `cancel` would end its turn too (W36).
+    /// A subagent goes on (PRD decision 10), so its requests are left alone here: a `cancel`
+    /// would end its turn too (W36). They are refused when this turn ends (`turn_ended`).
     fn begin_interrupt(&mut self, reply: ReplySender) {
         let (own, children): (Vec<Asked>, Vec<Asked>) = std::mem::take(&mut self.requests)
             .into_iter()
@@ -1089,6 +1135,7 @@ impl LiveSession for CodexLive {
                     // The waiting `Reply`s see their sender dropped: exited.
                     self.pending.clear();
                     self.outbox.clear();
+                    self.interrupt_due = None;
                     return Some(SessionEvent::Exited {
                         reason: info.reason(),
                     });
