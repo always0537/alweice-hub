@@ -123,8 +123,8 @@ fn checks_come_in_order() {
     let mut s = Setup::new();
     // Every field wrong: the kind is reported.
     assert_eq!(
-        s.add("codex", Some("rel"), ""),
-        Err(AgentError::UnknownKind("codex".into()))
+        s.add("grok", Some("rel"), ""),
+        Err(AgentError::UnknownKind("grok".into()))
     );
     assert_eq!(
         s.add("claude", Some("rel"), ""),
