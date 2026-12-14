@@ -2063,3 +2063,119 @@ async fn live_interrupt_leaves_child_requests() {
         Some(closed("c0", RequestOutcome::Answered, Some("Allow once")))
     );
 }
+
+#[tokio::test]
+async fn live_refused_switch_goes_back() {
+    let fake = Fake::new();
+    // The first `turn/start` (with the switches) is refused, the next ones run.
+    let mut accepted = turn_begins("t2");
+    accepted.push(turn_ends("t2", "completed"));
+    let rules = vec![
+        (
+            r#""sandboxPolicy""#.to_string(),
+            vec![error_reply(-32600, "not allowed")],
+        ),
+        on("turn/start", accepted),
+    ];
+    let (mut live, cli) = started(&fake, rules).await;
+    live.set_mode("full-access").await.unwrap();
+    live.set_model("gpt-5.6-luna").await.unwrap();
+    live.prompt("one").await.unwrap();
+    let mut events = vec![
+        live.next_event().await.unwrap(),
+        live.next_event().await.unwrap(),
+    ];
+    events.extend(turn(&mut live).await);
+    let changed = |mode: &str, model: &str| {
+        vec![
+            SessionEvent::ModeChanged {
+                mode: mode.to_string(),
+            },
+            SessionEvent::ModelChanged {
+                model: model.to_string(),
+            },
+        ]
+    };
+    let mut expected = changed("full-access", "gpt-5.6-luna");
+    // Back to what Codex took at the start.
+    expected.extend(changed("auto", "gpt-5.6-sol"));
+    expected.extend([
+        SessionEvent::TurnStarted {},
+        SessionEvent::TurnEnded(TurnEnd::Error {
+            message: "not allowed".to_string(),
+        }),
+    ]);
+    assert_eq!(events, expected);
+
+    live.prompt("two").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await.last(),
+        Some(&SessionEvent::TurnEnded(TurnEnd::Done))
+    );
+    let starts = turn_starts(&cli);
+    assert_eq!(starts.len(), 2);
+    for key in ["approvalPolicy", "sandboxPolicy", "model"] {
+        assert!(starts[1].get(key).is_none(), "{key}");
+    }
+}
+
+#[tokio::test]
+async fn live_refused_switch_keeps_a_newer_pick() {
+    let fake = Fake::new();
+    let mut accepted = turn_begins("t2");
+    accepted.push(turn_ends("t2", "completed"));
+    let rules = vec![
+        (
+            r#""approvalPolicy":"never""#.to_string(),
+            vec![error_reply(-32600, "not allowed")],
+        ),
+        on("turn/start", accepted),
+    ];
+    let (mut live, cli) = started(&fake, rules).await;
+    live.set_mode("full-access").await.unwrap();
+    live.prompt("one").await.unwrap();
+    // Picked while the refused turn/start is on its way.
+    live.set_mode("read-only").await.unwrap();
+    let events = turn(&mut live).await;
+    assert_eq!(
+        events,
+        vec![
+            SessionEvent::ModeChanged {
+                mode: "full-access".to_string()
+            },
+            SessionEvent::ModeChanged {
+                mode: "read-only".to_string()
+            },
+            SessionEvent::TurnStarted {},
+            SessionEvent::TurnEnded(TurnEnd::Error {
+                message: "not allowed".to_string()
+            }),
+        ]
+    );
+
+    live.prompt("two").await.unwrap();
+    turn(&mut live).await;
+    let starts = turn_starts(&cli);
+    assert_eq!(starts[1]["approvalPolicy"], "on-request");
+    assert_eq!(
+        starts[1]["sandboxPolicy"],
+        json!({"type": "readOnly", "networkAccess": false})
+    );
+}
+
+#[tokio::test]
+async fn live_refused_turn_without_a_switch_changes_nothing() {
+    let fake = Fake::new();
+    let rules = vec![on("turn/start", vec![error_reply(-32600, "busy")])];
+    let (mut live, _cli) = started(&fake, rules).await;
+    live.prompt("one").await.unwrap();
+    assert_eq!(
+        turn(&mut live).await,
+        vec![
+            SessionEvent::TurnStarted {},
+            SessionEvent::TurnEnded(TurnEnd::Error {
+                message: "busy".to_string()
+            }),
+        ]
+    );
+}

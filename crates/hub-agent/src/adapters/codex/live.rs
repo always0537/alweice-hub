@@ -44,6 +44,10 @@ pub(super) struct CodexLive {
     /// `turn/start` and keeps them for the turns after it.
     next_mode: Option<String>,
     next_model: Option<String>,
+    /// The mode and model Codex last took: the start's, or those of the last `turn/start` it
+    /// accepted. A switch Codex refuses goes back to them.
+    mode: String,
+    model: Option<String>,
     /// Events read but not handed out yet.
     queue: VecDeque<SessionEvent>,
     /// What to write on stdin before reading on: answers, and requests that follow from a
@@ -156,7 +160,11 @@ type ReplySender = tokio::sync::oneshot::Sender<Result<(), DriverError>>;
 
 /// A request of the Hub's whose response is waited for.
 enum Waiting {
-    TurnStart,
+    /// With the mode and model it carried, if any.
+    TurnStart {
+        mode: Option<String>,
+        model: Option<String>,
+    },
     Compact,
     /// `turn/interrupt` of `thread`; once it is answered, the commands of that turn still
     /// running (`items`) are stopped, as Codex leaves them running.
@@ -249,7 +257,13 @@ fn turn_end(params: &Value) -> TurnEnd {
 }
 
 impl CodexLive {
-    fn new(client: RpcClient, thread_id: String, cwd: &Path, extra_dirs: Vec<String>) -> CodexLive {
+    fn new(
+        client: RpcClient,
+        thread_id: String,
+        cwd: &Path,
+        extra_dirs: Vec<String>,
+        model: Option<String>,
+    ) -> CodexLive {
         CodexLive {
             client,
             thread_id,
@@ -257,6 +271,8 @@ impl CodexLive {
             extra_dirs,
             next_mode: None,
             next_model: None,
+            mode: AUTO_MODE.to_string(),
+            model,
             queue: VecDeque::new(),
             outbox: VecDeque::new(),
             pending: HashMap::new(),
@@ -434,17 +450,25 @@ impl CodexLive {
 
     fn responded(&mut self, waiting: Waiting, result: Result<Value, RpcError>) {
         match waiting {
-            Waiting::TurnStart => {
+            Waiting::TurnStart { mode, model } => {
+                let Err(e) = result else {
+                    if let Some(mode) = mode {
+                        self.mode = mode;
+                    }
+                    if model.is_some() {
+                        self.model = model;
+                    }
+                    return;
+                };
+                self.switch_refused(mode, model);
                 // Codex sends no `turn/started` for a turn it refused; the caller waits for
                 // the turn `prompt` began, so it gets one with its end.
-                if let Err(e) = result {
-                    self.turn_refused();
-                    self.queue.push_back(SessionEvent::TurnStarted {});
-                    self.queue
-                        .push_back(SessionEvent::TurnEnded(TurnEnd::Error {
-                            message: e.message,
-                        }));
-                }
+                self.turn_refused();
+                self.queue.push_back(SessionEvent::TurnStarted {});
+                self.queue
+                    .push_back(SessionEvent::TurnEnded(TurnEnd::Error {
+                        message: e.message,
+                    }));
             }
             // `run_command` returned `Ok` and the caller waits for its turn: a refusal is that
             // turn, a compaction that failed (DESIGN W6).
@@ -706,6 +730,24 @@ impl CodexLive {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Codex refused a `turn/start` that carried a switch: it keeps what it had, so the Hub
+    /// shows that again (W37), unless the user has picked something newer since.
+    fn switch_refused(&mut self, mode: Option<String>, model: Option<String>) {
+        if mode.is_some() && self.next_mode.is_none() {
+            self.queue.push_back(SessionEvent::ModeChanged {
+                mode: self.mode.clone(),
+            });
+        }
+        if model.is_some()
+            && self.next_model.is_none()
+            && let Some(model) = &self.model
+        {
+            self.queue.push_back(SessionEvent::ModelChanged {
+                model: model.clone(),
+            });
         }
     }
 
@@ -999,7 +1041,14 @@ pub(super) async fn start(
         )));
     };
     let extra_dirs = extra_dirs(spec.agent_mcp.as_ref());
-    let mut live = CodexLive::new(client, thread_id.to_string(), &spec.cwd, extra_dirs);
+    let model = result.get("model").and_then(Value::as_str);
+    let mut live = CodexLive::new(
+        client,
+        thread_id.to_string(),
+        &spec.cwd,
+        extra_dirs,
+        model.map(str::to_string),
+    );
     if spec.resume.is_some() {
         let raw = thread
             .and_then(|thread| thread.get("path"))
@@ -1007,7 +1056,6 @@ pub(super) async fn start(
         let items = history(ctx, raw, &spec.cwd).await;
         live.queue.push_back(SessionEvent::History { items });
     }
-    let model = result.get("model").and_then(Value::as_str);
     let list = call(&mut live.client, "model/list", json!({})).await.ok();
     live.queue.push_back(SessionEvent::Ready {
         agent_session_id: live.thread_id.clone(),
@@ -1056,18 +1104,22 @@ impl LiveSession for CodexLive {
             "threadId": self.thread_id,
             "input": [{"type": "text", "text": text, "text_elements": []}],
         });
-        // Sent once, whether or not this turn goes well: Codex keeps what it took.
-        if let Some(mode) = self.next_mode.take()
-            && let Some((approval, sandbox)) = mode_policies(&mode, &self.extra_dirs)
+        // Sent once: Codex keeps what it took for the turns after; what it refuses is put back
+        // when the response says so.
+        let mode = self.next_mode.take();
+        if let Some((approval, sandbox)) = mode
+            .as_deref()
+            .and_then(|mode| mode_policies(mode, &self.extra_dirs))
         {
             params["approvalPolicy"] = json!(approval);
             params["sandboxPolicy"] = sandbox;
         }
-        if let Some(model) = self.next_model.take() {
+        let model = self.next_model.take();
+        if let Some(model) = &model {
             params["model"] = json!(model);
         }
         let id = self.client.request("turn/start", params).await?;
-        self.pending.insert(id, Waiting::TurnStart);
+        self.pending.insert(id, Waiting::TurnStart { mode, model });
         self.running = true;
         Ok(())
     }
