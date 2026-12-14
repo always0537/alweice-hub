@@ -820,3 +820,61 @@ fn a_changed_host_key_is_checked_then_accepted() {
     let resp = accept(&r, &cookie, "m", &checked);
     assert_eq!(resp.code(), "PROBE_EXPIRED", "{}", resp.body);
 }
+
+#[test]
+fn a_connected_machine_is_renamed_then_removed_without_losing_its_hub() {
+    let Some(mut r) = rig(true) else {
+        return;
+    };
+    r.add_container("m");
+    r.c.restart();
+    r.wait_state("m", MachineState::Connected, CONNECT_WITHIN);
+    let cookie = rig_cookie(&r);
+
+    // Renaming keeps the connection: the same forward, no state event.
+    let port = r.local_port("m");
+    let mut socket = watch(&r.c);
+    let resp = browser(
+        &r.c,
+        &cookie,
+        "PATCH",
+        "/api/machines/m",
+        Some(r#"{"name":"gpu"}"#),
+    );
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    assert_eq!(resp.json()["state"], "connected");
+    assert_eq!(resp.json()["name"], "gpu");
+    assert_eq!(r.local_port("m"), port);
+    // The next event on the socket is the rename itself.
+    let event = next(&mut socket);
+    assert_eq!(
+        (event["type"].as_str(), &event["data"]),
+        (Some("machine.renamed"), &json!({"id": "m", "name": "gpu"}))
+    );
+
+    // The new name lasts; the machine connects again under it.
+    r.c.restart();
+    r.wait_state("m", MachineState::Connected, CONNECT_WITHIN);
+    assert_eq!(listed(&r.c, "m").unwrap()["name"], "gpu");
+
+    let cookie = rig_cookie(&r);
+    let port = r.local_port("m");
+    let mut socket = watch(&r.c);
+    let resp = browser(&r.c, &cookie, "DELETE", "/api/machines/m", None);
+    assert_eq!(resp.status, 204, "{}", resp.body);
+    let mut removed = None;
+    while removed.is_none() {
+        let event = next(&mut socket);
+        if event["type"] == "machine.removed" {
+            removed = Some(event);
+        }
+    }
+    assert_eq!(removed.unwrap()["data"], json!({"id": "m", "name": "gpu"}));
+    eventually(Duration::from_secs(10), "the forward's port closed", || {
+        !listens(port)
+    });
+    eventually(Duration::from_secs(10), "no remote cat", || !r.remote_cat());
+    assert_eq!(r.sshd.hub_status(Account::Key)["running"], true);
+    r.c.restart();
+    assert!(listed(&r.c, "m").is_none());
+}

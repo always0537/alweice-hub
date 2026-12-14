@@ -1,4 +1,10 @@
 //! `/api/machines*` (PRD-33 C5): the machine list, and managing the machines on it.
+//!
+//! Anyone signed in may read the list, the CLI's token too. Changing it (renaming, removing,
+//! connecting, host keys) takes a signed-in browser: machines are managed only in the web app,
+//! and a program holding this Hub's token must not be able to point it at other machines or
+//! trust a host key for it. The token gets `403 BROWSER_ONLY`; a locked browser, the gate's
+//! `423`.
 
 use std::sync::Arc;
 
