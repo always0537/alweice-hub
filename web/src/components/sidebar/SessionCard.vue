@@ -7,9 +7,11 @@
 // be reached with Tab; the pin of a pinned card (filled, Unpin) always shows. Pinning waits for
 // the core's `session.patch` to move the card; a refusal shows in the card until the next press.
 // Rename puts a field over the title row, also out of the link; the field stays until the list
-// has the new name, and a refusal shows in the card until the next rename.
+// has the new name, and a refusal shows in the card until the next rename. A card of a machine
+// offline, or whose Hub's version does not match (PRD-33), is greyed: it still opens, and the
+// conversation says why nothing can be sent.
 import { computed, ref, useTemplateRef } from 'vue'
-import { ApiError, setPinned, Unreachable, type Session } from '../../api'
+import { ApiError, setPinned, Unreachable, type MachineId, type Session } from '../../api'
 import { kindOf, sessionRoute, titleOf, type SessionStatus } from '../../sessions'
 import { texts } from '../../texts'
 import { ago } from '../../time'
@@ -20,8 +22,19 @@ import RenameField from '../ui/RenameField.vue'
 import StatusMark from '../ui/StatusMark.vue'
 import { useRename } from '../../useRename'
 
-const { session, status, showWhere, where, selected, now } = defineProps<{
+const {
+  session,
+  machine = 'local',
+  status,
+  showWhere,
+  where,
+  selected,
+  now,
+  dimmed = false,
+} = defineProps<{
   session: Session
+  /** Where the link, pin, rename and delete go; this one unless given. */
+  machine?: MachineId
   /** The session's status, from the sidebar's tree (`Card.status`). */
   status: SessionStatus
   /** Whether the second line shows where the conversation is instead of its agent's name: out
@@ -32,6 +45,8 @@ const { session, status, showWhere, where, selected, now } = defineProps<{
   selected: boolean
   /** The time the card's relative time counts from, in ms. */
   now: number
+  /** Its machine is offline or its Hub's version does not match. */
+  dimmed?: boolean
 }>()
 const emit = defineEmits<{ delete: [] }>()
 
@@ -46,7 +61,7 @@ async function togglePin() {
   pinError.value = ''
   pinning.value = true
   try {
-    await setPinned(session.id, !pinned.value)
+    await setPinned(session.id, !pinned.value, machine)
   } catch (e) {
     if (e instanceof ApiError) pinError.value = e.message
     // Unreachable: the app already says so.
@@ -60,6 +75,7 @@ const renameButton = useTemplateRef<HTMLButtonElement>('renameButton')
 const rename = useRename(
   () => session.id,
   () => renameButton.value,
+  () => machine,
 )
 const { editing: renaming, busy: renameBusy, error: renameError } = rename
 
@@ -87,9 +103,9 @@ const onHover =
 </script>
 
 <template>
-  <li class="group relative">
+  <li class="group relative" :class="dimmed ? 'opacity-55' : ''" :data-offline="dimmed || undefined">
     <RouterLink
-      :to="sessionRoute('local', session.id)"
+      :to="sessionRoute(machine, session.id)"
       class="flex w-full flex-col gap-1 rounded-lg border px-2.5 py-2 text-left text-[13px] transition-colors duration-100 motion-reduce:transition-none"
       :class="cardClass"
       :aria-current="selected ? 'page' : undefined"
@@ -112,7 +128,7 @@ const onHover =
       <span
         class="flex w-full min-w-0 items-center gap-1.5 pl-[18px] text-[11.5px] text-rail-muted"
       >
-        <AgentLogo :kind="kindOf(session.agentId)" :size="12" class="text-rail-faint" />
+        <AgentLogo :kind="kindOf(session.agentId, machine)" :size="12" class="text-rail-faint" />
         <span
           v-if="showWhere"
           class="min-w-0 truncate"

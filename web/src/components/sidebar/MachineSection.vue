@@ -31,7 +31,7 @@ const noReadyAgent = computed(() => {
 </script>
 
 <template>
-  <section class="mt-2" :data-machine="machine" data-test="machine">
+  <section class="mt-2" :data-machine="machine" data-test="rail-machine">
     <MachineRow
       :machine="machine"
       :view="view"
@@ -45,20 +45,20 @@ const noReadyAgent = computed(() => {
         v-for="(w, i) in view?.warnings ?? []"
         :key="i"
         class="mx-1 mb-1 rounded-md bg-waiting-tint px-2 py-1.5 text-[11.5px] text-waiting-ink"
-        data-test="machine-warning"
+        data-test="rail-machine-warning"
       >
         {{ texts.machineWarning(w) }}
       </p>
       <div
         v-if="noReadyAgent"
         class="mx-1 mb-1 flex flex-col items-start gap-1.5 rounded-md bg-rail-raise px-2 py-1.5 text-[11.5px] text-rail-muted"
-        data-test="machine-no-agent"
+        data-test="rail-machine-no-agent"
       >
         <p>{{ texts.noReadyAgentOnMachine }}</p>
         <button
           type="button"
           class="h-6 rounded-md border border-rail-line px-2 font-medium text-rail-fg hover:bg-rail-active"
-          data-test="machine-register-agent"
+          data-test="rail-machine-register-agent"
           @click="openAgentSettings(machine)"
         >
           {{ texts.registerAgent }}

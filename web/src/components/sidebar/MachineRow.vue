@@ -76,14 +76,14 @@ const smallBtn =
 </script>
 
 <template>
-  <div class="group/row" :data-machine="machine" data-test="machine-row">
+  <div class="group/row" :data-machine="machine" data-test="rail-machine-row">
     <div class="flex h-8 items-center pr-1 text-[13px] font-semibold text-rail-fg">
       <button
         type="button"
         class="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pl-1 text-left hover:bg-rail-raise"
         :aria-expanded="!collapsed"
         :aria-label="collapsed ? texts.expandMachine(name) : texts.collapseMachine(name)"
-        data-test="machine-toggle"
+        data-test="rail-machine-toggle"
         @click="emit('toggle')"
       >
         <Icon
@@ -93,22 +93,22 @@ const smallBtn =
           :class="collapsed ? '' : 'rotate-90'"
         />
         <Icon name="server" :size="14" class="shrink-0 text-rail-faint" />
-        <span class="min-w-0 truncate" data-test="machine-name">{{ name }}</span>
+        <span class="min-w-0 truncate" data-test="rail-machine-name">{{ name }}</span>
         <span
           v-if="view"
           class="shrink-0 text-[11.5px] font-normal"
           :class="view.state === 'offline' ? 'text-error' : 'text-rail-faint'"
           :data-state="view.state"
-          data-test="machine-state"
+          data-test="rail-machine-state"
           >{{ texts.machineState[view.state] }}</span
         >
         <template v-if="collapsed">
           <span
             class="shrink-0 font-mono text-[11px] font-normal text-rail-faint"
-            data-test="machine-count"
+            data-test="rail-machine-count"
             >{{ count }}</span
           >
-          <StatusMark v-if="worst" :status="worst" data-test="machine-worst" />
+          <StatusMark v-if="worst" :status="worst" data-test="rail-machine-worst" />
         </template>
       </button>
       <button
@@ -118,7 +118,7 @@ const smallBtn =
         :aria-label="texts.newConversationOn(name)"
         :data-tip="texts.newConversationOn(name)"
         :disabled="offline || incompatible"
-        data-test="machine-new"
+        data-test="rail-machine-new"
         @click="openNewConversation({ machine })"
       >
         <Icon name="plus" :size="14" />
@@ -128,14 +128,14 @@ const smallBtn =
       v-if="view && (offline || incompatible || fix)"
       class="flex flex-wrap items-center gap-1.5 pb-1 pl-6 text-[11.5px] text-rail-muted"
     >
-      <span v-if="reason" data-test="machine-reason">{{ reason }}</span>
-      <span v-if="incompatible" data-test="machine-incompatible">{{ incompatibleText }}</span>
+      <span v-if="reason" data-test="rail-machine-reason">{{ reason }}</span>
+      <span v-if="incompatible" data-test="rail-machine-incompatible">{{ incompatibleText }}</span>
       <button
         v-if="offline"
         type="button"
         :class="smallBtn"
         :disabled="reconnecting"
-        data-test="machine-reconnect"
+        data-test="rail-machine-reconnect"
         @click="reconnect"
       >
         {{ texts.reconnect }}
@@ -144,7 +144,7 @@ const smallBtn =
         v-if="fix"
         type="button"
         :class="smallBtn"
-        data-test="machine-fix"
+        data-test="rail-machine-fix"
         @click="openMachines({ machine, action: fix[0] })"
       >
         {{ fix[1] }}
@@ -154,7 +154,7 @@ const smallBtn =
       v-if="error"
       class="pb-1 pl-6 text-[11.5px] text-error"
       role="alert"
-      data-test="machine-reconnect-error"
+      data-test="rail-machine-reconnect-error"
     >
       {{ error }}
     </p>

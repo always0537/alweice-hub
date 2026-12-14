@@ -602,9 +602,12 @@ export function addSession(s: Session, m: MachineId = 'local'): void {
   putSession(old ? withMarksOf(s, old) : filled(s), m)
 }
 
-/** The kind of a registered agent, for its logo; `''` for an agent not (or no longer) known. */
-export function kindOf(agentId: string): string {
-  return sessionsState.agents?.find((a) => a.id === agentId)?.kind ?? ''
+/**
+ * The kind of an agent registered on machine `m`, for its logo; `''` for an agent not (or no
+ * longer) known.
+ */
+export function kindOf(agentId: string, m: MachineId = 'local'): string {
+  return sessionsOf(m).agents?.find((a) => a.id === agentId)?.kind ?? ''
 }
 
 /** What a session's status mark shows. */
