@@ -735,6 +735,15 @@ export async function setPinned(id: string, pinned: boolean): Promise<Session> {
   return (await res.json()) as Session
 }
 
+/**
+ * Renames a session; answers the session as the core now has it. The list changes when the
+ * core's `session.updated` arrives, not here.
+ */
+export async function renameSession(id: string, title: string): Promise<Session> {
+  const res = await request('PUT', sessionPath(id, 'title'), { title })
+  return (await res.json()) as Session
+}
+
 /** Tells the core the session's result was seen. Never fails. */
 export async function markSeen(id: string): Promise<void> {
   try {
