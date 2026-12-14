@@ -1,12 +1,14 @@
 //! A live Claude Code session: `claude` kept running, driven over stream-json on stdin and
 //! stdout and the control protocol (`initialize`, `can_use_tool`, `hook_callback`, `interrupt`,
-//! `set_model`, `set_permission_mode`, `stop_task`, and `get_context_usage`: once at the
-//! start, for the model and the context in use, and once after the `result` of a manual
-//! compaction that succeeded, for the context left).
+//! `set_model`, `set_permission_mode`, `stop_task`, `rename_session`, and `get_context_usage`:
+//! once at the start, for the model and the context in use, and once after the `result` of a
+//! manual compaction that succeeded, for the context left).
 //!
 //! The official Claude Agent SDK (Python) is the only description of that protocol, so what it
 //! does is ported from it; each ported function names its source and the SDK version, and
-//! says why where it differs.
+//! says why where it differs. The one exception is `rename_session`, which the SDK does not
+//! send (0.2.193): its shape is the one Claude Code 2.1.346 answered in a recording, and
+//! its [`LiveSession::rename`] is the Hub's own.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
@@ -226,6 +228,7 @@ enum Pending {
         String,
     ),
     StopTask(tokio::sync::oneshot::Sender<Result<(), DriverError>>),
+    Rename(tokio::sync::oneshot::Sender<Result<(), DriverError>>),
     /// `get_context_usage` after a compaction: its answer becomes a `Usage` event.
     Usage,
 }
@@ -477,12 +480,13 @@ impl ClaudeLive {
         }
     }
 
-    /// The CLI's answer to an interrupt, a switch or a stop: hands it to the waiting [`Reply`],
-    /// and a switch that took effect becomes an event. A stop does not: the task's end comes
-    /// later in the stream (`task_updated`, `background_tasks_changed`). The answer to
-    /// `get_context_usage` after a compaction becomes a `Usage` event, from its `response`
-    /// ([`starting_usage`]); an error answer, or one without the usage, none. An answer
-    /// nothing waits for is skipped.
+    /// The CLI's answer to an interrupt, a switch, a stop or a rename: hands it to the waiting
+    /// [`Reply`], and a switch that took effect becomes an event. A stop does not: the task's end
+    /// comes later in the stream (`task_updated`, `background_tasks_changed`). Nor does a
+    /// rename: the name comes back as a `Title` when the file is read after the next turn. The
+    /// answer to `get_context_usage` after a compaction becomes a `Usage` event, from its
+    /// `response` ([`starting_usage`]); an error answer, or one without the usage, none. An
+    /// answer nothing waits for is skipped.
     ///
     /// ported from claude-agent-sdk 0.2.190 _internal/query.py _read_messages (an `error`
     /// answer is the error, its text `error` or `Unknown error`) and _send_control_request
@@ -523,7 +527,7 @@ impl ClaudeLive {
                     self.queue.push_back(SessionEvent::ModeChanged { mode });
                 }
             }
-            Pending::StopTask(reply) => {
+            Pending::StopTask(reply) | Pending::Rename(reply) => {
                 let _ = reply.send(result);
             }
             Pending::Usage => {
@@ -936,6 +940,25 @@ impl LiveSession for ClaudeLive {
         let request = json!({"subtype": "set_permission_mode", "mode": mode});
         self.send_pending(request, |reply| Pending::Mode(reply, owned))
             .await
+    }
+
+    /// The control request `rename_session`, as Claude Code 2.1.346 took and answered it in a
+    /// recording (the SDK, 0.2.193, has no such request). Not the SDK's way to rename, which
+    /// appends a `custom-title` line to the session's file (see `rename.rs`), on purpose: a
+    /// running CLI holds the name itself and writes it into the file again at the end of each
+    /// turn, so a line appended from outside would be overwritten by the old name. Only the CLI
+    /// can change the name of a session it runs. It answers at once, during a turn too, and the
+    /// turn goes on (`in_turn` and `interrupted` stay as they are). Its `session_title_changed`
+    /// message is skipped like any `system` message not known, and a success makes no event:
+    /// the name comes back with `by_user` when the file is read after the next turn.
+    async fn rename(&mut self, title: &str) -> Result<Option<Reply>, DriverError> {
+        let request = json!({
+            "subtype": "rename_session",
+            "title": title,
+            "source": "host",
+            "session_id": self.session_id,
+        });
+        self.send_pending(request, Pending::Rename).await.map(Some)
     }
 
     async fn close(&mut self) {
