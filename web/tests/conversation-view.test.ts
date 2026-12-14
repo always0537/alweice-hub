@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RECONNECT_MS } from '../src/events'
 import type { Session } from '../src/api'
+import { session } from '../src/session'
 import { sessionsState } from '../src/sessions'
 import { isScrolledUp } from '../src/components/conversation/scroll'
 import { ui } from '../src/ui'
@@ -13,6 +14,7 @@ import {
   lastSocket,
   later,
   open,
+  router,
   sessionOf,
   setScreenWidth,
   settle,
@@ -700,3 +702,150 @@ describe('the reader’s place', () => {
     expect(byTest('jump-latest').exists()).toBe(false)
   })
 })
+
+describe('renaming from the narrow bar', () => {
+  const bar = () => byTest('narrow-bar')
+  const nameBtn = () => bar().find('[data-test=narrow-rename]')
+  const field = () => bar().find('[data-test=rename-input]')
+  const shownError = () => byTest('narrow-rename-error')
+  const puts = () => calls.filter((c) => c.method === 'PUT').map((c) => [c.path, c.body])
+
+  it('narrow title is a button', async () => {
+    await openS1()
+    const title = bar().get('[data-test=narrow-title]')
+    expect(title.element.tagName).toBe('H1')
+    const btn = title.get('button')
+    expect(btn.attributes('data-test')).toBe('narrow-rename')
+    expect(btn.attributes('type')).toBe('button')
+    expect(btn.attributes('data-tip')).toBe('Rename')
+    expect(btn.attributes('aria-label')).toBeUndefined()
+    expect(btn.text()).toBe('Title S1')
+    expect(title.text()).toBe('Title S1')
+    await send(ev(6, 'updated', sessionOf('S1', { state: 'running', title: '' })))
+    expect(nameBtn().text()).toBe('New conversation')
+
+    // The list button and the status mark do not rename.
+    await bar().get('[data-test=open-list]').trigger('click')
+    await bar().get('[role=img]').trigger('click')
+    expect(field().exists()).toBe(false)
+    ui.drawer = false
+
+    await nameBtn().trigger('click')
+    const el = field().element as HTMLInputElement
+    expect(el.closest('[data-test=narrow-title]')).not.toBeNull()
+    expect(nameBtn().exists()).toBe(false)
+    expect(el.value).toBe('')
+    expect(el.placeholder).toBe('New conversation')
+    expect(document.activeElement).toBe(el)
+  })
+
+  it('narrow rename waits for session.updated', async () => {
+    await openS1()
+    await nameBtn().trigger('click')
+    const el = field().element as HTMLInputElement
+    expect(el.value).toBe('Title S1')
+    expect([el.selectionStart, el.selectionEnd]).toEqual([0, 'Title S1'.length])
+
+    const put = later()
+    answer('PUT /api/sessions/S1/title', put.reply)
+    await field().setValue('新')
+    await field().trigger('keydown', { key: 'Enter' })
+    await settle()
+    expect(puts()).toEqual([['/api/sessions/S1/title', '{"title":"新"}']])
+    expect(field().attributes('disabled')).toBeDefined()
+    put.give({ status: 200, body: sessionOf('S1', { state: 'running', title: '新' }) })
+    await settle()
+    expect(field().exists()).toBe(true)
+    await send(ev(6, 'updated', sessionOf('S1', { state: 'running', title: '新' })))
+    expect(field().exists()).toBe(false)
+    expect(nameBtn().text()).toBe('新')
+    expect(document.activeElement).toBe(nameBtn().element)
+  })
+
+  it('narrow rename error', async () => {
+    await openS1()
+    answer('PUT /api/sessions/S1/title', error(400, 'BAD_REQUEST', "The name can't be empty."))
+    await nameBtn().trigger('click')
+    await field().setValue('Other')
+    await field().trigger('keydown', { key: 'Enter' })
+    await settle()
+    expect(field().exists()).toBe(false)
+    expect(nameBtn().text()).toBe('Title S1')
+    const shown = shownError()
+    expect(shown.attributes('role')).toBe('alert')
+    expect(shown.text()).toBe("The name can't be empty.")
+    expect(shown.classes()).toContain('md:hidden')
+    // Under the bar, above the scrolled area.
+    expect(bar().element.nextElementSibling).toBe(shown.element)
+    expect(shown.element.nextElementSibling!.contains(byTest('scroller').element)).toBe(true)
+    // Gone on the next try.
+    await nameBtn().trigger('click')
+    expect(shownError().exists()).toBe(false)
+    ;(field().element as HTMLInputElement).blur()
+    await settle()
+    expect(field().exists()).toBe(false)
+    expect(document.activeElement).toBe(nameBtn().element)
+
+    // Gone when another conversation shows.
+    answer(
+      'PUT /api/sessions/S1/title',
+      error(400, 'BAD_REQUEST', 'The name can be at most 200 characters.'),
+    )
+    await nameBtn().trigger('click')
+    await field().setValue('Other')
+    await field().trigger('keydown', { key: 'Enter' })
+    await settle()
+    expect(shownError().text()).toBe('The name can be at most 200 characters.')
+    await showS2()
+    expect(shownError().exists()).toBe(false)
+    expect(nameBtn().text()).toBe('Title S2')
+
+    // Leaving the field cancels; unreachable or a 500 shows no error here.
+    await router.push('/sessions/S1')
+    await settle()
+    await nameBtn().trigger('click')
+    await field().setValue('Other')
+    ;(field().element as HTMLInputElement).blur()
+    await settle()
+    expect(field().exists()).toBe(false)
+    expect(nameBtn().text()).toBe('Title S1')
+    for (const reply of ['network-error', error(500, 'INTERNAL', 'boom')] as const) {
+      answer('PUT /api/sessions/S1/title', reply)
+      await nameBtn().trigger('click')
+      await field().setValue('Other')
+      await field().trigger('keydown', { key: 'Enter' })
+      await settle()
+      // The app says it can't reach the core.
+      expect(byTest('unreachable').exists()).toBe(true)
+      expect(shownError().exists()).toBe(false)
+      session.phase = 'ready'
+      await settle()
+      expect(field().exists()).toBe(false)
+      expect(nameBtn().text()).toBe('Title S1')
+      expect(shownError().exists()).toBe(false)
+    }
+  })
+
+  it('switching conversation ends renaming', async () => {
+    await openS1()
+    await nameBtn().trigger('click')
+    await field().setValue('Half typed')
+    await showS2()
+    expect(field().exists()).toBe(false)
+    expect(nameBtn().text()).toBe('Title S2')
+    expect(puts()).toEqual([])
+  })
+})
+
+/** S2 on the list too, then shown. */
+async function showS2() {
+  if (!sessionsState.sessions!.some((s) => s.id === 'S2')) {
+    sessionsState.sessions = [sessionOf('S2', { state: 'running' }), ...sessionsState.sessions!]
+  }
+  answer('GET /api/sessions/S2/items', {
+    status: 200,
+    body: { ...viewOf(), session: sessionOf('S2', { state: 'running' }) },
+  })
+  await router.push('/sessions/S2')
+  await settle()
+}
