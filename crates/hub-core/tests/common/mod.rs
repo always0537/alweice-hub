@@ -11,6 +11,7 @@ pub mod push;
 pub mod quota;
 #[cfg(feature = "test-hooks")]
 pub mod remote;
+pub mod updater;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -217,6 +218,8 @@ pub struct TestCore {
     /// `restart()`.
     #[cfg(feature = "test-hooks")]
     pub add_hold: Option<Arc<tokio::sync::Semaphore>>,
+    /// `ServerConfig::updater`; the same one serves again on `restart()`.
+    pub updater: Arc<updater::FakeUpdater>,
 }
 
 impl TestCore {
@@ -266,6 +269,7 @@ impl TestCore {
             ssh_programs: None,
             #[cfg(feature = "test-hooks")]
             add_hold: None,
+            updater: Arc::default(),
         };
         core.serve();
         core
@@ -283,6 +287,7 @@ impl TestCore {
             hooks: self.hooks(),
             proxy_origins: self.proxy_origins.clone(),
             askpass_exe: askpass_exe(),
+            updater: self.updater.clone(),
         };
         let server = self.rt.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

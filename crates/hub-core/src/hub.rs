@@ -1,6 +1,11 @@
 //! `GET /api/hub` and `POST /api/hub/stop`: what a CLI of any version needs to see and stop the
 //! running core. Like `GET /api/auth/state`, their paths and fields never change and they do
 //! not depend on the API version, so a newer CLI can always stop an older core.
+//!
+//! `POST` and `GET /api/hub/update` (PRD-35): this machine updating its own install. They are
+//! not covered by the promise above. Every core has them, and they take only the token: another
+//! hub updates this machine through them over its SSH tunnel (with this core's token), and a
+//! browser must not be able to start an update with a sign-in cookie.
 
 use std::sync::Arc;
 
@@ -13,10 +18,14 @@ use serde_json::json;
 use crate::API_VERSION;
 use crate::auth::Auth;
 use crate::error::ApiError;
+use crate::self_update::{Begin, UpdateResult};
 use crate::server::AppState;
 
 pub const HUB_PATH: &str = "/api/hub";
 pub const STOP_PATH: &str = "/api/hub/stop";
+pub const UPDATE_PATH: &str = "/api/hub/update";
+
+const ALREADY_UPDATING: &str = "An update is already running. Wait for it to finish.";
 
 /// `{"api":1,"version":"0.3.0","pid":1234}`, with a sign-in cookie or the token.
 pub(crate) async fn info(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
@@ -27,11 +36,15 @@ pub(crate) async fn info(State(state): State<Arc<AppState>>) -> Json<serde_json:
     }))
 }
 
+fn with_token(req: &Request) -> bool {
+    matches!(req.extensions().get::<Auth>(), Some(Auth::Bearer))
+}
+
 /// Only with the CLI token: a browser page must not be able to stop the core, even one the
 /// user is signed in to. Answers 202 and then stops as on Ctrl+C; again while stopping, 202
 /// again.
 pub(crate) async fn stop(State(state): State<Arc<AppState>>, req: Request) -> Response {
-    if !matches!(req.extensions().get::<Auth>(), Some(Auth::Bearer)) {
+    if !with_token(&req) {
         return ApiError::token_required().into_response();
     }
     // Read the body (`{}`) before answering. The core closes this connection as it stops, and
@@ -41,4 +54,32 @@ pub(crate) async fn stop(State(state): State<Arc<AppState>>, req: Request) -> Re
     let _ = axum::body::to_bytes(req.into_body(), 64 * 1024).await;
     state.stop_requested.send_replace(true);
     (StatusCode::ACCEPTED, Json(json!({}))).into_response()
+}
+
+/// `POST /api/hub/update`: starts updating this machine. 202 `{"status":"running"}` once the
+/// update has said it runs.
+pub(crate) async fn update(State(state): State<Arc<AppState>>, req: Request) -> Response {
+    if !with_token(&req) {
+        return ApiError::token_required().into_response();
+    }
+    // The update restarts this core: read the body first, for the reason `stop` gives.
+    let _ = axum::body::to_bytes(req.into_body(), 64 * 1024).await;
+    match state.self_update.begin().await {
+        Begin::Started => (StatusCode::ACCEPTED, Json(UpdateResult::Running)).into_response(),
+        Begin::Running => ApiError::update_running(ALREADY_UPDATING).into_response(),
+        Begin::Busy(message) => ApiError::update_running(message).into_response(),
+        Begin::Other(message) => ApiError::update_start_failed(message).into_response(),
+    }
+}
+
+/// `GET /api/hub/update`: how this machine's last update stands, `null` when this core knows of
+/// none. Waits until the result the core before this one left has been read: a hub following
+/// an update here takes `null` for an update that vanished, and right after the update restarted
+/// this core the result is only in the file.
+pub(crate) async fn update_state(State(state): State<Arc<AppState>>, req: Request) -> Response {
+    if !with_token(&req) {
+        return ApiError::token_required().into_response();
+    }
+    state.self_update.taken_over().await;
+    Json(state.self_update.current()).into_response()
 }

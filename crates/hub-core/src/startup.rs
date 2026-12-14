@@ -23,6 +23,7 @@ use tokio::net::TcpListener;
 use crate::clock::Clock;
 use crate::config::{self, ConfigError};
 use crate::log::Log;
+use crate::self_update::Updater;
 use crate::server::{self, RunningServer, ServerConfig, TestHooks};
 use crate::store::{self, StoreError};
 
@@ -41,6 +42,8 @@ pub struct ServeOptions {
     pub home: Option<PathBuf>,
     pub search_path: Option<OsString>,
     pub hooks: TestHooks,
+    /// How the core updates its own install (`POST /api/hub/update`).
+    pub updater: Arc<dyn Updater>,
 }
 
 #[derive(Debug)]
@@ -294,6 +297,7 @@ pub async fn start(
             // Only used when ssh asks for a password (adding a machine); an empty path then
             // fails that one step.
             askpass_exe: std::env::current_exe().unwrap_or_default(),
+            updater: opts.updater,
         },
     )
     .await

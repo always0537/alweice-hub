@@ -46,7 +46,6 @@ const NOT_INSTALLED: &str = "Alweice Hub is not installed. Install it with the c
 const VERSION_MISSING: &str = "bin/VERSION is missing; run the install command again.";
 const KEY_HINT: &str = "If the signing key was changed recently, run the install command again.";
 const NOT_STARTED: &str = "The update did not start.";
-const UNREADABLE: &str = "Unreadable update result.";
 
 /// How long `--background` waits for the update it started to write the result file.
 const BACKGROUND_WAIT: Duration = Duration::from_secs(10);
@@ -365,7 +364,9 @@ fn start_in_background(ctx: &Ctx, installed: &Path, wait: Duration) -> Result<St
     loop {
         let shown = match update_result::read(&file) {
             Found::Missing => None,
-            Found::Unreadable => Some(UpdateResult::Failed(Failed::plain(UNREADABLE))),
+            Found::Unreadable => Some(UpdateResult::Failed(Failed::plain(
+                update_result::UNREADABLE,
+            ))),
             Found::Running { pid, started_at } => Some(UpdateResult::Running { pid, started_at }),
             Found::Ended(ended) => Some(ended),
         };

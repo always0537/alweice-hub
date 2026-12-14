@@ -13,6 +13,11 @@ use serde_json::{Map, Value, json};
 /// The file's name in the data folder.
 pub const FILE: &str = "update-result.json";
 
+/// What the core takes a file for that is not one of the shapes `write` writes.
+pub const UNREADABLE: &str = "Unreadable update result.";
+/// What the core takes a `running` file for whose process is gone.
+pub const ENDED_WITHOUT_RESULT: &str = "The update ended without a result.";
+
 /// What one write puts in the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateResult {
@@ -177,6 +182,57 @@ pub fn read(path: &Path) -> Found {
         None => Found::Unreadable,
         Some(UpdateResult::Running { pid, started_at }) => Found::Running { pid, started_at },
         Some(ended) => Found::Ended(ended),
+    }
+}
+
+/// How the update stands for the core, from `read` (the file read now) and `same_process`
+/// (whether the pid and start time of a `running` file are a live process): `None` when there
+/// is no file, `Running` only while its process runs. A `running` file whose process is gone is
+/// read once more before it counts as ended without a result: the update may have written its
+/// result just after the first read, and then ended.
+pub fn judge(
+    mut read: impl FnMut() -> Found,
+    same_process: impl Fn(u32, u64) -> bool,
+) -> Option<UpdateResult> {
+    let seen = |found: Found| match found {
+        Found::Missing => None,
+        Found::Unreadable => Some(UpdateResult::Failed(Failed::plain(UNREADABLE))),
+        Found::Running { pid, started_at } => Some(UpdateResult::Running { pid, started_at }),
+        Found::Ended(ended) => Some(ended),
+    };
+    match read() {
+        Found::Running { pid, started_at } if !same_process(pid, started_at) => match read() {
+            Found::Running { pid, started_at } if same_process(pid, started_at) => {
+                Some(UpdateResult::Running { pid, started_at })
+            }
+            Found::Running { .. } => {
+                Some(UpdateResult::Failed(Failed::plain(ENDED_WITHOUT_RESULT)))
+            }
+            again => seen(again),
+        },
+        found => seen(found),
+    }
+}
+
+/// Why `update --background` did not start an update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotStarted {
+    /// Another install, uninstall or update holds the install lock: the line it printed.
+    Busy(String),
+    /// Anything else: what it printed.
+    Other(String),
+}
+
+/// How `update --background` ended, from whether it succeeded and its stderr.
+pub fn background_ended(success: bool, stderr: &str) -> Result<(), NotStarted> {
+    if success {
+        return Ok(());
+    }
+    let message = stderr.trim_end();
+    if message == hub_client::install_lock::BUSY {
+        Err(NotStarted::Busy(message.to_string()))
+    } else {
+        Err(NotStarted::Other(message.to_string()))
     }
 }
 
