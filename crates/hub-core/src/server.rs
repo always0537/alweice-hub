@@ -46,6 +46,7 @@ use crate::guard;
 use crate::hub;
 use crate::lock::{self, Locks};
 use crate::log::Log;
+use crate::machines::probes::Probes;
 use crate::machines::{self, Machines};
 use crate::passkey::{self, Challenges};
 use crate::pictures::{self, RenderHtml};
@@ -338,6 +339,8 @@ pub struct AppState {
     pub(crate) push: Arc<Push>,
     /// The remote machines (PRD-33) and their connections.
     pub(crate) machines: Arc<Machines>,
+    /// The host key checks waiting for the user (PRD-33); empty at start.
+    pub(crate) probes: Probes,
 }
 
 impl AppState {
@@ -601,6 +604,7 @@ pub async fn serve(
     };
     let (closing, closing_rx) = watch::channel(false);
     let (sockets_tx, sockets) = watch::channel(0);
+    let probes = Probes::new(config.clock.clone());
     let state = Arc::new(AppState {
         port: addr.port(),
         log,
@@ -618,6 +622,7 @@ pub async fn serve(
         passkey_challenges: Challenges::default(),
         push,
         machines: machines.clone(),
+        probes,
     });
     let app = router(state);
     let (stop, stopped) = oneshot::channel::<()>();

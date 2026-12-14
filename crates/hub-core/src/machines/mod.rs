@@ -30,6 +30,7 @@ use crate::log::Log;
 use crate::server::Db;
 
 pub(crate) mod api;
+pub(crate) mod probes;
 mod remote;
 mod rules;
 
@@ -667,6 +668,14 @@ impl Machines {
     pub fn rename(&self, id: &MachineId, name: &str) {
         if let Some(entry) = self.inner.table().entries.get_mut(id) {
             entry.row.name = name.to_string();
+        }
+    }
+
+    /// Changes the host key alias on the list (a new host key was accepted); the database row
+    /// is the caller's.
+    pub(crate) fn set_host_key_alias(&self, id: &MachineId, alias: &str) {
+        if let Some(entry) = self.inner.table().entries.get_mut(id) {
+            entry.row.host_key_alias = alias.to_string();
         }
     }
 

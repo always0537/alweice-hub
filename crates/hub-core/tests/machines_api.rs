@@ -317,11 +317,11 @@ fn other_writes(id: &str) -> [(&'static str, String, &'static str); 4] {
 }
 
 #[test]
-fn removing_and_connecting_take_a_browser() {
+fn removing_connecting_and_host_keys_take_a_browser() {
     let c = core_with_machine();
     write_known_hosts(&c);
     let before = listed(&c, "m").unwrap();
-    for (method, path, body) in other_writes("m").iter().take(2) {
+    for (method, path, body) in other_writes("m").iter() {
         let r = with_token(&c, method, path, Some(body));
         assert_eq!(
             (r.status, r.code()),
@@ -339,10 +339,10 @@ fn removing_and_connecting_take_a_browser() {
 }
 
 #[test]
-fn removing_or_connecting_a_machine_not_on_the_list_is_machine_not_found() {
+fn the_writes_on_a_machine_not_on_the_list_are_machine_not_found() {
     let c = core_with_machine();
     let cookie = sign_in(&c);
-    for (method, path, body) in other_writes("nope").iter().take(2) {
+    for (method, path, body) in other_writes("nope").iter() {
         let r = browser(&c, &cookie, method, path, Some(body));
         assert_eq!(
             (r.status, r.code()),
@@ -644,4 +644,179 @@ fn a_wrong_password_is_auth_failed() {
     assert_eq!(states[1]["actions"], json!(["password"]));
     assert_eq!(pwuser_keys(&r).trim(), OTHER_KEY);
     nowhere_on_disk(&r, wrong);
+}
+
+fn db_alias(c: &TestCore, id: &str) -> String {
+    c.db()
+        .query_row(
+            "SELECT host_key_alias FROM machines WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn accepting_an_unknown_probe_is_probe_expired() {
+    let c = core_with_machine();
+    write_known_hosts(&c);
+    let cookie = sign_in(&c);
+    let r = browser(
+        &c,
+        &cookie,
+        "POST",
+        "/api/machines/m/host-key",
+        Some(r#"{"probe":"nope"}"#),
+    );
+    assert_eq!(
+        (r.status, r.code()),
+        (404, "PROBE_EXPIRED".into()),
+        "{}",
+        r.body
+    );
+    assert_eq!(
+        r.json()["error"]["message"],
+        "That host key check has expired. Check the host key again."
+    );
+    let r = browser(&c, &cookie, "POST", "/api/machines/m/host-key", Some("{}"));
+    assert_eq!(
+        (r.status, r.code()),
+        (400, "BAD_REQUEST".into()),
+        "{}",
+        r.body
+    );
+    assert_eq!(db_alias(&c, "m"), "alweice-m");
+    assert_eq!(
+        std::fs::read_to_string(known_hosts(&c)).unwrap(),
+        format!("{KEY_OTHER}\n{KEY_M}\n")
+    );
+}
+
+#[test]
+fn checking_the_host_key_of_a_machine_nobody_answers_for_is_unreachable() {
+    let c = core_with_machine();
+    let before = listed(&c, "m").unwrap();
+    let cookie = sign_in(&c);
+    let r = browser(
+        &c,
+        &cookie,
+        "POST",
+        "/api/machines/m/host-key/probe",
+        Some("{}"),
+    );
+    // No ssh on this machine is the other answer that keeps the app usable.
+    assert!(
+        matches!(
+            (r.status, r.code().as_str()),
+            (502, "UNREACHABLE") | (409, "SSH_MISSING")
+        ),
+        "{} {}",
+        r.status,
+        r.body
+    );
+    assert_eq!(listed(&c, "m").unwrap(), before);
+}
+
+fn host_key_lines(r: &Rig) -> String {
+    std::fs::read_to_string(r.c.data_dir().join("ssh").join("known_hosts")).unwrap()
+}
+
+fn has_alias(known_hosts: &str, alias: &str) -> bool {
+    known_hosts
+        .lines()
+        .any(|line| line.split_whitespace().next() == Some(alias))
+}
+
+fn probe(r: &Rig, cookie: &str, id: &str) -> Value {
+    let path = format!("/api/machines/{id}/host-key/probe");
+    let resp = browser(&r.c, cookie, "POST", &path, Some("{}"));
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    resp.json()
+}
+
+fn accept(r: &Rig, cookie: &str, id: &str, probe: &Value) -> Resp {
+    let path = format!("/api/machines/{id}/host-key");
+    let body = json!({ "probe": probe["probe"] }).to_string();
+    browser(&r.c, cookie, "POST", &path, Some(&body))
+}
+
+#[test]
+fn a_changed_host_key_is_checked_then_accepted() {
+    let remote_hub = Sshd::linux_exe().is_some();
+    let Some(mut r) = rig(remote_hub) else {
+        return;
+    };
+    r.add_container("m");
+    r.insert(
+        "other",
+        &format!("keyuser@127.0.0.1:{}", free_port()),
+        "alweice-other",
+        None,
+    );
+    r.sshd.replace_host_key();
+    // The clock goes past a probe's 10 minutes; the browser must not lock meanwhile.
+    r.c.lock_idle_secs = Some(24 * 3600);
+    r.c.restart();
+    let view = r.wait_state("m", MachineState::Offline, CONNECT_WITHIN);
+    assert_eq!(view.reason, Some(Reason::HostKeyChanged));
+    let old_alias = db_alias(&r.c, "m");
+    let before = host_key_lines(&r);
+    assert!(has_alias(&before, &old_alias), "{before}");
+    let cookie = rig_cookie(&r);
+    let unchanged = |r: &Rig| {
+        assert_eq!(db_alias(&r.c, "m"), old_alias);
+        assert_eq!(host_key_lines(r), before);
+    };
+
+    // An expired probe.
+    let old = probe(&r, &cookie, "m");
+    r.c.clock.advance(10 * 60 + 1);
+    let resp = accept(&r, &cookie, "m", &old);
+    assert_eq!(resp.code(), "PROBE_EXPIRED", "{}", resp.body);
+    unchanged(&r);
+
+    // The check shows the new key and changes nothing yet.
+    let checked = probe(&r, &cookie, "m");
+    assert!(ulid::Ulid::from_string(checked["probe"].as_str().unwrap()).is_ok());
+    assert_eq!(checked["fingerprint"], r.sshd.host_fingerprint());
+    assert_eq!(checked["keyType"], "ssh-ed25519");
+    assert_eq!(checked.as_object().unwrap().len(), 3, "{checked}");
+    let view = r.view("m");
+    assert_eq!(
+        (view.state, view.reason),
+        (MachineState::Offline, Some(Reason::HostKeyChanged))
+    );
+    unchanged(&r);
+
+    // Another machine cannot use it; it still works for its own.
+    let resp = accept(&r, &cookie, "other", &checked);
+    assert_eq!(resp.code(), "PROBE_EXPIRED", "{}", resp.body);
+    unchanged(&r);
+    assert_eq!(db_alias(&r.c, "other"), "alweice-other");
+
+    let mut socket = watch(&r.c);
+    let resp = accept(&r, &cookie, "m", &checked);
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    assert_eq!(resp.json(), json!({}));
+    let new_alias = db_alias(&r.c, "m");
+    assert_ne!(new_alias, old_alias);
+    let after = host_key_lines(&r);
+    assert!(!has_alias(&after, &old_alias), "{after}");
+    assert!(has_alias(&after, &new_alias), "{after}");
+    let states = next_states(&mut socket, "m", 2, CONNECT_WITHIN);
+    assert_eq!(state_of(&states[0]).0, "connecting");
+    if remote_hub {
+        assert_eq!(state_of(&states[1]).0, "connected", "{}", r.log());
+    } else {
+        // The key is trusted; only the hub this container lacks stops it.
+        assert_eq!(
+            state_of(&states[1]),
+            ("offline", &json!("hub_missing")),
+            "{}",
+            r.log()
+        );
+    }
+    // Used up.
+    let resp = accept(&r, &cookie, "m", &checked);
+    assert_eq!(resp.code(), "PROBE_EXPIRED", "{}", resp.body);
 }

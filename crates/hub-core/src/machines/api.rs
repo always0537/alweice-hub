@@ -10,13 +10,14 @@ use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
-use hub_ssh::Secret;
+use hub_ssh::{Secret, SshError, parse_target};
 use rusqlite::params;
 use serde_json::{Value, json};
 
+use super::probes::Probed;
 use super::{MachineId, Reason};
 use crate::auth::Auth;
-use crate::body::object;
+use crate::body::{object, string_field};
 use crate::error::ApiError;
 use crate::lock::browser_sign_in;
 use crate::server::AppState;
@@ -27,6 +28,8 @@ mod tests;
 pub const MACHINES_PATH: &str = "/api/machines";
 pub const MACHINE_PATH: &str = "/api/machines/{id}";
 pub const CONNECT_PATH: &str = "/api/machines/{id}/connect";
+pub const HOST_KEY_PROBE_PATH: &str = "/api/machines/{id}/host-key/probe";
+pub const HOST_KEY_PATH: &str = "/api/machines/{id}/host-key";
 
 /// A machine name is 1 to this many characters (Unicode scalar values), without the spaces
 /// around it.
@@ -37,6 +40,8 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(MACHINES_PATH, get(list))
         .route(MACHINE_PATH, patch(rename).delete(remove))
         .route(CONNECT_PATH, post(connect))
+        .route(HOST_KEY_PROBE_PATH, post(check_host_key))
+        .route(HOST_KEY_PATH, post(accept_host_key))
 }
 
 /// A machine name as given (renaming, adding), without the spaces around it, or
@@ -201,4 +206,109 @@ async fn connect(
         }
     });
     (StatusCode::ACCEPTED, Json(json!({}))).into_response()
+}
+
+/// What a host key check that could not be made answers. Nothing about the machine changes.
+fn probe_failed(state: &AppState, name: &str, e: SshError) -> ApiError {
+    match e {
+        SshError::Io(_) => state.internal(&format!("check the host key of machine {name}"), e),
+        e => {
+            state.log.info(&format!(
+                "Couldn't check the host key of machine {name}: {e}"
+            ));
+            match e {
+                SshError::Timeout => ApiError::timeout(),
+                SshError::SshMissing => ApiError::ssh_missing(),
+                _ => ApiError::unreachable(),
+            }
+        }
+    }
+}
+
+/// `POST /api/machines/{id}/host-key/probe`: connects once to see the machine's host key, and
+/// keeps what it found for [`accept_host_key`]: `{"probe", "fingerprint", "keyType"}`. Neither
+/// connects the machine nor trusts the key.
+async fn check_host_key(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    Path(id): Path<MachineId>,
+) -> Response {
+    if let Err(resp) = browser_sign_in(auth) {
+        return resp;
+    }
+    let Some(row) = state.machines.row(&id) else {
+        return ApiError::machine_not_found().into_response();
+    };
+    let target = match parse_target(&row.target) {
+        Ok(target) => target,
+        Err(e) => return probe_failed(&state, &row.name, e).into_response(),
+    };
+    let probe = match state.machines.ssh().probe(&target).await {
+        Ok(probe) => probe,
+        Err(e) => return probe_failed(&state, &row.name, e).into_response(),
+    };
+    let (fingerprint, key_type) = (probe.fingerprint.clone(), probe.key_type.clone());
+    let probe_id = state.probes.put(Probed::new(probe, target, None, Some(id)));
+    Json(json!({ "probe": probe_id, "fingerprint": fingerprint, "keyType": key_type }))
+        .into_response()
+}
+
+/// `POST /api/machines/{id}/host-key` with `{"probe": "..."}`: the host key that check found
+/// replaces the machine's (under a new alias), and the machine connects in the background.
+/// Only a probe of this machine, younger than 10 minutes, will do.
+async fn accept_host_key(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    Path(id): Path<MachineId>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if let Err(resp) = browser_sign_in(auth) {
+        return resp;
+    }
+    let Some(row) = state.machines.row(&id) else {
+        return ApiError::machine_not_found().into_response();
+    };
+    let probe_id = match object(body).and_then(|b| string_field(&b, "probe").map(str::to_string)) {
+        Ok(probe_id) => probe_id,
+        Err(e) => return e.into_response(),
+    };
+    let Some(probed) = state.probes.take(&probe_id) else {
+        return ApiError::probe_expired().into_response();
+    };
+    if probed.machine.as_deref() != Some(id.as_str()) {
+        // Still good for the machine it was made for.
+        state.probes.put_back(probe_id, probed);
+        return ApiError::probe_expired().into_response();
+    }
+    let ssh = state.machines.ssh();
+    if let Err(e) = ssh.forget_host_key(&row.host_key_alias).await {
+        return state.internal("forget a host key", e).into_response();
+    }
+    let pinned = match ssh.pin(&probed.probe).await {
+        Ok(pinned) => pinned,
+        Err(e) => return state.internal("pin a host key", e).into_response(),
+    };
+    let (row_id, alias) = (id.clone(), pinned.alias.clone());
+    let written = state
+        .db
+        .call(move |c| {
+            c.execute(
+                "UPDATE machines SET host_key_alias = ?1 WHERE id = ?2",
+                params![alias, row_id],
+            )
+        })
+        .await;
+    match written {
+        Ok(0) => {
+            // Removed meanwhile: its new key goes too.
+            let _ = ssh.forget_host_key(&pinned.alias).await;
+            return ApiError::machine_not_found().into_response();
+        }
+        Ok(_) => {}
+        Err(e) => return state.internal("store a host key alias", e).into_response(),
+    }
+    state.machines.set_host_key_alias(&id, &pinned.alias);
+    let machines = state.machines.clone();
+    tokio::spawn(async move { machines.connect(&id).await });
+    Json(json!({})).into_response()
 }
