@@ -4,6 +4,7 @@ use super::*;
 
 #[test]
 fn the_system_openssh_folder_comes_before_path() {
+    let _children = crate::tests::CHILDREN.blocking_read();
     let system = tempfile::tempdir().unwrap();
     let on_path = tempfile::tempdir().unwrap();
     let system_ssh = write_fake_cli(system.path(), "ssh", "OpenSSH").unwrap();

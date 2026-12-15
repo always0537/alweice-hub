@@ -33,6 +33,8 @@ fn the_forward_warning_is_kept() {
 
 #[test]
 fn a_free_port_is_free() {
+    // Alone: no other test of this binary starts a process meanwhile (see `CHILDREN`).
+    let _alone = crate::tests::CHILDREN.blocking_write();
     let port = free_port().unwrap();
     assert_ne!(port, 0);
     TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
@@ -60,6 +62,7 @@ fn reads_stdin() -> tokio::process::Command {
 /// end at once), and closing it lets the command end.
 #[tokio::test]
 async fn the_command_waits_for_its_stdin_to_close() {
+    let _children = crate::tests::CHILDREN.read().await;
     let mut started = Started::spawn(reads_stdin()).unwrap();
     assert!(started.stdin.is_some());
     // Checks that something does not happen: no event says "still waiting", so a while of
