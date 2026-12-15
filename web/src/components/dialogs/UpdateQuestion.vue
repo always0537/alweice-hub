@@ -4,7 +4,8 @@
 // core's terms (update.ts). The machines dialog shows it in the row whose button asked, the
 // sidebar in a modal (UpdateConfirm.vue): the machines dialog is a modal already.
 import { computed, onMounted, ref, useTemplateRef } from 'vue'
-import { ApiError, startUpdate } from '../../api'
+import { ApiError, getHubInfo, startUpdate } from '../../api'
+import { waitForLocalUpdate } from '../../localUpdate'
 import { machineOf, machinesState } from '../../machines'
 import { session } from '../../session'
 import { sessionsOf } from '../../sessions'
@@ -45,8 +46,12 @@ async function confirm() {
   busy.value = true
   error.value = null
   try {
-    await startUpdate(plan)
+    // Before the update starts: a new core runs as another process (localUpdate.ts).
+    const { pid } = await getHubInfo()
+    const started = await startUpdate(plan)
     emit('done')
+    // The core adds this computer when it is behind.
+    if (started.local) void waitForLocalUpdate(pid)
   } catch (e) {
     // Unreachable and signed out are shown by the app.
     if (session.signedIn && e instanceof ApiError) error.value = updateErrorText(e.code, e.message)

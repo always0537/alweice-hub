@@ -4,9 +4,12 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { startUpdate, type MachineView, type Session, type UpdateResult } from '../src/api'
+import { page } from '../src/localUpdate'
 import { machinesState } from '../src/machines'
 import { session } from '../src/session'
-import { startSessions } from '../src/sessions'
+import { resetSessions, startSessions } from '../src/sessions'
+import { hideToast } from '../src/toast'
+import { ui } from '../src/ui'
 import { canUpdate, localHasUpdate } from '../src/update'
 import {
   answer,
@@ -233,7 +236,10 @@ async function openDialog(
     data: { run: 'R', machines: Object.fromEntries(machines.map((m) => [m.id, `R-${m.id}`])) },
   })
   await settle()
-  await wrapper.get('[data-test=machines]').trigger('click')
+  // Focused first, as a click does in a browser: where focus goes back to.
+  const btn = wrapper.get('[data-test=machines]')
+  ;(btn.element as HTMLElement).focus()
+  await btn.trigger('click')
   await settle()
 }
 
@@ -409,5 +415,150 @@ describe('a batch summary (PRD35-S5)', () => {
       "Couldn't update this computer",
       'Update failed at download: no network',
     ])
+  })
+})
+
+describe('waiting for this computer to update (PRD35-S5)', () => {
+  const fakeTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const waitLayer = () => wrapper.find('[data-test=local-updating]')
+
+  async function updateThisComputer() {
+    answer('POST /api/update', { status: 202, body: { local: true, machines: [] } })
+    await wrapper.get('[data-test=machine-local-update]').trigger('click')
+    await question().get('[data-test=update-confirm]').trigger('click')
+    await settle()
+  }
+
+  it('covers the app, stays quiet while the core is gone, and reloads for a new one (V16)', async () => {
+    await openDialog([machine('a')], localHub({ hasUpdate: true }))
+    const reload = vi.spyOn(page, 'reload').mockImplementation(() => {})
+    answer(
+      'GET /api/hub',
+      ok({ api: 1, version: '0.8.0', pid: 1 }),
+      'network-error',
+      ok({ api: 1, version: '0.9.0', pid: 2 }),
+    )
+    fakeTimers()
+    await updateThisComputer()
+
+    expect(ui.dialog).toBe('none')
+    expect(waitLayer().attributes('open')).toBeDefined()
+    expect(waitLayer().text()).toBe(
+      'Updating this computer… The page reloads when Alweice Hub is back.',
+    )
+    expect(waitLayer().element.contains(document.activeElement)).toBe(true)
+
+    // The core is gone: no "Can't reach".
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(session.phase).toBe('ready')
+    expect(reload).not.toHaveBeenCalled()
+    expect(waitLayer().exists()).toBe(true)
+    // A new core.
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(reload).toHaveBeenCalledOnce()
+    expect(calls.filter((c) => c.path === '/api/hub').length).toBeGreaterThanOrEqual(3)
+  })
+
+  it('reloads when the new core answers that this browser is locked (V16)', async () => {
+    await openDialog([machine('a')], localHub({ hasUpdate: true }))
+    const reload = vi.spyOn(page, 'reload').mockImplementation(() => {})
+    answer(
+      'GET /api/hub',
+      ok({ api: 1, version: '0.8.0', pid: 1 }),
+      error(423, 'LOCKED', 'This device is locked.'),
+    )
+    fakeTimers()
+    await updateThisComputer()
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(reload).toHaveBeenCalledOnce()
+  })
+
+  it('ends the wait when the same core says how it went (V17)', async () => {
+    await openDialog([machine('a')], localHub({ hasUpdate: true }))
+    const machinesBtn = wrapper.get('[data-test=machines]').element
+    const reload = vi.spyOn(page, 'reload').mockImplementation(() => {})
+    fakeTimers()
+    answer('GET /api/machines', machineList([machine('a')], localHub({ update: { status: 'running' } })))
+    await updateThisComputer()
+    expect(waitLayer().exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(waitLayer().exists()).toBe(true)
+
+    answer(
+      'GET /api/machines',
+      machineList([machine('a')], localHub({ update: { status: 'up_to_date', version: '0.8.0' } })),
+    )
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(waitLayer().exists()).toBe(false)
+    expect(document.activeElement).toBe(machinesBtn)
+    expect(wrapper.get('[data-test=toast]').text()).toBe('Already up to date')
+    expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('says this computer failed to update when it did (V17)', async () => {
+    await openDialog([machine('a')], localHub({ hasUpdate: true }))
+    fakeTimers()
+    answer(
+      'GET /api/machines',
+      machineList([machine('a')], localHub({ update: failedResult('Update failed at download: x') })),
+    )
+    await updateThisComputer()
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(waitLayer().exists()).toBe(false)
+    expect(wrapper.get('[data-test=toast]').element.textContent?.trim()).toBe(
+      "Couldn't update this computer\nUpdate failed at download: x",
+    )
+  })
+
+  it('ends the wait when signed out meanwhile', async () => {
+    await openDialog([machine('a')], localHub({ hasUpdate: true }))
+    fakeTimers()
+    answer('GET /api/hub', ok({ api: 1, version: '0.8.0', pid: 1 }), error(401, 'SIGNED_OUT', 'no'))
+    await updateThisComputer()
+    expect(waitLayer().exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(session.signedIn).toBe(false)
+    expect(waitLayer().exists()).toBe(false)
+  })
+
+  it('says once loaded again that this computer was updated (V18)', async () => {
+    fakeTimers()
+    await openDialog(
+      [],
+      localHub({ version: '0.9.0', update: { status: 'done', from: '0.8.0', to: '0.9.0' } }),
+    )
+    const toast = wrapper.get('[data-test=toast]')
+    expect(toast.text()).toBe('This computer was updated to 0.9.0')
+    expect(toast.element.closest('[role=status]')).not.toBeNull()
+    expect(toast.element.contains(document.activeElement)).toBe(false)
+    expect(wrapper.get('[data-test=machine-local-result]').text()).toBe(
+      'This computer was updated to 0.9.0',
+    )
+    await vi.advanceTimersByTimeAsync(5000)
+    await flush()
+    expect(wrapper.find('[data-test=toast]').exists()).toBe(false)
+  })
+
+  it('says it once per update, not on every load after it (V18)', async () => {
+    const done = localHub({ version: '0.9.0', update: { status: 'done', from: '0.8.0', to: '0.9.0' } })
+    await openDialog([], done)
+    expect(wrapper.find('[data-test=toast]').exists()).toBe(true)
+    wrapper.unmount()
+    hideToast()
+    resetSessions()
+    await openDialog([], done)
+    expect(wrapper.find('[data-test=toast]').exists()).toBe(false)
+  })
+
+  it('says nothing after loading when there was no update (V18)', async () => {
+    await openDialog([], localHub())
+    expect(wrapper.find('[data-test=toast]').exists()).toBe(false)
   })
 })

@@ -109,6 +109,16 @@ function machineUnreachable(status: number): ApiError {
   return new ApiError(status, 'MACHINE_UNREACHABLE', texts.machineUnreachable)
 }
 
+let quietAll = false
+
+/**
+ * While on, every request is `quiet`: this computer's core stops while its Hub updates, and the
+ * page waits for the new one instead of showing "Can't reach" (PRD-35).
+ */
+export function setQuietAll(on: boolean): void {
+  quietAll = on
+}
+
 function unreachable(): Unreachable {
   session.phase = 'unreachable'
   return new Unreachable()
@@ -159,14 +169,14 @@ export async function request(
     err = res.ok ? null : await Promise.race([errorBody(res), timeout])
   } catch {
     if (machine !== 'local') throw machineUnreachable(0)
-    throw quiet ? new Unreachable() : unreachable()
+    throw quiet || quietAll ? new Unreachable() : unreachable()
   } finally {
     clearTimeout(timer)
   }
   if (res.ok) return res
   if (machine !== 'local' && res.status >= 500) throw err ?? machineUnreachable(res.status)
   if (res.status >= 500 && !(err && (res.status === 502 || res.status === 503))) {
-    throw quiet ? new Unreachable() : unreachable()
+    throw quiet || quietAll ? new Unreachable() : unreachable()
   }
   if (!err) err = new ApiError(res.status, '', res.statusText)
   if (err.status === 423 && err.code === 'LOCKED') {

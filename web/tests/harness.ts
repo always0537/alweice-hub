@@ -11,9 +11,11 @@ import { makeRouter } from '../src/router'
 import type { AuthState, CommandSpec, DeviceInfo, Session } from '../src/api'
 import { resetConversationCache } from '../src/conversations'
 import { resetSession } from '../src/session'
+import { stopWaiting } from '../src/localUpdate'
 import { resetLock } from '../src/lock'
 import { resetNotifications } from '../src/notifications'
 import { resetSessions } from '../src/sessions'
+import { hideToast } from '../src/toast'
 import { closeDialog, setDrawer } from '../src/ui'
 
 // jsdom 31 has no <dialog>.showModal/close, no Popover API, no scrollIntoView, and never matches
@@ -435,6 +437,9 @@ export function useFakeCore() {
     resetSessions()
     resetLock()
     resetNotifications()
+    // The wait for this computer's Hub and the notice it leaves (PRD-35).
+    stopWaiting()
+    hideToast()
     // A dialog left open by the last test would open again with the app.
     closeDialog()
     setDrawer(false)

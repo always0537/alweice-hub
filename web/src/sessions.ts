@@ -62,6 +62,7 @@ import { onConversation, selectedMachine, selectedSessionId } from './selected'
 import { machinesState, resetMachines, setUpdateInfo } from './machines'
 import { sessionPath } from './paths'
 import { session } from './session'
+import { showToast } from './toast'
 import { texts } from './texts'
 import { loadQuotas, resetUsage } from './usage'
 
@@ -142,6 +143,10 @@ function stateOf(m: MachineId): SessionsState {
 let generation = 0
 // Whether the events were started since signing in.
 let eventsStarted = false
+// Whether the machines' updates were read since signing in.
+let updatesRead = false
+/** The last update of this computer this browser was told of. */
+const UPDATE_TOLD_KEY = 'alweice-hub-update-told'
 // The `seq` of conversations read before the first connection (`registerTabSeq`), by machine.
 const tabSeqs = new Map<MachineId, Map<string, number>>()
 
@@ -237,6 +242,19 @@ async function loadMachines(mine: number): Promise<void> {
   const { machines } = list
   setMachines(machines)
   setUpdateInfo(list)
+  // The page loaded again after this computer's Hub updated (PRD-35): once, when first read.
+  // The core keeps that result until the next update, so this browser notes which one it told.
+  if (!updatesRead) {
+    updatesRead = true
+    const update = list.local?.update
+    if (update?.status === 'done') {
+      const told = `${update.from ?? ''}>${update.to}`
+      if (localStorage.getItem(UPDATE_TOLD_KEY) !== told) {
+        localStorage.setItem(UPDATE_TOLD_KEY, told)
+        showToast(texts.localUpdatedToast(update.to))
+      }
+    }
+  }
   await Promise.all(machines.map((x) => loadList(x.id)))
 }
 
@@ -308,6 +326,7 @@ export function resetSessions(): void {
   stopEvents()
   stopRefreshingUpdates()
   eventsStarted = false
+  updatesRead = false
   metas.clear()
   tabSeqs.clear()
   for (const m of [...lists.keys()]) forgetMachine(m)
