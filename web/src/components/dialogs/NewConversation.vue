@@ -3,6 +3,12 @@
 // (without a first message: it is typed in the conversation) or put one of the agent's earlier
 // conversations in that folder on Hub's list. The earlier ones are listed once both are filled
 // in, and again when either changes.
+// The folder field offers the folders the agent last started or added a conversation in, as the
+// core keeps them (PRD-36), and is filled in with the latest of them on opening and on picking
+// another agent, as long as it was not touched: typed in, picked from that list or from the
+// folder picker. Looking without picking is not touching. The list comes on its own; until it
+// does, or when it can't be read, it counts as empty, and nothing is said. A folder given by the
+// sidebar is fixed, with no list.
 // Agents that are not ready are shown but cannot be picked. Starting may take a while (the core
 // waits for the agent); the button stays disabled until the answer, since sending twice would
 // start two conversations. Messages come from the core as it wrote them.
@@ -14,6 +20,7 @@ import {
   importSession,
   listAgentsWithDefault,
   listExisting,
+  listRecentFolders,
   type Agent,
   type ExistingSession,
   type Session,
@@ -22,6 +29,7 @@ import { addSession, sessionRoute } from '../../sessions'
 import { texts } from '../../texts'
 import { openAgentSettings, ui } from '../../ui'
 import Btn from '../ui/Btn.vue'
+import FolderField from '../ui/FolderField.vue'
 import FolderPicker from '../ui/FolderPicker.vue'
 import Icon from '../ui/Icon.vue'
 import Modal from '../ui/Modal.vue'
@@ -37,34 +45,34 @@ const machine = ui.machine
 // `null` while the agents are on their way.
 const agents = ref<Agent[] | null>(null)
 const agentId = ref('')
-// The working folder used last, kept in this browser to fill in next time; one per machine, as
-// another machine's folders are its own.
-const LAST_FOLDER_KEY =
-  machine === 'local' ? 'alweice-hub.lastWorkingFolder' : `alweice-hub.lastWorkingFolder.${machine}`
-function lastFolder(): string {
-  try {
-    return localStorage.getItem(LAST_FOLDER_KEY) ?? ''
-  } catch {
-    return ''
-  }
-}
-function rememberFolder(path: string) {
-  try {
-    localStorage.setItem(LAST_FOLDER_KEY, path)
-  } catch {
-    // Storage off (private window): nothing to remember.
-  }
-}
 
-const folder = ref(preset?.cwd ?? lastFolder())
+const folder = ref(preset?.cwd ?? '')
 const pickingFolder = ref(false)
+// The agent's recent folders, latest first.
+const folders = ref<string[]>([])
+// The folder was typed in or picked; a new agent then leaves it as it is.
+let touched = false
 
 /** A folder picked in the picker: filled in and listed, like leaving the field. */
 function onPicked(path: string) {
   pickingFolder.value = false
+  touched = true
   folder.value = path
   forget()
   onFolderChange()
+}
+
+/** A folder picked from the recent ones: listed straight away, as from the picker. */
+function onRecentPicked(path: string) {
+  touched = true
+  folder.value = path
+  forget()
+  onFolderChange()
+}
+
+function onTyped() {
+  touched = true
+  forget()
 }
 /** The conversation picked: `''` for a new one, otherwise an earlier one's `agentSessionId`. */
 const picked = ref('')
@@ -137,19 +145,45 @@ async function list() {
   }
 }
 
-// A new agent lists again (with the folder given by the sidebar, as soon as the dialog opens).
-watch(agentId, list)
+// Bumped on every change of agent only, so an answer for an agent no longer picked is dropped.
+// Not `generation`: typing bumps that, and would drop the list of the agent still picked.
+let recentGeneration = 0
+
+/**
+ * A new agent (also the first one, as the dialog opens) lists again: at once with the folder given
+ * by the sidebar or a touched one; otherwise with the agent's latest folder, once its list came.
+ */
+async function onAgent() {
+  if (preset !== null) {
+    void list()
+    return
+  }
+  const mine = ++recentGeneration
+  folders.value = []
+  if (touched) {
+    void list()
+  } else {
+    // Not the last agent's folder while waiting: starting there with this agent was not asked for.
+    folder.value = ''
+    forget()
+  }
+  let recent: string[] = []
+  try {
+    recent = await listRecentFolders(agentId.value, machine)
+  } catch {
+    // Taken as no folders, saying nothing: typing a path works as before.
+  }
+  if (mine !== recentGeneration) return
+  folders.value = recent
+  if (touched) return
+  folder.value = recent[0] ?? ''
+  void list()
+}
+watch(agentId, onAgent)
 
 /** Leaving the folder field lists again, unless that folder is already listed (after Enter). */
 function onFolderChange() {
   if (target() !== listedFor) void list()
-}
-
-/** Enter in the folder lists rather than submitting the form. */
-function onFolderEnter(e: KeyboardEvent) {
-  if (e.isComposing) return
-  e.preventDefault()
-  void list()
 }
 
 /** Closes this dialog for Agent settings: one dialog at a time. */
@@ -206,7 +240,6 @@ async function send() {
       const from = listed.value!
       added = await importSession(from.agent.id, picked.value, from.folder, machine)
     }
-    if (preset === null) rememberFolder(added.cwd)
     addSession(added, machine)
     emit('close')
     await router.push(sessionRoute(machine, added.id))
@@ -222,8 +255,6 @@ async function send() {
   }
 }
 
-const input =
-  'h-9 w-full min-w-0 rounded-lg border border-line bg-bg px-3 font-mono text-[13px] text-fg placeholder:text-faint focus:border-accent focus:outline-none read-only:bg-sunken read-only:text-fg-2'
 const label = 'mb-1.5 block text-[13px] font-medium text-fg-2'
 </script>
 
@@ -262,16 +293,16 @@ const label = 'mb-1.5 block text-[13px] font-medium text-fg-2'
       <div>
         <label for="new-conversation-folder" :class="label">{{ texts.fieldWorkingFolder }}</label>
         <div class="flex gap-1.5">
-          <input
+          <FolderField
             id="new-conversation-folder"
             v-model="folder"
-            :class="input"
+            :folders="folders"
             :placeholder="texts.workingFolderPlaceholder"
             :readonly="preset !== null"
-            spellcheck="false"
-            @input="forget"
+            @input="onTyped"
+            @pick="onRecentPicked"
             @change="onFolderChange"
-            @keydown.enter="onFolderEnter"
+            @enter="list"
           />
           <button
             v-if="preset === null"
