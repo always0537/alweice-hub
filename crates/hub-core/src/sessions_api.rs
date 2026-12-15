@@ -1,7 +1,7 @@
-//! `/api/sessions*`, `/api/agents/{id}/existing-sessions` and `/api/commands`: thin HTTP
-//! wrappers around [`Sessions`](crate::sessions::Sessions) and the Hub's command list. Every
-//! route sits behind the sign-in gate. Status codes, error codes and messages all come from
-//! [`SessionError`].
+//! `/api/sessions*`, `/api/agents/{id}/existing-sessions`, `/api/agents/{id}/recent-folders` and
+//! `/api/commands`: thin HTTP wrappers around [`Sessions`](crate::sessions::Sessions) and the
+//! Hub's command list. Every route sits behind the sign-in gate. Status codes, error codes and
+//! messages all come from [`SessionError`].
 
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use hub_agent::session::Answer;
 use hub_agent::session::command::{self, COMMANDS};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::body::{object, string_field};
@@ -28,6 +28,7 @@ pub const IMPORT_PATH: &str = "/api/sessions/import";
 pub const SESSION_PATH: &str = "/api/sessions/{id}";
 pub const ITEMS_PATH: &str = "/api/sessions/{id}/items";
 pub const EXISTING_PATH: &str = "/api/agents/{id}/existing-sessions";
+pub const RECENT_FOLDERS_PATH: &str = "/api/agents/{id}/recent-folders";
 pub const PROMPTS_PATH: &str = "/api/sessions/{id}/prompts";
 pub const INTERRUPT_PATH: &str = "/api/sessions/{id}/interrupt";
 pub const STOP_TASK_PATH: &str = "/api/sessions/{id}/background/{task_id}/stop";
@@ -51,6 +52,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(SESSION_PATH, delete(remove))
         .route(ITEMS_PATH, get(items))
         .route(EXISTING_PATH, get(existing))
+        .route(RECENT_FOLDERS_PATH, get(recent_folders))
         .route(PROMPTS_PATH, post(prompt))
         .route(INTERRUPT_PATH, post(interrupt))
         .route(STOP_TASK_PATH, post(stop_task))
@@ -147,6 +149,27 @@ async fn existing(
     match state.sessions.existing(&id, &cwd).await {
         Ok(sessions) => Json(json!({ "sessions": sessions })).into_response(),
         Err(e) => state.session_error("existing sessions", e),
+    }
+}
+
+/// One entry of `GET /api/agents/{id}/recent-folders`.
+#[derive(Serialize)]
+struct RecentFolder {
+    path: String,
+}
+
+/// `GET /api/agents/{id}/recent-folders`: the folders the agent last opened a session in, the
+/// most recent first.
+async fn recent_folders(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    match state.sessions.recent_folders(&id).await {
+        Ok(paths) => {
+            let folders: Vec<RecentFolder> = paths
+                .into_iter()
+                .map(|path| RecentFolder { path })
+                .collect();
+            Json(json!({ "folders": folders })).into_response()
+        }
+        Err(e) => state.session_error("recent folders", e),
     }
 }
 

@@ -32,6 +32,7 @@ fn this_cores_own_routes_are_not_forwarded() {
         "hub",
         "sessions",
         "sessions/01J/messages",
+        "agents/A1/recent-folders",
         "agents",
         "dirs",
         "pictures/abc/view",

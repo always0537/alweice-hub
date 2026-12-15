@@ -5,8 +5,8 @@ use std::path::Path;
 
 use rusqlite::{Connection, params};
 
-use super::SessionError;
 use super::db::internal;
+use super::{SessionError, Sessions};
 
 /// How many folders are kept per agent.
 const RECENT_FOLDERS_KEPT: i64 = 30;
@@ -38,11 +38,30 @@ pub(super) fn record(conn: &Connection, agent_id: &str, path: &str) -> Result<()
     Ok(())
 }
 
+impl Sessions {
+    /// The folders the agent last opened a session in, the most recent first; `AgentNotFound`
+    /// when there is no such agent. Whether the agent can run now is deliberately not checked:
+    /// the list is shown either way.
+    pub async fn recent_folders(&self, agent_id: &str) -> Result<Vec<String>, SessionError> {
+        let agent_id = agent_id.to_string();
+        self.with_db(move |conn| {
+            let exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM agents WHERE id = ?1)",
+                    [&agent_id],
+                    |r| r.get(0),
+                )
+                .map_err(internal)?;
+            if !exists {
+                return Err(SessionError::AgentNotFound);
+            }
+            list(conn, &agent_id)
+        })
+        .await
+    }
+}
+
 /// The agent's folders, the most recent first.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the recent-folders route")
-)]
 pub(super) fn list(conn: &Connection, agent_id: &str) -> Result<Vec<String>, SessionError> {
     let mut stmt = conn
         .prepare("SELECT path FROM recent_folders WHERE agent_id = ?1 ORDER BY used DESC LIMIT ?2")
