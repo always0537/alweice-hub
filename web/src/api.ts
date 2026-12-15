@@ -944,15 +944,85 @@ export interface MachineView {
   remoteApi: number | null
 }
 
-export async function getHubInfo(): Promise<{ api: number; version: string; pid: number }> {
-  const res = await request('GET', '/api/hub')
+/** `quiet`: failing to reach the core only throws `Unreachable` (while waiting for it to restart). */
+export async function getHubInfo({ quiet = false }: { quiet?: boolean } = {}): Promise<{
+  api: number
+  version: string
+  pid: number
+}> {
+  const res = await request('GET', '/api/hub', undefined, TIMEOUT_MS, { quiet })
   return (await res.json()) as { api: number; version: string; pid: number }
 }
 
-/** The machines, in the order they were added (this one is not on it), and `~/.ssh/config`'s hosts. */
-export async function listMachines(): Promise<{ machines: MachineView[]; configHosts: string[] }> {
+/**
+ * How the last update of a machine's Hub went (PRD-35). `failed`'s `message` is what the update
+ * printed: it already names the step and the log, and may span lines.
+ */
+export type UpdateResult =
+  | { status: 'running' }
+  | { status: 'done'; from: string | null; to: string }
+  | { status: 'up_to_date'; version: string }
+  | {
+      status: 'failed'
+      step: string | null
+      message: string
+      log: string | null
+      kept: string | null
+      rollbackFailed: boolean
+    }
+
+/** The machines one update set out to update (this one when `local`); the core keeps it. */
+export interface UpdateBatch {
+  id: string
+  local: boolean
+  machines: MachineId[]
+}
+
+/**
+ * What `GET /api/machines` says of a machine's update, beside its view: the core compares the
+ * versions (`hasUpdate`: the latest release is newer; `newerThanLocal`: it is newer than this
+ * one); both are false while it is not connected.
+ */
+export interface MachineUpdateInfo {
+  update: UpdateResult | null
+  hasUpdate: boolean
+  newerThanLocal: boolean
+}
+
+/** This machine's Hub as `GET /api/machines` describes it. */
+export interface LocalHub {
+  version: string
+  api: number
+  update: UpdateResult | null
+  hasUpdate: boolean
+}
+
+export interface MachineList {
+  /** In the order they were added; this one is not on it. */
+  machines: (MachineView & MachineUpdateInfo)[]
+  configHosts: string[]
+  /** The latest release this machine found; `null` when it never found one or does not look. */
+  latest: string | null
+  local: LocalHub
+  batch: UpdateBatch | null
+}
+
+export async function listMachines(): Promise<MachineList> {
   const res = await request('GET', '/api/machines')
-  return (await res.json()) as { machines: MachineView[]; configHosts: string[] }
+  return (await res.json()) as MachineList
+}
+
+/**
+ * Starts updating this machine's Hub (`local`) and the `machines` given; answers what the core
+ * set out to do: it adds this machine when it is behind and others are asked for. Their progress
+ * comes as `machine.update` events.
+ */
+export async function startUpdate(body: {
+  local: boolean
+  machines: MachineId[]
+}): Promise<{ local: boolean; machines: MachineId[] }> {
+  const res = await request('POST', '/api/update', body)
+  return (await res.json()) as { local: boolean; machines: MachineId[] }
 }
 
 // Managing the other machines. These are the local core's own endpoints (`/api/machines/<id>/…`

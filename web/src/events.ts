@@ -15,7 +15,9 @@
 // when there is none, which still tells the core this app knows the cursors). `hello` names
 // each machine's run; a machine whose events cannot be given gets a `machine.resync`. The
 // `machine.*` events are the local core's own (envelope `local`, local `seq`): the machine
-// they are about is `data.id`.
+// they are about is `data.id`. Another machine's own `machine.*` events, relayed as they are, are
+// about the machines it manages, not this Hub's (its `machine.update` of `local` is its own
+// update, PRD-35): they are not passed on.
 
 import { reactive } from 'vue'
 import { getAuthState, type AuthState, type MachineId } from './api'
@@ -285,6 +287,7 @@ function receive(message: Message) {
     else if (message.seq > c.seq) c.seq = message.seq
   }
   if (message.type.startsWith('machine.')) {
+    if (machine !== 'local') return
     const id = typeof message.data?.id === 'string' ? message.data.id : null
     if (message.type === 'machine.removed' && id !== null) cursors.delete(id)
     if (message.type === 'machine.resync') {

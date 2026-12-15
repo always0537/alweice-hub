@@ -432,3 +432,51 @@ describe('other machines (PRD-33)', () => {
     expect(texts.newConversationOn('gpu')).toBe('New conversation on gpu')
   })
 })
+
+describe('updating the Hubs (PRD-35)', () => {
+  it('update texts say what PRD35-S5 says', () => {
+    expect(texts.noVersion).toBe('—')
+    expect(texts.newVersion('0.9.0')).toBe('New version 0.9.0')
+    expect(texts.update).toBe('Update')
+    expect(texts.updateAll).toBe('Update all')
+    expect(texts.updateLocal).toBe('Update this computer')
+    expect(texts.remoteNewer).toBe('Newer than this computer')
+    expect(texts.machineUpdating).toBe('Updating…')
+    expect(texts.machineUpdatingComposer).toBe('This machine is updating.')
+    expect(texts.updateFailed).toBe('Update failed')
+    expect(texts.localUpdateFailed).toBe("Couldn't update this computer")
+    expect(texts.upToDate).toBe('Already up to date')
+    expect(texts.upToDateStillIncompatible).toBe(
+      "Already on the latest release, but its version still doesn't match this one.",
+    )
+    expect(texts.updatedTo('0.9.0')).toBe('Updated to 0.9.0')
+    expect(texts.localUpdatedTo('0.9.0')).toBe('This computer was updated to 0.9.0')
+    expect(texts.localUpdatedToast('0.9.0')).toBe('This computer was updated to 0.9.0')
+    expect(texts.updateRunning).toBe('An update is running. Wait for it to finish.')
+    expect(texts.updateMachineOffline).toBe('This machine is offline.')
+    expect(texts.nothingToUpdate).toBe('Nothing to update.')
+    expect(texts.waitForRemoteUpdates).toBe('Wait until the machines that are updating finish.')
+    expect(texts.waitForLocalUpdate).toBe('Wait until this computer finishes updating.')
+    expect(texts.updateConfirmTitle).toBe('Update Alweice Hub')
+    expect(texts.updateRestarts('gpu')).toBe('Alweice Hub on gpu restarts.')
+    expect(texts.localRestarts).toBe(
+      'This page loses its connection until Alweice Hub on this computer is back.',
+    )
+    expect(texts.localFirst('0.9.0')).toBe('This computer is updated to 0.9.0 first.')
+    expect(texts.runningConversations(1)).toBe(
+      '1 conversation is running; the update ends it.',
+    )
+    expect(texts.runningConversations(3)).toBe(
+      '3 conversations are running; the update ends them.',
+    )
+    expect(texts.localUpdating).toBe(
+      'Updating this computer… The page reloads when Alweice Hub is back.',
+    )
+    expect(texts.batchRunning).toBe('Updating…')
+    expect(texts.batchSummary(2, 1, ['gpu', 'box'])).toBe(
+      'Updated 2. Already up to date: 1. Failed: gpu, box.',
+    )
+    expect(texts.batchSummary(2, 0, [])).toBe('Updated 2.')
+    expect(texts.batchSummary(0, 1, ['gpu'])).toBe('Already up to date: 1. Failed: gpu.')
+  })
+})
