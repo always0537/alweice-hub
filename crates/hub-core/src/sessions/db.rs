@@ -7,6 +7,7 @@ use hub_agent::registry;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
 use super::SessionError;
+use super::recent;
 use super::rename::normalize;
 
 /// A `sessions` row joined with its agent.
@@ -86,7 +87,8 @@ pub(super) fn delete(conn: &mut Connection, id: &str) -> Result<(), SessionError
     }
 }
 
-/// Removes an agent and its sessions together; returns the ids of the sessions removed.
+/// Removes an agent, its sessions and its recent folders together; returns the ids of the
+/// sessions removed.
 pub(super) fn remove_agent(
     conn: &mut Connection,
     agent_id: &str,
@@ -105,6 +107,11 @@ pub(super) fn remove_agent(
     };
     tx.execute(
         "DELETE FROM sessions WHERE agent_id = ?1",
+        params![agent_id],
+    )
+    .map_err(internal)?;
+    tx.execute(
+        "DELETE FROM recent_folders WHERE agent_id = ?1",
         params![agent_id],
     )
     .map_err(internal)?;
@@ -138,7 +145,8 @@ pub(super) struct NewSession {
 }
 
 /// Adds a session, checking in the same transaction that its agent still exists (so an agent
-/// removed meanwhile leaves no orphan) and that it is not in the list yet.
+/// removed meanwhile leaves no orphan) and that it is not in the list yet. Puts its folder first in
+/// the agent's recent folders in the same transaction.
 pub(super) fn insert(conn: &mut Connection, new: &NewSession) -> Result<Row, SessionError> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -172,6 +180,7 @@ pub(super) fn insert(conn: &mut Connection, new: &NewSession) -> Result<Row, Ses
         }
         Err(e) => return Err(internal(e)),
     }
+    recent::record(&tx, &new.agent_id, &new.cwd)?;
     let row = find(&tx, &new.id)?.ok_or_else(|| internal("the new session was not stored"))?;
     tx.commit().map_err(internal)?;
     Ok(row)

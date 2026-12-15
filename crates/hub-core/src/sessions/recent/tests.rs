@@ -1,0 +1,176 @@
+use std::path::Path;
+
+use rusqlite::Connection;
+
+use crate::sessions::SessionError;
+use crate::sessions::db::{self, NewSession};
+use crate::sessions::recent;
+use crate::sessions::tests::{Fixture, S1, S2, S3, START};
+
+/// A folder under the fixture's working folder, made on disk; its path as a string.
+fn folder(fx: &Fixture, name: &str) -> String {
+    let path = fx.work.join(name);
+    std::fs::create_dir_all(&path).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+fn insert(
+    conn: &mut Connection,
+    agent_id: &str,
+    agent_session_id: &str,
+    cwd: &str,
+) -> Result<(), SessionError> {
+    let new = NewSession {
+        id: ulid::Ulid::new().to_string(),
+        agent_id: agent_id.to_string(),
+        agent_session_id: agent_session_id.to_string(),
+        cwd: cwd.to_string(),
+        title: String::new(),
+        updated_at: START,
+    };
+    db::insert(conn, &new).map(|_| ())
+}
+
+fn list(conn: &Connection, agent_id: &str) -> Vec<String> {
+    recent::list(conn, agent_id).unwrap()
+}
+
+fn rows_of(conn: &Connection, agent_id: &str) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM recent_folders WHERE agent_id = ?1",
+        [agent_id],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+fn sessions(conn: &Connection) -> i64 {
+    conn.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn insert_records_the_folder_newest_first() {
+    let fx = Fixture::new();
+    let mut conn = fx.conn();
+    let (x, y) = (folder(&fx, "x"), folder(&fx, "y"));
+    let ok = &fx.ok.id;
+
+    insert(&mut conn, ok, S1, &x).unwrap();
+    insert(&mut conn, ok, S2, &y).unwrap();
+    assert_eq!(list(&conn, ok), [y.clone(), x.clone()]);
+    insert(&mut conn, ok, S3, &x).unwrap();
+    assert_eq!(list(&conn, ok), [x.clone(), y.clone()]);
+
+    let key = hub_platform::dir_key(Path::new(&x));
+    let rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM recent_folders WHERE agent_id = ?1 AND folder_key = ?2",
+            [ok, &key],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 1);
+}
+
+#[test]
+fn each_agent_has_its_own_list() {
+    let fx = Fixture::new();
+    let mut conn = fx.conn();
+    let (x, z) = (folder(&fx, "x"), folder(&fx, "z"));
+
+    insert(&mut conn, &fx.ok.id, S1, &x).unwrap();
+    insert(&mut conn, &fx.off.id, S2, &z).unwrap();
+    assert_eq!(list(&conn, &fx.ok.id), [x]);
+    assert_eq!(list(&conn, &fx.off.id), [z]);
+}
+
+#[test]
+fn keeps_thirty_per_agent() {
+    let fx = Fixture::new();
+    let mut conn = fx.conn();
+    let z = folder(&fx, "z");
+    insert(&mut conn, &fx.off.id, S1, &z).unwrap();
+    let folders: Vec<String> = (0..=30).map(|i| folder(&fx, &format!("f{i:02}"))).collect();
+    for (i, f) in folders.iter().enumerate() {
+        insert(&mut conn, &fx.ok.id, &format!("ok-{i}"), f).unwrap();
+    }
+
+    assert_eq!(rows_of(&conn, &fx.ok.id), 30);
+    let newest_first: Vec<String> = folders[1..].iter().rev().cloned().collect();
+    assert_eq!(list(&conn, &fx.ok.id), newest_first);
+    assert_eq!(list(&conn, &fx.off.id), [z]);
+}
+
+#[test]
+fn failed_insert_records_nothing() {
+    let fx = Fixture::new();
+    let mut conn = fx.conn();
+    let (x, y) = (folder(&fx, "x"), folder(&fx, "y"));
+    let ok = &fx.ok.id;
+    insert(&mut conn, ok, S1, &x).unwrap();
+    insert(&mut conn, ok, S2, &y).unwrap();
+    let before = list(&conn, ok);
+    assert_eq!(before, [y.clone(), x.clone()]);
+
+    // The same agent session again, in the older folder.
+    assert!(matches!(
+        insert(&mut conn, ok, S1, &x),
+        Err(SessionError::AlreadyAdded)
+    ));
+    assert_eq!(list(&conn, ok), before);
+
+    let missing = "01JF9Q0000000000000000000";
+    assert!(matches!(
+        insert(&mut conn, missing, S3, &x),
+        Err(SessionError::AgentNotFound)
+    ));
+    assert_eq!(rows_of(&conn, missing), 0);
+    assert_eq!(list(&conn, ok), before);
+}
+
+#[test]
+fn recent_folders_failure_rolls_back_the_session() {
+    let fx = Fixture::new();
+    let mut conn = fx.conn();
+    let (x, y) = (folder(&fx, "x"), folder(&fx, "y"));
+    let ok = &fx.ok.id;
+    insert(&mut conn, ok, S1, &x).unwrap();
+    let before = list(&conn, ok);
+    fx.conn()
+        .execute_batch(
+            "CREATE TRIGGER fail_recent BEFORE INSERT ON recent_folders
+             BEGIN SELECT RAISE(FAIL, 'boom'); END",
+        )
+        .unwrap();
+
+    assert!(matches!(
+        insert(&mut conn, ok, S2, &y),
+        Err(SessionError::Internal(_))
+    ));
+    assert_eq!(sessions(&conn), 1);
+    let stored: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sessions WHERE agent_session_id = ?1",
+            [S2],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, 0);
+
+    fx.conn().execute_batch("DROP TRIGGER fail_recent").unwrap();
+    assert_eq!(list(&conn, ok), before);
+}
+
+#[test]
+fn removing_an_agent_removes_its_folders() {
+    let fx = Fixture::new();
+    let mut conn = fx.conn();
+    let (x, z) = (folder(&fx, "x"), folder(&fx, "z"));
+    insert(&mut conn, &fx.ok.id, S1, &x).unwrap();
+    insert(&mut conn, &fx.off.id, S2, &z).unwrap();
+
+    db::remove_agent(&mut conn, &fx.ok.id).unwrap();
+    assert_eq!(rows_of(&conn, &fx.ok.id), 0);
+    assert_eq!(list(&conn, &fx.off.id), [z]);
+}
