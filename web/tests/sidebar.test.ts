@@ -1416,8 +1416,9 @@ async function withMachines(
   machines: MachineView[],
   lists: Record<string, Session[]> = {},
   agents: Record<string, Agent[]> = {},
+  updates: object = {},
 ) {
-  answer('GET /api/machines', { status: 200, body: { machines, configHosts: [] } })
+  answer('GET /api/machines', { status: 200, body: { machines, configHosts: [], ...updates } })
   for (const m of machines) {
     answer(
       `GET /api/machines/${m.id}/api/sessions`,
@@ -1629,6 +1630,110 @@ describe('machine title row (PRD-33)', () => {
     expect(rowText('rail-machine-name').text()).toBe('gpu')
     expect(rowText('rail-machine-state').text()).toBe('Connected')
     expect(calls.length).toBe(before)
+  })
+
+  // PRD35-S5: what the core said of the updates, this computer on API 1.
+  const updateFields = {
+    latest: '0.9.0',
+    local: { version: '0.8.0', api: 1, update: null, hasUpdate: true },
+    batch: null,
+  }
+  const withUpdates = (m: MachineView, hasUpdate = false) => ({
+    ...m,
+    update: null,
+    hasUpdate,
+    newerThanLocal: false,
+  })
+
+  it('a machine updating says so in place of its state (V19)', async () => {
+    await withMachines([withUpdates(machine('a', { actions: ['redeploy'] }), true)], {}, {}, updateFields)
+    await mountRow('a')
+    expect(rowText('rail-machine-fix').exists()).toBe(true)
+    const rows = () => w.findAll('[data-test=rail-machine-row] > *').length
+    const shape = rows()
+
+    machineEvent('machine.update', 'a', { status: 'running' })
+    await flushPromises()
+    expect(rowText('rail-machine-state').text()).toBe('Updating…')
+    expect(rowText('rail-machine-fix').exists()).toBe(false)
+    expect(rowText('rail-machine-reconnect').exists()).toBe(false)
+    expect(rowText('rail-machine-new').attributes('disabled')).toBeDefined()
+    // While it restarts, it is offline too: still Updating…, without Reconnect.
+    machineEvent('machine.state', 'a', { state: 'offline', reason: 'unreachable', actions: ['reconnect'] })
+    await flushPromises()
+    expect(rowText('rail-machine-state').text()).toBe('Updating…')
+    expect(rowText('rail-machine-reconnect').exists()).toBe(false)
+    machineEvent('machine.state', 'a', { state: 'connected', reason: null, actions: ['redeploy'] })
+    await flushPromises()
+    expect(rows()).toBeLessThanOrEqual(shape)
+    // No newer version is marked in the sidebar (PRD decision 8).
+    expect(w.text()).not.toContain('New version')
+
+    machineEvent('machine.update', 'a', { status: 'done', from: '0.8.0', to: '0.9.0' })
+    await flushPromises()
+    expect(rowText('rail-machine-state').text()).toBe('Connected')
+    expect(rowText('rail-machine-fix').exists()).toBe(true)
+    expect(rowText('rail-machine-new').attributes('disabled')).toBeUndefined()
+  })
+
+  it('a version that does not match offers the update beside it (V20)', async () => {
+    answer('POST /api/update', { status: 202, body: { local: false, machines: ['a'] } })
+    await withMachines(
+      [withUpdates(machine('a', { compatible: false, remoteVersion: '0.3.0', remoteApi: 0 }))],
+      {},
+      {},
+      { ...updateFields, latest: null, local: { ...updateFields.local, hasUpdate: false } },
+    )
+    await mountRow('a')
+    const line = rowText('rail-machine-incompatible').element.parentElement!
+    const btn = rowText('rail-machine-update')
+    expect(btn.text()).toBe('Update')
+    expect(line.contains(btn.element)).toBe(true)
+    expect(w.text()).not.toContain('New version')
+    ;(btn.element as HTMLElement).focus()
+    await btn.trigger('click')
+    await flushPromises()
+    const dialog = w.get('[role=dialog]')
+    expect(document.getElementById(dialog.attributes('aria-labelledby')!)?.textContent).toBe(
+      'Update Alweice Hub',
+    )
+    expect(dialog.findAll('[data-test=update-line]').map((l) => l.text())).toEqual([
+      'Alweice Hub on box-a restarts.',
+    ])
+    await dialog.get('[data-test=update-cancel]').trigger('click')
+    await flushPromises()
+    expect(w.find('[role=dialog]').exists()).toBe(false)
+    expect(document.activeElement).toBe(rowText('rail-machine-update').element)
+
+    await rowText('rail-machine-update').trigger('click')
+    await flushPromises()
+    await w.get('[data-test=update-confirm]').trigger('click')
+    await flushPromises()
+    const posted = calls.filter((c) => c.method === 'POST' && c.path === '/api/update')
+    expect(posted.map((c) => JSON.parse(c.body!))).toEqual([{ local: false, machines: ['a'] }])
+  })
+
+  it('a machine with a newer API offers to update this computer (V20)', async () => {
+    answer('POST /api/update', { status: 202, body: { local: true, machines: [] } })
+    await withMachines(
+      [withUpdates(machine('a', { compatible: false, remoteVersion: '1.0.0', remoteApi: 2 }))],
+      {},
+      {},
+      updateFields,
+    )
+    await mountRow('a')
+    expect(rowText('rail-machine-update').exists()).toBe(false)
+    const btn = rowText('rail-machine-update-local')
+    expect(btn.text()).toBe('Update this computer')
+    await btn.trigger('click')
+    await flushPromises()
+    expect(w.findAll('[data-test=update-line]').map((l) => l.text())).toEqual([
+      'Alweice Hub on This computer restarts. This page loses its connection until Alweice Hub on this computer is back.',
+    ])
+    await w.get('[data-test=update-confirm]').trigger('click')
+    await flushPromises()
+    const posted = calls.filter((c) => c.method === 'POST' && c.path === '/api/update')
+    expect(posted.map((c) => JSON.parse(c.body!))).toEqual([{ local: true, machines: [] }])
   })
 })
 

@@ -73,7 +73,8 @@ import { compactionBusy } from '../../conversation'
 import { clearDraft, saveDraft, takeDraft } from '../../draft'
 import { eventsState, onMachineResync, onResync, onSessionEvent } from '../../events'
 import { lockState } from '../../lock'
-import { machineOf } from '../../machines'
+import { machineOf, machinesState } from '../../machines'
+import { isRunning } from '../../update'
 import { selectedMachine } from '../../selected'
 import {
   openSession,
@@ -130,7 +131,28 @@ const machineIncompatible = computed(
     machine.value !== 'local' &&
     (sessionsOf(machine.value).incompatible || machineOf(machine.value)?.compatible === false),
 )
-const readOnly = computed(() => machineOffline.value || machineIncompatible.value)
+// Its Hub is updating (PRD-35): it restarts, and the conversations it runs end.
+const machineUpdating = computed(
+  () => machine.value !== 'local' && isRunning(machinesState.updates[machine.value]?.update),
+)
+const readOnly = computed(
+  () => machineOffline.value || machineIncompatible.value || machineUpdating.value,
+)
+// Updating first: a machine restarting its Hub is offline meanwhile too.
+const readOnlyText = computed(() =>
+  machineUpdating.value
+    ? texts.machineUpdatingComposer
+    : machineOffline.value
+      ? texts.machineOfflineComposer
+      : texts.machineIncompatibleComposer,
+)
+const unreadableText = computed(() =>
+  machineUpdating.value
+    ? texts.machineUpdatingComposer
+    : machineOffline.value
+      ? texts.machineOfflineConversation
+      : texts.machineIncompatibleComposer,
+)
 // Its status mark: a result counts as seen while it is the conversation open.
 const status = computed(() => {
   if (!current.value) return null
@@ -872,9 +894,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
           data-test="conversation-body"
         >
           <p v-if="view === null && readOnly" :class="notice" data-test="machine-unreadable">
-            {{
-              machineOffline ? texts.machineOfflineConversation : texts.machineIncompatibleComposer
-            }}
+            {{ unreadableText }}
           </p>
           <p v-else-if="view === null" :class="notice" data-test="items-loading">
             {{ texts.readingConversation(current.agentName) }}
@@ -969,7 +989,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
         role="status"
         data-test="machine-readonly"
       >
-        {{ machineOffline ? texts.machineOfflineComposer : texts.machineIncompatibleComposer }}
+        {{ readOnlyText }}
       </p>
       <template v-else-if="view !== null">
         <!-- A new one for another session, so it starts closed there. -->
