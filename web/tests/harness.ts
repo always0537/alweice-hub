@@ -173,8 +173,12 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   })
   const queue = replies[`${method} ${path}`] ?? []
   let reply = queue.length > 1 ? queue.shift()! : queue[0]
-  // The usage panel asks for the e-mail of every agent it draws: none, unless a test says.
-  if (reply === undefined && method === 'GET' && /^\/api\/agents\/[^/]+\/account$/.test(path)) {
+  // The usage panel asks for the e-mail of every agent of every machine: none, unless a test says.
+  if (
+    reply === undefined &&
+    method === 'GET' &&
+    /^(\/api\/machines\/[^/]+)?\/api\/agents\/[^/]+\/account$/.test(path)
+  ) {
     reply = { status: 200, body: { email: null } }
   }
   if (reply === undefined) throw new Error(`no answer for ${method} ${path}`)

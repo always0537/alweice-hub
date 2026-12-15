@@ -300,6 +300,14 @@ describe('texts', () => {
     expect(texts.usageCurrent).toBe('Current')
   })
 
+  it('PRD-34 usage texts', () => {
+    expect(texts.usageOffline).toBe('Offline')
+    expect(texts.usageIncompatible).toBe('Incompatible')
+    expect(texts.usageMachineLabel('dev-box', texts.usageOffline)).toBe('dev-box · Offline')
+    expect(texts.usageMachineLabel('gpu', texts.usageIncompatible)).toBe('gpu · Incompatible')
+    expect(texts.usageMachineLabel('dev-box', null)).toBe('dev-box')
+  })
+
   it('lock texts say what PRD-27 says', () => {
     expect(texts.lockNow).toBe('Lock now')
     expect(texts.lockedTitle).toBe('Alweice Hub is locked')

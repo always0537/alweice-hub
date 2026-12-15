@@ -142,7 +142,8 @@ describe('machines (PRD-33)', () => {
     socket.serverSend(machineEvent(5, 'machine.renamed', { id: 'a', name: 'lab' }))
     expect(machinesState.list[0].name).toBe('lab')
 
-    // Added: the machines are read again, and the new one's list.
+    // Added: the machines are read again, and the new one's list; connected and compatible, its
+    // quotas too (PRD-34).
     const all = [machine('a'), machine('b'), machine('c')]
     answer('GET /api/machines', ok({ machines: all, configHosts: [] }))
     answer('GET /api/machines/c/api/sessions', list([sessionOf('C1')], 2, 'R-c'))
@@ -150,8 +151,11 @@ describe('machines (PRD-33)', () => {
     calls.length = 0
     socket.serverSend(machineEvent(6, 'machine.added', { id: 'c', name: 'box-c' }))
     await flush()
+    // a, offline above, is listed connected again: its quotas are read too.
     expect(paths()).toEqual([
       'GET /api/machines',
+      'GET /api/machines/a/api/quotas',
+      'GET /api/machines/c/api/quotas',
       'GET /api/machines/c/api/sessions',
       'GET /api/machines/c/api/agents',
     ])
@@ -205,14 +209,18 @@ describe('machines (PRD-33)', () => {
     expect(query(sockets[0])).toEqual(['since=3', 'run=R0', 'm=a::0', 'm=b::0'])
   })
 
-  it("machine.resync reads that machine's list and agents again, only (V13)", async () => {
+  it("machine.resync reads that machine's list, agents and quotas again, only (V13)", async () => {
     await signedIn()
     calls.length = 0
     answerList('a', list([sessionOf('S5')], 2, 'R-a2'))
     lastSocket().serverSend(machineEvent(4, 'machine.resync', { id: 'a' }))
     await flush()
     expect(paths().sort()).toEqual(
-      ['GET /api/machines/a/api/agents', 'GET /api/machines/a/api/sessions'].sort(),
+      [
+        'GET /api/machines/a/api/agents',
+        'GET /api/machines/a/api/quotas',
+        'GET /api/machines/a/api/sessions',
+      ].sort(),
     )
     expect(sessionsOf('a').sessions?.map((s) => s.id)).toEqual(['S5'])
   })

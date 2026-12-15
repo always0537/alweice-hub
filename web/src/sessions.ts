@@ -59,12 +59,12 @@ import {
 } from './events'
 import { lockState } from './lock'
 import { onConversation, selectedMachine, selectedSessionId } from './selected'
-import { machinesState, resetMachines, setUpdateInfo } from './machines'
+import { machineReady, machinesState, resetMachines, setUpdateInfo } from './machines'
 import { sessionPath } from './paths'
 import { session } from './session'
 import { showToast } from './toast'
 import { texts } from './texts'
-import { loadQuotas, resetUsage } from './usage'
+import { loadQuotas, noteMachineStates, resetUsage } from './usage'
 
 /** One machine's list and agents. */
 export interface SessionsState {
@@ -221,8 +221,12 @@ function forgetMachine(m: MachineId) {
   tabSeqs.delete(m)
 }
 
-/** Reads the machines, then each one's list and agents. Resolves once all are back. */
-async function loadMachines(mine: number): Promise<void> {
+/**
+ * Reads the machines, then each one's list and agents, and the quotas of each connected and
+ * compatible one. Resolves once all are back, to the `seq` of each quota snapshot read.
+ */
+async function loadMachines(mine: number): Promise<Map<MachineId, number>> {
+  const quotaSeqs = new Map<MachineId, number>()
   // Read with the machines, not only once: a core updated in place comes back with a resync.
   void getHubInfo().then(
     ({ version }) => {
@@ -236,12 +240,13 @@ async function loadMachines(mine: number): Promise<void> {
     list = await listMachines()
   } catch {
     // Shown by the API layer; the other machines stay as they were.
-    return
+    return quotaSeqs
   }
-  if (mine !== generation) return
+  if (mine !== generation) return quotaSeqs
   const { machines } = list
   setMachines(machines)
   setUpdateInfo(list)
+  noteMachineStates(true)
   // The page loaded again after this computer's Hub updated (PRD-35): once, when first read.
   // The core keeps that result until the next update, so this browser notes which one it told.
   if (!updatesRead) {
@@ -255,7 +260,13 @@ async function loadMachines(mine: number): Promise<void> {
       }
     }
   }
-  await Promise.all(machines.map((x) => loadList(x.id)))
+  await Promise.all(
+    machines.map(async ({ id }) => {
+      const [, seq] = await Promise.all([loadList(id), machineReady(id) ? loadQuotas(id) : null])
+      if (seq !== null) quotaSeqs.set(id, seq)
+    }),
+  )
+  return quotaSeqs
 }
 
 /**
@@ -265,7 +276,7 @@ async function loadMachines(mine: number): Promise<void> {
  */
 export async function startSessions(): Promise<void> {
   const mine = ++generation
-  const [listed, , quotaSeq] = await Promise.all([
+  const [listed, quotaSeqs, quotaSeq] = await Promise.all([
     loadList('local'),
     loadMachines(mine),
     loadQuotas(),
@@ -274,9 +285,9 @@ export async function startSessions(): Promise<void> {
   eventsStarted = true
   // The first connection starts early enough for the list, the quota and every conversation
   // already read; each drops the events it already includes. Without a quota snapshot, a
-  // `resync` reads it again later. Each other machine starts from its own list the same way; one
-  // whose list could not be read (or is the one kept while offline) asks from nothing, and gets
-  // its `machine.resync` once it can be read.
+  // `resync` reads it again later. Each other machine starts from its own list and quota the same
+  // way; one whose list could not be read (or is the one kept while offline) asks from nothing,
+  // and gets its `machine.resync` once it can be read.
   const local = metaOf('local')
   const since = Math.min(
     local.listSeq,
@@ -286,9 +297,14 @@ export async function startSessions(): Promise<void> {
   const machines: Record<string, MachineCursor> = {}
   for (const { id } of machinesState.list) {
     const meta = metaOf(id)
+    const quota = quotaSeqs.get(id)
     machines[id] = {
       run: meta.listRun,
-      seq: Math.min(meta.listSeq, ...(tabSeqs.get(id)?.values() ?? [])),
+      seq: Math.min(
+        meta.listSeq,
+        ...(quota === undefined ? [] : [quota]),
+        ...(tabSeqs.get(id)?.values() ?? []),
+      ),
     }
   }
   tabSeqs.clear()
@@ -440,6 +456,7 @@ function onMachine(e: MachineEvent) {
       if (next.state === 'offline') st.offline = true
       else if (next.state === 'connected') st.offline = false
       st.incompatible = next.compatible === false
+      noteMachineStates(false)
       return
     }
     case 'machine.added': {
@@ -452,6 +469,7 @@ function onMachine(e: MachineEvent) {
           if (mine !== generation || !list.machines.some((x) => x.id === added)) return
           setMachines(list.machines)
           setUpdateInfo(list)
+          noteMachineStates(false)
           void loadList(added)
         },
         () => {},

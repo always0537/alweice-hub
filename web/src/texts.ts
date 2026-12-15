@@ -504,6 +504,11 @@ export const texts = {
   usageDays: (d: number, h: number) => `${d}d ${h}h`,
   usageUpdated: (time: string) => `Updated ${time}`,
   usageTip: (parts: string[]) => parts.join(' · '),
+  usageOffline: 'Offline',
+  usageIncompatible: 'Incompatible',
+  /** A machine's label on its usage blocks: its name, and how it is when not connected. */
+  usageMachineLabel: (name: string, state: string | null) =>
+    state === null ? name : `${name} · ${state}`,
   // System notifications the service worker shows for the core's pushes (PRD-25). A
   // conversation's notice is titled with the conversation and says what happened, in the
   // sidebar lights' words; the test notice and one the worker cannot read are titled `appName`.
