@@ -1,6 +1,16 @@
 use std::path::PathBuf;
 
+use tokio::sync::RwLock;
+
 use super::*;
+
+/// Held for reading by every test in this binary that starts a child process, and for writing
+/// by `forward::tests::a_free_port_is_free`, so that test never runs while another one starts
+/// a process. On Linux a child starts as a copy of the test process (a fork) with a copy of
+/// each of its open descriptors, and holds them until it runs its program, which closes
+/// them. A fork while `free_port` has its listener open keeps that port listening in the child
+/// after `free_port` lets it go, and the test's own bind of the port fails with `AddrInUse`.
+pub(crate) static CHILDREN: RwLock<()> = RwLock::const_new(());
 
 #[test]
 fn ssh_g_output_is_read() {
@@ -23,6 +33,7 @@ fn missing_ssh(dir: &std::path::Path) -> Ssh {
 
 #[tokio::test]
 async fn without_ssh_every_call_is_ssh_missing() {
+    let _children = CHILDREN.read().await;
     let dir = tempfile::tempdir().unwrap();
     let ssh = missing_ssh(dir.path());
     let target = parse_target("dev-box").unwrap();
@@ -142,6 +153,7 @@ fn fake_ssh(dir: &std::path::Path, version: &str) -> Ssh {
 
 #[tokio::test]
 async fn install_key_needs_openssh_8_4() {
+    let _children = CHILDREN.read().await;
     let dir = tempfile::tempdir().unwrap();
     let ssh = fake_ssh(dir.path(), "OpenSSH_for_Windows_8.1p1, LibreSSL 3.0.2");
     let pinned = Pinned {
@@ -160,6 +172,7 @@ async fn install_key_needs_openssh_8_4() {
 
 #[tokio::test]
 async fn install_key_reports_io_errors_of_the_hubs_key() {
+    let _children = CHILDREN.read().await;
     let dir = tempfile::tempdir().unwrap();
     let ssh = fake_ssh(dir.path(), "OpenSSH_9.6p1 Ubuntu-3ubuntu13.20");
     // A file where `<data>/ssh` should be.

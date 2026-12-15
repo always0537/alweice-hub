@@ -22,6 +22,7 @@ fn a_character_cut_at_the_front_is_dropped() {
 
 #[tokio::test]
 async fn a_missing_program_is_ssh_missing() {
+    let _children = crate::tests::CHILDREN.read().await;
     let dir = tempfile::tempdir().unwrap();
     let err = run(
         &dir.path().join("no-ssh-here"),

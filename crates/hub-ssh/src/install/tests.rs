@@ -104,6 +104,7 @@ fn the_windows_script_is_valid_powershell() {
     if !cfg!(windows) {
         return;
     }
+    let _children = crate::tests::CHILDREN.blocking_read();
     let script = decoded(&add_key_command(&windows(), KEY).unwrap());
     let check = "$errors = $null; \
         [void][Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(), \
