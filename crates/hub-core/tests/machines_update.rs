@@ -713,8 +713,12 @@ fn losing_the_machine_while_it_updates_gives_its_result_once_connected_again() {
     );
     match &result {
         UpdateResult::Done { to, .. } => assert_eq!(Some(to.as_str()), status["version"].as_str()),
+        // The network gone, the download may fail too (no `kept` then): the old version stays.
         UpdateResult::Failed { kept, .. } => {
-            assert_eq!(kept.as_deref(), status["version"].as_str(), "{result:?}");
+            assert_eq!(status["version"], "0.0.1", "{result:?}");
+            if let Some(kept) = kept {
+                assert_eq!(kept, "0.0.1", "{result:?}");
+            }
         }
         other => panic!("not a result: {other:?}"),
     }
