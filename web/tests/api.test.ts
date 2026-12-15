@@ -16,6 +16,7 @@ import {
   importSession,
   listAgents,
   listExisting,
+  listRecentFolders,
   listSessions,
   markSeen,
   removeAgent,
@@ -186,6 +187,32 @@ describe('request', () => {
       await expect(p).rejects.toBeInstanceOf(Unreachable)
       expect(session.phase).toBe('ready')
     })
+
+    it('listRecentFolders is quiet', async () => {
+      const path = 'GET /api/agents/A1/recent-folders'
+      for (const reply of [error(500, 'INTERNAL', 'x'), 'network-error' as const]) {
+        session.phase = 'ready'
+        answer(path, reply)
+        await expect(listRecentFolders('A1')).rejects.toBeInstanceOf(Unreachable)
+        expect(session.phase).toBe('ready')
+      }
+
+      session.phase = 'ready'
+      answer(path, error(404, 'AGENT_NOT_FOUND', 'Agent not found.'))
+      const gone = await listRecentFolders('A1').catch((e: unknown) => e)
+      expect(gone).toBeInstanceOf(ApiError)
+      expect(gone).toMatchObject({ status: 404, code: 'AGENT_NOT_FOUND' })
+      expect(session.phase).toBe('ready')
+
+      vi.useFakeTimers()
+      answer(path, 'pending')
+      const p = listRecentFolders('A1')
+      p.catch(() => {})
+      expect(await settledAfter(p, 9_999)).toBe(false)
+      expect(await settledAfter(p, 1)).toBe(true)
+      await expect(p).rejects.toBeInstanceOf(Unreachable)
+      expect(session.phase).toBe('ready')
+    })
   })
 })
 
@@ -295,6 +322,26 @@ describe('session calls', () => {
     expect(post).toMatchObject({ method: 'POST', path: '/api/sessions/import' })
     expect(post.headers['Content-Type']).toBe('application/json')
     expect(JSON.parse(post.body!)).toEqual({ agentId: 'A1', agentSessionId: 'abc', cwd: '/w' })
+  })
+
+  it('listRecentFolders reads the paths', async () => {
+    answer('GET /api/agents/A1/recent-folders', {
+      status: 200,
+      body: { folders: [{ path: 'D:\\w' }, { path: '/x' }] },
+    })
+    expect(await listRecentFolders('A1')).toEqual(['D:\\w', '/x'])
+    expect(calls.at(-1)).toMatchObject({ method: 'GET', path: '/api/agents/A1/recent-folders' })
+
+    answer('GET /api/agents/A%201/recent-folders', { status: 200, body: { folders: [] } })
+    expect(await listRecentFolders('A 1')).toEqual([])
+    expect(calls.at(-1)!.path).toBe('/api/agents/A%201/recent-folders')
+
+    answer('GET /api/machines/a/api/agents/A1/recent-folders', {
+      status: 200,
+      body: { folders: [{ path: '/home/u' }] },
+    })
+    expect(await listRecentFolders('A1', 'a')).toEqual(['/home/u'])
+    expect(calls.at(-1)!.path).toBe('/api/machines/a/api/agents/A1/recent-folders')
   })
 
   it('pin and seen calls', async () => {
