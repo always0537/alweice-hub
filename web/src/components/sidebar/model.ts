@@ -25,6 +25,7 @@
 // machine's conversations never land in another's groups, and each has its own pinned section.
 
 import type { MachineId, Session, SessionFolder } from '../../api'
+import { baseName, parentName } from '../../paths'
 import { STATUS_ORDER, statusOf, titleOf, type SessionStatus } from '../../sessions'
 import { texts } from '../../texts'
 
@@ -111,17 +112,6 @@ export interface Tree {
 const PINNED_KEY = 'pinned'
 const NO_FILTER: Filter = { query: '' }
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
-
-/** The last part of a path, `/` and `\` both separating. */
-function baseName(path: string): string {
-  return path.split(/[\\/]/).filter(Boolean).pop() ?? path
-}
-
-/** The name of the folder a path is in; `null` when there is none. */
-function parentName(path: string): string | null {
-  const parts = path.split(/[\\/]/).filter(Boolean)
-  return parts.length >= 2 ? parts[parts.length - 2]! : null
-}
 
 /** The time in a ULID, in milliseconds; 0 for an id that is not a ULID. */
 function idTime(id: string): number {
