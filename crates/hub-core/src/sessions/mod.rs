@@ -35,6 +35,7 @@ mod db;
 mod live;
 mod marks;
 mod notices;
+mod recent;
 mod rename;
 mod view;
 
