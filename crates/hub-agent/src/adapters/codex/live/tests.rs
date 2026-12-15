@@ -1951,11 +1951,18 @@ async fn live_interrupt_keeps_what_it_could_not_stop() {
         let (answer, events) = reply_of(&mut live, stopping).await;
         assert_eq!(answer, Ok(()));
         let events = to_turn_end(&mut live, events).await;
+        // Events read before the answer arrived may already go past the end of the turn: the
+        // end is looked for among them, and the background only after it.
+        let end = events
+            .iter()
+            .position(|e| matches!(e, SessionEvent::TurnEnded(_)))
+            .expect("to_turn_end reads up to the end of the turn");
         assert_eq!(
-            events.last(),
-            Some(&SessionEvent::TurnEnded(TurnEnd::Interrupted))
+            events[end],
+            SessionEvent::TurnEnded(TurnEnd::Interrupted),
+            "{events:?}"
         );
-        let items = background_settled(&mut live, Vec::new()).await;
+        let items = background_settled(&mut live, events[end + 1..].to_vec()).await;
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].id, STOPPED_PING);
     }
