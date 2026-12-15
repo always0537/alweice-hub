@@ -194,7 +194,8 @@ export function updateErrorText(code: string, message: string): ResultText {
  * How the last batch went, while the core keeps it: Updating… until every machine of it has its
  * result (one not started yet has none), then how many were updated and which failed. When this
  * machine failed first, the others were left alone: that is what it says. A machine removed
- * since is left out.
+ * since is left out, and so is one without a result once the batch has started (its connection
+ * was lost while it updated, PRD decision 19); with none left, there is nothing to say.
  */
 export function batchText(
   st: UpdateView,
@@ -210,13 +211,16 @@ export function batchText(
     ...(batch.local ? ['local'] : []),
     ...batch.machines.filter((id) => id in st.updates),
   ]
-  const results = ids.map((id) => ({
-    id,
-    update: id === 'local' ? localUpdate : infoOf(st, id).update,
-  }))
+  const results = ids
+    .map((id) => ({
+      id,
+      update: id === 'local' ? localUpdate : infoOf(st, id).update,
+    }))
+    .filter(({ update }) => update !== null || !batch.started)
   if (results.some(({ update }) => update === null || update.status === 'running')) {
     return { label: texts.batchRunning, detail: null }
   }
+  if (results.length === 0) return null
   const count = (status: string) => results.filter(({ update }) => update?.status === status)
   return {
     label: texts.batchSummary(

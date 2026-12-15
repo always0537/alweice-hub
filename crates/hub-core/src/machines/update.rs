@@ -6,7 +6,8 @@
 //! through the forward, and the new core may have a new token. None of that takes the machine
 //! offline: those requests are only tried again. As at any other time, only the forward ending
 //! (or `disconnect`) does; the update is then followed no more and gets no result here
-//! (decision 19). There is no time limit either. When the remote core stays silent for
+//! (decision 19) until the machine is connected again: the remote core is then asked how it
+//! stands. There is no time limit either. When the remote core stays silent for
 //! [`QUIET_FOR`], its result file is read over SSH as well: a remote whose new and old version
 //! both fail to start leaves its result only there.
 //!
@@ -21,8 +22,8 @@ use tokio::time::Instant;
 
 use super::remote::RemoteKind;
 use super::{
-    Inner, MachineId, MachineRow, MachineState, Machines, OpenError, Reason, pinned_of, rules,
-    ssh_failed,
+    Entry, Inner, MachineId, MachineRow, MachineState, Machines, OpenError, Reason, pinned_of,
+    rules, ssh_failed,
 };
 use crate::hub::UPDATE_PATH;
 use crate::self_update::{ENDED_WITHOUT_RESULT, UpdateResult};
@@ -74,14 +75,31 @@ fn error_message(body: &[u8]) -> Option<String> {
 }
 
 /// How the update is reached now; read again for every request, as the token may change.
-struct Reach {
-    row: MachineRow,
-    local_port: u16,
-    remote_port: u16,
-    host: String,
-    token: String,
+pub(super) struct Reach {
+    pub row: MachineRow,
+    pub generation: u64,
+    pub local_port: u16,
+    pub remote_port: u16,
+    pub host: String,
+    pub token: String,
     #[cfg(feature = "test-hooks")]
-    for_test: bool,
+    pub for_test: bool,
+}
+
+impl Reach {
+    fn of(entry: &Entry) -> Option<Reach> {
+        let link = entry.link.as_ref()?;
+        Some(Reach {
+            row: entry.row.clone(),
+            generation: entry.generation,
+            local_port: link.local_port,
+            remote_port: link.remote_port,
+            host: link.host.clone(),
+            token: link.token.clone(),
+            #[cfg(feature = "test-hooks")]
+            for_test: entry.for_test,
+        })
+    }
 }
 
 /// How following an update ended.
@@ -101,6 +119,7 @@ pub(super) struct Reread {
     pub warnings: Option<Vec<Value>>,
     pub api: u32,
     pub version: String,
+    pub hub_id: Option<String>,
 }
 
 impl Inner {
@@ -122,16 +141,34 @@ impl Inner {
         if entry.generation != generation || entry.update.as_ref() != Some(&UpdateResult::Running) {
             return None;
         }
-        let link = entry.link.as_ref()?;
-        Some(Reach {
-            row: entry.row.clone(),
-            local_port: link.local_port,
-            remote_port: link.remote_port,
-            host: link.host.clone(),
-            token: link.token.clone(),
-            #[cfg(feature = "test-hooks")]
-            for_test: entry.for_test,
-        })
+        Reach::of(entry)
+    }
+
+    /// How a connected machine whose hub does not update is reached now.
+    pub(super) fn connected_reach(&self, id: &str) -> Option<Reach> {
+        let table = self.table();
+        let entry = table.entries.get(id)?;
+        if !Self::not_updating_entry(entry, entry.generation) {
+            return None;
+        }
+        Reach::of(entry)
+    }
+
+    /// Whether the connection `generation` is still the machine's, its hub does not update, and
+    /// reread `ticket` is the machine's last.
+    pub(super) fn latest_reread(&self, id: &str, generation: u64, ticket: u64) -> bool {
+        self.table()
+            .entries
+            .get(id)
+            .is_some_and(|e| Self::not_updating_entry(e, generation) && e.rereads == ticket)
+    }
+
+    /// Whether the connection `generation` is still the machine's, and its hub does not update.
+    pub(super) fn not_updating_entry(entry: &Entry, generation: u64) -> bool {
+        entry.generation == generation
+            && entry.state == MachineState::Connected
+            && entry.link.is_some()
+            && entry.update != Some(UpdateResult::Running)
     }
 }
 
@@ -182,6 +219,85 @@ impl Machines {
             Some(Err(result)) => Some(Ended::Plain(result)),
             None => None,
         };
+        self.end_update(id, generation, ended).await;
+    }
+
+    /// The machine connected again after losing a running update ([`Entry::update_lost`]):
+    /// the remote core says how its update stands, in the background. One still running is
+    /// followed again; one that ended gets its result; when the remote core knows of none
+    /// (started since, or never reached), the machine stays without one. The result file is
+    /// not read: the core that took the result over deleted it.
+    pub(super) fn pick_up_lost_update(&self, id: &MachineId) {
+        let generation = {
+            let mut table = self.inner.table();
+            let Some(entry) = table.entries.get_mut(id) else {
+                return;
+            };
+            if !entry.update_lost || !Inner::not_updating_entry(entry, entry.generation) {
+                return;
+            }
+            entry.update_lost = false;
+            entry.generation
+        };
+        let machines = self.clone();
+        let id = id.clone();
+        tokio::spawn(async move { machines.ask_lost_update(&id, generation).await });
+    }
+
+    async fn ask_lost_update(&self, id: &MachineId, generation: u64) {
+        let mut refreshed = false;
+        let result = loop {
+            let Some(reach) = self.inner.connected_reach(id) else {
+                return;
+            };
+            if reach.generation != generation {
+                return;
+            }
+            let answer = self
+                .inner
+                .remote
+                .get(
+                    reach.local_port,
+                    &reach.host,
+                    UPDATE_PATH,
+                    Some(&reach.token),
+                    REQUEST_TIMEOUT,
+                )
+                .await;
+            match answer {
+                Ok((200, body)) => match serde_json::from_slice::<Option<UpdateResult>>(&body) {
+                    Ok(Some(result)) => break result,
+                    _ => return,
+                },
+                Ok((status, body)) if token_refused(status, &body) && !refreshed => {
+                    refreshed = true;
+                    if !self.refresh_token(id).await {
+                        return;
+                    }
+                }
+                _ => return,
+            }
+        };
+        let running = result == UpdateResult::Running;
+        {
+            let mut table = self.inner.table();
+            let Some(entry) = table.entries.get_mut(id) else {
+                return;
+            };
+            // An update begun meanwhile has a result of its own.
+            if !Inner::not_updating_entry(entry, generation) || entry.update.is_some() {
+                return;
+            }
+            entry.update = Some(result.clone());
+            self.inner.emit_update(id, &result);
+        }
+        if running {
+            let ended = self.poll_update(id, generation).await;
+            self.end_update(id, generation, ended).await;
+        }
+    }
+
+    async fn end_update(&self, id: &MachineId, generation: u64, ended: Option<Ended>) {
         match ended {
             None => {}
             Some(Ended::Plain(result)) => {
@@ -337,16 +453,7 @@ impl Machines {
         let inner = Arc::clone(&self.inner);
         let wanted_id = id.clone();
         let wanted = move || inner.following(&wanted_id, generation);
-        #[cfg(feature = "test-hooks")]
-        let reread = if reach.for_test {
-            self.reread_for_test(reach.local_port, &reach.host, &reach.token, &wanted)
-                .await
-        } else {
-            self.reread(&reach, &wanted).await
-        };
-        #[cfg(not(feature = "test-hooks"))]
-        let reread = self.reread(&reach, &wanted).await;
-        match reread {
+        match self.reread(&reach, &wanted).await {
             Ok(reread) => {
                 let mut table = self.inner.table();
                 let Some(entry) = table.entries.get_mut(id) else {
@@ -379,11 +486,18 @@ impl Machines {
         }
     }
 
-    async fn reread(
+    /// The steps through the open forward again.
+    pub(super) async fn reread(
         &self,
         reach: &Reach,
         wanted: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<Reread, OpenError> {
+        #[cfg(feature = "test-hooks")]
+        if reach.for_test {
+            return self
+                .reread_for_test(reach.local_port, &reach.host, &reach.token, wanted)
+                .await;
+        }
         let p = pinned_of(&reach.row).map_err(ssh_failed)?;
         let kind = RemoteKind::of(&reach.row.os);
         let through = self
@@ -394,6 +508,7 @@ impl Machines {
             warnings: Some(through.warnings),
             api: through.api,
             version: through.version,
+            hub_id: through.status.hub_id,
         })
     }
 

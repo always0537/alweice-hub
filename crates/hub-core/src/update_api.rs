@@ -62,6 +62,10 @@ pub(crate) struct Batch {
     pub id: String,
     pub local: bool,
     pub machines: Vec<MachineId>,
+    /// The remote machines' updates were started, or given up on with this machine's: from
+    /// then on, a machine of the batch without an update has none to come (its connection was
+    /// lost while it ran, PRD-35 decision 19). Before, it waits for this machine's update.
+    pub started: bool,
 }
 
 #[derive(Default)]
@@ -99,6 +103,7 @@ impl Updates {
                 id: plan.batch.clone(),
                 local: true,
                 machines: plan.machines.clone(),
+                started: false,
             });
             kept.waiting = Some(Waiting {
                 plan,
@@ -114,6 +119,13 @@ impl Updates {
 
     pub(crate) fn batch(&self) -> Option<Batch> {
         self.state().batch.clone()
+    }
+
+    /// The plan of batch `id` was carried out (or dropped): its machines no longer wait.
+    pub(crate) fn plan_ended(&self, id: &str) {
+        if let Some(batch) = self.state().batch.as_mut().filter(|b| b.id == id) {
+            batch.started = true;
+        }
     }
 }
 
@@ -205,6 +217,7 @@ async fn local_ended(state: &AppState, result: &UpdateResult) {
     if carry_on {
         start_remotes(state, &plan.machines);
     }
+    state.updates.plan_ended(&plan.batch);
 }
 
 /// How a machine's last update stands, as the list shows it.
@@ -410,6 +423,8 @@ async fn update(
         id: ulid::Ulid::new().to_string(),
         local,
         machines: wanted.machines,
+        // A batch without this machine starts its remote machines at once, below.
+        started: !local,
     };
     if local {
         return start_local(&state, batch).await;
@@ -548,6 +563,7 @@ async fn carry_on_plan(state: &AppState, plan: Plan) {
     if go_on {
         start_remotes(state, &plan.machines);
     }
+    state.updates.plan_ended(&plan.batch);
 }
 
 /// Waits until the connection each machine's core start tried has ended: connected, offline

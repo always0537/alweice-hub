@@ -12,7 +12,9 @@
 //! forward still up) takes the machine offline. `machine.resync` (on this core's bus, `data.id`
 //! the machine) tells the browsers to read a machine's sessions and agents again: once each time
 //! the machine connects, when the relay first reaches it, and after that only when the remote
-//! started over (another `run`, or `resync`).
+//! started over (another `run`, or `resync`). Another `run` while the machine stays connected
+//! also has the machine read again ([`Machines::reread_after_restart`]): the remote core may be
+//! another version, or installed again.
 //!
 //! The socket says it is a relay (`relay=1`, DESIGN-34 I2), and tells the remote whether any
 //! browser looks at this core (`viewers`): the remote then reads its quotas as if one looked at
@@ -538,6 +540,11 @@ impl Relay {
         match event["type"].as_str() {
             Some("hello") => {
                 let run = event["data"]["run"].as_str().unwrap_or_default();
+                // Another run while connected: the remote core restarted, maybe as another
+                // version or another install.
+                if period.cut.run.as_deref().is_some_and(|r| r != run) {
+                    self.inner.machines.reread_after_restart(&id.to_string());
+                }
                 period.cut.hello(run, event["data"]["seq"].as_u64());
                 let other = locked(&self.inner.buffers).hello(id, run);
                 *announced = period.announce || other;

@@ -305,6 +305,7 @@ fn remote_machines_update_together() {
     );
     assert_eq!(batch["local"], false);
     assert_eq!(batch["machines"], json!(["m1", "m2"]));
+    assert_eq!(batch["started"], true);
     assert_eq!(machine(&list, "m1")["update"], json!({"status": "running"}));
 }
 
@@ -377,6 +378,7 @@ fn a_hub_behind_updates_itself_first() {
     let list = machines(&h.a);
     assert_eq!(list["batch"]["local"], true);
     assert_eq!(list["batch"]["machines"], json!(["m1"]));
+    assert_eq!(list["batch"]["started"], false);
     assert_eq!(
         plan(&h.a),
         Some(json!({"batch": list["batch"]["id"], "machines": ["m1"]}))
@@ -411,6 +413,7 @@ fn up_to_date_here_goes_on_with_the_remote_machines() {
     assert!(!plan_file(&h.a).exists());
     let list = machines(&h.a);
     assert_eq!(list["local"]["update"], json!(up_to_date()));
+    assert_eq!(list["batch"]["started"], true);
     assert_eq!(machine(&list, "m1")["update"], json!({"status": "running"}));
 }
 
@@ -598,10 +601,11 @@ fn after_this_hub_restarted_done_the_batch_goes_on() {
         }
     }
     eventually(WITHIN, "the plan is gone", || !plan_file(&r.a).exists());
+    eventually(WITHIN, "the batch started", || batch_started(&r.a));
     let list = machines(&r.a);
     assert_eq!(
         list["batch"],
-        json!({"id": BATCH, "local": true, "machines": ["m1", "m2"]})
+        json!({"id": BATCH, "local": true, "machines": ["m1", "m2"], "started": true})
     );
     assert_eq!(list["local"]["update"], json!(done()));
     let mut m2 = not_connected.clone();
@@ -618,6 +622,8 @@ fn after_this_hub_restarted_without_a_result_the_plan_is_dropped() {
     settle();
     assert_eq!(r.b.updater.starts(), 0);
     assert_eq!(machines(&r.a)["local"]["update"], Value::Null);
+    // Nothing is to come: the web app leaves this machine out of the summary.
+    eventually(WITHIN, "the batch started", || batch_started(&r.a));
 }
 
 #[test]
@@ -639,11 +645,13 @@ fn after_this_hub_restarted_the_batch_waits_for_the_update_still_running() {
     settle();
     assert_eq!(r.b.updater.starts(), 0);
     assert!(plan_file(&r.a).exists());
+    assert_eq!(machines(&r.a)["batch"]["started"], false);
     r.a.updater.set_results(vec![Some(done())]);
     eventually(WITHIN, "B was asked to update", || {
         r.b.updater.starts() == 1
     });
     eventually(WITHIN, "the plan is gone", || !plan_file(&r.a).exists());
+    eventually(WITHIN, "the batch started", || batch_started(&r.a));
 }
 
 #[test]
@@ -659,4 +667,80 @@ fn after_a_restart_without_a_plan_nothing_goes_on() {
     let list = machines(&a);
     assert_eq!(list["batch"], Value::Null);
     assert_eq!(list["local"]["update"], json!(done()));
+}
+
+fn batch_started(c: &TestCore) -> bool {
+    machines(c)["batch"]["started"] == true
+}
+
+/// `c`'s own `GET /api/hub/update`.
+fn own_update(c: &TestCore) -> Value {
+    with_token(c, "GET", "/api/hub/update", None).json()
+}
+
+/// `m1` of a batch of `m1` and `m2` loses its connection while its update runs; `B2`'s update
+/// ends with `done()`.
+fn batch_with_m1_lost(h: &Hubs) {
+    let r = post(&h.a, &h.cookie, r#"{"machines":["m1","m2"]}"#);
+    assert_eq!(r.status, 202, "{}", r.body);
+    eventually(WITHIN, "B and B2 were asked to update", || {
+        h.b.updater.starts() == 1 && h.b2.updater.starts() == 1
+    });
+    let machines_a = h.a.machines();
+    h.a.rt.block_on(
+        machines_a.disconnect(&"m1".to_string(), hub_core::machines::Reason::Disconnected),
+    );
+    h.b2.updater.set_results(vec![Some(done())]);
+    eventually(WITHIN, "m2's update ended", || {
+        machine(&machines(&h.a), "m2")["update"] == json!(done())
+    });
+    let list = machines(&h.a);
+    assert_eq!(machine(&list, "m1")["update"], Value::Null);
+    assert_eq!(list["batch"]["started"], true);
+}
+
+#[test]
+fn a_machine_of_the_batch_connected_again_gets_the_result_its_remote_core_kept() {
+    let h = hubs();
+    batch_with_m1_lost(&h);
+    // The update ended on B meanwhile.
+    h.b.updater.set_results(vec![Some(done())]);
+    eventually(WITHIN, "B's update ended", || {
+        own_update(&h.b) == json!(done())
+    });
+    let mut socket = try_connect(&h.a, "since=0", &[("Authorization", &h.a.bearer())]).unwrap();
+    assert_eq!(next(&mut socket)["type"], "hello");
+    connect_to(&h.a, "m1", &h.b);
+    loop {
+        let event = next(&mut socket);
+        // The `running` of the update before the connection was lost comes first.
+        if event["type"] == "machine.update"
+            && event["data"]["id"] == "m1"
+            && event["data"]["status"] != "running"
+        {
+            let mut expected = json!(done());
+            expected["id"] = json!("m1");
+            assert_eq!(event["data"], expected);
+            break;
+        }
+    }
+    assert_eq!(machine(&machines(&h.a), "m1")["update"], json!(done()));
+}
+
+#[test]
+fn a_machine_of_the_batch_whose_remote_core_kept_no_result_stays_without_one() {
+    let mut h = hubs();
+    batch_with_m1_lost(&h);
+    // B started over without the update's result.
+    h.b.updater.set_results(vec![]);
+    h.b.restart();
+    taken_over(&h.b);
+    assert_eq!(own_update(&h.b), Value::Null);
+    connect_to(&h.a, "m1", &h.b);
+    // Long enough for the question to B to have been answered; nothing is expected to come.
+    settle();
+    let list = machines(&h.a);
+    assert_eq!(machine(&list, "m1")["update"], Value::Null);
+    assert_eq!(machine(&list, "m1")["state"], "connected");
+    assert_eq!(list["batch"]["started"], true);
 }

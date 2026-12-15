@@ -282,6 +282,11 @@ impl TestCore {
     }
 
     fn serve(&mut self) {
+        self.serve_on(0);
+    }
+
+    /// Serves on `port`, or a new one with 0.
+    fn serve_on(&mut self, port: u16) {
         let data = self.data_dir();
         let config = ServerConfig {
             data_dir: data.clone(),
@@ -296,7 +301,17 @@ impl TestCore {
             updater: self.updater.clone(),
         };
         let server = self.rt.block_on(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            // The port just closed may be held a moment longer.
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let listener = loop {
+                match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+                    Ok(listener) => break listener,
+                    Err(_) if port != 0 && std::time::Instant::now() < deadline => {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    Err(e) => panic!("bind 127.0.0.1:{port}: {e}"),
+                }
+            };
             let conn = store::open(&data).unwrap();
             serve(listener, conn, config).await.unwrap()
         });
@@ -342,6 +357,14 @@ impl TestCore {
             self.rt.block_on(server.stop()).unwrap();
         }
         self.serve();
+    }
+
+    /// [`TestCore::restart`] on the same port, as a remote core installed again by hand is.
+    pub fn restart_on_same_port(&mut self) {
+        if let Some(server) = self.server.take() {
+            self.rt.block_on(server.stop()).unwrap();
+        }
+        self.serve_on(self.port);
     }
 
     /// Ends the sessions as the core does when it stops (`Sessions::shutdown`); `restart()`

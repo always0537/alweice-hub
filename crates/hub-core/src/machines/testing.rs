@@ -47,13 +47,13 @@ impl Machines {
                 return;
             }
         };
+        let id = row.id.clone();
         let old = {
             let mut table = self.inner.table();
             let generation = table.next_generation();
-            let id = row.id.clone();
             let entry = table
                 .entries
-                .entry(id)
+                .entry(id.clone())
                 .or_insert_with(|| Entry::new(row.clone()));
             entry.row = row;
             let (stop, stopped) = oneshot::channel::<()>();
@@ -89,6 +89,7 @@ impl Machines {
         if let Some(old) = old {
             old.end().await;
         }
+        self.pick_up_lost_update(&id);
     }
 
     /// The token the next `refresh_token` of a machine of `connect_for_test` reads; without
@@ -100,8 +101,9 @@ impl Machines {
             .insert(id.clone(), token.to_string());
     }
 
-    /// The steps through the forward after an update, for a machine of `connect_for_test`: it
-    /// has no SSH, so only `GET /api/hub` is read again; the token and warnings stay.
+    /// The steps through the forward again (after an update or a restart), for a machine of
+    /// `connect_for_test`: it has no SSH, so only `GET /api/hub` is read again; the token,
+    /// warnings and hub id stay.
     pub(super) async fn reread_for_test(
         &self,
         local_port: u16,
@@ -133,6 +135,7 @@ impl Machines {
             warnings: None,
             api,
             version,
+            hub_id: None,
         })
     }
 
