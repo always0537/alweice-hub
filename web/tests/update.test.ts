@@ -3,12 +3,23 @@
 // this computer's Hub updates.
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { startUpdate, type MachineView, type UpdateResult } from '../src/api'
+import { startUpdate, type MachineView, type Session, type UpdateResult } from '../src/api'
 import { machinesState } from '../src/machines'
 import { session } from '../src/session'
 import { startSessions } from '../src/sessions'
 import { canUpdate, localHasUpdate } from '../src/update'
-import { answer, calls, lastSocket, useFakeCore } from './harness'
+import {
+  answer,
+  calls,
+  error,
+  lastSocket,
+  open,
+  sessionOf,
+  settle,
+  state,
+  useFakeCore,
+  wrapper,
+} from './harness'
 
 useFakeCore()
 
@@ -192,5 +203,211 @@ describe('update state (PRD35-S5)', () => {
     await flush()
     expect(machineReads()).toHaveLength(before + 2)
     expect(machinesState.updates.b!.update).toEqual({ status: 'running' })
+  })
+})
+
+// The machines dialog, signed in on `/` with the app mounted.
+async function openDialog(
+  machines: Listed[],
+  over: Record<string, unknown> = {},
+  sessions: Record<string, Session[]> = {},
+) {
+  seq = 0
+  answer('GET /api/auth/state', state(true, true))
+  answer('GET /api/machines', machineList(machines, over))
+  answer('GET /api/sessions', ok({ sessions: sessions.local ?? [], seq: 0, run: 'R' }))
+  for (const m of machines) {
+    answer(
+      `GET /api/machines/${m.id}/api/sessions`,
+      ok({ sessions: sessions[m.id] ?? [], seq: 0, run: `R-${m.id}` }),
+    )
+    answer(`GET /api/machines/${m.id}/api/agents`, ok({ agents: [] }))
+  }
+  await open('/')
+  lastSocket().serverOpen()
+  lastSocket().serverSend({
+    machine: 'local',
+    seq: 0,
+    type: 'hello',
+    session: null,
+    data: { run: 'R', machines: Object.fromEntries(machines.map((m) => [m.id, `R-${m.id}`])) },
+  })
+  await settle()
+  await wrapper.get('[data-test=machines]').trigger('click')
+  await settle()
+}
+
+const localHub = (over: Record<string, unknown> = {}) => ({
+  local: { version: '0.8.0', api: 1, update: null, hasUpdate: false, ...over },
+})
+const row = (id: string) => wrapper.get(`[data-test=machine][data-id="${id}"]`)
+const question = () => wrapper.get('[data-test=update-question]')
+const lines = () => question().findAll('[data-test=update-line]').map((l) => l.text())
+const posts = () =>
+  calls
+    .filter((c) => c.method === 'POST' && c.path === '/api/update')
+    .map((c) => JSON.parse(c.body!))
+const failedResult = (message: string): UpdateResult => ({
+  status: 'failed',
+  step: null,
+  message,
+  log: null,
+  kept: null,
+  rollbackFailed: false,
+})
+
+describe('asking before an update (PRD35-S5)', () => {
+  it('names the Hub that restarts and the conversations it ends (V11)', async () => {
+    const states = ['running', 'running', 'waiting', 'ended'] as const
+    await openDialog([machine('a', { hasUpdate: true })], {}, {
+      a: states.map((state, i) => sessionOf(`S${i}`, { state })),
+    })
+    answer('POST /api/update', { status: 202, body: { local: false, machines: ['a'] } })
+
+    const updateBtn = row('a').get('[data-test=machine-update]')
+    await updateBtn.trigger('click')
+    expect(question().get('[data-test=update-question-title]').text()).toBe('Update Alweice Hub')
+    // Asking takes focus, as a dialog would.
+    expect(document.activeElement).toBe(question().get('[data-test=update-confirm]').element)
+    expect(question().find('[data-test=update-local-first]').exists()).toBe(false)
+    expect(lines()).toEqual([
+      'Alweice Hub on box-a restarts. 3 conversations are running; the update ends them.',
+    ])
+    // Cancel sends nothing and gives focus back to the button.
+    await question().get('[data-test=update-cancel]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-test=update-question]').exists()).toBe(false)
+    expect(posts()).toEqual([])
+    expect(document.activeElement).toBe(row('a').get('[data-test=machine-update]').element)
+
+    await row('a').get('[data-test=machine-update]').trigger('click')
+    await question().get('[data-test=update-confirm]').trigger('click')
+    await settle()
+    expect(posts()).toEqual([{ local: false, machines: ['a'] }])
+    expect(wrapper.find('[data-test=update-question]').exists()).toBe(false)
+  })
+
+  it('says this computer is updated first when it is behind (V12)', async () => {
+    await openDialog([machine('a', { hasUpdate: true })], localHub({ hasUpdate: true }), {
+      local: [sessionOf('L1', { state: 'running' }), sessionOf('L2')],
+    })
+    await row('a').get('[data-test=machine-update]').trigger('click')
+    expect(question().get('[data-test=update-local-first]').text()).toBe(
+      'This computer is updated to 0.9.0 first.',
+    )
+    expect(lines()).toEqual([
+      'Alweice Hub on This computer restarts. This page loses its connection until Alweice Hub on this computer is back. 1 conversation is running; the update ends it.',
+      'Alweice Hub on box-a restarts.',
+    ])
+  })
+
+  it('updates all that can be, after asking (V13)', async () => {
+    await openDialog(
+      [
+        machine('a', { hasUpdate: true }),
+        machine('b', { hasUpdate: true, state: 'offline', reason: 'unreachable' }),
+        machine('c', { hasUpdate: true, compatible: false, remoteApi: 2 }),
+        machine('d'),
+      ],
+      localHub({ hasUpdate: true }),
+    )
+    answer('POST /api/update', { status: 202, body: { local: true, machines: ['a'] } })
+    const all = wrapper.get('[data-test=machine-update-all]')
+    expect(all.text()).toBe('Update all')
+    await all.trigger('click')
+    expect(lines()).toEqual([
+      'Alweice Hub on This computer restarts. This page loses its connection until Alweice Hub on this computer is back.',
+      'Alweice Hub on box-a restarts.',
+    ])
+    await question().get('[data-test=update-confirm]').trigger('click')
+    await settle()
+    expect(posts()).toEqual([{ local: true, machines: ['a'] }])
+  })
+
+  it('has no Update all when nothing has a newer version (V13)', async () => {
+    await openDialog([machine('a'), machine('b', { compatible: false, remoteApi: 2 })])
+    expect(wrapper.find('[data-test=machine-update-all]').exists()).toBe(false)
+  })
+
+  it('shows the core refusing an update in the question (V14)', async () => {
+    await openDialog([machine('a', { hasUpdate: true })])
+    answer(
+      'POST /api/update',
+      error(409, 'UPDATE_RUNNING', 'busy'),
+      error(503, 'MACHINE_OFFLINE', 'offline'),
+      error(400, 'NOTHING_TO_UPDATE', 'nothing'),
+      error(502, 'UPDATE_START_FAILED', 'boom'),
+      error(404, 'MACHINE_NOT_FOUND', 'No machine a.'),
+    )
+    await row('a').get('[data-test=machine-update]').trigger('click')
+    const shown: string[][] = []
+    for (let i = 0; i < 5; i++) {
+      await question().get('[data-test=update-confirm]').trigger('click')
+      await settle()
+      shown.push(question().get('[data-test=update-error]').findAll('span').map((s) => s.text()))
+      expect(session.phase).toBe('ready')
+    }
+    expect(shown).toEqual([
+      ['An update is running. Wait for it to finish.'],
+      ['This machine is offline.'],
+      ['Nothing to update.'],
+      ['Update failed', 'boom'],
+      ['No machine a.'],
+    ])
+  })
+})
+
+describe('a batch summary (PRD35-S5)', () => {
+  const batchText = () => wrapper.get('[data-test=machines-batch]').text()
+
+  it('says Updating… until each machine has its result, then how it went (V15)', async () => {
+    const batch = { id: 'B1', local: false, machines: ['a', 'b', 'c'] }
+    await openDialog(
+      [machine('a', { update: { status: 'running' } }), machine('b'), machine('c')],
+      { batch },
+    )
+    expect(batchText()).toBe('Updating…')
+    const done = [
+      machine('a', { update: { status: 'done', from: '0.8.0', to: '0.9.0' } }),
+      machine('b', { update: { status: 'up_to_date', version: '0.9.0' } }),
+      machine('c', { update: failedResult('boom') }),
+    ]
+    answer('GET /api/machines', machineList(done, { batch }))
+    await send('machine.update', { id: 'a', status: 'done', from: '0.8.0', to: '0.9.0' })
+    await send('machine.update', { id: 'b', status: 'up_to_date', version: '0.9.0' })
+    expect(batchText()).toBe('Updating…')
+    await send('machine.update', { id: 'c', ...failedResult('boom') })
+    expect(batchText()).toBe('Updated 1. Already up to date: 1. Failed: box-c.')
+  })
+
+  it('counts a machine not started yet as still to come (V15b)', async () => {
+    const batch = { id: 'B1', local: true, machines: ['a'] }
+    const localDone = localHub({ update: { status: 'done', from: '0.8.0', to: '0.9.0' } })
+    await openDialog([machine('a')], { batch, ...localDone })
+    expect(batchText()).toBe('Updating…')
+    answer(
+      'GET /api/machines',
+      machineList([machine('a', { update: { status: 'done', from: '0.8.0', to: '0.9.0' } })], {
+        batch,
+        ...localDone,
+      }),
+    )
+    await send('machine.update', { id: 'a', status: 'running' })
+    expect(batchText()).toBe('Updating…')
+    await send('machine.update', { id: 'a', status: 'done', from: '0.8.0', to: '0.9.0' })
+    expect(batchText()).toBe('Updated 2.')
+  })
+
+  it('says this computer failed when the rest was left alone (V15b)', async () => {
+    const batch = { id: 'B1', local: true, machines: ['a'] }
+    await openDialog([machine('a')], {
+      batch,
+      ...localHub({ update: failedResult('Update failed at download: no network') }),
+    })
+    const spans = wrapper.get('[data-test=machines-batch]').findAll('span')
+    expect(spans.map((s) => s.text())).toEqual([
+      "Couldn't update this computer",
+      'Update failed at download: no network',
+    ])
   })
 })

@@ -8,6 +8,7 @@ import type {
   MachineUpdateInfo,
   MachineView,
   Session,
+  UpdateBatch,
   UpdateResult,
 } from './api'
 import { texts } from './texts'
@@ -17,6 +18,7 @@ export interface UpdateView {
   latest: string | null
   local: LocalHub | null
   updates: Record<string, MachineUpdateInfo>
+  batch: UpdateBatch | null
 }
 
 /** What `POST /api/update` is asked to update. */
@@ -144,5 +146,84 @@ export function resultText(
       }
     case 'failed':
       return { label: m ? texts.updateFailed : texts.localUpdateFailed, detail: update.message }
+  }
+}
+
+/**
+ * What the question before an update says: first, when this machine is behind and others are to
+ * be updated, that it is updated first (the core does so, PRD acceptance 10); then a line for
+ * each machine whose Hub restarts, with the conversations that ends.
+ */
+export function confirmText(
+  st: UpdateView,
+  plan: UpdatePlan,
+  nameOf: (id: MachineId) => string,
+  runningOf: (id: MachineId) => number,
+): { localFirst: string | null; lines: string[] } {
+  const behind = localHasUpdate(st) && plan.machines.length > 0
+  const local = plan.local || behind
+  const ids: MachineId[] = [...(local ? ['local'] : []), ...plan.machines]
+  const lines = ids.map((id) => {
+    const parts = [texts.updateRestarts(id === 'local' ? texts.localMachine : nameOf(id))]
+    if (id === 'local') parts.push(texts.localRestarts)
+    const n = runningOf(id)
+    if (n > 0) parts.push(texts.runningConversations(n))
+    return parts.join(' ')
+  })
+  const localFirst = behind && st.latest !== null ? texts.localFirst(st.latest) : null
+  return { localFirst, lines }
+}
+
+/** The core's refusal of `POST /api/update` as the question shows it. */
+export function updateErrorText(code: string, message: string): ResultText {
+  switch (code) {
+    case 'UPDATE_RUNNING':
+      return { label: texts.updateRunning, detail: null }
+    case 'MACHINE_OFFLINE':
+      return { label: texts.updateMachineOffline, detail: null }
+    case 'NOTHING_TO_UPDATE':
+      return { label: texts.nothingToUpdate, detail: null }
+    case 'UPDATE_START_FAILED':
+      return { label: texts.updateFailed, detail: message }
+    default:
+      return { label: message, detail: null }
+  }
+}
+
+/**
+ * How the last batch went, while the core keeps it: Updating… until every machine of it has its
+ * result (one not started yet has none), then how many were updated and which failed. When this
+ * machine failed first, the others were left alone: that is what it says. A machine removed
+ * since is left out.
+ */
+export function batchText(
+  st: UpdateView,
+  nameOf: (id: MachineId) => string,
+): ResultText | null {
+  const batch = st.batch
+  if (batch === null) return null
+  const localUpdate = st.local?.update ?? null
+  if (batch.local && localUpdate?.status === 'failed') {
+    return { label: texts.localUpdateFailed, detail: localUpdate.message }
+  }
+  const ids = [
+    ...(batch.local ? ['local'] : []),
+    ...batch.machines.filter((id) => id in st.updates),
+  ]
+  const results = ids.map((id) => ({
+    id,
+    update: id === 'local' ? localUpdate : infoOf(st, id).update,
+  }))
+  if (results.some(({ update }) => update === null || update.status === 'running')) {
+    return { label: texts.batchRunning, detail: null }
+  }
+  const count = (status: string) => results.filter(({ update }) => update?.status === status)
+  return {
+    label: texts.batchSummary(
+      count('done').length,
+      count('up_to_date').length,
+      count('failed').map(({ id }) => (id === 'local' ? texts.localMachine : nameOf(id))),
+    ),
+    detail: null,
   }
 }

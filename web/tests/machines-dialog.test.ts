@@ -870,5 +870,7 @@ describe('machines dialog: versions and updates (PRD35-S5)', () => {
       expect(row(id).get('[data-test=machine-update-wait]').text(), id).toBe(wait)
     }
     expect(localRow().get('[data-test=machine-local-result]').text()).toBe('Updating…')
+    expect(wrapper.get('[data-test=machine-update-all]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-test=machine-update-all-wait]').text()).toBe(wait)
   })
 })

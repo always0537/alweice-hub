@@ -22,7 +22,6 @@ import {
   redeployMachine,
   removeMachine,
   renameMachine,
-  startUpdate,
   type HostKeyProbe,
   type MachineView,
 } from '../../api'
@@ -31,6 +30,7 @@ import { session } from '../../session'
 import { texts } from '../../texts'
 import { ui } from '../../ui'
 import {
+  batchText,
   canUpdate,
   canUpdateLocalFor,
   infoOf,
@@ -40,12 +40,15 @@ import {
   machineUpdating,
   remoteUpdateBlocked,
   resultText,
+  updateAllBlocked,
+  updateAllPlan,
   type UpdatePlan,
 } from '../../update'
 import Btn from '../ui/Btn.vue'
 import Modal from '../ui/Modal.vue'
 import AddMachine from './AddMachine.vue'
 import MachineProgress from './MachineProgress.vue'
+import UpdateQuestion from './UpdateQuestion.vue'
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -80,6 +83,7 @@ const isOpen = (id: string, kind: Panel['kind']) =>
 
 function openPanel(id: string, kind: Panel['kind']) {
   renamingId.value = null
+  asking.value = null
   delete errors[id]
   panel.value = { id, kind }
 }
@@ -312,19 +316,30 @@ function updateWaitOf(m: MachineView): string | null {
   return null
 }
 
-const updateBusy = ref(false)
+const allPlan = computed(() => updateAllPlan(machinesState, machines.value))
+const allBlocked = computed(() =>
+  allPlan.value === null ? null : updateAllBlocked(machinesState, allPlan.value),
+)
+const batch = computed(() => batchText(machinesState, (id) => machineOf(id)?.name ?? id))
 
-async function askUpdate(key: string, plan: UpdatePlan) {
-  if (updateBusy.value) return
-  updateBusy.value = true
-  delete errors[key]
-  try {
-    await startUpdate(plan)
-  } catch (e) {
-    sayFailed(key, e)
-  } finally {
-    updateBusy.value = false
-  }
+// The question before an update opens below what asked: a machine's row, this computer's
+// (`local`) or the toolbar (`all`); the dialog is a modal already, so no modal on top of it.
+// Focus goes back to the button once the question closes.
+const asking = ref<{ key: string; plan: UpdatePlan; returnTo: HTMLElement | null } | null>(null)
+const isAsking = (key: string) => asking.value?.key === key
+
+function askUpdate(key: string, plan: UpdatePlan, e: Event) {
+  renamingId.value = null
+  closePanel()
+  const returnTo = e.currentTarget instanceof HTMLElement ? e.currentTarget : null
+  asking.value = { key, plan, returnTo }
+}
+
+async function closeAsking() {
+  const returnTo = asking.value?.returnTo
+  asking.value = null
+  await nextTick()
+  if (returnTo?.isConnected) returnTo.focus()
 }
 
 // Adding a machine takes the dialog's place of the list until it is done or cancelled.
@@ -333,6 +348,7 @@ const adding = ref(false)
 function startAdding() {
   renamingId.value = null
   closePanel()
+  asking.value = null
   adding.value = true
 }
 
@@ -361,6 +377,8 @@ watch(
   { immediate: true },
 )
 
+const questionBox = 'rounded-lg border border-line bg-sunken px-3 py-2.5'
+
 const input =
   'h-8 w-full min-w-0 rounded-lg border border-line bg-bg px-2.5 text-[13px] text-fg focus:border-accent focus:outline-none'
 </script>
@@ -369,6 +387,36 @@ const input =
   <Modal :title="texts.machines" @close="emit('close')">
     <div class="flex flex-col gap-3">
       <AddMachine v-if="adding" @cancel="adding = false" @done="adding = false" />
+      <div
+        v-if="!adding && (allPlan || batch)"
+        class="flex flex-wrap items-center gap-x-2 gap-y-1"
+        data-test="machines-toolbar"
+      >
+        <Btn
+          v-if="allPlan"
+          size="sm"
+          :disabled="allBlocked !== null"
+          data-test="machine-update-all"
+          @click="askUpdate('all', allPlan, $event)"
+        >
+          {{ texts.updateAll }}
+        </Btn>
+        <span v-if="allPlan && allBlocked" class="text-xs text-muted" data-test="machine-update-all-wait">
+          {{ allBlocked }}
+        </span>
+        <p v-if="batch" class="text-xs text-fg-2" data-test="machines-batch">
+          <span>{{ batch.label }}</span>
+          <span v-if="batch.detail" class="block whitespace-pre-line text-muted">{{ batch.detail }}</span>
+        </p>
+      </div>
+      <UpdateQuestion
+        v-if="!adding && isAsking('all') && asking"
+        :class="questionBox"
+        :plan="asking.plan"
+        titled
+        @cancel="closeAsking"
+        @done="closeAsking"
+      />
       <ul v-if="!adding" class="divide-y divide-line rounded-lg border border-line">
         <li class="flex flex-col gap-2 px-3.5 py-2.5" data-test="machine-local-row">
           <div class="min-w-0">
@@ -389,15 +437,12 @@ const input =
               }}</span>
             </p>
           </div>
-          <p v-if="errors.local" class="text-xs text-error" role="alert" data-test="machine-local-error">
-            {{ errors.local }}
-          </p>
           <div v-if="localCanUpdate" class="flex flex-wrap items-center gap-1.5">
             <Btn
               size="sm"
-              :disabled="localBlocked !== null || updateBusy"
+              :disabled="localBlocked !== null"
               data-test="machine-local-update"
-              @click="askUpdate('local', { local: true, machines: [] })"
+              @click="askUpdate('local', { local: true, machines: [] }, $event)"
             >
               {{ texts.update }}
             </Btn>
@@ -405,6 +450,14 @@ const input =
               {{ localBlocked }}
             </span>
           </div>
+          <UpdateQuestion
+            v-if="isAsking('local') && asking"
+            :class="questionBox"
+            :plan="asking.plan"
+            titled
+            @cancel="closeAsking"
+            @done="closeAsking"
+          />
         </li>
         <li
           v-for="m in machines"
@@ -494,18 +547,18 @@ const input =
             <Btn
               v-if="canUpdate(machinesState, m)"
               size="sm"
-              :disabled="remoteBlocked !== null || updateBusy"
+              :disabled="remoteBlocked !== null"
               data-test="machine-update"
-              @click="askUpdate(m.id, { local: false, machines: [m.id] })"
+              @click="askUpdate(m.id, { local: false, machines: [m.id] }, $event)"
             >
               {{ texts.update }}
             </Btn>
             <Btn
               v-if="canUpdateLocalFor(machinesState, m)"
               size="sm"
-              :disabled="localBlocked !== null || updateBusy"
+              :disabled="localBlocked !== null"
               data-test="machine-update-local"
-              @click="askUpdate(m.id, { local: true, machines: [] })"
+              @click="askUpdate(m.id, { local: true, machines: [] }, $event)"
             >
               {{ texts.updateLocal }}
             </Btn>
@@ -559,6 +612,14 @@ const input =
               {{ updateWaitOf(m) }}
             </span>
           </div>
+          <UpdateQuestion
+            v-if="isAsking(m.id) && asking"
+            :class="questionBox"
+            :plan="asking.plan"
+            titled
+            @cancel="closeAsking"
+            @done="closeAsking"
+          />
           <div
             v-if="isOpen(m.id, 'remove')"
             class="flex flex-col gap-2 rounded-lg border border-error-border bg-error-tint px-3 py-2.5"
