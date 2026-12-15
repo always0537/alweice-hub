@@ -7,7 +7,9 @@
 //! offline: those requests are only tried again. As at any other time, only the forward ending
 //! (or `disconnect`) does; the update is then followed no more and gets no result here
 //! (decision 19) until the machine is connected again: the remote core is then asked how it
-//! stands. There is no time limit either. When the remote core stays silent for
+//! stands. A `POST` that gets no answer is no result either: the remote may have started all
+//! the same, the 202 lost with the connection ([`NO_ANSWER_FOR`]). There is no time limit
+//! either. When the remote core stays silent for
 //! [`QUIET_FOR`], its result file is read over SSH as well: a remote whose new and old version
 //! both fail to start leaves its result only there.
 //!
@@ -34,6 +36,10 @@ pub const POLL_EVERY: Duration = Duration::from_secs(2);
 pub const QUIET_FOR: Duration = Duration::from_secs(30);
 /// How often the result file is read while the remote core gives no answer.
 pub const READ_FILE_EVERY: Duration = Duration::from_secs(10);
+/// How long the update is asked after its `POST` got no answer before it counts as not asked
+/// for. Longer than a lost connection takes to end the forward (the ssh keepalives give up
+/// after about 12 s), so a machine lost meanwhile goes offline without a result.
+pub const NO_ANSWER_FOR: Duration = Duration::from_secs(20);
 /// One `POST` or `GET` of `/api/hub/update`.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -359,7 +365,10 @@ impl Machines {
                 // remote machines came in the same release as this route, and adding a machine
                 // installs a hub that has it, so no machine is told apart as too old.
                 Ok((status, _)) => format!("answered {status}"),
-                Err(e) => e,
+                Err(e) => match self.after_no_answer(id, generation).await? {
+                    true => return Some(Ok(())),
+                    false => e,
+                },
             };
             self.inner.log.info(&format!(
                 "Couldn't start updating machine {}: POST {UPDATE_PATH}: {detail}",
@@ -367,6 +376,45 @@ impl Machines {
             ));
             return Some(Err(UpdateResult::failed(LOST)));
         }
+    }
+
+    /// The `POST` got no answer: the remote may have started the update all the same, its answer
+    /// lost with the connection. Asks how the update stands every [`POLL_EVERY`] for up to
+    /// [`NO_ANSWER_FOR`]: `Some(true)` once the remote says it runs; `None` when the machine was
+    /// lost meanwhile (no result, decision 19); `Some(false)` when it stays connected and the
+    /// remote does not say so (the update was not asked for).
+    async fn after_no_answer(&self, id: &MachineId, generation: u64) -> Option<bool> {
+        let until = Instant::now() + NO_ANSWER_FOR;
+        while Instant::now() < until {
+            tokio::time::sleep(POLL_EVERY).await;
+            let reach = self.inner.reach(id, generation)?;
+            let answer = self
+                .inner
+                .remote
+                .get(
+                    reach.local_port,
+                    &reach.host,
+                    UPDATE_PATH,
+                    Some(&reach.token),
+                    REQUEST_TIMEOUT,
+                )
+                .await;
+            if !self.inner.following(id, generation) {
+                return None;
+            }
+            match answer {
+                Ok((200, body)) => {
+                    let running = serde_json::from_slice::<Option<UpdateResult>>(&body)
+                        .is_ok_and(|r| r == Some(UpdateResult::Running));
+                    return Some(running);
+                }
+                Ok((status, body)) if token_refused(status, &body) => {
+                    self.refresh_token(id).await;
+                }
+                _ => {}
+            }
+        }
+        Some(false)
     }
 
     /// Asks how the update stands until it has ended; `None` when it is followed no more.

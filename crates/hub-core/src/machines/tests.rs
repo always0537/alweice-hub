@@ -1294,7 +1294,7 @@ async fn connect_for_test_can_make_it_incompatible() {
 
 // ---- updating a remote hub (PRD-35) ----
 
-use super::update::{LOST, POLL_EVERY, QUIET_FOR, READ_FILE_EVERY};
+use super::update::{LOST, NO_ANSWER_FOR, POLL_EVERY, QUIET_FOR, READ_FILE_EVERY};
 use crate::self_update::{ENDED_WITHOUT_RESULT, UpdateResult};
 
 const UPDATE: &str = "/api/hub/update";
@@ -1491,12 +1491,26 @@ async fn an_update_without_a_result_or_never_sent_fails() {
     assert!(!h.machines.is_updating(&m1()));
     assert!(h.next_within(Duration::from_secs(60)).await.is_none());
 
-    // The POST got no answer.
+    // The POST got no answer, and neither did the questions after it while the machine stayed
+    // connected.
     let mut h = harness(vec![row("m1", 1)]);
     let _forward = h.connected("m1", "hub-m1").await;
     h.forget_events();
     h.machines.update(&m1()).unwrap();
+    let started = tokio::time::Instant::now();
     h.expect_post("tok-1").await.send(no_answer()).unwrap();
+    let mut gets = 0;
+    while started.elapsed() < NO_ANSWER_FOR {
+        match h.next_within(NO_ANSWER_FOR).await {
+            Some(Call::Get { path, reply, .. }) if path == UPDATE => {
+                gets += 1;
+                reply.send(no_answer()).unwrap();
+            }
+            Some(other) => panic!("{other:?}"),
+            None => break,
+        }
+    }
+    assert_eq!(gets, NO_ANSWER_FOR.as_secs() / POLL_EVERY.as_secs());
     h.settle().await;
     assert_eq!(
         h.kinds()[1],
@@ -1756,6 +1770,69 @@ async fn update_refuses_an_unknown_offline_connecting_or_updating_machine() {
     let _post = h.expect_post("tok-1").await;
     assert!(h.kinds().is_empty());
     assert!(h.next_within(Duration::from_secs(60)).await.is_none());
+}
+
+/// `m1` connected and updating, its `POST` without an answer.
+async fn post_without_answer(h: &mut Harness) -> ForwardControl {
+    let forward = h.connected("m1", "hub-m1").await;
+    h.machines.update(&m1()).unwrap();
+    h.expect_post("tok-1").await.send(no_answer()).unwrap();
+    h.forget_events();
+    forward
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_post_without_an_answer_then_the_machine_lost_leaves_no_result() {
+    // The remote started the update, but its 202 was lost with the connection, whose forward
+    // ends a little later (the keepalives).
+    let mut h = harness(vec![row("m1", 1)]);
+    let forward = post_without_answer(&mut h).await;
+    h.expect_get("tok-1").await.send(no_answer()).unwrap();
+    let get = h.expect_get("tok-1").await;
+    forward.end.send(SshError::Timeout).unwrap();
+    h.settle().await;
+    let _ = get.send(no_answer());
+    h.settle().await;
+    assert!(h.next_within(Duration::from_secs(60)).await.is_none());
+    assert_eq!(h.machines.get(&m1()).unwrap().state, MachineState::Offline);
+    assert_eq!(h.machines.update_of(&m1()), None);
+    let events = h.kinds();
+    assert!(
+        events.iter().all(|(kind, _)| kind == "machine.state"),
+        "{events:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_post_without_an_answer_is_followed_once_the_remote_says_it_runs() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let _forward = post_without_answer(&mut h).await;
+    h.expect_get("tok-1").await.send(no_answer()).unwrap();
+    h.expect_get("tok-1")
+        .await
+        .send(answer(200, json!({"status": "running"})))
+        .unwrap();
+    // Followed as after a 202: asked again, still running, nothing said.
+    h.expect_get("tok-1")
+        .await
+        .send(answer(200, json!({"status": "running"})))
+        .unwrap();
+    h.settle().await;
+    assert!(h.machines.is_updating(&m1()));
+    assert_eq!(h.kinds(), vec![]);
+
+    // A remote that answers but does not say it runs: the update was not asked for.
+    let mut h = harness(vec![row("m1", 1)]);
+    let _forward = post_without_answer(&mut h).await;
+    h.expect_get("tok-1")
+        .await
+        .send(answer(200, Value::Null))
+        .unwrap();
+    h.settle().await;
+    assert_eq!(
+        h.kinds(),
+        vec![("machine.update".to_string(), update_of_m1(failed(LOST)))]
+    );
 }
 
 #[tokio::test(start_paused = true)]
