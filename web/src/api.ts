@@ -1004,6 +1004,8 @@ export interface UpdateBatch {
   id: string
   local: boolean
   machines: MachineId[]
+  /** The remote machines were started (or given up on): one without an update has none to come. */
+  started: boolean
 }
 
 /**

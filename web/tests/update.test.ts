@@ -122,7 +122,7 @@ describe('update state (PRD35-S5)', () => {
   })
 
   it('keeps the versions and updates the machines list and machine.update say (V3)', async () => {
-    const batch = { id: 'B1', local: false, machines: ['a'] }
+    const batch = { id: 'B1', local: false, machines: ['a'], started: true }
     await signedIn([machine('a', { hasUpdate: true })], { batch })
     expect(machinesState.latest).toBe('0.9.0')
     expect(machinesState.local).toEqual({
@@ -177,7 +177,7 @@ describe('update state (PRD35-S5)', () => {
     expect(machinesState.updates.a!.hasUpdate).toBe(true)
     await vi.advanceTimersByTimeAsync(999)
     expect(machineReads()).toHaveLength(before)
-    const batch = { id: 'B2', local: false, machines: ['a'] }
+    const batch = { id: 'B2', local: false, machines: ['a'], started: true }
     answer(
       'GET /api/machines',
       machineList(
@@ -367,9 +367,13 @@ describe('a batch summary (PRD35-S5)', () => {
   const batchText = () => wrapper.get('[data-test=machines-batch]').text()
 
   it('says Updating… until each machine has its result, then how it went (V15)', async () => {
-    const batch = { id: 'B1', local: false, machines: ['a', 'b', 'c'] }
+    const batch = { id: 'B1', local: false, machines: ['a', 'b', 'c'], started: true }
     await openDialog(
-      [machine('a', { update: { status: 'running' } }), machine('b'), machine('c')],
+      [
+        machine('a', { update: { status: 'running' } }),
+        machine('b', { update: { status: 'running' } }),
+        machine('c', { update: { status: 'running' } }),
+      ],
       { batch },
     )
     expect(batchText()).toBe('Updating…')
@@ -387,7 +391,7 @@ describe('a batch summary (PRD35-S5)', () => {
   })
 
   it('counts a machine not started yet as still to come (V15b)', async () => {
-    const batch = { id: 'B1', local: true, machines: ['a'] }
+    const batch = { id: 'B1', local: true, machines: ['a'], started: false }
     const localDone = localHub({ update: { status: 'done', from: '0.8.0', to: '0.9.0' } })
     await openDialog([machine('a')], { batch, ...localDone })
     expect(batchText()).toBe('Updating…')
@@ -404,8 +408,35 @@ describe('a batch summary (PRD35-S5)', () => {
     expect(batchText()).toBe('Updated 2.')
   })
 
+  it('leaves out a machine whose connection was lost while it updated', async () => {
+    const batch = { id: 'B1', local: false, machines: ['a', 'b'], started: true }
+    const running = { update: { status: 'running' } as UpdateResult }
+    await openDialog([machine('a', running), machine('b', running)], { batch })
+    expect(batchText()).toBe('Updating…')
+    const lost = [
+      machine('a', { update: { status: 'done', from: '0.8.0', to: '0.9.0' } }),
+      machine('b', { state: 'offline', reason: 'disconnected', update: null }),
+    ]
+    answer('GET /api/machines', machineList(lost, { batch }))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await send('machine.update', { id: 'a', status: 'done', from: '0.8.0', to: '0.9.0' })
+    await send('machine.state', { id: 'b', state: 'offline', reason: 'disconnected' })
+    await vi.runOnlyPendingTimersAsync()
+    await flush()
+    expect(batchText()).toBe('Updated 1.')
+  })
+
+  it('says nothing once no machine of it has a result, and what came back after', async () => {
+    const batch = { id: 'B1', local: false, machines: ['a'], started: true }
+    await openDialog([machine('a', { state: 'offline', reason: 'disconnected' })], { batch })
+    expect(wrapper.find('[data-test=machines-batch]').exists()).toBe(false)
+    // Connected again, the remote core said how the lost update ended.
+    await send('machine.update', { id: 'a', status: 'done', from: '0.8.0', to: '0.9.0' })
+    expect(batchText()).toBe('Updated 1.')
+  })
+
   it('says this computer failed when the rest was left alone (V15b)', async () => {
-    const batch = { id: 'B1', local: true, machines: ['a'] }
+    const batch = { id: 'B1', local: true, machines: ['a'], started: false }
     await openDialog([machine('a')], {
       batch,
       ...localHub({ update: failedResult('Update failed at download: no network') }),
