@@ -266,3 +266,28 @@ fn an_unknown_kind_or_odd_data_is_dropped_and_logged_without_the_title() {
         "Dropped a notice from machine m1: no session for kind \"done\"."
     );
 }
+
+// ---- when a remote core that stopped answering is checked ----
+
+#[test]
+fn failed_opens_are_checked_once_they_went_on_for_down_for() {
+    let start = Instant::now();
+    let mut outage = Outage::default();
+    assert!(!outage.failed(start));
+    assert!(!outage.failed(start + Duration::from_secs(1)));
+    assert!(!outage.failed(start + DOWN_FOR - Duration::from_millis(1)));
+    assert!(outage.failed(start + DOWN_FOR));
+    assert!(outage.failed(start + DOWN_FOR + Duration::from_secs(5)));
+}
+
+#[test]
+fn an_open_socket_starts_the_outage_over() {
+    let start = Instant::now();
+    let mut outage = Outage::default();
+    assert!(!outage.failed(start));
+    outage.clear();
+    // Counted from the first failure after it, not the one before.
+    assert!(!outage.failed(start + DOWN_FOR));
+    assert!(!outage.failed(start + DOWN_FOR + Duration::from_secs(7)));
+    assert!(outage.failed(start + DOWN_FOR * 2));
+}

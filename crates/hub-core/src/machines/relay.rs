@@ -7,7 +7,9 @@
 //! ([`Relay::subscribe`]).
 //!
 //! When the socket to the remote ends while the forward is still up, the task opens it again
-//! after [`RECONNECT_AFTER`] from where it was. `machine.resync` (on this core's bus, `data.id`
+//! after [`RECONNECT_AFTER`] from where it was. When that keeps failing for [`DOWN_FOR`], the
+//! remote core is asked whether it still answers; one that does not (stopped on the remote, the
+//! forward still up) takes the machine offline. `machine.resync` (on this core's bus, `data.id`
 //! the machine) tells the browsers to read a machine's sessions and agents again: once each time
 //! the machine connects, when the relay first reaches it, and after that only when the remote
 //! started over (another `run`, or `resync`).
@@ -22,7 +24,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::http::{HeaderValue, StatusCode, header};
 use serde::Serialize;
@@ -53,6 +55,35 @@ pub const RECONNECT_AFTER: Duration = Duration::from_secs(1);
 
 /// How long opening the socket to the remote may take.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long opening the socket to the remote again may keep failing before the remote core is
+/// asked whether it still answers ([`Machines::check_answers`]). A remote core that restarts is
+/// back well within it; one stopped on the remote, its forward still up, takes the machine
+/// offline about [`RECONNECT_AFTER`] plus this after it went away.
+pub const DOWN_FOR: Duration = Duration::from_secs(8);
+
+// Seen offline within 15 s, as when the network is lost: the first open fails RECONNECT_AFTER
+// after the socket ended, and the check (`GET /api/auth/state`, up to 2 s) DOWN_FOR after that.
+const _: () = assert!(RECONNECT_AFTER.as_secs() + DOWN_FOR.as_secs() + 2 <= 15);
+
+/// The failed opens since the socket to the remote last opened.
+#[derive(Debug, Default)]
+struct Outage {
+    /// When the first of them failed.
+    since: Option<Instant>,
+}
+
+impl Outage {
+    /// One more failed at `now`; `true` once they have gone on for [`DOWN_FOR`].
+    fn failed(&mut self, now: Instant) -> bool {
+        let since = *self.since.get_or_insert(now);
+        now.saturating_duration_since(since) >= DOWN_FOR
+    }
+
+    fn clear(&mut self) {
+        self.since = None;
+    }
+}
 
 /// A remote's event as this core sends it on: the remote's envelope with `machine` set to the
 /// machine's id. JSON like this core's own (`BusEvent`), which keeps `machine` a `&'static str`.
@@ -401,6 +432,7 @@ impl Relay {
             cut: Cut::default(),
         };
         let mut refreshed = false;
+        let mut outage = Outage::default();
         loop {
             let Route::Up { base, host, token } = machines.route(&id) else {
                 return;
@@ -409,6 +441,7 @@ impl Relay {
             match open(&base, &host, &token, since, run.as_deref()).await {
                 Ok(socket) => {
                     refreshed = false;
+                    outage.clear();
                     self.read(&id, socket, &mut period, &list).await;
                 }
                 // Its sign-in turned this away: a restarted remote core has a new token.
@@ -422,7 +455,15 @@ impl Relay {
                     tokio::spawn(async move { machines.disconnect(&id, Reason::HubMissing).await });
                     return;
                 }
-                Err(OpenError::Failed) => {}
+                Err(OpenError::Failed) => {
+                    if outage.failed(Instant::now()) {
+                        // The remote core may have been stopped while the forward stays up.
+                        if !machines.check_answers(&id).await {
+                            return;
+                        }
+                        outage.clear();
+                    }
+                }
             }
             tokio::time::sleep(RECONNECT_AFTER).await;
         }

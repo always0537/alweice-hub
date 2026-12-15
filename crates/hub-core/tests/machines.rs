@@ -331,3 +331,47 @@ fn stopping_the_core_ends_the_forwards() {
             .success()
     });
 }
+
+#[test]
+fn a_remote_core_stopped_while_connected_is_offline_until_connected_again() {
+    let Some(mut r) = rig(true) else {
+        return;
+    };
+    r.add_container("m");
+    r.c.restart();
+    r.wait_state("m", MachineState::Connected, CONNECT_WITHIN);
+    eventually(CONNECT_WITHIN, "m relayed", || {
+        r.c.relay().runs().contains_key("m")
+    });
+    let seen = state_events(&r.c, |events| states_of(events, "m").contains(&"connected")).len();
+
+    // The forward stays up: its remote command only waits for its stdin.
+    let stopped = Instant::now();
+    r.sh("~/.alweice-hub/bin/alweice-hub stop");
+    let events = state_events(&r.c, |events| events.len() > seen);
+    assert!(
+        stopped.elapsed() < OFFLINE_WITHIN,
+        "{:?}",
+        stopped.elapsed()
+    );
+    let offline = &events[seen]["data"];
+    assert_eq!(
+        (offline["id"].as_str(), offline["state"].as_str()),
+        (Some("m"), Some("offline")),
+        "{offline}"
+    );
+    assert_eq!(offline["reason"], "disconnected", "{}", r.log());
+    assert_eq!(r.route("m"), Route::Offline);
+    eventually(Duration::from_secs(10), "no remote cat", || !r.remote_cat());
+    assert_eq!(r.sshd.hub_status(Account::Key)["running"], false);
+
+    // Connecting starts the remote core again.
+    r.connect("m");
+    assert_eq!(r.view("m").state, MachineState::Connected, "{}", r.log());
+    assert_eq!(r.sshd.hub_status(Account::Key)["running"], true);
+    let events = state_events(&r.c, |events| events.len() >= seen + 3);
+    assert_eq!(
+        states_of(&events[seen..], "m"),
+        ["offline", "connecting", "connected"]
+    );
+}

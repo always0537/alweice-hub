@@ -9,7 +9,9 @@
 //! (`/api/auth/state`) until it answers; only then are its `hubId` (which it reports only while
 //! running), token and API read.
 //!
-//! A machine goes offline when its forward ends (or by `disconnect`). Nothing connects it again
+//! A machine goes offline when its forward ends (or by `disconnect`), and when its remote core
+//! stops answering through a forward that stays up ([`Machines::check_answers`], which the
+//! relay asks once its socket cannot be opened again for a while). Nothing connects it again
 //! by itself: only the core starting (each machine once, all at once) and `connect` do. That holds
 //! while its hub updates too (`update`): the remote core is away then, but the forward is not,
 //! so requests that get no answer are only tried again.
@@ -608,6 +610,70 @@ impl Machines {
         if let Some(link) = link {
             link.end().await;
         }
+    }
+
+    /// Asks the remote core of a connected machine whether it still answers through the forward
+    /// (`GET /api/auth/state`, any answer will do). When it does not, the machine goes offline
+    /// (`disconnected`) and the forward ends: a remote core stopped on the remote leaves the
+    /// forward up, and only connecting starts it again. Returns `false` when it took the
+    /// machine offline. Asks nothing while the machine's hub updates (its core is away then)
+    /// or while it is not connected.
+    pub(crate) async fn check_answers(&self, id: &MachineId) -> bool {
+        let found = {
+            let table = self.inner.table();
+            table.entries.get(id).and_then(|e| match &e.link {
+                Some(link)
+                    if e.state == MachineState::Connected
+                        && e.update != Some(UpdateResult::Running) =>
+                {
+                    Some((e.generation, link.local_port, link.host.clone()))
+                }
+                _ => None,
+            })
+        };
+        let Some((generation, local_port, host)) = found else {
+            return true;
+        };
+        let answer = self
+            .inner
+            .remote
+            .get(
+                local_port,
+                &host,
+                crate::auth::STATE_PATH,
+                None,
+                POLL_TIMEOUT,
+            )
+            .await;
+        let Err(detail) = answer else {
+            return true;
+        };
+        let link = {
+            let mut table = self.inner.table();
+            let next = table.next_generation();
+            let Some(entry) = table.entries.get_mut(id) else {
+                return true;
+            };
+            if entry.generation != generation
+                || entry.state != MachineState::Connected
+                || entry.update == Some(UpdateResult::Running)
+            {
+                return true;
+            }
+            self.inner.log.info(&format!(
+                "Machine {} went offline: its core does not answer: {detail}",
+                entry.row.name
+            ));
+            entry.generation = next;
+            let link = entry.go_offline(Reason::Disconnected);
+            self.inner.emit(entry);
+            link
+        };
+        if let Some(link) = link {
+            // Not awaited: the caller may be the relay task, which going offline ends.
+            tokio::spawn(link.end());
+        }
+        false
     }
 
     pub fn route(&self, id: &MachineId) -> Route {
