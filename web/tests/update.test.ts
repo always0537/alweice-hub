@@ -1,0 +1,564 @@
+// Updating the Hubs from the browser (PRD-35): what the app keeps of the versions and updates,
+// the rules for its buttons, the question before an update, a batch's summary, and the wait while
+// this computer's Hub updates.
+import { flushPromises } from '@vue/test-utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { startUpdate, type MachineView, type Session, type UpdateResult } from '../src/api'
+import { page } from '../src/localUpdate'
+import { machinesState } from '../src/machines'
+import { session } from '../src/session'
+import { resetSessions, startSessions } from '../src/sessions'
+import { hideToast } from '../src/toast'
+import { ui } from '../src/ui'
+import { canUpdate, localHasUpdate } from '../src/update'
+import {
+  answer,
+  calls,
+  error,
+  lastSocket,
+  open,
+  sessionOf,
+  settle,
+  state,
+  useFakeCore,
+  wrapper,
+} from './harness'
+
+useFakeCore()
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+async function flush() {
+  for (let i = 0; i < 5; i++) await flushPromises()
+}
+
+type Listed = MachineView & {
+  update: UpdateResult | null
+  hasUpdate: boolean
+  newerThanLocal: boolean
+}
+
+const machine = (id: string, over: Partial<Listed> = {}): Listed => ({
+  id,
+  name: `box-${id}`,
+  target: `wc@${id}`,
+  os: 'linux',
+  state: 'connected',
+  reason: null,
+  actions: [],
+  warnings: [],
+  compatible: true,
+  remoteVersion: '0.8.0',
+  remoteApi: 1,
+  update: null,
+  hasUpdate: false,
+  newerThanLocal: false,
+  ...over,
+})
+
+const ok = (body: unknown) => ({ status: 200, body })
+
+/** `GET /api/machines` with the PRD-35 fields: this computer on 0.8.0, 0.9.0 the latest. */
+const machineList = (machines: Listed[], over: Record<string, unknown> = {}) =>
+  ok({
+    machines,
+    configHosts: [],
+    latest: '0.9.0',
+    local: { version: '0.8.0', api: 1, update: null, hasUpdate: false },
+    batch: null,
+    ...over,
+  })
+
+let seq = 0
+/** A `machine.*` event from the core. */
+async function send(type: string, data: unknown) {
+  lastSocket().serverSend({ machine: 'local', seq: ++seq, type, session: null, data })
+  await flush()
+}
+
+/** Signed in with `machines`, the events connected. */
+async function signedIn(machines: Listed[], over: Record<string, unknown> = {}) {
+  seq = 0
+  session.phase = 'ready'
+  session.signedIn = true
+  answer('GET /api/machines', machineList(machines, over))
+  for (const m of machines) {
+    answer(`GET /api/machines/${m.id}/api/sessions`, ok({ sessions: [], seq: 0, run: `R-${m.id}` }))
+    answer(`GET /api/machines/${m.id}/api/agents`, ok({ agents: [] }))
+  }
+  await startSessions()
+  lastSocket().serverOpen()
+  lastSocket().serverSend({
+    machine: 'local',
+    seq: 0,
+    type: 'hello',
+    session: null,
+    data: { run: 'R', machines: Object.fromEntries(machines.map((m) => [m.id, `R-${m.id}`])) },
+  })
+  await flush()
+}
+
+const machineReads = () => calls.filter((c) => c.method === 'GET' && c.path === '/api/machines')
+
+describe('update state (PRD35-S5)', () => {
+  it('goes by the core: a newer latest is no update unless it says hasUpdate (V1)', async () => {
+    await signedIn([machine('a')])
+    expect(machinesState.latest).toBe('0.9.0')
+    expect(machinesState.local?.version).toBe('0.8.0')
+    expect(localHasUpdate(machinesState)).toBe(false)
+    expect(canUpdate(machinesState, machinesState.list[0]!)).toBe(false)
+  })
+
+  it('startUpdate posts what to update and answers what the core set out to do (V2)', async () => {
+    answer('POST /api/update', { status: 202, body: { local: true, machines: ['a'] } })
+    expect(await startUpdate({ local: false, machines: ['a'] })).toEqual({
+      local: true,
+      machines: ['a'],
+    })
+    const call = calls.find((c) => c.method === 'POST' && c.path === '/api/update')!
+    expect(JSON.parse(call.body!)).toEqual({ local: false, machines: ['a'] })
+  })
+
+  it('keeps the versions and updates the machines list and machine.update say (V3)', async () => {
+    const batch = { id: 'B1', local: false, machines: ['a'] }
+    await signedIn([machine('a', { hasUpdate: true })], { batch })
+    expect(machinesState.latest).toBe('0.9.0')
+    expect(machinesState.local).toEqual({
+      version: '0.8.0',
+      api: 1,
+      update: null,
+      hasUpdate: false,
+    })
+    expect(machinesState.batch).toEqual(batch)
+    expect(machinesState.updates).toEqual({
+      a: { update: null, hasUpdate: true, newerThanLocal: false },
+    })
+
+    await send('machine.update', { id: 'a', status: 'running' })
+    expect(machinesState.updates.a!.update).toEqual({ status: 'running' })
+    const failed = {
+      status: 'failed',
+      step: 'download',
+      message: 'Update failed at download: boom\nLog: /tmp/x.log',
+      log: null,
+      kept: null,
+      rollbackFailed: false,
+    }
+    await send('machine.update', { id: 'local', ...failed })
+    expect(machinesState.local?.update).toEqual(failed)
+    expect(machinesState.updates.a!.hasUpdate).toBe(true)
+  })
+
+  it("leaves another machine's own update events alone", async () => {
+    await signedIn([machine('a', { hasUpdate: true })])
+    // Relayed from machine a: its own update, which it calls `local`.
+    lastSocket().serverSend({
+      machine: 'a',
+      seq: 5,
+      type: 'machine.update',
+      session: null,
+      data: { id: 'local', status: 'running' },
+    })
+    await flush()
+    expect(machinesState.local?.update).toBeNull()
+    expect(machinesState.updates.a!.update).toBeNull()
+  })
+
+  it('reads the machines again after events, at most once a second (V15c)', async () => {
+    await signedIn([machine('a', { hasUpdate: true }), machine('b')])
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const before = machineReads().length
+    const state = { id: 'a', state: 'connected', reason: null, actions: [], warnings: [] }
+
+    for (let i = 0; i < 3; i++) await send('machine.state', state)
+    // The state replaces the view, not what is kept of the update.
+    expect(machinesState.updates.a!.hasUpdate).toBe(true)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(machineReads()).toHaveLength(before)
+    const batch = { id: 'B2', local: false, machines: ['a'] }
+    answer(
+      'GET /api/machines',
+      machineList(
+        [machine('a', { update: { status: 'done', from: '0.8.0', to: '0.9.0' } }), machine('b')],
+        { batch, local: { version: '0.8.0', api: 1, update: null, hasUpdate: true } },
+      ),
+    )
+    await vi.advanceTimersByTimeAsync(1)
+    await flush()
+    expect(machineReads()).toHaveLength(before + 1)
+    expect(machinesState.updates.a).toEqual({
+      update: { status: 'done', from: '0.8.0', to: '0.9.0' },
+      hasUpdate: false,
+      newerThanLocal: false,
+    })
+    expect(machinesState.batch).toEqual(batch)
+    expect(machinesState.local?.hasUpdate).toBe(true)
+
+    // A result: read again; a start: not.
+    await send('machine.update', { id: 'b', status: 'up_to_date', version: '0.9.0' })
+    await vi.advanceTimersByTimeAsync(1000)
+    await flush()
+    expect(machineReads()).toHaveLength(before + 2)
+    await send('machine.update', { id: 'b', status: 'running' })
+    await vi.advanceTimersByTimeAsync(1000)
+    await flush()
+    expect(machineReads()).toHaveLength(before + 2)
+    expect(machinesState.updates.b!.update).toEqual({ status: 'running' })
+  })
+})
+
+// The machines dialog, signed in on `/` with the app mounted.
+async function openDialog(
+  machines: Listed[],
+  over: Record<string, unknown> = {},
+  sessions: Record<string, Session[]> = {},
+) {
+  seq = 0
+  answer('GET /api/auth/state', state(true, true))
+  answer('GET /api/machines', machineList(machines, over))
+  answer('GET /api/sessions', ok({ sessions: sessions.local ?? [], seq: 0, run: 'R' }))
+  for (const m of machines) {
+    answer(
+      `GET /api/machines/${m.id}/api/sessions`,
+      ok({ sessions: sessions[m.id] ?? [], seq: 0, run: `R-${m.id}` }),
+    )
+    answer(`GET /api/machines/${m.id}/api/agents`, ok({ agents: [] }))
+  }
+  await open('/')
+  lastSocket().serverOpen()
+  lastSocket().serverSend({
+    machine: 'local',
+    seq: 0,
+    type: 'hello',
+    session: null,
+    data: { run: 'R', machines: Object.fromEntries(machines.map((m) => [m.id, `R-${m.id}`])) },
+  })
+  await settle()
+  // Focused first, as a click does in a browser: where focus goes back to.
+  const btn = wrapper.get('[data-test=machines]')
+  ;(btn.element as HTMLElement).focus()
+  await btn.trigger('click')
+  await settle()
+}
+
+const localHub = (over: Record<string, unknown> = {}) => ({
+  local: { version: '0.8.0', api: 1, update: null, hasUpdate: false, ...over },
+})
+const row = (id: string) => wrapper.get(`[data-test=machine][data-id="${id}"]`)
+const question = () => wrapper.get('[data-test=update-question]')
+const lines = () => question().findAll('[data-test=update-line]').map((l) => l.text())
+const posts = () =>
+  calls
+    .filter((c) => c.method === 'POST' && c.path === '/api/update')
+    .map((c) => JSON.parse(c.body!))
+const failedResult = (message: string): UpdateResult => ({
+  status: 'failed',
+  step: null,
+  message,
+  log: null,
+  kept: null,
+  rollbackFailed: false,
+})
+
+describe('asking before an update (PRD35-S5)', () => {
+  it('names the Hub that restarts and the conversations it ends (V11)', async () => {
+    const states = ['running', 'running', 'waiting', 'ended'] as const
+    await openDialog([machine('a', { hasUpdate: true })], {}, {
+      a: states.map((state, i) => sessionOf(`S${i}`, { state })),
+    })
+    answer('POST /api/update', { status: 202, body: { local: false, machines: ['a'] } })
+
+    const updateBtn = row('a').get('[data-test=machine-update]')
+    await updateBtn.trigger('click')
+    expect(question().get('[data-test=update-question-title]').text()).toBe('Update Alweice Hub')
+    // Asking takes focus, as a dialog would.
+    expect(document.activeElement).toBe(question().get('[data-test=update-confirm]').element)
+    expect(question().find('[data-test=update-local-first]').exists()).toBe(false)
+    expect(lines()).toEqual([
+      'Alweice Hub on box-a restarts. 3 conversations are running; the update ends them.',
+    ])
+    // Cancel sends nothing and gives focus back to the button.
+    await question().get('[data-test=update-cancel]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-test=update-question]').exists()).toBe(false)
+    expect(posts()).toEqual([])
+    expect(document.activeElement).toBe(row('a').get('[data-test=machine-update]').element)
+
+    await row('a').get('[data-test=machine-update]').trigger('click')
+    await question().get('[data-test=update-confirm]').trigger('click')
+    await settle()
+    expect(posts()).toEqual([{ local: false, machines: ['a'] }])
+    expect(wrapper.find('[data-test=update-question]').exists()).toBe(false)
+  })
+
+  it('says this computer is updated first when it is behind (V12)', async () => {
+    await openDialog([machine('a', { hasUpdate: true })], localHub({ hasUpdate: true }), {
+      local: [sessionOf('L1', { state: 'running' }), sessionOf('L2')],
+    })
+    await row('a').get('[data-test=machine-update]').trigger('click')
+    expect(question().get('[data-test=update-local-first]').text()).toBe(
+      'This computer is updated to 0.9.0 first.',
+    )
+    expect(lines()).toEqual([
+      'Alweice Hub on This computer restarts. This page loses its connection until Alweice Hub on this computer is back. 1 conversation is running; the update ends it.',
+      'Alweice Hub on box-a restarts.',
+    ])
+  })
+
+  it('updates all that can be, after asking (V13)', async () => {
+    await openDialog(
+      [
+        machine('a', { hasUpdate: true }),
+        machine('b', { hasUpdate: true, state: 'offline', reason: 'unreachable' }),
+        machine('c', { hasUpdate: true, compatible: false, remoteApi: 2 }),
+        machine('d'),
+      ],
+      localHub({ hasUpdate: true }),
+    )
+    answer('POST /api/update', { status: 202, body: { local: true, machines: ['a'] } })
+    const all = wrapper.get('[data-test=machine-update-all]')
+    expect(all.text()).toBe('Update all')
+    await all.trigger('click')
+    expect(lines()).toEqual([
+      'Alweice Hub on This computer restarts. This page loses its connection until Alweice Hub on this computer is back.',
+      'Alweice Hub on box-a restarts.',
+    ])
+    await question().get('[data-test=update-confirm]').trigger('click')
+    await settle()
+    expect(posts()).toEqual([{ local: true, machines: ['a'] }])
+  })
+
+  it('has no Update all when nothing has a newer version (V13)', async () => {
+    await openDialog([machine('a'), machine('b', { compatible: false, remoteApi: 2 })])
+    expect(wrapper.find('[data-test=machine-update-all]').exists()).toBe(false)
+  })
+
+  it('shows the core refusing an update in the question (V14)', async () => {
+    await openDialog([machine('a', { hasUpdate: true })])
+    answer(
+      'POST /api/update',
+      error(409, 'UPDATE_RUNNING', 'busy'),
+      error(503, 'MACHINE_OFFLINE', 'offline'),
+      error(400, 'NOTHING_TO_UPDATE', 'nothing'),
+      error(502, 'UPDATE_START_FAILED', 'boom'),
+      error(404, 'MACHINE_NOT_FOUND', 'No machine a.'),
+    )
+    await row('a').get('[data-test=machine-update]').trigger('click')
+    const shown: string[][] = []
+    for (let i = 0; i < 5; i++) {
+      await question().get('[data-test=update-confirm]').trigger('click')
+      await settle()
+      shown.push(question().get('[data-test=update-error]').findAll('span').map((s) => s.text()))
+      expect(session.phase).toBe('ready')
+    }
+    expect(shown).toEqual([
+      ['An update is running. Wait for it to finish.'],
+      ['This machine is offline.'],
+      ['Nothing to update.'],
+      ['Update failed', 'boom'],
+      ['No machine a.'],
+    ])
+  })
+})
+
+describe('a batch summary (PRD35-S5)', () => {
+  const batchText = () => wrapper.get('[data-test=machines-batch]').text()
+
+  it('says Updating… until each machine has its result, then how it went (V15)', async () => {
+    const batch = { id: 'B1', local: false, machines: ['a', 'b', 'c'] }
+    await openDialog(
+      [machine('a', { update: { status: 'running' } }), machine('b'), machine('c')],
+      { batch },
+    )
+    expect(batchText()).toBe('Updating…')
+    const done = [
+      machine('a', { update: { status: 'done', from: '0.8.0', to: '0.9.0' } }),
+      machine('b', { update: { status: 'up_to_date', version: '0.9.0' } }),
+      machine('c', { update: failedResult('boom') }),
+    ]
+    answer('GET /api/machines', machineList(done, { batch }))
+    await send('machine.update', { id: 'a', status: 'done', from: '0.8.0', to: '0.9.0' })
+    await send('machine.update', { id: 'b', status: 'up_to_date', version: '0.9.0' })
+    expect(batchText()).toBe('Updating…')
+    await send('machine.update', { id: 'c', ...failedResult('boom') })
+    expect(batchText()).toBe('Updated 1. Already up to date: 1. Failed: box-c.')
+  })
+
+  it('counts a machine not started yet as still to come (V15b)', async () => {
+    const batch = { id: 'B1', local: true, machines: ['a'] }
+    const localDone = localHub({ update: { status: 'done', from: '0.8.0', to: '0.9.0' } })
+    await openDialog([machine('a')], { batch, ...localDone })
+    expect(batchText()).toBe('Updating…')
+    answer(
+      'GET /api/machines',
+      machineList([machine('a', { update: { status: 'done', from: '0.8.0', to: '0.9.0' } })], {
+        batch,
+        ...localDone,
+      }),
+    )
+    await send('machine.update', { id: 'a', status: 'running' })
+    expect(batchText()).toBe('Updating…')
+    await send('machine.update', { id: 'a', status: 'done', from: '0.8.0', to: '0.9.0' })
+    expect(batchText()).toBe('Updated 2.')
+  })
+
+  it('says this computer failed when the rest was left alone (V15b)', async () => {
+    const batch = { id: 'B1', local: true, machines: ['a'] }
+    await openDialog([machine('a')], {
+      batch,
+      ...localHub({ update: failedResult('Update failed at download: no network') }),
+    })
+    const spans = wrapper.get('[data-test=machines-batch]').findAll('span')
+    expect(spans.map((s) => s.text())).toEqual([
+      "Couldn't update this computer",
+      'Update failed at download: no network',
+    ])
+  })
+})
+
+describe('waiting for this computer to update (PRD35-S5)', () => {
+  const fakeTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const waitLayer = () => wrapper.find('[data-test=local-updating]')
+
+  async function updateThisComputer() {
+    answer('POST /api/update', { status: 202, body: { local: true, machines: [] } })
+    await wrapper.get('[data-test=machine-local-update]').trigger('click')
+    await question().get('[data-test=update-confirm]').trigger('click')
+    await settle()
+  }
+
+  it('covers the app, stays quiet while the core is gone, and reloads for a new one (V16)', async () => {
+    await openDialog([machine('a')], localHub({ hasUpdate: true }))
+    const reload = vi.spyOn(page, 'reload').mockImplementation(() => {})
+    answer(
+      'GET /api/hub',
+      ok({ api: 1, version: '0.8.0', pid: 1 }),
+      'network-error',
+      ok({ api: 1, version: '0.9.0', pid: 2 }),
+    )
+    fakeTimers()
+    await updateThisComputer()
+
+    expect(ui.dialog).toBe('none')
+    expect(waitLayer().attributes('open')).toBeDefined()
+    expect(waitLayer().text()).toBe(
+      'Updating this computer… The page reloads when Alweice Hub is back.',
+    )
+    expect(waitLayer().element.contains(document.activeElement)).toBe(true)
+
+    // The core is gone: no "Can't reach".
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(session.phase).toBe('ready')
+    expect(reload).not.toHaveBeenCalled()
+    expect(waitLayer().exists()).toBe(true)
+    // A new core.
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(reload).toHaveBeenCalledOnce()
+    expect(calls.filter((c) => c.path === '/api/hub').length).toBeGreaterThanOrEqual(3)
+  })
+
+  it('reloads when the new core answers that this browser is locked (V16)', async () => {
+    await openDialog([machine('a')], localHub({ hasUpdate: true }))
+    const reload = vi.spyOn(page, 'reload').mockImplementation(() => {})
+    answer(
+      'GET /api/hub',
+      ok({ api: 1, version: '0.8.0', pid: 1 }),
+      error(423, 'LOCKED', 'This device is locked.'),
+    )
+    fakeTimers()
+    await updateThisComputer()
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(reload).toHaveBeenCalledOnce()
+  })
+
+  it('ends the wait when the same core says how it went (V17)', async () => {
+    await openDialog([machine('a')], localHub({ hasUpdate: true }))
+    const machinesBtn = wrapper.get('[data-test=machines]').element
+    const reload = vi.spyOn(page, 'reload').mockImplementation(() => {})
+    fakeTimers()
+    answer('GET /api/machines', machineList([machine('a')], localHub({ update: { status: 'running' } })))
+    await updateThisComputer()
+    expect(waitLayer().exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(waitLayer().exists()).toBe(true)
+
+    answer(
+      'GET /api/machines',
+      machineList([machine('a')], localHub({ update: { status: 'up_to_date', version: '0.8.0' } })),
+    )
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(waitLayer().exists()).toBe(false)
+    expect(document.activeElement).toBe(machinesBtn)
+    expect(wrapper.get('[data-test=toast]').text()).toBe('Already up to date')
+    expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('says this computer failed to update when it did (V17)', async () => {
+    await openDialog([machine('a')], localHub({ hasUpdate: true }))
+    fakeTimers()
+    answer(
+      'GET /api/machines',
+      machineList([machine('a')], localHub({ update: failedResult('Update failed at download: x') })),
+    )
+    await updateThisComputer()
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(waitLayer().exists()).toBe(false)
+    expect(wrapper.get('[data-test=toast]').element.textContent?.trim()).toBe(
+      "Couldn't update this computer\nUpdate failed at download: x",
+    )
+  })
+
+  it('ends the wait when signed out meanwhile', async () => {
+    await openDialog([machine('a')], localHub({ hasUpdate: true }))
+    fakeTimers()
+    answer('GET /api/hub', ok({ api: 1, version: '0.8.0', pid: 1 }), error(401, 'SIGNED_OUT', 'no'))
+    await updateThisComputer()
+    expect(waitLayer().exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(2000)
+    await flush()
+    expect(session.signedIn).toBe(false)
+    expect(waitLayer().exists()).toBe(false)
+  })
+
+  it('says once loaded again that this computer was updated (V18)', async () => {
+    fakeTimers()
+    await openDialog(
+      [],
+      localHub({ version: '0.9.0', update: { status: 'done', from: '0.8.0', to: '0.9.0' } }),
+    )
+    const toast = wrapper.get('[data-test=toast]')
+    expect(toast.text()).toBe('This computer was updated to 0.9.0')
+    expect(toast.element.closest('[role=status]')).not.toBeNull()
+    expect(toast.element.contains(document.activeElement)).toBe(false)
+    expect(wrapper.get('[data-test=machine-local-result]').text()).toBe(
+      'This computer was updated to 0.9.0',
+    )
+    await vi.advanceTimersByTimeAsync(5000)
+    await flush()
+    expect(wrapper.find('[data-test=toast]').exists()).toBe(false)
+  })
+
+  it('says it once per update, not on every load after it (V18)', async () => {
+    const done = localHub({ version: '0.9.0', update: { status: 'done', from: '0.8.0', to: '0.9.0' } })
+    await openDialog([], done)
+    expect(wrapper.find('[data-test=toast]').exists()).toBe(true)
+    wrapper.unmount()
+    hideToast()
+    resetSessions()
+    await openDialog([], done)
+    expect(wrapper.find('[data-test=toast]').exists()).toBe(false)
+  })
+
+  it('says nothing after loading when there was no update (V18)', async () => {
+    await openDialog([], localHub())
+    expect(wrapper.find('[data-test=toast]').exists()).toBe(false)
+  })
+})

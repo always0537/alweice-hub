@@ -7,16 +7,19 @@ import Machines from './components/dialogs/Machines.vue'
 import NewConversation from './components/dialogs/NewConversation.vue'
 import PasskeyPrompt from './components/dialogs/PasskeyPrompt.vue'
 import EmptyState from './components/EmptyState.vue'
+import LocalUpdating from './components/LocalUpdating.vue'
 import LockScreen from './components/LockScreen.vue'
 import PasskeyUnlock from './components/PasskeyUnlock.vue'
 import Sidebar from './components/sidebar/Sidebar.vue'
 import Btn from './components/ui/Btn.vue'
 import Icon from './components/ui/Icon.vue'
+import Toast from './components/ui/Toast.vue'
 import Tooltip from './components/ui/Tooltip.vue'
 import { useCommands } from './commands'
 import { startConversationCache } from './conversations'
 import { eventsState } from './events'
 import { conversationGone, showGoneAt, trackGone } from './gone'
+import { localUpdateState } from './localUpdate'
 import { lockState } from './lock'
 import { connectAgain, resetNotifications } from './notifications'
 import { session } from './session'
@@ -161,7 +164,7 @@ onMounted(async () => {
 
     <main class="flex min-h-0 min-w-0 flex-col" data-test="content">
       <p
-        v-if="eventsState.reconnecting"
+        v-if="eventsState.reconnecting && !localUpdateState.waiting"
         role="status"
         class="shrink-0 border-b border-error-border bg-error-tint px-4 py-1.5 text-center text-[13px] text-error"
         data-test="reconnecting"
@@ -225,4 +228,7 @@ onMounted(async () => {
     <p v-else-if="session.phase === 'mismatch'" data-test="mismatch">{{ texts.mismatch }}</p>
     <RouterView v-else />
   </main>
+  <!-- Outside the workspace: it is unmounted while locked, and these must stay. -->
+  <LocalUpdating v-if="localUpdateState.waiting" />
+  <Toast />
 </template>

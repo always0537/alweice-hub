@@ -1007,6 +1007,27 @@ describe('a conversation of another machine (PRD-33)', () => {
     expect(byTest('machine-readonly').text()).toBe(texts.machineIncompatibleComposer)
   })
 
+  it('updating: read-only until the update is over (PRD35-S5 V21)', async () => {
+    await openRemote(viewOf({ items: [{ type: 'user', text: 'kept' }] }))
+    const input = byTest('chat-input').element as HTMLTextAreaElement
+    input.focus()
+
+    lastSocket().serverSend(machineEvent(1, 'machine.update', { id: 'a', status: 'running' }))
+    await settle()
+    expect(byTest('chat-input').exists()).toBe(false)
+    expect(byTest('machine-readonly').text()).toBe('This machine is updating.')
+    expect(byTest('machine-readonly').text()).toBe(texts.machineUpdatingComposer)
+    expect(document.activeElement).not.toBe(input)
+    expect(byTest('items').text()).toContain('kept')
+
+    lastSocket().serverSend(
+      machineEvent(2, 'machine.update', { id: 'a', status: 'done', from: '0.8.0', to: '0.9.0' }),
+    )
+    await settle()
+    expect(byTest('machine-readonly').exists()).toBe(false)
+    expect(byTest('chat-input').exists()).toBe(true)
+  })
+
   it('back online: the conversation that waited is read, from the bottom (V22)', async () => {
     await openRemote(viewOf(), offlineList, { state: 'offline' })
     expect(itemReads()).toBe(0)

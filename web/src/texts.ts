@@ -149,6 +149,46 @@ export const texts = {
   machineOfflineConversation:
     "This machine is offline. You'll see this conversation once it's connected again.",
   machineIncompatibleComposer: "This machine's Alweice Hub version doesn't match this one.",
+  // Updating the Hubs from the browser (PRD-35): versions, buttons, results, the question before
+  // an update, and the wait while this computer's Hub updates.
+  noVersion: '—',
+  newVersion: (v: string) => `New version ${v}`,
+  update: 'Update',
+  updateAll: 'Update all',
+  updateLocal: 'Update this computer',
+  remoteNewer: 'Newer than this computer',
+  machineUpdating: 'Updating…',
+  machineUpdatingComposer: 'This machine is updating.',
+  updateFailed: 'Update failed',
+  localUpdateFailed: "Couldn't update this computer",
+  upToDate: 'Already up to date',
+  upToDateStillIncompatible:
+    "Already on the latest release, but its version still doesn't match this one.",
+  updatedTo: (v: string) => `Updated to ${v}`,
+  localUpdatedTo: (v: string) => `This computer was updated to ${v}`,
+  localUpdatedToast: (v: string) => `This computer was updated to ${v}`,
+  updateRunning: 'An update is running. Wait for it to finish.',
+  updateMachineOffline: 'This machine is offline.',
+  nothingToUpdate: 'Nothing to update.',
+  waitForRemoteUpdates: 'Wait until the machines that are updating finish.',
+  waitForLocalUpdate: 'Wait until this computer finishes updating.',
+  updateConfirmTitle: 'Update Alweice Hub',
+  updateRestarts: (name: string) => `Alweice Hub on ${name} restarts.`,
+  localRestarts: 'This page loses its connection until Alweice Hub on this computer is back.',
+  localFirst: (v: string) => `This computer is updated to ${v} first.`,
+  runningConversations: (n: number) =>
+    `${n} ${n === 1 ? 'conversation is' : 'conversations are'} running; the update ends ${n === 1 ? 'it' : 'them'}.`,
+  localUpdating: 'Updating this computer… The page reloads when Alweice Hub is back.',
+  batchRunning: 'Updating…',
+  /** Each part only when there is something to say: `Updated 2. Already up to date: 1. Failed: gpu, box.` */
+  batchSummary: (done: number, upToDate: number, failed: string[]) =>
+    [
+      done > 0 ? `Updated ${done}.` : '',
+      upToDate > 0 ? `Already up to date: ${upToDate}.` : '',
+      failed.length > 0 ? `Failed: ${failed.join(', ')}.` : '',
+    ]
+      .filter((part) => part !== '')
+      .join(' '),
   retry: 'Retry',
   mismatch:
     "This web app doesn't match the running core. Rebuild or reinstall so they are the same version.",

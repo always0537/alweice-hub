@@ -5,14 +5,25 @@
 // machine's row ends with + to start a conversation there, disabled while it is offline or its
 // Hub's version does not match. Below the name, while it is offline: why, Reconnect, and the fix
 // the core offers (it opens the machines dialog at that fix); while its version does not match:
-// both versions. This machine's row has its name alone: it is always there, and the + at the top
-// of the sidebar starts a conversation on it.
+// both versions, with the update that brings them together (PRD-35; a newer version alone is not
+// shown here, PRD decision 8). While its Hub updates, Updating… takes the place of its state, and
+// it waits with no Reconnect, fix or +. This machine's row has its name alone: it is always there,
+// and the + at the top of the sidebar starts a conversation on it.
 import { computed, ref, watch } from 'vue'
 import { ApiError, connectMachine, type MachineId, type MachineView } from '../../api'
 import { machinesState } from '../../machines'
 import type { SessionStatus } from '../../sessions'
 import { texts } from '../../texts'
 import { openMachines, openNewConversation, type MachinesOpts } from '../../ui'
+import {
+  canUpdate,
+  canUpdateLocalFor,
+  localUpdateBlocked,
+  machineUpdating,
+  remoteUpdateBlocked,
+  type UpdatePlan,
+} from '../../update'
+import UpdateConfirm from '../dialogs/UpdateConfirm.vue'
 import Icon from '../ui/Icon.vue'
 import StatusMark from '../ui/StatusMark.vue'
 
@@ -30,6 +41,18 @@ const emit = defineEmits<{ toggle: [] }>()
 const name = computed(() => view?.name ?? texts.localMachine)
 const offline = computed(() => view?.state === 'offline')
 const incompatible = computed(() => view !== null && !view.compatible)
+const updating = computed(() => view !== null && machineUpdating(machinesState, view.id))
+// Only while the versions do not match: the machines dialog has every other update.
+const canUpdateIt = computed(
+  () => view !== null && incompatible.value && canUpdate(machinesState, view),
+)
+const canUpdateLocal = computed(
+  () => view !== null && incompatible.value && canUpdateLocalFor(machinesState, view),
+)
+const remoteBlocked = computed(() => remoteUpdateBlocked(machinesState))
+const localBlocked = computed(() => localUpdateBlocked(machinesState))
+/** The update asked about; the question is open while it is set. */
+const asking = ref<UpdatePlan | null>(null)
 const reason = computed(() =>
   offline.value && view?.reason ? (texts.machineReason[view.reason] ?? null) : null,
 )
@@ -99,8 +122,9 @@ const smallBtn =
           class="shrink-0 text-[11.5px] font-normal"
           :class="view.state === 'offline' ? 'text-error' : 'text-rail-faint'"
           :data-state="view.state"
+          :data-updating="updating || undefined"
           data-test="rail-machine-state"
-          >{{ texts.machineState[view.state] }}</span
+          >{{ updating ? texts.machineUpdating : texts.machineState[view.state] }}</span
         >
         <template v-if="collapsed">
           <span
@@ -117,7 +141,7 @@ const smallBtn =
         class="grid size-6 shrink-0 place-items-center rounded-md text-rail-muted hover:bg-rail-raise hover:text-rail-fg disabled:cursor-not-allowed disabled:text-rail-faint disabled:hover:bg-transparent"
         :aria-label="texts.newConversationOn(name)"
         :data-tip="texts.newConversationOn(name)"
-        :disabled="offline || incompatible"
+        :disabled="offline || incompatible || updating"
         data-test="rail-machine-new"
         @click="openNewConversation({ machine })"
       >
@@ -125,13 +149,35 @@ const smallBtn =
       </button>
     </div>
     <div
-      v-if="view && (offline || incompatible || fix)"
+      v-if="view && (reason || incompatible || (!updating && (offline || fix)))"
       class="flex flex-wrap items-center gap-1.5 pb-1 pl-6 text-[11.5px] text-rail-muted"
     >
       <span v-if="reason" data-test="rail-machine-reason">{{ reason }}</span>
       <span v-if="incompatible" data-test="rail-machine-incompatible">{{ incompatibleText }}</span>
       <button
-        v-if="offline"
+        v-if="canUpdateIt"
+        type="button"
+        :class="smallBtn"
+        :disabled="remoteBlocked !== null"
+        :data-tip="remoteBlocked ?? undefined"
+        data-test="rail-machine-update"
+        @click="asking = { local: false, machines: [machine] }"
+      >
+        {{ texts.update }}
+      </button>
+      <button
+        v-if="canUpdateLocal"
+        type="button"
+        :class="smallBtn"
+        :disabled="localBlocked !== null"
+        :data-tip="localBlocked ?? undefined"
+        data-test="rail-machine-update-local"
+        @click="asking = { local: true, machines: [] }"
+      >
+        {{ texts.updateLocal }}
+      </button>
+      <button
+        v-if="offline && !updating"
         type="button"
         :class="smallBtn"
         :disabled="reconnecting"
@@ -141,7 +187,7 @@ const smallBtn =
         {{ texts.reconnect }}
       </button>
       <button
-        v-if="fix"
+        v-if="fix && !updating"
         type="button"
         :class="smallBtn"
         data-test="rail-machine-fix"
@@ -158,5 +204,6 @@ const smallBtn =
     >
       {{ error }}
     </p>
+    <UpdateConfirm v-if="asking" :plan="asking" @close="asking = null" />
   </div>
 </template>

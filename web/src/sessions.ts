@@ -36,7 +36,9 @@ import {
   markSeen,
   type Agent,
   type MachineId,
+  type MachineList,
   type MachineView,
+  type UpdateResult,
   type Session,
   type SessionFolder,
   type SessionList,
@@ -57,9 +59,10 @@ import {
 } from './events'
 import { lockState } from './lock'
 import { onConversation, selectedMachine, selectedSessionId } from './selected'
-import { machinesState, resetMachines } from './machines'
+import { machinesState, resetMachines, setUpdateInfo } from './machines'
 import { sessionPath } from './paths'
 import { session } from './session'
+import { showToast } from './toast'
 import { texts } from './texts'
 import { loadQuotas, resetUsage } from './usage'
 
@@ -140,6 +143,10 @@ function stateOf(m: MachineId): SessionsState {
 let generation = 0
 // Whether the events were started since signing in.
 let eventsStarted = false
+// Whether the machines' updates were read since signing in.
+let updatesRead = false
+/** The last update of this computer this browser was told of. */
+const UPDATE_TOLD_KEY = 'alweice-hub-update-told'
 // The `seq` of conversations read before the first connection (`registerTabSeq`), by machine.
 const tabSeqs = new Map<MachineId, Map<string, number>>()
 
@@ -224,15 +231,30 @@ async function loadMachines(mine: number): Promise<void> {
     // Shown by the API layer; the version read before stays.
     () => {},
   )
-  let machines: MachineView[]
+  let list: MachineList
   try {
-    machines = (await listMachines()).machines
+    list = await listMachines()
   } catch {
     // Shown by the API layer; the other machines stay as they were.
     return
   }
   if (mine !== generation) return
+  const { machines } = list
   setMachines(machines)
+  setUpdateInfo(list)
+  // The page loaded again after this computer's Hub updated (PRD-35): once, when first read.
+  // The core keeps that result until the next update, so this browser notes which one it told.
+  if (!updatesRead) {
+    updatesRead = true
+    const update = list.local?.update
+    if (update?.status === 'done') {
+      const told = `${update.from ?? ''}>${update.to}`
+      if (localStorage.getItem(UPDATE_TOLD_KEY) !== told) {
+        localStorage.setItem(UPDATE_TOLD_KEY, told)
+        showToast(texts.localUpdatedToast(update.to))
+      }
+    }
+  }
   await Promise.all(machines.map((x) => loadList(x.id)))
 }
 
@@ -302,7 +324,9 @@ export function registerTabSeq(id: string, seq: number, m: MachineId = 'local'):
 export function resetSessions(): void {
   generation++
   stopEvents()
+  stopRefreshingUpdates()
   eventsStarted = false
+  updatesRead = false
   metas.clear()
   tabSeqs.clear()
   for (const m of [...lists.keys()]) forgetMachine(m)
@@ -373,10 +397,37 @@ const MACHINE_STATE_KEYS = [
   'remoteApi',
 ] as const
 
+// The versions and updates are only in `GET /api/machines` (PRD-35 I4): read it again after a
+// machine's state changed or an update ended, at most once a second, as events tend to come in
+// bursts (a machine's state and its update's result, or every machine of a batch).
+const REFRESH_UPDATES_MS = 1000
+let refreshTimer: ReturnType<typeof setTimeout> | undefined
+
+function refreshUpdatesSoon() {
+  if (refreshTimer !== undefined) return
+  const mine = generation
+  refreshTimer = setTimeout(() => {
+    refreshTimer = undefined
+    void listMachines().then(
+      (list) => {
+        if (mine === generation) setUpdateInfo(list)
+      },
+      // Shown by the API layer; what was read before stays.
+      () => {},
+    )
+  }, REFRESH_UPDATES_MS)
+}
+
+function stopRefreshingUpdates() {
+  clearTimeout(refreshTimer)
+  refreshTimer = undefined
+}
+
 function onMachine(e: MachineEvent) {
   if (!eventsStarted) return
   switch (e.type) {
     case 'machine.state': {
+      refreshUpdatesSoon()
       const old = machinesState.list.find((x) => x.id === e.id)
       if (!old || e.id === null) return
       const next: MachineView = { ...old }
@@ -397,9 +448,10 @@ function onMachine(e: MachineEvent) {
       const mine = generation
       // The list has every field of the new machine; the event only its id and name.
       void listMachines().then(
-        ({ machines }) => {
-          if (mine !== generation || !machines.some((x) => x.id === added)) return
-          setMachines(machines)
+        (list) => {
+          if (mine !== generation || !list.machines.some((x) => x.id === added)) return
+          setMachines(list.machines)
+          setUpdateInfo(list)
           void loadList(added)
         },
         () => {},
@@ -425,6 +477,20 @@ function onMachine(e: MachineEvent) {
       if (typeof job !== 'string') return
       const { job: _job, ...rest } = e.data as { job: string } & Record<string, unknown>
       machinesState.jobs = { ...machinesState.jobs, [job]: rest as never }
+      return
+    }
+    case 'machine.update': {
+      if (e.id === null || typeof e.data?.status !== 'string') return
+      const { id: _id, ...result } = e.data as { id: string } & Record<string, unknown>
+      const update = result as unknown as UpdateResult
+      if (e.id === 'local') {
+        const local = machinesState.local
+        if (local) machinesState.local = { ...local, update }
+      } else {
+        const known = machinesState.updates[e.id] ?? { hasUpdate: false, newerThanLocal: false }
+        machinesState.updates = { ...machinesState.updates, [e.id]: { ...known, update } }
+      }
+      if (update.status !== 'running') refreshUpdatesSoon()
       return
     }
   }

@@ -3,7 +3,14 @@
 // adds one. Only the state lives here; sessions.ts fills it (`GET /api/machines` and the
 // `machine.*` events), as it does each machine's session list.
 import { reactive } from 'vue'
-import type { MachineId, MachineView } from './api'
+import type {
+  LocalHub,
+  MachineId,
+  MachineList,
+  MachineUpdateInfo,
+  MachineView,
+  UpdateBatch,
+} from './api'
 
 /** What the last `machine.add` event of a job said. */
 export interface MachineJob {
@@ -26,6 +33,16 @@ export const machinesState = reactive({
   /** This machine's Hub version, shown beside another machine's that does not match; `null`
    *  until read. */
   localVersion: null as string | null,
+  // PRD-35. Only `GET /api/machines` has these: `machine.state` replaces a machine's view with
+  // its data, which has none of them, so each machine's are kept apart from its view.
+  /** The latest release this machine found; `null` when none. */
+  latest: null as string | null,
+  /** This machine's Hub; `null` until read. */
+  local: null as LocalHub | null,
+  /** The last update batch the core keeps. */
+  batch: null as UpdateBatch | null,
+  /** Each other machine's last update and whether a newer version is there for it. */
+  updates: {} as Record<string, MachineUpdateInfo>,
 })
 
 /** The machine `id` on the list; `null` for `local` and for one not (or no longer) on it. */
@@ -40,4 +57,26 @@ export function resetMachines(): void {
   machinesState.loaded = false
   machinesState.jobs = {}
   machinesState.localVersion = null
+  machinesState.latest = null
+  machinesState.local = null
+  machinesState.batch = null
+  machinesState.updates = {}
+}
+
+/** Puts what `GET /api/machines` says of the updates in place. */
+export function setUpdateInfo(list: MachineList): void {
+  // Left out by a core older than PRD-35 (and by tests that are not about updates).
+  machinesState.latest = list.latest ?? null
+  machinesState.local = list.local ?? null
+  machinesState.batch = list.batch ?? null
+  machinesState.updates = Object.fromEntries(
+    list.machines.map((m) => [
+      m.id,
+      {
+        update: m.update ?? null,
+        hasUpdate: m.hasUpdate === true,
+        newerThanLocal: m.newerThanLocal === true,
+      },
+    ]),
+  )
 }

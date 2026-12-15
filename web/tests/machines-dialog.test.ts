@@ -1,7 +1,7 @@
 // The machines dialog (PRD-33): the sidebar's Machines button, the list of the other machines and
 // what the `machine.*` events change in it.
 import { describe, expect, it } from 'vitest'
-import type { MachineView } from '../src/api'
+import type { MachineView, UpdateResult } from '../src/api'
 import { session } from '../src/session'
 import { texts } from '../src/texts'
 import { openMachines as openMachinesAt, ui } from '../src/ui'
@@ -33,10 +33,14 @@ async function send(type: string, data: unknown) {
 }
 
 /** Signed in on `/` with `machines`, the events connected, the machines dialog open. */
-async function openMachines(machines: MachineView[] = [], configHosts: string[] = []) {
+async function openMachines(
+  machines: MachineView[] = [],
+  configHosts: string[] = [],
+  updates: Record<string, unknown> = {},
+) {
   seq = 0
   answer('GET /api/auth/state', state(true, true))
-  answer('GET /api/machines', ok({ machines, configHosts }))
+  answer('GET /api/machines', ok({ machines, configHosts, ...updates }))
   for (const m of machines) {
     answer(`GET /api/machines/${m.id}/api/sessions`, ok({ sessions: [], seq: 0, run: `R-${m.id}` }))
     answer(`GET /api/machines/${m.id}/api/agents`, ok({ agents: [] }))
@@ -680,5 +684,193 @@ describe('openMachines (PRD-33)', () => {
     await settle()
     expect(wrapper.find('[data-test=add-machine]').exists()).toBe(false)
     expect(rows()).toHaveLength(2)
+  })
+})
+
+// PRD-35: each row's Hub version and updates. The core compares the versions; the data says
+// what it found (`hasUpdate`, `newerThanLocal`).
+type Info = { update?: UpdateResult | null; hasUpdate?: boolean; newerThanLocal?: boolean }
+const listed = (id: string, over: Partial<MachineView> = {}, info: Info = {}) =>
+  ({ ...machine(id, over), update: null, hasUpdate: false, newerThanLocal: false, ...info }) as MachineView
+/** The update fields of `GET /api/machines`: this computer on 0.8.0, 0.9.0 the latest. */
+const updateFields = (over: Record<string, unknown> = {}, local: Record<string, unknown> = {}) => ({
+  latest: '0.9.0',
+  local: { version: '0.8.0', api: 1, update: null, hasUpdate: false, ...local },
+  batch: null,
+  ...over,
+})
+const localRow = () => wrapper.get('[data-test=machine-local-row]')
+const has = (r: { find(s: string): { exists(): boolean } }, test: string) =>
+  r.find(`[data-test=${test}]`).exists()
+const failed = (message: string): UpdateResult => ({
+  status: 'failed',
+  step: 'download',
+  message,
+  log: null,
+  kept: null,
+  rollbackFailed: false,
+})
+
+describe('machines dialog: versions and updates (PRD35-S5)', () => {
+  it('lists this computer first, and each version with what is newer (V4)', async () => {
+    await openMachines(
+      [
+        listed('a', {}, { hasUpdate: true }),
+        listed('b', { state: 'offline', reason: 'unreachable', remoteVersion: '0.7.0' }),
+        listed('c', { remoteVersion: '0.9.0' }),
+      ],
+      [],
+      updateFields({}, { hasUpdate: true }),
+    )
+    const items = wrapper.findAll('ul > li')
+    expect(items[0]!.attributes('data-test')).toBe('machine-local-row')
+    expect(rows()).toHaveLength(3)
+    expect(localRow().get('[data-test=machine-local-name]').text()).toBe('This computer')
+    expect(localRow().get('[data-test=machine-local-version]').text()).toBe('0.8.0')
+    expect(localRow().get('[data-test=machine-local-new-version]').text()).toBe('New version 0.9.0')
+    expect(localRow().get('[data-test=machine-local-update]').text()).toBe('Update')
+    // No rename, reconnect or remove for this computer.
+    expect(localRow().findAll('button').map((b) => b.text())).toEqual(['Update'])
+
+    expect(row('a').get('[data-test=machine-version]').text()).toBe('0.8.0')
+    expect(row('a').get('[data-test=machine-new-version]').text()).toBe('New version 0.9.0')
+    expect(row('a').get('[data-test=machine-update]').text()).toBe('Update')
+    // Offline: the version remembered may be out of date.
+    expect(row('b').get('[data-test=machine-version]').text()).toBe('—')
+    for (const id of ['b', 'c']) {
+      expect(has(row(id), 'machine-new-version'), id).toBe(false)
+      expect(has(row(id), 'machine-update'), id).toBe(false)
+      expect(has(row(id), 'machine-update-local'), id).toBe(false)
+    }
+    expect(row('c').get('[data-test=machine-version]').text()).toBe('0.9.0')
+  })
+
+  it('without a latest version known, nothing has a newer one (V5)', async () => {
+    await openMachines([listed('a'), listed('b')], [], updateFields({ latest: null }))
+    expect(has(localRow(), 'machine-local-new-version')).toBe(false)
+    expect(has(localRow(), 'machine-local-update')).toBe(false)
+    for (const id of ['a', 'b']) {
+      expect(has(row(id), 'machine-new-version')).toBe(false)
+      expect(has(row(id), 'machine-update')).toBe(false)
+    }
+  })
+
+  it('a machine newer than this computer offers to update this one (V6)', async () => {
+    await openMachines(
+      [listed('a', { remoteVersion: '0.9.0' }, { newerThanLocal: true }), listed('b')],
+      [],
+      updateFields(),
+    )
+    expect(row('a').get('[data-test=machine-remote-newer]').text()).toBe('Newer than this computer')
+    expect(row('a').get('[data-test=machine-update-local]').text()).toBe('Update this computer')
+    expect(has(row('b'), 'machine-remote-newer')).toBe(false)
+    expect(has(row('b'), 'machine-update-local')).toBe(false)
+  })
+
+  it('a machine whose API differs gets the update that brings them together (V7)', async () => {
+    await openMachines(
+      [
+        listed('a', { compatible: false, remoteApi: 0, remoteVersion: '0.3.0' }),
+        listed('b', { compatible: false, remoteApi: 2, remoteVersion: '1.0.0' }),
+      ],
+      [],
+      updateFields({ latest: null }),
+    )
+    expect(has(row('a'), 'machine-update')).toBe(true)
+    expect(has(row('a'), 'machine-update-local')).toBe(false)
+    expect(has(row('b'), 'machine-update')).toBe(false)
+    expect(row('b').get('[data-test=machine-update-local]').text()).toBe('Update this computer')
+  })
+
+  it('a machine updating says so and holds what the core refuses meanwhile (V8)', async () => {
+    await openMachines(
+      [
+        listed(
+          'a',
+          { actions: ['reconnect', 'redeploy'] },
+          { hasUpdate: true, update: { status: 'running' } },
+        ),
+      ],
+      [],
+      updateFields(),
+    )
+    expect(row('a').get('[data-test=machine-update-result]').text()).toBe('Updating…')
+    expect(has(row('a'), 'machine-update')).toBe(false)
+    for (const test of ['machine-reconnect', 'machine-remove', 'machine-redeploy']) {
+      const btn = row('a').get(`[data-test=${test}]`)
+      expect(btn.attributes('disabled'), test).toBeDefined()
+      expect(btn.attributes('data-tip'), test).toBe('Updating…')
+    }
+    await row('a').get('[data-test=machine-name]').trigger('click')
+    expect(row('a').find('[data-test=machine-rename-input]').exists()).toBe(true)
+
+    // Over: the buttons are back.
+    await send('machine.update', { id: 'a', status: 'done', from: '0.8.0', to: '0.9.0' })
+    expect(row('a').get('[data-test=machine-remove]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('each row says how its last update went (V9)', async () => {
+    await openMachines(
+      [
+        listed('a', {}, { update: { status: 'done', from: '0.8.0', to: '0.9.0' } }),
+        listed('b', {}, { update: { status: 'up_to_date', version: '0.9.0' } }),
+        listed('c', {}, { update: failed('Update failed at download: boom\nLog: /tmp/u.log') }),
+        listed(
+          'd',
+          { compatible: false, remoteApi: 0 },
+          { update: { status: 'up_to_date', version: '0.9.0' } },
+        ),
+      ],
+      [],
+      updateFields({}, { update: failed('no network') }),
+    )
+    const result = (id: string) => row(id).get('[data-test=machine-update-result]')
+    expect(result('a').text()).toBe('Updated to 0.9.0')
+    expect(result('b').text()).toBe('Already up to date')
+    const spans = result('c').findAll('span')
+    expect(spans[0]!.text()).toBe('Update failed')
+    expect(spans[1]!.element.textContent).toBe('Update failed at download: boom\nLog: /tmp/u.log')
+    expect(spans[1]!.classes()).toContain('whitespace-pre-line')
+    expect(result('d').text()).toBe(
+      "Already on the latest release, but its version still doesn't match this one.",
+    )
+    const local = localRow().get('[data-test=machine-local-result]')
+    expect(local.text()).toContain("Couldn't update this computer")
+    expect(local.text()).toContain('no network')
+  })
+
+  it('this computer waits while another machine updates (V10)', async () => {
+    await openMachines(
+      [
+        listed('a', {}, { hasUpdate: true, update: { status: 'running' } }),
+        listed('b', { remoteVersion: '0.9.0' }, { newerThanLocal: true }),
+      ],
+      [],
+      updateFields({}, { hasUpdate: true }),
+    )
+    const wait = 'Wait until the machines that are updating finish.'
+    expect(localRow().get('[data-test=machine-local-update]').attributes('disabled')).toBeDefined()
+    expect(localRow().get('[data-test=machine-local-update-wait]').text()).toBe(wait)
+    expect(row('b').get('[data-test=machine-update-local]').attributes('disabled')).toBeDefined()
+    expect(row('b').get('[data-test=machine-update-wait]').text()).toBe(wait)
+  })
+
+  it('the other machines wait while this computer updates (V10b)', async () => {
+    await openMachines(
+      [
+        listed('b', {}, { hasUpdate: true }),
+        listed('c', { compatible: false, remoteApi: 0 }),
+      ],
+      [],
+      updateFields({}, { hasUpdate: true, update: { status: 'running' } }),
+    )
+    const wait = 'Wait until this computer finishes updating.'
+    for (const id of ['b', 'c']) {
+      expect(row(id).get('[data-test=machine-update]').attributes('disabled'), id).toBeDefined()
+      expect(row(id).get('[data-test=machine-update-wait]').text(), id).toBe(wait)
+    }
+    expect(localRow().get('[data-test=machine-local-result]').text()).toBe('Updating…')
+    expect(wrapper.get('[data-test=machine-update-all]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-test=machine-update-all-wait]').text()).toBe(wait)
   })
 })
