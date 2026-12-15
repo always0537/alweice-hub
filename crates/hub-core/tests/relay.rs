@@ -664,3 +664,121 @@ fn an_older_web_app_gets_this_cores_events_only() {
     // `machine.*` are this core's and do come.
     assert!(events.iter().any(|e| is_resync_of(e, "m1")), "{events:#?}");
 }
+
+// ---- a remote core that stops answering while its forward stays up ----
+
+/// A port that passes each connection on to another while open. While shut it accepts them and
+/// closes them at once, as an ssh forward does when nothing listens on the remote port; shutting
+/// it cuts the connections it passes on as well.
+struct Gate {
+    port: u16,
+    open: Arc<std::sync::atomic::AtomicBool>,
+    cut: tokio::sync::watch::Sender<u64>,
+}
+
+impl Gate {
+    fn shut(&self) {
+        self.open.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.cut.send_modify(|n| *n += 1);
+    }
+
+    fn reopen(&self) {
+        self.open.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn gate(c: &TestCore, to: u16) -> Gate {
+    let open = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (cut, _) = tokio::sync::watch::channel(0u64);
+    let (passing, cuts) = (open.clone(), cut.clone());
+    let port = c.rt.block_on(async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                if !passing.load(std::sync::atomic::Ordering::SeqCst) {
+                    continue;
+                }
+                let mut cut = cuts.subscribe();
+                tokio::spawn(async move {
+                    let Ok(mut core) = tokio::net::TcpStream::connect(("127.0.0.1", to)).await
+                    else {
+                        return;
+                    };
+                    tokio::select! {
+                        _ = tokio::io::copy_bidirectional(&mut stream, &mut core) => {}
+                        _ = cut.changed() => {}
+                    }
+                });
+            }
+        });
+        port
+    });
+    Gate { port, open, cut }
+}
+
+/// Machine `m1` of `a`, connected to `b` through `gate`.
+fn connect_through(a: &TestCore, gate: &Gate, b: &TestCore) {
+    connect_route(
+        a,
+        "m1",
+        Route::Up {
+            base: format!("http://127.0.0.1:{}", gate.port),
+            host: format!("127.0.0.1:{}", b.port),
+            token: b.token.clone(),
+        },
+    );
+    eventually(Duration::from_secs(10), "m1 relayed", || {
+        a.relay().runs().contains_key("m1")
+    });
+}
+
+#[test]
+fn a_remote_core_that_stops_answering_takes_the_machine_offline() {
+    let a = TestCore::start(&[]);
+    let b = TestCore::start(&[]);
+    let gate = gate(&a, b.port);
+    connect_through(&a, &gate, &b);
+    let shut = Instant::now();
+    gate.shut();
+    let events = local_events(&a, |events| {
+        of_machine(events, "machine.state", "m1")
+            .iter()
+            .any(|e| e["data"]["state"] == "offline")
+    });
+    let elapsed = shut.elapsed();
+    let states = of_machine(&events, "machine.state", "m1");
+    let last = states.last().unwrap();
+    assert_eq!(last["data"]["reason"], "disconnected", "{last}");
+    assert!(
+        elapsed >= hub_core::machines::relay::DOWN_FOR && elapsed < Duration::from_secs(15),
+        "{elapsed:?}"
+    );
+    assert_eq!(a.machines().route(&"m1".to_string()), Route::Offline);
+    assert!(!a.relay().runs().contains_key("m1"));
+}
+
+#[test]
+fn a_remote_core_back_within_a_few_seconds_keeps_the_machine_connected() {
+    let a = TestCore::start(&[]);
+    let b = TestCore::start(&[]);
+    let gate = gate(&a, b.port);
+    connect_through(&a, &gate, &b);
+    let shut = Instant::now();
+    gate.shut();
+    // Fixed waits on purpose: this checks that nothing happens, and the relay has no clock the
+    // test could move. Away for 3 s, as a restart is.
+    std::thread::sleep(Duration::from_secs(3));
+    gate.reopen();
+    std::thread::sleep(
+        (hub_core::machines::relay::DOWN_FOR + Duration::from_secs(4))
+            .saturating_sub(shut.elapsed()),
+    );
+    let view = a.machines().get(&"m1".to_string()).unwrap();
+    assert_eq!(view.state, hub_core::machines::MachineState::Connected);
+    assert!(a.relay().runs().contains_key("m1"));
+    let events = local_events(&a, |events| {
+        !of_machine(events, "machine.state", "m1").is_empty()
+    });
+    assert_eq!(of_machine(&events, "machine.state", "m1").len(), 1);
+}
