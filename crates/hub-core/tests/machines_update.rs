@@ -16,7 +16,7 @@ use common::{TestCore, live, next, req, sign_in, try_connect};
 use hub_client::testing::fake_release::FakeRelease;
 use hub_client::testing::release;
 use hub_client::testing::signer::TestSigner;
-use hub_core::machines::{MachineState, Route};
+use hub_core::machines::{MachineState, Reason, Route};
 use hub_core::self_update::UpdateResult;
 use hub_ssh::testing::{Account, Sshd};
 use serde_json::{Value, json};
@@ -234,6 +234,78 @@ fn without_an_update_they_go_ahead() {
     let r = browser(&a, &cookie, "POST", "/api/machines/m3/redeploy", Some("{}"));
     assert_eq!(r.status, 202, "{}", r.body);
     assert!(r.json()["job"].is_string());
+}
+
+/// The next `machine.update` or `machine.state` of `m1` on `socket` that `wanted` takes.
+fn next_of_m1(socket: &mut common::Socket, kind: &str, wanted: impl Fn(&Value) -> bool) -> Value {
+    loop {
+        let event = next(socket);
+        if event["type"] == kind && event["data"]["id"] == "m1" && wanted(&event["data"]) {
+            return event["data"].clone();
+        }
+    }
+}
+
+#[test]
+fn an_update_still_running_when_connected_again_is_followed_to_its_end() {
+    let (a, b) = pair();
+    b.updater.set_results(vec![Some(UpdateResult::Running)]);
+    update(&a);
+    eventually(WITHIN, "B was asked to update", || b.updater.starts() == 1);
+    let machines = a.machines();
+    a.rt.block_on(machines.disconnect(&m1(), Reason::Disconnected));
+    assert_eq!(a.machines().update_of(&m1()), None);
+    let mut socket = try_connect(&a, "since=0", &[("Authorization", &a.bearer())]).unwrap();
+    assert_eq!(next(&mut socket)["type"], "hello");
+    connect_to(&a, "m1", &b);
+    let offline = |d: &Value| d["state"] == "offline";
+    next_of_m1(&mut socket, "machine.state", offline);
+    let running = next_of_m1(&mut socket, "machine.update", |_| true);
+    assert_eq!(running, json!({"id": "m1", "status": "running"}));
+    assert!(a.machines().is_updating(&m1()));
+    let done = UpdateResult::Done {
+        from: Some("0.0.1".into()),
+        to: "0.0.2".into(),
+    };
+    b.updater.set_results(vec![Some(done.clone())]);
+    let state = next_of_m1(&mut socket, "machine.state", |d| d["state"] == "connected");
+    assert_eq!(state["remoteVersion"], "0.0.2");
+    let ended = next_of_m1(&mut socket, "machine.update", |_| true);
+    assert_eq!(ended["status"], "done");
+    assert_eq!(a.machines().update_of(&m1()), Some(done));
+}
+
+#[test]
+fn a_remote_core_started_over_as_another_version_is_read_again() {
+    let (a, mut b) = pair();
+    let mut socket = try_connect(&a, "since=0", &[("Authorization", &a.bearer())]).unwrap();
+    assert_eq!(next(&mut socket)["type"], "hello");
+    // Said once the relay has B's first `hello`.
+    next_of_m1(&mut socket, "machine.resync", |_| true);
+    assert_eq!(
+        a.machines().get(&m1()).unwrap().remote_version.as_deref(),
+        Some("0.0.0-test")
+    );
+    // Another version with another token, on the same port: as an install by hand.
+    b.version = Some("0.0.3".to_string());
+    b.token = "another-test-token-0123456789".to_string();
+    a.machines().set_token_for_test(&m1(), &b.token);
+    b.restart_on_same_port();
+    let state = next_of_m1(&mut socket, "machine.state", |_| true);
+    assert_eq!(
+        (
+            &state["state"],
+            &state["remoteVersion"],
+            &state["compatible"]
+        ),
+        (&json!("connected"), &json!("0.0.3"), &json!(true)),
+        "{state}"
+    );
+    let view = a.machines().get(&m1()).unwrap();
+    assert_eq!(view.remote_version.as_deref(), Some("0.0.3"));
+    // Through the token read again.
+    let resp = with_token(&a, "GET", "/api/machines/m1/api/hub", None);
+    assert_eq!(resp.json()["version"], "0.0.3", "{}", resp.body);
 }
 
 // ---- a container machine (Linux only; `HUB_TEST_SSHD_IMAGE`) ----
@@ -586,7 +658,7 @@ fn a_remote_install_under_way_refuses_the_update() {
 }
 
 #[test]
-fn losing_the_machine_while_it_updates_leaves_no_result() {
+fn losing_the_machine_while_it_updates_gives_its_result_once_connected_again() {
     let Some(o) = OldRemote::start() else {
         return;
     };
@@ -616,14 +688,38 @@ fn losing_the_machine_while_it_updates_leaves_no_result() {
         !String::from_utf8_lossy(&out.stdout).contains("\"running\"")
     });
     r.connect("m1");
-    let view = r.wait_state("m1", MachineState::Connected, CONNECT_WITHIN);
+    r.wait_state("m1", MachineState::Connected, CONNECT_WITHIN);
+    // Connected again, the remote core says how the update stands: one still running is
+    // followed again until its result.
+    let deadline = Instant::now() + UPDATE_WITHIN;
+    let result = loop {
+        match r.c.machines().update_of(&m1()) {
+            Some(UpdateResult::Running) | None => {}
+            Some(result) => break result,
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no result within {UPDATE_WITHIN:?}\n{}",
+            o.remote_log()
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    };
     let status = r.sshd.hub_status(Account::Key);
+    let view = r.view("m1");
     assert_eq!(
         view.remote_version.as_deref(),
         status["version"].as_str(),
         "{status}"
     );
-    // No result went out for the update that was lost.
+    match &result {
+        UpdateResult::Done { to, .. } => assert_eq!(Some(to.as_str()), status["version"].as_str()),
+        UpdateResult::Failed { kept, .. } => {
+            assert_eq!(kept.as_deref(), status["version"].as_str(), "{result:?}");
+        }
+        other => panic!("not a result: {other:?}"),
+    }
+    // No result went out while the machine was lost: only `running` until it was connected
+    // again.
     let mut socket = try_connect(&r.c, "since=0", &[("Authorization", &r.c.bearer())]).unwrap();
     assert_eq!(next(&mut socket)["type"], "hello");
     let mut updates = Vec::new();
@@ -633,13 +729,21 @@ fn losing_the_machine_while_it_updates_leaves_no_result() {
         let state = &event["data"]["state"];
         if event["type"] == "machine.update" {
             updates.push(event["data"]["status"].clone());
+            if event["data"]["status"] != "running" {
+                break;
+            }
         } else if event["type"] == "machine.state" && !updates.is_empty() {
             went_offline |= state == "offline";
-            // The connection after the network came back.
-            if went_offline && state == "connected" {
-                break;
+            if went_offline && state == "connected" && !updates.contains(&json!("connected")) {
+                updates.push(json!("connected"));
             }
         }
     }
-    assert_eq!(updates, [json!("running")]);
+    let ended = updates.pop().unwrap();
+    assert_ne!(ended, json!("running"));
+    assert!(
+        updates == [json!("running"), json!("connected")]
+            || updates == [json!("running"), json!("connected"), json!("running")],
+        "{updates:?}"
+    );
 }

@@ -174,7 +174,23 @@ fn a_plan_left_behind_is_a_batch_of_this_machine_and_those() {
             id: "01JBATCH".to_string(),
             local: true,
             machines: vec!["m1".to_string()],
+            started: false,
         })
     );
     assert_eq!(Updates::new(None).batch(), None);
+}
+
+#[test]
+fn only_the_batch_of_the_plan_that_ended_has_started() {
+    let updates = Updates::new(Some(Plan {
+        batch: "01JBATCH".to_string(),
+        machines: vec!["m1".to_string()],
+    }));
+    updates.plan_ended("01JOTHER");
+    assert_eq!(updates.batch().map(|b| b.started), Some(false));
+    updates.plan_ended("01JBATCH");
+    assert_eq!(updates.batch().map(|b| b.started), Some(true));
+    let none = Updates::new(None);
+    none.plan_ended("01JBATCH");
+    assert_eq!(none.batch(), None);
 }

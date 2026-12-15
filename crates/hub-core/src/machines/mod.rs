@@ -252,6 +252,11 @@ struct Entry {
     /// The remote hub's update (PRD-35): `Running` from `update` until its result, which then
     /// stays until the next `update`. Losing the connection while it runs forgets it.
     update: Option<UpdateResult>,
+    /// A running update was forgotten that way: the next connection asks the remote core how
+    /// it stands ([`Machines::pick_up_lost_update`]).
+    update_lost: bool,
+    /// How many rereads after a remote restart were started; only the last one counts.
+    rereads: u64,
     /// Connected by `connect_for_test`: its token comes from `set_token_for_test`.
     #[cfg(feature = "test-hooks")]
     for_test: bool,
@@ -270,6 +275,8 @@ impl Entry {
             generation: 0,
             link: None,
             update: None,
+            update_lost: false,
+            rereads: 0,
             #[cfg(feature = "test-hooks")]
             for_test: false,
         }
@@ -310,6 +317,7 @@ impl Entry {
     fn forget_running_update(&mut self) {
         if self.update == Some(UpdateResult::Running) {
             self.update = None;
+            self.update_lost = true;
         }
     }
 }
@@ -956,36 +964,109 @@ impl Machines {
             opened.close().await;
             return;
         };
-        let new_hub_id = opened
-            .hub_id
-            .clone()
-            .filter(|h| row.remote_hub_id.as_deref() != Some(h.as_str()));
-        let mut stored = false;
-        if let Some(hub_id) = &new_hub_id {
-            // The remote hub was installed again (purged first): it is the same machine.
-            let (hub_id, row_id) = (hub_id.clone(), row.id.clone());
-            let result = self
-                .inner
-                .db
-                .call(move |conn| {
-                    conn.execute(
-                        "UPDATE machines SET remote_hub_id = ?1, dedupe_key = ?1 WHERE id = ?2",
-                        params![hub_id, row_id],
-                    )
-                })
-                .await;
-            match result {
-                Ok(_) => stored = true,
-                // Most likely another machine is that same hub (dedupe_key is UNIQUE).
-                Err(e) => self.inner.log.error(&format!(
+        let stored_hub_id = self.store_hub_id(&row, opened.hub_id.as_deref()).await;
+        match self.install(id, opened, generation, stored_hub_id) {
+            Some(refused) => refused.close().await,
+            None => self.pick_up_lost_update(id),
+        }
+    }
+
+    /// Records `hub_id` as the machine's when it is another than `row`'s: the remote hub was
+    /// installed again (purged first), and it is the same machine. Returns it once recorded;
+    /// the list's row is the caller's to change.
+    async fn store_hub_id(&self, row: &MachineRow, hub_id: Option<&str>) -> Option<String> {
+        let hub_id = hub_id.filter(|h| row.remote_hub_id.as_deref() != Some(*h))?;
+        let (stored, row_id) = (hub_id.to_string(), row.id.clone());
+        let result = self
+            .inner
+            .db
+            .call(move |conn| {
+                conn.execute(
+                    "UPDATE machines SET remote_hub_id = ?1, dedupe_key = ?1 WHERE id = ?2",
+                    params![stored, row_id],
+                )
+            })
+            .await;
+        match result {
+            Ok(_) => Some(hub_id.to_string()),
+            // Most likely another machine is that same hub (dedupe_key is UNIQUE).
+            Err(e) => {
+                self.inner.log.error(&format!(
                     "Couldn't record the new hub id of machine {}: {e}",
                     row.name
-                )),
+                ));
+                None
             }
         }
-        let stored_hub_id = if stored { new_hub_id } else { None };
-        if let Some(refused) = self.install(id, opened, generation, stored_hub_id) {
-            refused.close().await;
+    }
+
+    /// The remote core restarted while the machine stays connected (the relay saw another
+    /// `run`): maybe another version, or the hub installed again. Reads what connecting reads
+    /// through the forward again, in the background, and says what changed with
+    /// `machine.state`. Not while its hub updates: the update reads it again when it ends.
+    /// When the steps fail the machine stays as it is; the relay finds a core that does not
+    /// answer.
+    pub(crate) fn reread_after_restart(&self, id: &MachineId) {
+        let machines = self.clone();
+        let id = id.clone();
+        tokio::spawn(async move { machines.reread_remote(&id).await });
+    }
+
+    async fn reread_remote(&self, id: &MachineId) {
+        // A core that restarts again meanwhile starts another reread, which wins: this one
+        // could otherwise put the older core's version back.
+        let ticket = {
+            let mut table = self.inner.table();
+            let Some(entry) = table.entries.get_mut(id) else {
+                return;
+            };
+            entry.rereads += 1;
+            entry.rereads
+        };
+        let Some(reach) = self.inner.connected_reach(id) else {
+            return;
+        };
+        let generation = reach.generation;
+        let inner = Arc::clone(&self.inner);
+        let wanted_id = id.clone();
+        let wanted = move || inner.latest_reread(&wanted_id, generation, ticket);
+        let reread = match self.reread(&reach, &wanted).await {
+            Ok(reread) => reread,
+            Err(OpenError::Abandoned) => return,
+            Err(OpenError::Offline { detail, .. }) => {
+                self.inner.log.info(&format!(
+                    "Couldn't read machine {} again after its core restarted: {detail}",
+                    reach.row.name
+                ));
+                return;
+            }
+        };
+        let stored_hub_id = self
+            .store_hub_id(&reach.row, reread.hub_id.as_deref())
+            .await;
+        let mut table = self.inner.table();
+        let Some(entry) = table.entries.get_mut(id) else {
+            return;
+        };
+        if let Some(hub_id) = stored_hub_id {
+            entry.row.dedupe_key = hub_id.clone();
+            entry.row.remote_hub_id = Some(hub_id);
+        }
+        if !Inner::not_updating_entry(entry, generation) || entry.rereads != ticket {
+            return;
+        }
+        let before = entry.view();
+        if let (Some(token), Some(link)) = (reread.token, entry.link.as_mut()) {
+            link.token = token;
+        }
+        if let Some(warnings) = reread.warnings {
+            entry.warnings = warnings;
+        }
+        entry.compatible = rules::compatible(reread.api);
+        entry.remote_version = Some(reread.version);
+        entry.remote_api = Some(reread.api);
+        if entry.view() != before {
+            self.inner.emit(entry);
         }
     }
 

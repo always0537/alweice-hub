@@ -16,6 +16,19 @@ use crate::server::Db;
 // ---- the pure rules ----
 
 #[test]
+fn only_a_running_update_forgotten_with_the_connection_is_lost() {
+    let mut entry = Entry::new(row("m1", 0));
+    entry.update = Some(UpdateResult::failed("boom"));
+    entry.go_offline(Reason::Disconnected);
+    assert_eq!(entry.update, Some(UpdateResult::failed("boom")));
+    assert!(!entry.update_lost);
+    entry.update = Some(UpdateResult::Running);
+    entry.go_offline(Reason::Disconnected);
+    assert_eq!(entry.update, None);
+    assert!(entry.update_lost);
+}
+
+#[test]
 fn warnings_follow_linger_and_the_session_binding() {
     assert_eq!(
         rules::warnings(Some(false), false, "wc"),

@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use common::machines::{
     CONNECT_WITHIN, OFFLINE_WITHIN, Rig, eventually, free_port, listens, rig, state_events,
-    states_of,
+    states_of, with_token,
 };
-use common::req;
+use common::{next, req, try_connect};
 use hub_core::machines::{MachineState, Reason, Route};
 use hub_ssh::testing::Account;
 use serde_json::Value;
@@ -374,4 +374,66 @@ fn a_remote_core_stopped_while_connected_is_offline_until_connected_again() {
         states_of(&events[seen..], "m"),
         ["offline", "connecting", "connected"]
     );
+}
+
+#[test]
+fn a_hub_installed_again_by_hand_while_connected_is_read_again() {
+    let Some(mut r) = rig(true) else {
+        return;
+    };
+    let old = r.sshd.hub_status(Account::Key)["hubId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    r.add_container("m");
+    r.c.restart();
+    let before = r.wait_state("m", MachineState::Connected, CONNECT_WITHIN);
+    assert_ne!(before.remote_version.as_deref(), Some("0.0.3"));
+    let mut socket = try_connect(&r.c, "since=0", &[("Authorization", &r.c.bearer())]).unwrap();
+    assert_eq!(next(&mut socket)["type"], "hello");
+    // Said once the relay has the remote core's first `hello`.
+    loop {
+        let event = next(&mut socket);
+        if event["type"] == "machine.resync" && event["data"]["id"] == "m" {
+            break;
+        }
+    }
+    // Purged and installed again as another version (`install` takes the test build's
+    // version sidecar along): a new core, token and hub id on the same port, the forward
+    // still up. Each step bounded, its output in a file (a core it starts keeps no pipe of
+    // this session open): one that fails or hangs says what it printed.
+    let step = |script: &str| {
+        r.sh(&format!(
+            "cd ~ && (timeout 60 {script}) >/tmp/step.log 2>&1 </dev/null \
+             || {{ cat /tmp/step.log; exit 1; }}"
+        ))
+    };
+    r.sh("cp ~/.alweice-hub/bin/alweice-hub /tmp/hub-again \
+         && printf 0.0.3 > /tmp/hub-again.test-version");
+    step("~/.alweice-hub/bin/alweice-hub uninstall --purge");
+    step("/tmp/hub-again install");
+    let new = r.sshd.hub_status(Account::Key)["hubId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(new, old);
+    eventually(CONNECT_WITHIN, "the new version is shown", || {
+        r.view("m").remote_version.as_deref() == Some("0.0.3")
+    });
+    // Seen as it went: the machine stayed connected.
+    let mut states = Vec::new();
+    loop {
+        let event = next(&mut socket);
+        if event["type"] == "machine.state" && event["data"]["id"] == "m" {
+            states.push(event["data"]["state"].clone());
+            if event["data"]["remoteVersion"] == "0.0.3" {
+                break;
+            }
+        }
+    }
+    assert!(states.iter().all(|s| s == "connected"), "{states:?}");
+    assert_eq!(r.view("m").state, MachineState::Connected);
+    assert_eq!(r.db_hub_id("m"), (Some(new.clone()), new));
+    let resp = with_token(&r.c, "GET", "/api/machines/m/api/hub", None);
+    assert_eq!(resp.json()["version"], "0.0.3", "{}", resp.body);
 }
