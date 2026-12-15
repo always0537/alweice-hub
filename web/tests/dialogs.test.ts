@@ -863,10 +863,9 @@ describe('New conversation', () => {
       cwd: 'D:\\nope',
       text: '',
     })
-    // What was typed stays; a failed start remembers no folder.
+    // What was typed stays.
     expect(wrapper.find('#new-conversation-agent').text()).toBe('work')
     expect(folder().element.value).toBe('D:\\nope')
-    expect(localStorage.getItem('alweice-hub.lastWorkingFolder')).toBeNull()
 
     await wrapper.find('form').trigger('submit')
     await settle()
@@ -972,6 +971,10 @@ describe('New conversation', () => {
       status: 200,
       body: { sessions: [found('X1', 'First', 1765000000)] },
     })
+    answer('GET /api/agents/A5/existing-sessions?cwd=D%3A%5Cwork%5Crepo', {
+      status: 200,
+      body: { sessions: [] },
+    })
     answer('POST /api/sessions', 'pending')
     await openNew({ cwd: 'D:\\work\\repo' })
     expect(folder().element.value).toBe('D:\\work\\repo')
@@ -983,6 +986,24 @@ describe('New conversation', () => {
     expect((await optionsOf('new-conversation-pick')).map((o) => o.text)).toHaveLength(2)
     // No folder button: the folder is the one given.
     expect(wrapper.find('[data-test=browse-working-folder]').exists()).toBe(false)
+    // Nor recent folders (PRD-36), also for another agent.
+    expect(calls.filter((c) => c.path.includes('/recent-folders'))).toEqual([])
+    await folder().trigger('focus')
+    await folder().trigger('click')
+    expect(folder().attributes('aria-expanded')).toBe('false')
+    await folder().trigger('blur')
+    await wrapper.find('#new-conversation-agent').trigger('keydown', { key: 'ArrowDown' })
+    await settle()
+    await wrapper.findAll('#new-conversation-agent-list [role=option]')[4]!.trigger('mousedown')
+    await settle()
+    expect(wrapper.find('#new-conversation-agent').text()).toBe('job')
+    expect(folder().element.value).toBe('D:\\work\\repo')
+    expect(calls.filter((c) => c.path.includes('/recent-folders'))).toEqual([])
+    expect(folder().attributes('aria-expanded')).toBe('false')
+    await wrapper.find('#new-conversation-agent').trigger('keydown', { key: 'ArrowDown' })
+    await settle()
+    await wrapper.findAll('#new-conversation-agent-list [role=option]')[0]!.trigger('mousedown')
+    await settle()
     await wrapper.find('form').trigger('submit')
     await settle()
     const post = calls.find((c) => c.method === 'POST' && c.path === '/api/sessions')!
@@ -1009,68 +1030,318 @@ describe('New conversation', () => {
     expect(router.currentRoute.value.path).toBe('/sessions/S9')
   })
 
-  it('new conversation remembers the last working folder', async () => {
-    const KEY = 'alweice-hub.lastWorkingFolder'
-    answer(LIST, { status: 200, body: { sessions: [] } })
-    answer('GET /api/agents/A1/existing-sessions?cwd=D%3A%5Cwork%5Crepo', {
-      status: 200,
-      body: { sessions: [] },
-    })
-    answer('POST /api/sessions', { status: 201, body: sessionOf('S9') })
-    answer('GET /api/sessions/S9/items', 'pending')
-    await openNew()
-    expect(folder().element.value).toBe('')
-    expect(localStorage.getItem(KEY)).toBeNull()
+  describe('recent folders (PRD-36)', () => {
+    const recent = (agent: string, ...paths: string[]) =>
+      answer(`GET /api/agents/${agent}/recent-folders`, {
+        status: 200,
+        body: { folders: paths.map((path) => ({ path })) },
+      })
+    /** The earlier conversations of `agent` in `cwd`: none. */
+    const noEarlier = (agent: string, cwd: string) =>
+      answer(`GET /api/agents/${agent}/existing-sessions?cwd=${encodeURIComponent(cwd)}`, {
+        status: 200,
+        body: { sessions: [] },
+      })
+    const recentCalls = () => calls.filter((c) => c.path.includes('/recent-folders'))
+    const expanded = () => folder().attributes('aria-expanded')
+    const recentNames = () =>
+      wrapper
+        .findAll('#new-conversation-folder-list [data-test=recent-folder-name]')
+        .map((n) => n.text())
+    const recentPaths = () =>
+      wrapper
+        .findAll('#new-conversation-folder-list [data-test=recent-folder]')
+        .map((o) => {
+          const name = o.find('[data-test=recent-folder-name]').text()
+          const parent = o.find('[data-test=recent-folder-parent]')
+          return parent.exists() ? `${parent.text().replace(/\/$/, '')}/${name}` : name
+        })
 
-    // Stored once a conversation started, as the core gave the folder back.
-    await folderIs('/w')
-    await wrapper.find('form').trigger('submit')
-    await settle()
-    expect(dialog().exists()).toBe(false)
-    expect(localStorage.getItem(KEY)).toBe('/w')
+    /** Picks agent `i` of the Agent menu: 0 is work (A1), 4 is job (A5). */
+    async function toAgent(i: number) {
+      await wrapper.find('#new-conversation-agent').trigger('keydown', { key: 'ArrowDown' })
+      await settle()
+      await wrapper.findAll('#new-conversation-agent-list [role=option]')[i]!.trigger('mousedown')
+      await settle()
+    }
 
-    // Filled in next time, and listed straight away.
-    const before = listCalls().length
-    openNewConversation()
-    await settle()
-    expect(folder().element.value).toBe('/w')
-    expect(listCalls().length).toBe(before + 1)
-    expect(listCalls().at(-1)!.path).toBe(LIST.slice(4))
-    closeDialog()
-    await settle()
+    /** Opens the folder's list with a click; answers whether it opened. */
+    async function clickFolder() {
+      await folder().trigger('click')
+      await settle()
+      return expanded() === 'true'
+    }
 
-    // A folder given by the sidebar is not remembered.
-    answer('POST /api/sessions', {
-      status: 201,
-      body: sessionOf('S10', { cwd: 'D:\\work\\repo' }),
-    })
-    answer('GET /api/sessions/S10/items', 'pending')
-    openNewConversation({ cwd: 'D:\\work\\repo' })
-    await settle()
-    expect(folder().element.value).toBe('D:\\work\\repo')
-    await wrapper.find('form').trigger('submit')
-    await settle()
-    expect(router.currentRoute.value.path).toBe('/sessions/S10')
-    expect(localStorage.getItem(KEY)).toBe('/w')
+    it("new conversation fills in the agent's last folder", async () => {
+      recent('A1', '/w', '/x')
+      answer(LIST, { status: 200, body: { sessions: [found('X1', 'First', 1765000000)] } })
+      await openNew()
+      expect(recentCalls().map((c) => `${c.method} ${c.path}`)).toEqual([
+        'GET /api/agents/A1/recent-folders',
+      ])
+      expect(folder().element.value).toBe('/w')
+      // Listed straight away.
+      expect(listCalls().map((c) => c.path)).toEqual([LIST.slice(4)])
+      expect((await optionsOf('new-conversation-pick')).map((o) => o.text)).toHaveLength(2)
 
-    // Adding an earlier one remembers its folder too.
-    answer('GET /api/agents/A1/existing-sessions?cwd=%2Fother', {
-      status: 200,
-      body: { sessions: [found('X1', 'First', 1765000000)] },
+      expect(await clickFolder()).toBe(true)
+      expect(recentPaths()).toEqual(['/w', '/x'])
     })
-    answer('POST /api/sessions/import', {
-      status: 201,
-      body: sessionOf('S11', { agentSessionId: 'X1', cwd: '/other' }),
+
+    it('an agent without folders leaves the field empty', async () => {
+      await openNew()
+      expect(recentCalls()).toHaveLength(1)
+      expect(folder().element.value).toBe('')
+      expect(folder().attributes('placeholder')).toBe('Absolute path')
+      expect(listCalls()).toHaveLength(0)
+      expect(await clickFolder()).toBe(false)
+      expect(recentNames()).toEqual([])
     })
-    answer('GET /api/sessions/S11/items', 'pending')
-    openNewConversation()
-    await settle()
-    await folderIs('/other')
-    await pick(1)
-    await wrapper.find('form').trigger('submit')
-    await settle()
-    expect(router.currentRoute.value.path).toBe('/sessions/S11')
-    expect(localStorage.getItem(KEY)).toBe('/other')
+
+    it('the old remembered folder is not used', async () => {
+      const KEY = 'alweice-hub.lastWorkingFolder'
+      localStorage.setItem(KEY, '/old')
+      try {
+        answer(LIST, { status: 200, body: { sessions: [] } })
+        answer('POST /api/sessions', { status: 201, body: sessionOf('S9') })
+        answer('GET /api/sessions/S9/items', 'pending')
+        await openNew()
+        expect(folder().element.value).toBe('')
+        await folderIs('/w')
+        await wrapper.find('form').trigger('submit')
+        await settle()
+        expect(router.currentRoute.value.path).toBe('/sessions/S9')
+        expect(localStorage.getItem(KEY)).toBe('/old')
+      } finally {
+        localStorage.removeItem(KEY)
+      }
+    })
+
+    it('a late list does not replace what was typed', async () => {
+      const slow = later()
+      answer('GET /api/agents/A1/recent-folders', slow.reply)
+      await openNew()
+      await typeFolder('/typed')
+      await settle()
+      slow.give({ status: 200, body: { folders: [{ path: '/w' }] } })
+      await settle()
+      expect(folder().element.value).toBe('/typed')
+      expect(listCalls().filter((c) => c.path.includes('cwd=%2Fw'))).toEqual([])
+    })
+
+    it('a folder that is gone says so as before', async () => {
+      recent('A1', '/gone')
+      answer(
+        'GET /api/agents/A1/existing-sessions?cwd=%2Fgone',
+        error(400, 'CWD_NOT_FOUND', "/gone doesn't exist or isn't a folder."),
+      )
+      await openNew()
+      expect(folder().element.value).toBe('/gone')
+      expect(status().text()).toBe("/gone doesn't exist or isn't a folder.")
+    })
+
+    it('switching agents follows the new agent until the field is touched', async () => {
+      recent('A1', '/w')
+      recent('A5', '/j')
+      noEarlier('A1', '/w')
+      noEarlier('A5', '/j')
+      await openNew()
+      expect(folder().element.value).toBe('/w')
+
+      await toAgent(4)
+      expect(folder().element.value).toBe('/j')
+      expect(listCalls().at(-1)!.path).toBe('/api/agents/A5/existing-sessions?cwd=%2Fj')
+      expect(await clickFolder()).toBe(true)
+      expect(recentPaths()).toEqual(['/j'])
+      await folder().trigger('blur')
+
+      await toAgent(0)
+      expect(folder().element.value).toBe('/w')
+      expect(await clickFolder()).toBe(true)
+      expect(recentPaths()).toEqual(['/w'])
+      await folder().trigger('blur')
+
+      recent('A5')
+      await toAgent(4)
+      expect(folder().element.value).toBe('')
+      expect(await clickFolder()).toBe(false)
+      expect(recentNames()).toEqual([])
+      await folder().trigger('blur')
+
+      // While the new agent's list is on its way, not the last agent's folder.
+      recent('A5', '/j')
+      await toAgent(0)
+      await toAgent(4)
+      expect(folder().element.value).toBe('/j')
+      const slow = later()
+      answer('GET /api/agents/A1/recent-folders', slow.reply)
+      await toAgent(0)
+      expect(folder().element.value).toBe('')
+      slow.give({ status: 200, body: { folders: [{ path: '/w' }] } })
+      await settle()
+      expect(folder().element.value).toBe('/w')
+    })
+
+    it('a touched field stays when switching agents', async () => {
+      recent('A1', '/w')
+      recent('A5', '/j')
+      for (const cwd of ['/w', '/t', '/', '/w/pasted']) {
+        noEarlier('A1', cwd)
+        noEarlier('A5', cwd)
+      }
+      answer('GET /api/dirs?path=%2Fw', {
+        status: 200,
+        body: { path: '/w', parent: '/', dirs: [], roots: ['/'] },
+      })
+      const touches: [string, () => Promise<void>, string][] = [
+        ['typed', () => typeFolder('/t'), '/t'],
+        ['deleted', () => typeFolder('/'), '/'],
+        ['pasted', () => typeFolder('/w/pasted'), '/w/pasted'],
+        [
+          'picked from the list, the same folder',
+          async () => {
+            await clickFolder()
+            await wrapper.findAll('#new-conversation-folder-list [role=option]')[0]!.trigger(
+              'mousedown',
+            )
+            await settle()
+          },
+          '/w',
+        ],
+        [
+          'picked in the folder picker, the same folder',
+          async () => {
+            await wrapper.find('[data-test=browse-working-folder]').trigger('click')
+            await settle()
+            await wrapper.find('[data-test=folder-pick]').trigger('click')
+            await settle()
+            expect(dialogs()).toHaveLength(1)
+          },
+          '/w',
+        ],
+      ]
+      await openNew()
+      for (const [how, touch, value] of touches) {
+        closeDialog()
+        await settle()
+        openNewConversation()
+        await settle()
+        expect(folder().element.value, how).toBe('/w')
+        await touch()
+        await settle()
+        await toAgent(4)
+        expect(wrapper.find('#new-conversation-agent').text(), how).toBe('job')
+        expect(folder().element.value, how).toBe(value)
+      }
+    })
+
+    it('looking without picking is not touching', async () => {
+      recent('A1', '/w')
+      recent('A5', '/j')
+      noEarlier('A1', '/w')
+      noEarlier('A5', '/j')
+      answer('GET /api/dirs?path=%2Fw', {
+        status: 200,
+        body: { path: '/w', parent: '/', dirs: [], roots: ['/'] },
+      })
+      const looks: [string, () => Promise<void>][] = [
+        ['focused', () => folder().trigger('focus')],
+        ['clicked', () => folder().trigger('click')],
+        ['Enter', () => folder().trigger('keydown', { key: 'Enter' })],
+        [
+          'the list opened and closed',
+          async () => {
+            expect(await clickFolder()).toBe(true)
+            await folder().trigger('keydown', { key: 'Escape' })
+            expect(expanded()).toBe('false')
+          },
+        ],
+        [
+          'the folder picker opened and cancelled',
+          async () => {
+            await wrapper.find('[data-test=browse-working-folder]').trigger('click')
+            await settle()
+            const cancel = dialogs()[1]!
+              .findAll('button')
+              .find((b) => b.text() === 'Cancel')!
+            await cancel.trigger('click')
+            await settle()
+            expect(dialogs()).toHaveLength(1)
+          },
+        ],
+      ]
+      await openNew()
+      for (const [how, look] of looks) {
+        closeDialog()
+        await settle()
+        openNewConversation()
+        await settle()
+        expect(folder().element.value, how).toBe('/w')
+        await look()
+        await settle()
+        await folder().trigger('blur')
+        await toAgent(4)
+        expect(folder().element.value, how).toBe('/j')
+      }
+    })
+
+    it('picking a recent folder lists its conversations', async () => {
+      recent('A1', '/w', '/x')
+      noEarlier('A1', '/w')
+      noEarlier('A1', '/x')
+      await openNew()
+      expect(await clickFolder()).toBe(true)
+      await wrapper.findAll('#new-conversation-folder-list [role=option]')[1]!.trigger('mousedown')
+      await settle()
+      expect(folder().element.value).toBe('/x')
+      expect(expanded()).toBe('false')
+      expect(listCalls().at(-1)!.path).toBe('/api/agents/A1/existing-sessions?cwd=%2Fx')
+    })
+
+    it('an unreadable list is an empty one', async () => {
+      answer('POST /api/sessions', 'pending')
+      await openNew()
+      for (const reply of [
+        error(500, 'INTERNAL', 'x'),
+        error(404, 'AGENT_NOT_FOUND', 'Agent not found.'),
+        'network-error' as const,
+      ]) {
+        const what = JSON.stringify(reply)
+        closeDialog()
+        await settle()
+        calls.length = 0
+        answer('GET /api/agents/A1/recent-folders', reply)
+        openNewConversation()
+        await settle()
+        expect(recentCalls(), what).toHaveLength(1)
+        expect(folder().element.value, what).toBe('')
+        expect(await clickFolder(), what).toBe(false)
+        expect(dialog().find('[role=alert]').exists(), what).toBe(false)
+        expect(session.phase, what).toBe('ready')
+
+        await typeFolder('/w')
+        await wrapper.find('form').trigger('submit')
+        await settle()
+        const post = calls.find((c) => c.method === 'POST' && c.path === '/api/sessions')
+        expect(post, what).toBeDefined()
+        expect(JSON.parse(post!.body!)).toEqual({ agentId: 'A1', cwd: '/w', text: '' })
+      }
+    })
+
+    it('an answer for another agent is dropped', async () => {
+      const slow = later()
+      answer('GET /api/agents/A1/recent-folders', slow.reply)
+      recent('A5', '/j')
+      noEarlier('A5', '/j')
+      await openNew()
+      await toAgent(4)
+      expect(folder().element.value).toBe('/j')
+      slow.give({ status: 200, body: { folders: [{ path: '/w' }] } })
+      await settle()
+      expect(folder().element.value).toBe('/j')
+      expect(await clickFolder()).toBe(true)
+      expect(recentPaths()).toEqual(['/j'])
+    })
   })
 
   it('new conversation picks the default agent first', async () => {
@@ -1313,7 +1584,44 @@ describe("another machine's dialogs (PRD-33)", () => {
       ]),
     )
     expect(router.currentRoute.value.path).toBe('/m/a/sessions/S9')
-    // This machine's last working folder is not another machine's.
-    expect(localStorage.getItem('alweice-hub.lastWorkingFolder')).toBeNull()
+  })
+
+  it("another machine's recent folders", async () => {
+    answer(`GET ${remote('/agents/B1/recent-folders')}`, {
+      status: 200,
+      body: { folders: [{ path: '/home/u/proj' }] },
+    })
+    answer(`GET ${remote('/agents/B1/existing-sessions?cwd=%2Fhome%2Fu%2Fproj')}`, {
+      status: 200,
+      body: { sessions: [] },
+    })
+    await signedInWithBox()
+    openNewConversation({ machine: 'a' })
+    await settle()
+    const folder = () => wrapper.find<HTMLInputElement>('#new-conversation-folder')
+    expect(folder().element.value).toBe('/home/u/proj')
+    expect(asked()).toContain(`GET ${remote('/agents/B1/recent-folders')}`)
+    const elsewhere = asked().filter(
+      (c) => c.includes('/recent-folders') && !c.includes(' /api/machines/a/api/'),
+    )
+    expect(elsewhere).toEqual([])
+    expect(asked()).toContain(
+      `GET ${remote('/agents/B1/existing-sessions?cwd=%2Fhome%2Fu%2Fproj')}`,
+    )
+    closeDialog()
+    await settle()
+
+    // That machine can't be reached: no folders, nothing said.
+    answer(
+      `GET ${remote('/agents/B1/recent-folders')}`,
+      error(502, 'MACHINE_UNREACHABLE', "Can't reach this machine."),
+    )
+    openNewConversation({ machine: 'a' })
+    await settle()
+    expect(folder().element.value).toBe('')
+    await folder().trigger('click')
+    expect(folder().attributes('aria-expanded')).toBe('false')
+    expect(dialog().find('[role=alert]').exists()).toBe(false)
+    expect(session.phase).toBe('ready')
   })
 })

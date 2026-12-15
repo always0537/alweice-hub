@@ -271,6 +271,8 @@ export const texts = {
   fieldAgent: 'Agent',
   fieldWorkingFolder: 'Working folder',
   workingFolderPlaceholder: 'Absolute path',
+  // The list of the agent's folders used last, under the working folder (PRD-36).
+  recentFolders: 'Recent folders',
   added: 'Added',
   close: 'Close',
 

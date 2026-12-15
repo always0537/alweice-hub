@@ -270,6 +270,7 @@ describe('texts', () => {
       fieldAgent: 'Agent',
       fieldWorkingFolder: 'Working folder',
       workingFolderPlaceholder: 'Absolute path',
+      recentFolders: 'Recent folders',
       added: 'Added',
       close: 'Close',
     }

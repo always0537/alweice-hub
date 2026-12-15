@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { expect, type Page } from '@playwright/test'
 import {
   addAgent,
@@ -390,4 +390,31 @@ test('unavailable, remove and errors', async ({ page }) => {
   await page.unroute('**/api/**')
   await page.getByRole('button', { name: 'Retry' }).click()
   await expect(page.getByTestId('empty-title')).toHaveText('No agents registered yet')
+})
+
+// The whole way, which only a real core shows: adding a conversation makes the core keep its
+// folder, and New conversation then fills it in and offers it first.
+test('the working folder offers the folders used last (PRD-36)', async ({ page }) => {
+  writeScript({
+    existing: [{ agentSessionId: S_A, title: 'Alpha', updatedAt: 1765000000 }],
+    history: { [S_A]: alphaHistory },
+  })
+  await signIn(page)
+  // A new agent: its list starts empty.
+  await addAgent(page, '~/.claude-e2e', AGENT)
+  let dialog = await openNewConversation(page)
+  const field = () => dialog.getByLabel('Working folder')
+  await expect(dialog.locator('#new-conversation-agent')).toContainText(AGENT)
+  await expect(field()).toHaveValue('')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toBeHidden()
+
+  await addExisting(page, 'Alpha')
+
+  dialog = await openNewConversation(page)
+  await expect(field()).toHaveValue(work)
+  await field().click()
+  const first = page.getByRole('listbox', { name: 'Recent folders' }).getByRole('option').first()
+  await expect(first).toContainText(basename(work))
+  await expect(first).toContainText(dirname(work))
 })

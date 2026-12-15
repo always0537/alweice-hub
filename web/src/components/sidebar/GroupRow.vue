@@ -9,6 +9,7 @@
 // disabled while the folder is not found or the machine cannot start one (PRD-33). Everything shown comes from the sidebar's tree.
 import { computed } from 'vue'
 import type { MachineId } from '../../api'
+import { baseName } from '../../paths'
 import type { SessionStatus } from '../../sessions'
 import { texts } from '../../texts'
 import { openNewConversation } from '../../ui'
@@ -55,9 +56,8 @@ const LABEL_TESTS = {
 } as const
 const labelTest = computed(() => LABEL_TESTS[kind])
 
-const basename = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p
 const newInText = computed(() =>
-  workspace ? texts.newConversationIn(basename(workspace.newIn)) : '',
+  workspace ? texts.newConversationIn(baseName(workspace.newIn)) : '',
 )
 </script>
 

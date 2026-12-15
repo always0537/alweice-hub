@@ -891,6 +891,24 @@ export async function listExisting(
   return ((await res.json()) as { sessions: ExistingSession[] }).sessions
 }
 
+/**
+ * The folders the agent last started or added a session in, the latest first. `quiet`: the
+ * caller takes any failure as an empty list, so it must not show "Can't reach".
+ */
+export async function listRecentFolders(
+  agentId: string,
+  m: MachineId = 'local',
+): Promise<string[]> {
+  const res = await request(
+    'GET',
+    `/api/agents/${encodeURIComponent(agentId)}/recent-folders`,
+    undefined,
+    TIMEOUT_MS,
+    { quiet: true, machine: m },
+  )
+  return ((await res.json()) as { folders: { path: string }[] }).folders.map((f) => f.path)
+}
+
 /** Puts one of an agent's existing sessions on Hub's list. */
 export async function importSession(
   agentId: string,

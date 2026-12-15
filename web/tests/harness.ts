@@ -181,6 +181,15 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   ) {
     reply = { status: 200, body: { email: null } }
   }
+  // New conversation asks for the recent folders of every agent it picks (PRD-36): none, unless
+  // a test says.
+  if (
+    reply === undefined &&
+    method === 'GET' &&
+    /^(\/api\/machines\/[^/]+\/api)?\/api\/agents\/[^/]+\/recent-folders$/.test(path)
+  ) {
+    reply = { status: 200, body: { folders: [] } }
+  }
   if (reply === undefined) throw new Error(`no answer for ${method} ${path}`)
   if (reply === 'network-error') return Promise.reject(new TypeError('Failed to fetch'))
   // Never settles, also not when the request is aborted.
