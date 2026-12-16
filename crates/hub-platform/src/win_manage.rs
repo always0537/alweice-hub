@@ -100,8 +100,24 @@ pub(crate) fn process_started_at(pid: u32) -> Option<u64> {
     filetime_to_unix_ms(created)
 }
 
+/// A process this one may not open (one started as administrator, seen from a terminal that is
+/// not) counts as alive: OpenProcess says access denied only for a pid that exists, and
+/// "invalid parameter" for one that does not.
 pub(crate) fn is_alive(pid: u32) -> bool {
-    open_running(pid, PROCESS_QUERY_LIMITED_INFORMATION).is_some()
+    if pid == 0 {
+        return false;
+    }
+    let rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+    // SAFETY: plain Win32 call; the handle is owned by `OwnedHandle`.
+    match unsafe { OpenProcess(rights, false, pid) } {
+        Ok(handle) => {
+            let handle = OwnedHandle(handle);
+            // SAFETY: the handle is open with SYNCHRONIZE.
+            let state = unsafe { WaitForSingleObject(handle.0, 0) };
+            state == WAIT_TIMEOUT
+        }
+        Err(e) => e.code() == ERROR_ACCESS_DENIED.to_hresult(),
+    }
 }
 
 pub(crate) fn terminate(pid: u32) -> io::Result<()> {
@@ -859,5 +875,102 @@ mod tests {
         assert!(process_started_at(me).is_some());
         assert!(!is_alive(0));
         assert_eq!(process_started_at(0), None);
+    }
+
+    /// An administrator with SeDebugPrivilege on (an SSH session, a CI runner) opens any
+    /// process; while this lives, this thread acts without it.
+    struct WithoutDebugPrivilege;
+
+    impl WithoutDebugPrivilege {
+        fn on_this_thread() -> WithoutDebugPrivilege {
+            use windows::Win32::Security::{
+                AdjustTokenPrivileges, ImpersonateSelf, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
+                SE_DEBUG_NAME, SE_PRIVILEGE_REMOVED, SecurityImpersonation,
+                TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+            };
+            use windows::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+
+            // SAFETY: plain Win32 calls; the token handle is owned by `OwnedHandle`.
+            unsafe {
+                ImpersonateSelf(SecurityImpersonation).unwrap();
+                let mut token = HANDLE::default();
+                OpenThreadToken(
+                    GetCurrentThread(),
+                    TOKEN_ADJUST_PRIVILEGES,
+                    true,
+                    &mut token,
+                )
+                .unwrap();
+                let token = OwnedHandle(token);
+                let mut luid = Default::default();
+                LookupPrivilegeValueW(None, SE_DEBUG_NAME, &mut luid).unwrap();
+                let privileges = TOKEN_PRIVILEGES {
+                    PrivilegeCount: 1,
+                    Privileges: [LUID_AND_ATTRIBUTES {
+                        Luid: luid,
+                        Attributes: SE_PRIVILEGE_REMOVED,
+                    }],
+                };
+                // A token without the privilege says "not all assigned"; that is fine.
+                let _ = AdjustTokenPrivileges(token.0, false, Some(&privileges), 0, None, None);
+            }
+            WithoutDebugPrivilege
+        }
+    }
+
+    impl Drop for WithoutDebugPrivilege {
+        fn drop(&mut self) {
+            // SAFETY: plain Win32 call; ends the impersonation started above.
+            let _ = unsafe { windows::Win32::Security::RevertToSelf() };
+        }
+    }
+
+    #[test]
+    fn a_process_that_may_not_be_opened_is_alive() {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Security::Authorization::{SE_KERNEL_OBJECT, SetSecurityInfo};
+        use windows::Win32::Security::{
+            ACL, ACL_REVISION, DACL_SECURITY_INFORMATION, InitializeAcl,
+            PROTECTED_DACL_SECURITY_INFORMATION,
+        };
+
+        let mut child = std::process::Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        // An empty DACL lets no one open it, like an administrator's process does for a
+        // terminal that is not.
+        let mut buf = [0u32; 4];
+        let acl = buf.as_mut_ptr().cast::<ACL>();
+        // SAFETY: `buf` is large enough and aligned for an ACL with no entries.
+        unsafe { InitializeAcl(acl, size_of::<ACL>() as u32, ACL_REVISION) }.unwrap();
+        // SAFETY: the child's handle has full rights; `acl` points into `buf`, alive here.
+        let err = unsafe {
+            SetSecurityInfo(
+                HANDLE(child.as_raw_handle()),
+                SE_KERNEL_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                Some(acl),
+                None,
+            )
+        };
+        assert_eq!(err, ERROR_SUCCESS);
+
+        let _plain = WithoutDebugPrivilege::on_this_thread();
+        assert!(open_running(pid, PROCESS_QUERY_LIMITED_INFORMATION).is_none());
+        assert!(is_alive(pid));
+
+        child.kill().unwrap();
+        child.wait().unwrap();
+        drop(child);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while is_alive(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!is_alive(pid));
     }
 }
