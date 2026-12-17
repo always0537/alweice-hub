@@ -250,6 +250,12 @@ describe('AgentLogo', () => {
       expect(w.get('svg').element.innerHTML).toBe(svgHtml(iconPaths.terminal))
     }
   })
+
+  it('the codex mark takes the theme text color', () => {
+    const path = track(mount(AgentLogo, { props: { kind: 'codex' } })).get('path')
+    expect(path.attributes('fill')).toBe('currentColor')
+    expect(path.classes()).toContain('text-fg')
+  })
 })
 
 describe('basics', () => {
