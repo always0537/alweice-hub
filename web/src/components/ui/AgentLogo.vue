@@ -17,7 +17,7 @@ const logo = computed(() => (Object.hasOwn(agentLogos, kind) ? agentLogos[kind] 
     :viewBox="logo.viewBox"
     aria-hidden="true"
   >
-    <path :d="logo.path" :fill="logo.color" />
+    <path :d="logo.path" :fill="logo.color" class="text-fg" />
   </svg>
   <Icon v-else name="terminal" :size="size" />
 </template>
