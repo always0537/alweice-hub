@@ -144,6 +144,8 @@ export const texts = {
   newConversationOn: (name: string) => `New conversation on ${name}`,
   conversationGone: 'That conversation no longer exists.',
   unreachable: "Can't reach Alweice Hub. Is it running? Start it with alweice-hub start.",
+  proxySignIn: 'Your sign-in to the site in front of Alweice Hub expired. Reload to sign in again.',
+  reload: 'Reload',
   machineUnreachable: "Can't reach this machine.",
   machineOfflineComposer: 'This machine is offline.',
   machineOfflineConversation:

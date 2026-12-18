@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest'
-import type { Session } from '../src/api'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { page, type Session } from '../src/api'
 import { lockNow, lockState } from '../src/lock'
 import { resetSession } from '../src/session'
 import { resetSessions } from '../src/sessions'
@@ -209,6 +209,21 @@ describe('the core cannot be reached', () => {
     await wrapper.get('[data-test=sign-out]').trigger('click')
     await settle()
     expect(wrapper.find('[data-test=unreachable]').exists()).toBe(true)
+  })
+})
+
+describe('a sign-in proxy in front of the core', () => {
+  it('loads the page again when its sign-in expired, and offers Reload', async () => {
+    const reload = vi.spyOn(page, 'reload').mockImplementation(() => {})
+    answer('GET /api/auth/state', 'redirect')
+    await open('/')
+    expect(wrapper.find('[data-test=unreachable]').exists()).toBe(false)
+    expect(wrapper.get('[data-test=proxy-sign-in]').text()).toContain(texts.proxySignIn)
+    expect(reload).toHaveBeenCalledTimes(1)
+
+    await wrapper.get('[data-test=proxy-sign-in] button').trigger('click')
+    expect(reload).toHaveBeenCalledTimes(2)
+    reload.mockRestore()
   })
 })
 

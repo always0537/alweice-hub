@@ -15,6 +15,7 @@ import Btn from './components/ui/Btn.vue'
 import Icon from './components/ui/Icon.vue'
 import Toast from './components/ui/Toast.vue'
 import Tooltip from './components/ui/Tooltip.vue'
+import { reloadForProxy } from './api'
 import { useCommands } from './commands'
 import { startConversationCache } from './conversations'
 import { eventsState } from './events'
@@ -224,6 +225,10 @@ onMounted(async () => {
     <div v-else-if="session.phase === 'unreachable'" data-test="unreachable">
       <p>{{ texts.unreachable }}</p>
       <Btn class="mt-4" @click="loadState()">{{ texts.retry }}</Btn>
+    </div>
+    <div v-else-if="session.phase === 'proxySignIn'" data-test="proxy-sign-in">
+      <p>{{ texts.proxySignIn }}</p>
+      <Btn class="mt-4" @click="reloadForProxy()">{{ texts.reload }}</Btn>
     </div>
     <p v-else-if="session.phase === 'mismatch'" data-test="mismatch">{{ texts.mismatch }}</p>
     <RouterView v-else />

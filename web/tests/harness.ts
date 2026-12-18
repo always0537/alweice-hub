@@ -117,7 +117,8 @@ Element.prototype.matches = function (this: Element, selector: string) {
 } as typeof matches
 
 type Answered = { status: number; body?: unknown }
-export type Reply = Answered | 'network-error' | 'pending' | { later: Promise<Answered> }
+/** `redirect`: what fetch gives for a redirect it does not follow (`redirect: 'manual'`). */
+export type Reply = Answered | 'network-error' | 'pending' | 'redirect' | { later: Promise<Answered> }
 export type Call = { method: string; path: string; headers: Record<string, string>; body?: string }
 
 export let calls: Call[] = []
@@ -192,6 +193,9 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   }
   if (reply === undefined) throw new Error(`no answer for ${method} ${path}`)
   if (reply === 'network-error') return Promise.reject(new TypeError('Failed to fetch'))
+  if (reply === 'redirect') {
+    return Promise.resolve({ type: 'opaqueredirect', ok: false, status: 0 } as Response)
+  }
   // Never settles, also not when the request is aborted.
   if (reply === 'pending') return new Promise(() => {})
   if ('later' in reply) return reply.later.then(respond)

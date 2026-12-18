@@ -49,6 +49,9 @@ import {
   login,
   request,
   type MachineView,
+  page,
+  PROXY_RELOAD_GAP_MS,
+  reloadForProxy,
 } from '../src/api'
 import { texts } from '../src/texts'
 import { lockState } from '../src/lock'
@@ -869,4 +872,68 @@ it('cancelAddJob stops the job (PRD-33)', async () => {
   answer('DELETE /api/machines/jobs/J%201', { status: 204 })
   await cancelAddJob('J 1')
   expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(['DELETE /api/machines/jobs/J%201'])
+})
+
+describe('a sign-in proxy in front of the core', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('asks for a 401 instead of a redirect, and does not follow redirects', async () => {
+    answer('GET /api/sessions', { status: 200, body: { sessions: [], seq: 0, run: 'r' } })
+    const init = vi.mocked(fetch)
+    await listSessions()
+    const [, sent] = init.mock.calls.at(-1)!
+    expect(sent?.redirect).toBe('manual')
+    expect(calls.at(-1)!.headers['X-Requested-With']).toBe('XMLHttpRequest')
+  })
+
+  for (const [name, reply] of [
+    ['a redirect', 'redirect'],
+    ['a 401 without an error body', { status: 401 }],
+    ['a 403 without an error body', { status: 403 }],
+  ] as const) {
+    it(`${name} loads the page again, also for a quiet read`, async () => {
+      const reload = vi.spyOn(page, 'reload').mockImplementation(() => {})
+      session.phase = 'ready'
+      session.signedIn = true
+      answer('GET /api/auth/state', reply)
+      await expect(getAuthState({ quiet: true })).rejects.toBeInstanceOf(Unreachable)
+      expect(session.phase).toBe('proxySignIn')
+      expect(session.signedIn).toBe(true)
+      expect(reload).toHaveBeenCalledTimes(1)
+    })
+  }
+
+  it('does not load the page again by itself within 30 seconds; Reload does', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const reload = vi.spyOn(page, 'reload').mockImplementation(() => {})
+    answer('GET /api/sessions', 'redirect')
+    await expect(listSessions()).rejects.toBeInstanceOf(Unreachable)
+    expect(reload).toHaveBeenCalledTimes(1)
+
+    vi.advanceTimersByTime(PROXY_RELOAD_GAP_MS - 1)
+    await expect(listSessions()).rejects.toBeInstanceOf(Unreachable)
+    expect(reload).toHaveBeenCalledTimes(1)
+    expect(session.phase).toBe('proxySignIn')
+
+    reloadForProxy()
+    expect(reload).toHaveBeenCalledTimes(2)
+
+    vi.advanceTimersByTime(PROXY_RELOAD_GAP_MS)
+    await expect(listSessions()).rejects.toBeInstanceOf(Unreachable)
+    expect(reload).toHaveBeenCalledTimes(3)
+  })
+
+  it("a 401 with the core's error body still signs out", async () => {
+    const reload = vi.spyOn(page, 'reload').mockImplementation(() => {})
+    session.phase = 'ready'
+    session.signedIn = true
+    answer('GET /api/sessions', error(401, 'UNAUTHORIZED', 'Sign in first.'))
+    await expect(listSessions()).rejects.toBeInstanceOf(ApiError)
+    expect(session.signedIn).toBe(false)
+    expect(session.phase).toBe('ready')
+    expect(reload).not.toHaveBeenCalled()
+  })
 })
