@@ -8,6 +8,9 @@
 //   after too many wrong passwords on the lock screen);
 // - 423 LOCKED (this device is locked) → the handler registered with `onLocked` is told (the page
 //   shows the lock screen), then an ApiError as in the next case;
+// - a redirect, or a 401 or 403 without the core's error body → a sign-in proxy in front of the
+//   core (Cloudflare Access, for example) wants the browser to sign in again: the page loads
+//   again so the browser can follow it there (see `proxySignIn`);
 // - anything else → an ApiError whose message (written by the core) the caller shows.
 //
 // A call can go to another machine (PRD-33): the local core forwards `/api/machines/<id>/api/…`
@@ -124,6 +127,42 @@ function unreachable(): Unreachable {
   return new Unreachable()
 }
 
+/** Loading the page again; a test replaces it (jsdom cannot). */
+export const page = {
+  reload: (): void => location.reload(),
+}
+
+/** How long after loading the page for a sign-in proxy it is not loaded again by itself. */
+export const PROXY_RELOAD_GAP_MS = 30_000
+const PROXY_RELOAD_KEY = 'alweice-hub.proxy-reload-at'
+
+/**
+ * A sign-in proxy whose sign-in expired sends requests to its own sign-in page, on another
+ * origin: fetch cannot go there, only loading the page can. Should the proxy turn the page away
+ * again right after, loading it once more would loop; the page then waits for its Reload button.
+ */
+function proxySignIn(): Unreachable {
+  session.phase = 'proxySignIn'
+  let last = 0
+  try {
+    last = Number(sessionStorage.getItem(PROXY_RELOAD_KEY)) || 0
+  } catch {
+    // Without storage the page is loaded again every time.
+  }
+  if (Date.now() - last >= PROXY_RELOAD_GAP_MS) reloadForProxy()
+  return new Unreachable()
+}
+
+/** Loads the page again for the sign-in proxy (the Reload button too). */
+export function reloadForProxy(): void {
+  try {
+    sessionStorage.setItem(PROXY_RELOAD_KEY, String(Date.now()))
+  } catch {
+    // Loaded again all the same.
+  }
+  page.reload()
+}
+
 /**
  * One API call. Non-GET requests always carry `Content-Type: application/json`, also without a
  * body: the core refuses anything else. No answer within `timeoutMs` counts as unreachable.
@@ -143,15 +182,19 @@ export async function request(
   }: { keepalive?: boolean; quiet?: boolean; machine?: MachineId } = {},
 ): Promise<Response> {
   const controller = new AbortController()
+  // The core never redirects. `X-Requested-With` asks Cloudflare Access for a 401 instead of a
+  // redirect when its sign-in expired.
+  const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' }
   const init: RequestInit = {
     method,
     credentials: 'same-origin',
-    headers: {},
+    redirect: 'manual',
+    headers,
     signal: controller.signal,
   }
   if (keepalive) init.keepalive = true
   if (method !== 'GET') {
-    init.headers = { 'Content-Type': 'application/json' }
+    headers['Content-Type'] = 'application/json'
     if (body !== undefined) init.body = JSON.stringify(body)
   }
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -166,12 +209,16 @@ export async function request(
   try {
     res = await Promise.race([fetch(machinePath(machine, path), init), timeout])
     // The body is read under the same deadline: a core can stall after the headers.
-    err = res.ok ? null : await Promise.race([errorBody(res), timeout])
+    const noBody = res.ok || res.type === 'opaqueredirect'
+    err = noBody ? null : await Promise.race([errorBody(res), timeout])
   } catch {
     if (machine !== 'local') throw machineUnreachable(0)
     throw quiet || quietAll ? new Unreachable() : unreachable()
   } finally {
     clearTimeout(timer)
+  }
+  if (res.type === 'opaqueredirect' || (!err && (res.status === 401 || res.status === 403))) {
+    throw proxySignIn()
   }
   if (res.ok) return res
   if (machine !== 'local' && res.status >= 500) throw err ?? machineUnreachable(res.status)

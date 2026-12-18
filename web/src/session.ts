@@ -1,6 +1,7 @@
 import { reactive } from 'vue'
 
-export type Phase = 'loading' | 'ready' | 'unreachable' | 'mismatch'
+/** `proxySignIn`: a sign-in proxy in front of the core wants the browser to sign in again. */
+export type Phase = 'loading' | 'ready' | 'unreachable' | 'mismatch' | 'proxySignIn'
 
 /** Why the app was signed out, for what /login says. */
 export type SignedOutNotice = null | 'signedOut' | 'tooManyAttempts'

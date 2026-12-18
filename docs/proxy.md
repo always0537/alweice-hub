@@ -24,3 +24,11 @@ alweice-hub config list
 alweice-hub config add proxy-origins <address>
 alweice-hub restart
 ```
+
+## The proxy's own sign-in expires (Cloudflare Access and the like)
+
+A proxy with its own sign-in sends the browser to its sign-in page once that sign-in expires.
+The web app notices on its next request and loads the page again, which takes the browser
+there; after signing in, it comes back to the hub. Installed as an app (PWA), where there is no
+way to reload by hand, the page says the sign-in expired and offers **Reload** when it cannot
+do it by itself.
