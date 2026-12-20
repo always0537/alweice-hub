@@ -261,6 +261,7 @@ function reopenWith(encoding: string) {
     chunkError.value = null
     target.value = null
     entry.scroll = null
+    entry.textVersion = entry.version
     keepText(entry, unread(encoding))
     await nextTick()
     setScroll(0)
@@ -286,7 +287,8 @@ async function reload() {
       reloadAgain = false
       await idle()
       if (!alive) return
-      await run(reloadOnce)
+      const version = entry.version
+      if (await run(reloadOnce)) entry.textVersion = version
     } while (reloadAgain && alive)
   } finally {
     reloading = false
@@ -306,17 +308,17 @@ function retryReload() {
  * stays when every change is below it; else the line at its top stays at the top, or the end
  * shows when the file is now shorter than that (PRD-37 decision 45).
  */
-async function reloadOnce() {
+async function reloadOnce(): Promise<boolean> {
   const old = entry.text
-  if (!old) return
+  if (!old) return false
   let tailPiece: ChunkResult
   try {
     tailPiece = await readChunk(props.machine, props.path, old.tailStart)
   } catch (e) {
     if (current(old)) readFailed(e, retryReload)
-    return
+    return false
   }
-  if (!current(old)) return
+  if (!current(old)) return false
   const kept = old.tail.length
   if (
     tailPiece.size > old.size &&
@@ -326,7 +328,7 @@ async function reloadOnce() {
     appendBytes(old, tailPiece.bytes.subarray(kept), tailPiece.size, tailPiece.mtime)
     chunkError.value = null
     entry.textRev++
-    return
+    return true
   }
   const target = Math.min(tailPiece.size, Math.max(old.loaded, PIECE_BYTES))
   const next = createDoc(old.encoding)
@@ -335,7 +337,7 @@ async function reloadOnce() {
   try {
     for (;;) {
       chunk ??= await readChunk(props.machine, props.path, next.loaded)
-      if (!current(old)) return
+      if (!current(old)) return false
       if (chunk.bytes.length === 0) {
         next.size = next.loaded
         break
@@ -346,7 +348,7 @@ async function reloadOnce() {
     }
   } catch (e) {
     if (current(old)) readFailed(e, retryReload)
-    return
+    return false
   }
   const y = scrollEl.value?.scrollTop ?? scrollTop.value
   const top = lineAtHeight(y)
@@ -360,6 +362,7 @@ async function reloadOnce() {
   if (changedAt > last) setScroll(y)
   else if (top.line < lineCount(next)) setScroll(lineTop(top.line) + top.offset)
   else setScroll(Math.max(0, totalHeight.value - viewHeight.value))
+  return true
 }
 
 // --- Mounting ---
@@ -372,9 +375,12 @@ function start() {
     appendBytes(d, first.bytes, first.size, first.mtime)
     entry.first = null
   }
+  entry.textVersion = entry.version
   keepText(entry, d)
 }
 start()
+// Changed while another tab was shown, before its reload was done.
+if (entry.textVersion !== entry.version) void reload()
 
 watch(
   () => props.version,

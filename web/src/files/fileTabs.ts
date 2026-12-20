@@ -43,6 +43,8 @@ export interface FileTabEntry {
   mtime: number
   /** Goes up each time the file changed on disk; the viewer reloads. */
   version: number
+  /** The `version` the text viewer's content is of: behind `version`, it reads the file again. */
+  textVersion: number
   /** Not there any more since its content was shown. */
   gone: boolean
   /** The watch said the machine is offline and not yet that it is back. */
@@ -95,6 +97,7 @@ export function fileTabEntry(m: MachineId, path: string): FileTabEntry {
       size: 0,
       mtime: 0,
       version: 0,
+      textVersion: 0,
       gone: false,
       watchOffline: false,
       first: null,
