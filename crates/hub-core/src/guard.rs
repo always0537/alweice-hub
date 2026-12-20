@@ -6,7 +6,9 @@
 //! the origins listed in `proxy-origins` (the user's own reverse proxies on this machine, set
 //! only from the terminal) are accepted as Host. Pages on other sites can send requests without
 //! reading the answers; browsers always send `Origin` on such non-GET requests, and requiring
-//! `application/json` forces a CORS preflight, which `OPTIONS` → 405 refuses.
+//! `application/json` forces a CORS preflight, which `OPTIONS` → 405 refuses. A streamed upload
+//! sends raw bytes instead ([`is_upload_request`]): its `X-Alweice-Upload` header forces the
+//! same preflight (ADR-38-3).
 
 use std::sync::Arc;
 
@@ -17,7 +19,11 @@ use axum::response::{IntoResponse, Response};
 
 use crate::config::ProxyOrigin;
 use crate::error::ApiError;
+use crate::files::upload::UPLOAD_PATH;
 use crate::server::AppState;
+
+/// The header a streamed upload carries instead of a JSON `Content-Type`.
+pub const UPLOAD_HEADER: &str = "x-alweice-upload";
 
 /// `/api` and everything under `/api/`.
 pub fn is_api_path(path: &str) -> bool {
@@ -63,6 +69,20 @@ pub fn is_json_content_type(value: Option<&str>) -> bool {
     })
 }
 
+/// A streamed upload (ADR-38-3): a `PUT` to `/api/files/upload`, or to it on another machine
+/// (`/api/machines/<id>/api/files/upload`), with exactly one `X-Alweice-Upload: 1`. It needs no
+/// JSON `Content-Type` and has no body limit.
+pub fn is_upload_request(method: &Method, path: &str, headers: &HeaderMap) -> bool {
+    let mut marks = headers.get_all(UPLOAD_HEADER).iter();
+    let marked = matches!((marks.next(), marks.next()), (Some(v), None) if v.as_bytes() == b"1");
+    let forwarded = || {
+        path.strip_prefix("/api/machines/")
+            .and_then(|after| after.split_once('/'))
+            .is_some_and(|(id, rest)| !id.is_empty() && UPLOAD_PATH.strip_prefix('/') == Some(rest))
+    };
+    method == Method::PUT && marked && (path == UPLOAD_PATH || forwarded())
+}
+
 fn header_str(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     // A value that is not visible ASCII counts as a value that does not match.
     headers.get(name).map(|v| v.to_str().unwrap_or("\u{0}"))
@@ -98,7 +118,9 @@ pub fn check_request(
     }
     if is_api_path(path) && !is_safe_method(method) {
         check_origin(headers, port, proxies)?;
-        if !is_json_content_type(header_str(headers, header::CONTENT_TYPE)) {
+        if !is_upload_request(method, path, headers)
+            && !is_json_content_type(header_str(headers, header::CONTENT_TYPE))
+        {
             return Err(ApiError::unsupported_media_type());
         }
     } else if is_api_path(path) && headers.contains_key(header::UPGRADE) {
@@ -320,6 +342,124 @@ mod tests {
             code(check_request(&Method::GET, "/agents", &h, PORT, &[])),
             None
         );
+    }
+
+    fn upload_headers(mark: Option<&str>, origin: &str) -> HeaderMap {
+        let mut pairs = vec![
+            ("host", "127.0.0.1:7801"),
+            ("origin", origin),
+            ("content-type", "application/octet-stream"),
+        ];
+        if let Some(mark) = mark {
+            pairs.push(("x-alweice-upload", mark));
+        }
+        headers(&pairs)
+    }
+
+    #[test]
+    fn a_streamed_upload_needs_no_json() {
+        const OWN: &str = "http://127.0.0.1:7801";
+        for (method, path, mark, want) in [
+            (Method::PUT, "/api/files/upload", Some("1"), None),
+            (
+                Method::PUT,
+                "/api/machines/m1/api/files/upload",
+                Some("1"),
+                None,
+            ),
+            (
+                Method::PUT,
+                "/api/files/upload",
+                None,
+                Some("UNSUPPORTED_MEDIA_TYPE"),
+            ),
+            (
+                Method::PUT,
+                "/api/files/upload",
+                Some("0"),
+                Some("UNSUPPORTED_MEDIA_TYPE"),
+            ),
+            (
+                Method::PUT,
+                "/api/files/upload",
+                Some("1 "),
+                Some("UNSUPPORTED_MEDIA_TYPE"),
+            ),
+            (
+                Method::POST,
+                "/api/files/upload",
+                Some("1"),
+                Some("UNSUPPORTED_MEDIA_TYPE"),
+            ),
+            (
+                Method::PUT,
+                "/api/files/upload/plan",
+                Some("1"),
+                Some("UNSUPPORTED_MEDIA_TYPE"),
+            ),
+            (
+                Method::PUT,
+                "/api/machines/m1/api/files/uploadx",
+                Some("1"),
+                Some("UNSUPPORTED_MEDIA_TYPE"),
+            ),
+            (
+                Method::PUT,
+                "/api/machines//api/files/upload",
+                Some("1"),
+                Some("UNSUPPORTED_MEDIA_TYPE"),
+            ),
+            (
+                Method::PUT,
+                "/api/machines/m1/x/api/files/upload",
+                Some("1"),
+                Some("UNSUPPORTED_MEDIA_TYPE"),
+            ),
+            (
+                Method::PUT,
+                "/api/files/upload/",
+                Some("1"),
+                Some("UNSUPPORTED_MEDIA_TYPE"),
+            ),
+        ] {
+            let h = upload_headers(mark, OWN);
+            assert_eq!(
+                code(check_request(&method, path, &h, PORT, &[])),
+                want,
+                "{method} {path} {mark:?}"
+            );
+        }
+        let h = upload_headers(Some("1"), "http://evil.example");
+        assert_eq!(
+            code(check_request(
+                &Method::PUT,
+                "/api/files/upload",
+                &h,
+                PORT,
+                &[]
+            )),
+            Some("CROSS_SITE")
+        );
+        let h = upload_headers(Some("1"), OWN);
+        assert_eq!(
+            code(check_request(
+                &Method::OPTIONS,
+                "/api/files/upload",
+                &h,
+                PORT,
+                &[]
+            )),
+            Some("METHOD_NOT_ALLOWED")
+        );
+    }
+
+    #[test]
+    fn an_upload_is_marked_once() {
+        let mut h = upload_headers(Some("1"), "http://127.0.0.1:7801");
+        h.append("x-alweice-upload", HeaderValue::from_static("1"));
+        assert!(!is_upload_request(&Method::PUT, "/api/files/upload", &h));
+        let h = upload_headers(Some("1"), "http://127.0.0.1:7801");
+        assert!(is_upload_request(&Method::PUT, "/api/files/upload", &h));
     }
 
     #[test]

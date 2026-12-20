@@ -17,11 +17,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
+use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{Next, from_fn_with_state, map_response};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use http_body_util::Limited;
 use hub_agent::AgentEnv;
 use hub_agent::session::SessionDriver;
 #[cfg(feature = "test-hooks")]
@@ -30,7 +32,6 @@ use rusqlite::Connection;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
-use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::agent_mcp::{self, AgentMcp, AgentTool};
@@ -149,6 +150,14 @@ pub struct TestHooks {
     /// that run the core in-process.
     #[cfg(feature = "test-hooks")]
     pub watch_sweep: Option<Duration>,
+    /// How long an upload may go without a byte before it counts as stopped; `None` is 60
+    /// seconds. Only for tests that run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub upload_idle: Option<Duration>,
+    /// `HUB_TEST_UPLOAD_THROTTLE`: an upload is written no faster than this many bytes a
+    /// second, so a progress bar can be seen moving; `None` is as fast as it comes.
+    #[cfg(feature = "test-hooks")]
+    pub upload_throttle: Option<u64>,
     /// How long an agent idles before its quota is read again; `None` is 15 minutes. Only for
     /// tests that run the core in-process.
     #[cfg(feature = "test-hooks")]
@@ -289,6 +298,23 @@ impl TestHooks {
             return every;
         }
         files::watch::WATCH_SWEEP_EVERY
+    }
+
+    /// How long an upload may go without a byte before it counts as stopped.
+    pub(crate) fn upload_idle(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(idle) = self.upload_idle {
+            return idle;
+        }
+        files::upload::IDLE
+    }
+
+    /// How many bytes a second an upload is written at most; `None` is no limit.
+    pub(crate) fn upload_throttle(&self) -> Option<u64> {
+        #[cfg(feature = "test-hooks")]
+        return self.upload_throttle;
+        #[cfg(not(feature = "test-hooks"))]
+        None
     }
 
     /// How long an agent idles before its quota is read again.
@@ -489,8 +515,26 @@ async fn method_not_allowed() -> ApiError {
     ApiError::method_not_allowed()
 }
 
-/// `RequestBodyLimitLayer` and the body extractors answer 413 in plain text; give it the API's
-/// error body.
+/// Every request's body but a streamed upload's (which has no limit, decision 10) is at most
+/// [`BODY_LIMIT`] bytes: a longer `Content-Length` is turned away here, and a body that turns
+/// out longer fails whoever reads it, which answers 413.
+async fn body_limit(req: Request, next: Next) -> Response {
+    if guard::is_upload_request(req.method(), req.uri().path(), req.headers()) {
+        return next.run(req).await;
+    }
+    let declared = req
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if declared.is_some_and(|len| len > BODY_LIMIT as u64) {
+        return ApiError::payload_too_large().into_response();
+    }
+    next.run(req.map(|body| Body::new(Limited::new(body, BODY_LIMIT))))
+        .await
+}
+
+/// The body extractors answer 413 in plain text; give it the API's error body.
 async fn json_413(resp: Response) -> Response {
     let is_json = resp
         .headers()
@@ -537,7 +581,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(from_fn_with_state(state.clone(), auth::gate))
-        .layer(RequestBodyLimitLayer::new(BODY_LIMIT))
+        .layer(axum::middleware::from_fn(body_limit))
         .layer(from_fn_with_state(state.clone(), guard::middleware))
         .layer(map_response(json_413))
         // Only when the route set none: the picture page sets its own (ADR-24-4). Every other

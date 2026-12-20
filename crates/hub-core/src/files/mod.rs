@@ -14,6 +14,7 @@ pub(crate) mod list;
 pub(crate) mod manage;
 mod stat;
 pub(crate) mod trash;
+pub(crate) mod upload;
 mod view;
 pub(crate) mod watch;
 
@@ -124,6 +125,8 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
             trash::api::EMPTY_PATH,
             axum::routing::post(trash::api::empty),
         )
+        .route(upload::PLAN_PATH, axum::routing::post(upload::plan))
+        .route(upload::UPLOAD_PATH, axum::routing::put(upload::upload))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),

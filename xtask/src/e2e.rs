@@ -156,7 +156,8 @@ fn make_executable(_path: &Path) -> std::io::Result<()> {
 }
 
 /// Starts the core on a free port, with the fake machine's home folder, PATH, session script and
-/// quota script (through the test hooks), and returns it with its address.
+/// quota script, and uploads slowed down (through the test hooks), and returns it with its
+/// address.
 fn start_core(data: &Path, machine: &FakeMachine) -> Option<(Core, String)> {
     let web_dir = dist::profile_dir(true).join(WEB_DIR_NAME);
     let mut child = hub(data)
@@ -166,6 +167,8 @@ fn start_core(data: &Path, machine: &FakeMachine) -> Option<(Core, String)> {
         .env("HUB_TEST_PATH", &machine.bin)
         .env("HUB_TEST_SESSION_SCRIPT", &machine.script)
         .env("HUB_TEST_QUOTA_SCRIPT", &machine.quota_script)
+        // Uploads are the only thing it slows: their progress can be seen moving (4 MiB/s).
+        .env("HUB_TEST_UPLOAD_THROTTLE", "4194304")
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| eprintln!("cannot start the core: {e}"))

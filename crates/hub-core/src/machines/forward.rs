@@ -11,6 +11,10 @@
 //! `X-Alweice-Via: browser` (ADR-37-3). Without that check, this core's token would read every
 //! connected machine's disk.
 //!
+//! A request's body is read whole so it can be sent again with a new token, except an upload
+//! (`PUT files/upload`, ADR-38-3): it has no size limit, so it is passed on as it comes, with its
+//! `Content-Length`, and sent once only ([`send_upload`]).
+//!
 //! Every answer that is not the remote's own comes with this core's error body and never as
 //! `504` or a bare 5xx (the web app takes those for this core being unreachable). The remote's
 //! sign-in answers are never given back as they are: the browser would take them for its own
@@ -32,9 +36,13 @@ use serde_json::{Value, json};
 use super::{MachineId, Reason, Route};
 use crate::auth::Auth;
 use crate::error::ApiError;
+use crate::files::upload::idle_limited;
 use crate::files::{VIA_BROWSER, VIA_HEADER};
 use crate::lock;
 use crate::server::{AppState, BODY_LIMIT};
+
+/// The `<rest>` of a streamed upload ([`send_upload`]).
+const UPLOAD_REST: &str = "files/upload";
 
 #[cfg(test)]
 mod tests;
@@ -113,7 +121,7 @@ fn without(headers: &HeaderMap, drop: &[HeaderName]) -> HeaderMap {
 /// The headers sent to the remote hub: the browser's (or CLI's) without this core's sign-in,
 /// `Origin`, `Referer`, the hop-by-hop ones and any `X-Alweice-Via` (only this core says a
 /// request is a browser's), with the remote's `Host` and token. The body is sent whole, so its
-/// length is the client library's to set.
+/// length is the client library's to set (an upload puts its own back, [`send_upload`]).
 pub(crate) fn request_headers(incoming: &HeaderMap, host: &str, token: &str) -> HeaderMap {
     let mut out = without(
         incoming,
@@ -217,6 +225,9 @@ async fn forward(
         Route::Incompatible if list => return cached_list(&state, &id, "incompatible").await,
         Route::Incompatible => return ApiError::machine_incompatible().into_response(),
     };
+    if req.method() == Method::PUT && rest == UPLOAD_REST && raw == UPLOAD_REST {
+        return send_upload(&state, &id, first, req, extra).await;
+    }
     let (parts, body) = req.into_parts();
     // Whole, so the request can be sent again; the body limit layer bounds it.
     let body = match axum::body::to_bytes(body, BODY_LIMIT).await {
@@ -348,8 +359,7 @@ async fn hub_missing(state: &AppState, id: &MachineId) -> Response {
     ApiError::machine_offline().into_response()
 }
 
-/// One try. Only an answer that may be an auth error is read whole (those are small); every
-/// other body is streamed.
+/// One try.
 async fn send(state: &AppState, to: &Target, out: &Outgoing<'_>) -> Result<Tried, ApiError> {
     let mut req = axum::http::Request::builder()
         .method(out.method.clone())
@@ -358,6 +368,62 @@ async fn send(state: &AppState, to: &Target, out: &Outgoing<'_>) -> Result<Tried
         .map_err(|_| ApiError::not_found())?;
     *req.headers_mut() = request_headers(out.headers, &to.host, &to.token);
     req.headers_mut().extend(out.extra.clone());
+    exchange(state, to, req, out.page_host).await
+}
+
+/// `files/upload` (ADR-38-3): the body goes on as it comes, never read whole, so the request
+/// cannot be sent again. When the remote's sign-in turns it away, the machine's token is read
+/// again for the next upload and this one fails; the web app sends the file once more.
+async fn send_upload(
+    state: &AppState,
+    id: &MachineId,
+    to: Target,
+    req: Request,
+    extra: HeaderMap,
+) -> Response {
+    let (parts, body) = req.into_parts();
+    let query = parts
+        .uri
+        .query()
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
+    let data = idle_limited(
+        body.into_data_stream(),
+        state.config.hooks.upload_idle(),
+        None,
+    );
+    let Ok(mut out) = axum::http::Request::builder()
+        .method(Method::PUT)
+        .uri(format!("{}/api/{UPLOAD_REST}{query}", to.base))
+        .body(Body::from_stream(data))
+    else {
+        return ApiError::not_found().into_response();
+    };
+    *out.headers_mut() = request_headers(&parts.headers, &to.host, &to.token);
+    out.headers_mut().extend(extra);
+    // The body is a stream, so the client library cannot know its length.
+    if let Some(len) = parts.headers.get(header::CONTENT_LENGTH) {
+        out.headers_mut()
+            .insert(header::CONTENT_LENGTH, len.clone());
+    }
+    match exchange(state, &to, out, None).await {
+        Ok(Tried::Answer(resp)) => resp,
+        Ok(Tried::AuthError) if state.machines.refresh_token(id).await => {
+            ApiError::machine_unreachable().into_response()
+        }
+        Ok(Tried::AuthError) => hub_missing(state, id).await,
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Sends `req` to the remote at `to`. Only an answer that may be an auth error is read whole
+/// (those are small); every other body is streamed.
+async fn exchange(
+    state: &AppState,
+    to: &Target,
+    req: axum::http::Request<Body>,
+    page_host: Option<&str>,
+) -> Result<Tried, ApiError> {
     let resp = state
         .machines
         .http()
@@ -379,7 +445,7 @@ async fn send(state: &AppState, to: &Target, out: &Outgoing<'_>) -> Result<Tried
         _ => Body::new(incoming),
     };
     let mut headers = headers;
-    if let Some(here) = out.page_host
+    if let Some(here) = page_host
         && let Some(policy) = headers.get(header::CONTENT_SECURITY_POLICY)
         && let Ok(policy) = policy.to_str()
         && let Ok(policy) = HeaderValue::from_str(&point_csp_here(policy, &to.host, here))

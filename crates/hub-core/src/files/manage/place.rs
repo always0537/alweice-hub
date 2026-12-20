@@ -35,8 +35,6 @@ pub(crate) trait Replacer: Send + Sync {
 }
 
 /// What [`write_part_then_place`] does when something already has the name.
-// Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-#[allow(dead_code)]
 pub(crate) enum OnExists<'a> {
     /// Leaves it and fails with `SKIPPED_NEW_CONFLICT`.
     Fail,
@@ -52,16 +50,12 @@ const KEEP_BOTH_TRIES: usize = 10_000;
 
 /// Deletes the part file it holds when dropped, unless [`PartFile::keep`] says it was placed: a
 /// failed write, and a request whose future is dropped half way, leave nothing behind.
-// Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-#[allow(dead_code)]
 struct PartFile {
     path: PathBuf,
     placed: bool,
 }
 
 impl PartFile {
-    // Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-    #[allow(dead_code)]
     fn keep(mut self) {
         self.placed = true;
     }
@@ -79,8 +73,6 @@ impl Drop for PartFile {
 /// at `dest`, or where `on_exists` says when the name is taken. `dest`'s folder must exist.
 /// With `expected`, the body must be exactly that long. Returns where the file was put; on any
 /// failure the part file is gone.
-// Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-#[allow(dead_code)]
 pub(crate) async fn write_part_then_place(
     dest: &Path,
     mut body: impl AsyncRead + Unpin + Send,
@@ -118,7 +110,15 @@ pub(crate) async fn write_part_then_place(
         }
         OnExists::ReplaceVia(replacer) => match place_blocking(&part.path, dest).await {
             Err(e) if e.code == ItemCode::SkippedNewConflict => {
-                replacer.replace_out(dest).await?;
+                match replacer.replace_out(dest).await {
+                    // Gone before it could be moved away: the name is free all the same.
+                    Ok(())
+                    | Err(ItemError {
+                        code: ItemCode::ItemGone,
+                        ..
+                    }) => {}
+                    Err(e) => return Err(e),
+                }
                 place_blocking(&part.path, dest).await?
             }
             other => other?,
@@ -128,8 +128,6 @@ pub(crate) async fn write_part_then_place(
     Ok(placed)
 }
 
-// Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-#[allow(dead_code)]
 async fn copy_exact(
     body: &mut (impl AsyncRead + Unpin + Send),
     file: &mut tokio::fs::File,
@@ -160,8 +158,6 @@ async fn copy_exact(
 }
 
 /// `from` put at `to`; a taken name is `SKIPPED_NEW_CONFLICT`.
-// Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-#[allow(dead_code)]
 async fn place_blocking(from: &Path, to: &Path) -> Result<PathBuf, ItemError> {
     let (from, to) = (from.to_path_buf(), to.to_path_buf());
     tokio::task::spawn_blocking(move || match place_no_replace(&from, &to) {
