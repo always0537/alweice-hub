@@ -7,6 +7,7 @@
 //! included, are never cached: what is in a file stays out of the browser's HTTP cache.
 
 pub(crate) mod content;
+mod download;
 mod link;
 pub(crate) mod list;
 mod stat;
@@ -44,6 +45,10 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(stat::STAT_PATH, axum::routing::post(stat::stat))
         .route(content::CONTENT_PATH, axum::routing::get(content::content))
         .route(content::RAW_PATH, axum::routing::get(content::raw))
+        .route(
+            download::DOWNLOAD_PATH,
+            axum::routing::get(download::download),
+        )
         .route(link::LINK_PATH, axum::routing::post(link::create))
         .route(link::RESOLVE_PATH, axum::routing::post(link::resolve))
         .route(view::TOKEN_PATH, axum::routing::post(view::issue))
