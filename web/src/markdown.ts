@@ -1,5 +1,6 @@
 // The Markdown renderer for agent answers, shared by the Markdown component (which shows it) and
-// the conversation's search (which reads the same text out of it).
+// the conversation's search (which reads the same text out of it). files/markdownFile.ts, which
+// renders Markdown files, uses its highlightCode.
 import MarkdownIt from 'markdown-it'
 import hljs from 'highlight.js/lib/common'
 import { texts } from './texts'
@@ -13,7 +14,7 @@ const esc = md.utils.escapeHtml
 
 /** A code block's body as HTML: highlighted when it names a language highlight.js knows,
  *  otherwise escaped. Never guessed with highlightAuto: too slow to redo while an answer streams. */
-function codeHtml(content: string, lang: string): string {
+export function highlightCode(content: string, lang: string): string {
   if (lang && hljs.getLanguage(lang)) {
     return hljs.highlight(content, { language: lang, ignoreIllegals: true }).value
   }
@@ -27,7 +28,7 @@ md.renderer.rules.fence = (tokens, idx) => {
     `<div class="code-block"><div class="code-head"><span class="code-lang">${esc(lang || 'code')}</span>` +
     `<button type="button" class="copy-btn" data-copy aria-label="${esc(texts.copyCode)}">` +
     `${iconSvg('copy')}<span>${esc(texts.copyCode)}</span></button></div>` +
-    `<pre><code class="hljs">${codeHtml(token.content, lang)}</code></pre></div>`
+    `<pre><code class="hljs">${highlightCode(token.content, lang)}</code></pre></div>`
   )
 }
 

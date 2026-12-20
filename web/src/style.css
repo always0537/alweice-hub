@@ -492,6 +492,28 @@
     line-height: 1.55;
   }
 
+  /* Markdown files: table alignment, details, code blocks */
+  .md th[align='center'],
+  .md td[align='center'] {
+    text-align: center;
+  }
+  .md th[align='right'],
+  .md td[align='right'] {
+    text-align: right;
+  }
+  .md details {
+    margin: 0 0 12px;
+  }
+  .md summary {
+    cursor: pointer;
+    margin-bottom: 4px;
+  }
+  .md > pre {
+    margin: 0 0 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+
   /* Copy button inside markdown (built as a string) */
   .md .copy-btn {
     display: inline-flex;
