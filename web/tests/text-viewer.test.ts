@@ -384,6 +384,10 @@ describe('the text viewer', () => {
   })
 
   it('markdown shown as text is read in the encoding the core found', async () => {
+    // Markdown files have a viewer of their own once registered: show this one as text again.
+    const restore = viewersSnapshotForTest()
+    onTestFinished(restore)
+    registerViewer('markdown', TextViewer)
     serve('/w/a.md', [0xff, 0xfe, 0x23, 0x00, 0x20, 0x00, 0x2d, 0x4e, 0x0a, 0x00], {
       encoding: 'utf-16le',
     })
