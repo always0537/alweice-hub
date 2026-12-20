@@ -23,8 +23,9 @@
 // Working line says "Compacting conversation…" (PRD-21). Text sent that starts with `/` and names one of
 // the Hub's commands (by the core's list, `commands.ts`) goes to the core as that command, anything
 // else as a message; a queued command shows as the list says, with a button that cancels it.
-// What is typed when the page locks is kept (`draft.ts`) and comes back, with the focus, when the
-// conversation opens again (PRD-27).
+// What is typed is kept per conversation (`draft.ts`, PRD-37): as it is typed, on leaving the
+// conversation and as the page goes away; it comes back when the conversation opens again, taking
+// the focus on a wide screen only.
 // A conversation of another machine (PRD-33, `/m/<machine>/sessions/<id>`) is read from and
 // acted on through that machine. While the core cannot reach the machine, or its Hub's API
 // differs from this one's, the conversation is read-only: what the cache holds stays, a line
@@ -70,12 +71,12 @@ import {
   type ConversationUi,
 } from '../../conversations'
 import { compactionBusy } from '../../conversation'
-import { clearDraft, loadDraft, saveDraft } from '../../draft'
+import { clearDraft, DRAFT_SAVE_MS, loadDraft, saveDraft } from '../../draft'
 import { eventsState, onMachineResync, onResync, onSessionEvent } from '../../events'
-import { lockState } from '../../lock'
 import { machineOf, machinesState } from '../../machines'
 import { isRunning } from '../../update'
 import { selectedMachine } from '../../selected'
+import { session } from '../../session'
 import {
   openSession,
   removeSessions,
@@ -266,8 +267,32 @@ provide(foldControlKey, foldControl)
 
 // Writing.
 const text = ref('')
-// A draft was put back (PRD-27): the field to write in takes the focus once it is there.
+// A draft was put back on a wide screen: the field to write in takes the focus once it is there.
+// On a narrow one it does not, so the keyboard does not come up by itself.
 let focusDraft = false
+// Which conversation the text in the field belongs to. The address may already show another one
+// when a save comes due, and while the list is emptied (locking) none is shown.
+let typedFor: string | null = null
+// What that conversation's draft was when last read or kept here. Only a field changed since is
+// written: other tabs share the drafts, and one that never touched the field must not overwrite
+// (or, empty, remove) a draft typed in another.
+let keptText = ''
+let saveTimer: ReturnType<typeof setTimeout> | undefined
+/** Keeps what is typed now as the draft of the conversation it was typed in. */
+function flushDraft() {
+  clearTimeout(saveTimer)
+  saveTimer = undefined
+  // Signed out, the drafts were all just forgotten: the field going away must not write one back.
+  if (typedFor === null || !session.signedIn || text.value === keptText) return
+  saveDraft(typedFor, text.value)
+  keptText = text.value
+}
+watch(text, () => {
+  if (typedFor === null) return
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(flushDraft, DRAFT_SAVE_MS)
+})
+window.addEventListener('pagehide', flushDraft)
 const sending = ref(false)
 const sendError = ref('')
 // The Hub's commands, as the core lists them (PRD-21).
@@ -638,6 +663,8 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  flushDraft()
+  window.removeEventListener('pagehide', flushDraft)
   resizer?.disconnect()
   clearTimeout(stopTimer)
   stopEvents()
@@ -738,26 +765,27 @@ async function show(target: CachedConversation) {
 watch(
   () => (current.value ? shownKey.value : null),
   (key, old) => {
+    if (typedFor !== null) flushDraft()
     const before = entry.value
     if (old !== null && old !== undefined && before) {
       keepUi()
       releaseConversation(before.id, before.machine)
     }
     if (key === null) {
+      typedFor = null
       entry.value = null
       return
     }
     const sessionId = id.value
     const m = machine.value
     resetPage()
-    // What was typed here when the page locked comes back, with the focus (PRD-27).
+    typedFor = key
     const draft = loadDraft(key)
-    if (draft !== null) {
-      clearDraft(key)
-      text.value = draft
-      focusDraft = true
-      void nextTick(focusDraftWhenShown)
-    }
+    keptText = draft ?? ''
+    if (draft !== null) text.value = draft
+    // Set either way: a focus the conversation before never took is not this one's.
+    focusDraft = draft !== null && window.matchMedia('(min-width: 768px)').matches
+    if (focusDraft) void nextTick(focusDraftWhenShown)
     openGroups.clear()
     thinkingLater.clear()
     openEntry(sessionId, m)
@@ -792,14 +820,6 @@ watch(readOnly, (now) => {
     openEntry(id.value, machine.value)
   }
 })
-// Locking takes this page down: what is typed is kept first (PRD-27 decision 10).
-watch(
-  () => lockState.locked,
-  (locked) => {
-    if (locked && current.value) saveDraft(shownKey.value, text.value)
-  },
-  { flush: 'sync' },
-)
 // A draft put back takes the focus once the field to write in is there.
 function focusDraftWhenShown() {
   if (!focusDraft || view.value === null || !live.value) return

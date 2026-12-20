@@ -1,6 +1,7 @@
 // The conversation area as in V1 (PRD-07): no header, the composer with one Send or Stop button,
 // the chips, and what shows while the conversation is read, empty or answered.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DRAFT_SAVE_MS, DRAFT_STORAGE_KEY } from '../src/draft'
 import { RECONNECT_MS } from '../src/events'
 import type { Session } from '../src/api'
 import { session } from '../src/session'
@@ -896,6 +897,15 @@ describe('a conversation of another machine (PRD-33)', () => {
     await settle()
   }
 
+  it('keeps its draft under the machine and its id (PRD-37)', async () => {
+    await openRemote(viewOf({ items: [{ type: 'user', text: 'over there' }] }))
+    vi.useFakeTimers()
+    await byTest('chat-input').setValue('far')
+    await vi.advanceTimersByTimeAsync(DRAFT_SAVE_MS)
+    vi.useRealTimers()
+    expect(JSON.parse(localStorage.getItem(DRAFT_STORAGE_KEY)!)).toEqual({ 'a/S1': 'far' })
+  })
+
   it('opens on its own address and reads it from that machine (V16)', async () => {
     expect(sessionRoute('local', 'S1')).toBe('/sessions/S1')
     expect(sessionRoute('a', 'S1')).toBe('/m/a/sessions/S1')
@@ -1090,5 +1100,120 @@ describe('a conversation of another machine (PRD-33)', () => {
     await settle()
     expect(byTest('conversation').exists()).toBe(false)
     expect(byTest('empty').exists()).toBe(true)
+  })
+})
+
+describe('drafts (PRD-37)', () => {
+  const drafts = () =>
+    JSON.parse(localStorage.getItem(DRAFT_STORAGE_KEY) ?? '{}') as Record<string, string>
+  const input = () => byTest('chat-input').element as HTMLTextAreaElement
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('keeps what is typed once typing pauses', async () => {
+    await openS1()
+    vi.useFakeTimers()
+    await byTest('chat-input').setValue('hel')
+    await vi.advanceTimersByTimeAsync(DRAFT_SAVE_MS - 100)
+    // Typing again starts the wait again.
+    await byTest('chat-input').setValue('hello')
+    await vi.advanceTimersByTimeAsync(DRAFT_SAVE_MS - 1)
+    expect(drafts()['local/S1']).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(drafts()).toEqual({ 'local/S1': 'hello' })
+  })
+
+  it('keeps the draft on leaving a conversation and brings it back on opening it', async () => {
+    await openS1()
+    await byTest('chat-input').setValue('draft one')
+    await showS2()
+    expect(drafts()['local/S1']).toBe('draft one')
+    expect(input().value).toBe('')
+
+    await byTest('chat-input').setValue('two')
+    await router.push('/sessions/S1')
+    await settle()
+    expect(input().value).toBe('draft one')
+    expect(drafts()['local/S2']).toBe('two')
+  })
+
+  it('a field never touched here leaves a draft kept in another tab alone', async () => {
+    await openS1()
+    // Another tab of this browser keeps a draft of S1 meanwhile.
+    localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ 'local/S1': 'elsewhere' }))
+    window.dispatchEvent(new Event('pagehide'))
+    await showS2()
+    wrapper.unmount()
+    expect(drafts()['local/S1']).toBe('elsewhere')
+  })
+
+  it('keeps the draft as the page goes away', async () => {
+    await openS1()
+    await byTest('chat-input').setValue('bye')
+    window.dispatchEvent(new Event('pagehide'))
+    expect(drafts()['local/S1']).toBe('bye')
+  })
+
+  it('brings the draft back after a reload, in a new window', async () => {
+    await openS1()
+    vi.useFakeTimers()
+    await byTest('chat-input').setValue('come back')
+    await vi.advanceTimersByTimeAsync(DRAFT_SAVE_MS)
+    vi.useRealTimers()
+    wrapper.unmount()
+    sessionStorage.clear()
+    await openS1()
+    expect(input().value).toBe('come back')
+  })
+
+  it('forgets the draft once sent, and keeps it when the send is refused', async () => {
+    answer('POST /api/sessions/S1/prompts', { status: 202, body: { queueId: 'p1' } })
+    await openS1()
+    vi.useFakeTimers()
+    await byTest('chat-input').setValue('go')
+    await vi.advanceTimersByTimeAsync(DRAFT_SAVE_MS)
+    expect(drafts()['local/S1']).toBe('go')
+    await byTest('chat-input').trigger('keydown', { key: 'Enter' })
+    await vi.advanceTimersByTimeAsync(0)
+    await settle()
+    expect(input().value).toBe('')
+    expect(drafts()['local/S1']).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(DRAFT_SAVE_MS)
+    expect(drafts()['local/S1']).toBeUndefined()
+
+    answer('POST /api/sessions/S1/prompts', error(409, 'CONFLICT', 'Not now.'))
+    await byTest('chat-input').setValue('again')
+    await byTest('chat-input').trigger('keydown', { key: 'Enter' })
+    await vi.advanceTimersByTimeAsync(0)
+    await settle()
+    expect(input().value).toBe('again')
+    await vi.advanceTimersByTimeAsync(DRAFT_SAVE_MS)
+    expect(drafts()['local/S1']).toBe('again')
+  })
+
+  it('a draft brought back takes the focus on a wide screen', async () => {
+    localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ 'local/S1': 'later' }))
+    await openS1()
+    expect(input().value).toBe('later')
+    expect(document.activeElement).toBe(document.getElementById('chat-input'))
+  })
+
+  it('a focus a conversation never took does not go to the next one', async () => {
+    localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ 'local/S1': 'later' }))
+    // Ended: no field to write in, so the draft's focus is not taken here.
+    await openS1(viewOf({}, { state: 'ended' }), { state: 'ended' })
+    expect(byTest('chat-input').exists()).toBe(false)
+    await showS2()
+    expect(byTest('chat-input').exists()).toBe(true)
+    expect(document.activeElement).not.toBe(document.getElementById('chat-input'))
+  })
+
+  it('a draft brought back does not take the focus on a narrow screen', async () => {
+    setScreenWidth(375)
+    localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ 'local/S1': 'later' }))
+    await openS1()
+    expect(input().value).toBe('later')
+    expect(document.activeElement).not.toBe(document.getElementById('chat-input'))
   })
 })

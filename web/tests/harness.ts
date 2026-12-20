@@ -475,7 +475,7 @@ export function useFakeCore() {
     setTouchPrimary(false)
     // New conversation remembers the last working folder here; each test starts without one.
     localStorage.clear()
-    // And the draft kept across a lock (PRD-27).
+    // And sessionStorage: the old-format draft and the tabs.
     sessionStorage.clear()
     vi.stubGlobal('fetch', vi.fn(fakeFetch))
     vi.stubGlobal('WebSocket', FakeWebSocket)

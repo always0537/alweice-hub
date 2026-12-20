@@ -410,7 +410,9 @@ describe('reading the state while locked', () => {
 })
 
 describe('the draft', () => {
-  const draft = () => sessionStorage.getItem('alweice-draft')
+  // Every conversation's draft, as kept in localStorage (PRD-37 decision 39).
+  const drafts = () =>
+    JSON.parse(localStorage.getItem('alweice-draft-v2') ?? 'null') as Record<string, string> | null
   const input = () => byTest('chat-input').element as HTMLTextAreaElement
 
   async function unlockWithPassword() {
@@ -425,7 +427,7 @@ describe('the draft', () => {
     await byTest('chat-input').setValue('hello')
     lockNow()
     await settle()
-    expect(JSON.parse(draft()!)).toEqual({ session: 'S1', text: 'hello' })
+    expect(drafts()).toEqual({ 'local/S1': 'hello' })
     // Not on the page while locked.
     expect(wrapper.html()).not.toContain('hello')
 
@@ -433,7 +435,8 @@ describe('the draft', () => {
     expect(router.currentRoute.value.path).toBe('/sessions/S1')
     expect(input().value).toBe('hello')
     expect(document.activeElement).toBe(input())
-    expect(draft()).toBe(null)
+    // Put back, and still kept.
+    expect(drafts()).toEqual({ 'local/S1': 'hello' })
   })
 
   it('nothing typed: nothing kept', async () => {
@@ -441,7 +444,7 @@ describe('the draft', () => {
     await byTest('chat-input').setValue('   ')
     lockNow()
     await settle()
-    expect(draft()).toBe(null)
+    expect(drafts()?.['local/S1']).toBeUndefined()
   })
 
   it('the draft survives a reload', async () => {
@@ -454,25 +457,25 @@ describe('the draft', () => {
     answer('GET /api/auth/state', state(true, true, 1, { locked: true }))
     await open('/sessions/S1')
     expect(lockScreen().exists()).toBe(true)
-    expect(JSON.parse(draft()!)).toEqual({ session: 'S1', text: 'hello' })
+    expect(drafts()).toEqual({ 'local/S1': 'hello' })
 
     await unlockWithPassword()
     expect(input().value).toBe('hello')
     expect(document.activeElement).toBe(input())
-    expect(draft()).toBe(null)
+    expect(drafts()).toEqual({ 'local/S1': 'hello' })
   })
 
   it('another conversation does not take it', async () => {
-    sessionStorage.setItem('alweice-draft', JSON.stringify({ session: 'S9', text: 'later' }))
+    localStorage.setItem('alweice-draft-v2', JSON.stringify({ 'local/S9': 'later' }))
     await openWith('/sessions/S1')
     expect(input().value).toBe('')
-    expect(JSON.parse(draft()!)).toEqual({ session: 'S9', text: 'later' })
+    expect(drafts()).toEqual({ 'local/S9': 'later' })
   })
 
   it('the draft goes on send and sign-out', async () => {
     const keep = () =>
-      sessionStorage.setItem('alweice-draft', JSON.stringify({ session: 'S9', text: 'later' }))
-    // Sent.
+      localStorage.setItem('alweice-draft-v2', JSON.stringify({ 'local/S9': 'later' }))
+    // Sent: that conversation's draft only.
     keep()
     await openWith('/sessions/S1')
     answer('POST /api/sessions/S1/prompts', { status: 202, body: { queueId: 'q1' } })
@@ -480,27 +483,27 @@ describe('the draft', () => {
     await byTest('chat-input').trigger('keydown', { key: 'Enter' })
     await settle()
     expect(posts('/api/sessions/S1/prompts')).toHaveLength(1)
-    expect(draft()).toBe(null)
+    expect(drafts()).toEqual({ 'local/S9': 'later' })
 
-    // Signed out.
-    keep()
+    // Signed out: all of them, and the text left in the field is not written back.
+    await byTest('chat-input').setValue('unsent')
     answer('POST /api/auth/logout', { status: 204 })
     await byTest('sign-out').trigger('click')
     await settle()
     expect(router.currentRoute.value.path).toBe('/login')
-    expect(draft()).toBe(null)
+    expect(localStorage.getItem('alweice-draft-v2')).toBe(null)
     wrapper.unmount()
 
-    // Removed: a 401 (on a page loaded again).
+    // Removed: a 401 (on a page loaded again), with text in the field.
     resetSession()
     keep()
     await openWith('/sessions/S1')
-    expect(draft()).not.toBe(null)
+    expect(drafts()).not.toBe(null)
     answer('POST /api/sessions/S1/prompts', error(401, 'UNAUTHORIZED', 'Sign in first.'))
     await byTest('chat-input').setValue('go')
     await byTest('chat-input').trigger('keydown', { key: 'Enter' })
     await settle()
     expect(router.currentRoute.value.path).toBe('/login')
-    expect(draft()).toBe(null)
+    expect(localStorage.getItem('alweice-draft-v2')).toBe(null)
   })
 })
