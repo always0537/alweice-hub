@@ -67,7 +67,8 @@ use crate::web::WebFiles;
 /// The largest request body accepted.
 pub const BODY_LIMIT: usize = 64 * 1024;
 
-pub const CSP: &str = "default-src 'self'; frame-ancestors 'none'";
+pub const CSP: &str =
+    "default-src 'self'; img-src 'self' https: data: blob:; frame-ancestors 'none'";
 
 /// How long a stop waits for open requests before dropping them; well under the ~5 s Windows
 /// allows after the console window is closed.
