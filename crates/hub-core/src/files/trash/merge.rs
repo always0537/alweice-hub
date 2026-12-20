@@ -12,9 +12,8 @@ use std::pin::Pin;
 use crate::files::list::Kind;
 use crate::files::manage::conflicts::{Answer, existing_kind};
 use crate::files::manage::errors::{ItemCode, ItemError};
-use crate::files::manage::names::keep_both;
 use crate::files::manage::place::{
-    EntryKind, PlaceError, Replacer, place_no_replace, walk_no_follow,
+    EntryKind, PlaceError, Replacer, children, place_keeping_both, place_no_replace, walk_no_follow,
 };
 
 /// One part moved: a whole branch when it is moved at once.
@@ -36,9 +35,6 @@ pub(crate) struct MergeSummary {
     /// taken after the work started included (`SKIPPED_NEW_CONFLICT`).
     pub errors: Vec<(String, ItemError)>,
 }
-
-/// How many `name (n)` are tried when names keep being taken under the work.
-const KEEP_BOTH_TRIES: usize = 10_000;
 
 /// Moves `src` to `dest`. Where something is at `dest`: two folders merge, item by item; any
 /// other meeting goes by `answers` (the conflicts found before the work, by the path under `src`,
@@ -161,64 +157,36 @@ fn place(s: &Path, t: &Path, keep: bool) -> Placed {
         Err(e) => return Placed::Failed(ItemError::from_io(&e)),
     };
     let s_dir = s_meta.is_dir();
-    let mut target = t.to_path_buf();
-    let mut taken_here: Vec<String> = Vec::new();
     if keep {
-        target = next_free(t, s_dir, &taken_here);
+        let (files, bytes) = count(s);
+        return match place_keeping_both(s, t, s_dir) {
+            Ok(at) => Placed::Moved { at, files, bytes },
+            Err(e) => Placed::Failed(e),
+        };
     }
-    match existing_kind(&target) {
+    match existing_kind(t) {
         None => {}
-        Some(Kind::Dir) if s_dir && !keep => {
+        Some(Kind::Dir) if s_dir => {
             return match children(s) {
-                Ok(names) => Placed::Merge(names),
+                Ok(mut names) => {
+                    names.sort();
+                    Placed::Merge(names)
+                }
                 Err(e) => Placed::Failed(ItemError::from_io(&e)),
             };
         }
         Some(_) => return Placed::Failed(ItemError::skipped_new_conflict()),
     }
     let (files, bytes) = count(s);
-    for _ in 0..KEEP_BOTH_TRIES {
-        match place_no_replace(s, &target) {
-            Ok(()) => {
-                return Placed::Moved {
-                    at: target,
-                    files,
-                    bytes,
-                };
-            }
-            Err(PlaceError::Io(e)) => return Placed::Failed(ItemError::from_io(&e)),
-            Err(PlaceError::Exists) if keep => {
-                if let Some(n) = target.file_name() {
-                    taken_here.push(n.to_string_lossy().into_owned());
-                }
-                target = next_free(t, s_dir, &taken_here);
-            }
-            Err(PlaceError::Exists) => return Placed::Failed(ItemError::skipped_new_conflict()),
-        }
+    match place_no_replace(s, t) {
+        Ok(()) => Placed::Moved {
+            at: t.to_path_buf(),
+            files,
+            bytes,
+        },
+        Err(PlaceError::Io(e)) => Placed::Failed(ItemError::from_io(&e)),
+        Err(PlaceError::Exists) => Placed::Failed(ItemError::skipped_new_conflict()),
     }
-    Placed::Failed(ItemError::new(
-        ItemCode::Failed,
-        "No free name was found for this item.",
-    ))
-}
-
-/// The first `name (n)` beside `t` that nothing has and that is not in `taken`.
-fn next_free(t: &Path, is_dir: bool, taken: &[String]) -> PathBuf {
-    let (Some(parent), Some(name)) = (t.parent(), t.file_name()) else {
-        return t.to_path_buf();
-    };
-    let name = name.to_string_lossy();
-    let is_taken =
-        |n: &str| taken.iter().any(|t| t == n) || existing_kind(&parent.join(n)).is_some();
-    parent.join(keep_both(&name, is_dir, &is_taken))
-}
-
-fn children(dir: &Path) -> std::io::Result<Vec<OsString>> {
-    let mut names = fs::read_dir(dir)?
-        .map(|e| e.map(|e| e.file_name()))
-        .collect::<std::io::Result<Vec<_>>>()?;
-    names.sort();
-    Ok(names)
 }
 
 /// The files (links and other non-folders included) under `s` and their bytes.

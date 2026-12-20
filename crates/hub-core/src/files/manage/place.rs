@@ -48,8 +48,6 @@ pub(crate) enum OnExists<'a> {
 
 /// How many `name (n)` are tried before giving up, so a folder that keeps filling up (or a file
 /// system that says every name is taken) cannot keep the loop going.
-// Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-#[allow(dead_code)]
 const KEEP_BOTH_TRIES: usize = 10_000;
 
 /// Deletes the part file it holds when dropped, unless [`PartFile::keep`] says it was placed: a
@@ -114,7 +112,7 @@ pub(crate) async fn write_part_then_place(
         OnExists::Fail => place_blocking(&part.path, dest).await?,
         OnExists::KeepBoth => {
             let (from, to) = (part.path.clone(), dest.to_path_buf());
-            tokio::task::spawn_blocking(move || place_keeping_both(&from, &to))
+            tokio::task::spawn_blocking(move || place_keeping_both(&from, &to, false))
                 .await
                 .map_err(|e| ItemError::new(ItemCode::Failed, e.to_string()))??
         }
@@ -175,9 +173,13 @@ async fn place_blocking(from: &Path, to: &Path) -> Result<PathBuf, ItemError> {
     .map_err(|e| ItemError::new(ItemCode::Failed, e.to_string()))?
 }
 
-// Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-#[allow(dead_code)]
-fn place_keeping_both(from: &Path, to: &Path) -> Result<PathBuf, ItemError> {
+/// Moves `from` to `to`, or, when that is taken, to the first free `name (n)` beside it (`is_dir`
+/// says where `(n)` goes). Returns where it was put.
+pub(crate) fn place_keeping_both(
+    from: &Path,
+    to: &Path,
+    is_dir: bool,
+) -> Result<PathBuf, ItemError> {
     let (Some(parent), Some(name)) = (to.parent(), to.file_name()) else {
         return Err(ItemError::new(ItemCode::Failed, "This is not a file name."));
     };
@@ -198,7 +200,7 @@ fn place_keeping_both(from: &Path, to: &Path) -> Result<PathBuf, ItemError> {
         let taken = |c: &str| {
             collided.iter().any(|t| t == c) || fs::symlink_metadata(parent.join(c)).is_ok()
         };
-        target = parent.join(names::keep_both(&name, false, &taken));
+        target = parent.join(names::keep_both(&name, is_dir, &taken));
     }
     Err(ItemError::new(
         ItemCode::Failed,
@@ -295,7 +297,8 @@ impl Walk {
     }
 }
 
-fn children(dir: &Path) -> io::Result<Vec<OsString>> {
+/// The names in `dir`, in no set order.
+pub(crate) fn children(dir: &Path) -> io::Result<Vec<OsString>> {
     fs::read_dir(dir)?
         .map(|e| e.map(|e| e.file_name()))
         .collect()
