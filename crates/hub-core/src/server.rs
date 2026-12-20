@@ -42,6 +42,7 @@ use crate::devices;
 use crate::dirs;
 use crate::error::ApiError;
 use crate::events;
+use crate::files::{self, Files};
 use crate::guard;
 use crate::hub;
 use crate::lock::{self, Locks};
@@ -446,6 +447,9 @@ pub struct AppState {
     pub(crate) self_update: SelfUpdate,
     /// The update batch the browser asked for (PRD-35).
     pub(crate) updates: Updates,
+    /// What the file routes keep (PRD-37).
+    #[allow(dead_code)] // Holds the file link key from the commit that adds the links.
+    pub(crate) files: Files,
 }
 
 impl AppState {
@@ -505,6 +509,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .route(agent_mcp::MCP_PATH, post(agent_mcp::handle))
         .merge(agents::routes())
         .merge(dirs::routes())
+        .merge(files::routes())
         .merge(sessions_api::routes())
         .merge(quotas::api::routes())
         .merge(events::routes())
@@ -785,6 +790,7 @@ pub async fn serve(
         add_jobs: Jobs::default(),
         self_update,
         updates: Updates::new(plan.clone()),
+        files: Files::default(),
     });
     let app = router(state.clone());
     let (stop, stopped) = oneshot::channel::<()>();

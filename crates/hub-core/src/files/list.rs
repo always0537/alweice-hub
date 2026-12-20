@@ -7,10 +7,26 @@ use std::io;
 use std::iter::Peekable;
 use std::path::{Path, PathBuf};
 use std::str::Chars;
+use std::sync::Arc;
 
-use axum::http::StatusCode;
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 
+use crate::auth::Auth;
 use crate::error::ApiError;
+use crate::server::AppState;
+
+pub(crate) const LIST_PATH: &str = "/api/files/list";
+
+/// How many items one page has when the request does not say.
+const DEFAULT_LIMIT: u64 = 2000;
+/// The most items one page has, whatever the request says.
+const MAX_LIMIT: u64 = 5000;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ListError {
@@ -47,15 +63,14 @@ impl ListError {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Kind {
     Dir,
     File,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-// `hidden` is read by `GET /api/files/list`, added next.
-#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Entry {
     pub name: String,
     pub kind: Kind,
@@ -63,8 +78,6 @@ pub(crate) struct Entry {
 }
 
 #[derive(Debug)]
-// `mtime` is read by `GET /api/files/list`, added next.
-#[allow(dead_code)]
 pub(crate) struct Listing {
     pub path: PathBuf,
     pub parent: Option<PathBuf>,
@@ -158,4 +171,72 @@ fn digits(chars: &mut Peekable<Chars<'_>>) -> String {
 fn compare_numbers(a: &str, b: &str) -> Ordering {
     let (a, b) = (a.trim_start_matches('0'), b.trim_start_matches('0'));
     a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ListQuery {
+    path: Option<String>,
+    offset: Option<String>,
+    limit: Option<String>,
+}
+
+/// `GET /api/files/list?path=<abs>&offset=<n>&limit=<n>`: one page of a folder's items, sorted
+/// as a whole before it is cut, so pages read at the same `mtime` fit together.
+pub(crate) async fn list(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    query: Result<Query<ListQuery>, QueryRejection>,
+) -> Response {
+    if let Err(e) = super::allow_read(auth.as_deref(), &headers) {
+        return e.into_response();
+    }
+    let Ok(Query(query)) = query else {
+        return ApiError::bad_request("Bad query.").into_response();
+    };
+    let page = super::count_param(query.offset.as_deref(), 0).and_then(|offset| {
+        let limit = super::count_param(query.limit.as_deref(), DEFAULT_LIMIT)?;
+        Ok((offset, limit.min(MAX_LIMIT)))
+    });
+    let (offset, limit) = match page {
+        Ok(page) => page,
+        Err(e) => return e.into_response(),
+    };
+    let Some(home) = state.config.home.clone() else {
+        return state
+            .internal("list a folder", hub_platform::NO_HOME_MESSAGE)
+            .into_response();
+    };
+    let path = match super::normalize_path(query.path.as_deref().unwrap_or(""), &home) {
+        Ok(path) => path,
+        Err(e) => return e.into_response(),
+    };
+    // Both touch the disk; checking the drive letter of a lost network share can take seconds.
+    let answer = tokio::task::spawn_blocking(move || {
+        list_entries(&path).map(|l| (l, hub_platform::fs_roots()))
+    })
+    .await;
+    let (listing, roots) = match answer {
+        Err(e) => return state.internal("list a folder", e).into_response(),
+        Ok(Err(e)) => return e.into_api().into_response(),
+        Ok(Ok(found)) => found,
+    };
+    let total = listing.entries.len();
+    let start = usize::try_from(offset).unwrap_or(usize::MAX).min(total);
+    let end = start
+        .saturating_add(usize::try_from(limit).unwrap_or(usize::MAX))
+        .min(total);
+    Json(json!({
+        "path": listing.path.to_string_lossy(),
+        "parent": listing.parent.map(|p| p.to_string_lossy().into_owned()),
+        "roots": roots
+            .iter()
+            .map(|r| r.to_string_lossy().into_owned())
+            .collect::<Vec<_>>(),
+        "total": total,
+        "offset": offset,
+        "entries": &listing.entries[start..end],
+        "mtime": listing.mtime,
+    }))
+    .into_response()
 }
