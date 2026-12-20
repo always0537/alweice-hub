@@ -46,6 +46,8 @@ const at = (m: string) => (m === 'local' ? '' : `/api/machines/${m}`)
 const LIST = (path: string, offset = 0, m = 'local') =>
   `GET ${at(m)}/api/files/list?path=${encodeURIComponent(path)}&offset=${offset}`
 const STAT = 'POST /api/files/stat'
+const WATCH = 'POST /api/files/watch'
+const REMOTE_STAT = 'POST /api/machines/m1/api/files/stat'
 const LINK = 'POST /api/files/link'
 
 /** The first piece of the text file `path`, which its tab reads once it shows (PRD37-S7). */
@@ -79,6 +81,12 @@ const page = (
   },
 })
 const stat = (...items: unknown[]) => ({ status: 200, body: { items } })
+/** The first stat of the watch once folder `path` is read: unchanged since. */
+const start = (path: string, mtime = 1) => stat({ path, kind: 'dir', mtime })
+const watching = (...paths: string[]) => ({
+  status: 200,
+  body: { lease: 'L1', watching: paths, fallback: [] },
+})
 
 const S1 = sessionOf('S1', { cwd: '/w/p' })
 const P = page('/w/p', [dir('docs'), file('.env', true), file('README.md')], { parent: '/w' })
@@ -117,6 +125,8 @@ function signedInWith(
   answer('GET /api/sessions', { status: 200, body: { sessions, seq: 0, run: 'R' } })
   answer('GET /api/machines', { status: 200, body: { machines, configHosts: [], ...extra } })
   for (const s of sessions) answer(`GET /api/sessions/${s.id}/items`, 'pending')
+  answer(WATCH, watching('/w/p'))
+  answer(STAT, start('/w/p'))
 }
 
 /** Machine m1 as `over` says, holding conversation S9 in `/r/x`. */
@@ -128,17 +138,19 @@ function remote(over: Partial<MachineView> = {}, extra: Record<string, unknown> 
   })
   answer('GET /api/machines/m1/api/agents', { status: 200, body: { agents: [agent('A9')] } })
   answer('GET /api/machines/m1/api/sessions/S9/items', 'pending')
+  answer('POST /api/machines/m1/api/files/watch', watching('/r/x'))
+  answer(REMOTE_STAT, start('/r/x'))
 }
 
 /** The event socket open, as the core says hello. */
-async function hello() {
+async function hello(machines: Record<string, string> = { m1: 'Ra' }) {
   lastSocket().serverOpen()
   lastSocket().serverSend({
     machine: 'local',
     seq: 0,
     type: 'hello',
     session: null,
-    data: { run: 'R', machines: { m1: 'Ra' } },
+    data: { run: 'R', machines },
   })
   await settle()
 }
@@ -342,6 +354,7 @@ describe('late answers (V9)', () => {
     signedInWith([sessionOf('S1', { cwd: '/a' })])
     answer(LIST('/a'), slow.reply)
     answer(LIST('/b'), page('/b', [file('b.txt')]))
+    answer(STAT, start('/b'))
     await openPanel()
     setRoot('/b')
     await settle()
@@ -355,6 +368,7 @@ describe('late answers (V9)', () => {
     remote()
     answer(LIST('/w/p'), slow.reply)
     answer(LIST('~', 0, 'm1'), page('/home/r', [file('r.txt')], { parent: '/home' }))
+    answer(REMOTE_STAT, start('/home/r'))
     await openPanel()
     await wrapper.get('#panel-machine').trigger('click')
     await wrapper.findAll('#panel-machine-list li[role=option]')[1]!.trigger('mousedown')
@@ -370,7 +384,7 @@ describe('changing the root (V13)', () => {
   it('typing a path, up one level and Set as root', async () => {
     signedInWith([S1])
     answer(LIST('/w/p'), P)
-    answer(STAT, stat({ path: '/w/q', kind: 'dir', mtime: 2 }))
+    answer(STAT, start('/w/p'), start('/w/q', 2), start('/w/q', 2))
     answer(LIST('/w/q'), page('/w/q', [file('q.md')], { parent: '/w', mtime: 2 }))
     answer(LIST('/w'), page('/w', [dir('p'), dir('q')], { parent: '/' }))
     answer(LIST('/'), page('/', [dir('w')], { parent: null }))
@@ -379,9 +393,9 @@ describe('changing the root (V13)', () => {
     expect(byTest('panel-drive').exists()).toBe(false)
 
     await typePath('/w/q')
-    expect(JSON.parse(calls.filter((c) => c.path === '/api/files/stat').at(-1)!.body!)).toEqual({
-      paths: ['/w/q'],
-    })
+    expect(
+      calls.filter((c) => c.path === '/api/files/stat').map((c) => JSON.parse(c.body!)),
+    ).toEqual([{ paths: ['/w/p'] }, { paths: ['/w/q'] }, { paths: ['/w/q'] }])
     expect(where()).toEqual({ machine: 'local', root: '/w/q', expanded: [] })
     expect((pathField().element as HTMLInputElement).value).toBe('/w/q')
     expect(names()).toEqual(['q.md'])
@@ -420,6 +434,7 @@ describe('changing the root (V13)', () => {
     )
     answer(LIST('C:\\w\\a'), page('C:\\w\\a', [], { parent: 'C:\\w', roots: ['C:\\', 'D:\\'] }))
     answer(LIST('D:\\'), page('D:\\', [], { parent: null, roots: ['C:\\', 'D:\\'] }))
+    answer(STAT, start('C:\\w'))
     await openPanel()
     await rowOf('C:\\w\\a').get('[data-test=tree-item]').trigger('click')
     await settle()
@@ -438,7 +453,12 @@ describe('typing a file (V14)', () => {
   it('opens it, its folder the root and its row marked', async () => {
     signedInWith([S])
     answer(LIST('/home/u'), page('/home/u', [dir('p')], { parent: '/home' }))
-    answer(STAT, stat({ path: '/home/u/p/a.md', kind: 'file', size: 1, mtime: 3 }))
+    answer(
+      STAT,
+      start('/home/u'),
+      stat({ path: '/home/u/p/a.md', kind: 'file', size: 1, mtime: 3 }),
+      start('/home/u/p', 3),
+    )
     answer(LIST('/home/u/p'), page('/home/u/p', [file('a.md')], { parent: '/home/u', mtime: 3 }))
     answer(LINK, { status: 200, body: { code: 'c1' } })
     servedFile('/home/u/p/a.md')
@@ -455,7 +475,14 @@ describe('typing a file (V14)', () => {
     signedInWith([S])
     answer(LIST('/home/u'), page('/home/u', [dir('p')], { parent: '/home' }))
     answer(LIST('/home/u/p'), page('/home/u/p', [file('a.md')], { parent: '/home/u', mtime: 3 }))
-    answer(STAT, stat({ path: '/home/u/p/a.md', kind: 'file', size: 1, mtime: 3 }))
+    // The watch's first stat, again once the folder opened is read, then the path typed.
+    answer(
+      STAT,
+      start('/home/u'),
+      start('/home/u'),
+      stat({ path: '/home/u/p/a.md', kind: 'file', size: 1, mtime: 3 }),
+      start('/home/u/p', 3),
+    )
     answer(LINK, { status: 200, body: { code: 'c1' } })
     servedFile('/home/u/p/a.md')
     await openPanel()
@@ -473,7 +500,15 @@ describe('a path that cannot be opened (V15, V28)', () => {
   it('says why and leaves the panel where it was', async () => {
     signedInWith([S1])
     answer(LIST('/w/p'), P)
-    answer(STAT, stat({ path: '/nope', kind: 'missing' }))
+    const missing = (path: string) => stat({ path, kind: 'missing' })
+    answer(
+      STAT,
+      start('/w/p'),
+      missing('/nope'),
+      missing('rel'),
+      missing('/locked'),
+      start('/w/p'),
+    )
     answer(LIST('/nope'), error(404, 'DIR_NOT_FOUND', 'That folder does not exist.'))
     answer(
       LIST('rel'),
@@ -508,6 +543,7 @@ describe('a path that cannot be opened (V15, V28)', () => {
     answer(LIST('/w/gone'), error(404, 'DIR_NOT_FOUND', 'That folder does not exist.'))
     answer(LIST('/w'), page('/w', [dir('p')], { parent: '/' }))
     answer(LIST('/'), error(400, 'DIR_UNREADABLE', 'Cannot open that folder.'))
+    answer(STAT, stat({ path: '/w/gone', kind: 'missing' }))
     await openPanel()
     expect(byTest('panel-error').text()).toBe('That folder does not exist.')
     expect(byTest('panel-retry').exists()).toBe(false)
@@ -576,7 +612,8 @@ describe('Places (V17)', () => {
         ...Array.from({ length: 10 }, (_, i) => ({ path: `/w/x${i}`, used: 0 })),
       ),
     )
-    answer(STAT, stat({ path: '/home/u', kind: 'dir', mtime: 1 }))
+    // The watch's first stat, the home folder, then the watch again.
+    answer(STAT, start('/home/u'), stat({ path: '/home/u', kind: 'dir', mtime: 1 }), start('/home/u'))
     answer(LIST('/w/a'), page('/w/a', [], { parent: '/w' }))
     await openPanel()
     const button = wrapper.get('[data-test=panel-places]')
@@ -606,8 +643,7 @@ describe('Places (V17)', () => {
     answer(LIST('/home/u'), page('/home/u', [], { parent: '/home' }))
     answer('GET /api/agents/A1/recent-folders', 'network-error')
     answer('GET /api/agents/A2/recent-folders', recent({ path: '/w/b', used: 6 }))
-    answer(STAT, stat({ path: '/home/u', kind: 'dir', mtime: 1 }))
-    answer(LIST('/home/u'), page('/home/u', [], { parent: '/home' }))
+    answer(STAT, start('/home/u'), stat({ path: '/home/u', kind: 'dir', mtime: 1 }), start('/home/u'))
     await openPanel()
     await wrapper.get('[data-test=panel-places]').trigger('click')
     await settle()
@@ -623,7 +659,12 @@ describe('Places (V17)', () => {
   it("another machine's are read from it alone", async () => {
     remote()
     answer(LIST('/r/x', 0, 'm1'), page('/r/x', [], { parent: '/r' }))
-    answer('POST /api/machines/m1/api/files/stat', stat({ path: '/home/r', kind: 'dir', mtime: 1 }))
+    answer(
+      REMOTE_STAT,
+      start('/r/x'),
+      stat({ path: '/home/r', kind: 'dir', mtime: 1 }),
+      start('/r/x'),
+    )
     answer(
       'GET /api/machines/m1/api/agents/A9/recent-folders',
       { status: 200, body: { folders: [{ path: '/r/y', used: 3 }] } },
@@ -774,7 +815,183 @@ describe("what a machine's state shows (V24, V26)", () => {
   it('a root error sits outside the tree too', async () => {
     signedInWith([S1])
     answer(LIST('/w/p'), error(404, 'DIR_NOT_FOUND', 'That folder does not exist.'))
+    answer(STAT, stat({ path: '/w/p', kind: 'missing' }))
     await openPanel()
     outside('panel-error')
+  })
+})
+
+describe('keeping it current (V21, V22)', () => {
+  let n = 0
+  const changed = async (...paths: string[]) => {
+    lastSocket().serverSend({
+      machine: 'local',
+      seq: ++n,
+      type: 'files.changed',
+      session: null,
+      data: { paths },
+    })
+    await settle()
+  }
+  const watchBodies = () =>
+    calls.filter((c) => `${c.method} ${c.path}` === WATCH).map((c) => JSON.parse(c.body!))
+
+  it('a folder whose stat changed is read again, one that did not is not', async () => {
+    signedInWith([S1])
+    answer(
+      LIST('/w/p'),
+      page('/w/p', [dir('d'), file('a')], { parent: '/w', mtime: 10 }),
+      page('/w/p', [dir('d'), file('a'), file('b')], { parent: '/w', mtime: 11 }),
+    )
+    answer(LIST('/w/p/d'), page('/w/p/d', [], { parent: '/w/p', mtime: 5 }))
+    answer(
+      STAT,
+      start('/w/p', 10),
+      stat({ path: '/w/p', kind: 'dir', mtime: 10 }, { path: '/w/p/d', kind: 'dir', mtime: 5 }),
+      start('/w/p', 11),
+    )
+    await openPanel()
+    await hello({})
+    expect(watchBodies()[0]).toEqual({ paths: ['/w/p'] })
+    expect(listed(LIST('/w/p'))).toBe(1)
+    await rowOf('/w/p/d').get('[data-test=tree-item]').trigger('click')
+    await settle()
+    expect(watchBodies().at(-1)).toMatchObject({ paths: ['/w/p', '/w/p/d'] })
+    expect(listed(LIST('/w/p'))).toBe(1)
+    expect(listed(LIST('/w/p/d'))).toBe(1)
+
+    await changed('/w/p')
+    expect(listed(LIST('/w/p'))).toBe(2)
+    expect(names()).toEqual(['d', 'a', 'b'])
+    expect(where()?.expanded).toEqual(['/w/p/d'])
+
+    closeRightPanel()
+    await settle()
+    answer(STAT, start('/w/p', 12))
+    await changed('/w/p')
+    expect(listed(LIST('/w/p'))).toBe(2)
+  })
+
+  it('the same mtime reads nothing', async () => {
+    signedInWith([S1])
+    answer(LIST('/w/p'), page('/w/p', [file('a')], { parent: '/w', mtime: 10 }))
+    answer(STAT, start('/w/p', 10), start('/w/p', 10))
+    await openPanel()
+    await hello({})
+    await changed('/w/p')
+    expect(calls.filter((c) => c.path === '/api/files/stat')).toHaveLength(2)
+    expect(listed(LIST('/w/p'))).toBe(1)
+  })
+
+  it('an open folder gone from its folder read again closes', async () => {
+    signedInWith([S1])
+    answer(
+      LIST('/w/p'),
+      page('/w/p', [dir('d'), file('a')], { parent: '/w', mtime: 10 }),
+      page('/w/p', [file('a')], { parent: '/w', mtime: 11 }),
+    )
+    answer(LIST('/w/p/d'), page('/w/p/d', [], { parent: '/w/p', mtime: 5 }))
+    answer(STAT, start('/w/p', 10), start('/w/p', 10), start('/w/p', 11))
+    await openPanel()
+    await hello({})
+    await rowOf('/w/p/d').get('[data-test=tree-item]').trigger('click')
+    await settle()
+    await changed('/w/p')
+    expect(names()).toEqual(['a'])
+    expect(where()?.expanded).toEqual([])
+  })
+
+  it('the row at the top stays there as rows come above it, and does not move for rows below', async () => {
+    const f = Array.from({ length: 100 }, (_, i) => file(`f${String(i).padStart(3, '0')}`))
+    signedInWith([S1])
+    answer(
+      LIST('/w/p'),
+      page('/w/p', f, { parent: '/w', mtime: 10 }),
+      page('/w/p', [file('a1'), file('a2'), file('a3'), ...f], { parent: '/w', mtime: 11 }),
+      page('/w/p', [file('a1'), file('a2'), file('a3'), ...f, file('z1'), file('z2'), file('z3')], {
+        parent: '/w',
+        mtime: 12,
+      }),
+    )
+    answer(STAT, start('/w/p', 10), start('/w/p', 11), start('/w/p', 12))
+    await openPanel()
+    await hello({})
+    const tree = wrapper.get('[data-test=tree]').element as HTMLElement
+    tree.scrollTop = 50 * 28
+    tree.dispatchEvent(new Event('scroll'))
+    await settle()
+    const top = () =>
+      wrapper
+        .get(`[data-index="${Math.ceil(tree.scrollTop / 28)}"]`)
+        .attributes('data-path')
+    expect(top()).toBe('/w/p/f050')
+
+    await changed('/w/p')
+    expect(names()).toContain('f050')
+    expect(tree.scrollTop).toBe(53 * 28)
+    expect(top()).toBe('/w/p/f050')
+
+    await changed('/w/p')
+    expect(names()).toContain('f050')
+    expect(tree.scrollTop).toBe(53 * 28)
+  })
+})
+
+describe('offline (V23, V26)', () => {
+  const machineState = (state: string) => machineEvent('machine.state', { id: 'm1', state })
+
+  it('keeps what it read, greyed, and reads it all again once back', async () => {
+    remote()
+    answer(LIST('/r/x', 0, 'm1'), page('/r/x', [dir('d'), file('k')], { parent: '/r' }))
+    answer(LIST('/r/x/d', 0, 'm1'), page('/r/x/d', [file('in')], { parent: '/r/x' }))
+    answer(LIST('~'), page('/home/u', [], { parent: '/home' }))
+    answer(STAT, start('/home/u'))
+    await openPanel('/m/m1/sessions/S9')
+    await hello()
+    await rowOf('/r/x/d').get('[data-test=tree-item]').trigger('click')
+    await settle()
+    const tree = () => wrapper.get('[data-test=tree]')
+    ;(tree().element as HTMLElement).scrollTop = 40
+    tree().element.dispatchEvent(new Event('scroll'))
+
+    await machineState('offline')
+    expect(byTest('panel-offline').text()).toBe('box is offline. This may be out of date.')
+    expect(tree().element.contains(byTest('panel-offline').element)).toBe(false)
+    expect(tree().attributes()).toHaveProperty('data-stale')
+    expect(tree().classes()).toContain('opacity-60')
+    expect(names()).toEqual(['d', 'in', 'k'])
+    expect(rowOf('/r/x/k').get('[data-test=tree-item]').attributes()).toHaveProperty('disabled')
+    expect(rowOf('/r/x/k').get('[data-test=tree-download]').attributes('href')).toBe(undefined)
+    expect(rowOf('/r/x/d').get('[data-test=tree-set-root]').attributes()).toHaveProperty('disabled')
+    expect((tree().element as HTMLElement).scrollTop).toBe(40)
+
+    await machineState('connected')
+    expect(byTest('panel-offline').exists()).toBe(false)
+    expect(tree().attributes('data-stale')).toBe(undefined)
+    expect(listed(LIST('/r/x', 0, 'm1'))).toBe(2)
+    expect(listed(LIST('/r/x/d', 0, 'm1'))).toBe(2)
+    expect(where()).toEqual({ machine: 'm1', root: '/r/x', expanded: ['/r/x/d'] })
+    expect((tree().element as HTMLElement).scrollTop).toBe(40)
+
+    // Another machine can be picked while one is offline.
+    await machineState('offline')
+    await wrapper.get('#panel-machine').trigger('click')
+    await wrapper.findAll('#panel-machine-list li[role=option]')[0]!.trigger('mousedown')
+    await settle()
+    expect(where()?.machine).toBe('local')
+    expect(byTest('panel-offline').exists()).toBe(false)
+  })
+
+  it('offline since the page loaded: nothing read, then read once back', async () => {
+    remote({ state: 'offline' })
+    answer(LIST('/r/x', 0, 'm1'), page('/r/x', [file('k')], { parent: '/r' }))
+    await openPanel('/m/m1/sessions/S9')
+    await hello()
+    expect(byTest('panel-offline').text()).toBe('box is offline.')
+    expect(listed(LIST('/r/x', 0, 'm1'))).toBe(0)
+    await machineState('connected')
+    expect(byTest('panel-offline').exists()).toBe(false)
+    expect(listed(LIST('/r/x', 0, 'm1'))).toBe(1)
+    expect(names()).toEqual(['k'])
   })
 })

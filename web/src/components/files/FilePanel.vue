@@ -5,13 +5,26 @@
 //
 // Another machine offline or with a Hub that does not match keeps the tree read before, greyed
 // (decision 34); one whose Hub has no file routes says to update it in Machines (decision 19).
-import { computed, ref, watch } from 'vue'
-import { filesSupport } from '../../files/api'
-import { panelState } from '../../files/panel'
-import { pathKey } from '../../files/path'
-import { loadFolder, MACHINE_CODES, rowsOf, treeState } from '../../files/tree'
+//
+// While it shows, the root and the open folders are watched (I16): a folder whose stat changed
+// is read again, and a machine back reads everything again (it may have changed meanwhile).
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import type { MachineId } from '../../api'
+import { filesSupport, type StatItem } from '../../files/api'
+import { panelReady, panelState, toggleExpanded } from '../../files/panel'
+import { joinPath, parentOf, pathKey } from '../../files/path'
+import { watchStat, type WatchChange } from '../../files/watch'
+import {
+  loadFolder,
+  MACHINE_CODES,
+  refreshFolder,
+  rowsOf,
+  treeState,
+  type FolderState,
+} from '../../files/tree'
 import { machineOf, machinesState } from '../../machines'
 import { texts } from '../../texts'
+import { rightPanelShown } from '../../workspace/layout'
 import {
   canUpdate,
   canUpdateLocalFor,
@@ -102,6 +115,108 @@ function retry() {
   const l = loc.value
   if (l) void loadFolder(l.machine, l.root)
 }
+
+const folderOf = (m: MachineId, path: string): FolderState | undefined =>
+  treeState.machine === m ? treeState.folders.get(pathKey(m, path)) : undefined
+
+/** The root and every open folder read, each once: what is watched. */
+const watched = computed(() => {
+  const l = loc.value
+  if (!l || !rightPanelShown.value || !panelReady()) return null
+  if (filesSupport(l.machine) === 'outdated') return null
+  const m = l.machine
+  const rootState = folderOf(m, l.root)
+  // Read first: the first stat then compares with what was read.
+  if (rootState === undefined || rootState.status === 'loading') return null
+  const paths = new Map([[pathKey(m, l.root), l.root]])
+  for (const e of l.expanded) {
+    if (folderOf(m, e)?.status === 'ready' && !paths.has(pathKey(m, e))) paths.set(pathKey(m, e), e)
+  }
+  return { m, paths: [...paths.values()], key: [m, ...paths.keys()].join('\u0001') }
+})
+
+let unwatch: (() => void) | null = null
+watch(
+  () => watched.value?.key ?? null,
+  () => {
+    unwatch?.()
+    unwatch = null
+    const w = watched.value
+    if (w) unwatch = watchStat(w.m, w.paths, (c) => onWatch(w.m, c))
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => unwatch?.())
+
+/** The stat a folder was last told of: a reading that began before it may be out of date. */
+const lastStat = new Map<string, StatItem>()
+
+function onWatch(m: MachineId, c: WatchChange) {
+  if (c.type === 'online') readAll(m)
+  if (c.type !== 'changed') return
+  const key = pathKey(m, c.item.path)
+  lastStat.set(key, c.item)
+  void follow(m, c.item)
+}
+
+const outOfDate = (state: FolderState | undefined, item: StatItem) =>
+  state?.status === 'ready' && (item.kind !== 'dir' || item.mtime !== state.mtime)
+
+async function follow(m: MachineId, item: StatItem) {
+  const state = folderOf(m, item.path)
+  if (state?.status === 'error') {
+    // A folder that was not there, there now; a forward that timed out waits for Retry.
+    if (!state.retry && item.kind === 'dir') void loadFolder(m, item.path)
+    return
+  }
+  if (!outOfDate(state, item)) return
+  await refreshFolder(m, item.path)
+  // Read while it changed again: once more, if the last stat still says it differs.
+  const key = pathKey(m, item.path)
+  if (lastStat.get(key) === item && outOfDate(folderOf(m, item.path), item)) {
+    await refreshFolder(m, item.path)
+  }
+  forgetGone(m, item.path)
+}
+
+/** Reads again everything read (the machine is back): the root and the open folders. */
+function readAll(m: MachineId) {
+  const l = loc.value
+  if (!l || l.machine !== m) return
+  for (const path of [l.root, ...l.expanded]) {
+    const state = folderOf(m, path)
+    if (state?.status === 'ready') void refreshFolder(m, path).then(() => forgetGone(m, path))
+    else if (state?.status === 'error') void loadFolder(m, path)
+  }
+}
+
+/** Closes the open folders that folder `path`, read again whole, no longer holds. */
+function forgetGone(m: MachineId, path: string) {
+  const l = loc.value
+  const state = folderOf(m, path)
+  if (!l || l.machine !== m || state?.status !== 'ready') return
+  if (state.entries.length < state.total) return
+  const key = pathKey(m, path)
+  const there = new Set(
+    state.entries
+      .filter((e) => e.kind === 'dir')
+      .map((e) => pathKey(m, joinPath(m, state.path, e.name))),
+  )
+  for (const e of l.expanded) {
+    const parent = parentOf(m, e)
+    if (parent === null || pathKey(m, parent) !== key || there.has(pathKey(m, e))) continue
+    if (panelState.location?.expanded.includes(e)) toggleExpanded(e)
+  }
+}
+
+// A machine back (connected, its files readable) reads again what it showed. The watch says so
+// too; a reading on its way is not sent twice.
+watch(
+  () => [machine.value, support.value === 'ok'] as const,
+  ([m, ok], before) => {
+    if (ok && before && before[0] === m && !before[1]) readAll(m)
+  },
+)
 
 const notePlace = 'shrink-0 border-b border-line px-3 py-2 text-[12.5px]'
 const smallBtn =

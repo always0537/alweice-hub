@@ -156,14 +156,32 @@ export async function loadMore(m: MachineId, path: string): Promise<void> {
  * them are back. Not ready yet: read from the start. A machine that cannot be reached keeps it as
  * it was.
  */
-export async function refreshFolder(m: MachineId, path: string): Promise<void> {
+export function refreshFolder(m: MachineId, path: string): Promise<void> {
   const key = pathKey(m, path)
   const state = treeState.folders.get(key)
   if (treeState.machine !== m || state?.status !== 'ready') {
-    await loadFolder(m, path)
-    return
+    return loadFolder(m, path).then(() => {})
   }
+  // Already on its way (a machine back says so twice: its state, and the watch): that one.
+  const running = refreshing.get(key)
+  if (running && current(m, key, running.n)) return running.done
   const n = ask(key)
+  const done = readAgain(m, path, key, n, state).finally(() => {
+    if (refreshing.get(key)?.n === n) refreshing.delete(key)
+  })
+  refreshing.set(key, { n, done })
+  return done
+}
+
+const refreshing = new Map<string, { n: number; done: Promise<void> }>()
+
+async function readAgain(
+  m: MachineId,
+  path: string,
+  key: string,
+  n: number,
+  state: Ready,
+): Promise<void> {
   const want = state.entries.length
   try {
     let again = true
@@ -283,4 +301,5 @@ export function resetTree(): void {
   treeState.machine = null
   treeState.folders.clear()
   asked.clear()
+  refreshing.clear()
 }
