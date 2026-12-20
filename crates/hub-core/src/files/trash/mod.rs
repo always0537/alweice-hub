@@ -153,7 +153,8 @@ impl Trash {
                 let kind = if meta.is_dir() { "dir" } else { "file" };
                 let root = trash_folder(&*volumes, &data_dir, home.as_deref(), &tag, &path)
                     .map_err(|_| ItemError::no_trash())?;
-                set_up(&root).map_err(|_| ItemError::no_trash())?;
+                let ours = roots.contains(&root);
+                set_up(&root, ours).map_err(|_| ItemError::no_trash())?;
                 Ok(Found { root, kind })
             })
             .await
@@ -315,13 +316,13 @@ fn trash_folder(
     Ok(volume.root.join(name))
 }
 
-/// Makes the trash folder and its `files` folder.
-/// Makes the trash folder, when it is not there yet, and its `files` folder. A trash folder that
-/// is there is left as it is: setting its ACL again would pass it on, on Windows, to the items
-/// already in it, which keep the ACL of the folder they came from and must take it back with
-/// them when restored.
-fn set_up(root: &Path) -> io::Result<()> {
-    if !root.is_dir() {
+/// Makes the trash folder and its `files` folder. One this Hub made before (`ours`, in
+/// `trash_roots`) is left as it is: setting its ACL again would pass it on, on Windows, to the
+/// items already in it, which keep the ACL of the folder they came from and must take it back
+/// with them when restored. Any other folder at that name is set up, so one another user made
+/// first is made private, or refused when it is not theirs to give.
+fn set_up(root: &Path, ours: bool) -> io::Result<()> {
+    if !(ours && root.is_dir()) {
         hub_platform::create_trash_dir(root)?;
     }
     fs::create_dir_all(root.join(FILES_DIR))

@@ -238,29 +238,34 @@ async fn another_drive_uses_a_folder_at_its_root() {
 }
 
 #[tokio::test]
-async fn a_trash_folder_already_there_is_left_as_it_is() {
+async fn only_a_trash_folder_this_hub_made_is_left_as_it_is() {
     let s = setup();
     s.volumes.add(&s.data(), "data-drive");
     let root = s
         .home()
         .join(format!(".alweice-trash-{}", hub_tag(&s.data())));
-    // Made otherwise than as a trash folder: setting it up again would change it, and on
-    // Windows pass its ACL on to the items in it.
+    let not_private = || {
+        hub_platform::testing::trash_dir_problem(&root)
+            .unwrap()
+            .is_some()
+    };
+    // A folder at the name that this Hub did not make is set up as a trash folder.
     fs::create_dir(&root).unwrap();
-    assert!(
-        hub_platform::testing::trash_dir_problem(&root)
-            .unwrap()
-            .is_some()
-    );
-    let item = s.home().join("a.txt");
-    fs::write(&item, b"a").unwrap();
-    let id = s.trash.put(&item, Reason::Deleted).await.unwrap();
+    assert!(not_private());
+    let a = s.home().join("a.txt");
+    fs::write(&a, b"a").unwrap();
+    s.trash.put(&a, Reason::Deleted).await.unwrap();
+    assert!(!not_private());
+
+    // Once it is this Hub's, it is not set up again: on Windows that would pass its ACL on to
+    // the items in it. Changed by hand here so a second setup would show.
+    fs::remove_dir_all(&root).unwrap();
+    fs::create_dir(&root).unwrap();
+    let b = s.home().join("b.txt");
+    fs::write(&b, b"b").unwrap();
+    let id = s.trash.put(&b, Reason::Deleted).await.unwrap();
     assert!(root.join("files").join(&id).is_file());
-    assert!(
-        hub_platform::testing::trash_dir_problem(&root)
-            .unwrap()
-            .is_some()
-    );
+    assert!(not_private());
 }
 
 #[test]
