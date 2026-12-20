@@ -516,6 +516,26 @@
     height: 12px;
   }
 
+  /* File paths in answers that exist on the machine */
+  .md code.path-link {
+    cursor: pointer;
+    text-underline-offset: 2px;
+  }
+  .md code.path-link:hover {
+    text-decoration-line: underline;
+  }
+  .md code.path-link:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  @media (hover: none) and (pointer: coarse) {
+    .md code.path-link {
+      text-decoration-line: underline;
+      text-decoration-style: dotted;
+      text-decoration-color: var(--faint);
+    }
+  }
+
   /* Syntax highlighting */
   .hljs-keyword,
   .hljs-built_in,

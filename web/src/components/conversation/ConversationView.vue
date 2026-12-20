@@ -72,6 +72,7 @@ import {
 import { compactionBusy } from '../../conversation'
 import { clearDraft, DRAFT_SAVE_MS, loadDraft, saveDraft } from '../../draft'
 import { eventsState, onMachineResync, onResync, onSessionEvent } from '../../events'
+import { conversationPathsKey } from '../../files/pathLinks'
 import { machineOf, machinesState } from '../../machines'
 import { isRunning } from '../../update'
 import { selectedMachine } from '../../selected'
@@ -106,6 +107,10 @@ provide(machineKey, machine)
 const shownKey = computed(() => `${machine.value}/${id.value}`)
 const current = computed(
   () => sessionsOf(machine.value).sessions?.find((s) => s.id === id.value) ?? null,
+)
+provide(
+  conversationPathsKey,
+  computed(() => ({ machine: machine.value, cwd: current.value?.cwd ?? null })),
 )
 const live = computed(() => current.value !== null && current.value.state !== 'ended')
 // Its machine cannot be reached now, or runs a Hub whose API differs: read-only.
