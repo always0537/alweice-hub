@@ -222,7 +222,7 @@ describe('the way in and out (V1)', () => {
 describe('when it cannot be used (V10)', () => {
   it('a machine offline: the way in is off, and an open view says so with nothing to press', async () => {
     remote()
-    answer(TRASH('m1'), { status: 200, body: { items: [] } })
+    answer(TRASH('m1'), trash(item('A')))
     await openPanel('/m/m1/sessions/S9')
     await hello()
     await openTrash()
@@ -230,6 +230,7 @@ describe('when it cannot be used (V10)', () => {
 
     await machineEvent('machine.state', { id: 'm1', state: 'offline' })
     expect(byTest('trash-blocked').text()).toBe(texts.filesOffline('box'))
+    expect(wrapper.findAll('[data-test=trash-row]')).toHaveLength(1)
     for (const b of wrapper.get('[data-test=trash]').findAll('button')) {
       if (b.attributes('data-test') === 'trash-back') continue
       expect(b.attributes()).toHaveProperty('disabled')
@@ -379,5 +380,150 @@ describe('following the trash (V9)', () => {
     await trashEvent()
     // Row 21 was the first fully in view, 42px down; two rows came above it.
     expect(list.scrollTop).toBe(20 * ROW + 10 + 2 * ROW)
+  })
+})
+
+const RESTORE = 'POST /api/files/trash/restore'
+const FOREVER = 'POST /api/files/trash/delete'
+const EMPTY = 'POST /api/files/trash/empty'
+const bodiesOf = (key: string) =>
+  calls.filter((c) => `${c.method} ${c.path}` === key).map((c) => c.body)
+const rowOf = (id: string) => wrapper.get(`[data-test=trash-row][data-id="${id}"]`)
+const notice = () => byTest('file-notice-text')
+const dialogTitle = () => wrapper.get('dialog h2').text()
+
+describe('restoring (V5, V6, V7)', () => {
+  it("restores the row's item through the shared flow, says so, and reads the trash again", async () => {
+    signedInWith([S1])
+    answer(TRASH(), trash(item('A', { name: 'report.md' })), trash())
+    answer(RESTORE, { status: 200, body: { items: [{ id: 'A', path: '/w/p/report.md' }] } })
+    await openPanel()
+    await openTrash()
+    await rowOf('A').get('[data-test=trash-restore]').trigger('click')
+    await settle()
+    expect(bodiesOf(RESTORE)).toEqual(['{"ids":["A"]}'])
+    expect(notice().text()).toBe('Restored report.md.')
+    expect(listed(TRASH())).toBe(2)
+    expect(byTest('trash-empty').exists()).toBe(true)
+  })
+
+  it("keeps that row's buttons off while it is restored, then reads the trash again", async () => {
+    signedInWith([S1])
+    answer(TRASH(), trash(item('A'), item('B')))
+    const restoring = later()
+    answer(RESTORE, restoring.reply)
+    await openPanel()
+    await openTrash()
+    await rowOf('A').get('[data-test=trash-restore]').trigger('click')
+    await settle()
+    for (const b of ['trash-restore', 'trash-delete']) {
+      expect(rowOf('A').get(`[data-test=${b}]`).attributes()).toHaveProperty('disabled')
+      expect(rowOf('B').get(`[data-test=${b}]`).attributes()).not.toHaveProperty('disabled')
+    }
+    expect(listed(TRASH())).toBe(1)
+    restoring.give({ status: 200, body: { items: [] } })
+    await settle()
+    expect(rowOf('A').get('[data-test=trash-restore]').attributes()).not.toHaveProperty('disabled')
+    expect(listed(TRASH())).toBe(2)
+  })
+
+  it('a part skipped counts as restored; a failure says why; all skipped says nothing', async () => {
+    signedInWith([S1])
+    answer(TRASH(), trash(item('A', { name: 'report.md' }), item('B', { name: 'b.txt' })))
+    answer(
+      RESTORE,
+      { status: 200, body: { items: [{ id: 'A', path: '/w/p/report.md', partial: true }] } },
+      {
+        status: 200,
+        body: {
+          items: [{ id: 'B', error: { code: 'PERMISSION_DENIED', message: 'Access is denied.' } }],
+        },
+      },
+      { status: 200, body: { items: [] } },
+    )
+    await openPanel()
+    await openTrash()
+    await rowOf('A').get('[data-test=trash-restore]').trigger('click')
+    await settle()
+    expect(notice().text()).toBe('Restored report.md.')
+
+    await rowOf('B').get('[data-test=trash-restore]').trigger('click')
+    await settle()
+    expect(notice().text()).toBe('Restored 0 of 1. 1 failed.')
+    await wrapper.get('[data-test=file-notice-details]').trigger('click')
+    expect(wrapper.get('[data-test=file-notice-list]').text()).toBe('b.txt — permission denied')
+
+    hideNotice()
+    await settle()
+    await rowOf('A').get('[data-test=trash-restore]').trigger('click')
+    await settle()
+    expect(notice().exists()).toBe(false)
+  })
+})
+
+describe('deleting for good and emptying (V8)', () => {
+  it('asks before deleting an item for good; Cancel sends nothing', async () => {
+    signedInWith([S1])
+    answer(TRASH(), trash(item('A', { name: 'report.md' })), trash())
+    answer(FOREVER, { status: 200, body: {} })
+    await openPanel()
+    await openTrash()
+    await rowOf('A').get('[data-test=trash-delete]').trigger('click')
+    await settle()
+    expect(dialogTitle()).toBe("Delete report.md forever? This can't be undone.")
+    expect(wrapper.get('[data-test=trash-cancel]').text()).toBe('Cancel')
+    expect(wrapper.get('[data-test=trash-confirm]').text()).toBe('Delete forever')
+    await wrapper.get('[data-test=trash-cancel]').trigger('click')
+    await settle()
+    expect(wrapper.find('dialog').exists()).toBe(false)
+    expect(listed(FOREVER)).toBe(0)
+
+    await rowOf('A').get('[data-test=trash-delete]').trigger('click')
+    await settle()
+    await wrapper.get('[data-test=trash-confirm]').trigger('click')
+    await settle()
+    expect(bodiesOf(FOREVER)).toEqual(['{"ids":["A"]}'])
+    expect(listed(TRASH())).toBe(2)
+    expect(rows()).toHaveLength(0)
+  })
+
+  it("asks before emptying, naming how many; off when there's nothing", async () => {
+    signedInWith([S1])
+    answer(TRASH(), trash(item('A'), item('B'), item('C')), trash())
+    answer(EMPTY, { status: 200, body: {} })
+    await openPanel()
+    await openTrash()
+    const all = () => wrapper.get('[data-test=trash-empty-all]')
+    expect(all().text()).toBe('Empty trash')
+    await all().trigger('click')
+    await settle()
+    expect(dialogTitle()).toBe('Empty the trash? 3 items will be deleted forever.')
+    await wrapper.get('[data-test=trash-cancel]').trigger('click')
+    await settle()
+    expect(listed(EMPTY)).toBe(0)
+
+    await all().trigger('click')
+    await settle()
+    await wrapper.get('[data-test=trash-confirm]').trigger('click')
+    await settle()
+    expect(bodiesOf(EMPTY)).toEqual(['{}'])
+    expect(byTest('trash-empty').exists()).toBe(true)
+    expect(all().attributes()).toHaveProperty('disabled')
+  })
+
+  it('keeps every button off while emptying', async () => {
+    signedInWith([S1])
+    answer(TRASH(), trash(item('A'), item('B')))
+    answer(EMPTY, 'pending')
+    await openPanel()
+    await openTrash()
+    await wrapper.get('[data-test=trash-empty-all]').trigger('click')
+    await settle()
+    await wrapper.get('[data-test=trash-confirm]').trigger('click')
+    await settle()
+    for (const b of wrapper.get('[data-test=trash]').findAll('button')) {
+      if (b.attributes('data-test') === 'trash-back') continue
+      expect(b.attributes()).toHaveProperty('disabled')
+    }
   })
 })
