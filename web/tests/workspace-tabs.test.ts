@@ -55,6 +55,22 @@ function signedInWith(sessions: Session[]) {
   for (const s of sessions) answer(`GET /api/sessions/${s.id}/items`, 'pending')
 }
 
+/** What a file's tab asks for once it shows `path` (PRD37-S7): its first piece, the watch, a stat. */
+function servedFile(path: string, text = 'x') {
+  const raw = new TextEncoder().encode(text)
+  const size = String(raw.length)
+  answer(`GET /api/files/content?path=${encodeURIComponent(path)}&offset=0`, {
+    status: 200,
+    headers: { 'X-File-Size': size, 'X-File-Mtime': '1', 'X-File-Kind': 'text', 'X-File-Encoding': 'utf-8' },
+    raw,
+  })
+  answer('POST /api/files/watch', { status: 200, body: { lease: 'L1', watching: [path], fallback: [] } })
+  answer('POST /api/files/stat', {
+    status: 200,
+    body: { items: [{ path, kind: 'file', size: raw.length, mtime: 1 }] },
+  })
+}
+
 const session = (id: string, machine = 'local'): Tab => ({ kind: 'session', machine, id })
 const ids = () => tabs.value.map((t) => (t.kind === 'session' ? t.id : t.path))
 const currentId = () => {
@@ -656,6 +672,7 @@ describe('files', () => {
   })
 
   it('an address opens its file once its code is read', async () => {
+    servedFile('/w/b.txt')
     const reply = later()
     answer('POST /api/files/link/resolve', reply.reply)
     signedInWith([])
@@ -717,6 +734,7 @@ describe('files', () => {
   })
 
   it("a file's tab stays when lists change; locking forgets the codes", async () => {
+    servedFile('/w/a.md')
     answer('POST /api/files/link', { status: 200, body: { code: 'c1' } })
     await withBox()
     lastSocket().serverOpen()

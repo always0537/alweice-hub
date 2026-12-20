@@ -21,6 +21,8 @@ import { reloadForProxy } from './api'
 import { useCommands } from './commands'
 import { startConversationCache } from './conversations'
 import { eventsState } from './events'
+import { startFileTabs } from './files/fileTabs'
+import './files/registerViewers'
 import { conversationGone, trackGone } from './gone'
 import { localUpdateState } from './localUpdate'
 import { lockState } from './lock'
@@ -138,6 +140,7 @@ const content = computed(() => {
 // the address, and close a conversation gone, also while locked (workspace/tabs.ts).
 trackGone(router)
 startTabs(router)
+startFileTabs()
 
 watch(() => [session.phase, session.signedIn, route.path], placeByState)
 // Picking a conversation or a file on a narrow screen closes the drawer it was picked in.

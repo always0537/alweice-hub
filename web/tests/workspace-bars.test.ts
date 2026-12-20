@@ -60,6 +60,22 @@ function signedInWith(sessions: Session[]) {
   for (const s of sessions) answer(`GET /api/sessions/${s.id}/items`, 'pending')
 }
 
+/** What a file's tab asks for once it shows `path` (PRD37-S7): its first piece, the watch, a stat. */
+function servedFile(path: string, text = 'x') {
+  const raw = new TextEncoder().encode(text)
+  const size = String(raw.length)
+  answer(`GET /api/files/content?path=${encodeURIComponent(path)}&offset=0`, {
+    status: 200,
+    headers: { 'X-File-Size': size, 'X-File-Mtime': '1', 'X-File-Kind': 'text', 'X-File-Encoding': 'utf-8' },
+    raw,
+  })
+  answer('POST /api/files/watch', { status: 200, body: { lease: 'L1', watching: [path], fallback: [] } })
+  answer('POST /api/files/stat', {
+    status: 200,
+    body: { items: [{ path, kind: 'file', size: raw.length, mtime: 1 }] },
+  })
+}
+
 const session = (id: string, machine = 'local'): Tab => ({ kind: 'session', machine, id })
 const file = (path: string, machine = 'local'): Tab => ({ kind: 'file', machine, path })
 
@@ -287,10 +303,11 @@ describe('the files panel on a wide screen', () => {
 describe('a file tab', () => {
   it('shows the file in place of the conversation', async () => {
     answer('POST /api/files/link/resolve', { status: 200, body: { machine: 'local', path: '/w/b.txt' } })
+    servedFile('/w/b.txt')
     signedInWith([])
     await open('/files/zz')
     expect(activeTab.value).toEqual(file('/w/b.txt'))
-    expect(wrapper.get('[data-test=content] [data-test=file-tab]').text()).toBe('b.txt')
+    expect(wrapper.get('[data-test=content] [data-test=file-tab] [data-test=text-code]').text()).toBe('x')
     expect(tabOf(file('/w/b.txt')).attributes('aria-current')).toBe('page')
   })
 })
@@ -314,6 +331,7 @@ describe('the narrow-screen bar', () => {
 
   it("a file's tab: its name, nothing to rename and no status", async () => {
     answer('POST /api/files/link/resolve', { status: 200, body: { machine: 'local', path: '/w/b.txt' } })
+    servedFile('/w/b.txt')
     signedInWith([])
     await open('/files/zz')
     expect(narrow().get('[data-test=narrow-title]').text()).toBe('b.txt')
@@ -384,6 +402,7 @@ describe('the files panel on a narrow screen', () => {
   })
 
   it('opening a file from it closes it and puts the focus on the content', async () => {
+    servedFile('/w/a.md')
     answer(
       'POST /api/files/link',
       { status: 200, body: { code: 'c1' } },

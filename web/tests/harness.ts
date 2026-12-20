@@ -116,11 +116,14 @@ Element.prototype.matches = function (this: Element, selector: string) {
   return matches.call(this, selector)
 } as typeof matches
 
-/** `raw`: the body's bytes as they are, instead of `body` as JSON. */
+/**
+ * `raw`: the body's bytes as they are, instead of `body` as JSON; a stream that errors stands for
+ * a connection cut while the body is read.
+ */
 type Answered = {
   status: number
   body?: unknown
-  raw?: Uint8Array
+  raw?: Uint8Array | ReadableStream<Uint8Array>
   headers?: Record<string, string>
 }
 /** `redirect`: what fetch gives for a redirect it does not follow (`redirect: 'manual'`). */
