@@ -13,11 +13,10 @@ pub(crate) mod delete;
 pub(crate) mod events;
 pub(crate) mod merge;
 
-use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
@@ -86,9 +85,6 @@ pub(crate) struct Trash {
     volumes: Arc<dyn Volumes>,
     events: TrashEvents,
     log: Log,
-    /// The trash folders set up since the core started: setting one up again resets its ACL,
-    /// which on Windows walks everything already in it.
-    made: Mutex<HashSet<PathBuf>>,
 }
 
 /// What `put` learned about the item before moving it.
@@ -118,7 +114,6 @@ impl Trash {
             volumes,
             events: TrashEvents::start(publish),
             log,
-            made: Mutex::new(HashSet::new()),
         })
     }
 
@@ -148,7 +143,6 @@ impl Trash {
                 (path.to_path_buf(), self.data_dir.clone(), self.home.clone());
             let volumes = self.volumes.clone();
             let tag = self.tag.clone();
-            let made = self.made.lock().unwrap_or_else(|p| p.into_inner()).clone();
             tokio::task::spawn_blocking(move || {
                 let protected =
                     Protected::new(hub_platform::host_os(), &data_dir, home.as_deref(), &roots);
@@ -159,9 +153,7 @@ impl Trash {
                 let kind = if meta.is_dir() { "dir" } else { "file" };
                 let root = trash_folder(&*volumes, &data_dir, home.as_deref(), &tag, &path)
                     .map_err(|_| ItemError::no_trash())?;
-                if !made.contains(&root) || !root.join(FILES_DIR).is_dir() {
-                    set_up(&root).map_err(|_| ItemError::no_trash())?;
-                }
+                set_up(&root).map_err(|_| ItemError::no_trash())?;
                 Ok(Found { root, kind })
             })
             .await
@@ -177,10 +169,6 @@ impl Trash {
             })
             .await
             .map_err(|_| ItemError::no_trash())?;
-        self.made
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(found.root.clone());
 
         let now = self.clock.now();
         let id = new_id(now);
@@ -328,8 +316,14 @@ fn trash_folder(
 }
 
 /// Makes the trash folder and its `files` folder.
+/// Makes the trash folder, when it is not there yet, and its `files` folder. A trash folder that
+/// is there is left as it is: setting its ACL again would pass it on, on Windows, to the items
+/// already in it, which keep the ACL of the folder they came from and must take it back with
+/// them when restored.
 fn set_up(root: &Path) -> io::Result<()> {
-    hub_platform::create_trash_dir(root)?;
+    if !root.is_dir() {
+        hub_platform::create_trash_dir(root)?;
+    }
     fs::create_dir_all(root.join(FILES_DIR))
 }
 

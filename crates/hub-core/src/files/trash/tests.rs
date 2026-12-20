@@ -237,6 +237,32 @@ async fn another_drive_uses_a_folder_at_its_root() {
     assert_eq!(s.roots(), want);
 }
 
+#[tokio::test]
+async fn a_trash_folder_already_there_is_left_as_it_is() {
+    let s = setup();
+    s.volumes.add(&s.data(), "data-drive");
+    let root = s
+        .home()
+        .join(format!(".alweice-trash-{}", hub_tag(&s.data())));
+    // Made otherwise than as a trash folder: setting it up again would change it, and on
+    // Windows pass its ACL on to the items in it.
+    fs::create_dir(&root).unwrap();
+    assert!(
+        hub_platform::testing::trash_dir_problem(&root)
+            .unwrap()
+            .is_some()
+    );
+    let item = s.home().join("a.txt");
+    fs::write(&item, b"a").unwrap();
+    let id = s.trash.put(&item, Reason::Deleted).await.unwrap();
+    assert!(root.join("files").join(&id).is_file());
+    assert!(
+        hub_platform::testing::trash_dir_problem(&root)
+            .unwrap()
+            .is_some()
+    );
+}
+
 #[test]
 fn two_hubs_have_different_tags() {
     let a = hub_tag(Path::new("/home/wc/.alweice-hub"));

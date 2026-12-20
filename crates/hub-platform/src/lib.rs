@@ -233,9 +233,11 @@ pub fn volume_of(path: &Path) -> io::Result<Volume> {
 
 /// Makes the folder at `path` (and any missing folder above it) as a trash folder only this
 /// user can open. Linux: mode `0700`. Windows: a protected DACL giving full control to the
-/// current user, SYSTEM and Administrators only, inherited by what is put in it, so nothing is
-/// taken from a drive root that lets every user read; and the hidden attribute. A folder that
-/// already exists is set up the same way. See [`volume_of`] for why this is a plain function.
+/// current user, SYSTEM and Administrators only, inherited by what is made in it, so nothing is
+/// taken from a drive root that lets every user read; and the hidden attribute. An item moved in
+/// keeps its own ACL, but calling this again on a folder that already exists sets it up the same
+/// way and passes the inheritable ACEs on to everything in it. See [`volume_of`] for why this is
+/// a plain function.
 pub fn create_trash_dir(path: &Path) -> io::Result<()> {
     os::create_trash_dir(path)
 }
