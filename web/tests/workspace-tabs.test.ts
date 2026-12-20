@@ -1,7 +1,7 @@
 // The main area's tabs (PRD-37): opening, switching and closing them with the address, going
 // back and forward, and closing a conversation's tab once it is gone.
 import { describe, expect, it, vi } from 'vitest'
-import { resetSession } from '../src/session'
+import { resetSession, session as appSession } from '../src/session'
 import { resetSessions } from '../src/sessions'
 import type { MachineView, Session } from '../src/api'
 import FileTab from '../src/components/files/FileTab.vue'
@@ -659,6 +659,21 @@ describe('files', () => {
     expect(wrapper.get('[data-test=link-gone]').text()).toBe('This link no longer works.')
     expect(tabs.value).toEqual([])
     expect(wrapper.find('[data-test=unreachable]').exists()).toBe(false)
+  })
+
+  it("can't reach the core: asked again once it answers", async () => {
+    answer('POST /api/files/link/resolve', 'network-error', {
+      status: 200,
+      body: { machine: 'local', path: '/w/b.txt' },
+    })
+    signedInWith([])
+    await open('/files/zz')
+    expect(wrapper.find('[data-test=unreachable]').exists()).toBe(true)
+    expect(tabs.value).toEqual([])
+    appSession.phase = 'ready'
+    await settle()
+    expect(resolvePosts()).toHaveLength(2)
+    expect(activeTab.value).toEqual(file('/w/b.txt'))
   })
 
   it("another machine's code on a machine's address no longer works", async () => {

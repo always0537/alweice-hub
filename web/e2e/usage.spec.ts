@@ -202,9 +202,13 @@ test('usage rows follow the conversations', async ({ page }) => {
   await page.goto('/')
   await expect(toggleOf(page)).toBeVisible()
   await expect(rowsIn(page)).toHaveCount(0)
+  // One not on the list opens as a tab while the list is read, then closes to the tab next to
+  // it, the second conversation (PRD-37): its row.
   await page.goto('/sessions/nope')
+  await expect(page).toHaveURL(new RegExp(`/sessions/${second}$`))
   await expect(toggleOf(page)).toBeVisible()
-  await expect(rowsIn(page)).toHaveCount(0)
+  await expect(rowsIn(page)).toHaveCount(1)
+  await expect(row2).toHaveCount(1)
 
   // Open: both.
   await page.goto('/')

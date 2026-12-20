@@ -321,7 +321,8 @@ test('unavailable, remove and errors', async ({ page }) => {
   await alpha().locator('..').getByTestId('delete-session').click()
   await page.getByTestId('confirm-remove-session').click()
   await expect(alpha()).toHaveCount(0)
-  await expect(page.getByTestId('empty-title')).toHaveText('Pick a conversation')
+  // Its tab closes, and the tab next to it (Beta) shows (PRD-37).
+  await expect(page.getByTestId('narrow-title')).toHaveText('Beta')
   writeScript(both)
   await addExisting(page, 'Alpha')
   // Added again: it is the newest on the list now.
@@ -359,7 +360,8 @@ test('unavailable, remove and errors', async ({ page }) => {
   )
   await page.getByTestId('confirm-remove-session').click()
   await expect(rowsOf(page).filter({ hasText: 'Beta' })).toHaveCount(0)
-  await expect(page.getByTestId('empty-title')).toHaveText('Pick a conversation')
+  // Its tab closes, and the tab next to it (Alpha) shows (PRD-37).
+  await expect(page.getByTestId('narrow-title')).toHaveText('Alpha')
   expect(readFileSync(scriptPath, 'utf8')).toBe(before)
 
   // 12. Removing the agent takes Alpha with it; the other agent has nothing to take.
