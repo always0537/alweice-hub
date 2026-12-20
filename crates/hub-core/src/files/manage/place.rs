@@ -29,8 +29,6 @@ pub(crate) fn place_no_replace(from: &Path, to: &Path) -> Result<(), PlaceError>
 
 /// What takes an item out of the way so a new one can have its name.
 #[async_trait::async_trait]
-// Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-#[allow(dead_code)]
 pub(crate) trait Replacer: Send + Sync {
     /// Moves what is at `path` out of the way (S2: into the trash as `Replaced`).
     async fn replace_out(&self, path: &Path) -> Result<(), ItemError>;
@@ -210,8 +208,6 @@ fn place_keeping_both(from: &Path, to: &Path) -> Result<PathBuf, ItemError> {
 
 /// One item met by [`walk_no_follow`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-// Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-#[allow(dead_code)]
 pub(crate) struct Entry {
     pub path: PathBuf,
     /// The path under the root, `/` between parts; empty for the root itself.
@@ -222,8 +218,6 @@ pub(crate) struct Entry {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-// Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-#[allow(dead_code)]
 pub(crate) enum EntryKind {
     File,
     Dir,
@@ -236,8 +230,6 @@ pub(crate) enum EntryKind {
 /// Every item under `root`, `root` first: depth first, each folder before what is in it, each
 /// level in name order. Links are items of their own and are not followed. A folder that
 /// cannot be read gives an error right after its own entry, and the walk goes on.
-// Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-#[allow(dead_code)]
 pub(crate) fn walk_no_follow(root: &Path) -> impl Iterator<Item = io::Result<Entry>> {
     Walk {
         pending: vec![Pending::Item {
@@ -247,23 +239,17 @@ pub(crate) fn walk_no_follow(root: &Path) -> impl Iterator<Item = io::Result<Ent
     }
 }
 
-// Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-#[allow(dead_code)]
 enum Pending {
     Item { path: PathBuf, rel: String },
     Failed(io::Error),
 }
 
-// Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-#[allow(dead_code)]
 struct Walk {
     /// What is left, the next item last.
     pending: Vec<Pending>,
 }
 
 impl Walk {
-    // Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-    #[allow(dead_code)]
     fn visit(&mut self, path: PathBuf, rel: String) -> io::Result<Entry> {
         let meta = fs::symlink_metadata(&path).map_err(|e| with_path(&path, e))?;
         let ft = meta.file_type();
@@ -309,16 +295,12 @@ impl Walk {
     }
 }
 
-// Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-#[allow(dead_code)]
 fn children(dir: &Path) -> io::Result<Vec<OsString>> {
     fs::read_dir(dir)?
         .map(|e| e.map(|e| e.file_name()))
         .collect()
 }
 
-// Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-#[allow(dead_code)]
 fn with_path(path: &Path, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("{}: {e}", path.display()))
 }
