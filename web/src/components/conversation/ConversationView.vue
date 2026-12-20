@@ -70,7 +70,7 @@ import {
   type ConversationUi,
 } from '../../conversations'
 import { compactionBusy } from '../../conversation'
-import { clearDraft, saveDraft, takeDraft } from '../../draft'
+import { clearDraft, loadDraft, saveDraft } from '../../draft'
 import { eventsState, onMachineResync, onResync, onSessionEvent } from '../../events'
 import { lockState } from '../../lock'
 import { machineOf, machinesState } from '../../machines'
@@ -115,9 +115,6 @@ const machine = computed<MachineId>(() => selectedMachine(route))
 provide(machineKey, machine)
 // Which conversation is shown: an id alone could be another machine's too.
 const shownKey = computed(() => `${machine.value}/${id.value}`)
-/** What a draft is kept under: the id for this machine's conversations, as before PRD-33. */
-const draftKey = (m: MachineId, sessionId: string) =>
-  m === 'local' ? sessionId : `${m}/${sessionId}`
 const current = computed(
   () => sessionsOf(machine.value).sessions?.find((s) => s.id === id.value) ?? null,
 )
@@ -298,7 +295,7 @@ async function send() {
     // A message is sent as it was typed.
     if (command) await sendCommand(sessionId, command, m)
     else await sendPrompt(sessionId, typed, m)
-    clearDraft()
+    clearDraft(at)
     if (at === shownKey.value) text.value = ''
   } catch (e) {
     // What was typed stays.
@@ -754,8 +751,9 @@ watch(
     const m = machine.value
     resetPage()
     // What was typed here when the page locked comes back, with the focus (PRD-27).
-    const draft = takeDraft(draftKey(m, sessionId))
+    const draft = loadDraft(key)
     if (draft !== null) {
+      clearDraft(key)
       text.value = draft
       focusDraft = true
       void nextTick(focusDraftWhenShown)
@@ -798,7 +796,7 @@ watch(readOnly, (now) => {
 watch(
   () => lockState.locked,
   (locked) => {
-    if (locked && current.value) saveDraft(draftKey(machine.value, id.value), text.value)
+    if (locked && current.value) saveDraft(shownKey.value, text.value)
   },
   { flush: 'sync' },
 )

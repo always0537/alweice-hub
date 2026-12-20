@@ -45,7 +45,7 @@ import {
 } from './api'
 import { resetCommands } from './commands'
 import { resetConversationCache } from './conversations'
-import { clearDraft } from './draft'
+import { clearAllDrafts } from './draft'
 import {
   onMachineEvent,
   onMachineResync,
@@ -547,7 +547,7 @@ export function watchSignIn(): void {
   watch(
     () => session.phase === 'ready' && !session.signedIn,
     (signedOut) => {
-      if (signedOut) clearDraft()
+      if (signedOut) clearAllDrafts()
     },
     { immediate: true },
   )
