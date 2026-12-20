@@ -8,9 +8,9 @@
 // were added or taken above it; a new root starts at the top.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import type { MachineId } from '../../api'
-import { downloadUrl, filesSupport } from '../../files/api'
+import { filesSupport } from '../../files/api'
 import { filesManage } from '../../files/manage'
-import { panelReady, panelState, setRoot, toggleExpanded } from '../../files/panel'
+import { panelReady, panelState, toggleExpanded } from '../../files/panel'
 import { parentOf, pathKey } from '../../files/path'
 import { loadFolder, loadMore, treeState, type TreeRow } from '../../files/tree'
 import {
@@ -25,6 +25,7 @@ import { texts } from '../../texts'
 import { touchPrimary } from '../../touch'
 import { openFile } from '../../workspace/tabs'
 import Icon from '../ui/Icon.vue'
+import RowMenu from './RowMenu.vue'
 
 const { rows, machine, stale } = defineProps<{
   rows: TreeRow[]
@@ -106,14 +107,22 @@ const range = computed(() => {
   return { first, last }
 })
 
+const menu = useTemplateRef<InstanceType<typeof RowMenu>>('menu')
+/** The key of the row whose menu is open. */
+const menuKey = computed(() => menu.value?.openKey ?? null)
+
 /** The rows drawn, with their index. */
 const drawn = computed(() => {
   const { first, last } = range.value
   const out: { row: TreeRow; i: number }[] = []
   for (let i = first; i < last; i++) out.push({ row: rows[i]!, i })
-  // The row with the focus stays drawn: scrolled out and taken away, the focus would be lost.
+  // The row with the focus, and the one whose menu is open, stay drawn: scrolled out and taken
+  // away, the focus would be lost and the menu would have no row.
+  const keep = new Set<number>()
   const c = current.value
-  if (focused.value && c >= 0 && (c < first || c >= last)) out.push({ row: rows[c]!, i: c })
+  if (focused.value && c >= 0) keep.add(c)
+  if (menuKey.value !== null) keep.add(rows.findIndex((r) => r.key === menuKey.value))
+  for (const k of keep) if (k >= 0 && (k < first || k >= last)) out.push({ row: rows[k]!, i: k })
   return out
 })
 
@@ -124,6 +133,7 @@ const revealedKey = computed(() => {
 
 function activate(row: EntryRow) {
   if (stale) return
+  menu.value?.close(false)
   focusKey.value = row.key
   focusAt = rows.indexOf(row)
   if (row.dir) toggleExpanded(row.path)
@@ -192,6 +202,13 @@ function onKey(e: KeyboardEvent) {
     case 'Enter':
       // Not left to the button: a key on it does not always turn into a click.
       activate(row)
+      break
+    case 'ContextMenu':
+      openMenu(row)
+      break
+    case 'F10':
+      if (!e.shiftKey) return
+      openMenu(row)
       break
     default:
       return
@@ -292,14 +309,14 @@ const indent = (depth: number) => ({ paddingLeft: `${4 + depth * 12}px` })
 const canChange = computed(() => !stale && filesManage(machine) === 'ok')
 const draggable = computed(() => canChange.value && rowsDraggable())
 
-/** The rows a drag of `row` takes: every one selected when it is, else itself. */
-function rowsOf(row: EntryRow): EntryRow[] {
+/** The rows an action on `row` is for: every one selected when it is, else itself. */
+function targetRows(row: EntryRow): EntryRow[] {
   const chosen = selectedRows(machine)
   return chosen.some((r) => r.key === row.key) ? chosen : [row]
 }
 
 function onDragStart(row: EntryRow, e: DragEvent) {
-  startRowDrag(rowsOf(row), e)
+  startRowDrag(targetRows(row), e)
 }
 
 /** The key of the folder a drop would go in, for its look; the root's key for the root. */
@@ -357,6 +374,40 @@ function onDrop(e: DragEvent) {
   at.handler.drop({ machine, folder: at.target.path }, e)
 }
 
+const rowEl = (key: string) =>
+  [...(treeEl.value?.querySelectorAll<HTMLElement>('[data-test=tree-row]') ?? [])].find(
+    (el) => rows[Number(el.dataset.index)]?.key === key,
+  ) ?? null
+
+/** Opens the menu of `row`: at `point`, or below its "⋯" button. */
+function openMenu(row: EntryRow, point?: { x: number; y: number }) {
+  if (stale) return
+  const el = rowEl(row.key)
+  if (!el) return
+  focusKey.value = row.key
+  focusAt = rows.indexOf(row)
+  const more = el.querySelector<HTMLElement>('[data-test=tree-menu]') ?? el
+  void menu.value?.openFor(row, targetRows(row), el, point ?? more)
+}
+
+function toggleMenu(row: EntryRow) {
+  if (menuKey.value === row.key) menu.value?.close(true)
+  else openMenu(row)
+}
+
+function onContextMenu(row: EntryRow, e: MouseEvent) {
+  if (stale) return
+  e.preventDefault()
+  openMenu(row, { x: e.clientX, y: e.clientY })
+}
+
+/** The menu closed: the focus goes back to its row when asked. */
+function onMenuClosed(refocus: boolean) {
+  if (!refocus) return
+  const at = rows.findIndex((r) => r.key === focusKey.value)
+  if (at >= 0) moveTo(at)
+}
+
 const rootDrop = computed(() => {
   const loc = panelState.location
   return loc !== null && dropKey.value !== null && dropKey.value === pathKey(machine, loc.root)
@@ -396,6 +447,7 @@ const rootDrop = computed(() => {
           :data-drop="dropKey === row.key || undefined"
           :draggable="draggable ? 'true' : undefined"
           @dragstart="onDragStart(row, $event)"
+          @contextmenu="onContextMenu(row, $event)"
           :aria-level="row.depth + 1"
           :aria-expanded="row.dir ? row.expanded : undefined"
           :aria-selected="revealedKey === row.key"
@@ -424,32 +476,21 @@ const rootDrop = computed(() => {
               row.name
             }}</span>
           </button>
-          <div class="flex shrink-0 items-center" :class="actionShown()">
+          <div class="flex shrink-0 items-center" :class="menuKey === row.key ? 'opacity-100' : actionShown()">
             <button
-              v-if="row.dir"
               type="button"
               :class="actionBtn"
               tabindex="-1"
               :disabled="stale"
-              :aria-label="texts.setAsRoot"
-              :data-tip="texts.setAsRoot"
-              data-test="tree-set-root"
-              @click="setRoot(row.path)"
+              :aria-label="texts.moreActions"
+              :data-tip="texts.moreActions"
+              aria-haspopup="menu"
+              :aria-expanded="menuKey === row.key"
+              data-test="tree-menu"
+              @click="toggleMenu(row)"
             >
-              <Icon name="fit" :size="13" />
+              <Icon name="more" :size="13" />
             </button>
-            <a
-              :class="actionBtn"
-              tabindex="-1"
-              :href="stale ? undefined : downloadUrl(machine, row.path)"
-              download
-              :aria-disabled="stale || undefined"
-              :aria-label="row.dir ? texts.downloadZip : texts.download"
-              :data-tip="row.dir ? texts.downloadZip : texts.download"
-              data-test="tree-download"
-            >
-              <Icon name="arrowDown" :size="13" />
-            </a>
           </div>
         </div>
         <div
@@ -486,4 +527,5 @@ const rootDrop = computed(() => {
       </template>
     </div>
   </div>
+  <RowMenu ref="menu" :machine="machine" @closed="onMenuClosed" />
 </template>

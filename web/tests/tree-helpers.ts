@@ -141,7 +141,7 @@ export const menuItem = (label: string) => {
 
 /** Opens the menu of row `path` with its "⋯" button. */
 export async function openMenu(path: string) {
-  await rowOf(path).get('[data-test=tree-more]').trigger('click')
+  await rowOf(path).get('[data-test=tree-menu]').trigger('click')
   await settle()
 }
 
