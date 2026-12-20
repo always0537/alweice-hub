@@ -71,6 +71,42 @@ if (typeof window.ResizeObserver !== 'function') {
     disconnect() {}
   } as unknown as typeof ResizeObserver
 }
+// Nor IntersectionObserver: one that reports nothing until a test calls intersect, so a test
+// that does not care never checks a path on screen (and asks the fake core nothing more).
+export class FakeIntersectionObserver {
+  static all: FakeIntersectionObserver[] = []
+  readonly targets = new Set<Element>()
+  constructor(readonly callback: IntersectionObserverCallback) {
+    FakeIntersectionObserver.all.push(this)
+  }
+  observe(el: Element) {
+    this.targets.add(el)
+  }
+  unobserve(el: Element) {
+    this.targets.delete(el)
+  }
+  disconnect() {
+    this.targets.clear()
+  }
+  takeRecords() {
+    return []
+  }
+}
+if (typeof window.IntersectionObserver !== 'function') {
+  window.IntersectionObserver = FakeIntersectionObserver as unknown as typeof IntersectionObserver
+}
+/** Reports every observed element (or only `el`) as on screen. */
+export function intersect(el?: Element): void {
+  for (const o of [...FakeIntersectionObserver.all]) {
+    const shown = [...o.targets].filter((t) => el === undefined || t === el)
+    if (shown.length === 0) continue
+    const entries = shown.map((target) => ({ target, isIntersecting: true }))
+    o.callback(entries as unknown as IntersectionObserverEntry[], o as unknown as IntersectionObserver)
+  }
+}
+export function intersectAll(): void {
+  intersect()
+}
 // Nor media queries: matchMedia answers for a screen `screenWidth` px wide (a desktop unless a
 // test calls setScreenWidth) that does not ask for reduced motion, used with a mouse unless a
 // test calls setTouchPrimary.
@@ -477,6 +513,7 @@ export function useFakeCore() {
     setRightDrawer(false)
     setScreenWidth(1280)
     setTouchPrimary(false)
+    FakeIntersectionObserver.all = []
     // New conversation remembers the last working folder here; each test starts without one.
     localStorage.clear()
     // And sessionStorage: the old-format draft and the tabs.
