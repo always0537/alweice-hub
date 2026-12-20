@@ -319,8 +319,8 @@ fn trash_folder(
 /// Makes the trash folder and its `files` folder. One this Hub made before (`ours`, in
 /// `trash_roots`) is left as it is: setting its ACL again would pass it on, on Windows, to the
 /// items already in it, which keep the ACL of the folder they came from and must take it back
-/// with them when restored. Any other folder at that name is set up, so one another user made
-/// first is made private, or refused when it is not theirs to give.
+/// with them when restored. Any other folder at that name is set up: one another user owns is
+/// refused (Linux: they alone may change its mode; Windows: its owner is checked), so is a link.
 fn set_up(root: &Path, ours: bool) -> io::Result<()> {
     // `is_dir` of the item itself: a link at the name is set up, which refuses it.
     let folder = fs::symlink_metadata(root).is_ok_and(|m| m.is_dir());

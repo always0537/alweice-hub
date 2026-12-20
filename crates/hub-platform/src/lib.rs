@@ -236,7 +236,9 @@ pub fn volume_of(path: &Path) -> io::Result<Volume> {
 /// current user, SYSTEM and Administrators only, inherited by what is made in it, so nothing is
 /// taken from a drive root that lets every user read; and the hidden attribute. An item moved in
 /// keeps its own ACL, but calling this again on a folder that already exists sets it up the same
-/// way and passes the inheritable ACEs on to everything in it. A link (a Windows junction too)
+/// way and passes the inheritable ACEs on to everything in it; one that another user owns is
+/// refused (Linux: changing its mode fails; Windows: its owner is checked, since an owner can
+/// always change the DACL back). A link (a Windows junction too)
 /// at `path` is refused, before and after: the name can be guessed, and another user could put
 /// one there to send the trash to a folder of theirs. See [`volume_of`] for why this is a plain
 /// function.

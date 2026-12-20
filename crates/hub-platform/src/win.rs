@@ -13,14 +13,15 @@ use std::ptr;
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::{
-    EXPLICIT_ACCESS_W, SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW, SetSecurityInfo,
-    TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    EXPLICIT_ACCESS_W, GetSecurityInfo, SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW,
+    SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows::Win32::Security::{
     ACE_FLAGS, ACL, CONTAINER_INHERIT_ACE, CopySid, CreateWellKnownSid, DACL_SECURITY_INFORMATION,
-    GetLengthSid, GetTokenInformation, NO_INHERITANCE, OBJECT_INHERIT_ACE,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSID, SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER,
-    TokenUser, WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    EqualSid, GetLengthSid, GetTokenInformation, NO_INHERITANCE, OBJECT_INHERIT_ACE,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, TokenUser, WELL_KNOWN_SID_TYPE,
+    WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAGS_AND_ATTRIBUTES, GetVolumePathNameW,
@@ -357,6 +358,7 @@ pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
 const SETTABLE_ATTRIBUTES: u32 = 0x1 | 0x2 | 0x4 | 0x20 | 0x100 | 0x1000 | 0x2000;
 
 pub(crate) fn create_trash_dir(path: &Path) -> io::Result<()> {
+    let existed = path.is_dir();
     fs::create_dir_all(path)?;
     // A folder cannot be opened without backup semantics. Setting inheritable ACEs reads the
     // descriptor back to pass them on, so READ_CONTROL is needed beside WRITE_DAC.
@@ -364,6 +366,14 @@ pub(crate) fn create_trash_dir(path: &Path) -> io::Result<()> {
         .access_mode(WRITE_DAC.0 | READ_CONTROL.0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
         .open(path)?;
+    // The owner of a folder can always change its DACL back, so one another user made first
+    // is refused, as Linux refuses to chmod it.
+    if existed && !owner_allowed(&owner_of(HANDLE(dir.as_raw_handle()))?, &private_sids()?) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} belongs to another user", path.display()),
+        ));
+    }
     set_dacl(
         HANDLE(dir.as_raw_handle()),
         CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE,
@@ -379,6 +389,46 @@ pub(crate) fn create_trash_dir(path: &Path) -> io::Result<()> {
         )?
     };
     Ok(())
+}
+
+/// The owner SID of the item open at `handle` (with READ_CONTROL).
+fn owner_of(handle: HANDLE) -> io::Result<Sid> {
+    let mut owner = PSID::default();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: on success `sd` is LocalAlloc'ed (freed below) and `owner` points into it.
+    let err = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(&mut owner),
+            None,
+            None,
+            None,
+            Some(&mut sd),
+        )
+    };
+    if err != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(err.0 as i32));
+    }
+    let copied = (|| {
+        // SAFETY: `owner` is a valid SID inside `sd`; `out` holds `len` bytes.
+        let len = unsafe { GetLengthSid(owner) };
+        let mut out = sid_buffer(len);
+        unsafe { CopySid(len, PSID(out.as_mut_ptr().cast()), owner)? };
+        Ok(Sid(out))
+    })();
+    // SAFETY: allocated by GetSecurityInfo.
+    unsafe { LocalFree(Some(HLOCAL(sd.0))) };
+    copied
+}
+
+/// Whether `owner` is one of `allowed`.
+fn owner_allowed(owner: &Sid, allowed: &[Sid]) -> bool {
+    allowed
+        .iter()
+        // SAFETY: both are valid SIDs in buffers that outlive the call.
+        .any(|a| unsafe { EqualSid(a.psid(), owner.psid()) }.is_ok())
 }
 
 /// `MAX_PATH`: `GetVolumePathNameW` wants at least this plus one, or the input's length plus one.
@@ -1069,6 +1119,23 @@ mod tests {
         );
         create_trash_dir(&trash).unwrap();
         assert_eq!(crate::testing::trash_dir_problem(&trash).unwrap(), None);
+    }
+
+    #[test]
+    fn only_these_owners_may_keep_a_trash_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = OpenOptions::new()
+            .access_mode(READ_CONTROL.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(dir.path())
+            .unwrap();
+        let mine = owner_of(HANDLE(file.as_raw_handle())).unwrap();
+        let allowed = private_sids().unwrap();
+        assert!(owner_allowed(&mine, &allowed));
+        let everyone = well_known_sid(windows::Win32::Security::WinWorldSid).unwrap();
+        assert!(!owner_allowed(&everyone, &allowed));
+        let users = well_known_sid(windows::Win32::Security::WinBuiltinUsersSid).unwrap();
+        assert!(!owner_allowed(&users, &allowed));
     }
 
     #[test]
