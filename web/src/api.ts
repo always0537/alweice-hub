@@ -1025,8 +1025,8 @@ export interface MachineView {
   compatible: boolean
   remoteVersion: string | null
   remoteApi: number | null
-  /** What its Hub can do beyond its API version (`files`: PRD-37); missing from a core older
-   *  than that list. */
+  /** What its Hub can do beyond its API version (`files`: PRD-37; `files-manage`: PRD-38);
+   *  missing from a core older than that list. */
   features?: string[]
 }
 
