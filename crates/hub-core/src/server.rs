@@ -809,10 +809,8 @@ pub async fn serve(
             },
         )
     };
-    // Before serving, as for the pictures; here because it needs the trash.
-    if let Err(e) = files::trash::cleanup::cleanup_once(&files.trash).await {
-        log.error(&e);
-    }
+    // Started before serving, as for the pictures; here because it needs the trash.
+    files::trash::cleanup::at_start(&files.trash).await;
     files::trash::cleanup::start_cleanup(Arc::downgrade(&files.trash));
     files::watch::start(
         &files.watch,

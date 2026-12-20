@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use super::{FILES_DIR, Trash, oldest_kept, remove_item};
@@ -22,6 +22,20 @@ const ORPHAN_AFTER_SECS: i64 = 3600;
 /// Names that are not ids are never touched, and neither is a file's modified time looked at:
 /// moving an item into the trash keeps its old one.
 pub(crate) async fn cleanup_once(trash: &Trash) -> Result<(), String> {
+    let sweep = expire(trash).await?;
+    sweep.run(trash).await
+}
+
+/// What is left of a cleanup once the rows are gone: deleting the items, which may take long.
+pub(crate) struct Sweep {
+    expired: Vec<PathBuf>,
+    roots: Vec<PathBuf>,
+    known: HashSet<String>,
+    orphan_before: i64,
+}
+
+/// The first part of a cleanup: the rows over 30 days old go, and the list no longer has them.
+pub(crate) async fn expire(trash: &Trash) -> Result<Sweep, String> {
     let now = trash.clock.now();
     let oldest = oldest_kept(now);
     let expired = trash
@@ -60,25 +74,60 @@ pub(crate) async fn cleanup_once(trash: &Trash) -> Result<(), String> {
         .into_iter()
         .map(|(id, root)| Path::new(&root).join(FILES_DIR).join(id))
         .collect();
-    let orphan_before = (now - ORPHAN_AFTER_SECS).saturating_mul(1000);
-    let failed = tokio::task::spawn_blocking(move || {
-        let mut failed = Vec::new();
-        for path in expired {
-            remove_noting(&path, &mut failed);
-        }
-        for root in roots {
-            for path in orphans(&root, &known, orphan_before) {
+    Ok(Sweep {
+        expired,
+        roots,
+        known,
+        orphan_before: (now - ORPHAN_AFTER_SECS).saturating_mul(1000),
+    })
+}
+
+impl Sweep {
+    /// Deletes the expired items, then the orphans. The ids known were read with the rows, so an
+    /// item put in since is young and left alone.
+    pub(crate) async fn run(self, trash: &Trash) -> Result<(), String> {
+        let Sweep {
+            expired,
+            roots,
+            known,
+            orphan_before,
+        } = self;
+        let failed = tokio::task::spawn_blocking(move || {
+            let mut failed = Vec::new();
+            for path in expired {
                 remove_noting(&path, &mut failed);
             }
+            for root in roots {
+                for path in orphans(&root, &known, orphan_before) {
+                    remove_noting(&path, &mut failed);
+                }
+            }
+            failed
+        })
+        .await
+        .map_err(|e| format!("Could not clean the trash folders: {e}"))?;
+        for line in failed {
+            trash.log.error(&line);
         }
-        failed
-    })
-    .await
-    .map_err(|e| format!("Could not clean the trash folders: {e}"))?;
-    for line in failed {
-        trash.log.error(&line);
+        Ok(())
     }
-    Ok(())
+}
+
+/// The cleanup when the core starts: the rows go before it serves, so the first list is right;
+/// the items are deleted in the background, as a big folder or a trash folder on a slow drive
+/// must not hold up the start.
+pub(crate) async fn at_start(trash: &Arc<Trash>) {
+    match expire(trash).await {
+        Ok(sweep) => {
+            let trash = trash.clone();
+            tokio::spawn(async move {
+                if let Err(e) = sweep.run(&trash).await {
+                    trash.log.error(&e);
+                }
+            });
+        }
+        Err(e) => trash.log.error(&e),
+    }
 }
 
 fn remove_noting(path: &Path, failed: &mut Vec<String>) {

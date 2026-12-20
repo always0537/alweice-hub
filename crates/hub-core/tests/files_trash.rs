@@ -754,7 +754,10 @@ fn a_start_clears_what_is_30_days_old() {
     let cookie = sign_in(&c);
     assert_eq!(rows(&c), 0);
     assert!(list(&c, &cookie).is_empty());
-    assert!(!in_trash(&c, &old_id).exists());
+    // The items go in the background, after the core is up.
+    eventually("the old item is deleted", || {
+        !in_trash(&c, &old_id).exists()
+    });
 
     let young = c.home().join("young.txt");
     fs::write(&young, b"y").unwrap();
@@ -781,7 +784,9 @@ fn a_start_clears_orphans() {
     }
     fs::write(trash_files(&c).join("notes.txt"), b"n").unwrap();
     c.restart();
-    assert!(!trash_files(&c).join(&old).exists());
+    eventually("the old orphan is deleted", || {
+        !trash_files(&c).join(&old).exists()
+    });
     assert!(trash_files(&c).join(&new).exists());
     assert!(trash_files(&c).join("notes.txt").exists());
     assert!(in_trash(&c, &kept_id).is_file());
