@@ -1017,16 +1017,24 @@ export interface MachineView {
   compatible: boolean
   remoteVersion: string | null
   remoteApi: number | null
+  /** What its Hub can do beyond its API version (`files`: PRD-37); missing from a core older
+   *  than that list. */
+  features?: string[]
 }
 
-/** `quiet`: failing to reach the core only throws `Unreachable` (while waiting for it to restart). */
-export async function getHubInfo({ quiet = false }: { quiet?: boolean } = {}): Promise<{
+export interface HubInfo {
   api: number
   version: string
   pid: number
-}> {
+  /** Missing from a core older than PRD-37. */
+  os?: 'linux' | 'windows'
+  features?: string[]
+}
+
+/** `quiet`: failing to reach the core only throws `Unreachable` (while waiting for it to restart). */
+export async function getHubInfo({ quiet = false }: { quiet?: boolean } = {}): Promise<HubInfo> {
   const res = await request('GET', '/api/hub', undefined, TIMEOUT_MS, { quiet })
-  return (await res.json()) as { api: number; version: string; pid: number }
+  return (await res.json()) as HubInfo
 }
 
 /**

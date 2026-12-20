@@ -39,10 +39,11 @@ pub(super) fn record(conn: &Connection, agent_id: &str, path: &str) -> Result<()
 }
 
 impl Sessions {
-    /// The folders the agent last opened a session in, the most recent first; `AgentNotFound`
-    /// when there is no such agent. Whether the agent can run now is deliberately not checked:
-    /// the list is shown either way.
-    pub async fn recent_folders(&self, agent_id: &str) -> Result<Vec<String>, SessionError> {
+    /// The folders the agent last opened a session in, the most recent first, each with its
+    /// place in the machine-wide order of use (higher is newer, comparable across agents);
+    /// `AgentNotFound` when there is no such agent. Whether the agent can run now is deliberately
+    /// not checked: the list is shown either way.
+    pub async fn recent_folders(&self, agent_id: &str) -> Result<Vec<RecentFolder>, SessionError> {
         let agent_id = agent_id.to_string();
         self.with_db(move |conn| {
             let exists: bool = conn
@@ -55,21 +56,44 @@ impl Sessions {
             if !exists {
                 return Err(SessionError::AgentNotFound);
             }
-            list(conn, &agent_id)
+            entries(conn, &agent_id)
         })
         .await
     }
 }
 
+/// One of an agent's recent folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentFolder {
+    pub path: String,
+    pub used: i64,
+}
+
 /// The agent's folders, the most recent first.
-pub(super) fn list(conn: &Connection, agent_id: &str) -> Result<Vec<String>, SessionError> {
+fn entries(conn: &Connection, agent_id: &str) -> Result<Vec<RecentFolder>, SessionError> {
     let mut stmt = conn
-        .prepare("SELECT path FROM recent_folders WHERE agent_id = ?1 ORDER BY used DESC LIMIT ?2")
+        .prepare(
+            "SELECT path, used FROM recent_folders WHERE agent_id = ?1 ORDER BY used DESC LIMIT ?2",
+        )
         .map_err(internal)?;
-    stmt.query_map(params![agent_id, RECENT_FOLDERS_KEPT], |r| r.get(0))
-        .map_err(internal)?
-        .collect::<rusqlite::Result<Vec<String>>>()
-        .map_err(internal)
+    stmt.query_map(params![agent_id, RECENT_FOLDERS_KEPT], |r| {
+        Ok(RecentFolder {
+            path: r.get(0)?,
+            used: r.get(1)?,
+        })
+    })
+    .map_err(internal)?
+    .collect::<rusqlite::Result<Vec<_>>>()
+    .map_err(internal)
+}
+
+/// The agent's folder paths, the most recent first.
+#[cfg(test)]
+pub(super) fn list(conn: &Connection, agent_id: &str) -> Result<Vec<String>, SessionError> {
+    Ok(entries(conn, agent_id)?
+        .into_iter()
+        .map(|f| f.path)
+        .collect())
 }
 
 #[cfg(test)]

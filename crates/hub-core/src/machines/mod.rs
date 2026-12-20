@@ -120,6 +120,9 @@ pub struct MachineView {
     pub compatible: bool,
     pub remote_version: Option<String>,
     pub remote_api: Option<u32>,
+    /// What the remote core's `GET /api/hub` lists under `features`, as last known; empty before
+    /// the first connection and from a core too old to list any.
+    pub features: Vec<String>,
 }
 
 /// Where requests for a machine go.
@@ -194,6 +197,7 @@ pub(crate) struct Opened {
     pub linger: Option<bool>,
     pub api: u32,
     pub version: String,
+    pub features: Vec<String>,
     pub warnings: Vec<Value>,
 }
 
@@ -245,6 +249,7 @@ struct Entry {
     compatible: bool,
     remote_version: Option<String>,
     remote_api: Option<u32>,
+    features: Vec<String>,
     /// The connection attempt the entry belongs to: every `connect`, `disconnect` and
     /// `attach` takes a new one, and an attempt whose number is no longer here gives up.
     generation: u64,
@@ -272,6 +277,7 @@ impl Entry {
             compatible: true,
             remote_version: None,
             remote_api: None,
+            features: Vec::new(),
             generation: 0,
             link: None,
             update: None,
@@ -301,6 +307,7 @@ impl Entry {
             compatible: self.compatible,
             remote_version: self.remote_version.clone(),
             remote_api: self.remote_api,
+            features: self.features.clone(),
         }
     }
 
@@ -873,6 +880,7 @@ impl Machines {
                 linger: through.status.linger,
                 api: through.api,
                 version: through.version,
+                features: through.features,
                 warnings: through.warnings,
             }),
             Err(e) => {
@@ -935,7 +943,7 @@ impl Machines {
             )
             .await;
         still(wanted)?;
-        let (api, version) = match hub {
+        let (api, version, features) = match hub {
             Ok((200, body)) => {
                 parse_hub(&body).ok_or_else(|| start_failed("GET /api/hub answered without api"))?
             }
@@ -955,6 +963,7 @@ impl Machines {
             token,
             api,
             version,
+            features,
         })
     }
 
@@ -1065,6 +1074,7 @@ impl Machines {
         entry.compatible = rules::compatible(reread.api);
         entry.remote_version = Some(reread.version);
         entry.remote_api = Some(reread.api);
+        entry.features = reread.features;
         if entry.view() != before {
             self.inner.emit(entry);
         }
@@ -1100,6 +1110,7 @@ impl Machines {
             remote_port,
             api,
             version,
+            features,
             warnings,
             ..
         } = opened;
@@ -1130,6 +1141,7 @@ impl Machines {
         entry.compatible = rules::compatible(api);
         entry.remote_version = Some(version);
         entry.remote_api = Some(api);
+        entry.features = features;
         // A running update followed the forward this one replaces.
         entry.forget_running_update();
         #[cfg(feature = "test-hooks")]
@@ -1156,6 +1168,7 @@ struct Through {
     token: String,
     api: u32,
     version: String,
+    features: Vec<String>,
     warnings: Vec<Value>,
 }
 
@@ -1167,8 +1180,9 @@ fn still(wanted: &(dyn Fn() -> bool + Send + Sync)) -> Result<(), OpenError> {
     }
 }
 
-/// `api` and `version` of `GET /api/hub`.
-fn parse_hub(body: &[u8]) -> Option<(u32, String)> {
+/// `api`, `version` and `features` of `GET /api/hub`. A core older than `features` has none;
+/// anything there that is not a string is skipped.
+fn parse_hub(body: &[u8]) -> Option<(u32, String, Vec<String>)> {
     let value: Value = serde_json::from_slice(body).ok()?;
     let api = u32::try_from(value.get("api")?.as_u64()?).ok()?;
     let version = value
@@ -1176,5 +1190,15 @@ fn parse_hub(body: &[u8]) -> Option<(u32, String)> {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    Some((api, version))
+    let features = value
+        .get("features")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((api, version, features))
 }

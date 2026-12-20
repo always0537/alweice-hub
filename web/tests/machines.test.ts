@@ -313,3 +313,24 @@ describe('what a notification waits on (PRD-34)', () => {
     expect(sessionsState.sessions?.map((s) => s.id)).toEqual(['L2', 'L1'])
   })
 })
+
+describe("this machine's OS (PRD-37)", () => {
+  it('is read with the machines, and forgotten on signing out', async () => {
+    answer(
+      'GET /api/hub',
+      ok({ api: 1, version: '0.8.0', pid: 1, os: 'windows', features: ['files'] }),
+    )
+    await startSessions()
+    await flush()
+    expect(machinesState.localOs).toBe('windows')
+    resetSessions()
+    expect(machinesState.localOs).toBeNull()
+  })
+
+  it('is null from a core too old to say', async () => {
+    await startSessions()
+    await flush()
+    expect(machinesState.localVersion).toBe('0.8.0')
+    expect(machinesState.localOs).toBeNull()
+  })
+})

@@ -16,6 +16,35 @@ use crate::server::Db;
 // ---- the pure rules ----
 
 #[test]
+fn parse_hub_reads_the_features_when_there_are_any() {
+    let parse = |v: Value| parse_hub(v.to_string().as_bytes());
+    assert_eq!(
+        parse(json!({"api": 1, "version": "0.9.0", "features": ["files", "later"]})),
+        Some((
+            1,
+            "0.9.0".to_string(),
+            vec!["files".to_string(), "later".to_string()]
+        ))
+    );
+    assert_eq!(
+        parse(json!({"api": 1, "version": "0.8.0"})),
+        Some((1, "0.8.0".to_string(), Vec::new()))
+    );
+    assert_eq!(
+        parse(json!({"api": 1, "version": "0.8.0", "features": "files"})),
+        Some((1, "0.8.0".to_string(), Vec::new()))
+    );
+    assert_eq!(
+        parse(json!({"api": 1, "version": "0.8.0", "features": [1, "files", null]})),
+        Some((1, "0.8.0".to_string(), vec!["files".to_string()]))
+    );
+    assert_eq!(
+        parse(json!({"version": "0.8.0", "features": ["files"]})),
+        None
+    );
+}
+
+#[test]
 fn only_a_running_update_forgotten_with_the_connection_is_lost() {
     let mut entry = Entry::new(row("m1", 0));
     entry.update = Some(UpdateResult::failed("boom"));
@@ -624,7 +653,7 @@ async fn connect_goes_connecting_then_connected() {
         serde_json::to_value(h.view("m1")).unwrap(),
         json!({"id": "m1", "name": "box-m1", "target": "wc@box.example", "os": "linux",
                "state": "offline", "reason": null, "actions": [], "warnings": [],
-               "compatible": true, "remoteVersion": null, "remoteApi": null})
+               "compatible": true, "remoteVersion": null, "remoteApi": null, "features": []})
     );
     h.connected("m1", "hub-m1").await;
     assert_eq!(
@@ -635,7 +664,8 @@ async fn connect_goes_connecting_then_connected() {
     assert_eq!(
         events[1].1,
         json!({"id": "m1", "state": "connected", "reason": null, "actions": [], "warnings": [],
-               "compatible": true, "remoteVersion": "0.8.0", "remoteApi": API_VERSION})
+               "compatible": true, "remoteVersion": "0.8.0", "remoteApi": API_VERSION,
+               "features": []})
     );
     assert_eq!(
         h.machines.route(&"m1".to_string()),

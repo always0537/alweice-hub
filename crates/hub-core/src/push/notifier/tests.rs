@@ -16,6 +16,7 @@ fn machine(id: &str, name: &str) -> MachineView {
         compatible: true,
         remote_version: None,
         remote_api: None,
+        features: Vec::new(),
     }
 }
 

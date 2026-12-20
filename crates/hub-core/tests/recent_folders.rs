@@ -119,10 +119,13 @@ fn lists_each_agents_folders_newest_first() {
     let r = get(&c, &path_of(&work_agent));
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.header("content-type"), Some("application/json"));
-    assert_eq!(r.json(), json!({"folders": [{"path": b}, {"path": a}]}));
+    assert_eq!(
+        r.json(),
+        json!({"folders": [{"path": b, "used": 2}, {"path": a, "used": 1}]})
+    );
     let r = get(&c, &path_of(&two));
     assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.json(), json!({"folders": [{"path": cc}]}));
+    assert_eq!(r.json(), json!({"folders": [{"path": cc, "used": 3}]}));
 }
 
 #[test]
@@ -399,4 +402,35 @@ fn case_only_differences_are_one_folder() {
         &work_text(&c).to_lowercase(),
     ));
     assert_eq!(folders(&c, &agent), [last]);
+}
+
+/// The `used` of each of the agent's recent folders, in the order the core gives them.
+fn used_of(c: &TestCore, agent_id: &str) -> Vec<i64> {
+    let r = get(c, &path_of(agent_id));
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["used"].as_i64().unwrap())
+        .collect()
+}
+
+#[test]
+fn each_folder_has_a_number_that_orders_every_agent_together() {
+    let c = core();
+    write_script(&c, any_script());
+    let work_agent = add_agent(&c, None, "Work");
+    let two = add_two(&c);
+    start_in(&c, &work_agent, &folder(&c, "a"));
+    start_in(&c, &two, &folder(&c, "c"));
+    start_in(&c, &work_agent, &folder(&c, "b"));
+
+    let work = used_of(&c, &work_agent);
+    let other = used_of(&c, &two);
+    assert_eq!(work.len(), 2);
+    assert_eq!(other.len(), 1);
+    // b, then a: newest first, and the session in `c` came between them.
+    assert!(work[0] > other[0], "{work:?} {other:?}");
+    assert!(other[0] > work[1], "{work:?} {other:?}");
 }

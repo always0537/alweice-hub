@@ -125,6 +125,7 @@ pub(super) struct Reread {
     pub warnings: Option<Vec<Value>>,
     pub api: u32,
     pub version: String,
+    pub features: Vec<String>,
     pub hub_id: Option<String>,
 }
 
@@ -519,6 +520,7 @@ impl Machines {
                 entry.compatible = rules::compatible(reread.api);
                 entry.remote_version = Some(reread.version);
                 entry.remote_api = Some(reread.api);
+                entry.features = reread.features;
                 entry.update = Some(result.clone());
                 self.inner.emit(entry);
                 self.inner.emit_update(id, &result);
@@ -556,6 +558,7 @@ impl Machines {
             warnings: Some(through.warnings),
             api: through.api,
             version: through.version,
+            features: through.features,
             hub_id: through.status.hub_id,
         })
     }

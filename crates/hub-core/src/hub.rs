@@ -1,6 +1,7 @@
 //! `GET /api/hub` and `POST /api/hub/stop`: what a CLI of any version needs to see and stop the
-//! running core. Like `GET /api/auth/state`, their paths and fields never change and they do
-//! not depend on the API version, so a newer CLI can always stop an older core.
+//! running core. Like `GET /api/auth/state`, their paths never change, fields are only ever
+//! added (none is renamed or removed), and they do not depend on the API version, so a newer CLI
+//! can always stop an older core.
 //!
 //! `POST` and `GET /api/hub/update` (PRD-35): this machine updating its own install. They are
 //! not covered by the promise above. Every core has them, and they take only the token: another
@@ -25,12 +26,24 @@ pub const HUB_PATH: &str = "/api/hub";
 pub const STOP_PATH: &str = "/api/hub/stop";
 pub const UPDATE_PATH: &str = "/api/hub/update";
 
-/// `{"api":1,"version":"0.3.0","pid":1234}`, with a sign-in cookie or the token.
+/// What this core can do beyond its API version, for a hub that connects to it: a feature
+/// added later goes on the end, so an older core is told apart by what it lacks rather than by
+/// its version number.
+pub const FEATURES: &[&str] = &["files"];
+
+/// `{"api":1,"version":"0.3.0","pid":1234,"os":"linux","features":["files"]}`, with a sign-in
+/// cookie or the token.
 pub(crate) async fn info(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let os = match hub_platform::host_os() {
+        hub_platform::HostOs::Windows => "windows",
+        hub_platform::HostOs::Linux => "linux",
+    };
     Json(json!({
         "api": API_VERSION,
         "version": state.config.hooks.version(),
         "pid": std::process::id(),
+        "os": os,
+        "features": FEATURES,
     }))
 }
 
