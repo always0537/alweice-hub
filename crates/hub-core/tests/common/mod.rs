@@ -181,6 +181,12 @@ pub struct TestCore {
     /// `TestHooks::watch_sweep` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub watch_sweep: Option<Duration>,
+    /// `TestHooks::upload_idle` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub upload_idle: Option<Duration>,
+    /// `TestHooks::upload_throttle` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub upload_throttle: Option<u64>,
     /// `TestHooks::quota_idle` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub quota_idle: Option<Duration>,
@@ -265,6 +271,8 @@ impl TestCore {
             git: None,
             folders_poll: None,
             watch_sweep: None,
+            upload_idle: None,
+            upload_throttle: None,
             quota_idle: None,
             quota_script: None,
             #[cfg(feature = "test-hooks")]
@@ -336,6 +344,8 @@ impl TestCore {
             git: self.git.clone(),
             folders_poll: self.folders_poll,
             watch_sweep: self.watch_sweep,
+            upload_idle: self.upload_idle,
+            upload_throttle: self.upload_throttle,
             quota_idle: self.quota_idle,
             quota_script: self.quota_script.clone(),
             quota_starts: self.quota_starts.clone(),

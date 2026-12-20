@@ -150,6 +150,14 @@ pub struct TestHooks {
     /// that run the core in-process.
     #[cfg(feature = "test-hooks")]
     pub watch_sweep: Option<Duration>,
+    /// How long an upload may go without a byte before it counts as stopped; `None` is 60
+    /// seconds. Only for tests that run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub upload_idle: Option<Duration>,
+    /// `HUB_TEST_UPLOAD_THROTTLE`: an upload is written no faster than this many bytes a
+    /// second, so a progress bar can be seen moving; `None` is as fast as it comes.
+    #[cfg(feature = "test-hooks")]
+    pub upload_throttle: Option<u64>,
     /// How long an agent idles before its quota is read again; `None` is 15 minutes. Only for
     /// tests that run the core in-process.
     #[cfg(feature = "test-hooks")]
@@ -290,6 +298,23 @@ impl TestHooks {
             return every;
         }
         files::watch::WATCH_SWEEP_EVERY
+    }
+
+    /// How long an upload may go without a byte before it counts as stopped.
+    pub(crate) fn upload_idle(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(idle) = self.upload_idle {
+            return idle;
+        }
+        files::upload::IDLE
+    }
+
+    /// How many bytes a second an upload is written at most; `None` is no limit.
+    pub(crate) fn upload_throttle(&self) -> Option<u64> {
+        #[cfg(feature = "test-hooks")]
+        return self.upload_throttle;
+        #[cfg(not(feature = "test-hooks"))]
+        None
     }
 
     /// How long an agent idles before its quota is read again.

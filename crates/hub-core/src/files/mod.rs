@@ -126,6 +126,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
             axum::routing::post(trash::api::empty),
         )
         .route(upload::PLAN_PATH, axum::routing::post(upload::plan))
+        .route(upload::UPLOAD_PATH, axum::routing::put(upload::upload))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),

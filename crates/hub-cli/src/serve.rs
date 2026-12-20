@@ -99,6 +99,11 @@ fn hooks() -> TestHooks {
         git: std::env::var_os("HUB_TEST_GIT").map(PathBuf::from),
         folders_poll: None,
         watch_sweep: None,
+        upload_idle: None,
+        upload_throttle: std::env::var("HUB_TEST_UPLOAD_THROTTLE")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|rate| *rate > 0),
         quota_idle: None,
         quota_starts: None,
         quota_script: std::env::var_os("HUB_TEST_QUOTA_SCRIPT")

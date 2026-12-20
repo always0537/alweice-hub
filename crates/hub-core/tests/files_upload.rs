@@ -7,8 +7,12 @@
 mod common;
 
 use std::fs;
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpStream};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
+use common::machines::eventually;
 use common::{JSON, Resp, TestCore, sign_in};
 use serde_json::{Value, json};
 
@@ -47,14 +51,15 @@ fn upload_url(path: &Path, query: &str) -> String {
     )
 }
 
-/// The head of a streamed upload as the web app sends it, then `extra` headers, then `body`.
-fn upload_request(c: &TestCore, cookie: &str, url: &str, extra: &[&str], body: &[u8]) -> Vec<u8> {
+/// A streamed upload's request: its `Host`, `Origin`, `X-Alweice-Upload: 1` and
+/// `Connection: close`, then `headers` (whole lines), then `body`.
+fn upload_request(c: &TestCore, url: &str, headers: &[&str], body: &[u8]) -> Vec<u8> {
     let mut head = format!(
         "PUT {url} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n\
-         Cookie: {cookie}\r\nX-Alweice-Upload: 1\r\nConnection: close\r\n",
+         X-Alweice-Upload: 1\r\nConnection: close\r\n",
         port = c.port
     );
-    for line in extra {
+    for line in headers {
         head.push_str(line);
         head.push_str("\r\n");
     }
@@ -64,32 +69,431 @@ fn upload_request(c: &TestCore, cookie: &str, url: &str, extra: &[&str], body: &
     request
 }
 
-/// Uploads `body` whole with the right headers.
-fn put(c: &TestCore, cookie: &str, url: &str, body: &[u8]) -> Resp {
+const OCTETS: &str = "Content-Type: application/octet-stream";
+
+/// Uploads `body` whole, signed in with the `auth` header line.
+fn put_as(c: &TestCore, auth: &str, url: &str, body: &[u8]) -> Resp {
     let len = format!("Content-Length: {}", body.len());
-    common::raw(
-        c.port,
-        &upload_request(
-            c,
-            cookie,
-            url,
-            &["Content-Type: application/octet-stream", &len],
-            body,
-        ),
-    )
+    common::raw(c.port, &upload_request(c, url, &[auth, OCTETS, &len], body))
+}
+
+/// Uploads `body` whole as the web app does.
+fn put(c: &TestCore, cookie: &str, url: &str, body: &[u8]) -> Resp {
+    put_as(c, &format!("Cookie: {cookie}"), url, body)
+}
+
+/// `path` as the core spells it.
+fn normalized(c: &TestCore, path: &Path) -> String {
+    hub_platform::normalize_dir(&path.to_string_lossy(), &c.home())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The part files in `dir`.
+fn part_files(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|n| n.contains(".alweice-part-"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 1 MiB and one byte, with NULs and bytes that are not UTF-8.
+fn binary() -> Vec<u8> {
+    (0..(1 << 20) + 1).map(|i| (i % 256) as u8).collect()
 }
 
 #[test]
 fn an_upload_is_not_held_to_the_body_limit() {
     let (c, cookie) = core();
     let body = vec![b'x'; 200 * 1024];
+    let path = c.home().join("big.bin");
+    let r = put(&c, &cookie, &upload_url(&path, "conflict=fail"), &body);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(fs::read(&path).unwrap(), body);
+}
+
+#[test]
+fn an_upload_is_written_byte_for_byte() {
+    let (c, cookie) = core();
+    let up = c.home().join("up");
+    fs::create_dir_all(&up).unwrap();
+    let path = up.join("data.bin");
+    let body = binary();
+    let r = put(&c, &cookie, &upload_url(&path, "conflict=fail"), &body);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json(), json!({"path": normalized(&c, &path)}));
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    assert!(fs::read(&path).unwrap() == body);
+    assert_eq!(part_files(&up), Vec::<String>::new());
+}
+
+#[test]
+fn an_upload_makes_its_folders() {
+    let (c, cookie) = core();
+    let path = c.home().join("new").join("a").join("b").join("c.txt");
+    let r = put(&c, &cookie, &upload_url(&path, "conflict=fail"), b"c");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(fs::read(&path).unwrap(), b"c");
+
+    let empty = c.home().join("new").join("empty");
+    let url = upload_url(&empty, "conflict=fail&dir=1");
+    for _ in 0..2 {
+        let r = put(&c, &cookie, &url, b"");
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(r.json(), json!({"path": normalized(&c, &empty)}));
+        assert!(empty.is_dir());
+    }
+}
+
+fn trash_items(c: &TestCore, cookie: &str) -> Vec<Value> {
+    let r = c.req("GET", "/api/files/trash", &[("Cookie", cookie)], None);
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["items"].as_array().unwrap().clone()
+}
+
+#[test]
+fn a_taken_name_fails_keeps_both_or_replaces() {
+    let (c, cookie) = core();
+    let home = c.home();
+    let x = home.join("x.txt");
+    fs::write(&x, b"old").unwrap();
+
+    let r = put(&c, &cookie, &upload_url(&x, "conflict=fail"), b"new");
+    assert_error(&r, 409, "SKIPPED_NEW_CONFLICT");
+    assert_eq!(fs::read(&x).unwrap(), b"old");
+    assert_eq!(part_files(&home), Vec::<String>::new());
+
+    let r = put(&c, &cookie, &upload_url(&x, "conflict=keep"), b"new");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        r.json(),
+        json!({"path": normalized(&c, &home.join("x (1).txt"))})
+    );
+    assert_eq!(fs::read(&x).unwrap(), b"old");
+    assert_eq!(fs::read(home.join("x (1).txt")).unwrap(), b"new");
+
+    let r = put(&c, &cookie, &upload_url(&x, "conflict=replace"), b"newer");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json(), json!({"path": normalized(&c, &x)}));
+    assert_eq!(fs::read(&x).unwrap(), b"newer");
+    let items = trash_items(&c, &cookie);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["reason"], "replaced");
+    assert_eq!(part_files(&home), Vec::<String>::new());
+}
+
+#[test]
+fn a_folder_meeting_a_file_is_kept_beside_it_or_replaces_it() {
+    let (c, cookie) = core();
+    let d = c.home().join("d");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("shots"), b"a file").unwrap();
+
     let r = put(
         &c,
         &cookie,
-        &upload_url(&c.home().join("big.bin"), "conflict=fail"),
-        &body,
+        &upload_url(&d.join("shots").join("a.png"), "conflict=fail"),
+        b"png",
     );
-    assert_ne!(r.status, 413, "{}", r.body);
+    assert_error(&r, 409, "SKIPPED_NEW_CONFLICT");
+
+    let r = put(
+        &c,
+        &cookie,
+        &upload_url(&d.join("shots").join("a.png"), "conflict=keep"),
+        b"png",
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    let kept = d.join("shots (1)");
+    assert_eq!(
+        r.json(),
+        json!({
+            "path": normalized(&c, &kept.join("a.png")),
+            "dirRenamed": {"from": normalized(&c, &d.join("shots")), "to": normalized(&c, &kept)},
+        })
+    );
+    assert_eq!(fs::read(d.join("shots")).unwrap(), b"a file");
+    assert_eq!(fs::read(kept.join("a.png")).unwrap(), b"png");
+
+    let d2 = c.home().join("d2");
+    fs::create_dir_all(&d2).unwrap();
+    fs::write(d2.join("shots"), b"a file").unwrap();
+    let path = d2.join("shots").join("a.png");
+    let r = put(&c, &cookie, &upload_url(&path, "conflict=replace"), b"png");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json(), json!({"path": normalized(&c, &path)}));
+    assert_eq!(fs::read(&path).unwrap(), b"png");
+    let items = trash_items(&c, &cookie);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["reason"], "replaced");
+}
+
+#[test]
+fn an_empty_folder_meeting_a_file() {
+    let (c, cookie) = core();
+    let home = c.home();
+    fs::write(home.join("e"), b"a file").unwrap();
+    let r = put(
+        &c,
+        &cookie,
+        &upload_url(&home.join("e"), "conflict=fail&dir=1"),
+        b"",
+    );
+    assert_error(&r, 409, "SKIPPED_NEW_CONFLICT");
+    let r = put(
+        &c,
+        &cookie,
+        &upload_url(&home.join("e"), "conflict=keep&dir=1"),
+        b"",
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    let kept = normalized(&c, &home.join("e (1)"));
+    assert_eq!(
+        r.json(),
+        json!({"path": kept, "dirRenamed": {"from": normalized(&c, &home.join("e")), "to": kept}})
+    );
+    assert!(home.join("e (1)").is_dir());
+    let r = put(
+        &c,
+        &cookie,
+        &upload_url(&home.join("e"), "conflict=replace&dir=1"),
+        b"",
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(home.join("e").is_dir());
+}
+
+/// Sends the head of an upload of `len` bytes and only `sent` of them; the connection stays open.
+fn partial(c: &TestCore, cookie: &str, url: &str, len: usize, sent: &[u8]) -> TcpStream {
+    let cookie = format!("Cookie: {cookie}");
+    let len = format!("Content-Length: {len}");
+    let mut s = TcpStream::connect(("127.0.0.1", c.port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    s.write_all(&upload_request(c, url, &[&cookie, OCTETS, &len], sent))
+        .unwrap();
+    s
+}
+
+fn read_all(s: &mut TcpStream) -> String {
+    let mut buf = Vec::new();
+    let _ = s.read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+#[test]
+fn an_upload_cut_short_leaves_nothing() {
+    let (c, cookie) = core();
+    let up = c.home().join("up");
+    fs::create_dir_all(&up).unwrap();
+    let path = up.join("short.bin");
+    let url = upload_url(&path, "conflict=fail");
+
+    let mut s = partial(&c, &cookie, &url, 1000, &[7u8; 10]);
+    s.shutdown(Shutdown::Write).unwrap();
+    let answer = read_all(&mut s);
+    if !answer.is_empty() {
+        assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+        assert!(answer.contains("\"FAILED\""), "{answer}");
+    }
+    assert!(!path.exists());
+    assert_eq!(part_files(&up), Vec::<String>::new());
+
+    let s = partial(&c, &cookie, &url, 1000, &[7u8; 10]);
+    eventually(Duration::from_secs(10), "a part file is there", || {
+        !part_files(&up).is_empty()
+    });
+    drop(s);
+    eventually(Duration::from_secs(10), "the part file goes", || {
+        part_files(&up).is_empty()
+    });
+    assert!(!path.exists());
+}
+
+#[test]
+fn an_upload_that_goes_quiet_is_stopped() {
+    let (mut c, _) = core();
+    c.upload_idle = Some(Duration::from_secs(1));
+    c.restart();
+    let cookie = sign_in(&c);
+    let up = c.home().join("up");
+    fs::create_dir_all(&up).unwrap();
+    let path = up.join("quiet.bin");
+
+    let start = Instant::now();
+    let mut s = partial(
+        &c,
+        &cookie,
+        &upload_url(&path, "conflict=fail"),
+        1000,
+        &[7u8; 10],
+    );
+    let answer = read_all(&mut s);
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+    assert!(answer.contains("The upload stopped."), "{answer}");
+    assert!(!path.exists());
+    assert_eq!(part_files(&up), Vec::<String>::new());
+}
+
+#[test]
+fn a_throttled_upload_takes_its_time() {
+    let (mut c, _) = core();
+    c.upload_throttle = Some(100_000);
+    c.restart();
+    let cookie = sign_in(&c);
+    let path = c.home().join("slow.bin");
+    let body: Vec<u8> = (0..300_000).map(|i| (i % 251) as u8).collect();
+    let start = Instant::now();
+    let r = put(&c, &cookie, &upload_url(&path, "conflict=fail"), &body);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(
+        start.elapsed() >= Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(fs::read(&path).unwrap() == body);
+}
+
+#[test]
+fn an_unthrottled_upload_is_quick() {
+    let (c, cookie) = core();
+    let path = c.home().join("quick.bin");
+    let body = vec![1u8; 300_000];
+    let start = Instant::now();
+    let r = put(&c, &cookie, &upload_url(&path, "conflict=fail"), &body);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn upload_request_errors() {
+    let (c, cookie) = core();
+    let home = c.home();
+    let ok = upload_url(&home.join("x.txt"), "conflict=fail");
+    let auth = format!("Cookie: {cookie}");
+
+    let chunked = upload_request(
+        &c,
+        &ok,
+        &[&auth, OCTETS, "Transfer-Encoding: chunked"],
+        b"3\r\nabc\r\n0\r\n\r\n",
+    );
+    assert_error(&common::raw(c.port, &chunked), 400, "BAD_REQUEST");
+    let text = upload_request(
+        &c,
+        &ok,
+        &[&auth, "Content-Type: text/plain", "Content-Length: 3"],
+        b"abc",
+    );
+    assert_error(&common::raw(c.port, &text), 400, "BAD_REQUEST");
+    for query in ["", "conflict=", "conflict=maybe", "conflict=fail&dir=2"] {
+        let r = put(&c, &cookie, &upload_url(&home.join("x.txt"), query), b"abc");
+        assert_error(&r, 400, "BAD_REQUEST");
+    }
+    let r = put(
+        &c,
+        &cookie,
+        &upload_url(&home.join("d"), "conflict=fail&dir=1"),
+        b"abc",
+    );
+    assert_error(&r, 400, "BAD_REQUEST");
+    let r = put(&c, &cookie, "/api/files/upload?conflict=fail", b"abc");
+    assert_error(&r, 400, "BAD_REQUEST");
+    let r = put(
+        &c,
+        &cookie,
+        &upload_url(Path::new("up/x.txt"), "conflict=fail"),
+        b"abc",
+    );
+    assert_error(&r, 400, "DIR_NOT_ABSOLUTE");
+    for locked in [
+        c.data_dir().join("x.txt"),
+        c.data_dir().join("new").join("sub").join("x.txt"),
+    ] {
+        let r = put(&c, &cookie, &upload_url(&locked, "conflict=fail"), b"abc");
+        assert_error(&r, 403, "PATH_LOCKED");
+        assert!(!locked.exists());
+    }
+    assert!(!c.data_dir().join("new").exists());
+    assert!(!home.join("x.txt").exists());
+    assert!(!home.join("d").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_upload_into_a_read_only_folder_is_permission_denied() {
+    use std::os::unix::fs::PermissionsExt;
+    let (c, cookie) = core();
+    let ro = c.home().join("ro");
+    fs::create_dir_all(&ro).unwrap();
+    fs::set_permissions(&ro, fs::Permissions::from_mode(0o555)).unwrap();
+    let r = put(
+        &c,
+        &cookie,
+        &upload_url(&ro.join("x.txt"), "conflict=fail"),
+        b"abc",
+    );
+    fs::set_permissions(&ro, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_error(&r, 400, "PERMISSION_DENIED");
+    assert_eq!(part_files(&ro), Vec::<String>::new());
+}
+
+#[cfg(windows)]
+#[test]
+fn an_upload_to_a_reserved_name_is_refused() {
+    let (c, cookie) = core();
+    let path = c.home().join("up").join("CON");
+    let r = put(&c, &cookie, &upload_url(&path, "conflict=fail"), b"abc");
+    assert_error(&r, 400, "NAME_RESERVED");
+    assert!(!c.home().join("up").exists());
+}
+
+#[test]
+fn uploads_take_a_signed_in_browser() {
+    let (c, cookie) = core();
+    let home = c.home();
+    let path = home.join("x.txt");
+    let url = upload_url(&path, "conflict=fail");
+    let plan_body = json!({"dest": home.to_string_lossy(), "items": []}).to_string();
+
+    let bearer = format!("Authorization: {}", c.bearer());
+    assert_error(&put_as(&c, &bearer, &url, b"abc"), 403, "BROWSER_ONLY");
+    let r = c.req(
+        "POST",
+        "/api/files/upload/plan",
+        &[("Authorization", &c.bearer()), JSON],
+        Some(&plan_body),
+    );
+    assert_error(&r, 403, "BROWSER_ONLY");
+
+    assert_eq!(put_as(&c, "X-Nothing: 1", &url, b"abc").status, 401);
+    let r = c.req("POST", "/api/files/upload/plan", &[JSON], Some(&plan_body));
+    assert_eq!(r.status, 401, "{}", r.body);
+
+    let r = c.req("POST", "/api/lock", &[("Cookie", &cookie), JSON], None);
+    assert_eq!(r.status, 204, "{}", r.body);
+    assert_error(&put(&c, &cookie, &url, b"abc"), 423, "LOCKED");
+    let r = c.req(
+        "POST",
+        "/api/files/upload/plan",
+        &[("Cookie", &cookie), JSON],
+        Some(&plan_body),
+    );
+    assert_error(&r, 423, "LOCKED");
+    assert!(!path.exists());
 }
 
 fn plan(c: &TestCore, cookie: &str, dest: &Path, items: Value) -> Resp {

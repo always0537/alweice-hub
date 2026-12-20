@@ -229,6 +229,31 @@ async fn a_failed_replace_leaves_the_old_one() {
     assert!(part_files(t.path()).is_empty());
 }
 
+/// Finds the old one already gone: something else took it away first.
+struct AlreadyGone;
+
+#[async_trait::async_trait]
+impl Replacer for AlreadyGone {
+    async fn replace_out(&self, path: &Path) -> Result<(), ItemError> {
+        fs::remove_file(path).unwrap();
+        Err(ItemError::gone())
+    }
+}
+
+#[tokio::test]
+async fn an_old_one_already_gone_is_replaced_all_the_same() {
+    let t = tempfile::tempdir().unwrap();
+    let dest = t.path().join("x.txt");
+    fs::write(&dest, b"old").unwrap();
+    let placed =
+        write_part_then_place(&dest, &b"new"[..], None, OnExists::ReplaceVia(&AlreadyGone))
+            .await
+            .unwrap();
+    assert_eq!(placed, dest);
+    assert_eq!(fs::read(&dest).unwrap(), b"new");
+    assert!(part_files(t.path()).is_empty());
+}
+
 fn walked(root: &Path) -> Vec<(String, EntryKind, u64)> {
     walk_no_follow(root)
         .map(|e| {
