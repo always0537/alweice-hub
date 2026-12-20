@@ -1,17 +1,22 @@
 // The text viewer (PRD-37 C6): line numbers and content as text, reading on piece by piece, only
 // the lines near the screen drawn, wrapping, encodings, going to a line, and a piece that fails.
 import { beforeEach, describe, expect, it } from 'vitest'
-import { resetFileTabs } from '../src/files/fileTabs'
+import { fileTabEntry, resetFileTabs } from '../src/files/fileTabs'
+import { lineAt } from '../src/files/textDoc'
 import { resetTextPrefs, TEXT_WRAP_KEY } from '../src/files/textPrefs'
 import {
+  bytesOf,
   contentCalls,
   contentKey,
+  filesChanged,
   flush,
   mountTab,
   numbered,
   offsetsAsked,
+  openEvents,
   piece,
   serve,
+  statOf,
   unmountTabsAfterEach,
 } from './file-tab-helpers'
 import { answer, error, later, useFakeCore } from './harness'
@@ -36,6 +41,8 @@ async function scrollTo(w: Tab, y: number) {
 }
 const shownLines = (w: Tab) =>
   w.findAll('[data-test=text-line]').map((l) => Number(l.attributes('data-line')))
+/** Line `i` (from 0) of what the tab of /w/a.txt has read. */
+const shownText = (i: number) => lineAt(fileTabEntry('local', '/w/a.txt').text!, i)
 const codeOf = (w: Tab, n: number) =>
   w.get(`[data-test=text-line][data-line="${n}"] [data-test=text-code]`)
 
@@ -281,5 +288,92 @@ describe('the text viewer', () => {
       expect(w.find('[data-test=chunk-error]').exists()).toBe(false)
       expect(codeOf(w, 12).text()).toBe('z')
     }
+  })
+
+  describe('a file that changed', () => {
+    let mtime = 1
+    /** The file on disk now holds `text`: its stat says so, and a `files.changed` comes. */
+    async function changedTo(text: string, pieces: [number, string][] = [[0, text]]) {
+      mtime++
+      const all = bytesOf(text)
+      for (const [offset] of pieces) {
+        answer(
+          contentKey('/w/a.txt', offset),
+          piece(all.subarray(offset, offset + MiB), { size: all.length, mtime, later: offset > 0 }),
+        )
+      }
+      answer('POST /api/files/stat', statOf('/w/a.txt', all.length, mtime))
+      filesChanged('/w/a.txt')
+      await flush()
+    }
+
+    beforeEach(() => {
+      mtime = 1
+    })
+
+    it('a log that only grew: only what is new is read and added, nothing moves (V22)', async () => {
+      openEvents()
+      const text = ('x'.repeat(99) + '\n').repeat(1024)
+      serve('/w/a.txt', text)
+      const w = mountTab()
+      await flush()
+      await scrollTo(w, 1000)
+      const tailStart = 1024 * 100 - 65536
+      const grown = text + 'a new line\n'
+      await changedTo(grown, [[tailStart, grown]])
+      expect(offsetsAsked('/w/a.txt')).toEqual([0, tailStart])
+      expect(scrollOf(w).scrollTop).toBe(1000)
+      await scrollTo(w, 1025 * 20 - window.innerHeight)
+      expect(codeOf(w, 1025).text()).toBe('a new line')
+      expect(contentCalls('/w/a.txt')).toHaveLength(1)
+    })
+
+    it('read again: the screen stays, or its top line, or the end shows (V23)', async () => {
+      openEvents()
+      const lines = numbered(300).split('\n').slice(0, 300)
+      const textOf = (ls: string[]) => ls.map((l) => `${l}\n`).join('')
+      serve('/w/a.txt', textOf(lines))
+      const w = mountTab()
+      await flush()
+      await scrollTo(w, 1980)
+      expect(codeOf(w, 100).text()).toBe('line 100')
+
+      // (a) A change below the screen, the size the same.
+      const a = [...lines]
+      a[249] = 'LINE 250'
+      await changedTo(textOf(a))
+      expect(contentCalls('/w/a.txt').length).toBeGreaterThan(1)
+      expect(shownText(249)).toBe('LINE 250')
+      expect(scrollOf(w).scrollTop).toBe(1980)
+
+      // (b) Five lines before line 10: line 100 stays at the top.
+      const b = [...a.slice(0, 9), 'n1', 'n2', 'n3', 'n4', 'n5', ...a.slice(9)]
+      await changedTo(textOf(b))
+      expect(scrollOf(w).scrollTop).toBe(1980)
+      expect(codeOf(w, 100).text()).toBe('line 95')
+
+      // (c) Shorter than where it is scrolled to: the end.
+      await changedTo(textOf(lines.slice(0, 50)))
+      expect(scrollOf(w).scrollTop).toBe(Math.max(0, 50 * 20 - window.innerHeight))
+      expect(w.findAll('[data-test=text-line]')).toHaveLength(50)
+    })
+
+    it('grown but not at its end: read again from the start (V23)', async () => {
+      openEvents()
+      const text = ('x'.repeat(99) + '\n').repeat(1024)
+      serve('/w/a.txt', text)
+      const w = mountTab()
+      await flush()
+      const tailStart = 1024 * 100 - 65536
+      const other = text.slice(0, -100) + 'y'.repeat(99) + '\n' + 'more\n'
+      await changedTo(other, [
+        [tailStart, other],
+        [0, other],
+      ])
+      expect(offsetsAsked('/w/a.txt')).toEqual([0, tailStart, 0])
+      expect(shownText(1023)).toBe('y'.repeat(99))
+      expect(shownText(1024)).toBe('more')
+      expect(w.find('[data-test=chunk-error]').exists()).toBe(false)
+    })
   })
 })

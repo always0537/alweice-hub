@@ -12,12 +12,15 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, useTemplateRef, watch } from 'vue'
 import { ApiError } from '../../api'
 import { filesSupport, readChunk } from '../../files/api'
-import { fileTabEntry, isKept, keepText } from '../../files/fileTabs'
+import { fileTabEntry, isKept, keepText, type ChunkResult } from '../../files/fileTabs'
 import {
   appendBytes,
   createDoc,
+  firstDifference,
   lineAt,
   lineCount,
+  linesOf,
+  sameBytes,
   type TextDoc,
 } from '../../files/textDoc'
 import { setWrap, useWrap } from '../../files/textPrefs'
@@ -33,6 +36,8 @@ const LINE_HEIGHT = 20
 const BLOCK = 50
 /** Lines kept above the one gone to. */
 const ABOVE = 3
+/** The most the core gives in one piece: a file read again is read at least this far. */
+const PIECE_BYTES = 1048576
 
 const scrollEl = useTemplateRef<HTMLDivElement>('scroll')
 const scrollTop = ref(0)
@@ -279,6 +284,7 @@ async function reload() {
   } finally {
     reloading = false
   }
+  void loadMore()
 }
 
 function retryReload() {
@@ -286,27 +292,67 @@ function retryReload() {
   void reload()
 }
 
-/** Reads the file from the start as far as it was read, then shows it in place of the old. */
+/**
+ * The file changed. When it only grew (the last bytes read are still there, followed by more),
+ * only what is new is added, and nothing moves. Otherwise it is read again from its start as far
+ * as it was read, the old lines shown meanwhile, and the new ones put in their place: the screen
+ * stays when every change is below it; else the line at its top stays at the top, or the end
+ * shows when the file is now shorter than that (PRD-37 decision 45).
+ */
 async function reloadOnce() {
   const old = entry.text
   if (!old) return
-  const next = createDoc(old.encoding)
-  const target = Math.max(old.loaded, 1)
+  let tailPiece: ChunkResult
   try {
-    do {
-      const chunk = await readChunk(props.machine, props.path, next.loaded)
-      if (!current(old)) return
-      if (chunk.bytes.length === 0) break
-      appendBytes(next, chunk.bytes, chunk.size, chunk.mtime)
-    } while (next.loaded < Math.min(target, next.size))
+    tailPiece = await readChunk(props.machine, props.path, old.tailStart)
   } catch (e) {
     if (current(old)) readFailed(e, retryReload)
     return
   }
-  const keep = scrollTop.value
+  if (!current(old)) return
+  const kept = old.tail.length
+  if (
+    tailPiece.size > old.size &&
+    tailPiece.bytes.length >= kept &&
+    sameBytes(tailPiece.bytes.subarray(0, kept), old.tail)
+  ) {
+    appendBytes(old, tailPiece.bytes.subarray(kept), tailPiece.size, tailPiece.mtime)
+    chunkError.value = null
+    entry.textRev++
+    return
+  }
+  const target = Math.min(tailPiece.size, Math.max(old.loaded, PIECE_BYTES))
+  const next = createDoc(old.encoding)
+  // Read from the start already: no need to ask for it twice.
+  let chunk: ChunkResult | null = old.tailStart === 0 ? tailPiece : null
+  try {
+    for (;;) {
+      chunk ??= await readChunk(props.machine, props.path, next.loaded)
+      if (!current(old)) return
+      if (chunk.bytes.length === 0) {
+        next.size = next.loaded
+        break
+      }
+      appendBytes(next, chunk.bytes, chunk.size, chunk.mtime)
+      chunk = null
+      if (next.loaded >= Math.min(target, next.size)) break
+    }
+  } catch (e) {
+    if (current(old)) readFailed(e, retryReload)
+    return
+  }
+  const y = scrollEl.value?.scrollTop ?? scrollTop.value
+  const top = lineAtHeight(y)
+  const last = lineAtHeight(y + viewHeight.value).line
+  const changedAt = firstDifference(linesOf(old), linesOf(next))
+  chunkError.value = null
   keepText(entry, next)
+  measured.clear()
+  layoutRev.value++
   await nextTick()
-  setScroll(keep)
+  if (changedAt > last) setScroll(y)
+  else if (top.line < lineCount(next)) setScroll(lineTop(top.line) + top.offset)
+  else setScroll(Math.max(0, totalHeight.value - viewHeight.value))
 }
 
 // --- Mounting ---
