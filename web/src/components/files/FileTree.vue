@@ -9,15 +9,22 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { downloadUrl, filesSupport } from '../../files/api'
+import { filesManage } from '../../files/manage'
 import { panelReady, panelState, setRoot, toggleExpanded } from '../../files/panel'
-import { pathKey } from '../../files/path'
+import { parentOf, pathKey } from '../../files/path'
 import { loadFolder, loadMore, treeState, type TreeRow } from '../../files/tree'
+import {
+  contextOf,
+  dropHandlerFor,
+  rowsDraggable,
+  selectedRows,
+  startRowDrag,
+  type EntryRow,
+} from '../../files/treeActions'
 import { texts } from '../../texts'
 import { touchPrimary } from '../../touch'
 import { openFile } from '../../workspace/tabs'
 import Icon from '../ui/Icon.vue'
-
-export type EntryRow = TreeRow & { kind: 'entry' }
 
 const { rows, machine, stale } = defineProps<{
   rows: TreeRow[]
@@ -281,6 +288,79 @@ const actionBtn =
   'inline-grid size-6 shrink-0 place-items-center rounded-md text-muted hover:bg-sunken hover:text-fg aria-disabled:pointer-events-none aria-disabled:opacity-40 disabled:pointer-events-none disabled:opacity-40'
 
 const indent = (depth: number) => ({ paddingLeft: `${4 + depth * 12}px` })
+
+const canChange = computed(() => !stale && filesManage(machine) === 'ok')
+const draggable = computed(() => canChange.value && rowsDraggable())
+
+/** The rows a drag of `row` takes: every one selected when it is, else itself. */
+function rowsOf(row: EntryRow): EntryRow[] {
+  const chosen = selectedRows(machine)
+  return chosen.some((r) => r.key === row.key) ? chosen : [row]
+}
+
+function onDragStart(row: EntryRow, e: DragEvent) {
+  startRowDrag(rowsOf(row), e)
+}
+
+/** The key of the folder a drop would go in, for its look; the root's key for the root. */
+const dropKey = ref<string | null>(null)
+
+/**
+ * The folder something dragged over `e`'s target would go in: the folder row it is over, the
+ * folder a file row is in, the root anywhere else in the tree.
+ */
+function dropFolderOf(e: DragEvent): { path: string; row: EntryRow | null } | null {
+  const loc = panelState.location
+  if (!loc || loc.machine !== machine) return null
+  const el = e.target instanceof Element ? e.target.closest('[data-test=tree-row]') : null
+  const row = el ? rows[Number((el as HTMLElement).dataset.index)] : undefined
+  if (!isEntry(row)) return { path: loc.root, row: null }
+  if (row.dir) return { path: row.path, row }
+  const parent = parentOf(machine, row.path)
+  if (parent === null || pathKey(machine, parent) === pathKey(machine, loc.root)) {
+    return { path: loc.root, row: null }
+  }
+  const folder = rows.find((r): r is EntryRow => isEntry(r) && r.key === pathKey(machine, parent))
+  return folder ? { path: folder.path, row: folder } : null
+}
+
+function dropAt(e: DragEvent) {
+  if (!canChange.value) return null
+  const target = dropFolderOf(e)
+  const handler = dropHandlerFor(e)
+  if (!target || !handler) return null
+  const ctx = contextOf(machine, 'menu')
+  const can = target.row ? ctx.canPutInto(target.row) : ctx.canPutInto({ path: target.path, root: true })
+  return can ? { target, handler } : null
+}
+
+function onDragOver(e: DragEvent) {
+  const at = dropAt(e)
+  if (!at) {
+    dropKey.value = null
+    return
+  }
+  e.preventDefault()
+  dropKey.value = pathKey(machine, at.target.path)
+}
+
+function onDragLeave(e: DragEvent) {
+  const to = e.relatedTarget
+  if (!(to instanceof Node && treeEl.value?.contains(to))) dropKey.value = null
+}
+
+function onDrop(e: DragEvent) {
+  const at = dropAt(e)
+  dropKey.value = null
+  if (!at) return
+  e.preventDefault()
+  at.handler.drop({ machine, folder: at.target.path }, e)
+}
+
+const rootDrop = computed(() => {
+  const loc = panelState.location
+  return loc !== null && dropKey.value !== null && dropKey.value === pathKey(machine, loc.root)
+})
 </script>
 
 <template>
@@ -289,10 +369,14 @@ const indent = (depth: number) => ({ paddingLeft: `${4 + depth * 12}px` })
     role="tree"
     :aria-label="texts.files"
     class="scroll-thin min-h-0 flex-1 overflow-y-auto"
-    :class="stale ? 'opacity-60' : ''"
+    :class="[stale ? 'opacity-60' : '', rootDrop ? 'bg-accent-tint' : '']"
     :data-stale="stale || undefined"
+    :data-drop="rootDrop || undefined"
     data-test="tree"
     @scroll="onScroll"
+    @dragover="onDragOver"
+    @dragleave="onDragLeave"
+    @drop="onDrop"
     @keydown="onKey"
     @focusin="focused = true"
     @focusout="onFocusOut"
@@ -303,10 +387,15 @@ const indent = (depth: number) => ({ paddingLeft: `${4 + depth * 12}px` })
           v-if="row.kind === 'entry'"
           role="treeitem"
           class="group absolute inset-x-0 flex h-7 items-center gap-0.5 pr-1"
-          :class="revealedKey === row.key ? 'bg-accent-tint' : 'hover:bg-sunken'"
+          :class="
+            revealedKey === row.key || dropKey === row.key ? 'bg-accent-tint' : 'hover:bg-sunken'
+          "
           :style="{ top: `${i * ROW_HEIGHT}px` }"
           :data-index="i"
           :data-path="row.path"
+          :data-drop="dropKey === row.key || undefined"
+          :draggable="draggable ? 'true' : undefined"
+          @dragstart="onDragStart(row, $event)"
           :aria-level="row.depth + 1"
           :aria-expanded="row.dir ? row.expanded : undefined"
           :aria-selected="revealedKey === row.key"
