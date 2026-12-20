@@ -9,6 +9,9 @@
 
 pub(crate) mod content;
 mod download;
+// The routes that use it come with the next commit.
+#[allow(dead_code)]
+pub(crate) mod jobs;
 mod link;
 pub(crate) mod list;
 pub(crate) mod manage;
@@ -45,9 +48,11 @@ pub(crate) struct Files {
     batches: download::batch::Batches,
     /// What is deleted or replaced goes here (PRD-38).
     pub(crate) trash: Arc<trash::Trash>,
+    /// Copies and moves running in the background (PRD-38).
+    pub(crate) jobs: Arc<jobs::Jobs>,
 }
 
-/// What the trash needs to be made.
+/// What the trash and the jobs need to be made.
 pub(crate) struct TrashSetup {
     pub db: crate::server::Db,
     pub clock: Arc<dyn crate::clock::Clock>,
@@ -60,20 +65,38 @@ pub(crate) struct TrashSetup {
 impl Files {
     /// Starts the trash's event task: call it in a Tokio runtime.
     pub(crate) fn new(log: crate::log::Log, setup: TrashSetup) -> Files {
+        let trash = trash::Trash::new(
+            setup.db.clone(),
+            setup.clock.clone(),
+            setup.data_dir.clone(),
+            setup.home.clone(),
+            setup.volumes.clone(),
+            setup.publish.clone(),
+            log.clone(),
+        );
+        let protected: jobs::MakeProtected = {
+            let (db, data_dir, home) = (setup.db, setup.data_dir, setup.home);
+            Arc::new(move || {
+                let (db, data_dir, home) = (db.clone(), data_dir.clone(), home.clone());
+                Box::pin(async move {
+                    let home = home.ok_or_else(|| hub_platform::NO_HOME_MESSAGE.to_string())?;
+                    manage::protect::current(&db, data_dir, home).await
+                })
+            })
+        };
         Files {
             link_key: link::LinkKey::default(),
             view_tokens: view::ViewTokens::default(),
-            watch: Arc::new(watch::FileWatch::new(log.clone())),
+            watch: Arc::new(watch::FileWatch::new(log)),
             batches: download::batch::Batches::default(),
-            trash: trash::Trash::new(
-                setup.db,
-                setup.clock,
-                setup.data_dir,
-                setup.home,
-                setup.volumes,
+            jobs: jobs::Jobs::new(
+                trash.clone(),
+                protected,
+                trash.volumes().clone(),
                 setup.publish,
-                log,
+                setup.clock,
             ),
+            trash,
         }
     }
 }

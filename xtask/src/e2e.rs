@@ -167,8 +167,10 @@ fn start_core(data: &Path, machine: &FakeMachine) -> Option<(Core, String)> {
         .env("HUB_TEST_PATH", &machine.bin)
         .env("HUB_TEST_SESSION_SCRIPT", &machine.script)
         .env("HUB_TEST_QUOTA_SCRIPT", &machine.quota_script)
-        // Uploads are the only thing it slows: their progress can be seen moving (4 MiB/s).
+        // Uploads and pastes are the only things these two slow, so their progress can be seen
+        // moving: uploads to 4 MiB/s, pastes by 40 ms an item.
         .env("HUB_TEST_UPLOAD_THROTTLE", "4194304")
+        .env("HUB_TEST_JOB_ITEM_DELAY_MS", "40")
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| eprintln!("cannot start the core: {e}"))

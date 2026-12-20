@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use super::Os;
 use crate::error::ApiError;
-use crate::server::AppState;
+use crate::server::{AppState, Db};
 
 /// Why an item may not be changed. When several fit, `Root` wins over `Hub` over `Trash`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -183,17 +183,26 @@ pub(crate) async fn protected(state: &AppState) -> Result<Protected, ApiError> {
     let Some(home) = state.config.home.clone() else {
         return Err(state.internal("check protected paths", hub_platform::NO_HOME_MESSAGE));
     };
-    let roots = state
-        .db
+    current(&state.db, state.config.data_dir.clone(), home)
+        .await
+        .map_err(|e| state.internal("check protected paths", e))
+}
+
+/// The protected paths as they are now, from the trash folders in `db`.
+pub(crate) async fn current(
+    db: &Db,
+    data_dir: PathBuf,
+    home: PathBuf,
+) -> Result<Protected, String> {
+    let roots = db
         .call(|c| trash_roots(c))
         .await
-        .map_err(|e| state.internal("read the trash folders", e))?;
-    let data_dir = state.config.data_dir.clone();
+        .map_err(|e| format!("read the trash folders: {e}"))?;
     tokio::task::spawn_blocking(move || {
         Protected::new(hub_platform::host_os(), &data_dir, Some(&home), &roots)
     })
     .await
-    .map_err(|e| state.internal("check protected paths", e))
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
