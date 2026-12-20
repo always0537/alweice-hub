@@ -3,7 +3,7 @@
 // that is `asking` is asked about once in this window. Only while the panel shows: a job asking
 // meanwhile waits, and is asked about once the panel opens. Another window may answer first; the
 // question then goes away without calling the job off.
-import { computed, onBeforeUnmount, watch } from 'vue'
+import { computed, onBeforeUnmount, type Ref, shallowRef, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { askConflicts } from '../../files/conflicts'
 import { answerJob, cancelJob, type Job, jobs } from '../../files/jobs'
@@ -17,7 +17,10 @@ const machine = computed<MachineId | null>(() => {
   return filesManage(m) === 'ok' ? m : null
 })
 
-const list = computed<Job[]>(() => (machine.value === null ? [] : jobs(machine.value).value))
+// The machine's shared list, taken outside the computed: the first take reads it from the core.
+const source = shallowRef<{ jobs: Ref<Job[]> } | null>(null)
+watch(machine, (m) => (source.value = m === null ? null : { jobs: jobs(m) }), { immediate: true })
+const list = computed<Job[]>(() => source.value?.jobs.value ?? [])
 
 /** The jobs asked about in this window, by machine and id. */
 const asked = new Set<string>()
