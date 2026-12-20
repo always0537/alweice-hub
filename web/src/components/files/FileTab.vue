@@ -53,6 +53,7 @@ async function readFirst() {
     const chunk = await readChunk(props.machine, props.path, 0)
     if (!current()) return
     entry.gone = false
+    entry.watchOffline = false
     entry.message = null
     entry.size = chunk.size
     entry.mtime = chunk.mtime
@@ -130,6 +131,8 @@ function onChange(c: WatchChange) {
     if (entry.status === 'offline' || entry.status === 'failed') void readFirst()
     return
   }
+  // The watch only passes on a stat while the machine answers.
+  entry.watchOffline = false
   const item = c.item
   if (item.kind === 'missing') {
     if (shown()) entry.gone = true
@@ -160,6 +163,9 @@ function onChange(c: WatchChange) {
 }
 
 if (!shown()) load()
+// What the last watch heard of the machine: a new one tells `offline` again when it still is,
+// and never `online` for a machine back while this tab was not shown.
+entry.watchOffline = false
 let stopWatching = watchStat(props.machine, [props.path], onChange)
 
 watch(support, (s, before) => {

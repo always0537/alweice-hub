@@ -289,6 +289,24 @@ describe('a file tab', () => {
       expect(w.get('[data-test=text-code]').text()).toBe('changed')
     })
 
+    it('back online while another tab was shown: no offline notice on coming back', async () => {
+      machinesState.list = [box()]
+      serve('/w/a.txt', 'hello', { mtime: 1 }, 'm1')
+      const w = mountTab('/w/a.txt', 'm1')
+      await flush()
+      machinesState.list[0]!.state = 'offline'
+      await flush()
+      expect(w.find('[data-test=file-offline]').exists()).toBe(true)
+      w.unmount()
+      machinesState.list[0]!.state = 'connected'
+      await flush()
+      const again = mountTab('/w/a.txt', 'm1')
+      await flush()
+      expect(again.get('[data-test=text-code]').text()).toBe('hello')
+      expect(again.find('[data-test=file-offline]').exists()).toBe(false)
+      expect(again.find('[data-stale]').exists()).toBe(false)
+    })
+
     it('offline from the start: only says so, and reads once connected (V8)', async () => {
       machinesState.list = [box({ state: 'offline' })]
       serve('/w/a.txt', 'hello', {}, 'm1')
