@@ -25,6 +25,8 @@ fn this_cores_own_routes_are_not_forwarded() {
         "push",
         "x/../events",
         "./hub/stop",
+        "files/link",
+        "files/link/resolve",
     ] {
         assert!(!is_forwarded(rest), "{rest}");
     }
@@ -43,6 +45,10 @@ fn this_cores_own_routes_are_not_forwarded() {
         "hub/stopped",
         "hub/updates",
         "authors",
+        "files/list",
+        "files/raw",
+        "files/stat",
+        "files/links",
     ] {
         assert!(is_forwarded(rest), "{rest}");
     }
@@ -78,6 +84,7 @@ fn what_goes_out_has_the_remote_token_and_host_only() {
         ("Content-Type", "application/json"),
         ("Accept", "application/json"),
         ("X-Bar", "2"),
+        ("X-Alweice-Via", "browser"),
     ]);
     let out = request_headers(&incoming, "127.0.0.1:9000", "remote-token");
     assert_eq!(out[header::HOST], "127.0.0.1:9000");
@@ -99,6 +106,7 @@ fn what_goes_out_has_the_remote_token_and_host_only() {
         "upgrade",
         "proxy-authorization",
         "content-length",
+        "x-alweice-via",
     ] {
         assert!(!out.contains_key(gone), "{gone}: {out:?}");
     }

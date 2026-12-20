@@ -6,6 +6,11 @@
 //! The routes that only make sense for this core (its events, stopping it, signing in, the
 //! browser's devices) are not passed on: [`is_forwarded`].
 //!
+//! Reading a remote machine's files (`files/*`, PRD-37) is a browser's only: the request must
+//! come with this core's sign-in cookie, and what goes out says so with
+//! `X-Alweice-Via: browser` (ADR-37-3). Without that check, this core's token would read every
+//! connected machine's disk.
+//!
 //! Every answer that is not the remote's own comes with this core's error body and never as
 //! `504` or a bare 5xx (the web app takes those for this core being unreachable). The remote's
 //! sign-in answers are never given back as they are: the browser would take them for its own
@@ -20,12 +25,15 @@ use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 
 use super::{MachineId, Reason, Route};
+use crate::auth::Auth;
 use crate::error::ApiError;
+use crate::files::{VIA_BROWSER, VIA_HEADER};
+use crate::lock;
 use crate::server::{AppState, BODY_LIMIT};
 
 #[cfg(test)]
@@ -46,8 +54,9 @@ fn under(rest: &str, prefix: &str) -> bool {
 /// Whether the remote's `/api/<rest>` is passed on. Not: `events` (this core relays them),
 /// `hub/stop`, `hub/update` (only this core updates a remote, with the remote token; PRD-35),
 /// `auth/*`, `activity`, `lock`, `unlock*`, `devices*`, `passkey/*`, `push/*` (this browser's
-/// sign-in, lock, devices and pushes are this core's), nor a path with a `.` or `..` segment,
-/// which could name one of those once resolved.
+/// sign-in, lock, devices and pushes are this core's), `files/link*` (a file tab's link is
+/// encrypted with this core's key, whatever machine it names), nor a path with a `.` or `..`
+/// segment, which could name one of those once resolved.
 pub(crate) fn is_forwarded(rest: &str) -> bool {
     if rest.split('/').any(|s| s == "." || s == "..") {
         return false;
@@ -61,6 +70,7 @@ pub(crate) fn is_forwarded(rest: &str) -> bool {
         "lock",
         "passkey",
         "push",
+        "files/link",
     ];
     !(refused.iter().any(|p| under(rest, p))
         || rest.starts_with("unlock")
@@ -99,8 +109,9 @@ fn without(headers: &HeaderMap, drop: &[HeaderName]) -> HeaderMap {
 }
 
 /// The headers sent to the remote hub: the browser's (or CLI's) without this core's sign-in,
-/// `Origin`, `Referer` and the hop-by-hop ones, with the remote's `Host` and token. The body is
-/// sent whole, so its length is the client library's to set.
+/// `Origin`, `Referer`, the hop-by-hop ones and any `X-Alweice-Via` (only this core says a
+/// request is a browser's), with the remote's `Host` and token. The body is sent whole, so its
+/// length is the client library's to set.
 pub(crate) fn request_headers(incoming: &HeaderMap, host: &str, token: &str) -> HeaderMap {
     let mut out = without(
         incoming,
@@ -111,6 +122,7 @@ pub(crate) fn request_headers(incoming: &HeaderMap, host: &str, token: &str) -> 
             header::REFERER,
             header::HOST,
             header::CONTENT_LENGTH,
+            HeaderName::from_static(VIA_HEADER),
         ],
     );
     if let Ok(host) = HeaderValue::from_str(host) {
@@ -184,6 +196,14 @@ async fn forward(
     if !is_forwarded(&rest) || !is_forwarded(&raw) {
         return ApiError::not_forwarded().into_response();
     }
+    let mut extra = HeaderMap::new();
+    if under(&rest, "files") || under(&raw, "files") {
+        let auth = req.extensions().get::<Auth>().cloned().map(Extension);
+        if let Err(refused) = lock::browser_sign_in(auth) {
+            return refused;
+        }
+        extra.insert(VIA_HEADER, HeaderValue::from_static(VIA_BROWSER));
+    }
     if state.machines.get(&id).is_none() {
         return ApiError::machine_not_found().into_response();
     }
@@ -215,27 +235,70 @@ async fn forward(
         method: &parts.method,
         path: &path,
         headers: &parts.headers,
+        extra,
         body,
         page_host,
     };
-    match send(&state, &first, &out).await {
+    send_to(&state, &id, first, &out).await
+}
+
+/// `GET /api/<rest>` of machine `id`, sent by this core itself rather than passed on from a
+/// client: `rest` holds the query, already percent-encoded (`files/raw?path=%2Fa.css`). Only
+/// `extra` goes out besides the remote's `Host` and token. Answers as [`forward`] would.
+// Used by the html preview route (PRD37-S3).
+#[allow(dead_code)]
+pub(crate) async fn forward_get(
+    state: &AppState,
+    id: &MachineId,
+    rest: &str,
+    extra: HeaderMap,
+) -> Response {
+    let bare = rest.split_once('?').map_or(rest, |(path, _)| path);
+    if !is_forwarded(bare) {
+        return ApiError::not_forwarded().into_response();
+    }
+    if state.machines.get(id).is_none() {
+        return ApiError::machine_not_found().into_response();
+    }
+    let first = match state.machines.route(id) {
+        Route::Up { base, host, token } => Target { base, host, token },
+        Route::Offline => return ApiError::machine_offline().into_response(),
+        Route::Incompatible => return ApiError::machine_incompatible().into_response(),
+    };
+    let path = format!("/api/{rest}");
+    let none = HeaderMap::new();
+    let out = Outgoing {
+        method: &Method::GET,
+        path: &path,
+        headers: &none,
+        extra,
+        body: Bytes::new(),
+        page_host: None,
+    };
+    send_to(state, id, first, &out).await
+}
+
+/// Sends `out` to machine `id` at `first`; when the remote's sign-in turns it away, reads the
+/// machine's token again and sends it once more.
+async fn send_to(state: &AppState, id: &MachineId, first: Target, out: &Outgoing<'_>) -> Response {
+    match send(state, &first, out).await {
         Ok(Tried::Answer(resp)) => return resp,
         Ok(Tried::AuthError) => {}
         Err(e) => return e.into_response(),
     }
     // The remote core restarted with a new token, or its hub is gone: the request was turned
     // away at its sign-in gate, so sending it again is safe whatever the method.
-    if !state.machines.refresh_token(&id).await {
-        return hub_missing(&state, &id).await;
+    if !state.machines.refresh_token(id).await {
+        return hub_missing(state, id).await;
     }
-    let again = match state.machines.route(&id) {
+    let again = match state.machines.route(id) {
         Route::Up { base, host, token } => Target { base, host, token },
         Route::Offline => return ApiError::machine_offline().into_response(),
         Route::Incompatible => return ApiError::machine_incompatible().into_response(),
     };
-    match send(&state, &again, &out).await {
+    match send(state, &again, out).await {
         Ok(Tried::Answer(resp)) => resp,
-        Ok(Tried::AuthError) => hub_missing(&state, &id).await,
+        Ok(Tried::AuthError) => hub_missing(state, id).await,
         Err(e) => e.into_response(),
     }
 }
@@ -252,6 +315,8 @@ struct Outgoing<'a> {
     /// With the query.
     path: &'a str,
     headers: &'a HeaderMap,
+    /// Added after [`request_headers`], replacing any of the same name.
+    extra: HeaderMap,
     body: Bytes,
     /// For a picture page: the `Host` it was asked for here, which its policy is to name.
     page_host: Option<&'a str>,
@@ -292,6 +357,7 @@ async fn send(state: &AppState, to: &Target, out: &Outgoing<'_>) -> Result<Tried
         .body(Body::from(out.body.clone()))
         .map_err(|_| ApiError::not_found())?;
     *req.headers_mut() = request_headers(out.headers, &to.host, &to.token);
+    req.headers_mut().extend(out.extra.clone());
     let resp = state
         .machines
         .http()
