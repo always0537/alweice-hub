@@ -30,6 +30,7 @@ import { texts } from '../../texts'
 import { touchPrimary } from '../../touch'
 import { openFile } from '../../workspace/tabs'
 import Icon from '../ui/Icon.vue'
+import ForeverConfirm from './ForeverConfirm.vue'
 import RowMenu from './RowMenu.vue'
 import TreeNameField from './TreeNameField.vue'
 
@@ -120,17 +121,69 @@ function bringIntoView(i: number) {
 // The row with the focus (roving tabindex), by key; where it was, for when it goes.
 const focusKey = ref<string | null>(null)
 let focusAt = 0
+/** The row with the focus as it was: where to go once it is gone. */
+let focusRow: EntryRow | null = null
 /** Whether the focus is in the tree. */
 const focused = ref(false)
+
+function focusOn(row: EntryRow, i: number) {
+  focusKey.value = row.key
+  focusAt = i
+  focusRow = row
+}
 
 function onFocusOut(e: FocusEvent) {
   const to = e.relatedTarget
   focused.value = to instanceof Node && treeEl.value?.contains(to) === true
+  // Its row taken away (deleted, renamed): the focus was not moved by the user, it stays in the
+  // tree, on the row that takes its place. Some browsers say so as the element goes, some not.
+  const from = e.target
+  if (to === null && from instanceof Node) {
+    queueMicrotask(() => {
+      if (from.isConnected) return
+      focused.value = true
+      refocus()
+    })
+  }
+}
+
+/** The focus is in the tree but on nothing (its row taken away): onto the row with the focus. */
+function refocus() {
+  if (!focused.value || treeEl.value?.contains(document.activeElement)) return
+  if (menu.value?.openKey || treeEdit.focus) return
+  const c = current.value
+  if (c >= 0) moveTo(c)
+}
+
+/**
+ * Where row `gone` went: the next item of its folder, else the one before it, else the folder;
+ * -1 when none is there.
+ */
+function placeOf(gone: EntryRow): number {
+  const parent = parentOf(machine, gone.path)
+  const folder = parent === null ? null : pathKey(machine, parent)
+  const sibling = (r: Row | undefined): r is EntryRow => {
+    if (!isEntry(r) || r.depth !== gone.depth) return false
+    const p = parentOf(machine, r.path)
+    return (p === null ? null : pathKey(machine, p)) === folder
+  }
+  let before = -1
+  for (let i = 0; i < rows.value.length; i++) {
+    if (!sibling(rows.value[i])) continue
+    if (i >= focusAt) return i
+    before = i
+  }
+  if (before >= 0) return before
+  return folder === null ? -1 : rows.value.findIndex((r) => r.key === folder)
 }
 
 const current = computed(() => {
   const at = rows.value.findIndex((r) => r.key === focusKey.value)
   if (at >= 0) return at
+  if (focusRow !== null && focusRow.key === focusKey.value) {
+    const to = placeOf(focusRow)
+    if (to >= 0) return to
+  }
   // Gone (closed, or read again without it): the nearest row above where it was.
   for (let i = Math.min(focusAt, rows.value.length - 1); i >= 0; i--) if (isEntry(rows.value[i])) return i
   return rows.value.findIndex(isEntry)
@@ -185,8 +238,7 @@ const revealedKey = computed(() => {
 function activate(row: EntryRow) {
   if (stale) return
   menu.value?.close(false)
-  focusKey.value = row.key
-  focusAt = rows.value.indexOf(row)
+  focusOn(row, rows.value.indexOf(row))
   if (row.dir) toggleExpanded(row.path)
   else openFile(machine, row.path)
 }
@@ -212,15 +264,13 @@ function press(row: EntryRow, e: MouseEvent | KeyboardEvent) {
     activate(row)
     return
   }
-  focusKey.value = row.key
-  focusAt = rows.value.indexOf(row)
+  focusOn(row, rows.value.indexOf(row))
 }
 
 function moveTo(i: number) {
   const row = rows.value[i]
   if (!isEntry(row)) return
-  focusKey.value = row.key
-  focusAt = i
+  focusOn(row, i)
   bringIntoView(i)
   void nextTick(() => {
     treeEl.value
@@ -355,6 +405,7 @@ watch(
     scrollTo(0)
     focusKey.value = null
     focusAt = 0
+    focusRow = null
   },
 )
 
@@ -450,6 +501,9 @@ function onDrop(e: DragEvent) {
   at.handler.drop({ machine, folder: at.target.path }, e)
 }
 
+// The row with the focus taken away (deleted): the focus goes on the row now in its place.
+watch(rows, () => refocus(), { flush: 'post' })
+
 // The field comes into view as it opens.
 watch(editAt, (i) => {
   if (i >= 0) bringIntoView(i)
@@ -481,8 +535,7 @@ function openMenu(row: EntryRow, point?: { x: number; y: number }) {
   if (stale) return
   const el = rowEl(row.key)
   if (!el) return
-  focusKey.value = row.key
-  focusAt = rows.value.indexOf(row)
+  focusOn(row, rows.value.indexOf(row))
   const more = el.querySelector<HTMLElement>('[data-test=tree-menu]') ?? el
   void menu.value?.openFor(row, targetRows(row), el, point ?? more)
 }
@@ -514,6 +567,7 @@ const rootDrop = computed(() => {
 <template>
   <!-- Before the tree: what follows the tree in the panel is the panel's bottom. -->
   <RowMenu ref="menu" :machine="machine" @closed="onMenuClosed" />
+  <ForeverConfirm />
   <div
     ref="tree"
     role="tree"

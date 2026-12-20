@@ -73,10 +73,16 @@ describe('the menu (V2)', () => {
     expect(more.attributes('aria-haspopup')).toBe('menu')
     await openMenu('/w/p/a.txt')
     expect(menuOpen()).toBe(true)
-    expect(menuItems()).toEqual(['Rename', 'Download'])
+    expect(menuItems()).toEqual(['Rename', 'Download', 'Delete'])
     expect(more.attributes('aria-expanded')).toBe('true')
     await openMenu('/w/p/docs')
-    expect(menuItems()).toEqual(['Rename', 'Download as zip', 'New folder here', 'Set as root'])
+    expect(menuItems()).toEqual([
+      'Rename',
+      'Download as zip',
+      'Delete',
+      'New folder here',
+      'Set as root',
+    ])
   })
 
   it('with a mouse, "⋯" shows on hover or focus; on touch, always', async () => {
@@ -99,7 +105,7 @@ describe('the menu (V2)', () => {
     await settle()
     expect(e.defaultPrevented).toBe(true)
     expect(menuOpen()).toBe(true)
-    expect(menuItems()).toEqual(['Rename', 'Download'])
+    expect(menuItems()).toEqual(['Rename', 'Download', 'Delete'])
     expect(menu().attributes('style')).toContain('left: 40px')
     expect(menu().attributes('style')).toContain('top: 60px')
   })
@@ -111,7 +117,13 @@ describe('the menu (V2)', () => {
     await item.trigger('keydown', { key: 'ContextMenu' })
     await settle()
     expect(menuOpen()).toBe(true)
-    expect(menuItems()).toEqual(['Rename', 'Download as zip', 'New folder here', 'Set as root'])
+    expect(menuItems()).toEqual([
+      'Rename',
+      'Download as zip',
+      'Delete',
+      'New folder here',
+      'Set as root',
+    ])
     expect(document.activeElement?.textContent?.trim()).toBe('Rename')
 
     await menu().trigger('keydown', { key: 'Escape' })
@@ -157,7 +169,7 @@ describe('protected items (V3)', () => {
     expect(menuItems()).toEqual(['Download as zip', 'New folder here', 'Set as root'])
     await openMenu('/w/p/a.txt')
     expect(menuNotes()).toEqual([])
-    expect(menuItems()).toEqual(['Rename', 'Change', 'Download'])
+    expect(menuItems()).toEqual(['Rename', 'Change', 'Download', 'Delete'])
     expect(newFolder().attributes()).not.toHaveProperty('disabled')
   })
 

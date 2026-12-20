@@ -4,6 +4,7 @@ import SelectionBar from '../components/files/SelectionBar.vue'
 import { texts } from '../texts'
 import { touchPrimary } from '../touch'
 import { downloadUrl } from './api'
+import { deleteItems } from './deleteItems'
 import { addPanelFooter } from './footer'
 import { downloadMany, filesManage } from './manage'
 import { setRoot } from './panel'
@@ -32,6 +33,20 @@ registerRowAction({
   href: (rows, ctx) => (rows.length === 1 ? downloadUrl(ctx.machine, rows[0]!.path) : undefined),
   run: (rows, ctx) =>
     downloadMany(
+      ctx.machine,
+      rows.map((r) => r.path),
+    ),
+})
+
+registerRowAction({
+  id: 'delete',
+  label: () => texts.deleteItem,
+  order: 60,
+  bar: true,
+  mutates: true,
+  when: () => true,
+  run: (rows, ctx) =>
+    deleteItems(
       ctx.machine,
       rows.map((r) => r.path),
     ),
