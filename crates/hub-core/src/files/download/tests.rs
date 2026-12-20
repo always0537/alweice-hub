@@ -31,7 +31,9 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt;
 
-use super::{Disk, Kind, RealDisk, SKIPPED_NAME, is_loop, unique, write_zip, zip_stream};
+use super::{
+    Disk, Kind, RealDisk, SKIPPED_NAME, Tops, is_loop, unique, write_zip, write_zip_of, zip_stream,
+};
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
 
@@ -372,4 +374,58 @@ fn a_folders_own_skipped_list_stays() {
         file_in(&zip, "_skipped (2).txt"),
         Some("gone.txt \u{2014} missing\n".as_bytes().to_vec())
     );
+}
+
+fn zip_of_items(disk: &impl Disk, items: Vec<PathBuf>) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_zip_of(disk, &Tops::Items(items), &mut out).unwrap();
+    out
+}
+
+#[test]
+fn items_each_sit_at_the_top_under_their_own_name() {
+    let dir = tree(&[
+        ("shots/a.png", b"a"),
+        ("shots/b/c.txt", b"c"),
+        ("shots/b/d/", b""),
+    ]);
+    let shots = dir.path().join("shots");
+    let zip = zip_of_items(&RealDisk, vec![shots.join("a.png"), shots.join("b")]);
+    let names: Vec<String> = entries(&zip).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, ["a.png", "b/", "b/c.txt", "b/d/"]);
+    assert_eq!(file_in(&zip, "b/c.txt"), Some(b"c".to_vec()));
+}
+
+#[test]
+fn items_with_one_name_get_numbers() {
+    let dir = tree(&[("x/a.txt", b"x"), ("y/a.txt", b"y")]);
+    let zip = zip_of_items(
+        &RealDisk,
+        vec![dir.path().join("x/a.txt"), dir.path().join("y/a.txt")],
+    );
+    assert_eq!(file_in(&zip, "a.txt"), Some(b"x".to_vec()));
+    assert_eq!(file_in(&zip, "a (2).txt"), Some(b"y".to_vec()));
+}
+
+#[test]
+fn a_missing_item_is_listed_as_skipped() {
+    let dir = tree(&[("a.txt", b"a")]);
+    let zip = zip_of_items(
+        &RealDisk,
+        vec![dir.path().join("gone.txt"), dir.path().join("a.txt")],
+    );
+    assert_eq!(skipped(&zip), "gone.txt \u{2014} missing\n");
+    assert_eq!(file_in(&zip, "a.txt"), Some(b"a".to_vec()));
+}
+
+#[test]
+fn a_folder_item_that_holds_a_way_back_is_a_loop() {
+    let dir = tree(&[("top/sub/f.txt", b"f")]);
+    let top = dir.path().join("top");
+    let disk = FakeDisk {
+        same_as: HashMap::from([("sub", top.clone())]),
+        ..FakeDisk::default()
+    };
+    let zip = zip_of_items(&disk, vec![top]);
+    assert_eq!(skipped(&zip), "top/sub \u{2014} link loop\n");
 }

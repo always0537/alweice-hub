@@ -1,5 +1,8 @@
-//! `GET /api/files/download`: a file as it is on disk, under its own name; a folder as a zip
-//! written while it is read, so the download starts at once.
+//! `GET /api/files/download`: a file as it is on disk, under its own name; a folder, or several
+//! items handed over first ([`batch`]), as a zip written while it is read, so the download
+//! starts at once.
+
+pub(crate) mod batch;
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -42,10 +45,11 @@ const ZIP64_FROM: u64 = 4 * 1024 * 1024 * 1024;
 #[derive(Deserialize)]
 pub(crate) struct DownloadQuery {
     path: Option<String>,
+    batch: Option<String>,
 }
 
 /// `GET /api/files/download?path=<abs>`: the file's bytes, or the folder as a zip, as an
-/// attachment.
+/// attachment. `?batch=<code>` instead: the items handed over for the code, as one zip.
 pub(crate) async fn download(
     State(state): State<Arc<AppState>>,
     auth: Option<Extension<Auth>>,
@@ -58,6 +62,18 @@ pub(crate) async fn download(
     let Ok(Query(query)) = query else {
         return ApiError::bad_request("Bad query.").into_response();
     };
+    match (query.batch, query.path.is_some()) {
+        (Some(_), true) => {
+            return ApiError::bad_request("Give a path or a batch, not both.").into_response();
+        }
+        (Some(code), false) => {
+            return match batch::take(&state, auth.as_deref(), &code) {
+                Ok(paths) => items(paths),
+                Err(e) => e.into_response(),
+            };
+        }
+        (None, _) => {}
+    }
     let Some(home) = state.config.home.as_deref() else {
         return state
             .internal("download a file", hub_platform::NO_HOME_MESSAGE)
@@ -108,13 +124,32 @@ async fn folder(path: PathBuf) -> Response {
         return FileError::Unreadable.into_api().into_response();
     }
     let name = format!("{}.zip", name_of(&path));
-    let mut resp = Body::from_stream(zip_stream(RealDisk, path)).into_response();
+    zip_response(zip_stream(RealDisk, path), &name)
+}
+
+/// Several items as one zip, each at its top under its own name, named after the folder they
+/// share (`files.zip` when they are in different ones).
+fn items(paths: Vec<PathBuf>) -> Response {
+    let mut parents = paths.iter().map(|p| p.parent());
+    let first = parents.next().flatten();
+    let name = match first {
+        Some(parent) if parents.all(|p| p == Some(parent)) => format!("{}.zip", name_of(parent)),
+        _ => "files.zip".to_string(),
+    };
+    zip_response(zip_stream_of(RealDisk, Tops::Items(paths)), &name)
+}
+
+fn zip_response(
+    stream: impl Stream<Item = io::Result<Bytes>> + Send + 'static,
+    name: &str,
+) -> Response {
+    let mut resp = Body::from_stream(stream).into_response();
     let h = resp.headers_mut();
     h.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/zip"),
     );
-    h.insert(header::CONTENT_DISPOSITION, disposition(&name));
+    h.insert(header::CONTENT_DISPOSITION, disposition(name));
     resp
 }
 
@@ -221,12 +256,28 @@ enum Piece {
     Done,
 }
 
-/// The zip of `root`, written on a blocking thread while the response reads it. The stream ends
-/// cleanly only once the zip is whole; any failure, a panic included, ends it with an error, so
-/// the response is cut off without the chunked ending and the browser marks the download failed.
+/// What a zip holds at its top.
+pub(crate) enum Tops {
+    /// What is in this folder, by the paths under it.
+    Folder(PathBuf),
+    /// These items, each under its own name, in this order.
+    Items(Vec<PathBuf>),
+}
+
+/// The zip of the folder `root`; see [`zip_stream_of`].
 pub(crate) fn zip_stream<D: Disk + Send + 'static>(
     disk: D,
     root: PathBuf,
+) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
+    zip_stream_of(disk, Tops::Folder(root))
+}
+
+/// The zip of `tops`, written on a blocking thread while the response reads it. The stream ends
+/// cleanly only once the zip is whole; any failure, a panic included, ends it with an error, so
+/// the response is cut off without the chunked ending and the browser marks the download failed.
+pub(crate) fn zip_stream_of<D: Disk + Send + 'static>(
+    disk: D,
+    tops: Tops,
 ) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
     let (tx, rx) = mpsc::channel(QUEUE);
     tokio::task::spawn_blocking(move || {
@@ -234,7 +285,7 @@ pub(crate) fn zip_stream<D: Disk + Send + 'static>(
             tx,
             buf: Vec::with_capacity(CHUNK),
         };
-        let piece = match write_zip(&disk, &root, &mut out).and_then(|()| out.flush()) {
+        let piece = match write_zip_of(&disk, &tops, &mut out).and_then(|()| out.flush()) {
             Ok(()) => Piece::Done,
             Err(e) => Piece::Failed(e),
         };
@@ -315,13 +366,19 @@ type Zip<W> = ZipWriter<StreamWriter<Gate<W>>>;
 /// Writes the zip of the folder `root` to `out`: its files and folders by their path under
 /// `root`, then [`SKIPPED_NAME`] listing what was left out. An error means the zip is cut off
 /// where it stands.
+#[cfg(test)]
 pub(crate) fn write_zip<W: Write>(disk: &impl Disk, root: &Path, out: W) -> io::Result<()> {
+    write_zip_of(disk, &Tops::Folder(root.to_path_buf()), out)
+}
+
+/// [`write_zip`] of any [`Tops`].
+pub(crate) fn write_zip_of<W: Write>(disk: &impl Disk, tops: &Tops, out: W) -> io::Result<()> {
     let shut = Rc::new(Cell::new(false));
     let mut zip = ZipWriter::new_stream(Gate {
         inner: out,
         shut: shut.clone(),
     });
-    if let Err(e) = pack(disk, root, &mut zip) {
+    if let Err(e) = pack(disk, tops, &mut zip) {
         shut.set(true);
         return Err(e);
     }
@@ -336,13 +393,13 @@ fn zip_error(e: zip::result::ZipError) -> io::Error {
     }
 }
 
-/// A folder being walked: where it is, its path in the zip (ending in `/`, empty for the top),
-/// what it really is, and the names still to go.
+/// A folder being walked: its path in the zip (ending in `/`, empty for the top), what it really
+/// is (`None` for the top of a [`Tops::Items`] zip, which is no folder), and the items still to
+/// go with their names.
 struct Level {
-    dir: PathBuf,
     prefix: String,
-    canonical: PathBuf,
-    names: std::vec::IntoIter<OsString>,
+    canonical: Option<PathBuf>,
+    items: std::vec::IntoIter<(PathBuf, String)>,
 }
 
 /// Why something was left out, as `_skipped.txt` says it.
@@ -359,28 +416,43 @@ pub(crate) fn is_loop<'a>(ancestors: impl IntoIterator<Item = &'a Path>, canonic
     ancestors.into_iter().any(|a| a.starts_with(canonical))
 }
 
-fn sorted_names(disk: &impl Disk, dir: &Path) -> io::Result<std::vec::IntoIter<OsString>> {
+/// What is in `dir`, in name order.
+fn sorted_items(disk: &impl Disk, dir: &Path) -> io::Result<std::vec::IntoIter<(PathBuf, String)>> {
     let mut names = disk.names(dir)?;
     names.sort();
-    Ok(names.into_iter())
+    let items: Vec<(PathBuf, String)> = names
+        .into_iter()
+        .map(|n| (dir.join(&n), n.to_string_lossy().into_owned()))
+        .collect();
+    Ok(items.into_iter())
 }
 
-fn pack<W: Write>(disk: &impl Disk, root: &Path, zip: &mut Zip<W>) -> io::Result<()> {
+fn pack<W: Write>(disk: &impl Disk, tops: &Tops, zip: &mut Zip<W>) -> io::Result<()> {
     let mut skipped = String::new();
     let mut taken = HashSet::new();
-    let mut stack = vec![Level {
-        dir: root.to_path_buf(),
-        prefix: String::new(),
-        canonical: disk.canonical(root)?,
-        names: sorted_names(disk, root)?,
-    }];
+    let top = match tops {
+        Tops::Folder(root) => Level {
+            prefix: String::new(),
+            canonical: Some(disk.canonical(root)?),
+            items: sorted_items(disk, root)?,
+        },
+        Tops::Items(paths) => Level {
+            prefix: String::new(),
+            canonical: None,
+            items: paths
+                .iter()
+                .map(|p| (p.clone(), name_of(p)))
+                .collect::<Vec<_>>()
+                .into_iter(),
+        },
+    };
+    let mut stack = vec![top];
     while let Some(level) = stack.last_mut() {
-        let Some(name) = level.names.next() else {
+        let Some((path, name)) = level.items.next() else {
             stack.pop();
             continue;
         };
-        let path = level.dir.join(&name);
-        let rel = format!("{}{}", level.prefix, name.to_string_lossy());
+        let rel = format!("{}{name}", level.prefix);
         let mut skip = |why: &str| skipped.push_str(&format!("{rel} \u{2014} {why}\n"));
         match disk.kind(&path) {
             Err(e) => skip(reason(&e)),
@@ -404,12 +476,15 @@ fn pack<W: Write>(disk: &impl Disk, root: &Path, zip: &mut Zip<W>) -> io::Result
                         continue;
                     }
                 };
-                if is_loop(stack.iter().map(|l| l.canonical.as_path()), &canonical) {
+                if is_loop(
+                    stack.iter().filter_map(|l| l.canonical.as_deref()),
+                    &canonical,
+                ) {
                     skip("link loop");
                     continue;
                 }
-                let names = match sorted_names(disk, &path) {
-                    Ok(names) => names,
+                let items = match sorted_items(disk, &path) {
+                    Ok(items) => items,
                     Err(e) => {
                         skip(reason(&e));
                         continue;
@@ -419,10 +494,9 @@ fn pack<W: Write>(disk: &impl Disk, root: &Path, zip: &mut Zip<W>) -> io::Result
                 zip.add_directory(prefix.as_str(), SimpleFileOptions::default())
                     .map_err(zip_error)?;
                 stack.push(Level {
-                    dir: path,
                     prefix,
-                    canonical,
-                    names,
+                    canonical: Some(canonical),
+                    items,
                 });
             }
         }

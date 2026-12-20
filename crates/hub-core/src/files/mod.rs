@@ -40,6 +40,7 @@ pub(crate) struct Files {
     link_key: link::LinkKey,
     view_tokens: view::ViewTokens,
     pub(crate) watch: Arc<watch::FileWatch>,
+    batches: download::batch::Batches,
 }
 
 impl Files {
@@ -48,6 +49,7 @@ impl Files {
             link_key: link::LinkKey::default(),
             view_tokens: view::ViewTokens::default(),
             watch: Arc::new(watch::FileWatch::new(log)),
+            batches: download::batch::Batches::default(),
         }
     }
 }
@@ -61,6 +63,10 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(
             download::DOWNLOAD_PATH,
             axum::routing::get(download::download),
+        )
+        .route(
+            download::batch::BATCH_PATH,
+            axum::routing::post(download::batch::issue),
         )
         .route(link::LINK_PATH, axum::routing::post(link::create))
         .route(link::RESOLVE_PATH, axum::routing::post(link::resolve))

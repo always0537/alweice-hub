@@ -496,3 +496,275 @@ fn this_cores_token_never_changes_a_remote_machines_files() {
         );
     }
 }
+
+fn batch(c: &TestCore, cookie: &str, prefix: &str, body: &Value) -> Resp {
+    post(
+        c,
+        cookie,
+        &format!("{prefix}/api/files/download/batch"),
+        body,
+    )
+}
+
+fn code_for(c: &TestCore, cookie: &str, paths: &[String]) -> String {
+    let r = batch(c, cookie, "", &json!({ "paths": paths }));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let code = r.json()["code"].as_str().unwrap().to_string();
+    assert_eq!(code.len(), 32);
+    code
+}
+
+fn fetch(c: &TestCore, cookie: &str, prefix: &str, code: &str) -> Resp {
+    let url = format!("{prefix}/api/files/download?batch={code}");
+    c.req("GET", &url, &[("Cookie", cookie)], None)
+}
+
+fn strings(paths: &[&Path]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
+fn unzip(bytes: &[u8]) -> Vec<(String, Option<Vec<u8>>)> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    (0..archive.len())
+        .map(|i| {
+            let mut entry = archive.by_index(i).unwrap();
+            let name = entry.name().unwrap().into_owned();
+            if entry.is_dir() {
+                (name, None)
+            } else {
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+                (name, Some(bytes))
+            }
+        })
+        .collect()
+}
+
+fn zip_names(r: &Resp) -> Vec<String> {
+    unzip(&r.bytes).into_iter().map(|(n, _)| n).collect()
+}
+
+fn zipped(r: &Resp, name: &str) -> Option<Vec<u8>> {
+    unzip(&r.bytes)
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .and_then(|(_, b)| b)
+}
+
+/// `<home>/shots` with `a.png` and the folder `b` (`b/c.txt`, `b/d/e.txt`).
+fn shots(c: &TestCore) -> std::path::PathBuf {
+    let shots = c.home().join("shots");
+    fs::create_dir_all(shots.join("b/d")).unwrap();
+    fs::write(shots.join("a.png"), b"png").unwrap();
+    fs::write(shots.join("b/c.txt"), b"c").unwrap();
+    fs::write(shots.join("b/d/e.txt"), b"e").unwrap();
+    shots
+}
+
+#[test]
+fn several_items_download_as_one_zip() {
+    let (c, cookie) = core();
+    let shots = shots(&c);
+    let code = code_for(
+        &c,
+        &cookie,
+        &strings(&[&shots.join("a.png"), &shots.join("b")]),
+    );
+    let r = fetch(&c, &cookie, "", &code);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.header("content-type"), Some("application/zip"));
+    assert_eq!(
+        r.header("content-disposition"),
+        Some("attachment; filename*=UTF-8''shots.zip")
+    );
+    assert_eq!(
+        zip_names(&r),
+        ["a.png", "b/", "b/c.txt", "b/d/", "b/d/e.txt"]
+    );
+    assert_eq!(zipped(&r, "a.png"), Some(b"png".to_vec()));
+    assert_eq!(zipped(&r, "b/d/e.txt"), Some(b"e".to_vec()));
+}
+
+#[test]
+fn items_from_different_folders_make_files_zip() {
+    let (c, cookie) = core();
+    let home = c.home();
+    fs::create_dir_all(home.join("x")).unwrap();
+    fs::create_dir_all(home.join("y")).unwrap();
+    fs::write(home.join("x/a.txt"), b"x").unwrap();
+    fs::write(home.join("y/a.txt"), b"y").unwrap();
+    let code = code_for(
+        &c,
+        &cookie,
+        &strings(&[&home.join("x/a.txt"), &home.join("y/a.txt")]),
+    );
+    let r = fetch(&c, &cookie, "", &code);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        r.header("content-disposition"),
+        Some("attachment; filename*=UTF-8''files.zip")
+    );
+    assert_eq!(zip_names(&r), ["a.txt", "a (2).txt"]);
+    assert_eq!(zipped(&r, "a (2).txt"), Some(b"y".to_vec()));
+}
+
+#[test]
+fn a_code_is_used_once_within_a_minute_by_its_sign_in() {
+    let (mut c, cookie) = core();
+    let shots = shots(&c);
+    let one = strings(&[&shots.join("a.png")]);
+
+    let code = code_for(&c, &cookie, &one);
+    assert_eq!(fetch(&c, &cookie, "", &code).status, 200);
+    assert_error(&fetch(&c, &cookie, "", &code), 404, "BATCH_GONE");
+
+    let code = code_for(&c, &cookie, &one);
+    c.clock.advance(61);
+    let r = fetch(&c, &cookie, "", &code);
+    assert_error(&r, 404, "BATCH_GONE");
+    assert_eq!(
+        r.json()["error"]["message"],
+        "That download link has expired."
+    );
+
+    let other = sign_in(&c);
+    assert_ne!(other, cookie);
+    let code = code_for(&c, &cookie, &one);
+    assert_error(&fetch(&c, &other, "", &code), 404, "BATCH_GONE");
+    let r = fetch(&c, &cookie, "", &code);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(zip_names(&r), ["a.png"]);
+
+    let code = code_for(&c, &cookie, &one);
+    c.restart();
+    let cookie = sign_in(&c);
+    assert_error(&fetch(&c, &cookie, "", &code), 404, "BATCH_GONE");
+}
+
+#[test]
+fn what_a_batch_takes() {
+    let (c, cookie) = core();
+    let shots = shots(&c);
+    let too_many: Vec<String> = (0..=1000).map(|i| format!("~/f{i}")).collect();
+    let r = batch(&c, &cookie, "", &json!({ "paths": too_many }));
+    assert_error(&r, 400, "BAD_REQUEST");
+    assert_error(
+        &batch(&c, &cookie, "", &json!({ "paths": [] })),
+        400,
+        "BAD_REQUEST",
+    );
+    assert_error(
+        &batch(&c, &cookie, "", &json!({ "paths": ["rel/a"] })),
+        400,
+        "DIR_NOT_ABSOLUTE",
+    );
+    assert_error(
+        &batch(&c, &cookie, "", &json!({ "paths": [1] })),
+        400,
+        "BAD_REQUEST",
+    );
+    assert_error(&batch(&c, &cookie, "", &json!({})), 400, "BAD_REQUEST");
+    let r = batch(&c, &cookie, "", &json!({ "code": 7, "paths": ["~/a"] }));
+    assert_error(&r, 400, "BAD_REQUEST");
+
+    let code = code_for(&c, &cookie, &strings(&[&shots.join("a.png")]));
+    let url = format!(
+        "/api/files/download?batch={code}&path={}",
+        encode(&shots.join("a.png").to_string_lossy())
+    );
+    let r = c.req("GET", &url, &[("Cookie", &cookie)], None);
+    assert_error(&r, 400, "BAD_REQUEST");
+}
+
+#[test]
+fn a_code_takes_paths_in_several_batches() {
+    let (c, cookie) = core();
+    let home = c.home();
+    fs::create_dir_all(home.join("x")).unwrap();
+    fs::create_dir_all(home.join("y")).unwrap();
+    fs::write(home.join("x/a.txt"), b"a").unwrap();
+    fs::write(home.join("y/b.txt"), b"b").unwrap();
+    let mut first = vec![home.join("x/a.txt").to_string_lossy().into_owned()];
+    first.extend((1..600).map(|i| format!("~/f{i}")));
+    let mut second = vec![home.join("y/b.txt").to_string_lossy().into_owned()];
+    second.extend((1..400).map(|i| format!("~/g{i}")));
+
+    let code = code_for(&c, &cookie, &first);
+    c.clock.advance(50);
+    let r = batch(&c, &cookie, "", &json!({ "code": code, "paths": second }));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["code"], code.as_str());
+    let r = batch(&c, &cookie, "", &json!({ "code": code, "paths": ["~/h"] }));
+    assert_error(&r, 400, "BAD_REQUEST");
+    let other = sign_in(&c);
+    let r = batch(&c, &other, "", &json!({ "code": code, "paths": ["~/h"] }));
+    assert_error(&r, 404, "BATCH_GONE");
+    c.clock.advance(50);
+
+    let r = fetch(&c, &cookie, "", &code);
+    assert_eq!(r.status, 200, "{}", r.body);
+    let names = zip_names(&r);
+    assert!(names.contains(&"a.txt".to_string()) && names.contains(&"b.txt".to_string()));
+    let skipped = String::from_utf8(zipped(&r, "_skipped.txt").unwrap()).unwrap();
+    assert_eq!(skipped.lines().count(), 998);
+    assert!(
+        skipped.lines().all(|l| l.ends_with("\u{2014} missing")),
+        "{skipped}"
+    );
+
+    let r = batch(&c, &cookie, "", &json!({ "code": code, "paths": ["~/h"] }));
+    assert_error(&r, 404, "BATCH_GONE");
+}
+
+#[test]
+fn an_item_gone_before_the_download_is_skipped() {
+    let (c, cookie) = core();
+    let shots = shots(&c);
+    let code = code_for(
+        &c,
+        &cookie,
+        &strings(&[&shots.join("a.png"), &shots.join("b")]),
+    );
+    fs::remove_file(shots.join("a.png")).unwrap();
+    let r = fetch(&c, &cookie, "", &code);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        zipped(&r, "_skipped.txt"),
+        Some("a.png \u{2014} missing\n".as_bytes().to_vec())
+    );
+    assert_eq!(zipped(&r, "b/c.txt"), Some(b"c".to_vec()));
+}
+
+#[test]
+fn a_batch_takes_a_browser() {
+    let (c, _) = core();
+    let body = json!({ "paths": ["~/a"] }).to_string();
+    let r = c.req(
+        "POST",
+        "/api/files/download/batch",
+        &[("Authorization", &c.bearer()), JSON],
+        Some(&body),
+    );
+    assert_error(&r, 403, "BROWSER_ONLY");
+}
+
+#[test]
+fn a_browser_downloads_several_items_of_another_core() {
+    let (a, cookie) = core();
+    let b = TestCore::start(&[]);
+    let shots = shots(&b);
+    connect_to(&a, "m1", &b);
+    let paths = strings(&[&shots.join("a.png"), &shots.join("b")]);
+    let r = batch(&a, &cookie, "/api/machines/m1", &json!({ "paths": paths }));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let code = r.json()["code"].as_str().unwrap().to_string();
+    let r = fetch(&a, &cookie, "/api/machines/m1", &code);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        zip_names(&r),
+        ["a.png", "b/", "b/c.txt", "b/d/", "b/d/e.txt"]
+    );
+}
