@@ -572,6 +572,20 @@ impl Debounce {
 
 type Events = UnboundedReceiver<notify::Result<Event>>;
 
+/// Windows names a file changed through a short 8.3 path (`C:\Users\RUNNER~1\…`) by that
+/// short name, while plans hold long ones. Generated short names always hold a `~`: only those
+/// paths are looked up. Runs on `notify`'s thread, which may block.
+fn long_names(rule: Rule, mut event: Event) -> Event {
+    if rule == Rule::Windows {
+        for path in &mut event.paths {
+            if path.to_string_lossy().contains('~') {
+                *path = resolved(path, |p| fs::canonicalize(p));
+            }
+        }
+    }
+    event
+}
+
 /// This core's watches, with the events of its one watcher until [`start`] takes them.
 pub(crate) struct FileWatch {
     rule: Rule,
@@ -587,15 +601,16 @@ impl FileWatch {
     pub(crate) fn new(log: Log) -> FileWatch {
         let rule = Rule::of_host();
         let (tx, rx) = unbounded_channel();
-        let backend: Box<dyn Backend> = match notify::recommended_watcher(move |event| {
-            let _ = tx.send(event);
-        }) {
-            Ok(watcher) => Box::new(watcher),
-            Err(e) => {
-                log.error(&format!("cannot watch files: {e}"));
-                Box::new(Unavailable)
-            }
-        };
+        let backend: Box<dyn Backend> =
+            match notify::recommended_watcher(move |event: notify::Result<Event>| {
+                let _ = tx.send(event.map(|e| long_names(rule, e)));
+            }) {
+                Ok(watcher) => Box::new(watcher),
+                Err(e) => {
+                    log.error(&format!("cannot watch files: {e}"));
+                    Box::new(Unavailable)
+                }
+            };
         FileWatch {
             rule,
             watches: Arc::new(Mutex::new(Watches::new(rule, backend, Some(log)))),

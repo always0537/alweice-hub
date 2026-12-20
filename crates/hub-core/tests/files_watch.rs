@@ -12,7 +12,7 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::machines::{connect_to, eventually};
 use common::{JSON, Resp, Socket, TestCore, next, sign_in, try_connect};
@@ -77,9 +77,12 @@ fn events(c: &TestCore) -> Socket {
     .unwrap_or_else(|e| panic!("{e:?}"))
 }
 
-/// The first `files.changed` whose paths hold `path`.
+/// The first `files.changed` whose paths hold `path`, within 20 seconds. The socket's own read
+/// timeout is not enough: pings and other events keep it from running out.
 fn changed(socket: &mut Socket, path: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
     loop {
+        assert!(Instant::now() < deadline, "no files.changed with {path}");
         let message = next(socket);
         if message["type"] == "files.changed"
             && message["data"]["paths"]
@@ -375,4 +378,34 @@ fn a_path_through_a_junction_changes_with_its_target() {
     let mut socket = events(&c);
     fs::write(target.join("sub").join("x.md"), "x").unwrap();
     changed(&mut socket, &shown(&c, &sub));
+}
+
+/// The 8.3 short spelling of `path`, from cmd; `None` when the volume makes none.
+#[cfg(windows)]
+fn short_path(path: &Path) -> Option<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new("cmd")
+        .raw_arg(format!(
+            r#"/c for %I in ("{}") do @echo %~sI"#,
+            path.display()
+        ))
+        .output()
+        .unwrap();
+    let short = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    (out.status.success() && short != path && short.exists()).then_some(short)
+}
+
+#[cfg(windows)]
+#[test]
+fn a_change_made_through_a_short_name_is_heard() {
+    let (c, cookie) = core();
+    let d = folder(&c, "a folder with a long name");
+    let Some(short) = short_path(&d) else {
+        eprintln!("skipped: no 8.3 name for {}", d.display());
+        return;
+    };
+    subscribe(&c, &cookie, &[&d], None);
+    let mut socket = events(&c);
+    fs::write(short.join("new.md"), "x").unwrap();
+    changed(&mut socket, &shown(&c, &d));
 }
