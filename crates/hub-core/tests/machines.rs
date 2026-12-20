@@ -61,6 +61,7 @@ fn the_core_connects_every_machine_at_once_when_it_starts() {
         [
             "actions",
             "compatible",
+            "features",
             "id",
             "reason",
             "remoteApi",

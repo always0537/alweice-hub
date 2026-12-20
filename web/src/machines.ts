@@ -33,6 +33,9 @@ export const machinesState = reactive({
   /** This machine's Hub version, shown beside another machine's that does not match; `null`
    *  until read. */
   localVersion: null as string | null,
+  /** This machine's OS, for telling paths apart; `null` until read, and from a core too old to
+   *  say. */
+  localOs: null as 'linux' | 'windows' | null,
   // PRD-35. Only `GET /api/machines` has these: `machine.state` replaces a machine's view with
   // its data, which has none of them, so each machine's are kept apart from its view.
   /** The latest release this machine found; `null` when none. */
@@ -67,6 +70,7 @@ export function resetMachines(): void {
   machinesState.loaded = false
   machinesState.jobs = {}
   machinesState.localVersion = null
+  machinesState.localOs = null
   machinesState.latest = null
   machinesState.local = null
   machinesState.batch = null

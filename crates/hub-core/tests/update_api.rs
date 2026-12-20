@@ -91,6 +91,7 @@ fn the_list_shows_latest_this_hub_each_update_and_the_batch() {
         [
             "actions",
             "compatible",
+            "features",
             "hasUpdate",
             "id",
             "name",

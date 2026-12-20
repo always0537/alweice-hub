@@ -42,6 +42,7 @@ mod view;
 use bus::Bus;
 pub use bus::{BusEvent, DEFAULT_CAPACITY as BUS_CAPACITY, Subscription};
 pub(crate) use notices::{Notice, NoticeKind};
+pub use recent::RecentFolder;
 pub(crate) use rename::{MAX_GRAPHEMES, graphemes, normalize};
 
 #[cfg(test)]

@@ -36,6 +36,11 @@ fn hub_info_with_the_token_and_with_a_cookie() {
         "api": 1,
         "version": env!("CARGO_PKG_VERSION"),
         "pid": std::process::id(),
+        "os": match hub_platform::host_os() {
+            hub_platform::HostOs::Windows => "windows",
+            hub_platform::HostOs::Linux => "linux",
+        },
+        "features": ["files"],
     });
     // No password yet: the token works, a request without anything is refused.
     let r = c.req("GET", "/api/hub", &[("Authorization", &bearer)], None);

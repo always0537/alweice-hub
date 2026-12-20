@@ -19,6 +19,7 @@ fn view(state: MachineState, remote_version: Option<&str>) -> MachineView {
         compatible: true,
         remote_version: remote_version.map(str::to_string),
         remote_api: Some(API_VERSION),
+        features: Vec::new(),
     }
 }
 

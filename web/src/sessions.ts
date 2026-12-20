@@ -229,8 +229,10 @@ async function loadMachines(mine: number): Promise<Map<MachineId, number>> {
   const quotaSeqs = new Map<MachineId, number>()
   // Read with the machines, not only once: a core updated in place comes back with a resync.
   void getHubInfo().then(
-    ({ version }) => {
-      if (mine === generation) machinesState.localVersion = version
+    ({ version, os }) => {
+      if (mine !== generation) return
+      machinesState.localVersion = version
+      machinesState.localOs = os ?? null
     },
     // Shown by the API layer; the version read before stays.
     () => {},
@@ -411,6 +413,7 @@ const MACHINE_STATE_KEYS = [
   'compatible',
   'remoteVersion',
   'remoteApi',
+  'features',
 ] as const
 
 // The versions and updates are only in `GET /api/machines` (PRD-35 I4): read it again after a

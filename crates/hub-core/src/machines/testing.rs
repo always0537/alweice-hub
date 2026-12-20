@@ -81,6 +81,8 @@ impl Machines {
             };
             entry.remote_api = Some(api);
             entry.remote_version = Some("0.0.0-test".to_string());
+            // The test remotes are this version of the core.
+            entry.features = crate::hub::FEATURES.iter().map(|f| f.to_string()).collect();
             entry.forget_running_update();
             entry.for_test = true;
             self.inner.emit(entry);
@@ -125,7 +127,7 @@ impl Machines {
         if !wanted() {
             return Err(OpenError::Abandoned);
         }
-        let (api, version) = match hub {
+        let (api, version, features) = match hub {
             Ok((200, body)) => parse_hub(&body),
             _ => None,
         }
@@ -135,6 +137,7 @@ impl Machines {
             warnings: None,
             api,
             version,
+            features,
             hub_id: None,
         })
     }

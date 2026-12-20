@@ -156,16 +156,21 @@ async fn existing(
 #[derive(Serialize)]
 struct RecentFolder {
     path: String,
+    /// Higher is newer, across every agent of this machine.
+    used: i64,
 }
 
 /// `GET /api/agents/{id}/recent-folders`: the folders the agent last opened a session in, the
 /// most recent first.
 async fn recent_folders(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
     match state.sessions.recent_folders(&id).await {
-        Ok(paths) => {
-            let folders: Vec<RecentFolder> = paths
+        Ok(recent) => {
+            let folders: Vec<RecentFolder> = recent
                 .into_iter()
-                .map(|path| RecentFolder { path })
+                .map(|f| RecentFolder {
+                    path: f.path,
+                    used: f.used,
+                })
                 .collect();
             Json(json!({ "folders": folders })).into_response()
         }

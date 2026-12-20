@@ -7,8 +7,6 @@
 //! `parent` is `null` at a root. Errors: 400 `DIR_NOT_ABSOLUTE`, 404 `DIR_NOT_FOUND`,
 //! 400 `NOT_A_DIR`, 400 `DIR_UNREADABLE`.
 
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -16,13 +14,12 @@ use axum::Json;
 use axum::Router;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::error::ApiError;
+use crate::files::list::{Kind, ListError, list_entries};
 use crate::server::AppState;
 
 pub const DIRS_PATH: &str = "/api/dirs";
@@ -37,41 +34,6 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
 #[derive(Deserialize)]
 struct DirsQuery {
     path: Option<String>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum ListError {
-    NotAbsolute,
-    NotFound,
-    NotADir,
-    Unreadable,
-}
-
-impl ListError {
-    fn into_api(self) -> ApiError {
-        match self {
-            ListError::NotAbsolute => ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "DIR_NOT_ABSOLUTE",
-                "Enter a full path, such as C:\\Users\\you or ~/projects.",
-            ),
-            ListError::NotFound => ApiError::new(
-                StatusCode::NOT_FOUND,
-                "DIR_NOT_FOUND",
-                "That folder does not exist.",
-            ),
-            ListError::NotADir => ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "NOT_A_DIR",
-                "That is not a folder.",
-            ),
-            ListError::Unreadable => ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "DIR_UNREADABLE",
-                "Cannot open that folder.",
-            ),
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -89,24 +51,19 @@ fn list_dir(raw: &str, home: &Path) -> Result<Listing, ListError> {
         raw.trim()
     };
     let path = hub_platform::normalize_dir(raw, home).map_err(|_| ListError::NotAbsolute)?;
-    let meta = fs::metadata(&path).map_err(|e| match e.kind() {
-        io::ErrorKind::NotFound => ListError::NotFound,
-        _ => ListError::Unreadable,
-    })?;
-    if !meta.is_dir() {
-        return Err(ListError::NotADir);
-    }
-    let entries = fs::read_dir(&path).map_err(|_| ListError::Unreadable)?;
-    let mut dirs: Vec<String> = entries
-        .filter_map(Result::ok)
-        // `metadata` follows links, so a link to a folder counts as a folder.
-        .filter(|e| fs::metadata(e.path()).is_ok_and(|m| m.is_dir()))
-        .map(|e| e.file_name().to_string_lossy().into_owned())
+    let listing = list_entries(&path)?;
+    let mut dirs: Vec<String> = listing
+        .entries
+        .into_iter()
+        .filter(|e| e.kind == Kind::Dir)
+        .map(|e| e.name)
         .collect();
-    dirs.sort_by_key(|d| d.to_lowercase());
     dirs.truncate(MAX_DIRS);
-    let parent = path.parent().map(Path::to_path_buf);
-    Ok(Listing { path, parent, dirs })
+    Ok(Listing {
+        path: listing.path,
+        parent: listing.parent,
+        dirs,
+    })
 }
 
 async fn list(
@@ -142,6 +99,8 @@ async fn list(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]

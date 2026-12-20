@@ -116,7 +116,13 @@ Element.prototype.matches = function (this: Element, selector: string) {
   return matches.call(this, selector)
 } as typeof matches
 
-type Answered = { status: number; body?: unknown }
+/** `raw`: the body's bytes as they are, instead of `body` as JSON. */
+type Answered = {
+  status: number
+  body?: unknown
+  raw?: Uint8Array
+  headers?: Record<string, string>
+}
 /** `redirect`: what fetch gives for a redirect it does not follow (`redirect: 'manual'`). */
 export type Reply = Answered | 'network-error' | 'pending' | 'redirect' | { later: Promise<Answered> }
 export type Call = { method: string; path: string; headers: Record<string, string>; body?: string }
@@ -203,8 +209,13 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
 }
 
 function respond(reply: Answered): Response {
-  const body = reply.body === undefined ? null : JSON.stringify(reply.body)
-  return new Response(body, { status: reply.status })
+  const body =
+    reply.raw !== undefined
+      ? reply.raw
+      : reply.body === undefined
+        ? null
+        : JSON.stringify(reply.body)
+  return new Response(body as BodyInit | null, { status: reply.status, headers: reply.headers })
 }
 
 /** An answer the test gives when it chooses: `reply` to queue, `give` to answer. */

@@ -11,6 +11,7 @@ mod devices;
 pub mod dirs;
 pub mod error;
 pub mod events;
+mod files;
 mod folders;
 pub mod guard;
 pub mod hub;

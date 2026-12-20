@@ -185,6 +185,13 @@ pub fn fs_roots() -> Vec<PathBuf> {
     os::fs_roots()
 }
 
+/// Whether the file system itself marks an item hidden, apart from a name starting with a dot:
+/// the hidden attribute on Windows; Linux has no such mark. `meta` is the item's own metadata,
+/// not followed through a link.
+pub fn has_hidden_attribute(meta: &std::fs::Metadata) -> bool {
+    os::has_hidden_attribute(meta)
+}
+
 /// What `home_dir` reports when the home folder variable is missing or empty.
 pub const NO_HOME_MESSAGE: &str = "Cannot find the home folder.";
 

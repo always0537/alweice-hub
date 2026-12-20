@@ -74,6 +74,7 @@ fn the_list_has_every_machine_oldest_first_and_the_config_hosts() {
                 [
                     "actions",
                     "compatible",
+                    "features",
                     "hasUpdate",
                     "id",
                     "name",
@@ -863,4 +864,13 @@ fn a_connected_machine_is_renamed_then_removed_without_losing_its_hub() {
     assert_eq!(r.sshd.hub_status(Account::Key)["running"], true);
     r.c.restart();
     assert!(listed(&r.c, "m").is_none());
+}
+
+#[test]
+fn a_connected_machine_lists_the_features_of_its_core() {
+    let a = core("");
+    let b = TestCore::start(&[]);
+    common::machines::connect_to(&a, "m1", &b);
+    let m1 = listed(&a, "m1").unwrap();
+    assert_eq!(m1["features"], json!(["files"]));
 }

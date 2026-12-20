@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io;
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, RawHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -42,6 +42,13 @@ use crate::paths::Style;
 pub(crate) const HOME_VAR: &str = "USERPROFILE";
 
 pub(crate) const PATH_STYLE: Style = Style::Windows;
+
+/// `FILE_ATTRIBUTE_HIDDEN`.
+const HIDDEN: u32 = 0x2;
+
+pub(crate) fn has_hidden_attribute(meta: &fs::Metadata) -> bool {
+    meta.file_attributes() & HIDDEN != 0
+}
 
 /// The drives that exist, `C:\` style.
 pub(crate) fn fs_roots() -> Vec<PathBuf> {
