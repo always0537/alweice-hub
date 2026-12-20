@@ -170,7 +170,7 @@ const timeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', tim
 const whenOf = (t: TrashItem) =>
   (t.reason === 'replaced' ? texts.replacedAt : texts.deletedAt)(timeFormat.format(t.at))
 const whereOf = (t: TrashItem) => parentOf(machine, t.original) ?? t.original
-const sizeOf = (t: TrashItem) => (t.size === null ? '…' : texts.fileSize(t.size))
+const sizeOf = (t: TrashItem) => (t.size === null ? texts.sizeUnknown : texts.fileSize(t.size))
 
 /** The items being restored or deleted for good: their buttons are off meanwhile. */
 const busy = reactive(new Set<string>())

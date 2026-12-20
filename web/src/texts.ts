@@ -451,6 +451,8 @@ export const texts = {
   restore: 'Restore',
   deleteForever: 'Delete forever',
   emptyTrash: 'Empty trash',
+  /** A trash item whose size the core does not know. */
+  sizeUnknown: '…',
   trashEmpty: 'The trash is empty.',
   trashUnreadable: "Can't load the trash.",
   deleteForeverAsk: (name: string) => `Delete ${name} forever? This can't be undone.`,

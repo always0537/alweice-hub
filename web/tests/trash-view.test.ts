@@ -544,3 +544,19 @@ describe('the way out, more', () => {
     expect(texts.emptyTrashAsk(3)).toBe('Empty the trash? 3 items will be deleted forever.')
   })
 })
+
+describe('the bar above it (V1)', () => {
+  it('a typed path that cannot be opened says why while it is open', async () => {
+    signedInWith([S1])
+    answer(TRASH(), trash())
+    await openPanel()
+    await openTrash()
+    answer('POST /api/files/stat', { status: 200, body: { items: [{ path: '/nope', kind: 'missing' }] } })
+    answer(LIST('/nope'), error(400, 'DIR_NOT_FOUND', 'That folder does not exist.'))
+    await wrapper.get('[data-test=panel-path]').setValue('/nope')
+    await wrapper.get('[data-test=panel-path]').trigger('keydown', { key: 'Enter' })
+    await settle()
+    expect(byTest('trash').exists()).toBe(true)
+    expect(byTest('panel-error').text()).toBe('That folder does not exist.')
+  })
+})

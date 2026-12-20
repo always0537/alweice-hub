@@ -12,7 +12,7 @@
 // is read again, and a machine back reads everything again (it may have changed meanwhile).
 //
 // Recently deleted (PRD-38 C8) takes the tree's place, and the notices about it, while it is
-// open; the tree is only hidden, never unmounted, so it is scrolled and opened as it was after.
+// open (a path typed in the bar that cannot be opened still says why); the tree is only hidden, never unmounted, so it is scrolled and opened as it was after.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { filesSupport, type StatItem } from '../../files/api'
@@ -290,24 +290,24 @@ const smallBtn =
       >
         {{ outdatedText }}
       </p>
-      <div
-        v-if="typedError ?? rootError"
-        role="alert"
-        :class="[notePlace, 'flex flex-wrap items-center gap-1.5 text-error']"
-        data-test="panel-error"
-      >
-        <span>{{ typedError ?? rootError?.message }}</span>
-        <button
-          v-if="typedError === null && rootError?.retry"
-          type="button"
-          :class="smallBtn"
-          data-test="panel-retry"
-          @click="retry"
-        >
-          {{ texts.retry }}
-        </button>
-      </div>
     </template>
+    <div
+      v-if="typedError ?? (trashView.open ? null : rootError)"
+      role="alert"
+      :class="[notePlace, 'flex flex-wrap items-center gap-1.5 text-error']"
+      data-test="panel-error"
+    >
+      <span>{{ typedError ?? rootError?.message }}</span>
+      <button
+        v-if="typedError === null && rootError?.retry"
+        type="button"
+        :class="smallBtn"
+        data-test="panel-retry"
+        @click="retry"
+      >
+        {{ texts.retry }}
+      </button>
+    </div>
     <p v-if="loc === null" class="p-3 text-[13px] text-muted" data-test="tree-loading">
       {{ texts.loading }}
     </p>
