@@ -1,0 +1,11 @@
+//! Changing files (PRD-38): the rules every route that writes shares. Names a user types or an
+//! upload brings, what clashes with what is already there, putting an item at its name without
+//! replacing anything, and which paths Hub keeps to itself.
+
+#![allow(dead_code)]
+
+pub(crate) mod conflicts;
+pub(crate) mod errors;
+pub(crate) mod names;
+
+pub(crate) use hub_platform::HostOs as Os;

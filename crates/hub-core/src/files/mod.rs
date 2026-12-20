@@ -10,6 +10,7 @@ pub(crate) mod content;
 mod download;
 mod link;
 pub(crate) mod list;
+pub(crate) mod manage;
 mod stat;
 mod view;
 pub(crate) mod watch;
