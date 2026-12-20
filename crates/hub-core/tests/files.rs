@@ -109,7 +109,33 @@ fn read_routes(c: &TestCore) -> Vec<(&'static str, &'static str, String, Option<
             "/api/files/stat".to_string(),
             Some(json!({ "paths": [file] }).to_string()),
         ),
+        (
+            "content",
+            "GET",
+            file_url("content", &dir.join("a.txt"), ""),
+            None,
+        ),
+        ("raw", "GET", file_url("raw", &dir.join("a.txt"), ""), None),
     ]
+}
+
+/// `/api/files/<route>?path=<path><more>`.
+fn file_url(route: &str, path: &Path, more: &str) -> String {
+    format!(
+        "/api/files/{route}?path={}{more}",
+        encode(&path.to_string_lossy())
+    )
+}
+
+/// `home/<name>` holding `bytes`.
+fn file(c: &TestCore, name: &str, bytes: &[u8]) -> PathBuf {
+    let path = c.home().join(name);
+    fs::write(&path, bytes).unwrap();
+    path
+}
+
+fn content(c: &TestCore, cookie: &str, path: &Path, more: &str) -> Resp {
+    get(c, cookie, &file_url("content", path, more))
 }
 
 fn stat(c: &TestCore, cookie: &str, body: &str) -> Resp {
@@ -453,4 +479,224 @@ fn a_probe_leaves_network_paths_alone() {
     let r = stat(&c, &cookie, &body);
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.json()["items"][0]["kind"], "missing");
+}
+
+// ---- GET /api/files/content ----
+
+#[test]
+fn the_first_piece_says_the_size_kind_and_encoding() {
+    let (c, cookie) = core();
+    let text = "héllo wörld\n".as_bytes();
+    let path = file(&c, "u.txt", text);
+    let r = content(&c, &cookie, &path, "");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.bytes, text);
+    assert_eq!(r.header("content-type"), Some("application/octet-stream"));
+    assert_eq!(
+        r.header("x-file-size"),
+        Some(text.len().to_string().as_str())
+    );
+    assert_eq!(
+        r.header("x-file-mtime"),
+        Some(mtime_of(&path).to_string().as_str())
+    );
+    assert_eq!(r.header("x-file-kind"), Some("text"));
+    assert_eq!(r.header("x-file-encoding"), Some("utf-8"));
+    assert_no_store(&r, "content");
+
+    let ascii = file(&c, "a.txt", b"plain");
+    let r = content(&c, &cookie, &ascii, "");
+    assert_eq!(r.header("x-file-encoding"), Some("utf-8"));
+}
+
+#[test]
+fn utf16_with_its_mark_is_text() {
+    let (c, cookie) = core();
+    let mut bytes = vec![0xFF, 0xFE];
+    for unit in "hi there".encode_utf16() {
+        bytes.extend(unit.to_le_bytes());
+    }
+    let path = file(&c, "w.txt", &bytes);
+    let r = content(&c, &cookie, &path, "");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.bytes, bytes);
+    assert_eq!(r.header("x-file-kind"), Some("text"));
+    assert_eq!(r.header("x-file-encoding"), Some("utf-16le"));
+}
+
+#[test]
+fn binary_and_empty_files() {
+    let (c, cookie) = core();
+    let path = file(&c, "b.bin", b"\x89PNG\0\x01\xFF");
+    let r = content(&c, &cookie, &path, "");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.header("x-file-kind"), Some("binary"));
+    assert_eq!(r.header("x-file-encoding"), None);
+    assert_eq!(r.bytes, b"\x89PNG\0\x01\xFF");
+
+    let empty = file(&c, "empty.txt", b"");
+    let r = content(&c, &cookie, &empty, "");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.header("x-file-size"), Some("0"));
+    assert_eq!(r.header("x-file-kind"), Some("text"));
+    assert!(r.bytes.is_empty());
+}
+
+#[test]
+fn a_big_file_comes_in_pieces_of_1_mib() {
+    let (c, cookie) = core();
+    const MIB: usize = 1024 * 1024;
+    let bytes: Vec<u8> = (0..3 * MIB).map(|i| (i % 251) as u8).collect();
+    let path = file(&c, "big.bin", &bytes);
+    let mut joined = Vec::new();
+    for (i, more) in ["", "&offset=1048576&length=5000000", "&offset=2097152"]
+        .iter()
+        .enumerate()
+    {
+        let r = content(&c, &cookie, &path, more);
+        assert_eq!(r.status, 200, "{more}: {}", r.body);
+        assert_eq!(r.bytes.len(), MIB, "{more}");
+        assert_eq!(
+            r.header("x-file-size"),
+            Some((3 * MIB).to_string().as_str())
+        );
+        if i > 0 {
+            assert_eq!(r.header("x-file-kind"), None, "{more}");
+            assert_eq!(r.header("x-file-encoding"), None, "{more}");
+        }
+        joined.extend(r.bytes);
+    }
+    assert_eq!(joined, bytes);
+    let r = content(&c, &cookie, &path, "&offset=10&length=5");
+    assert_eq!(r.bytes, &bytes[10..15]);
+    for more in ["&offset=3145728", "&offset=9999999"] {
+        let r = content(&c, &cookie, &path, more);
+        assert_eq!(r.status, 200, "{more}: {}", r.body);
+        assert!(r.bytes.is_empty(), "{more}");
+    }
+}
+
+/// The errors `content` and `raw` both answer.
+fn reading_errors(route: &str) {
+    let (c, cookie) = core();
+    let dir = folder(&c, "e", &[], &["sub"]);
+    let cases = [
+        (
+            file_url(route, &dir.join("missing.txt"), ""),
+            404,
+            "FILE_NOT_FOUND",
+        ),
+        (file_url(route, &dir.join("sub"), ""), 400, "NOT_A_FILE"),
+        (
+            format!("/api/files/{route}?path=rel%2Fx"),
+            400,
+            "DIR_NOT_ABSOLUTE",
+        ),
+        (format!("/api/files/{route}"), 400, "DIR_NOT_ABSOLUTE"),
+    ];
+    for (url, status, code) in cases {
+        let r = get(&c, &cookie, &url);
+        assert_eq!(r.status, status, "{url}: {}", r.body);
+        assert_eq!(r.code(), code, "{url}");
+        assert_no_store(&r, &url);
+    }
+}
+
+#[test]
+fn content_errors() {
+    reading_errors("content");
+    let (c, cookie) = core();
+    let path = file(&c, "x.txt", b"x");
+    for more in ["&offset=-1", "&length=abc"] {
+        let r = content(&c, &cookie, &path, more);
+        assert_eq!(r.status, 400, "{more}: {}", r.body);
+        assert_eq!(r.code(), "BAD_REQUEST", "{more}");
+    }
+}
+
+#[test]
+fn raw_errors() {
+    reading_errors("raw");
+}
+
+/// FIFOs, `/dev/null` and a file nobody may read, for `content` and `raw`.
+#[cfg(unix)]
+fn special_files(route: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+    let (c, cookie) = core();
+    let fifo = c.home().join("pipe");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    for path in [fifo.as_path(), Path::new("/dev/null")] {
+        let started = Instant::now();
+        let r = get(&c, &cookie, &file_url(route, path, ""));
+        assert!(started.elapsed() < Duration::from_secs(5), "{path:?}");
+        assert_eq!(r.status, 400, "{path:?}: {}", r.body);
+        assert_eq!(r.code(), "NOT_A_FILE", "{path:?}");
+    }
+    let closed = file(&c, "closed.txt", b"secret");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    let r = get(&c, &cookie, &file_url(route, &closed, ""));
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(r.status, 400, "{}", r.body);
+    assert_eq!(r.code(), "FILE_UNREADABLE");
+}
+
+#[cfg(unix)]
+#[test]
+fn content_refuses_what_is_not_a_regular_file() {
+    special_files("content");
+}
+
+#[cfg(unix)]
+#[test]
+fn raw_refuses_what_is_not_a_regular_file() {
+    special_files("raw");
+}
+
+// ---- GET /api/files/raw ----
+
+#[test]
+fn raw_sends_the_bytes_as_they_are() {
+    let (c, cookie) = core();
+    let bytes = b"\x00\xFF\xFEnot utf-8 \xC3\x28 end".to_vec();
+    let path = file(&c, "data.unknownext", &bytes);
+    let r = get(&c, &cookie, &file_url("raw", &path, ""));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.bytes, bytes);
+    assert_eq!(
+        r.header("content-length"),
+        Some(bytes.len().to_string().as_str())
+    );
+    assert_eq!(r.header("content-type"), Some("application/octet-stream"));
+    assert_eq!(r.header("x-content-type-options"), Some("nosniff"));
+    let host = format!("127.0.0.1:{}", c.port);
+    assert_eq!(
+        r.all("content-security-policy"),
+        [format!(
+            "sandbox; default-src 'none'; img-src http://{host} https://{host} data:; \
+             style-src 'unsafe-inline'"
+        )]
+    );
+    assert_no_store(&r, "raw");
+}
+
+#[test]
+fn raw_is_typed_by_its_extension() {
+    let (c, cookie) = core();
+    for (name, expected) in [
+        ("a.png", "image/png"),
+        ("a.svg", "image/svg+xml"),
+        ("a.html", "text/html"),
+        ("a.unknownext", "application/octet-stream"),
+    ] {
+        let path = file(&c, name, b"x");
+        let r = get(&c, &cookie, &file_url("raw", &path, ""));
+        assert_eq!(r.status, 200, "{name}: {}", r.body);
+        assert_eq!(r.header("content-type"), Some(expected), "{name}");
+    }
 }

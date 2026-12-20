@@ -5,6 +5,7 @@
 //! (ADR-37-3). Answers, errors included, are never cached: what is in a file stays out of the
 //! browser's HTTP cache.
 
+pub(crate) mod content;
 pub(crate) mod list;
 mod stat;
 
@@ -13,7 +14,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
-use axum::http::{HeaderMap, HeaderValue, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::auth::Auth;
@@ -35,6 +36,8 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(list::LIST_PATH, axum::routing::get(list::list))
         .route(stat::STAT_PATH, axum::routing::post(stat::stat))
+        .route(content::CONTENT_PATH, axum::routing::get(content::content))
+        .route(content::RAW_PATH, axum::routing::get(content::raw))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),
@@ -55,6 +58,62 @@ pub(crate) fn allow_read(auth: Option<&Auth>, headers: &HeaderMap) -> Result<(),
         }
         None => Err(ApiError::browser_only()),
     }
+}
+
+/// Why a file cannot be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileError {
+    NotFound,
+    /// A folder, or something that is not a regular file (a FIFO, a socket, a device).
+    NotAFile,
+    Unreadable,
+}
+
+impl FileError {
+    pub(crate) fn into_api(self) -> ApiError {
+        match self {
+            FileError::NotFound => ApiError::new(
+                StatusCode::NOT_FOUND,
+                "FILE_NOT_FOUND",
+                "That file does not exist.",
+            ),
+            FileError::NotAFile => {
+                ApiError::new(StatusCode::BAD_REQUEST, "NOT_A_FILE", "That is not a file.")
+            }
+            FileError::Unreadable => ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "FILE_UNREADABLE",
+                "Cannot read this file.",
+            ),
+        }
+    }
+}
+
+/// Opens the regular file at `path` (following links). What it is is read first: opening a
+/// FIFO waits for a writer, and a device such as `/dev/zero` never ends.
+pub(crate) async fn open_regular(
+    path: &Path,
+) -> Result<(tokio::fs::File, std::fs::Metadata), FileError> {
+    let meta = tokio::fs::metadata(path)
+        .await
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => FileError::NotFound,
+            _ => FileError::Unreadable,
+        })?;
+    if !meta.is_file() {
+        return Err(FileError::NotAFile);
+    }
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|_| FileError::Unreadable)?;
+    Ok((file, meta))
+}
+
+/// The `Content-Type` of a file, by its extension; `application/octet-stream` when unknown.
+pub(crate) fn content_type_for(path: &Path) -> HeaderValue {
+    let mime = mime_guess::from_path(path).first_or_octet_stream();
+    HeaderValue::from_str(mime.essence_str())
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"))
 }
 
 /// `raw` as the one spelling of an absolute path (`~` is `home`); an empty or relative one is

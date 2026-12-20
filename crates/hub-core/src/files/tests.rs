@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 
+use super::content::{Kind as FileKind, sniff};
 use super::list::{Entry, Kind, natural, order};
 
 fn sorted(names: &[&str]) -> Vec<String> {
@@ -120,4 +121,83 @@ fn stat_keeps_the_order_and_marks_what_it_cannot_read() {
     assert_eq!(items[2].size, None);
     assert!(items[2].mtime.is_some());
     assert_eq!((items[3].size, items[3].mtime), (None, None));
+}
+
+// ---- the kind and encoding of a file ----
+
+const TRADITIONAL: &str = "今天天氣很好，我們一起到公園散步。路上看見許多花開了，\
+    孩子們在草地上奔跑，老人坐在樹下聊天。這個城市的春天總是來得特別早，\
+    街道兩旁的商店也開始擺出新的貨品。";
+const SIMPLIFIED: &str = "今天天气很好，我们一起去公园散步。路上看见许多花开了，\
+    孩子们在草地上奔跑，老人坐在树下聊天。";
+
+fn encoded(encoding: &'static encoding_rs::Encoding, text: &str) -> Vec<u8> {
+    let (bytes, _, unmappable) = encoding.encode(text);
+    assert!(!unmappable);
+    bytes.into_owned()
+}
+
+fn text_in(sample: &[u8]) -> Option<String> {
+    match sniff(sample, true) {
+        (FileKind::Text, encoding) => encoding,
+        (FileKind::Binary, _) => panic!("binary"),
+    }
+}
+
+#[test]
+fn a_byte_order_mark_decides_the_encoding() {
+    let mut le = vec![0xFF, 0xFE];
+    for unit in "hi\u{0}a".encode_utf16() {
+        le.extend(unit.to_le_bytes());
+    }
+    assert_eq!(text_in(&le).as_deref(), Some("utf-16le"));
+    let mut be = vec![0xFE, 0xFF];
+    for unit in "hi".encode_utf16() {
+        be.extend(unit.to_be_bytes());
+    }
+    assert_eq!(text_in(&be).as_deref(), Some("utf-16be"));
+    let mut utf8 = vec![0xEF, 0xBB, 0xBF];
+    utf8.extend("héllo".as_bytes());
+    assert_eq!(text_in(&utf8).as_deref(), Some("utf-8"));
+}
+
+#[test]
+fn legacy_chinese_encodings_are_guessed() {
+    let long = TRADITIONAL.repeat(4);
+    assert!(long.chars().count() >= 300);
+    assert_eq!(
+        text_in(&encoded(encoding_rs::BIG5, &long)).as_deref(),
+        Some("big5")
+    );
+    assert_eq!(
+        text_in(&encoded(encoding_rs::BIG5, "今天天氣很好")).as_deref(),
+        Some("big5")
+    );
+    assert_eq!(
+        text_in(&encoded(encoding_rs::GBK, SIMPLIFIED)).as_deref(),
+        Some("gbk")
+    );
+}
+
+#[test]
+fn utf8_ascii_and_empty_are_utf8() {
+    assert_eq!(text_in(b"plain ascii\n").as_deref(), Some("utf-8"));
+    assert_eq!(text_in(TRADITIONAL.as_bytes()).as_deref(), Some("utf-8"));
+    assert_eq!(text_in(b"").as_deref(), Some("utf-8"));
+    // A sample that stops inside a character, when more of the file follows.
+    let cut = &"漢".as_bytes()[..2];
+    let mut sample = b"abc".to_vec();
+    sample.extend(cut);
+    assert_eq!(sniff(&sample, false).1.as_deref(), Some("utf-8"));
+}
+
+#[test]
+fn a_nul_byte_near_the_start_makes_a_file_binary() {
+    assert_eq!(sniff(b"PNG\0\x01\x02", true), (FileKind::Binary, None));
+    let mut bom_and_nul = vec![0xEF, 0xBB, 0xBF];
+    bom_and_nul.extend(b"a\0b");
+    assert_eq!(sniff(&bom_and_nul, true).0, FileKind::Binary);
+    let mut late = vec![b'a'; 8 * 1024];
+    late.push(0);
+    assert_eq!(sniff(&late, true).0, FileKind::Text);
 }
