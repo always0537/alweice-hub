@@ -27,6 +27,8 @@ fn this_cores_own_routes_are_not_forwarded() {
         "./hub/stop",
         "files/link",
         "files/link/resolve",
+        "files/view-token",
+        "files/view-token/renew",
     ] {
         assert!(!is_forwarded(rest), "{rest}");
     }
@@ -49,6 +51,7 @@ fn this_cores_own_routes_are_not_forwarded() {
         "files/raw",
         "files/stat",
         "files/links",
+        "files/view-tokens",
     ] {
         assert!(is_forwarded(rest), "{rest}");
     }
