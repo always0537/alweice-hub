@@ -790,7 +790,28 @@ pub async fn serve(
     let counts = (relays.count(), browsers_tx.subscribe());
     let self_update = SelfUpdate::new(config.updater.clone());
     let plan = update_api::read_plan(&config.data_dir, &log);
-    let files = Files::new(log.clone());
+    let files = {
+        // Weak, as for the machines: the bus must not outlive the server for this.
+        let bus = Arc::downgrade(&sessions);
+        Files::new(
+            log.clone(),
+            files::TrashSetup {
+                db: db.clone(),
+                clock: config.clock.clone(),
+                data_dir: config.data_dir.clone(),
+                home: config.home.clone(),
+                volumes: Arc::new(files::trash::RealVolumes),
+                publish: Arc::new(move |kind: &str, data: serde_json::Value| {
+                    if let Some(sessions) = bus.upgrade() {
+                        sessions.publish(kind, None, data);
+                    }
+                }),
+            },
+        )
+    };
+    // Started before serving, as for the pictures; here because it needs the trash.
+    files::trash::cleanup::at_start(&files.trash).await;
+    files::trash::cleanup::start_cleanup(Arc::downgrade(&files.trash));
     files::watch::start(
         &files.watch,
         Arc::downgrade(&sessions),

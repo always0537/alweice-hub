@@ -9,8 +9,6 @@ use serde_json::json;
 use crate::error::ApiError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-// Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-#[allow(dead_code)]
 pub(crate) enum ItemCode {
     ItemGone,
     InUse,
@@ -61,8 +59,6 @@ impl ItemError {
     }
 
     /// Something took the name after the work started (decision 16): it is left alone.
-    // Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-    #[allow(dead_code)]
     pub(crate) fn skipped_new_conflict() -> ItemError {
         ItemError::new(
             ItemCode::SkippedNewConflict,
@@ -70,8 +66,6 @@ impl ItemError {
         )
     }
 
-    // Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-    #[allow(dead_code)]
     pub(crate) fn no_trash() -> ItemError {
         ItemError::new(
             ItemCode::NoTrash,
@@ -119,8 +113,6 @@ impl ItemError {
         ApiError::new(self.status(), self.code_str(), self.message)
     }
 
-    // Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-    #[allow(dead_code)]
     pub(crate) fn to_json(&self) -> serde_json::Value {
         json!({"code": self.code_str(), "message": self.message})
     }

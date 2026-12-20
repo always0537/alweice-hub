@@ -13,6 +13,7 @@ mod link;
 pub(crate) mod list;
 pub(crate) mod manage;
 mod stat;
+pub(crate) mod trash;
 mod view;
 pub(crate) mod watch;
 
@@ -41,15 +42,37 @@ pub(crate) struct Files {
     view_tokens: view::ViewTokens,
     pub(crate) watch: Arc<watch::FileWatch>,
     batches: download::batch::Batches,
+    /// What is deleted or replaced goes here (PRD-38).
+    pub(crate) trash: Arc<trash::Trash>,
+}
+
+/// What the trash needs to be made.
+pub(crate) struct TrashSetup {
+    pub db: crate::server::Db,
+    pub clock: Arc<dyn crate::clock::Clock>,
+    pub data_dir: PathBuf,
+    pub home: Option<PathBuf>,
+    pub volumes: Arc<dyn trash::Volumes>,
+    pub publish: trash::events::Publish,
 }
 
 impl Files {
-    pub(crate) fn new(log: crate::log::Log) -> Files {
+    /// Starts the trash's event task: call it in a Tokio runtime.
+    pub(crate) fn new(log: crate::log::Log, setup: TrashSetup) -> Files {
         Files {
             link_key: link::LinkKey::default(),
             view_tokens: view::ViewTokens::default(),
-            watch: Arc::new(watch::FileWatch::new(log)),
+            watch: Arc::new(watch::FileWatch::new(log.clone())),
             batches: download::batch::Batches::default(),
+            trash: trash::Trash::new(
+                setup.db,
+                setup.clock,
+                setup.data_dir,
+                setup.home,
+                setup.volumes,
+                setup.publish,
+                log,
+            ),
         }
     }
 }
@@ -83,6 +106,23 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(
             manage::rename::RENAME_PATH,
             axum::routing::post(manage::rename::rename),
+        )
+        .route(
+            trash::delete::DELETE_PATH,
+            axum::routing::post(trash::delete::delete),
+        )
+        .route(trash::api::LIST_PATH, axum::routing::get(trash::api::list))
+        .route(
+            trash::api::RESTORE_PATH,
+            axum::routing::post(trash::api::restore),
+        )
+        .route(
+            trash::api::FOREVER_PATH,
+            axum::routing::post(trash::api::delete_forever),
+        )
+        .route(
+            trash::api::EMPTY_PATH,
+            axum::routing::post(trash::api::empty),
         )
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
