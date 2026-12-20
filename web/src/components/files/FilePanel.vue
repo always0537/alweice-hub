@@ -1,7 +1,9 @@
 <script setup lang="ts">
 // What the files panel holds (PRD-37 C5): the bar at its top, a notice when the machine cannot
-// be read or the root cannot be opened, and the tree, the one part that scrolls. The notices sit
-// outside the tree: one coming or going changes the tree's height, never its scroll position.
+// be read or the root cannot be opened, the tree, the one part that scrolls, and the bottom
+// (PRD-38: bars added by later parts, the result of a change). The notices sit outside the tree:
+// one coming or going changes the tree's height, never its scroll position. The questions about
+// name conflicts are asked from here too.
 //
 // Another machine offline or with a Hub that does not match keeps the tree read before, greyed
 // (decision 34); one whose Hub has no file routes says to update it in Machines (decision 19).
@@ -33,8 +35,11 @@ import {
   type UpdatePlan,
 } from '../../update'
 import UpdateConfirm from '../dialogs/UpdateConfirm.vue'
+import ConflictDialog from './ConflictDialog.vue'
 import FileTree from './FileTree.vue'
+import JobQuestions from './JobQuestions.vue'
 import PanelBar from './PanelBar.vue'
+import PanelFooter from './PanelFooter.vue'
 
 const loc = computed(() => panelState.location)
 const machine = computed(() => loc.value?.machine ?? 'local')
@@ -300,6 +305,9 @@ const smallBtn =
       {{ texts.loading }}
     </p>
     <FileTree v-else :rows="rows" :machine="machine" :stale="stale && hasTree" />
+    <PanelFooter />
+    <JobQuestions />
+    <ConflictDialog />
     <UpdateConfirm v-if="asking" :plan="asking" @close="asking = null" />
   </div>
 </template>

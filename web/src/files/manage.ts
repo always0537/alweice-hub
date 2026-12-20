@@ -14,6 +14,8 @@ import { onAgentEvent } from '../events'
 import { machineOf } from '../machines'
 import { texts } from '../texts'
 import { BATCH_BYTES, batchBy, bodyBytes, filesSupport, timeoutOf } from './api'
+import { askConflicts } from './conflicts'
+import { notify } from './notice'
 
 export type { Lock } from './api'
 
@@ -143,6 +145,52 @@ export async function restore(
   const body = answers === undefined ? { ids } : { ids, answers }
   const res = await call(m, 'POST', '/api/files/trash/restore', body)
   return (await res.json()) as RestoreResult
+}
+
+const lastName = (rel: string) =>
+  rel
+    .split(/[\\/]/)
+    .filter((n) => n !== '')
+    .at(-1) ?? rel
+
+/**
+ * Restores the trash items `ids` of machine `m`, asking about the names they would take, and
+ * shows how it went (`nameOf` names an item). Closing the question calls it all off; nothing
+ * restored (everything skipped) shows nothing.
+ */
+export async function restoreAsking(
+  m: MachineId,
+  ids: string[],
+  nameOf: (id: string) => string,
+): Promise<void> {
+  let result: RestoreResult
+  try {
+    result = await restore(m, ids)
+    if ('conflicts' in result) {
+      const answers = await askConflicts(
+        result.conflicts.map((c) => ({
+          key: c.rel === '' ? c.id : `${c.id}/${c.rel}`,
+          name: c.rel === '' ? nameOf(c.id) : lastName(c.rel),
+          existing: c.existing,
+          incoming: c.incoming,
+        })),
+      )
+      if (answers === null) return
+      result = await restore(m, ids, answers)
+    }
+  } catch (e) {
+    const error = itemErrorOf(e)
+    if (error === null) throw e
+    notify({ action: 'Restored', items: ids.map((id) => ({ name: nameOf(id), error })) })
+    return
+  }
+  if (!('items' in result) || result.items.length === 0) return
+  notify({
+    action: 'Restored',
+    items: result.items.map((i) =>
+      'error' in i ? { name: nameOf(i.id), error: i.error } : { name: nameOf(i.id) },
+    ),
+  })
 }
 
 /** Deletes the trash items `ids` of machine `m` for good. */

@@ -243,6 +243,14 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   ) {
     reply = { status: 200, body: { folders: [] } }
   }
+  // The files panel follows the paste jobs of its machine (PRD-38): none, unless a test says.
+  if (
+    reply === undefined &&
+    method === 'GET' &&
+    /^(\/api\/machines\/[^/]+)?\/api\/files\/jobs$/.test(path)
+  ) {
+    reply = { status: 200, body: { jobs: [] } }
+  }
   if (reply === undefined) throw new Error(`no answer for ${method} ${path}`)
   if (reply === 'network-error') return Promise.reject(new TypeError('Failed to fetch'))
   if (reply === 'redirect') {
