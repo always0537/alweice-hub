@@ -294,9 +294,9 @@ describe('a session', () => {
     await settle()
     expect(sidebar().findAll('[data-test=session]')).toHaveLength(1)
     expect(sidebar().text()).not.toContain('Title S1')
-    // The address stays; the conversation area says it is not there.
-    expect(router.currentRoute.value.path).toBe('/sessions/S1')
-    expect(empty()).toBe(true)
+    // Its tab closes, back to S2's on its left.
+    expect(router.currentRoute.value.path).toBe('/sessions/S2')
+    expect(empty()).toBe(false)
   })
 
   it('remove a session after confirming', async () => {
@@ -330,7 +330,7 @@ describe('a session', () => {
     expect(deletes().map((c) => c.path)).toEqual(['/api/sessions/S1'])
     expect(deletes()[0]!.headers['Content-Type']).toBe('application/json')
     expect(sidebar().text()).not.toContain('New conversation')
-    expect(router.currentRoute.value.path).toBe('/sessions/S1')
+    expect(router.currentRoute.value.path).toBe('/')
     expect(empty()).toBe(true)
   })
 })
@@ -399,10 +399,10 @@ describe('live list', () => {
     await send(ev(13, 'session.state', 'S4', { state: 'waiting', models: [], modes: [] }))
     expect(sessionsState.sessions!.find((s) => s.id === 'S4')!.state).toBe('waiting')
 
-    // Removed in another window: off the list here too, and the conversation area is empty.
+    // Removed in another window: off the list here too, its tab closes and the area is empty.
     await send(ev(14, 'session.removed', 'S3'))
     expect(ids()).toEqual(['S4', 'S2', 'S1'])
-    expect(router.currentRoute.value.path).toBe('/sessions/S3')
+    expect(router.currentRoute.value.path).toBe('/')
     expect(empty()).toBe(true)
 
     // Events of other kinds leave the list alone.

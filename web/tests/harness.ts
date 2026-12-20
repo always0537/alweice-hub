@@ -16,7 +16,7 @@ import { resetLock } from '../src/lock'
 import { resetNotifications } from '../src/notifications'
 import { resetSessions } from '../src/sessions'
 import { hideToast } from '../src/toast'
-import { closeDialog, setDrawer } from '../src/ui'
+import { closeDialog, setDrawer, setRightDrawer } from '../src/ui'
 
 // jsdom 31 has no <dialog>.showModal/close, no Popover API, no scrollIntoView, and never matches
 // :focus-visible. Minimal stand-ins, installed only where missing; components keep their own
@@ -471,6 +471,7 @@ export function useFakeCore() {
     // A dialog left open by the last test would open again with the app.
     closeDialog()
     setDrawer(false)
+    setRightDrawer(false)
     setScreenWidth(1280)
     setTouchPrimary(false)
     // New conversation remembers the last working folder here; each test starts without one.

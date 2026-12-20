@@ -1,6 +1,7 @@
 // The conversations this tab keeps (PRD-14): for each, the snapshot the core gave with the
 // session's events applied since. Every live conversation is loaded ahead and follows the
-// events; of the ended ones, the 20 shown last are kept. Each also holds how the conversation
+// events; of the ended ones, the 20 shown last are kept, besides those open as tabs (PRD-37),
+// which are never dropped for that. Each also holds how the conversation
 // window looked when it was left, which this module stores but never reads. Kept in memory only,
 // and forgotten on signing out.
 //
@@ -98,6 +99,10 @@ const latestSeq = new Map<MachineId, number>()
 let scope: EffectScope | null = null
 // The live sessions on the lists when they were last looked at.
 let lastLive = new Set<Key>()
+// The conversations open as tabs (PRD-37): never dropped to keep the ended ones at 20. Not
+// forgotten on reset: the tabs stay across a lock, and the tab store sets it again whenever they
+// change.
+let kept = new Set<Key>()
 
 /**
  * For the conversation window only: this one is to be shown. Without an entry, makes one and
@@ -173,6 +178,12 @@ function refreshKey(key: Key): Promise<boolean> {
     }
     ask(key, false).waiters.push(resolve)
   })
+}
+
+/** The conversations open as tabs, in place of those given before. */
+export function setKeptConversations(list: readonly { machine: MachineId; id: string }[]): void {
+  kept = new Set(list.map((c) => keyOf(c.machine, c.id)))
+  evict()
 }
 
 /** Starts loading ahead and following the events; does nothing when started already. */
@@ -413,11 +424,12 @@ function onResyncEvent(m: MachineId) {
 
 /**
  * Keeps at most `KEEP_ENDED` ended ones (not live on the list, or not on it): drops those shown
- * least recently, the never shown first. Live ones and the ones shown now are never dropped.
+ * least recently, the never shown first. Live ones, the ones shown now and the ones open as tabs
+ * are never dropped, and those open as tabs do not count towards `KEEP_ENDED`.
  */
 function evict() {
   const live = liveIds()
-  const ended = [...entries.keys()].filter((key) => !live.has(key))
+  const ended = [...entries.keys()].filter((key) => !live.has(key) && !kept.has(key))
   const extra = ended.length - KEEP_ENDED
   if (extra <= 0) return
   ended

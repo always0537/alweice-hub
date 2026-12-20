@@ -223,13 +223,12 @@ test('Stop, the menus and End show in both windows', async ({ browser }) => {
 test('removing in one window closes it in the other', async ({ browser }) => {
   const { a, b } = await twoWindows(browser, 'sync-remove')
   await expect(b.getByTestId('conversation')).toBeVisible()
-  const there = b.url()
   // PRD-07 (decision 14): removing is on the sidebar card's ×.
   await rowsOf(a).first().locator('..').getByTestId('delete-session').click()
   await a.getByTestId('confirm-remove-session').click()
   await soon(rowsOf(b)).toHaveCount(0)
-  // B's conversation area is empty now (no conversation left); the address stays.
+  // B's tab closes and the address goes back to /, which shows the empty state.
   await soon(b.getByTestId('conversation')).toHaveCount(0)
   await expect(b.getByTestId('empty-title')).toHaveText('No conversations yet')
-  expect(b.url()).toBe(there)
+  expect(new URL(b.url()).pathname).toBe('/')
 })

@@ -387,6 +387,14 @@ export const texts = {
   hideSidebar: 'Hide sidebar',
   showSidebar: 'Show sidebar',
   resizeSidebar: 'Drag to resize, double-click to reset',
+  /** The button that opens the files panel, and the panel's name (PRD-37). */
+  files: 'Files',
+  /** The tab bar's list of every tab (PRD-37). */
+  allTabs: 'All tabs',
+  /** The narrow-screen button that lists the tabs, as a screen reader says it. */
+  tabCount: (n: number) => `${n} tabs`,
+  /** A file's address whose code no longer works (PRD-37). */
+  linkGone: 'This link no longer works.',
   colorTheme: 'Color theme',
   themeName: { monokai: 'Monokai', light: 'Light' },
   openConversationList: 'Open conversation list',

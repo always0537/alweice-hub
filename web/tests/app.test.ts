@@ -313,9 +313,9 @@ describe('layout', () => {
     answer('GET /api/sessions/S1/items', 'pending')
     list.give({ status: 200, body: { sessions: [sessionOf('S1')], seq: 0, run: 'R' } })
     await settle()
-    // Not on the list: the empty state, and the address stays.
+    // Not on the list: its tab (opened while the list was read) closes, to the empty state on /.
     expect(emptyTitle()).toBe('Pick a conversation')
-    expect(path()).toBe('/sessions/NOPE')
+    expect(path()).toBe('/')
     expect(wrapper.find('[data-test=conversation]').exists()).toBe(false)
 
     // Removed while shown (here by another window).
@@ -328,7 +328,7 @@ describe('layout', () => {
     await settle()
     expect(wrapper.find('[data-test=conversation]').exists()).toBe(false)
     expect(emptyTitle()).toBe('No conversations yet')
-    expect(path()).toBe('/sessions/S1')
+    expect(path()).toBe('/')
   })
 
   it('three empty states', async () => {
