@@ -809,6 +809,11 @@ pub async fn serve(
             },
         )
     };
+    // Before serving, as for the pictures; here because it needs the trash.
+    if let Err(e) = files::trash::cleanup::cleanup_once(&files.trash).await {
+        log.error(&e);
+    }
+    files::trash::cleanup::start_cleanup(Arc::downgrade(&files.trash));
     files::watch::start(
         &files.watch,
         Arc::downgrade(&sessions),

@@ -8,6 +8,7 @@
 //! so two Hubs never share a trash folder. An item is at `<trash folder>/files/<id>`.
 
 pub(crate) mod api;
+pub(crate) mod cleanup;
 pub(crate) mod delete;
 pub(crate) mod events;
 pub(crate) mod merge;

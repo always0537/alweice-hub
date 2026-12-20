@@ -684,3 +684,142 @@ mod merge_move {
         assert!(r.src.join("c").is_file());
     }
 }
+
+mod cleanup {
+    use super::*;
+    use crate::files::trash::cleanup::{cleanup_once, start_cleanup};
+
+    /// An id at `secs` (unix seconds) of the test clock.
+    fn id_at(secs: i64) -> String {
+        new_id(secs)
+    }
+
+    /// Makes `<data>/trash` a trash folder of this Hub with nothing in its index.
+    fn data_trash(s: &Setup) -> PathBuf {
+        let files = s.data().join("trash").join("files");
+        fs::create_dir_all(&files).unwrap();
+        s.conn()
+            .execute(
+                "INSERT OR IGNORE INTO trash_roots (root) VALUES (?1)",
+                [s.data().join("trash").to_string_lossy()],
+            )
+            .unwrap();
+        files
+    }
+
+    fn insert_row(s: &Setup, id: &str, at_secs: i64) {
+        s.conn()
+            .execute(
+                "INSERT INTO trash_items (id, root, original, name, kind, size, at, reason)
+                 VALUES (?1, ?2, '/x', 'x', 'file', 1, ?3, 'deleted')",
+                rusqlite::params![id, s.data().join("trash").to_string_lossy(), at_secs * 1000],
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn orphans_go_by_the_time_in_their_id() {
+        let s = setup();
+        let files = data_trash(&s);
+        let now = s.clock.now();
+        let old_orphan = id_at(now - 2 * 3600);
+        let new_orphan = id_at(now - 10 * 60);
+        let indexed = id_at(now - 10 * 86_400);
+        insert_row(&s, &indexed, now - 10 * 86_400);
+        for name in [&old_orphan, &new_orphan, &indexed] {
+            fs::write(files.join(name), b"x").unwrap();
+        }
+        fs::create_dir(files.join("notes.txt")).unwrap();
+        fs::write(files.join(".x.alweice-part-1"), b"x").unwrap();
+        // Another Hub's trash folder, not in this Hub's list.
+        let theirs = s.home().join(".alweice-trash-00000000").join("files");
+        fs::create_dir_all(&theirs).unwrap();
+        fs::write(theirs.join(&old_orphan), b"x").unwrap();
+
+        cleanup_once(&s.trash).await.unwrap();
+        assert!(!files.join(&old_orphan).exists());
+        assert!(files.join(&new_orphan).exists());
+        assert!(files.join(&indexed).exists());
+        assert!(files.join("notes.txt").exists());
+        assert!(files.join(".x.alweice-part-1").exists());
+        assert!(theirs.join(&old_orphan).exists());
+        assert!(s.row(&indexed).is_some());
+    }
+
+    #[tokio::test]
+    async fn expired_items_go_with_their_rows() {
+        let s = setup();
+        let files = data_trash(&s);
+        let now = s.clock.now();
+        let expired = id_at(now - 30 * 86_400 - 1);
+        let kept = id_at(now - 30 * 86_400);
+        insert_row(&s, &expired, now - 30 * 86_400 - 1);
+        insert_row(&s, &kept, now - 30 * 86_400);
+        fs::create_dir_all(files.join(&expired).join("in")).unwrap();
+        fs::write(files.join(&kept), b"x").unwrap();
+        cleanup_once(&s.trash).await.unwrap();
+        assert!(s.row(&expired).is_none());
+        assert!(!files.join(&expired).exists());
+        assert!(s.row(&kept).is_some());
+        assert!(files.join(&kept).exists());
+        eventually(|| s.events() == 1).await;
+    }
+
+    #[tokio::test]
+    async fn an_item_just_put_in_is_not_an_orphan() {
+        let s = setup();
+        let item = s.home().join("ancient.txt");
+        fs::write(&item, b"x").unwrap();
+        let year_ago = std::time::SystemTime::now() - Duration::from_secs(365 * 86_400);
+        fs::File::options()
+            .write(true)
+            .open(&item)
+            .unwrap()
+            .set_modified(year_ago)
+            .unwrap();
+        let id = s.trash.put(&item, Reason::Deleted).await.unwrap();
+        let moved = s.data().join("trash").join("files").join(&id);
+        // The row is lost, as when the database is made again.
+        s.conn()
+            .execute("DELETE FROM trash_items WHERE id = ?1", [&id])
+            .unwrap();
+        cleanup_once(&s.trash).await.unwrap();
+        assert!(moved.exists());
+        s.clock.advance(3601);
+        cleanup_once(&s.trash).await.unwrap();
+        assert!(!moved.exists());
+    }
+
+    /// Lets the cleanup task run until `check` holds, without moving the paused Tokio clock.
+    async fn settle(mut check: impl FnMut() -> bool) -> bool {
+        for _ in 0..200 {
+            if check() {
+                return true;
+            }
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        check()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_cleanup_runs_every_6_hours() {
+        let s = setup();
+        data_trash(&s);
+        start_cleanup(Arc::downgrade(&s.trash));
+        let now = s.clock.now();
+        let first = id_at(now - 31 * 86_400);
+        insert_row(&s, &first, now - 31 * 86_400);
+        tokio::time::advance(Duration::from_secs(6 * 3600 - 1)).await;
+        assert!(!settle(|| s.row(&first).is_none()).await);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(settle(|| s.row(&first).is_none()).await);
+
+        let second = id_at(now - 31 * 86_400);
+        insert_row(&s, &second, now - 31 * 86_400);
+        tokio::time::advance(Duration::from_secs(6 * 3600 - 1)).await;
+        assert!(!settle(|| s.row(&second).is_none()).await);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(settle(|| s.row(&second).is_none()).await);
+    }
+}

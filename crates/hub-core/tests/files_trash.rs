@@ -742,3 +742,47 @@ fn deleting_from_the_trash_and_emptying_it() {
         ids.iter().all(|id| !in_trash(&c, id).exists())
     });
 }
+
+#[test]
+fn a_start_clears_what_is_30_days_old() {
+    let (mut c, cookie) = core();
+    let old = c.home().join("old.txt");
+    fs::write(&old, b"x").unwrap();
+    let old_id = trash(&c, &cookie, &old);
+    c.clock.advance(30 * 86_400 + 1);
+    c.restart();
+    let cookie = sign_in(&c);
+    assert_eq!(rows(&c), 0);
+    assert!(list(&c, &cookie).is_empty());
+    assert!(!in_trash(&c, &old_id).exists());
+
+    let young = c.home().join("young.txt");
+    fs::write(&young, b"y").unwrap();
+    let young_id = trash(&c, &cookie, &young);
+    c.clock.advance(30 * 86_400 - 10);
+    c.restart();
+    let cookie = sign_in(&c);
+    assert_eq!(listed_ids(&c, &cookie), vec![young_id.clone()]);
+    assert!(in_trash(&c, &young_id).is_file());
+}
+
+#[test]
+fn a_start_clears_orphans() {
+    let (mut c, cookie) = core();
+    let kept = c.home().join("kept.txt");
+    fs::write(&kept, b"k").unwrap();
+    let kept_id = trash(&c, &cookie, &kept);
+    let ms = |secs: i64| (secs * 1000) as u64;
+    let now = c.clock.now();
+    let old = ulid::Ulid::from_parts(ms(now - 2 * 3600), 1).to_string();
+    let new = ulid::Ulid::from_parts(ms(now - 10 * 60), 2).to_string();
+    for name in [&old, &new] {
+        fs::write(trash_files(&c).join(name), b"orphan").unwrap();
+    }
+    fs::write(trash_files(&c).join("notes.txt"), b"n").unwrap();
+    c.restart();
+    assert!(!trash_files(&c).join(&old).exists());
+    assert!(trash_files(&c).join(&new).exists());
+    assert!(trash_files(&c).join("notes.txt").exists());
+    assert!(in_trash(&c, &kept_id).is_file());
+}
