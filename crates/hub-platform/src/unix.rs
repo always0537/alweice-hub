@@ -1,8 +1,9 @@
 //! Linux: permissions are file modes.
 
-use std::ffi::OsStr;
+use std::ffi::{CStr, CString, OsStr};
 use std::fs::{self, OpenOptions, Permissions};
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -43,6 +44,80 @@ pub(crate) fn make_executable(path: &Path) -> io::Result<()> {
 /// A file in use by another process does not refuse a rename or a copy here.
 pub(crate) fn is_file_in_use(_error: &io::Error) -> bool {
     false
+}
+
+/// `renameat2(RENAME_NOREPLACE)`, called through `syscall` because the musl the releases link
+/// against has no wrapper for it.
+fn renameat2_no_replace(from: &CStr, to: &CStr) -> io::Result<()> {
+    // SAFETY: both paths are valid NUL-terminated strings that outlive the call.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// See `crate::rename_no_replace`.
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    rename_no_replace_with(from, to, renameat2_no_replace)
+}
+
+fn c_path(path: &Path) -> io::Result<CString> {
+    CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path holds a NUL byte"))
+}
+
+/// [`rename_no_replace`] with the `renameat2` call given, so tests can make it fail the way a
+/// file system without `RENAME_NOREPLACE` (or an old kernel) does.
+fn rename_no_replace_with(
+    from: &Path,
+    to: &Path,
+    renameat2: impl Fn(&CStr, &CStr) -> io::Result<()>,
+) -> io::Result<()> {
+    let (c_from, c_to) = (c_path(from)?, c_path(to)?);
+    match renameat2(&c_from, &c_to) {
+        Err(e) if is_unsupported(&e) => {}
+        done => return done,
+    }
+    if fs::symlink_metadata(from)?.is_dir() {
+        return check_then_rename(from, to);
+    }
+    // A hard link fails when `to` exists, so the file never replaces anything; it only works
+    // within one file system, like the rename it stands in for.
+    match fs::hard_link(from, to) {
+        Ok(()) => fs::remove_file(from),
+        Err(e) if e.raw_os_error() == Some(libc::EPERM) || is_unsupported(&e) => {
+            check_then_rename(from, to)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn is_unsupported(e: &io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)
+    )
+}
+
+/// The last way left: something created at `to` between the check and the rename is replaced.
+/// Only file systems that support neither `RENAME_NOREPLACE` nor hard links get here.
+fn check_then_rename(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(to) {
+        Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
+        Err(e) => Err(e),
+    }
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -400,6 +475,66 @@ function value(s, i, n,   j, c, tok) {
 mod tests {
     use super::*;
     use crate::common::tmp_leftovers;
+
+    fn no_renameat2(_: &CStr, _: &CStr) -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(libc::EINVAL))
+    }
+
+    #[test]
+    fn without_renameat2_a_file_is_linked_then_unlinked() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("a"), dir.path().join("b"));
+        fs::write(&from, b"one").unwrap();
+        rename_no_replace_with(&from, &to, no_renameat2).unwrap();
+        assert!(!from.exists());
+        assert_eq!(fs::read(&to).unwrap(), b"one");
+    }
+
+    #[test]
+    fn without_renameat2_a_folder_is_checked_then_renamed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("a"), dir.path().join("b"));
+        fs::create_dir(&from).unwrap();
+        fs::write(from.join("x"), b"one").unwrap();
+        rename_no_replace_with(&from, &to, no_renameat2).unwrap();
+        assert!(!from.exists());
+        assert_eq!(fs::read(to.join("x")).unwrap(), b"one");
+    }
+
+    #[test]
+    fn without_renameat2_nothing_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        for from_is_dir in [false, true] {
+            for to_is_dir in [false, true] {
+                let from = dir.path().join(format!("from-{from_is_dir}-{to_is_dir}"));
+                let to = dir.path().join(format!("to-{from_is_dir}-{to_is_dir}"));
+                if from_is_dir {
+                    fs::create_dir(&from).unwrap();
+                    fs::write(from.join("in"), b"from").unwrap();
+                } else {
+                    fs::write(&from, b"from").unwrap();
+                }
+                if to_is_dir {
+                    fs::create_dir(&to).unwrap();
+                    fs::write(to.join("in"), b"to").unwrap();
+                } else {
+                    fs::write(&to, b"to").unwrap();
+                }
+                let err = rename_no_replace_with(&from, &to, no_renameat2).unwrap_err();
+                assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+                let read = |p: &Path, is_dir: bool| {
+                    fs::read(if is_dir {
+                        p.join("in")
+                    } else {
+                        p.to_path_buf()
+                    })
+                    .unwrap()
+                };
+                assert_eq!(read(&from, from_is_dir), b"from");
+                assert_eq!(read(&to, to_is_dir), b"to");
+            }
+        }
+    }
 
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).unwrap().permissions().mode() & 0o777

@@ -1,6 +1,7 @@
-//! `/api/files/*` (PRD-37): reading this machine's files for the web app's file panel.
+//! `/api/files/*` (PRD-37, PRD-38): reading and changing this machine's files for the web app's
+//! file panel.
 //!
-//! The routes that read files are for a browser only ([`allow_read`]): a sign-in cookie, or the
+//! The routes are for a browser only ([`allow_files`]): a sign-in cookie, or the
 //! token together with the marker another hub adds when it forwards a browser's request
 //! (ADR-37-3). The file links and html preview tokens take this core's sign-in cookie alone; an
 //! html preview (`/files-view/…`) is read with its token instead ([`view`]). Answers, errors
@@ -10,6 +11,7 @@ pub(crate) mod content;
 mod download;
 mod link;
 pub(crate) mod list;
+pub(crate) mod manage;
 mod stat;
 mod view;
 pub(crate) mod watch;
@@ -38,6 +40,7 @@ pub(crate) struct Files {
     link_key: link::LinkKey,
     view_tokens: view::ViewTokens,
     pub(crate) watch: Arc<watch::FileWatch>,
+    batches: download::batch::Batches,
 }
 
 impl Files {
@@ -46,6 +49,7 @@ impl Files {
             link_key: link::LinkKey::default(),
             view_tokens: view::ViewTokens::default(),
             watch: Arc::new(watch::FileWatch::new(log)),
+            batches: download::batch::Batches::default(),
         }
     }
 }
@@ -60,6 +64,10 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
             download::DOWNLOAD_PATH,
             axum::routing::get(download::download),
         )
+        .route(
+            download::batch::BATCH_PATH,
+            axum::routing::post(download::batch::issue),
+        )
         .route(link::LINK_PATH, axum::routing::post(link::create))
         .route(link::RESOLVE_PATH, axum::routing::post(link::resolve))
         .route(view::TOKEN_PATH, axum::routing::post(view::issue))
@@ -68,15 +76,23 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(view::VIEW_PREFIX, axum::routing::get(view::nothing))
         .route(view::VIEW_ANY, axum::routing::get(view::view))
         .route(watch::WATCH_PATH, axum::routing::post(watch::watch))
+        .route(
+            manage::mkdir::MKDIR_PATH,
+            axum::routing::post(manage::mkdir::mkdir),
+        )
+        .route(
+            manage::rename::RENAME_PATH,
+            axum::routing::post(manage::rename::rename),
+        )
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),
         ))
 }
 
-/// Whether the request may read files: a browser's (its cookie), or one another hub forwarded
-/// for a browser (the token and exactly one `x-alweice-via: browser`).
-pub(crate) fn allow_read(auth: Option<&Auth>, headers: &HeaderMap) -> Result<(), ApiError> {
+/// Whether the request may read or change files: a browser's (its cookie), or one another hub
+/// forwarded for a browser (the token and exactly one `x-alweice-via: browser`).
+pub(crate) fn allow_files(auth: Option<&Auth>, headers: &HeaderMap) -> Result<(), ApiError> {
     match auth {
         Some(Auth::Cookie { .. }) => Ok(()),
         Some(Auth::Bearer) => {
