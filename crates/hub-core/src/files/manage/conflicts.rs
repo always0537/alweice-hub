@@ -49,7 +49,10 @@ pub(crate) fn find(dest: &Path, items: &[Incoming]) -> Vec<Conflict> {
     let mut ordered: Vec<(&str, Kind)> = Vec::new();
     for item in items {
         let kind = if item.is_dir { Kind::Dir } else { Kind::File };
-        let above = item.rel.match_indices('/').map(|(at, _)| (&item.rel[..at], Kind::Dir));
+        let above = item
+            .rel
+            .match_indices('/')
+            .map(|(at, _)| (&item.rel[..at], Kind::Dir));
         for (rel, kind) in above.chain([(item.rel.as_str(), kind)]) {
             if seen.insert(rel) {
                 ordered.push((rel, kind));

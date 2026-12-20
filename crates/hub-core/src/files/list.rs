@@ -17,6 +17,7 @@ use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::manage::protect::{Lock, protected};
 use crate::auth::Auth;
 use crate::error::ApiError;
 use crate::server::AppState;
@@ -173,6 +174,20 @@ fn compare_numbers(a: &str, b: &str) -> Ordering {
     a.len().cmp(&b.len()).then_with(|| a.cmp(b))
 }
 
+/// One item as `GET /api/files/list` shows it: an [`Entry`] and what Hub keeps from changing.
+/// `/api/dirs` shares [`Entry`] and does not show these.
+#[derive(Serialize)]
+struct Listed {
+    name: String,
+    kind: Kind,
+    hidden: bool,
+    lock: Option<Lock>,
+    /// Folders only: whether nothing may be put in it. `lock: "hub"` cannot tell, since a
+    /// folder above the data folder has it and takes new items.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inside: Option<bool>,
+}
+
 #[derive(Deserialize)]
 pub(crate) struct ListQuery {
     path: Option<String>,
@@ -211,21 +226,50 @@ pub(crate) async fn list(
         Ok(path) => path,
         Err(e) => return e.into_response(),
     };
-    // Both touch the disk; checking the drive letter of a lost network share can take seconds.
+    let protected = match protected(&state).await {
+        Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
+    // All of it touches the disk; checking the drive letter of a lost network share can take
+    // seconds.
     let answer = tokio::task::spawn_blocking(move || {
-        list_entries(&path).map(|l| (l, hub_platform::fs_roots()))
+        let listing = list_entries(&path)?;
+        let total = listing.entries.len();
+        let start = usize::try_from(offset).unwrap_or(usize::MAX).min(total);
+        let end = start
+            .saturating_add(usize::try_from(limit).unwrap_or(usize::MAX))
+            .min(total);
+        let page = &listing.entries[start..end];
+        let names: Vec<&str> = page.iter().map(|e| e.name.as_str()).collect();
+        let locks = protected.item_locks_in(&path, &names);
+        let entries: Vec<Listed> = page
+            .iter()
+            .zip(locks)
+            .map(|(e, lock)| Listed {
+                name: e.name.clone(),
+                kind: e.kind,
+                hidden: e.hidden,
+                lock,
+                inside: (e.kind == Kind::Dir).then(|| protected.inside_lock(&path.join(&e.name))),
+            })
+            .collect();
+        let inside = protected.inside_lock(&path).then_some("inside");
+        let self_lock = protected.item_lock(&path);
+        Ok::<_, ListError>((
+            listing,
+            total,
+            entries,
+            inside,
+            self_lock,
+            hub_platform::fs_roots(),
+        ))
     })
     .await;
-    let (listing, roots) = match answer {
+    let (listing, total, entries, inside, self_lock, roots) = match answer {
         Err(e) => return state.internal("list a folder", e).into_response(),
         Ok(Err(e)) => return e.into_api().into_response(),
         Ok(Ok(found)) => found,
     };
-    let total = listing.entries.len();
-    let start = usize::try_from(offset).unwrap_or(usize::MAX).min(total);
-    let end = start
-        .saturating_add(usize::try_from(limit).unwrap_or(usize::MAX))
-        .min(total);
     Json(json!({
         "path": listing.path.to_string_lossy(),
         "parent": listing.parent.map(|p| p.to_string_lossy().into_owned()),
@@ -235,8 +279,10 @@ pub(crate) async fn list(
             .collect::<Vec<_>>(),
         "total": total,
         "offset": offset,
-        "entries": &listing.entries[start..end],
+        "entries": entries,
         "mtime": listing.mtime,
+        "lock": inside,
+        "selfLock": self_lock,
     }))
     .into_response()
 }

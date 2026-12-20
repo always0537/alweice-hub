@@ -179,8 +179,14 @@ fn a_folder_lists_folders_first_in_natural_order() {
         .map(|r| r.to_string_lossy().into_owned())
         .collect();
     assert_eq!(body["roots"], json!(roots));
-    let keys: Vec<&String> = entry(&body, "docs").as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 3, "{keys:?}");
+    let mut keys: Vec<&str> = entry(&body, "docs")
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["hidden", "inside", "kind", "lock", "name"]);
 }
 
 #[test]

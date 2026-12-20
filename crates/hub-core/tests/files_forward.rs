@@ -172,8 +172,8 @@ fn a_browser_reads_another_cores_folder() {
     assert_eq!(
         r.json()["entries"],
         json!([
-            {"name": "sub", "kind": "dir", "hidden": false},
-            {"name": "notes.md", "kind": "file", "hidden": false},
+            {"name": "sub", "kind": "dir", "hidden": false, "lock": null, "inside": false},
+            {"name": "notes.md", "kind": "file", "hidden": false, "lock": null},
         ])
     );
 }

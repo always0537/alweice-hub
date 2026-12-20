@@ -87,12 +87,27 @@ impl Protected {
             return Some(Lock::Root);
         }
         // A folder that cannot be resolved is gone: the change fails on its own as ITEM_GONE.
-        let p = key(self.os, &fs::canonicalize(parent).ok()?.join(name));
-        if self.home.as_ref() == Some(&p) {
+        self.lock_of(&key(self.os, &fs::canonicalize(parent).ok()?.join(name)))
+    }
+
+    /// [`Protected::item_lock`] of each item named in `dir`, resolving `dir` once.
+    pub(crate) fn item_locks_in(&self, dir: &Path, names: &[&str]) -> Vec<Option<Lock>> {
+        let Ok(dir) = fs::canonicalize(dir) else {
+            return vec![None; names.len()];
+        };
+        names
+            .iter()
+            .map(|name| self.lock_of(&key(self.os, &dir.join(name))))
+            .collect()
+    }
+
+    /// The lock of an item whose folder is already resolved.
+    fn lock_of(&self, p: &Key) -> Option<Lock> {
+        if self.home.as_ref() == Some(p) {
             Some(Lock::Root)
-        } else if starts_with(&p, &self.hub) || starts_with(&self.hub, &p) {
+        } else if starts_with(p, &self.hub) || starts_with(&self.hub, p) {
             Some(Lock::Hub)
-        } else if self.trash.iter().any(|t| starts_with(&p, t)) {
+        } else if self.trash.iter().any(|t| starts_with(p, t)) {
             Some(Lock::Trash)
         } else {
             None
