@@ -16,6 +16,7 @@ use tokio::io::{AsyncRead, ReadBuf};
 use tokio::sync::oneshot;
 
 use super::{Cell, JobState, Jobs, Op};
+use crate::files::list::Kind;
 use crate::files::manage::conflicts::{self, Answer, Conflict, Incoming, existing_kind};
 use crate::files::manage::errors::{ItemCode, ItemError};
 use crate::files::manage::names::keep_both;
@@ -61,14 +62,17 @@ struct Checked {
     total: u64,
     total_bytes: u64,
     results: Vec<(String, ItemError)>,
+    /// Folders at the destination the paste would merge into that Hub keeps to itself; set
+    /// aside with `PATH_LOCKED`.
+    locked: HashSet<String>,
+    /// Conflicts whose item at the destination holds a source: replacing it would put the
+    /// source in the trash.
+    holders: HashSet<String>,
 }
 
 pub(super) async fn run(jobs: Arc<Jobs>, cell: Arc<Cell>, sources: Vec<PathBuf>, dest: PathBuf) {
     let op = cell.lock().op;
-    let protected = match op {
-        Op::Move => Some((jobs.protected)().await),
-        Op::Copy => None,
-    };
+    let protected = (jobs.protected)().await;
     let checked = {
         let dest = dest.clone();
         tokio::task::spawn_blocking(move || check(op, &sources, &dest, protected)).await
@@ -144,6 +148,8 @@ pub(super) async fn run(jobs: Arc<Jobs>, cell: Arc<Cell>, sources: Vec<PathBuf>,
         op,
         dest: &dest,
         conflicts: checked.conflicts.iter().map(|c| c.rel.clone()).collect(),
+        locked: checked.locked.clone(),
+        holders: checked.holders.clone(),
         answers,
         stopped: false,
     };
@@ -183,7 +189,7 @@ fn check(
     op: Op,
     sources: &[PathBuf],
     dest: &Path,
-    protected: Option<Result<Protected, String>>,
+    protected: Result<Protected, String>,
 ) -> Checked {
     let dest_real = fs::canonicalize(dest).ok();
     let mut out = Checked::default();
@@ -200,17 +206,16 @@ fn check(
             out.results.push((name, ItemError::from_io(&e)));
             continue;
         }
-        if let Some(protected) = &protected {
-            let lock = match protected {
-                Ok(p) => p
-                    .item_lock(path)
-                    .map(|l| ItemError::new(ItemCode::PathLocked, l.message())),
-                Err(e) => Some(ItemError::new(ItemCode::Failed, e.clone())),
-            };
-            if let Some(e) = lock {
-                out.results.push((name, e));
-                continue;
-            }
+        let refused = match &protected {
+            Ok(p) if op == Op::Move => p
+                .item_lock(path)
+                .map(|l| ItemError::new(ItemCode::PathLocked, l.message())),
+            Ok(_) => None,
+            Err(e) => Some(ItemError::new(ItemCode::Failed, e.clone())),
+        };
+        if let Some(e) = refused {
+            out.results.push((name, e));
+            continue;
         }
         let in_dest = dest_real.is_some()
             && path.parent().and_then(|p| fs::canonicalize(p).ok()) == dest_real;
@@ -257,8 +262,82 @@ fn check(
         out.total_bytes += source.bytes;
         out.sources.push(source);
     }
-    out.conflicts = conflicts::find(dest, &incoming);
+    if let Ok(protected) = &protected {
+        set_aside_locked(&mut out, protected, dest, &incoming);
+    }
+    let locked = &out.locked;
+    out.conflicts = conflicts::find(dest, &incoming)
+        .into_iter()
+        .filter(|c| !locked.iter().any(|l| is_under(&c.rel, l)))
+        .collect();
+    let sources_real: Vec<PathBuf> = out
+        .sources
+        .iter()
+        .filter_map(|s| resolved(&s.path))
+        .collect();
+    for conflict in &out.conflicts {
+        let holds = resolved(&under(dest, &conflict.rel))
+            .is_some_and(|at| sources_real.iter().any(|s| s.starts_with(&at)));
+        if holds {
+            out.holders.insert(conflict.rel.clone());
+        }
+    }
     out
+}
+
+/// Every folder already at the destination that the paste would merge into and that Hub keeps
+/// to itself. Checking `dest` alone misses one met further down: a folder named like the data
+/// folder pasted into its parent, or a link into a trash folder.
+fn set_aside_locked(out: &mut Checked, protected: &Protected, dest: &Path, incoming: &[Incoming]) {
+    for item in incoming.iter().filter(|i| i.is_dir) {
+        if out.locked.iter().any(|l| is_under(&item.rel, l)) {
+            continue;
+        }
+        let at = under(dest, &item.rel);
+        if existing_kind(&at) != Some(Kind::Dir) {
+            continue;
+        }
+        if let Some(lock) = protected.inside_lock_kind(&at) {
+            out.results.push((
+                item.rel.clone(),
+                ItemError::new(ItemCode::PathLocked, lock.message()),
+            ));
+            out.locked.insert(item.rel.clone());
+        }
+    }
+}
+
+/// Whether `rel` is `base` or under it.
+fn is_under(rel: &str, base: &str) -> bool {
+    rel == base
+        || rel
+            .strip_prefix(base)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn under(dest: &Path, rel: &str) -> PathBuf {
+    rel.split('/')
+        .fold(dest.to_path_buf(), |p, part| p.join(part))
+}
+
+/// The item at `path` as one spelling: its folder resolved, the item itself not, so a link is
+/// judged by where it is rather than by what it points to (decision 26).
+pub(super) fn resolved(path: &Path) -> Option<PathBuf> {
+    let (parent, name) = (path.parent()?, path.file_name()?);
+    fs::symlink_metadata(path).ok()?;
+    let item = fs::canonicalize(parent).ok()?.join(name);
+    match fs::symlink_metadata(&item) {
+        Ok(meta) if meta.is_dir() => fs::canonicalize(&item).ok(),
+        _ => Some(item),
+    }
+}
+
+/// What a replace that would take a source with it is recorded as.
+fn holds_a_source() -> ItemError {
+    ItemError::new(
+        ItemCode::Failed,
+        "Can't replace a folder that holds an item being pasted.",
+    )
 }
 
 /// The files (links and other items that are not folders included) under `path` and the bytes
@@ -323,6 +402,8 @@ struct Work<'a> {
     op: Op,
     dest: &'a Path,
     conflicts: HashSet<String>,
+    locked: HashSet<String>,
+    holders: HashSet<String>,
     answers: HashMap<String, Answer>,
     stopped: bool,
 }
@@ -395,19 +476,29 @@ impl Work<'_> {
     /// A move on one drive: renames, merging into folders already there (detail 19).
     async fn merge(&mut self, source: &Source) {
         let n = source.name.as_str();
-        let answers: HashMap<String, Answer> = self
-            .conflicts
-            .iter()
-            .filter_map(|rel| {
-                let key = if rel == n {
-                    String::new()
-                } else {
-                    rel.strip_prefix(n)?.strip_prefix('/')?.to_string()
-                };
-                let answer = self.answers.get(rel).copied().unwrap_or(Answer::Skip);
-                Some((key, answer))
-            })
-            .collect();
+        let key = |rel: &str| -> Option<String> {
+            if rel == n {
+                Some(String::new())
+            } else {
+                Some(rel.strip_prefix(n)?.strip_prefix('/')?.to_string())
+            }
+        };
+        let mut answers: HashMap<String, Answer> = HashMap::new();
+        for rel in &self.conflicts {
+            let Some(k) = key(rel) else { continue };
+            let mut answer = self.answers.get(rel).copied().unwrap_or(Answer::Skip);
+            if answer == Answer::Replace && self.holders.contains(rel) {
+                self.fail(rel.clone(), holds_a_source());
+                answer = Answer::Skip;
+            }
+            answers.insert(k, answer);
+        }
+        // `merge_move` leaves alone what it is told to skip, a folder to merge into as well.
+        for rel in &self.locked {
+            if let Some(k) = key(rel) {
+                answers.insert(k, Answer::Skip);
+            }
+        }
         let (start_done, start_bytes) = {
             let job = self.cell.lock();
             (job.done, job.bytes)
@@ -471,10 +562,17 @@ impl Work<'_> {
             if self.stop_here() {
                 return;
             }
+            // Set aside, and told, by the check.
+            if !auto && self.locked.contains(&rel) {
+                return;
+            }
             let mut t = t;
             if !auto && self.conflicts.contains(&rel) {
                 match self.answers.get(&rel).copied() {
                     None | Some(Answer::Skip) => return self.skip(&s).await,
+                    Some(Answer::Replace) if self.holders.contains(&rel) => {
+                        return self.fail(rel, holds_a_source());
+                    }
                     Some(Answer::Replace) => {
                         match self.jobs.trash.put(&t, Reason::Replaced).await {
                             Ok(_) => {}
@@ -527,9 +625,7 @@ impl Work<'_> {
                 None if ft.is_symlink() => self.link(s, t, rel).await,
                 None if ft.is_file() => self.file(s, t, rel, meta.len()).await,
                 None => self.fail(rel, ItemError::new(ItemCode::Failed, "not a regular file")),
-                Some(crate::files::list::Kind::Dir) if is_dir => {
-                    self.children(s, t, rel, auto).await
-                }
+                Some(Kind::Dir) if is_dir => self.children(s, t, rel, auto).await,
                 // Taken after the check: left alone (decision 16).
                 Some(_) => self.fail(rel, ItemError::skipped_new_conflict()),
             }

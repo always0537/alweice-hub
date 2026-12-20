@@ -664,3 +664,36 @@ async fn progress_goes_out_at_most_once_a_second() {
     }
     assert_eq!(s.states(&job.id), ["checking", "running", "done"]);
 }
+
+#[tokio::test]
+async fn nothing_is_merged_into_hubs_own_folder() {
+    for op in [Op::Copy, Op::Move] {
+        let s = setup();
+        // A folder named like the data folder, pasted into the data folder's parent.
+        s.write("old/data/x.txt", b"x");
+        let job = s.start(op, &["old/data"], "");
+        let job = finished(&s, &job.id).await;
+        assert_eq!(job.state, JobState::Done);
+        assert_eq!(codes(&job), [("data".to_string(), "PATH_LOCKED")]);
+        assert!(job.conflicts.is_empty());
+        assert!(!s.exists("data/x.txt"));
+        assert!(s.exists("old/data/x.txt"));
+    }
+}
+
+#[tokio::test]
+async fn a_replace_never_trashes_the_folder_a_source_is_in() {
+    for op in [Op::Copy, Op::Move] {
+        let s = setup();
+        s.write("dest/b/b", b"inner");
+        let job = s.start(op, &["dest/b/b"], "dest");
+        let job = wait_for(&s, &job.id, |st| st == JobState::Asking).await;
+        s.jobs
+            .answer(&job.id, answers(&[("b", Answer::Replace)]))
+            .unwrap();
+        let job = finished(&s, &job.id).await;
+        assert_eq!(codes(&job), [("b".to_string(), "FAILED")]);
+        assert_eq!(s.read("dest/b/b"), b"inner");
+        assert_eq!(s.replaced_rows(), 0);
+    }
+}

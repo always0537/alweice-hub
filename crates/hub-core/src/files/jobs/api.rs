@@ -14,6 +14,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde_json::{Value, json};
 
+use super::run::resolved;
 use super::{Job, JobError, Op};
 use crate::auth::Auth;
 use crate::error::ApiError;
@@ -142,18 +143,6 @@ fn check_dest(dest: &Path) -> Result<(), ApiError> {
         Ok(_) => Err(ListError::NotADir.into_api()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Err(ListError::NotFound.into_api()),
         Err(_) => Err(ListError::Unreadable.into_api()),
-    }
-}
-
-/// The item at `path` as one spelling: its folder resolved, the item itself not, so a link is
-/// judged by where it is rather than by what it points to (decision 26).
-fn resolved(path: &Path) -> Option<PathBuf> {
-    let (parent, name) = (path.parent()?, path.file_name()?);
-    fs::symlink_metadata(path).ok()?;
-    let item = fs::canonicalize(parent).ok()?.join(name);
-    match fs::symlink_metadata(&item) {
-        Ok(meta) if meta.is_dir() => fs::canonicalize(&item).ok(),
-        _ => Some(item),
     }
 }
 
