@@ -418,6 +418,7 @@ export const texts = {
   filesManageOutdated: (name: string, version: string) =>
     `${name} runs Hub ${version}. Update it in Machines to manage its files.`,
   downloadTooMany: (n: number) => `Select at most ${n} items to download.`,
+  pasteTooMany: (n: number) => `Select at most ${n} items to paste.`,
   /** An item the panel could not change because the machine did not answer. */
   cantReachShort: "Can't reach this machine.",
   uploadStopped: 'The upload stopped.',
