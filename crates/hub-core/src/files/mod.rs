@@ -43,8 +43,6 @@ pub(crate) struct Files {
     pub(crate) watch: Arc<watch::FileWatch>,
     batches: download::batch::Batches,
     /// What is deleted or replaced goes here (PRD-38).
-    // Read by the delete route (the next commit).
-    #[allow(dead_code)]
     pub(crate) trash: Arc<trash::Trash>,
 }
 
@@ -108,6 +106,10 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(
             manage::rename::RENAME_PATH,
             axum::routing::post(manage::rename::rename),
+        )
+        .route(
+            trash::delete::DELETE_PATH,
+            axum::routing::post(trash::delete::delete),
         )
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,

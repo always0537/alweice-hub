@@ -7,6 +7,7 @@
 //! `<drive root>/.alweice-trash-<tag>` on any other. `<tag>` comes from the data folder's path,
 //! so two Hubs never share a trash folder. An item is at `<trash folder>/files/<id>`.
 
+pub(crate) mod delete;
 pub(crate) mod events;
 
 use std::collections::HashSet;
@@ -31,8 +32,6 @@ pub(crate) type TrashId = String;
 /// Why an item is in the trash; the index keeps `deleted` or `replaced`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reason {
-    // Used by the delete route (the next commit).
-    #[allow(dead_code)]
     Deleted,
     Replaced,
 }
@@ -320,6 +319,42 @@ fn trash_folder(
 fn set_up(root: &Path) -> io::Result<()> {
     hub_platform::create_trash_dir(root)?;
     fs::create_dir_all(root.join(FILES_DIR))
+}
+
+/// Deletes the item at `path` for good: a link only itself, a folder with all in it.
+pub(crate) fn remove_item(path: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        // A link to a folder is a folder entry on Windows, which `remove_file` refuses.
+        fs::remove_file(path).or_else(|_| fs::remove_dir(path))
+    } else if meta.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+/// The most items one request may name.
+pub(crate) const MAX_ITEMS: usize = 1000;
+
+/// `body[key]` as a list of at most [`MAX_ITEMS`] strings, else `400 BAD_REQUEST`.
+pub(crate) fn string_list<'a>(
+    body: &'a serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<Vec<&'a str>, crate::error::ApiError> {
+    let list: Vec<&str> = body
+        .get(key)
+        .and_then(serde_json::Value::as_array)
+        .and_then(|a| a.iter().map(serde_json::Value::as_str).collect())
+        .ok_or_else(|| {
+            crate::error::ApiError::bad_request(format!("\"{key}\" must be a list of strings."))
+        })?;
+    if list.len() > MAX_ITEMS {
+        return Err(crate::error::ApiError::bad_request(format!(
+            "At most {MAX_ITEMS} items at a time."
+        )));
+    }
+    Ok(list)
 }
 
 #[cfg(test)]
