@@ -207,6 +207,39 @@ pub fn has_hidden_attribute(meta: &std::fs::Metadata) -> bool {
     os::has_hidden_attribute(meta)
 }
 
+/// The drive (Linux: the mounted file system) a path is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Volume {
+    /// Equal for two paths on the same drive, and only then.
+    pub id: String,
+    /// The topmost folder on that drive above the path (or the path itself): `C:\`, a folder a
+    /// drive is mounted at, `/`, `/mnt/data`.
+    pub root: PathBuf,
+}
+
+/// The drive `path` is on; `path` must exist. Links in it are followed, so a folder reached
+/// through a link to another drive is on that drive. Linux: the device number of the resolved
+/// path, and the topmost folder above it with the same device. Windows: the volume path
+/// (`GetVolumePathNameW`) of the resolved path, written as the user sees it (`C:\`, not
+/// `\\?\C:\`), lower-cased as the id.
+///
+/// This and [`create_trash_dir`] are plain functions rather than [`Platform`] methods, and have
+/// no fake, an exception to "every difference has a fake": they only read or set up a real path
+/// the caller chose, and tests use a temporary folder. Where tests need "another drive", hub-core
+/// replaces the whole question with a fake of its own (the trash's `Volumes`).
+pub fn volume_of(path: &Path) -> io::Result<Volume> {
+    os::volume_of(path)
+}
+
+/// Makes the folder at `path` (and any missing folder above it) as a trash folder only this
+/// user can open. Linux: mode `0700`. Windows: a protected DACL giving full control to the
+/// current user, SYSTEM and Administrators only, inherited by what is put in it, so nothing is
+/// taken from a drive root that lets every user read; and the hidden attribute. A folder that
+/// already exists is set up the same way. See [`volume_of`] for why this is a plain function.
+pub fn create_trash_dir(path: &Path) -> io::Result<()> {
+    os::create_trash_dir(path)
+}
+
 /// What `home_dir` reports when the home folder variable is missing or empty.
 pub const NO_HOME_MESSAGE: &str = "Cannot find the home folder.";
 
@@ -666,6 +699,12 @@ pub mod testing {
     /// `None` when the folder's permissions are what `create_private_dir` sets.
     pub fn private_dir_problem(path: &Path) -> io::Result<Option<String>> {
         crate::os::check::private_dir_problem(path)
+    }
+
+    /// `None` when the folder is set up as `create_trash_dir` leaves it (permissions, and the
+    /// hidden attribute on Windows), otherwise what differs.
+    pub fn trash_dir_problem(path: &Path) -> io::Result<Option<String>> {
+        crate::os::check::trash_dir_problem(path)
     }
 
     /// Sends the process what Ctrl+C in its terminal would. `Ok(false)` where a test cannot do

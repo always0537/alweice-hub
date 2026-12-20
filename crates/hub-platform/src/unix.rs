@@ -221,6 +221,28 @@ pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
     fs::set_permissions(path, Permissions::from_mode(0o700))
 }
 
+pub(crate) fn create_trash_dir(path: &Path) -> io::Result<()> {
+    create_private_dir(path)
+}
+
+/// See `crate::volume_of`.
+pub(crate) fn volume_of(path: &Path) -> io::Result<crate::Volume> {
+    use std::os::unix::fs::MetadataExt;
+    let path = fs::canonicalize(path)?;
+    let dev = fs::metadata(&path)?.dev();
+    let mut root = path.as_path();
+    while let Some(parent) = root.parent() {
+        if fs::metadata(parent)?.dev() != dev {
+            break;
+        }
+        root = parent;
+    }
+    Ok(crate::Volume {
+        id: dev.to_string(),
+        root: root.to_path_buf(),
+    })
+}
+
 pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     replace_file(path, bytes, |tmp| {
         let file = OpenOptions::new()
@@ -265,6 +287,10 @@ pub(crate) mod check {
     }
 
     pub(crate) fn private_dir_problem(path: &Path) -> io::Result<Option<String>> {
+        mode_problem(path, 0o700)
+    }
+
+    pub(crate) fn trash_dir_problem(path: &Path) -> io::Result<Option<String>> {
         mode_problem(path, 0o700)
     }
 
@@ -556,6 +582,18 @@ mod tests {
         fs::set_permissions(&sub, Permissions::from_mode(0o755)).unwrap();
         create_private_dir(&sub).unwrap();
         assert_eq!(mode(&sub), 0o700);
+    }
+
+    #[test]
+    fn trash_dir_is_0700_and_stays_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let trash = dir.path().join("a").join(".alweice-trash-12345678");
+        create_trash_dir(&trash).unwrap();
+        assert_eq!(crate::testing::trash_dir_problem(&trash).unwrap(), None);
+        fs::set_permissions(&trash, Permissions::from_mode(0o755)).unwrap();
+        assert!(crate::testing::trash_dir_problem(&trash).unwrap().is_some());
+        create_trash_dir(&trash).unwrap();
+        assert_eq!(crate::testing::trash_dir_problem(&trash).unwrap(), None);
     }
 
     use std::time::{Duration, Instant};

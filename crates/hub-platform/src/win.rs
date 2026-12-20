@@ -17,12 +17,14 @@ use windows::Win32::Security::Authorization::{
     TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows::Win32::Security::{
-    ACL, CopySid, CreateWellKnownSid, DACL_SECURITY_INFORMATION, GetLengthSid, GetTokenInformation,
-    NO_INHERITANCE, PROTECTED_DACL_SECURITY_INFORMATION, PSID, SECURITY_MAX_SID_SIZE, TOKEN_QUERY,
-    TOKEN_USER, TokenUser, WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    ACE_FLAGS, ACL, CONTAINER_INHERIT_ACE, CopySid, CreateWellKnownSid, DACL_SECURITY_INFORMATION,
+    GetLengthSid, GetTokenInformation, NO_INHERITANCE, OBJECT_INHERIT_ACE,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSID, SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER,
+    TokenUser, WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows::Win32::Storage::FileSystem::{
-    FILE_ALL_ACCESS, MOVE_FILE_FLAGS, MoveFileExW, WRITE_DAC,
+    FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAGS_AND_ATTRIBUTES, GetVolumePathNameW,
+    MOVE_FILE_FLAGS, MoveFileExW, READ_CONTROL, SetFileAttributesW, WRITE_DAC,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -350,6 +352,68 @@ pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
     fs::create_dir_all(path)
 }
 
+/// The attributes `SetFileAttributesW` takes: read-only, hidden, system, archive, temporary,
+/// offline, not content indexed. Others it reads back (directory, reparse point) it refuses.
+const SETTABLE_ATTRIBUTES: u32 = 0x1 | 0x2 | 0x4 | 0x20 | 0x100 | 0x1000 | 0x2000;
+
+pub(crate) fn create_trash_dir(path: &Path) -> io::Result<()> {
+    fs::create_dir_all(path)?;
+    // A folder cannot be opened without backup semantics. Setting inheritable ACEs reads the
+    // descriptor back to pass them on, so READ_CONTROL is needed beside WRITE_DAC.
+    let dir = OpenOptions::new()
+        .access_mode(WRITE_DAC.0 | READ_CONTROL.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path)?;
+    set_dacl(
+        HANDLE(dir.as_raw_handle()),
+        CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE,
+    )?;
+    drop(dir);
+    let attributes = fs::metadata(path)?.file_attributes();
+    let wide = wide_path(path);
+    // SAFETY: a NUL-terminated UTF-16 string that outlives the call.
+    unsafe {
+        SetFileAttributesW(
+            PCWSTR(wide.as_ptr()),
+            FILE_FLAGS_AND_ATTRIBUTES((attributes & SETTABLE_ATTRIBUTES) | HIDDEN),
+        )?
+    };
+    Ok(())
+}
+
+/// `MAX_PATH`: `GetVolumePathNameW` wants at least this plus one, or the input's length plus one.
+const MAX_PATH: usize = 260;
+
+/// See `crate::volume_of`.
+pub(crate) fn volume_of(path: &Path) -> io::Result<crate::Volume> {
+    let resolved = fs::canonicalize(path)?;
+    let input: Vec<u16> = resolved
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut buf = vec![0u16; input.len().max(MAX_PATH + 1)];
+    // SAFETY: `input` is NUL-terminated and `buf` is long enough, both outlive the call.
+    unsafe { GetVolumePathNameW(PCWSTR(input.as_ptr()), &mut buf)? };
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let root = as_user_sees(&String::from_utf16_lossy(&buf[..len]));
+    Ok(crate::Volume {
+        id: root.to_lowercase(),
+        root: PathBuf::from(root),
+    })
+}
+
+/// `\\?\C:\x` as `C:\x` and `\\?\UNC\server\share` as `\\server\share`; anything else as is.
+fn as_user_sees(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        path.to_string()
+    }
+}
+
 pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     replace_file(path, bytes, |tmp| {
         // Nobody else may open the file while it exists under this name (share mode 0), and its
@@ -427,11 +491,11 @@ pub(crate) fn private_sids() -> io::Result<[Sid; 3]> {
     ])
 }
 
-fn full_control(sid: &Sid) -> EXPLICIT_ACCESS_W {
+fn full_control(sid: &Sid, inheritance: ACE_FLAGS) -> EXPLICIT_ACCESS_W {
     EXPLICIT_ACCESS_W {
         grfAccessPermissions: FILE_ALL_ACCESS.0,
         grfAccessMode: SET_ACCESS,
-        grfInheritance: NO_INHERITANCE,
+        grfInheritance: inheritance,
         Trustee: TRUSTEE_W {
             TrusteeForm: TRUSTEE_IS_SID,
             TrusteeType: TRUSTEE_IS_UNKNOWN,
@@ -443,8 +507,14 @@ fn full_control(sid: &Sid) -> EXPLICIT_ACCESS_W {
 
 /// Replaces the file's DACL with full control for the three SIDs and turns off inheritance.
 fn set_private_dacl(handle: HANDLE) -> io::Result<()> {
+    set_dacl(handle, NO_INHERITANCE)
+}
+
+/// Replaces the DACL with full control for the three SIDs, each passed on to children as
+/// `inheritance` says, and stops taking ACEs from the folder above.
+fn set_dacl(handle: HANDLE, inheritance: ACE_FLAGS) -> io::Result<()> {
     let sids = private_sids()?;
-    let entries = sids.each_ref().map(full_control);
+    let entries = sids.each_ref().map(|sid| full_control(sid, inheritance));
     let mut acl: *mut ACL = ptr::null_mut();
     // SAFETY: `entries` point at SIDs that live until the end of this function; `acl` receives a
     // LocalAlloc'ed ACL freed below.
@@ -506,6 +576,12 @@ pub(crate) mod check {
 
     /// Whether inheritance is off, and every ACE.
     pub(crate) fn read_acl(path: &Path) -> io::Result<(bool, Vec<Ace>)> {
+        let (protected, aces) = read_acl_flags(path)?;
+        Ok((protected, aces.into_iter().map(|(ace, _)| ace).collect()))
+    }
+
+    /// [`read_acl`] with each ACE's flags (`AceFlags`).
+    fn read_acl_flags(path: &Path) -> io::Result<(bool, Vec<(Ace, u8)>)> {
         let expected = private_sids()?;
         let mut dacl: *mut ACL = ptr::null_mut();
         let mut sd = PSECURITY_DESCRIPTOR::default();
@@ -552,7 +628,7 @@ pub(crate) mod check {
                 } else {
                     (0, None)
                 };
-                aces.push((allowed, inherited, mask, which));
+                aces.push(((allowed, inherited, mask, which), header.AceFlags));
             }
             Ok((protected, aces))
         })();
@@ -577,6 +653,25 @@ pub(crate) mod check {
     pub(crate) fn private_dir_problem(_path: &Path) -> io::Result<Option<String>> {
         // Folders keep their inherited ACL on Windows.
         Ok(None)
+    }
+
+    /// The ACEs `create_trash_dir` sets, each passed on to files and folders, and the hidden
+    /// attribute.
+    pub(crate) fn trash_dir_problem(path: &Path) -> io::Result<Option<String>> {
+        let (protected, mut aces) = read_acl_flags(path)?;
+        aces.sort_by_key(|a| a.0.3);
+        let inherit = (CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE).0 as u8;
+        let want: Vec<(Ace, u8)> = (0..3)
+            .map(|i| ((true, false, FILE_ALL_ACCESS.0, Some(i)), inherit))
+            .collect();
+        let hidden = fs::metadata(path)?.file_attributes() & HIDDEN != 0;
+        Ok(if protected && aces == want && hidden {
+            None
+        } else {
+            Some(format!(
+                "protected: {protected}, hidden: {hidden}, ACEs: {aces:?}"
+            ))
+        })
     }
 
     pub(crate) fn interrupt(_pid: u32) -> io::Result<bool> {
@@ -950,6 +1045,45 @@ mod tests {
             crate::dir_key(Path::new(r"C:\USERS\x")),
             crate::dir_key(Path::new(r"c:\users\X"))
         );
+    }
+
+    #[test]
+    fn trash_dir_is_private_hidden_and_passes_its_acl_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let trash = dir.path().join("a").join(".alweice-trash-12345678");
+        create_trash_dir(&trash).unwrap();
+        assert_eq!(crate::testing::trash_dir_problem(&trash).unwrap(), None);
+        // What is made inside takes the same three ACEs, inherited.
+        let inner = trash.join("files");
+        fs::create_dir(&inner).unwrap();
+        let (_, aces) = read_acl(&inner).unwrap();
+        let mut which: Vec<_> = aces.iter().map(|a| (a.0, a.1, a.3)).collect();
+        which.sort();
+        assert_eq!(
+            which,
+            vec![
+                (true, true, Some(0)),
+                (true, true, Some(1)),
+                (true, true, Some(2))
+            ]
+        );
+        create_trash_dir(&trash).unwrap();
+        assert_eq!(crate::testing::trash_dir_problem(&trash).unwrap(), None);
+    }
+
+    #[test]
+    fn a_plain_folder_is_not_a_trash_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("plain");
+        fs::create_dir(&plain).unwrap();
+        assert!(crate::testing::trash_dir_problem(&plain).unwrap().is_some());
+    }
+
+    #[test]
+    fn verbatim_roots_are_written_as_the_user_sees_them() {
+        assert_eq!(as_user_sees(r"\\?\C:\"), r"C:\");
+        assert_eq!(as_user_sees(r"\\?\UNC\nas\docs\"), r"\\nas\docs\");
+        assert_eq!(as_user_sees(r"D:\mnt\"), r"D:\mnt\");
     }
 
     #[test]
