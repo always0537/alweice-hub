@@ -32,7 +32,10 @@ pub const START: i64 = 1_800_000_000;
 pub struct Resp {
     pub status: u16,
     pub headers: Vec<(String, String)>,
+    /// `bytes` as text, invalid UTF-8 replaced.
     pub body: String,
+    /// The body as it came (without the chunked framing).
+    pub bytes: Vec<u8>,
 }
 
 impl Resp {
@@ -116,6 +119,7 @@ pub fn raw(port: u16, request: &[u8]) -> Resp {
         status,
         headers,
         body: String::from_utf8_lossy(&body).into_owned(),
+        bytes: body,
     }
 }
 

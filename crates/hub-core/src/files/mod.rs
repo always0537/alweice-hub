@@ -6,6 +6,7 @@
 //! browser's HTTP cache.
 
 pub(crate) mod list;
+mod stat;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,6 +34,7 @@ pub(crate) struct Files {}
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(list::LIST_PATH, axum::routing::get(list::list))
+        .route(stat::STAT_PATH, axum::routing::post(stat::stat))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),

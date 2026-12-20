@@ -100,7 +100,25 @@ fn folder(c: &TestCore, name: &str, files: &[&str], dirs: &[&str]) -> PathBuf {
 /// One request to each route that reads files, as `(what, method, path, body)`.
 fn read_routes(c: &TestCore) -> Vec<(&'static str, &'static str, String, Option<String>)> {
     let dir = folder(c, "routes", &["a.txt"], &[]);
-    vec![("list", "GET", list_url(&dir, ""), None)]
+    let file = dir.join("a.txt").to_string_lossy().into_owned();
+    vec![
+        ("list", "GET", list_url(&dir, ""), None),
+        (
+            "stat",
+            "POST",
+            "/api/files/stat".to_string(),
+            Some(json!({ "paths": [file] }).to_string()),
+        ),
+    ]
+}
+
+fn stat(c: &TestCore, cookie: &str, body: &str) -> Resp {
+    c.req(
+        "POST",
+        "/api/files/stat",
+        &[("Cookie", cookie), JSON],
+        Some(body),
+    )
 }
 
 // ---- GET /api/files/list ----
@@ -358,4 +376,81 @@ fn no_answer_is_kept_in_a_cache() {
         assert!(r.status < 300, "{what}: {} {}", r.status, r.body);
         assert_no_store(&r, what);
     }
+}
+
+// ---- POST /api/files/stat ----
+
+#[test]
+fn stat_says_what_each_path_is_in_order() {
+    let (c, cookie) = core();
+    let dir = folder(&c, "s", &["a.txt"], &["sub"]);
+    fs::write(dir.join("a.txt"), b"hello").unwrap();
+    let file = dir.join("a.txt");
+    let sub = dir.join("sub");
+    let gone = dir.join("gone");
+    fs::write(c.home().join("top.txt"), b"x").unwrap();
+    let body = json!({ "paths": [
+        file.to_string_lossy(),
+        sub.to_string_lossy(),
+        gone.to_string_lossy(),
+        "rel/x",
+        "~/top.txt",
+    ]})
+    .to_string();
+    let r = stat(&c, &cookie, &body);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_no_store(&r, "stat");
+    assert_eq!(
+        r.json(),
+        json!({ "items": [
+            {"path": normalized(&c, &file), "kind": "file", "size": 5, "mtime": mtime_of(&file)},
+            {"path": normalized(&c, &sub), "kind": "dir", "mtime": mtime_of(&sub)},
+            {"path": normalized(&c, &gone), "kind": "missing"},
+            {"path": "rel/x", "kind": "missing"},
+            {"path": normalized(&c, &c.home().join("top.txt")), "kind": "file", "size": 1,
+             "mtime": mtime_of(&c.home().join("top.txt"))},
+        ]})
+    );
+}
+
+#[test]
+fn stat_refuses_a_bad_body() {
+    let (c, cookie) = core();
+    let many: Vec<String> = (0..201).map(|i| format!("/p{i}")).collect();
+    let long: Vec<String> = (0..200)
+        .map(|i| format!("/{i}{}", "x".repeat(300)))
+        .collect();
+    let long = json!({ "paths": long }).to_string();
+    assert!(
+        long.len() > 48 * 1024 && long.len() < 64 * 1024,
+        "{}",
+        long.len()
+    );
+    let cases = [
+        ("201 paths", json!({ "paths": many }).to_string()),
+        ("not a list", json!({ "paths": "/x" }).to_string()),
+        ("not strings", json!({ "paths": ["/x", 1] }).to_string()),
+        ("no paths", json!({}).to_string()),
+        ("not an object", json!(["/x"]).to_string()),
+        ("not JSON", "paths".to_string()),
+        ("over 48 KiB", long),
+    ];
+    for (what, body) in cases {
+        let r = stat(&c, &cookie, &body);
+        assert_eq!(r.status, 400, "{what}: {}", r.body);
+        assert_eq!(r.code(), "BAD_REQUEST", "{what}");
+        assert_no_store(&r, what);
+    }
+    let r = stat(&c, &cookie, r#"{"paths":[]}"#);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json(), json!({ "items": [] }));
+}
+
+#[test]
+fn a_probe_leaves_network_paths_alone() {
+    let (c, cookie) = core();
+    let body = json!({ "paths": ["//server/share/x"], "probe": true }).to_string();
+    let r = stat(&c, &cookie, &body);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["items"][0]["kind"], "missing");
 }

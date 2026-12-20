@@ -60,3 +60,64 @@ fn folders_come_first() {
     let names: Vec<&str> = v.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(names, ["Alpha", "zeta", "a.txt", "B.md"]);
 }
+
+#[test]
+fn a_probe_never_reads_a_network_path() {
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+
+    use super::stat::stat_paths;
+
+    let home = tempfile::tempdir().unwrap();
+    let local = hub_platform::fs_roots()[0].join("x");
+    let paths = [
+        "\\\\server\\share\\x".to_string(),
+        "//server/share/x".to_string(),
+        local.to_string_lossy().into_owned(),
+    ];
+    let read: RefCell<Vec<PathBuf>> = RefCell::default();
+    let fake = |p: &std::path::Path| {
+        read.borrow_mut().push(p.to_path_buf());
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+    };
+
+    let items = stat_paths(&paths, true, home.path(), fake);
+    assert!(items.iter().all(|i| i.kind == "missing"), "{items:?}");
+    assert_eq!(*read.borrow(), std::slice::from_ref(&local));
+
+    read.borrow_mut().clear();
+    let items = stat_paths(&paths, false, home.path(), fake);
+    assert_eq!(items.len(), 3);
+    let read = read.borrow();
+    assert!(read.len() >= 2, "{read:?}");
+    assert!(read.iter().any(|p| p.to_string_lossy().contains("server")));
+}
+
+#[test]
+fn stat_keeps_the_order_and_marks_what_it_cannot_read() {
+    use super::stat::stat_paths;
+
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("a.txt"), b"abc").unwrap();
+    let paths = [
+        "relative/x".to_string(),
+        "~/a.txt".to_string(),
+        "~".to_string(),
+        "~/gone".to_string(),
+    ];
+    let items = stat_paths(&paths, false, home.path(), |p| std::fs::metadata(p));
+    let kinds: Vec<&str> = items.iter().map(|i| i.kind).collect();
+    assert_eq!(kinds, ["missing", "file", "dir", "missing"]);
+    assert_eq!(items[0].path, "relative/x");
+    assert_eq!(
+        items[1].path,
+        hub_platform::normalize_dir("~/a.txt", home.path())
+            .unwrap()
+            .to_string_lossy()
+    );
+    assert_eq!(items[1].size, Some(3));
+    assert!(items[1].mtime.unwrap() > 0);
+    assert_eq!(items[2].size, None);
+    assert!(items[2].mtime.is_some());
+    assert_eq!((items[3].size, items[3].mtime), (None, None));
+}
