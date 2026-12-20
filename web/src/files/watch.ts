@@ -52,8 +52,10 @@ interface MachineWatch {
   toldOffline: boolean
   subscribeQueued: boolean
   subscribing: boolean
-  /** The path list changed while a subscription was on the way: send it again after. */
+  /** Asked for again while a subscription was on the way: send it again after it. */
   subscribeAgain: boolean
+  /** Whether one of those asks wanted every path stat'ed (the machine came back). */
+  subscribeAgainAll: boolean
   statting: boolean
   /** The paths to stat once the stat on the way is back. */
   pending: Set<string>
@@ -148,6 +150,7 @@ function start(m: MachineId): MachineWatch {
     subscribeQueued: false,
     subscribing: false,
     subscribeAgain: false,
+    subscribeAgainAll: false,
     statting: false,
     pending: new Set(),
     stopFollowing: () => {},
@@ -221,6 +224,7 @@ async function subscribe(mw: MachineWatch, all: boolean) {
   if (!live(mw) || !mw.up) return
   if (mw.subscribing) {
     mw.subscribeAgain = true
+    mw.subscribeAgainAll ||= all
     return
   }
   mw.subscribing = true
@@ -260,8 +264,10 @@ async function subscribe(mw: MachineWatch, all: boolean) {
     if (keys.length > 0) check(mw, keys)
   }
   if (mw.subscribeAgain) {
+    const again = mw.subscribeAgainAll
     mw.subscribeAgain = false
-    void subscribe(mw, false)
+    mw.subscribeAgainAll = false
+    void subscribe(mw, again)
   }
 }
 

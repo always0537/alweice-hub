@@ -235,6 +235,26 @@ describe('watchStat', () => {
     expect(seen.map((c) => c.type)).toEqual(['changed'])
   })
 
+  it('the socket back while the lease is on its way still stats every path after', async () => {
+    const first = later()
+    const second = later()
+    answer(WATCH, first.reply, second.reply)
+    answer(STAT, items(file('/a')))
+    watchStat('local', ['/a'], () => {})
+    await flush()
+    eventsState.reconnecting = true
+    await flush()
+    eventsState.reconnecting = false
+    await flush()
+    first.give(watching('L1'))
+    await flush()
+    expect(bodies(STAT)).toHaveLength(1)
+    second.give(watching('L1'))
+    await flush()
+    expect(bodies(WATCH)).toEqual([{ paths: ['/a'] }, { paths: ['/a'], lease: 'L1' }])
+    expect(bodies(STAT)).toHaveLength(2)
+  })
+
   it('a request saying the machine is offline tells so too', async () => {
     machinesState.list = [machine()]
     answer(REMOTE_WATCH, watching('L1'))
