@@ -13,9 +13,11 @@ import { lockState } from '../lock'
 import { machineOf, machinesState } from '../machines'
 import { session } from '../session'
 import { sessionsOf } from '../sessions'
-import { openRightPanel } from '../workspace/layout'
+import { openRightPanel, rightPanelShown } from '../workspace/layout'
 import { activeTab, tabs, type Tab } from '../workspace/tabs'
+import { filesSupport } from './api'
 import { pathKey } from './path'
+import { dropFoldersOutside, loadFolder, rekeyFolder, resetTree, treeState } from './tree'
 
 export type PanelLocation = { machine: MachineId; root: string; expanded: string[] }
 
@@ -183,6 +185,7 @@ export function toggleExpanded(path: string): void {
 export function settleRoot(normalized: string): void {
   const loc = panelState.location
   if (!loc || loc.root === normalized) return
+  rekeyFolder(loc.root, normalized)
   place({ ...loc, root: normalized })
 }
 
@@ -282,6 +285,16 @@ function signOut(): void {
   panelState.revealed = null
   pending = null
   tabSeen = false
+  resetTree()
+}
+
+/** Reads the root of `loc`; its spelling on the machine replaces the one asked for. */
+async function loadRoot(loc: PanelLocation): Promise<void> {
+  const page = await loadFolder(loc.machine, loc.root)
+  const now = panelState.location
+  if (page === null || now === null || now.machine !== loc.machine) return
+  if (pathKey(loc.machine, now.root) !== pathKey(loc.machine, loc.root)) return
+  if (page.path !== now.root) settleRoot(page.path)
 }
 
 /**
@@ -295,6 +308,7 @@ export function startFilePanel(): void {
   panelState.revealed = null
   pending = null
   tabSeen = false
+  resetTree()
   records = readRecords()
   scope = effectScope()
   scope.run(() => {
@@ -338,6 +352,39 @@ export function startFilePanel(): void {
       (gone) => {
         if (gone) change(home())
       },
+    )
+    // Locking forgets the folders read; unlocking reads them again where the panel was.
+    watch(
+      () => lockState.locked,
+      (locked) => {
+        if (locked) resetTree()
+      },
+    )
+    // Memory holds only the folders of where the panel is.
+    watch(
+      () => {
+        const loc = panelState.location
+        return loc && [loc.machine, loc.root, ...loc.expanded].join('\u0000')
+      },
+      () => {
+        if (panelState.location) dropFoldersOutside(panelState.location)
+      },
+    )
+    // The root is read once the panel shows a place it has not read, on a machine whose files
+    // can be read now; another machine coming back reads it then (offline, older Hub: not).
+    watch(
+      () => {
+        const loc = panelState.location
+        if (!loc || !rightPanelShown.value || !panelReady()) return null
+        if (filesSupport(loc.machine) !== 'ok') return null
+        const key = pathKey(loc.machine, loc.root)
+        if (treeState.machine === loc.machine && treeState.folders.has(key)) return null
+        return key
+      },
+      (key) => {
+        if (key !== null && panelState.location) void loadRoot(panelState.location)
+      },
+      { immediate: true },
     )
   })
 }

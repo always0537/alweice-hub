@@ -14,6 +14,8 @@ import {
   toggleExpanded,
   type PanelLocation,
 } from '../src/files/panel'
+import { pathKey } from '../src/files/path'
+import { resetTree, treeState } from '../src/files/tree'
 import { lockNow, lockState } from '../src/lock'
 import { resetSession } from '../src/session'
 import { resetSessions } from '../src/sessions'
@@ -79,6 +81,7 @@ function anyFolder(path: string, init: RequestInit = {}): Promise<Response> {
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(anyFolder))
   resetRightPanel()
+  resetTree()
 })
 afterEach(() => {
   setWidth(1024)
@@ -411,20 +414,26 @@ describe('showFolder (V6)', () => {
 })
 
 describe('locking (V25)', () => {
-  it('keeps the place', async () => {
+  it('forgets the folders read and keeps the place', async () => {
     answer('POST /api/unlock', { status: 204 })
     signedInWith([S1])
     await open('/sessions/S1')
     setRoot('/w/p/src')
     toggleExpanded('/w/p/src/a')
+    openRightPanel()
+    await settle()
+    const root = pathKey('local', '/w/p/src')
+    expect(treeState.folders.get(root)?.status).toBe('ready')
     lockNow()
     await settle()
     expect(lockState.locked).toBe(true)
+    expect(treeState.folders.size).toBe(0)
     await wrapper.get('[data-test=lock-password]').setValue('pw')
     await wrapper.get('[data-test=lock-screen] form').trigger('submit')
     await settle()
     expect(lockState.locked).toBe(false)
     expect(where()).toEqual(loc('/w/p/src', ['/w/p/src/a']))
+    expect(treeState.folders.get(root)?.status).toBe('ready')
   })
 })
 
