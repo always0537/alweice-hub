@@ -16,7 +16,7 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use axum::Extension;
 use axum::Json;
@@ -88,6 +88,10 @@ pub(crate) struct Plan {
     pub is_dir: bool,
     /// `None` when nothing can be watched for it (it goes to `fallback`).
     pub unit: Option<Unit>,
+    /// When the unit's folder was created, if the file system says. A watched folder renamed
+    /// away sends no event on Windows (nor on Linux when a parent of it is renamed): the watch
+    /// follows it. A new folder at the same path is told apart by this.
+    pub unit_born: Option<SystemTime>,
 }
 
 /// The unit that covers `matched`. `dir_exists` is asked about the folders it may pick.
@@ -176,9 +180,14 @@ pub(crate) fn plan(rule: Rule, normalized: &Path) -> Plan {
         Rule::Windows => resolved(normalized, |p| fs::canonicalize(p)),
     };
     let dir = is_dir(&matched);
+    let unit = unit_for(rule, &matched, dir, is_dir);
+    let unit_born = unit
+        .as_ref()
+        .and_then(|u| fs::metadata(&u.path).and_then(|m| m.created()).ok());
     Plan {
         shown: normalized.to_string_lossy().into_owned(),
-        unit: unit_for(rule, &matched, dir, is_dir),
+        unit,
+        unit_born,
         matched,
         is_dir: dir,
     }
@@ -252,8 +261,9 @@ pub(crate) struct Watches {
     backend: Box<dyn Backend>,
     log: Option<Log>,
     leases: HashMap<String, Lease>,
-    /// Every watched unit by the `dir_key` of its path, with how many plans use it.
-    units: HashMap<String, (Unit, usize)>,
+    /// Every watched unit by the `dir_key` of its path, with how many plans use it and when its
+    /// folder was created.
+    units: HashMap<String, (Unit, usize, Option<SystemTime>)>,
     /// Units whose folder was renamed or removed: the system no longer watches them, so they
     /// are watched again when still wanted.
     dead: HashSet<String>,
@@ -424,7 +434,7 @@ impl Watches {
                 && path.parent().is_some_and(|parent| {
                     self.units
                         .get(&event_key(parent))
-                        .is_some_and(|(unit, _)| !unit.recursive)
+                        .is_some_and(|(unit, _, _)| !unit.recursive)
                 })
             {
                 moved = true;
@@ -448,12 +458,14 @@ impl Watches {
     /// new one watched. A plan whose unit cannot be watched loses it (it goes to `fallback`
     /// until its lease plans it again).
     fn sync(&mut self) {
-        let mut want: HashMap<String, (Unit, usize)> = HashMap::new();
+        let mut want: HashMap<String, (Unit, usize, Option<SystemTime>)> = HashMap::new();
         for plan in self.leases.values().flat_map(|l| &l.plans) {
             if let Some(unit) = &plan.unit {
-                want.entry(key(&unit.path))
-                    .or_insert_with(|| (unit.clone(), 0))
-                    .1 += 1;
+                let entry = want
+                    .entry(key(&unit.path))
+                    .or_insert_with(|| (unit.clone(), 0, None));
+                entry.1 += 1;
+                entry.2 = entry.2.max(plan.unit_born);
             }
         }
         let unused: Vec<String> = self
@@ -463,16 +475,23 @@ impl Watches {
             .cloned()
             .collect();
         for k in unused {
-            if let Some((unit, _)) = self.units.remove(&k) {
+            if let Some((unit, _, _)) = self.units.remove(&k) {
                 self.unwatch(&unit.path);
             }
         }
         let mut failed = HashSet::new();
-        for (k, (unit, count)) in want {
-            let live = !self.dead.contains(&k)
-                && self.units.get(&k).is_some_and(|(have, _)| *have == unit);
+        for (k, (unit, count, born)) in want {
+            // A folder created after the watched one stands at its path now: watch it anew. A
+            // plan made before the last watch may still carry an older time; that is no reason.
+            let had = self
+                .units
+                .get(&k)
+                .filter(|(have, _, have_born)| *have == unit && born <= *have_born)
+                .map(|(_, _, have_born)| *have_born);
+            let live = !self.dead.contains(&k) && had.is_some();
             if live || self.backend.watch(&unit).is_ok() {
-                self.units.insert(k, (unit, count));
+                let born = if live { had.flatten() } else { born };
+                self.units.insert(k, (unit, count, born));
             } else {
                 self.units.remove(&k);
                 failed.insert(k);

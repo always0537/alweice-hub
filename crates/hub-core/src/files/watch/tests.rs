@@ -71,6 +71,7 @@ fn dir(rel: &str) -> Plan {
         shown: s(rel),
         matched: p(rel),
         is_dir: true,
+        unit_born: None,
         unit: Some(Unit {
             path: p(rel),
             recursive: false,
@@ -89,6 +90,7 @@ fn file(rel: &str) -> Plan {
         }),
         matched: path,
         is_dir: false,
+        unit_born: None,
     }
 }
 
@@ -273,6 +275,28 @@ fn a_watched_folder_removed_is_planned_again_and_watched_anew() {
 }
 
 #[test]
+fn a_new_folder_where_the_watched_one_was_renamed_away_is_watched_on_renewal() {
+    let born = |secs: u64| {
+        let mut plan = dir("d");
+        plan.unit_born = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs));
+        plan
+    };
+    let (mut w, fake) = watches(Rule::Linux);
+    let a = w.subscribe(None, vec![born(1)], NOW).lease;
+    let b = w.subscribe(None, vec![born(1)], NOW).lease;
+    fake.calls();
+    w.subscribe(Some(&a), vec![born(1)], NOW + 30);
+    assert!(fake.calls().is_empty());
+    w.subscribe(Some(&a), vec![born(2)], NOW + 30);
+    assert_eq!(fake.calls(), [format!("watch {}", s("d"))]);
+    // `b` was planned before the new folder came: it is no reason to watch again.
+    w.subscribe(Some(&b), vec![born(1)], NOW + 30);
+    w.subscribe(Some(&a), vec![born(2)], NOW + 30);
+    assert!(fake.calls().is_empty());
+    assert_eq!(w.watched_dirs(), 1);
+}
+
+#[test]
 fn a_watched_folder_back_under_the_same_name_is_watched_again() {
     let (mut w, fake) = watches(Rule::Linux);
     w.subscribe(None, vec![dir("d")], NOW);
@@ -422,6 +446,7 @@ mod windows {
             shown: shown.into(),
             matched: pb(matched),
             is_dir: true,
+            unit_born: None,
             unit: unit(top, true),
         }
     }
@@ -464,6 +489,7 @@ mod windows {
             shown: r"C:\a\b".into(),
             matched: pb(r"C:\a\b"),
             is_dir: false,
+            unit_born: None,
             unit: unit(r"C:\", false),
         };
         w.replan(vec![gone]);
