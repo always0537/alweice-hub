@@ -41,13 +41,11 @@ export function startTrashView(): void {
   returnTo = null
   scope = effectScope()
   scope.run(() => {
-    // The root read as the machine spells it, or renamed in the Hub, is the same place: only a
-    // move (`moveCount`) to another machine or root leaves.
+    // Every move puts a new place, even one to the root shown (Places picked again, which closes
+    // its folders). The root read as the machine spells it, or renamed in the Hub, is the same
+    // place: not a move (`moveCount`), so the view stays.
     watch(
-      () => {
-        const loc = panelState.location
-        return loc && `${loc.machine}\u0000${loc.root}`
-      },
+      () => panelState.location,
       () => {
         if (moveCount() !== openedAt) closeTrash()
       },

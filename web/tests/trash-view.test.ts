@@ -527,3 +527,20 @@ describe('deleting for good and emptying (V8)', () => {
     }
   })
 })
+
+describe('the way out, more', () => {
+  it('goes back to the tree when Places picks the root shown again', async () => {
+    signedInWith([S1])
+    answer(TRASH(), trash())
+    await openPanel()
+    await openTrash()
+    setRoot('/w/p', false)
+    await settle()
+    expect(byTest('trash').exists()).toBe(false)
+  })
+
+  it('names one item as one in the Empty trash question', () => {
+    expect(texts.emptyTrashAsk(1)).toBe('Empty the trash? 1 item will be deleted forever.')
+    expect(texts.emptyTrashAsk(3)).toBe('Empty the trash? 3 items will be deleted forever.')
+  })
+})

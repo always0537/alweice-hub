@@ -90,6 +90,7 @@ test('going back to the tree finds it scrolled and opened as it was', async ({ p
   await tree.evaluate((el) => (el.scrollTop = 0))
   await expect(sub).toHaveAttribute('aria-expanded', 'true')
   await expect(sub).toHaveAttribute('data-path', subPath)
+  // Nothing signals a request that is not sent: give one that was about to go out time to show.
   await page.waitForTimeout(500)
   expect(readAgain).toBe(0)
 })

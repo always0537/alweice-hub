@@ -454,7 +454,8 @@ export const texts = {
   trashEmpty: 'The trash is empty.',
   trashUnreadable: "Can't load the trash.",
   deleteForeverAsk: (name: string) => `Delete ${name} forever? This can't be undone.`,
-  emptyTrashAsk: (n: number) => `Empty the trash? ${n} items will be deleted forever.`,
+  emptyTrashAsk: (n: number) =>
+    `Empty the trash? ${counted(n, 'item', 'items')} will be deleted forever.`,
   fileSize: (n: number) =>
     n < 1024
       ? `${n} B`
