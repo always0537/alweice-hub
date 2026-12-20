@@ -435,6 +435,11 @@ export const texts = {
     'euc-kr': 'EUC-KR',
     'windows-1252': 'Windows-1252',
   } as Record<string, string | undefined>,
+  // Zooming an image file tab.
+  zoomIn: 'Zoom in',
+  zoomOut: 'Zoom out',
+  zoomFit: 'Fit',
+  zoomLevel: (percent: number) => `${percent}%`,
   /** The files panel's machine list, as a screen reader names it. */
   panelMachine: 'Machine',
   colorTheme: 'Color theme',
