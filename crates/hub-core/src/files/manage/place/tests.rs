@@ -1,9 +1,9 @@
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::Duration;
 
 use tokio::io::ReadBuf;
+use tokio::sync::Notify;
 
 use super::*;
 
@@ -78,10 +78,12 @@ async fn a_body_of_the_wrong_size_leaves_nothing() {
     }
 }
 
-/// Gives `head`, then either an error or nothing ever again.
+/// Gives `head`, then either an error or nothing ever again; `parked` hears when it starts
+/// giving nothing.
 struct Body {
     head: Option<Vec<u8>>,
     then_fail: bool,
+    parked: Option<Arc<Notify>>,
 }
 
 impl AsyncRead for Body {
@@ -95,10 +97,12 @@ impl AsyncRead for Body {
             return Poll::Ready(Ok(()));
         }
         if self.then_fail {
-            Poll::Ready(Err(io::Error::other("the connection broke")))
-        } else {
-            Poll::Pending
+            return Poll::Ready(Err(io::Error::other("the connection broke")));
         }
+        if let Some(parked) = &self.parked {
+            parked.notify_one();
+        }
+        Poll::Pending
     }
 }
 
@@ -109,6 +113,7 @@ async fn a_read_error_leaves_nothing() {
     let body = Body {
         head: Some(vec![7; 1000]),
         then_fail: true,
+        parked: None,
     };
     let e = write_part_then_place(&dest, body, Some(2000), OnExists::Fail)
         .await
@@ -123,16 +128,20 @@ async fn a_read_error_leaves_nothing() {
 async fn a_dropped_write_leaves_nothing() {
     let t = tempfile::tempdir().unwrap();
     let dest = t.path().join("x.txt");
+    let parked = Arc::new(Notify::new());
     let body = Body {
         head: Some(vec![7; 1000]),
         then_fail: false,
+        parked: Some(parked.clone()),
     };
-    let write = write_part_then_place(&dest, body, None, OnExists::Fail);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(200), write)
-            .await
-            .is_err()
-    );
+    let mut write = Box::pin(write_part_then_place(&dest, body, None, OnExists::Fail));
+    // Driven until the body has nothing more to give: the part file is written by then.
+    tokio::select! {
+        done = &mut write => panic!("the write ended: {done:?}"),
+        () = parked.notified() => {}
+    }
+    assert_eq!(part_files(t.path()).len(), 1);
+    drop(write);
     assert!(!dest.exists());
     assert!(part_files(t.path()).is_empty());
 }
