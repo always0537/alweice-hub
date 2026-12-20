@@ -2,7 +2,7 @@
 // back and forward, and closing a conversation's tab once it is gone.
 import { describe, expect, it, vi } from 'vitest'
 import { resetSession, session as appSession } from '../src/session'
-import { resetSessions } from '../src/sessions'
+import { removeSessions, resetSessions } from '../src/sessions'
 import type { MachineView, Session } from '../src/api'
 import FileTab from '../src/components/files/FileTab.vue'
 import { peekConversation } from '../src/conversations'
@@ -235,6 +235,16 @@ describe('a conversation gone', () => {
     expect(gone().exists()).toBe(false)
   })
 
+  it('two tabs side by side gone at once: the current one gives way to one still there', async () => {
+    await threeOpen()
+    await go('/sessions/S1')
+    removeSessions(['S1', 'S2'])
+    await settle()
+    expect(ids()).toEqual(['S3'])
+    expect(path()).toBe('/sessions/S3')
+    expect(currentId()).toBe('S3')
+  })
+
   it('the only tab gone goes to /', async () => {
     signedInWith([sessionOf('S1')])
     await open('/sessions/S1')
@@ -357,6 +367,26 @@ describe('another machine removed', () => {
     await go('/m/a/sessions/S1')
     await go('/m/a/sessions/S2')
     expect(tabs.value).toEqual([session('L1'), session('S1', 'a'), session('S2', 'a')])
+    lastSocket().serverOpen()
+    lastSocket().serverSend({ ...hello, data: { run: 'R', machines: { a: 'Ra' } } })
+    lastSocket().serverSend({
+      machine: 'local',
+      seq: 1,
+      type: 'machine.removed',
+      session: null,
+      data: { id: 'a' },
+    })
+    await settle()
+    expect(tabs.value).toEqual([session('L1')])
+    expect(path()).toBe('/sessions/L1')
+  })
+
+  it("the machine's current tab gives way past its other tabs", async () => {
+    withMachineA()
+    await open('/sessions/L1')
+    await go('/m/a/sessions/S1')
+    await go('/m/a/sessions/S2')
+    await go('/m/a/sessions/S1')
     lastSocket().serverOpen()
     lastSocket().serverSend({ ...hello, data: { run: 'R', machines: { a: 'Ra' } } })
     lastSocket().serverSend({

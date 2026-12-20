@@ -383,8 +383,10 @@ function sync(r: Router): void {
   const back = lockState.returnedFromLock
   // A notification's conversation is swBridge's to settle: it reads the list again first.
   const settledElsewhere = (t: Tab) => here !== null && fromNotice && tabKey(t) === tabKey(here)
-  for (const t of [...list.value]) {
-    if (!gone(t) || settledElsewhere(t)) continue
+  // The current tab last: the tab it gives way to must not be one going in the same update.
+  const isCurrent = (t: Tab) => tabKey(t) === activeKey.value
+  const goneTabs = list.value.filter((t) => gone(t) && !settledElsewhere(t))
+  for (const t of [...goneTabs.filter((t) => !isCurrent(t)), ...goneTabs.filter(isCurrent)]) {
     const notice = back && here !== null && tabKey(t) === tabKey(here)
     if (t.kind === 'session') closeGoneSession(r, t.machine, t.id, notice)
     else closeGoneFile(r, t)
