@@ -469,3 +469,218 @@ async fn events_are_sent_at_most_once_a_second() {
         assert_eq!(*data, serde_json::json!({}));
     }
 }
+
+mod merge_move {
+    use std::collections::HashMap;
+    use std::ops::ControlFlow;
+
+    use super::*;
+    use crate::files::manage::conflicts::Answer;
+    use crate::files::trash::merge::{MergeStep, merge_move};
+
+    /// Moves what it replaces to `aside/<n>` and remembers each path.
+    struct Aside {
+        dir: PathBuf,
+        seen: Mutex<Vec<PathBuf>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Replacer for Aside {
+        async fn replace_out(&self, path: &Path) -> Result<(), ItemError> {
+            let mut seen = self.seen.lock().unwrap();
+            let to = self.dir.join(seen.len().to_string());
+            fs::rename(path, to).map_err(|e| ItemError::from_io(&e))?;
+            seen.push(path.to_path_buf());
+            Ok(())
+        }
+    }
+
+    struct Rig {
+        _tmp: tempfile::TempDir,
+        src: PathBuf,
+        dest: PathBuf,
+        aside: Aside,
+    }
+
+    fn rig(src_files: &[(&str, &str)], dest_files: &[(&str, &str)]) -> Rig {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dest, aside) = (
+            tmp.path().join("src"),
+            tmp.path().join("dest"),
+            tmp.path().join("aside"),
+        );
+        fs::create_dir(&aside).unwrap();
+        for (root, files) in [(&src, src_files), (&dest, dest_files)] {
+            for (rel, text) in files {
+                let p = root.join(rel);
+                fs::create_dir_all(p.parent().unwrap()).unwrap();
+                fs::write(p, text).unwrap();
+            }
+        }
+        Rig {
+            _tmp: tmp,
+            src,
+            dest,
+            aside: Aside {
+                dir: aside,
+                seen: Mutex::new(Vec::new()),
+            },
+        }
+    }
+
+    fn answers(list: &[(&str, Answer)]) -> HashMap<String, Answer> {
+        list.iter().map(|(k, a)| (k.to_string(), *a)).collect()
+    }
+
+    async fn run(
+        r: &Rig,
+        answers: &HashMap<String, Answer>,
+        steps: &mut Vec<MergeStep>,
+        stop_after: usize,
+    ) -> crate::files::trash::merge::MergeSummary {
+        let mut on_item = |step: &MergeStep| {
+            steps.push(step.clone());
+            if steps.len() >= stop_after {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        merge_move(&r.src, &r.dest, answers, &r.aside, &mut on_item).await
+    }
+
+    fn read(p: &Path) -> String {
+        fs::read_to_string(p).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_free_place_takes_the_whole_item_at_once() {
+        let r = rig(&[("a.txt", "aa"), ("sub/b.txt", "bbb")], &[]);
+        let mut steps = Vec::new();
+        let s = run(&r, &HashMap::new(), &mut steps, usize::MAX).await;
+        assert!(s.moved_all);
+        assert_eq!(s.top_dest, Some(r.dest.clone()));
+        assert!(s.errors.is_empty());
+        assert_eq!(
+            steps,
+            vec![MergeStep {
+                rel: String::new(),
+                files: 2,
+                bytes: 5
+            }]
+        );
+        assert_eq!(read(&r.dest.join("sub").join("b.txt")), "bbb");
+    }
+
+    #[tokio::test]
+    async fn folders_merge_and_the_emptied_source_goes() {
+        let r = rig(
+            &[("a.txt", "a"), ("sub/b.txt", "b")],
+            &[("c.txt", "c"), ("sub/d.txt", "d")],
+        );
+        let mut steps = Vec::new();
+        let s = run(&r, &HashMap::new(), &mut steps, usize::MAX).await;
+        assert!(s.moved_all, "{s:?}");
+        assert!(s.errors.is_empty());
+        assert_eq!(s.top_dest, Some(r.dest.clone()));
+        assert!(!r.src.exists());
+        for (rel, text) in [
+            ("a.txt", "a"),
+            ("c.txt", "c"),
+            ("sub/b.txt", "b"),
+            ("sub/d.txt", "d"),
+        ] {
+            assert_eq!(read(&r.dest.join(rel)), text);
+        }
+        let rels: Vec<&str> = steps.iter().map(|s| s.rel.as_str()).collect();
+        assert_eq!(rels, ["a.txt", "sub/b.txt"]);
+    }
+
+    #[tokio::test]
+    async fn a_skipped_branch_stays_in_the_source() {
+        let r = rig(&[("x.txt", "new"), ("y.txt", "y")], &[("x.txt", "old")]);
+        let mut steps = Vec::new();
+        let s = run(
+            &r,
+            &answers(&[("x.txt", Answer::Skip)]),
+            &mut steps,
+            usize::MAX,
+        )
+        .await;
+        assert!(!s.moved_all);
+        assert!(s.errors.is_empty());
+        assert_eq!(read(&r.src.join("x.txt")), "new");
+        assert_eq!(read(&r.dest.join("x.txt")), "old");
+        assert_eq!(read(&r.dest.join("y.txt")), "y");
+    }
+
+    #[tokio::test]
+    async fn replace_moves_the_old_one_away_first() {
+        let r = rig(&[("x.txt", "new")], &[("x.txt", "old")]);
+        let mut steps = Vec::new();
+        let s = run(
+            &r,
+            &answers(&[("x.txt", Answer::Replace)]),
+            &mut steps,
+            usize::MAX,
+        )
+        .await;
+        assert!(s.moved_all);
+        assert_eq!(*r.aside.seen.lock().unwrap(), vec![r.dest.join("x.txt")]);
+        assert_eq!(read(&r.dest.join("x.txt")), "new");
+        assert_eq!(read(&r.aside.dir.join("0")), "old");
+    }
+
+    #[tokio::test]
+    async fn keep_gives_the_next_free_name() {
+        let r = rig(&[("x.txt", "new")], &[("x.txt", "old")]);
+        let mut steps = Vec::new();
+        let s = run(
+            &r,
+            &answers(&[("x.txt", Answer::Keep)]),
+            &mut steps,
+            usize::MAX,
+        )
+        .await;
+        assert!(s.moved_all);
+        assert_eq!(read(&r.dest.join("x.txt")), "old");
+        assert_eq!(read(&r.dest.join("x (1).txt")), "new");
+        assert_eq!(steps[0].rel, "x.txt");
+    }
+
+    #[tokio::test]
+    async fn keep_at_the_top_names_the_top() {
+        let r = rig(&[("in.txt", "new")], &[("in.txt", "old")]);
+        let mut steps = Vec::new();
+        let s = run(&r, &answers(&[("", Answer::Keep)]), &mut steps, usize::MAX).await;
+        let kept = r.dest.with_file_name("dest (1)");
+        assert_eq!(s.top_dest, Some(kept.clone()));
+        assert_eq!(read(&kept.join("in.txt")), "new");
+    }
+
+    #[tokio::test]
+    async fn a_name_taken_unasked_is_skipped_as_a_new_conflict() {
+        let r = rig(&[("x.txt", "new"), ("y.txt", "y")], &[("x.txt", "old")]);
+        let mut steps = Vec::new();
+        let s = run(&r, &HashMap::new(), &mut steps, usize::MAX).await;
+        assert!(!s.moved_all);
+        assert_eq!(s.errors.len(), 1);
+        assert_eq!(s.errors[0].0, "x.txt");
+        assert_eq!(s.errors[0].1.code, ItemCode::SkippedNewConflict);
+        assert_eq!(read(&r.src.join("x.txt")), "new");
+        assert_eq!(read(&r.dest.join("x.txt")), "old");
+        assert_eq!(read(&r.dest.join("y.txt")), "y");
+    }
+
+    #[tokio::test]
+    async fn break_stops_after_the_item_it_heard_of() {
+        let r = rig(&[("a", "1"), ("b", "2"), ("c", "3")], &[("other", "o")]);
+        let mut steps = Vec::new();
+        let s = run(&r, &HashMap::new(), &mut steps, 1).await;
+        assert_eq!(steps.len(), 1);
+        assert!(!s.moved_all);
+        assert!(r.dest.join("a").is_file());
+        assert!(r.src.join("b").is_file());
+        assert!(r.src.join("c").is_file());
+    }
+}

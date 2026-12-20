@@ -9,8 +9,6 @@ use serde_json::json;
 use crate::error::ApiError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-// Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-#[allow(dead_code)]
 pub(crate) enum ItemCode {
     ItemGone,
     InUse,
@@ -28,8 +26,6 @@ pub(crate) struct ItemError {
     pub message: String,
 }
 
-// Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-#[allow(dead_code)]
 const SIZE_MISMATCH: &str = "The upload was not the size it said.";
 
 impl ItemError {
@@ -61,8 +57,6 @@ impl ItemError {
     }
 
     /// Something took the name after the work started (decision 16): it is left alone.
-    // Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-    #[allow(dead_code)]
     pub(crate) fn skipped_new_conflict() -> ItemError {
         ItemError::new(
             ItemCode::SkippedNewConflict,
@@ -77,13 +71,11 @@ impl ItemError {
         )
     }
 
-    // Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
-    #[allow(dead_code)]
     pub(crate) fn size_mismatch() -> ItemError {
         ItemError::new(ItemCode::Failed, SIZE_MISMATCH)
     }
 
-    // Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
+    // Used by the upload route (PRD38-S4).
     #[allow(dead_code)]
     pub(crate) fn is_size_mismatch(&self) -> bool {
         self.code == ItemCode::Failed && self.message == SIZE_MISMATCH

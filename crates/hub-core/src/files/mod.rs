@@ -111,6 +111,19 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
             trash::delete::DELETE_PATH,
             axum::routing::post(trash::delete::delete),
         )
+        .route(trash::api::LIST_PATH, axum::routing::get(trash::api::list))
+        .route(
+            trash::api::RESTORE_PATH,
+            axum::routing::post(trash::api::restore),
+        )
+        .route(
+            trash::api::FOREVER_PATH,
+            axum::routing::post(trash::api::delete_forever),
+        )
+        .route(
+            trash::api::EMPTY_PATH,
+            axum::routing::post(trash::api::empty),
+        )
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),

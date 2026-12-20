@@ -7,8 +7,10 @@
 //! `<drive root>/.alweice-trash-<tag>` on any other. `<tag>` comes from the data folder's path,
 //! so two Hubs never share a trash folder. An item is at `<trash folder>/files/<id>`.
 
+pub(crate) mod api;
 pub(crate) mod delete;
 pub(crate) mod events;
+pub(crate) mod merge;
 
 use std::collections::HashSet;
 use std::fs;
@@ -43,6 +45,15 @@ impl Reason {
             Reason::Replaced => "replaced",
         }
     }
+}
+
+/// How long an item stays in the trash: 30 days, in seconds.
+pub(crate) const KEEP_SECS: i64 = 30 * 86_400;
+
+/// The oldest `at` (unix milliseconds) an item may have at `now` (unix seconds) and still be in
+/// the trash: exactly 30 days old is kept.
+pub(crate) fn oldest_kept(now: i64) -> i64 {
+    (now - KEEP_SECS) * 1000
 }
 
 /// The trash folder of the data folder's drive, in the data folder.
