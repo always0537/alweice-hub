@@ -10,12 +10,16 @@ import {
   request,
   Unreachable,
 } from '../api'
+import { onScopeDispose, watch } from 'vue'
 import { onAgentEvent } from '../events'
+import { session } from '../session'
+import { retargetFiles } from '../workspace/tabs'
 import { machineOf } from '../machines'
 import { texts } from '../texts'
 import { BATCH_BYTES, batchBy, bodyBytes, filesSupport, timeoutOf } from './api'
 import { askConflicts } from './conflicts'
 import { notify } from './notice'
+import { retargetRoots } from './panel'
 
 export type { Lock } from './api'
 
@@ -333,4 +337,66 @@ export function onTrashChanged(m: MachineId, cb: () => void): () => void {
   return onAgentEvent((e) => {
     if (e.machine === m && e.type === 'files.trash') cb()
   })
+}
+
+/** The channel the Hub windows of this browser tell one another of paths that changed on. */
+export const RETARGET_CHANNEL = 'alweice-hub-retarget'
+
+interface Retarget {
+  machine: MachineId
+  from: string
+  to: string
+}
+
+let channel: BroadcastChannel | null = null
+
+/** Moves this window's tabs and panel places from `from` to `to` on machine `m`. */
+async function retargetHere(m: MachineId, from: string, to: string): Promise<void> {
+  await retargetFiles(m, from, to)
+  retargetRoots(m, from, to)
+}
+
+/**
+ * After `from` on machine `m` was renamed or moved to `to` from this window: its tabs and panel
+ * places follow, here and in the other Hub windows of this browser. Not for a change heard of
+ * (an event, another window): only the window that made it tells the others.
+ */
+export async function retargetPath(m: MachineId, from: string, to: string): Promise<void> {
+  await retargetHere(m, from, to)
+  const message: Retarget = { machine: m, from, to }
+  try {
+    channel?.postMessage(message)
+  } catch {
+    // Closed meanwhile (signed out): the other windows have nothing to follow either.
+  }
+}
+
+function heard(e: MessageEvent) {
+  const d = e.data as Partial<Retarget> | null
+  if (typeof d?.machine !== 'string' || typeof d.from !== 'string' || typeof d.to !== 'string') {
+    return
+  }
+  void retargetHere(d.machine, d.from, d.to)
+}
+
+/**
+ * Listens to the other windows while signed in. App calls it in its setup; a browser without
+ * BroadcastChannel only follows its own changes.
+ */
+export function startRetarget(): void {
+  const close = () => {
+    channel?.close()
+    channel = null
+  }
+  watch(
+    () => session.signedIn,
+    (signedIn) => {
+      close()
+      if (!signedIn || typeof BroadcastChannel !== 'function') return
+      channel = new BroadcastChannel(RETARGET_CHANNEL)
+      channel.onmessage = heard
+    },
+    { immediate: true },
+  )
+  onScopeDispose(close)
 }

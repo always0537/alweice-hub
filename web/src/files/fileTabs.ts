@@ -11,7 +11,7 @@ import { lockState } from '../lock'
 import { session } from '../session'
 import { tabs } from '../workspace/tabs'
 import type { readChunk } from './api'
-import { pathKey } from './path'
+import { movedPath, pathKey } from './path'
 import type { TextDoc } from './textDoc'
 import type { ViewerKind } from './viewers'
 
@@ -127,6 +127,21 @@ export function keepFirst(entry: FileTabEntry, chunk: ChunkResult | null): void 
 export function keepText(entry: FileTabEntry, doc: TextDoc | null): void {
   entry.text = doc === null ? null : markRaw(doc)
   entry.textRev++
+}
+
+/**
+ * Keeps what the tabs of `from` and everything in it on machine `m` know under the paths they
+ * have once `from` became `to`: their tabs go on from it, without reading them again.
+ */
+export function retargetFileTabs(m: MachineId, from: string, to: string): void {
+  for (const [key, e] of [...entries]) {
+    if (e.machine !== m) continue
+    const path = movedPath(m, e.path, from, to)
+    if (path === null) continue
+    entries.delete(key)
+    e.path = path
+    entries.set(pathKey(m, path), e)
+  }
 }
 
 export function resetFileTabs(): void {
