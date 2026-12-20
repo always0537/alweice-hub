@@ -314,6 +314,18 @@ describe('a file tab', () => {
       expect(calls.filter((c) => c.path.startsWith('/api/machines/m1'))).toEqual([])
     })
 
+    it('a Hub updated while its tab is open: the file is read and watched', async () => {
+      machinesState.list = [box({ features: undefined, remoteVersion: '0.7.0' })]
+      serve('/w/a.txt', 'hello', { mtime: 1 }, 'm1')
+      const w = mountTab('/w/a.txt', 'm1')
+      await flush()
+      expect(w.find('[data-test=file-outdated]').exists()).toBe(true)
+      machinesState.list = [box()]
+      await flush()
+      expect(w.get('[data-test=text-code]').text()).toBe('hello')
+      expect(calls.some((c) => c.path === '/api/machines/m1/api/files/watch')).toBe(true)
+    })
+
     it('NOT_FOUND when reading says the same (V9)', async () => {
       machinesState.list = [box({ remoteVersion: '0.7.0' })]
       answer(contentKey('/w/a.txt', 0, 'm1'), error(404, 'NOT_FOUND', 'Not found'))

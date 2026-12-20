@@ -160,9 +160,14 @@ function onChange(c: WatchChange) {
 }
 
 if (!shown()) load()
-const stopWatching = watchStat(props.machine, [props.path], onChange)
+let stopWatching = watchStat(props.machine, [props.path], onChange)
 
-watch(support, (s) => {
+watch(support, (s, before) => {
+  // Nothing is watched on a Hub without file routes: once updated, it is.
+  if (before === 'outdated' && s !== 'outdated') {
+    stopWatching()
+    stopWatching = watchStat(props.machine, [props.path], onChange)
+  }
   if (!['offline', 'incompatible', 'outdated'].includes(entry.status)) return
   if (s === 'ok') void readFirst()
   else entry.status = s === 'outdated' ? 'outdated' : unavailable()
