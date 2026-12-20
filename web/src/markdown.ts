@@ -42,7 +42,8 @@ md.renderer.rules.link_open = (tokens, idx, options, _env, self) => {
 
 // The Hub page's CSP lets https: and data: images load, for Markdown files. Answers are written
 // by an agent: an <img> from another site in one would make the browser reach that site as soon
-// as the answer shows, so such an image becomes a link (http, https, //) or only its text (data:).
+// as the answer shows, so such an image becomes a link (http, https, //) or only its text (data:,
+// or inside a link).
 const defaultImage = md.renderer.rules.image!
 md.renderer.rules.image = (tokens, idx, options, env, self) => {
   const token = tokens[idx]!
@@ -50,6 +51,14 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
   const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(src)
   if (!hasScheme && !src.startsWith('//')) return defaultImage(tokens, idx, options, env, self)
   const alt = self.renderInlineAsText(token.children ?? [], options, env)
+  // A link inside a link would end the outer one (a badge linked to its CI page): there the
+  // picture is only its text, and the outer link keeps going where it went.
+  let depth = 0
+  for (let i = 0; i < idx; i++) {
+    if (tokens[i]!.type === 'link_open') depth++
+    else if (tokens[i]!.type === 'link_close') depth--
+  }
+  if (depth > 0) return esc(alt || src)
   if (src.startsWith('//') || /^https?:/i.test(src)) {
     return `<a href="${esc(src)}" target="_blank" rel="noopener noreferrer">${esc(alt || src)}</a>`
   }

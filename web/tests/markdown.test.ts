@@ -172,6 +172,15 @@ describe('images in answers', () => {
     expect(w.get('.md').text()).toBe('a')
   })
 
+  it('an image from another site inside a link is its text, the link kept', () => {
+    const w = render('[![CI](https://e.com/b.svg)](https://ci.e.com/run)')
+    expect(w.find('img').exists()).toBe(false)
+    const links = w.findAll('a')
+    expect(links).toHaveLength(1)
+    expect(links[0]!.attributes('href')).toBe('https://ci.e.com/run')
+    expect(links[0]!.text()).toBe('CI')
+  })
+
   it('a relative image stays an img', () => {
     const w = render('![a](x.png)')
     const img = w.get('img')
