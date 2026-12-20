@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { MachineView, Session } from '../src/api'
 import { iconPaths } from '../src/components/ui/icons'
 import { downloadUrl, type DirEntry } from '../src/files/api'
-import { panelState, reveal, setRoot } from '../src/files/panel'
+import { panelState, reveal, setMachine, setRoot } from '../src/files/panel'
 import { resetTree } from '../src/files/tree'
 import { texts } from '../src/texts'
 import { ui } from '../src/ui'
@@ -607,6 +607,27 @@ describe('a path that cannot be opened (V15, V28)', () => {
     await settle()
     expect(byTest('panel-error').text()).toBe('Cannot open that folder.')
     expect(up().attributes()).toHaveProperty('disabled')
+  })
+})
+
+describe('a home folder read on Retry', () => {
+  it('shows its path, so up one level keeps it open', async () => {
+    remote()
+    answer(LIST('/r/x', 0, 'm1'), page('/r/x', [], { parent: '/r' }))
+    answer(LIST('~', 0, 'm1'), { status: 502 }, page('/home/r', [], { parent: '/home' }))
+    answer(LIST('/home', 0, 'm1'), page('/home', [dir('r')], { parent: '/' }))
+    answer(REMOTE_STAT, start('/r/x'))
+    await openPanel('/m/m1/sessions/S9')
+    setMachine('m1')
+    await settle()
+    await wrapper.get('[data-test=panel-retry]').trigger('click')
+    await settle()
+    expect(where()?.root).toBe('/home/r')
+    expect((pathField().element as HTMLInputElement).value).toBe('/home/r')
+    await wrapper.get('[data-test=panel-up]').trigger('click')
+    await settle()
+    expect(where()).toEqual({ machine: 'm1', root: '/home', expanded: ['/home/r'] })
+    expect(rowOf('/home/r').attributes('aria-expanded')).toBe('true')
   })
 })
 

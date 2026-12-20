@@ -302,14 +302,6 @@ function signOut(): void {
   resetTree()
 }
 
-/** Reads the root of `loc`; its spelling on the machine replaces the one asked for. */
-async function loadRoot(loc: PanelLocation): Promise<void> {
-  const page = await loadFolder(loc.machine, loc.root)
-  const now = panelState.location
-  if (page === null || now === null || now.machine !== loc.machine) return
-  if (pathKey(loc.machine, now.root) !== pathKey(loc.machine, loc.root)) return
-  if (page.path !== now.root) settleRoot(page.path)
-}
 
 /**
  * Follows the current tab, the lists, locking and signing out. App calls it in its setup after
@@ -396,7 +388,22 @@ export function startFilePanel(): void {
         return key
       },
       (key) => {
-        if (key !== null && panelState.location) void loadRoot(panelState.location)
+        const loc = panelState.location
+        if (key !== null && loc) void loadFolder(loc.machine, loc.root)
+      },
+      { immediate: true },
+    )
+    // The root once read, whoever read it (also Retry, or the machine back): its spelling on the
+    // machine replaces the one asked for (`~` becomes the home folder).
+    watch(
+      () => {
+        const loc = panelState.location
+        if (!loc || treeState.machine !== loc.machine) return null
+        const state = treeState.folders.get(pathKey(loc.machine, loc.root))
+        return state?.status === 'ready' && state.path !== loc.root ? state.path : null
+      },
+      (path) => {
+        if (path !== null) settleRoot(path)
       },
       { immediate: true },
     )
