@@ -98,6 +98,7 @@ fn hooks() -> TestHooks {
             .map(std::time::Duration::from_millis),
         git: std::env::var_os("HUB_TEST_GIT").map(PathBuf::from),
         folders_poll: None,
+        watch_sweep: None,
         quota_idle: None,
         quota_starts: None,
         quota_script: std::env::var_os("HUB_TEST_QUOTA_SCRIPT")

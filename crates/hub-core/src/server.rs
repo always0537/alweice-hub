@@ -144,6 +144,10 @@ pub struct TestHooks {
     /// that run the core in-process.
     #[cfg(feature = "test-hooks")]
     pub folders_poll: Option<Duration>,
+    /// How often expired file watch leases are swept; `None` is every 5 seconds. Only for tests
+    /// that run the core in-process.
+    #[cfg(feature = "test-hooks")]
+    pub watch_sweep: Option<Duration>,
     /// How long an agent idles before its quota is read again; `None` is 15 minutes. Only for
     /// tests that run the core in-process.
     #[cfg(feature = "test-hooks")]
@@ -275,6 +279,15 @@ impl TestHooks {
             return every;
         }
         crate::folders::POLL_EVERY
+    }
+
+    /// How often expired file watch leases are swept.
+    fn watch_sweep(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(every) = self.watch_sweep {
+            return every;
+        }
+        files::watch::WATCH_SWEEP_EVERY
     }
 
     /// How long an agent idles before its quota is read again.
@@ -548,6 +561,9 @@ pub struct RunningServer {
     /// `AppState::relays` and `AppState::browsers`, for tests.
     #[cfg(feature = "test-hooks")]
     counts: (watch::Receiver<usize>, watch::Receiver<usize>),
+    /// The file watches, for tests.
+    #[cfg(feature = "test-hooks")]
+    file_watch: Arc<files::watch::FileWatch>,
     sessions: Arc<Sessions>,
     agent_mcp: Arc<AgentMcp>,
     machines: Arc<Machines>,
@@ -603,6 +619,13 @@ impl RunningServer {
     #[cfg(feature = "test-hooks")]
     pub fn browsers(&self) -> usize {
         *self.counts.1.borrow()
+    }
+
+    /// How many folders the system watches for the file watches now: folders on Linux,
+    /// first-level folders or drive roots on Windows.
+    #[cfg(feature = "test-hooks")]
+    pub fn watched_dirs(&self) -> usize {
+        self.file_watch.watched_dirs()
     }
 
     /// Stops accepting, closes the event sockets and the machines' forwards, lets open
@@ -766,6 +789,16 @@ pub async fn serve(
     let counts = (relays.count(), browsers_tx.subscribe());
     let self_update = SelfUpdate::new(config.updater.clone());
     let plan = update_api::read_plan(&config.data_dir, &log);
+    let files = Files::new(log.clone());
+    files::watch::start(
+        &files.watch,
+        Arc::downgrade(&sessions),
+        config.clock.clone(),
+        config.hooks.watch_sweep(),
+        closing_rx.clone(),
+    );
+    #[cfg(feature = "test-hooks")]
+    let file_watch = files.watch.clone();
     let state = Arc::new(AppState {
         port: addr.port(),
         log,
@@ -789,7 +822,7 @@ pub async fn serve(
         add_jobs: Jobs::default(),
         self_update,
         updates: Updates::new(plan.clone()),
-        files: Files::default(),
+        files,
     });
     let app = router(state.clone());
     let (stop, stopped) = oneshot::channel::<()>();
@@ -818,6 +851,8 @@ pub async fn serve(
         sockets,
         #[cfg(feature = "test-hooks")]
         counts,
+        #[cfg(feature = "test-hooks")]
+        file_watch,
         sessions,
         agent_mcp,
         machines,

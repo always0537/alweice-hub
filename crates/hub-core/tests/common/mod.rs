@@ -178,6 +178,9 @@ pub struct TestCore {
     /// `TestHooks::folders_poll` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub folders_poll: Option<Duration>,
+    /// `TestHooks::watch_sweep` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub watch_sweep: Option<Duration>,
     /// `TestHooks::quota_idle` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub quota_idle: Option<Duration>,
@@ -261,6 +264,7 @@ impl TestCore {
             proxy_origins: vec![],
             git: None,
             folders_poll: None,
+            watch_sweep: None,
             quota_idle: None,
             quota_script: None,
             #[cfg(feature = "test-hooks")]
@@ -331,6 +335,7 @@ impl TestCore {
             events_ping: self.events_ping,
             git: self.git.clone(),
             folders_poll: self.folders_poll,
+            watch_sweep: self.watch_sweep,
             quota_idle: self.quota_idle,
             quota_script: self.quota_script.clone(),
             quota_starts: self.quota_starts.clone(),
@@ -407,6 +412,12 @@ impl TestCore {
     #[cfg(feature = "test-hooks")]
     pub fn browsers(&self) -> usize {
         self.server.as_ref().unwrap().browsers()
+    }
+
+    /// How many folders the system watches for the file watches now.
+    #[cfg(feature = "test-hooks")]
+    pub fn watched_dirs(&self) -> usize {
+        self.server.as_ref().unwrap().watched_dirs()
     }
 
     pub fn home(&self) -> PathBuf {

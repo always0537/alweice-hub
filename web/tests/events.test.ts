@@ -3,6 +3,7 @@ import { lockState } from '../src/lock'
 import { session } from '../src/session'
 import {
   onAgentEvent,
+  onFilesChanged,
   onMachineEvent,
   onMachineResync,
   onResync,
@@ -10,6 +11,7 @@ import {
   RECONNECT_MS,
   startEvents,
   stopEvents,
+  type FilesChanged,
   type MachineEvent,
   type SessionEvent,
 } from '../src/events'
@@ -351,6 +353,33 @@ describe('other machines (PRD-33)', () => {
     expect(machines).toEqual(['a'])
     expect(local).toBe(0)
     expect(other).toBe(0)
+    for (const stop of stops) stop()
+    stopEvents()
+  })
+})
+
+describe('files.changed (PRD-37)', () => {
+  it('goes only to onFilesChanged, with its machine (V17)', () => {
+    const seen: FilesChanged[] = []
+    let agent = 0
+    const stops = [onFilesChanged((e) => seen.push(e)), onAgentEvent(() => agent++)]
+    startEvents(3, 'R0', { m1: { run: 'R1', seq: 5 } })
+    lastSocket().serverOpen()
+    lastSocket().serverSend(hello('R0'))
+    const changed = (paths: unknown) => ({
+      type: 'files.changed',
+      session: null,
+      data: { paths },
+    })
+    lastSocket().serverSend({ machine: 'm1', seq: 6, ...changed(['/a']) })
+    lastSocket().serverSend({ seq: 4, ...changed(['/b', '/c']) })
+    lastSocket().serverSend({ machine: 'local', seq: 5, ...changed('/d') })
+    lastSocket().serverSend({ machine: 'local', seq: 6, ...changed([1]) })
+    expect(seen).toEqual([
+      { machine: 'm1', paths: ['/a'] },
+      { machine: 'local', paths: ['/b', '/c'] },
+    ])
+    expect(agent).toBe(0)
     for (const stop of stops) stop()
     stopEvents()
   })

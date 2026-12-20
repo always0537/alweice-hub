@@ -46,6 +46,7 @@ import {
 import { resetCommands } from './commands'
 import { resetConversationCache } from './conversations'
 import { clearAllDrafts } from './draft'
+import { resetWatches } from './files/watch'
 import {
   onMachineEvent,
   onMachineResync,
@@ -353,6 +354,7 @@ export function resetSessions(): void {
   resetConversationCache()
   resetCommands()
   resetUsage()
+  resetWatches()
 }
 
 function onListEvent(e: SessionEvent) {
