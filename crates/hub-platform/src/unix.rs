@@ -15,6 +15,10 @@ pub(crate) const HOME_VAR: &str = "HOME";
 
 pub(crate) const PATH_STYLE: Style = Style::Unix;
 
+pub(crate) fn has_hidden_attribute(_meta: &fs::Metadata) -> bool {
+    false
+}
+
 /// Linux has one root.
 pub(crate) fn fs_roots() -> Vec<std::path::PathBuf> {
     vec![std::path::PathBuf::from("/")]
