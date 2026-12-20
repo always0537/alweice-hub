@@ -14,11 +14,15 @@ import { panelReady, panelState, toggleExpanded } from '../../files/panel'
 import { parentOf, pathKey } from '../../files/path'
 import { loadFolder, loadMore, treeState, type TreeRow } from '../../files/tree'
 import {
+  clearSelection,
   contextOf,
   dropHandlerFor,
   rowsDraggable,
   selectedRows,
+  selectMode,
+  selectRange,
   startRowDrag,
+  toggleSelected,
   type EntryRow,
 } from '../../files/treeActions'
 import { texts } from '../../texts'
@@ -46,7 +50,10 @@ const height = ref(window.innerHeight)
 const viewport = () => height.value
 
 function measure() {
+  const before = height.value
   height.value = treeEl.value?.clientHeight || window.innerHeight
+  // Shorter (a bar or a notice came at the panel's bottom): the row with the focus stays in view.
+  if (height.value < before && focused.value && current.value >= 0) bringIntoView(current.value)
 }
 const resizes = new ResizeObserver(measure)
 onMounted(() => {
@@ -140,6 +147,31 @@ function activate(row: EntryRow) {
   else openFile(machine, row.path)
 }
 
+/** The keys of the rows selected. */
+const selectedKeys = computed(() => new Set(selectedRows(machine).map((r) => r.key)))
+
+/**
+ * A row pressed: with Ctrl (Meta on a Mac) or Shift, or in touch's selection mode, it changes
+ * the selection only; else the selection goes and the row does what it does.
+ */
+function press(row: EntryRow, e: MouseEvent | KeyboardEvent) {
+  if (stale) return
+  const from = focusKey.value
+  if (e.shiftKey && !selectMode()) {
+    menu.value?.close(false)
+    selectRange(machine, row, rows, from)
+  } else if (e.ctrlKey || e.metaKey || selectMode()) {
+    menu.value?.close(false)
+    toggleSelected(machine, row)
+  } else {
+    clearSelection()
+    activate(row)
+    return
+  }
+  focusKey.value = row.key
+  focusAt = rows.indexOf(row)
+}
+
 function moveTo(i: number) {
   const row = rows[i]
   if (!isEntry(row)) return
@@ -201,7 +233,7 @@ function onKey(e: KeyboardEvent) {
       break
     case 'Enter':
       // Not left to the button: a key on it does not always turn into a click.
-      activate(row)
+      press(row, e)
       break
     case 'ContextMenu':
       openMenu(row)
@@ -439,7 +471,11 @@ const rootDrop = computed(() => {
           role="treeitem"
           class="group absolute inset-x-0 flex h-7 items-center gap-0.5 pr-1"
           :class="
-            revealedKey === row.key || dropKey === row.key ? 'bg-accent-tint' : 'hover:bg-sunken'
+            selectedKeys.has(row.key)
+              ? 'bg-accent-tint shadow-[inset_2px_0_0_var(--color-accent)]'
+              : revealedKey === row.key || dropKey === row.key
+                ? 'bg-accent-tint'
+                : 'hover:bg-sunken'
           "
           :style="{ top: `${i * ROW_HEIGHT}px` }"
           :data-index="i"
@@ -450,8 +486,11 @@ const rootDrop = computed(() => {
           @contextmenu="onContextMenu(row, $event)"
           :aria-level="row.depth + 1"
           :aria-expanded="row.dir ? row.expanded : undefined"
-          :aria-selected="revealedKey === row.key"
+          :aria-selected="
+            selectedKeys.size > 0 ? selectedKeys.has(row.key) : revealedKey === row.key
+          "
           :data-revealed="revealedKey === row.key || undefined"
+          :data-selected="selectedKeys.has(row.key) || undefined"
           data-test="tree-row"
         >
           <button
@@ -461,10 +500,23 @@ const rootDrop = computed(() => {
             :tabindex="i === current ? 0 : -1"
             :disabled="stale"
             data-test="tree-item"
-            @click="activate(row)"
+            @click="press(row, $event)"
           >
+            <span
+              v-if="selectMode()"
+              class="grid size-3 shrink-0 place-items-center rounded-[3px] border"
+              :class="
+                selectedKeys.has(row.key)
+                  ? 'border-accent bg-accent text-accent-ink'
+                  : 'border-line-strong text-transparent'
+              "
+              :data-checked="selectedKeys.has(row.key) || undefined"
+              aria-hidden="true"
+              data-test="tree-check"
+              ><Icon name="check" :size="9"
+            /></span>
             <Icon
-              v-if="row.dir"
+              v-else-if="row.dir"
               name="chevron"
               :size="12"
               class="shrink-0 text-faint transition-transform duration-150 motion-reduce:transition-none"

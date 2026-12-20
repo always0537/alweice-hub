@@ -2,10 +2,10 @@
 // the selection bar, the buttons at the panel's top, the items selected, and dragging rows and
 // dropping on folders. Each part of PRD-38 registers its own here; the menu, the bar and the top
 // buttons are drawn from what is registered, so a part adds its items without changing them.
-import { computed, reactive, shallowReactive, type Ref } from 'vue'
+import { computed, reactive, shallowReactive, watch, type Ref } from 'vue'
 import type { MachineId } from '../api'
 import { filesManage } from './manage'
-import { panelState } from './panel'
+import { panelReady, panelState } from './panel'
 import { pathKey } from './path'
 import { treeState, type TreeRow } from './tree'
 
@@ -132,10 +132,13 @@ export function registeredTopActions(): readonly TopAction[] {
   return topActions
 }
 
-// The items selected, all of one machine, in the order they were selected.
+// The items selected, all of one machine, in the order they were selected. `anchor`: the row a
+// Shift+click selects from. `mode`: touch's selection mode, where a tap ticks a row.
 const selected = reactive({
   machine: null as MachineId | null,
   rows: [] as EntryRow[],
+  anchor: null as string | null,
+  mode: false,
 })
 
 /** The paths selected on machine `m`, in the order they were selected. */
@@ -148,16 +151,76 @@ export function selectedRows(m: MachineId): EntryRow[] {
   return selected.machine === m ? selected.rows : []
 }
 
+/** Whether touch's selection mode is on. */
+export function selectMode(): boolean {
+  return selected.mode
+}
+
 export function clearSelection(): void {
   selected.machine = null
   selected.rows = []
+  selected.anchor = null
+  selected.mode = false
 }
 
 /** Makes `rows` of machine `m` the selection. */
 export function setSelection(m: MachineId, rows: EntryRow[]): void {
-  selected.machine = rows.length > 0 ? m : null
+  if (rows.length === 0) {
+    clearSelection()
+    return
+  }
+  selected.machine = m
   selected.rows = rows
 }
+
+/** Adds `row` of machine `m` to the selection, or takes it out; it is the anchor then. */
+export function toggleSelected(m: MachineId, row: EntryRow): void {
+  const now = selectedRows(m)
+  const next = now.some((r) => r.key === row.key)
+    ? now.filter((r) => r.key !== row.key)
+    : [...now, row]
+  const mode = selected.mode
+  setSelection(m, next)
+  // Ticking off the last one ends the selection mode too.
+  selected.mode = mode && next.length > 0
+  selected.anchor = next.length > 0 ? row.key : null
+}
+
+/**
+ * Selects the items of `rows` from the anchor to `row` (as Windows' Explorer does, in place of
+ * the selection); `from`, the row with the focus, when there is no anchor among them.
+ */
+export function selectRange(m: MachineId, row: EntryRow, rows: TreeRow[], from: string | null) {
+  const anchor = selected.machine === m ? selected.anchor : null
+  const keyAt = (key: string | null) => (key === null ? -1 : rows.findIndex((r) => r.key === key))
+  let start = keyAt(anchor)
+  if (start < 0) start = keyAt(from)
+  const end = rows.findIndex((r) => r.key === row.key)
+  if (start < 0 || end < 0) {
+    toggleSelected(m, row)
+    return
+  }
+  const [lo, hi] = start <= end ? [start, end] : [end, start]
+  const range = rows.slice(lo, hi + 1).filter((r): r is EntryRow => r.kind === 'entry')
+  const keep = rows[start]!.key
+  setSelection(m, range)
+  selected.anchor = keep
+}
+
+/** Starts touch's selection mode with `rows` of machine `m` ticked. */
+export function startSelectMode(m: MachineId, rows: EntryRow[]): void {
+  setSelection(m, rows)
+  selected.anchor = rows.at(-1)?.key ?? null
+  selected.mode = true
+}
+
+// The selection is of one machine and one sign-in: another machine, signing out or locking ends it.
+watch(
+  () => [panelState.location?.machine ?? null, panelReady()] as const,
+  ([m, ready]) => {
+    if (selected.machine !== null && (m !== selected.machine || !ready)) clearSelection()
+  },
+)
 
 export interface DropTarget {
   machine: MachineId

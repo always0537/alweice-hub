@@ -15,8 +15,19 @@ import {
   type RowAction,
 } from '../src/files/treeActions'
 import { closeRightPanel, resetRightPanel } from '../src/workspace/layout'
-import { answer, settle, useFakeCore } from './harness'
-import { dir, file, LIST, openPanel, page, rowOf, signedIn } from './tree-helpers'
+import { answer, settle, useFakeCore, wrapper } from './harness'
+import {
+  dir,
+  file,
+  itemOf,
+  LIST,
+  openMenu,
+  openPanel,
+  page,
+  pick,
+  rowOf,
+  signedIn,
+} from './tree-helpers'
 
 useFakeCore()
 
@@ -180,5 +191,39 @@ describe('dragging and dropping (V1)', () => {
       '/w/p/a.txt',
       '/w/p/b.txt',
     ])
+  })
+})
+
+describe('where actions show (V1)', () => {
+  async function tree() {
+    signedIn()
+    answer(LIST('/w/p'), page('/w/p', [dir('d'), file('a.txt'), file('b.txt')], { parent: '/w' }))
+    await openPanel()
+  }
+
+  it('one on the bar shows there too, and runs on every row selected', async () => {
+    const run = vi.fn()
+    add(fake('fake-bar', 25, { label: () => 'Fake', bar: true, run }))
+    await tree()
+    await itemOf('/w/p/a.txt').trigger('click', { ctrlKey: true })
+    await itemOf('/w/p/b.txt').trigger('click', { ctrlKey: true })
+    await settle()
+    const button = wrapper.get('[data-test=selection-bar] [data-action=fake-bar]')
+    expect(button.text()).toBe('Fake')
+    await button.trigger('click')
+    await settle()
+    const [rows, ctx] = run.mock.calls[0]!
+    expect(rows.map((r: EntryRow) => r.path)).toEqual(['/w/p/a.txt', '/w/p/b.txt'])
+    expect(ctx.machine).toBe('local')
+    expect(ctx.where).toBe('bar')
+
+    // From the menu of a row selected: all of them; of one not selected: that one.
+    await openMenu('/w/p/b.txt')
+    await pick('Fake')
+    expect(run.mock.calls[1]![0].map((r: EntryRow) => r.path)).toEqual(['/w/p/a.txt', '/w/p/b.txt'])
+    expect(run.mock.calls[1]![1].where).toBe('menu')
+    await openMenu('/w/p/d')
+    await pick('Fake')
+    expect(run.mock.calls[2]![0].map((r: EntryRow) => r.path)).toEqual(['/w/p/d'])
   })
 })
