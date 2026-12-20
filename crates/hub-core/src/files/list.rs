@@ -188,7 +188,7 @@ pub(crate) async fn list(
     headers: HeaderMap,
     query: Result<Query<ListQuery>, QueryRejection>,
 ) -> Response {
-    if let Err(e) = super::allow_read(auth.as_deref(), &headers) {
+    if let Err(e) = super::allow_files(auth.as_deref(), &headers) {
         return e.into_response();
     }
     let Ok(Query(query)) = query else {

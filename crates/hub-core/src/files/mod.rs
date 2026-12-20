@@ -1,6 +1,7 @@
-//! `/api/files/*` (PRD-37): reading this machine's files for the web app's file panel.
+//! `/api/files/*` (PRD-37, PRD-38): reading and changing this machine's files for the web app's
+//! file panel.
 //!
-//! The routes that read files are for a browser only ([`allow_read`]): a sign-in cookie, or the
+//! The routes are for a browser only ([`allow_files`]): a sign-in cookie, or the
 //! token together with the marker another hub adds when it forwards a browser's request
 //! (ADR-37-3). The file links and html preview tokens take this core's sign-in cookie alone; an
 //! html preview (`/files-view/…`) is read with its token instead ([`view`]). Answers, errors
@@ -75,9 +76,9 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         ))
 }
 
-/// Whether the request may read files: a browser's (its cookie), or one another hub forwarded
-/// for a browser (the token and exactly one `x-alweice-via: browser`).
-pub(crate) fn allow_read(auth: Option<&Auth>, headers: &HeaderMap) -> Result<(), ApiError> {
+/// Whether the request may read or change files: a browser's (its cookie), or one another hub
+/// forwarded for a browser (the token and exactly one `x-alweice-via: browser`).
+pub(crate) fn allow_files(auth: Option<&Auth>, headers: &HeaderMap) -> Result<(), ApiError> {
     match auth {
         Some(Auth::Cookie { .. }) => Ok(()),
         Some(Auth::Bearer) => {
