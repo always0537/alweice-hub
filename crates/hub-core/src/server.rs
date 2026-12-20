@@ -448,7 +448,6 @@ pub struct AppState {
     /// The update batch the browser asked for (PRD-35).
     pub(crate) updates: Updates,
     /// What the file routes keep (PRD-37).
-    #[allow(dead_code)] // Holds the file link key from the commit that adds the links.
     pub(crate) files: Files,
 }
 

@@ -1,11 +1,12 @@
 //! `/api/files/*` (PRD-37): reading this machine's files for the web app's file panel.
 //!
-//! Every route here reads for a browser only ([`allow_read`]): a sign-in cookie, or the token
-//! together with the marker another hub adds when it forwards a browser's request
-//! (ADR-37-3). Answers, errors included, are never cached: what is in a file stays out of the
-//! browser's HTTP cache.
+//! The routes that read files are for a browser only ([`allow_read`]): a sign-in cookie, or the
+//! token together with the marker another hub adds when it forwards a browser's request
+//! (ADR-37-3). The file links take this core's sign-in cookie alone. Answers, errors included,
+//! are never cached: what is in a file stays out of the browser's HTTP cache.
 
 pub(crate) mod content;
+mod link;
 pub(crate) mod list;
 mod stat;
 
@@ -30,7 +31,9 @@ pub(crate) const VIA_BROWSER: &str = "browser";
 
 /// What the routes keep between requests.
 #[derive(Default)]
-pub(crate) struct Files {}
+pub(crate) struct Files {
+    link_key: link::LinkKey,
+}
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -38,6 +41,8 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(stat::STAT_PATH, axum::routing::post(stat::stat))
         .route(content::CONTENT_PATH, axum::routing::get(content::content))
         .route(content::RAW_PATH, axum::routing::get(content::raw))
+        .route(link::LINK_PATH, axum::routing::post(link::create))
+        .route(link::RESOLVE_PATH, axum::routing::post(link::resolve))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),

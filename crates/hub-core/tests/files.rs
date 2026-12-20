@@ -700,3 +700,140 @@ fn raw_is_typed_by_its_extension() {
         assert_eq!(r.header("content-type"), Some(expected), "{name}");
     }
 }
+
+// ---- POST /api/files/link, /api/files/link/resolve ----
+
+fn post(c: &TestCore, cookie: &str, path: &str, body: &Value) -> Resp {
+    c.req(
+        "POST",
+        path,
+        &[("Cookie", cookie), JSON],
+        Some(&body.to_string()),
+    )
+}
+
+fn make_link(c: &TestCore, cookie: &str, machine: &str, path: &str) -> String {
+    let r = post(
+        c,
+        cookie,
+        "/api/files/link",
+        &json!({ "machine": machine, "path": path }),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_no_store(&r, "link");
+    r.json()["code"].as_str().unwrap().to_string()
+}
+
+fn resolve(c: &TestCore, cookie: &str, code: &str) -> Resp {
+    post(
+        c,
+        cookie,
+        "/api/files/link/resolve",
+        &json!({ "code": code }),
+    )
+}
+
+#[test]
+fn a_link_holds_its_machine_and_path() {
+    let (c, cookie) = core();
+    let code = make_link(&c, &cookie, "89", "/home/wc/plan.md");
+    assert!(
+        code.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        "{code}"
+    );
+    assert_ne!(make_link(&c, &cookie, "89", "/home/wc/plan.md"), code);
+    let r = resolve(&c, &cookie, &code);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        r.json(),
+        json!({ "machine": "89", "path": "/home/wc/plan.md" })
+    );
+}
+
+#[test]
+fn a_changed_or_foreign_link_is_gone() {
+    let (c, cookie) = core();
+    let code = make_link(&c, &cookie, "local", "C:\\w\\a.ts");
+    let mut changed: Vec<char> = code.chars().collect();
+    let mid = changed.len() / 2;
+    changed[mid] = if changed[mid] == 'A' { 'B' } else { 'A' };
+    let changed: String = changed.into_iter().collect();
+    for bad in [changed.as_str(), "not base64!", "abc", ""] {
+        let r = resolve(&c, &cookie, bad);
+        assert_eq!(r.status, 404, "{bad}: {}", r.body);
+        assert_eq!(r.code(), "LINK_GONE", "{bad}");
+        assert_eq!(r.json()["error"]["message"], "This link no longer works.");
+    }
+}
+
+#[test]
+fn a_link_outlives_a_restart_but_not_its_key() {
+    let (mut c, _) = core();
+    let cookie = sign_in(&c);
+    let code = make_link(&c, &cookie, "m1", "/x");
+    c.restart();
+    let cookie = sign_in(&c);
+    let r = resolve(&c, &cookie, &code);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json(), json!({ "machine": "m1", "path": "/x" }));
+
+    fs::remove_file(c.data_dir().join("url-key")).unwrap();
+    c.restart();
+    let cookie = sign_in(&c);
+    let r = resolve(&c, &cookie, &code);
+    assert_eq!(r.status, 404, "{}", r.body);
+    assert_eq!(r.code(), "LINK_GONE");
+}
+
+#[test]
+fn the_key_is_32_private_bytes() {
+    let (c, cookie) = core();
+    let key = c.data_dir().join("url-key");
+    assert!(!key.exists());
+    make_link(&c, &cookie, "local", "/x");
+    assert_eq!(fs::read(&key).unwrap().len(), 32);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&key).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn links_are_for_a_signed_in_browser_only() {
+    let (c, cookie) = core();
+    let bearer = c.bearer();
+    let link = json!({ "machine": "local", "path": "/x" }).to_string();
+    let code = json!({ "code": make_link(&c, &cookie, "local", "/x") }).to_string();
+    for (path, body) in [
+        ("/api/files/link", &link),
+        ("/api/files/link/resolve", &code),
+    ] {
+        for headers in [
+            vec![("Authorization", bearer.as_str()), JSON],
+            vec![("Authorization", bearer.as_str()), JSON, VIA],
+        ] {
+            let r = c.req("POST", path, &headers, Some(body));
+            assert_eq!(r.status, 403, "{path}: {}", r.body);
+            assert_eq!(r.code(), "BROWSER_ONLY", "{path}");
+        }
+    }
+    for (path, body) in [
+        ("/api/files/link", json!({ "machine": "local" })),
+        ("/api/files/link", json!({ "path": "/x" })),
+        ("/api/files/link", json!({ "machine": 1, "path": "/x" })),
+        (
+            "/api/files/link",
+            json!({ "machine": "local", "path": null }),
+        ),
+        ("/api/files/link/resolve", json!({})),
+        ("/api/files/link/resolve", json!({ "code": 5 })),
+        ("/api/files/link/resolve", json!(["code"])),
+    ] {
+        let r = post(&c, &cookie, path, &body);
+        assert_eq!(r.status, 400, "{path} {body}: {}", r.body);
+        assert_eq!(r.code(), "BAD_REQUEST", "{path} {body}");
+    }
+}
