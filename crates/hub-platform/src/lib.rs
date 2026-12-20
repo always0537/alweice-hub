@@ -81,6 +81,21 @@ pub fn is_file_in_use(error: &io::Error) -> bool {
     os::is_file_in_use(error)
 }
 
+/// Renames `from` to `to` only when nothing is at `to`: when something is (a file, a folder, a
+/// link), the error is `ErrorKind::AlreadyExists` and nothing has changed. A link is renamed
+/// itself, not what it points to. It never crosses drives or file systems: such a move fails
+/// rather than copying. Linux: `renameat2(RENAME_NOREPLACE)`; on a file system without it, a
+/// file is hard-linked to `to` and then unlinked, and a folder is renamed after checking that
+/// `to` is free (something made in between would be replaced). Windows: `MoveFileExW` without
+/// `MOVEFILE_REPLACE_EXISTING`.
+///
+/// A plain function rather than a [`Platform`] method, and without a fake, which makes it an
+/// exception to "every difference has a fake": its inputs are real paths the caller chose, and
+/// tests rename real items in a temporary folder, so there is no OS state to fake.
+pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    os::rename_no_replace(from, to)
+}
+
 /// Runs `<path> --version` without a shell (a Windows `.cmd`/`.bat` through `cmd.exe /d /c`)
 /// and returns the first line of its stdout, trimmed. `None` when it fails to start, exits
 /// non-zero, prints nothing, or runs longer than `timeout` (it and everything it started are

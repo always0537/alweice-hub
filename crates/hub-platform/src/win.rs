@@ -3,6 +3,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, RawHandle};
 use std::os::windows::process::CommandExt;
@@ -20,7 +21,9 @@ use windows::Win32::Security::{
     NO_INHERITANCE, PROTECTED_DACL_SECURITY_INFORMATION, PSID, SECURITY_MAX_SID_SIZE, TOKEN_QUERY,
     TOKEN_USER, TokenUser, WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
-use windows::Win32::Storage::FileSystem::{FILE_ALL_ACCESS, WRITE_DAC};
+use windows::Win32::Storage::FileSystem::{
+    FILE_ALL_ACCESS, MOVE_FILE_FLAGS, MoveFileExW, WRITE_DAC,
+};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
@@ -75,6 +78,40 @@ pub(crate) fn make_executable(_path: &Path) -> io::Result<()> {
 /// `ERROR_SHARING_VIOLATION`.
 pub(crate) fn is_file_in_use(error: &io::Error) -> bool {
     error.raw_os_error() == Some(32)
+}
+
+/// `ERROR_FILE_EXISTS` and `ERROR_ALREADY_EXISTS`: what `MoveFileExW` gives when the name is
+/// taken by a file or by a folder.
+const EXISTS_CODES: [i32; 2] = [80, 183];
+
+/// See `crate::rename_no_replace`. Without `MOVEFILE_REPLACE_EXISTING` nothing at `to` is
+/// replaced; without `MOVEFILE_COPY_ALLOWED` a move to another drive fails instead of copying.
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let (w_from, w_to) = (wide_path(from), wide_path(to));
+    // SAFETY: both are NUL-terminated UTF-16 strings that outlive the call.
+    let moved = unsafe {
+        MoveFileExW(
+            PCWSTR(w_from.as_ptr()),
+            PCWSTR(w_to.as_ptr()),
+            MOVE_FILE_FLAGS(0),
+        )
+    };
+    moved.map_err(|e| {
+        let e = io::Error::from(e);
+        match e.raw_os_error() {
+            Some(code) if EXISTS_CODES.contains(&code) => {
+                io::Error::new(io::ErrorKind::AlreadyExists, e)
+            }
+            _ => e,
+        }
+    })
+}
+
+fn wide_path(path: &Path) -> Vec<u16> {
+    path.as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 /// What Windows uses when `PATHEXT` is not set.
