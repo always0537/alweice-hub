@@ -12,6 +12,7 @@ mod link;
 pub(crate) mod list;
 mod stat;
 mod view;
+mod watch;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

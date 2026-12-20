@@ -38,6 +38,8 @@ hub-ssh.workspace = true
 hyper-util = { version = "0.1.22", features = ["client-legacy", "http1", "tokio"] }
 lol_html = "3.0.3"
 mime_guess = "2.0.5"
+# Watching the folders the web app shows, so it hears of changes at once (PRD-37 ADR-37-1).
+notify = "9.0.1"
 # Only for hub_core::push_testing (test-hooks); release builds do not have it (ADR-25-1). The same
 # version and features as in [dev-dependencies].
 p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa"], optional = true }
