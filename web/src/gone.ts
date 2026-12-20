@@ -1,7 +1,8 @@
-// "That conversation no longer exists.": said above the empty state when the page lands on /
-// because the conversation it was going to is gone, until the address moves on (PRD-27 decision
-// 19). Coming back from the lock (App.vue) and opening a conversation from a notification
-// (swBridge.ts) both say it the same way: `showGoneAt('/')`, then `router.replace('/')`.
+// "That conversation no longer exists.": said where the page lands because the conversation it
+// was going to is gone, until the address moves on (PRD-27 decision 19). Coming back from the
+// lock and opening a conversation from a notification (swBridge.ts) both go through
+// `closeGoneSession` (workspace/tabs.ts): its tab closes and the page lands on the tab next to
+// it, the tab current before or `/`; `showGoneAt(<there>)`, then `router.replace(<there>)`.
 
 import { computed, ref, shallowRef, watch } from 'vue'
 import type { Router } from 'vue-router'

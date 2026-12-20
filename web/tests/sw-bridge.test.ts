@@ -12,6 +12,7 @@ import { lockNow, lockState } from '../src/lock'
 import { makeRouter } from '../src/router'
 import { startSeenReporter } from '../src/sessions'
 import { registerServiceWorker, registration, startSwBridge } from '../src/swBridge'
+import { activeTab, tabs } from '../src/workspace/tabs'
 import {
   answer,
   calls,
@@ -253,6 +254,18 @@ describe('opening from a notice', () => {
     await appRouter.push('/sessions/S1')
     await settle()
     expect(gone().exists()).toBe(false)
+  })
+
+  it('a gone conversation goes back to the tab current before, with a note (PRD-37)', async () => {
+    await appOn('/sessions/S1', [sessionOf('S1')])
+    expect(tabs.value).toEqual([{ kind: 'session', machine: 'local', id: 'S1' }])
+    const replace = vi.spyOn(appRouter, 'replace')
+    await appRouter.push('/sessions/S9?from=notification')
+    await settle()
+    expect(appRouter.currentRoute.value.fullPath).toBe('/sessions/S1')
+    expect(gone().text()).toBe('That conversation no longer exists.')
+    expect(tabs.value).toEqual([{ kind: 'session', machine: 'local', id: 'S1' }])
+    expect(replace).toHaveBeenCalledOnce()
   })
 
   it('a gone conversation goes home with a note, the bridge started before the app', async () => {
@@ -497,8 +510,8 @@ describe("another machine's conversation (PRD-34)", () => {
       await appRouter.push('/sessions/S9?from=notification')
       await settle()
       expect(reads('/api/sessions').length).toBe(before + 1)
-      expect(appRouter.currentRoute.value.fullPath).toBe('/')
-      expect(goneNoticeAt.value).toBe('/')
+      expect(appRouter.currentRoute.value.fullPath).toBe('/sessions/S1')
+      expect(goneNoticeAt.value).toBe('/sessions/S1')
     })
 
     it("this machine's is settled when the core can't read the machines", async () => {
@@ -509,7 +522,7 @@ describe("another machine's conversation (PRD-34)", () => {
       await appRouter.push('/sessions/S9?from=notification')
       await settle()
       expect(reads('/api/sessions').length).toBe(before + 1)
-      expect(appRouter.currentRoute.value.fullPath).toBe('/')
+      expect(appRouter.currentRoute.value.fullPath).toBe('/sessions/S1')
       expect(gone().text()).toBe('That conversation no longer exists.')
     })
 
@@ -566,7 +579,7 @@ describe("another machine's conversation (PRD-34)", () => {
       await settle()
       expect(reads('/api/machines/a/api/sessions').length).toBe(before + 1)
       expect(reads('/api/sessions').length).toBe(local)
-      expect(appRouter.currentRoute.value.fullPath).toBe('/')
+      expect(appRouter.currentRoute.value.fullPath).toBe('/sessions/S1')
       expect(gone().text()).toBe('That conversation no longer exists.')
 
       // There after reading again: stays.
@@ -576,6 +589,31 @@ describe("another machine's conversation (PRD-34)", () => {
       expect(reads('/api/sessions').length).toBe(local)
       expect(appRouter.currentRoute.value.fullPath).toBe('/m/a/sessions/S3')
       expect(gone().exists()).toBe(false)
+    })
+
+    it("a conversation read again there opens on the right of the tab before (PRD-37)", async () => {
+      answer('GET /api/machines', machinesAre(box('a')))
+      answer(
+        'GET /api/machines/a/api/sessions',
+        listed([sessionOf('S2')]),
+        listed([sessionOf('S2')]),
+        listed([sessionOf('S3'), sessionOf('S2')]),
+      )
+      machineAnswers('a', 'S1', 'S2', 'S3')
+      const sw = await appOn('/sessions/S1')
+      const local = { kind: 'session', machine: 'local', id: 'S1' }
+
+      sw.send({ type: 'alweice-open', session: 'S1', machine: 'a' })
+      await settle()
+      expect(appRouter.currentRoute.value.fullPath).toBe('/sessions/S1')
+      expect(tabs.value).toEqual([local])
+
+      sw.send({ type: 'alweice-open', session: 'S3', machine: 'a' })
+      await settle()
+      expect(appRouter.currentRoute.value.fullPath).toBe('/m/a/sessions/S3')
+      const s3 = { kind: 'session', machine: 'a', id: 'S3' }
+      expect(tabs.value).toEqual([local, s3])
+      expect(activeTab.value).toEqual(s3)
     })
 
     it('an offline or incompatible machine shows the conversation kept', async () => {

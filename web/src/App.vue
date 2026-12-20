@@ -19,7 +19,7 @@ import { reloadForProxy } from './api'
 import { useCommands } from './commands'
 import { startConversationCache } from './conversations'
 import { eventsState } from './events'
-import { conversationGone, showGoneAt, trackGone } from './gone'
+import { conversationGone, trackGone } from './gone'
 import { localUpdateState } from './localUpdate'
 import { lockState } from './lock'
 import { connectAgain, resetNotifications } from './notifications'
@@ -31,6 +31,7 @@ import { loadState } from './state'
 import { texts } from './texts'
 import { closeDialog, setDrawer, ui } from './ui'
 import { useSidebarLayout } from './useSidebarLayout'
+import { startTabs } from './workspace/tabs'
 
 const router = useRouter()
 const route = useRoute()
@@ -74,20 +75,10 @@ const content = computed(() => {
   return list.some((s) => s.id === sessionId.value) ? 'page' : 'empty'
 })
 
-// Back from the lock on a conversation that went meanwhile: to /, saying so above the empty state
-// until the address moves on (PRD-27 decision 19). Decided once, when the list is there.
+// "That conversation no longer exists." (gone.ts) until the address moves on; the tabs follow
+// the address, and close a conversation gone, also while locked (workspace/tabs.ts).
 trackGone(router)
-watch(
-  () => [lockState.returnedFromLock, sessionsOf(machine.value).sessions] as const,
-  ([back, list]) => {
-    if (!back || list === null) return
-    lockState.returnedFromLock = false
-    const id = sessionId.value
-    if (id === null || list.some((s) => s.id === id)) return
-    showGoneAt('/')
-    void router.replace('/')
-  },
-)
+startTabs(router)
 
 watch(() => [session.phase, session.signedIn, route.path], placeByState)
 // Picking a conversation on a narrow screen closes the drawer it was picked in.
@@ -185,6 +176,14 @@ onMounted(async () => {
           <Icon name="menu" />
         </button>
       </div>
+      <p
+        v-if="conversationGone && content === 'page'"
+        role="status"
+        class="shrink-0 px-6 pt-6 text-center text-[13.5px] text-muted"
+        data-test="conversation-gone"
+      >
+        {{ texts.conversationGone }}
+      </p>
       <!-- The conversation scrolls itself. -->
       <RouterView v-if="content === 'page'" />
       <div v-else class="min-h-0 flex-1 overflow-y-auto">

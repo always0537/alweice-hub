@@ -14,20 +14,21 @@
 // Only messages from this address's own /sw.js count. An address with `?from=notification`
 // (from `alweice-open`, or a window the worker opened) is settled once that machine's list is
 // there and the page is not locked: the query goes if the conversation is on the list (read again
-// once when it is not), otherwise the page goes to / saying the conversation is gone, as when
-// coming back from the lock (gone.ts). Another machine's conversation waits for the machines to be
+// once when it is not), otherwise its tab closes and the page goes back to the tab current before
+// (`closeGoneSession`), saying the conversation is gone, as when coming back from the lock
+// (gone.ts). Another machine's conversation waits for the machines to be
 // read first, and a machine not (or no longer) among them counts as the conversation being gone.
 // And a conversation that opens takes its notices on this device away (PRD-25 decision 21).
 
 import { getCurrentScope, onScopeDispose, watch } from 'vue'
 import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
 import type { MachineId } from './api'
-import { showGoneAt } from './gone'
 import { lockState } from './lock'
 import { machinesState } from './machines'
 import { noticeTag, sessionPath } from './paths'
 import { selectedMachine, selectedSessionId } from './selected'
 import { openSession, reloadSessions, sessionsOf } from './sessions'
+import { closeGoneSession } from './workspace/tabs'
 
 let registered: Promise<ServiceWorkerRegistration | null> = Promise.resolve(null)
 
@@ -107,10 +108,6 @@ function settleFromNotification(router: Router): void {
   }
   const isListed = (m: MachineId, id: string) =>
     sessionsOf(m).sessions?.some((s) => s.id === id) ?? false
-  const goneHome = () => {
-    showGoneAt('/')
-    void router.replace('/')
-  }
   watch(
     () => {
       const route = router.currentRoute.value
@@ -130,7 +127,7 @@ function settleFromNotification(router: Router): void {
       if (m !== 'local') {
         if (!loaded) return
         if (!known) {
-          goneHome()
+          closeGoneSession(router, m, selectedSessionId(route) ?? '', true)
           return
         }
       }
@@ -152,7 +149,7 @@ function settleFromNotification(router: Router): void {
           stripQuery(now)
           return
         }
-        goneHome()
+        closeGoneSession(router, m, id, true)
       })
     },
     { immediate: true },
