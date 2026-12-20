@@ -1,7 +1,6 @@
 <script setup lang="ts">
-// One conversation, as in V1: nothing on top (on a narrow screen a bar with the button that opens
-// the conversation list, the status mark and the title, which renames the conversation when
-// pressed), the conversation, and below it the
+// One conversation, as in V1: nothing on top (the narrow-screen bar with the title is the
+// workspace's, NarrowBar.vue, outside this view), the conversation, and below it the
 // composer while it runs (the background card and the Tasks card above it) or the ended bar while
 // it doesn't. The
 // conversation comes from this tab's conversation cache (`conversations.ts`), which reads it and
@@ -77,20 +76,9 @@ import { machineOf, machinesState } from '../../machines'
 import { isRunning } from '../../update'
 import { selectedMachine } from '../../selected'
 import { session } from '../../session'
-import {
-  openSession,
-  removeSessions,
-  replaceSession,
-  sessionsOf,
-  statusOf,
-  titleOf,
-} from '../../sessions'
+import { removeSessions, replaceSession, sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
-import { setDrawer } from '../../ui'
-import { useRename } from '../../useRename'
 import Icon from '../ui/Icon.vue'
-import RenameField from '../ui/RenameField.vue'
-import StatusMark from '../ui/StatusMark.vue'
 import BackgroundDock from './BackgroundDock.vue'
 import ChangedFiles from './ChangedFiles.vue'
 import Composer from './Composer.vue'
@@ -151,22 +139,6 @@ const unreadableText = computed(() =>
       ? texts.machineOfflineConversation
       : texts.machineIncompatibleComposer,
 )
-// Its status mark: a result counts as seen while it is the conversation open.
-const status = computed(() => {
-  if (!current.value) return null
-  const open = openSession.value
-  const isOpen = open !== null && open.machine === machine.value && open.id === id.value
-  return statusOf(current.value, isOpen ? id.value : null)
-})
-
-const renameButton = useTemplateRef<HTMLButtonElement>('renameButton')
-const rename = useRename(
-  () => id.value,
-  () => renameButton.value,
-  () => machine.value,
-)
-const { editing: renaming, busy: renameBusy, error: renameError } = rename
-
 // The cache's entry of the conversation shown; `null` while none is.
 const entry = shallowRef<CachedConversation | null>(null)
 // The conversation; `null` until the cache has content for it.
@@ -196,7 +168,6 @@ function resetPage() {
   endError.value = ''
   resumeError.value = ''
   resumedNotice.value = null
-  rename.reset()
   stopDone()
 }
 
@@ -850,53 +821,6 @@ const notice = 'self-center text-center text-[13px] text-faint'
     class="flex min-h-0 min-w-0 flex-1 flex-col"
     data-test="conversation"
   >
-    <header
-      class="flex h-11 shrink-0 items-center gap-1.5 border-b border-line px-1.5 md:hidden"
-      data-test="narrow-bar"
-    >
-      <button
-        type="button"
-        class="inline-grid size-7 shrink-0 place-items-center rounded-md text-muted transition-colors duration-100 hover:bg-sunken hover:text-fg"
-        :aria-label="texts.openConversationList"
-        :data-tip="texts.openConversationList"
-        data-test="open-list"
-        @click="setDrawer(true)"
-      >
-        <Icon name="menu" />
-      </button>
-      <StatusMark v-if="status" :status="status" />
-      <h1 class="min-w-0 flex-1 truncate text-[13.5px] font-medium text-fg" data-test="narrow-title">
-        <RenameField
-          v-if="renaming"
-          class="h-7 w-full rounded-md border border-line-strong bg-surface px-1.5 text-fg focus:border-accent focus:outline-none"
-          :value="current.title"
-          :placeholder="texts.untitledConversation"
-          :busy="renameBusy"
-          @save="rename.save"
-          @cancel="rename.cancel"
-        />
-        <button
-          v-else
-          ref="renameButton"
-          type="button"
-          class="max-w-full truncate rounded text-left"
-          :data-tip="texts.rename"
-          data-test="narrow-rename"
-          @click="rename.start"
-        >
-          {{ titleOf(current) }}
-        </button>
-      </h1>
-    </header>
-    <p
-      v-if="renameError"
-      class="shrink-0 border-b border-line px-3 py-1.5 text-[12px] text-error md:hidden"
-      role="alert"
-      data-test="narrow-rename-error"
-    >
-      {{ renameError }}
-    </p>
-
     <div class="relative flex min-h-0 flex-1">
       <div
         ref="scroller"

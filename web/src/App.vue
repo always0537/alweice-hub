@@ -11,10 +11,10 @@ import LocalUpdating from './components/LocalUpdating.vue'
 import LockScreen from './components/LockScreen.vue'
 import PasskeyUnlock from './components/PasskeyUnlock.vue'
 import Sidebar from './components/sidebar/Sidebar.vue'
+import NarrowBar from './components/workspace/NarrowBar.vue'
 import RightPanel from './components/workspace/RightPanel.vue'
 import TabBar from './components/workspace/TabBar.vue'
 import Btn from './components/ui/Btn.vue'
-import Icon from './components/ui/Icon.vue'
 import Toast from './components/ui/Toast.vue'
 import Tooltip from './components/ui/Tooltip.vue'
 import { reloadForProxy } from './api'
@@ -217,20 +217,10 @@ onMounted(async () => {
       >
         {{ texts.connectionLost }}
       </p>
-      <!-- A conversation has its own narrow-screen bar with this button. -->
-      <div v-if="content !== 'page'" class="flex shrink-0 items-center px-2 pt-2 md:hidden">
-        <button
-          type="button"
-          class="inline-grid size-[30px] place-items-center rounded-lg text-muted hover:bg-sunken hover:text-fg"
-          :aria-label="texts.openConversationList"
-          :data-tip="texts.openConversationList"
-          data-test="open-list"
-          @click="setDrawer(true)"
-        >
-          <Icon name="menu" />
-        </button>
-      </div>
+      <!-- One of the two shows: the tab bar on a wide screen, the narrow bar otherwise. The
+           narrow bar comes last, right above the content: its rename error sits between. -->
       <TabBar :collapsed="collapsed" @show-sidebar="collapsed = false" />
+      <NarrowBar />
       <div
         id="workspace-content"
         tabindex="-1"

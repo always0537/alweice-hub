@@ -6,8 +6,20 @@ import AgentLogo from '../src/components/ui/AgentLogo.vue'
 import { resetSession } from '../src/session'
 import { resetSessions } from '../src/sessions'
 import { resetRightPanel } from '../src/workspace/layout'
-import { activeTab, TABS_KEY, tabKey, tabs, type Tab } from '../src/workspace/tabs'
-import { answer, later, open, router, sessionOf, settle, state, useFakeCore, wrapper } from './harness'
+import { activeTab, openFile, TABS_KEY, tabKey, tabs, type Tab } from '../src/workspace/tabs'
+import { setDrawer, ui } from '../src/ui'
+import {
+  answer,
+  later,
+  open,
+  router,
+  sessionOf,
+  setScreenWidth,
+  settle,
+  state,
+  useFakeCore,
+  wrapper,
+} from './harness'
 
 useFakeCore()
 
@@ -280,5 +292,128 @@ describe('a file tab', () => {
     expect(activeTab.value).toEqual(file('/w/b.txt'))
     expect(wrapper.get('[data-test=content] [data-test=file-tab]').text()).toBe('b.txt')
     expect(tabOf(file('/w/b.txt')).attributes('aria-current')).toBe('page')
+  })
+})
+
+describe('the narrow-screen bar', () => {
+  const narrow = () => wrapper.get('[data-test=narrow-bar]')
+
+  it('is the only one, also on a conversation', async () => {
+    kept([session('S1')])
+    signedInWith([sessionOf('S1')])
+    await open('/sessions/S1')
+    expect(wrapper.findAll('[data-test=narrow-bar]')).toHaveLength(1)
+    expect(narrow().classes()).toContain('md:hidden')
+    expect(wrapper.findAll('[data-test=open-list]')).toHaveLength(1)
+    expect(narrow().get('[data-test=narrow-title]').text()).toBe('Title S1')
+    expect(narrow().find('[data-test=narrow-rename]').exists()).toBe(true)
+    expect(narrow().find('[role=img]').exists()).toBe(true)
+    // Outside the content.
+    expect(wrapper.get('[data-test=content]').find('[data-test=narrow-bar]').exists()).toBe(false)
+  })
+
+  it("a file's tab: its name, nothing to rename and no status", async () => {
+    answer('POST /api/files/link/resolve', { status: 200, body: { machine: 'local', path: '/w/b.txt' } })
+    signedInWith([])
+    await open('/files/zz')
+    expect(narrow().get('[data-test=narrow-title]').text()).toBe('b.txt')
+    expect(narrow().find('[data-test=narrow-rename]').exists()).toBe(false)
+    expect(narrow().find('[role=img]').exists()).toBe(false)
+  })
+
+  it('no current tab: no title', async () => {
+    kept([session('S1')])
+    signedInWith([sessionOf('S1')])
+    await open('/')
+    expect(narrow().find('[data-test=narrow-title]').exists()).toBe(false)
+  })
+
+  it('the number of tabs lists them, to go to one or close one', async () => {
+    kept([session('S1'), session('S2'), file('/w/a.md')])
+    signedInWith([sessionOf('S1'), sessionOf('S2')])
+    await open('/sessions/S1')
+    const count = narrow().get('[data-test=tab-count]')
+    expect(count.text()).toBe('3')
+    expect(count.attributes('aria-label')).toBe('3 tabs')
+    await count.trigger('click')
+    await settle()
+    const list = () => narrow().get('[data-test=tab-list]')
+    const rows = () => list().findAll('[data-test=tab-list-item]')
+    expect(rows().map((r) => r.text())).toEqual(['Title S1', 'Title S2', 'a.md'])
+    expect(rows().every((r) => r.attributes('draggable') === undefined)).toBe(true)
+    await rows()[1]!.trigger('click')
+    await settle()
+    expect(path()).toBe('/sessions/S2')
+    await count.trigger('click')
+    await list().findAll('[data-test=tab-list-close]')[0]!.trigger('click')
+    await settle()
+    expect(ids()).toEqual(['S2', '/w/a.md'])
+    expect(narrow().get('[data-test=tab-count]').text()).toBe('2')
+  })
+
+  it('no tabs: no number', async () => {
+    signedInWith([])
+    await open('/')
+    expect(narrow().find('[data-test=tab-count]').exists()).toBe(false)
+  })
+})
+
+describe('the files panel on a narrow screen', () => {
+  beforeEach(() => {
+    setScreenWidth(375)
+    setWidth(375)
+  })
+  const panel = () => wrapper.find('[data-test=right-panel]')
+
+  it('Files opens its drawer, Close closes it, and the two drawers never open together', async () => {
+    signedInWith([])
+    await open('/')
+    expect(panel().exists()).toBe(false)
+    setDrawer(true)
+    const files = wrapper.get('[data-test=narrow-files]')
+    expect(files.attributes('aria-label')).toBe('Files')
+    await files.trigger('click')
+    expect(ui.rightDrawer).toBe(true)
+    expect(ui.drawer).toBe(false)
+    expect(panel().classes()).not.toContain('max-md:invisible')
+    const close = wrapper.get('[data-test=right-close]')
+    expect(close.attributes('aria-label')).toBe('Close')
+    await close.trigger('click')
+    expect(ui.rightDrawer).toBe(false)
+    expect(panel().exists()).toBe(false)
+  })
+
+  it('opening a file from it closes it and puts the focus on the content', async () => {
+    answer(
+      'POST /api/files/link',
+      { status: 200, body: { code: 'c1' } },
+      { status: 200, body: { code: 'c2' } },
+    )
+    signedInWith([])
+    await open('/')
+    await wrapper.get('[data-test=narrow-files]').trigger('click')
+    openFile('local', '/w/a.md')
+    await settle()
+    expect(ui.rightDrawer).toBe(false)
+    expect(path()).toBe('/files/c1')
+    expect(document.activeElement?.id).toBe('workspace-content')
+
+    // The file already shown.
+    ;(document.activeElement as HTMLElement).blur()
+    await wrapper.get('[data-test=narrow-files]').trigger('click')
+    openFile('local', '/w/a.md')
+    await settle()
+    expect(ui.rightDrawer).toBe(false)
+    expect(document.activeElement?.id).toBe('workspace-content')
+  })
+
+  it('the address changing closes it', async () => {
+    kept([session('S1')])
+    signedInWith([sessionOf('S1')])
+    await open('/')
+    await wrapper.get('[data-test=narrow-files]').trigger('click')
+    await router.push('/sessions/S1')
+    await settle()
+    expect(ui.rightDrawer).toBe(false)
   })
 })

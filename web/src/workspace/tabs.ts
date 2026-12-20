@@ -33,6 +33,8 @@ import { onConversation, selectedMachine, selectedSessionId } from '../selected'
 import { session } from '../session'
 import { sessionsOf, titleOf } from '../sessions'
 import { texts } from '../texts'
+import { setRightDrawer, ui } from '../ui'
+import { focusContent } from './layout'
 
 export type Tab =
   | { kind: 'session'; machine: MachineId; id: string }
@@ -166,11 +168,24 @@ async function leaveFor(r: Router, to: Tab | null, notice: boolean): Promise<voi
   if (r.currentRoute.value.fullPath === from && leaving === from) leaving = null
 }
 
+/**
+ * Opened from the files panel's drawer, which then closes; either way the focus goes to the
+ * tab's content once the address is there.
+ */
+async function goTo(r: Router, to: string): Promise<void> {
+  if (r.currentRoute.value.fullPath !== to) await r.push(to)
+  focusContent()
+}
+
 /** Opens conversation `id` of machine `m` as a tab, or goes to its tab. */
 export function openSession(m: MachineId, id: string): void {
   if (!router) return
-  if (activeKey.value === tabKey(sessionTab(m, id))) return
-  void router.push(sessionPath(m, id))
+  if (ui.rightDrawer) setRightDrawer(false)
+  if (activeKey.value === tabKey(sessionTab(m, id))) {
+    focusContent()
+    return
+  }
+  void goTo(router, sessionPath(m, id))
 }
 
 /**
@@ -180,12 +195,12 @@ export function openSession(m: MachineId, id: string): void {
 export function openFile(m: MachineId, path: string, line?: number): void {
   if (!router) return
   const r = router
+  if (ui.rightDrawer) setRightDrawer(false)
   const tab = fileTabOf(m, path) ?? { kind: 'file', machine: m, path }
   void (async () => {
     const code = await codeOf(tab)
     if (code === null) return
-    const to = fileAddress(m, code, line ?? tab.line)
-    if (r.currentRoute.value.fullPath !== to) await r.push(to)
+    await goTo(r, fileAddress(m, code, line ?? tab.line))
   })()
 }
 
