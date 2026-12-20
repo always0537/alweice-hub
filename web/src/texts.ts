@@ -389,6 +389,8 @@ export const texts = {
   resizeSidebar: 'Drag to resize, double-click to reset',
   /** The button that opens the files panel, and the panel's name (PRD-37). */
   files: 'Files',
+  /** A file's address whose code no longer works (PRD-37). */
+  linkGone: 'This link no longer works.',
   colorTheme: 'Color theme',
   themeName: { monokai: 'Monokai', light: 'Light' },
   openConversationList: 'Open conversation list',

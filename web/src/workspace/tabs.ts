@@ -10,16 +10,24 @@
 // (`closeGoneSession`): the one way the page leaves a conversation that is gone, also coming back
 // from the lock and opening one from a notification (swBridge.ts), which say so (gone.ts).
 //
+// A file's address holds the core's code for its machine and path (`/files/<code>`,
+// `/m/<machine>/files/<code>`), never the path itself, so the history has no file names: the
+// path is asked for (`resolveFileLink`) when an address is opened, and a code is asked for
+// (`encodeFileLink`) when a tab is gone to. The codes learnt are kept in memory until locking or
+// signing out. A file's tab never closes because the file is gone; its tab says so (FileTab).
+//
 // Each browser window keeps its own tabs (sessionStorage, so loading the page again restores
 // them); every change is also written to localStorage, where a new window starts from, going to
 // the tab that was current there. Signing out forgets both.
-import { computed, onScopeDispose, ref, watch, type Ref, type WatchStopHandle } from 'vue'
+import { computed, onScopeDispose, reactive, ref, watch, type Ref, type WatchStopHandle } from 'vue'
 import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
-import type { MachineId } from '../api'
+import { Unreachable, type MachineId } from '../api'
 import { setKeptConversations } from '../conversations'
+import { encodeFileLink, resolveFileLink } from '../files/api'
+import { baseName, parentOf, pathKey } from '../files/path'
 import { showGoneAt } from '../gone'
 import { lockState } from '../lock'
-import { machinesState } from '../machines'
+import { machineOf, machinesState } from '../machines'
 import { sessionPath } from '../paths'
 import { onConversation, selectedMachine, selectedSessionId } from '../selected'
 import { session } from '../session'
@@ -53,6 +61,25 @@ let lastPath: string | null = null
 // The address being replaced, after its tab was closed: its tab must not open again meanwhile.
 let leaving: string | null = null
 
+/** A file address being opened: its code being read, or a code that no longer works. */
+export const fileLinkState = reactive({ state: 'none' as 'none' | 'resolving' | 'gone' })
+// The codes learnt, both ways: by a file tab's key, and what each code is.
+const codeOfTab = new Map<string, string>()
+const fileOfCode = new Map<string, { machine: MachineId; path: string }>()
+// The code whose path is being asked for, so it is asked once.
+let resolving: string | null = null
+
+function remember(code: string, tab: Tab & { kind: 'file' }): void {
+  codeOfTab.set(tabKey(tab), code)
+  fileOfCode.set(code, { machine: tab.machine, path: tab.path })
+}
+
+function forgetCodes(): void {
+  codeOfTab.clear()
+  fileOfCode.clear()
+  resolving = null
+}
+
 /** What tells a tab from every other one. */
 export function tabKey(tab: Tab): string {
   return tab.kind === 'session'
@@ -80,10 +107,38 @@ function gone(t: Tab): boolean {
   return listed !== null && !listed.some((s) => s.id === t.id)
 }
 
+/** A file's address: the code in place of its path, and the line to show when given. */
+function fileAddress(m: MachineId, code: string, line?: number): string {
+  const path = m === 'local' ? `/files/${code}` : `/m/${encodeURIComponent(m)}/files/${code}`
+  return line === undefined ? path : `${path}?line=${line}`
+}
+
+/** The code of a file's tab: the one learnt, else the core's; `null` when it cannot be had. */
+async function codeOf(t: Tab & { kind: 'file' }): Promise<string | null> {
+  const known = codeOfTab.get(tabKey(t))
+  if (known !== undefined) return known
+  try {
+    const code = await encodeFileLink(t.machine, t.path)
+    remember(code, t)
+    return code
+  } catch {
+    // Can't reach the core: the app says so already. A refusal: the tab cannot be gone to.
+    return null
+  }
+}
+
 /** The tab's address; `null` when it cannot be had. */
 async function addressOf(t: Tab): Promise<string | null> {
   if (t.kind === 'session') return sessionPath(t.machine, t.id)
-  return null
+  const code = await codeOf(t)
+  return code === null ? null : fileAddress(t.machine, code, t.line)
+}
+
+/** The open tab of file `path` of machine `m`, however its path is spelled there. */
+function fileTabOf(m: MachineId, path: string): (Tab & { kind: 'file' }) | null {
+  const key = pathKey(m, path)
+  const found = list.value.find((t) => t.kind === 'file' && pathKey(t.machine, t.path) === key)
+  return (found as (Tab & { kind: 'file' }) | undefined) ?? null
 }
 
 /** Takes the tab out; where it was, `-1` when it was not open. */
@@ -118,6 +173,22 @@ export function openSession(m: MachineId, id: string): void {
   void router.push(sessionPath(m, id))
 }
 
+/**
+ * Opens file `path` of machine `m` as a tab, or goes to its tab, at `line` when given (else at
+ * the line it was opened at).
+ */
+export function openFile(m: MachineId, path: string, line?: number): void {
+  if (!router) return
+  const r = router
+  const tab = fileTabOf(m, path) ?? { kind: 'file', machine: m, path }
+  void (async () => {
+    const code = await codeOf(tab)
+    if (code === null) return
+    const to = fileAddress(m, code, line ?? tab.line)
+    if (r.currentRoute.value.fullPath !== to) await r.push(to)
+  })()
+}
+
 /** Closes the tab; when it is the current one, the address goes to its right, else its left. */
 export function closeTab(key: string): void {
   const wasActive = key === activeKey.value
@@ -141,7 +212,16 @@ export function tabLabel(tab: Tab): { title: string; detail: string | null } {
     const s = sessionsOf(tab.machine).sessions?.find((x) => x.id === tab.id)
     return { title: s ? titleOf(s) : texts.loading, detail: null }
   }
-  return { title: tab.path, detail: null }
+  const title = baseName(tab.machine, tab.path)
+  const detail: string[] = []
+  const key = tabKey(tab)
+  const twin = list.value.some(
+    (t) => t.kind === 'file' && tabKey(t) !== key && baseName(t.machine, t.path) === title,
+  )
+  const parent = twin ? parentOf(tab.machine, tab.path) : null
+  if (parent !== null) detail.push(baseName(tab.machine, parent))
+  if (tab.machine !== 'local') detail.push(machineOf(tab.machine)?.name ?? tab.machine)
+  return { title, detail: detail.length > 0 ? detail.join(' · ') : null }
 }
 
 /**
@@ -274,6 +354,8 @@ function sync(r: Router): void {
     if (lastPath !== null) previousActive = activeKey.value
     lastPath = route.fullPath
     if (leaving !== route.fullPath) leaving = null
+    fileLinkState.state = 'none'
+    resolving = null
   }
   if (signedOut()) {
     activeKey.value = null
@@ -296,11 +378,77 @@ function sync(r: Router): void {
     if (here !== null && !fromNotice && gone(here)) closeGoneSession(r, m, id!, true)
     lockState.returnedFromLock = false
   }
-  if (leaving === route.fullPath || here === null || gone(here)) {
+  if (leaving === route.fullPath) {
+    activeKey.value = null
+    return
+  }
+  if (typeof route.params.code === 'string') {
+    syncFile(r, route, route.params.code)
+    return
+  }
+  if (here === null || gone(here)) {
     activeKey.value = null
     return
   }
   makeCurrent(here)
+}
+
+/** The line a file's address asks for: a whole number from 1; `undefined` otherwise. */
+function lineOf(route: RouteLocationNormalizedLoaded): number | undefined {
+  const q = route.query.line
+  return typeof q === 'string' && /^[1-9]\d*$/.test(q) ? Number(q) : undefined
+}
+
+/** A file's address: its tab, once what its code is is known; asked for once otherwise. */
+function syncFile(r: Router, route: RouteLocationNormalizedLoaded, code: string): void {
+  const m = typeof route.params.machine === 'string' ? route.params.machine : 'local'
+  activeKey.value = null
+  if (machineGone(m)) return
+  const known = fileOfCode.get(code)
+  if (known === undefined) {
+    if (resolving === code || !ready()) return
+    resolve(r, route.fullPath, code)
+    return
+  }
+  // A code of another machine's file, put on this machine's address.
+  if (known.machine !== m) {
+    fileLinkState.state = 'gone'
+    return
+  }
+  fileLinkState.state = 'none'
+  const line = lineOf(route)
+  const open = fileTabOf(m, known.path)
+  if (open === null) {
+    const tab: Tab = { kind: 'file', machine: m, path: known.path }
+    makeCurrent(line === undefined ? tab : { ...tab, line })
+    return
+  }
+  codeOfTab.set(tabKey(open), code)
+  if (line !== undefined && open.line !== line) {
+    list.value = list.value.map((t) => (t === open ? { ...open, line } : t))
+  }
+  activeKey.value = tabKey(open)
+}
+
+/** Asks the core what `code` is; an answer for an address left meanwhile is dropped. */
+function resolve(r: Router, at: string, code: string): void {
+  resolving = code
+  fileLinkState.state = 'resolving'
+  resolveFileLink(code).then(
+    (file) => {
+      if (r.currentRoute.value.fullPath !== at || resolving !== code) return
+      resolving = null
+      fileOfCode.set(code, file)
+      sync(r)
+    },
+    (e: unknown) => {
+      if (r.currentRoute.value.fullPath !== at || resolving !== code) return
+      resolving = null
+      // Can't reach the core: asked again once it answers (the watch follows `ready`).
+      if (e instanceof Unreachable) return
+      fileLinkState.state = 'gone'
+    },
+  )
 }
 
 /** A file's tab whose machine is gone: closed as a conversation's would be. */
@@ -322,6 +470,15 @@ export function startTabs(r: Router): void {
   previousActive = null
   lastPath = null
   leaving = null
+  forgetCodes()
+  fileLinkState.state = 'none'
+  watch(
+    () => lockState.locked || !session.signedIn,
+    (away) => {
+      if (away) forgetCodes()
+    },
+    { immediate: true },
+  )
   // Only what this window kept says it is not new: what it writes from now on does not count.
   const own = readSaved(() => sessionStorage, TABS_KEY)
   const saved = own ?? readSaved(() => localStorage, TABS_LAST_KEY)
@@ -345,6 +502,7 @@ export function startTabs(r: Router): void {
       return [
         route.fullPath,
         signedOut(),
+        ready(),
         lockState.returnedFromLock,
         machinesState.loaded,
         machinesState.order.join('\u0000'),

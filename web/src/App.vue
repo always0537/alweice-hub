@@ -31,7 +31,7 @@ import { loadState } from './state'
 import { texts } from './texts'
 import { closeDialog, setDrawer, ui } from './ui'
 import { useSidebarLayout } from './useSidebarLayout'
-import { startTabs } from './workspace/tabs'
+import { activeTab, fileLinkState, startTabs } from './workspace/tabs'
 
 const router = useRouter()
 const route = useRoute()
@@ -61,12 +61,23 @@ const sessionId = computed(() => selectedSessionId(route))
 const machine = computed(() => selectedMachine(route))
 
 /**
- * What the conversation area shows: the empty state on / and for an address whose conversation
- * is not on the list (the address stays as it is), Loading… until the list is there, otherwise
- * the conversation. /agents draws nothing: it opens Agent settings and goes to /.
+ * What the main area shows: the empty state on /, Loading… until the list is there, otherwise
+ * the conversation. An address whose conversation is not on the list once the list is there
+ * shows the empty state and stays as it is; a conversation open as a tab that goes meanwhile
+ * closes its tab, and the address moves to the tab next to it or to / (workspace/tabs.ts). A
+ * file's address shows Loading… while its code is read, "This link no longer works." when the
+ * code does not work (or is another machine's), the empty state once its machine is removed,
+ * otherwise the file's tab. /agents draws nothing: it opens Agent settings and goes to /.
  */
 const content = computed(() => {
   if (route.path === '/') return 'empty'
+  if (typeof route.params.code === 'string') {
+    const m = typeof route.params.machine === 'string' ? route.params.machine : 'local'
+    if (machinesState.loaded && !machinesState.order.includes(m)) return 'empty'
+    if (fileLinkState.state === 'gone') return 'link-gone'
+    if (fileLinkState.state === 'resolving' || activeTab.value?.kind !== 'file') return 'loading'
+    return 'page'
+  }
   if (sessionId.value === null) return 'address'
   // Another machine not (or no longer) on the list: its conversation is gone too.
   if (machinesState.loaded && !machinesState.order.includes(machine.value)) return 'empty'
@@ -198,6 +209,9 @@ onMounted(async () => {
         <EmptyState v-if="content === 'empty'" />
         <p v-else-if="content === 'loading'" class="p-6 text-[13.5px] text-muted" data-test="content-loading">
           {{ texts.loading }}
+        </p>
+        <p v-else-if="content === 'link-gone'" class="p-6 text-[13.5px] text-muted" data-test="link-gone">
+          {{ texts.linkGone }}
         </p>
         <RouterView v-else />
       </div>

@@ -4,12 +4,14 @@ import { describe, expect, it, vi } from 'vitest'
 import { resetSession } from '../src/session'
 import { resetSessions } from '../src/sessions'
 import type { MachineView, Session } from '../src/api'
+import FileTab from '../src/components/files/FileTab.vue'
 import { peekConversation } from '../src/conversations'
 import { lockNow, lockState } from '../src/lock'
 import {
   activeTab,
   closeTab,
   moveTab,
+  openFile,
   TABS_KEY,
   TABS_LAST_KEY,
   tabKey,
@@ -21,6 +23,7 @@ import {
   calls,
   error,
   lastSocket,
+  later,
   open,
   router,
   sessionOf,
@@ -549,5 +552,172 @@ describe('kept in this browser', () => {
     expect(own()).toBeNull()
     expect(last()).toBeNull()
     expect(tabs.value).toEqual([])
+  })
+})
+
+describe('files', () => {
+  const windowsBox: MachineView = {
+    id: 'a',
+    name: 'box',
+    target: 'wc@box',
+    os: 'windows',
+    state: 'connected',
+    reason: null,
+    actions: [],
+    warnings: [],
+    compatible: true,
+    remoteVersion: '0.8.0',
+    remoteApi: 1,
+  }
+  const linkPosts = () => calls.filter((c) => c.method === 'POST' && c.path === '/api/files/link')
+  const resolvePosts = () =>
+    calls.filter((c) => c.method === 'POST' && c.path === '/api/files/link/resolve')
+  const file = (path: string, machine = 'local', line?: number): Tab =>
+    line === undefined ? { kind: 'file', machine, path } : { kind: 'file', machine, path, line }
+
+  /** Signed in with S1 and machine `a` (Windows), on `at`. */
+  async function withBox(at = '/sessions/S1') {
+    signedInWith([sessionOf('S1')])
+    answer('GET /api/machines', { status: 200, body: { machines: [windowsBox], configHosts: [] } })
+    answer('GET /api/machines/a/api/sessions', {
+      status: 200,
+      body: { sessions: [], seq: 0, run: 'Ra' },
+    })
+    answer('GET /api/machines/a/api/agents', { status: 200, body: { agents: [] } })
+    await open(at)
+  }
+
+  it('opens a file as a tab with its code in the address, once per file', async () => {
+    answer(
+      'POST /api/files/link',
+      { status: 200, body: { code: 'c1' } },
+      { status: 200, body: { code: 'c2' } },
+      { status: 200, body: { code: 'c3' } },
+    )
+    await withBox()
+    openFile('local', '/w/a.md')
+    await settle()
+    expect(linkPosts().map((c) => JSON.parse(c.body!))).toEqual([
+      { machine: 'local', path: '/w/a.md' },
+    ])
+    expect(router.currentRoute.value.fullPath).toBe('/files/c1')
+    expect(activeTab.value).toEqual(file('/w/a.md'))
+
+    openFile('a', 'C:\\W\\A.md', 3)
+    await settle()
+    expect(router.currentRoute.value.fullPath).toBe('/m/a/files/c2?line=3')
+    expect(activeTab.value).toEqual(file('C:\\W\\A.md', 'a', 3))
+
+    // The same file of a Windows machine, spelled otherwise: its tab, at the new line.
+    openFile('a', 'c:/w/a.md', 7)
+    await settle()
+    expect(tabs.value).toEqual([session('S1'), file('/w/a.md'), file('C:\\W\\A.md', 'a', 7)])
+    expect(router.currentRoute.value.fullPath).toBe('/m/a/files/c2?line=7')
+    expect(linkPosts()).toHaveLength(2)
+
+    // Gone to again from another tab: the code is known.
+    await go('/sessions/S1')
+    openFile('local', '/w/a.md')
+    await settle()
+    expect(router.currentRoute.value.fullPath).toBe('/files/c1')
+    expect(linkPosts()).toHaveLength(2)
+    // Nothing of the path is in the address.
+    expect(router.currentRoute.value.fullPath).not.toContain('a.md')
+  })
+
+  it('an address opens its file once its code is read', async () => {
+    const reply = later()
+    answer('POST /api/files/link/resolve', reply.reply)
+    signedInWith([])
+    await open('/files/zz')
+    expect(resolvePosts().map((c) => JSON.parse(c.body!))).toEqual([{ code: 'zz' }])
+    expect(wrapper.get('[data-test=content-loading]').text()).toBe('Loading…')
+    reply.give({ status: 200, body: { machine: 'local', path: '/w/b.txt' } })
+    await settle()
+    expect(activeTab.value).toEqual(file('/w/b.txt'))
+    const tab = wrapper.findComponent(FileTab)
+    expect(tab.props()).toEqual({ machine: 'local', path: '/w/b.txt', line: undefined })
+    expect(resolvePosts()).toHaveLength(1)
+  })
+
+  it('the line of the address is taken when it is a whole number', async () => {
+    answer('POST /api/files/link/resolve', {
+      status: 200,
+      body: { machine: 'local', path: '/w/b.txt' },
+    })
+    signedInWith([])
+    await open('/files/zz?line=0')
+    expect(activeTab.value).toEqual(file('/w/b.txt'))
+    await go('/files/zz?line=12')
+    expect(activeTab.value).toEqual(file('/w/b.txt', 'local', 12))
+  })
+
+  it('a code that no longer works opens nothing', async () => {
+    answer('POST /api/files/link/resolve', error(404, 'LINK_GONE', 'gone'))
+    signedInWith([])
+    await open('/files/zz')
+    expect(wrapper.get('[data-test=link-gone]').text()).toBe('This link no longer works.')
+    expect(tabs.value).toEqual([])
+    expect(wrapper.find('[data-test=unreachable]').exists()).toBe(false)
+  })
+
+  it("another machine's code on a machine's address no longer works", async () => {
+    answer('POST /api/files/link/resolve', {
+      status: 200,
+      body: { machine: 'local', path: '/w/b.txt' },
+    })
+    await withBox('/m/a/files/zz')
+    expect(wrapper.get('[data-test=link-gone]').text()).toBe('This link no longer works.')
+    expect(tabs.value).toEqual([])
+  })
+
+  it("a file's tab stays when lists change; locking forgets the codes", async () => {
+    answer('POST /api/files/link', { status: 200, body: { code: 'c1' } })
+    await withBox()
+    lastSocket().serverOpen()
+    lastSocket().serverSend({ ...hello, data: { run: 'R', machines: { a: 'Ra' } } })
+    openFile('local', '/w/a.md')
+    await settle()
+    await removed('S1', 1)
+    expect(tabs.value).toEqual([file('/w/a.md')])
+    expect(path()).toBe('/files/c1')
+
+    await go('/')
+    lockNow()
+    await settle()
+    answer('POST /api/unlock', { status: 204 })
+    await wrapper.get('[data-test=lock-password]').setValue('pw')
+    await wrapper.get('[data-test=lock-screen] form').trigger('submit')
+    await settle()
+    expect(tabs.value).toEqual([file('/w/a.md')])
+    openFile('local', '/w/a.md')
+    await settle()
+    expect(linkPosts()).toHaveLength(2)
+  })
+
+  it("a machine removed closes its files' tabs", async () => {
+    answer(
+      'POST /api/files/link',
+      { status: 200, body: { code: 'c1' } },
+      { status: 200, body: { code: 'c2' } },
+    )
+    await withBox()
+    lastSocket().serverOpen()
+    lastSocket().serverSend({ ...hello, data: { run: 'R', machines: { a: 'Ra' } } })
+    openFile('a', 'C:\\w\\a.md')
+    await settle()
+    openFile('local', '/w/a.md')
+    await settle()
+    expect(tabs.value).toHaveLength(3)
+    lastSocket().serverSend({
+      machine: 'local',
+      seq: 1,
+      type: 'machine.removed',
+      session: null,
+      data: { id: 'a' },
+    })
+    await settle()
+    expect(tabs.value).toEqual([session('S1'), file('/w/a.md')])
+    expect(path()).toBe('/files/c2')
   })
 })
