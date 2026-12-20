@@ -414,6 +414,12 @@ export const texts = {
   filesOfflineStale: (name: string) => `${name} is offline. This may be out of date.`,
   filesOutdated: (name: string, version: string) =>
     `${name} runs Hub ${version}. Update it in Machines to browse its files.`,
+  // Changing files in the panel (PRD-38).
+  filesManageOutdated: (name: string, version: string) =>
+    `${name} runs Hub ${version}. Update it in Machines to manage its files.`,
+  downloadTooMany: (n: number) => `Select at most ${n} items to download.`,
+  /** An item the panel could not change because the machine did not answer. */
+  cantReachShort: "Can't reach this machine.",
   fileSize: (n: number) =>
     n < 1024
       ? `${n} B`
