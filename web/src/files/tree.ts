@@ -5,7 +5,7 @@
 // Every request of a folder takes a number; an answer that is not the folder's latest, or comes
 // for another machine than the tree's, or after `resetTree`, is dropped, so an old answer never
 // replaces what was asked for since.
-import { markRaw, reactive } from 'vue'
+import { markRaw, reactive, shallowReactive } from 'vue'
 import { ApiError, Unreachable, type MachineId } from '../api'
 import { listDir, type DirEntry, type DirPage } from './api'
 import type { PanelLocation } from './panel'
@@ -51,6 +51,12 @@ export const treeState = reactive({
 const asked = new Map<string, number>()
 let counter = 0
 
+/**
+ * Why the next page of a folder could not be read, for the very state it was asked from: the
+ * tree shows it with Retry in place of the page, and any newer state of the folder forgets it.
+ */
+const moreFailed = shallowReactive(new Map<string, { state: FolderState; message: string }>())
+
 /** A new number for folder `key`; its answers before this one are dropped. */
 function ask(key: string): number {
   const n = ++counter
@@ -67,6 +73,7 @@ function useMachine(m: MachineId): void {
   treeState.machine = m
   treeState.folders.clear()
   asked.clear()
+  moreFailed.clear()
 }
 
 const readyOf = (page: DirPage, entries: DirEntry[]): Ready => ({
@@ -145,10 +152,12 @@ export async function loadMore(m: MachineId, path: string): Promise<void> {
     const first = await listDir(m, path, 0)
     if (!current(m, key, n)) return
     treeState.folders.set(key, readyOf(first, first.entries))
-  } catch {
+  } catch (e) {
     // Kept as it was, the very same state: the tree asks again only for a folder read anew, not
-    // over and over for one that fails.
-    if (current(m, key, n)) treeState.folders.set(key, state)
+    // over and over for one that fails. Can't reach the core: the app says so.
+    if (!current(m, key, n)) return
+    treeState.folders.set(key, state)
+    if (e instanceof ApiError) moreFailed.set(key, { state, message: e.message })
   }
 }
 
@@ -275,7 +284,19 @@ export function rowsOf(loc: PanelLocation): TreeRow[] {
       if (expanded) walk(path, childKey, depth + 1)
     }
     if (state.entries.length < state.total) {
-      rows.push({ kind: 'more', key: `more:${key}`, folder, depth })
+      const failed = moreFailed.get(key)
+      if (failed?.state === state) {
+        rows.push({
+          kind: 'error',
+          key: `more:${key}`,
+          folder,
+          depth,
+          message: failed.message,
+          retry: true,
+        })
+      } else {
+        rows.push({ kind: 'more', key: `more:${key}`, folder, depth })
+      }
     }
   }
   walk(loc.root, pathKey(m, loc.root), 0)
@@ -294,6 +315,7 @@ export function dropFoldersOutside(loc: PanelLocation): void {
     if (keep.has(key)) continue
     treeState.folders.delete(key)
     asked.delete(key)
+    moreFailed.delete(key)
   }
 }
 
@@ -303,4 +325,5 @@ export function resetTree(): void {
   treeState.folders.clear()
   asked.clear()
   refreshing.clear()
+  moreFailed.clear()
 }

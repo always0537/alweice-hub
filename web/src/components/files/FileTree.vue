@@ -176,6 +176,13 @@ function onKey(e: KeyboardEvent) {
   if (to >= 0) moveTo(to)
 }
 
+/** Tries again what failed: the next page of a folder read, else the folder. */
+function retry(folder: string) {
+  const state = treeState.folders.get(pathKey(machine, folder))
+  if (state?.status === 'ready') void loadMore(machine, folder)
+  else void loadFolder(machine, folder)
+}
+
 const canRead = () => !stale && panelReady() && filesSupport(machine) === 'ok'
 
 // An open folder not read yet is read as it shows, in view or not.
@@ -365,7 +372,7 @@ const indent = (depth: number) => ({ paddingLeft: `${4 + depth * 12}px` })
             class="shrink-0 rounded-md border border-line px-2 text-xs text-muted hover:text-fg disabled:opacity-40"
             :disabled="stale"
             data-test="tree-retry"
-            @click="loadFolder(machine, row.folder)"
+            @click="retry(row.folder)"
           >
             {{ texts.retry }}
           </button>

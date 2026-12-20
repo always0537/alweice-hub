@@ -757,10 +757,14 @@ describe('a big folder (V19)', () => {
 })
 
 describe('a next page that fails', () => {
-  it('is not asked for over and over', async () => {
+  it('says why with Retry, and is not asked for over and over', async () => {
     signedInWith([S1])
     answer(LIST('/w/p'), page('/w/p', files(0, 2000), { parent: '/w', total: 2500 }))
-    answer(LIST('/w/p', 2000), error(400, 'DIR_UNREADABLE', 'Cannot open that folder.'))
+    answer(
+      LIST('/w/p', 2000),
+      error(400, 'DIR_UNREADABLE', 'Cannot open that folder.'),
+      { status: 200, body: { ...page('/w/p', files(2000, 2500), { total: 2500 }).body, offset: 2000 } },
+    )
     await openPanel()
     const tree = wrapper.get('[data-test=tree]').element as HTMLElement
     tree.scrollTop = 2000 * 28 - 768
@@ -770,7 +774,17 @@ describe('a next page that fails', () => {
     tree.dispatchEvent(new Event('scroll'))
     await settle()
     expect(listed(LIST('/w/p', 2000))).toBe(1)
-    expect(byTest('tree-more').exists()).toBe(true)
+    expect(byTest('tree-more').exists()).toBe(false)
+    expect(byTest('tree-error').text()).toContain('Cannot open that folder.')
+
+    await wrapper.get('[data-test=tree-retry]').trigger('click')
+    await settle()
+    expect(listed(LIST('/w/p', 2000))).toBe(2)
+    expect(byTest('tree-error').exists()).toBe(false)
+    tree.scrollTop = 2500 * 28 - 768
+    tree.dispatchEvent(new Event('scroll'))
+    await settle()
+    expect(names()).toContain('f2499')
   })
 })
 
