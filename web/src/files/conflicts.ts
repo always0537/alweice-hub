@@ -7,7 +7,6 @@ import type { Answer, Answers } from './manage'
 export interface ConflictQuestion {
   /** What the answer is kept under: the caller's key for this conflict. */
   key: string
-  /** What is shown. */
   name: string
   existing: 'file' | 'dir'
   incoming: 'file' | 'dir'
@@ -100,7 +99,7 @@ export function closeConflicts(): void {
   if (a) finish(a, null)
 }
 
-/** Calls off every set, shown or waiting; for tests and signing out. */
+/** Calls off every set, shown or waiting; for tests. */
 export function resetConflicts(): void {
   for (const a of [...waiting]) finish(a, null)
   closeConflicts()

@@ -79,7 +79,6 @@ export function notify(result: NoticeResult): void {
   }
 }
 
-/** Takes the notice away. */
 export function hideNotice(): void {
   clearTimeout(timer)
   timer = undefined

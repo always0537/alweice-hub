@@ -2,6 +2,7 @@
 // events, read again after missed events, and the calls that change a job.
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { effectScope } from 'vue'
 import { ApiError, type MachineView } from '../src/api'
 import { startEvents, stopEvents } from '../src/events'
 import {
@@ -261,5 +262,21 @@ describe('changing a job', () => {
     expect((e as ApiError).code).toBe(code)
     expect(listReads()).toBe(2)
     expect(list.value[0]!.state).toBe('running')
+  })
+})
+
+describe('a list first asked for by a component', () => {
+  it('keeps following the sign-in after that component is gone', async () => {
+    answer('GET /api/files/jobs', listed(job('J1')), listed(job('J2')))
+    const scope = effectScope()
+    const list = scope.run(() => jobs('local'))!
+    await flushPromises()
+    scope.stop()
+    lockState.locked = true
+    await flushPromises()
+    expect(list.value).toEqual([])
+    lockState.locked = false
+    await flushPromises()
+    expect(list.value.map((j) => j.id)).toEqual(['J2'])
   })
 })

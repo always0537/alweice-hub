@@ -197,12 +197,10 @@ export async function restoreAsking(
   })
 }
 
-/** Deletes the trash items `ids` of machine `m` for good. */
 export async function deleteForever(m: MachineId, ids: string[]): Promise<void> {
   await call(m, 'POST', '/api/files/trash/delete', { ids })
 }
 
-/** Deletes everything in machine `m`'s trash for good. */
 export async function emptyTrash(m: MachineId): Promise<void> {
   await call(m, 'POST', '/api/files/trash/empty', {})
 }

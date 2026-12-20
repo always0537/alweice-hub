@@ -2,7 +2,7 @@
 // part of the page: read once when first asked for, then kept up by `files.job` events, and read
 // again whenever events may have been missed (a resync, the machine connected again). Signing
 // out or locking empties every list; it is read again once the page is usable.
-import { ref, type Ref, watch, type WatchStopHandle } from 'vue'
+import { effectScope, ref, type Ref, watch, type WatchStopHandle } from 'vue'
 import { ApiError, type MachineId, request } from '../api'
 import { onAgentEvent, onMachineResync, onResync } from '../events'
 import { lockState } from '../lock'
@@ -41,6 +41,9 @@ interface MachineJobs {
 
 const machines = new Map<MachineId, MachineJobs>()
 let stopListening: (() => void) | null = null
+// The lists outlive whatever first asked for them (a component, mounted while the panel shows):
+// their watches must not stop with it.
+const detached = effectScope(true)
 
 const usable = () => session.phase === 'ready' && session.signedIn && !lockState.locked
 
@@ -96,10 +99,12 @@ function listen() {
     }),
     onResync(() => void read('local')),
     onMachineResync((m) => void read(m)),
-    watch(usable, (now) => {
-      if (!now) empty()
-      else for (const m of machines.keys()) void read(m)
-    }),
+    detached.run(() =>
+      watch(usable, (now) => {
+        if (!now) empty()
+        else for (const m of machines.keys()) void read(m)
+      }),
+    )!,
   ]
   stopListening = () => {
     for (const stop of stops) stop()
@@ -112,12 +117,14 @@ export function jobs(m: MachineId): Ref<Job[]> {
   if (known) return known.list
   if (!stopListening) listen()
   const list = ref<Job[]>([])
-  const stopState = watch(
-    () => (m === 'local' ? 'connected' : machineOf(m)?.state),
-    (state, before) => {
-      if (state === 'connected' && before !== 'connected') void read(m)
-    },
-  )
+  const stopState = detached.run(() =>
+    watch(
+      () => (m === 'local' ? 'connected' : machineOf(m)?.state),
+      (state, before) => {
+        if (state === 'connected' && before !== 'connected') void read(m)
+      },
+    ),
+  )!
   machines.set(m, { list, heard: null, reads: 0, stopState })
   void read(m)
   return list
