@@ -47,13 +47,13 @@ export function useOpenButtons(paths: () => (string | null)[], elements: () => E
     const item = await checkPath(t.m, t.abs)
     if (gone) return
     if (item !== null) memo.set(t.key, item)
-    // Tried again the next time it shows.
-    else if (el.isConnected && on.value) observe(el, t)
+    // Tried again the next time it comes on screen.
+    else if (el.isConnected && on.value) observe(el, t, true)
   }
 
-  function observe(el: Element, t: Target) {
+  function observe(el: Element, t: Target, afterLeaving = false) {
     watched.add(el)
-    watcher?.observe(el, () => void check(el, t))
+    watcher?.observe(el, () => void check(el, t), { afterLeaving })
   }
 
   function refresh() {

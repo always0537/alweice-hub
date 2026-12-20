@@ -61,9 +61,9 @@ function forget(el: Element) {
   watcher?.unobserve(el)
 }
 
-function watchFor(el: Element) {
+function watchFor(el: Element, afterLeaving = false) {
   watched.add(el)
-  watcher?.observe(el, () => void check(el))
+  watcher?.observe(el, () => void check(el), { afterLeaving })
 }
 
 async function check(el: Element) {
@@ -74,8 +74,8 @@ async function check(el: Element) {
   const item = await checkPath(m, named.path)
   if (gone) return
   if (item === null) {
-    // Tried again the next time it shows.
-    if (el.isConnected && on.value && ctx.value.machine === m) watchFor(el)
+    // Tried again the next time it comes on screen.
+    if (el.isConnected && on.value && ctx.value.machine === m) watchFor(el, true)
     return
   }
   memo.set(named.key, item)

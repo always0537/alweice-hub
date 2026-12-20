@@ -14,6 +14,7 @@ import {
   intersect,
   intersectAll,
   lastSocket,
+  leave,
   open,
   router,
   sessionOf,
@@ -273,6 +274,28 @@ describe('what is checked (V8, V9)', () => {
     expect(stats()).toHaveLength(2)
     expect(statPaths(1)).toEqual(['/w/b.ts'])
     expect(links().map((l) => l.text())).toEqual(['a.ts', 'b.ts', 'dir/', 'a.ts', 'b.ts'])
+  })
+})
+
+describe('a check that failed', () => {
+  it('is tried again once the answer comes back on screen', async () => {
+    await openS1([u(), a('See `a.ts`.')])
+    answer('POST /api/files/stat', 'network-error')
+    intersectAll()
+    await settle()
+    expect(stats()).toHaveLength(1)
+    expect(links()).toHaveLength(0)
+    // Still on screen: not asked again at once.
+    intersectAll()
+    await settle()
+    expect(stats()).toHaveLength(1)
+
+    stat({ path: '/w/a.ts', kind: 'file' })
+    leave()
+    intersectAll()
+    await settle()
+    expect(stats()).toHaveLength(2)
+    expect(links().map((l) => l.text())).toEqual(['a.ts'])
   })
 })
 

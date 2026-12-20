@@ -179,21 +179,30 @@ export function linksOn(m: MachineId): boolean {
   return filesSupport(m) === 'ok'
 }
 
-/** Calls an element's `onVisible` each time it comes on screen; one per component. */
+/**
+ * Calls an element's `onVisible` each time it comes on screen; one per component. `afterLeaving`:
+ * not while it is on screen now, only once it left and came back (an observer reports an element
+ * already on screen at once, so a check that failed would otherwise be tried again at once).
+ */
 export function visibilityWatcher(): {
-  observe(el: Element, onVisible: () => void): void
+  observe(el: Element, onVisible: () => void, opts?: { afterLeaving?: boolean }): void
   unobserve(el: Element): void
   stop(): void
 } {
   let observer: IntersectionObserver | null = null
   let stopped = false
-  const handlers = new Map<Element, () => void>()
+  const handlers = new Map<Element, { onVisible: () => void; armed: boolean }>()
   return {
-    observe(el, onVisible) {
+    observe(el, onVisible, opts = {}) {
       if (stopped) return
-      handlers.set(el, onVisible)
+      handlers.set(el, { onVisible, armed: !opts.afterLeaving })
       observer ??= new IntersectionObserver((entries) => {
-        for (const e of entries) if (e.isIntersecting) handlers.get(e.target)?.()
+        for (const e of entries) {
+          const h = handlers.get(e.target)
+          if (!h) continue
+          if (!e.isIntersecting) h.armed = true
+          else if (h.armed) h.onVisible()
+        }
       })
       observer.observe(el)
     },

@@ -15,6 +15,7 @@ import {
   intersect,
   intersectAll,
   lastSocket,
+  leave,
   open,
   sessionOf,
   setTouchPrimary,
@@ -214,6 +215,27 @@ describe('changed files (V12)', () => {
     await openS1(CHANGED)
     const btn = rowOf('src/a.ts').get('[data-test=changed-file-open]')
     expect(btn.classes()).not.toContain('opacity-0')
+  })
+})
+
+describe('a check that failed', () => {
+  it('is tried again once the row comes back on screen', async () => {
+    await openS1([u(), edit('src/a.ts'), a()])
+    answer('POST /api/files/stat', 'network-error')
+    intersectAll()
+    await settle()
+    intersectAll()
+    await settle()
+    expect(stats()).toHaveLength(1)
+    const btn = () => rowOf('src/a.ts').get('[data-test=changed-file-open]')
+    expect(btn().classes()).toContain('invisible')
+
+    stat({ path: '/w/src/a.ts', kind: 'file' })
+    leave()
+    intersectAll()
+    await settle()
+    expect(stats()).toHaveLength(2)
+    expect(btn().classes()).not.toContain('invisible')
   })
 })
 

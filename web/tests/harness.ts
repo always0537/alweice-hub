@@ -95,14 +95,21 @@ export class FakeIntersectionObserver {
 if (typeof window.IntersectionObserver !== 'function') {
   window.IntersectionObserver = FakeIntersectionObserver as unknown as typeof IntersectionObserver
 }
-/** Reports every observed element (or only `el`) as on screen. */
-export function intersect(el?: Element): void {
+function report(isIntersecting: boolean, el?: Element) {
   for (const o of [...FakeIntersectionObserver.all]) {
     const shown = [...o.targets].filter((t) => el === undefined || t === el)
     if (shown.length === 0) continue
-    const entries = shown.map((target) => ({ target, isIntersecting: true }))
+    const entries = shown.map((target) => ({ target, isIntersecting }))
     o.callback(entries as unknown as IntersectionObserverEntry[], o as unknown as IntersectionObserver)
   }
+}
+/** Reports every observed element (or only `el`) as on screen. */
+export function intersect(el?: Element): void {
+  report(true, el)
+}
+/** Reports every observed element (or only `el`) as off screen. */
+export function leave(el?: Element): void {
+  report(false, el)
 }
 export function intersectAll(): void {
   intersect()
