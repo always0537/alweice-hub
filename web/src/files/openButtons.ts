@@ -33,6 +33,10 @@ export function useOpenButtons(
   const watcher = ctx ? visibilityWatcher() : null
   const memo = reactive(new Map<string, StatItem>())
   const watched = new Set<Element>()
+  /** Paths whose check failed: tried again only once they come back on screen. */
+  const failed = new Set<string>()
+  /** Bumped by `changed`: a missing answer to a check sent before it may be out of date. */
+  let epoch = 0
   let gone = false
 
   function targetOf(path: string | null): Target | null {
@@ -49,11 +53,20 @@ export function useOpenButtons(
 
   async function check(el: Element, t: Target) {
     forget(el)
+    const at = epoch
     const item = await checkPath(t.m, t.abs)
     if (gone) return
-    if (item !== null) memo.set(t.key, item)
-    // Tried again the next time it comes on screen.
-    else if (el.isConnected && on.value) observe(el, t, true)
+    if (item === null) {
+      failed.add(t.key)
+      if (el.isConnected && on.value) observe(el, t, true)
+      return
+    }
+    failed.delete(t.key)
+    if (item.kind === 'missing' && at !== epoch) {
+      if (el.isConnected && on.value) observe(el, t)
+      return
+    }
+    memo.set(t.key, item)
   }
 
   function observe(el: Element, t: Target, afterLeaving = false) {
@@ -72,7 +85,7 @@ export function useOpenButtons(
       if (!t || !el || memo.has(t.key)) return
       const item = knownPath(t.m, t.abs)
       if (item) memo.set(t.key, item)
-      else observe(el, t)
+      else observe(el, t, failed.has(t.key))
     })
   }
 
@@ -86,6 +99,7 @@ export function useOpenButtons(
       watch(
         changed,
         () => {
+          epoch++
           for (const [key, item] of memo) if (item.kind === 'missing') memo.delete(key)
           refresh()
         },

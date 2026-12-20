@@ -297,6 +297,24 @@ describe('a check that failed', () => {
     expect(stats()).toHaveLength(2)
     expect(links().map((l) => l.text())).toEqual(['a.ts'])
   })
+
+  it('is not tried again at once while the answer streams', async () => {
+    await openS1([u()], { state: 'running' })
+    let seq = 5
+    const send = async (type: string, data: unknown) => {
+      lastSocket().serverSend({ machine: 'local', seq: ++seq, type: `session.${type}`, session: 'S1', data })
+      await settle()
+    }
+    await send('turn_started', {})
+    await send('text', { messageId: 'm1', delta: 'See `a.ts`.' })
+    answer('POST /api/files/stat', 'network-error')
+    intersectAll()
+    await settle()
+    await send('text', { messageId: 'm1', delta: ' More.' })
+    intersectAll()
+    await settle()
+    expect(stats()).toHaveLength(1)
+  })
 })
 
 describe('another machine (V10)', () => {

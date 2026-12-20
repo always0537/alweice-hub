@@ -15,6 +15,7 @@ import {
   intersect,
   intersectAll,
   lastSocket,
+  later,
   leave,
   open,
   sessionOf,
@@ -319,6 +320,50 @@ describe('tool cards (V13)', () => {
     expect(stats()).toHaveLength(2)
     expect(statPaths(1)).toEqual(['/w/new.ts'])
     expect(btn().classes()).not.toContain('invisible')
+  })
+
+  it('a write whose result comes while its check is on its way asks again', async () => {
+    await openS1([u()], { state: 'running' })
+    const event = (seq: number, type: string, data: unknown) =>
+      lastSocket().serverSend({ machine: 'local', seq, type: `session.${type}`, session: 'S1', data })
+    event(6, 'turn_started', {})
+    event(7, 'tool_call', { toolCallId: 't1', title: 'Write new.ts', kind: 'write', target: 'new.ts' })
+    await settle()
+    await unfold()
+    const first = later()
+    answer('POST /api/files/stat', first.reply)
+    intersectAll()
+    await settle()
+    event(8, 'tool_result', { toolCallId: 't1', ok: true })
+    await settle()
+    first.give({ status: 200, body: { items: [{ path: '/w/new.ts', kind: 'missing' }] } })
+    await settle()
+
+    stat({ path: '/w/new.ts', kind: 'file' })
+    intersectAll()
+    await settle()
+    expect(stats()).toHaveLength(2)
+    expect(cardOf('new.ts').get('[data-test=tool-open]').classes()).not.toContain('invisible')
+  })
+
+  it('a failed check waits until the row comes back on screen, also after a new row', async () => {
+    await openS1([u()], { state: 'running' })
+    const event = (seq: number, type: string, data: unknown) =>
+      lastSocket().serverSend({ machine: 'local', seq, type: `session.${type}`, session: 'S1', data })
+    event(6, 'turn_started', {})
+    event(7, 'tool_call', { toolCallId: 't1', title: 'Read r.ts', kind: 'read', target: 'r.ts' })
+    await settle()
+    await unfold()
+    answer('POST /api/files/stat', 'network-error')
+    intersectAll()
+    await settle()
+    expect(stats()).toHaveLength(1)
+    // The card draws again with its result: still not asked again while it stays on screen.
+    event(8, 'tool_result', { toolCallId: 't1', ok: true, output: 'x' })
+    await settle()
+    intersectAll()
+    await settle()
+    expect(stats()).toHaveLength(1)
   })
 })
 

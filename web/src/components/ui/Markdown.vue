@@ -41,6 +41,9 @@ const memo = new Map<string, StatItem>()
 type Named = { key: string; path: string; line?: number }
 const info = new WeakMap<Element, Named>()
 const watched = new Set<Element>()
+/** Paths whose check failed: tried again only once they come back on screen, also after the
+ *  answer draws again (otherwise every streamed piece would ask again at once). */
+const failed = new Set<string>()
 onBeforeUnmount(() => watcher?.stop())
 
 const LINK_ATTRS = { role: 'link', tabindex: '0', 'data-test': 'path-link' }
@@ -74,10 +77,11 @@ async function check(el: Element) {
   const item = await checkPath(m, named.path)
   if (gone) return
   if (item === null) {
-    // Tried again the next time it comes on screen.
+    failed.add(named.key)
     if (el.isConnected && on.value && ctx.value.machine === m) watchFor(el, true)
     return
   }
+  failed.delete(named.key)
   memo.set(named.key, item)
   if (!on.value || !root.value) return
   for (const code of root.value.querySelectorAll('code')) {
@@ -109,7 +113,7 @@ function scan() {
       if (item) memo.set(key, item)
     }
     if (item) link(el, item)
-    else watchFor(el)
+    else watchFor(el, failed.has(key))
   }
 }
 
