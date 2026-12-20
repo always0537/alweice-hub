@@ -395,6 +395,39 @@ export const texts = {
   tabCount: (n: number) => `${n} tabs`,
   /** A file's address whose code no longer works (PRD-37). */
   linkGone: 'This link no longer works.',
+  // A file's tab (PRD-37): what it shows besides the file, and the text viewer's controls.
+  fileEmpty: 'This file is empty.',
+  noPreview: 'No preview for this file.',
+  fileGone: 'This file is no longer here.',
+  fileUnreadable: 'Cannot read this file.',
+  reopenWithEncoding: 'Reopen with encoding',
+  wrapLines: 'Wrap lines',
+  download: 'Download',
+  filesOffline: (name: string) => `${name} is offline.`,
+  filesOfflineStale: (name: string) => `${name} is offline. This may be out of date.`,
+  filesOutdated: (name: string, version: string) =>
+    `${name} runs Hub ${version}. Update it in Machines to browse its files.`,
+  fileSize: (n: number) =>
+    n < 1024
+      ? `${n} B`
+      : n < 1024 ** 2
+        ? `${(n / 1024).toFixed(1)} KB`
+        : n < 1024 ** 3
+          ? `${(n / 1024 ** 2).toFixed(1)} MB`
+          : `${(n / 1024 ** 3).toFixed(1)} GB`,
+  /** What an encoding is called; one not here shows its WHATWG name in capitals. */
+  encodingName: {
+    'utf-8': 'UTF-8',
+    'utf-16le': 'UTF-16 LE',
+    'utf-16be': 'UTF-16 BE',
+    big5: 'Big5',
+    gbk: 'GBK',
+    gb18030: 'GB18030',
+    shift_jis: 'Shift JIS',
+    'euc-jp': 'EUC-JP',
+    'euc-kr': 'EUC-KR',
+    'windows-1252': 'Windows-1252',
+  } as Record<string, string | undefined>,
   colorTheme: 'Color theme',
   themeName: { monokai: 'Monokai', light: 'Light' },
   openConversationList: 'Open conversation list',
