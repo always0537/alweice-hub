@@ -1,5 +1,6 @@
-// What the layout shows over the pages: which dialog is open, and whether the narrow-screen
-// drawer (the sidebar) is open. Any screen opens them through the functions here; App.vue mounts
+// What the layout shows over the pages: which dialog is open, and whether a narrow-screen
+// drawer is open: the sidebar's on the left or the files panel's on the right (PRD-37), never
+// both. Any screen opens them through the functions here; App.vue mounts
 // the dialogs and the drawer from this state.
 import { reactive } from 'vue'
 import type { MachineId } from './api'
@@ -22,6 +23,8 @@ export interface MachinesOpts {
 export const ui = reactive({
   /** The narrow-screen drawer with the sidebar is open. */
   drawer: false,
+  /** The narrow-screen drawer with the files panel is open (PRD-37). */
+  rightDrawer: false,
   dialog: 'none' as UiDialog,
   /** What New conversation starts with: a working folder already filled in. */
   preset: null as { cwd: string } | null,
@@ -81,7 +84,14 @@ export function closeDialog(): void {
   ui.machinesOpts = null
 }
 
-/** Opens or closes the narrow-screen drawer. */
+/** Opens or closes the narrow-screen drawer with the sidebar; opening it closes the other. */
 export function setDrawer(open: boolean): void {
   ui.drawer = open
+  if (open) ui.rightDrawer = false
+}
+
+/** Opens or closes the narrow-screen drawer with the files panel; opening it closes the other. */
+export function setRightDrawer(open: boolean): void {
+  ui.rightDrawer = open
+  if (open) ui.drawer = false
 }

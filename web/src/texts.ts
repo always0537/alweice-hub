@@ -387,6 +387,8 @@ export const texts = {
   hideSidebar: 'Hide sidebar',
   showSidebar: 'Show sidebar',
   resizeSidebar: 'Drag to resize, double-click to reset',
+  /** The button that opens the files panel, and the panel's name (PRD-37). */
+  files: 'Files',
   colorTheme: 'Color theme',
   themeName: { monokai: 'Monokai', light: 'Light' },
   openConversationList: 'Open conversation list',
