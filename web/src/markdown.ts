@@ -39,4 +39,20 @@ md.renderer.rules.link_open = (tokens, idx, options, _env, self) => {
   return self.renderToken(tokens, idx, options)
 }
 
+// The Hub page's CSP lets https: and data: images load, for Markdown files. Answers are written
+// by an agent: an <img> from another site in one would make the browser reach that site as soon
+// as the answer shows, so such an image becomes a link (http, https, //) or only its text (data:).
+const defaultImage = md.renderer.rules.image!
+md.renderer.rules.image = (tokens, idx, options, env, self) => {
+  const token = tokens[idx]!
+  const src = String(token.attrGet('src') ?? '')
+  const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(src)
+  if (!hasScheme && !src.startsWith('//')) return defaultImage(tokens, idx, options, env, self)
+  const alt = self.renderInlineAsText(token.children ?? [], options, env)
+  if (src.startsWith('//') || /^https?:/i.test(src)) {
+    return `<a href="${esc(src)}" target="_blank" rel="noopener noreferrer">${esc(alt || src)}</a>`
+  }
+  return esc(alt)
+}
+
 export { md }

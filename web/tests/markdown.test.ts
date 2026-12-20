@@ -140,3 +140,42 @@ describe('Markdown', () => {
     expect(done.text()).toBe('done')
   })
 })
+
+describe('images in answers', () => {
+  it('an image from another site is a link, never an img', () => {
+    const w = render('![a](https://e.com/x.png)')
+    expect(w.find('img').exists()).toBe(false)
+    const a = w.get('a')
+    expect(a.attributes('href')).toBe('https://e.com/x.png')
+    expect(a.attributes('target')).toBe('_blank')
+    expect(a.attributes('rel')).toBe('noopener noreferrer')
+    expect(a.text()).toBe('a')
+  })
+
+  it('without alt text the link reads its address', () => {
+    const w = render('![](https://e.com/x.png)')
+    expect(w.find('img').exists()).toBe(false)
+    expect(w.get('a').text()).toBe('https://e.com/x.png')
+  })
+
+  it('an address without a scheme but another host is a link too', () => {
+    const w = render('![a](//e.com/x.png)')
+    expect(w.find('img').exists()).toBe(false)
+    expect(w.get('a').attributes('href')).toBe('//e.com/x.png')
+    expect(w.get('a').text()).toBe('a')
+  })
+
+  it('a data image is only its text', () => {
+    const w = render('![a](data:image/png;base64,iVBORw0KGgo=)')
+    expect(w.find('img').exists()).toBe(false)
+    expect(w.find('a').exists()).toBe(false)
+    expect(w.get('.md').text()).toBe('a')
+  })
+
+  it('a relative image stays an img', () => {
+    const w = render('![a](x.png)')
+    const img = w.get('img')
+    expect(img.attributes('src')).toBe('x.png')
+    expect(img.attributes('alt')).toBe('a')
+  })
+})
