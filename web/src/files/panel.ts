@@ -124,8 +124,16 @@ function place(loc: PanelLocation): void {
   if (panelState.owner !== null) record(panelState.owner, loc)
 }
 
+let changes = 0
+
+/** How many times the user moved the panel: an answer asked for before a move is out of date. */
+export function changeCount(): number {
+  return changes
+}
+
 /** A change the user made: it replaces a first place still waiting for its list. */
 function change(loc: PanelLocation): void {
+  changes++
   pending = null
   place(loc)
 }

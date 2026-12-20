@@ -146,8 +146,9 @@ export async function loadMore(m: MachineId, path: string): Promise<void> {
     if (!current(m, key, n)) return
     treeState.folders.set(key, readyOf(first, first.entries))
   } catch {
-    // Kept as it was; scrolling to the end asks again.
-    if (current(m, key, n)) treeState.folders.set(key, { ...state, loadingMore: false })
+    // Kept as it was, the very same state: the tree asks again only for a folder read anew, not
+    // over and over for one that fails.
+    if (current(m, key, n)) treeState.folders.set(key, state)
   }
 }
 

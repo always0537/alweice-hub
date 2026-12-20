@@ -176,18 +176,37 @@ function onKey(e: KeyboardEvent) {
   if (to >= 0) moveTo(to)
 }
 
-// What is not read yet as it shows: an open folder, and the next page of a big one in view.
+const canRead = () => !stale && panelReady() && filesSupport(machine) === 'ok'
+
+// An open folder not read yet is read as it shows, in view or not.
+watch(
+  () => rows,
+  () => {
+    if (!canRead() || treeState.machine !== machine) return
+    for (const r of rows) {
+      if (r.kind !== 'loading' || r.depth === 0) continue
+      if (!treeState.folders.has(pathKey(machine, r.folder))) void loadFolder(machine, r.folder)
+    }
+  },
+  { immediate: true },
+)
+
+// The next page of a big folder once its end is in view; once per state of the folder, so a
+// page that fails is not asked for again until the folder is read anew.
+const askedMore = new WeakSet<object>()
 watch(
   () => [rows, range.value] as const,
   () => {
-    if (stale || !panelReady() || filesSupport(machine) !== 'ok') return
+    if (!canRead()) return
     const { first, last } = range.value
-    rows.forEach((r, i) => {
-      if (r.kind === 'loading' && r.depth > 0 && treeState.machine === machine) {
-        if (!treeState.folders.has(pathKey(machine, r.folder))) void loadFolder(machine, r.folder)
-      }
-      if (r.kind === 'more' && i >= first && i < last) void loadMore(machine, r.folder)
-    })
+    for (let i = first; i < last; i++) {
+      const r = rows[i]
+      if (r?.kind !== 'more') continue
+      const state = treeState.folders.get(pathKey(machine, r.folder))
+      if (!state || askedMore.has(state)) continue
+      askedMore.add(state)
+      void loadMore(machine, r.folder)
+    }
   },
   { immediate: true },
 )

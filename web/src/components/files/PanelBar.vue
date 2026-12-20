@@ -6,7 +6,7 @@
 import { computed, ref, watch } from 'vue'
 import { ApiError } from '../../api'
 import { listDir, statPaths } from '../../files/api'
-import { goUp, panelState, reveal, setMachine, setRoot } from '../../files/panel'
+import { changeCount, goUp, panelState, reveal, setMachine, setRoot } from '../../files/panel'
 import { parentOf, pathKey } from '../../files/path'
 import { treeState } from '../../files/tree'
 import { machinesState, machineOf } from '../../machines'
@@ -72,12 +72,9 @@ watch(
   () => (typed.value = loc.value?.root ?? ''),
 )
 
-// Each Go takes a number: an answer for an earlier one, or for a place left meanwhile, is dropped.
+// Each Go takes a number: an answer for an earlier one, or one after the panel was moved
+// meanwhile, is dropped. The root read as the machine spells it is not a move.
 let generation = 0
-watch(
-  () => loc.value && `${loc.value.machine}\u0000${loc.value.root}`,
-  () => generation++,
-)
 
 async function go() {
   const text = typed.value.trim()
@@ -85,7 +82,8 @@ async function go() {
   if (!text || !l) return
   const m = l.machine
   const mine = ++generation
-  const stale = () => mine !== generation || panelState.location?.machine !== m
+  const moves = changeCount()
+  const stale = () => mine !== generation || changeCount() !== moves
   try {
     const [item] = await statPaths(m, [text])
     if (stale() || !item) return
