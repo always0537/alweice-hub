@@ -7,5 +7,6 @@
 pub(crate) mod conflicts;
 pub(crate) mod errors;
 pub(crate) mod names;
+pub(crate) mod place;
 
 pub(crate) use hub_platform::HostOs as Os;
