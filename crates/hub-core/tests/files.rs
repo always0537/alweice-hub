@@ -701,6 +701,18 @@ fn raw_is_typed_by_its_extension() {
     }
 }
 
+#[test]
+fn raw_ignores_query_parameters_it_does_not_know() {
+    // The web app gives a picture a new address each time its file changes (`&v=`), and each
+    // time it tries again (`&r=`), so that the browser loads it again.
+    let (c, cookie) = core();
+    let bytes = b"\x89PNG not really".to_vec();
+    let path = file(&c, "a.png", &bytes);
+    let r = get(&c, &cookie, &file_url("raw", &path, "&v=3&r=1"));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.bytes, bytes);
+}
+
 // ---- POST /api/files/link, /api/files/link/resolve ----
 
 fn post(c: &TestCore, cookie: &str, path: &str, body: &Value) -> Resp {

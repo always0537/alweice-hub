@@ -165,7 +165,7 @@ fn options_is_405_without_cors() {
 #[test]
 fn every_response_has_the_csp() {
     let c = core();
-    let csp = "default-src 'self'; frame-ancestors 'none'";
+    let csp = "default-src 'self'; img-src 'self' https: data: blob:; frame-ancestors 'none'";
     let host = format!("evil.example:{}", c.port);
     for r in [
         c.get("/api/auth/state"),
