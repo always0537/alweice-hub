@@ -1,0 +1,284 @@
+// The tab bar, the files panel and the narrow-screen bar (PRD-37): what they show, and what
+// pressing, dragging and resizing them does.
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { MachineView, Session } from '../src/api'
+import AgentLogo from '../src/components/ui/AgentLogo.vue'
+import { resetSession } from '../src/session'
+import { resetSessions } from '../src/sessions'
+import { resetRightPanel } from '../src/workspace/layout'
+import { activeTab, TABS_KEY, tabKey, tabs, type Tab } from '../src/workspace/tabs'
+import { answer, later, open, router, sessionOf, settle, state, useFakeCore, wrapper } from './harness'
+
+useFakeCore()
+
+const setWidth = (value: number) =>
+  Object.defineProperty(window, 'innerWidth', { value, configurable: true })
+
+beforeEach(() => resetRightPanel())
+afterEach(() => setWidth(1024))
+
+const agent = {
+  id: 'A1',
+  name: 'work',
+  kind: 'claude',
+  kindName: 'Claude Code',
+  isDefaultDir: true,
+  dirPath: '/h/.claude',
+  status: 'ok',
+  hint: null,
+}
+const box: MachineView = {
+  id: 'a',
+  name: 'box',
+  target: 'wc@box',
+  os: 'linux',
+  state: 'connected',
+  reason: null,
+  actions: [],
+  warnings: [],
+  compatible: true,
+  remoteVersion: '0.8.0',
+  remoteApi: 1,
+}
+
+function signedInWith(sessions: Session[]) {
+  answer('GET /api/auth/state', state(true, true))
+  answer('GET /api/agents', { status: 200, body: { agents: [agent] } })
+  answer('GET /api/sessions', { status: 200, body: { sessions, seq: 0, run: 'R' } })
+  for (const s of sessions) answer(`GET /api/sessions/${s.id}/items`, 'pending')
+}
+
+const session = (id: string, machine = 'local'): Tab => ({ kind: 'session', machine, id })
+const file = (path: string, machine = 'local'): Tab => ({ kind: 'file', machine, path })
+
+/** This window kept these tabs, as after loading the page again. */
+const kept = (list: Tab[]) =>
+  sessionStorage.setItem(TABS_KEY, JSON.stringify({ tabs: list, active: null }))
+
+const bar = () => wrapper.get('[data-test=tab-bar]')
+const tabButtons = () => bar().findAll('[data-test=tab]')
+const tabOf = (t: Tab) => {
+  const found = tabButtons().find((b) => b.attributes('data-key') === tabKey(t))
+  if (!found) throw new Error(`no tab ${tabKey(t)}`)
+  return found
+}
+const ids = () => tabs.value.map((t) => (t.kind === 'session' ? t.id : t.path))
+const path = () => router.currentRoute.value.path
+const titleOf = (t: Tab) => tabOf(t).get('[data-test=tab-title]').text()
+const detailOf = (t: Tab) => {
+  const d = tabOf(t).find('[data-test=tab-detail]')
+  return d.exists() ? d.text() : null
+}
+
+describe('the tab bar', () => {
+  it("names each tab, with what tells files of one name apart", async () => {
+    kept([
+      session('S1'),
+      file('/w/docs/README.md'),
+      file('/w/src/README.md'),
+      file('/w/notes.md'),
+      file('/srv/run.log', 'a'),
+    ])
+    const list = later()
+    signedInWith([sessionOf('S1')])
+    answer('GET /api/sessions', list.reply)
+    answer('GET /api/machines', { status: 200, body: { machines: [box], configHosts: [] } })
+    answer('GET /api/machines/a/api/sessions', { status: 200, body: { sessions: [], seq: 0, run: 'Ra' } })
+    answer('GET /api/machines/a/api/agents', { status: 200, body: { agents: [] } })
+    await open('/')
+    expect(titleOf(session('S1'))).toBe('Loading…')
+    list.give({ status: 200, body: { sessions: [sessionOf('S1')], seq: 0, run: 'R' } })
+    await settle()
+    expect(titleOf(session('S1'))).toBe('Title S1')
+    expect(tabOf(session('S1')).findComponent(AgentLogo).props('kind')).toBe('claude')
+    expect(detailOf(session('S1'))).toBeNull()
+
+    expect(titleOf(file('/w/docs/README.md'))).toBe('README.md')
+    expect(detailOf(file('/w/docs/README.md'))).toBe('· docs')
+    expect(detailOf(file('/w/src/README.md'))).toBe('· src')
+    expect(titleOf(file('/w/notes.md'))).toBe('notes.md')
+    expect(detailOf(file('/w/notes.md'))).toBeNull()
+    expect(tabOf(file('/w/notes.md')).findComponent(AgentLogo).exists()).toBe(false)
+    expect(tabOf(file('/w/notes.md')).find('svg').exists()).toBe(true)
+    expect(tabOf(file('/w/notes.md')).attributes('data-tip')).toBe('/w/notes.md')
+    expect(titleOf(file('/srv/run.log', 'a'))).toBe('run.log')
+    expect(detailOf(file('/srv/run.log', 'a'))).toBe('· box')
+  })
+
+  it('a tab goes to its tab, its × closes it, and dragging moves it', async () => {
+    kept([session('S1'), session('S2'), session('S3')])
+    signedInWith([sessionOf('S1'), sessionOf('S2'), sessionOf('S3')])
+    await open('/sessions/S1')
+    expect(tabButtons()).toHaveLength(3)
+    expect(tabOf(session('S1')).attributes('aria-current')).toBe('page')
+    expect(tabOf(session('S1')).attributes('draggable')).toBe('true')
+
+    await tabOf(session('S2')).trigger('click')
+    await settle()
+    expect(path()).toBe('/sessions/S2')
+    expect(tabOf(session('S2')).attributes('aria-current')).toBe('page')
+    expect(tabOf(session('S1')).attributes('aria-current')).toBeUndefined()
+
+    await tabOf(session('S1')).trigger('dragstart')
+    await tabOf(session('S3')).element.parentElement!.dispatchEvent(new Event('drop'))
+    await settle()
+    expect(ids()).toEqual(['S2', 'S3', 'S1'])
+    expect(tabButtons().map((b) => b.attributes('data-key'))).toEqual(
+      [session('S2'), session('S3'), session('S1')].map(tabKey),
+    )
+
+    const close = tabOf(session('S2')).element.parentElement!.querySelector(
+      '[data-test=tab-close]',
+    ) as HTMLElement
+    expect(close.getAttribute('aria-label')).toBe('Close')
+    close.click()
+    await settle()
+    expect(ids()).toEqual(['S3', 'S1'])
+    expect(path()).toBe('/sessions/S3')
+  })
+
+  it('All tabs lists every tab, goes to one, and closes one', async () => {
+    kept([session('S1'), session('S2'), file('/w/a.md')])
+    signedInWith([sessionOf('S1'), sessionOf('S2')])
+    await open('/sessions/S1')
+    const more = wrapper.get('[data-test=all-tabs]')
+    expect(more.attributes('aria-label')).toBe('All tabs')
+    expect(more.attributes('data-tip')).toBe('All tabs')
+    await more.trigger('click')
+    await settle()
+    const rows = () => wrapper.get('[data-test=tab-list]').findAll('[data-test=tab-list-item]')
+    expect(rows().map((r) => r.text())).toEqual(['Title S1', 'Title S2', 'a.md'])
+    expect(rows()[0]!.attributes('aria-current')).toBe('page')
+    expect(rows()[0]!.attributes('draggable')).toBeUndefined()
+
+    await rows()[1]!.trigger('click')
+    await settle()
+    expect(path()).toBe('/sessions/S2')
+
+    await more.trigger('click')
+    const closes = wrapper.get('[data-test=tab-list]').findAll('[data-test=tab-list-close]')
+    expect(closes[0]!.attributes('aria-label')).toBe('Close')
+    await closes[0]!.trigger('click')
+    await settle()
+    expect(ids()).toEqual(['S2', '/w/a.md'])
+    expect(rows()).toHaveLength(2)
+  })
+
+  it('no tabs: no All tabs', async () => {
+    signedInWith([])
+    await open('/')
+    expect(tabButtons()).toHaveLength(0)
+    expect(wrapper.find('[data-test=all-tabs]').exists()).toBe(false)
+    expect(wrapper.find('[data-test=tab-close]').exists()).toBe(false)
+  })
+
+  it('the tabs are outside the content', async () => {
+    kept([session('S1')])
+    signedInWith([sessionOf('S1')])
+    await open('/sessions/S1')
+    expect(wrapper.get('[data-test=content]').find('[data-test=tab-bar]').exists()).toBe(false)
+    expect(wrapper.get('[data-test=content]').attributes('id')).toBe('workspace-content')
+  })
+})
+
+describe('the files panel on a wide screen', () => {
+  const grid = () => wrapper.get('[data-test=sidebar]').element.parentElement as HTMLElement
+  const cols = () => grid().style.getPropertyValue('--rail-cols')
+  const panel = () => wrapper.find('[data-test=right-panel]')
+  const files = () => wrapper.get('[data-test=files-button]')
+
+  it('Files opens and closes it, and its width is dragged, kept and restored', async () => {
+    setWidth(1600)
+    signedInWith([])
+    await open('/')
+    expect(panel().exists()).toBe(false)
+    expect(cols()).toBe('280px minmax(0,1fr)')
+    expect(files().attributes('aria-label')).toBe('Files')
+    expect(files().attributes('data-tip')).toBe('Files')
+    expect(files().attributes('aria-pressed')).toBe('false')
+
+    await files().trigger('click')
+    expect(files().attributes('aria-pressed')).toBe('true')
+    expect(panel().attributes('aria-label')).toBe('Files')
+    expect(panel().find('[data-test=file-panel]').exists()).toBe(true)
+    expect(cols()).toBe('280px minmax(0,1fr) 280px')
+
+    await wrapper.get('[data-test=hide-sidebar]').trigger('click')
+    expect(cols()).toBe('minmax(0,1fr) 280px')
+    await wrapper.get('[data-test=show-sidebar]').trigger('click')
+
+    const handle = wrapper.get('[data-test=right-resize]')
+    expect(handle.attributes('role')).toBe('separator')
+    expect(handle.attributes('aria-valuemin')).toBe('220')
+    expect(handle.attributes('aria-valuemax')).toBe('480')
+    const now = () => handle.attributes('aria-valuenow')
+    const key = (k: string) => handle.trigger('keydown', { key: k })
+    expect(now()).toBe('280')
+    await key('ArrowLeft')
+    expect(now()).toBe('296')
+    expect(cols()).toBe('280px minmax(0,1fr) 296px')
+    await key('ArrowRight')
+    await key('ArrowRight')
+    expect(now()).toBe('264')
+    await key('Home')
+    expect(now()).toBe('220')
+    await key('End')
+    expect(now()).toBe('480')
+    await handle.trigger('dblclick')
+    expect(now()).toBe('280')
+    await key('ArrowLeft')
+
+    wrapper.unmount()
+    resetSession()
+    resetSessions()
+    resetRightPanel()
+    signedInWith([])
+    await open('/')
+    expect(panel().exists()).toBe(true)
+    expect(wrapper.get('[data-test=right-resize]').attributes('aria-valuenow')).toBe('296')
+
+    await files().trigger('click')
+    expect(files().attributes('aria-pressed')).toBe('false')
+    expect(panel().exists()).toBe(false)
+    expect(cols()).toBe('280px minmax(0,1fr)')
+  })
+
+  it('opening it closes the sidebar only when the main area would be too narrow', async () => {
+    signedInWith([])
+    await open('/')
+    await files().trigger('click')
+    await settle()
+    expect(wrapper.find('[data-test=show-sidebar]').exists()).toBe(true)
+    expect(panel().exists()).toBe(true)
+
+    await files().trigger('click')
+    await wrapper.get('[data-test=show-sidebar]').trigger('click')
+    setWidth(1280)
+    await files().trigger('click')
+    await settle()
+    expect(wrapper.find('[data-test=show-sidebar]').exists()).toBe(false)
+    expect(panel().exists()).toBe(true)
+
+    // The window narrower: the files panel goes first, and does not come back on its own.
+    setWidth(1000)
+    window.dispatchEvent(new Event('resize'))
+    await settle()
+    expect(panel().exists()).toBe(false)
+    expect(wrapper.find('[data-test=show-sidebar]').exists()).toBe(false)
+    setWidth(1280)
+    window.dispatchEvent(new Event('resize'))
+    await settle()
+    expect(panel().exists()).toBe(false)
+  })
+})
+
+describe('a file tab', () => {
+  it('shows the file in place of the conversation', async () => {
+    answer('POST /api/files/link/resolve', { status: 200, body: { machine: 'local', path: '/w/b.txt' } })
+    signedInWith([])
+    await open('/files/zz')
+    expect(activeTab.value).toEqual(file('/w/b.txt'))
+    expect(wrapper.get('[data-test=content] [data-test=file-tab]').text()).toBe('b.txt')
+    expect(tabOf(file('/w/b.txt')).attributes('aria-current')).toBe('page')
+  })
+})

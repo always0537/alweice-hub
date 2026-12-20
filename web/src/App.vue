@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AgentSettings from './components/dialogs/AgentSettings.vue'
 import Devices from './components/dialogs/Devices.vue'
@@ -11,6 +11,8 @@ import LocalUpdating from './components/LocalUpdating.vue'
 import LockScreen from './components/LockScreen.vue'
 import PasskeyUnlock from './components/PasskeyUnlock.vue'
 import Sidebar from './components/sidebar/Sidebar.vue'
+import RightPanel from './components/workspace/RightPanel.vue'
+import TabBar from './components/workspace/TabBar.vue'
 import Btn from './components/ui/Btn.vue'
 import Icon from './components/ui/Icon.vue'
 import Toast from './components/ui/Toast.vue'
@@ -29,14 +31,60 @@ import { machinesState } from './machines'
 import { selectedMachine, selectedSessionId } from './selected'
 import { loadState } from './state'
 import { texts } from './texts'
-import { closeDialog, setDrawer, ui } from './ui'
+import { closeDialog, setDrawer, setRightDrawer, ui } from './ui'
 import { useSidebarLayout } from './useSidebarLayout'
+import { fitLayout, focusContent, rightPanel } from './workspace/layout'
 import { activeTab, fileLinkState, startTabs } from './workspace/tabs'
 
 const router = useRouter()
 const route = useRoute()
 
 const { width, collapsed } = useSidebarLayout()
+
+/** The columns on a wide screen: the sidebar and the files panel where open, the main area. */
+const railCols = computed(() =>
+  [
+    collapsed.value ? null : `${width.value}px`,
+    'minmax(0,1fr)',
+    rightPanel.open ? `${rightPanel.width}px` : null,
+  ]
+    .filter((c) => c !== null)
+    .join(' '),
+)
+
+/**
+ * Keeps the main area wide enough (`fitLayout`): `changed` is the side just opened or widened,
+ * `null` for the window resized or the page loaded.
+ */
+function fit(changed: 'left' | 'right' | null) {
+  const out = fitLayout(
+    window.innerWidth,
+    { open: !collapsed.value, width: width.value },
+    { open: rightPanel.open, width: rightPanel.width },
+    changed,
+  )
+  collapsed.value = !out.left.open
+  width.value = out.left.width
+  rightPanel.open = out.right.open
+  rightPanel.width = out.right.width
+}
+watch(width, () => fit('left'))
+watch(collapsed, (now) => {
+  if (!now) fit('left')
+})
+watch(
+  () => rightPanel.width,
+  () => fit('right'),
+)
+watch(
+  () => rightPanel.open,
+  (open) => {
+    if (open) fit('right')
+  },
+)
+const onResize = () => fit(null)
+window.addEventListener('resize', onResize)
+onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 
 /** Signed-in users belong on the app's pages, everyone else on /login. */
 function placeByState() {
@@ -92,10 +140,15 @@ trackGone(router)
 startTabs(router)
 
 watch(() => [session.phase, session.signedIn, route.path], placeByState)
-// Picking a conversation on a narrow screen closes the drawer it was picked in.
+// Picking a conversation or a file on a narrow screen closes the drawer it was picked in.
 watch(
   () => route.fullPath,
-  () => setDrawer(false),
+  () => {
+    const fromRight = ui.rightDrawer
+    setDrawer(false)
+    setRightDrawer(false)
+    if (fromRight) focusContent()
+  },
 )
 watchSignIn()
 // The conversation cache starts every time the sign-in is ready and unlocked: signing out or
@@ -124,6 +177,7 @@ watch(
   },
 )
 onMounted(async () => {
+  fit(null)
   await router.isReady()
   await loadState()
 })
@@ -138,7 +192,7 @@ onMounted(async () => {
   <div
     v-else-if="workspace"
     class="grid h-dvh grid-cols-[minmax(0,1fr)] bg-bg text-fg md:grid-cols-(--rail-cols)"
-    :style="{ '--rail-cols': collapsed ? 'minmax(0,1fr)' : `${width}px minmax(0,1fr)` }"
+    :style="{ '--rail-cols': railCols }"
   >
     <Sidebar
       v-model:width="width"
@@ -153,19 +207,8 @@ onMounted(async () => {
       data-test="scrim"
       @click="setDrawer(false)"
     />
-    <button
-      v-if="collapsed"
-      type="button"
-      class="fixed top-2.5 left-2.5 z-20 inline-grid size-8 place-items-center rounded-lg border border-line bg-surface text-muted shadow-sm hover:bg-surface-hover hover:text-fg max-md:hidden"
-      :aria-label="texts.showSidebar"
-      :data-tip="texts.showSidebar"
-      data-test="show-sidebar"
-      @click="collapsed = false"
-    >
-      <Icon name="sidebar" />
-    </button>
 
-    <main class="flex min-h-0 min-w-0 flex-col" data-test="content">
+    <main class="flex min-h-0 min-w-0 flex-col">
       <p
         v-if="eventsState.reconnecting && !localUpdateState.waiting"
         role="status"
@@ -187,35 +230,44 @@ onMounted(async () => {
           <Icon name="menu" />
         </button>
       </div>
-      <p
-        v-if="conversationGone && content === 'page'"
-        role="status"
-        class="shrink-0 px-6 pt-6 text-center text-[13.5px] text-muted"
-        data-test="conversation-gone"
+      <TabBar :collapsed="collapsed" @show-sidebar="collapsed = false" />
+      <div
+        id="workspace-content"
+        tabindex="-1"
+        class="flex min-h-0 min-w-0 flex-1 flex-col focus:outline-none"
+        data-test="content"
       >
-        {{ texts.conversationGone }}
-      </p>
-      <!-- The conversation scrolls itself. -->
-      <RouterView v-if="content === 'page'" />
-      <div v-else class="min-h-0 flex-1 overflow-y-auto">
         <p
-          v-if="conversationGone && content === 'empty'"
+          v-if="conversationGone && content === 'page'"
           role="status"
-          class="px-6 pt-6 text-center text-[13.5px] text-muted"
+          class="shrink-0 px-6 pt-6 text-center text-[13.5px] text-muted"
           data-test="conversation-gone"
         >
           {{ texts.conversationGone }}
         </p>
-        <EmptyState v-if="content === 'empty'" />
-        <p v-else-if="content === 'loading'" class="p-6 text-[13.5px] text-muted" data-test="content-loading">
-          {{ texts.loading }}
-        </p>
-        <p v-else-if="content === 'link-gone'" class="p-6 text-[13.5px] text-muted" data-test="link-gone">
-          {{ texts.linkGone }}
-        </p>
-        <RouterView v-else />
+        <!-- The conversation scrolls itself. -->
+        <RouterView v-if="content === 'page'" />
+        <div v-else class="min-h-0 flex-1 overflow-y-auto">
+          <p
+            v-if="conversationGone && content === 'empty'"
+            role="status"
+            class="px-6 pt-6 text-center text-[13.5px] text-muted"
+            data-test="conversation-gone"
+          >
+            {{ texts.conversationGone }}
+          </p>
+          <EmptyState v-if="content === 'empty'" />
+          <p v-else-if="content === 'loading'" class="p-6 text-[13.5px] text-muted" data-test="content-loading">
+            {{ texts.loading }}
+          </p>
+          <p v-else-if="content === 'link-gone'" class="p-6 text-[13.5px] text-muted" data-test="link-gone">
+            {{ texts.linkGone }}
+          </p>
+          <RouterView v-else />
+        </div>
       </div>
     </main>
+    <RightPanel />
 
     <!-- A new one for another machine (PRD-33). -->
     <AgentSettings v-if="ui.dialog === 'agentSettings'" :key="ui.machine" @close="closeDialog()" />
