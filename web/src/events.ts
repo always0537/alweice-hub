@@ -18,6 +18,9 @@
 // they are about is `data.id`. Another machine's own `machine.*` events, relayed as they are, are
 // about the machines it manages, not this Hub's (its `machine.update` of `local` is its own
 // update, PRD-35): they are not passed on.
+//
+// `files.changed` (PRD-37 I16: watched paths that changed on that machine) goes to its own
+// listeners, `onFilesChanged`, not to the agent ones.
 
 import { reactive } from 'vue'
 import { getAuthState, type AuthState, type MachineId } from './api'
@@ -58,6 +61,12 @@ export interface MachineEvent {
   data: any
 }
 
+/** Watched paths that changed on `machine` (`files.changed`). */
+export interface FilesChanged {
+  machine: MachineId
+  paths: string[]
+}
+
 /** Where the events of one other machine go on from: its run, and the last `seq` received. */
 export interface MachineCursor {
   run: string
@@ -90,6 +99,7 @@ const agentListeners = new Set<(e: AgentEvent) => void>()
 const resyncListeners = new Set<() => void>()
 const machineResyncListeners = new Set<(m: MachineId) => void>()
 const machineListeners = new Set<(e: MachineEvent) => void>()
+const filesListeners = new Set<(e: FilesChanged) => void>()
 
 /** Calls `listener` with every session event, of every machine; returns how to stop. */
 export function onSessionEvent(listener: (e: SessionEvent) => void): () => void {
@@ -98,8 +108,8 @@ export function onSessionEvent(listener: (e: SessionEvent) => void): () => void 
 }
 
 /**
- * Calls `listener` with every event of no session, of every machine (but `hello`, `resync` and
- * `machine.*`); returns how to stop.
+ * Calls `listener` with every event of no session, of every machine (but `hello`, `resync`,
+ * `machine.*` and `files.changed`); returns how to stop.
  */
 export function onAgentEvent(listener: (e: AgentEvent) => void): () => void {
   agentListeners.add(listener)
@@ -128,6 +138,12 @@ export function onMachineResync(listener: (m: MachineId) => void): () => void {
 export function onMachineEvent(listener: (e: MachineEvent) => void): () => void {
   machineListeners.add(listener)
   return () => machineListeners.delete(listener)
+}
+
+/** Calls `listener` with every `files.changed`, of every machine; returns how to stop. */
+export function onFilesChanged(listener: (e: FilesChanged) => void): () => void {
+  filesListeners.add(listener)
+  return () => filesListeners.delete(listener)
 }
 
 let socket: WebSocket | null = null
@@ -296,6 +312,13 @@ function receive(message: Message) {
     }
     const event: MachineEvent = { seq: message.seq, type: message.type, id, data: message.data }
     for (const listener of [...machineListeners]) listener(event)
+    return
+  }
+  if (message.type === 'files.changed') {
+    const paths: unknown = message.data?.paths
+    if (!Array.isArray(paths) || !paths.every((p) => typeof p === 'string')) return
+    const event: FilesChanged = { machine, paths: paths as string[] }
+    for (const listener of [...filesListeners]) listener(event)
     return
   }
   if (message.session === null) {
