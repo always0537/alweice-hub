@@ -57,6 +57,8 @@ tower-http = { version = "0.6.11", features = ["limit", "set-header"] }
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 ulid = "1.2.1"
 unicode-segmentation = "1.14.0"
+# A folder downloaded as a zip written while it is read (PRD-37); the stream writer needs no Seek.
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 async-trait = "0.1.92"

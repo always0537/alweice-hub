@@ -196,3 +196,216 @@ fn only_a_browser_downloads() {
     let r = download(&c, &cookie, &path);
     assert_eq!(r.status, 200, "{}", r.body);
 }
+
+// ---- folders ----
+
+/// Every entry of the zip `bytes`: its name and, for a file, its bytes.
+fn unzip(bytes: &[u8]) -> Vec<(String, Option<Vec<u8>>)> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    (0..archive.len())
+        .map(|i| {
+            let mut entry = archive.by_index(i).unwrap();
+            let name = entry.name().unwrap().into_owned();
+            if entry.is_dir() {
+                (name, None)
+            } else {
+                let mut out = Vec::new();
+                std::io::Read::read_to_end(&mut entry, &mut out).unwrap();
+                (name, Some(out))
+            }
+        })
+        .collect()
+}
+
+fn unzipped_file(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
+    unzip(bytes)
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .and_then(|(_, b)| b)
+}
+
+/// What a folder holds, as the zip of it should: paths under it with `/`, folders ending in `/`.
+fn on_disk(root: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+    fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, Option<Vec<u8>>)>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+            if entry.file_type().unwrap().is_dir() {
+                out.push((format!("{name}/"), None));
+                walk(&entry.path(), &format!("{name}/"), out);
+            } else {
+                out.push((name, Some(fs::read(entry.path()).unwrap())));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, "", &mut out);
+    out.sort();
+    out
+}
+
+fn sorted(mut v: Vec<(String, Option<Vec<u8>>)>) -> Vec<(String, Option<Vec<u8>>)> {
+    v.sort();
+    v
+}
+
+/// `home/proj` with a bit of everything a folder holds.
+fn project(c: &TestCore) -> PathBuf {
+    let dir = c.home().join("proj");
+    fs::create_dir_all(dir.join("src/deep")).unwrap();
+    fs::create_dir_all(dir.join("empty")).unwrap();
+    fs::write(dir.join("README.md"), b"# proj\n").unwrap();
+    fs::write(dir.join(".env"), b"SECRET=1\n").unwrap();
+    fs::write(dir.join("筆記 ü.txt"), "中文".as_bytes()).unwrap();
+    fs::write(dir.join("src/main.rs"), b"fn main() {}\n").unwrap();
+    fs::write(dir.join("src/deep/data.bin"), binary()).unwrap();
+    dir
+}
+
+#[test]
+fn a_folder_comes_as_a_zip_of_what_is_in_it() {
+    let (c, cookie) = core();
+    let dir = project(&c);
+    let r = download(&c, &cookie, &dir);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.header("content-type"), Some("application/zip"));
+    assert_eq!(
+        r.header("content-disposition"),
+        Some("attachment; filename*=UTF-8''proj.zip")
+    );
+    assert_eq!(r.header("transfer-encoding"), Some("chunked"));
+    assert_eq!(r.header("content-length"), None);
+    assert_no_store(&r, "folder");
+    let zipped = sorted(unzip(&r.bytes));
+    assert!(zipped.iter().any(|(n, _)| n == "empty/"));
+    assert_eq!(zipped, on_disk(&dir));
+    assert!(unzipped_file(&r.bytes, "_skipped.txt").is_none());
+}
+
+#[cfg(unix)]
+mod unix {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// The lines of the zip's `_skipped.txt`, sorted.
+    fn skipped(bytes: &[u8]) -> Vec<String> {
+        let text = unzipped_file(bytes, "_skipped.txt").unwrap_or_default();
+        let mut lines: Vec<String> = String::from_utf8(text)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        lines.sort();
+        lines
+    }
+
+    fn lock(path: &Path) {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+    }
+
+    fn mkfifo(path: &Path) {
+        let made = std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(made.success());
+    }
+
+    /// Whether this process ignores file permissions (root does; CI does not run as root).
+    fn above_permissions(c: &TestCore) -> bool {
+        let probe = c.home().join("probe");
+        fs::write(&probe, b"x").unwrap();
+        lock(&probe);
+        let reads = fs::read(&probe).is_ok();
+        fs::remove_file(&probe).unwrap();
+        reads
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_left_out_and_listed() {
+        let (c, cookie) = core();
+        if above_permissions(&c) {
+            return;
+        }
+        let dir = c.home().join("proj");
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::create_dir_all(dir.join("locked")).unwrap();
+        fs::write(dir.join("a.txt"), b"a").unwrap();
+        fs::write(dir.join("sub/secret.txt"), b"s").unwrap();
+        fs::write(dir.join("sub/z.txt"), b"z").unwrap();
+        fs::write(dir.join("locked/in.txt"), b"i").unwrap();
+        lock(&dir.join("sub/secret.txt"));
+        lock(&dir.join("locked"));
+        let r = download(&c, &cookie, &dir);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(
+            skipped(&r.bytes),
+            [
+                "locked \u{2014} permission denied",
+                "sub/secret.txt \u{2014} permission denied",
+            ]
+        );
+        assert_eq!(unzipped_file(&r.bytes, "a.txt"), Some(b"a".to_vec()));
+        assert_eq!(unzipped_file(&r.bytes, "sub/z.txt"), Some(b"z".to_vec()));
+        assert!(!unzip(&r.bytes).iter().any(|(n, _)| n.starts_with("locked")));
+        assert_eq!(unzip(&r.bytes).last().unwrap().0, "_skipped.txt");
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_listed_is_unreadable_before_any_byte() {
+        let (c, cookie) = core();
+        if above_permissions(&c) {
+            return;
+        }
+        let dir = c.home().join("closed");
+        fs::create_dir_all(&dir).unwrap();
+        lock(&dir);
+        let r = download(&c, &cookie, &dir);
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (400, "FILE_UNREADABLE"),
+            "{}",
+            r.body
+        );
+    }
+
+    #[test]
+    fn links_are_followed_unless_they_loop_or_lead_nowhere() {
+        let (c, cookie) = core();
+        let outside = file(&c, "outside.txt", b"from outside");
+        let dir = c.home().join("proj");
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("sub/a.txt"), b"a").unwrap();
+        symlink(&outside, dir.join("linked.txt")).unwrap();
+        symlink("..", dir.join("sub/up")).unwrap();
+        symlink(dir.join("nowhere"), dir.join("dangling")).unwrap();
+        let r = download(&c, &cookie, &dir);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(
+            unzipped_file(&r.bytes, "linked.txt"),
+            Some(b"from outside".to_vec())
+        );
+        assert_eq!(
+            skipped(&r.bytes),
+            ["dangling \u{2014} missing", "sub/up \u{2014} link loop"]
+        );
+        assert_eq!(unzipped_file(&r.bytes, "sub/a.txt"), Some(b"a".to_vec()));
+    }
+
+    #[test]
+    fn a_fifo_in_a_folder_is_left_out_without_waiting() {
+        let (c, cookie) = core();
+        let dir = c.home().join("proj");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.txt"), b"a").unwrap();
+        mkfifo(&dir.join("pipe"));
+        let started = Instant::now();
+        let r = download(&c, &cookie, &dir);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(skipped(&r.bytes), ["pipe \u{2014} not a regular file"]);
+        assert_eq!(unzipped_file(&r.bytes, "a.txt"), Some(b"a".to_vec()));
+    }
+}
