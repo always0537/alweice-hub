@@ -70,15 +70,15 @@ const view = (items: Item[], session: Partial<Session> = {}) => ({
   },
 })
 
-/** Signed in with S1 (ended) open, the events connected. */
-async function openS1(items: Item[]) {
+/** Signed in with S1 (ended unless `session` says otherwise) open, the events connected. */
+async function openS1(items: Item[], session: Partial<Session> = { state: 'ended' }) {
   answer('GET /api/auth/state', state(true, true))
   answer('GET /api/agents', { status: 200, body: { agents: [agent] } })
   answer('GET /api/sessions', {
     status: 200,
-    body: { sessions: [sessionOf('S1', { state: 'ended' })], seq: 0, run: 'R' },
+    body: { sessions: [sessionOf('S1', session)], seq: 0, run: 'R' },
   })
-  answer('GET /api/sessions/S1/items', view(items))
+  answer('GET /api/sessions/S1/items', view(items, session))
   await open('/sessions/S1')
   lastSocket().serverOpen()
   lastSocket().serverSend(hello)
@@ -294,6 +294,31 @@ describe('tool cards (V13)', () => {
     expect(head().attributes('aria-expanded')).toBe('true')
     expect(cardOf('src/r.ts').find('[data-test=tool-body]').exists()).toBe(true)
     expect(openFile).toHaveBeenCalledTimes(1)
+  })
+
+  it('a write asks again once its result comes', async () => {
+    await openS1([u()], { state: 'running' })
+    const event = (seq: number, type: string, data: unknown) =>
+      lastSocket().serverSend({ machine: 'local', seq, type: `session.${type}`, session: 'S1', data })
+    event(6, 'turn_started', {})
+    event(7, 'tool_call', { toolCallId: 't1', title: 'Write new.ts', kind: 'write', target: 'new.ts' })
+    await settle()
+    await unfold()
+    stat({ path: '/w/new.ts', kind: 'missing' })
+    intersectAll()
+    await settle()
+    expect(stats()).toHaveLength(1)
+    const btn = () => cardOf('new.ts').get('[data-test=tool-open]')
+    expect(btn().classes()).toContain('invisible')
+
+    stat({ path: '/w/new.ts', kind: 'file' })
+    event(8, 'tool_result', { toolCallId: 't1', ok: true })
+    await settle()
+    intersectAll()
+    await settle()
+    expect(stats()).toHaveLength(2)
+    expect(statPaths(1)).toEqual(['/w/new.ts'])
+    expect(btn().classes()).not.toContain('invisible')
   })
 })
 

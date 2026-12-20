@@ -81,9 +81,11 @@ function toggle() {
 
 const card = ref<HTMLElement | null>(null)
 const file = computed(() => toolFilePath(props.tool))
+// A write is checked as soon as the card shows, before the file exists: its result asks again.
 const buttons = useOpenButtons(
   () => [file.value],
   () => (card.value ? [card.value] : []),
+  () => props.tool.ok,
 )
 
 </script>

@@ -20,9 +20,14 @@ type Target = { m: MachineId; abs: string; key: string }
 
 /**
  * `paths`: the path of each button (`null` for none); `elements`: the element whose showing
- * checks it, in the same order, read once they are drawn.
+ * checks it, in the same order, read once they are drawn. `changed`: something whose change may
+ * have made a missing file exist (a tool call's result), which asks about the missing ones again.
  */
-export function useOpenButtons(paths: () => (string | null)[], elements: () => Element[]) {
+export function useOpenButtons(
+  paths: () => (string | null)[],
+  elements: () => Element[],
+  changed?: () => unknown,
+) {
   const ctx = useConversationPaths()
   const on = computed(() => ctx !== null && linksOn(ctx.value.machine))
   const watcher = ctx ? visibilityWatcher() : null
@@ -77,6 +82,16 @@ export function useOpenButtons(paths: () => (string | null)[], elements: () => E
       flush: 'post',
       deep: true,
     })
+    if (changed) {
+      watch(
+        changed,
+        () => {
+          for (const [key, item] of memo) if (item.kind === 'missing') memo.delete(key)
+          refresh()
+        },
+        { flush: 'post' },
+      )
+    }
   }
   onBeforeUnmount(() => {
     gone = true
