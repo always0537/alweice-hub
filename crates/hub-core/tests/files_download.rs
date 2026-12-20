@@ -1,5 +1,6 @@
-//! `GET /api/files/download` (PRD-37 I5) over real HTTP: a file as it is on disk, who may
-//! download, and what an error before the first byte says.
+//! `GET /api/files/download` (PRD-37 I5) over real HTTP: a file as it is on disk, a folder as a
+//! zip, who may download, what an error before the first byte says, and the same through another
+//! hub, a download cut off there included.
 
 #![cfg(feature = "test-hooks")]
 
@@ -407,5 +408,202 @@ mod unix {
         assert_eq!(r.status, 200, "{}", r.body);
         assert_eq!(skipped(&r.bytes), ["pipe \u{2014} not a regular file"]);
         assert_eq!(unzipped_file(&r.bytes, "a.txt"), Some(b"a".to_vec()));
+    }
+}
+
+// ---- through another hub ----
+
+mod forwarded {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    use common::machines::{connect_route, connect_to, route_to};
+    use common::remote::ok_remote;
+
+    use super::*;
+
+    fn via_a(path: &Path) -> String {
+        format!(
+            "/api/machines/m1/api/files/download?path={}",
+            encode(&path.to_string_lossy())
+        )
+    }
+
+    /// What `b` itself answers a browser that downloads `path`.
+    fn straight(b: &TestCore, path: &Path) -> Resp {
+        let bearer = b.bearer();
+        b.req("GET", &url(path), &[("Authorization", &bearer), VIA], None)
+    }
+
+    #[test]
+    fn a_remote_file_comes_as_it_is_on_that_disk() {
+        let (a, cookie) = core();
+        let b = TestCore::start(&[]);
+        connect_to(&a, "m1", &b);
+        let bytes = binary();
+        let path = file(&b, "報告 v2#1.bin", &bytes);
+        let r = a.req("GET", &via_a(&path), &[("Cookie", &cookie)], None);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert!(r.bytes == bytes, "the body differs from the file");
+        let direct = straight(&b, &path);
+        assert_eq!(direct.status, 200, "{}", direct.body);
+        assert_eq!(
+            r.header("content-disposition"),
+            direct.header("content-disposition")
+        );
+        assert_eq!(
+            r.header("content-length"),
+            Some(bytes.len().to_string().as_str())
+        );
+        let bearer = a.bearer();
+        let r = a.req("GET", &via_a(&path), &[("Authorization", &bearer)], None);
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (403, "BROWSER_ONLY"),
+            "{}",
+            r.body
+        );
+    }
+
+    #[test]
+    fn this_cores_token_never_downloads_from_a_remote() {
+        let (a, _) = core();
+        let remote = ok_remote(&a);
+        connect_route(&a, "m1", route_to(remote.port, &remote.token));
+        let bearer = a.bearer();
+        for auth in [
+            vec![("Authorization", bearer.as_str())],
+            vec![("Authorization", bearer.as_str()), VIA],
+        ] {
+            let r = a.req(
+                "GET",
+                "/api/machines/m1/api/files/download?path=%2Fx",
+                &auth,
+                None,
+            );
+            assert_eq!(
+                (r.status, r.code().as_str()),
+                (403, "BROWSER_ONLY"),
+                "{auth:?}: {}",
+                r.body
+            );
+        }
+        assert!(remote.seen_at("/api/files/download").is_empty());
+    }
+
+    #[test]
+    fn a_remote_folder_comes_as_a_zip_of_what_is_on_that_disk() {
+        let (a, cookie) = core();
+        let b = TestCore::start(&[]);
+        connect_to(&a, "m1", &b);
+        let dir = project(&b);
+        let r = a.req("GET", &via_a(&dir), &[("Cookie", &cookie)], None);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(r.header("content-type"), Some("application/zip"));
+        assert_eq!(
+            r.header("content-disposition"),
+            Some("attachment; filename*=UTF-8''proj.zip")
+        );
+        assert_eq!(sorted(unzip(&r.bytes)), on_disk(&dir));
+    }
+
+    /// A remote that answers a download with `partial` and closes the connection, and every
+    /// other request (the relay's) `404`; its port.
+    fn cut_off_remote(partial: &'static [u8]) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let head = read_head(&mut stream);
+                let answer: &[u8] = if head.starts_with("GET /api/files/download") {
+                    partial
+                } else {
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
+                };
+                let _ = stream.write_all(answer);
+                // Dropping the stream closes the connection mid-answer.
+            }
+        });
+        port
+    }
+
+    /// Reads up to the blank line that ends a request's headers.
+    fn read_head(stream: &mut TcpStream) -> String {
+        let mut head = Vec::new();
+        let mut byte = [0u8];
+        while !head.ends_with(b"\r\n\r\n") {
+            match stream.read(&mut byte) {
+                Ok(1) => head.push(byte[0]),
+                _ => break,
+            }
+        }
+        String::from_utf8_lossy(&head).into_owned()
+    }
+
+    /// A browser's download through `a` from machine `m1`: its head and the body bytes exactly
+    /// as they came, read until `a` closes the connection.
+    fn download_raw(a: &TestCore, cookie: &str) -> (String, Vec<u8>) {
+        let mut s = TcpStream::connect(("127.0.0.1", a.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let request = format!(
+            "GET /api/machines/m1/api/files/download?path=%2Fx HTTP/1.1\r\n\
+             Host: 127.0.0.1:{}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n",
+            a.port
+        );
+        s.write_all(request.as_bytes()).unwrap();
+        let mut buf = Vec::new();
+        // A connection cut off may end in a reset rather than a clean close.
+        let _ = s.read_to_end(&mut buf);
+        let split = buf
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .unwrap_or_else(|| panic!("no header end: {:?}", String::from_utf8_lossy(&buf)));
+        let head = String::from_utf8_lossy(&buf[..split]).into_owned();
+        (head, buf[split + 4..].to_vec())
+    }
+
+    fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+        head.split("\r\n")
+            .filter_map(|l| l.split_once(':'))
+            .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim())
+    }
+
+    #[test]
+    fn a_zip_cut_off_at_the_remote_is_cut_off_here() {
+        let (a, cookie) = core();
+        let port = cut_off_remote(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\n\
+              Transfer-Encoding: chunked\r\n\r\n5\r\nPK\x03\x04x\r\n",
+        );
+        connect_route(&a, "m1", route_to(port, "t"));
+        let (head, body) = download_raw(&a, &cookie);
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert_eq!(
+            header(&head, "transfer-encoding"),
+            Some("chunked"),
+            "{head}"
+        );
+        assert!(
+            !body.windows(5).any(|w| w == b"0\r\n\r\n"),
+            "the chunked ending was sent: {:?}",
+            String::from_utf8_lossy(&body)
+        );
+    }
+
+    #[test]
+    fn a_file_cut_off_at_the_remote_is_short_here() {
+        let (a, cookie) = core();
+        let port = cut_off_remote(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\
+              Content-Length: 1000\r\n\r\n0123456789",
+        );
+        connect_route(&a, "m1", route_to(port, "t"));
+        let (head, body) = download_raw(&a, &cookie);
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert_eq!(header(&head, "content-length"), Some("1000"), "{head}");
+        assert!(body.len() < 1000, "{} bytes", body.len());
     }
 }
