@@ -70,6 +70,14 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(view::VIEW_PREFIX, axum::routing::get(view::nothing))
         .route(view::VIEW_ANY, axum::routing::get(view::view))
         .route(watch::WATCH_PATH, axum::routing::post(watch::watch))
+        .route(
+            manage::mkdir::MKDIR_PATH,
+            axum::routing::post(manage::mkdir::mkdir),
+        )
+        .route(
+            manage::rename::RENAME_PATH,
+            axum::routing::post(manage::rename::rename),
+        )
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),

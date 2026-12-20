@@ -123,6 +123,8 @@ pub(crate) fn check(os: Os, name: &str) -> Result<(), NameError> {
 /// `name`, one segment of an uploaded path, made usable on `os`: each character it may not
 /// hold and each dot or space at its end becomes `_`, and a reserved name gets `_` after its
 /// first part (`CON.txt` → `CON_.txt`).
+// Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
+#[allow(dead_code)]
 pub(crate) fn sanitize(os: Os, name: &str) -> String {
     let mut out: Vec<char> = name
         .chars()
@@ -148,6 +150,8 @@ pub(crate) fn sanitize(os: Os, name: &str) -> String {
 /// last dot of a file's name (`report (1).md`); a folder, a name without a dot and a name whose
 /// only dot leads it (`.env`) get it at the end. `taken` must ignore case where the file system
 /// does.
+// Used by the trash, copy and move, and upload routes (PRD38-S2 to S4).
+#[allow(dead_code)]
 pub(crate) fn keep_both(name: &str, is_dir: bool, taken: &dyn Fn(&str) -> bool) -> String {
     let (stem, ext) = match name.rfind('.') {
         Some(at) if !is_dir && at > 0 => name.split_at(at),
