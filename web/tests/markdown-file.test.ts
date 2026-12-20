@@ -180,6 +180,17 @@ describe('addresses (V6)', () => {
     expect(el.querySelector('img')!.getAttribute('src')).toBe(rawUrl('m1', 'C:\\w\\x.png'))
   })
 
+  it('never reads a picture from a network path written in the file', () => {
+    machinesState.list = [box({ os: 'windows' })]
+    const el = render(
+      '![a](\\\\\\\\evil\\\\s\\\\x.png) <img src="\\\\evil\\s\\x.png"> ![c](/\\evil/s/x.png) ![d](%2F%2Fevil/s/x.png)',
+      { machine: 'm1', dir: 'C:\\w' },
+    )
+    const imgs = el.querySelectorAll('img')
+    expect(imgs).toHaveLength(4)
+    for (const img of imgs) expect(img.hasAttribute('src')).toBe(false)
+  })
+
   it('tells what each link does', () => {
     expect(classifyLink('https://e.com', ctx)).toEqual({ kind: 'external' })
     expect(classifyLink('mailto:a@b', ctx)).toEqual({ kind: 'external' })
@@ -195,6 +206,8 @@ describe('addresses (V6)', () => {
     })
     expect(classifyLink('', ctx)).toEqual({ kind: 'none' })
     expect(classifyLink('ftp://x', ctx)).toEqual({ kind: 'none' })
+    expect(classifyLink('%5C%5Cevil%5Cs', ctx)).toEqual({ kind: 'none' })
+    expect(classifyLink('/\\evil/s', ctx)).toEqual({ kind: 'none' })
   })
 
   it('opens only links to the web in a new tab', () => {
@@ -257,6 +270,22 @@ describe('keeping the view in place (V8)', () => {
     expect(topAnchor(boxes, 700)).toBeNull()
     expect(visibleEndLine(boxes, 150, 200, 25)).toBe(19)
     expect(visibleEndLine(boxes, 600, 200, 25)).toBe(25)
+  })
+
+  it('takes the innermost element across the top: the item, not its list', () => {
+    const nested: BlockBox[] = [
+      { line: 1, top: 0, bottom: 1000 },
+      { line: 1, top: 0, bottom: 20 },
+      { line: 60, top: 1180, bottom: 1200 },
+    ]
+    const list: BlockBox[] = [
+      { line: 3, top: 0, bottom: 2000 },
+      { line: 3, top: 0, bottom: 20 },
+      { line: 60, top: 1140, bottom: 1160 },
+      { line: 61, top: 1160, bottom: 1180 },
+    ]
+    expect(topAnchor(list, 1150)).toEqual({ line: 60, offset: 10 })
+    expect(topAnchor(nested, 1000)).toEqual({ line: 60, offset: -180 })
   })
 
   it('stays when every change is below the view', () => {

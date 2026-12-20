@@ -87,6 +87,11 @@ function pathPart(url: string): string {
   }
 }
 
+// Two separators at the start name another computer (`\\server\share`): reading such a path
+// makes Windows connect to that server and hand it the user's NTLM hash, so a path written in
+// a file never may, whatever the file's machine.
+const NETWORK = /^[\\/]{2}/
+
 const CONFIG = {
   ALLOWED_TAGS: ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'br', 'hr', 'blockquote', 'pre', 'code',
     'span', 'div', 'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'table', 'thead', 'tbody', 'tr', 'th', 'td',
@@ -124,7 +129,10 @@ purify.addHook('afterSanitizeAttributes', (node) => {
     const src = node.getAttribute('src')
     if (src !== null && !SCHEME.test(src) && !src.startsWith('//')) {
       const path = pathPart(src)
-      if (path !== '') node.setAttribute('src', rawUrl(ctx.machine, joinPath(ctx.machine, ctx.dir, path)))
+      if (NETWORK.test(path)) node.removeAttribute('src')
+      else if (path !== '') {
+        node.setAttribute('src', rawUrl(ctx.machine, joinPath(ctx.machine, ctx.dir, path)))
+      }
     }
   } else if (node.tagName === 'A') {
     const href = node.getAttribute('href')
@@ -166,7 +174,9 @@ export function classifyLink(href: string, context: MdContext): MdLink {
     return { kind: 'anchor', id: id.startsWith('user-content-') ? id : `user-content-${id}` }
   }
   if (href === '' || SCHEME.test(href)) return { kind: 'none' }
-  return { kind: 'file', path: joinPath(context.machine, context.dir, pathPart(href)) }
+  const path = pathPart(href)
+  if (NETWORK.test(path)) return { kind: 'none' }
+  return { kind: 'file', path: joinPath(context.machine, context.dir, path) }
 }
 
 /** An element rendered from the file: the line (from 1) it starts at, and where it is, in px. */
@@ -176,12 +186,18 @@ export interface BlockBox {
   bottom: number
 }
 
-/** The element at the top of the view, and how far the view is into it. */
+/**
+ * The element at the top of the view, and how far the view is into it. Lists, tables and quotes
+ * hold elements of their own: the innermost one across the top is taken (the item, not its
+ * list); between elements, the next one down.
+ */
 export function topAnchor(
   boxes: readonly BlockBox[],
   scrollTop: number,
 ): { line: number; offset: number } | null {
-  const b = boxes.find((x) => x.bottom > scrollTop)
+  let b: BlockBox | undefined
+  for (const x of boxes) if (x.top <= scrollTop && x.bottom > scrollTop) b = x
+  b ??= boxes.find((x) => x.bottom > scrollTop)
   return b ? { line: b.line, offset: scrollTop - b.top } : null
 }
 
