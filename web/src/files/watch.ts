@@ -17,7 +17,7 @@ import { watch } from 'vue'
 import { ApiError, type MachineId, request, SLOW_TIMEOUT_MS, TIMEOUT_MS } from '../api'
 import { eventsState, onFilesChanged } from '../events'
 import { filesSupport, statPaths, type StatItem } from './api'
-import { pathKey } from './path'
+import { osOf, pathKey } from './path'
 
 export type WatchChange =
   /** The first stat of each path (where it starts from); after that, only when it changed. */
@@ -46,6 +46,8 @@ interface MachineWatch {
   paths: Map<string, { path: string; count: number }>
   lease: string | null
   fallback: Set<string>
+  /** The paths the core could not watch, as it spelled them (`fallback` holds their keys). */
+  fallbackPaths: string[]
   /** Whether requests may go out (connected); when not, nothing is sent. */
   up: boolean
   /** Whether the watchers were told `offline` and not yet `online`. */
@@ -145,6 +147,7 @@ function start(m: MachineId): MachineWatch {
     paths: new Map(),
     lease: null,
     fallback: new Set(),
+    fallbackPaths: [],
     up: isUp(m),
     toldOffline: false,
     subscribeQueued: false,
@@ -156,10 +159,20 @@ function start(m: MachineId): MachineWatch {
     stopFollowing: () => {},
   }
   if (!mw.up && m !== 'local') mw.toldOffline = true
-  mw.stopFollowing = watch(
+  const stopUp = watch(
     () => isUp(m),
     (up) => (up ? goUp(mw) : goDown(mw)),
   )
+  // Synchronous: an event that comes right after the OS is known must find the new keys.
+  const stopOs = watch(
+    () => osOf(m),
+    () => rekey(mw),
+    { flush: 'sync' },
+  )
+  mw.stopFollowing = () => {
+    stopUp()
+    stopOs()
+  }
   machines.set(m, mw)
   stopEvents ??= onFilesChanged((e) => {
     const target = machines.get(e.machine)
@@ -168,6 +181,37 @@ function start(m: MachineId): MachineWatch {
     if (keys.length > 0) check(target, keys)
   })
   return mw
+}
+
+/**
+ * Works every key out again: a path's key depends on the machine's OS, which may become known
+ * (or change) after the path was first watched. Paths that now share a key become one.
+ */
+function rekey(mw: MachineWatch) {
+  if (!live(mw)) return
+  const moved = new Map<string, string>()
+  const paths = new Map<string, { path: string; count: number }>()
+  for (const w of mw.watchers) {
+    const keys = new Map<string, string>()
+    const seen = new Map<string, StatItem>()
+    for (const [old, path] of w.keys) {
+      const key = pathKey(mw.m, path)
+      moved.set(old, key)
+      keys.set(key, path)
+      const item = w.seen.get(old)
+      if (item) seen.set(key, item)
+    }
+    w.keys = keys
+    w.seen = seen
+    for (const [key, path] of keys) {
+      const p = paths.get(key)
+      if (p) p.count++
+      else paths.set(key, { path, count: 1 })
+    }
+  }
+  mw.paths = paths
+  mw.fallback = new Set(mw.fallbackPaths.map((p) => pathKey(mw.m, p)))
+  mw.pending = new Set([...mw.pending].map((k) => moved.get(k) ?? k))
 }
 
 function stop(mw: MachineWatch) {
@@ -241,6 +285,7 @@ async function subscribe(mw: MachineWatch, all: boolean) {
     const answer = (await res.json()) as { lease: string; fallback: string[] }
     if (live(mw) && mw.up) {
       mw.lease = answer.lease
+      mw.fallbackPaths = answer.fallback
       mw.fallback = new Set(answer.fallback.map((p) => pathKey(mw.m, p)))
       ok = true
     }
@@ -304,13 +349,10 @@ function check(mw: MachineWatch, keys: string[]) {
 }
 
 async function statThen(mw: MachineWatch, keys: string[]) {
+  const paths = keys.map((k) => mw.paths.get(k)!.path)
   let items: StatItem[] | null = null
   try {
-    items = await statPaths(
-      mw.m,
-      keys.map((k) => mw.paths.get(k)!.path),
-      { quiet: true },
-    )
+    items = await statPaths(mw.m, paths, { quiet: true })
   } catch (e) {
     if (live(mw) && isOffline(e)) reportOffline(mw)
   } finally {
@@ -318,9 +360,10 @@ async function statThen(mw: MachineWatch, keys: string[]) {
   }
   if (!live(mw) || !mw.up) return
   if (items !== null && !mw.toldOffline) {
-    for (const [i, k] of keys.entries()) {
+    // Keyed again: the keys may have been worked out anew while the stat was on its way.
+    for (const [i, path] of paths.entries()) {
       const item = items[i]
-      if (item) compare(mw, k, item)
+      if (item) compare(mw, pathKey(mw.m, path), item)
     }
   }
   if (mw.pending.size > 0) check(mw, [])
