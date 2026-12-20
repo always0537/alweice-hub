@@ -169,7 +169,7 @@ async function onAgent() {
   }
   let recent: string[] = []
   try {
-    recent = await listRecentFolders(agentId.value, machine)
+    recent = (await listRecentFolders(agentId.value, machine)).map((f) => f.path)
   } catch {
     // Taken as no folders, saying nothing: typing a path works as before.
   }

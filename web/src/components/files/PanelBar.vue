@@ -1,0 +1,178 @@
+<script setup lang="ts">
+// The files panel's top (PRD-37 C5): which machine, Places, up one level, the root's path to
+// type over, and the drives of a machine with more than one. A typed path that is a file opens
+// it and makes its folder the root (decision 33); one that cannot be opened says why (`fail`)
+// and leaves the panel where it was.
+import { computed, ref, watch } from 'vue'
+import { ApiError, Unreachable } from '../../api'
+import { listDir, statPaths } from '../../files/api'
+import { goUp, moveCount, panelState, reveal, setMachine, setRoot } from '../../files/panel'
+import { parentOf, pathKey } from '../../files/path'
+import { treeState } from '../../files/tree'
+import { machinesState, machineOf } from '../../machines'
+import { texts } from '../../texts'
+import { openFile } from '../../workspace/tabs'
+import Btn from '../ui/Btn.vue'
+import Icon from '../ui/Icon.vue'
+import Select, { type SelectOption } from '../ui/Select.vue'
+import PlacesMenu from './PlacesMenu.vue'
+
+const emit = defineEmits<{ fail: [message: string | null] }>()
+
+const loc = computed(() => panelState.location)
+const machine = computed(() => loc.value?.machine ?? 'local')
+
+const options = computed<SelectOption[]>(() =>
+  machinesState.order.flatMap((id): SelectOption[] => {
+    if (id === 'local') return [{ id, label: texts.localMachine }]
+    const view = machineOf(id)
+    if (!view) return []
+    return [
+      {
+        id,
+        label: view.name,
+        description: texts.machineState[view.state],
+        disabled: view.state !== 'connected',
+      },
+    ]
+  }),
+)
+
+const picked = computed({
+  get: () => machine.value,
+  set: (id: string) => {
+    if (id !== machine.value || !loc.value) setMachine(id)
+  },
+})
+
+/** The root as read: its folder, or an error reading it. */
+const root = computed(() => {
+  const l = loc.value
+  if (!l || treeState.machine !== l.machine) return undefined
+  return treeState.folders.get(pathKey(l.machine, l.root))
+})
+
+/** One level up from the root: as the machine says, or worked out when the root cannot be read. */
+const up = computed(() => {
+  const l = loc.value
+  const r = root.value
+  if (!l || !r) return null
+  if (r.status === 'ready') return r.parent
+  if (r.status === 'error') return parentOf(l.machine, l.root)
+  return null
+})
+
+const drives = computed(() =>
+  root.value?.status === 'ready' && root.value.roots.length > 1 ? root.value.roots : [],
+)
+
+const typed = ref(loc.value?.root ?? '')
+// Moved, the field shows the new root. The root read as the machine spells it (`~` becoming the
+// home folder) is no move: it replaces only the root shown, not what is being typed.
+let shownAt = moveCount()
+watch(
+  () => loc.value && `${loc.value.machine}\u0000${loc.value.root}`,
+  (_, before) => {
+    const moved = moveCount() !== shownAt
+    shownAt = moveCount()
+    const was = before?.split('\u0000')[1]
+    if (moved || typed.value === was) typed.value = loc.value?.root ?? ''
+  },
+)
+
+// Each Go takes a number: an answer for an earlier one, or one after the panel moved meanwhile
+// (to another folder, machine or conversation), is dropped.
+let generation = 0
+
+async function go() {
+  const text = typed.value.trim()
+  const l = loc.value
+  if (!text || !l) return
+  const m = l.machine
+  const mine = ++generation
+  const moves = moveCount()
+  const stale = () => mine !== generation || moveCount() !== moves
+  try {
+    const [item] = await statPaths(m, [text])
+    if (stale() || !item) return
+    if (item.kind === 'dir') {
+      emit('fail', null)
+      setRoot(item.path)
+      return
+    }
+    if (item.kind === 'file') {
+      emit('fail', null)
+      setRoot(parentOf(m, item.path) ?? item.path)
+      reveal(m, item.path)
+      openFile(m, item.path)
+      return
+    }
+    // Not there when asked, or not a full path: the folder's own answer says which.
+    const page = await listDir(m, text, 0)
+    if (stale()) return
+    emit('fail', null)
+    setRoot(page.path)
+  } catch (e) {
+    if (stale()) return
+    // Can't reach the core: the app says so.
+    if (e instanceof ApiError) emit('fail', e.message)
+    else if (!(e instanceof Unreachable)) console.error(e)
+  }
+}
+
+const iconBtn =
+  'inline-grid size-8 shrink-0 place-items-center rounded-lg border border-line text-muted enabled:hover:bg-sunken enabled:hover:text-fg disabled:opacity-40'
+</script>
+
+<template>
+  <div class="flex shrink-0 flex-col gap-2 border-b border-line p-2">
+    <div class="flex min-w-0 items-center gap-1.5">
+      <span id="panel-machine-label" class="sr-only">{{ texts.panelMachine }}</span>
+      <div class="min-w-0 flex-1">
+        <Select
+          id="panel-machine"
+          v-model="picked"
+          labelledby="panel-machine-label"
+          icon="server"
+          :options="options"
+        />
+      </div>
+      <PlacesMenu :machine="machine" />
+    </div>
+    <div class="flex min-w-0 items-center gap-1.5">
+      <button
+        type="button"
+        :class="iconBtn"
+        :disabled="up === null"
+        :aria-label="texts.upOneLevel"
+        :data-tip="texts.upOneLevel"
+        data-test="panel-up"
+        @click="up !== null && goUp(up)"
+      >
+        <Icon name="arrowUp" :size="14" />
+      </button>
+      <label class="sr-only" for="panel-path">{{ texts.folderCurrent }}</label>
+      <input
+        id="panel-path"
+        v-model="typed"
+        class="h-8 min-w-0 flex-1 rounded-lg border border-line bg-bg px-2.5 font-mono text-[12.5px] text-fg focus:border-accent focus:outline-none"
+        spellcheck="false"
+        data-test="panel-path"
+        @keydown.enter.prevent="go"
+      />
+      <Btn size="sm" variant="quiet" data-test="panel-go" @click="go">{{ texts.folderGo }}</Btn>
+    </div>
+    <div v-if="drives.length > 0" class="flex flex-wrap gap-1.5" role="group" :aria-label="texts.folderDrives">
+      <button
+        v-for="r in drives"
+        :key="r"
+        type="button"
+        class="rounded-md border border-line px-2 py-0.5 font-mono text-xs text-muted hover:text-fg"
+        data-test="panel-drive"
+        @click="setRoot(r, false)"
+      >
+        {{ r }}
+      </button>
+    </div>
+  </div>
+</template>

@@ -403,6 +403,13 @@ export const texts = {
   reopenWithEncoding: 'Reopen with encoding',
   wrapLines: 'Wrap lines',
   download: 'Download',
+  // The files panel (PRD-37).
+  places: 'Places',
+  home: 'Home',
+  upOneLevel: 'Up one level',
+  setAsRoot: 'Set as root',
+  downloadZip: 'Download as zip',
+  folderIsEmpty: 'This folder is empty.',
   filesOffline: (name: string) => `${name} is offline.`,
   filesOfflineStale: (name: string) => `${name} is offline. This may be out of date.`,
   filesOutdated: (name: string, version: string) =>
@@ -428,6 +435,8 @@ export const texts = {
     'euc-kr': 'EUC-KR',
     'windows-1252': 'Windows-1252',
   } as Record<string, string | undefined>,
+  /** The files panel's machine list, as a screen reader names it. */
+  panelMachine: 'Machine',
   colorTheme: 'Color theme',
   themeName: { monokai: 'Monokai', light: 'Light' },
   openConversationList: 'Open conversation list',

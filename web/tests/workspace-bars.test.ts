@@ -76,6 +76,22 @@ function servedFile(path: string, text = 'x') {
   })
 }
 
+/**
+ * What the files panel asks for once open with no conversation: the home folder, and the watch
+ * of it (PRD37-S6).
+ */
+function answerFilePanel() {
+  answer('GET /api/files/list?path=~&offset=0', {
+    status: 200,
+    body: { path: '/h', parent: '/', roots: ['/'], total: 0, offset: 0, entries: [], mtime: 1 },
+  })
+  answer('POST /api/files/watch', {
+    status: 200,
+    body: { lease: 'L1', watching: ['/h'], fallback: [] },
+  })
+  answer('POST /api/files/stat', { status: 200, body: { items: [{ path: '/h', kind: 'dir', mtime: 1 }] } })
+}
+
 const session = (id: string, machine = 'local'): Tab => ({ kind: 'session', machine, id })
 const file = (path: string, machine = 'local'): Tab => ({ kind: 'file', machine, path })
 
@@ -218,6 +234,7 @@ describe('the files panel on a wide screen', () => {
   it('Files opens and closes it, and its width is dragged, kept and restored', async () => {
     setWidth(1600)
     signedInWith([])
+    answerFilePanel()
     await open('/')
     expect(panel().exists()).toBe(false)
     expect(cols()).toBe('280px minmax(0,1fr)')
@@ -273,6 +290,7 @@ describe('the files panel on a wide screen', () => {
 
   it('opening it closes the sidebar only when the main area would be too narrow', async () => {
     signedInWith([])
+    answerFilePanel()
     await open('/')
     await files().trigger('click')
     await settle()
