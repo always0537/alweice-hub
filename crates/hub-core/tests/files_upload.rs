@@ -25,6 +25,73 @@ fn assert_error(r: &Resp, status: u16, code: &str) {
     assert_eq!(r.code(), code, "{}", r.body);
 }
 
+/// Every byte but letters and digits percent-encoded, for a query value.
+fn encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+/// `/api/files/upload?path=<path>&<query>`.
+fn upload_url(path: &Path, query: &str) -> String {
+    format!(
+        "/api/files/upload?path={}&{query}",
+        encode(&path.to_string_lossy())
+    )
+}
+
+/// The head of a streamed upload as the web app sends it, then `extra` headers, then `body`.
+fn upload_request(c: &TestCore, cookie: &str, url: &str, extra: &[&str], body: &[u8]) -> Vec<u8> {
+    let mut head = format!(
+        "PUT {url} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n\
+         Cookie: {cookie}\r\nX-Alweice-Upload: 1\r\nConnection: close\r\n",
+        port = c.port
+    );
+    for line in extra {
+        head.push_str(line);
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
+    let mut request = head.into_bytes();
+    request.extend_from_slice(body);
+    request
+}
+
+/// Uploads `body` whole with the right headers.
+fn put(c: &TestCore, cookie: &str, url: &str, body: &[u8]) -> Resp {
+    let len = format!("Content-Length: {}", body.len());
+    common::raw(
+        c.port,
+        &upload_request(
+            c,
+            cookie,
+            url,
+            &["Content-Type: application/octet-stream", &len],
+            body,
+        ),
+    )
+}
+
+#[test]
+fn an_upload_is_not_held_to_the_body_limit() {
+    let (c, cookie) = core();
+    let body = vec![b'x'; 200 * 1024];
+    let r = put(
+        &c,
+        &cookie,
+        &upload_url(&c.home().join("big.bin"), "conflict=fail"),
+        &body,
+    );
+    assert_ne!(r.status, 413, "{}", r.body);
+}
+
 fn plan(c: &TestCore, cookie: &str, dest: &Path, items: Value) -> Resp {
     let body = json!({"dest": dest.to_string_lossy(), "items": items}).to_string();
     c.req(

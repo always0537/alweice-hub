@@ -25,6 +25,7 @@ use crate::files::manage::protect::{Protected, path_locked, protected};
 use crate::server::AppState;
 
 pub(crate) const PLAN_PATH: &str = "/api/files/upload/plan";
+pub(crate) const UPLOAD_PATH: &str = "/api/files/upload";
 
 /// The most items one plan may hold; the web app sends more in several plans.
 pub(crate) const MAX_PLAN_ITEMS: usize = 5000;
