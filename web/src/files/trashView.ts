@@ -34,6 +34,11 @@ export function focusBefore(): HTMLElement | null {
 
 let scope: EffectScope | null = null
 
+const keyOf = () => {
+  const loc = panelState.location
+  return loc && `${loc.machine}\u0000${loc.root}`
+}
+
 /** App calls it in its setup, with `startFilePanel`: every mounted App starts on the tree. */
 export function startTrashView(): void {
   scope?.stop()
@@ -41,13 +46,18 @@ export function startTrashView(): void {
   returnTo = null
   scope = effectScope()
   scope.run(() => {
-    // Every move puts a new place, even one to the root shown (Places picked again, which closes
-    // its folders). The root read as the machine spells it, or renamed in the Hub, is the same
-    // place: not a move (`moveCount`), so the view stays.
+    // A move (`moveCount`) to another machine or root leaves. The tree closing a folder found gone
+    // is a move that keeps the root, and the root read as the machine spells it, or renamed in
+    // the Hub, is no move: the view stays for both. Places picking the root shown leaves too, but
+    // from Places itself.
+    let shown = keyOf()
     watch(
-      () => panelState.location,
-      () => {
-        if (moveCount() !== openedAt) closeTrash()
+      () => [panelState.location, keyOf()] as const,
+      ([, key]) => {
+        const moved = moveCount() !== openedAt
+        openedAt = moveCount()
+        if (moved && key !== shown) closeTrash()
+        shown = key
       },
     )
     watch(

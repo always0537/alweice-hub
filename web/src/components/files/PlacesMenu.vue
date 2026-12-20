@@ -11,7 +11,7 @@ import { filesManage } from '../../files/manage'
 import { setRoot } from '../../files/panel'
 import { baseName, parentOf } from '../../files/path'
 import { mergePlaces } from '../../files/places'
-import { openTrash } from '../../files/trashView'
+import { closeTrash, openTrash } from '../../files/trashView'
 import { machineOf } from '../../machines'
 import { sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
@@ -78,6 +78,7 @@ function toggle() {
 
 function pick(path: string) {
   hide(true)
+  closeTrash()
   setRoot(path, false)
 }
 

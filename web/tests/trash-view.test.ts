@@ -5,7 +5,7 @@ import type { MachineView, Session } from '../src/api'
 import type { DirEntry } from '../src/files/api'
 import type { TrashItem } from '../src/files/manage'
 import { hideNotice } from '../src/files/notice'
-import { panelState, setMachine, setRoot } from '../src/files/panel'
+import { panelState, setMachine, setRoot, toggleExpanded } from '../src/files/panel'
 import { resetTree } from '../src/files/tree'
 import { trashView } from '../src/files/trashView'
 import { texts } from '../src/texts'
@@ -534,9 +534,26 @@ describe('the way out, more', () => {
     answer(TRASH(), trash())
     await openPanel()
     await openTrash()
-    setRoot('/w/p', false)
+    // The home folder is the root shown here (the stat of `~` answers `/w/p`).
+    await openPlaces()
+    await wrapper.get('[data-test=place-home]').trigger('click')
     await settle()
+    expect(panelState.location?.root).toBe('/w/p')
     expect(byTest('trash').exists()).toBe(false)
+  })
+
+  it('stays when the tree behind it closes a folder found gone', async () => {
+    signedInWith([S1])
+    answer(TRASH(), trash())
+    answer(LIST('/w/p/d'), page('/w/p/d', []))
+    await openPanel()
+    toggleExpanded('/w/p/d')
+    await settle()
+    await openTrash()
+    toggleExpanded('/w/p/d')
+    await settle()
+    expect(panelState.location?.expanded).toEqual([])
+    expect(byTest('trash').exists()).toBe(true)
   })
 
   it('names one item as one in the Empty trash question', () => {
