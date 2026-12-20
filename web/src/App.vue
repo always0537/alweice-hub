@@ -38,6 +38,7 @@ import { useSidebarLayout } from './useSidebarLayout'
 import { fitLayout, focusContent, rightPanel } from './workspace/layout'
 import { activeTab, fileLinkState, startTabs } from './workspace/tabs'
 import { startFilePanel } from './files/panel'
+import { startPathLinks } from './files/pathLinks'
 
 const router = useRouter()
 const route = useRoute()
@@ -143,6 +144,7 @@ trackGone(router)
 startTabs(router)
 startFileTabs()
 startFilePanel()
+startPathLinks()
 
 watch(() => [session.phase, session.signedIn, route.path], placeByState)
 // Picking a conversation or a file on a narrow screen closes the drawer it was picked in.
