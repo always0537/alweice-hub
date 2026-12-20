@@ -52,6 +52,8 @@ enum Opening {
     Fail(io::ErrorKind),
     /// Gives the first bytes of the file, then never more.
     Stall,
+    /// Waits this long first.
+    Wait(Duration),
 }
 
 #[derive(Default)]
@@ -121,6 +123,10 @@ impl Opener for Opens {
                     data: Some(data),
                     reached: self.0.clone(),
                 }))
+            }
+            Some(Opening::Wait(d)) => {
+                tokio::time::sleep(d).await;
+                FileOpener.open(path).await
             }
             None => FileOpener.open(path).await,
         }
@@ -610,4 +616,51 @@ async fn an_unreadable_file_fails_alone() {
     assert_eq!(codes(&job), [("a/secret".to_string(), "PERMISSION_DENIED")]);
     assert_eq!(s.read("dest/a/open.txt"), b"o");
     assert!(!s.exists("dest/a/secret"));
+}
+
+#[tokio::test]
+async fn the_list_keeps_the_last_50_finished() {
+    let s = setup();
+    s.write("src/f", b"f");
+    let mut ids = Vec::new();
+    for _ in 0..52 {
+        // Into its own folder: a new copy each time, no conflict.
+        let job = s.start(Op::Copy, &["src/f"], "src");
+        assert_eq!(finished(&s, &job.id).await.state, JobState::Done);
+        ids.push(job.id);
+    }
+    let listed: Vec<String> = s.jobs.list().into_iter().map(|j| j.id).collect();
+    assert_eq!(listed, ids[2..]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn progress_goes_out_at_most_once_a_second() {
+    let s = setup();
+    for n in 0..8 {
+        s.write(&format!("src/f{n}"), b"f");
+        s.opener
+            .plan
+            .lock()
+            .unwrap()
+            .insert(n + 1, Opening::Wait(Duration::from_millis(400)));
+    }
+    s.mkdir("dest");
+    let sources: Vec<String> = (0..8).map(|n| format!("src/f{n}")).collect();
+    let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
+    let job = s.start(Op::Copy, &sources, "dest");
+    let job = finished(&s, &job.id).await;
+    assert_eq!(job.done, 8);
+    let running: Vec<tokio::time::Instant> = s
+        .published
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, j)| j["id"] == job.id.as_str() && j["state"] == "running")
+        .map(|(at, _)| *at)
+        .collect();
+    assert!(running.len() >= 3, "{} running events", running.len());
+    for pair in running.windows(2) {
+        assert!(pair[1] - pair[0] >= Duration::from_secs(1));
+    }
+    assert_eq!(s.states(&job.id), ["checking", "running", "done"]);
 }

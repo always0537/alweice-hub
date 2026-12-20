@@ -9,8 +9,6 @@
 
 pub(crate) mod content;
 mod download;
-// The routes that use it come with the next commit.
-#[allow(dead_code)]
 pub(crate) mod jobs;
 mod link;
 pub(crate) mod list;
@@ -150,6 +148,22 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         )
         .route(upload::PLAN_PATH, axum::routing::post(upload::plan))
         .route(upload::UPLOAD_PATH, axum::routing::put(upload::upload))
+        .route(
+            jobs::api::JOBS_PATH,
+            axum::routing::get(jobs::api::list).post(jobs::api::start),
+        )
+        .route(
+            jobs::api::ANSWER_PATH,
+            axum::routing::post(jobs::api::answer),
+        )
+        .route(
+            jobs::api::CANCEL_PATH,
+            axum::routing::post(jobs::api::cancel),
+        )
+        .route(
+            jobs::api::DISMISS_PATH,
+            axum::routing::post(jobs::api::dismiss),
+        )
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),

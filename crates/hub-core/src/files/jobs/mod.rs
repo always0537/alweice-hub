@@ -3,6 +3,7 @@
 //! closed, and any signed-in browser sees it in the list. Jobs are kept in memory only; a core
 //! that restarts forgets them (a file being written then leaves only its hidden part file).
 
+pub(crate) mod api;
 mod run;
 
 use std::collections::HashMap;
@@ -288,6 +289,7 @@ impl Jobs {
         cells.iter().map(|c| c.snapshot()).collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn get(&self, id: &str) -> Option<Job> {
         self.find(id).map(|c| c.snapshot())
     }
