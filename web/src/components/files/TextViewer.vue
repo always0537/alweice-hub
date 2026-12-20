@@ -190,6 +190,13 @@ function readNext(): Promise<boolean> {
     try {
       const chunk = await readChunk(props.machine, props.path, d.loaded)
       if (!current(d)) return false
+      // Markdown and html shown as text start without the tab's first piece: the encoding the
+      // core found comes with this one.
+      if (d.loaded === 0 && entry.encoding === null && chunk.encoding && chunk.encoding !== d.encoding) {
+        const found = createDoc(chunk.encoding)
+        d.encoding = found.encoding
+        d.decoder = found.decoder
+      }
       if (chunk.bytes.length === 0) {
         // Shorter than it was: nothing more to read until it changes.
         d.size = d.loaded

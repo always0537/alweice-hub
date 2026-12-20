@@ -376,4 +376,14 @@ describe('the text viewer', () => {
       expect(w.find('[data-test=chunk-error]').exists()).toBe(false)
     })
   })
+
+  it('markdown shown as text is read in the encoding the core found', async () => {
+    serve('/w/a.md', [0xff, 0xfe, 0x23, 0x00, 0x20, 0x00, 0x2d, 0x4e, 0x0a, 0x00], {
+      encoding: 'utf-16le',
+    })
+    const w = mountTab('/w/a.md')
+    await flush()
+    expect(w.get('[data-test=encoding]').text()).toBe('UTF-16 LE')
+    expect(codeOf(w, 1).text()).toBe('# 中')
+  })
 })

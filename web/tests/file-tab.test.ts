@@ -370,6 +370,19 @@ describe('a file tab', () => {
   })
 })
 
+describe("a Windows machine's OS known after its tab opened", () => {
+  it('keeps the same state for the tab', async () => {
+    machinesState.localOs = null
+    serve('/W/A.txt', 'hello')
+    mountTab('/W/A.txt')
+    await flush()
+    const entry = fileTabEntry('local', '/W/A.txt')
+    machinesState.localOs = 'windows'
+    expect(isKept(entry)).toBe(true)
+    expect(fileTabEntry('local', '/w/a.txt')).toBe(entry)
+  })
+})
+
 describe('a file tab among the tabs', () => {
   const tab = { kind: 'file' as const, machine: 'local', path: '/w/a.txt' }
   const path = () => router.currentRoute.value.fullPath

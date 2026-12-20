@@ -104,7 +104,10 @@ function failed(e: unknown, had: boolean) {
     if (!had) entry.status = 'incompatible'
   } else if (code === 'NOT_FOUND') {
     entry.status = 'outdated'
-  } else if (!had || (code !== null && code !== 'MACHINE_UNREACHABLE')) {
+  } else if (had && (code === null || code === 'MACHINE_UNREACHABLE')) {
+    // A forward that timed out or a connection cut while reading: what is shown stays, and the
+    // next change the watch hears reads again.
+  } else {
     entry.status = 'failed'
   }
 }

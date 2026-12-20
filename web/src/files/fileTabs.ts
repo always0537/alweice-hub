@@ -64,10 +64,27 @@ export interface FileTabEntry {
 
 const entries = new Map<string, FileTabEntry>()
 
+/**
+ * The entry kept under `key`. A path's key can change once the machine's OS is known (Windows
+ * ignores case), which may come after its tab opened: an entry found under its old key moves.
+ */
+function find(key: string): FileTabEntry | undefined {
+  const found = entries.get(key)
+  if (found) return found
+  for (const [old, e] of entries) {
+    if (pathKey(e.machine, e.path) === key) {
+      entries.delete(old)
+      entries.set(key, e)
+      return e
+    }
+  }
+  return undefined
+}
+
 /** The state of the tab of file `path` on machine `m`, made when there is none. */
 export function fileTabEntry(m: MachineId, path: string): FileTabEntry {
   const key = pathKey(m, path)
-  let entry = entries.get(key)
+  let entry = find(key)
   if (!entry) {
     entry = reactive<FileTabEntry>({
       machine: m,
@@ -95,7 +112,7 @@ export function fileTabEntry(m: MachineId, path: string): FileTabEntry {
 
 /** Whether `entry` is still the one kept for its file (not dropped since). */
 export function isKept(entry: FileTabEntry): boolean {
-  return entries.get(pathKey(entry.machine, entry.path)) === entry
+  return find(pathKey(entry.machine, entry.path)) === entry
 }
 
 /** Keeps `chunk` as the entry's first piece without making its bytes reactive. */
@@ -109,7 +126,6 @@ export function keepText(entry: FileTabEntry, doc: TextDoc | null): void {
   entry.textRev++
 }
 
-/** Forgets every file. */
 export function resetFileTabs(): void {
   entries.clear()
 }
@@ -128,7 +144,9 @@ export function startFileTabs(): void {
       const open = new Set(
         list.flatMap((t) => (t.kind === 'file' ? [pathKey(t.machine, t.path)] : [])),
       )
-      for (const key of [...entries.keys()]) if (!open.has(key)) entries.delete(key)
+      for (const [key, e] of [...entries]) {
+        if (!open.has(pathKey(e.machine, e.path))) entries.delete(key)
+      }
     })
     watch(
       () => lockState.locked || !session.signedIn,

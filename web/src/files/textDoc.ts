@@ -40,7 +40,6 @@ export interface TextDoc {
   maxCols: number
 }
 
-/** What encoding `name` is called. */
 export function encodingLabel(name: string): string {
   return texts.encodingName[name] ?? name.toUpperCase()
 }
