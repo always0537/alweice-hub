@@ -12,7 +12,7 @@ mod link;
 pub(crate) mod list;
 mod stat;
 mod view;
-mod watch;
+pub(crate) mod watch;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -34,10 +34,20 @@ pub(crate) const VIA_HEADER: &str = "x-alweice-via";
 pub(crate) const VIA_BROWSER: &str = "browser";
 
 /// What the routes keep between requests.
-#[derive(Default)]
 pub(crate) struct Files {
     link_key: link::LinkKey,
     view_tokens: view::ViewTokens,
+    pub(crate) watch: Arc<watch::FileWatch>,
+}
+
+impl Files {
+    pub(crate) fn new(log: crate::log::Log) -> Files {
+        Files {
+            link_key: link::LinkKey::default(),
+            view_tokens: view::ViewTokens::default(),
+            watch: Arc::new(watch::FileWatch::new(log)),
+        }
+    }
 }
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
@@ -57,6 +67,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(view::VIEW_ROOT, axum::routing::get(view::nothing))
         .route(view::VIEW_PREFIX, axum::routing::get(view::nothing))
         .route(view::VIEW_ANY, axum::routing::get(view::view))
+        .route(watch::WATCH_PATH, axum::routing::post(watch::watch))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),
