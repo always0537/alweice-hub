@@ -2,13 +2,15 @@
 //!
 //! The routes that read files are for a browser only ([`allow_read`]): a sign-in cookie, or the
 //! token together with the marker another hub adds when it forwards a browser's request
-//! (ADR-37-3). The file links take this core's sign-in cookie alone. Answers, errors included,
-//! are never cached: what is in a file stays out of the browser's HTTP cache.
+//! (ADR-37-3). The file links and html preview tokens take this core's sign-in cookie alone; an
+//! html preview (`/files-view/…`) is read with its token instead ([`view`]). Answers, errors
+//! included, are never cached: what is in a file stays out of the browser's HTTP cache.
 
 pub(crate) mod content;
 mod link;
 pub(crate) mod list;
 mod stat;
+mod view;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,6 +35,7 @@ pub(crate) const VIA_BROWSER: &str = "browser";
 #[derive(Default)]
 pub(crate) struct Files {
     link_key: link::LinkKey,
+    view_tokens: view::ViewTokens,
 }
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
@@ -43,6 +46,11 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(content::RAW_PATH, axum::routing::get(content::raw))
         .route(link::LINK_PATH, axum::routing::post(link::create))
         .route(link::RESOLVE_PATH, axum::routing::post(link::resolve))
+        .route(view::TOKEN_PATH, axum::routing::post(view::issue))
+        .route(view::RENEW_PATH, axum::routing::post(view::renew))
+        .route(view::VIEW_ROOT, axum::routing::get(view::nothing))
+        .route(view::VIEW_PREFIX, axum::routing::get(view::nothing))
+        .route(view::VIEW_ANY, axum::routing::get(view::view))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),
