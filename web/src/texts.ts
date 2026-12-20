@@ -414,6 +414,35 @@ export const texts = {
   filesOfflineStale: (name: string) => `${name} is offline. This may be out of date.`,
   filesOutdated: (name: string, version: string) =>
     `${name} runs Hub ${version}. Update it in Machines to browse its files.`,
+  // Changing files in the panel (PRD-38).
+  filesManageOutdated: (name: string, version: string) =>
+    `${name} runs Hub ${version}. Update it in Machines to manage its files.`,
+  downloadTooMany: (n: number) => `Select at most ${n} items to download.`,
+  pasteTooMany: (n: number) => `Select at most ${n} items to paste.`,
+  /** An item the panel could not change because the machine did not answer. */
+  cantReachShort: "Can't reach this machine.",
+  uploadStopped: 'The upload stopped.',
+  /** A name conflict, asked one at a time: the dialog's title. */
+  conflictExists: (name: string) => `${name} already exists here.`,
+  replace: 'Replace',
+  keepBoth: 'Keep both',
+  skip: 'Skip',
+  applyToRemaining: 'Apply to the remaining conflicts',
+  // The result of a change, at the bottom of the files panel.
+  undo: 'Undo',
+  details: 'Details',
+  deletedOne: (name: string) => `Deleted ${name}.`,
+  deletedMany: (n: number) => `Deleted ${n} items.`,
+  doneOne: (action: string, name: string) => `${action} ${name}.`,
+  doneMany: (action: string, n: number) => `${action} ${n} items.`,
+  donePartly: (action: string, m: number, n: number, k: number) =>
+    `${action} ${m} of ${n}.${k > 0 ? ` ${k} failed.` : ''}`,
+  reasonInUse: 'in use by another program',
+  reasonDenied: 'permission denied',
+  reasonDiskFull: 'disk is full',
+  reasonGone: 'no longer here',
+  reasonSkippedNew: 'skipped: a new item with this name appeared',
+  savedAs: (name: string) => `saved as ${name}`,
   fileSize: (n: number) =>
     n < 1024
       ? `${n} B`

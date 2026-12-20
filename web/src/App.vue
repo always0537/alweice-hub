@@ -37,6 +37,7 @@ import { closeDialog, setDrawer, setRightDrawer, ui } from './ui'
 import { useSidebarLayout } from './useSidebarLayout'
 import { fitLayout, focusContent, rightPanel } from './workspace/layout'
 import { activeTab, fileLinkState, startTabs } from './workspace/tabs'
+import { startRetarget } from './files/manage'
 import { startFilePanel } from './files/panel'
 import { startPathLinks } from './files/pathLinks'
 
@@ -144,6 +145,7 @@ trackGone(router)
 startTabs(router)
 startFileTabs()
 startFilePanel()
+startRetarget()
 startPathLinks()
 
 watch(() => [session.phase, session.signedIn, route.path], placeByState)

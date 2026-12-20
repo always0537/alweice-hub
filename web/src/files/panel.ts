@@ -16,7 +16,7 @@ import { sessionsOf } from '../sessions'
 import { openRightPanel, rightPanelShown } from '../workspace/layout'
 import { activeTab, tabs, type Tab } from '../workspace/tabs'
 import { filesSupport } from './api'
-import { osOf, pathKey } from './path'
+import { movedPath, osOf, pathKey } from './path'
 import { dropFoldersOutside, loadFolder, rekeyFolder, resetTree, treeState } from './tree'
 
 export type PanelLocation = { machine: MachineId; root: string; expanded: string[] }
@@ -154,6 +154,39 @@ export function isUnder(m: MachineId, path: string, folder: string): boolean {
   const seps = os === 'windows' ? ['\\'] : os === 'linux' ? ['/'] : ['/', '\\']
   if (seps.some((s) => base.endsWith(s))) return key.startsWith(base) && key !== base
   return seps.some((s) => key.startsWith(base + s))
+}
+
+/**
+ * Moves the panel's places on machine `m` from `from` and everything in it to where they are
+ * once `from` became `to` (renamed or moved in the Hub): the place shown, every conversation's,
+ * and the folders the tree read. Not a move of the panel (`moveCount` stays): nothing the user
+ * asked for changed, the same folders are shown under their new paths.
+ */
+export function retargetRoots(m: MachineId, from: string, to: string): void {
+  const moved = (path: string) => movedPath(m, path, from, to) ?? path
+  const retarget = (loc: PanelLocation): PanelLocation =>
+    loc.machine !== m
+      ? loc
+      : { machine: m, root: moved(loc.root), expanded: loc.expanded.map(moved) }
+  if (treeState.machine === m) {
+    for (const state of [...treeState.folders.values()]) {
+      if (state.status !== 'ready') continue
+      const path = movedPath(m, state.path, from, to)
+      if (path !== null) rekeyFolder(state.path, path)
+    }
+  }
+  const loc = panelState.location
+  if (loc) panelState.location = retarget(loc)
+  const shown = panelState.revealed
+  if (shown?.machine === m) panelState.revealed = { machine: m, path: moved(shown.path) }
+  let changed = false
+  for (const [owner, saved] of Object.entries(records)) {
+    const next = retarget(saved)
+    if (next === saved) continue
+    records[owner] = next
+    changed = true
+  }
+  if (changed) writeRecords()
 }
 
 /** Machine `m`, at its home folder. */

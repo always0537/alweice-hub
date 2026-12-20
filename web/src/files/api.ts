@@ -10,10 +10,19 @@ import {
 } from '../api'
 import { machineOf } from '../machines'
 
+/**
+ * Why the Hub will not change an item (PRD-38): its own data folder, its trash, or a root. An
+ * older remote Hub says nothing of it, so the fields that carry it are optional.
+ */
+export type Lock = 'hub' | 'trash' | 'root'
+
 export interface DirEntry {
   name: string
   kind: 'dir' | 'file'
   hidden: boolean
+  lock?: Lock | null
+  /** A folder only: whether items can be put in it. */
+  inside?: boolean
 }
 
 /** One page of a folder, sorted as a whole: pages with the same `mtime` fit together. */
@@ -25,6 +34,9 @@ export interface DirPage {
   offset: number
   entries: DirEntry[]
   mtime: number
+  /** `inside`: nothing in this folder may be changed. */
+  lock?: 'inside' | null
+  selfLock?: Lock | null
 }
 
 export interface StatItem {
@@ -45,14 +57,47 @@ export interface Chunk {
 
 export type FilesSupport = 'ok' | 'offline' | 'outdated'
 
-/** The most paths, and body bytes, one stat request may carry. */
+/** The most paths one stat request may carry. */
 const STAT_PATHS = 200
-const STAT_BYTES = 49152
+/** The body bytes one request of a list may carry: the core refuses more than 64 KiB. */
+export const BATCH_BYTES = 49152
 
 /** Another machine answers through its forward, which can take longer. */
-const timeoutOf = (m: MachineId) => (m === 'local' ? TIMEOUT_MS : SLOW_TIMEOUT_MS)
+export const timeoutOf = (m: MachineId) => (m === 'local' ? TIMEOUT_MS : SLOW_TIMEOUT_MS)
 
 const bytesOf = (text: string) => new TextEncoder().encode(text).length
+
+/** The size of `body` as JSON, to give `batchBy` as `emptyBodyBytes`. */
+export const bodyBytes = (body: unknown) => bytesOf(JSON.stringify(body))
+
+/**
+ * `items` cut, in their order, into lists of at most `max` items whose JSON array fits a body of
+ * `bytesBudget` bytes, `emptyBodyBytes` being the body's size with the array empty. An item too
+ * big for the budget on its own still goes, alone (the core then says what is wrong).
+ */
+export function batchBy<T>(
+  items: T[],
+  max: number,
+  bytesBudget = BATCH_BYTES,
+  emptyBodyBytes = 0,
+): T[][] {
+  const batches: T[][] = []
+  let batch: T[] = []
+  let size = emptyBodyBytes
+  for (const item of items) {
+    // Its JSON, and the comma before it unless it comes first.
+    const cost = bytesOf(JSON.stringify(item))
+    if (batch.length > 0 && (batch.length === max || size + 1 + cost > bytesBudget)) {
+      batches.push(batch)
+      batch = []
+      size = emptyBodyBytes
+    }
+    size += cost + (batch.length > 0 ? 1 : 0)
+    batch.push(item)
+  }
+  if (batch.length > 0) batches.push(batch)
+  return batches
+}
 
 /** A page of the folder `path` on machine `m`, from item `offset`. */
 export async function listDir(m: MachineId, path: string, offset = 0): Promise<DirPage> {
@@ -77,24 +122,9 @@ export async function statPaths(
   opts: { probe?: boolean; quiet?: boolean } = {},
 ): Promise<StatItem[]> {
   const extra = opts.probe === undefined ? {} : { probe: opts.probe }
-  const empty = bytesOf(JSON.stringify({ paths: [], ...extra }))
-  const batches: string[][] = []
-  let batch: string[] = []
-  let size = empty
-  for (const path of paths) {
-    // Its JSON, and the comma before it unless it comes first.
-    const cost = bytesOf(JSON.stringify(path))
-    if (batch.length > 0 && (batch.length === STAT_PATHS || size + 1 + cost > STAT_BYTES)) {
-      batches.push(batch)
-      batch = []
-      size = empty
-    }
-    size += cost + (batch.length > 0 ? 1 : 0)
-    batch.push(path)
-  }
-  if (batch.length > 0) batches.push(batch)
+  const empty = bodyBytes({ paths: [], ...extra })
   const items: StatItem[] = []
-  for (const b of batches) {
+  for (const b of batchBy(paths, STAT_PATHS, BATCH_BYTES, empty)) {
     const res = await request('POST', '/api/files/stat', { paths: b, ...extra }, timeoutOf(m), {
       machine: m,
       quiet: opts.quiet ?? false,

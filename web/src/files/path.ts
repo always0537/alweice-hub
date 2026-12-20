@@ -75,6 +75,23 @@ export function parentOf(m: MachineId, path: string): string | null {
   return join(os, root, names.slice(0, -1), separatorOf(os, path))
 }
 
+/**
+ * Where `path` on machine `m` is once `from` became `to` (renamed or moved): `to` for `from`
+ * itself, the same names under `to` for a path inside it; `null` for a path neither.
+ */
+export function movedPath(m: MachineId, path: string, from: string, to: string): string | null {
+  const target = pathKey(m, from)
+  const names: string[] = []
+  for (let p: string | null = path; p !== null; p = parentOf(m, p)) {
+    if (pathKey(m, p) !== target) {
+      names.push(baseName(m, p))
+      continue
+    }
+    return names.length === 0 ? to : joinPath(m, to, names.reverse().join('/'))
+  }
+  return null
+}
+
 /** The last name in `path` on machine `m`; a root is its own. */
 export function baseName(m: MachineId, path: string): string {
   const os = osOf(m)

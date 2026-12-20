@@ -28,8 +28,8 @@ pub const UPDATE_PATH: &str = "/api/hub/update";
 
 /// What this core can do beyond its API version, for a hub that connects to it: a feature
 /// added later goes on the end, so an older core is told apart by what it lacks rather than by
-/// its version number.
-pub const FEATURES: &[&str] = &["files"];
+/// its version number. `files`: reading files (PRD-37); `files-manage`: changing them (PRD-38).
+pub const FEATURES: &[&str] = &["files", "files-manage"];
 
 /// `{"api":1,"version":"0.3.0","pid":1234,"os":"linux","features":["files"]}`, with a sign-in
 /// cookie or the token.

@@ -118,7 +118,10 @@ export async function loadFolder(m: MachineId, path: string): Promise<DirPage | 
   }
 }
 
-/** The folder read as `from`, kept as `to` (the root's spelling once read), not read again. */
+/**
+ * The folder read as `from`, kept as `to` (the root's spelling once read, or the folder renamed
+ * or moved in the Hub), not read again.
+ */
 export function rekeyFolder(from: string, to: string): void {
   const m = treeState.machine
   if (m === null) return
@@ -127,7 +130,8 @@ export function rekeyFolder(from: string, to: string): void {
   const state = treeState.folders.get(a)
   if (a === b || state === undefined || treeState.folders.has(b)) return
   treeState.folders.delete(a)
-  treeState.folders.set(b, state)
+  // Its rows are made from the path it holds.
+  treeState.folders.set(b, state.status === 'ready' ? { ...state, path: to } : state)
   const n = asked.get(a)
   asked.delete(a)
   if (n !== undefined) asked.set(b, n)

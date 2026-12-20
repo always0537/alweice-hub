@@ -24,7 +24,8 @@ import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
 import { Unreachable, type MachineId } from '../api'
 import { setKeptConversations } from '../conversations'
 import { encodeFileLink, resolveFileLink } from '../files/api'
-import { baseName, parentOf, pathKey } from '../files/path'
+import { retargetFileTabs } from '../files/fileTabs'
+import { baseName, movedPath, parentOf, pathKey } from '../files/path'
 import { showGoneAt } from '../gone'
 import { lockState } from '../lock'
 import { machineOf, machinesState } from '../machines'
@@ -466,6 +467,58 @@ function resolve(r: Router, at: string, code: string): void {
       fileLinkState.state = 'gone'
     },
   )
+}
+
+/**
+ * Moves the tabs of `from` and of everything in it on machine `m` to where they are once `from`
+ * became `to` (renamed or moved in the Hub), keeping what they show and where they were. The new
+ * codes are asked for first; until all of them are had nothing changes, and when one cannot be
+ * had (the core cannot be reached) nothing does: those tabs say the file is not there.
+ */
+export async function retargetFiles(m: MachineId, from: string, to: string): Promise<void> {
+  const moving = list.value.flatMap((t) => {
+    if (t.kind !== 'file' || t.machine !== m) return []
+    const path = movedPath(m, t.path, from, to)
+    return path === null ? [] : [{ tab: t, path }]
+  })
+  if (moving.length === 0) return
+  let codes: string[]
+  try {
+    codes = await Promise.all(moving.map((x) => encodeFileLink(m, x.path)))
+  } catch {
+    return
+  }
+  retargetFileTabs(m, from, to)
+  const moved = new Map<string, Tab & { kind: 'file' }>()
+  const oldCodes = new Map<string, string>()
+  moving.forEach(({ tab, path }, i) => {
+    const key = tabKey(tab)
+    const next: Tab & { kind: 'file' } = { ...tab, path }
+    moved.set(key, next)
+    const old = codeOfTab.get(key)
+    codeOfTab.delete(key)
+    if (old !== undefined) oldCodes.set(key, old)
+    remember(codes[i]!, next)
+  })
+  list.value = list.value.map((t) => moved.get(tabKey(t)) ?? t)
+  if (previousActive !== null) {
+    const was = moved.get(previousActive)
+    if (was) previousActive = tabKey(was)
+  }
+  const activeWas = activeKey.value
+  const current = activeWas === null ? undefined : moved.get(activeWas)
+  // The address still holds the current tab's old code until it is replaced: that code says the
+  // new path meanwhile, so the address keeps its tab.
+  for (const [key, old] of oldCodes) {
+    if (key === activeWas && current) fileOfCode.set(old, { machine: m, path: current.path })
+    else fileOfCode.delete(old)
+  }
+  if (!current) return
+  activeKey.value = tabKey(current)
+  const code = codeOfTab.get(tabKey(current))!
+  if (router) await router.replace(fileAddress(m, code, current.line))
+  const old = oldCodes.get(activeWas!)
+  if (old !== undefined) fileOfCode.delete(old)
 }
 
 /** A file's tab whose machine is gone: closed as a conversation's would be. */

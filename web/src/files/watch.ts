@@ -14,9 +14,9 @@
 // reported offline (the app shows "Reconnecting…" itself): the event socket coming back asks
 // for the lease and stats every path again.
 import { watch } from 'vue'
-import { ApiError, type MachineId, request, SLOW_TIMEOUT_MS, TIMEOUT_MS } from '../api'
+import { ApiError, type MachineId, request } from '../api'
 import { eventsState, onFilesChanged } from '../events'
-import { filesSupport, statPaths, type StatItem } from './api'
+import { filesSupport, statPaths, type StatItem, timeoutOf } from './api'
 import { osOf, pathKey } from './path'
 
 export type WatchChange =
@@ -68,8 +68,6 @@ interface MachineWatch {
 
 const machines = new Map<MachineId, MachineWatch>()
 let stopEvents: (() => void) | null = null
-
-const timeoutOf = (m: MachineId) => (m === 'local' ? TIMEOUT_MS : SLOW_TIMEOUT_MS)
 
 function isUp(m: MachineId): boolean {
   if (m === 'local') return !eventsState.reconnecting

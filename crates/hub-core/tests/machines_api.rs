@@ -872,5 +872,5 @@ fn a_connected_machine_lists_the_features_of_its_core() {
     let b = TestCore::start(&[]);
     common::machines::connect_to(&a, "m1", &b);
     let m1 = listed(&a, "m1").unwrap();
-    assert_eq!(m1["features"], json!(["files"]));
+    assert_eq!(m1["features"], json!(["files", "files-manage"]));
 }

@@ -2,7 +2,8 @@
 // - the core cannot be reached, does not answer in time, or answers 5xx → the whole app shows
 //   "Can't reach" with Retry; a read in the background can ask (`quiet`) for just the error
 //   (`Unreachable`) instead;
-// - a 502 or 503 with an error body (the core is up; the agent CLI behind it failed) → an
+// - a 502 or 503 with an error body (the core is up; the agent CLI behind it failed), or any
+//   answer with one for a call that asks (`apiErrors`, the file changes of PRD-38) → an
 //   ApiError, like the next case;
 // - 401 other than a wrong password → signed out, back to /login with a notice (its own one
 //   after too many wrong passwords on the lock screen);
@@ -169,6 +170,8 @@ export function reloadForProxy(): void {
  * `keepalive`: the request goes on when the page unloads (closed, or left for another page).
  * `quiet`: failing to reach the core, a timeout or a 5xx only throws `Unreachable`; the app does
  * not show "Can't reach". `machine`: which machine is asked (`path` is then forwarded to it).
+ * `apiErrors`: an answer of any status with the core's error body is an ApiError, also a 5xx of
+ * this machine (a rename that failed, a full disk: the reason is shown, not "Can't reach").
  */
 export async function request(
   method: string,
@@ -179,7 +182,8 @@ export async function request(
     keepalive = false,
     quiet = false,
     machine = 'local',
-  }: { keepalive?: boolean; quiet?: boolean; machine?: MachineId } = {},
+    apiErrors = false,
+  }: { keepalive?: boolean; quiet?: boolean; machine?: MachineId; apiErrors?: boolean } = {},
 ): Promise<Response> {
   const controller = new AbortController()
   // The core never redirects. `X-Requested-With` asks Cloudflare Access for a 401 instead of a
@@ -222,10 +226,21 @@ export async function request(
   }
   if (res.ok) return res
   if (machine !== 'local' && res.status >= 500) throw err ?? machineUnreachable(res.status)
-  if (res.status >= 500 && !(err && (res.status === 502 || res.status === 503))) {
+  const reasoned = err !== null && (apiErrors || res.status === 502 || res.status === 503)
+  if (res.status >= 500 && !reasoned) {
     throw quiet || quietAll ? new Unreachable() : unreachable()
   }
   if (!err) err = new ApiError(res.status, '', res.statusText)
+  reactToApiError(err)
+  throw err
+}
+
+/**
+ * What the page does about an error answer before the caller sees it: 423 LOCKED locks the page,
+ * a 401 (but a wrong password) signs out, `NO_PASSWORD` goes to setting one. For answers not read
+ * through `request` (an upload's XMLHttpRequest).
+ */
+export function reactToApiError(err: ApiError): void {
   if (err.status === 423 && err.code === 'LOCKED') {
     lockedHandler?.()
   } else if (err.status === 401 && err.code === 'UNLOCK_SIGNED_OUT') {
@@ -238,7 +253,6 @@ export async function request(
     session.passwordSet = false
     session.signedIn = false
   }
-  throw err
 }
 
 /** `quiet`: failing to reach the core only throws `Unreachable` (for the lock screen's reads). */
@@ -1025,8 +1039,8 @@ export interface MachineView {
   compatible: boolean
   remoteVersion: string | null
   remoteApi: number | null
-  /** What its Hub can do beyond its API version (`files`: PRD-37); missing from a core older
-   *  than that list. */
+  /** What its Hub can do beyond its API version (`files`: PRD-37; `files-manage`: PRD-38);
+   *  missing from a core older than that list. */
   features?: string[]
 }
 
