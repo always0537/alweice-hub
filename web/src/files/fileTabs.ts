@@ -12,6 +12,7 @@ import { session } from '../session'
 import { tabs } from '../workspace/tabs'
 import type { readChunk } from './api'
 import { pathKey } from './path'
+import type { TextDoc } from './textDoc'
 import type { ViewerKind } from './viewers'
 
 export type ChunkResult = Awaited<ReturnType<typeof readChunk>>
@@ -49,10 +50,12 @@ export interface FileTabEntry {
   /** The first piece the tab read, for the text viewer to start from; then `null`. */
   first: ChunkResult | null
   /** What the text viewer has read of the file (not deeply reactive: `textRev` tells it changed). */
-  text: unknown
+  text: TextDoc | null
   textRev: number
   /** Where the text viewer was: its top line (from 0) and how far into that line, in px. */
   scroll: { line: number; offset: number } | null
+  /** The `line` the text viewer last went to, so that coming back goes there only when it changed. */
+  lineShown: number | null
   /** The encoding picked by the user; `null` for the one found. */
   encoding: string | null
   /** The number of the tab's last read of the first piece; an answer to an older one is dropped. */
@@ -81,6 +84,7 @@ export function fileTabEntry(m: MachineId, path: string): FileTabEntry {
       text: null,
       textRev: 0,
       scroll: null,
+      lineShown: null,
       encoding: null,
       reading: 0,
     }) as FileTabEntry
@@ -97,6 +101,12 @@ export function isKept(entry: FileTabEntry): boolean {
 /** Keeps `chunk` as the entry's first piece without making its bytes reactive. */
 export function keepFirst(entry: FileTabEntry, chunk: ChunkResult | null): void {
   entry.first = chunk === null ? null : markRaw(chunk)
+}
+
+/** Makes `doc` what the text viewer shows, without making its lines reactive. */
+export function keepText(entry: FileTabEntry, doc: TextDoc | null): void {
+  entry.text = doc === null ? null : markRaw(doc)
+  entry.textRev++
 }
 
 /** Forgets every file. */

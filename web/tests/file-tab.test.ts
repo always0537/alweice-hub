@@ -3,21 +3,32 @@
 // when the file changes; what it keeps while another tab is shown, and forgets on locking.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { defineComponent, h } from 'vue'
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import type { MachineView } from '../src/api'
-import FileTab from '../src/components/files/FileTab.vue'
-import { startEvents } from '../src/events'
 import { downloadUrl } from '../src/files/api'
 import { fileTabEntry, isKept, resetFileTabs } from '../src/files/fileTabs'
+import { resetTextPrefs } from '../src/files/textPrefs'
 import { registerViewer, viewersSnapshotForTest, type ViewerProps } from '../src/files/viewers'
 import { lockNow } from '../src/lock'
 import { machinesState } from '../src/machines'
 import { closeTab, tabKey, tabs } from '../src/workspace/tabs'
 import {
+  box,
+  contentCalls,
+  contentKey,
+  filesChanged,
+  flush,
+  mountTab,
+  numbered,
+  openEvents,
+  piece,
+  serve,
+  statOf,
+  unmountTabsAfterEach,
+  watched,
+} from './file-tab-helpers'
+import {
   answer,
   calls,
   error,
-  lastSocket,
   later,
   open,
   router,
@@ -29,105 +40,12 @@ import {
 } from './harness'
 
 useFakeCore()
-
-const mounted: VueWrapper[] = []
+unmountTabsAfterEach()
 
 beforeEach(() => {
   resetFileTabs()
+  resetTextPrefs()
 })
-
-afterEach(() => {
-  for (const w of mounted.splice(0)) w.unmount()
-})
-
-/** Lets every answer queued so far arrive, without a router (`settle` needs the app's). */
-async function flush() {
-  for (let i = 0; i < 10; i++) await flushPromises()
-}
-
-const base = (m: string) => (m === 'local' ? '' : `/api/machines/${m}`)
-const contentKey = (path: string, offset = 0, m = 'local') =>
-  `GET ${base(m)}/api/files/content?path=${encodeURIComponent(path)}&offset=${offset}`
-const contentCalls = (path: string, offset = 0, m = 'local') =>
-  calls.filter((c) => `${c.method} ${c.path}` === contentKey(path, offset, m))
-
-type FileOpts = { size?: number; mtime?: number; kind?: 'text' | 'binary'; encoding?: string }
-
-/** The core's answer to the first piece of a file holding `body`. */
-function piece(body: string | Uint8Array, opts: FileOpts = {}) {
-  const raw = typeof body === 'string' ? new TextEncoder().encode(body) : body
-  const size = opts.size ?? raw.length
-  const headers: Record<string, string> = {
-    'X-File-Size': String(size),
-    'X-File-Mtime': String(opts.mtime ?? 1),
-  }
-  if (size > 0) {
-    headers['X-File-Kind'] = opts.kind ?? 'text'
-    headers['X-File-Encoding'] = opts.encoding ?? 'utf-8'
-  }
-  return { status: 200, headers, raw }
-}
-
-const statOf = (path: string, size: number, mtime: number, kind: 'file' | 'missing' | 'dir' = 'file') => ({
-  status: 200,
-  body: { items: [kind === 'file' ? { path, kind, size, mtime } : { path, kind }] },
-})
-
-/** Answers the watch, and the stats with `stat` (the file as the first piece says, by default). */
-function watched(path: string, m = 'local', stat = statOf(path, 0, 1)) {
-  answer(`POST ${base(m)}/api/files/watch`, {
-    status: 200,
-    body: { lease: 'L1', watching: [path], fallback: [] },
-  })
-  answer(`POST ${base(m)}/api/files/stat`, stat)
-}
-
-/** A file holding `body`, read and watched. */
-function serve(path: string, body: string | Uint8Array, opts: FileOpts = {}, m = 'local') {
-  const p = piece(body, opts)
-  answer(contentKey(path, 0, m), p)
-  watched(path, m, statOf(path, Number(p.headers['X-File-Size']), opts.mtime ?? 1))
-}
-
-function mountTab(path = '/w/a.txt', machine = 'local', line?: number) {
-  const w = mount(FileTab, { props: { machine, path, line }, attachTo: document.body })
-  mounted.push(w)
-  return w
-}
-
-const box = (over: Partial<MachineView> = {}): MachineView => ({
-  id: 'm1',
-  name: 'box',
-  target: 'wc@box',
-  os: 'linux',
-  state: 'connected',
-  reason: null,
-  actions: [],
-  warnings: [],
-  compatible: true,
-  remoteVersion: '0.8.0',
-  remoteApi: 1,
-  features: ['files'],
-  ...over,
-})
-
-/** The local event socket, open, for `files.changed`. */
-function openEvents() {
-  startEvents(0, 'R0')
-  lastSocket().serverOpen()
-  lastSocket().serverSend({ machine: 'local', seq: 0, type: 'hello', session: null, data: { run: 'R0' } })
-}
-
-let seq = 0
-function filesChanged(path: string) {
-  lastSocket().serverSend({
-    machine: 'local',
-    seq: ++seq,
-    type: 'files.changed',
-    session: null,
-    data: { paths: [path] },
-  })
-}
 
 describe('a file tab', () => {
   it('shows Loading… then the text viewer with the first piece, read once (V3)', async () => {
@@ -178,17 +96,15 @@ describe('a file tab', () => {
       [error(400, 'NOT_A_FILE', 'That is not a file.'), 'That is not a file.'],
       [error(400, 'FILE_UNREADABLE', 'Cannot read this file.'), 'Cannot read this file.'],
     ]
-    for (const [reply, text] of cases) {
-      resetFileTabs()
-      answer(contentKey('/w/a.txt'), reply)
-      watched('/w/a.txt', 'local', statOf('/w/a.txt', 0, 0, 'missing'))
-      const w = mountTab()
+    for (const [i, [reply, text]] of cases.entries()) {
+      const path = `/w/${i}.txt`
+      answer(contentKey(path), reply)
+      watched(path, 'local', statOf(path, 0, 0, 'missing'))
+      const w = mountTab(path)
       await flush()
       expect(w.get('[data-test=file-error]').text()).toBe(text)
       expect(w.find('[data-test=file-retry]').exists()).toBe(false)
       expect(w.find('[data-test=file-loading]').exists()).toBe(false)
-      w.unmount()
-      mounted.pop()
     }
   })
 
@@ -420,25 +336,37 @@ describe('a file tab', () => {
     })
   })
 
-  it('the notices sit outside what scrolls (V24)', async () => {
+  it('the notices sit outside what scrolls, and leave where it is scrolled to (V24)', async () => {
     openEvents()
     machinesState.list = [box()]
-    serve('/w/a.txt', 'hello', {}, 'm1')
+    serve('/w/a.txt', numbered(300), {}, 'm1')
     const w = mountTab('/w/a.txt', 'm1')
+    await flush()
+    const scroll = w.get('[data-test=text-scroll]').element
+    scroll.scrollTop = 1980
+    scroll.dispatchEvent(new Event('scroll'))
     await flush()
     machinesState.list[0]!.state = 'offline'
     await flush()
-    const scroll = w.get('[data-test=text-scroll]').element
     expect(scroll.contains(w.get('[data-test=file-offline]').element)).toBe(false)
+    expect(w.get('[data-test=text-scroll]').element).toBe(scroll)
+    expect(scroll.scrollTop).toBe(1980)
+    machinesState.list[0]!.state = 'connected'
+    await flush()
+    expect(w.find('[data-test=file-offline]').exists()).toBe(false)
+    expect(scroll.scrollTop).toBe(1980)
 
-    serve('/w/b.txt', 'hello')
+    serve('/w/b.txt', numbered(300))
     const local = mountTab('/w/b.txt')
     await flush()
+    const localScroll = local.get('[data-test=text-scroll]').element
+    localScroll.scrollTop = 400
+    localScroll.dispatchEvent(new Event('scroll'))
     answer('POST /api/files/stat', statOf('/w/b.txt', 0, 0, 'missing'))
     filesChanged('/w/b.txt')
     await flush()
-    const localScroll = local.get('[data-test=text-scroll]').element
     expect(localScroll.contains(local.get('[data-test=file-gone]').element)).toBe(false)
+    expect(localScroll.scrollTop).toBe(400)
   })
 })
 
@@ -501,5 +429,20 @@ describe('a file tab among the tabs', () => {
     expect(path()).toBe('/files/c1')
     expect(wrapper.get('[data-test=text-code]').text()).toBe('hello')
     expect(contentCalls('/w/a.txt')).toHaveLength(2)
+  })
+
+  it('coming back to the tab, it is scrolled where it was (V10)', async () => {
+    serve('/w/a.txt', numbered(300))
+    await signedInOnFile()
+    const scroll = () => wrapper.get('[data-test=text-scroll]').element
+    scroll().scrollTop = 400
+    scroll().dispatchEvent(new Event('scroll'))
+    await settle()
+    await router.push('/sessions/S1')
+    await settle()
+    await router.push('/files/c1')
+    await settle()
+    expect(scroll().scrollTop).toBe(400)
+    expect(contentCalls('/w/a.txt')).toHaveLength(1)
   })
 })

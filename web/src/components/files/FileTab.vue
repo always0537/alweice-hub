@@ -60,6 +60,7 @@ async function readFirst() {
       entry.status = 'empty'
       entry.kind = null
       entry.text = null
+      entry.scroll = null
       keepFirst(entry, null)
       return
     }
@@ -69,6 +70,7 @@ async function readFirst() {
     } else {
       entry.kind = kind
       entry.text = null
+      entry.scroll = null
       // Only the text viewer starts from this piece; the others read the file themselves.
       keepFirst(entry, kind === 'text' ? chunk : null)
     }
