@@ -187,6 +187,9 @@ pub struct TestCore {
     /// `TestHooks::upload_throttle` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub upload_throttle: Option<u64>,
+    /// `TestHooks::job_item_delay` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub job_item_delay: Option<Duration>,
     /// `TestHooks::quota_idle` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub quota_idle: Option<Duration>,
@@ -273,6 +276,7 @@ impl TestCore {
             watch_sweep: None,
             upload_idle: None,
             upload_throttle: None,
+            job_item_delay: None,
             quota_idle: None,
             quota_script: None,
             #[cfg(feature = "test-hooks")]
@@ -346,6 +350,7 @@ impl TestCore {
             watch_sweep: self.watch_sweep,
             upload_idle: self.upload_idle,
             upload_throttle: self.upload_throttle,
+            job_item_delay: self.job_item_delay,
             quota_idle: self.quota_idle,
             quota_script: self.quota_script.clone(),
             quota_starts: self.quota_starts.clone(),

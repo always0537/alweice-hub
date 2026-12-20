@@ -158,6 +158,10 @@ pub struct TestHooks {
     /// second, so a progress bar can be seen moving; `None` is as fast as it comes.
     #[cfg(feature = "test-hooks")]
     pub upload_throttle: Option<u64>,
+    /// How long a copy or move job waits before each item that is not a folder, so a test can
+    /// watch it run (`HUB_TEST_JOB_ITEM_DELAY_MS`); `None` waits not at all.
+    #[cfg(feature = "test-hooks")]
+    pub job_item_delay: Option<Duration>,
     /// How long an agent idles before its quota is read again; `None` is 15 minutes. Only for
     /// tests that run the core in-process.
     #[cfg(feature = "test-hooks")]
@@ -853,6 +857,8 @@ pub async fn serve(
             },
         )
     };
+    #[cfg(feature = "test-hooks")]
+    files.jobs.with_item_delay(config.hooks.job_item_delay);
     // Started before serving, as for the pictures; here because it needs the trash.
     files::trash::cleanup::at_start(&files.trash).await;
     files::trash::cleanup::start_cleanup(Arc::downgrade(&files.trash));

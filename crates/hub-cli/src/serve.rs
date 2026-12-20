@@ -104,6 +104,11 @@ fn hooks() -> TestHooks {
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|rate| *rate > 0),
+        job_item_delay: std::env::var("HUB_TEST_JOB_ITEM_DELAY_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|ms| *ms > 0)
+            .map(std::time::Duration::from_millis),
         quota_idle: None,
         quota_starts: None,
         quota_script: std::env::var_os("HUB_TEST_QUOTA_SCRIPT")

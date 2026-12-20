@@ -83,6 +83,18 @@ pub(crate) fn is_file_in_use(error: &io::Error) -> bool {
     error.raw_os_error() == Some(32)
 }
 
+/// See `crate::copy_link`. A junction reads as a folder link here, so it is copied as one.
+pub(crate) fn copy_link(link: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::fs::{FileTypeExt, symlink_dir, symlink_file};
+    let is_dir = fs::symlink_metadata(link)?.file_type().is_symlink_dir();
+    let target = fs::read_link(link)?;
+    if is_dir {
+        symlink_dir(&target, to)
+    } else {
+        symlink_file(&target, to)
+    }
+}
+
 /// `ERROR_FILE_EXISTS` and `ERROR_ALREADY_EXISTS`: what `MoveFileExW` gives when the name is
 /// taken by a file or by a folder.
 const EXISTS_CODES: [i32; 2] = [80, 183];

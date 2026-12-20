@@ -96,6 +96,19 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     os::rename_no_replace(from, to)
 }
 
+/// Makes a new link at `to` holding the same target as the link at `link`, word for word; what
+/// the link points to is not read or copied. When something is at `to`, the error is
+/// `ErrorKind::AlreadyExists`. Linux: `symlink`. Windows: a folder link (a junction too) becomes
+/// a folder symbolic link, any other a file symbolic link; making one needs Developer Mode or an
+/// administrator, and without either this fails with the system's error and makes nothing.
+///
+/// A plain function rather than a [`Platform`] method, and without a fake, like
+/// [`rename_no_replace`]: it only reads and makes real paths the caller chose, and tests copy
+/// real links in a temporary folder, so there is no OS state to fake.
+pub fn copy_link(link: &Path, to: &Path) -> io::Result<()> {
+    os::copy_link(link, to)
+}
+
 /// Runs `<path> --version` without a shell (a Windows `.cmd`/`.bat` through `cmd.exe /d /c`)
 /// and returns the first line of its stdout, trimmed. `None` when it fails to start, exits
 /// non-zero, prints nothing, or runs longer than `timeout` (it and everything it started are

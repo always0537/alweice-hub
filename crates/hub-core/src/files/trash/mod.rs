@@ -118,8 +118,6 @@ impl Trash {
     }
 
     /// Which drive a path is on, for the moves that must stay on one (PRD38-S3).
-    // Used by copy and move (PRD38-S3).
-    #[allow(dead_code)]
     pub(crate) fn volumes(&self) -> &Arc<dyn Volumes> {
         &self.volumes
     }
