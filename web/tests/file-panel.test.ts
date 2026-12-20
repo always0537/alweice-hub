@@ -631,6 +631,49 @@ describe('a home folder read on Retry', () => {
   })
 })
 
+describe('a root in error while watched', () => {
+  it('one that is there but cannot be read is read once, not over and over', async () => {
+    signedInWith([sessionOf('S1', { cwd: '/root' })])
+    answer(LIST('/root'), error(400, 'DIR_UNREADABLE', 'Cannot open that folder.'))
+    answer(STAT, start('/root'))
+    await openPanel()
+    await settle()
+    await settle()
+    expect(listed(LIST('/root'))).toBe(1)
+    expect(byTest('panel-error').text()).toBe('Cannot open that folder.')
+  })
+
+  it('one that was not there is read once it is', async () => {
+    signedInWith([S1])
+    answer(LIST('/w/p'), error(404, 'DIR_NOT_FOUND', 'That folder does not exist.'), P)
+    answer(STAT, start('/w/p'))
+    await openPanel()
+    await settle()
+    expect(listed(LIST('/w/p'))).toBe(2)
+    expect(byTest('panel-error').exists()).toBe(false)
+    expect(names()).toEqual(['docs', '.env', 'README.md'])
+  })
+})
+
+describe('the window growing taller', () => {
+  it('draws the rows that come into view', async () => {
+    const tall = window.innerHeight
+    signedInWith([S1])
+    answer(LIST('/w/p'), page('/w/p', files(0, 300), { parent: '/w' }))
+    await openPanel()
+    const before = rows().length
+    try {
+      Object.defineProperty(window, 'innerHeight', { value: tall * 3, configurable: true })
+      window.dispatchEvent(new Event('resize'))
+      await settle()
+      expect(rows().length).toBeGreaterThan(before + 20)
+    } finally {
+      Object.defineProperty(window, 'innerHeight', { value: tall, configurable: true })
+      window.dispatchEvent(new Event('resize'))
+    }
+  })
+})
+
 describe('a forward that timed out (V29)', () => {
   it('is a read error with Retry, not offline, and not tried again by itself', async () => {
     remote()

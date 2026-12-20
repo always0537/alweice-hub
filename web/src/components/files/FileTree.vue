@@ -6,7 +6,7 @@
 //
 // When the rows change, the first row fully in view stays where it is on screen, wherever rows
 // were added or taken above it; a new root starts at the top.
-import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { downloadUrl, filesSupport } from '../../files/api'
 import { panelReady, panelState, setRoot, toggleExpanded } from '../../files/panel'
@@ -32,7 +32,24 @@ const OVERSCAN = 10
 const treeEl = useTemplateRef<HTMLDivElement>('tree')
 const scrollTop = ref(0)
 
-const viewport = () => treeEl.value?.clientHeight || window.innerHeight
+// The tree's height, measured again as it changes: `clientHeight` itself is not reactive, and
+// rows coming into view as the window grows must be drawn. No layout (jsdom): the window's.
+const height = ref(window.innerHeight)
+const viewport = () => height.value
+
+function measure() {
+  height.value = treeEl.value?.clientHeight || window.innerHeight
+}
+const resizes = new ResizeObserver(measure)
+onMounted(() => {
+  measure()
+  if (treeEl.value) resizes.observe(treeEl.value)
+  window.addEventListener('resize', measure)
+})
+onBeforeUnmount(() => {
+  resizes.disconnect()
+  window.removeEventListener('resize', measure)
+})
 
 function scrollTo(top: number) {
   const el = treeEl.value

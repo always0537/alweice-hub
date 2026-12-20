@@ -4,7 +4,7 @@
 // it and makes its folder the root (decision 33); one that cannot be opened says why (`fail`)
 // and leaves the panel where it was.
 import { computed, ref, watch } from 'vue'
-import { ApiError } from '../../api'
+import { ApiError, Unreachable } from '../../api'
 import { listDir, statPaths } from '../../files/api'
 import { goUp, moveCount, panelState, reveal, setMachine, setRoot } from '../../files/panel'
 import { parentOf, pathKey } from '../../files/path'
@@ -116,6 +116,7 @@ async function go() {
     if (stale()) return
     // Can't reach the core: the app says so.
     if (e instanceof ApiError) emit('fail', e.message)
+    else if (!(e instanceof Unreachable)) console.error(e)
   }
 }
 

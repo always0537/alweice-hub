@@ -155,18 +155,25 @@ function onWatch(m: MachineId, c: WatchChange) {
   if (c.type === 'online') readAll(m)
   if (c.type !== 'changed') return
   const key = pathKey(m, c.item.path)
+  const before = lastStat.get(key)
   lastStat.set(key, c.item)
-  void follow(m, c.item)
+  void follow(m, c.item, before)
 }
 
 const outOfDate = (state: FolderState | undefined, item: StatItem) =>
   state?.status === 'ready' && (item.kind !== 'dir' || item.mtime !== state.mtime)
 
-async function follow(m: MachineId, item: StatItem) {
+/** Errors a folder no longer has once it is a folder again. */
+const NOT_THERE = new Set(['DIR_NOT_FOUND', 'NOT_A_DIR'])
+
+async function follow(m: MachineId, item: StatItem, before: StatItem | undefined) {
   const state = folderOf(m, item.path)
   if (state?.status === 'error') {
-    // A folder that was not there, there now; a forward that timed out waits for Retry.
-    if (!state.retry && item.kind === 'dir') void loadFolder(m, item.path)
+    // A folder that was not there, there now. Only once a stat says so anew: a folder there but
+    // not readable (or still not found when read) would otherwise be read again on every watch
+    // of it. A forward that timed out waits for Retry.
+    const appeared = item.kind === 'dir' && before?.kind !== 'dir'
+    if (!state.retry && NOT_THERE.has(state.code) && appeared) void loadFolder(m, item.path)
     return
   }
   if (!outOfDate(state, item)) return

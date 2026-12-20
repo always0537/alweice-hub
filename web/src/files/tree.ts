@@ -158,6 +158,7 @@ export async function loadMore(m: MachineId, path: string): Promise<void> {
     if (!current(m, key, n)) return
     treeState.folders.set(key, state)
     if (e instanceof ApiError) moreFailed.set(key, { state, message: e.message })
+    else if (!(e instanceof Unreachable)) console.error(e)
   }
 }
 
@@ -219,8 +220,11 @@ async function readAgain(
     }
   } catch (e) {
     if (!current(m, key, n)) return
-    const keep = !(e instanceof ApiError) || MACHINE_CODES.has(e.code)
-    if (keep) return
+    if (!(e instanceof ApiError)) {
+      if (!(e instanceof Unreachable)) console.error(e)
+      return
+    }
+    if (MACHINE_CODES.has(e.code)) return
     treeState.folders.set(key, {
       status: 'error',
       code: e.code,
