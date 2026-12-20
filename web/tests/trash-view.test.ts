@@ -3,13 +3,26 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { MachineView, Session } from '../src/api'
 import type { DirEntry } from '../src/files/api'
+import type { TrashItem } from '../src/files/manage'
 import { hideNotice } from '../src/files/notice'
 import { panelState, setMachine, setRoot } from '../src/files/panel'
 import { resetTree } from '../src/files/tree'
 import { trashView } from '../src/files/trashView'
 import { texts } from '../src/texts'
 import { closeRightPanel, openRightPanel, resetRightPanel } from '../src/workspace/layout'
-import { answer, lastSocket, open, sessionOf, settle, state, useFakeCore, wrapper } from './harness'
+import {
+  answer,
+  calls,
+  error,
+  lastSocket,
+  later,
+  open,
+  sessionOf,
+  settle,
+  state,
+  useFakeCore,
+  wrapper,
+} from './harness'
 
 useFakeCore()
 
@@ -37,6 +50,23 @@ const watching = (path: string) => ({
   status: 200,
   body: { lease: 'L1', watching: [path], fallback: [] },
 })
+
+const ROW = 52
+const when = (at: number) =>
+  new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(at)
+const AT = Date.UTC(2026, 11, 20, 9, 30)
+const item = (id: string, over: Partial<TrashItem> = {}): TrashItem => ({
+  id,
+  name: `${id}.txt`,
+  original: `/w/p/${id}.txt`,
+  kind: 'file',
+  size: 10,
+  at: AT,
+  reason: 'deleted',
+  ...over,
+})
+const trash = (...items: TrashItem[]) => ({ status: 200, body: { items } })
+const listed = (key: string) => calls.filter((c) => `${c.method} ${c.path}` === key).length
 
 const S1 = sessionOf('S1', { cwd: '/w/p' })
 
@@ -155,7 +185,7 @@ describe('the way in and out (V1)', () => {
     expect(wrapper.get('[data-test=panel-places]').attributes('aria-expanded')).toBe('false')
     expect(byTest('trash-title').text()).toBe('Recently deleted')
     expect(document.activeElement).toBe(byTest('trash-title').element)
-    expect(tree().exists()).toBe(true)
+    expect(byTest('tree').exists()).toBe(true)
     expect(shown(tree().element)).toBe(false)
 
     await wrapper.get('[aria-label="Back to files"]').trigger('click')
@@ -227,5 +257,127 @@ describe('when it cannot be used (V10)', () => {
     await entry.trigger('click')
     await settle()
     expect(byTest('trash').exists()).toBe(false)
+  })
+})
+
+const rows = () => wrapper.findAll('[data-test=trash-row]')
+const rowNames = () => rows().map((r) => r.get('[data-test=trash-name]').text())
+
+async function trashEvent(machine = 'local') {
+  lastSocket().serverSend({ machine, seq: ++seq, type: 'files.trash', session: null, data: {} })
+  await settle()
+}
+
+describe('the list (V2, V3, V4)', () => {
+  it('loading, then empty', async () => {
+    signedInWith([S1])
+    const reading = later()
+    answer(TRASH(), reading.reply)
+    await openPanel()
+    await openTrash()
+    expect(byTest('trash-loading').text()).toBe(texts.loading)
+    reading.give(trash())
+    await settle()
+    expect(byTest('trash-loading').exists()).toBe(false)
+    expect(byTest('trash-empty').text()).toBe('The trash is empty.')
+  })
+
+  it("can't load: says so with the core's reason, and Retry reads it again", async () => {
+    signedInWith([S1])
+    answer(
+      TRASH(),
+      error(500, 'TRASH_UNREADABLE', 'The trash index cannot be read.'),
+      trash(item('A')),
+    )
+    await openPanel()
+    await openTrash()
+    expect(byTest('trash-error').text()).toContain("Can't load the trash.")
+    expect(byTest('trash-error-message').text()).toBe('The trash index cannot be read.')
+    await wrapper.get('[data-test=trash-retry]').trigger('click')
+    await settle()
+    expect(listed(TRASH())).toBe(2)
+    expect(byTest('trash-error').exists()).toBe(false)
+    expect(rowNames()).toEqual(['A.txt'])
+  })
+
+  it('each row: name, size, where it was, deleted or replaced and when, and its buttons', async () => {
+    signedInWith([S1])
+    const later1 = AT + 3_600_000
+    answer(
+      TRASH(),
+      trash(
+        item('B', { name: 'report.md', original: '/w/p/docs/report.md', size: 12_288, at: later1 }),
+        item('A', { name: 'build', kind: 'dir', original: '/w/p/build', size: null, reason: 'replaced' }),
+      ),
+    )
+    await openPanel()
+    await openTrash()
+    expect(rowNames()).toEqual(['report.md', 'build'])
+    const [b, a] = rows()
+    expect(b!.get('[data-test=trash-size]').text()).toBe('12.0 KB')
+    expect(b!.get('[data-test=trash-when]').text()).toBe(`Deleted ${when(later1)}`)
+    expect(b!.get('[data-test=trash-where]').text()).toBe('/w/p/docs')
+    expect(a!.get('[data-test=trash-size]').text()).toBe('…')
+    expect(a!.get('[data-test=trash-when]').text()).toBe(`Replaced ${when(AT)}`)
+    expect(a!.get('[data-test=trash-where]').text()).toBe('/w/p')
+    for (const r of [a!, b!]) {
+      expect(r.get('[data-test=trash-restore]').text()).toBe('Restore')
+      expect(r.get('[data-test=trash-delete]').text()).toBe('Delete forever')
+    }
+  })
+
+  it('a big trash draws only the rows in view, down to the last', async () => {
+    signedInWith([S1])
+    answer(TRASH(), trash(...Array.from({ length: 3000 }, (_, i) => item(`i${i}`))))
+    await openPanel()
+    await openTrash()
+    expect(rows().length).toBeGreaterThan(0)
+    expect(rows().length).toBeLessThan(100)
+    const list = wrapper.get('[data-test=trash-list]').element as HTMLElement
+    list.scrollTop = 3000 * ROW - window.innerHeight
+    list.dispatchEvent(new Event('scroll'))
+    await settle()
+    expect(rows().length).toBeLessThan(100)
+    expect(rowNames()).toContain('i2999.txt')
+    expect(rowNames()).not.toContain('i0.txt')
+  })
+})
+
+describe('following the trash (V9)', () => {
+  it("reads again on this machine's files.trash while open; not on another's, not once closed", async () => {
+    remote()
+    answer(TRASH('m1'), trash(item('A')), trash(item('N'), item('A')))
+    answer(TRASH(), trash())
+    await openPanel('/m/m1/sessions/S9')
+    await hello()
+    await openTrash()
+    expect(listed(TRASH('m1'))).toBe(1)
+
+    await trashEvent('local')
+    expect(listed(TRASH('m1'))).toBe(1)
+    await trashEvent('m1')
+    expect(listed(TRASH('m1'))).toBe(2)
+    expect(rowNames()).toEqual(['N.txt', 'A.txt'])
+
+    await wrapper.get('[data-test=trash-back]').trigger('click')
+    await settle()
+    await trashEvent('m1')
+    expect(listed(TRASH('m1'))).toBe(2)
+    expect(listed(TRASH())).toBe(0)
+  })
+
+  it('keeps the first row fully in view where it was when rows come above it', async () => {
+    signedInWith([S1])
+    const before = Array.from({ length: 60 }, (_, i) => item(`i${i}`))
+    answer(TRASH(), trash(...before), trash(item('n0'), item('n1'), ...before))
+    await openPanel()
+    await openTrash()
+    const list = wrapper.get('[data-test=trash-list]').element as HTMLElement
+    list.scrollTop = 20 * ROW + 10
+    list.dispatchEvent(new Event('scroll'))
+    await settle()
+    await trashEvent()
+    // Row 21 was the first fully in view, 42px down; two rows came above it.
+    expect(list.scrollTop).toBe(20 * ROW + 10 + 2 * ROW)
   })
 })

@@ -1,10 +1,23 @@
 <script setup lang="ts">
 // Recently deleted (PRD-38 C8): machine `machine`'s trash, in the files panel in place of the
-// tree. Nothing in it can be pressed while the machine's files cannot be changed (offline, or a
+// tree, newest first as the core lists it. Rows of a fixed height, only those in view drawn, so a
+// trash of thousands scrolls as one of ten. Read again whenever the machine says its trash
+// changed (another window, another device); the first row fully in view then stays where it is on
+// screen. Nothing in it can be pressed while the machine's files cannot be changed (offline, or a
 // Hub too old to manage them).
-import { computed, nextTick, onMounted, useId, useTemplateRef } from 'vue'
-import type { MachineId } from '../../api'
-import { filesManage } from '../../files/manage'
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  useId,
+  useTemplateRef,
+  watch,
+} from 'vue'
+import { ApiError, type MachineId, Unreachable } from '../../api'
+import { filesManage, listTrash, onTrashChanged, type TrashItem } from '../../files/manage'
+import { parentOf } from '../../files/path'
 import { closeTrash, focusBefore } from '../../files/trashView'
 import { machineOf } from '../../machines'
 import { texts } from '../../texts'
@@ -12,8 +25,12 @@ import Icon from '../ui/Icon.vue'
 
 const { machine } = defineProps<{ machine: MachineId }>()
 
+const ROW_HEIGHT = 52
+const OVERSCAN = 10
+
 const titleId = `trash-${useId()}`
 const titleEl = useTemplateRef<HTMLHeadingElement>('title')
+const listEl = useTemplateRef<HTMLDivElement>('list')
 onMounted(() => titleEl.value?.focus())
 
 const view = computed(() => (machine === 'local' ? null : machineOf(machine)))
@@ -26,6 +43,119 @@ const blocked = computed(() => {
     ? texts.filesOffline(name.value)
     : texts.filesManageOutdated(name.value, view.value?.remoteVersion ?? texts.versionUnknown)
 })
+
+const status = ref<'loading' | 'ready' | 'error'>('loading')
+const items = ref<TrashItem[]>([])
+/** The core's own reason the trash could not be read; `null` when it did not answer. */
+const errorMessage = ref<string | null>(null)
+
+// The list's height, measured again as it changes: `clientHeight` itself is not reactive. No
+// layout (jsdom): the window's.
+const scrollTop = ref(0)
+const height = ref(window.innerHeight)
+function measure() {
+  height.value = listEl.value?.clientHeight || window.innerHeight
+}
+const resizes = new ResizeObserver(measure)
+watch(listEl, (el, before) => {
+  if (before) resizes.unobserve(before)
+  scrollTop.value = el?.scrollTop ?? 0
+  if (el) {
+    resizes.observe(el)
+    measure()
+  }
+})
+window.addEventListener('resize', measure)
+onBeforeUnmount(() => {
+  resizes.disconnect()
+  window.removeEventListener('resize', measure)
+})
+
+function scrollTo(top: number) {
+  const el = listEl.value
+  if (!el) return
+  el.scrollTop = Math.max(0, top)
+  scrollTop.value = el.scrollTop
+}
+function onScroll() {
+  scrollTop.value = listEl.value?.scrollTop ?? 0
+}
+
+const drawn = computed(() => {
+  const first = Math.max(0, Math.floor(scrollTop.value / ROW_HEIGHT) - OVERSCAN)
+  const last = Math.min(
+    items.value.length,
+    Math.ceil((scrollTop.value + height.value) / ROW_HEIGHT) + OVERSCAN,
+  )
+  const out: { item: TrashItem; i: number }[] = []
+  for (let i = first; i < last; i++) out.push({ item: items.value[i]!, i })
+  return out
+})
+
+/** Takes `list` in place of the rows, the first row fully in view kept where it is on screen. */
+async function show(list: TrashItem[]) {
+  const top = listEl.value?.scrollTop ?? 0
+  const at = Math.ceil(top / ROW_HEIGHT)
+  const anchor = status.value === 'ready' ? items.value[at] : undefined
+  const offset = at * ROW_HEIGHT - top
+  items.value = list
+  status.value = 'ready'
+  if (!anchor) return
+  const moved = list.findIndex((t) => t.id === anchor.id)
+  if (moved < 0 || moved === at) return
+  // The list's new height first: a scroll position past the old end would be cut short.
+  await nextTick()
+  scrollTo(moved * ROW_HEIGHT - offset)
+}
+
+// Each reading takes a number: one that ends after a later one began is dropped.
+let generation = 0
+
+async function load() {
+  const mine = ++generation
+  try {
+    const list = await listTrash(machine)
+    if (mine === generation) await show(list)
+  } catch (e) {
+    if (mine !== generation) return
+    if (e instanceof ApiError) errorMessage.value = e.message
+    else if (e instanceof Unreachable) errorMessage.value = null
+    else throw e
+    status.value = 'error'
+  }
+}
+
+function retry() {
+  status.value = 'loading'
+  void load()
+}
+
+// Read when it opens, and again once the machine's files can be changed again (it may have
+// changed meanwhile); kept as read while they cannot.
+watch(
+  () => manage.value === 'ok',
+  (ok) => {
+    if (ok) void load()
+  },
+  { immediate: true },
+)
+
+let unlisten: (() => void) | null = null
+watch(
+  () => machine,
+  (m) => {
+    unlisten?.()
+    unlisten = onTrashChanged(m, () => void load())
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => unlisten?.())
+
+const timeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+const whenOf = (t: TrashItem) =>
+  (t.reason === 'replaced' ? texts.replacedAt : texts.deletedAt)(timeFormat.format(t.at))
+const whereOf = (t: TrashItem) => parentOf(machine, t.original) ?? t.original
+const sizeOf = (t: TrashItem) => (t.size === null ? '…' : texts.fileSize(t.size))
 
 /** Back to the tree, the focus where it was before (or on the tree's own row). */
 async function back() {
@@ -40,6 +170,8 @@ async function back() {
 
 const iconBtn =
   'inline-grid size-8 shrink-0 place-items-center rounded-lg text-muted hover:bg-sunken hover:text-fg'
+const smallBtn =
+  'h-6 shrink-0 rounded-md border border-line px-2 text-[11.5px] font-medium text-fg enabled:hover:bg-sunken disabled:cursor-not-allowed disabled:text-faint'
 </script>
 
 <template>
@@ -73,5 +205,95 @@ const iconBtn =
     >
       {{ blocked }}
     </p>
+    <p v-if="status === 'loading'" class="p-3 text-[13px] text-muted" data-test="trash-loading">
+      {{ texts.loading }}
+    </p>
+    <div
+      v-else-if="status === 'error'"
+      role="alert"
+      class="flex flex-col gap-1.5 p-3 text-[13px]"
+      data-test="trash-error"
+    >
+      <div class="flex flex-wrap items-center gap-1.5 text-error">
+        <span>{{ texts.trashUnreadable }}</span>
+        <button
+          type="button"
+          :class="smallBtn"
+          :disabled="blocked !== null"
+          data-test="trash-retry"
+          @click="retry"
+        >
+          {{ texts.retry }}
+        </button>
+      </div>
+      <p v-if="errorMessage" class="text-muted" data-test="trash-error-message">
+        {{ errorMessage }}
+      </p>
+    </div>
+    <p
+      v-else-if="items.length === 0"
+      class="p-3 text-[13px] text-muted"
+      data-test="trash-empty"
+    >
+      {{ texts.trashEmpty }}
+    </p>
+    <div
+      v-else
+      ref="list"
+      role="list"
+      :aria-labelledby="titleId"
+      class="scroll-thin min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]"
+      data-test="trash-list"
+      @scroll="onScroll"
+    >
+      <div class="relative" :style="{ height: `${items.length * ROW_HEIGHT}px` }">
+        <div
+          v-for="{ item, i } in drawn"
+          :key="item.id"
+          role="listitem"
+          class="absolute inset-x-0 flex items-center gap-2 border-b border-line px-3"
+          :style="{ top: `${i * ROW_HEIGHT}px`, height: `${ROW_HEIGHT}px` }"
+          :data-id="item.id"
+          data-test="trash-row"
+        >
+          <Icon
+            :name="item.kind === 'dir' ? 'folder' : 'file'"
+            :size="14"
+            class="shrink-0 text-faint"
+          />
+          <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+            <div class="flex min-w-0 items-baseline gap-2 text-[13px]">
+              <span class="min-w-0 truncate" data-test="trash-name">{{ item.name }}</span>
+              <span class="shrink-0 text-xs text-muted" data-test="trash-size">{{
+                sizeOf(item)
+              }}</span>
+            </div>
+            <div class="flex min-w-0 gap-1 text-xs text-muted">
+              <span class="shrink-0" data-test="trash-when">{{ whenOf(item) }}</span>
+              <span class="shrink-0">·</span>
+              <span class="min-w-0 truncate font-mono" :data-tip="item.original" data-test="trash-where">{{
+                whereOf(item)
+              }}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            :class="smallBtn"
+            :disabled="blocked !== null"
+            data-test="trash-restore"
+          >
+            {{ texts.restore }}
+          </button>
+          <button
+            type="button"
+            :class="smallBtn"
+            :disabled="blocked !== null"
+            data-test="trash-delete"
+          >
+            {{ texts.deleteForever }}
+          </button>
+        </div>
+      </div>
+    </div>
   </section>
 </template>
