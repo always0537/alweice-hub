@@ -560,3 +560,28 @@ describe('the bar above it (V1)', () => {
     expect(byTest('panel-error').text()).toBe('That folder does not exist.')
   })
 })
+
+describe('shown again on a machine gone offline (V10)', () => {
+  it("does not stay loading: says it can't load, and reads once the machine is back", async () => {
+    remote()
+    answer(
+      TRASH('m1'),
+      trash(item('A')),
+      error(503, 'MACHINE_OFFLINE', 'box is offline.'),
+      trash(item('A')),
+    )
+    await openPanel('/m/m1/sessions/S9')
+    await hello()
+    await openTrash()
+    closeRightPanel()
+    await settle()
+    await machineEvent('machine.state', { id: 'm1', state: 'offline' })
+    openRightPanel()
+    await settle()
+    expect(byTest('trash-loading').exists()).toBe(false)
+    expect(byTest('trash-error').text()).toContain("Can't load the trash.")
+    await machineEvent('machine.state', { id: 'm1', state: 'connected' })
+    expect(listed(TRASH('m1'))).toBe(3)
+    expect(rowNames()).toEqual(['A.txt'])
+  })
+})

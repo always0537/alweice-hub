@@ -145,14 +145,16 @@ function retry() {
   void load()
 }
 
-// Read when it opens, and again once the machine's files can be changed again (it may have
-// changed meanwhile); kept as read while they cannot.
+// Read when it shows, also on a machine offline (it may show again so, the panel closed and
+// opened meanwhile): its error then says so rather than loading for good. Read again once the
+// machine's files can be changed again (they may have changed meanwhile); kept as read while
+// they cannot.
+void load()
 watch(
   () => manage.value === 'ok',
-  (ok) => {
-    if (ok) void load()
+  (ok, before) => {
+    if (ok && before === false) void load()
   },
-  { immediate: true },
 )
 
 let unlisten: (() => void) | null = null
