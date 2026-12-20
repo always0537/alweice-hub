@@ -1,13 +1,25 @@
 // The main area's tabs (PRD-37): opening, switching and closing them with the address, going
 // back and forward, and closing a conversation's tab once it is gone.
 import { describe, expect, it, vi } from 'vitest'
+import { resetSession } from '../src/session'
+import { resetSessions } from '../src/sessions'
 import type { MachineView, Session } from '../src/api'
 import { peekConversation } from '../src/conversations'
 import { lockNow, lockState } from '../src/lock'
-import { activeTab, closeTab, moveTab, tabKey, tabs, type Tab } from '../src/workspace/tabs'
+import {
+  activeTab,
+  closeTab,
+  moveTab,
+  TABS_KEY,
+  TABS_LAST_KEY,
+  tabKey,
+  tabs,
+  type Tab,
+} from '../src/workspace/tabs'
 import {
   answer,
   calls,
+  error,
   lastSocket,
   open,
   router,
@@ -399,5 +411,143 @@ describe('the conversation cache', () => {
     }
     expect(path()).toBe('/')
     expect(all.filter((id) => peekConversation(id) !== null)).toHaveLength(20)
+  })
+})
+
+describe('kept in this browser', () => {
+  const own = () => sessionStorage.getItem(TABS_KEY)
+  const last = () => localStorage.getItem(TABS_LAST_KEY)
+  const kept = (tabsKept: Tab[], active: Tab | null) =>
+    JSON.stringify({ tabs: tabsKept, active: active && tabKey(active) })
+
+  /** Like loading the page again: the app forgets what it held; the storage stays. */
+  function reload() {
+    wrapper.unmount()
+    resetSession()
+    resetSessions()
+  }
+
+  it('every change is written to both', async () => {
+    await threeOpen()
+    const file: Tab = { kind: 'file', machine: 'local', path: '/w/a.md', line: 3 }
+    expect(JSON.parse(own()!)).toEqual({
+      tabs: [session('S1'), session('S2'), session('S3')],
+      active: tabKey(session('S3')),
+    })
+    expect(JSON.parse(last()!)).toEqual(JSON.parse(own()!))
+    await go('/sessions/S1')
+    expect(JSON.parse(own()!).active).toBe(tabKey(session('S1')))
+    moveTab(tabKey(session('S1')), 2)
+    await settle()
+    expect(JSON.parse(last()!).tabs).toEqual([session('S2'), session('S3'), session('S1')])
+    closeTab(tabKey(session('S2')))
+    await settle()
+    expect(JSON.parse(own()!).tabs).toEqual([session('S3'), session('S1')])
+    // A file's tab is kept as it is.
+    reload()
+    sessionStorage.setItem(TABS_KEY, kept([session('S1'), file], null))
+    signedInWith([sessionOf('S1')])
+    await open('/')
+    moveTab(tabKey(file), 0)
+    await settle()
+    expect(JSON.parse(own()!)).toEqual({ tabs: [file, session('S1')], active: null })
+  })
+
+  it("loading the page again restores this window's tabs", async () => {
+    await threeOpen()
+    reload()
+    signedInWith([sessionOf('S1'), sessionOf('S2'), sessionOf('S3')])
+    await open('/sessions/S2')
+    expect(ids()).toEqual(['S1', 'S2', 'S3'])
+    expect(currentId()).toBe('S2')
+
+    // On / in the same window: the tabs, and no current one.
+    reload()
+    signedInWith([sessionOf('S1'), sessionOf('S2'), sessionOf('S3')])
+    await open('/')
+    expect(ids()).toEqual(['S1', 'S2', 'S3'])
+    expect(activeTab.value).toBeNull()
+    expect(path()).toBe('/')
+  })
+
+  it("a new window starts from the window changed last, at its current tab", async () => {
+    await threeOpen()
+    await go('/sessions/S2')
+    reload()
+    sessionStorage.clear()
+    signedInWith([sessionOf('S1'), sessionOf('S2'), sessionOf('S3')])
+    await open('/')
+    expect(ids()).toEqual(['S1', 'S2', 'S3'])
+    expect(path()).toBe('/sessions/S2')
+    expect(currentId()).toBe('S2')
+  })
+
+  it("another window's later changes do not change this window's", async () => {
+    await threeOpen()
+    localStorage.setItem(TABS_LAST_KEY, kept([session('S9')], session('S9')))
+    reload()
+    signedInWith([sessionOf('S1'), sessionOf('S2'), sessionOf('S3')])
+    await open('/')
+    expect(ids()).toEqual(['S1', 'S2', 'S3'])
+    expect(path()).toBe('/')
+  })
+
+  it('what cannot be read is left out', async () => {
+    sessionStorage.setItem(TABS_KEY, '{not json')
+    localStorage.setItem(
+      TABS_LAST_KEY,
+      JSON.stringify({
+        tabs: [
+          { kind: 'session', machine: 'local', id: 'S1' },
+          { kind: 'folder', machine: 'local', path: '/w' },
+          { kind: 'session', machine: 'local' },
+          { kind: 'file', machine: 'local', path: '/w/a.md', line: 0 },
+          'S2',
+        ],
+        active: 5,
+      }),
+    )
+    signedInWith([sessionOf('S1')])
+    await open('/')
+    expect(tabs.value).toEqual([session('S1')])
+    expect(path()).toBe('/')
+  })
+
+  it('signing out forgets them', async () => {
+    answer('POST /api/auth/logout', { status: 204 })
+    await threeOpen()
+    expect(own()).not.toBeNull()
+    await wrapper.get('[data-test=sign-out]').trigger('click')
+    await settle()
+    expect(path()).toBe('/login')
+    expect(own()).toBeNull()
+    expect(last()).toBeNull()
+    expect(tabs.value).toEqual([])
+
+    // Signed in again: no tabs.
+    answer('GET /api/auth/state', state(true, true))
+    reload()
+    await open('/')
+    expect(tabs.value).toEqual([])
+  })
+
+  it('being signed out by the core forgets them too', async () => {
+    answer('POST /api/auth/logout', error(401, 'UNAUTHORIZED', 'Sign in first.'))
+    await threeOpen()
+    await wrapper.get('[data-test=sign-out]').trigger('click')
+    await settle()
+    expect(path()).toBe('/login')
+    expect(own()).toBeNull()
+    expect(last()).toBeNull()
+    expect(tabs.value).toEqual([])
+  })
+
+  it('nothing is kept on the sign-in page', async () => {
+    answer('GET /api/auth/state', state(true, false))
+    await open('/sessions/S1')
+    expect(path()).toBe('/login')
+    expect(own()).toBeNull()
+    expect(last()).toBeNull()
+    expect(tabs.value).toEqual([])
   })
 })

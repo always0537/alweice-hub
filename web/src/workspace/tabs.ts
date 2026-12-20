@@ -9,7 +9,11 @@
 // tab, the address moves to the tab on its right, else its left, else `/`, as closing it would
 // (`closeGoneSession`): the one way the page leaves a conversation that is gone, also coming back
 // from the lock and opening one from a notification (swBridge.ts), which say so (gone.ts).
-import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
+//
+// Each browser window keeps its own tabs (sessionStorage, so loading the page again restores
+// them); every change is also written to localStorage, where a new window starts from, going to
+// the tab that was current there. Signing out forgets both.
+import { computed, onScopeDispose, ref, watch, type Ref, type WatchStopHandle } from 'vue'
 import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
 import type { MachineId } from '../api'
 import { setKeptConversations } from '../conversations'
@@ -169,6 +173,93 @@ function makeCurrent(tab: Tab): void {
 }
 
 const signedOut = () => session.phase === 'ready' && !session.signedIn
+const ready = () => session.phase === 'ready' && session.signedIn && !lockState.locked
+
+type Saved = { tabs: Tab[]; active: string | null }
+
+const isText = (x: unknown): x is string => typeof x === 'string'
+
+/** `x` as a tab; `null` when it is not one. */
+function asTab(x: unknown): Tab | null {
+  if (typeof x !== 'object' || x === null) return null
+  const t = x as Record<string, unknown>
+  if (!isText(t.machine)) return null
+  if (t.kind === 'session' && isText(t.id)) return sessionTab(t.machine, t.id)
+  if (t.kind !== 'file' || !isText(t.path)) return null
+  if (t.line === undefined) return { kind: 'file', machine: t.machine, path: t.path }
+  if (!Number.isInteger(t.line) || (t.line as number) < 1) return null
+  return { kind: 'file', machine: t.machine, path: t.path, line: t.line as number }
+}
+
+/** What `storage` keeps under `key`; `null` when nothing, or nothing that can be read. */
+function readSaved(storage: () => Storage, key: string): Saved | null {
+  let raw: string | null
+  try {
+    raw = storage().getItem(key)
+  } catch {
+    return null
+  }
+  if (raw === null) return null
+  let saved: unknown
+  try {
+    saved = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (typeof saved !== 'object' || saved === null) return null
+  const { tabs: found, active } = saved as { tabs?: unknown; active?: unknown }
+  const out: Tab[] = []
+  for (const x of Array.isArray(found) ? found : []) {
+    const t = asTab(x)
+    if (t && !out.some((o) => tabKey(o) === tabKey(t))) out.push(t)
+  }
+  return { tabs: out, active: isText(active) ? active : null }
+}
+
+function write(saved: string): void {
+  try {
+    sessionStorage.setItem(TABS_KEY, saved)
+    localStorage.setItem(TABS_LAST_KEY, saved)
+  } catch {
+    // Storage unavailable (private mode, quota): the tabs last until the page closes.
+  }
+}
+
+function forget(): void {
+  try {
+    sessionStorage.removeItem(TABS_KEY)
+    localStorage.removeItem(TABS_LAST_KEY)
+  } catch {
+    // Nothing kept that could be forgotten.
+  }
+}
+
+/**
+ * A new window that starts on `/`: once signed in and unlocked, it goes to the tab current in the
+ * window it started from, unless the address has moved on meanwhile.
+ */
+function goToSaved(r: Router, active: string): void {
+  let done = false
+  let stop: WatchStopHandle | undefined
+  const end = () => {
+    done = true
+    stop?.()
+  }
+  stop = watch(
+    () => [ready(), r.currentRoute.value.path] as const,
+    async ([ok, at]) => {
+      if (done) return
+      if (at !== '/') return end()
+      if (!ok) return
+      end()
+      const tab = list.value.find((t) => tabKey(t) === active)
+      const to = tab ? await addressOf(tab) : null
+      if (to !== null && r.currentRoute.value.path === '/') await r.replace(to)
+    },
+    { immediate: true },
+  )
+  if (done) stop()
+}
 
 /** Whether a tab is known to be there, gone, or not known yet; for the watch to compare. */
 function presence(t: Tab): string {
@@ -227,11 +318,25 @@ function closeGoneFile(r: Router, t: Tab): void {
  */
 export function startTabs(r: Router): void {
   router = r
-  list.value = []
   activeKey.value = null
   previousActive = null
   lastPath = null
   leaving = null
+  // Only what this window kept says it is not new: what it writes from now on does not count.
+  const own = readSaved(() => sessionStorage, TABS_KEY)
+  const saved = own ?? readSaved(() => localStorage, TABS_LAST_KEY)
+  list.value = saved?.tabs ?? []
+  // Before the address is followed: the tabs may go, and nothing is written, once signed out.
+  watch(
+    signedOut,
+    (out) => {
+      if (!out) return
+      list.value = []
+      activeKey.value = null
+      forget()
+    },
+    { immediate: true },
+  )
   watch(
     () => {
       const route = r.currentRoute.value
@@ -256,6 +361,16 @@ export function startTabs(r: Router): void {
     (kept) => setKeptConversations(kept),
     { immediate: true },
   )
+  watch(
+    () => JSON.stringify({ tabs: list.value, active: activeTab.value && tabKey(activeTab.value) }),
+    (now) => {
+      // Signing out empties the tabs: that must not be written back.
+      if (!signedOut()) write(now)
+    },
+  )
+  if (own === null && saved?.active && r.currentRoute.value.path === '/') {
+    goToSaved(r, saved.active)
+  }
   onScopeDispose(() => {
     if (router === r) router = null
   })
