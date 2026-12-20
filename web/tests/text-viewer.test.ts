@@ -1,9 +1,11 @@
 // The text viewer (PRD-37 C6): line numbers and content as text, reading on piece by piece, only
 // the lines near the screen drawn, wrapping, encodings, going to a line, and a piece that fails.
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished } from 'vitest'
+import TextViewer from '../src/components/files/TextViewer.vue'
 import { fileTabEntry, resetFileTabs } from '../src/files/fileTabs'
 import { lineAt } from '../src/files/textDoc'
 import { resetTextPrefs, TEXT_WRAP_KEY } from '../src/files/textPrefs'
+import { registerViewer, viewersSnapshotForTest } from '../src/files/viewers'
 import {
   bytesOf,
   contentCalls,
@@ -62,6 +64,10 @@ describe('the text viewer', () => {
   })
 
   it('code is not highlighted: only its text (V17)', async () => {
+    // html files have a viewer of their own once registered: show this one as text again.
+    const restore = viewersSnapshotForTest()
+    onTestFinished(restore)
+    registerViewer('html', TextViewer)
     serve('/w/a.ts', 'const x = 1\n')
     serve('/w/b.html', '<b>x</b>')
     const ts = mountTab('/w/a.ts')
