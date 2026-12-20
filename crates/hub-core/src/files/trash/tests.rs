@@ -268,6 +268,38 @@ async fn only_a_trash_folder_this_hub_made_is_left_as_it_is() {
     assert!(not_private());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_at_the_trash_folders_name_is_no_trash() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = setup();
+    s.volumes.add(&s.data(), "data-drive");
+    let root = s
+        .home()
+        .join(format!(".alweice-trash-{}", hub_tag(&s.data())));
+    let theirs = s.tmp.path().join("theirs");
+    fs::create_dir(&theirs).unwrap();
+    fs::set_permissions(&theirs, fs::Permissions::from_mode(0o777)).unwrap();
+    std::os::unix::fs::symlink(&theirs, &root).unwrap();
+    let a = s.home().join("a.txt");
+    fs::write(&a, b"a").unwrap();
+    let err = s.trash.put(&a, Reason::Deleted).await.unwrap_err();
+    assert_eq!(err.code, ItemCode::NoTrash);
+    assert!(a.is_file());
+    assert!(s.roots().is_empty());
+
+    // Swapped in after this Hub made the folder: refused all the same.
+    fs::remove_file(&root).unwrap();
+    s.trash.put(&a, Reason::Deleted).await.unwrap();
+    fs::rename(&root, s.tmp.path().join("moved")).unwrap();
+    std::os::unix::fs::symlink(&theirs, &root).unwrap();
+    let b = s.home().join("b.txt");
+    fs::write(&b, b"b").unwrap();
+    let err = s.trash.put(&b, Reason::Deleted).await.unwrap_err();
+    assert_eq!(err.code, ItemCode::NoTrash);
+    assert_eq!(fs::read_dir(&theirs).unwrap().count(), 0);
+}
+
 #[test]
 fn two_hubs_have_different_tags() {
     let a = hub_tag(Path::new("/home/wc/.alweice-hub"));

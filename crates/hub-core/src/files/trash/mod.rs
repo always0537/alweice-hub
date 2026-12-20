@@ -322,7 +322,9 @@ fn trash_folder(
 /// with them when restored. Any other folder at that name is set up, so one another user made
 /// first is made private, or refused when it is not theirs to give.
 fn set_up(root: &Path, ours: bool) -> io::Result<()> {
-    if !(ours && root.is_dir()) {
+    // `is_dir` of the item itself: a link at the name is set up, which refuses it.
+    let folder = fs::symlink_metadata(root).is_ok_and(|m| m.is_dir());
+    if !(ours && folder) {
         hub_platform::create_trash_dir(root)?;
     }
     fs::create_dir_all(root.join(FILES_DIR))
