@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Markdown from an agent. Only this component and Icon may use v-html.
+// Markdown from an agent. Only this component, MarkdownViewer (sanitized with DOMPurify) and Icon may use v-html.
 // Inline code that names an existing file or folder only gets link attributes and a class; its text is never changed.
 // Code blocks and code inside links are not checked: a block is a whole program, a link already goes somewhere.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
