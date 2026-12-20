@@ -1,13 +1,18 @@
 <script setup lang="ts">
 // Places (PRD-37 decisions 31, 47): a list that drops down from its button, with the machine's
 // home folder first and below it the folders its agents used last, read again on every opening.
-// Picking one makes it the panel's root, every folder closed.
-import { ref, useId, useTemplateRef } from 'vue'
+// Picking one makes it the panel's root, every folder closed. Last comes Recently deleted (PRD-38
+// C8), there also while the folders load; it cannot open on a machine whose files cannot be
+// changed now.
+import { computed, ref, useId, useTemplateRef } from 'vue'
 import { listRecentFolders, type MachineId, type RecentFolder } from '../../api'
 import { statPaths } from '../../files/api'
+import { filesManage } from '../../files/manage'
 import { setRoot } from '../../files/panel'
 import { baseName, parentOf } from '../../files/path'
 import { mergePlaces } from '../../files/places'
+import { openTrash } from '../../files/trashView'
+import { machineOf } from '../../machines'
 import { sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
 import { useAnchoredPopover } from '../ui/anchoredPopover'
@@ -74,6 +79,23 @@ function toggle() {
 function pick(path: string) {
   hide(true)
   setRoot(path, false)
+}
+
+/** Why Recently deleted cannot open; `null` when it can. */
+const trashBlocked = computed(() => {
+  const state = filesManage(machine)
+  if (state === 'ok') return null
+  const view = machineOf(machine)
+  const name = view?.name ?? machine
+  return state === 'offline'
+    ? texts.filesOffline(name)
+    : texts.filesManageOutdated(name, view?.remoteVersion ?? texts.versionUnknown)
+})
+
+function pickTrash() {
+  if (trashBlocked.value !== null) return
+  hide(true)
+  openTrash()
 }
 
 const item =
@@ -145,5 +167,18 @@ const item =
         </button>
       </div>
     </template>
+    <div role="listitem" class="mt-1 border-t border-line pt-1">
+      <button
+        type="button"
+        :class="[item, 'aria-disabled:cursor-not-allowed aria-disabled:opacity-45']"
+        :aria-disabled="trashBlocked !== null || undefined"
+        :data-tip="trashBlocked ?? undefined"
+        data-test="place-trash"
+        @click="pickTrash"
+      >
+        <Icon name="trash" :size="14" class="mt-0.5 shrink-0 text-muted" />
+        <span class="min-w-0 flex-1 truncate">{{ texts.recentlyDeleted }}</span>
+      </button>
+    </div>
   </div>
 </template>

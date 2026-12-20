@@ -443,6 +443,18 @@ export const texts = {
   reasonGone: 'no longer here',
   reasonSkippedNew: 'skipped: a new item with this name appeared',
   savedAs: (name: string) => `saved as ${name}`,
+  // Recently deleted, in the files panel (PRD-38 C8).
+  recentlyDeleted: 'Recently deleted',
+  backToFiles: 'Back to files',
+  deletedAt: (time: string) => `Deleted ${time}`,
+  replacedAt: (time: string) => `Replaced ${time}`,
+  restore: 'Restore',
+  deleteForever: 'Delete forever',
+  emptyTrash: 'Empty trash',
+  trashEmpty: 'The trash is empty.',
+  trashUnreadable: "Can't load the trash.",
+  deleteForeverAsk: (name: string) => `Delete ${name} forever? This can't be undone.`,
+  emptyTrashAsk: (n: number) => `Empty the trash? ${n} items will be deleted forever.`,
   fileSize: (n: number) =>
     n < 1024
       ? `${n} B`
