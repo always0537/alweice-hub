@@ -6,6 +6,7 @@
 
 mod common;
 
+use std::fs;
 use std::path::Path;
 
 use common::machines::{connect_route, route_to};
@@ -14,9 +15,13 @@ use common::{JSON, Resp, TestCore, sign_in};
 use hub_core::machines::Route;
 use serde_json::json;
 
-/// A core with a password, and the cookie of a browser signed in to it.
+/// What the web app's own page says, to tell it from an answer of `/files-view`.
+const HUB_PAGE: &str = "<!doctype html><title>the hub</title>";
+const EXPIRED: &str = "This preview has expired. Close and reopen the file.";
+
+/// A core with a password and a web app, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
-    let c = TestCore::start(&[]);
+    let c = TestCore::start(&[("index.html", HUB_PAGE)]);
     c.set_password(common::live::PASSWORD);
     let cookie = sign_in(&c);
     (c, cookie)
@@ -60,6 +65,47 @@ fn normalized(c: &TestCore, path: &Path) -> String {
         .unwrap()
         .to_string_lossy()
         .into_owned()
+}
+
+fn write(path: &Path, bytes: &[u8]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
+/// `GET url` as a sandboxed frame sends it: no cookie.
+fn view(c: &TestCore, url: &str) -> Resp {
+    c.get(url)
+}
+
+/// The policy every `/files-view` answer of `c` has.
+fn policy(c: &TestCore) -> String {
+    let host = format!("127.0.0.1:{}", c.port);
+    format!(
+        "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; \
+         default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; \
+         frame-ancestors http://{host} https://{host}"
+    )
+}
+
+/// The headers every `/files-view` answer of `c` has, and none that would let a page read it
+/// from another origin.
+fn assert_view_headers(c: &TestCore, r: &Resp, what: &str) {
+    assert_eq!(r.all("content-security-policy"), [policy(c)], "{what}");
+    assert_eq!(r.all("cache-control"), ["no-store"], "{what}");
+    assert_eq!(r.header("referrer-policy"), Some("no-referrer"), "{what}");
+    assert_eq!(r.header("access-control-allow-origin"), None, "{what}");
+}
+
+/// A plain-text answer with `status` and `body`, not the API's JSON nor the web app's page.
+fn assert_plain(c: &TestCore, r: &Resp, status: u16, body: &str, what: &str) {
+    assert_eq!(r.status, status, "{what}: {}", r.body);
+    assert_eq!(
+        r.header("content-type"),
+        Some("text/plain; charset=utf-8"),
+        "{what}"
+    );
+    assert_eq!(r.body, body, "{what}");
+    assert_view_headers(c, r, what);
 }
 
 fn windows() -> bool {
@@ -291,4 +337,163 @@ fn names_that_need_it_are_percent_encoded_in_the_address() {
         assert!(!tail.contains(raw), "{raw} in {url}");
     }
     assert!(tail.contains("%25"), "{url}");
+}
+
+#[test]
+fn a_frame_reads_the_file_without_a_cookie() {
+    let (c, cookie) = core();
+    let file = c.home().join("report").join("index.html");
+    let page = b"<!doctype html><link rel=stylesheet href=style.css><p>\xe5\xa0\xb1\xe5\x91\x8a";
+    write(&file, page);
+    let (_, url) = preview(&c, &cookie, &file);
+    let r = view(&c, &url);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.bytes, page);
+    assert_eq!(r.header("content-type"), Some("text/html"));
+    assert_eq!(
+        r.header("content-length"),
+        Some(page.len().to_string().as_str())
+    );
+    assert_view_headers(&c, &r, "the page");
+}
+
+#[test]
+fn relative_links_reach_any_file_of_the_machine() {
+    let (c, cookie) = core();
+    let home = c.home();
+    write(&home.join("report").join("index.html"), b"<p>");
+    write(&home.join("report").join("style.css"), b"p{}");
+    write(&home.join("assets").join("logo.png"), b"\x89PNG");
+    write(&home.join("other").join("notes.txt"), b"notes");
+    let (token, url) = preview(&c, &cookie, &home.join("report").join("index.html"));
+    // As the browser resolves `style.css` and `../assets/logo.png` against the page's address.
+    let dir = url.rsplit_once('/').unwrap().0;
+    let up = dir.rsplit_once('/').unwrap().0;
+    let other = address(
+        &token,
+        &normalized(&c, &home.join("other").join("notes.txt")),
+    );
+    for (url, kind, bytes) in [
+        (format!("{dir}/style.css"), "text/css", &b"p{}"[..]),
+        (format!("{up}/assets/logo.png"), "image/png", b"\x89PNG"),
+        (other, "text/plain", b"notes"),
+    ] {
+        let r = view(&c, &url);
+        assert_eq!(r.status, 200, "{url}: {}", r.body);
+        assert_eq!(r.header("content-type"), Some(kind), "{url}");
+        assert_eq!(r.bytes, bytes, "{url}");
+    }
+}
+
+#[test]
+fn a_file_whose_name_needs_encoding_is_read_by_its_address() {
+    let (c, cookie) = core();
+    let name = if windows() {
+        "a b#1%41 報告.html"
+    } else {
+        "a b#1?%41 報告.html"
+    };
+    let file = c.home().join("r e").join(name);
+    write(&file, b"named");
+    let (_, url) = preview(&c, &cookie, &file);
+    let r = view(&c, &url);
+    assert_eq!(r.status, 200, "{url}: {}", r.body);
+    assert_eq!(r.body, "named");
+}
+
+#[test]
+fn a_renewed_token_outlives_its_first_120_seconds() {
+    let (c, cookie) = core();
+    let file = c.home().join("a.html");
+    write(&file, b"a");
+    let (token, url) = preview(&c, &cookie, &file);
+    c.clock.advance(100);
+    assert_eq!(renew(&c, &cookie, &token).status, 204);
+    c.clock.advance(100);
+    let r = view(&c, &url);
+    assert_eq!(r.status, 200, "{}", r.body);
+}
+
+#[test]
+fn a_token_that_is_gone_gets_the_expired_text() {
+    let (c, cookie) = core();
+    let file = c.home().join("a.html");
+    write(&file, b"a");
+    let (_, url) = preview(&c, &cookie, &file);
+    let unknown = format!("/files-view/{}/x/a.html", "a1".repeat(16));
+    assert_plain(&c, &view(&c, &unknown), 403, EXPIRED, "unknown");
+    c.clock.advance(121);
+    assert_plain(&c, &view(&c, &url), 403, EXPIRED, "expired");
+}
+
+#[test]
+fn locking_or_signing_out_the_device_ends_its_previews() {
+    for (route, what) in [("/api/lock", "locked"), ("/api/auth/logout", "signed out")] {
+        let (c, cookie) = core();
+        let file = c.home().join("a.html");
+        write(&file, b"a");
+        let (_, url) = preview(&c, &cookie, &file);
+        assert_eq!(view(&c, &url).status, 200, "{what}");
+        let r = post(&c, &[("Cookie", &cookie)], route, "{}");
+        assert_eq!(r.status, 204, "{route}: {}", r.body);
+        assert_plain(&c, &view(&c, &url), 403, EXPIRED, what);
+    }
+}
+
+#[test]
+fn addresses_without_a_token_and_a_path_are_not_found() {
+    let (c, cookie) = core();
+    let file = c.home().join("a.html");
+    write(&file, b"a");
+    let (token, _) = preview(&c, &cookie, &file);
+    let unknown = "b2".repeat(16);
+    let mut addresses = vec![
+        "/files-view".to_string(),
+        "/files-view/".to_string(),
+        "/files-view/home/wc/x.css".to_string(),
+        "/files-view/short/a.html".to_string(),
+        format!("/files-view/{}/a.html", "c".repeat(33)),
+        format!("/files-view/{}-/a.html", "d".repeat(31)),
+    ];
+    for t in [&token, &unknown] {
+        addresses.push(format!("/files-view/{t}"));
+        addresses.push(format!("/files-view/{t}/"));
+    }
+    for address in addresses {
+        let r = view(&c, &address);
+        assert_plain(&c, &r, 404, "Not found.", &address);
+        assert!(!r.body.contains("the hub"), "{address}");
+    }
+}
+
+#[test]
+fn a_missing_file_or_a_folder_is_plain_text() {
+    let (c, cookie) = core();
+    let folder = c.home().join("folder");
+    fs::create_dir_all(&folder).unwrap();
+    let (_, missing) = preview(&c, &cookie, &c.home().join("missing.html"));
+    assert_plain(&c, &view(&c, &missing), 404, "Not found.", "missing");
+    let (_, folder) = preview(&c, &cookie, &folder);
+    assert_plain(&c, &view(&c, &folder), 400, "That is not a file.", "folder");
+}
+
+#[test]
+fn a_cookie_neither_helps_nor_hinders() {
+    let (c, cookie) = core();
+    let other = sign_in(&c);
+    let file = c.home().join("a.html");
+    write(&file, b"a");
+    let (_, url) = preview(&c, &cookie, &file);
+    for with in [&cookie, &other] {
+        let r = c.req("GET", &url, &[("Cookie", with)], None);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(r.body, "a");
+    }
+    // The device the token was issued to decides, whoever's cookie comes along.
+    assert_eq!(
+        post(&c, &[("Cookie", &cookie)], "/api/lock", "{}").status,
+        204
+    );
+    let r = c.req("GET", &url, &[("Cookie", &other)], None);
+    assert_plain(&c, &r, 403, EXPIRED, "the other device's cookie");
 }

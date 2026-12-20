@@ -7,13 +7,14 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use axum::body::Bytes;
-use axum::extract::State;
+use axum::body::{Body, Bytes};
 use axum::extract::rejection::BytesRejection;
-use axum::http::StatusCode;
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde_json::json;
+use tokio_util::io::ReaderStream;
 
 use crate::auth::Auth;
 use crate::body::{object, string_field};
@@ -24,7 +25,11 @@ use crate::server::AppState;
 
 pub(crate) const TOKEN_PATH: &str = "/api/files/view-token";
 pub(crate) const RENEW_PATH: &str = "/api/files/view-token/renew";
+/// `/files-view/{token}/{*path}`, matched by hand; with the two that the catch-all misses, every
+/// address under `/files-view` lands here rather than on the web app's own page.
+pub(crate) const VIEW_ROOT: &str = "/files-view";
 pub(crate) const VIEW_PREFIX: &str = "/files-view/";
+pub(crate) const VIEW_ANY: &str = "/files-view/{*rest}";
 
 /// The machine that `"machine"` names when it is this one.
 const LOCAL: &str = "local";
@@ -32,6 +37,10 @@ const LOCAL: &str = "local";
 pub(crate) const TOKEN_LIFE_SECS: i64 = 120;
 /// The most tokens alive at once, every device's together.
 pub(crate) const MAX_TOKENS: usize = 50;
+const TOKEN_LEN: usize = 32;
+
+const NOT_FOUND: &str = "Not found.";
+const EXPIRED: &str = "This preview has expired. Close and reopen the file.";
 
 /// How a machine spells its paths, from its os string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +144,6 @@ impl ViewTokens {
     }
 
     /// What `token` lets read, while it is alive.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn get(&self, token: &str, now: i64) -> Option<Grant> {
         self.table()
             .entries
@@ -208,7 +216,6 @@ pub(crate) fn percent_decode(rest: &str) -> Option<String> {
 
 /// The path that `rest` (what follows `/files-view/<token>/`, as sent) names on a machine that
 /// spells paths as `style`; `None` when it does not decode.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn path_of(rest: &str, style: PathStyle) -> Option<String> {
     let decoded = percent_decode(rest)?;
     Some(match style {
@@ -311,6 +318,133 @@ pub(crate) async fn renew(
     } else {
         view_token_gone().into_response()
     }
+}
+
+/// The policy of every `/files-view` answer, for a page framed by the web app at `host` (the
+/// request's `Host`, which the guard has checked). The sandbox gives the page an origin of its
+/// own, so its scripts cannot reach the hub; the schemes are named since `'self'` would mean
+/// that opaque origin. No CORS header is ever added: with one, a page's scripts could read every
+/// file the token reaches, which a page opened from disk cannot (ADR-37-2).
+fn csp(host: &str) -> String {
+    format!(
+        "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; \
+         default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; \
+         frame-ancestors http://{host} https://{host}"
+    )
+}
+
+/// `resp` with the headers every `/files-view` answer has, replacing any it had.
+fn with_view_headers(mut resp: Response, headers: &HeaderMap) -> Response {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
+    let policy = HeaderValue::from_str(&csp(host)).unwrap_or_else(|_| {
+        HeaderValue::from_static("sandbox allow-scripts; frame-ancestors 'none'")
+    });
+    let h = resp.headers_mut();
+    h.insert(header::CONTENT_SECURITY_POLICY, policy);
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+/// Plain text, not the API's JSON: the frame shows it as it is.
+fn plain(status: StatusCode, text: &'static str) -> Response {
+    (status, text).into_response()
+}
+
+/// `GET /files-view` and `GET /files-view/`.
+pub(crate) async fn nothing(headers: HeaderMap) -> Response {
+    with_view_headers(plain(StatusCode::NOT_FOUND, NOT_FOUND), &headers)
+}
+
+/// `GET /files-view/{token}/{*path}`: the file, read with the rights of the device the token
+/// was issued to. The path is cut from the address as sent: the router's would have it decoded
+/// and `//` merged.
+pub(crate) async fn view(State(state): State<Arc<AppState>>, req: Request) -> Response {
+    let resp = read(&state, req.uri().path()).await;
+    with_view_headers(resp, req.headers())
+}
+
+fn is_token(segment: &str) -> bool {
+    segment.len() == TOKEN_LEN && segment.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+async fn read(state: &AppState, address: &str) -> Response {
+    let Some((token, rest)) = address
+        .strip_prefix(VIEW_PREFIX)
+        .and_then(|after| after.split_once('/'))
+        .filter(|(_, rest)| !rest.is_empty())
+    else {
+        return plain(StatusCode::NOT_FOUND, NOT_FOUND);
+    };
+    // A relative link that climbs above the token lands here with a path segment in its place.
+    if !is_token(token) {
+        return plain(StatusCode::NOT_FOUND, NOT_FOUND);
+    }
+    let now = state.config.clock.now();
+    let Some(grant) = state.files.view_tokens.get(token, now) else {
+        return plain(StatusCode::FORBIDDEN, EXPIRED);
+    };
+    if state
+        .locks
+        .is_locked(&grant.id_hash, now, state.lock_after_secs())
+    {
+        return plain(StatusCode::FORBIDDEN, EXPIRED);
+    }
+    match state.sign_in_alive(&grant.id_hash).await {
+        Ok(true) => {}
+        Ok(false) => return plain(StatusCode::FORBIDDEN, EXPIRED),
+        Err(e) => {
+            state.log.error(&format!("Couldn't read a sign-in: {e}"));
+            return plain(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong.");
+        }
+    }
+    let Some(path) = path_of(rest, grant.style) else {
+        return plain(StatusCode::NOT_FOUND, NOT_FOUND);
+    };
+    if grant.machine == LOCAL {
+        read_here(state, &path).await
+    } else {
+        plain(StatusCode::NOT_FOUND, NOT_FOUND)
+    }
+}
+
+/// A file of this machine, streamed, with the status codes of `GET /api/files/raw`.
+async fn read_here(state: &AppState, path: &str) -> Response {
+    let Some(home) = state.config.home.as_deref() else {
+        state.log.error(&format!(
+            "Couldn't preview a file: {}",
+            hub_platform::NO_HOME_MESSAGE
+        ));
+        return plain(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong.");
+    };
+    let Ok(path) = super::normalize_path(path, home) else {
+        return plain(StatusCode::NOT_FOUND, NOT_FOUND);
+    };
+    let (file, meta) = match super::open_regular(&path).await {
+        Ok(opened) => opened,
+        Err(super::FileError::NotFound) => return plain(StatusCode::NOT_FOUND, NOT_FOUND),
+        Err(super::FileError::NotAFile) => {
+            return plain(StatusCode::BAD_REQUEST, "That is not a file.");
+        }
+        Err(super::FileError::Unreadable) => {
+            return plain(StatusCode::BAD_REQUEST, "Cannot read this file.");
+        }
+    };
+    let mut resp = Body::from_stream(ReaderStream::new(file)).into_response();
+    let h = resp.headers_mut();
+    h.insert(header::CONTENT_TYPE, super::content_type_for(&path));
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(meta.len()));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    resp
 }
 
 #[cfg(test)]
