@@ -25,18 +25,51 @@ import {
   toggleSelected,
   type EntryRow,
 } from '../../files/treeActions'
+import { cancelEdit, submitEdit, treeEdit } from '../../files/treeEdit'
 import { texts } from '../../texts'
 import { touchPrimary } from '../../touch'
 import { openFile } from '../../workspace/tabs'
 import Icon from '../ui/Icon.vue'
 import RowMenu from './RowMenu.vue'
+import TreeNameField from './TreeNameField.vue'
 
-const { rows, machine, stale } = defineProps<{
+const { rows: given, machine, stale } = defineProps<{
   rows: TreeRow[]
   machine: MachineId
   /** The machine is offline or does not match: what was read stays, greyed, nothing to press. */
   stale: boolean
 }>()
+
+/** Where a new folder's name is typed: the first row of the folder it goes in. */
+type InputRow = { kind: 'input'; key: string; folder: string; depth: number }
+type Row = TreeRow | InputRow
+
+const isEntry = (r: Row | undefined): r is EntryRow => r?.kind === 'entry'
+
+/**
+ * The rows given, with the one a new folder's name is typed in once its folder is read (its own
+ * key: the rows around it keep theirs, so none moves on screen). It takes the place of "empty".
+ */
+const rows = computed<Row[]>(() => {
+  const e = treeEdit.edit
+  if (e?.kind !== 'new' || e.machine !== machine || treeState.machine !== machine) return given
+  const key = pathKey(machine, e.folder)
+  if (treeState.folders.get(key)?.status !== 'ready') return given
+  let at = 0
+  let depth = 0
+  if (!e.root) {
+    const f = given.findIndex((r) => r.key === key)
+    const folder = given[f]
+    if (!isEntry(folder) || !folder.expanded) return given
+    at = f + 1
+    depth = folder.depth + 1
+  }
+  const next = given[at]
+  const empty = next?.kind === 'empty' && next.depth === depth ? 1 : 0
+  const out: Row[] = [...given]
+  out.splice(at, empty, { kind: 'input', key: `new:${key}`, folder: e.folder, depth })
+  return out
+})
 
 const ROW_HEIGHT = 28
 const OVERSCAN = 10
@@ -84,8 +117,6 @@ function bringIntoView(i: number) {
   else if (top + ROW_HEIGHT > scrollTop.value + viewport()) scrollTo(top + ROW_HEIGHT - viewport())
 }
 
-const isEntry = (r: TreeRow | undefined): r is EntryRow => r?.kind === 'entry'
-
 // The row with the focus (roving tabindex), by key; where it was, for when it goes.
 const focusKey = ref<string | null>(null)
 let focusAt = 0
@@ -98,17 +129,17 @@ function onFocusOut(e: FocusEvent) {
 }
 
 const current = computed(() => {
-  const at = rows.findIndex((r) => r.key === focusKey.value)
+  const at = rows.value.findIndex((r) => r.key === focusKey.value)
   if (at >= 0) return at
   // Gone (closed, or read again without it): the nearest row above where it was.
-  for (let i = Math.min(focusAt, rows.length - 1); i >= 0; i--) if (isEntry(rows[i])) return i
-  return rows.findIndex(isEntry)
+  for (let i = Math.min(focusAt, rows.value.length - 1); i >= 0; i--) if (isEntry(rows.value[i])) return i
+  return rows.value.findIndex(isEntry)
 })
 
 const range = computed(() => {
   const first = Math.max(0, Math.floor(scrollTop.value / ROW_HEIGHT) - OVERSCAN)
   const last = Math.min(
-    rows.length,
+    rows.value.length,
     Math.ceil((scrollTop.value + viewport()) / ROW_HEIGHT) + OVERSCAN,
   )
   return { first, last }
@@ -121,17 +152,30 @@ const menuKey = computed(() => menu.value?.openKey ?? null)
 /** The rows drawn, with their index. */
 const drawn = computed(() => {
   const { first, last } = range.value
-  const out: { row: TreeRow; i: number }[] = []
-  for (let i = first; i < last; i++) out.push({ row: rows[i]!, i })
+  const out: { row: Row; i: number }[] = []
+  for (let i = first; i < last; i++) out.push({ row: rows.value[i]!, i })
   // The row with the focus, and the one whose menu is open, stay drawn: scrolled out and taken
   // away, the focus would be lost and the menu would have no row.
   const keep = new Set<number>()
   const c = current.value
   if (focused.value && c >= 0) keep.add(c)
-  if (menuKey.value !== null) keep.add(rows.findIndex((r) => r.key === menuKey.value))
-  for (const k of keep) if (k >= 0 && (k < first || k >= last)) out.push({ row: rows[k]!, i: k })
+  if (menuKey.value !== null) keep.add(rows.value.findIndex((r) => r.key === menuKey.value))
+  // And the row a name is typed in: its field has the focus.
+  keep.add(editAt.value)
+  for (const k of keep) if (k >= 0 && (k < first || k >= last)) out.push({ row: rows.value[k]!, i: k })
   return out
 })
+
+/** The row a name is typed in: a new folder's, or the one renamed; -1 for none. */
+const editAt = computed(() => {
+  const e = treeEdit.edit
+  if (!e || e.machine !== machine) return -1
+  if (e.kind === 'new') return rows.value.findIndex((r) => r.kind === 'input')
+  const key = pathKey(machine, e.path)
+  return rows.value.findIndex((r) => r.key === key)
+})
+
+const renaming = (row: EntryRow) => editAt.value >= 0 && treeEdit.edit?.kind === 'rename' && rows.value[editAt.value] === row
 
 const revealedKey = computed(() => {
   const r = panelState.revealed
@@ -142,7 +186,7 @@ function activate(row: EntryRow) {
   if (stale) return
   menu.value?.close(false)
   focusKey.value = row.key
-  focusAt = rows.indexOf(row)
+  focusAt = rows.value.indexOf(row)
   if (row.dir) toggleExpanded(row.path)
   else openFile(machine, row.path)
 }
@@ -159,7 +203,7 @@ function press(row: EntryRow, e: MouseEvent | KeyboardEvent) {
   const from = focusKey.value
   if (e.shiftKey && !selectMode()) {
     menu.value?.close(false)
-    selectRange(machine, row, rows, from)
+    selectRange(machine, row, rows.value, from)
   } else if (e.ctrlKey || e.metaKey || selectMode()) {
     menu.value?.close(false)
     toggleSelected(machine, row)
@@ -169,11 +213,11 @@ function press(row: EntryRow, e: MouseEvent | KeyboardEvent) {
     return
   }
   focusKey.value = row.key
-  focusAt = rows.indexOf(row)
+  focusAt = rows.value.indexOf(row)
 }
 
 function moveTo(i: number) {
-  const row = rows[i]
+  const row = rows.value[i]
   if (!isEntry(row)) return
   focusKey.value = row.key
   focusAt = i
@@ -187,7 +231,7 @@ function moveTo(i: number) {
 
 /** The entry row after (`step` 1) or before (-1) row `from`; -1 for none. */
 function nextEntry(from: number, step: 1 | -1): number {
-  for (let i = from + step; i >= 0 && i < rows.length; i += step) if (isEntry(rows[i])) return i
+  for (let i = from + step; i >= 0 && i < rows.value.length; i += step) if (isEntry(rows.value[i])) return i
   return -1
 }
 
@@ -195,7 +239,7 @@ function onKey(e: KeyboardEvent) {
   const target = e.target as HTMLElement | null
   if (target?.dataset.test !== 'tree-item') return
   const i = current.value
-  const row = rows[i]
+  const row = rows.value[i]
   if (!isEntry(row)) return
   let to = -1
   switch (e.key) {
@@ -208,7 +252,7 @@ function onKey(e: KeyboardEvent) {
     case 'ArrowRight':
       if (row.dir && !row.expanded) {
         if (!stale) toggleExpanded(row.path)
-      } else if (row.dir && rows[i + 1]?.depth === row.depth + 1) {
+      } else if (row.dir && rows.value[i + 1]?.depth === row.depth + 1) {
         to = nextEntry(i, 1)
       }
       break
@@ -217,7 +261,7 @@ function onKey(e: KeyboardEvent) {
         if (!stale) toggleExpanded(row.path)
       } else {
         for (let j = i - 1; j >= 0; j--) {
-          const r = rows[j]
+          const r = rows.value[j]
           if (isEntry(r) && r.depth === row.depth - 1) {
             to = j
             break
@@ -229,7 +273,7 @@ function onKey(e: KeyboardEvent) {
       to = nextEntry(-1, 1)
       break
     case 'End':
-      to = nextEntry(rows.length, -1)
+      to = nextEntry(rows.value.length, -1)
       break
     case 'Enter':
       // Not left to the button: a key on it does not always turn into a click.
@@ -260,10 +304,10 @@ const canRead = () => !stale && panelReady() && filesSupport(machine) === 'ok'
 
 // An open folder not read yet is read as it shows, in view or not.
 watch(
-  () => rows,
+  () => rows.value,
   () => {
     if (!canRead() || treeState.machine !== machine) return
-    for (const r of rows) {
+    for (const r of rows.value) {
       if (r.kind !== 'loading' || r.depth === 0) continue
       if (!treeState.folders.has(pathKey(machine, r.folder))) void loadFolder(machine, r.folder)
     }
@@ -275,12 +319,12 @@ watch(
 // page that fails is not asked for again until the folder is read anew.
 const askedMore = new WeakSet<object>()
 watch(
-  () => [rows, range.value] as const,
+  () => [rows.value, range.value] as const,
   () => {
     if (!canRead()) return
     const { first, last } = range.value
     for (let i = first; i < last; i++) {
-      const r = rows[i]
+      const r = rows.value[i]
       if (r?.kind !== 'more') continue
       const state = treeState.folders.get(pathKey(machine, r.folder))
       if (!state || askedMore.has(state)) continue
@@ -293,7 +337,7 @@ watch(
 
 // The first row fully in view keeps its place on screen as the rows change.
 watch(
-  () => rows,
+  () => rows.value,
   (now, before) => {
     if (!before || before.length === 0) return
     const at = Math.ceil(scrollTop.value / ROW_HEIGHT)
@@ -316,7 +360,7 @@ watch(
 
 // A file marked comes into view once its row is there.
 const revealedAt = computed(() =>
-  revealedKey.value === null ? -1 : rows.findIndex((r) => r.key === revealedKey.value),
+  revealedKey.value === null ? -1 : rows.value.findIndex((r) => r.key === revealedKey.value),
 )
 watch(
   () => [revealedKey.value, revealedAt.value >= 0] as const,
@@ -362,14 +406,14 @@ function dropFolderOf(e: DragEvent): { path: string; row: EntryRow | null } | nu
   const loc = panelState.location
   if (!loc || loc.machine !== machine) return null
   const el = e.target instanceof Element ? e.target.closest('[data-test=tree-row]') : null
-  const row = el ? rows[Number((el as HTMLElement).dataset.index)] : undefined
+  const row = el ? rows.value[Number((el as HTMLElement).dataset.index)] : undefined
   if (!isEntry(row)) return { path: loc.root, row: null }
   if (row.dir) return { path: row.path, row }
   const parent = parentOf(machine, row.path)
   if (parent === null || pathKey(machine, parent) === pathKey(machine, loc.root)) {
     return { path: loc.root, row: null }
   }
-  const folder = rows.find((r): r is EntryRow => isEntry(r) && r.key === pathKey(machine, parent))
+  const folder = rows.value.find((r): r is EntryRow => isEntry(r) && r.key === pathKey(machine, parent))
   return folder ? { path: folder.path, row: folder } : null
 }
 
@@ -406,9 +450,30 @@ function onDrop(e: DragEvent) {
   at.handler.drop({ machine, folder: at.target.path }, e)
 }
 
+// The field comes into view as it opens.
+watch(editAt, (i) => {
+  if (i >= 0) bringIntoView(i)
+})
+
+// The focus goes where the edit said, once that row is there: the new folder, the item renamed,
+// or the row the field was opened from.
+watch(
+  () => [treeEdit.focus, rows.value] as const,
+  () => {
+    const f = treeEdit.focus
+    if (!f || f.machine !== machine) return
+    const at =
+      f.path === null ? current.value : rows.value.findIndex((r) => r.key === pathKey(machine, f.path!))
+    if (at < 0) return
+    treeEdit.focus = null
+    moveTo(at)
+  },
+  { flush: 'post' },
+)
+
 const rowEl = (key: string) =>
   [...(treeEl.value?.querySelectorAll<HTMLElement>('[data-test=tree-row]') ?? [])].find(
-    (el) => rows[Number(el.dataset.index)]?.key === key,
+    (el) => rows.value[Number(el.dataset.index)]?.key === key,
   ) ?? null
 
 /** Opens the menu of `row`: at `point`, or below its "⋯" button. */
@@ -417,7 +482,7 @@ function openMenu(row: EntryRow, point?: { x: number; y: number }) {
   const el = rowEl(row.key)
   if (!el) return
   focusKey.value = row.key
-  focusAt = rows.indexOf(row)
+  focusAt = rows.value.indexOf(row)
   const more = el.querySelector<HTMLElement>('[data-test=tree-menu]') ?? el
   void menu.value?.openFor(row, targetRows(row), el, point ?? more)
 }
@@ -436,7 +501,7 @@ function onContextMenu(row: EntryRow, e: MouseEvent) {
 /** The menu closed: the focus goes back to its row when asked. */
 function onMenuClosed(refocus: boolean) {
   if (!refocus) return
-  const at = rows.findIndex((r) => r.key === focusKey.value)
+  const at = rows.value.findIndex((r) => r.key === focusKey.value)
   if (at >= 0) moveTo(at)
 }
 
@@ -447,6 +512,8 @@ const rootDrop = computed(() => {
 </script>
 
 <template>
+  <!-- Before the tree: what follows the tree in the panel is the panel's bottom. -->
+  <RowMenu ref="menu" :machine="machine" @closed="onMenuClosed" />
   <div
     ref="tree"
     role="tree"
@@ -493,7 +560,25 @@ const rootDrop = computed(() => {
           :data-selected="selectedKeys.has(row.key) || undefined"
           data-test="tree-row"
         >
+          <div
+            v-if="renaming(row)"
+            class="flex h-full min-w-0 flex-1 items-center gap-1 pr-1"
+            :style="indent(row.depth)"
+          >
+            <span class="w-3 shrink-0" />
+            <Icon :name="row.dir ? 'folder' : 'file'" :size="14" class="shrink-0 text-faint" />
+            <TreeNameField
+              :value="row.name"
+              :dir="row.dir"
+              :label="texts.rename"
+              :error="treeEdit.edit?.error ?? null"
+              :busy="treeEdit.busy"
+              @save="submitEdit"
+              @cancel="cancelEdit"
+            />
+          </div>
           <button
+            v-else
             type="button"
             class="flex h-full min-w-0 flex-1 items-center gap-1 pr-1 text-left text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
             :style="indent(row.depth)"
@@ -546,6 +631,25 @@ const rootDrop = computed(() => {
           </div>
         </div>
         <div
+          v-else-if="row.kind === 'input'"
+          class="absolute inset-x-0 flex h-7 items-center gap-1 pr-1"
+          :style="{ top: `${i * ROW_HEIGHT}px`, ...indent(row.depth) }"
+          :data-index="i"
+          data-test="tree-input"
+        >
+          <span class="w-3 shrink-0" />
+          <Icon name="folder" :size="14" class="shrink-0 text-faint" />
+          <TreeNameField
+            value=""
+            :dir="true"
+            :label="texts.newFolder"
+            :error="treeEdit.edit?.error ?? null"
+            :busy="treeEdit.busy"
+            @save="submitEdit"
+            @cancel="cancelEdit"
+          />
+        </div>
+        <div
           v-else
           class="absolute inset-x-0 flex h-7 items-center gap-2 pr-2 text-[13px]"
           :style="{ top: `${i * ROW_HEIGHT}px`, ...indent(row.depth + 1) }"
@@ -579,5 +683,4 @@ const rootDrop = computed(() => {
       </template>
     </div>
   </div>
-  <RowMenu ref="menu" :machine="machine" @closed="onMenuClosed" />
 </template>

@@ -130,7 +130,8 @@ export async function loadFolder(m: MachineId, path: string): Promise<DirPage | 
 
 /**
  * The folder read as `from`, kept as `to` (the root's spelling once read, or the folder renamed
- * or moved in the Hub), not read again.
+ * or moved in the Hub), not read again. A new spelling of the same path (a Windows folder whose
+ * name changed only in case) keeps its key and takes the spelling its rows are made from.
  */
 export function rekeyFolder(from: string, to: string): void {
   const m = treeState.machine
@@ -138,7 +139,12 @@ export function rekeyFolder(from: string, to: string): void {
   const a = pathKey(m, from)
   const b = pathKey(m, to)
   const state = treeState.folders.get(a)
-  if (a === b || state === undefined || treeState.folders.has(b)) return
+  if (state === undefined) return
+  if (a === b) {
+    if (state.status === 'ready' && state.path !== to) treeState.folders.set(a, { ...state, path: to })
+    return
+  }
+  if (treeState.folders.has(b)) return
   treeState.folders.delete(a)
   // Its rows are made from the path it holds.
   treeState.folders.set(b, state.status === 'ready' ? { ...state, path: to } : state)

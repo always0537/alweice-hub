@@ -5,11 +5,21 @@ import { texts } from '../texts'
 import { touchPrimary } from '../touch'
 import { downloadUrl } from './api'
 import { addPanelFooter } from './footer'
-import { downloadMany } from './manage'
+import { downloadMany, filesManage } from './manage'
 import { setRoot } from './panel'
-import { registerRowAction, startSelectMode } from './treeActions'
+import { registerRowAction, registerTopAction, startSelectMode } from './treeActions'
+import { startNewFolder, startRename } from './treeEdit'
 
 addPanelFooter('selection', 10, SelectionBar)
+
+registerRowAction({
+  id: 'rename',
+  label: () => texts.rename,
+  order: 10,
+  mutates: true,
+  when: () => true,
+  run: (rows, ctx) => startRename(ctx.machine, rows[0]!),
+})
 
 registerRowAction({
   id: 'download',
@@ -25,6 +35,18 @@ registerRowAction({
       ctx.machine,
       rows.map((r) => r.path),
     ),
+})
+
+// Not `mutates`: that hides it on a protected folder, and the folders above Hub's own folder are
+// protected yet take new items. Whether this one does is its `inside`; whether the machine can
+// change files is asked here instead.
+registerRowAction({
+  id: 'new-folder-here',
+  label: () => texts.newFolderHere,
+  order: 80,
+  mutates: false,
+  when: (row, ctx) => row.dir && filesManage(ctx.machine) === 'ok' && ctx.canPutInto(row),
+  run: (rows, ctx) => startNewFolder(ctx.machine, rows[0]!.path, false),
 })
 
 registerRowAction({
@@ -44,4 +66,13 @@ registerRowAction({
   mutates: false,
   when: () => touchPrimary(),
   run: (rows, ctx) => startSelectMode(ctx.machine, rows),
+})
+
+registerTopAction({
+  id: 'new-folder',
+  label: () => texts.newFolder,
+  icon: 'plus',
+  order: 20,
+  mutates: true,
+  run: ({ machine, root }) => startNewFolder(machine, root, true),
 })

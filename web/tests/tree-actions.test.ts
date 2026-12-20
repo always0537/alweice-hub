@@ -10,6 +10,7 @@ import {
   onRowDrag,
   registerRowAction,
   registeredRowActions,
+  registerTopAction,
   setSelection,
   type EntryRow,
   type RowAction,
@@ -225,5 +226,77 @@ describe('where actions show (V1)', () => {
     await openMenu('/w/p/d')
     await pick('Fake')
     expect(run.mock.calls[2]![0].map((r: EntryRow) => r.path)).toEqual(['/w/p/d'])
+  })
+})
+
+describe('the menu and the top of the panel (V1)', () => {
+  async function tree() {
+    signedIn()
+    answer(LIST('/w/p'), page('/w/p', [dir('d'), file('a.txt')], { parent: '/w' }))
+    await openPanel()
+  }
+  const items = () => wrapper.findAll('[data-test=row-menu] [role=menuitem]').map((i) => i.text())
+
+  it('an item at 25 comes after Rename and before Download; `when` false leaves it out', async () => {
+    const run = vi.fn()
+    add(fake('fake-25', 25, { label: () => 'Fake', when: (r) => !r.dir, run }))
+    await tree()
+    await openMenu('/w/p/a.txt')
+    expect(items().slice(0, 3)).toEqual(['Rename', 'Fake', 'Download'])
+    await pick('Fake')
+    const [rows, ctx] = run.mock.calls[0]!
+    expect(rows.map((r: EntryRow) => r.path)).toEqual(['/w/p/a.txt'])
+    expect(ctx).toMatchObject({ machine: 'local', where: 'menu' })
+    await openMenu('/w/p/d')
+    expect(items()).not.toContain('Fake')
+  })
+
+  it('a top button; one with more has an arrow listing them, one with none has none', async () => {
+    const run = vi.fn()
+    const second = vi.fn()
+    undo.push(
+      registerTopAction({
+        id: 'fake-top',
+        label: () => 'Fake top',
+        icon: 'plus',
+        order: 10,
+        mutates: false,
+        run,
+        more: () => [
+          { id: 'fake-one', label: () => 'One', run: vi.fn() },
+          { id: 'fake-two', label: () => 'Two', run: second },
+        ],
+      }),
+    )
+    undo.push(
+      registerTopAction({
+        id: 'fake-plain',
+        label: () => 'Plain',
+        icon: 'plus',
+        order: 30,
+        mutates: false,
+        run: vi.fn(),
+        more: () => [],
+      }),
+    )
+    await tree()
+    const buttons = () =>
+      wrapper.findAll('[data-test=panel-action]').map((b) => b.attributes('aria-label'))
+    expect(buttons()).toEqual(['Fake top', 'New folder', 'Plain'])
+    const top = wrapper.get('[data-test=panel-action][data-action=fake-top]')
+    expect(top.attributes('data-tip')).toBe('Fake top')
+    await top.trigger('click')
+    expect(run).toHaveBeenCalledWith({ machine: 'local', root: '/w/p' })
+
+    const arrows = wrapper.findAll('[data-test=panel-action-more]')
+    expect(arrows.map((a) => a.attributes('data-action'))).toEqual(['fake-top-more'])
+    expect(arrows[0]!.attributes('aria-haspopup')).toBe('menu')
+    expect(arrows[0]!.attributes('aria-label')).toBe('Fake top')
+    await arrows[0]!.trigger('click')
+    await settle()
+    const listed = wrapper.findAll('[data-test=panel-action-menu] [role=menuitem]')
+    expect(listed.map((i) => i.text())).toEqual(['One', 'Two'])
+    await listed[1]!.trigger('click')
+    expect(second).toHaveBeenCalledWith({ machine: 'local', root: '/w/p' })
   })
 })

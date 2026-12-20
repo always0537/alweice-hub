@@ -55,6 +55,8 @@ const changing = (label: string, order: number, over: Partial<RowAction> = {}) =
     }),
   )
 
+const newFolder = () => wrapper.get('[data-test=panel-action][data-action=new-folder]')
+
 const P = page('/w/p', [dir('docs'), file('a.txt')], { parent: '/w' })
 
 async function local(p = P) {
@@ -65,17 +67,16 @@ async function local(p = P) {
 
 describe('the menu (V2)', () => {
   it('a file lists its items, a folder its own too, by order', async () => {
-    changing('Change', 10)
     await local()
     const more = rowOf('/w/p/a.txt').get('[data-test=tree-menu]')
     expect(more.attributes('aria-label')).toBe('More actions')
     expect(more.attributes('aria-haspopup')).toBe('menu')
     await openMenu('/w/p/a.txt')
     expect(menuOpen()).toBe(true)
-    expect(menuItems()).toEqual(['Change', 'Download'])
+    expect(menuItems()).toEqual(['Rename', 'Download'])
     expect(more.attributes('aria-expanded')).toBe('true')
     await openMenu('/w/p/docs')
-    expect(menuItems()).toEqual(['Change', 'Download as zip', 'Set as root'])
+    expect(menuItems()).toEqual(['Rename', 'Download as zip', 'New folder here', 'Set as root'])
   })
 
   it('with a mouse, "⋯" shows on hover or focus; on touch, always', async () => {
@@ -98,7 +99,7 @@ describe('the menu (V2)', () => {
     await settle()
     expect(e.defaultPrevented).toBe(true)
     expect(menuOpen()).toBe(true)
-    expect(menuItems()).toEqual(['Download'])
+    expect(menuItems()).toEqual(['Rename', 'Download'])
     expect(menu().attributes('style')).toContain('left: 40px')
     expect(menu().attributes('style')).toContain('top: 60px')
   })
@@ -110,8 +111,8 @@ describe('the menu (V2)', () => {
     await item.trigger('keydown', { key: 'ContextMenu' })
     await settle()
     expect(menuOpen()).toBe(true)
-    expect(menuItems()).toEqual(['Download as zip', 'Set as root'])
-    expect(document.activeElement?.textContent?.trim()).toBe('Download as zip')
+    expect(menuItems()).toEqual(['Rename', 'Download as zip', 'New folder here', 'Set as root'])
+    expect(document.activeElement?.textContent?.trim()).toBe('Rename')
 
     await menu().trigger('keydown', { key: 'Escape' })
     await settle()
@@ -124,14 +125,12 @@ describe('the menu (V2)', () => {
     await itemOf('/w/p/docs').trigger('keydown', { key: 'F10', shiftKey: true })
     await settle()
     expect(menuOpen()).toBe(true)
-    expect(menuItems()).toEqual(['Download as zip', 'Set as root'])
   })
 })
 
 describe('protected items (V3)', () => {
   it('say why, and keep only what does not change them', async () => {
-    changing('Change', 10)
-    changing('Put here', 80, { mutates: false, when: (r, ctx) => r.dir && ctx.canPutInto(r) })
+    changing('Change', 15)
     await local(
       page(
         '/w/p',
@@ -150,15 +149,22 @@ describe('protected items (V3)', () => {
     expect(menuItems()).toEqual(['Download as zip', 'Set as root'])
     await openMenu('/w/p/up')
     expect(menuNotes()).toEqual(['Hub needs this folder.'])
-    expect(menuItems()).toEqual(['Download as zip', 'Put here', 'Set as root'])
+    expect(menuItems()).toEqual(['Download as zip', 'New folder here', 'Set as root'])
     await openMenu('/w/p/trash')
     expect(menuNotes()).toEqual(['Use Recently deleted to manage the trash.'])
     await openMenu('/w/p/home')
     expect(menuNotes()).toEqual(["Drives and your home folder can't be changed."])
-    expect(menuItems()).toEqual(['Download as zip', 'Put here', 'Set as root'])
+    expect(menuItems()).toEqual(['Download as zip', 'New folder here', 'Set as root'])
     await openMenu('/w/p/a.txt')
     expect(menuNotes()).toEqual([])
-    expect(menuItems()).toEqual(['Change', 'Download'])
+    expect(menuItems()).toEqual(['Rename', 'Change', 'Download'])
+    expect(newFolder().attributes()).not.toHaveProperty('disabled')
+  })
+
+  it('a root nothing may be put in: the top New folder cannot be pressed', async () => {
+    await local(page('/w/p', [file('a.txt')], { parent: '/w', lock: 'inside' }))
+    expect(newFolder().attributes('aria-label')).toBe('New folder')
+    expect(newFolder().attributes()).toHaveProperty('disabled')
   })
 })
 
@@ -169,14 +175,19 @@ describe('an older remote Hub, and offline (V4)', () => {
   }
 
   it('a Hub that cannot change files says to update it, without the changing items', async () => {
-    changing('Change', 10)
+    changing('Change', 15)
     remote({ features: ['files'], remoteVersion: '0.8.2' })
-    answer(LIST('/r/x', 0, 'm1'), page('/r/x', [file('a.txt')], { parent: '/r' }))
+    answer(LIST('/r/x', 0, 'm1'), page('/r/x', [dir('d'), file('a.txt')], { parent: '/r' }))
     await openPanel('/m/m1/sessions/S9')
     await hello()
+    const outdated = 'B runs Hub 0.8.2. Update it in Machines to manage its files.'
     await openMenu('/r/x/a.txt')
-    expect(menuNotes()).toEqual(['B runs Hub 0.8.2. Update it in Machines to manage its files.'])
+    expect(menuNotes()).toEqual([outdated])
     expect(menuItems()).toEqual(['Download'])
+    await openMenu('/r/x/d')
+    expect(menuItems()).toEqual(['Download as zip', 'Set as root'])
+    expect(newFolder().attributes()).toHaveProperty('disabled')
+    expect(newFolder().attributes('data-tip')).toBe(outdated)
   })
 
   it('offline, "⋯" cannot be pressed', async () => {

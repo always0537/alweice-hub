@@ -190,7 +190,12 @@ export function toggleSelected(m: MachineId, row: EntryRow): void {
  * Selects the items of `rows` from the anchor to `row` (as Windows' Explorer does, in place of
  * the selection); `from`, the row with the focus, when there is no anchor among them.
  */
-export function selectRange(m: MachineId, row: EntryRow, rows: TreeRow[], from: string | null) {
+export function selectRange(
+  m: MachineId,
+  row: EntryRow,
+  rows: readonly { kind: string; key: string }[],
+  from: string | null,
+): void {
   const anchor = selected.machine === m ? selected.anchor : null
   const keyAt = (key: string | null) => (key === null ? -1 : rows.findIndex((r) => r.key === key))
   let start = keyAt(anchor)
