@@ -220,3 +220,41 @@ describe('downloading the selection (V7)', () => {
     expect(sent('POST /api/files/download/batch')).toHaveLength(0)
   })
 })
+
+describe('downloading several from an older remote Hub (V4, V7)', () => {
+  it('is not offered: it takes a code that Hub cannot give; one item still downloads', async () => {
+    remote({ features: ['files'], remoteVersion: '0.8.2' })
+    answer(LIST('/r/x', 0, 'm1'), page('/r/x', [file('a'), file('b')], { parent: '/r' }))
+    await openPanel('/m/m1/sessions/S9')
+    await click('/r/x/a', { ctrlKey: true })
+    expect(barButtons()).toEqual(['Download'])
+    await click('/r/x/b', { ctrlKey: true })
+    expect(barButtons()).toEqual([])
+    await openMenu('/r/x/a')
+    expect(wrapper.findAll('[data-test=row-menu] [role=menuitem]')).toHaveLength(0)
+  })
+
+  it('a failure from a selected row’s menu shows on the bar too', async () => {
+    await tree()
+    const many = Array.from(
+      { length: 1001 },
+      (_, i): EntryRow => ({
+        kind: 'entry',
+        key: i === 0 ? 'local\u0000/w/p/a' : `local\u0000/w/p/f${i}`,
+        path: i === 0 ? '/w/p/a' : `/w/p/f${i}`,
+        name: `f${i}`,
+        dir: false,
+        hidden: false,
+        depth: 0,
+        expanded: false,
+        lock: null,
+        inside: undefined,
+      }),
+    )
+    setSelection('local', many)
+    await settle()
+    await openMenu('/w/p/a')
+    await pick('Download')
+    expect(byTest('selection-error').text()).toBe('Select at most 1000 items to download.')
+  })
+})

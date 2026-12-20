@@ -9,6 +9,7 @@ import { filesManage } from '../../files/manage'
 import {
   contextOf,
   menuActionsFor,
+  runAction,
   type EntryRow,
   type RowAction,
 } from '../../files/treeActions'
@@ -139,12 +140,9 @@ function pick(a: RowAction) {
   if (!t) return
   close(true)
   if (hrefOf(a) !== undefined) return
-  void Promise.resolve()
-    .then(() => a.run(t.rows, ctx.value))
-    .catch((e: unknown) => console.error(e))
+  void runAction(a, t.rows, ctx.value)
 }
 
-/** The key of the row the menu is open for; `null` when closed. */
 const openKey = computed(() => (open.value ? (target.value?.row.key ?? null) : null))
 
 defineExpose({ openFor, openKey, close })

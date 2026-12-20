@@ -199,7 +199,6 @@ const range = computed(() => {
 })
 
 const menu = useTemplateRef<InstanceType<typeof RowMenu>>('menu')
-/** The key of the row whose menu is open. */
 const menuKey = computed(() => menu.value?.openKey ?? null)
 
 /** The rows drawn, with their index. */
@@ -243,7 +242,6 @@ function activate(row: EntryRow) {
   else openFile(machine, row.path)
 }
 
-/** The keys of the rows selected. */
 const selectedKeys = computed(() => new Set(selectedRows(machine).map((r) => r.key)))
 
 /**

@@ -122,10 +122,8 @@ export const listed = (key: string) => calls.filter((c) => `${c.method} ${c.path
 export const sent = (key: string) =>
   calls.filter((c) => `${c.method} ${c.path}` === key).map((c) => JSON.parse(c.body ?? 'null'))
 
-/** The open menu of a row; throws when none is open. */
 export const menu = () => wrapper.get('[data-test=row-menu]')
 export const menuOpen = () => wrapper.find('[data-test=row-menu]').attributes('data-open') === 'true'
-/** The labels of the open menu's items, in their order. */
 export const menuItems = () =>
   wrapper.findAll('[data-test=row-menu] [role=menuitem]').map((i) => i.text())
 /** The lines of the open menu that say why items are missing. */
@@ -139,13 +137,11 @@ export const menuItem = (label: string) => {
   return item
 }
 
-/** Opens the menu of row `path` with its "⋯" button. */
 export async function openMenu(path: string) {
   await rowOf(path).get('[data-test=tree-menu]').trigger('click')
   await settle()
 }
 
-/** Presses `label` in the open menu. */
 export async function pick(label: string) {
   await menuItem(label).trigger('click')
   await settle()

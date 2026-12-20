@@ -40,7 +40,6 @@ function refreshParents(m: MachineId, paths: string[]): void {
   for (const parent of parents.values()) void refreshFolder(m, parent)
 }
 
-/** Deletes `paths` on machine `m` as the tree's Delete does. */
 export async function deleteItems(m: MachineId, paths: string[]): Promise<void> {
   if (paths.length === 0 || !(await confirmWorkFolders(m, paths))) return
   const first = await deletePaths(m, paths)

@@ -2,15 +2,16 @@
 // The bar at the bottom of the files panel while items are selected (PRD-38 C6a): how many, the
 // actions on the bar that can be done on every one of them, and ✕ to clear the selection (and
 // leave touch's selection mode). An action that fails says why here until the next one.
-import { computed, ref, watch } from 'vue'
-import { ApiError, Unreachable } from '../../api'
+import { computed } from 'vue'
 import { panelState } from '../../files/panel'
 import {
+  actionError,
   barActionsFor,
   clearSelection,
   contextOf,
   selectedRows,
   selectMode,
+  runAction,
   type RowAction,
 } from '../../files/treeActions'
 import { texts } from '../../texts'
@@ -22,22 +23,12 @@ const shown = computed(() => rows.value.length > 0 || selectMode())
 const ctx = computed(() => (machine.value === null ? null : contextOf(machine.value, 'bar')))
 const actions = computed(() => (ctx.value ? barActionsFor(rows.value, ctx.value) : []))
 
-/** Why the last action failed; gone with the next one, or once the selection changes. */
-const error = ref<string | null>(null)
-watch(rows, () => (error.value = null))
-
 const hrefOf = (a: RowAction) => (ctx.value ? a.href?.(rows.value, ctx.value) : undefined)
 
-async function run(a: RowAction) {
-  error.value = null
+function run(a: RowAction) {
+  actionError.value = null
   const c = ctx.value
-  if (!c || hrefOf(a) !== undefined) return
-  try {
-    await a.run([...rows.value], c)
-  } catch (e) {
-    if (e instanceof ApiError) error.value = e.message
-    else if (!(e instanceof Unreachable)) console.error(e)
-  }
+  if (c && hrefOf(a) === undefined) void runAction(a, [...rows.value], c)
 }
 
 const btn =
@@ -79,6 +70,8 @@ const btn =
         <Icon name="close" />
       </button>
     </div>
-    <p v-if="error" role="alert" class="text-error" data-test="selection-error">{{ error }}</p>
+    <p v-if="actionError" role="alert" class="text-error" data-test="selection-error">
+      {{ actionError }}
+    </p>
   </div>
 </template>

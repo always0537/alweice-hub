@@ -76,7 +76,6 @@ async function scrollTreeTo(page: Page, top: number) {
   expect(await scrollTopOf(page)).toBe(top)
 }
 
-/** The row at index `i`. */
 const rowAt = (page: Page, i: number) =>
   treeOf(page).locator(`[data-test=tree-row][data-index="${i}"]`)
 
@@ -92,7 +91,6 @@ async function bottomOf(el: Locator): Promise<number> {
   return box.y + box.height
 }
 
-/** Opens `name`'s menu with a right click and presses `label` in it. */
 async function pick(page: Page, name: string, label: string) {
   await itemNamed(page, name).click({ button: 'right' })
   const menu = page.getByTestId('row-menu')

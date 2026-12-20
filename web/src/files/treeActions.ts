@@ -2,11 +2,11 @@
 // the selection bar, the buttons at the panel's top, the items selected, and dragging rows and
 // dropping on folders. Each part of PRD-38 registers its own here; the menu, the bar and the top
 // buttons are drawn from what is registered, so a part adds its items without changing them.
-import { computed, reactive, shallowReactive, watch, type Ref } from 'vue'
-import type { MachineId } from '../api'
+import { computed, reactive, ref, shallowReactive, watch, type Ref } from 'vue'
+import { ApiError, type MachineId, Unreachable } from '../api'
 import { filesManage } from './manage'
 import { panelReady, panelState } from './panel'
-import { pathKey } from './path'
+import { baseName, movedPath, pathKey } from './path'
 import { treeState, type TreeRow } from './tree'
 
 export type EntryRow = TreeRow & { kind: 'entry' }
@@ -51,7 +51,6 @@ export function registerRowAction(action: RowAction): () => void {
   }
 }
 
-/** Every action registered, by `order`. */
 export function registeredRowActions(): readonly RowAction[] {
   return rowActions
 }
@@ -72,7 +71,6 @@ export function contextOf(m: MachineId, where: 'menu' | 'bar'): RowContext {
   return { machine: m, where, canPutInto: (folder) => canPutInto(m, folder) }
 }
 
-/** Whether `action` is offered on `row`. */
 export function offered(action: RowAction, row: EntryRow, ctx: RowContext): boolean {
   if (action.mutates && (row.lock !== null || filesManage(ctx.machine) !== 'ok')) return false
   return action.when(row, ctx)
@@ -90,11 +88,6 @@ export function menuActionsFor(rows: EntryRow[], ctx: RowContext): RowAction[] {
   return barActionsFor(rows, ctx)
 }
 
-/** The root the panel shows on machine `m`; `null` when it shows another machine. */
-export function rootOf(m: MachineId): string | null {
-  const loc = panelState.location
-  return loc && loc.machine === m ? loc.root : null
-}
 
 export interface TopActionItem {
   id: string
@@ -127,7 +120,6 @@ export function registerTopAction(action: TopAction): () => void {
   }
 }
 
-/** Every top button registered, by `order`. */
 export function registeredTopActions(): readonly TopAction[] {
   return topActions
 }
@@ -146,12 +138,10 @@ export function selection(m: MachineId): Ref<string[]> {
   return computed(() => (selected.machine === m ? selected.rows.map((r) => r.path) : []))
 }
 
-/** The rows selected on machine `m`. */
 export function selectedRows(m: MachineId): EntryRow[] {
   return selected.machine === m ? selected.rows : []
 }
 
-/** Whether touch's selection mode is on. */
 export function selectMode(): boolean {
   return selected.mode
 }
@@ -163,7 +153,6 @@ export function clearSelection(): void {
   selected.mode = false
 }
 
-/** Makes `rows` of machine `m` the selection. */
 export function setSelection(m: MachineId, rows: EntryRow[]): void {
   if (rows.length === 0) {
     clearSelection()
@@ -212,11 +201,48 @@ export function selectRange(
   selected.anchor = keep
 }
 
-/** Starts touch's selection mode with `rows` of machine `m` ticked. */
 export function startSelectMode(m: MachineId, rows: EntryRow[]): void {
   setSelection(m, rows)
   selected.anchor = rows.at(-1)?.key ?? null
   selected.mode = true
+}
+
+/**
+ * The selection once `from` on machine `m` became `to` (renamed in the tree): items at or in it
+ * are selected under their new paths.
+ */
+export function retargetSelection(m: MachineId, from: string, to: string): void {
+  if (selected.machine !== m) return
+  const keys = new Map<string, string>()
+  selected.rows = selected.rows.map((r) => {
+    const path = movedPath(m, r.path, from, to)
+    if (path === null) return r
+    const key = pathKey(m, path)
+    keys.set(r.key, key)
+    return { ...r, path, key, name: baseName(m, path) }
+  })
+  if (selected.anchor !== null) selected.anchor = keys.get(selected.anchor) ?? selected.anchor
+}
+
+/**
+ * Why the last action on the selection failed, shown by the selection bar (also for one run
+ * from a selected row's menu); gone with the next action or another selection.
+ */
+export const actionError = ref<string | null>(null)
+watch(
+  () => selected.rows,
+  () => (actionError.value = null),
+)
+
+/** Runs `action`; the core's reason it failed shows on the selection bar. */
+export async function runAction(action: RowAction, rows: EntryRow[], ctx: RowContext): Promise<void> {
+  actionError.value = null
+  try {
+    await action.run(rows, ctx)
+  } catch (e) {
+    if (e instanceof ApiError) actionError.value = e.message
+    else if (!(e instanceof Unreachable)) console.error(e)
+  }
 }
 
 // The selection is of one machine and one sign-in: another machine, signing out or locking ends it.
@@ -248,7 +274,6 @@ export function onDropOnFolder(handler: DropHandler): () => void {
   }
 }
 
-/** The first handler that takes what `e` drags; `null` for none. */
 export function dropHandlerFor(e: DragEvent): DropHandler | null {
   return dropHandlers.find((h) => h.accepts(e)) ?? null
 }
@@ -271,7 +296,6 @@ export function rowsDraggable(): boolean {
   return dragHandlers.length > 0
 }
 
-/** Tells every handler that `rows` are being dragged. */
 export function startRowDrag(rows: EntryRow[], e: DragEvent): void {
   for (const h of [...dragHandlers]) h(rows, e)
 }

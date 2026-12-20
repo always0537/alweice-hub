@@ -9,7 +9,7 @@ import { mkdir, rename, retargetPath } from './manage'
 import { panelReady, panelState, toggleExpanded } from './panel'
 import { parentOf, pathKey } from './path'
 import { refreshFolder } from './tree'
-import { confirmWorkFolders, type EntryRow } from './treeActions'
+import { confirmWorkFolders, retargetSelection, type EntryRow } from './treeActions'
 
 export type TreeEdit =
   | { kind: 'new'; machine: MachineId; folder: string; root: boolean; error: string | null }
@@ -72,7 +72,6 @@ function failed(e: unknown): void {
   }
 }
 
-/** Enter in the field with `name` typed. */
 export async function submitEdit(name: string): Promise<void> {
   const edit = treeEdit.edit
   if (!edit || treeEdit.busy) return
@@ -101,6 +100,7 @@ export async function submitEdit(name: string): Promise<void> {
     if (treeEdit.edit !== edit) return
     treeEdit.edit = null
     treeEdit.focus = { machine: m, path }
+    retargetSelection(m, edit.path, path)
     await retargetPath(m, edit.path, path)
     const parent = parentOf(m, path)
     if (parent !== null) await refreshFolder(m, parent)

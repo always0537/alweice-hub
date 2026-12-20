@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { panelState } from '../src/files/panel'
 import { resetTree } from '../src/files/tree'
-import { clearSelection, provideConfirmWorkFolders } from '../src/files/treeActions'
+import { clearSelection, provideConfirmWorkFolders, selection } from '../src/files/treeActions'
 import { treeEdit } from '../src/files/treeEdit'
 import { activeTab, openFile } from '../src/workspace/tabs'
 import { closeRightPanel, resetRightPanel } from '../src/workspace/layout'
@@ -290,5 +290,26 @@ describe('what the field belongs to', () => {
     await pick('Set as root')
     expect(treeEdit.edit).toBe(null)
     expect(byTest('tree-name-field').exists()).toBe(false)
+  })
+})
+
+describe('renaming what is selected', () => {
+  it('the selection follows the new paths', async () => {
+    await tree()
+    await itemOf('/w/p/docs').trigger('click')
+    await settle()
+    await itemOf('/w/p/docs/x.md').trigger('click', { ctrlKey: true })
+    await itemOf('/w/p/a.md').trigger('click', { ctrlKey: true })
+    await settle()
+    await openMenu('/w/p/docs')
+    await pick('Rename')
+    answer(RENAME, { status: 200, body: { path: '/w/p/papers' } })
+    answer(LIST('/w/p'), page('/w/p', [dir('papers'), file('a.md')], { parent: '/w' }))
+    answer(LIST('/w/p/papers'), page('/w/p/papers', [file('x.md')], { parent: '/w/p' }))
+    await type('papers')
+    expect(selection('local').value).toEqual(['/w/p/papers/x.md', '/w/p/a.md'])
+    expect(
+      wrapper.findAll('[data-test=tree-row][data-selected]').map((r) => r.attributes('data-path')),
+    ).toEqual(['/w/p/papers/x.md', '/w/p/a.md'])
   })
 })

@@ -1,5 +1,6 @@
 // Registers the tree's own actions (PRD-38 C6a) on its extension point; App imports it once.
 // Later parts register theirs the same way, from modules of their own.
+import type { MachineId } from '../api'
 import SelectionBar from '../components/files/SelectionBar.vue'
 import { texts } from '../texts'
 import { touchPrimary } from '../touch'
@@ -8,10 +9,22 @@ import { deleteItems } from './deleteItems'
 import { addPanelFooter } from './footer'
 import { downloadMany, filesManage } from './manage'
 import { setRoot } from './panel'
-import { registerRowAction, registerTopAction, startSelectMode } from './treeActions'
+import {
+  registerRowAction,
+  registerTopAction,
+  selectedRows,
+  startSelectMode,
+  type EntryRow,
+} from './treeActions'
 import { startNewFolder, startRename } from './treeEdit'
 
 addPanelFooter('selection', 10, SelectionBar)
+
+/** Whether an action on `row` is for several items: it is one of a selection of more. */
+function partOfSeveral(m: MachineId, row: EntryRow): boolean {
+  const rows = selectedRows(m)
+  return rows.length > 1 && rows.some((r) => r.key === row.key)
+}
 
 registerRowAction({
   id: 'rename',
@@ -28,7 +41,9 @@ registerRowAction({
   order: 50,
   bar: true,
   mutates: false,
-  when: () => true,
+  // Several items go by a code, which an older remote Hub (no `files-manage`) cannot give; one
+  // item downloads from its own address, which any Hub with files has.
+  when: (row, ctx) => filesManage(ctx.machine) === 'ok' || !partOfSeveral(ctx.machine, row),
   // One item downloads from its own address, a folder as a zip; several go in one zip by a code.
   href: (rows, ctx) => (rows.length === 1 ? downloadUrl(ctx.machine, rows[0]!.path) : undefined),
   run: (rows, ctx) =>
