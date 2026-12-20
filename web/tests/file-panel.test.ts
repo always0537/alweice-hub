@@ -639,9 +639,13 @@ describe('Places (V17)', () => {
 
   it('an agent whose folders cannot be read counts as none', async () => {
     signedInWith([sessionOf('S1', { cwd: '/home/u' })])
-    answer('GET /api/agents', { status: 200, body: { agents: [agent('A1'), agent('A2')] } })
+    answer('GET /api/agents', {
+      status: 200,
+      body: { agents: [agent('A1'), agent('A2'), agent('A3')] },
+    })
     answer(LIST('/home/u'), page('/home/u', [], { parent: '/home' }))
     answer('GET /api/agents/A1/recent-folders', 'network-error')
+    answer('GET /api/agents/A3/recent-folders', { status: 500 })
     answer('GET /api/agents/A2/recent-folders', recent({ path: '/w/b', used: 6 }))
     answer(STAT, start('/home/u'), stat({ path: '/home/u', kind: 'dir', mtime: 1 }), start('/home/u'))
     await openPanel()
