@@ -21,6 +21,7 @@ use crate::body::{object, string_field};
 use crate::error::ApiError;
 use crate::lock::browser_sign_in;
 use crate::machines::Route;
+use crate::machines::forward::forward_get;
 use crate::server::AppState;
 
 pub(crate) const TOKEN_PATH: &str = "/api/files/view-token";
@@ -410,8 +411,42 @@ async fn read(state: &AppState, address: &str) -> Response {
     if grant.machine == LOCAL {
         read_here(state, &path).await
     } else {
-        plain(StatusCode::NOT_FOUND, NOT_FOUND)
+        read_remote(state, &grant.machine, &path).await
     }
+}
+
+/// Every byte but letters and digits percent-encoded, for a query value.
+fn query_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// A file of machine `id`, from its `GET /api/files/raw` as a browser's read (ADR-37-3). The
+/// remote's own policy and caching are for its address, not this one: they are replaced.
+async fn read_remote(state: &AppState, id: &str, path: &str) -> Response {
+    let mut extra = HeaderMap::new();
+    extra.insert(
+        super::VIA_HEADER,
+        HeaderValue::from_static(super::VIA_BROWSER),
+    );
+    let rest = format!("files/raw?path={}", query_value(path));
+    let mut resp = forward_get(state, &id.to_string(), &rest, extra).await;
+    let h = resp.headers_mut();
+    for name in [
+        header::CONTENT_SECURITY_POLICY,
+        header::CACHE_CONTROL,
+        header::SET_COOKIE,
+    ] {
+        h.remove(name);
+    }
+    resp
 }
 
 /// A file of this machine, streamed, with the status codes of `GET /api/files/raw`.

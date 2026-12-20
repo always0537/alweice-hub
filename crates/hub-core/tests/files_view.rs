@@ -8,11 +8,12 @@ mod common;
 
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
-use common::machines::{connect_route, route_to};
-use common::remote::ok_remote;
+use common::machines::{connect_route, route_to, test_row};
+use common::remote::{Answer, fake_remote, ok_remote};
 use common::{JSON, Resp, TestCore, sign_in};
-use hub_core::machines::Route;
+use hub_core::machines::{Reason, Route};
 use serde_json::json;
 
 /// What the web app's own page says, to tell it from an answer of `/files-view`.
@@ -496,4 +497,124 @@ fn a_cookie_neither_helps_nor_hinders() {
     );
     let r = c.req("GET", &url, &[("Cookie", &other)], None);
     assert_plain(&c, &r, 403, EXPIRED, "the other device's cookie");
+}
+
+/// Machine `id` of `a`, connected straight to `b` (another core in this process), and spelling
+/// its paths as this machine does, since `b` is this machine.
+fn connect_like_here(a: &TestCore, id: &str, b: &TestCore) {
+    let mut row = test_row(id);
+    row.os = if windows() { "windows" } else { "linux" }.to_string();
+    a.rt.block_on(
+        a.machines()
+            .connect_for_test(row, route_to(b.port, &b.token)),
+    );
+}
+
+/// The token address of `path` on machine `id`.
+fn remote_preview(c: &TestCore, cookie: &str, id: &str, path: &str) -> String {
+    let r = issue(c, cookie, id, path);
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["url"].as_str().unwrap().to_string()
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            out.push(u8::from_str_radix(&value[i + 1..i + 3], 16).unwrap());
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn a_remote_machines_file_is_read_through_the_forward() {
+    let (a, cookie) = core();
+    let b = TestCore::start(&[]);
+    let page = b.home().join("r").join("index.html");
+    write(&page, b"<p>on b");
+    write(&b.home().join("r").join("style.css"), b"p{}");
+    connect_like_here(&a, "m1", &b);
+    let url = remote_preview(&a, &cookie, "m1", &page.to_string_lossy());
+    let r = view(&a, &url);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.body, "<p>on b");
+    assert_eq!(r.header("content-type"), Some("text/html"));
+    assert_eq!(r.header("set-cookie"), None);
+    assert_view_headers(&a, &r, "the remote page");
+
+    let css = format!("{}/style.css", url.rsplit_once('/').unwrap().0);
+    let r = view(&a, &css);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.header("content-type"), Some("text/css"));
+    assert_eq!(r.body, "p{}");
+}
+
+#[test]
+fn the_remote_is_asked_for_its_raw_file_as_a_browsers_read() {
+    let (a, cookie) = core();
+    let remote = ok_remote(&a);
+    connect_route(&a, "m1", route_to(remote.port, &remote.token));
+    let path = "/home/wc/a b/報告#1?.html";
+    let url = remote_preview(&a, &cookie, "m1", path);
+    assert_eq!(view(&a, &url).status, 200);
+    let seen = remote.seen_at("/api/files/raw");
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let query = seen[0].query.as_deref().unwrap();
+    assert_eq!(percent_decode(query.strip_prefix("path=").unwrap()), path);
+    assert_eq!(seen[0].method, "GET");
+    assert_eq!(seen[0].header("x-alweice-via"), Some("browser"));
+    assert_eq!(
+        seen[0].header("authorization"),
+        Some(format!("Bearer {}", remote.token).as_str())
+    );
+    assert_eq!(seen[0].header("cookie"), None);
+}
+
+#[test]
+fn the_remotes_policy_caching_and_cookies_are_replaced() {
+    let (a, cookie) = core();
+    let remote = fake_remote(
+        &a,
+        Arc::new(|_, _| Answer {
+            status: 200,
+            headers: vec![
+                ("content-security-policy", "default-src 'none'".to_string()),
+                ("cache-control", "max-age=60".to_string()),
+                ("set-cookie", "x=1".to_string()),
+                ("content-type", "text/html".to_string()),
+            ],
+            body: "<p>remote".to_string(),
+        }),
+    );
+    connect_route(&a, "m1", route_to(remote.port, &remote.token));
+    let url = remote_preview(&a, &cookie, "m1", "/home/wc/index.html");
+    let r = view(&a, &url);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.body, "<p>remote");
+    assert_eq!(r.header("content-type"), Some("text/html"));
+    assert_eq!(r.header("set-cookie"), None);
+    assert_view_headers(&a, &r, "the remote's answer");
+}
+
+#[test]
+fn a_machine_gone_offline_after_the_token_says_so() {
+    let (a, cookie) = core();
+    let remote = ok_remote(&a);
+    connect_route(&a, "m1", route_to(remote.port, &remote.token));
+    let url = remote_preview(&a, &cookie, "m1", "/home/wc/index.html");
+    a.rt.block_on(
+        a.machines()
+            .disconnect(&"m1".to_string(), Reason::Disconnected),
+    );
+    let r = view(&a, &url);
+    assert_eq!(r.status, 503, "{}", r.body);
+    assert_eq!(r.code(), "MACHINE_OFFLINE");
+    assert_view_headers(&a, &r, "offline");
 }

@@ -247,8 +247,6 @@ async fn forward(
 /// `GET /api/<rest>` of machine `id`, sent by this core itself rather than passed on from a
 /// client: `rest` holds the query, already percent-encoded (`files/raw?path=%2Fa.css`). Only
 /// `extra` goes out besides the remote's `Host` and token. Answers as [`forward`] would.
-// Used by the html preview route (PRD37-S3).
-#[allow(dead_code)]
 pub(crate) async fn forward_get(
     state: &AppState,
     id: &MachineId,
