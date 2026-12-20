@@ -4,9 +4,10 @@
 import type { MachineId } from '../api'
 import { machineOf, machinesState } from '../machines'
 
-type Os = 'linux' | 'windows' | null
+export type Os = 'linux' | 'windows' | null
 
-function osOf(m: MachineId): Os {
+/** Machine `m`'s OS; `null` while not known. */
+export function osOf(m: MachineId): Os {
   if (m === 'local') return machinesState.localOs
   return machineOf(m)?.os ?? null
 }

@@ -16,7 +16,7 @@ import { sessionsOf } from '../sessions'
 import { openRightPanel, rightPanelShown } from '../workspace/layout'
 import { activeTab, tabs, type Tab } from '../workspace/tabs'
 import { filesSupport } from './api'
-import { pathKey } from './path'
+import { osOf, pathKey } from './path'
 import { dropFoldersOutside, loadFolder, rekeyFolder, resetTree, treeState } from './tree'
 
 export type PanelLocation = { machine: MachineId; root: string; expanded: string[] }
@@ -118,28 +118,33 @@ function record(owner: string, loc: PanelLocation): void {
 const machineGone = (m: MachineId) =>
   m !== 'local' && machinesState.loaded && !machinesState.order.includes(m)
 
-/** Puts the panel at `loc`, kept for the owner when there is one. */
-function place(loc: PanelLocation): void {
-  panelState.location = copy(loc)
-  if (panelState.owner !== null) record(panelState.owner, loc)
+let moves = 0
+
+/**
+ * How many times the panel moved (the user, another conversation, signing out): an answer asked
+ * for before a move is out of date. The root read as the machine spells it is not a move.
+ */
+export function moveCount(): number {
+  return moves
 }
 
-let changes = 0
+/** The panel is at `loc` now (`null`: not known yet), kept nowhere. */
+function setLocation(loc: PanelLocation | null): void {
+  moves++
+  panelState.location = loc && copy(loc)
+}
 
-/** How many times the user moved the panel: an answer asked for before a move is out of date. */
-export function changeCount(): number {
-  return changes
+/** Puts the panel at `loc`, kept for the owner when there is one. */
+function place(loc: PanelLocation): void {
+  setLocation(loc)
+  if (panelState.owner !== null) record(panelState.owner, loc)
 }
 
 /** A change the user made: it replaces a first place still waiting for its list. */
 function change(loc: PanelLocation): void {
-  changes++
   pending = null
   place(loc)
 }
-
-type Os = 'linux' | 'windows' | null
-const osOf = (m: MachineId): Os => (m === 'local' ? machinesState.localOs : (machineOf(m)?.os ?? null))
 
 /** Whether `path` is inside folder `folder` (not the folder itself) on machine `m`. */
 export function isUnder(m: MachineId, path: string, folder: string): boolean {
@@ -194,7 +199,8 @@ export function settleRoot(normalized: string): void {
   const loc = panelState.location
   if (!loc || loc.root === normalized) return
   rekeyFolder(loc.root, normalized)
-  place({ ...loc, root: normalized })
+  loc.root = normalized
+  if (panelState.owner !== null) record(panelState.owner, loc)
 }
 
 /** Opens the panel at folder `path` of machine `m` (PRD-37 I11). */
@@ -235,10 +241,10 @@ function settlePending(): void {
   // An offline machine's list may never come: the panel waits on that machine, kept nowhere.
   if (m !== 'local' && machinesState.loaded && machineOf(m)?.state !== 'connected') {
     pending.provisional = true
-    panelState.location = home(m)
+    setLocation(home(m))
     return
   }
-  if (!pending.provisional) panelState.location = null
+  if (!pending.provisional) setLocation(null)
 }
 
 /** The panel follows conversation `id` of machine `m`. */
@@ -279,7 +285,7 @@ function followTab(tab: Tab | null): void {
     const list = tabs.value
     const near = first && tab ? nearestSession(list, list.indexOf(tab)) : null
     if (near) enterOwner(near.machine, near.id)
-    else if (panelState.location === null && pending === null) panelState.location = home()
+    else if (panelState.location === null && pending === null) setLocation(home())
   }
   if (tab?.kind === 'file') reveal(tab.machine, tab.path)
 }
@@ -289,7 +295,7 @@ const signedOut = () => session.phase === 'ready' && !session.signedIn
 function signOut(): void {
   forgetRecords()
   panelState.owner = null
-  panelState.location = null
+  setLocation(null)
   panelState.revealed = null
   pending = null
   tabSeen = false

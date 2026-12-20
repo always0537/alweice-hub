@@ -6,7 +6,7 @@
 import { computed, ref, watch } from 'vue'
 import { ApiError } from '../../api'
 import { listDir, statPaths } from '../../files/api'
-import { changeCount, goUp, panelState, reveal, setMachine, setRoot } from '../../files/panel'
+import { goUp, moveCount, panelState, reveal, setMachine, setRoot } from '../../files/panel'
 import { parentOf, pathKey } from '../../files/path'
 import { treeState } from '../../files/tree'
 import { machinesState, machineOf } from '../../machines'
@@ -67,13 +67,21 @@ const drives = computed(() =>
 )
 
 const typed = ref(loc.value?.root ?? '')
+// Moved, the field shows the new root. The root read as the machine spells it (`~` becoming the
+// home folder) is no move: it replaces only the root shown, not what is being typed.
+let shownAt = moveCount()
 watch(
   () => loc.value && `${loc.value.machine}\u0000${loc.value.root}`,
-  () => (typed.value = loc.value?.root ?? ''),
+  (_, before) => {
+    const moved = moveCount() !== shownAt
+    shownAt = moveCount()
+    const was = before?.split('\u0000')[1]
+    if (moved || typed.value === was) typed.value = loc.value?.root ?? ''
+  },
 )
 
-// Each Go takes a number: an answer for an earlier one, or one after the panel was moved
-// meanwhile, is dropped. The root read as the machine spells it is not a move.
+// Each Go takes a number: an answer for an earlier one, or one after the panel moved meanwhile
+// (to another folder, machine or conversation), is dropped.
 let generation = 0
 
 async function go() {
@@ -82,8 +90,8 @@ async function go() {
   if (!text || !l) return
   const m = l.machine
   const mine = ++generation
-  const moves = changeCount()
-  const stale = () => mine !== generation || changeCount() !== moves
+  const moves = moveCount()
+  const stale = () => mine !== generation || moveCount() !== moves
   try {
     const [item] = await statPaths(m, [text])
     if (stale() || !item) return

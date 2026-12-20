@@ -447,6 +447,55 @@ describe('changing the root (V13)', () => {
   })
 })
 
+describe('a path typed while things change', () => {
+  it('still applies once the root is read as the machine spells it', async () => {
+    const home = later()
+    const typed = later()
+    signedInWith([])
+    answer(LIST('~'), home.reply)
+    answer(STAT, typed.reply, start('/w/q', 2))
+    answer(LIST('/w/q'), page('/w/q', [], { parent: '/w', mtime: 2 }))
+    await openPanel('/')
+    await typePath('/w/q')
+    home.give(page('/home/u', [], { parent: '/home' }))
+    await settle()
+    expect(where()?.root).toBe('/home/u')
+    typed.give(stat({ path: '/w/q', kind: 'dir', mtime: 2 }))
+    await settle()
+    expect(where()?.root).toBe('/w/q')
+  })
+
+  it('is dropped once another conversation is shown', async () => {
+    const typed = later()
+    signedInWith([S1, sessionOf('S2', { cwd: '/w/s' })])
+    answer(LIST('/w/p'), P)
+    answer(LIST('/w/s'), page('/w/s', [], { parent: '/w' }))
+    answer(STAT, start('/w/p'), typed.reply, start('/w/s'))
+    await openPanel()
+    await typePath('/w/q')
+    await router.push('/sessions/S2')
+    await settle()
+    typed.give(stat({ path: '/w/q', kind: 'dir', mtime: 2 }))
+    await settle()
+    expect(panelState.owner).toBe('local/S2')
+    expect(where()).toEqual({ machine: 'local', root: '/w/s', expanded: [] })
+  })
+
+  it('what is being typed stays as the root is read', async () => {
+    const home = later()
+    signedInWith([])
+    answer(LIST('~'), home.reply)
+    answer(STAT, start('/home/u'))
+    await openPanel('/')
+    expect((pathField().element as HTMLInputElement).value).toBe('~')
+    await pathField().setValue('/w/half')
+    home.give(page('/home/u', [], { parent: '/home' }))
+    await settle()
+    expect(where()?.root).toBe('/home/u')
+    expect((pathField().element as HTMLInputElement).value).toBe('/w/half')
+  })
+})
+
 describe('typing a file (V14)', () => {
   const S = sessionOf('S1', { cwd: '/home/u' })
 
