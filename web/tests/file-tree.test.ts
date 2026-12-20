@@ -13,6 +13,7 @@ import {
   treeState,
 } from '../src/files/tree'
 import { pathKey } from '../src/files/path'
+import { mergePlaces } from '../src/files/places'
 import { answer, calls, error, later, useFakeCore } from './harness'
 
 useFakeCore()
@@ -287,5 +288,23 @@ describe('rows (V10)', () => {
     expect(rowsOf({ machine: 'local', root: '/w', expanded: [] }).map((r) => r.kind)).toEqual([
       'empty',
     ])
+  })
+})
+
+describe('Places as one list (mergePlaces)', () => {
+  const f = (path: string, used: number) => ({ path, used })
+
+  it('each folder once at its latest use, newest first, without home, at most ten', () => {
+    const lists = [
+      [f('/w/a', 5), f('/home/u', 9), f('/w/c/', 1)],
+      [f('/w/a', 7), f('/w/b', 6), f('/w/c', 1), ...Array.from({ length: 10 }, (_, i) => f(`/w/x${i}`, 0))],
+    ]
+    expect(mergePlaces('local', '/home/u', lists)).toEqual([
+      f('/w/a', 7),
+      f('/w/b', 6),
+      f('/w/c/', 1),
+      ...Array.from({ length: 7 }, (_, i) => f(`/w/x${i}`, 0)),
+    ])
+    expect(mergePlaces('local', null, [[f('/home/u', 2)], []])).toEqual([f('/home/u', 2)])
   })
 })

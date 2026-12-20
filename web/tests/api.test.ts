@@ -332,8 +332,16 @@ describe('session calls', () => {
       status: 200,
       body: { folders: [{ path: 'D:\\w' }, { path: '/x' }] },
     })
-    expect(await listRecentFolders('A1')).toEqual(['D:\\w', '/x'])
+    expect(await listRecentFolders('A1')).toEqual([
+      { path: 'D:\\w', used: 0 },
+      { path: '/x', used: 0 },
+    ])
     expect(calls.at(-1)).toMatchObject({ method: 'GET', path: '/api/agents/A1/recent-folders' })
+    answer('GET /api/agents/A1/recent-folders', {
+      status: 200,
+      body: { folders: [{ path: '/y', used: 412 }] },
+    })
+    expect(await listRecentFolders('A1')).toEqual([{ path: '/y', used: 412 }])
 
     answer('GET /api/agents/A%201/recent-folders', { status: 200, body: { folders: [] } })
     expect(await listRecentFolders('A 1')).toEqual([])
@@ -343,7 +351,7 @@ describe('session calls', () => {
       status: 200,
       body: { folders: [{ path: '/home/u' }] },
     })
-    expect(await listRecentFolders('A1', 'a')).toEqual(['/home/u'])
+    expect(await listRecentFolders('A1', 'a')).toEqual([{ path: '/home/u', used: 0 }])
     expect(calls.at(-1)!.path).toBe('/api/machines/a/api/agents/A1/recent-folders')
   })
 

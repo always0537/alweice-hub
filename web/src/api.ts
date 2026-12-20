@@ -938,6 +938,12 @@ export async function listExisting(
   return ((await res.json()) as { sessions: ExistingSession[] }).sessions
 }
 
+/** A folder an agent used; `used` grows with every use on its machine, across its agents. */
+export interface RecentFolder {
+  path: string
+  used: number
+}
+
 /**
  * The folders the agent last started or added a session in, the latest first. `quiet`: the
  * caller takes any failure as an empty list, so it must not show "Can't reach".
@@ -945,7 +951,7 @@ export async function listExisting(
 export async function listRecentFolders(
   agentId: string,
   m: MachineId = 'local',
-): Promise<string[]> {
+): Promise<RecentFolder[]> {
   const res = await request(
     'GET',
     `/api/agents/${encodeURIComponent(agentId)}/recent-folders`,
@@ -953,7 +959,9 @@ export async function listRecentFolders(
     TIMEOUT_MS,
     { quiet: true, machine: m },
   )
-  return ((await res.json()) as { folders: { path: string }[] }).folders.map((f) => f.path)
+  const { folders } = (await res.json()) as { folders: { path: string; used?: unknown }[] }
+  // A core older than PRD-37 sends no `used`.
+  return folders.map((f) => ({ path: f.path, used: typeof f.used === 'number' ? f.used : 0 }))
 }
 
 /** Puts one of an agent's existing sessions on Hub's list. */

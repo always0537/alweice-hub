@@ -1,0 +1,149 @@
+<script setup lang="ts">
+// Places (PRD-37 decisions 31, 47): a list that drops down from its button, with the machine's
+// home folder first and below it the folders its agents used last, read again on every opening.
+// Picking one makes it the panel's root, every folder closed.
+import { ref, useId, useTemplateRef } from 'vue'
+import { listRecentFolders, type MachineId, type RecentFolder } from '../../api'
+import { statPaths } from '../../files/api'
+import { setRoot } from '../../files/panel'
+import { baseName, parentOf } from '../../files/path'
+import { mergePlaces } from '../../files/places'
+import { sessionsOf } from '../../sessions'
+import { texts } from '../../texts'
+import { useAnchoredPopover } from '../ui/anchoredPopover'
+import Icon from '../ui/Icon.vue'
+
+const { machine } = defineProps<{ machine: MachineId }>()
+
+const panelId = `places-${useId()}`
+const buttonEl = useTemplateRef<HTMLButtonElement>('button')
+const panelEl = useTemplateRef<HTMLDivElement>('panel')
+
+/** Below the button, its left edge under the button's, inside the window. */
+function placeFor(r: DOMRect): Record<string, string> {
+  const width = Math.min(300, window.innerWidth - 16)
+  const left = Math.max(8, Math.min(r.left, window.innerWidth - 8 - width))
+  return {
+    left: `${left}px`,
+    top: `${r.bottom + 4}px`,
+    width: `${width}px`,
+    maxHeight: `${Math.max(120, window.innerHeight - r.bottom - 12)}px`,
+  }
+}
+
+const { open, place, show, hide, onEscape, onFocusOut } = useAnchoredPopover(
+  buttonEl,
+  panelEl,
+  placeFor,
+)
+const onKey = (e: KeyboardEvent) => void onEscape(e)
+
+const loading = ref(false)
+const home = ref<string | null>(null)
+const recent = ref<RecentFolder[]>([])
+let generation = 0
+
+async function read() {
+  const mine = ++generation
+  const m = machine
+  loading.value = true
+  home.value = null
+  recent.value = []
+  const homePath = statPaths(m, ['~'], { quiet: true }).then(
+    (items) => (items[0] && items[0].kind !== 'missing' ? items[0].path : null),
+    () => null,
+  )
+  const agents = sessionsOf(m).agents ?? []
+  const lists = Promise.all(agents.map((a) => listRecentFolders(a.id, m).catch(() => [])))
+  const [h, all] = await Promise.all([homePath, lists])
+  if (mine !== generation) return
+  home.value = h
+  recent.value = mergePlaces(m, h, all)
+  loading.value = false
+}
+
+function toggle() {
+  if (open.value) {
+    hide(true)
+    return
+  }
+  void read()
+  void show()
+}
+
+function pick(path: string) {
+  hide(true)
+  setRoot(path, false)
+}
+
+const item =
+  'flex w-full min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-left hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:outline-none'
+</script>
+
+<template>
+  <button
+    ref="button"
+    type="button"
+    class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[13px] text-muted transition-colors duration-100 hover:bg-sunken hover:text-fg"
+    :class="open ? 'bg-sunken text-fg' : ''"
+    :aria-expanded="open"
+    :aria-controls="panelId"
+    data-test="panel-places"
+    @click="toggle"
+    @keydown="onKey"
+  >
+    <Icon name="home" :size="14" />
+    {{ texts.places }}
+  </button>
+  <div
+    :id="panelId"
+    ref="panel"
+    popover="manual"
+    role="list"
+    tabindex="-1"
+    :aria-label="texts.places"
+    class="scroll-thin fixed inset-auto m-0 hidden flex-col overflow-y-auto rounded-lg border border-line bg-surface p-1 text-[13px] text-fg shadow-md outline-none open:flex"
+    :style="place"
+    data-test="places-menu"
+    @keydown="onKey"
+    @focusout="onFocusOut"
+  >
+    <div role="listitem">
+      <button
+        type="button"
+        :class="item"
+        :data-tip="home ?? undefined"
+        data-test="place-home"
+        @click="pick(home ?? '~')"
+      >
+        <Icon name="home" :size="14" class="mt-0.5 shrink-0 text-muted" />
+        <span class="min-w-0 flex-1">
+          <span class="block truncate">{{ texts.home }}</span>
+          <span v-if="home" class="block truncate font-mono text-xs text-muted">{{ home }}</span>
+        </span>
+      </button>
+    </div>
+    <p v-if="loading" class="px-2 py-1.5 text-muted" data-test="places-loading">
+      {{ texts.loading }}
+    </p>
+    <template v-else>
+      <div v-for="f in recent" :key="f.path" role="listitem">
+        <button
+          type="button"
+          :class="item"
+          :data-tip="f.path"
+          data-test="place-recent"
+          @click="pick(f.path)"
+        >
+          <Icon name="folder" :size="14" class="mt-0.5 shrink-0 text-muted" />
+          <span class="min-w-0 flex-1">
+            <span class="block truncate" data-test="place-name">{{ baseName(machine, f.path) }}</span>
+            <span class="block truncate font-mono text-xs text-muted" data-test="place-parent">{{
+              parentOf(machine, f.path) ?? ''
+            }}</span>
+          </span>
+        </button>
+      </div>
+    </template>
+  </div>
+</template>

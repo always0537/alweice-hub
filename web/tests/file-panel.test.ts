@@ -1,0 +1,780 @@
+// The files panel (PRD-37 C5): the machine list, the root and how it changes, Places, the tree
+// and its keys, downloads, what a machine's state shows instead, and errors.
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { MachineView, Session } from '../src/api'
+import { iconPaths } from '../src/components/ui/icons'
+import { downloadUrl, type DirEntry } from '../src/files/api'
+import { panelState, reveal, setRoot } from '../src/files/panel'
+import { resetTree } from '../src/files/tree'
+import { texts } from '../src/texts'
+import { ui } from '../src/ui'
+import { closeRightPanel, openRightPanel, resetRightPanel } from '../src/workspace/layout'
+import { activeTab } from '../src/workspace/tabs'
+import {
+  answer,
+  calls,
+  error,
+  lastSocket,
+  later,
+  open,
+  router,
+  sessionOf,
+  setScreenWidth,
+  settle,
+  state,
+  useFakeCore,
+  wrapper,
+} from './harness'
+
+useFakeCore()
+
+function setWidth(value: number) {
+  Object.defineProperty(window, 'innerWidth', { value, configurable: true })
+  window.dispatchEvent(new Event('resize'))
+}
+
+beforeEach(() => {
+  resetRightPanel()
+  resetTree()
+})
+afterEach(() => {
+  setWidth(1024)
+  closeRightPanel()
+})
+
+const at = (m: string) => (m === 'local' ? '' : `/api/machines/${m}`)
+const LIST = (path: string, offset = 0, m = 'local') =>
+  `GET ${at(m)}/api/files/list?path=${encodeURIComponent(path)}&offset=${offset}`
+const STAT = 'POST /api/files/stat'
+const LINK = 'POST /api/files/link'
+
+/** The first piece of the text file `path`, which its tab reads once it shows (PRD37-S7). */
+function servedFile(path: string) {
+  answer(`GET /api/files/content?path=${encodeURIComponent(path)}&offset=0`, {
+    status: 200,
+    headers: { 'X-File-Size': '1', 'X-File-Mtime': '1', 'X-File-Kind': 'text', 'X-File-Encoding': 'utf-8' },
+    raw: new TextEncoder().encode('x'),
+  })
+}
+
+const dir = (name: string, hidden = false): DirEntry => ({ name, kind: 'dir', hidden })
+const file = (name: string, hidden = false): DirEntry => ({ name, kind: 'file', hidden })
+const files = (from: number, to: number) =>
+  Array.from({ length: to - from }, (_, i) => file(`f${from + i}`))
+
+const page = (
+  path: string,
+  entries: DirEntry[],
+  over: { parent?: string | null; roots?: string[]; total?: number; mtime?: number } = {},
+) => ({
+  status: 200,
+  body: {
+    path,
+    parent: over.parent === undefined ? '/' : over.parent,
+    roots: over.roots ?? ['/'],
+    total: over.total ?? entries.length,
+    offset: 0,
+    entries,
+    mtime: over.mtime ?? 1,
+  },
+})
+const stat = (...items: unknown[]) => ({ status: 200, body: { items } })
+
+const S1 = sessionOf('S1', { cwd: '/w/p' })
+const P = page('/w/p', [dir('docs'), file('.env', true), file('README.md')], { parent: '/w' })
+
+const m1: MachineView = {
+  id: 'm1',
+  name: 'box',
+  target: 'wc@box',
+  os: 'linux',
+  state: 'connected',
+  reason: null,
+  actions: [],
+  warnings: [],
+  compatible: true,
+  remoteVersion: '0.7.0',
+  remoteApi: 1,
+  features: ['files'],
+}
+const agent = (id: string) => ({
+  id,
+  name: id,
+  kind: 'claude',
+  kindName: 'Claude Code',
+  isDefaultDir: true,
+  dirPath: '/h/.claude',
+  status: 'ok',
+  hint: null,
+})
+
+function signedInWith(
+  sessions: Session[],
+  machines: MachineView[] = [],
+  extra: Record<string, unknown> = {},
+) {
+  answer('GET /api/auth/state', state(true, true))
+  answer('GET /api/sessions', { status: 200, body: { sessions, seq: 0, run: 'R' } })
+  answer('GET /api/machines', { status: 200, body: { machines, configHosts: [], ...extra } })
+  for (const s of sessions) answer(`GET /api/sessions/${s.id}/items`, 'pending')
+}
+
+/** Machine m1 as `over` says, holding conversation S9 in `/r/x`. */
+function remote(over: Partial<MachineView> = {}, extra: Record<string, unknown> = {}) {
+  signedInWith([S1], [{ ...m1, ...over }], extra)
+  answer('GET /api/machines/m1/api/sessions', {
+    status: 200,
+    body: { sessions: [sessionOf('S9', { cwd: '/r/x' })], seq: 0, run: 'Ra' },
+  })
+  answer('GET /api/machines/m1/api/agents', { status: 200, body: { agents: [agent('A9')] } })
+  answer('GET /api/machines/m1/api/sessions/S9/items', 'pending')
+}
+
+/** The event socket open, as the core says hello. */
+async function hello() {
+  lastSocket().serverOpen()
+  lastSocket().serverSend({
+    machine: 'local',
+    seq: 0,
+    type: 'hello',
+    session: null,
+    data: { run: 'R', machines: { m1: 'Ra' } },
+  })
+  await settle()
+}
+let seq = 0
+async function machineEvent(type: string, data: unknown) {
+  lastSocket().serverSend({ machine: 'local', seq: ++seq, type, session: null, data })
+  await settle()
+}
+
+async function openPanel(path = '/sessions/S1') {
+  await open(path)
+  openRightPanel()
+  await settle()
+}
+
+const byTest = (t: string) => wrapper.find(`[data-test=${t}]`)
+const rows = () => wrapper.findAll('[data-test=tree-row]')
+const names = () => rows().map((r) => r.get('[data-test=tree-name]').text())
+const rowOf = (path: string) =>
+  wrapper.get(`[data-test=tree-row][data-path="${path.replace(/\\/g, '\\\\')}"]`)
+const where = () => panelState.location
+const listed = (key: string) => calls.filter((c) => `${c.method} ${c.path}` === key).length
+const pathField = () => wrapper.get('[data-test=panel-path]')
+
+async function typePath(text: string) {
+  await pathField().setValue(text)
+  await pathField().trigger('keydown', { key: 'Enter' })
+  await settle()
+}
+
+describe('the machine list (V11)', () => {
+  it('this computer first, then every machine with its state; only connected ones can be picked', async () => {
+    signedInWith(
+      [S1],
+      [
+        m1,
+        { ...m1, id: 'm2', name: 'two', state: 'connecting' },
+        { ...m1, id: 'm3', name: 'three', state: 'offline' },
+      ],
+    )
+    answer(LIST('/w/p'), P)
+    await openPanel()
+    await hello()
+    const options = () => wrapper.findAll('#panel-machine-list li[role=option]')
+    await wrapper.get('#panel-machine').trigger('click')
+    expect(options().map((o) => o.findAll('span span').map((s) => s.text()))).toEqual([
+      ['This computer'],
+      ['box', 'Connected'],
+      ['two', 'Connecting…'],
+      ['three', 'Offline'],
+    ])
+    expect(options().map((o) => o.attributes('aria-disabled'))).toEqual([
+      undefined,
+      undefined,
+      'true',
+      'true',
+    ])
+    await options()[3]!.trigger('mousedown')
+    expect(where()?.machine).toBe('local')
+
+    await machineEvent('machine.removed', { id: 'm3', name: 'three' })
+    await wrapper.get('#panel-machine').trigger('click')
+    expect(options().map((o) => o.findAll('span span')[0]!.text())).toEqual([
+      'This computer',
+      'box',
+      'two',
+    ])
+
+    const slow = later()
+    answer(LIST('~', 0, 'm1'), slow.reply)
+    await options()[1]!.trigger('mousedown')
+    expect(where()).toEqual({ machine: 'm1', root: '~', expanded: [] })
+    await settle()
+    expect(listed(LIST('~', 0, 'm1'))).toBe(1)
+    expect(wrapper.get('#panel-machine').text()).toBe('box')
+  })
+})
+
+describe('the tree (V12, V16, V18)', () => {
+  it('a row is an icon and a name; folders open in place, a file opens as a tab', async () => {
+    signedInWith([S1])
+    answer(LIST('/w/p'), P)
+    answer(LIST('/w/p/docs'), page('/w/p/docs', [file('x.md')], { parent: '/w/p' }))
+    answer(LINK, { status: 200, body: { code: 'c1' } })
+    servedFile('/w/p/README.md')
+    await openPanel()
+    expect(names()).toEqual(['docs', '.env', 'README.md'])
+    const docs = rowOf('/w/p/docs')
+    expect(docs.attributes('aria-expanded')).toBe('false')
+    const icons = (path: string) =>
+      rowOf(path)
+        .get('[data-test=tree-item]')
+        .findAll('svg')
+        .map((s) => s.element.innerHTML.replace(/><\/path>/g, '/>'))
+    expect(icons('/w/p/docs')).toEqual([iconPaths.chevron, iconPaths.folder])
+    expect(icons('/w/p/README.md')).toEqual([iconPaths.file])
+    expect(rowOf('/w/p/.env').get('[data-test=tree-name]').classes()).toContain('text-muted')
+    expect(rowOf('/w/p/README.md').get('[data-test=tree-name]').classes()).not.toContain(
+      'text-muted',
+    )
+
+    await docs.get('[data-test=tree-item]').trigger('click')
+    await settle()
+    expect(listed(LIST('/w/p/docs'))).toBe(1)
+    expect(names()).toEqual(['docs', 'x.md', '.env', 'README.md'])
+    expect(rowOf('/w/p/docs').attributes('aria-expanded')).toBe('true')
+    expect(rowOf('/w/p/docs/x.md').attributes('aria-level')).toBe('2')
+    await rowOf('/w/p/docs').get('[data-test=tree-item]').trigger('click')
+    await settle()
+    expect(names()).toEqual(['docs', '.env', 'README.md'])
+
+    await rowOf('/w/p/README.md').get('[data-test=tree-item]').trigger('click')
+    await settle()
+    expect(activeTab.value).toEqual({ kind: 'file', machine: 'local', path: '/w/p/README.md' })
+  })
+
+  it('empty is not loading (V16)', async () => {
+    const slow = later()
+    signedInWith([S1])
+    answer(LIST('/w/p'), slow.reply)
+    answer(LIST('/w/p/e'), page('/w/p/e', [], { parent: '/w/p' }))
+    await openPanel()
+    expect(byTest('tree-loading').text()).toBe('Loading…')
+    expect(byTest('tree-empty').exists()).toBe(false)
+    slow.give(page('/w/p', [dir('e')], { parent: '/w' }))
+    await settle()
+    expect(byTest('tree-loading').exists()).toBe(false)
+    await rowOf('/w/p/e').get('[data-test=tree-item]').trigger('click')
+    await settle()
+    expect(byTest('tree-empty').text()).toBe('This folder is empty.')
+
+    setRoot('/w/p/e')
+    await settle()
+    expect(rows()).toHaveLength(0)
+    expect(byTest('tree-empty').text()).toBe('This folder is empty.')
+  })
+
+  it('every file and folder downloads (V18)', async () => {
+    signedInWith([S1])
+    answer(LIST('/w/p'), P)
+    await openPanel()
+    const readme = rowOf('/w/p/README.md').get('[data-test=tree-download]')
+    expect(readme.element.tagName).toBe('A')
+    expect(readme.attributes('href')).toBe(downloadUrl('local', '/w/p/README.md'))
+    expect(readme.attributes()).toHaveProperty('download')
+    expect(readme.attributes('aria-label')).toBe('Download')
+    const docs = rowOf('/w/p/docs').get('[data-test=tree-download]')
+    expect(docs.attributes('href')).toBe(downloadUrl('local', '/w/p/docs'))
+    expect(docs.attributes('aria-label')).toBe('Download as zip')
+    // Beside the row's button, not in it.
+    expect(rowOf('/w/p/docs').get('[data-test=tree-item]').find('a').exists()).toBe(false)
+  })
+
+  it("another machine's downloads go through it (V18)", async () => {
+    remote()
+    answer(LIST('/r/x', 0, 'm1'), page('/r/x', [file('a.txt')], { parent: '/r' }))
+    await openPanel('/m/m1/sessions/S9')
+    expect(rowOf('/r/x/a.txt').get('[data-test=tree-download]').attributes('href')).toBe(
+      '/api/machines/m1/api/files/download?path=%2Fr%2Fx%2Fa.txt',
+    )
+  })
+})
+
+describe('marking a file (V7)', () => {
+  it('marks its row where the tree shows it, and moves nothing', async () => {
+    signedInWith([S1])
+    answer(LIST('/w/p'), page('/w/p', [dir('docs'), file('a.md'), file('README.md')], { parent: '/w' }))
+    answer(LINK, { status: 200, body: { code: 'c1' } })
+    servedFile('/w/p/a.md')
+    await openPanel()
+    const marked = () => rows().filter((r) => r.attributes('aria-selected') === 'true')
+    reveal('local', '/w/p/README.md')
+    await settle()
+    expect(marked().map((r) => r.attributes('data-path'))).toEqual(['/w/p/README.md'])
+    expect(rowOf('/w/p/README.md').attributes()).toHaveProperty('data-revealed')
+
+    for (const [m, path] of [
+      ['local', '/w/p/docs/x.md'],
+      ['m1', '/w/p/README.md'],
+      ['local', '/elsewhere/a.md'],
+    ] as const) {
+      reveal(m, path)
+      await settle()
+      expect(marked()).toHaveLength(0)
+      expect(where()).toEqual({ machine: 'local', root: '/w/p', expanded: [] })
+    }
+
+    await rowOf('/w/p/a.md').get('[data-test=tree-item]').trigger('click')
+    await settle()
+    expect(activeTab.value?.kind).toBe('file')
+    expect(marked().map((r) => r.attributes('data-path'))).toEqual(['/w/p/a.md'])
+    await router.push('/sessions/S1')
+    await settle()
+    expect(marked()).toHaveLength(0)
+  })
+})
+
+describe('late answers (V9)', () => {
+  it('an old root answering late does not replace the new one', async () => {
+    const slow = later()
+    signedInWith([sessionOf('S1', { cwd: '/a' })])
+    answer(LIST('/a'), slow.reply)
+    answer(LIST('/b'), page('/b', [file('b.txt')]))
+    await openPanel()
+    setRoot('/b')
+    await settle()
+    slow.give(page('/a', [file('a.txt')]))
+    await settle()
+    expect(names()).toEqual(['b.txt'])
+  })
+
+  it('nor after picking another machine', async () => {
+    const slow = later()
+    remote()
+    answer(LIST('/w/p'), slow.reply)
+    answer(LIST('~', 0, 'm1'), page('/home/r', [file('r.txt')], { parent: '/home' }))
+    await openPanel()
+    await wrapper.get('#panel-machine').trigger('click')
+    await wrapper.findAll('#panel-machine-list li[role=option]')[1]!.trigger('mousedown')
+    await settle()
+    slow.give(P)
+    await settle()
+    expect(names()).toEqual(['r.txt'])
+    expect(where()).toEqual({ machine: 'm1', root: '/home/r', expanded: [] })
+  })
+})
+
+describe('changing the root (V13)', () => {
+  it('typing a path, up one level and Set as root', async () => {
+    signedInWith([S1])
+    answer(LIST('/w/p'), P)
+    answer(STAT, stat({ path: '/w/q', kind: 'dir', mtime: 2 }))
+    answer(LIST('/w/q'), page('/w/q', [file('q.md')], { parent: '/w', mtime: 2 }))
+    answer(LIST('/w'), page('/w', [dir('p'), dir('q')], { parent: '/' }))
+    answer(LIST('/'), page('/', [dir('w')], { parent: null }))
+    await openPanel()
+    expect((pathField().element as HTMLInputElement).value).toBe('/w/p')
+    expect(byTest('panel-drive').exists()).toBe(false)
+
+    await typePath('/w/q')
+    expect(JSON.parse(calls.filter((c) => c.path === '/api/files/stat').at(-1)!.body!)).toEqual({
+      paths: ['/w/q'],
+    })
+    expect(where()).toEqual({ machine: 'local', root: '/w/q', expanded: [] })
+    expect((pathField().element as HTMLInputElement).value).toBe('/w/q')
+    expect(names()).toEqual(['q.md'])
+
+    const up = () => wrapper.get('[data-test=panel-up]')
+    expect(up().attributes('aria-label')).toBe('Up one level')
+    await up().trigger('click')
+    await settle()
+    expect(where()).toEqual({ machine: 'local', root: '/w', expanded: ['/w/q'] })
+    expect(names()).toEqual(['p', 'q', 'q.md'])
+
+    await up().trigger('click')
+    await settle()
+    expect(where()).toEqual({ machine: 'local', root: '/', expanded: ['/w/q', '/w'] })
+    expect(up().attributes()).toHaveProperty('disabled')
+
+    const setAsRoot = rowOf('/w').get('[data-test=tree-set-root]')
+    expect(setAsRoot.attributes('aria-label')).toBe('Set as root')
+    await setAsRoot.trigger('click')
+    await settle()
+    expect(where()).toEqual({ machine: 'local', root: '/w', expanded: ['/w/q'] })
+
+    // Go does what Enter does.
+    await pathField().setValue('/w/q')
+    await wrapper.get('[data-test=panel-go]').trigger('click')
+    await settle()
+    expect(where()?.root).toBe('/w/q')
+  })
+
+  it('a machine with drives lists them below the path; one closes every folder', async () => {
+    answer('GET /api/hub', { status: 200, body: { api: 1, version: '0.8.0', pid: 1, os: 'windows' } })
+    signedInWith([sessionOf('S1', { cwd: 'C:\\w' })])
+    answer(
+      LIST('C:\\w'),
+      page('C:\\w', [dir('a')], { parent: 'C:\\', roots: ['C:\\', 'D:\\'] }),
+    )
+    answer(LIST('C:\\w\\a'), page('C:\\w\\a', [], { parent: 'C:\\w', roots: ['C:\\', 'D:\\'] }))
+    answer(LIST('D:\\'), page('D:\\', [], { parent: null, roots: ['C:\\', 'D:\\'] }))
+    await openPanel()
+    await rowOf('C:\\w\\a').get('[data-test=tree-item]').trigger('click')
+    await settle()
+    const drives = wrapper.findAll('[data-test=panel-drive]')
+    expect(drives.map((d) => d.text())).toEqual(['C:\\', 'D:\\'])
+    expect(drives[0]!.element.parentElement!.getAttribute('aria-label')).toBe('Drives')
+    await drives[1]!.trigger('click')
+    await settle()
+    expect(where()).toEqual({ machine: 'local', root: 'D:\\', expanded: [] })
+  })
+})
+
+describe('typing a file (V14)', () => {
+  const S = sessionOf('S1', { cwd: '/home/u' })
+
+  it('opens it, its folder the root and its row marked', async () => {
+    signedInWith([S])
+    answer(LIST('/home/u'), page('/home/u', [dir('p')], { parent: '/home' }))
+    answer(STAT, stat({ path: '/home/u/p/a.md', kind: 'file', size: 1, mtime: 3 }))
+    answer(LIST('/home/u/p'), page('/home/u/p', [file('a.md')], { parent: '/home/u', mtime: 3 }))
+    answer(LINK, { status: 200, body: { code: 'c1' } })
+    servedFile('/home/u/p/a.md')
+    await openPanel()
+    await typePath('~/p/a.md')
+    expect(where()?.root).toBe('/home/u/p')
+    expect(activeTab.value).toEqual({ kind: 'file', machine: 'local', path: '/home/u/p/a.md' })
+    expect(rowOf('/home/u/p/a.md').attributes('aria-selected')).toBe('true')
+  })
+
+  it('on a narrow screen, a file closes the drawer and a folder does not', async () => {
+    setScreenWidth(375)
+    setWidth(375)
+    signedInWith([S])
+    answer(LIST('/home/u'), page('/home/u', [dir('p')], { parent: '/home' }))
+    answer(LIST('/home/u/p'), page('/home/u/p', [file('a.md')], { parent: '/home/u', mtime: 3 }))
+    answer(STAT, stat({ path: '/home/u/p/a.md', kind: 'file', size: 1, mtime: 3 }))
+    answer(LINK, { status: 200, body: { code: 'c1' } })
+    servedFile('/home/u/p/a.md')
+    await openPanel()
+    expect(ui.rightDrawer).toBe(true)
+    await rowOf('/home/u/p').get('[data-test=tree-item]').trigger('click')
+    await settle()
+    expect(ui.rightDrawer).toBe(true)
+    await typePath('~/p/a.md')
+    expect(ui.rightDrawer).toBe(false)
+    expect(activeTab.value?.kind).toBe('file')
+  })
+})
+
+describe('a path that cannot be opened (V15, V28)', () => {
+  it('says why and leaves the panel where it was', async () => {
+    signedInWith([S1])
+    answer(LIST('/w/p'), P)
+    answer(STAT, stat({ path: '/nope', kind: 'missing' }))
+    answer(LIST('/nope'), error(404, 'DIR_NOT_FOUND', 'That folder does not exist.'))
+    answer(
+      LIST('rel'),
+      error(400, 'DIR_NOT_ABSOLUTE', 'Enter a full path, such as C:\\Users\\you or ~/projects.'),
+    )
+    answer(LIST('/locked'), error(400, 'DIR_UNREADABLE', 'Cannot open that folder.'))
+    answer(LIST('/w'), page('/w', [dir('p')], { parent: '/' }))
+    await openPanel()
+
+    await typePath('/nope')
+    const err = () => byTest('panel-error')
+    expect(err().text()).toBe('That folder does not exist.')
+    expect(err().attributes('role')).toBe('alert')
+    expect(where()).toEqual({ machine: 'local', root: '/w/p', expanded: [] })
+    expect(names()).toEqual(['docs', '.env', 'README.md'])
+    expect((pathField().element as HTMLInputElement).value).toBe('/nope')
+
+    await typePath('rel')
+    expect(err().text()).toBe('Enter a full path, such as C:\\Users\\you or ~/projects.')
+    await typePath('/locked')
+    expect(err().text()).toBe('Cannot open that folder.')
+    expect(byTest('unreachable').exists()).toBe(false)
+
+    await wrapper.get('[data-test=panel-up]').trigger('click')
+    await settle()
+    expect(where()?.root).toBe('/w')
+    expect(err().exists()).toBe(false)
+  })
+
+  it('a root that cannot be opened says why, and up one level still works', async () => {
+    signedInWith([sessionOf('S1', { cwd: '/w/gone' }), sessionOf('S2', { cwd: '/' })])
+    answer(LIST('/w/gone'), error(404, 'DIR_NOT_FOUND', 'That folder does not exist.'))
+    answer(LIST('/w'), page('/w', [dir('p')], { parent: '/' }))
+    answer(LIST('/'), error(400, 'DIR_UNREADABLE', 'Cannot open that folder.'))
+    await openPanel()
+    expect(byTest('panel-error').text()).toBe('That folder does not exist.')
+    expect(byTest('panel-retry').exists()).toBe(false)
+    expect(wrapper.get('[data-test=tree]').text()).toBe('')
+    const up = () => wrapper.get('[data-test=panel-up]')
+    await up().trigger('click')
+    await settle()
+    expect(where()?.root).toBe('/w')
+    expect(names()).toEqual(['p'])
+
+    await router.push('/sessions/S2')
+    await settle()
+    expect(byTest('panel-error').text()).toBe('Cannot open that folder.')
+    expect(up().attributes()).toHaveProperty('disabled')
+  })
+})
+
+describe('a forward that timed out (V29)', () => {
+  it('is a read error with Retry, not offline, and not tried again by itself', async () => {
+    remote()
+    answer(
+      LIST('/r/x', 0, 'm1'),
+      { status: 502 },
+      page('/r/x', [dir('sub')], { parent: '/r' }),
+    )
+    answer(LIST('/r/x/sub', 0, 'm1'), { status: 502 }, page('/r/x/sub', [file('s.txt')]))
+    await openPanel('/m/m1/sessions/S9')
+    expect(byTest('panel-error').text()).toContain(texts.machineUnreachable)
+    expect(byTest('panel-offline').exists()).toBe(false)
+    await settle()
+    expect(listed(LIST('/r/x', 0, 'm1'))).toBe(1)
+
+    await wrapper.get('[data-test=panel-retry]').trigger('click')
+    await settle()
+    expect(listed(LIST('/r/x', 0, 'm1'))).toBe(2)
+    expect(byTest('panel-error').exists()).toBe(false)
+    expect(names()).toEqual(['sub'])
+
+    await rowOf('/r/x/sub').get('[data-test=tree-item]').trigger('click')
+    await settle()
+    expect(byTest('tree-error').text()).toContain(texts.machineUnreachable)
+    expect(listed(LIST('/r/x/sub', 0, 'm1'))).toBe(1)
+    await wrapper.get('[data-test=tree-retry]').trigger('click')
+    await settle()
+    expect(listed(LIST('/r/x/sub', 0, 'm1'))).toBe(2)
+    expect(names()).toEqual(['sub', 's.txt'])
+  })
+})
+
+describe('Places (V17)', () => {
+  const recent = (...folders: unknown[]) => ({ status: 200, body: { folders } })
+
+  it("the home folder, then the agents' recent folders as one list", async () => {
+    signedInWith([sessionOf('S1', { cwd: '/home/u' })])
+    answer('GET /api/agents', { status: 200, body: { agents: [agent('A1'), agent('A2')] } })
+    answer(LIST('/home/u'), page('/home/u', [], { parent: '/home' }))
+    answer(
+      'GET /api/agents/A1/recent-folders',
+      recent({ path: '/w/a', used: 5 }, { path: '/home/u', used: 9 }),
+    )
+    answer(
+      'GET /api/agents/A2/recent-folders',
+      recent(
+        { path: '/w/a', used: 7 },
+        { path: '/w/b', used: 6 },
+        ...Array.from({ length: 10 }, (_, i) => ({ path: `/w/x${i}`, used: 0 })),
+      ),
+    )
+    answer(STAT, stat({ path: '/home/u', kind: 'dir', mtime: 1 }))
+    answer(LIST('/w/a'), page('/w/a', [], { parent: '/w' }))
+    await openPanel()
+    const button = wrapper.get('[data-test=panel-places]')
+    expect(button.text()).toBe('Places')
+    await button.trigger('click')
+    await settle()
+    const menu = () => wrapper.get('[data-test=places-menu]')
+    expect(menu().get('[data-test=place-home]').text()).toBe('Home/home/u')
+    const items = menu().findAll('[data-test=place-recent]')
+    expect(items.map((i) => i.attributes('data-tip'))).toEqual([
+      '/w/a',
+      '/w/b',
+      ...Array.from({ length: 8 }, (_, i) => `/w/x${i}`),
+    ])
+    expect(items[0]!.get('[data-test=place-name]').text()).toBe('a')
+    expect(items[0]!.get('[data-test=place-parent]').text()).toBe('/w')
+
+    await items[0]!.trigger('click')
+    await settle()
+    expect(where()).toEqual({ machine: 'local', root: '/w/a', expanded: [] })
+    expect(menu().attributes('popover')).toBe('manual')
+  })
+
+  it('an agent whose folders cannot be read counts as none', async () => {
+    signedInWith([sessionOf('S1', { cwd: '/home/u' })])
+    answer('GET /api/agents', { status: 200, body: { agents: [agent('A1'), agent('A2')] } })
+    answer(LIST('/home/u'), page('/home/u', [], { parent: '/home' }))
+    answer('GET /api/agents/A1/recent-folders', 'network-error')
+    answer('GET /api/agents/A2/recent-folders', recent({ path: '/w/b', used: 6 }))
+    answer(STAT, stat({ path: '/home/u', kind: 'dir', mtime: 1 }))
+    answer(LIST('/home/u'), page('/home/u', [], { parent: '/home' }))
+    await openPanel()
+    await wrapper.get('[data-test=panel-places]').trigger('click')
+    await settle()
+    const items = wrapper.findAll('[data-test=place-recent]')
+    expect(items.map((i) => i.attributes('data-tip'))).toEqual(['/w/b'])
+    expect(byTest('unreachable').exists()).toBe(false)
+
+    await wrapper.get('[data-test=place-home]').trigger('click')
+    await settle()
+    expect(where()).toEqual({ machine: 'local', root: '/home/u', expanded: [] })
+  })
+
+  it("another machine's are read from it alone", async () => {
+    remote()
+    answer(LIST('/r/x', 0, 'm1'), page('/r/x', [], { parent: '/r' }))
+    answer('POST /api/machines/m1/api/files/stat', stat({ path: '/home/r', kind: 'dir', mtime: 1 }))
+    answer(
+      'GET /api/machines/m1/api/agents/A9/recent-folders',
+      { status: 200, body: { folders: [{ path: '/r/y', used: 3 }] } },
+    )
+    await openPanel('/m/m1/sessions/S9')
+    await wrapper.get('[data-test=panel-places]').trigger('click')
+    await settle()
+    expect(wrapper.findAll('[data-test=place-recent]').map((i) => i.attributes('data-tip'))).toEqual([
+      '/r/y',
+    ])
+    const asked = calls.filter((c) => c.path.endsWith('/recent-folders')).map((c) => c.path)
+    expect(asked).toEqual(['/api/machines/m1/api/agents/A9/recent-folders'])
+  })
+})
+
+describe('a big folder (V19)', () => {
+  it('draws only the rows in view, and reads the next page as it scrolls there', async () => {
+    signedInWith([S1])
+    answer(LIST('/w/p'), page('/w/p', files(0, 2000), { parent: '/w', total: 20000 }))
+    answer(LIST('/w/p', 2000), 'pending')
+    await openPanel()
+    expect(rows().length).toBeGreaterThan(0)
+    expect(rows().length).toBeLessThan(100)
+    const tree = wrapper.get('[data-test=tree]').element as HTMLElement
+    tree.scrollTop = 1000 * 28
+    tree.dispatchEvent(new Event('scroll'))
+    await settle()
+    expect(names()).toContain('f1000')
+    expect(names()).not.toContain('f0')
+    expect(rows().length).toBeLessThan(100)
+    expect(listed(LIST('/w/p', 2000))).toBe(0)
+    tree.scrollTop = 2000 * 28 - 768
+    tree.dispatchEvent(new Event('scroll'))
+    await settle()
+    expect(listed(LIST('/w/p', 2000))).toBe(1)
+  })
+})
+
+describe('the keys (V20)', () => {
+  it('move, open, close and pick, scrolling to the row', async () => {
+    signedInWith([S1])
+    answer(
+      LIST('/w/p'),
+      page('/w/p', [dir('a'), ...files(1, 2000)], { parent: '/w' }),
+    )
+    answer(LIST('/w/p/a'), page('/w/p/a', [file('a1')], { parent: '/w/p' }))
+    answer(LINK, { status: 200, body: { code: 'c1' } })
+    servedFile('/w/p/f1')
+    await openPanel()
+    const focusable = () => wrapper.findAll('[data-test=tree-item][tabindex="0"]')
+    expect(focusable()).toHaveLength(1)
+    const focused = () => (document.activeElement as HTMLElement).closest('[data-test=tree-row]')
+    const press = async (key: string) => {
+      const item = focusable()[0]!
+      ;(item.element as HTMLElement).focus()
+      await item.trigger('keydown', { key })
+      await settle()
+    }
+    expect(focusable()[0]!.element.closest('[data-test=tree-row]')!.getAttribute('data-path')).toBe(
+      '/w/p/a',
+    )
+    await press('ArrowDown')
+    expect(focused()!.getAttribute('data-path')).toBe('/w/p/f1')
+    await press('ArrowUp')
+    expect(focused()!.getAttribute('data-path')).toBe('/w/p/a')
+    await press('ArrowRight')
+    expect(rowOf('/w/p/a').attributes('aria-expanded')).toBe('true')
+    await press('ArrowRight')
+    expect(focused()!.getAttribute('data-path')).toBe('/w/p/a/a1')
+    await press('ArrowLeft')
+    expect(focused()!.getAttribute('data-path')).toBe('/w/p/a')
+    await press('ArrowLeft')
+    expect(rowOf('/w/p/a').attributes('aria-expanded')).toBe('false')
+    await press('Enter')
+    expect(rowOf('/w/p/a').attributes('aria-expanded')).toBe('true')
+    await press('Enter')
+    expect(rowOf('/w/p/a').attributes('aria-expanded')).toBe('false')
+
+    await press('End')
+    const tree = wrapper.get('[data-test=tree]').element as HTMLElement
+    expect(tree.scrollTop).toBeGreaterThanOrEqual(1999 * 28 - 768)
+    expect(focused()!.getAttribute('data-path')).toBe('/w/p/f1999')
+    expect(focusable()).toHaveLength(1)
+    await press('Home')
+    expect(tree.scrollTop).toBe(0)
+    expect(focused()!.getAttribute('data-path')).toBe('/w/p/a')
+
+    await press('ArrowDown')
+    await press('Enter')
+    expect(activeTab.value).toEqual({ kind: 'file', machine: 'local', path: '/w/p/f1' })
+  })
+})
+
+describe("what a machine's state shows (V24, V26)", () => {
+  const outside = (test: string) => {
+    const tree = wrapper.get('[data-test=tree]').element
+    const notice = wrapper.get(`[data-test=${test}]`).element
+    expect(tree.contains(notice)).toBe(false)
+  }
+
+  it("a Hub that doesn't match: both versions and the update", async () => {
+    remote(
+      { compatible: false, remoteApi: 0, remoteVersion: '0.7.0' },
+      { local: { version: '0.8.0', api: 1, update: null, hasUpdate: false } },
+    )
+    await openPanel('/m/m1/sessions/S9')
+    expect(byTest('panel-incompatible').text()).toContain(
+      texts.machineIncompatible('0.8.0', '0.7.0'),
+    )
+    outside('panel-incompatible')
+    expect(byTest('panel-update-local').exists()).toBe(false)
+    expect(calls.some((c) => c.path.includes('/files/list'))).toBe(false)
+    await wrapper.get('[data-test=panel-update]').trigger('click')
+    expect(wrapper.text()).toContain(texts.updateConfirmTitle)
+  })
+
+  it('an older Hub without files: its version and where to update it', async () => {
+    remote({ features: undefined })
+    await openPanel('/m/m1/sessions/S9')
+    expect(byTest('panel-outdated').text()).toBe(
+      'box runs Hub 0.7.0. Update it in Machines to browse its files.',
+    )
+    outside('panel-outdated')
+    expect(byTest('panel-update').exists()).toBe(false)
+    expect(calls.some((c) => c.path.includes('/files/list'))).toBe(false)
+    await wrapper.get('#panel-machine').trigger('click')
+    const box = wrapper.findAll('#panel-machine-list li[role=option]')[1]!
+    expect(box.attributes('aria-disabled')).toBe(undefined)
+  })
+
+  it("an older Hub whose version is not known", async () => {
+    remote({ features: undefined, remoteVersion: null })
+    await openPanel('/m/m1/sessions/S9')
+    expect(byTest('panel-outdated').text()).toBe(
+      `box runs Hub ${texts.versionUnknown}. Update it in Machines to browse its files.`,
+    )
+  })
+
+  it('offline from the start: says so, reads nothing, the machine still picked', async () => {
+    remote({ state: 'offline' })
+    await openPanel('/m/m1/sessions/S9')
+    expect(byTest('panel-offline').text()).toBe('box is offline.')
+    outside('panel-offline')
+    expect(calls.some((c) => c.path.includes('/files/list'))).toBe(false)
+    expect(wrapper.get('#panel-machine').text()).toBe('box')
+  })
+
+  it('a root error sits outside the tree too', async () => {
+    signedInWith([S1])
+    answer(LIST('/w/p'), error(404, 'DIR_NOT_FOUND', 'That folder does not exist.'))
+    await openPanel()
+    outside('panel-error')
+  })
+})

@@ -47,8 +47,8 @@ const setWidth = (value: number) =>
   Object.defineProperty(window, 'innerWidth', { value, configurable: true })
 
 /**
- * Any folder the panel reads is there and empty, and every stat says each path is a folder that
- * has not changed: this file is about where the panel is, not what it shows.
+ * Any folder the panel reads is there and empty, any file a tab shows is `x`, and every stat says
+ * each path is unchanged: this file is about where the panel is, not what it shows.
  */
 function anyFolder(path: string, init: RequestInit = {}): Promise<Response> {
   const json = (body: unknown) =>
@@ -68,12 +68,27 @@ function anyFolder(path: string, init: RequestInit = {}): Promise<Response> {
       mtime: 1,
     })
   }
+  // A file's tab reads its first piece (PRD37-S7).
+  if (/\/api\/files\/content\?/.test(path)) {
+    return Promise.resolve(
+      new Response('x', {
+        status: 200,
+        headers: { 'X-File-Size': '1', 'X-File-Mtime': '1', 'X-File-Kind': 'text' },
+      }),
+    )
+  }
   if (/\/api\/files\/watch$/.test(path)) {
     return json({ lease: 'L1', watching: [], fallback: [] })
   }
   if (/\/api\/files\/stat$/.test(path)) {
     const { paths } = JSON.parse(String(init.body)) as { paths: string[] }
-    return json({ items: paths.map((p) => ({ path: home(p), kind: 'dir', mtime: 1 })) })
+    return json({
+      items: paths.map((p) =>
+        /\.md$/.test(p)
+          ? { path: home(p), kind: 'file', size: 1, mtime: 1 }
+          : { path: home(p), kind: 'dir', mtime: 1 },
+      ),
+    })
   }
   return fakeFetch(path, init)
 }
