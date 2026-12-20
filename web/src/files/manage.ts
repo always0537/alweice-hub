@@ -2,7 +2,15 @@
 // upload plan, downloading many items at once. Every call asks for the core's own errors
 // (`apiErrors`), so a failed rename or a full disk on this machine shows its reason rather than
 // "Can't reach". Lists longer than one body may carry go in batches, one after the other.
-import { ApiError, type MachineId, machinePath, request, Unreachable } from '../api'
+import {
+  ApiError,
+  type MachineId,
+  machinePath,
+  reactToApiError,
+  request,
+  Unreachable,
+} from '../api'
+import { onAgentEvent } from '../events'
 import { machineOf } from '../machines'
 import { texts } from '../texts'
 import { BATCH_BYTES, batchBy, bodyBytes, filesSupport, timeoutOf } from './api'
@@ -40,6 +48,9 @@ export interface UploadItem {
   kind: 'file' | 'dir'
   size: number
 }
+/** An upload stopped by its `abort`. */
+export class UploadAborted extends Error {}
+
 export interface UploadPlan {
   items: { rel: string; target: string; renamed: boolean }[]
   conflicts: Conflict[]
@@ -205,4 +216,73 @@ export async function downloadMany(m: MachineId, paths: string[]): Promise<void>
   document.body.append(a)
   a.click()
   a.remove()
+}
+
+/** The core's error in an upload's answer, as `request` reads one. */
+function uploadError(xhr: XMLHttpRequest): ApiError {
+  try {
+    const { code, message } = (JSON.parse(xhr.responseText) as { error: ItemError }).error
+    if (typeof code === 'string' && typeof message === 'string') {
+      return new ApiError(xhr.status, code, message)
+    }
+  } catch {
+    // No error body: the status says what is known.
+  }
+  return new ApiError(xhr.status, '', xhr.statusText)
+}
+
+/**
+ * Uploads `file` to `path` on machine `m` in one streamed request; `file` `null` makes the empty
+ * folder `path`. An XMLHttpRequest rather than `request`: fetch reports no upload progress.
+ * `conflict` says what to do should an item named so appear after the plan was made. `done`
+ * gives where it went (and the folder it went in, when that folder took another name); an error
+ * answer is an ApiError (a locked page or a lost sign-in are dealt with as `request` does), the
+ * connection failing is `UPLOAD_STOPPED`, `abort` is `UploadAborted`.
+ */
+export function uploadFile(
+  m: MachineId,
+  path: string,
+  file: File | null,
+  conflict: 'replace' | 'keep' | 'fail',
+  onProgress: (loaded: number) => void,
+): { done: Promise<{ path: string; dirRenamed?: { from: string; to: string } }>; abort(): void } {
+  const xhr = new XMLHttpRequest()
+  let query = `?path=${encodeURIComponent(path)}&conflict=${conflict}`
+  if (file === null) query += '&dir=1'
+  const done = new Promise<{ path: string; dirRenamed?: { from: string; to: string } }>(
+    (resolve, reject) => {
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            resolve(JSON.parse(xhr.responseText))
+          } catch {
+            reject(new ApiError(xhr.status, '', xhr.statusText))
+          }
+          return
+        }
+        const err = uploadError(xhr)
+        reactToApiError(err)
+        reject(err)
+      }
+      const stopped = () => reject(new ApiError(0, 'UPLOAD_STOPPED', texts.uploadStopped))
+      xhr.onerror = stopped
+      xhr.ontimeout = stopped
+      xhr.onabort = () => reject(new UploadAborted())
+    },
+  )
+  xhr.open('PUT', machinePath(m, `/api/files/upload${query}`))
+  xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+  // The core takes a body that is not JSON only with this header (its CSRF check).
+  xhr.setRequestHeader('X-Alweice-Upload', '1')
+  xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest')
+  xhr.upload.onprogress = (e) => onProgress(e.loaded)
+  xhr.send(file)
+  return { done, abort: () => xhr.abort() }
+}
+
+/** Calls `cb` whenever machine `m`'s trash changes; returns how to stop. */
+export function onTrashChanged(m: MachineId, cb: () => void): () => void {
+  return onAgentEvent((e) => {
+    if (e.machine === m && e.type === 'files.trash') cb()
+  })
 }

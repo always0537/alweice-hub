@@ -358,6 +358,78 @@ export class FakeBroadcastChannel {
   }
 }
 
+/**
+ * An XMLHttpRequest the test plays the server of (jsdom's never sends): it keeps what the app
+ * asked for, and `progress`, `respond`, `fail` make the app see the upload go on, an answer and
+ * the connection fail. `abort` fires `abort`, as a browser does. Tests install it themselves
+ * (`vi.stubGlobal('XMLHttpRequest', FakeXhr)`).
+ */
+export class FakeXhr {
+  /** Every one the app made, oldest first. */
+  static all: FakeXhr[] = []
+  static last(): FakeXhr {
+    const x = FakeXhr.all.at(-1)
+    if (!x) throw new Error('no XMLHttpRequest was made')
+    return x
+  }
+
+  method = ''
+  url = ''
+  headers: Record<string, string> = {}
+  body: unknown = undefined
+  sent = false
+  aborted = false
+  status = 0
+  statusText = ''
+  responseText = ''
+  timeout = 0
+  onload: (() => void) | null = null
+  onerror: (() => void) | null = null
+  ontimeout: (() => void) | null = null
+  onabort: (() => void) | null = null
+  readonly upload: { onprogress: ((e: { loaded: number; total: number }) => void) | null } = {
+    onprogress: null,
+  }
+
+  constructor() {
+    FakeXhr.all.push(this)
+  }
+
+  open(method: string, url: string) {
+    this.method = method
+    this.url = url
+  }
+
+  setRequestHeader(name: string, value: string) {
+    this.headers[name] = value
+  }
+
+  send(body?: unknown) {
+    this.sent = true
+    this.body = body
+  }
+
+  abort() {
+    this.aborted = true
+    this.onabort?.()
+  }
+
+  progress(loaded: number, total = loaded) {
+    this.upload.onprogress?.({ loaded, total })
+  }
+
+  respond(status: number, body?: unknown, statusText = '') {
+    this.status = status
+    this.statusText = statusText
+    this.responseText = body === undefined ? '' : JSON.stringify(body)
+    this.onload?.()
+  }
+
+  fail() {
+    this.onerror?.()
+  }
+}
+
 /** Every socket the app opened, oldest first. */
 export let sockets: FakeWebSocket[] = []
 /** The socket the app opened last. */
@@ -529,6 +601,7 @@ export function useFakeCore() {
     vi.stubGlobal('WebSocket', FakeWebSocket)
     FakeBroadcastChannel.open = []
     vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    FakeXhr.all = []
     // Reports of use and locking, sent by lock.ts (PRD-27).
     answer('POST /api/activity', { status: 204 })
     answer('POST /api/lock', { status: 204 })

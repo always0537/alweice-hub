@@ -2,6 +2,7 @@
 // what it makes of the answers.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type MachineView } from '../src/api'
+import { startEvents, stopEvents } from '../src/events'
 import {
   deleteForever,
   deletePaths,
@@ -10,14 +11,18 @@ import {
   filesManage,
   listTrash,
   mkdir,
+  onTrashChanged,
   planUpload,
   rename,
   restore,
+  UploadAborted,
+  uploadFile,
 } from '../src/files/manage'
+import { lockState } from '../src/lock'
 import { machinesState } from '../src/machines'
 import { session } from '../src/session'
 import { texts } from '../src/texts'
-import { answer, calls, error, useFakeCore } from './harness'
+import { answer, calls, error, FakeXhr, lastSocket, useFakeCore } from './harness'
 
 useFakeCore()
 
@@ -353,5 +358,118 @@ describe('downloadMany', () => {
     const e = await caught(downloadMany('local', longPaths()))
     expect((e as ApiError).code).toBe('BATCH_GONE')
     expect(clicked).toEqual([])
+  })
+})
+
+describe('uploadFile', () => {
+  beforeEach(() => {
+    vi.stubGlobal('XMLHttpRequest', FakeXhr)
+  })
+
+  it('puts the file in one request and reports its progress', async () => {
+    const seen: number[] = []
+    const file = new File(['hello'], 'a b.txt')
+    const up = uploadFile('m1', '/w/a b.txt', file, 'keep', (n) => seen.push(n))
+    const xhr = FakeXhr.last()
+    expect(xhr.method).toBe('PUT')
+    expect(xhr.url).toBe('/api/machines/m1/api/files/upload?path=%2Fw%2Fa%20b.txt&conflict=keep')
+    expect(xhr.headers).toEqual({
+      'Content-Type': 'application/octet-stream',
+      'X-Alweice-Upload': '1',
+      'X-Requested-With': 'XMLHttpRequest',
+    })
+    expect(xhr.body).toBe(file)
+    xhr.progress(2, 5)
+    xhr.progress(5, 5)
+    expect(seen).toEqual([2, 5])
+    xhr.respond(200, { path: '/w/a b.txt', dirRenamed: { from: '/w/d', to: '/w/d (2)' } })
+    expect(await up.done).toEqual({
+      path: '/w/a b.txt',
+      dirRenamed: { from: '/w/d', to: '/w/d (2)' },
+    })
+  })
+
+  it('makes an empty folder without a body', async () => {
+    const up = uploadFile('local', '/w/empty', null, 'fail', () => {})
+    const xhr = FakeXhr.last()
+    expect(xhr.url).toBe('/api/files/upload?path=%2Fw%2Fempty&conflict=fail&dir=1')
+    expect(xhr.body).toBe(null)
+    xhr.respond(200, { path: '/w/empty' })
+    expect(await up.done).toEqual({ path: '/w/empty' })
+  })
+
+  it("throws the core's error", async () => {
+    const up = uploadFile('local', '/w/a', new File(['x'], 'a'), 'fail', () => {})
+    FakeXhr.last().respond(409, {
+      error: { code: 'SKIPPED_NEW_CONFLICT', message: 'A new item with this name appeared.' },
+    })
+    const e = await caught(up.done)
+    expect(e).toBeInstanceOf(ApiError)
+    expect(e).toMatchObject({ status: 409, code: 'SKIPPED_NEW_CONFLICT' })
+  })
+
+  it("shows a full disk of this machine as its reason, not as Can't reach", async () => {
+    const up = uploadFile('local', '/w/a', new File(['x'], 'a'), 'keep', () => {})
+    FakeXhr.last().respond(507, { error: { code: 'DISK_FULL', message: 'The disk is full.' } })
+    const e = await caught(up.done)
+    expect(e).toMatchObject({ status: 507, code: 'DISK_FULL' })
+    expect(session.phase).toBe('ready')
+  })
+
+  it('reads an answer without an error body as its status', async () => {
+    const up = uploadFile('local', '/w/a', new File(['x'], 'a'), 'keep', () => {})
+    FakeXhr.last().respond(500, undefined, 'Internal Server Error')
+    const e = await caught(up.done)
+    expect(e).toMatchObject({ status: 500, code: '', message: 'Internal Server Error' })
+  })
+
+  it('stops on abort', async () => {
+    const up = uploadFile('local', '/w/a', new File(['x'], 'a'), 'keep', () => {})
+    up.abort()
+    expect(FakeXhr.last().aborted).toBe(true)
+    expect(await caught(up.done)).toBeInstanceOf(UploadAborted)
+  })
+
+  it('says the upload stopped when the connection fails', async () => {
+    const up = uploadFile('local', '/w/a', new File(['x'], 'a'), 'keep', () => {})
+    FakeXhr.last().fail()
+    const e = await caught(up.done)
+    expect(e).toBeInstanceOf(ApiError)
+    expect(e).toMatchObject({ code: 'UPLOAD_STOPPED', message: 'The upload stopped.' })
+    expect(texts.uploadStopped).toBe('The upload stopped.')
+  })
+
+  it('locks the page on a 423, as any request does', async () => {
+    session.signedIn = true
+    const up = uploadFile('local', '/w/a', new File(['x'], 'a'), 'keep', () => {})
+    FakeXhr.last().respond(423, { error: { code: 'LOCKED', message: 'The Hub is locked.' } })
+    expect(await caught(up.done)).toMatchObject({ status: 423, code: 'LOCKED' })
+    expect(lockState.locked).toBe(true)
+    expect(session.signedIn).toBe(true)
+  })
+})
+
+describe('onTrashChanged', () => {
+  afterEach(() => {
+    stopEvents()
+  })
+
+  let seq = 0
+  const trashChanged = (machine: string) =>
+    lastSocket().serverSend({ machine, seq: ++seq, type: 'files.trash', session: null, data: {} })
+
+  it("hears its machine's trash change, until stopped", () => {
+    startEvents(0, 'R0')
+    lastSocket().serverOpen()
+    let heard = 0
+    const stop = onTrashChanged('m1', () => heard++)
+    trashChanged('m1')
+    expect(heard).toBe(1)
+    trashChanged('local')
+    trashChanged('m2')
+    expect(heard).toBe(1)
+    stop()
+    trashChanged('m1')
+    expect(heard).toBe(1)
   })
 })

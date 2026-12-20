@@ -420,6 +420,7 @@ export const texts = {
   downloadTooMany: (n: number) => `Select at most ${n} items to download.`,
   /** An item the panel could not change because the machine did not answer. */
   cantReachShort: "Can't reach this machine.",
+  uploadStopped: 'The upload stopped.',
   fileSize: (n: number) =>
     n < 1024
       ? `${n} B`
