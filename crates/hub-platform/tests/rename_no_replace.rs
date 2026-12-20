@@ -76,3 +76,18 @@ fn a_taken_name_is_left_alone() {
         }
     }
 }
+
+#[test]
+fn renames_past_260_characters() {
+    let dir = tempfile::tempdir().unwrap();
+    let deep = dir.path().join("d".repeat(200)).join("e".repeat(100));
+    fs::create_dir_all(&deep).unwrap();
+    let (from, to) = (deep.join("draft.md"), deep.join("final.md"));
+    fs::write(&from, b"text").unwrap();
+    assert!(to.as_os_str().len() > 300);
+    rename_no_replace(&from, &to).unwrap();
+    assert_eq!(fs::read(&to).unwrap(), b"text");
+    fs::write(&from, b"again").unwrap();
+    let err = rename_no_replace(&from, &to).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+}

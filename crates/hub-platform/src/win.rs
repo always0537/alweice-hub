@@ -107,11 +107,51 @@ pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     })
 }
 
+/// `path` as a NUL-terminated UTF-16 string, in the `\\?\` form when it is absolute: without it
+/// `MoveFileExW` stops at 260 characters (the executable does not declare `longPathAware`),
+/// where the standard library, which adds the prefix itself, does not.
 fn wide_path(path: &Path) -> Vec<u16> {
-    path.as_os_str()
+    verbatim(path)
+        .as_os_str()
         .encode_wide()
         .chain(std::iter::once(0))
         .collect()
+}
+
+/// `C:\a\b` as `\\?\C:\a\b` and `\\server\share\a` as `\\?\UNC\server\share\a`, with `.`
+/// and `..` resolved (a `\\?\` path takes every part literally). Anything else is returned as is.
+fn verbatim(path: &Path) -> PathBuf {
+    use std::path::{Component, Prefix};
+    let mut parts = path.components();
+    let mut out = match parts.next() {
+        Some(Component::Prefix(p)) => match p.kind() {
+            Prefix::Disk(d) => PathBuf::from(format!("\\\\?\\{}:\\", char::from(d))),
+            Prefix::UNC(server, share) => {
+                let mut s = std::ffi::OsString::from("\\\\?\\UNC\\");
+                s.push(server);
+                s.push("\\");
+                s.push(share);
+                s.push("\\");
+                PathBuf::from(s)
+            }
+            _ => return path.to_path_buf(),
+        },
+        _ => return path.to_path_buf(),
+    };
+    if !matches!(parts.next(), Some(Component::RootDir)) {
+        return path.to_path_buf();
+    }
+    let depth = out.components().count();
+    for part in parts {
+        match part {
+            Component::Normal(name) => out.push(name),
+            Component::ParentDir if out.components().count() > depth => {
+                out.pop();
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// What Windows uses when `PATHEXT` is not set.
@@ -706,6 +746,22 @@ mod tests {
     use super::check::{private_file_problem, read_acl};
     use super::*;
     use crate::common::tmp_leftovers;
+
+    #[test]
+    fn absolute_paths_become_verbatim() {
+        assert_eq!(
+            verbatim(Path::new(r"C:\a\.\b\..\c")),
+            PathBuf::from(r"\\?\C:\a\c")
+        );
+        assert_eq!(
+            verbatim(Path::new(r"\\nas\docs\x")),
+            PathBuf::from(r"\\?\UNC\nas\docs\x")
+        );
+        assert_eq!(verbatim(Path::new(r"C:\..")), PathBuf::from(r"\\?\C:\"));
+        for same in [r"\\?\C:\a", "rel\\a", r"C:a"] {
+            assert_eq!(verbatim(Path::new(same)), PathBuf::from(same));
+        }
+    }
 
     fn assert_private(path: &Path) {
         assert_eq!(private_file_problem(path).unwrap(), None);
