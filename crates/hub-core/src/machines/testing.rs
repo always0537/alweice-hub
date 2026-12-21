@@ -144,6 +144,15 @@ impl Machines {
         })
     }
 
+    /// Whether machine `id` was connected by `connect_for_test`.
+    pub(super) fn is_for_test(&self, id: &MachineId) -> bool {
+        self.inner
+            .table()
+            .entries
+            .get(id)
+            .is_some_and(|e| e.for_test)
+    }
+
     /// `refresh_token` of a machine of `connect_for_test`; `None` for any other machine.
     pub(super) fn token_for_test(&self, id: &MachineId) -> Option<bool> {
         let mut table = self.inner.table();

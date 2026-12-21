@@ -49,6 +49,7 @@ use crate::hub;
 use crate::lock::{self, Locks};
 use crate::log::Log;
 use crate::machines::add::Jobs;
+use crate::machines::datalink::DataLinks;
 use crate::machines::probes::Probes;
 use crate::machines::relay::Relay;
 use crate::machines::{self, Machines};
@@ -481,6 +482,10 @@ pub struct AppState {
     pub(crate) push: Arc<Push>,
     /// The remote machines (PRD-33) and their connections.
     pub(crate) machines: Arc<Machines>,
+    /// The file transfers' way to the machines (PRD-39). Nothing outside the tests asks for a
+    /// client yet: PRD39-S4a's transfer engine will.
+    #[allow(dead_code)]
+    pub(crate) datalinks: DataLinks,
     /// The events of the connected machines (PRD-33), for the event sockets.
     pub(crate) relay: Relay,
     /// The host key checks waiting for the user (PRD-33); empty at start.
@@ -616,8 +621,20 @@ pub struct RunningServer {
     sessions: Arc<Sessions>,
     agent_mcp: Arc<AgentMcp>,
     machines: Arc<Machines>,
+    /// `AppState::datalinks`, for tests.
+    #[cfg(feature = "test-hooks")]
+    datalinks: DataLinks,
     relay: Relay,
     task: JoinHandle<io::Result<()>>,
+}
+
+#[cfg(feature = "test-hooks")]
+async fn read_for_test(resp: Response, port: u16) -> Result<(u16, Vec<u8>, u16), String> {
+    let status = resp.status().as_u16();
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok((status, body.to_vec(), port))
 }
 
 impl RunningServer {
@@ -656,6 +673,54 @@ impl RunningServer {
 
     pub fn relay(&self) -> Relay {
         self.relay.clone()
+    }
+
+    /// `method` `path` to machine `id` with the file transfers' client
+    /// (`DataLinks::client`, `TransferClient::send`): the status, the body and the local port
+    /// the request went to. `Err` is the `Debug` text of the `LinkError` or `TransferError`.
+    #[cfg(feature = "test-hooks")]
+    pub async fn data_request_for_test(
+        &self,
+        id: &str,
+        method: &str,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> Result<(u16, Vec<u8>, u16), String> {
+        let client = self
+            .datalinks
+            .client(&id.to_string())
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        let method = Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
+        let resp = client
+            .send(method, path, body.as_ref())
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        read_for_test(resp, client.local_port()).await
+    }
+
+    /// [`RunningServer::data_request_for_test`] with `body` streamed
+    /// (`TransferClient::send_stream`).
+    #[cfg(feature = "test-hooks")]
+    pub async fn data_stream_for_test(
+        &self,
+        id: &str,
+        method: &str,
+        path: &str,
+        body: Vec<u8>,
+    ) -> Result<(u16, Vec<u8>, u16), String> {
+        let client = self
+            .datalinks
+            .client(&id.to_string())
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        let method = Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
+        let len = body.len() as u64;
+        let resp = client
+            .send_stream(method, path, len, Body::from(body))
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        read_for_test(resp, client.local_port()).await
     }
 
     /// How many event sockets another Hub relays this core through now.
@@ -872,6 +937,7 @@ pub async fn serve(
     );
     #[cfg(feature = "test-hooks")]
     let file_watch = files.watch.clone();
+    let datalinks = DataLinks::new((*machines).clone(), config.hooks.version().to_string());
     let state = Arc::new(AppState {
         port: addr.port(),
         log,
@@ -890,6 +956,7 @@ pub async fn serve(
         passkey_challenges: Challenges::default(),
         push,
         machines: machines.clone(),
+        datalinks: datalinks.clone(),
         relay: relay.clone(),
         probes,
         add_jobs: Jobs::default(),
@@ -929,6 +996,8 @@ pub async fn serve(
         sessions,
         agent_mcp,
         machines,
+        #[cfg(feature = "test-hooks")]
+        datalinks,
         relay,
         task,
     })

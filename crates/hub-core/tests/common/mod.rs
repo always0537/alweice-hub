@@ -417,6 +417,34 @@ impl TestCore {
         self.server.as_ref().unwrap().machines()
     }
 
+    /// `RunningServer::data_request_for_test`.
+    #[cfg(feature = "test-hooks")]
+    pub fn data_request(
+        &self,
+        id: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(u16, Vec<u8>, u16), String> {
+        let server = self.server.as_ref().unwrap();
+        self.rt
+            .block_on(server.data_request_for_test(id, method, path, body))
+    }
+
+    /// `RunningServer::data_stream_for_test`.
+    #[cfg(feature = "test-hooks")]
+    pub fn data_stream(
+        &self,
+        id: &str,
+        method: &str,
+        path: &str,
+        body: Vec<u8>,
+    ) -> Result<(u16, Vec<u8>, u16), String> {
+        let server = self.server.as_ref().unwrap();
+        self.rt
+            .block_on(server.data_stream_for_test(id, method, path, body))
+    }
+
     /// How many event sockets another Hub relays this core through now (`relay=1`).
     #[cfg(feature = "test-hooks")]
     pub fn relays(&self) -> usize {

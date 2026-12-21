@@ -296,9 +296,8 @@ pub(crate) async fn forward_get(
 /// What became of a request that got no answer to give back (see [`send_to`]).
 #[derive(Debug)]
 pub(crate) enum NotSent {
-    /// No answer: the connection could not be made or broke off. Nothing reads why yet: the
-    /// transfer client (PRD-39) will.
-    Unreachable(#[allow(dead_code)] String),
+    /// No answer: the connection could not be made or broke off.
+    Unreachable(String),
     /// The request could not be put together.
     Invalid,
     /// Its token was read again, and then the machine was no longer up.
