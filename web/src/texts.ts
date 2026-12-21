@@ -431,7 +431,6 @@ export const texts = {
   lockRoot: "Drives and your home folder can't be changed.",
   /** Asked when an item can't go to the trash: the dialog's title. */
   noTrashAsk: "Can't move this to the trash here. Delete it forever?",
-  deleteForever: 'Delete forever',
   pasteTooMany: (n: number) => `Select at most ${n} items to paste.`,
   /** An item the panel could not change because the machine did not answer. */
   cantReachShort: "Can't reach this machine.",

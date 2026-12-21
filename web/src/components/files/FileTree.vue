@@ -566,9 +566,6 @@ const rootDrop = computed(() => {
 </script>
 
 <template>
-  <!-- Before the tree: what follows the tree in the panel is the panel's bottom. -->
-  <RowMenu ref="menu" :machine="machine" @closed="onMenuClosed" />
-  <ForeverConfirm />
   <div
     ref="tree"
     role="tree"
@@ -586,6 +583,10 @@ const rootDrop = computed(() => {
     @focusin="focused = true"
     @focusout="onFocusOut"
   >
+    <!-- Inside the tree's element, so the tree stays one element (the panel shows and hides it
+    as one); both open in the top layer, so where they sit is not where they are drawn. -->
+    <RowMenu ref="menu" :machine="machine" @closed="onMenuClosed" />
+    <ForeverConfirm />
     <div class="relative" :style="{ height: `${rows.length * ROW_HEIGHT}px` }">
       <template v-for="{ row, i } in drawn" :key="row.key">
         <div
