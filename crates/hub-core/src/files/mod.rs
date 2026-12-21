@@ -8,7 +8,7 @@
 //! included, are never cached: what is in a file stays out of the browser's HTTP cache.
 
 pub(crate) mod content;
-mod download;
+pub(crate) mod download;
 pub(crate) mod jobs;
 mod link;
 pub(crate) mod list;

@@ -32,6 +32,7 @@ pub mod sessions;
 pub mod sessions_api;
 pub mod startup;
 pub mod store;
+mod transfers;
 mod update_api;
 mod web;
 mod webauthn;
