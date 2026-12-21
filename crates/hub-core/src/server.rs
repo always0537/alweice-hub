@@ -814,6 +814,12 @@ impl RunningServer {
         }
     }
 
+    /// Tells why transfer `id` waits, as an hour of waiting would (PRD39-S5).
+    #[cfg(feature = "test-hooks")]
+    pub async fn notify_stuck_for_test(&self, id: &str) {
+        self.queue.notify_stuck(&id.to_string()).await;
+    }
+
     /// Stops accepting, closes the event sockets and the machines' forwards, lets open
     /// requests finish and the sockets close (up to a few seconds) and returns. The live
     /// sessions are not ended here: see [`Sessions::shutdown`].
@@ -1086,6 +1092,14 @@ pub async fn serve(
     });
     // After the routes are up; no machine waits for another.
     machines.connect_all();
+    // Taken before `start_up`: a transfer it carries on with may end before a task would get
+    // to subscribe.
+    push::notifier::spawn_transfers(
+        state.push.clone(),
+        state.transfers.notices(),
+        (*state.machines).clone(),
+        state.closing.clone(),
+    );
     // After the machines start connecting: a transfer waits for one that is not there yet.
     state.transfers.start_up().await;
     state.transfers.start_cleanup();
