@@ -318,6 +318,8 @@ impl Transfers {
     }
 
     /// Every end and every stuck wait from now on (a slow receiver may miss some).
+    // Read by the pushes of PRD39-S6, which come later; until then by the tests only.
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub(crate) fn notices(&self) -> broadcast::Receiver<TransferNotice> {
         self.0.notices.subscribe()
     }

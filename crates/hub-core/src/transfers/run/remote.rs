@@ -298,8 +298,6 @@ fn conflict_name(c: OnConflict) -> &'static str {
     }
 }
 
-// For `check`, which PRD39-S4b uses.
-#[allow(dead_code)]
 fn list_kind(v: Option<&Value>) -> Option<Kind> {
     match v?.as_str()? {
         "dir" => Some(Kind::Dir),
@@ -308,7 +306,6 @@ fn list_kind(v: Option<&Value>) -> Option<Kind> {
     }
 }
 
-#[allow(dead_code)]
 fn checked_of(v: &Value) -> Option<Checked> {
     let items = v
         .get("items")?

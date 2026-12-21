@@ -117,8 +117,6 @@ impl Runner {
 
     /// Runs transfer `t` in the background until it ends or `cancel` fires. While a machine
     /// cannot be used it waits for it itself, saying so with [`RunEvent::Waiting`].
-    // Only the tests start a transfer until PRD39-S4b's queue does.
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub(crate) fn start(&self, t: TransferId, cancel: CancellationToken) -> RunHandle {
         let (events, rx) = unbounded_channel();
         let shared = Arc::new(Shared::default());
@@ -174,8 +172,6 @@ impl Shared {
     }
 }
 
-// Read by the tests until PRD39-S4b's queue reads it.
-#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
 pub(crate) struct RunHandle {
     /// Progress (at most once a second while running), Waiting, Resumed, then Ended once.
     pub events: UnboundedReceiver<RunEvent>,
@@ -189,15 +185,12 @@ impl RunHandle {
     }
 
     /// After `Resumed`: its turn has come; it goes on running.
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub(crate) fn resume(&self) {
         self.shared.resume.notify_one();
     }
 
     /// Bytes a second over the last 10 seconds while running; `None` otherwise or before 2
     /// seconds of it.
-    // For PRD39-S4b's I11.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn speed(&self) -> Option<u64> {
         let (_, bytes) = self.shared.progress();
         self.shared.speed().rate(Instant::now(), bytes)
