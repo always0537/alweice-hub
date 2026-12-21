@@ -233,6 +233,8 @@ export async function results(id: string): Promise<TransferResult[]> {
 
 /** Whether a transfer is being planned: the files panel says to wait. */
 export const transferPlanning = ref(false)
+/** Plans being made: one paste can be planned while another still is. */
+let planning = 0
 
 /** The most items one transfer takes (the core's limit); a folder counts as one. */
 const MAX_PATHS = 1000
@@ -291,6 +293,7 @@ async function makePlan(
 ): Promise<Plan> {
   const empty = bodyBytes({ op, from, to, dest, paths: [], final: false, plan: PLAN_ID })
   const batches = batchBy(paths, MAX_PATHS, BATCH_BYTES, empty)
+  planning++
   transferPlanning.value = true
   try {
     let plan: string | null = null
@@ -306,7 +309,8 @@ async function makePlan(
     }
     return got!
   } finally {
-    transferPlanning.value = false
+    planning = Math.max(0, planning - 1)
+    transferPlanning.value = planning > 0
   }
 }
 
@@ -392,4 +396,6 @@ export function resetTransfers(): void {
   stopListening?.()
   stopListening = null
   empty()
+  planning = 0
+  transferPlanning.value = false
 }
