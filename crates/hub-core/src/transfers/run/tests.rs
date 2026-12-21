@@ -1780,3 +1780,54 @@ async fn what_is_in_a_kept_folder_goes_under_its_new_name() {
     let calls = s.fake.calls();
     assert_eq!(calls.iter().filter(|c| *c == "finish 1 dir").count(), 2);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_small_file_that_grew_and_changed_again_fails_as_changed() {
+    let s = setup("copy", None, vec![dir(""), file("a", 10)]).await;
+    // It is a large file by now, and it changes once more while it is sent.
+    s.fake.add_x("/x/src/a", content(1, 9 * MIB), MTIME + 1);
+    let mut reads = 0;
+    s.fake.hook(move |call| {
+        (call == "read /x/src/a@0").then(|| {
+            reads += 1;
+            Act::Headers(9 * MIB, MTIME + reads)
+        })
+    });
+    assert_eq!(run(&s).await, EndState::Failed);
+    assert_eq!(
+        items(&s.db).await[1],
+        ("failed".into(), Some("CHANGED".into()))
+    );
+    let reads = s
+        .fake
+        .calls()
+        .iter()
+        .filter(|c| *c == "read /x/src/a@0")
+        .count();
+    assert_eq!(reads, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_large_file_at_y_counts_while_its_original_goes() {
+    let s = setup("move", None, vec![dir(""), file("big", 9 * MIB)]).await;
+    let gate = Arc::new(Semaphore::new(0));
+    let held = gate.clone();
+    s.fake.hook(move |call| {
+        call.starts_with("trash \"big\"")
+            .then(|| Act::Hold(held.clone()))
+    });
+    let h = start(&s);
+    while !s
+        .fake
+        .calls()
+        .iter()
+        .any(|c| c.starts_with("trash \"big\""))
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(transfer(&s.db).await.done_bytes, (9 * MIB) as i64);
+    gate.add_permits(1);
+    assert_eq!(to_end(h).await.0, EndState::Done);
+    assert_eq!(transfer(&s.db).await.done_bytes, (9 * MIB) as i64);
+}

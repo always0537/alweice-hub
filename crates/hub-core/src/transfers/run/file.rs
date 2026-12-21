@@ -21,7 +21,7 @@ use super::side::{BrokeOff, ByteStream, OFFSET_MISMATCH, Side, SideError};
 use super::{BREAKS, Ctx, Memo, Run, SMALL_AT_ONCE, SMALL_MAX, Shared, Stop, Why};
 use crate::files::manage::errors::ItemError;
 use crate::files::transfer::TransferKind;
-use crate::files::transfer::target::{Finish, OnConflict, Part};
+use crate::files::transfer::target::{Finish, OnConflict, Part, hex};
 use crate::machines::MachineId;
 
 const HASH_MISMATCH: &str = "HASH_MISMATCH";
@@ -33,10 +33,6 @@ const RANGE_NOT_SATISFIABLE: &str = "RANGE_NOT_SATISFIABLE";
 fn changed_error() -> SideError {
     let e = ItemError::changed();
     SideError::item(CHANGED, e.message)
-}
-
-fn hex(digest: &[u8]) -> String {
-    digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The small files under way, by item index, in the order they were started.
@@ -402,7 +398,8 @@ impl Run {
             finishing: it.state == ItemState::Finishing,
             sha: None,
             adopt: false,
-            memo: Memo::default(),
+            // A small file that grew went through a change already.
+            memo: self.ctx.memo(it.seq),
             breaks: 0,
             broke_on: None,
             last_len: None,
@@ -419,7 +416,6 @@ impl Run {
             }
         };
         self.large = None;
-        self.shared.inflight.store(0, Ordering::SeqCst);
         self.items[i].size = l.size;
         self.items[i].mtime = l.mtime;
         match result {

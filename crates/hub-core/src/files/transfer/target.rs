@@ -667,7 +667,7 @@ fn on_exists(state: &AppState, conflict: OnConflict) -> OnExists<'_> {
     }
 }
 
-fn hex(digest: &[u8]) -> String {
+pub(crate) fn hex(digest: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 

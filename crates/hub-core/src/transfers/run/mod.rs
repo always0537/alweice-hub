@@ -425,7 +425,8 @@ impl Run {
     fn count_done_before(&self) {
         let (mut files, mut bytes) = (0, 0);
         for it in &self.items {
-            if it.state.ended() && matches!(it.kind, Some(TransferKind::File | TransferKind::Link))
+            if it.state.counted()
+                && matches!(it.kind, Some(TransferKind::File | TransferKind::Link))
             {
                 files += 1;
                 if it.kind == Some(TransferKind::File) {
@@ -515,12 +516,15 @@ impl Run {
         now: bool,
     ) {
         let it = &mut self.items[i];
-        let was_ended = it.state.ended();
+        let was_counted = it.state.counted();
         it.state = state;
-        if state.ended() && !was_ended && it.kind != Some(TransferKind::Dir) {
+        if state.counted() && !was_counted && it.kind != Some(TransferKind::Dir) {
             self.shared.files.fetch_add(1, Ordering::SeqCst);
             if it.kind == Some(TransferKind::File) {
                 self.shared.bytes.fetch_add(it.size, Ordering::SeqCst);
+                // Only the large file under way has bytes in flight, and only one is: once it
+                // counts whole they would count twice.
+                self.shared.inflight.store(0, Ordering::SeqCst);
             }
         }
         let update = ItemUpdate {

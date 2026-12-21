@@ -53,6 +53,15 @@ impl ItemState {
         }
     }
 
+    /// Whether it counts as done with in the progress: at Y (its original may still go), or
+    /// ended.
+    pub(super) fn counted(self) -> bool {
+        matches!(
+            self,
+            ItemState::Placed | ItemState::Done | ItemState::Failed
+        )
+    }
+
     /// Whether nothing more is done with the item.
     pub(super) fn ended(self) -> bool {
         matches!(self, ItemState::Done | ItemState::Failed)
