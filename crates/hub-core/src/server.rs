@@ -499,6 +499,8 @@ pub struct AppState {
     // Only the tests start a transfer until PRD39-S4b's queue does.
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub(crate) transfer_runner: Arc<Runner>,
+    /// The transfers planned and not started yet (PRD-39 I11).
+    pub(crate) transfer_plans: crate::transfers::plan::Plans,
     /// The events of the connected machines (PRD-33), for the event sockets.
     pub(crate) relay: Relay,
     /// The host key checks waiting for the user (PRD-33); empty at start.
@@ -1043,6 +1045,7 @@ pub async fn serve(
             datalinks: datalinks.clone(),
             transfer_sides,
             transfer_runner: Arc::new(runner),
+            transfer_plans: Default::default(),
             relay: relay.clone(),
             probes,
             add_jobs: Jobs::default(),

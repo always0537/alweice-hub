@@ -16,9 +16,11 @@ use axum::{Extension, Json, Router};
 use serde_json::{Value, json};
 use tower_http::set_header::SetResponseHeaderLayer;
 
+use super::plan::{self, Env};
 use crate::auth::Auth;
 use crate::error::ApiError;
 use crate::lock::browser_sign_in;
+use crate::machines::MachineId;
 use crate::server::AppState;
 
 pub(crate) const TRANSFERS_PATH: &str = "/api/transfers";
@@ -47,16 +49,33 @@ fn answer(result: Result<Value, ApiError>) -> Response {
     }
 }
 
-/// `POST /api/transfers/plan`.
+/// `POST /api/transfers/plan`: one batch of a plan. No time limit: walking many files takes a
+/// while, and the browser waits for it.
 async fn plan(
-    State(_state): State<Arc<AppState>>,
+    State(state): State<Arc<AppState>>,
     auth: Option<Extension<Auth>>,
-    _body: Result<Bytes, BytesRejection>,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Err(resp) = browser_sign_in(auth) {
         return resp;
     }
-    answer(Err(ApiError::plan_gone()))
+    let body = match crate::body::object(body) {
+        Ok(body) => body,
+        Err(e) => return e.into_response(),
+    };
+    let machines = state.machines.clone();
+    let machine = move |m: &MachineId| machines.get(m).map(|view| (view, machines.is_updating(m)));
+    let internal = |context: &str, e: String| state.internal(context, e);
+    let env = Env {
+        sides: &*state.transfer_sides,
+        db: &state.db,
+        home: state.config.home.as_deref(),
+        machine: &machine,
+        local_windows: hub_platform::host_os() == hub_platform::HostOs::Windows,
+        now: state.config.clock.now(),
+        internal: &internal,
+    };
+    answer(plan::post(&env, &state.transfer_plans, &body).await)
 }
 
 /// `POST /api/transfers`: starts a planned transfer.

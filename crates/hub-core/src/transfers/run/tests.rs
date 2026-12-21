@@ -375,19 +375,17 @@ async fn a_remote_offset_mismatch_answers_the_length() {
 
 // ---- the engine, with a fake pair of machines ----
 
-mod fake;
-
 use std::sync::Mutex;
 use std::time::Duration;
 
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use self::fake::{Act, Fake, FakeSides, X, Y};
 use super::speed::{Speed, eta};
 use super::{EndState, RunEvent, RunHandle, Runner};
 use crate::clock::ManualClock;
 use crate::server::Db;
+use crate::transfers::fake::{Act, Fake, FakeSides, X, Y};
 
 const T: &str = "01JF0000000000000000000000";
 const MIB: u64 = 1024 * 1024;

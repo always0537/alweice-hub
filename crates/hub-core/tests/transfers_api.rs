@@ -155,3 +155,175 @@ fn the_transfers_are_never_forwarded() {
         seen.iter().map(|r| &r.path).collect::<Vec<_>>()
     );
 }
+
+/// A signed in, B its machine `m1`.
+struct Two {
+    a: TestCore,
+    b: TestCore,
+    cookie: String,
+}
+
+fn two() -> Two {
+    let a = core();
+    let b = core();
+    connect_to(&a, "m1", &b);
+    let cookie = sign_in(&a);
+    Two { a, b, cookie }
+}
+
+impl Two {
+    fn post(&self, path: &str, body: &Value) -> Resp {
+        browser(&self.a, &self.cookie, "POST", path, Some(&body.to_string()))
+    }
+
+    fn get(&self, path: &str) -> Resp {
+        browser(&self.a, &self.cookie, "GET", path, None)
+    }
+
+    /// `<A home>/data` with `a.txt` and `sub/b.bin`; `<B home>/in`, empty.
+    fn data(&self) -> (String, String) {
+        let src = self.a.home().join("data");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("a.txt"), "aaa").unwrap();
+        fs::write(src.join("sub").join("b.bin"), "bbbbb").unwrap();
+        let dest = self.b.home().join("in");
+        fs::create_dir_all(&dest).unwrap();
+        (s(&src), s(&dest))
+    }
+
+    fn plan(&self, op: &str, paths: &[&str], dest: &str) -> Resp {
+        self.post(
+            "/api/transfers/plan",
+            &json!({"op": op, "from": "local", "paths": paths, "to": "m1", "dest": dest}),
+        )
+    }
+}
+
+fn assert_code(r: &Resp, status: u16, code: &str) {
+    assert_eq!((r.status, r.code().as_str()), (status, code), "{}", r.body);
+}
+
+// ---- V1 ----
+
+#[test]
+fn a_plan_answers_what_would_go() {
+    let t = two();
+    let (src, dest) = t.data();
+    let r = t.plan("copy", &[&src], &dest);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    let got = r.json();
+    let id = got["plan"].as_str().unwrap();
+    assert_eq!(id.len(), 26, "{id}");
+    assert_eq!(
+        got,
+        json!({"plan": id, "files": 2, "bytes": 8, "conflicts": [], "renamed": []})
+    );
+    // Planning makes nothing at B.
+    assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+}
+
+// ---- V2 ----
+
+#[test]
+fn a_name_taken_at_y_is_a_conflict() {
+    let t = two();
+    let (src, dest) = t.data();
+    fs::create_dir_all(Path::new(&dest).join("data")).unwrap();
+    fs::write(Path::new(&dest).join("data").join("a.txt"), "old").unwrap();
+    let r = t.plan("copy", &[&src], &dest);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        r.json()["conflicts"],
+        json!([{"rel": "data/a.txt", "existing": "file", "incoming": "file"}])
+    );
+}
+
+// ---- V5 ----
+
+#[test]
+fn a_plan_comes_in_batches() {
+    let mut t = two();
+    let (src, dest) = t.data();
+    let other = t.a.home().join("c.txt");
+    fs::write(&other, "cc").unwrap();
+    let r = t.post(
+        "/api/transfers/plan",
+        &json!({"op": "copy", "from": "local", "paths": [src], "to": "m1", "dest": dest,
+                "final": false}),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    let id = r.json()["plan"].as_str().unwrap().to_string();
+    assert_eq!(r.json(), json!({"plan": id}));
+    let r = t.post(
+        "/api/transfers/plan",
+        &json!({"plan": id, "paths": [s(&other)], "final": true}),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["files"], 3);
+    assert_eq!(r.json()["bytes"], 10);
+    let r = t.post(
+        "/api/transfers/plan",
+        &json!({"plan": "01JF9999999999999999999999", "paths": [s(&other)]}),
+    );
+    assert_code(&r, 404, "PLAN_GONE");
+    // Gone once kept for ten minutes.
+    let r = t.post(
+        "/api/transfers/plan",
+        &json!({"op": "copy", "from": "local", "paths": [s(&other)], "to": "m1",
+                "dest": dest, "final": false}),
+    );
+    let late = r.json()["plan"].as_str().unwrap().to_string();
+    t.a.clock.advance(600);
+    // The sign-in locks after that long too.
+    t.cookie = sign_in(&t.a);
+    let r = t.post("/api/transfers/plan", &json!({"plan": late, "paths": []}));
+    assert_code(&r, 404, "PLAN_GONE");
+    // At most 1000 paths in all.
+    let many: Vec<String> = (0..600).map(|n| format!("{src}/{n}")).collect();
+    let r = t.post(
+        "/api/transfers/plan",
+        &json!({"op": "copy", "from": "local", "paths": many, "to": "m1", "dest": dest,
+                "final": false}),
+    );
+    let id = r.json()["plan"].as_str().unwrap().to_string();
+    let more: Vec<String> = (600..1001).map(|n| format!("{src}/{n}")).collect();
+    let r = t.post("/api/transfers/plan", &json!({"plan": id, "paths": more}));
+    assert_code(&r, 400, "BAD_REQUEST");
+}
+
+// ---- V6 ----
+
+#[test]
+fn a_machine_that_cannot_be_used_is_refused() {
+    let t = two();
+    let (src, dest) = t.data();
+    connect_route(&t.a, "m2", hub_core::machines::Route::Offline);
+    connect_route(&t.a, "m3", hub_core::machines::Route::Incompatible);
+    let to =
+        |m: &str| json!({"op": "copy", "from": "local", "paths": [src], "to": m, "dest": dest});
+    let r = t.post("/api/transfers/plan", &to("m2"));
+    assert_code(&r, 409, "MACHINE_UNAVAILABLE");
+    assert!(
+        r.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("m2")
+    );
+    let r = t.post("/api/transfers/plan", &to("m3"));
+    assert_code(&r, 409, "MACHINE_INCOMPATIBLE");
+    assert!(
+        r.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("m3")
+    );
+    let r = t.post("/api/transfers/plan", &to("local"));
+    assert_code(&r, 400, "BAD_REQUEST");
+    let r = t.post("/api/transfers/plan", &to("nope"));
+    assert_code(&r, 404, "MACHINE_NOT_FOUND");
+    let mut bad_op = to("m1");
+    bad_op["op"] = json!("link");
+    let r = t.post("/api/transfers/plan", &bad_op);
+    assert_code(&r, 400, "BAD_REQUEST");
+}
