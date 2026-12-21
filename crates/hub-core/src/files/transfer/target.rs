@@ -688,6 +688,7 @@ pub(crate) async fn finish(state: &AppState, f: &Finish) -> Result<PathBuf, ApiE
     let mut turn = parts.take(&f.id).await;
     let done = match (placed(state, &f.id).await, f.kind, file) {
         (Err(e), ..) => Err(e),
+        (Ok(Some(path)), TransferKind::Dir, _) => refresh_kept_dir(path, f).await,
         (Ok(Some(path)), ..) => Ok(path),
         (Ok(None), TransferKind::File, Some((size, sha256, mtime))) => {
             finish_file(state, f, &part, &mut turn, size, &sha256, mtime).await
@@ -734,6 +735,18 @@ async fn finish_file(
         .await
         .map_err(ItemError::into_api)?;
     record_placed(state, &f.id, &path, sha256).await;
+    Ok(path)
+}
+
+/// A folder finish for an id already placed: a folder kept beside a file. The engine sends it
+/// again once the folder's contents are done (DESIGN detail 24), so its time and mode are set
+/// on the folder made then; nothing new is made.
+async fn refresh_kept_dir(path: PathBuf, f: &Finish) -> Result<PathBuf, ApiError> {
+    let at = path.clone();
+    let is_dir = blocking(move || Ok(fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir()))).await?;
+    if is_dir {
+        set_times(&path, f.mtime, f.mode).await?;
+    }
     Ok(path)
 }
 

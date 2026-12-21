@@ -835,6 +835,27 @@ fn a_folder_meeting_a_file_goes_as_asked() {
     assert_eq!(again.json(), r.json());
     assert_eq!(names_in(&dir), vec!["d", "d (1)"]);
 
+    // Sent again once the folder's contents are done: the time and mode are set on it.
+    let mut after = dir_finish(ID, &dest, "keep");
+    after["mtime"] = json!(MTIME + 3_600_000);
+    after["mode"] = json!(0o750);
+    let r2 = finish(&c, &cookie, &after);
+    assert_eq!(r2.status, 200, "{}", r2.body);
+    assert_eq!(r2.json(), r.json());
+    assert_eq!(mtime_secs(&kept), (MTIME / 1000 + 3600) as u64);
+    assert_mode(&kept, 0o750);
+    assert_eq!(names_in(&dir), vec!["d", "d (1)"]);
+
+    // The folder put there is no longer a folder: only its path is answered.
+    fs::remove_dir(&kept).unwrap();
+    fs::write(&kept, b"now a file").unwrap();
+    let r3 = finish(&c, &cookie, &after);
+    assert_eq!(r3.status, 200, "{}", r3.body);
+    assert_eq!(r3.json(), r.json());
+    assert_eq!(fs::read(&kept).unwrap(), b"now a file");
+    fs::remove_file(&kept).unwrap();
+    fs::create_dir(&kept).unwrap();
+
     let id = "01JF0000000000000000000000-18";
     let r = finish(&c, &cookie, &dir_finish(id, &dest, "replace"));
     assert_eq!(r.status, 200, "{}", r.body);
