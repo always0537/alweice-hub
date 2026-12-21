@@ -6,6 +6,7 @@ import { reactive } from 'vue'
 import type { MachineId } from '../api'
 import { deletePaths, restoreAsking, type ItemResult } from './manage'
 import { notify } from './notice'
+import { isUnder } from './panel'
 import { baseName, parentOf, pathKey } from './path'
 import { refreshFolder } from './tree'
 import { clearSelection, confirmWorkFolders } from './treeActions'
@@ -40,7 +41,10 @@ function refreshParents(m: MachineId, paths: string[]): void {
   for (const parent of parents.values()) void refreshFolder(m, parent)
 }
 
-export async function deleteItems(m: MachineId, paths: string[]): Promise<void> {
+export async function deleteItems(m: MachineId, chosen: string[]): Promise<void> {
+  // An item inside a folder also chosen goes with that folder: sent on its own, the core would
+  // find it gone and count it as failed.
+  const paths = chosen.filter((p) => !chosen.some((q) => isUnder(m, p, q)))
   if (paths.length === 0 || !(await confirmWorkFolders(m, paths))) return
   const first = await deletePaths(m, paths)
   let results: ItemResult[] = first

@@ -8,6 +8,7 @@ import { closeRightPanel, resetRightPanel } from '../src/workspace/layout'
 import { answer, settle, useFakeCore, wrapper } from './harness'
 import {
   byTest,
+  dir,
   file,
   itemOf,
   LIST,
@@ -94,6 +95,25 @@ describe('deleting (V12)', () => {
     await settle()
     expect(sent(RESTORE)).toEqual([{ ids: ['t1', 't2'] }])
     expect(noticeText()).toBe('Restored 2 items.')
+  })
+})
+
+describe('a folder and an item in it', () => {
+  it('only the folder is sent: the item goes with it', async () => {
+    signedIn()
+    answer(LIST('/w/p'), page('/w/p', [dir('d'), file('a.txt')], { parent: '/w' }))
+    answer(LIST('/w/p/d'), page('/w/p/d', [file('in.txt')], { parent: '/w/p' }))
+    await openPanel()
+    await itemOf('/w/p/d').trigger('click')
+    await settle()
+    await itemOf('/w/p/d/in.txt').trigger('click', { ctrlKey: true })
+    await itemOf('/w/p/d').trigger('click', { ctrlKey: true })
+    await settle()
+    answer(DELETE, deleted({ path: '/w/p/d', trashId: 't1' }))
+    await wrapper.get('[data-test=selection-bar] [data-action=delete]').trigger('click')
+    await settle()
+    expect(sent(DELETE)).toEqual([{ paths: ['/w/p/d'], forever: false }])
+    expect(noticeText()).toBe('Deleted d.')
   })
 })
 
