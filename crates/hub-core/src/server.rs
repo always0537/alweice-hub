@@ -804,6 +804,7 @@ pub async fn serve(
                     }
                 }),
                 start_wait: config.hooks.remote_start_wait(),
+                data_links: true,
             },
         ))
     };

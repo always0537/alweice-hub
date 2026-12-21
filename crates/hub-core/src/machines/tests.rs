@@ -451,6 +451,15 @@ fn row(id: &str, created_at: i64) -> MachineRow {
 }
 
 fn harness(rows: Vec<MachineRow>) -> Harness {
+    harness_of(rows, false)
+}
+
+/// A harness whose connections open a data link too: the test answers that forward as well.
+fn harness_with_data_links(rows: Vec<MachineRow>) -> Harness {
+    harness_of(rows, true)
+}
+
+fn harness_of(rows: Vec<MachineRow>, data_links: bool) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let conn = crate::store::open(dir.path()).unwrap();
     for r in &rows {
@@ -487,6 +496,7 @@ fn harness(rows: Vec<MachineRow>) -> Harness {
                 seen.lock().unwrap().push((kind.to_string(), data));
             }),
             start_wait: START_WAIT,
+            data_links,
         },
     );
     Harness {
@@ -616,6 +626,47 @@ impl Harness {
                 )
             })
             .collect()
+    }
+
+    /// Answers the data link's forward, which comes after `GET /api/hub`; returns its control.
+    async fn data_forward(&mut self, local_port: u16) -> ForwardControl {
+        match self.next().await {
+            Call::Forward { port, cmd, reply } => {
+                assert_eq!(port, 7800);
+                assert_eq!(cmd, RemoteKind::Linux.data_hold().to_ssh_arg());
+                let (forward, control) = fake_forward(local_port);
+                let _ = reply.send(Ok(forward));
+                control
+            }
+            other => panic!("expected the data link, got {other:?}"),
+        }
+    }
+
+    /// [`Harness::connected`] of a harness with data links: the forward's control and the data
+    /// link's.
+    async fn connected_with_data(
+        &mut self,
+        id: &str,
+        hub_id: &str,
+    ) -> (ForwardControl, ForwardControl) {
+        let machines = self.machines.clone();
+        let id_owned = id.to_string();
+        let task = tokio::spawn(async move { machines.connect(&id_owned).await });
+        let control = self.up_to_forward(4100).await;
+        self.after_forward(
+            &status_json(Some(hub_id), json!(true), false),
+            "tok-1",
+            API_VERSION,
+        )
+        .await;
+        let data = self.data_forward(5100).await;
+        task.await.unwrap();
+        assert_eq!(self.view(id).state, MachineState::Connected);
+        (control, data)
+    }
+
+    fn log_text(&self) -> String {
+        std::fs::read_to_string(self._dir.path().join("logs").join("core.log")).unwrap_or_default()
     }
 
     fn no_more_calls(&mut self) {
@@ -2012,4 +2063,184 @@ fn the_result_file_is_read_from_the_default_data_folder() {
             r#"Get-Content -Raw "$env:USERPROFILE\.alweice-hub\update-result.json""#
         )
     );
+}
+
+// ---- the data link (PRD-39) ----
+
+#[tokio::test(start_paused = true)]
+async fn connecting_opens_the_data_link_before_the_machine_is_connected() {
+    let mut h = harness_with_data_links(vec![row("m1", 1)]);
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.connect(&"m1".to_string()).await });
+    let _forward = h.up_to_forward(4100).await;
+    h.after_forward(
+        &status_json(Some("hub-m1"), json!(true), false),
+        "tok-1",
+        API_VERSION,
+    )
+    .await;
+    let reply = match h.next().await {
+        Call::Forward { port, cmd, reply } => {
+            assert_eq!(port, 7800);
+            assert_eq!(cmd, RemoteKind::Linux.data_hold().to_ssh_arg());
+            reply
+        }
+        other => panic!("expected the data link, got {other:?}"),
+    };
+    assert_eq!(h.view("m1").state, MachineState::Connecting);
+    let (data, data_control) = fake_forward(5100);
+    let _ = reply.send(Ok(data));
+    task.await.unwrap();
+    assert_eq!(h.view("m1").state, MachineState::Connected);
+    assert_eq!(
+        h.states(),
+        vec![state("connecting", None), state("connected", None)]
+    );
+    // Requests other than the transfers still go through the first forward.
+    assert_eq!(
+        h.machines.route(&"m1".to_string()),
+        Route::Up {
+            base: "http://127.0.0.1:4100".into(),
+            host: "127.0.0.1:7800".into(),
+            token: "tok-1".into(),
+        }
+    );
+    assert!(!data_control.is_closed());
+    h.no_more_calls();
+}
+
+#[test]
+fn the_data_link_only_waits_for_its_stdin() {
+    assert_eq!(
+        RemoteKind::Linux.data_hold().to_ssh_arg(),
+        "sh -c 'cat >/dev/null'"
+    );
+    assert_eq!(
+        RemoteKind::Windows.data_hold().to_ssh_arg(),
+        RemoteCmd::powershell("[void][Console]::In.ReadToEnd()").to_ssh_arg()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_data_link_that_does_not_open_leaves_the_machine_connected() {
+    let mut h = harness_with_data_links(vec![row("m1", 1)]);
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.connect(&"m1".to_string()).await });
+    let forward = h.up_to_forward(4100).await;
+    h.after_forward(
+        &status_json(Some("hub-m1"), json!(true), false),
+        "tok-1",
+        API_VERSION,
+    )
+    .await;
+    match h.next().await {
+        Call::Forward { reply, .. } => {
+            let _ = reply.send(Err(SshError::Timeout));
+        }
+        other => panic!("expected the data link, got {other:?}"),
+    }
+    task.await.unwrap();
+    assert_eq!(h.view("m1").state, MachineState::Connected);
+    assert_eq!(
+        h.states(),
+        vec![state("connecting", None), state("connected", None)]
+    );
+    assert!(!forward.is_closed());
+    assert!(
+        h.log_text()
+            .contains("Couldn't open the data link of machine box-m1: "),
+        "{}",
+        h.log_text()
+    );
+    h.no_more_calls();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_data_link_closes_with_the_connection() {
+    let mut h = harness_with_data_links(vec![row("m1", 1), row("m2", 2)]);
+    let m1 = "m1".to_string();
+
+    let (forward, data) = h.connected_with_data("m1", "hub-m1").await;
+    h.machines.disconnect(&m1, Reason::Disconnected).await;
+    // Both closed by the time disconnect returns.
+    assert!(forward.is_closed() && data.is_closed());
+
+    let (mut forward, mut data) = h.connected_with_data("m1", "hub-m1").await;
+    h.machines.remove(&m1);
+    forward.wait_closed().await;
+    data.wait_closed().await;
+
+    let (a, a_data) = h.connected_with_data("m2", "hub-m2").await;
+    h.machines.shutdown().await;
+    assert!(a.is_closed() && a_data.is_closed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_data_link_closes_when_the_forward_ends_by_itself() {
+    let mut h = harness_with_data_links(vec![row("m1", 1)]);
+    let (forward, mut data) = h.connected_with_data("m1", "hub-m1").await;
+    forward.end.send(SshError::Timeout).unwrap();
+    data.wait_closed().await;
+    assert_eq!(h.view("m1").reason, Some(Reason::Disconnected));
+    // Nothing opens it again by itself.
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    h.no_more_calls();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_opened_link_not_attached_closes_its_data_link_too() {
+    let mut h = harness_with_data_links(vec![]);
+    let machines = h.machines.clone();
+    let pinned = Pinned {
+        target: hub_ssh::parse_target("wc@box.example").unwrap(),
+        alias: "alweice-new".into(),
+    };
+    let task = tokio::spawn(async move { machines.open(&pinned, "linux").await });
+    let mut forward = h.up_to_forward(4200).await;
+    h.after_forward(
+        &status_json(Some("hub-new"), json!(true), false),
+        "t",
+        API_VERSION,
+    )
+    .await;
+    let mut data = h.data_forward(5200).await;
+    let opened = task.await.unwrap().unwrap();
+    assert!(!forward.is_closed() && !data.is_closed());
+    opened.close().await;
+    forward.wait_closed().await;
+    data.wait_closed().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn disconnect_while_the_data_link_opens_closes_both() {
+    let mut h = harness_with_data_links(vec![row("m1", 1)]);
+    let machines = h.machines.clone();
+    let task = tokio::spawn(async move { machines.connect(&"m1".to_string()).await });
+    let mut forward = h.up_to_forward(4100).await;
+    h.after_forward(
+        &status_json(Some("hub-m1"), json!(true), false),
+        "tok-1",
+        API_VERSION,
+    )
+    .await;
+    let reply = match h.next().await {
+        Call::Forward { reply, .. } => reply,
+        other => panic!("expected the data link, got {other:?}"),
+    };
+    h.machines
+        .disconnect(&"m1".to_string(), Reason::Disconnected)
+        .await;
+    let (data, mut data_control) = fake_forward(5100);
+    let _ = reply.send(Ok(data));
+    task.await.unwrap();
+    forward.wait_closed().await;
+    data_control.wait_closed().await;
+    assert_eq!(
+        h.states(),
+        vec![
+            state("connecting", None),
+            state("offline", Some("disconnected"))
+        ]
+    );
+    h.no_more_calls();
 }

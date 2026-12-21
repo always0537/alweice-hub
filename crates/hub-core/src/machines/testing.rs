@@ -68,6 +68,8 @@ impl Machines {
                 watcher: tokio::spawn(async move {
                     let _ = stopped.await;
                 }),
+                // No SSH, so no data link: a transfer goes to `base` (`DataLinks::client`).
+                data: None,
             });
             entry.generation = generation;
             entry.state = MachineState::Connected;
