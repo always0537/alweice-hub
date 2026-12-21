@@ -1,9 +1,10 @@
-// Pasting what was cut or copied on another machine (PRD-39 S7): planning the transfer, in
-// batches when it is long, the questions asked before it starts, a machine that cannot take part,
-// a plan gone, and the wait while it is planned (V5–V13).
+// Pasting what was cut or copied on another machine (PRD-39 S7): when the menu offers Paste and
+// what it says when an older Hub keeps it from doing so, planning the transfer, in batches when it
+// is long, the questions asked before it starts, a machine that cannot take part, a plan gone, and
+// the wait while it is planned (V3–V13).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type MachineView, type Session } from '../src/api'
-import { setClipboard } from '../src/files/clipboard'
+import { clipboard, setClipboard } from '../src/files/clipboard'
 import { resetConflicts } from '../src/files/conflicts'
 import { hideNotice } from '../src/files/notice'
 import { resetTree } from '../src/files/tree'
@@ -11,7 +12,23 @@ import { clearSelection } from '../src/files/treeActions'
 import { planAndStart, type Transfer, transfers } from '../src/files/transfers'
 import { closeRightPanel, resetRightPanel } from '../src/workspace/layout'
 import { answer, calls, error, later, sessionOf, settle, useFakeCore, wrapper } from './harness'
-import { dir, file, hello, LIST, m1, openPanel, page, S1, sent, signedIn } from './tree-helpers'
+import {
+  byTest,
+  dir,
+  file,
+  hello,
+  LIST,
+  m1,
+  menuItems,
+  menuNotes,
+  openMenu,
+  openPanel,
+  page,
+  pick,
+  S1,
+  sent,
+  signedIn,
+} from './tree-helpers'
 
 useFakeCore()
 
@@ -69,18 +86,26 @@ const planned = (over: Record<string, unknown> = {}) => ({
 })
 const started = (id = 'P1') => ({ status: 200, body: { transfer: transfer(id) } })
 
+/** Conversation S8 on m2, in `/in`: the panel on m2 shows its folder. */
+const S8 = sessionOf('S8', { cwd: '/in' })
+
 /**
- * This machine with the panel at `/w/p`, and machines m1 (`box-1`) and m2 (`box-2`) as `over`
- * says; m1 holds `onM1`.
+ * Machines m1 (`box-1`) and m2 (`box-2`) as `m1` and `m2` say, m1 holding `onM1`; the panel at
+ * `/w/p` on this machine (folders `docs`, `hub` that takes nothing, file `a.txt`), or at `/in` on
+ * m2 (folder `d`) with `panelOn: 'm2'`.
  */
 async function machines(
-  over: { m1?: Partial<MachineView>; m2?: Partial<MachineView> } = {},
-  onM1: Session[] = [],
+  opts: {
+    m1?: Partial<MachineView>
+    m2?: Partial<MachineView>
+    onM1?: Session[]
+    panelOn?: 'local' | 'm2'
+  } = {},
 ) {
-  signedIn([S1], [box('m1', over.m1), box('m2', over.m2)])
+  signedIn([S1], [box('m1', opts.m1), box('m2', opts.m2)])
   for (const [id, list] of [
-    ['m1', onM1],
-    ['m2', []],
+    ['m1', opts.onM1 ?? []],
+    ['m2', [S8]],
   ] as const) {
     answer(`GET /api/machines/${id}/api/sessions`, {
       status: 200,
@@ -89,8 +114,22 @@ async function machines(
     answer(`GET /api/machines/${id}/api/agents`, { status: 200, body: { agents: [] } })
     for (const s of list) answer(`GET /api/machines/${id}/api/sessions/${s.id}/items`, 'pending')
   }
-  answer(LIST('/w/p'), page('/w/p', [dir('docs'), file('a.txt')], { parent: '/w' }))
-  await openPanel()
+  answer('POST /api/machines/m2/api/files/watch', {
+    status: 200,
+    body: { lease: 'L2', watching: ['/in'], fallback: [] },
+  })
+  answer('POST /api/machines/m2/api/files/stat', {
+    status: 200,
+    body: { items: [{ path: '/in', kind: 'dir', mtime: 1 }] },
+  })
+  answer(LIST('/in', 0, 'm2'), page('/in', [dir('d')]))
+  answer(
+    LIST('/w/p'),
+    page('/w/p', [dir('docs'), dir('hub', { lock: 'hub', inside: true }), file('a.txt')], {
+      parent: '/w',
+    }),
+  )
+  await openPanel(opts.panelOn === 'm2' ? '/m/m2/sessions/S8' : '/sessions/S1')
   await hello({ m1: 'Rm1', m2: 'Rm2' })
 }
 
@@ -168,7 +207,7 @@ describe("a chat's working folder (V8)", () => {
   const working = [sessionOf('S9', { title: 'Train', cwd: '/r/x' })]
 
   it("asks before a move, naming that machine's chats; Cancel sends nothing", async () => {
-    await machines({}, working)
+    await machines({ onM1: working })
     const tried = planAndStart('move', 'm1', ['/r/x'], 'm2', '/in')
     await settle()
     expect(dialog()?.querySelector('[data-test=work-folders-chat]')?.textContent?.trim()).toBe(
@@ -180,7 +219,7 @@ describe("a chat's working folder (V8)", () => {
   })
 
   it('does not ask before a copy', async () => {
-    await machines({}, working)
+    await machines({ onM1: working })
     answer(PLAN, planned())
     answer(START, started())
     expect(await planAndStart('copy', 'm1', ['/r/x'], 'm2', '/in')).toBe(true)
@@ -356,5 +395,154 @@ describe('the wait (V13)', () => {
     expect(await tried).toBe(true)
     await vi.advanceTimersByTimeAsync(0)
     expect(planning().exists()).toBe(false)
+  })
+})
+
+describe('Paste in the menu (V3)', () => {
+  it("offers Paste for another machine's items, on a folder of m2 or of this machine", async () => {
+    await machines({ panelOn: 'm2' })
+    setClipboard({ machine: 'm1', op: 'copy', paths: ['/a'] })
+    await openMenu('/in/d')
+    expect(menuItems()).toContain('Paste')
+  })
+
+  it('on this machine too, but not on a folder that takes nothing', async () => {
+    await machines()
+    setClipboard({ machine: 'm1', op: 'copy', paths: ['/a'] })
+    await openMenu('/w/p/docs')
+    expect(menuItems()).toContain('Paste')
+    await openMenu('/w/p/hub')
+    expect(menuItems()).not.toContain('Paste')
+  })
+
+  type Over = { m1?: Partial<MachineView>; m2?: Partial<MachineView> }
+  const without: [string, Over][] = [
+    ['the source offline', { m1: { state: 'offline', reason: 'unreachable' } }],
+    ['the source incompatible', { m1: { compatible: false, remoteApi: 2 } }],
+    ['the source without transfers', { m1: { features: ['files', 'files-manage'] } }],
+    ['the destination without transfers', { m2: { features: ['files', 'files-manage'] } }],
+  ]
+  for (const [what, over] of without) {
+    it(`not with ${what}`, async () => {
+      await machines({ ...over, panelOn: 'm2' })
+      setClipboard({ machine: 'm1', op: 'copy', paths: ['/a'] })
+      await openMenu('/in/d')
+      expect(menuItems()).toContain('Copy')
+      expect(menuItems()).not.toContain('Paste')
+    })
+  }
+
+  it('pastes what this machine cut as before', async () => {
+    await machines({ panelOn: 'm2' })
+    setClipboard({ machine: 'm2', op: 'copy', paths: ['/in/x'] })
+    answer('POST /api/machines/m2/api/files/jobs', {
+      status: 200,
+      body: {
+        job: {
+          id: 'J1',
+          op: 'copy',
+          dest: '/in/d',
+          state: 'checking',
+          conflicts: [],
+          done: 0,
+          ok: 0,
+          total: 0,
+          bytes: 0,
+          totalBytes: 0,
+          current: null,
+          results: [],
+          at: 1,
+        },
+      },
+    })
+    await openMenu('/in/d')
+    await pick('Paste')
+    expect(sent('POST /api/machines/m2/api/files/jobs')).toEqual([
+      { op: 'copy', sources: ['/in/x'], dest: '/in/d' },
+    ])
+    expect(transferCalls()).toEqual([])
+  })
+})
+
+describe('an older Hub (V4)', () => {
+  const outdated = { features: ['files', 'files-manage'], remoteVersion: '0.9.0' }
+
+  it('says the destination needs an update, in place of Paste', async () => {
+    await machines({ m2: outdated, panelOn: 'm2' })
+    setClipboard({ machine: 'm1', op: 'copy', paths: ['/a'] })
+    await openMenu('/in/d')
+    expect(menuItems()).not.toContain('Paste')
+    expect(menuNotes()).toEqual([
+      'box-2 runs Hub 0.9.0. Update it in Machines to copy files between machines.',
+    ])
+  })
+
+  it('says the source needs one when it is the older', async () => {
+    await machines({ m1: outdated, panelOn: 'm2' })
+    setClipboard({ machine: 'm1', op: 'copy', paths: ['/a'] })
+    await openMenu('/in/d')
+    expect(menuItems()).not.toContain('Paste')
+    expect(menuNotes()).toEqual([
+      'box-1 runs Hub 0.9.0. Update it in Machines to copy files between machines.',
+    ])
+  })
+
+  it('says nothing when the source is offline', async () => {
+    await machines({ m1: { ...outdated, state: 'offline', reason: 'unreachable' }, panelOn: 'm2' })
+    setClipboard({ machine: 'm1', op: 'copy', paths: ['/a'] })
+    await openMenu('/in/d')
+    expect(menuItems()).toContain('Copy')
+    expect(menuNotes()).toEqual([])
+  })
+})
+
+describe('pasting from the menu (V5, V6)', () => {
+  it('starts the transfer; what was copied stays to paste again', async () => {
+    await machines({ panelOn: 'm2' })
+    setClipboard({ machine: 'm1', op: 'copy', paths: ['/a', '/a/b'] })
+    answer(PLAN, planned())
+    answer(START, started())
+    await openMenu('/in/d')
+    await pick('Paste')
+    expect(sent(PLAN)).toEqual([
+      { op: 'copy', from: 'm1', to: 'm2', dest: '/in/d', paths: ['/a'], final: true },
+    ])
+    expect(sent(START)).toEqual([{ plan: 'P1', answers: {} }])
+    expect(transfers().value[0]?.id).toBe('P1')
+    expect(clipboard.value).toEqual({ machine: 'm1', op: 'copy', paths: ['/a', '/a/b'] })
+  })
+
+  it('what was cut is gone from the clipboard once the transfer started', async () => {
+    await machines({ panelOn: 'm2' })
+    setClipboard({ machine: 'm1', op: 'move', paths: ['/a'] })
+    answer(PLAN, planned())
+    answer(START, started())
+    await openMenu('/in/d')
+    await pick('Paste')
+    expect(sent(START)).toHaveLength(1)
+    expect(clipboard.value).toBeNull()
+  })
+
+  it('what was cut stays when the transfer did not start', async () => {
+    await machines({ panelOn: 'm2' })
+    setClipboard({ machine: 'm1', op: 'move', paths: ['/a'] })
+    answer(PLAN, error(409, 'MACHINE_UNAVAILABLE', "Machine m1 can't be used now."))
+    await openMenu('/in/d')
+    await pick('Paste')
+    expect(clipboard.value).toEqual({ machine: 'm1', op: 'move', paths: ['/a'] })
+  })
+
+  it('more than a transfer takes: says so without asking the core', async () => {
+    await machines({ panelOn: 'm2' })
+    const many = Array.from({ length: 1001 }, (_, i) => `/r/f${i}`)
+    setClipboard({ machine: 'm1', op: 'copy', paths: many })
+    await openMenu('/in/d')
+    await pick('Paste')
+    expect(transferCalls()).toEqual([])
+    expect(byTest('file-notice-text').text()).toBe('Copied 0 of 1001. 1001 failed.')
+    await byTest('file-notice-details').trigger('click')
+    expect(wrapper.findAll('[data-test=file-notice-list] li')[0]?.text()).toBe(
+      'f0 — Select at most 1000 items to paste.',
+    )
   })
 })

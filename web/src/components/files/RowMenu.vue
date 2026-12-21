@@ -2,10 +2,12 @@
 // The menu of the tree's rows (PRD-38 C6a): opened by a row's "⋯" button, below it, or by a right
 // click, where the pointer is. One menu for the whole tree; what it lists is what is registered
 // (`treeActions`) and offered on the rows it is for. A protected item, or a machine whose Hub
-// cannot change files, says why the changing items are missing.
+// cannot change files or take part in a transfer, says why the changing items are missing.
 import { computed, nextTick, shallowRef, useId, useTemplateRef } from 'vue'
 import type { MachineId } from '../../api'
+import { clipboard } from '../../files/clipboard'
 import { filesManage } from '../../files/manage'
+import { filesTransfer } from '../../files/transfers'
 import {
   contextOf,
   menuActionsFor,
@@ -83,8 +85,26 @@ const notes = computed(() => {
       ),
     )
   }
+  out.push(...transferNotes(t))
   return out
 })
+
+/**
+ * Why Paste is missing on a folder while what was cut or copied is another machine's: one of the
+ * two runs a Hub without transfers. Not when either is offline, which says so elsewhere.
+ */
+function transferNotes(t: { row: EntryRow; rows: EntryRow[] }): string[] {
+  const from = clipboard.value?.machine
+  if (t.rows.length !== 1 || !t.row.dir || from === undefined || from === machine) return []
+  if (!ctx.value.canPutInto(t.row)) return []
+  if (filesManage(from) !== 'ok' || filesManage(machine) !== 'ok') return []
+  return [from, machine]
+    .filter((m) => filesTransfer(m) === 'outdated')
+    .map((m) => {
+      const view = machineOf(m)
+      return texts.transferOutdated(view?.name ?? m, view?.remoteVersion ?? texts.versionUnknown)
+    })
+}
 
 /**
  * Opens the menu for `rows` (`row`'s, or the selection it is in), from row element `el`: below

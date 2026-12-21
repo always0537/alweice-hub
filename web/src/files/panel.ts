@@ -148,10 +148,15 @@ function change(loc: PanelLocation): void {
 
 /** Whether `path` is inside folder `folder` (not the folder itself) on machine `m`. */
 export function isUnder(m: MachineId, path: string, folder: string): boolean {
+  return keyUnder(pathKey(m, path), pathKey(m, folder), separatorsOf(m))
+}
+
+const separatorsOf = (m: MachineId) => {
   const os = osOf(m)
-  const base = pathKey(m, folder)
-  const key = pathKey(m, path)
-  const seps = os === 'windows' ? ['\\'] : os === 'linux' ? ['/'] : ['/', '\\']
+  return os === 'windows' ? ['\\'] : os === 'linux' ? ['/'] : ['/', '\\']
+}
+
+function keyUnder(key: string, base: string, seps: string[]): boolean {
   if (seps.some((s) => base.endsWith(s))) return key.startsWith(base) && key !== base
   return seps.some((s) => key.startsWith(base + s))
 }
@@ -161,7 +166,10 @@ export function isUnder(m: MachineId, path: string, folder: string): boolean {
  * chosen goes with that folder, and sent on its own as well it would land twice.
  */
 export function outermost(m: MachineId, paths: string[]): string[] {
-  return paths.filter((p) => !paths.some((q) => isUnder(m, p, q)))
+  // Every path is compared with every other one: each key is worked out once.
+  const keys = paths.map((p) => pathKey(m, p))
+  const seps = separatorsOf(m)
+  return paths.filter((_, i) => !keys.some((base) => keyUnder(keys[i]!, base, seps)))
 }
 
 /**
