@@ -682,6 +682,9 @@ fn each_change_of_a_transfer_is_an_event_here_only() {
             .count();
         assert!(within <= 4, "{within} events within 3 seconds");
     }
+    // Nothing coming has no event to wait for, and B's bus runs on real time in its own core:
+    // B's socket is read for a second after the whole transfer ended on A, long past when B
+    // would have told any of it (each event goes out as soon as it happens).
     let at_b = quiet_for(&mut there, 1);
     assert!(
         at_b.iter().all(|e| e["type"] != "transfers.changed"),
