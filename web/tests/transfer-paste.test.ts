@@ -7,6 +7,7 @@ import { ApiError, type MachineView, type Session } from '../src/api'
 import { clipboard, setClipboard } from '../src/files/clipboard'
 import { resetConflicts } from '../src/files/conflicts'
 import { hideNotice } from '../src/files/notice'
+import { closeNoTrash } from '../src/files/transferAsk'
 import { resetTree } from '../src/files/tree'
 import { clearSelection } from '../src/files/treeActions'
 import { planAndStart, type Transfer, transfers } from '../src/files/transfers'
@@ -41,6 +42,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   resetConflicts()
+  closeNoTrash()
   closeRightPanel()
   setClipboard(null)
   hideNotice()
@@ -566,5 +568,36 @@ describe('two pastes planned at once (V13)', () => {
     expect(await two).toBe(true)
     await settle()
     expect(planning().exists()).toBe(false)
+  })
+})
+
+describe('two pastes asking about the trash (V10)', () => {
+  it('asks one after the other; answering the first does not answer the second', async () => {
+    await machines()
+    const first = later()
+    const second = later()
+    answer(PLAN, first.reply, second.reply)
+    answer(START, started('P1'), started('P2'))
+    const one = planAndStart('move', 'm1', ['/mnt/share/x'], 'm2', '/in')
+    const two = planAndStart('move', 'm1', ['/mnt/share/y'], 'm2', '/in')
+    await settle()
+    first.give(planned({ noTrash: ['/mnt/share/x'] }))
+    await settle()
+    second.give(planned({ plan: 'P2', noTrash: ['/mnt/share/y'] }))
+    await settle()
+    const items = () =>
+      [...(dialog()?.querySelectorAll('[data-test=no-trash-item]') ?? [])].map((li) =>
+        li.textContent?.trim(),
+      )
+    expect(items()).toEqual(['x'])
+    await press('Keep originals')
+    expect(await one).toBe(true)
+    expect(items()).toEqual(['y'])
+    await press('Delete originals forever')
+    expect(await two).toBe(true)
+    expect(sent(START)).toEqual([
+      { plan: 'P1', answers: {}, noTrash: 'keep' },
+      { plan: 'P2', answers: {}, noTrash: 'delete' },
+    ])
   })
 })

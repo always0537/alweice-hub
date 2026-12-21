@@ -8,6 +8,7 @@ import { ApiError, LONG_TIMEOUT_MS, type MachineId, request } from '../api'
 import { onAgentEvent, onResync } from '../events'
 import { lockState } from '../lock'
 import { machineOf } from '../machines'
+import { baseName } from '../paths'
 import { session } from '../session'
 import { texts } from '../texts'
 import { showToast } from '../toast'
@@ -251,12 +252,6 @@ interface Plan {
 const nameOf = (m: MachineId) =>
   m === 'local' ? texts.localMachine : (machineOf(m)?.name ?? m)
 
-const lastName = (rel: string) =>
-  rel
-    .split(/[\\/]/)
-    .filter((n) => n !== '')
-    .at(-1) ?? rel
-
 /**
  * Says which machine stopped a transfer the core refused with one of `REFUSED`: the core names
  * it in the message. Whether it is offline or runs an older Hub, as the page would have said.
@@ -348,7 +343,7 @@ export async function planAndStart(
     const answers = await askConflicts(
       plan.conflicts.map((c) => ({
         key: c.rel,
-        name: lastName(c.rel),
+        name: baseName(c.rel),
         existing: c.existing,
         incoming: c.incoming,
       })),

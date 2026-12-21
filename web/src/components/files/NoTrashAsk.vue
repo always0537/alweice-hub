@@ -3,12 +3,12 @@
 // decision 14): the items, then whether the originals are deleted forever or kept once copied.
 // Closing it pastes nothing.
 import { onBeforeUnmount } from 'vue'
-import { answerNoTrash, noTrashAsk } from '../../files/transferAsk'
+import { answerNoTrash, closeNoTrash, noTrashAsk } from '../../files/transferAsk'
 import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
 import Modal from '../ui/Modal.vue'
 
-onBeforeUnmount(() => answerNoTrash(null))
+onBeforeUnmount(closeNoTrash)
 </script>
 
 <template>
