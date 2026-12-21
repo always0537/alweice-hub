@@ -22,17 +22,25 @@ import { fromBase64url } from '../src/base64url'
 /** The port a tab gets: `reply` answers the worker on its channel. */
 type FakePort = { reply(data: unknown): void }
 
-/** A tab: `answer` is what it replies when asked whether it views a conversation. */
+/**
+ * A tab: `answer` is what it replies when asked whether it views a conversation, `transfers`
+ * when asked whether it has the transfers list open.
+ */
 function tab(
   visibilityState: DocumentVisibilityState,
   answer: ((session: string, machine: string) => unknown) | 'silent' = 'silent',
+  transfers: (() => unknown) | 'silent' = 'silent',
 ) {
   return {
     visibilityState,
     postMessage: vi.fn((message: unknown, transfer?: unknown[]) => {
       const m = message as { type: string; session: string; machine: string }
-      if (m.type !== 'alweice-viewing?' || answer === 'silent') return
-      ;(transfer![0] as FakePort).reply(answer(m.session, m.machine))
+      const port = transfer?.[0] as FakePort | undefined
+      if (m.type === 'alweice-viewing?' && answer !== 'silent') {
+        port!.reply(answer(m.session, m.machine))
+      } else if (m.type === 'alweice-viewing-transfers?' && transfers !== 'silent') {
+        port!.reply(transfers())
+      }
     }),
     focus: vi.fn(async () => {}),
   } satisfies SwWindow
@@ -358,6 +366,127 @@ describe("another machine's push (PRD-34)", () => {
       machine: 'local',
     })
     expect(here.registration.showNotification).toHaveBeenCalledOnce()
+  })
+})
+
+describe("a transfer's push (PRD-39)", () => {
+  const ended = { v: 1, kind: 'transfer', event: 'done', id: 'T1', name: 'photos', to: 'linux-41' }
+  const stuck = (wait: unknown) => ({ ...ended, event: 'stuck', wait })
+  const shows = (title: string, body: string) => ({
+    title,
+    options: { body, ...ICONS, tag: 'transfer-T1', renotify: true, data: { transfers: true } },
+  })
+
+  it('says how it ended or why it waits, what went where', async () => {
+    const cases: [unknown, { title: string; options: NoticeOptions }][] = [
+      [ended, shows('Transfer done', 'photos → linux-41')],
+      [
+        { ...ended, event: 'partial', failed: 3 },
+        shows('Transfer partly done', 'photos → linux-41 · 3 failed'),
+      ],
+      [{ ...ended, event: 'failed' }, shows('Transfer failed', 'photos → linux-41')],
+      [
+        stuck({ machine: 'linux-41', why: 'offline', need: null }),
+        shows('Transfer stuck', 'photos → linux-41 · linux-41 is offline'),
+      ],
+      [
+        stuck({ machine: 'linux-41', why: 'link', need: null }),
+        shows('Transfer stuck', 'photos → linux-41 · linux-41 is offline'),
+      ],
+      [
+        stuck({ machine: 'linux-41', why: 'incompatible', need: '0.11.0' }),
+        shows('Transfer stuck', 'photos → linux-41 · linux-41 needs Hub 0.11.0'),
+      ],
+      [
+        stuck({ machine: 'linux-41', why: 'updating', need: null }),
+        shows('Transfer stuck', 'photos → linux-41 · linux-41 is updating'),
+      ],
+      [{ ...ended, to: null }, shows('Transfer done', 'photos → This computer')],
+      [
+        stuck({ machine: null, why: 'incompatible', need: '0.11.0' }),
+        shows('Transfer stuck', 'photos → linux-41 · This computer needs Hub 0.11.0'),
+      ],
+    ]
+    for (const [content, { title, options }] of cases) {
+      const scope = scopeWith([])
+      await push(scope, content)
+      expect(scope.registration.showNotification, JSON.stringify(content)).toHaveBeenCalledWith(
+        title,
+        options,
+      )
+    }
+  })
+
+  it("shows something for what it can't read", async () => {
+    const unreadable: unknown[] = [
+      { ...ended, event: 'cancelled' },
+      { ...ended, event: 'toString' },
+      { ...ended, name: 7 },
+      { ...ended, name: undefined },
+      { ...ended, id: 1 },
+      { ...ended, to: 5 },
+      { ...ended, v: 2 },
+      { ...ended, event: 'partial' },
+      stuck(null),
+      stuck({ machine: 'linux-41', why: 'exploded', need: null }),
+      stuck({ machine: 7, why: 'offline', need: null }),
+      stuck({ machine: 'linux-41', why: 'incompatible', need: null }),
+    ]
+    for (const content of unreadable) {
+      const viewer = tab('visible', () => ({ viewing: true }), () => ({ viewing: true }))
+      const scope = scopeWith([viewer])
+      await push(scope, content)
+      expect(scope.registration.showNotification, JSON.stringify(content)).toHaveBeenCalledWith(
+        'Alweice Hub',
+        {
+          body: 'Something changed in Alweice Hub.',
+          ...ICONS,
+          tag: 'alweice-other',
+          data: { session: null, machine: null },
+        },
+      )
+      expect(scope.clients.matchAll).not.toHaveBeenCalled()
+    }
+  })
+
+  it('a tab with the transfers list open stops it', async () => {
+    const other = tab('visible', () => ({ viewing: true }), () => ({ viewing: false }))
+    const viewer = tab('visible', 'silent', () => ({ viewing: true }))
+    const scope = scopeWith([other, viewer])
+    await push(scope, ended)
+    for (const t of [other, viewer]) {
+      const [message, transfer] = t.postMessage.mock.calls[0]!
+      expect(message).toEqual({ type: 'alweice-viewing-transfers?' })
+      expect(transfer).toHaveLength(1)
+    }
+    expect(scope.registration.showNotification).not.toHaveBeenCalled()
+  })
+
+  it('shows unless a tab in front says yes', async () => {
+    // None in front, a hidden one with the list open, one that says no, one that is silent.
+    const hidden = tab('hidden', 'silent', () => ({ viewing: true }))
+    for (const tabs of [
+      [],
+      [hidden],
+      [tab('visible', () => ({ viewing: true }), () => ({ viewing: false }))],
+      [tab('visible', 'silent', () => 'yes')],
+    ]) {
+      const scope = scopeWith(tabs)
+      await push(scope, ended)
+      expect(scope.registration.showNotification).toHaveBeenCalledOnce()
+    }
+    expect(hidden.postMessage).not.toHaveBeenCalled()
+
+    vi.useFakeTimers()
+    const silent = tab('visible')
+    const scope = scopeWith([silent])
+    const handled = push(scope, ended)
+    await vi.advanceTimersByTimeAsync(VIEWING_TIMEOUT_MS - 1)
+    expect(silent.postMessage).toHaveBeenCalledOnce()
+    expect(scope.registration.showNotification).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    await handled
+    expect(scope.registration.showNotification).toHaveBeenCalledOnce()
   })
 })
 

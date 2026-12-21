@@ -10,6 +10,11 @@
 // opens the conversation of that machine, never this machine's one with the same id. A
 // conversation of this machine is `local` in what goes to the tabs.
 //
+// A transfer's push (PRD-39 I13) says how it ended or why it is stuck, what went where. Its tag
+// is the transfer's, so a newer notice of the same transfer takes the place of the older one.
+// Before it shows, the tabs in front are asked whether they have the transfers list open; the
+// page answers that (PRD39-S8), and a page that does not know the question counts as no.
+//
 // The repo's TypeScript has only the DOM's types, not the worker's (no ServiceWorkerGlobalScope,
 // PushEvent and the like), so the worker is described here by just what it uses. Each function
 // takes that scope and the event, which also lets the tests hand in fakes.
@@ -101,11 +106,14 @@ export interface NoticeOf {
   machine: MachineId
 }
 
-/** What to show for a push, and the conversation to ask the tabs about first (if any). */
+/** What the tabs are asked about before a notice shows: a conversation, or the transfers list. */
+export type Ask = ({ kind: 'session' } & NoticeOf) | { kind: 'transfers' }
+
+/** What to show for a push, and what to ask the tabs about first (if anything). */
 export interface Notice {
   title: string
   options: NoticeOptions
-  ask: NoticeOf | null
+  ask: Ask | null
 }
 
 const ICONS = { icon: '/icons/icon-192.png', badge: '/icons/badge-96.png' }
@@ -113,6 +121,70 @@ const ICONS = { icon: '/icons/icon-192.png', badge: '/icons/badge-96.png' }
 type SessionKind = keyof typeof texts.pushKind
 const isSessionKind = (kind: unknown): kind is SessionKind =>
   typeof kind === 'string' && Object.hasOwn(texts.pushKind, kind)
+
+type TransferEvent = keyof typeof texts.pushTransfer
+const isTransferEvent = (event: unknown): event is TransferEvent =>
+  typeof event === 'string' && Object.hasOwn(texts.pushTransfer, event)
+
+const isNameOrNull = (v: unknown): v is string | null => v === null || typeof v === 'string'
+
+/**
+ * What a transfer's body adds after "what → where": how many failed (`partial`), or why it waits
+ * (`stuck`); `undefined` when it cannot be read.
+ */
+function transferTail(push: Record<string, unknown>): string | undefined {
+  if (push.event === 'partial') {
+    return typeof push.failed === 'number' ? texts.pushTransferFailed(push.failed) : undefined
+  }
+  if (push.event !== 'stuck') return ''
+  const wait = push.wait as { machine?: unknown; why?: unknown; need?: unknown } | null
+  if (typeof wait !== 'object' || wait === null || !isNameOrNull(wait.machine)) return undefined
+  const machine = wait.machine ?? texts.localMachine
+  switch (wait.why) {
+    // The user cannot tell the two connections apart.
+    case 'offline':
+    case 'link':
+      return texts.pushTransferOffline(machine)
+    case 'updating':
+      return texts.pushTransferUpdating(machine)
+    case 'incompatible':
+      return typeof wait.need === 'string'
+        ? texts.pushTransferNeeds(machine, wait.need)
+        : undefined
+    default:
+      return undefined
+  }
+}
+
+/**
+ * The notification for a transfer's push (DESIGN-39 I13): `{ v: 1, kind: 'transfer', event, id,
+ * name, to }`, with `failed` when partly done and `wait` when stuck; a machine `null` is this
+ * one. `undefined` when it cannot be read.
+ */
+function transferNotice(push: Record<string, unknown>): Notice | undefined {
+  const { id, name, to } = push
+  if (
+    !isTransferEvent(push.event) ||
+    typeof id !== 'string' ||
+    typeof name !== 'string' ||
+    !isNameOrNull(to)
+  ) {
+    return undefined
+  }
+  const tail = transferTail(push)
+  if (tail === undefined) return undefined
+  return {
+    title: texts.pushTransfer[push.event],
+    options: {
+      body: texts.pushTransferBody(name, to ?? texts.localMachine) + tail,
+      ...ICONS,
+      tag: `transfer-${id}`,
+      renotify: true,
+      data: { transfers: true },
+    },
+    ask: { kind: 'transfers' },
+  }
+}
 
 /**
  * The push's `machine`: `null` when there is none (a conversation of this machine), `undefined`
@@ -147,6 +219,10 @@ export function noticeFor(data: unknown): Notice {
       ask: null,
     }
   }
+  if (push.v === 1 && push.kind === 'transfer') {
+    const notice = transferNotice(push)
+    if (notice !== undefined) return notice
+  }
   const { session, title } = push
   const machine = machineOf(push)
   if (
@@ -169,7 +245,7 @@ export function noticeFor(data: unknown): Notice {
         renotify: true,
         data: { session, machine: machine?.id ?? null },
       },
-      ask: { session, machine: m },
+      ask: { kind: 'session', session, machine: m },
     }
   }
   return {
@@ -196,11 +272,17 @@ function readPush(data: PushEventLike['data']): unknown {
 
 const newMessageChannel = (): Channel => new MessageChannel()
 
+/** The question to a tab: whether it is looking at that conversation, or at the transfers list. */
+const questionFor = (ask: Ask) =>
+  ask.kind === 'session'
+    ? { type: 'alweice-viewing?', session: ask.session, machine: ask.machine }
+    : { type: 'alweice-viewing-transfers?' }
+
 /**
- * Asks one tab whether it is looking at that conversation; no answer within `VIEWING_TIMEOUT_MS`
- * (an older page that does not know the question) counts as no.
+ * Asks one tab whether it is looking at what `ask` is about; no answer within
+ * `VIEWING_TIMEOUT_MS` (an older page that does not know the question) counts as no.
  */
-function askTab(tab: SwWindow, ask: NoticeOf, newChannel: () => Channel): Promise<boolean> {
+function askTab(tab: SwWindow, ask: Ask, newChannel: () => Channel): Promise<boolean> {
   return new Promise((resolve) => {
     const channel = newChannel()
     let settled = false
@@ -218,10 +300,7 @@ function askTab(tab: SwWindow, ask: NoticeOf, newChannel: () => Channel): Promis
       settle(typeof answer === 'object' && answer !== null && answer.viewing === true)
     }
     try {
-      tab.postMessage(
-        { type: 'alweice-viewing?', session: ask.session, machine: ask.machine },
-        [channel.port2],
-      )
+      tab.postMessage(questionFor(ask), [channel.port2])
     } catch {
       settle(false)
     }
@@ -229,13 +308,13 @@ function askTab(tab: SwWindow, ask: NoticeOf, newChannel: () => Channel): Promis
 }
 
 /**
- * Whether a tab in front on this device is looking at that conversation (ADR-25-3). Every visible
- * tab is asked at once, including tabs not controlled yet (the first registration); hidden ones
- * are not asked.
+ * Whether a tab in front on this device is looking at what `ask` is about (ADR-25-3). Every
+ * visible tab is asked at once, including tabs not controlled yet (the first registration);
+ * hidden ones are not asked.
  */
 async function someTabViews(
   scope: SwScope,
-  ask: NoticeOf,
+  ask: Ask,
   newChannel: () => Channel,
 ): Promise<boolean> {
   const tabs = await scope.clients.matchAll({ type: 'window', includeUncontrolled: true })
@@ -260,7 +339,7 @@ export function onActivate(scope: SwScope, event: ExtendableEventLike): void {
   event.waitUntil(scope.clients.claim())
 }
 
-/** `push`: shows the push unless a tab is looking at its conversation. */
+/** `push`: shows the push unless a tab is looking at what it is about. */
 export function onPush(
   scope: SwScope,
   event: PushEventLike,

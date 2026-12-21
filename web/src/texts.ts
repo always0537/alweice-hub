@@ -656,6 +656,19 @@ export const texts = {
   pushKindOn: (kind: string, machine: string) => `${kind} · ${machine}`,
   pushTestBody: 'Notifications are on for this device.',
   pushOtherBody: 'Something changed in Alweice Hub.',
+  // A transfer's notice (PRD-39): titled with how it ended or that it is stuck; the body says
+  // what went where, then how many failed or why it waits. `localMachine` names this machine.
+  pushTransfer: {
+    done: 'Transfer done',
+    partial: 'Transfer partly done',
+    failed: 'Transfer failed',
+    stuck: 'Transfer stuck',
+  },
+  pushTransferBody: (name: string, to: string) => `${name} → ${to}`,
+  pushTransferFailed: (n: number) => ` · ${n} failed`,
+  pushTransferOffline: (machine: string) => ` · ${machine} is offline`,
+  pushTransferNeeds: (machine: string, version: string) => ` · ${machine} needs Hub ${version}`,
+  pushTransferUpdating: (machine: string) => ` · ${machine} is updating`,
   // Turning notifications on and off on this device (PRD-25 decision 29). Turning on fails with
   // one of the fixed reasons, never the core's or the browser's own words.
   notificationsTurnOnFailed: (reason: string) =>
