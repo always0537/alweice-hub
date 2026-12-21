@@ -2,6 +2,7 @@
 // point; App imports it once.
 import { ApiError, type MachineId, Unreachable } from '../api'
 import PasteProgress from '../components/files/PasteProgress.vue'
+import WorkFoldersAsk from '../components/files/WorkFoldersAsk.vue'
 import { texts } from '../texts'
 import { clipboard, setClipboard } from './clipboard'
 import { addPanelFooter } from './footer'
@@ -19,8 +20,13 @@ import {
   type EntryRow,
   type RowContext,
 } from './treeActions'
+// Provides the question about a chat's working folder, also asked by S6a's Delete and Rename:
+// imported here so it is provided before any of them runs.
+import './workFolders'
 
 addPanelFooter('paste', 20, PasteProgress)
+// With the panel's bottom, which shows also while Recently deleted hides the tree.
+addPanelFooter('work-folders-ask', 95, WorkFoldersAsk)
 
 function keep(op: 'copy' | 'move', rows: EntryRow[], ctx: RowContext) {
   setClipboard({ machine: ctx.machine, op, paths: rows.map((r) => r.path) })

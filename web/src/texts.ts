@@ -441,6 +441,10 @@ export const texts = {
     `Moving ${i} of ${n} · ${done} / ${total}`,
   /** An item done whose name is not known: "Copied 1 item." */
   oneItem: '1 item',
+  /** Asked before changing a folder chats work in: the dialog's title. */
+  workFoldersAsk: (n: number) => `${n} chats work in this folder:`,
+  workingNow: ' (working now)',
+  continue: 'Continue',
   /** An item the panel could not change because the machine did not answer. */
   cantReachShort: "Can't reach this machine.",
   uploadStopped: 'The upload stopped.',
