@@ -97,6 +97,20 @@ describe('a new folder (V8)', () => {
     expect(document.activeElement).toBe(fieldEl())
   })
 
+  it('a field left open does not hold the focus once another row is chosen', async () => {
+    signedIn()
+    answer(LIST('/w/p'), page('/w/p', [dir('docs'), file('a.md'), file('b.md')], { parent: '/w' }))
+    await openPanel()
+    await openMenu('/w/p/b.md')
+    await pick('Rename')
+    expect(document.activeElement).toBe(fieldEl())
+    await itemOf('/w/p/docs').trigger('click', { ctrlKey: true })
+    ;(itemOf('/w/p/docs').element as HTMLElement).focus()
+    await itemOf('/w/p/docs').trigger('keydown', { key: 'ArrowDown' })
+    await settle()
+    expect(document.activeElement).toBe(itemOf('/w/p/a.md').element)
+  })
+
   it('the top New folder does the same in the root', async () => {
     await tree()
     await wrapper.get('[data-test=panel-action][data-action=new-folder]').trigger('click')

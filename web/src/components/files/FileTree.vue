@@ -271,9 +271,9 @@ function moveTo(i: number) {
   focusOn(row, i)
   bringIntoView(i)
   void nextTick(() => {
-    // A name field opened meanwhile (a menu item gave its row the focus back, then opened it)
-    // has the focus: it is not taken back.
-    if (treeEdit.edit?.machine === machine) return
+    // A name field that took the focus meanwhile (a menu item gave its row the focus back, then
+    // opened the field) keeps it.
+    if (document.activeElement?.matches('[data-test=tree-name-field]')) return
     treeEl.value
       ?.querySelector<HTMLElement>(`[data-index="${i}"] [data-test=tree-item]`)
       ?.focus()

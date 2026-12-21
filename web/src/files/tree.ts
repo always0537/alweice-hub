@@ -42,7 +42,7 @@ export type TreeRow =
       expanded: boolean
       /** Why the item may not be changed; `null` when it may (or an older remote Hub). */
       lock: Lock | null
-      /** A folder's: whether items may be put in it; `undefined` for a file or an older Hub. */
+      /** A folder's: `true` when nothing may be put in it; `undefined` for a file or an older Hub. */
       inside: boolean | undefined
     }
   | { kind: 'loading' | 'empty' | 'more'; key: string; folder: string; depth: number }
