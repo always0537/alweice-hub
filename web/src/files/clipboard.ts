@@ -1,6 +1,7 @@
 // What was cut or copied in the files panel's tree (PRD-38 C6b), to paste into a folder of the
-// same machine. Only in this window's memory: reloading the page, signing out or locking forgets
-// it. Rows cut show faded until they are pasted or Escape calls the cut off.
+// same machine, or of another one (PRD-39 S7). Only in this window's memory: reloading the page,
+// signing out or locking forgets it. Rows cut show faded until they are pasted or Escape calls the
+// cut off.
 import { computed, shallowRef, watch } from 'vue'
 import type { MachineId } from '../api'
 import { panelReady } from './panel'

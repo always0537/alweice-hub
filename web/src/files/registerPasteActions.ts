@@ -1,5 +1,6 @@
 // Cut, copy and paste in the files panel's tree (PRD-38 C6b), registered on the tree's extension
-// point; App imports it once.
+// point; App imports it once. What was cut or copied on another machine is pasted as a transfer
+// between the two (PRD-39 S7).
 import { ApiError, type MachineId, Unreachable } from '../api'
 import PasteProgress from '../components/files/PasteProgress.vue'
 import WorkFoldersAsk from '../components/files/WorkFoldersAsk.vue'
@@ -8,9 +9,10 @@ import { clipboard, setClipboard } from './clipboard'
 import { addPanelFooter } from './footer'
 import { filesManage } from './manage'
 import { notify } from './notice'
-import { isUnder, panelState } from './panel'
+import { outermost, panelState } from './panel'
 import { startPaste } from './pasteResults'
 import { baseName } from './path'
+import { filesTransfer, planAndStart } from './transfers'
 import {
   clearSelection,
   confirmWorkFolders,
@@ -43,32 +45,68 @@ export async function sendItems(
   chosen: string[],
   dest: string,
 ): Promise<boolean> {
-  // An item inside a folder also chosen goes with that folder: sent on its own as well, it would
-  // land in `dest` twice.
-  const paths = chosen.filter((p) => !chosen.some((q) => isUnder(m, p, q)))
+  const paths = outermost(m, chosen)
   if (paths.length === 0) return false
   if (op === 'move' && !(await confirmWorkFolders(m, paths))) return false
   try {
     await startPaste(m, op, paths, dest)
     return true
   } catch (e) {
-    let error: { code: string; message: string }
-    if (e instanceof ApiError) error = { code: e.code, message: e.message }
-    else if (e instanceof Unreachable) {
-      error = { code: 'MACHINE_UNREACHABLE', message: texts.cantReachShort }
-    } else throw e
-    notify({
-      action: op === 'move' ? 'Moved' : 'Copied',
-      items: paths.map((p) => ({ name: baseName(m, p), error })),
-    })
+    notifyFailed(m, op, paths, e)
     return false
   }
 }
 
+/** Says in the notice that `paths` of machine `m` were not copied or moved, and why. */
+function notifyFailed(m: MachineId, op: 'copy' | 'move', paths: string[], e: unknown) {
+  let error: { code: string; message: string }
+  if (e instanceof ApiError) error = { code: e.code, message: e.message }
+  else if (e instanceof Unreachable) {
+    error = { code: 'MACHINE_UNREACHABLE', message: texts.cantReachShort }
+  } else throw e
+  notify({
+    action: op === 'move' ? 'Moved' : 'Copied',
+    items: paths.map((p) => ({ name: baseName(m, p), error })),
+  })
+}
+
+/**
+ * Copies or moves `chosen` of machine `from` into `dest` on machine `to`, the transfer asking
+ * first all it needs; whether it started. Why it did not is the notice's, or the page's top.
+ */
+async function sendAcross(
+  op: 'copy' | 'move',
+  from: MachineId,
+  chosen: string[],
+  to: MachineId,
+  dest: string,
+): Promise<boolean> {
+  try {
+    return await planAndStart(op, from, chosen, to, dest)
+  } catch (e) {
+    notifyFailed(from, op, outermost(from, chosen), e)
+    return false
+  }
+}
+
+/**
+ * Whether what was cut or copied can be pasted on machine `m`: of `m` itself, or of another
+ * machine when both can be ends of a transfer.
+ */
+function canPasteOn(m: MachineId): boolean {
+  const clip = clipboard.value
+  if (!clip) return false
+  if (clip.machine === m) return true
+  return filesTransfer(clip.machine) === 'ok' && filesTransfer(m) === 'ok'
+}
+
 async function paste(m: MachineId, dest: string) {
   const clip = clipboard.value
-  if (clip?.machine !== m) return
-  const started = await sendItems(m, clip.op, clip.paths, dest)
+  if (!clip) return
+  const started =
+    clip.machine === m
+      ? await sendItems(m, clip.op, clip.paths, dest)
+      : await sendAcross(clip.op, clip.machine, clip.paths, m, dest)
   // What was cut is pasted once; what was copied can be pasted again.
   if (started && clip.op === 'move' && clipboard.value === clip) setClipboard(null)
 }
@@ -104,7 +142,7 @@ registerRowAction({
   when: (row, ctx) =>
     row.dir &&
     filesManage(ctx.machine) === 'ok' &&
-    clipboard.value?.machine === ctx.machine &&
+    canPasteOn(ctx.machine) &&
     ctx.canPutInto(row),
   run: (rows, ctx) => paste(ctx.machine, rows[0]!.path),
 })

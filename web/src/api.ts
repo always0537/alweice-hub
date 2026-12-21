@@ -172,6 +172,9 @@ export function reloadForProxy(): void {
  * not show "Can't reach". `machine`: which machine is asked (`path` is then forwarded to it).
  * `apiErrors`: an answer of any status with the core's error body is an ApiError, also a 5xx of
  * this machine (a rename that failed, a full disk: the reason is shown, not "Can't reach").
+ * `noTimeout`: `timeoutMs` is not used and the call waits as long as the core takes (planning a
+ * transfer walks every file). A huge `timeoutMs` would not do: browsers fire a timer longer than
+ * 2³¹−1 ms at once.
  */
 export async function request(
   method: string,
@@ -183,7 +186,14 @@ export async function request(
     quiet = false,
     machine = 'local',
     apiErrors = false,
-  }: { keepalive?: boolean; quiet?: boolean; machine?: MachineId; apiErrors?: boolean } = {},
+    noTimeout = false,
+  }: {
+    keepalive?: boolean
+    quiet?: boolean
+    machine?: MachineId
+    apiErrors?: boolean
+    noTimeout?: boolean
+  } = {},
 ): Promise<Response> {
   const controller = new AbortController()
   // The core never redirects. `X-Requested-With` asks Cloudflare Access for a 401 instead of a
@@ -203,6 +213,7 @@ export async function request(
   }
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
+    if (noTimeout) return
     timer = setTimeout(() => {
       controller.abort()
       reject(new Error('timed out'))

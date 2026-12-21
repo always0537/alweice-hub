@@ -11,6 +11,7 @@ import type {
   UpdateBatch,
   UpdateResult,
 } from './api'
+import type { Transfer } from './files/transfers'
 import { texts } from './texts'
 
 /** What the rules read: `machinesState`'s update fields. */
@@ -152,16 +153,18 @@ export function resultText(
 /**
  * What the question before an update says: first, when this machine is behind and others are to
  * be updated, that it is updated first (the core does so, PRD acceptance 10); then a line for
- * each machine whose Hub restarts, with the conversations that ends.
+ * each machine whose Hub restarts, with the conversations that ends; then, when `paused` (from
+ * `transfersPausedBy`) is not 0, that many transfers pause.
  */
 export function confirmText(
   st: UpdateView,
   plan: UpdatePlan,
   nameOf: (id: MachineId) => string,
   runningOf: (id: MachineId) => number,
-): { localFirst: string | null; lines: string[] } {
+  paused: number,
+): { localFirst: string | null; lines: string[]; transfers: string | null } {
   const behind = localHasUpdate(st) && plan.machines.length > 0
-  const local = plan.local || behind
+  const local = updatesLocal(st, plan)
   const ids: MachineId[] = [...(local ? ['local'] : []), ...plan.machines]
   const lines = ids.map((id) => {
     const parts = [texts.updateRestarts(id === 'local' ? texts.localMachine : nameOf(id))]
@@ -171,7 +174,27 @@ export function confirmText(
     return parts.join(' ')
   })
   const localFirst = behind && st.latest !== null ? texts.localFirst(st.latest) : null
-  return { localFirst, lines }
+  return { localFirst, lines, transfers: paused > 0 ? texts.transfersPause(paused) : null }
+}
+
+/**
+ * Whether updating `plan` restarts this computer's Hub: asked to, or behind while others are
+ * updated (the core updates it first then).
+ */
+export function updatesLocal(st: UpdateView, plan: UpdatePlan): boolean {
+  return plan.local || (localHasUpdate(st) && plan.machines.length > 0)
+}
+
+/**
+ * How many unfinished transfers updating `plan` pauses: every one when this computer's Hub, which
+ * runs them all, restarts; otherwise those from or to a machine updated, each once.
+ */
+export function transfersPausedBy(plan: UpdatePlan, list: Transfer[]): number {
+  return list.filter(
+    (t) =>
+      (t.state === 'queued' || t.state === 'running' || t.state === 'waiting') &&
+      (plan.local || plan.machines.includes(t.from) || plan.machines.includes(t.to)),
+  ).length
 }
 
 /** The core's refusal of `POST /api/update` as the question shows it. */

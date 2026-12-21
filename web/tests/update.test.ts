@@ -363,6 +363,87 @@ describe('asking before an update (PRD35-S5)', () => {
   })
 })
 
+describe('the transfers an update pauses (PRD39-S7)', () => {
+  const going = (id: string, from: string, to: string, state = 'running') => ({
+    id,
+    op: 'copy',
+    from,
+    to,
+    dest: '/in',
+    name: 'data',
+    count: 1,
+    state,
+    wait: null,
+    files: 1,
+    doneFiles: 0,
+    bytes: 1,
+    doneBytes: 0,
+    speed: null,
+    eta: null,
+    failed: 0,
+    at: 1,
+    ended: null,
+  })
+  const listed = (...list: unknown[]) => answer('GET /api/transfers', ok({ transfers: list }))
+  const pauses = () => question().find('[data-test=update-transfers]')
+
+  it('says how many pause when this computer updates (V14)', async () => {
+    listed(
+      going('T1', 'm1', 'local'),
+      going('T2', 'local', 'm2', 'queued'),
+      going('T3', 'm1', 'm2', 'done'),
+    )
+    await openDialog([machine('m1'), machine('m2')], localHub({ hasUpdate: true }))
+    await wrapper.get('[data-test=machine-local-update]').trigger('click')
+    await settle()
+    expect(pauses().text()).toBe('2 transfers will pause and continue after the update.')
+  })
+
+  it('says one transfer (V14)', async () => {
+    listed(going('T1', 'm1', 'local', 'waiting'))
+    await openDialog([machine('m1')], localHub({ hasUpdate: true }))
+    await wrapper.get('[data-test=machine-local-update]').trigger('click')
+    await settle()
+    expect(pauses().text()).toBe('1 transfer will pause and continue after the update.')
+  })
+
+  it('counts only those through the machines updated, each once (V14)', async () => {
+    listed(going('T1', 'm1', 'local'), going('T2', 'm2', 'local'), going('T3', 'm3', 'local'))
+    await openDialog([machine('m1', { hasUpdate: true }), machine('m2'), machine('m3')])
+    await row('m1').get('[data-test=machine-update]').trigger('click')
+    await settle()
+    expect(pauses().text()).toBe('1 transfer will pause and continue after the update.')
+  })
+
+  it('counts a transfer between two machines updated once (V14)', async () => {
+    listed(going('T1', 'm1', 'm2'))
+    await openDialog([machine('m1', { hasUpdate: true }), machine('m2', { hasUpdate: true })])
+    await wrapper.get('[data-test=machine-update-all]').trigger('click')
+    await settle()
+    expect(pauses().text()).toBe('1 transfer will pause and continue after the update.')
+  })
+
+  it('counts every one when this computer goes first (V14)', async () => {
+    listed(going('T1', 'm2', 'local'), going('T2', 'm3', 'local'))
+    await openDialog(
+      [machine('m1', { hasUpdate: true }), machine('m2'), machine('m3')],
+      localHub({ hasUpdate: true }),
+    )
+    await row('m1').get('[data-test=machine-update]').trigger('click')
+    await settle()
+    expect(pauses().text()).toBe('2 transfers will pause and continue after the update.')
+  })
+
+  it('says nothing when none would pause (V14)', async () => {
+    listed(going('T1', 'm1', 'local', 'done'), going('T2', 'm2', 'local'))
+    await openDialog([machine('m1', { hasUpdate: true }), machine('m2')])
+    await row('m1').get('[data-test=machine-update]').trigger('click')
+    await settle()
+    expect(lines()).toEqual(['Alweice Hub on box-m1 restarts.'])
+    expect(pauses().exists()).toBe(false)
+  })
+})
+
 describe('a batch summary (PRD35-S5)', () => {
   const batchText = () => wrapper.get('[data-test=machines-batch]').text()
 
