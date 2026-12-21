@@ -586,6 +586,36 @@ describe('a click on a notice', () => {
   })
 })
 
+describe("a click on a transfer's notice (PRD-39)", () => {
+  it('brings the first tab to the transfers list', async () => {
+    const first = tab('hidden')
+    const second = tab('visible')
+    const scope = scopeWith([first, second])
+    const close = await click(scope, { transfers: true })
+    expect(close).toHaveBeenCalledOnce()
+    expect(first.focus).toHaveBeenCalledOnce()
+    expect(first.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'alweice-open-transfers' })
+    expect(second.focus).not.toHaveBeenCalled()
+    expect(second.postMessage).not.toHaveBeenCalled()
+    expect(scope.clients.openWindow).not.toHaveBeenCalled()
+  })
+
+  it('opens the transfers list when there is no tab', async () => {
+    const scope = scopeWith([])
+    const close = await click(scope, { transfers: true })
+    expect(close).toHaveBeenCalledOnce()
+    expect(scope.clients.openWindow).toHaveBeenCalledExactlyOnceWith('/?transfers')
+  })
+
+  it('only `transfers: true` is a transfer', async () => {
+    for (const data of [{ transfers: 'yes' }, { transfers: 1 }]) {
+      const none = scopeWith([])
+      await click(none, data)
+      expect(none.clients.openWindow, JSON.stringify(data)).toHaveBeenCalledExactlyOnceWith('/')
+    }
+  })
+})
+
 describe('a subscription the browser replaced', () => {
   const KEY = 'BPx2kq4nBk3n8Zl0dQ'
   const GIVEN = { endpoint: 'https://push.example/given', expirationTime: null, keys: { p256dh: 'P', auth: 'A' } }

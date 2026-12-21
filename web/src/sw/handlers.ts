@@ -348,39 +348,57 @@ export function onPush(
   event.waitUntil(showPush(scope, readPush(event.data), newChannel))
 }
 
-async function openFromNotice(scope: SwScope, open: NoticeOf | null): Promise<void> {
+/** Where a click on a notice goes: a conversation, the transfers list, or just the Hub. */
+type OpenTo = Ask | null
+
+async function openFromNotice(scope: SwScope, open: OpenTo): Promise<void> {
   // Most recently focused first.
   const [tab] = await scope.clients.matchAll({ type: 'window', includeUncontrolled: true })
   if (tab === undefined) {
-    // The path is made of the machine's and the conversation's ids only, never of what the push
-    // said otherwise.
+    // The path is fixed, or made of the machine's and the conversation's ids only: never of
+    // what the push said otherwise.
     const path =
-      open === null ? '/' : `${sessionPath(open.machine, open.session)}?from=notification`
+      open === null
+        ? '/'
+        : open.kind === 'transfers'
+          ? '/?transfers'
+          : `${sessionPath(open.machine, open.session)}?from=notification`
     await scope.clients.openWindow(path)
     return
   }
   await tab.focus().catch(() => {})
-  if (open !== null) {
-    tab.postMessage({ type: 'alweice-open', session: open.session, machine: open.machine })
-  }
+  if (open === null) return
+  tab.postMessage(
+    open.kind === 'transfers'
+      ? { type: 'alweice-open-transfers' }
+      : { type: 'alweice-open', session: open.session, machine: open.machine },
+  )
 }
 
 /**
- * `notificationclick`: closes the notice and brings the most recent tab to its conversation,
- * or opens one when there is no tab (DESIGN-25 I8). A `machine` that is not a string (a notice
- * an older worker showed has none) is this machine.
+ * `notificationclick`: closes the notice and brings the most recent tab to its conversation, or
+ * to the transfers list for a transfer's notice, or opens one when there is no tab (DESIGN-25 I8,
+ * DESIGN-39 I15). A `machine` that is not a string (a notice an older worker showed has none) is
+ * this machine.
  */
 export function onNotificationClick(scope: SwScope, event: ClickEventLike): void {
   event.notification.close()
-  const data = event.notification.data as { session?: unknown; machine?: unknown } | null
+  const data = event.notification.data as {
+    session?: unknown
+    machine?: unknown
+    transfers?: unknown
+  } | null
   const known = typeof data === 'object' && data !== null
-  const open: NoticeOf | null =
-    known && typeof data.session === 'string'
-      ? {
-          session: data.session,
-          machine: typeof data.machine === 'string' ? data.machine : 'local',
-        }
-      : null
+  const open: OpenTo =
+    known && data.transfers === true
+      ? { kind: 'transfers' }
+      : known && typeof data.session === 'string'
+        ? {
+            kind: 'session',
+            session: data.session,
+            machine: typeof data.machine === 'string' ? data.machine : 'local',
+          }
+        : null
   event.waitUntil(openFromNotice(scope, open))
 }
 
