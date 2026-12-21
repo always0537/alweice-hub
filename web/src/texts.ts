@@ -432,6 +432,9 @@ export const texts = {
   /** Asked when an item can't go to the trash: the dialog's title. */
   noTrashAsk: "Can't move this to the trash here. Delete it forever?",
   pasteTooMany: (n: number) => `Select at most ${n} items to paste.`,
+  // Cut, copy and paste in the tree (PRD-38 S6b); Copy is `copy`.
+  cut: 'Cut',
+  paste: 'Paste',
   /** An item the panel could not change because the machine did not answer. */
   cantReachShort: "Can't reach this machine.",
   uploadStopped: 'The upload stopped.',

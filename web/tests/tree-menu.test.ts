@@ -73,11 +73,13 @@ describe('the menu (V2)', () => {
     expect(more.attributes('aria-haspopup')).toBe('menu')
     await openMenu('/w/p/a.txt')
     expect(menuOpen()).toBe(true)
-    expect(menuItems()).toEqual(['Rename', 'Download', 'Delete'])
+    expect(menuItems()).toEqual(['Rename', 'Copy', 'Cut', 'Download', 'Delete'])
     expect(more.attributes('aria-expanded')).toBe('true')
     await openMenu('/w/p/docs')
     expect(menuItems()).toEqual([
       'Rename',
+      'Copy',
+      'Cut',
       'Download as zip',
       'Delete',
       'Upload here',
@@ -107,7 +109,7 @@ describe('the menu (V2)', () => {
     await settle()
     expect(e.defaultPrevented).toBe(true)
     expect(menuOpen()).toBe(true)
-    expect(menuItems()).toEqual(['Rename', 'Download', 'Delete'])
+    expect(menuItems()).toEqual(['Rename', 'Copy', 'Cut', 'Download', 'Delete'])
     expect(menu().attributes('style')).toContain('left: 40px')
     expect(menu().attributes('style')).toContain('top: 60px')
   })
@@ -121,6 +123,8 @@ describe('the menu (V2)', () => {
     expect(menuOpen()).toBe(true)
     expect(menuItems()).toEqual([
       'Rename',
+      'Copy',
+      'Cut',
       'Download as zip',
       'Delete',
       'Upload here',
@@ -162,10 +166,11 @@ describe('protected items (V3)', () => {
     )
     await openMenu('/w/p/hub')
     expect(menuNotes()).toEqual(['Hub needs this folder.'])
-    expect(menuItems()).toEqual(['Download as zip', 'Set as root'])
+    expect(menuItems()).toEqual(['Copy', 'Download as zip', 'Set as root'])
     await openMenu('/w/p/up')
     expect(menuNotes()).toEqual(['Hub needs this folder.'])
     expect(menuItems()).toEqual([
+      'Copy',
       'Download as zip',
       'Upload here',
       'Upload folder',
@@ -177,6 +182,7 @@ describe('protected items (V3)', () => {
     await openMenu('/w/p/home')
     expect(menuNotes()).toEqual(["Drives and your home folder can't be changed."])
     expect(menuItems()).toEqual([
+      'Copy',
       'Download as zip',
       'Upload here',
       'Upload folder',
@@ -185,7 +191,7 @@ describe('protected items (V3)', () => {
     ])
     await openMenu('/w/p/a.txt')
     expect(menuNotes()).toEqual([])
-    expect(menuItems()).toEqual(['Rename', 'Change', 'Download', 'Delete'])
+    expect(menuItems()).toEqual(['Rename', 'Change', 'Copy', 'Cut', 'Download', 'Delete'])
     expect(newFolder().attributes()).not.toHaveProperty('disabled')
   })
 

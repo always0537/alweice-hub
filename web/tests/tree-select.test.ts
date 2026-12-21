@@ -103,7 +103,7 @@ describe('with a mouse (V5)', () => {
     await click('/w/p/a', { ctrlKey: true })
     await click('/w/p/b', { ctrlKey: true })
     expect(byTest('selection-count').text()).toBe('2 selected')
-    expect(barButtons()).toEqual(['Download', 'Delete'])
+    expect(barButtons()).toEqual(['Copy', 'Cut', 'Download', 'Delete'])
     const clear = byTest('selection-clear')
     expect(clear.attributes('aria-label')).toBe('Clear selection')
     // Outside the tree, which only gets shorter.

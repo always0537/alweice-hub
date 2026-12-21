@@ -9,6 +9,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { filesSupport } from '../../files/api'
+import { isCut } from '../../files/clipboard'
 import { filesManage } from '../../files/manage'
 import { panelReady, panelState, toggleExpanded } from '../../files/panel'
 import { parentOf, pathKey } from '../../files/path'
@@ -592,13 +593,15 @@ const rootDrop = computed(() => {
           v-if="row.kind === 'entry'"
           role="treeitem"
           class="group absolute inset-x-0 flex h-7 items-center gap-0.5 pr-1"
-          :class="
+          :class="[
             selectedKeys.has(row.key)
               ? 'bg-accent-tint shadow-[inset_2px_0_0_var(--color-accent)]'
               : revealedKey === row.key || dropKey === row.key
                 ? 'bg-accent-tint'
-                : 'hover:bg-sunken'
-          "
+                : 'hover:bg-sunken',
+            isCut(machine, row.path) ? 'opacity-50' : '',
+          ]"
+          :data-cut="isCut(machine, row.path) || undefined"
           :style="{ top: `${i * ROW_HEIGHT}px` }"
           :data-index="i"
           :data-path="row.path"

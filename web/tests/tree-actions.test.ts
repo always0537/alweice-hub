@@ -237,12 +237,12 @@ describe('the menu and the top of the panel (V1)', () => {
   }
   const items = () => wrapper.findAll('[data-test=row-menu] [role=menuitem]').map((i) => i.text())
 
-  it('an item at 25 comes after Rename and before Download; `when` false leaves it out', async () => {
+  it('an item at 25 comes after Copy and before Cut; `when` false leaves it out', async () => {
     const run = vi.fn()
     add(fake('fake-25', 25, { label: () => 'Fake', when: (r) => !r.dir, run }))
     await tree()
     await openMenu('/w/p/a.txt')
-    expect(items().slice(0, 3)).toEqual(['Rename', 'Fake', 'Download'])
+    expect(items().slice(0, 5)).toEqual(['Rename', 'Copy', 'Fake', 'Cut', 'Download'])
     await pick('Fake')
     const [rows, ctx] = run.mock.calls[0]!
     expect(rows.map((r: EntryRow) => r.path)).toEqual(['/w/p/a.txt'])

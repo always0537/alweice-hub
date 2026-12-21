@@ -245,11 +245,17 @@ export async function runAction(action: RowAction, rows: EntryRow[], ctx: RowCon
   }
 }
 
-// The selection is of one machine and one sign-in: another machine, signing out or locking ends it.
+// The selection is of one machine, one root and one sign-in: another machine, another root,
+// signing out or locking ends it.
 watch(
-  () => [panelState.location?.machine ?? null, panelReady()] as const,
-  ([m, ready]) => {
-    if (selected.machine !== null && (m !== selected.machine || !ready)) clearSelection()
+  () => {
+    const loc = panelState.location
+    return [loc?.machine ?? null, loc ? pathKey(loc.machine, loc.root) : null, panelReady()] as const
+  },
+  ([m, root, ready], [, rootBefore]) => {
+    if (selected.machine !== null && (m !== selected.machine || !ready || root !== rootBefore)) {
+      clearSelection()
+    }
   },
 )
 
