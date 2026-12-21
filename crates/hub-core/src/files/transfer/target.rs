@@ -805,11 +805,10 @@ async fn finish_link(state: &AppState, f: &Finish, part: &Path) -> Result<PathBu
     let target = f.target.clone().unwrap_or_default();
     let (at, to) = (part.to_path_buf(), target.clone());
     blocking(move || {
-        match remove_item(&at) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                return Err(ItemError::from_io(&e).into_api());
-            }
-            _ => {}
+        // What an earlier try left at the part's name; a real folder there is not ours to
+        // delete, and making the link then fails.
+        if fs::symlink_metadata(&at).is_ok_and(|m| !m.is_dir()) {
+            remove_item(&at).map_err(|e| ItemError::from_io(&e).into_api())?;
         }
         hub_platform::make_link(&to, &at).map_err(|e| match e.kind() {
             io::ErrorKind::Unsupported => ItemError::link_unsupported(&to).into_api(),
