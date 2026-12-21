@@ -238,7 +238,8 @@ pub(super) async fn end(
     .map(|_| ())
 }
 
-/// A file found changed: its new size and time are the plan's now.
+/// A file found changed: its new size and time are the plan's now, and the transfer's bytes
+/// follow, so what is done never counts past them.
 pub(super) async fn set_planned(
     db: &Db,
     t: &str,
@@ -248,13 +249,22 @@ pub(super) async fn set_planned(
 ) -> Result<(), String> {
     let t = t.to_string();
     db.call(move |c| {
-        c.execute(
+        let tx = c.transaction()?;
+        // Before the item: the difference is from the size it had.
+        tx.execute(
+            "UPDATE transfers
+             SET bytes = MAX(0, bytes + ?3 - (SELECT COALESCE(size, 0) FROM transfer_items
+                                                WHERE transfer = ?1 AND seq = ?2))
+             WHERE id = ?1",
+            params![t, seq as i64, size as i64],
+        )?;
+        tx.execute(
             "UPDATE transfer_items SET size = ?3, mtime = ?4 WHERE transfer = ?1 AND seq = ?2",
             params![t, seq as i64, size as i64, mtime],
-        )
+        )?;
+        tx.commit()
     })
     .await
-    .map(|_| ())
 }
 
 /// New `dest_rel`s, and the `saved_as` of the folder whose name changed.

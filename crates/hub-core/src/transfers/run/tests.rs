@@ -1863,3 +1863,28 @@ async fn a_changed_small_file_started_again_after_a_wait_keeps_its_new_plan() {
     assert_eq!(s.fake.y.lock().unwrap()["/y/in/src/a"], content(1, 12));
     assert!(s.fake.calls().iter().any(|c| c.starts_with("wait m1")));
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_bytes_of_a_transfer_follow_files_that_changed() {
+    let s = setup(
+        "copy",
+        None,
+        vec![dir(""), file("a", 10), file("big", 9 * MIB)],
+    )
+    .await;
+    // The small one got shorter and the large one longer since the plan.
+    s.fake.add_x("/x/src/a", content(1, 7), MTIME + 1);
+    s.fake
+        .add_x("/x/src/big", content(2, 9 * MIB + 100), MTIME + 1);
+    assert_eq!(run(&s).await, EndState::Done);
+    let (bytes, done_bytes): (i64, i64) =
+        s.db.call(|c| {
+            c.query_row("SELECT bytes, done_bytes FROM transfers", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(bytes, (7 + 9 * MIB + 100) as i64);
+    assert_eq!(done_bytes, bytes);
+}
