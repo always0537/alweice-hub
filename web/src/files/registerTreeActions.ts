@@ -1,6 +1,7 @@
 // Registers the tree's own actions (PRD-38 C6a) on its extension point; App imports it once.
 // Later parts register theirs the same way, from modules of their own.
 import type { MachineId } from '../api'
+import ForeverConfirm from '../components/files/ForeverConfirm.vue'
 import SelectionBar from '../components/files/SelectionBar.vue'
 import { texts } from '../texts'
 import { touchPrimary } from '../touch'
@@ -19,6 +20,9 @@ import {
 import { startNewFolder, startRename } from './treeEdit'
 
 addPanelFooter('selection', 10, SelectionBar)
+// With the panel's bottom, which shows also while Recently deleted hides the tree: the selection
+// bar's Delete can ask it from there.
+addPanelFooter('forever-confirm', 90, ForeverConfirm)
 
 /** Whether an action on `row` is for several items: it is one of a selection of more. */
 function partOfSeveral(m: MachineId, row: EntryRow): boolean {

@@ -7,7 +7,7 @@ import { texts } from '../../texts'
 import Btn from '../ui/Btn.vue'
 import Modal from '../ui/Modal.vue'
 
-// The tree gone with the question open (the panel closed): nothing is deleted forever.
+// The panel gone with the question open (closed): nothing is deleted forever.
 onBeforeUnmount(() => answerForeverAsk(false))
 </script>
 

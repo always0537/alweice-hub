@@ -30,7 +30,6 @@ import { texts } from '../../texts'
 import { touchPrimary } from '../../touch'
 import { openFile } from '../../workspace/tabs'
 import Icon from '../ui/Icon.vue'
-import ForeverConfirm from './ForeverConfirm.vue'
 import RowMenu from './RowMenu.vue'
 import TreeNameField from './TreeNameField.vue'
 
@@ -585,9 +584,8 @@ const rootDrop = computed(() => {
     @focusout="onFocusOut"
   >
     <!-- Inside the tree's element, so the tree stays one element (the panel shows and hides it
-    as one); both open in the top layer, so where they sit is not where they are drawn. -->
+    as one). It opens only from a row, so only while the tree shows. -->
     <RowMenu ref="menu" :machine="machine" @closed="onMenuClosed" />
-    <ForeverConfirm />
     <div class="relative" :style="{ height: `${rows.length * ROW_HEIGHT}px` }">
       <template v-for="{ row, i } in drawn" :key="row.key">
         <div

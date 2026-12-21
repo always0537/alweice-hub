@@ -175,6 +175,13 @@ describe('a disk without a trash (V14)', () => {
     expect(sent(RESTORE)).toEqual([{ ids: ['t1'] }])
   })
 
+  it('is asked where it shows also while Recently deleted hides the tree', async () => {
+    await deleteThree()
+    const dialog = byTest('forever-confirm').element
+    expect(wrapper.get('[data-test=tree]').element.contains(dialog)).toBe(false)
+    expect(wrapper.get('[data-test=panel-footer]').element.contains(dialog)).toBe(true)
+  })
+
   it('Cancel leaves them, failed with the core’s reason', async () => {
     await deleteThree()
     await byTest('forever-cancel').trigger('click')
