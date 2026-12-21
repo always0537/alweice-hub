@@ -12,6 +12,7 @@ pub(crate) mod cleanup;
 pub(crate) mod delete;
 pub(crate) mod events;
 pub(crate) mod merge;
+pub(crate) mod part;
 
 use std::fs;
 use std::io;
@@ -131,11 +132,7 @@ impl Trash {
     /// returns its id. A link is moved itself. The index row is written before the move, so the
     /// orphan cleanup never takes an item half put in; a failed move takes the row out again.
     pub(crate) async fn put(&self, path: &Path, reason: Reason) -> Result<TrashId, ItemError> {
-        let roots = self
-            .db
-            .call(|c| trash_roots(c))
-            .await
-            .map_err(|e| ItemError::new(ItemCode::Failed, e))?;
+        let roots = self.roots().await?;
         let found = {
             let (path, data_dir, home) =
                 (path.to_path_buf(), self.data_dir.clone(), self.home.clone());
@@ -149,58 +146,17 @@ impl Trash {
                 }
                 let meta = fs::symlink_metadata(&path).map_err(|e| ItemError::from_io(&e))?;
                 let kind = if meta.is_dir() { "dir" } else { "file" };
-                let root = trash_folder(&*volumes, &data_dir, home.as_deref(), &tag, &path)
-                    .map_err(|_| ItemError::no_trash())?;
-                let ours = roots.contains(&root);
-                set_up(&root, ours).map_err(|_| ItemError::no_trash())?;
+                let root =
+                    ready_folder(&*volumes, &data_dir, home.as_deref(), &tag, &roots, &path)?;
                 Ok(Found { root, kind })
             })
             .await
             .map_err(|e| ItemError::new(ItemCode::Failed, e.to_string()))??
         };
-        let root_text = found.root.to_string_lossy().into_owned();
-        self.db
-            .call(move |c| {
-                c.execute(
-                    "INSERT OR IGNORE INTO trash_roots (root) VALUES (?1)",
-                    [root_text],
-                )
-            })
-            .await
-            .map_err(|_| ItemError::no_trash())?;
-
-        let now = self.clock.now();
-        let id = new_id(now);
-        let original = path.to_string_lossy().into_owned();
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| original.clone());
-        {
-            let (id, root, kind) = (
-                id.clone(),
-                found.root.to_string_lossy().into_owned(),
-                found.kind,
-            );
-            self.db
-                .call(move |c| {
-                    c.execute(
-                        "INSERT INTO trash_items (id, root, original, name, kind, size, at, reason)
-                         VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7)",
-                        rusqlite::params![
-                            id,
-                            root,
-                            original,
-                            name,
-                            kind,
-                            now * 1000,
-                            reason.as_str()
-                        ],
-                    )
-                })
-                .await
-                .map_err(|e| ItemError::new(ItemCode::Failed, e))?;
-        }
+        self.register_root(&found.root).await?;
+        let id = self
+            .insert_row(path, &found.root, found.kind, reason)
+            .await?;
 
         let dest = found.root.join(FILES_DIR).join(&id);
         let moved = {
@@ -218,20 +174,101 @@ impl Trash {
             .and_then(|r| r)
         };
         if let Err(e) = moved {
-            let row = id.clone();
-            if let Err(db) = self
-                .db
-                .call(move |c| c.execute("DELETE FROM trash_items WHERE id = ?1", [row]))
-                .await
-            {
-                self.log
-                    .error(&format!("Could not take back the trash row {id}: {db}"));
-            }
+            self.take_back(&id).await;
             return Err(e);
         }
         self.count_size(&id, dest);
         self.changed();
         Ok(id)
+    }
+
+    /// The trash folders this Hub made.
+    async fn roots(&self) -> Result<Vec<PathBuf>, ItemError> {
+        self.db
+            .call(|c| trash_roots(c))
+            .await
+            .map_err(|e| ItemError::new(ItemCode::Failed, e))
+    }
+
+    /// Remembers `root` as a trash folder of this Hub's.
+    async fn register_root(&self, root: &Path) -> Result<(), ItemError> {
+        let root_text = root.to_string_lossy().into_owned();
+        self.db
+            .call(move |c| {
+                c.execute(
+                    "INSERT OR IGNORE INTO trash_roots (root) VALUES (?1)",
+                    [root_text],
+                )
+            })
+            .await
+            .map(|_| ())
+            .map_err(|_| ItemError::no_trash())
+    }
+
+    /// Writes the index row of a new item for what was at `path`, now; its id.
+    async fn insert_row(
+        &self,
+        path: &Path,
+        root: &Path,
+        kind: &'static str,
+        reason: Reason,
+    ) -> Result<TrashId, ItemError> {
+        let now = self.clock.now();
+        let id = new_id(now);
+        let original = path.to_string_lossy().into_owned();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| original.clone());
+        let (row, root) = (id.clone(), root.to_string_lossy().into_owned());
+        self.db
+            .call(move |c| {
+                c.execute(
+                    "INSERT INTO trash_items (id, root, original, name, kind, size, at, reason)
+                     VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7)",
+                    rusqlite::params![row, root, original, name, kind, now * 1000, reason.as_str()],
+                )
+            })
+            .await
+            .map_err(|e| ItemError::new(ItemCode::Failed, e))?;
+        Ok(id)
+    }
+
+    /// Takes out the row of an item that never got into the trash.
+    async fn take_back(&self, id: &str) {
+        let row = id.to_string();
+        if let Err(db) = self
+            .db
+            .call(move |c| c.execute("DELETE FROM trash_items WHERE id = ?1", [row]))
+            .await
+        {
+            self.log
+                .error(&format!("Could not take back the trash row {id}: {db}"));
+        }
+    }
+
+    /// Whether an item at `path` could go into a trash on its drive (ADR-38-1): its trash
+    /// folder is a folder already, or could be made in a folder that is there. Only looks:
+    /// nothing is made and `trash_roots` is not written. Touches the file system: call it off
+    /// the async threads. A wrong `true` costs nothing lasting; the move itself says `NO_TRASH`.
+    pub(crate) fn can_hold(&self, path: &Path) -> bool {
+        let Ok(root) = trash_folder(
+            &*self.volumes,
+            &self.data_dir,
+            self.home.as_deref(),
+            &self.tag,
+            path,
+        ) else {
+            return false;
+        };
+        match fs::symlink_metadata(&root) {
+            Ok(meta) => meta.is_dir(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => root
+                .parent()
+                .and_then(|p| fs::symlink_metadata(p).ok())
+                .is_some_and(|m| m.is_dir()),
+            Err(_) => false,
+        }
     }
 
     /// Counts the bytes of the item at `at` in the background and writes them to its row.
@@ -312,6 +349,22 @@ fn trash_folder(
         return Ok(home.join(name));
     }
     Ok(volume.root.join(name))
+}
+
+/// The trash folder for the item at `path`, made ready for it; `NO_TRASH` when it cannot be.
+fn ready_folder(
+    volumes: &dyn Volumes,
+    data_dir: &Path,
+    home: Option<&Path>,
+    tag: &str,
+    roots: &[PathBuf],
+    path: &Path,
+) -> Result<PathBuf, ItemError> {
+    let root =
+        trash_folder(volumes, data_dir, home, tag, path).map_err(|_| ItemError::no_trash())?;
+    let ours = roots.contains(&root);
+    set_up(&root, ours).map_err(|_| ItemError::no_trash())?;
+    Ok(root)
 }
 
 /// Makes the trash folder and its `files` folder. One this Hub made before (`ours`, in

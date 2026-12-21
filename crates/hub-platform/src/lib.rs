@@ -109,6 +109,15 @@ pub fn copy_link(link: &Path, to: &Path) -> io::Result<()> {
     os::copy_link(link, to)
 }
 
+/// The permission bits of `meta` (`mode & 0o7777`) on Linux; `None` on Windows, which has none.
+///
+/// A plain function rather than a [`Platform`] method, and without a fake, like
+/// [`rename_no_replace`]: it only reads the metadata the caller already has, so there is no OS
+/// state to fake.
+pub fn unix_mode(meta: &std::fs::Metadata) -> Option<u32> {
+    os::unix_mode(meta)
+}
+
 /// Runs `<path> --version` without a shell (a Windows `.cmd`/`.bat` through `cmd.exe /d /c`)
 /// and returns the first line of its stdout, trimmed. `None` when it fails to start, exits
 /// non-zero, prints nothing, or runs longer than `timeout` (it and everything it started are

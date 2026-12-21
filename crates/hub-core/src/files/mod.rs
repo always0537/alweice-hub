@@ -14,6 +14,7 @@ mod link;
 pub(crate) mod list;
 pub(crate) mod manage;
 mod stat;
+pub(crate) mod transfer;
 pub(crate) mod trash;
 pub(crate) mod upload;
 mod view;
@@ -163,6 +164,22 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(
             jobs::api::DISMISS_PATH,
             axum::routing::post(jobs::api::dismiss),
+        )
+        .route(
+            transfer::PLAN_PATH,
+            axum::routing::post(transfer::source::post_plan),
+        )
+        .route(
+            transfer::READ_PATH,
+            axum::routing::get(transfer::source::get_read),
+        )
+        .route(
+            transfer::HASH_PATH,
+            axum::routing::post(transfer::source::post_hash),
+        )
+        .route(
+            transfer::TRASH_PATH,
+            axum::routing::post(transfer::source::post_trash),
         )
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,

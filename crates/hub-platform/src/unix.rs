@@ -72,6 +72,12 @@ pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     rename_no_replace_with(from, to, renameat2_no_replace)
 }
 
+/// See `crate::unix_mode`.
+pub(crate) fn unix_mode(meta: &fs::Metadata) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    Some(meta.permissions().mode() & 0o7777)
+}
+
 /// See `crate::copy_link`.
 pub(crate) fn copy_link(link: &Path, to: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(fs::read_link(link)?, to)
