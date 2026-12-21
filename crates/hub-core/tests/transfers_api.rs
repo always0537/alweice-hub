@@ -8,12 +8,14 @@ mod common;
 
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use common::live::PASSWORD;
 use common::machines::{browser, connect_route, connect_to, route_to};
 use common::remote::ok_remote;
-use common::{JSON, Resp, TestCore, sign_in};
+use common::{JSON, Resp, Socket, TestCore, next, read_message, sign_in, try_connect};
 use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite;
 
 fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
@@ -347,14 +349,14 @@ impl Two {
 
     /// Transfer `id` once it ended, within `secs`.
     fn ended(&self, id: &str, secs: u64) -> Value {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        let until = Instant::now() + Duration::from_secs(secs);
         loop {
             let found = self.listed().into_iter().find(|t| t["id"] == id).unwrap();
             if !found["ended"].is_null() {
                 return found;
             }
-            assert!(std::time::Instant::now() < until, "{found}");
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert!(Instant::now() < until, "{found}");
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
 
@@ -509,7 +511,7 @@ fn the_answers_to_the_conflicts_are_followed() {
 #[test]
 fn a_transfer_is_cancelled_once() {
     let mut t = two();
-    t.a.transfer_item_delay = Some(std::time::Duration::from_secs(1));
+    t.a.transfer_item_delay = Some(Duration::from_secs(1));
     t.a.restart();
     connect_to(&t.a, "m1", &t.b);
     t.cookie = sign_in(&t.a);
@@ -565,4 +567,181 @@ fn the_results_list_the_items_that_failed_or_were_renamed() {
     assert_eq!(items.as_array().unwrap().len(), 2, "{items}");
     let r = t.get(&format!("/api/transfers/{ID}/results"));
     assert_code(&r, 404, "TRANSFER_NOT_FOUND");
+}
+
+/// `c`'s event socket for the browser signed in with `cookie`, past its `hello`.
+fn events(c: &TestCore, cookie: &str) -> Socket {
+    let origin = common::origin(c);
+    let mut socket = try_connect(c, "since=0", &[("Cookie", cookie), ("Origin", &origin)])
+        .unwrap_or_else(|(status, body)| panic!("{status}: {body}"));
+    assert_eq!(next(&mut socket)["type"], "hello");
+    socket
+}
+
+/// The `transfers.changed` events on `socket` until `done` holds for one, each with when it
+/// came.
+fn transfer_events(
+    socket: &mut Socket,
+    within: Duration,
+    mut done: impl FnMut(&Value) -> bool,
+) -> Vec<(Instant, Value)> {
+    let until = Instant::now() + within;
+    let mut seen = Vec::new();
+    loop {
+        assert!(Instant::now() < until, "{seen:?}");
+        let event = next(socket);
+        if event["type"] != "transfers.changed" {
+            continue;
+        }
+        let end = done(&event);
+        seen.push((Instant::now(), event));
+        if end {
+            return seen;
+        }
+    }
+}
+
+/// Every message on `socket` for `secs` seconds.
+fn quiet_for(socket: &mut Socket, secs: u64) -> Vec<Value> {
+    let until = Instant::now() + Duration::from_secs(secs);
+    let mut seen = Vec::new();
+    while Instant::now() < until {
+        socket
+            .get_mut()
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        match read_message(socket) {
+            Ok(tungstenite::Message::Text(text)) => seen.push(serde_json::from_str(&text).unwrap()),
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(e) => panic!("{e}"),
+        }
+    }
+    seen
+}
+
+/// `two()` with each file taking a second.
+fn slow_two() -> Two {
+    let mut t = two();
+    t.a.transfer_item_delay = Some(Duration::from_secs(1));
+    t.a.restart();
+    connect_to(&t.a, "m1", &t.b);
+    t.cookie = sign_in(&t.a);
+    t
+}
+
+/// `<A home>/<name>` holding `n` small files.
+fn files(t: &Two, name: &str, n: usize) -> String {
+    let dir = t.a.home().join(name);
+    fs::create_dir_all(&dir).unwrap();
+    for i in 0..n {
+        fs::write(dir.join(format!("f{i}")), format!("file {i}")).unwrap();
+    }
+    s(&dir)
+}
+
+// ---- V12 ----
+
+#[test]
+fn each_change_of_a_transfer_is_an_event_here_only() {
+    let t = slow_two();
+    let (_, dest) = t.data();
+    let src = files(&t, "many", 6);
+    let mut here = events(&t.a, &t.cookie);
+    let b_cookie = sign_in(&t.b);
+    let mut there = events(&t.b, &b_cookie);
+    let started = t.start(&[&src], &dest, json!({}));
+    let id = started["id"].clone();
+    let seen = transfer_events(&mut here, Duration::from_secs(60), |e| {
+        e["data"]["transfer"]["state"] == "done"
+    });
+    let first = &seen[0].1;
+    assert_eq!(first["session"], Value::Null);
+    assert_eq!(first["data"]["transfer"]["id"], id);
+    assert_eq!(first["data"]["transfer"]["state"], "queued");
+    assert!(seen.iter().all(|(_, e)| e["data"]["transfer"]["id"] == id));
+    // The shape is the list's.
+    assert_eq!(
+        seen.last().unwrap().1["data"]["transfer"],
+        t.listed().into_iter().find(|x| x["id"] == id).unwrap()
+    );
+    let running: Vec<Instant> = seen
+        .iter()
+        .filter(|(_, e)| e["data"]["transfer"]["state"] == "running")
+        .map(|(at, _)| *at)
+        .collect();
+    assert!(running.len() >= 2, "{seen:?}");
+    for (i, at) in running.iter().enumerate() {
+        let within = running[i..]
+            .iter()
+            .take_while(|later| later.duration_since(*at) < Duration::from_secs(3))
+            .count();
+        assert!(within <= 4, "{within} events within 3 seconds");
+    }
+    let at_b = quiet_for(&mut there, 1);
+    assert!(
+        at_b.iter().all(|e| e["type"] != "transfers.changed"),
+        "{at_b:?}"
+    );
+}
+
+// ---- V11: the list and clearing ----
+
+#[test]
+fn clearing_drops_the_transfers_that_ended() {
+    let t = slow_two();
+    let (src, dest) = t.data();
+    let first = t.start(&[&src], &dest, json!({}));
+    let first = first["id"].as_str().unwrap().to_string();
+    assert_eq!(t.ended(&first, 60)["state"], "done");
+    let more = files(&t, "more", 30);
+    let second = t.start(&[&more], &dest, json!({}));
+    let second = second["id"].as_str().unwrap().to_string();
+    let ids: Vec<Value> = t.listed().into_iter().map(|x| x["id"].clone()).collect();
+    assert_eq!(ids, [json!(second), json!(first)], "the newest first");
+    let mut here = events(&t.a, &t.cookie);
+    let r = t.post("/api/transfers/clear", &json!({}));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json(), json!({"cleared": [first]}));
+    let ids: Vec<Value> = t.listed().into_iter().map(|x| x["id"].clone()).collect();
+    assert_eq!(ids, [json!(second)]);
+    let seen = transfer_events(&mut here, Duration::from_secs(30), |e| {
+        e["data"].get("cleared").is_some()
+    });
+    assert_eq!(seen.last().unwrap().1["data"], json!({"cleared": [first]}));
+}
+
+// ---- V13 ----
+
+#[test]
+fn after_a_restart_the_transfers_go_on() {
+    let mut t = slow_two();
+    let (_, dest) = t.data();
+    let one = files(&t, "one", 4);
+    let two = files(&t, "two", 3);
+    let first = t.start(&[&one], &dest, json!({}))["id"].clone();
+    let second = t.start(&[&two], &dest, json!({}))["id"].clone();
+    t.a.restart();
+    t.cookie = sign_in(&t.a);
+    // m1 is still listed, not connected: the transfers wait for it.
+    let m1 = t.a.machines().get(&"m1".to_string()).expect("m1 is listed");
+    assert_ne!(m1.state, hub_core::machines::MachineState::Connected);
+    common::machines::eventually(Duration::from_secs(30), "a transfer waits", || {
+        t.listed().iter().any(|x| x["state"] == "waiting")
+    });
+    connect_to(&t.a, "m1", &t.b);
+    for id in [&first, &second] {
+        let ended = t.ended(id.as_str().unwrap(), 90);
+        assert_eq!(ended["state"], "done", "{ended}");
+    }
+    assert_eq!(t.listed().len(), 2);
+    for (name, n) in [("one", 4), ("two", 3)] {
+        let got = Path::new(&dest).join(name);
+        assert_eq!(fs::read_dir(&got).unwrap().count(), n, "{name}");
+        assert_eq!(read_tree(&got), read_tree(&t.a.home().join(name)));
+    }
 }

@@ -132,11 +132,17 @@ async fn cancel(
 }
 
 /// `POST /api/transfers/clear`: drops every transfer that ended.
-async fn clear(State(_state): State<Arc<AppState>>, auth: Option<Extension<Auth>>) -> Response {
+async fn clear(State(state): State<Arc<AppState>>, auth: Option<Extension<Auth>>) -> Response {
     if let Err(resp) = browser_sign_in(auth) {
         return resp;
     }
-    answer(Ok(json!({ "cleared": [] })))
+    answer(
+        state
+            .transfers
+            .clear()
+            .await
+            .map(|cleared| json!({ "cleared": cleared })),
+    )
 }
 
 /// `GET /api/transfers/{id}/results`: the items that failed or got another name.

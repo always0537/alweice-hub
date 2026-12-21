@@ -82,6 +82,9 @@ pub(crate) struct Runner {
     sides: Arc<dyn Sides>,
     clock: Arc<dyn Clock>,
     item_delay: Option<Duration>,
+    /// Fired when the core stops: every run stops where it is and writes nothing more, so the
+    /// next start of the core goes on from what is written.
+    gone: CancellationToken,
 }
 
 impl Runner {
@@ -91,7 +94,18 @@ impl Runner {
             sides,
             clock,
             item_delay: None,
+            gone: CancellationToken::new(),
         }
+    }
+
+    /// Stops every run, now and to come, without writing anything (the core is stopping).
+    pub(crate) fn stop_all(&self) {
+        self.gone.cancel();
+    }
+
+    /// Fired once [`Runner::stop_all`] was called.
+    pub(crate) fn gone(&self) -> &CancellationToken {
+        &self.gone
     }
 
     /// Waits this long before each file or link (`TestHooks::transfer_item_delay`).
@@ -120,6 +134,7 @@ impl Runner {
             }),
             clock: self.clock.clone(),
             cancel,
+            gone: self.gone.clone(),
             events,
             shared: shared.clone(),
             transfer: None,
@@ -260,6 +275,7 @@ struct Run {
     ctx: Arc<Ctx>,
     clock: Arc<dyn Clock>,
     cancel: CancellationToken,
+    gone: CancellationToken,
     events: UnboundedSender<RunEvent>,
     shared: Arc<Shared>,
     transfer: Option<TransferRow>,
@@ -337,6 +353,9 @@ impl Run {
     }
 
     async fn run(mut self) {
+        if self.gone.is_cancelled() {
+            return;
+        }
         // Its files' ids are made from it: anything but a ULID gives none.
         if FileId::parse(&format!("{}-0", self.ctx.t)).is_none() {
             return;
@@ -364,26 +383,34 @@ impl Run {
             .start(Instant::now(), self.shared.progress().1);
         let stop_ticker = CancellationToken::new();
         let ticker = self.spawn_ticker(stop_ticker.clone());
-        let cancel = self.cancel.clone();
+        let (cancel, gone) = (self.cancel.clone(), self.gone.clone());
         let outcome = {
             let work = self.work();
             tokio::pin!(work);
             tokio::select! {
                 biased;
+                _ = gone.cancelled() => Err(Stop::Gone),
                 _ = cancel.cancelled() => Err(Stop::Cancelled),
                 done = &mut work => done,
+            }
+        };
+        let cancelled = match outcome {
+            Ok(()) => false,
+            Err(Stop::Cancelled) => true,
+            // Nothing more is written, not even the progress once more.
+            Err(Stop::Gone) => {
+                ticker.abort();
+                return;
             }
         };
         stop_ticker.cancel();
         let _ = ticker.await;
         self.shared.speed().stop();
-        let end = match outcome {
-            Ok(()) => self.end_state(),
-            Err(Stop::Cancelled) => {
-                self.cancelled().await;
-                EndState::Cancelled
-            }
-            Err(Stop::Gone) => return,
+        let end = if cancelled {
+            self.cancelled().await;
+            EndState::Cancelled
+        } else {
+            self.end_state()
         };
         self.flush().await;
         let failed = self

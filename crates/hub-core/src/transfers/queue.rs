@@ -2,10 +2,13 @@
 //! time in the order they were asked for (decisions 5, 6). While the one running waits for a
 //! machine the next one runs; once that machine is back it goes first among the queued ones,
 //! after the one running now. Every decision of the queue is taken holding [`Inner::queue`],
-//! so two events never start two transfers.
+//! so two events never start two transfers. Each change of a transfer is told on this core's
+//! bus (`transfers.changed`, I12), and each end or stuck wait to [`Transfers::notices`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, broadcast};
@@ -19,6 +22,7 @@ use super::run::{EndState, RunEvent, RunHandle, Runner};
 use crate::clock::Clock;
 use crate::error::ApiError;
 use crate::files::manage::conflicts::Answer;
+use crate::files::transfer::target::{FileId, Part};
 use crate::log::Log;
 use crate::server::Db;
 
@@ -26,6 +30,15 @@ use crate::server::Db;
 const ENDED: &str = "('done', 'partial', 'failed', 'cancelled')";
 /// How many notices a slow receiver may fall behind by before it misses some.
 const NOTICES: usize = 64;
+/// How long a transfer that ended stays listed, in seconds (decision 18).
+const KEEP_ENDED: i64 = 7 * 24 * 3600;
+/// How often the transfers that ended long ago are dropped.
+const CLEANUP_EVERY: Duration = Duration::from_secs(6 * 3600);
+/// What the transfers' events go out as.
+const CHANGED: &str = "transfers.changed";
+
+/// Sends an event on this core's bus: its kind and data.
+pub(crate) type Publish = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
 /// An end or a stuck wait, for the pushes (PRD39-S5, S6). `to` is `local` or a machine's id.
 #[derive(Debug, Clone)]
@@ -56,6 +69,7 @@ struct Inner {
     sides: Arc<dyn Sides>,
     clock: Arc<dyn Clock>,
     log: Log,
+    publish: Publish,
     plans: Plans,
     queue: Mutex<Queue>,
     notices: broadcast::Sender<TransferNotice>,
@@ -269,6 +283,7 @@ impl Transfers {
         runner: Runner,
         clock: Arc<dyn Clock>,
         log: Log,
+        publish: Publish,
     ) -> Transfers {
         Transfers(Arc::new(Inner {
             db,
@@ -276,6 +291,7 @@ impl Transfers {
             sides,
             clock,
             log,
+            publish,
             plans: Plans::default(),
             queue: Mutex::default(),
             notices: broadcast::channel(NOTICES).0,
@@ -405,8 +421,24 @@ impl Transfers {
     }
 
     /// Transfer `t`, written as queued, takes its turn.
-    pub(crate) async fn enqueue(&self, _t: &TransferId) {
+    pub(crate) async fn enqueue(&self, t: &TransferId) {
+        self.publish(t).await;
         self.next().await;
+    }
+
+    /// Tells the browsers what transfer `t` is now.
+    async fn publish(&self, t: &str) {
+        match self.view(t).await {
+            Ok(Value::Null) => {}
+            Ok(transfer) => (self.0.publish)(CHANGED, json!({ "transfer": transfer })),
+            Err(e) => self.0.log.error(&format!("read a transfer: {e}")),
+        }
+    }
+
+    /// For a wait's `on_change`, which must not wait: tells what transfer `t` is now, soon.
+    pub(crate) fn changed(&self, t: &TransferId) {
+        let (me, t) = (self.clone(), t.clone());
+        tokio::spawn(async move { me.publish(&t).await });
     }
 
     async fn row(&self, t: &str) -> Result<Option<Row>, String> {
@@ -468,8 +500,15 @@ impl Transfers {
     /// When nothing runs: the first queued transfer runs, resumed when it came back from a
     /// wait, started otherwise.
     async fn next(&self) {
+        if self.0.runner.gone().is_cancelled() {
+            return;
+        }
+        // What a cancel left on a machine goes before anything starts or goes on.
+        self.resend_discards().await;
         let mut queue = self.0.queue.lock().await;
-        if queue.engines.values().any(|e| e.phase == Phase::Running) {
+        if self.0.runner.gone().is_cancelled()
+            || queue.engines.values().any(|e| e.phase == Phase::Running)
+        {
             return;
         }
         let queued: Result<Vec<String>, String> = self
@@ -547,18 +586,21 @@ impl Transfers {
 
     async fn on_event(&self, t: &TransferId, event: RunEvent) {
         match event {
-            RunEvent::Progress => {}
+            RunEvent::Progress => self.publish(t).await,
             RunEvent::Waiting => {
                 if let Some(e) = self.0.queue.lock().await.engines.get_mut(t) {
                     e.phase = Phase::Waiting;
                 }
+                self.publish(t).await;
                 self.next().await;
             }
             RunEvent::Resumed => {
                 self.resumed(t).await;
+                self.publish(t).await;
                 self.next().await;
             }
             RunEvent::Ended(state) => {
+                self.publish(t).await;
                 self.ended(t, state).await;
                 self.drop_engine(t).await;
                 self.next().await;
@@ -645,6 +687,7 @@ impl Transfers {
                 .await
                 .map_err(|e| self.internal("cancel a transfer", e))?;
             drop(queue);
+            self.publish(t).await;
             self.ended(&t.to_string(), EndState::Cancelled).await;
         }
         let transfer = self
@@ -652,6 +695,186 @@ impl Transfers {
             .await
             .map_err(|e| self.internal("read a transfer", e))?;
         Ok(json!({ "transfer": transfer }))
+    }
+
+    /// Once the core has started (decision 10): the transfers that ran or waited are queued
+    /// again, first as they were, and the queue goes on. A machine not connected yet is waited
+    /// for by the engine, and the next transfer runs meanwhile.
+    pub(crate) async fn start_up(&self) {
+        let requeued = self
+            .0
+            .db
+            .call(|c| {
+                c.execute(
+                    "UPDATE transfers SET state = 'queued', wait = NULL
+                     WHERE state IN ('running', 'waiting')",
+                    [],
+                )
+            })
+            .await;
+        if let Err(e) = requeued {
+            self.0.log.error(&format!("queue the transfers again: {e}"));
+        }
+        self.next().await;
+    }
+
+    /// The core stops: every engine stops where it is, writing nothing, and none starts again.
+    pub(crate) fn stop_all(&self) {
+        self.0.runner.stop_all();
+    }
+
+    /// Drops the transfers that ended (all of them, or those that ended before `before`) with
+    /// their items, and tells the browsers.
+    async fn drop_ended(&self, before: Option<i64>) -> Result<Vec<String>, String> {
+        let cleared: Vec<String> = self
+            .0
+            .db
+            .call(move |c| {
+                let tx = c.transaction()?;
+                let chosen = format!(
+                    "state IN {ENDED} AND (?1 IS NULL OR (ended IS NOT NULL AND ended < ?1))"
+                );
+                let ids = {
+                    let mut stmt =
+                        tx.prepare(&format!("SELECT id FROM transfers WHERE {chosen}"))?;
+                    stmt.query_map([before], |r| r.get(0))?
+                        .collect::<rusqlite::Result<Vec<String>>>()?
+                };
+                tx.execute(
+                    &format!(
+                        "DELETE FROM transfer_items
+                         WHERE transfer IN (SELECT id FROM transfers WHERE {chosen})"
+                    ),
+                    [before],
+                )?;
+                tx.execute(&format!("DELETE FROM transfers WHERE {chosen}"), [before])?;
+                tx.commit()?;
+                Ok(ids)
+            })
+            .await?;
+        if !cleared.is_empty() {
+            (self.0.publish)(CHANGED, json!({ "cleared": cleared }));
+        }
+        Ok(cleared)
+    }
+
+    /// `Clear finished`: drops every transfer that ended (decision 18).
+    pub(crate) async fn clear(&self) -> Result<Vec<String>, ApiError> {
+        self.drop_ended(None)
+            .await
+            .map_err(|e| self.internal("clear the transfers", e))
+    }
+
+    /// Drops what ended more than 7 days ago, and sends again what is left to drop on the
+    /// machines.
+    pub(crate) async fn cleanup(&self) {
+        let before = (self.0.clock.now() - KEEP_ENDED).saturating_mul(1000);
+        if let Err(e) = self.drop_ended(Some(before)).await {
+            self.0.log.error(&format!("drop the old transfers: {e}"));
+        }
+        self.resend_discards().await;
+    }
+
+    /// [`Transfers::cleanup`] now and every 6 hours, until the core stops.
+    pub(crate) fn start_cleanup(&self) {
+        let me = self.clone();
+        tokio::spawn(async move {
+            me.cleanup().await;
+            // Timed from now, not from when the first cleanup ends.
+            let first = tokio::time::Instant::now() + CLEANUP_EVERY;
+            let mut every = tokio::time::interval_at(first, CLEANUP_EVERY);
+            loop {
+                tokio::select! {
+                    _ = me.0.runner.gone().cancelled() => return,
+                    _ = every.tick() => me.cleanup().await,
+                }
+            }
+        });
+    }
+
+    /// The parts a cancel left on a machine that could not be reached then (I7): each machine
+    /// that can be used now gets all of its own in one call, which batches them itself; those
+    /// it took are forgotten.
+    async fn resend_discards(&self) {
+        let rows: Result<Vec<(String, String, String)>, String> = self
+            .0
+            .db
+            .call(|c| {
+                let mut stmt = c.prepare("SELECT machine, id, dest FROM transfer_discards")?;
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .collect()
+            })
+            .await;
+        let rows = match rows {
+            Ok(rows) => rows,
+            Err(e) => {
+                self.0.log.error(&format!("read the parts to drop: {e}"));
+                return;
+            }
+        };
+        let mut by_machine: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        for (m, id, dest) in rows {
+            by_machine.entry(m).or_default().push((id, dest));
+        }
+        for (m, rows) in by_machine {
+            let Ok(side) = self.0.sides.side(&m).await else {
+                continue;
+            };
+            // One that is no file's id can never be dropped: it is forgotten with the rest.
+            let parts: Vec<Part> = rows
+                .iter()
+                .filter_map(|(id, dest)| {
+                    Some(Part {
+                        id: FileId::parse(id)?,
+                        dest: PathBuf::from(dest),
+                    })
+                })
+                .collect();
+            if !parts.is_empty() && side.discard(&parts).await.is_err() {
+                continue;
+            }
+            let ids: Vec<String> = rows.into_iter().map(|(id, _)| id).collect();
+            let forgotten = self
+                .0
+                .db
+                .call(move |c| {
+                    let tx = c.transaction()?;
+                    for id in &ids {
+                        tx.execute(
+                            "DELETE FROM transfer_discards WHERE machine = ?1 AND id = ?2",
+                            rusqlite::params![m, id],
+                        )?;
+                    }
+                    tx.commit()
+                })
+                .await;
+            if let Err(e) = forgotten {
+                self.0.log.error(&format!("forget the parts dropped: {e}"));
+            }
+        }
+    }
+
+    /// For PRD39-S5: transfer `t` has waited an hour; tells why it waits.
+    // Called by the reconnecting of PRD39-S5, which comes later.
+    #[allow(dead_code)]
+    pub(crate) async fn notify_stuck(&self, t: &TransferId) {
+        match self.row(t).await {
+            Ok(Some(row)) => {
+                let wait = row
+                    .wait
+                    .as_deref()
+                    .and_then(|w| serde_json::from_str(w).ok())
+                    .unwrap_or(Value::Null);
+                let _ = self.0.notices.send(TransferNotice::Stuck {
+                    id: row.id,
+                    name: row.name,
+                    to: row.to,
+                    wait,
+                });
+            }
+            Ok(None) => {}
+            Err(e) => self.0.log.error(&format!("read a transfer: {e}")),
+        }
     }
 
     /// The items of transfer `t` that failed or were put under another name, in the plan's

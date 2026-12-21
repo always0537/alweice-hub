@@ -28,6 +28,8 @@ struct Rig {
     fake: Arc<Fake>,
     transfers: Transfers,
     clock: Arc<ManualClock>,
+    /// What went out on the bus: each event's kind and data.
+    published: Arc<std::sync::Mutex<Vec<(String, Value)>>>,
 }
 
 fn rig() -> Rig {
@@ -37,12 +39,18 @@ fn rig() -> Rig {
     let clock = Arc::new(ManualClock::new(NOW));
     let sides: Arc<dyn Sides> = Arc::new(FakeSides(fake.clone()));
     let runner = Runner::new(db.clone(), sides.clone(), clock.clone());
+    let published: Arc<std::sync::Mutex<Vec<(String, Value)>>> = Arc::default();
+    let out = published.clone();
+    let publish: Publish = Arc::new(move |kind: &str, data: Value| {
+        out.lock().unwrap().push((kind.to_string(), data));
+    });
     let transfers = Transfers::new(
         db.clone(),
         sides,
         runner,
         clock.clone(),
         Log::new(dir.path()),
+        publish,
     );
     Rig {
         _dir: dir,
@@ -50,6 +58,7 @@ fn rig() -> Rig {
         fake,
         transfers,
         clock,
+        published,
     }
 }
 
@@ -625,4 +634,345 @@ async fn the_results_list_what_failed_or_got_another_name() {
             {"rel": "data/k.txt", "savedAs": "data/k (1).txt"},
         ]})
     );
+}
+
+impl Rig {
+    async fn set(&self, t: &str, state: &str, wait: Option<&str>, ended: Option<i64>) {
+        let (t, state, wait) = (t.to_string(), state.to_string(), wait.map(str::to_string));
+        self.db
+            .call(move |c| {
+                c.execute(
+                    "UPDATE transfers SET state = ?2, wait = ?3, ended = ?4 WHERE id = ?1",
+                    rusqlite::params![t, state, wait, ended],
+                )
+            })
+            .await
+            .unwrap();
+    }
+
+    /// Every row of both tables, as text.
+    async fn snapshot(&self) -> String {
+        self.db
+            .call(|c| {
+                let mut out = String::new();
+                for sql in [
+                    "SELECT id, state, wait, done_files, done_bytes, failed, seq, ended
+                     FROM transfers ORDER BY id",
+                    "SELECT transfer, seq, state, error, saved_as, dest_rel
+                     FROM transfer_items ORDER BY transfer, seq",
+                    "SELECT machine, id, dest FROM transfer_discards ORDER BY machine, id",
+                ] {
+                    let mut stmt = c.prepare(sql)?;
+                    let n = stmt.column_count();
+                    let rows = stmt.query_map([], |r| {
+                        (0..n)
+                            .map(|i| {
+                                r.get::<_, rusqlite::types::Value>(i)
+                                    .map(|v| format!("{v:?}"))
+                            })
+                            .collect::<rusqlite::Result<Vec<_>>>()
+                    })?;
+                    for row in rows {
+                        out.push_str(&row?.join("|"));
+                        out.push('\n');
+                    }
+                }
+                Ok(out)
+            })
+            .await
+            .unwrap()
+    }
+
+    fn events(&self) -> Vec<Value> {
+        self.published
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(kind, data)| {
+                assert_eq!(kind, "transfers.changed");
+                data.clone()
+            })
+            .collect()
+    }
+
+    async fn ids(&self) -> Vec<String> {
+        self.db
+            .call(|c| {
+                let mut stmt = c.prepare("SELECT id FROM transfers ORDER BY id")?;
+                stmt.query_map([], |r| r.get(0))?.collect()
+            })
+            .await
+            .unwrap()
+    }
+}
+
+// ---- V12: what goes out on the bus ----
+
+#[tokio::test(start_paused = true)]
+async fn each_change_of_a_transfer_goes_out() {
+    let r = rig();
+    r.add(A, 0, "m1").await;
+    r.transfers.enqueue(&A.to_string()).await;
+    r.until(A, "done").await;
+    r.idle(1).await;
+    let events = r.events();
+    let states: Vec<&str> = events
+        .iter()
+        .map(|e| e["transfer"]["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(states.first(), Some(&"queued"));
+    assert_eq!(states.last(), Some(&"done"));
+    assert!(events.iter().all(|e| e["transfer"]["id"] == A));
+}
+
+// ---- V13 ----
+
+#[tokio::test(start_paused = true)]
+async fn after_a_restart_what_ran_or_waited_is_queued_first_and_goes_on() {
+    let r = rig();
+    let sem = Arc::new(Semaphore::new(0));
+    let held = sem.clone();
+    r.fake
+        .hook(move |call| call.starts_with("read ").then(|| Act::Hold(held.clone())));
+    r.add(A, 0, "m1").await;
+    r.add(B, 1, "m1").await;
+    r.add(C, 2, "m1").await;
+    r.set(A, "running", None, None).await;
+    r.set(
+        B,
+        "waiting",
+        Some(r#"{"machine":"m1","why":"offline","need":null}"#),
+        None,
+    )
+    .await;
+    let mut notices = r.transfers.notices();
+    r.transfers.start_up().await;
+    r.until(A, "running").await;
+    let wait: Option<String> =
+        r.db.call(|c| {
+            c.query_row("SELECT wait FROM transfers WHERE id = ?1", [B], |r| {
+                r.get(0)
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!((r.state(B).await, wait), ("queued".to_string(), None));
+    assert_eq!((r.seq(A).await, r.seq(B).await, r.seq(C).await), (0, 1, 2));
+    assert_eq!(r.state(C).await, "queued");
+    sem.add_permits(100);
+    r.until(C, "done").await;
+    let order: Vec<String> = ends(&mut notices).into_iter().map(|e| e.0).collect();
+    assert_eq!(order, [A, B, C]);
+}
+
+// ---- V19 ----
+
+#[tokio::test(start_paused = true)]
+async fn when_the_core_stops_every_engine_stops_writing_nothing() {
+    let r = rig();
+    let down = Arc::new(AtomicBool::new(true));
+    let _held = down_and_held(&r.fake, "m2", down, B);
+    let _gate = gate(&r.fake);
+    r.add(A, 0, "m2").await;
+    r.add(B, 1, "m1").await;
+    r.add(C, 2, "m1").await;
+    let mut notices = r.transfers.notices();
+    r.transfers.enqueue(&A.to_string()).await;
+    r.until(A, "waiting").await;
+    r.until(B, "running").await;
+    r.idle(3).await;
+    let before = r.snapshot().await;
+    let published = r.events().len();
+    r.transfers.stop_all();
+    r.idle(30).await;
+    assert_eq!(r.snapshot().await, before);
+    assert!(r.transfers.0.queue.lock().await.engines.is_empty());
+    assert!(ends(&mut notices).is_empty());
+    assert_eq!(r.events().len(), published);
+    assert_eq!(r.reads(C), 0);
+}
+
+// ---- V14 ----
+
+const DAY: i64 = 24 * 3600;
+
+#[tokio::test(start_paused = true)]
+async fn what_ended_7_days_ago_is_dropped() {
+    let r = rig();
+    r.add(A, 0, "m1").await;
+    r.add(B, 1, "m1").await;
+    r.add(C, 2, "m1").await;
+    let now = NOW * 1000;
+    r.set(A, "done", None, Some(now - (7 * DAY + 1) * 1000))
+        .await;
+    r.set(B, "failed", None, Some(now - 7 * DAY * 1000)).await;
+    // Still queued: never dropped, however old.
+    r.db.call(|c| c.execute("UPDATE transfers SET at = 0 WHERE id = ?1", [C]))
+        .await
+        .unwrap();
+    let id = A.to_string();
+    r.transfers.cleanup().await;
+    assert_eq!(r.ids().await, [B, C]);
+    let items: i64 =
+        r.db.call(move |c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM transfer_items WHERE transfer = ?1",
+                [id],
+                |r| r.get(0),
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(items, 0);
+    assert_eq!(r.events(), [json!({"cleared": [A]})]);
+    r.transfers.cleanup().await;
+    assert_eq!(r.events().len(), 1);
+}
+
+async fn add_discards(db: &Db, rows: &[(&str, &str)]) {
+    let rows: Vec<(String, String)> = rows
+        .iter()
+        .map(|(m, id)| (m.to_string(), id.to_string()))
+        .collect();
+    db.call(move |c| {
+        for (m, id) in &rows {
+            c.execute(
+                "INSERT INTO transfer_discards (machine, id, dest) VALUES (?1, ?2, '/y/in/f')",
+                rusqlite::params![m, id],
+            )?;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+async fn discards(db: &Db) -> i64 {
+    db.call(|c| c.query_row("SELECT COUNT(*) FROM transfer_discards", [], |r| r.get(0)))
+        .await
+        .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_parts_left_to_drop_are_sent_once_their_machine_can_be_used() {
+    let r = rig();
+    let one = format!("{A}-1");
+    let two = format!("{A}-2");
+    add_discards(&r.db, &[("m1", &one), ("m1", &two)]).await;
+    let down = Arc::new(AtomicBool::new(true));
+    let flag = down.clone();
+    r.fake.hook(move |call| {
+        (call == "side m1" && flag.load(Ordering::SeqCst))
+            .then_some(Act::Fail(SideError::Machine(LinkError::MachineOffline)))
+    });
+    r.transfers.cleanup().await;
+    assert_eq!(discards(&r.db).await, 2);
+    assert!(r.fake.calls().iter().all(|c| !c.starts_with("discard")));
+    down.store(false, Ordering::SeqCst);
+    r.transfers.cleanup().await;
+    assert_eq!(discards(&r.db).await, 0);
+    let sent: Vec<String> = r
+        .fake
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("discard"))
+        .collect();
+    assert_eq!(sent, ["discard 1,2"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_parts_left_to_drop_go_before_a_transfer_starts() {
+    let r = rig();
+    add_discards(&r.db, &[("m1", &format!("{C}-4"))]).await;
+    r.add(A, 0, "m1").await;
+    r.transfers.enqueue(&A.to_string()).await;
+    r.until(A, "done").await;
+    assert_eq!(discards(&r.db).await, 0);
+    let calls = r.fake.calls();
+    let dropped = calls.iter().position(|c| c == "discard 4").unwrap();
+    let read = calls.iter().position(|c| c.starts_with("read ")).unwrap();
+    assert!(dropped < read, "{calls:?}");
+}
+
+// ---- V11: clearing ----
+
+#[tokio::test(start_paused = true)]
+async fn clearing_drops_only_what_ended() {
+    let r = rig();
+    for (n, t) in [A, B, C].iter().enumerate() {
+        r.add(t, n as i64, "m1").await;
+    }
+    r.set(A, "partial", None, Some(1)).await;
+    r.set(B, "cancelled", None, Some(2)).await;
+    let cleared = r.transfers.clear().await.unwrap();
+    assert_eq!(cleared.len(), 2);
+    assert_eq!(r.ids().await, [C]);
+    assert_eq!(r.events().len(), 1);
+    let mut got: Vec<String> = r.events()[0]["cleared"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    got.sort();
+    assert_eq!(got, [A, B]);
+    assert!(r.transfers.clear().await.unwrap().is_empty());
+    assert_eq!(r.events().len(), 1);
+}
+
+// ---- V16 ----
+
+#[tokio::test(start_paused = true)]
+async fn an_end_and_a_stuck_wait_are_noticed() {
+    let r = rig();
+    r.add(A, 0, "m1").await;
+    // One item failed already: the transfer ends partial.
+    r.db.call(|c| {
+        c.execute(
+            "INSERT INTO transfer_items (transfer, seq, top, rel, kind, size, dest_rel, answer,
+                                         state, error)
+             VALUES (?1, 2, '/x/a', 'g', 'file', 1, 'a/g', 'fail', 'failed',
+                     '{\"code\":\"ITEM_GONE\",\"message\":\"gone\"}')",
+            [A],
+        )
+    })
+    .await
+    .unwrap();
+    let mut notices = r.transfers.notices();
+    r.transfers.enqueue(&A.to_string()).await;
+    r.until(A, "partial").await;
+    r.idle(1).await;
+    match notices.try_recv().unwrap() {
+        TransferNotice::Ended {
+            id,
+            name,
+            to,
+            state,
+            failed,
+        } => {
+            assert_eq!((id.as_str(), name.as_str(), to.as_str()), (A, A, "m1"));
+            assert_eq!((state, failed), (EndState::Partial, 1));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(notices.try_recv().is_err(), "told once");
+    r.add(B, 1, "m2").await;
+    r.set(
+        B,
+        "waiting",
+        Some(r#"{"machine":"m2","why":"offline","need":null}"#),
+        None,
+    )
+    .await;
+    r.transfers.notify_stuck(&B.to_string()).await;
+    match notices.try_recv().unwrap() {
+        TransferNotice::Stuck { id, name, to, wait } => {
+            assert_eq!((id.as_str(), name.as_str(), to.as_str()), (B, B, "m2"));
+            assert_eq!(
+                wait,
+                json!({"machine": "m2", "why": "offline", "need": null})
+            );
+        }
+        other => panic!("{other:?}"),
+    }
 }
