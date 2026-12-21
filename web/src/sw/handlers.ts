@@ -202,8 +202,8 @@ function machineOf(push: Record<string, unknown>): { id: string; name: string } 
  * The notification for a push's content (DESIGN-25 I6): `{ v: 1, kind, session, title }`, and
  * `machine: { id, name }` for another machine's conversation (DESIGN-34 I3). Something it cannot
  * read (another version, a field missing, not JSON) still shows one, as every push must: only a
- * core and web app of different versions send that. `data` always has `session` and `machine`
- * (`null` for this machine's), for the click.
+ * core and web app of different versions send that. For the click, `data` has `session` and
+ * `machine` (`null` for this machine's), or `transfers: true` for a transfer's notice.
  */
 export function noticeFor(data: unknown): Notice {
   const push = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>

@@ -122,11 +122,6 @@ impl Two {
         assert_eq!(payload["id"], id, "{payload}");
         payload
     }
-
-    fn nothing_pushed(&self) {
-        let got = self.service.got.recv_timeout(Duration::from_secs(3));
-        assert!(got.is_err(), "{:?}", got.map(|g| g.payload(&self.browser)));
-    }
 }
 
 #[test]
@@ -163,7 +158,10 @@ fn a_transfer_cancelled_is_not_pushed() {
     let r = t.post(&format!("/api/transfers/{id}/cancel"), &json!({}));
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.json()["transfer"]["state"], "cancelled");
-    t.nothing_pushed();
+    // The queue tells each end in turn: had the cancelled one been pushed, it would come first.
+    let next = t.start(&[&src], &t.dest("next"));
+    assert_eq!(t.ended(&next, 60)["state"], "done");
+    assert_eq!(t.pushed(&next)["event"], "done");
 }
 
 #[test]
