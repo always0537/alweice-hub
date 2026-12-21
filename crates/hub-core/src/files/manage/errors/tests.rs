@@ -115,3 +115,17 @@ fn changed_is_a_409() {
     let api = e.into_api();
     assert_eq!((api.status, api.code), (StatusCode::CONFLICT, "CHANGED"));
 }
+
+#[test]
+fn link_unsupported_is_a_409_naming_the_target() {
+    let e = ItemError::link_unsupported("/nonexistent/x");
+    assert_eq!(e.code, ItemCode::LinkUnsupported);
+    assert_eq!(
+        (e.code_str(), e.status(), e.message.as_str()),
+        (
+            "LINK_UNSUPPORTED",
+            StatusCode::CONFLICT,
+            "link not copied (points to /nonexistent/x)"
+        )
+    );
+}

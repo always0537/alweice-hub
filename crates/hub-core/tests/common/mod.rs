@@ -457,6 +457,12 @@ impl TestCore {
         self.server.as_ref().unwrap().browsers()
     }
 
+    /// How many file ids of transfers the core keeps a part's state for.
+    #[cfg(feature = "test-hooks")]
+    pub fn transfer_parts_kept(&self) -> usize {
+        self.server.as_ref().unwrap().transfer_parts_kept()
+    }
+
     /// How many folders the system watches for the file watches now.
     #[cfg(feature = "test-hooks")]
     pub fn watched_dirs(&self) -> usize {

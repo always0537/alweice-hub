@@ -19,6 +19,7 @@ use axum::response::{IntoResponse, Response};
 
 use crate::config::ProxyOrigin;
 use crate::error::ApiError;
+use crate::files::transfer::{FILE_PATH as TRANSFER_FILE_PATH, PART_PATH as TRANSFER_PART_PATH};
 use crate::files::upload::UPLOAD_PATH;
 use crate::server::AppState;
 
@@ -70,8 +71,10 @@ pub fn is_json_content_type(value: Option<&str>) -> bool {
 }
 
 /// A streamed upload (ADR-38-3): a `PUT` to `/api/files/upload`, or to it on another machine
-/// (`/api/machines/<id>/api/files/upload`), with exactly one `X-Alweice-Upload: 1`. It needs no
-/// JSON `Content-Type` and has no body limit.
+/// (`/api/machines/<id>/api/files/upload`), or a transfer's `PUT` of file data
+/// (`/api/files/transfer/part`, `/api/files/transfer/file`; PRD-39 sends those straight to the
+/// machine over its data link, never forwarded), with exactly one `X-Alweice-Upload: 1`. It
+/// needs no JSON `Content-Type` and has no body limit.
 pub fn is_upload_request(method: &Method, path: &str, headers: &HeaderMap) -> bool {
     let mut marks = headers.get_all(UPLOAD_HEADER).iter();
     let marked = matches!((marks.next(), marks.next()), (Some(v), None) if v.as_bytes() == b"1");
@@ -80,7 +83,8 @@ pub fn is_upload_request(method: &Method, path: &str, headers: &HeaderMap) -> bo
             .and_then(|after| after.split_once('/'))
             .is_some_and(|(id, rest)| !id.is_empty() && UPLOAD_PATH.strip_prefix('/') == Some(rest))
     };
-    method == Method::PUT && marked && (path == UPLOAD_PATH || forwarded())
+    let transfer = path == TRANSFER_PART_PATH || path == TRANSFER_FILE_PATH;
+    method == Method::PUT && marked && (path == UPLOAD_PATH || transfer || forwarded())
 }
 
 fn header_str(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
@@ -450,6 +454,63 @@ mod tests {
                 &[]
             )),
             Some("METHOD_NOT_ALLOWED")
+        );
+    }
+
+    #[test]
+    fn a_transfer_put_of_file_data_needs_no_json() {
+        const OWN: &str = "http://127.0.0.1:7801";
+        for (method, path, want) in [
+            (Method::PUT, "/api/files/transfer/part", None),
+            (Method::PUT, "/api/files/transfer/file", None),
+            (
+                Method::POST,
+                "/api/files/transfer/part",
+                Some("UNSUPPORTED_MEDIA_TYPE"),
+            ),
+            (
+                Method::POST,
+                "/api/files/transfer/file",
+                Some("UNSUPPORTED_MEDIA_TYPE"),
+            ),
+            (
+                Method::PUT,
+                "/api/files/transfer/partx",
+                Some("UNSUPPORTED_MEDIA_TYPE"),
+            ),
+            (
+                Method::PUT,
+                "/api/files/transfer/part/",
+                Some("UNSUPPORTED_MEDIA_TYPE"),
+            ),
+            (
+                Method::PUT,
+                "/api/machines/m1/api/files/transfer/part",
+                Some("UNSUPPORTED_MEDIA_TYPE"),
+            ),
+            (
+                Method::PUT,
+                "/api/machines/m1/api/files/transfer/file",
+                Some("UNSUPPORTED_MEDIA_TYPE"),
+            ),
+        ] {
+            let h = upload_headers(Some("1"), OWN);
+            assert_eq!(
+                code(check_request(&method, path, &h, PORT, &[])),
+                want,
+                "{method} {path}"
+            );
+        }
+        let h = upload_headers(None, OWN);
+        assert_eq!(
+            code(check_request(
+                &Method::PUT,
+                "/api/files/transfer/part",
+                &h,
+                PORT,
+                &[]
+            )),
+            Some("UNSUPPORTED_MEDIA_TYPE")
         );
     }
 

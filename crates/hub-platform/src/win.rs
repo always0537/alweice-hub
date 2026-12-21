@@ -24,8 +24,8 @@ use windows::Win32::Security::{
     WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows::Win32::Storage::FileSystem::{
-    FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAGS_AND_ATTRIBUTES, GetVolumePathNameW,
-    MOVE_FILE_FLAGS, MoveFileExW, READ_CONTROL, SetFileAttributesW, WRITE_DAC,
+    FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAGS_AND_ATTRIBUTES, FILE_WRITE_ATTRIBUTES,
+    GetVolumePathNameW, MOVE_FILE_FLAGS, MoveFileExW, READ_CONTROL, SetFileAttributesW, WRITE_DAC,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -98,6 +98,45 @@ pub(crate) fn copy_link(link: &Path, to: &Path) -> io::Result<()> {
     } else {
         symlink_file(&target, to)
     }
+}
+
+/// Windows has no permission bits: nothing to do.
+pub(crate) fn set_unix_mode(_path: &Path, _mode: u32) -> io::Result<()> {
+    Ok(())
+}
+
+/// See `crate::set_modified`. `std::fs::File`'s own ways to open ask for no
+/// `FILE_WRITE_ATTRIBUTES`, and a folder opens only with `FILE_FLAG_BACKUP_SEMANTICS`.
+pub(crate) fn set_modified(path: &Path, time: std::time::SystemTime) -> io::Result<()> {
+    OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path)?
+        .set_modified(time)
+}
+
+/// `ERROR_PRIVILEGE_NOT_HELD`: making a symbolic link without Developer Mode or an administrator.
+const PRIVILEGE_NOT_HELD: i32 = 1314;
+
+/// See `crate::make_link`.
+pub(crate) fn make_link(target: &str, at: &Path) -> io::Result<()> {
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+    let target = Path::new(target);
+    let resolved = match at.parent() {
+        Some(folder) if target.is_relative() => folder.join(target),
+        _ => target.to_path_buf(),
+    };
+    let made = if fs::metadata(&resolved).is_ok_and(|m| m.is_dir()) {
+        symlink_dir(target, at)
+    } else {
+        symlink_file(target, at)
+    };
+    made.map_err(|e| match e.raw_os_error() {
+        Some(PRIVILEGE_NOT_HELD) => io::Error::new(io::ErrorKind::Unsupported, e),
+        // A folder entry (a folder or a folder link) at `at` gives access denied, not "exists".
+        _ if fs::symlink_metadata(at).is_ok() => io::Error::new(io::ErrorKind::AlreadyExists, e),
+        _ => e,
+    })
 }
 
 /// `ERROR_FILE_EXISTS` and `ERROR_ALREADY_EXISTS`: what `MoveFileExW` gives when the name is
@@ -1177,5 +1216,63 @@ mod tests {
         create_private_dir(&sub).unwrap();
         assert!(sub.is_dir());
         create_private_dir(&sub).unwrap();
+    }
+
+    #[test]
+    fn set_unix_mode_does_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("f");
+        fs::write(&f, b"x").unwrap();
+        crate::set_unix_mode(&f, 0o000).unwrap();
+        assert_eq!(fs::read(&f).unwrap(), b"x");
+        assert!(!fs::metadata(&f).unwrap().permissions().readonly());
+    }
+
+    #[test]
+    fn set_modified_sets_the_time_of_a_file_and_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("f");
+        fs::write(&f, b"x").unwrap();
+        let d = dir.path().join("d");
+        fs::create_dir(&d).unwrap();
+        for path in [&f, &d] {
+            crate::set_modified(path, 1_766_205_600_123).unwrap();
+            let got = fs::metadata(path).unwrap().modified().unwrap();
+            let want = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_766_205_600_123);
+            assert_eq!(got, want);
+        }
+    }
+
+    #[test]
+    fn make_link_makes_a_link_or_says_it_cannot() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        let file_link = dir.path().join("f");
+        if let Err(e) = crate::make_link(r"C:\nonexistent\x", &file_link) {
+            // No Developer Mode and not an administrator: nothing is made.
+            assert_eq!(e.kind(), io::ErrorKind::Unsupported, "{e}");
+            assert!(fs::symlink_metadata(&file_link).is_err());
+            return;
+        }
+        assert_eq!(
+            fs::read_link(&file_link).unwrap(),
+            Path::new(r"C:\nonexistent\x")
+        );
+        assert!(!file_link_is_dir(&file_link));
+        let dir_link = dir.path().join("d");
+        crate::make_link("sub", &dir_link).unwrap();
+        assert_eq!(fs::read_link(&dir_link).unwrap(), Path::new("sub"));
+        assert!(file_link_is_dir(&dir_link));
+        let e = crate::make_link("other", &dir_link).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    fn file_link_is_dir(link: &Path) -> bool {
+        use std::os::windows::fs::FileTypeExt;
+        fs::symlink_metadata(link)
+            .unwrap()
+            .file_type()
+            .is_symlink_dir()
     }
 }

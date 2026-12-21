@@ -19,6 +19,8 @@ pub(crate) enum ItemCode {
     SkippedNewConflict,
     /// The item changed while it was being copied (PRD-39 decision 13).
     Changed,
+    /// A link could not be made here (PRD-39 decision 17): Windows without the right to.
+    LinkUnsupported,
     Failed,
 }
 
@@ -77,6 +79,14 @@ impl ItemError {
         ItemError::new(ItemCode::Changed, "changed while copying")
     }
 
+    /// The link pointing to `target` that could not be made (decision 17).
+    pub(crate) fn link_unsupported(target: &str) -> ItemError {
+        ItemError::new(
+            ItemCode::LinkUnsupported,
+            format!("link not copied (points to {target})"),
+        )
+    }
+
     pub(crate) fn size_mismatch() -> ItemError {
         ItemError::new(ItemCode::Failed, SIZE_MISMATCH)
     }
@@ -95,6 +105,7 @@ impl ItemError {
             ItemCode::NoTrash => "NO_TRASH",
             ItemCode::SkippedNewConflict => "SKIPPED_NEW_CONFLICT",
             ItemCode::Changed => "CHANGED",
+            ItemCode::LinkUnsupported => "LINK_UNSUPPORTED",
             ItemCode::Failed => "FAILED",
         }
     }
@@ -102,9 +113,10 @@ impl ItemError {
     pub(crate) fn status(&self) -> StatusCode {
         match self.code {
             ItemCode::ItemGone => StatusCode::NOT_FOUND,
-            ItemCode::InUse | ItemCode::SkippedNewConflict | ItemCode::Changed => {
-                StatusCode::CONFLICT
-            }
+            ItemCode::InUse
+            | ItemCode::SkippedNewConflict
+            | ItemCode::Changed
+            | ItemCode::LinkUnsupported => StatusCode::CONFLICT,
             ItemCode::PermissionDenied => StatusCode::BAD_REQUEST,
             ItemCode::DiskFull => StatusCode::INSUFFICIENT_STORAGE,
             ItemCode::PathLocked => StatusCode::FORBIDDEN,

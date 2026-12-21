@@ -118,6 +118,45 @@ pub fn unix_mode(meta: &std::fs::Metadata) -> Option<u32> {
     os::unix_mode(meta)
 }
 
+/// Sets the permission bits of `path` (following a link) to `mode` on Linux; nothing on
+/// Windows, which has none.
+///
+/// A plain function rather than a [`Platform`] method, and without a fake, like
+/// [`rename_no_replace`]: it only changes a real path the caller chose, and tests set the mode
+/// of real files in a temporary folder, so there is no OS state to fake.
+pub fn set_unix_mode(path: &Path, mode: u32) -> io::Result<()> {
+    os::set_unix_mode(path, mode)
+}
+
+/// Sets the modification time of the file or folder at `path` (following a link) to `ms`
+/// milliseconds since 1970 (earlier when negative). Windows opens it for its attributes only,
+/// which a folder needs as well.
+///
+/// A plain function rather than a [`Platform`] method, and without a fake, like
+/// [`rename_no_replace`]: it only changes a real path the caller chose, and tests set the time
+/// of real items in a temporary folder, so there is no OS state to fake.
+pub fn set_modified(path: &Path, ms: i64) -> io::Result<()> {
+    let time = if ms >= 0 {
+        std::time::UNIX_EPOCH + Duration::from_millis(ms.unsigned_abs())
+    } else {
+        std::time::UNIX_EPOCH - Duration::from_millis(ms.unsigned_abs())
+    };
+    os::set_modified(path, time)
+}
+
+/// Makes a symbolic link at `at` holding `target` word for word, whether or not anything is
+/// there. When something is at `at`, the error is `ErrorKind::AlreadyExists`. Linux: `symlink`.
+/// Windows: a folder link when `target` (taken from `at`'s folder when relative) is a folder on
+/// this machine now, else a file link; without the right to make links (no Developer Mode, not
+/// an administrator) the error is `ErrorKind::Unsupported` and nothing is made.
+///
+/// A plain function rather than a [`Platform`] method, and without a fake, like [`copy_link`]:
+/// it only makes a real path the caller chose, and tests make real links in a temporary
+/// folder, so there is no OS state to fake.
+pub fn make_link(target: &str, at: &Path) -> io::Result<()> {
+    os::make_link(target, at)
+}
+
 /// Runs `<path> --version` without a shell (a Windows `.cmd`/`.bat` through `cmd.exe /d /c`)
 /// and returns the first line of its stdout, trimmed. `None` when it fails to start, exits
 /// non-zero, prints nothing, or runs longer than `timeout` (it and everything it started are

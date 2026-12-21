@@ -618,6 +618,9 @@ pub struct RunningServer {
     /// The file watches, for tests.
     #[cfg(feature = "test-hooks")]
     file_watch: Arc<files::watch::FileWatch>,
+    /// The transfer parts kept in memory, for tests.
+    #[cfg(feature = "test-hooks")]
+    transfer_parts: Arc<files::transfer::target::Parts>,
     sessions: Arc<Sessions>,
     agent_mcp: Arc<AgentMcp>,
     machines: Arc<Machines>,
@@ -740,6 +743,12 @@ impl RunningServer {
     #[cfg(feature = "test-hooks")]
     pub fn watched_dirs(&self) -> usize {
         self.file_watch.watched_dirs()
+    }
+
+    /// How many file ids of transfers this core keeps a part's state for.
+    #[cfg(feature = "test-hooks")]
+    pub fn transfer_parts_kept(&self) -> usize {
+        self.transfer_parts.kept()
     }
 
     /// Stops accepting, closes the event sockets and the machines' forwards, lets open
@@ -928,6 +937,7 @@ pub async fn serve(
     // Started before serving, as for the pictures; here because it needs the trash.
     files::trash::cleanup::at_start(&files.trash).await;
     files::trash::cleanup::start_cleanup(Arc::downgrade(&files.trash));
+    files::transfer::target::start_cleanup(db.clone(), config.clock.clone(), log.clone()).await;
     files::watch::start(
         &files.watch,
         Arc::downgrade(&sessions),
@@ -937,6 +947,8 @@ pub async fn serve(
     );
     #[cfg(feature = "test-hooks")]
     let file_watch = files.watch.clone();
+    #[cfg(feature = "test-hooks")]
+    let transfer_parts = files.transfer_parts.clone();
     let datalinks = DataLinks::new((*machines).clone(), config.hooks.version().to_string());
     let state = Arc::new(AppState {
         port: addr.port(),
@@ -993,6 +1005,8 @@ pub async fn serve(
         counts,
         #[cfg(feature = "test-hooks")]
         file_watch,
+        #[cfg(feature = "test-hooks")]
+        transfer_parts,
         sessions,
         agent_mcp,
         machines,

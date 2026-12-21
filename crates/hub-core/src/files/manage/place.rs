@@ -34,7 +34,7 @@ pub(crate) trait Replacer: Send + Sync {
     async fn replace_out(&self, path: &Path) -> Result<(), ItemError>;
 }
 
-/// What [`write_part_then_place`] does when something already has the name.
+/// What [`place_part`] does when something already has the name.
 pub(crate) enum OnExists<'a> {
     /// Leaves it and fails with `SKIPPED_NEW_CONFLICT`.
     Fail,
@@ -50,13 +50,30 @@ const KEEP_BOTH_TRIES: usize = 10_000;
 
 /// Deletes the part file it holds when dropped, unless [`PartFile::keep`] says it was placed: a
 /// failed write, and a request whose future is dropped half way, leave nothing behind.
-struct PartFile {
+pub(crate) struct PartFile {
     path: PathBuf,
     placed: bool,
 }
 
 impl PartFile {
-    fn keep(mut self) {
+    /// A new part file's name beside `dest` (`.<name>.alweice-part-<random>`), not made yet;
+    /// `None` when `dest` has no name.
+    pub(crate) fn beside(dest: &Path) -> Option<PartFile> {
+        let (parent, name) = (dest.parent()?, dest.file_name()?);
+        let mut part_name = OsString::from(".");
+        part_name.push(name);
+        part_name.push(format!(".alweice-part-{}", new_hex_id()));
+        Some(PartFile {
+            path: parent.join(part_name),
+            placed: false,
+        })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn keep(mut self) {
         self.placed = true;
     }
 }
@@ -79,15 +96,8 @@ pub(crate) async fn write_part_then_place(
     expected: Option<u64>,
     on_exists: OnExists<'_>,
 ) -> Result<PathBuf, ItemError> {
-    let (Some(parent), Some(name)) = (dest.parent(), dest.file_name()) else {
+    let Some(part) = PartFile::beside(dest) else {
         return Err(ItemError::new(ItemCode::Failed, "This is not a file name."));
-    };
-    let mut part_name = OsString::from(".");
-    part_name.push(name);
-    part_name.push(format!(".alweice-part-{}", new_hex_id()));
-    let part = PartFile {
-        path: parent.join(part_name),
-        placed: false,
     };
     let mut file = tokio::fs::OpenOptions::new()
         .write(true)
@@ -100,15 +110,28 @@ pub(crate) async fn write_part_then_place(
     // Closed before the rename: Windows will not rename a file that is still open.
     drop(file.into_std().await);
 
-    let placed = match on_exists {
-        OnExists::Fail => place_blocking(&part.path, dest).await?,
+    let placed = place_part(&part.path, dest, on_exists).await?;
+    part.keep();
+    Ok(placed)
+}
+
+/// Puts the part file `part` at `dest`, or where `on_exists` says when the name is taken.
+/// Returns where it was put. On a failure the part file is left where it was: the caller says
+/// whether it goes.
+pub(crate) async fn place_part(
+    part: &Path,
+    dest: &Path,
+    on_exists: OnExists<'_>,
+) -> Result<PathBuf, ItemError> {
+    match on_exists {
+        OnExists::Fail => place_blocking(part, dest).await,
         OnExists::KeepBoth => {
-            let (from, to) = (part.path.clone(), dest.to_path_buf());
+            let (from, to) = (part.to_path_buf(), dest.to_path_buf());
             tokio::task::spawn_blocking(move || place_keeping_both(&from, &to, false))
                 .await
-                .map_err(|e| ItemError::new(ItemCode::Failed, e.to_string()))??
+                .map_err(|e| ItemError::new(ItemCode::Failed, e.to_string()))?
         }
-        OnExists::ReplaceVia(replacer) => match place_blocking(&part.path, dest).await {
+        OnExists::ReplaceVia(replacer) => match place_blocking(part, dest).await {
             Err(e) if e.code == ItemCode::SkippedNewConflict => {
                 match replacer.replace_out(dest).await {
                     // Gone before it could be moved away: the name is free all the same.
@@ -119,13 +142,11 @@ pub(crate) async fn write_part_then_place(
                     }) => {}
                     Err(e) => return Err(e),
                 }
-                place_blocking(&part.path, dest).await?
+                place_blocking(part, dest).await
             }
-            other => other?,
+            other => other,
         },
-    };
-    part.keep();
-    Ok(placed)
+    }
 }
 
 async fn copy_exact(
