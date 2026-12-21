@@ -177,6 +177,10 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
             transfer::HASH_PATH,
             axum::routing::post(transfer::source::post_hash),
         )
+        .route(
+            transfer::TRASH_PATH,
+            axum::routing::post(transfer::source::post_trash),
+        )
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),

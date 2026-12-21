@@ -1,11 +1,12 @@
 //! The source side of a transfer (PRD-39 C1a), on the machine the files leave: the plan of
-//! what to send (I1), a file read from an offset (I2) and its hash (I3). The routes and the
-//! transfer engine on this machine use the same functions.
+//! what to send (I1), a file read from an offset (I2), its hash (I3), and the originals of a
+//! move into the trash once they arrived (I3b). The routes and the transfer engine on this
+//! machine use the same functions.
 
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -18,6 +19,7 @@ use axum::{Extension, Json};
 use futures_util::Stream;
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::mpsc;
@@ -26,7 +28,9 @@ use super::TransferKind;
 use crate::auth::Auth;
 use crate::error::ApiError;
 use crate::files::manage::errors::{ItemCode, ItemError};
-use crate::files::manage::place::{EntryKind, walk_no_follow_with_paths};
+use crate::files::manage::place::{EntryKind, walk_no_follow, walk_no_follow_with_paths};
+use crate::files::manage::protect::protected;
+use crate::files::trash::{Reason, Trash, remove_item};
 use crate::server::AppState;
 
 /// How many plan lines wait for the reader before the walk pauses.
@@ -537,6 +541,196 @@ pub(crate) async fn post_hash(
     };
     match hashed.await {
         Ok(hashed) => Json(hashed).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// I3b: moves the item at `rel` under `top` into the trash item `entry` (a new one without it,
+/// or when it is gone), or with `forever` deletes it. `rel` "" is `top` itself, once only
+/// folders are left in it. The trash item it went into; `None` with `forever`.
+pub(crate) async fn trash(
+    state: &AppState,
+    top: &Path,
+    rel: &str,
+    entry: Option<&str>,
+    forever: bool,
+) -> Result<Option<String>, ApiError> {
+    if !rel.is_empty() && !rel_ok(rel) {
+        return Err(ApiError::bad_request(format!(
+            "Not a path under the top: {rel}"
+        )));
+    }
+    let path = rel
+        .split('/')
+        .filter(|p| !p.is_empty())
+        .fold(top.to_path_buf(), |p, part| p.join(part));
+    let at = path.clone();
+    blocking(move || {
+        fs::symlink_metadata(&at)
+            .map(|_| ())
+            .map_err(|e| ItemError::from_io(&e).into_api())
+    })
+    .await?;
+    if let Some(lock) = protected(state).await?.item_lock(&path) {
+        return Err(ItemError::new(ItemCode::PathLocked, lock.message()).into_api());
+    }
+    let bin = &state.files.trash;
+    if forever {
+        let at = path.clone();
+        let whole = rel.is_empty();
+        blocking(move || {
+            if whole && !only_folders(&at) {
+                return Err(not_empty());
+            }
+            remove_item(&at).map_err(|e| ItemError::from_io(&e).into_api())
+        })
+        .await?;
+        bin.changed();
+        return Ok(None);
+    }
+    if !rel.is_empty() {
+        return bin
+            .put_part(top, rel, entry)
+            .await
+            .map(Some)
+            .map_err(ItemError::into_api);
+    }
+    close_top(bin, top, entry).await.map(Some)
+}
+
+/// I3b's `rel` "" into the trash: `top` whole as a new item, or, when its files are in the
+/// item `entry` already, the folders left in it.
+async fn close_top(bin: &Trash, top: &Path, entry: Option<&str>) -> Result<String, ApiError> {
+    let at = top.to_path_buf();
+    // `None`: `top` is a file or a link, which goes in whole as an item of its own.
+    let dirs = blocking(move || {
+        if !only_folders(&at) {
+            return Err(not_empty());
+        }
+        let is_dir = fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir());
+        Ok(is_dir.then(|| folders_under(&at)))
+    })
+    .await;
+    let found = match entry {
+        Some(id) => bin.entry_folder(id).await.map(|f| (id, f)),
+        None => None,
+    };
+    let (id, folder) = match (found, &dirs) {
+        (Some(found), Ok(Some(_)) | Err(_)) => found,
+        _ => {
+            dirs?;
+            return bin
+                .put(top, Reason::Deleted)
+                .await
+                .map_err(ItemError::into_api);
+        }
+    };
+    let done = match dirs {
+        Ok(dirs) => {
+            let (top, made, dirs) = (top.to_path_buf(), folder.clone(), dirs.unwrap_or_default());
+            blocking(move || close_out(&top, &made, &dirs)).await
+        }
+        Err(e) => Err(e),
+    };
+    // Counted again whatever happened: the files moved in so far are in it.
+    bin.count_size(id, folder);
+    done?;
+    bin.changed();
+    Ok(id.to_string())
+}
+
+/// `rel` as I3b takes it: parts between `/`, none empty, `.` or `..`, and each one plain name
+/// on this OS (no other separator or a drive in it).
+fn rel_ok(rel: &str) -> bool {
+    crate::files::upload::rel_ok(rel)
+        && rel.split('/').all(|part| {
+            let mut parts = Path::new(part).components();
+            matches!(
+                (parts.next(), parts.next()),
+                (Some(Component::Normal(_)), None)
+            )
+        })
+}
+
+fn not_empty() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "NOT_EMPTY",
+        "Something new is in this folder.",
+    )
+}
+
+/// Whether nothing but folders is under `top`; a file or link at `top` itself counts as
+/// nothing under it. A part that cannot be read may hold anything, so it does not count.
+fn only_folders(top: &Path) -> bool {
+    let mut walk = walk_no_follow(top);
+    match walk.next() {
+        Some(Ok(e)) if e.kind == EntryKind::Dir => {}
+        Some(Ok(e)) => return e.kind != EntryKind::Other,
+        _ => return false,
+    }
+    walk.all(|e| e.is_ok_and(|e| e.kind == EntryKind::Dir))
+}
+
+/// The folders under `top` (`top` itself first, as ""), each before what is in it.
+fn folders_under(top: &Path) -> Vec<String> {
+    walk_no_follow(top)
+        .filter_map(Result::ok)
+        .filter(|e| e.kind == EntryKind::Dir)
+        .map(|e| e.rel)
+        .collect()
+}
+
+/// The end of a move into the trash item at `made`: the folders left under `top` (`dirs`, from
+/// [`folders_under`]) are made in it where they are not yet, then taken out of `top`, the
+/// deepest first. Their times in the trash are now's, not the old ones.
+fn close_out(top: &Path, made: &Path, dirs: &[String]) -> Result<(), ApiError> {
+    let under = |base: &Path, rel: &str| {
+        rel.split('/')
+            .filter(|p| !p.is_empty())
+            .fold(base.to_path_buf(), |p, part| p.join(part))
+    };
+    for rel in dirs {
+        fs::create_dir_all(under(made, rel)).map_err(|e| ItemError::from_io(&e).into_api())?;
+    }
+    for rel in dirs.iter().rev() {
+        fs::remove_dir(under(top, rel)).map_err(|e| match e.kind() {
+            io::ErrorKind::DirectoryNotEmpty => not_empty(),
+            _ => ItemError::from_io(&e).into_api(),
+        })?;
+    }
+    Ok(())
+}
+
+/// `POST /api/files/transfer/trash {"top", "rel", "entry", "forever"}`: `{"entry"}`.
+pub(crate) async fn post_trash(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let done = async {
+        crate::files::allow_files(auth.as_deref(), &headers)?;
+        let body = crate::body::object(body)?;
+        let top = absolute(
+            crate::body::string_field(&body, "top")?,
+            home(&state, "move an original into the trash")?,
+        )?;
+        let rel = crate::body::string_field(&body, "rel")?;
+        let entry = match body.get("entry") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(id)) => Some(id.as_str()),
+            Some(_) => return Err(ApiError::bad_request("\"entry\" must be a string or null.")),
+        };
+        let forever = match body.get("forever") {
+            None => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err(ApiError::bad_request("\"forever\" must be true or false.")),
+        };
+        trash(&state, &top, rel, entry, forever).await
+    };
+    match done.await {
+        Ok(entry) => Json(json!({ "entry": entry })).into_response(),
         Err(e) => e.into_response(),
     }
 }

@@ -458,6 +458,144 @@ async fn a_drive_root_or_a_missing_drive_cannot_hold() {
     assert!(!other.exists());
 }
 
+/// `<home>/data` with `a/x.txt`, `a/y.txt` and `b/z.txt`.
+fn data_tree(s: &Setup) -> PathBuf {
+    let top = s.home().join("data");
+    fs::create_dir_all(top.join("a")).unwrap();
+    fs::create_dir_all(top.join("b")).unwrap();
+    for (rel, text) in [("a/x.txt", "x"), ("a/y.txt", "yy"), ("b/z.txt", "zzz")] {
+        fs::write(top.join(rel), text).unwrap();
+    }
+    top
+}
+
+#[tokio::test]
+async fn parts_go_into_one_item_named_as_the_top() {
+    let s = setup();
+    let top = data_tree(&s);
+    let id = s.trash.put_part(&top, "a/x.txt", None).await.unwrap();
+    let row = s.row(&id).unwrap();
+    assert_eq!(
+        (row.original, row.name, row.kind, row.reason, row.size),
+        (
+            top.to_string_lossy().into_owned(),
+            "data".to_string(),
+            "dir".to_string(),
+            "deleted".to_string(),
+            None
+        )
+    );
+    let item = s.data().join("trash").join("files").join(&id);
+    assert_eq!(fs::read(item.join("a/x.txt")).unwrap(), b"x");
+    assert!(!top.join("a/x.txt").exists());
+    assert_eq!(s.roots().len(), 1);
+
+    for rel in ["a/y.txt", "b/z.txt"] {
+        let again = s.trash.put_part(&top, rel, Some(&id)).await.unwrap();
+        assert_eq!(again, id);
+    }
+    assert_eq!(s.rows(), 1);
+    assert_eq!(fs::read(item.join("b/z.txt")).unwrap(), b"zzz");
+    assert!(top.join("a").is_dir() && top.join("b").is_dir());
+    eventually(|| s.events() > 0).await;
+}
+
+#[tokio::test]
+async fn a_part_for_an_item_no_longer_there_makes_a_new_one() {
+    let s = setup();
+    let top = data_tree(&s);
+    let first = s.trash.put_part(&top, "a/x.txt", None).await.unwrap();
+    s.conn()
+        .execute("DELETE FROM trash_items WHERE id = ?1", [&first])
+        .unwrap();
+    let second = s
+        .trash
+        .put_part(&top, "a/y.txt", Some(&first))
+        .await
+        .unwrap();
+    assert_ne!(second, first);
+    let missing = "01JF0000000000000000000000";
+    let third = s
+        .trash
+        .put_part(&top, "b/z.txt", Some(missing))
+        .await
+        .unwrap();
+    assert_ne!(third, second);
+    assert_eq!(s.rows(), 2);
+}
+
+#[tokio::test]
+async fn a_part_whose_name_is_taken_in_the_item_stays() {
+    let s = setup();
+    let top = data_tree(&s);
+    let id = s.trash.put_part(&top, "a/x.txt", None).await.unwrap();
+    fs::write(top.join("a/x.txt"), b"new").unwrap();
+    let err = s
+        .trash
+        .put_part(&top, "a/x.txt", Some(&id))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ItemCode::Failed);
+    assert_eq!(
+        err.message,
+        "An item with this name is already in the trash item."
+    );
+    assert_eq!(fs::read(top.join("a/x.txt")).unwrap(), b"new");
+    assert_eq!(s.rows(), 1);
+}
+
+#[tokio::test]
+async fn a_part_that_fails_leaves_no_new_item() {
+    let s = setup();
+    let top = data_tree(&s);
+    let err = s
+        .trash
+        .put_part(&top, "a/gone.txt", None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ItemCode::ItemGone);
+    assert_eq!(s.rows(), 0);
+    let files = s.data().join("trash").join("files");
+    assert_eq!(fs::read_dir(files).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn a_part_with_no_trash_stays() {
+    let s = setup();
+    let other = s.tmp.path().join("other");
+    fs::create_dir_all(other.join("data")).unwrap();
+    fs::write(other.join("data/x.txt"), b"x").unwrap();
+    let blocker = s.tmp.path().join("blocker");
+    fs::write(&blocker, b"").unwrap();
+    s.volumes.add(&other, "other-drive");
+    struct RootIsAFile(Arc<FakeVolumes>, PathBuf);
+    impl Volumes for RootIsAFile {
+        fn volume_of(&self, path: &Path) -> io::Result<hub_platform::Volume> {
+            let mut v = self.0.volume_of(path)?;
+            if v.id == "other-drive" {
+                v.root = self.1.clone();
+            }
+            Ok(v)
+        }
+    }
+    let trash = Trash::new(
+        Db::new(store::open(&s.data()).unwrap()),
+        s.clock.clone(),
+        s.data(),
+        Some(s.home()),
+        Arc::new(RootIsAFile(s.volumes.clone(), blocker)),
+        Arc::new(|_: &str, _: Value| {}),
+        Log::new(&s.data()),
+    );
+    let err = trash
+        .put_part(&other.join("data"), "x.txt", None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ItemCode::NoTrash);
+    assert_eq!(fs::read(other.join("data/x.txt")).unwrap(), b"x");
+    assert_eq!(s.rows(), 0);
+}
+
 #[tokio::test]
 async fn an_item_already_gone_is_item_gone() {
     let s = setup();

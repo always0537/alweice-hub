@@ -7,16 +7,17 @@ mod common;
 
 use std::fs;
 use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use common::machines::browser;
-use common::{JSON, Resp, TestCore, sign_in};
+use common::{JSON, Resp, Socket, TestCore, next, sign_in, try_connect};
 use serde_json::{Value, json};
 
 const VIA: (&str, &str) = ("X-Alweice-Via", "browser");
 const PLAN: &str = "/api/files/transfer/plan";
 const READ: &str = "/api/files/transfer/read";
 const HASH: &str = "/api/files/transfer/hash";
+const TRASH: &str = "/api/files/transfer/trash";
 
 /// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
@@ -348,7 +349,8 @@ fn a_file_is_hashed() {
     assert_error(&post(&c, &cookie, HASH, &json!({})), 400, "BAD_REQUEST");
 }
 
-/// Each transfer route with a body it would take; `home` holds `keep.txt`.
+/// Each transfer route with a body it would take; `home` holds `keep.txt` and `moved.txt`,
+/// which the trash route takes.
 fn routes(home: &Path) -> Vec<(&'static str, String, Option<String>)> {
     let keep = home.join("keep.txt");
     let keep_text = keep.to_string_lossy().into_owned();
@@ -364,23 +366,37 @@ fn routes(home: &Path) -> Vec<(&'static str, String, Option<String>)> {
             HASH.to_string(),
             Some(json!({ "path": keep_text }).to_string()),
         ),
+        (
+            "POST",
+            TRASH.to_string(),
+            Some(
+                json!({"top": home.join("moved.txt").to_string_lossy(), "rel": "",
+                       "entry": null, "forever": false})
+                .to_string(),
+            ),
+        ),
     ]
 }
 
 #[test]
 fn the_transfer_routes_take_a_browser() {
     let (c, cookie) = core();
-    fs::write(c.home().join("keep.txt"), b"keep").unwrap();
+    let (keep, moved) = (c.home().join("keep.txt"), c.home().join("moved.txt"));
+    fs::write(&keep, b"keep").unwrap();
     let bearer = c.bearer();
     let origin = common::origin(&c);
     for (method, path, body) in routes(&c.home()) {
+        fs::write(&moved, b"moved").unwrap();
         let r = c.req(
             method,
             &path,
-            &[("Authorization", &bearer), JSON],
+            &[("Authorization", &bearer), ("Origin", &origin), JSON],
             body.as_deref(),
         );
         assert_error(&r, 403, "BROWSER_ONLY");
+        let r = c.req(method, &path, &[("Origin", &origin), JSON], body.as_deref());
+        assert_eq!(r.status, 401, "{path}: {}", r.body);
+        assert!(moved.is_file(), "{path}");
         let r = c.req(
             method,
             &path,
@@ -388,14 +404,283 @@ fn the_transfer_routes_take_a_browser() {
             body.as_deref(),
         );
         assert_eq!(r.status, 200, "{path}: {}", r.body);
-        let r = c.req(method, &path, &[("Origin", &origin), JSON], body.as_deref());
-        assert_eq!(r.status, 401, "{path}: {}", r.body);
     }
+    assert!(!moved.exists());
+    fs::write(&moved, b"moved").unwrap();
     let r = c.req("POST", "/api/lock", &[("Cookie", &cookie), JSON], None);
     assert_eq!(r.status, 204, "{}", r.body);
     for (method, path, body) in routes(&c.home()) {
         let r = browser(&c, &cookie, method, &path, body.as_deref());
         assert_error(&r, 423, "LOCKED");
     }
-    assert_eq!(fs::read(c.home().join("keep.txt")).unwrap(), b"keep");
+    assert_eq!(fs::read(&keep).unwrap(), b"keep");
+    assert_eq!(fs::read(&moved).unwrap(), b"moved");
+    assert_eq!(rows(&c), 1);
+}
+
+/// `<home>/data` with `a/x.txt`, `a/y.txt`, `b/z.txt` and an empty `c/`.
+fn data_tree(c: &TestCore) -> std::path::PathBuf {
+    let top = c.home().join("data");
+    for dir in ["a", "b", "c"] {
+        fs::create_dir_all(top.join(dir)).unwrap();
+    }
+    for (rel, text) in [("a/x.txt", "x"), ("a/y.txt", "yy"), ("b/z.txt", "zzz")] {
+        fs::write(top.join(rel), text).unwrap();
+    }
+    top
+}
+
+fn trash(c: &TestCore, cookie: &str, top: &Path, rel: &str, entry: Option<&str>) -> Resp {
+    post(
+        c,
+        cookie,
+        TRASH,
+        &json!({"top": top.to_string_lossy(), "rel": rel, "entry": entry, "forever": false}),
+    )
+}
+
+fn forever(c: &TestCore, cookie: &str, top: &Path, rel: &str) -> Resp {
+    post(
+        c,
+        cookie,
+        TRASH,
+        &json!({"top": top.to_string_lossy(), "rel": rel, "entry": null, "forever": true}),
+    )
+}
+
+/// The trash item the answer names.
+fn entry_of(r: &Resp) -> String {
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["entry"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{}", r.body))
+        .to_string()
+}
+
+fn listed(c: &TestCore, cookie: &str) -> Vec<Value> {
+    let r = browser(c, cookie, "GET", "/api/files/trash", None);
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["items"].as_array().unwrap().clone()
+}
+
+fn in_trash(c: &TestCore, id: &str) -> std::path::PathBuf {
+    c.data_dir().join("trash").join("files").join(id)
+}
+
+fn rows(c: &TestCore) -> i64 {
+    c.db()
+        .query_row("SELECT COUNT(*) FROM trash_items", [], |r| r.get(0))
+        .unwrap()
+}
+
+fn eventually(what: &str, check: impl FnMut() -> bool) {
+    common::machines::eventually(Duration::from_secs(10), what, check);
+}
+
+/// The event socket, from now on.
+fn events(c: &TestCore) -> Socket {
+    let since = c.sessions().seq();
+    try_connect(
+        c,
+        &format!("since={since}"),
+        &[("Authorization", &c.bearer())],
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+/// Waits up to 20 seconds for a `files.trash` event.
+fn assert_trash_event(socket: &mut Socket) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        assert!(Instant::now() < deadline, "no files.trash");
+        if next(socket)["type"] == "files.trash" {
+            return;
+        }
+    }
+}
+
+#[test]
+fn originals_go_file_by_file_into_one_trash_item() {
+    let (c, cookie) = core();
+    let top = data_tree(&c);
+    let mut socket = events(&c);
+    let id = entry_of(&trash(&c, &cookie, &top, "a/x.txt", None));
+    assert_trash_event(&mut socket);
+    let items = listed(&c, &cookie);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["id"], id);
+    assert_eq!(items[0]["name"], "data");
+    assert_eq!(items[0]["original"], normalized(&c, &top));
+    assert_eq!(items[0]["kind"], "dir");
+    assert_eq!(items[0]["reason"], "deleted");
+    assert_eq!(fs::read(in_trash(&c, &id).join("a/x.txt")).unwrap(), b"x");
+    assert!(!top.join("a/x.txt").exists());
+
+    for rel in ["a/y.txt", "b/z.txt"] {
+        assert_eq!(entry_of(&trash(&c, &cookie, &top, rel, Some(&id))), id);
+        assert_trash_event(&mut socket);
+    }
+    assert_eq!(listed(&c, &cookie).len(), 1);
+
+    // The top closes the item: the folders left, the empty one too, go in with it.
+    assert_eq!(entry_of(&trash(&c, &cookie, &top, "", Some(&id))), id);
+    assert_trash_event(&mut socket);
+    assert!(!top.exists());
+    for dir in ["a", "b", "c"] {
+        assert!(in_trash(&c, &id).join(dir).is_dir(), "{dir}");
+    }
+    eventually("the size is counted", || {
+        listed(&c, &cookie)[0]["size"] == json!(6)
+    });
+    assert_eq!(listed(&c, &cookie).len(), 1);
+
+    let r = post(
+        &c,
+        &cookie,
+        "/api/files/trash/restore",
+        &json!({ "ids": [id] }),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(fs::read(top.join("a/x.txt")).unwrap(), b"x");
+    assert_eq!(fs::read(top.join("a/y.txt")).unwrap(), b"yy");
+    assert_eq!(fs::read(top.join("b/z.txt")).unwrap(), b"zzz");
+    assert!(top.join("c").is_dir());
+    assert!(listed(&c, &cookie).is_empty());
+}
+
+#[test]
+fn a_top_with_a_file_left_is_not_empty() {
+    let (c, cookie) = core();
+    let top = data_tree(&c);
+    let id = entry_of(&trash(&c, &cookie, &top, "a/x.txt", None));
+    let r = trash(&c, &cookie, &top, "", Some(&id));
+    assert_error(&r, 409, "NOT_EMPTY");
+    assert_eq!(fs::read(top.join("a/y.txt")).unwrap(), b"yy");
+    assert!(top.join("c").is_dir());
+    assert!(!in_trash(&c, &id).join("c").exists());
+    let items = listed(&c, &cookie);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], id);
+    eventually("the size is counted", || {
+        listed(&c, &cookie)[0]["size"] == json!(1)
+    });
+}
+
+#[test]
+fn a_top_goes_in_whole_without_an_item() {
+    let (c, cookie) = core();
+    let f = c.home().join("f.bin");
+    fs::write(&f, b"bin").unwrap();
+    let id = entry_of(&trash(&c, &cookie, &f, "", None));
+    assert!(!f.exists());
+    assert_eq!(fs::read(in_trash(&c, &id)).unwrap(), b"bin");
+    let items = listed(&c, &cookie);
+    assert_eq!(
+        (items[0]["kind"].clone(), items[0]["name"].clone()),
+        (json!("file"), json!("f.bin"))
+    );
+
+    let top = c.home().join("dirs");
+    fs::create_dir_all(top.join("a/b")).unwrap();
+    let whole = entry_of(&trash(&c, &cookie, &top, "", None));
+    assert!(!top.exists());
+    assert!(in_trash(&c, &whole).join("a/b").is_dir());
+    assert_eq!(rows(&c), 2);
+}
+
+#[test]
+fn forever_deletes_without_the_trash() {
+    let (c, cookie) = core();
+    let top = data_tree(&c);
+    let mut socket = events(&c);
+    let r = forever(&c, &cookie, &top, "a/x.txt");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json(), json!({"entry": null}));
+    assert_trash_event(&mut socket);
+    assert!(!top.join("a/x.txt").exists());
+    assert_eq!(rows(&c), 0);
+
+    assert_error(&forever(&c, &cookie, &top, ""), 409, "NOT_EMPTY");
+    assert!(top.join("a/y.txt").is_file());
+    for rel in ["a/y.txt", "b/z.txt"] {
+        assert_eq!(forever(&c, &cookie, &top, rel).status, 200);
+    }
+    assert_eq!(
+        forever(&c, &cookie, &top, "").json(),
+        json!({"entry": null})
+    );
+    assert!(!top.exists());
+    assert_eq!(rows(&c), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn forever_deletes_a_link_not_what_it_points_to() {
+    let (c, cookie) = core();
+    let target = c.home().join("target.txt");
+    fs::write(&target, b"t").unwrap();
+    let top = c.home().join("data");
+    fs::create_dir(&top).unwrap();
+    std::os::unix::fs::symlink(&target, top.join("link")).unwrap();
+    assert_eq!(forever(&c, &cookie, &top, "link").status, 200);
+    assert!(fs::symlink_metadata(top.join("link")).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"t");
+}
+
+#[test]
+fn an_item_that_is_gone_from_the_trash_is_made_again() {
+    let (c, cookie) = core();
+    let top = data_tree(&c);
+    let missing = "01JF0000000000000000000000";
+    let first = entry_of(&trash(&c, &cookie, &top, "a/x.txt", Some(missing)));
+    assert_ne!(first, missing);
+    let r = post(&c, &cookie, "/api/files/trash/empty", &json!({}));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let second = entry_of(&trash(&c, &cookie, &top, "a/y.txt", Some(&first)));
+    assert_ne!(second, first);
+    assert_eq!(
+        fs::read(in_trash(&c, &second).join("a/y.txt")).unwrap(),
+        b"yy"
+    );
+    assert_eq!(listed(&c, &cookie).len(), 1);
+}
+
+#[test]
+fn bad_trash_requests() {
+    let (c, cookie) = core();
+    let top = data_tree(&c);
+    for rel in ["a//x.txt", "./a", "a/../b", "..", "/a", "a/"] {
+        assert_error(&trash(&c, &cookie, &top, rel, None), 400, "BAD_REQUEST");
+    }
+    assert_error(
+        &trash(&c, &cookie, Path::new("data"), "a/x.txt", None),
+        400,
+        "BAD_REQUEST",
+    );
+    for body in [
+        json!({"rel": "a/x.txt"}),
+        json!({"top": top.to_string_lossy()}),
+        json!({"top": top.to_string_lossy(), "rel": "a/x.txt", "entry": 1}),
+        json!({"top": top.to_string_lossy(), "rel": "a/x.txt", "forever": "yes"}),
+    ] {
+        assert_error(&post(&c, &cookie, TRASH, &body), 400, "BAD_REQUEST");
+    }
+    assert_error(
+        &trash(&c, &cookie, &top, "a/gone.txt", None),
+        404,
+        "ITEM_GONE",
+    );
+    for f in [false, true] {
+        let r = post(
+            &c,
+            &cookie,
+            TRASH,
+            &json!({"top": c.data_dir().to_string_lossy(), "rel": "hub.db",
+                    "entry": null, "forever": f}),
+        );
+        assert_error(&r, 403, "PATH_LOCKED");
+    }
+    assert!(c.data_dir().join("hub.db").is_file());
+    assert_eq!(rows(&c), 0);
+    assert!(top.join("a/x.txt").is_file());
 }
