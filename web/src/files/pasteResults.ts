@@ -34,7 +34,15 @@ function itemsOf(m: MachineId, job: Job, sources: string[] | null): NoticeItem[]
   const items: NoticeItem[] = job.results.map((r) => ({ name: lastName(r.rel), error: r.error }))
   // Only one top item gives the name of what was done; else a count says it.
   const name = sources?.length === 1 ? baseName(m, sources[0]!) : texts.oneItem
-  const ok = Math.max(0, job.done - job.results.length)
+  // `done` counts only what a copy got through, but also what a move on one disk failed:
+  // finished, every item was dealt with, so `total` says it for both. Cancelled, only `done`
+  // says how far it got; a copy's failures are not in it, a move's may be.
+  const ok =
+    job.state === 'done'
+      ? Math.max(0, job.total - job.results.length)
+      : job.op === 'copy'
+        ? job.done
+        : Math.max(0, job.done - job.results.length)
   for (let i = 0; i < ok; i++) items.push({ name })
   return items
 }

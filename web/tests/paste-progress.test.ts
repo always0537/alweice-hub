@@ -160,10 +160,11 @@ describe('the end (V6)', () => {
   it('what failed is listed in Details by its last name', async () => {
     await local()
     await jobEvent(job('J1', { done: 1, total: 3 }))
+    // A copy counts in `done` only what succeeded.
     await jobEvent(
       job('J1', {
         state: 'done',
-        done: 3,
+        done: 2,
         total: 3,
         results: [{ rel: 'd/a.txt', error: { code: 'IN_USE', message: 'in use' } }],
       }),
@@ -171,6 +172,36 @@ describe('the end (V6)', () => {
     expect(noticeText()).toBe('Copied 2 of 3. 1 failed.')
     expect(await details()).toEqual(['a.txt — in use by another program'])
     expect(posts()).toEqual(['/api/files/jobs/J1/dismiss'])
+  })
+
+  it('a move on one disk, which counts what failed in `done` too, says the same', async () => {
+    answer('POST /api/files/jobs/J2/dismiss', { status: 204 })
+    await local()
+    await jobEvent(job('J2', { op: 'move', done: 1, total: 3 }))
+    await jobEvent(
+      job('J2', {
+        op: 'move',
+        state: 'done',
+        done: 3,
+        total: 3,
+        results: [{ rel: 'a.txt', error: { code: 'IN_USE', message: 'in use' } }],
+      }),
+    )
+    expect(noticeText()).toBe('Moved 2 of 3. 1 failed.')
+  })
+
+  it('a copy cancelled after a failure counts what it got through', async () => {
+    await local()
+    await jobEvent(job('J1', { done: 1, total: 5 }))
+    await jobEvent(
+      job('J1', {
+        state: 'cancelled',
+        done: 2,
+        total: 5,
+        results: [{ rel: 'a.txt', error: { code: 'IN_USE', message: 'in use' } }],
+      }),
+    )
+    expect(noticeText()).toBe('Copied 2 of 3. 1 failed.')
   })
 
   it('cancelled: what was done is told, and it is dismissed', async () => {
