@@ -3,10 +3,12 @@
 // panel: one line each, how far it got, and Cancel. Whichever window or device started them: the
 // machine does the work, so they show here also after the page was closed and opened again.
 import { computed, type Ref, shallowRef, watch } from 'vue'
-import type { MachineId } from '../../api'
+import { ApiError, type MachineId, Unreachable } from '../../api'
 import { cancelJob, type Job, jobs } from '../../files/jobs'
 import { filesManage } from '../../files/manage'
+import { notify } from '../../files/notice'
 import { panelReady, panelState } from '../../files/panel'
+import { baseName } from '../../files/path'
 import { followJobs } from '../../files/pasteResults'
 import { texts } from '../../texts'
 
@@ -38,10 +40,25 @@ function textOf(j: Job): string {
   return say(i, j.total, texts.fileSize(j.bytes), texts.fileSize(j.totalBytes))
 }
 
-function cancel(j: Job) {
+async function cancel(j: Job) {
   const m = source.value?.machine
-  // A job that already ended or is gone shows as such once its list catches up.
-  if (m) void cancelJob(m, j.id).catch(() => {})
+  if (!m) return
+  try {
+    await cancelJob(m, j.id)
+  } catch (e) {
+    // A job that already ended or is gone says nothing: its list was read again, which shows
+    // what became of it. Any other failure says why, as a failed answer to its conflicts does.
+    if (e instanceof ApiError && e.code === 'JOB_NOT_FOUND') return
+    if (!(e instanceof ApiError) && !(e instanceof Unreachable)) throw e
+    const error =
+      e instanceof ApiError
+        ? { code: e.code, message: e.message }
+        : { code: 'MACHINE_UNREACHABLE', message: texts.cantReachShort }
+    notify({
+      action: j.op === 'move' ? 'Moved' : 'Copied',
+      items: [{ name: baseName(m, j.dest), error }],
+    })
+  }
 }
 
 const btn =
@@ -56,7 +73,7 @@ const btn =
   >
     <div v-for="j in going" :key="j.id" class="flex items-center gap-1.5" data-test="paste-job">
       <span class="min-w-0 flex-1 truncate" data-test="paste-text">{{ textOf(j) }}</span>
-      <button type="button" :class="btn" data-test="paste-cancel" @click="cancel(j)">
+      <button type="button" :class="btn" data-test="paste-cancel" @click="void cancel(j)">
         {{ texts.cancel }}
       </button>
     </div>

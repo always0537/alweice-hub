@@ -122,6 +122,21 @@ describe('how far it got (V5)', () => {
     expect(posts()).toContain('/api/files/jobs/J1/cancel')
   })
 
+  it('a Cancel that fails says why; one for a job already gone says nothing', async () => {
+    await local()
+    await jobEvent(job('J1', { done: 1, total: 3 }))
+    answer('POST /api/files/jobs/J1/cancel', error(500, 'FAILED', 'Something went wrong.'))
+    await byTest('paste-cancel').trigger('click')
+    await flushPromises()
+    expect(await details()).toEqual(['docs — Something went wrong.'])
+
+    hideNotice()
+    answer('POST /api/files/jobs/J1/cancel', error(404, 'JOB_NOT_FOUND', 'No such job.'))
+    await byTest('paste-cancel').trigger('click')
+    await flushPromises()
+    expect(byTest('file-notice').exists()).toBe(false)
+  })
+
   it('a move says Moving; checking and asking count from what is done', async () => {
     await local()
     await jobEvent(job('J2', { op: 'move', state: 'checking', total: 0 }))
