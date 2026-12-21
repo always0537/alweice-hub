@@ -157,6 +157,14 @@ export function isUnder(m: MachineId, path: string, folder: string): boolean {
 }
 
 /**
+ * `paths` of machine `m` without those inside another of them: an item inside a folder also
+ * chosen goes with that folder, and sent on its own as well it would land twice.
+ */
+export function outermost(m: MachineId, paths: string[]): string[] {
+  return paths.filter((p) => !paths.some((q) => isUnder(m, p, q)))
+}
+
+/**
  * Moves the panel's places on machine `m` from `from` and everything in it to where they are
  * once `from` became `to` (renamed or moved in the Hub): the place shown, every conversation's,
  * and the folders the tree read. Not a move of the panel (`moveCount` stays): nothing the user

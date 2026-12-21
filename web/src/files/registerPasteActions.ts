@@ -8,7 +8,7 @@ import { clipboard, setClipboard } from './clipboard'
 import { addPanelFooter } from './footer'
 import { filesManage } from './manage'
 import { notify } from './notice'
-import { isUnder, panelState } from './panel'
+import { outermost, panelState } from './panel'
 import { startPaste } from './pasteResults'
 import { baseName } from './path'
 import {
@@ -43,9 +43,7 @@ export async function sendItems(
   chosen: string[],
   dest: string,
 ): Promise<boolean> {
-  // An item inside a folder also chosen goes with that folder: sent on its own as well, it would
-  // land in `dest` twice.
-  const paths = chosen.filter((p) => !chosen.some((q) => isUnder(m, p, q)))
+  const paths = outermost(m, chosen)
   if (paths.length === 0) return false
   if (op === 'move' && !(await confirmWorkFolders(m, paths))) return false
   try {

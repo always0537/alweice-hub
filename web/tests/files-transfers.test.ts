@@ -43,6 +43,7 @@ const transfer = (id: string, over: Partial<Transfer> = {}): Transfer => ({
   ...over,
 })
 
+const STATES = ['queued', 'running', 'waiting', 'done', 'partial', 'failed', 'cancelled'] as const
 const listed = (...list: Transfer[]) => ({ status: 200, body: { transfers: list } })
 const reads = () => calls.filter((c) => c.method === 'GET' && c.path === '/api/transfers').length
 const ids = () => transfers().value.map((t) => t.id)
@@ -172,11 +173,7 @@ describe('the list (V1)', () => {
   it('counts only the transfers not finished', async () => {
     answer(
       'GET /api/transfers',
-      listed(
-        ...(['queued', 'running', 'waiting', 'done', 'partial', 'failed', 'cancelled'] as const).map(
-          (state, i) => transfer(`T${i}`, { state }),
-        ),
-      ),
+      listed(...STATES.map((state, i) => transfer(`T${i}`, { state }))),
     )
     const count = unfinishedCount()
     await flushPromises()
@@ -206,13 +203,17 @@ describe('acting on transfers (V2)', () => {
   it('clears the finished ones by what the core cleared', async () => {
     answer(
       'GET /api/transfers',
-      listed(transfer('T2'), transfer('T1', { state: 'done' }), transfer('T0', { state: 'failed' })),
+      listed(
+        transfer('T2'),
+        transfer('T1', { state: 'done' }),
+        transfer('T0', { state: 'failed' }),
+      ),
     )
     transfers()
     await flushPromises()
     answer('POST /api/transfers/clear', { status: 200, body: { cleared: ['T1', 'T0'] } })
     await clearFinished()
-    expect(calls.filter((c) => c.method === 'POST' && c.path === '/api/transfers/clear')).toHaveLength(1)
+    expect(calls.filter((c) => c.path === '/api/transfers/clear')).toHaveLength(1)
     expect(ids()).toEqual(['T2'])
   })
 

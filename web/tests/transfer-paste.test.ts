@@ -1,0 +1,360 @@
+// Pasting what was cut or copied on another machine (PRD-39 S7): planning the transfer, in
+// batches when it is long, the questions asked before it starts, a machine that cannot take part,
+// a plan gone, and the wait while it is planned (V5–V13).
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError, type MachineView, type Session } from '../src/api'
+import { setClipboard } from '../src/files/clipboard'
+import { resetConflicts } from '../src/files/conflicts'
+import { hideNotice } from '../src/files/notice'
+import { resetTree } from '../src/files/tree'
+import { clearSelection } from '../src/files/treeActions'
+import { planAndStart, type Transfer, transfers } from '../src/files/transfers'
+import { closeRightPanel, resetRightPanel } from '../src/workspace/layout'
+import { answer, calls, error, later, sessionOf, settle, useFakeCore, wrapper } from './harness'
+import { dir, file, hello, LIST, m1, openPanel, page, S1, sent, signedIn } from './tree-helpers'
+
+useFakeCore()
+
+beforeEach(() => {
+  resetRightPanel()
+  resetTree()
+  clearSelection()
+  setClipboard(null)
+})
+afterEach(() => {
+  vi.useRealTimers()
+  resetConflicts()
+  closeRightPanel()
+  setClipboard(null)
+  hideNotice()
+})
+
+const PLAN = 'POST /api/transfers/plan'
+const START = 'POST /api/transfers'
+
+const box = (id: string, over: Partial<MachineView> = {}): MachineView => ({
+  ...m1,
+  id,
+  name: `box-${id.slice(1)}`,
+  target: `wc@${id}`,
+  features: ['files', 'files-manage', 'files-transfer'],
+  ...over,
+})
+
+const transfer = (id: string, over: Partial<Transfer> = {}): Transfer => ({
+  id,
+  op: 'copy',
+  from: 'm1',
+  to: 'm2',
+  dest: '/in',
+  name: 'a',
+  count: 1,
+  state: 'queued',
+  wait: null,
+  files: 1,
+  doneFiles: 0,
+  bytes: 1,
+  doneBytes: 0,
+  speed: null,
+  eta: null,
+  failed: 0,
+  at: 1,
+  ended: null,
+  ...over,
+})
+
+const planned = (over: Record<string, unknown> = {}) => ({
+  status: 200,
+  body: { plan: 'P1', files: 1, bytes: 1, conflicts: [], noTrash: [], renamed: [], ...over },
+})
+const started = (id = 'P1') => ({ status: 200, body: { transfer: transfer(id) } })
+
+/**
+ * This machine with the panel at `/w/p`, and machines m1 (`box-1`) and m2 (`box-2`) as `over`
+ * says; m1 holds `onM1`.
+ */
+async function machines(
+  over: { m1?: Partial<MachineView>; m2?: Partial<MachineView> } = {},
+  onM1: Session[] = [],
+) {
+  signedIn([S1], [box('m1', over.m1), box('m2', over.m2)])
+  for (const [id, list] of [
+    ['m1', onM1],
+    ['m2', []],
+  ] as const) {
+    answer(`GET /api/machines/${id}/api/sessions`, {
+      status: 200,
+      body: { sessions: list, seq: 0, run: `R${id}` },
+    })
+    answer(`GET /api/machines/${id}/api/agents`, { status: 200, body: { agents: [] } })
+    for (const s of list) answer(`GET /api/machines/${id}/api/sessions/${s.id}/items`, 'pending')
+  }
+  answer(LIST('/w/p'), page('/w/p', [dir('docs'), file('a.txt')], { parent: '/w' }))
+  await openPanel()
+  await hello({ m1: 'Rm1', m2: 'Rm2' })
+}
+
+const dialog = () => document.querySelector('dialog[open]')
+const title = () => dialog()?.querySelector('h2')?.textContent?.trim() ?? null
+const buttons = () =>
+  [...(dialog()?.querySelectorAll('footer button') ?? [])].map((b) => b.textContent?.trim())
+async function press(text: string) {
+  const b = [...(dialog()?.querySelectorAll('button') ?? [])].find(
+    (x) => (x.textContent?.trim() || x.getAttribute('aria-label')) === text,
+  )
+  if (!b) throw new Error(`no button "${text}"`)
+  b.click()
+  await settle()
+}
+const toast = () => wrapper.find('[data-test=toast]')
+const transferCalls = () => calls.filter((c) => c.path.startsWith('/api/transfers'))
+
+describe('planning and starting (V5)', () => {
+  it('plans once, starts with no answers, and the transfer comes first in the list', async () => {
+    await machines()
+    answer(PLAN, planned())
+    answer(START, started())
+    expect(await planAndStart('copy', 'm1', ['/a', '/a/b'], 'm2', '/in')).toBe(true)
+    expect(sent(PLAN)).toEqual([
+      { op: 'copy', from: 'm1', to: 'm2', dest: '/in', paths: ['/a'], final: true },
+    ])
+    expect(sent(START)).toEqual([{ plan: 'P1', answers: {} }])
+    expect(transfers().value[0]?.id).toBe('P1')
+  })
+})
+
+describe('too many (V6)', () => {
+  it('asks the core nothing', async () => {
+    await machines()
+    const many = Array.from({ length: 1001 }, (_, i) => `/r/f${i}`)
+    const tried = planAndStart('copy', 'm1', many, 'm2', '/in')
+    await expect(tried).rejects.toBeInstanceOf(ApiError)
+    await expect(tried).rejects.toMatchObject({
+      code: 'TOO_MANY',
+      message: 'Select at most 1000 items to paste.',
+    })
+    expect(transferCalls()).toEqual([])
+  })
+})
+
+describe('in batches (V7)', () => {
+  it('sends the paths of a long plan in bodies the core takes, the last one final', async () => {
+    await machines()
+    const paths = Array.from({ length: 900 }, (_, i) => `/data/${'x'.repeat(140)}${i}`)
+    const more = { status: 200, body: { plan: 'P1' } }
+    answer(PLAN, more, more, planned())
+    answer(START, started())
+    expect(await planAndStart('copy', 'm1', paths, 'm2', '/in')).toBe(true)
+    const bodies = calls.filter((c) => `${c.method} ${c.path}` === PLAN).map((c) => c.body!)
+    expect(bodies.length).toBeGreaterThanOrEqual(3)
+    for (const b of bodies) expect(new TextEncoder().encode(b).length).toBeLessThanOrEqual(49152)
+    const batches = bodies.map((b) => JSON.parse(b) as Record<string, unknown>)
+    const [first, ...rest] = batches
+    const last = rest.at(-1)!
+    expect(first).toMatchObject({ op: 'copy', from: 'm1', to: 'm2', dest: '/in', final: false })
+    expect(first).not.toHaveProperty('plan')
+    for (const b of rest.slice(0, -1)) {
+      expect(Object.keys(b).sort()).toEqual(['final', 'paths', 'plan'])
+      expect(b).toMatchObject({ plan: 'P1', final: false })
+    }
+    expect(Object.keys(last).sort()).toEqual(['final', 'paths', 'plan'])
+    expect(last).toMatchObject({ plan: 'P1', final: true })
+    expect(batches.flatMap((b) => b.paths as string[])).toEqual(paths)
+    expect(sent(START)).toEqual([{ plan: 'P1', answers: {} }])
+  })
+})
+
+describe("a chat's working folder (V8)", () => {
+  const working = [sessionOf('S9', { title: 'Train', cwd: '/r/x' })]
+
+  it("asks before a move, naming that machine's chats; Cancel sends nothing", async () => {
+    await machines({}, working)
+    const tried = planAndStart('move', 'm1', ['/r/x'], 'm2', '/in')
+    await settle()
+    expect(dialog()?.querySelector('[data-test=work-folders-chat]')?.textContent?.trim()).toBe(
+      'Train',
+    )
+    await press('Cancel')
+    expect(await tried).toBe(false)
+    expect(transferCalls()).toEqual([])
+  })
+
+  it('does not ask before a copy', async () => {
+    await machines({}, working)
+    answer(PLAN, planned())
+    answer(START, started())
+    expect(await planAndStart('copy', 'm1', ['/r/x'], 'm2', '/in')).toBe(true)
+  })
+})
+
+describe('name conflicts (V9)', () => {
+  const conflicts = [{ rel: 'a/x.txt', existing: 'file', incoming: 'file' }]
+
+  it('asks each, and starts with the answers', async () => {
+    await machines()
+    answer(PLAN, planned({ conflicts }))
+    answer(START, started())
+    const tried = planAndStart('copy', 'm1', ['/a'], 'm2', '/in')
+    await settle()
+    expect(title()).toBe('x.txt already exists here.')
+    await press('Replace')
+    expect(await tried).toBe(true)
+    expect(sent(START)).toEqual([{ plan: 'P1', answers: { 'a/x.txt': 'replace' } }])
+  })
+
+  it('starts nothing when the dialog is closed', async () => {
+    await machines()
+    answer(PLAN, planned({ conflicts }))
+    const tried = planAndStart('copy', 'm1', ['/a'], 'm2', '/in')
+    await settle()
+    await press('Close')
+    expect(await tried).toBe(false)
+    expect(sent(START)).toEqual([])
+  })
+})
+
+describe('no trash (V10)', () => {
+  const noTrash = ['/mnt/share/v']
+
+  async function ask(over: Record<string, unknown> = {}) {
+    await machines()
+    answer(PLAN, planned({ noTrash, ...over }))
+    answer(START, started())
+    const tried = planAndStart('move', 'm1', ['/mnt/share/v'], 'm2', '/in')
+    await settle()
+    return { tried }
+  }
+
+  it('asks what becomes of the originals', async () => {
+    const { tried } = await ask()
+    expect(title()).toBe("box-1 can't keep these in the trash.")
+    expect(
+      [...(dialog()?.querySelectorAll('[data-test=no-trash-item]') ?? [])].map((li) =>
+        li.textContent?.trim(),
+      ),
+    ).toEqual(['v'])
+    expect(dialog()?.querySelector('[data-test=no-trash-after]')?.textContent?.trim()).toBe(
+      'After copying:',
+    )
+    expect(buttons()).toEqual(['Delete originals forever', 'Keep originals'])
+    await press('Delete originals forever')
+    expect(await tried).toBe(true)
+    expect(sent(START)).toEqual([{ plan: 'P1', answers: {}, noTrash: 'delete' }])
+  })
+
+  it('keeps them when asked to', async () => {
+    const { tried } = await ask()
+    await press('Keep originals')
+    expect(await tried).toBe(true)
+    expect(sent(START)).toEqual([{ plan: 'P1', answers: {}, noTrash: 'keep' }])
+  })
+
+  it('starts nothing when closed', async () => {
+    const { tried } = await ask()
+    await press('Close')
+    expect(await tried).toBe(false)
+    expect(sent(START)).toEqual([])
+  })
+
+  it('asks after the conflicts', async () => {
+    const { tried } = await ask({ conflicts: [{ rel: 'v/y', existing: 'dir', incoming: 'dir' }] })
+    expect(title()).toBe('y already exists here.')
+    await press('Skip')
+    expect(title()).toBe("box-1 can't keep these in the trash.")
+    await press('Keep originals')
+    expect(await tried).toBe(true)
+    expect(sent(START)).toEqual([{ plan: 'P1', answers: { 'v/y': 'skip' }, noTrash: 'keep' }])
+  })
+
+  it('is not asked for a copy', async () => {
+    await machines()
+    answer(PLAN, planned({ noTrash }))
+    answer(START, started())
+    expect(await planAndStart('copy', 'm1', ['/mnt/share/v'], 'm2', '/in')).toBe(true)
+    expect(sent(START)).toEqual([{ plan: 'P1', answers: {} }])
+  })
+})
+
+describe('a machine that cannot take part now (V11)', () => {
+  const refusedWith = async (code: string, id = 'm2') => {
+    await machines({ m1: { remoteVersion: '0.9.1' }, m2: { remoteVersion: '0.9.0' } })
+    answer(PLAN, error(409, code, `Machine ${id} can't be used now.`))
+    const tried = planAndStart('copy', 'm1', ['/a'], 'm2', '/in')
+    expect(await tried).toBe(false)
+    await settle()
+    expect(sent(START)).toEqual([])
+    expect(toast().text()).not.toContain(code)
+    return toast().text()
+  }
+
+  it('says it is offline', async () => {
+    expect(await refusedWith('MACHINE_UNAVAILABLE')).toBe('box-2 is offline.')
+  })
+
+  it('says it runs an older Hub', async () => {
+    expect(await refusedWith('MACHINE_OUTDATED')).toBe(
+      'box-2 runs Hub 0.9.0. Update it in Machines to copy files between machines.',
+    )
+  })
+
+  it('says an incompatible one is offline', async () => {
+    expect(await refusedWith('MACHINE_INCOMPATIBLE')).toBe('box-2 is offline.')
+  })
+
+  it('names the machine the core named', async () => {
+    expect(await refusedWith('MACHINE_OUTDATED', 'm1')).toBe(
+      'box-1 runs Hub 0.9.1. Update it in Machines to copy files between machines.',
+    )
+  })
+})
+
+describe('a plan gone (V12)', () => {
+  const gone = error(404, 'PLAN_GONE', 'The plan is gone.')
+
+  it('is made and asked again, once', async () => {
+    await machines()
+    answer(PLAN, planned(), planned({ plan: 'P2' }))
+    answer(START, gone, started('P2'))
+    expect(await planAndStart('copy', 'm1', ['/a'], 'm2', '/in')).toBe(true)
+    expect(sent(PLAN)).toHaveLength(2)
+    expect(sent(START)).toEqual([
+      { plan: 'P1', answers: {} },
+      { plan: 'P2', answers: {} },
+    ])
+  })
+
+  it('gone twice, the error is thrown', async () => {
+    await machines()
+    answer(PLAN, planned())
+    answer(START, gone)
+    await expect(planAndStart('copy', 'm1', ['/a'], 'm2', '/in')).rejects.toMatchObject({
+      code: 'PLAN_GONE',
+    })
+    expect(sent(START)).toHaveLength(2)
+  })
+})
+
+describe('the wait (V13)', () => {
+  it('shows while the plan is made, for as long as it takes', async () => {
+    await machines()
+    const planning = () => wrapper.find('[data-test=transfer-planning]')
+    expect(planning().exists()).toBe(false)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const reply = later()
+    answer(PLAN, reply.reply)
+    answer(START, started())
+    const tried = planAndStart('copy', 'm1', ['/a'], 'm2', '/in')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(planning().exists()).toBe(true)
+    expect(planning().attributes('role')).toBe('status')
+    await vi.advanceTimersByTimeAsync(30_000)
+    const init = vi
+      .mocked(fetch)
+      .mock.calls.find(([path]) => path === '/api/transfers/plan')?.[1] as RequestInit
+    expect(init.signal?.aborted).toBe(false)
+    reply.give(planned())
+    expect(await tried).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(planning().exists()).toBe(false)
+  })
+})

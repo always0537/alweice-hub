@@ -1,14 +1,22 @@
 // Transfers between machines (PRD-39 I14), all of them run by this computer's core: one list for
 // the whole page, read when first asked for and then kept up by `transfers.changed` events, read
 // again when events may have been missed (a resync). Signing out or locking empties it; it is
-// read again once the page is usable. Every call goes to this computer's core only.
+// read again once the page is usable. Every call goes to this computer's core only. Also planning
+// and starting one, with the questions asked before it starts.
 import { computed, effectScope, ref, type Ref, watch } from 'vue'
 import { ApiError, LONG_TIMEOUT_MS, type MachineId, request } from '../api'
 import { onAgentEvent, onResync } from '../events'
 import { lockState } from '../lock'
 import { machineOf } from '../machines'
 import { session } from '../session'
-import { filesManage } from './manage'
+import { texts } from '../texts'
+import { showToast } from '../toast'
+import { BATCH_BYTES, batchBy, bodyBytes } from './api'
+import { askConflicts } from './conflicts'
+import { type Answers, type Conflict, filesManage } from './manage'
+import { outermost } from './panel'
+import { askNoTrash, type NoTrashAnswer } from './transferAsk'
+import { confirmWorkFolders } from './treeActions'
 
 export type TransferState =
   | 'queued'
@@ -221,6 +229,151 @@ export async function clearFinished(): Promise<void> {
 export async function results(id: string): Promise<TransferResult[]> {
   const res = await onTransfer('GET', transferPath(id, 'results'))
   return ((await res.json()) as { items: TransferResult[] }).items
+}
+
+/** Whether a transfer is being planned: the files panel says to wait. */
+export const transferPlanning = ref(false)
+
+/** The most items one transfer takes (the core's limit); a folder counts as one. */
+const MAX_PATHS = 1000
+/** As long as a plan id, to size the batches of a plan before it has one. */
+const PLAN_ID = 'x'.repeat(26)
+const REFUSED = ['MACHINE_UNAVAILABLE', 'MACHINE_OUTDATED', 'MACHINE_INCOMPATIBLE']
+
+interface Plan {
+  plan: string
+  conflicts: Conflict[]
+  noTrash?: string[]
+}
+
+const nameOf = (m: MachineId) =>
+  m === 'local' ? texts.localMachine : (machineOf(m)?.name ?? m)
+
+const lastName = (rel: string) =>
+  rel
+    .split(/[\\/]/)
+    .filter((n) => n !== '')
+    .at(-1) ?? rel
+
+/**
+ * Says which machine stopped a transfer the core refused with one of `REFUSED`: the core names
+ * it in the message. Whether it is offline or runs an older Hub, as the page would have said.
+ */
+function sayRefused(e: ApiError, from: MachineId, to: MachineId) {
+  const words = e.message.split(/\s+/)
+  const m = words.includes(to) ? to : words.includes(from) ? from : to
+  if (e.code === 'MACHINE_OUTDATED') {
+    const version = machineOf(m)?.remoteVersion ?? texts.versionUnknown
+    showToast(texts.transferOutdated(nameOf(m), version))
+  } else {
+    showToast(texts.filesOffline(nameOf(m)))
+  }
+}
+
+const refused = (e: unknown): e is ApiError =>
+  e instanceof ApiError && e.status === 409 && REFUSED.includes(e.code)
+
+async function planBatch(body: unknown): Promise<Plan> {
+  const res = await request('POST', '/api/transfers/plan', body, undefined, {
+    apiErrors: true,
+    noTimeout: true,
+  })
+  return (await res.json()) as Plan
+}
+
+/** Plans the transfer, in as many requests as its paths take. */
+async function makePlan(
+  op: 'copy' | 'move',
+  from: MachineId,
+  paths: string[],
+  to: MachineId,
+  dest: string,
+): Promise<Plan> {
+  const empty = bodyBytes({ op, from, to, dest, paths: [], final: false, plan: PLAN_ID })
+  const batches = batchBy(paths, MAX_PATHS, BATCH_BYTES, empty)
+  transferPlanning.value = true
+  try {
+    let plan: string | null = null
+    let got: Plan | null = null
+    for (const [i, batch] of batches.entries()) {
+      const final = i === batches.length - 1
+      got = await planBatch(
+        plan === null
+          ? { op, from, to, dest, paths: batch, final }
+          : { plan, paths: batch, final },
+      )
+      plan = got.plan
+    }
+    return got!
+  } finally {
+    transferPlanning.value = false
+  }
+}
+
+/**
+ * Copies or moves `chosen` of machine `from` into `dest` on machine `to`, asking first all there
+ * is to ask: a chat's working folder for a move, the name conflicts, and what becomes of
+ * originals that cannot go to a trash. Whether the transfer started; not started because a
+ * question was called off, or because one of the machines cannot take part now (said at the top
+ * of the page). Other errors are thrown, for the caller to show.
+ */
+export async function planAndStart(
+  op: 'copy' | 'move',
+  from: MachineId,
+  chosen: string[],
+  to: MachineId,
+  dest: string,
+): Promise<boolean> {
+  const paths = outermost(from, chosen)
+  if (paths.length === 0) return false
+  if (paths.length > MAX_PATHS) {
+    throw new ApiError(0, 'TOO_MANY', texts.pasteTooMany(MAX_PATHS))
+  }
+  if (op === 'move' && !(await confirmWorkFolders(from, paths))) return false
+  // A plan is kept a while only: one gone by the time the questions are answered is made again
+  // (and asked again), once.
+  for (let tries = 1; ; tries++) {
+    let plan: Plan
+    try {
+      plan = await makePlan(op, from, paths, to, dest)
+    } catch (e) {
+      if (!refused(e)) throw e
+      sayRefused(e, from, to)
+      return false
+    }
+    const answers = await askConflicts(
+      plan.conflicts.map((c) => ({
+        key: c.rel,
+        name: lastName(c.rel),
+        existing: c.existing,
+        incoming: c.incoming,
+      })),
+    )
+    if (answers === null) return false
+    const body: { plan: string; answers: Answers; noTrash?: NoTrashAnswer } = {
+      plan: plan.plan,
+      answers,
+    }
+    // The core refuses a move with such originals until it is told.
+    if (op === 'move' && (plan.noTrash?.length ?? 0) > 0) {
+      const noTrash = await askNoTrash(nameOf(from), plan.noTrash!)
+      if (noTrash === null) return false
+      body.noTrash = noTrash
+    }
+    let res: Response
+    try {
+      res = await request('POST', '/api/transfers', body, undefined, { apiErrors: true })
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'PLAN_GONE' && tries === 1) continue
+      if (!refused(e)) throw e
+      sayRefused(e, from, to)
+      return false
+    }
+    const started = ((await res.json()) as { transfer: Transfer }).transfer
+    // Its `queued` event comes before this answer: one already known is as new or newer.
+    if (!list.value.some((t) => t.id === started.id)) put(started)
+    return true
+  }
 }
 
 /**

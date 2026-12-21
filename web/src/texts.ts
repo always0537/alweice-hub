@@ -446,6 +446,14 @@ export const texts = {
     `${counted(n, 'chat works', 'chats work')} in this folder:`,
   workingNow: ' (working now)',
   continue: 'Continue',
+  // Pasting what was cut or copied on another machine (PRD-39 S7).
+  transferOutdated: (name: string, version: string) =>
+    `${name} runs Hub ${version}. Update it in Machines to copy files between machines.`,
+  /** Asked when a cut item's machine has no trash for it: the dialog's title. */
+  noTrashTitle: (machine: string) => `${machine} can't keep these in the trash.`,
+  afterCopying: 'After copying:',
+  deleteOriginalsForever: 'Delete originals forever',
+  keepOriginals: 'Keep originals',
   /** An item the panel could not change because the machine did not answer. */
   cantReachShort: "Can't reach this machine.",
   uploadStopped: 'The upload stopped.',
