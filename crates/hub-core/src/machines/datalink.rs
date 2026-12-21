@@ -243,7 +243,7 @@ impl std::fmt::Debug for TransferClient {
 }
 
 impl TransferClient {
-    /// The local port its requests go to.
+    /// Lets the tests tell the data link from the connection's first forward.
     pub(crate) fn local_port(&self) -> u16 {
         self.base
             .rsplit(':')

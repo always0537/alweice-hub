@@ -144,7 +144,6 @@ impl Machines {
         })
     }
 
-    /// Whether machine `id` was connected by `connect_for_test`.
     pub(super) fn is_for_test(&self, id: &MachineId) -> bool {
         self.inner
             .table()

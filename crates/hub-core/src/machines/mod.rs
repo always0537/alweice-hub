@@ -268,7 +268,8 @@ struct Link {
     remote_port: u16,
     stop: oneshot::Sender<()>,
     watcher: JoinHandle<()>,
-    /// The data link, while it is open.
+    /// `None` once it ended by itself or could not open: the next transfer opens it again,
+    /// and nothing else does.
     data: Option<DataTunnel>,
 }
 
@@ -415,7 +416,6 @@ struct Table {
     /// The token `refresh_token` reads next for a machine of `connect_for_test`.
     #[cfg(feature = "test-hooks")]
     next_tokens: HashMap<MachineId, String>,
-    /// The last [`DataTunnel::serial`] handed out.
     data_serial: u64,
 }
 
