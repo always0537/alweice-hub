@@ -232,12 +232,9 @@ struct Asked {
     len: u64,
 }
 
-/// The upload headers (`X-Alweice-Upload: 1`, `Content-Type: application/octet-stream` and a
-/// `Content-Length`) and the query, or `400 BAD_REQUEST`.
-fn read_request(
-    headers: &HeaderMap,
-    query: Result<Query<UploadQuery>, QueryRejection>,
-) -> Result<Asked, ApiError> {
+/// Exactly one `X-Alweice-Upload: 1` and `Content-Type: application/octet-stream`, or
+/// `400 BAD_REQUEST`.
+pub(crate) fn check_upload_headers(headers: &HeaderMap) -> Result<(), ApiError> {
     let mut marks = headers.get_all(UPLOAD_HEADER).iter();
     if !matches!((marks.next(), marks.next()), (Some(v), None) if v.as_bytes() == b"1") {
         return Err(ApiError::bad_request(
@@ -258,6 +255,16 @@ fn read_request(
             "An upload's Content-Type must be application/octet-stream.",
         ));
     }
+    Ok(())
+}
+
+/// The upload headers ([`check_upload_headers`] and a `Content-Length`) and the query, or
+/// `400 BAD_REQUEST`.
+fn read_request(
+    headers: &HeaderMap,
+    query: Result<Query<UploadQuery>, QueryRejection>,
+) -> Result<Asked, ApiError> {
+    check_upload_headers(headers)?;
     let len = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())

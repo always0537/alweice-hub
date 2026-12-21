@@ -49,6 +49,8 @@ pub(crate) struct Files {
     pub(crate) trash: Arc<trash::Trash>,
     /// Copies and moves running in the background (PRD-38).
     pub(crate) jobs: Arc<jobs::Jobs>,
+    /// The parts of files coming from another machine, one writer each (PRD-39).
+    pub(crate) transfer_parts: Arc<transfer::target::Parts>,
 }
 
 /// What the trash and the jobs need to be made.
@@ -96,6 +98,7 @@ impl Files {
                 setup.clock,
             ),
             trash,
+            transfer_parts: Arc::default(),
         }
     }
 }
@@ -180,6 +183,14 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(
             transfer::TRASH_PATH,
             axum::routing::post(transfer::source::post_trash),
+        )
+        .route(
+            transfer::CHECK_PATH,
+            axum::routing::post(transfer::target::post_check),
+        )
+        .route(
+            transfer::PART_PATH,
+            axum::routing::get(transfer::target::get_part).put(transfer::target::put_part),
         )
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
