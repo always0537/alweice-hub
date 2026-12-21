@@ -254,7 +254,7 @@ fn the_item_delay_slows_each_file() {
     let started = Instant::now();
     let end = a.run_transfer("copy", "local", vec![s(&src)], "m1", &s(&dest), None);
     assert_eq!(end, "done");
-    assert!(started.elapsed() < Duration::from_secs(3));
+    let without = started.elapsed();
 
     a.transfer_item_delay = Some(Duration::from_secs(1));
     a.restart();
@@ -264,7 +264,13 @@ fn the_item_delay_slows_each_file() {
     let started = Instant::now();
     let end = a.run_transfer("copy", "local", vec![s(&src)], "m1", &s(&dest), None);
     assert_eq!(end, "done");
-    assert!(started.elapsed() >= Duration::from_millis(2900));
+    let with = started.elapsed();
+    assert!(with >= Duration::from_millis(2900), "{with:?}");
+    // Compared with the same files sent without it, so a slow machine does not fail it.
+    assert!(
+        with >= without + Duration::from_millis(2500),
+        "{with:?} vs {without:?}"
+    );
 }
 
 // ---- V21: both sides answer a write the same ----

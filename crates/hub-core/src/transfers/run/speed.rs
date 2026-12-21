@@ -30,7 +30,6 @@ impl Speed {
         self.running.is_some()
     }
 
-    /// It no longer runs.
     pub(crate) fn stop(&mut self) {
         self.running = None;
         self.samples.clear();

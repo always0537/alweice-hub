@@ -77,7 +77,6 @@ impl EndState {
     }
 }
 
-/// Runs transfers.
 pub(crate) struct Runner {
     db: Db,
     sides: Arc<dyn Sides>,
@@ -493,7 +492,6 @@ impl Run {
         })
     }
 
-    /// Writes the pending item states and the progress.
     async fn flush(&self) {
         flush(
             &self.ctx.db,
@@ -618,7 +616,6 @@ impl Run {
         }
     }
 
-    /// Whether item `j` is inside folder `d`.
     fn contains(&self, d: usize, j: usize) -> bool {
         let (dir, it) = (&self.items[d], &self.items[j]);
         dir.top == it.top
