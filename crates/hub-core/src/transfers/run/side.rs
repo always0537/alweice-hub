@@ -106,8 +106,6 @@ pub(crate) const OFFSET_MISMATCH: &str = "OFFSET_MISMATCH";
 #[async_trait]
 pub(crate) trait Side: Send + Sync {
     /// I1.
-    // PRD39-S4b plans with it; until then only the tests do.
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     async fn plan(&self, paths: &[PathBuf]) -> Result<PlanStream, SideError>;
     /// I2.
     async fn read(&self, path: &Path, offset: u64) -> Result<ReadStream, SideError>;
@@ -122,8 +120,6 @@ pub(crate) trait Side: Send + Sync {
         forever: bool,
     ) -> Result<Option<String>, SideError>;
     /// I4.
-    // PRD39-S4b checks the names with it before a transfer is queued.
-    #[allow(dead_code)]
     async fn check(&self, dest: &Path, items: &[Incoming]) -> Result<Checked, SideError>;
     /// I5: the part's length.
     async fn part_length(&self, id: &FileId, dest: &Path) -> Result<u64, SideError>;
@@ -166,6 +162,11 @@ pub(crate) trait Sides: Send + Sync {
         cancel: &CancellationToken,
         broke: Option<BrokeOff>,
     ) -> Result<Arc<dyn Side>, Cancelled>;
+
+    /// The waits from now on go through `waiter` (a test's, with fake machines); sides that
+    /// wait without one ignore it.
+    #[cfg(feature = "test-hooks")]
+    fn replace_waiter_for_test(&self, _waiter: crate::transfers::wait::Waiter) {}
 }
 
 /// A body sent on to a target that notes whether it ended in an error: the target then stopped

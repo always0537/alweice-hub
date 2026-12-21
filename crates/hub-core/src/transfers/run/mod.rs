@@ -55,6 +55,8 @@ pub(crate) enum RunEvent {
     Waiting,
     /// The machine came back: it goes on once [`RunHandle::resume`] is called.
     Resumed,
+    /// It is written running: it started, or its turn came again after a wait.
+    Running,
     Ended(EndState),
 }
 
@@ -82,6 +84,9 @@ pub(crate) struct Runner {
     sides: Arc<dyn Sides>,
     clock: Arc<dyn Clock>,
     item_delay: Option<Duration>,
+    /// Fired when the core stops: every run stops where it is and writes nothing more, so the
+    /// next start of the core goes on from what is written.
+    gone: CancellationToken,
 }
 
 impl Runner {
@@ -91,7 +96,18 @@ impl Runner {
             sides,
             clock,
             item_delay: None,
+            gone: CancellationToken::new(),
         }
+    }
+
+    /// Stops every run, now and to come, without writing anything (the core is stopping).
+    pub(crate) fn stop_all(&self) {
+        self.gone.cancel();
+    }
+
+    /// Fired once [`Runner::stop_all`] was called.
+    pub(crate) fn gone(&self) -> &CancellationToken {
+        &self.gone
     }
 
     /// Waits this long before each file or link (`TestHooks::transfer_item_delay`).
@@ -103,8 +119,6 @@ impl Runner {
 
     /// Runs transfer `t` in the background until it ends or `cancel` fires. While a machine
     /// cannot be used it waits for it itself, saying so with [`RunEvent::Waiting`].
-    // Only the tests start a transfer until PRD39-S4b's queue does.
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub(crate) fn start(&self, t: TransferId, cancel: CancellationToken) -> RunHandle {
         let (events, rx) = unbounded_channel();
         let shared = Arc::new(Shared::default());
@@ -120,6 +134,7 @@ impl Runner {
             }),
             clock: self.clock.clone(),
             cancel,
+            gone: self.gone.clone(),
             events,
             shared: shared.clone(),
             transfer: None,
@@ -159,25 +174,26 @@ impl Shared {
     }
 }
 
-// Read by the tests until PRD39-S4b's queue reads it.
-#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
 pub(crate) struct RunHandle {
-    /// Progress (at most once a second while running), Waiting, Resumed, then Ended once.
+    /// Running (once it starts, and each time its turn comes back), Progress (at most once a
+    /// second while running), Waiting, Resumed, then Ended once.
     pub events: UnboundedReceiver<RunEvent>,
     shared: Arc<Shared>,
 }
 
 impl RunHandle {
+    /// The events, for a caller that reads them apart from the handle; the handle keeps none.
+    pub(crate) fn take_events(&mut self) -> UnboundedReceiver<RunEvent> {
+        std::mem::replace(&mut self.events, unbounded_channel().1)
+    }
+
     /// After `Resumed`: its turn has come; it goes on running.
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub(crate) fn resume(&self) {
         self.shared.resume.notify_one();
     }
 
     /// Bytes a second over the last 10 seconds while running; `None` otherwise or before 2
     /// seconds of it.
-    // For PRD39-S4b's I11.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn speed(&self) -> Option<u64> {
         let (_, bytes) = self.shared.progress();
         self.shared.speed().rate(Instant::now(), bytes)
@@ -255,6 +271,7 @@ struct Run {
     ctx: Arc<Ctx>,
     clock: Arc<dyn Clock>,
     cancel: CancellationToken,
+    gone: CancellationToken,
     events: UnboundedSender<RunEvent>,
     shared: Arc<Shared>,
     transfer: Option<TransferRow>,
@@ -332,6 +349,9 @@ impl Run {
     }
 
     async fn run(mut self) {
+        if self.gone.is_cancelled() {
+            return;
+        }
         // Its files' ids are made from it: anything but a ULID gives none.
         if FileId::parse(&format!("{}-0", self.ctx.t)).is_none() {
             return;
@@ -354,31 +374,40 @@ impl Run {
         {
             return;
         }
+        self.send(RunEvent::Running);
         self.shared
             .speed()
             .start(Instant::now(), self.shared.progress().1);
         let stop_ticker = CancellationToken::new();
         let ticker = self.spawn_ticker(stop_ticker.clone());
-        let cancel = self.cancel.clone();
+        let (cancel, gone) = (self.cancel.clone(), self.gone.clone());
         let outcome = {
             let work = self.work();
             tokio::pin!(work);
             tokio::select! {
                 biased;
+                _ = gone.cancelled() => Err(Stop::Gone),
                 _ = cancel.cancelled() => Err(Stop::Cancelled),
                 done = &mut work => done,
+            }
+        };
+        let cancelled = match outcome {
+            Ok(()) => false,
+            Err(Stop::Cancelled) => true,
+            // Nothing more is written, not even the progress once more.
+            Err(Stop::Gone) => {
+                ticker.abort();
+                return;
             }
         };
         stop_ticker.cancel();
         let _ = ticker.await;
         self.shared.speed().stop();
-        let end = match outcome {
-            Ok(()) => self.end_state(),
-            Err(Stop::Cancelled) => {
-                self.cancelled().await;
-                EndState::Cancelled
-            }
-            Err(Stop::Gone) => return,
+        let end = if cancelled {
+            self.cancelled().await;
+            EndState::Cancelled
+        } else {
+            self.end_state()
         };
         self.flush().await;
         let failed = self
@@ -578,6 +607,7 @@ impl Run {
             _ = self.shared.resume.notified() => {}
         }
         self.set_state("running", None).await;
+        self.send(RunEvent::Running);
         self.shared
             .speed()
             .start(Instant::now(), self.shared.progress().1);

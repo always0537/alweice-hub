@@ -375,19 +375,17 @@ async fn a_remote_offset_mismatch_answers_the_length() {
 
 // ---- the engine, with a fake pair of machines ----
 
-mod fake;
-
 use std::sync::Mutex;
 use std::time::Duration;
 
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use self::fake::{Act, Fake, FakeSides, X, Y};
 use super::speed::{Speed, eta};
 use super::{EndState, RunEvent, RunHandle, Runner};
 use crate::clock::ManualClock;
 use crate::server::Db;
+use crate::transfers::fake::{Act, Fake, FakeSides, X, Y};
 
 const T: &str = "01JF0000000000000000000000";
 const MIB: u64 = 1024 * 1024;
@@ -1428,6 +1426,7 @@ async fn a_part_on_a_machine_that_cannot_be_reached_is_noted_to_drop() {
     *s.fake.wait_gate.lock().unwrap() = Some(Arc::new(tokio::sync::Notify::new()));
     let cancel = CancellationToken::new();
     let mut h = runner(&s).start(T.to_string(), cancel.clone());
+    assert_eq!(h.events.recv().await, Some(RunEvent::Running));
     assert_eq!(h.events.recv().await, Some(RunEvent::Waiting));
     cancel.cancel();
     assert_eq!(to_end(h).await.0, EndState::Cancelled);
@@ -1551,7 +1550,7 @@ async fn a_machine_that_goes_away_is_waited_for_and_the_file_goes_on() {
     loop {
         match h.events.recv().await.unwrap() {
             RunEvent::Waiting => break,
-            RunEvent::Progress => {}
+            RunEvent::Progress | RunEvent::Running => {}
             e => panic!("{e:?}"),
         }
     }
@@ -1605,6 +1604,7 @@ async fn cancelling_while_waiting_ends_cancelled() {
     *s.fake.wait_gate.lock().unwrap() = Some(Arc::new(tokio::sync::Notify::new()));
     let cancel = CancellationToken::new();
     let mut h = runner(&s).start(T.to_string(), cancel.clone());
+    assert_eq!(h.events.recv().await, Some(RunEvent::Running));
     assert_eq!(h.events.recv().await, Some(RunEvent::Waiting));
     assert_eq!(
         wait_json(&s.db).await,
@@ -2028,7 +2028,7 @@ async fn a_link_that_stays_up_while_requests_fail_is_asked_every_5_seconds() {
                 assert_eq!(end, EndState::Done);
                 break;
             }
-            RunEvent::Progress => {}
+            RunEvent::Progress | RunEvent::Running => {}
         }
     }
     assert_eq!(waiting.len(), 3);

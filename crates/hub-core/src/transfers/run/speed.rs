@@ -69,8 +69,6 @@ impl Speed {
 }
 
 /// Seconds left for `bytes - done` at `speed`, rounded up; `None` without a speed.
-// For PRD39-S4b's I11, which reads the speed of the transfer that runs.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn eta(bytes: u64, done: u64, speed: Option<u64>) -> Option<u64> {
     let speed = speed.filter(|s| *s > 0)?;
     Some(bytes.saturating_sub(done).div_ceil(speed))

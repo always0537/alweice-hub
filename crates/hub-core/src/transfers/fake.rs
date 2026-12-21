@@ -1,6 +1,7 @@
-//! A fake pair of machines for the engine's tests: X ("local") holds files in memory, Y ("m1")
+//! A fake pair of machines for the transfers' tests: X ("local") holds files in memory, Y ("m1")
 //! keeps parts and placed files the way the target does. Every call is noted in order, and a
-//! test's hook can answer any of them instead.
+//! test's hook can answer any of them instead. Any machine id gets the same fake; a hook on
+//! `side <id>` makes one unusable. A plan (I1) and a check (I4) answer what the test scripted.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -14,7 +15,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, Semaphore};
 use tokio_util::sync::CancellationToken;
 
-use crate::files::transfer::source::Hashed;
+use crate::files::transfer::source::{Hashed, PlanLine};
 use crate::files::transfer::target::{Checked, FileId, Finish, Incoming, Part};
 use crate::machines::MachineId;
 use crate::transfers::TransferId;
@@ -23,12 +24,12 @@ use crate::transfers::run::side::{
 };
 use crate::transfers::wait::Cancelled;
 
-pub(super) const X: &str = "local";
-pub(super) const Y: &str = "m1";
+pub(crate) const X: &str = "local";
+pub(crate) const Y: &str = "m1";
 
 /// What a hook answers a call with instead.
 #[derive(Clone)]
-pub(super) enum Act {
+pub(crate) enum Act {
     Fail(SideError),
     /// A read whose body stops with an error after this many bytes.
     Short(u64),
@@ -42,7 +43,14 @@ pub(super) enum Act {
 
 type Hook = Box<dyn FnMut(&str) -> Option<Act> + Send>;
 
-pub(super) fn key(p: &Path) -> String {
+/// The lines a plan answers for the paths asked, or its error.
+pub(crate) type PlanFn =
+    Box<dyn FnMut(&[PathBuf]) -> Result<Vec<Result<PlanLine, SideError>>, SideError> + Send>;
+
+/// What a check answers for the folder and items asked.
+pub(crate) type CheckFn = Box<dyn FnMut(&Path, &[Incoming]) -> Result<Checked, SideError> + Send>;
+
+pub(crate) fn key(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
@@ -54,14 +62,14 @@ fn seq_of(id: &FileId) -> String {
         .to_string()
 }
 
-pub(super) fn sha_hex(data: &[u8]) -> String {
+pub(crate) fn sha_hex(data: &[u8]) -> String {
     Sha256::digest(data)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
 }
 
-pub(super) struct Fake {
+pub(crate) struct Fake {
     log: Mutex<Vec<String>>,
     /// X's files: path → (bytes, mtime).
     pub x: Mutex<HashMap<String, (Vec<u8>, i64)>>,
@@ -80,6 +88,12 @@ pub(super) struct Fake {
     pub wait_gate: Mutex<Option<Arc<Notify>>>,
     /// The `broke` of each wait, in order.
     pub waits: Mutex<Vec<(String, Option<BrokeOff>)>>,
+    plan_with: Mutex<Option<PlanFn>>,
+    check_with: Mutex<Option<CheckFn>>,
+    /// The paths of each plan asked for, in order.
+    pub plans: Mutex<Vec<Vec<PathBuf>>>,
+    /// The folder and items of each check asked for, in order.
+    pub checks: Mutex<Vec<(PathBuf, Vec<Incoming>)>>,
 }
 
 /// One request about a file id under way.
@@ -106,7 +120,7 @@ impl Drop for Small<'_> {
 }
 
 impl Fake {
-    pub(super) fn new() -> Arc<Fake> {
+    pub(crate) fn new() -> Arc<Fake> {
         Arc::new(Fake {
             log: Mutex::default(),
             x: Mutex::default(),
@@ -120,14 +134,36 @@ impl Fake {
             small_max: AtomicUsize::new(0),
             wait_gate: Mutex::default(),
             waits: Mutex::default(),
+            plan_with: Mutex::default(),
+            check_with: Mutex::default(),
+            plans: Mutex::default(),
+            checks: Mutex::default(),
         })
     }
 
-    pub(super) fn hook(&self, hook: impl FnMut(&str) -> Option<Act> + Send + 'static) {
+    /// Plans answer with `f` from now on; without it they fail.
+    pub(crate) fn on_plan(
+        &self,
+        f: impl FnMut(&[PathBuf]) -> Result<Vec<Result<PlanLine, SideError>>, SideError>
+        + Send
+        + 'static,
+    ) {
+        *self.plan_with.lock().unwrap() = Some(Box::new(f));
+    }
+
+    /// Checks answer with `f` from now on; without it they fail.
+    pub(crate) fn on_check(
+        &self,
+        f: impl FnMut(&Path, &[Incoming]) -> Result<Checked, SideError> + Send + 'static,
+    ) {
+        *self.check_with.lock().unwrap() = Some(Box::new(f));
+    }
+
+    pub(crate) fn hook(&self, hook: impl FnMut(&str) -> Option<Act> + Send + 'static) {
         *self.hook.lock().unwrap() = Box::new(hook);
     }
 
-    pub(super) fn add_x(&self, path: &str, data: Vec<u8>, mtime: i64) {
+    pub(crate) fn add_x(&self, path: &str, data: Vec<u8>, mtime: i64) {
         self.x
             .lock()
             .unwrap()
@@ -135,7 +171,7 @@ impl Fake {
     }
 
     /// Every call but `side`, in order.
-    pub(super) fn calls(&self) -> Vec<String> {
+    pub(crate) fn calls(&self) -> Vec<String> {
         self.log
             .lock()
             .unwrap()
@@ -146,12 +182,12 @@ impl Fake {
     }
 
     /// Every call, `side` too.
-    pub(super) fn all_calls(&self) -> Vec<String> {
+    pub(crate) fn all_calls(&self) -> Vec<String> {
         self.log.lock().unwrap().clone()
     }
 
     /// No two requests about one file id were under way at once.
-    pub(super) fn assert_no_overlap(&self) {
+    pub(crate) fn assert_no_overlap(&self) {
         assert!(!self.overlap.load(Ordering::SeqCst), "two requests at once");
     }
 
@@ -195,8 +231,13 @@ impl Fake {
 
 #[async_trait]
 impl Side for Fake {
-    async fn plan(&self, _: &[PathBuf]) -> Result<PlanStream, SideError> {
-        Err(SideError::item("FAILED", "no plan here"))
+    async fn plan(&self, paths: &[PathBuf]) -> Result<PlanStream, SideError> {
+        self.plans.lock().unwrap().push(paths.to_vec());
+        let lines = match self.plan_with.lock().unwrap().as_mut() {
+            Some(f) => f(paths)?,
+            None => return Err(SideError::item("FAILED", "no plan here")),
+        };
+        Ok(Box::pin(futures_util::stream::iter(lines)))
     }
 
     async fn read(&self, path: &Path, offset: u64) -> Result<ReadStream, SideError> {
@@ -255,8 +296,15 @@ impl Side for Fake {
         Ok((!forever).then(|| entry.unwrap_or("E1").to_string()))
     }
 
-    async fn check(&self, _: &Path, _: &[Incoming]) -> Result<Checked, SideError> {
-        Err(SideError::item("FAILED", "no check here"))
+    async fn check(&self, dest: &Path, items: &[Incoming]) -> Result<Checked, SideError> {
+        self.checks
+            .lock()
+            .unwrap()
+            .push((dest.to_path_buf(), items.to_vec()));
+        match self.check_with.lock().unwrap().as_mut() {
+            Some(f) => f(dest, items),
+            None => Err(SideError::item("FAILED", "no check here")),
+        }
     }
 
     async fn part_length(&self, id: &FileId, _dest: &Path) -> Result<u64, SideError> {
@@ -382,7 +430,7 @@ impl Side for Fake {
 }
 
 /// Both machines are the one fake.
-pub(super) struct FakeSides(pub Arc<Fake>);
+pub(crate) struct FakeSides(pub Arc<Fake>);
 
 #[async_trait]
 impl Sides for FakeSides {

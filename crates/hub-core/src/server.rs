@@ -64,6 +64,7 @@ use crate::self_update::{SelfUpdate, Updater};
 use crate::sessions::Sessions;
 use crate::sessions_api;
 use crate::transfers::TransferId;
+use crate::transfers::queue::{Publish, Transfers};
 use crate::transfers::run::Runner;
 use crate::transfers::run::sides::TransferSides;
 use crate::transfers::wait::Waiter;
@@ -492,13 +493,9 @@ pub struct AppState {
     pub(crate) machines: Arc<Machines>,
     /// The file transfers' way to the machines (PRD-39).
     pub(crate) datalinks: DataLinks,
-    /// Both ends of the transfers (PRD-39 C3a): PRD39-S4b plans with them.
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
-    pub(crate) transfer_sides: Arc<TransferSides>,
-    /// Runs the transfers (PRD-39 C3a); PRD39-S4b puts it in its queue.
-    // Only the tests start a transfer until PRD39-S4b's queue does.
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
-    pub(crate) transfer_runner: Arc<Runner>,
+    /// The queue of file transfers between machines (PRD-39 C3b), with the engine that runs
+    /// them and both ends of each.
+    pub(crate) transfers: Transfers,
     /// The events of the connected machines (PRD-33), for the event sockets.
     pub(crate) relay: Relay,
     /// The host key checks waiting for the user (PRD-33); empty at start.
@@ -600,6 +597,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(machines::api::routes())
         .merge(machines::forward::routes())
         .merge(update_api::routes())
+        .merge(crate::transfers::api::routes())
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(from_fn_with_state(state.clone(), auth::gate))
@@ -643,6 +641,8 @@ pub struct RunningServer {
     /// The state, for the tests of the transfer engine.
     #[cfg(feature = "test-hooks")]
     transfers: Weak<AppState>,
+    /// The queue of transfers, whose engines stop with the server.
+    queue: Transfers,
     relay: Relay,
     task: JoinHandle<io::Result<()>>,
 }
@@ -810,7 +810,7 @@ impl RunningServer {
     #[allow(dead_code)]
     pub(crate) fn replace_waiter_for_test(&self, waiter: Waiter) {
         if let Some(state) = self.transfers.upgrade() {
-            state.transfer_sides.replace_waiter_for_test(waiter);
+            state.transfers.replace_waiter_for_test(waiter);
         }
     }
 
@@ -818,6 +818,8 @@ impl RunningServer {
     /// requests finish and the sockets close (up to a few seconds) and returns. The live
     /// sessions are not ended here: see [`Sessions::shutdown`].
     pub async fn stop(mut self) -> io::Result<()> {
+        // First: an engine must write nothing once another core may run on the same data.
+        self.queue.stop_all();
         self.closing.send_replace(true);
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
@@ -1016,11 +1018,33 @@ pub async fn serve(
     // The engine reaches this machine through the state it is part of, so it is made with it.
     let state = Arc::new_cyclic(|weak: &Weak<AppState>| {
         let links = Arc::new(datalinks.clone());
-        let waiter = Waiter::new(db.clone(), links, Arc::new(|_: &TransferId| {}));
-        let transfer_sides = Arc::new(TransferSides::new(weak.clone(), waiter));
-        let runner = Runner::new(db.clone(), transfer_sides.clone(), config.clock.clone());
+        // Called while a transfer waits, so it only hands the change to the queue.
+        let state = weak.clone();
+        let on_change = Arc::new(move |t: &TransferId| {
+            if let Some(state) = state.upgrade() {
+                state.transfers.changed(t);
+            }
+        });
+        let waiter = Waiter::new(db.clone(), links, on_change);
+        let sides = Arc::new(TransferSides::new(weak.clone(), waiter));
+        let runner = Runner::new(db.clone(), sides.clone(), config.clock.clone());
         #[cfg(feature = "test-hooks")]
         let runner = runner.with_item_delay(config.hooks.transfer_item_delay);
+        // Weak, as for the machines: the bus must not outlive the server for this.
+        let bus = Arc::downgrade(&sessions);
+        let publish: Publish = Arc::new(move |kind: &str, data: serde_json::Value| {
+            if let Some(sessions) = bus.upgrade() {
+                sessions.publish(kind, None, data);
+            }
+        });
+        let transfers = Transfers::new(
+            db.clone(),
+            sides,
+            runner,
+            config.clock.clone(),
+            log.clone(),
+            publish,
+        );
         AppState {
             port: addr.port(),
             log,
@@ -1040,8 +1064,7 @@ pub async fn serve(
             push,
             machines: machines.clone(),
             datalinks: datalinks.clone(),
-            transfer_sides,
-            transfer_runner: Arc::new(runner),
+            transfers,
             relay: relay.clone(),
             probes,
             add_jobs: Jobs::default(),
@@ -1063,6 +1086,10 @@ pub async fn serve(
     });
     // After the routes are up; no machine waits for another.
     machines.connect_all();
+    // After the machines start connecting: a transfer waits for one that is not there yet.
+    state.transfers.start_up().await;
+    state.transfers.start_cleanup();
+    let queue = state.transfers.clone();
     // Before the takeover, which may find a result to say.
     update_api::follow_local(state.clone());
     if let Some(plan) = plan {
@@ -1071,6 +1098,7 @@ pub async fn serve(
     // In the background: only `GET /api/hub/update` waits for it.
     tokio::spawn(async move { state.self_update.take_over().await });
     Ok(RunningServer {
+        queue,
         addr,
         web_found,
         stop: Some(stop),
