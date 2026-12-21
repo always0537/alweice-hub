@@ -229,6 +229,14 @@ pub(crate) enum EntryKind {
 /// level in name order. Links are items of their own and are not followed. A folder that
 /// cannot be read gives an error right after its own entry, and the walk goes on.
 pub(crate) fn walk_no_follow(root: &Path) -> impl Iterator<Item = io::Result<Entry>> {
+    walk_no_follow_with_paths(root).map(|r| r.map_err(|(path, e)| with_path(&path, e)))
+}
+
+/// [`walk_no_follow`], each error with the path it is about: the folder whose contents could
+/// not be read, or the item that could not be read itself.
+pub(crate) fn walk_no_follow_with_paths(
+    root: &Path,
+) -> impl Iterator<Item = Result<Entry, (PathBuf, io::Error)>> {
     Walk {
         pending: vec![Pending::Item {
             path: root.to_path_buf(),
@@ -239,7 +247,7 @@ pub(crate) fn walk_no_follow(root: &Path) -> impl Iterator<Item = io::Result<Ent
 
 enum Pending {
     Item { path: PathBuf, rel: String },
-    Failed(io::Error),
+    Failed(PathBuf, io::Error),
 }
 
 struct Walk {
@@ -248,8 +256,11 @@ struct Walk {
 }
 
 impl Walk {
-    fn visit(&mut self, path: PathBuf, rel: String) -> io::Result<Entry> {
-        let meta = fs::symlink_metadata(&path).map_err(|e| with_path(&path, e))?;
+    fn visit(&mut self, path: PathBuf, rel: String) -> Result<Entry, (PathBuf, io::Error)> {
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) => return Err((path, e)),
+        };
         let ft = meta.file_type();
         let kind = if ft.is_symlink() {
             EntryKind::Link
@@ -276,7 +287,7 @@ impl Walk {
                         });
                     }
                 }
-                Err(e) => self.pending.push(Pending::Failed(with_path(&path, e))),
+                Err(e) => self.pending.push(Pending::Failed(path.clone(), e)),
             }
         }
         let len = if kind == EntryKind::Dir {
@@ -305,11 +316,11 @@ fn with_path(path: &Path, e: io::Error) -> io::Error {
 }
 
 impl Iterator for Walk {
-    type Item = io::Result<Entry>;
+    type Item = Result<Entry, (PathBuf, io::Error)>;
 
     fn next(&mut self) -> Option<Self::Item> {
         match self.pending.pop()? {
-            Pending::Failed(e) => Some(Err(e)),
+            Pending::Failed(path, e) => Some(Err((path, e))),
             Pending::Item { path, rel } => Some(self.visit(path, rel)),
         }
     }

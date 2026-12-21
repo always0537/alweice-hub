@@ -330,3 +330,42 @@ fn an_unreadable_folder_is_one_error_and_the_walk_goes_on() {
     assert!(got[2].is_err());
     assert_eq!(got[3].as_ref().unwrap().rel, "open.txt");
 }
+
+#[cfg(unix)]
+#[test]
+fn errors_come_with_the_path_they_are_about() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    fs::create_dir_all(root.join("closed")).unwrap();
+    fs::write(root.join("closed/hidden.txt"), b"h").unwrap();
+    fs::set_permissions(root.join("closed"), fs::Permissions::from_mode(0o000)).unwrap();
+    let got: Vec<_> = walk_no_follow_with_paths(&root).collect();
+    fs::set_permissions(root.join("closed"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(got.len(), 3, "{got:?}");
+    let (path, e) = got[2].as_ref().unwrap_err();
+    assert_eq!(path, &root.join("closed"));
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+
+    // An item that cannot be read itself: its folder can be listed but not searched.
+    fs::set_permissions(root.join("closed"), fs::Permissions::from_mode(0o444)).unwrap();
+    let got: Vec<_> = walk_no_follow_with_paths(&root.join("closed")).collect();
+    fs::set_permissions(root.join("closed"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(got.len(), 2, "{got:?}");
+    let (path, _) = got[1].as_ref().unwrap_err();
+    assert_eq!(path, &root.join("closed").join("hidden.txt"));
+}
+
+#[test]
+fn a_missing_root_is_an_error_with_its_path() {
+    let t = tempfile::tempdir().unwrap();
+    let gone = t.path().join("gone");
+    let got: Vec<_> = walk_no_follow_with_paths(&gone).collect();
+    assert_eq!(got.len(), 1);
+    let (path, e) = got[0].as_ref().unwrap_err();
+    assert_eq!(path, &gone);
+    assert_eq!(e.kind(), io::ErrorKind::NotFound);
+    let plain: Vec<_> = walk_no_follow(&gone).collect();
+    let message = plain[0].as_ref().unwrap_err().to_string();
+    assert!(message.contains(&gone.display().to_string()), "{message}");
+}
