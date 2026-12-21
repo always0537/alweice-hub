@@ -1247,14 +1247,11 @@ mod tests {
         let sub = dir.path().join("sub");
         fs::create_dir(&sub).unwrap();
         let file_link = dir.path().join("f");
-        match crate::make_link(r"C:\nonexistent\x", &file_link) {
-            Err(e) => {
-                // No Developer Mode and not an administrator: nothing is made.
-                assert_eq!(e.kind(), io::ErrorKind::Unsupported, "{e}");
-                assert!(fs::symlink_metadata(&file_link).is_err());
-                return;
-            }
-            Ok(()) => {}
+        if let Err(e) = crate::make_link(r"C:\nonexistent\x", &file_link) {
+            // No Developer Mode and not an administrator: nothing is made.
+            assert_eq!(e.kind(), io::ErrorKind::Unsupported, "{e}");
+            assert!(fs::symlink_metadata(&file_link).is_err());
+            return;
         }
         assert_eq!(
             fs::read_link(&file_link).unwrap(),

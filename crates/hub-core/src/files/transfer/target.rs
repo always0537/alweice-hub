@@ -1,7 +1,8 @@
 //! The target side of a transfer (PRD-39 C1b), on the machine the files arrive at: the check of
 //! names and conflicts (I4), each file's part, written from where it stopped (I5), and putting
-//! a file whose hash is right, a folder or a link at its name (I6). The routes and the transfer
-//! engine on this machine use the same functions.
+//! a file whose hash is right, a folder or a link at its name (I6), a small file in one request
+//! (I6b), and dropping parts (I7). The routes and the transfer engine on this machine use the
+//! same functions.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -33,7 +34,7 @@ use crate::files::list::ListError;
 use crate::files::manage::conflicts::{self, Conflict};
 use crate::files::manage::errors::{ItemCode, ItemError};
 use crate::files::manage::names;
-use crate::files::manage::place::{OnExists, place_part};
+use crate::files::manage::place::{OnExists, PartFile, place_part};
 use crate::files::manage::protect::{path_locked, protected};
 use crate::files::trash::{Reason, remove_item};
 use crate::files::upload::{
@@ -44,6 +45,10 @@ use crate::server::{AppState, Db};
 
 /// The most items one check (I4) may hold; the engine sends more in several.
 const MAX_CHECK_ITEMS: usize = 5000;
+/// The most parts one discard (I7) may name.
+const MAX_DISCARD_PARTS: usize = 1000;
+/// The largest file sent in one request (ADR-39-5).
+const SMALL_MAX: u64 = 8 * 1024 * 1024;
 
 /// A file's id in a transfer: `<transfer ULID>-<file number>`. Its part file is named by it, so
 /// nothing else is taken.
@@ -668,18 +673,7 @@ fn hex(digest: &[u8]) -> String {
 pub(crate) async fn finish(state: &AppState, f: &Finish) -> Result<PathBuf, ApiError> {
     let part = checked_part(state, &f.id, &f.dest).await?;
     let file = match f.kind {
-        TransferKind::File => {
-            let (Some(size), Some(sha256), Some(mtime)) = (f.size, f.sha256.as_deref(), f.mtime)
-            else {
-                return Err(ApiError::bad_request(
-                    "A file needs \"size\", \"sha256\" and \"mtime\".",
-                ));
-            };
-            if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(ApiError::bad_request("\"sha256\" must be 64 hex digits."));
-            }
-            Some((size, sha256.to_ascii_lowercase(), mtime))
-        }
+        TransferKind::File => Some(file_parts(f)?),
         TransferKind::Link if f.target.as_deref().is_none_or(str::is_empty) => {
             return Err(ApiError::bad_request("A link needs its \"target\"."));
         }
@@ -915,6 +909,269 @@ pub(crate) async fn post_finish(
     };
     match done.await {
         Ok(path) => Json(json!({ "path": path.to_string_lossy() })).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// The file parts of I6: its size, hash and modification time, once each is there and right.
+fn file_parts(f: &Finish) -> Result<(u64, String, i64), ApiError> {
+    let (Some(size), Some(sha256), Some(mtime)) = (f.size, f.sha256.as_deref(), f.mtime) else {
+        return Err(ApiError::bad_request(
+            "A file needs \"size\", \"sha256\" and \"mtime\".",
+        ));
+    };
+    if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ApiError::bad_request("\"sha256\" must be 64 hex digits."));
+    }
+    Ok((size, sha256.to_ascii_lowercase(), mtime))
+}
+
+/// I6b: writes `body`, the whole file of `f.id`, beside `f.dest` and puts it there as I6 does
+/// once its size and hash are right. Nothing is left when it is not, or the body stops. Sent
+/// again for an id already put somewhere, answers that place without reading the body.
+pub(crate) async fn put_small(
+    state: &AppState,
+    f: &Finish,
+    body: impl Stream<Item = io::Result<Bytes>> + Send + Unpin,
+) -> Result<PathBuf, ApiError> {
+    if f.kind != TransferKind::File {
+        return Err(ApiError::bad_request("Only a file is sent in one request."));
+    }
+    let (size, sha256, mtime) = file_parts(f)?;
+    if size > SMALL_MAX {
+        return Err(ApiError::bad_request(format!(
+            "A file sent in one request is at most {SMALL_MAX} bytes."
+        )));
+    }
+    checked_part(state, &f.id, &f.dest).await?;
+    let _turn = state.files.transfer_parts.take(&f.id).await;
+    if let Some(path) = placed(state, &f.id).await? {
+        return Ok(path);
+    }
+    let Some(part) = PartFile::beside(&f.dest) else {
+        return Err(ApiError::bad_request("The path must end with a name."));
+    };
+    if let Some(folder) = part.path().parent().map(Path::to_path_buf) {
+        blocking(move || {
+            fs::create_dir_all(&folder).map_err(|_| {
+                ItemError::new(ItemCode::PermissionDenied, "permission denied").into_api()
+            })
+        })
+        .await?;
+    }
+    let digest = write_whole(part.path(), size, body).await?;
+    if digest.as_deref() != Some(sha256.as_str()) {
+        return Err(hash_mismatch());
+    }
+    set_times(part.path(), Some(mtime), f.mode).await?;
+    let path = place_part(part.path(), &f.dest, on_exists(state, f.conflict))
+        .await
+        .map_err(ItemError::into_api)?;
+    part.keep();
+    record_placed(state, &f.id, &path, &sha256).await;
+    Ok(path)
+}
+
+/// Writes `body` to a new file at `part`, hashing it: its SHA-256 when it is `size` bytes long,
+/// `None` when it is not. A body that stops is `400 FAILED`.
+async fn write_whole(
+    part: &Path,
+    size: u64,
+    mut body: impl Stream<Item = io::Result<Bytes>> + Send + Unpin,
+) -> Result<Option<String>, ApiError> {
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(part)
+        .await
+        .map_err(|e| ItemError::from_io(&e).into_api())?;
+    let mut sha = Sha256::new();
+    let mut len = 0u64;
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk.map_err(|_| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "FAILED",
+                "The file stopped coming.",
+            )
+        })?;
+        len += chunk.len() as u64;
+        if len > size {
+            return Ok(None);
+        }
+        file.write_all(&chunk)
+            .await
+            .map_err(|e| ItemError::from_io(&e).into_api())?;
+        sha.update(&chunk);
+    }
+    file.flush()
+        .await
+        .map_err(|e| ItemError::from_io(&e).into_api())?;
+    // Closed before the rename: Windows will not rename a file that is still open.
+    drop(file.into_std().await);
+    Ok((len == size).then(|| hex(&sha.finalize())))
+}
+
+/// `PUT /api/files/transfer/file?id=…&dest=…&size=…&sha256=…&mtime=…[&mode=…]&conflict=…`, the
+/// whole file as the body: `{"path"}`.
+pub(crate) async fn put_file(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    query: Result<Query<HashMap<String, String>>, QueryRejection>,
+    body: Body,
+) -> Response {
+    let done = async {
+        crate::files::allow_files(auth.as_deref(), &headers)?;
+        check_upload_headers(&headers)?;
+        let Ok(Query(query)) = query else {
+            return Err(ApiError::bad_request("Bad query."));
+        };
+        let (id, dest) = id_and_dest(&state, &query)?;
+        let number = |key: &str| -> Result<Option<i64>, ApiError> {
+            query
+                .get(key)
+                .map(|raw| {
+                    raw.parse::<i64>()
+                        .map_err(|_| ApiError::bad_request(format!("Not a number: {raw}")))
+                })
+                .transpose()
+        };
+        let Some(size) = query.get("size") else {
+            return Err(ApiError::bad_request("\"size\" is needed."));
+        };
+        let size = crate::files::count_param(Some(size), 0)?;
+        let mode = match number("mode")? {
+            None => None,
+            Some(m) => Some(
+                u32::try_from(m).map_err(|_| ApiError::bad_request(format!("Not a mode: {m}")))?,
+            ),
+        };
+        let f = Finish {
+            id,
+            dest,
+            kind: TransferKind::File,
+            size: Some(size),
+            sha256: query.get("sha256").cloned(),
+            mtime: number("mtime")?,
+            mode,
+            target: None,
+            conflict: parse_conflict(query.get("conflict").map(String::as_str))?,
+        };
+        let data = idle_limited(
+            body.into_data_stream(),
+            state.config.hooks.upload_idle(),
+            None,
+        );
+        put_small(&state, &f, Box::pin(data)).await
+    };
+    match done.await {
+        Ok(path) => Json(json!({ "path": path.to_string_lossy() })).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// One part to drop (I7): the file id and where the file was to go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Part {
+    pub id: FileId,
+    pub dest: PathBuf,
+}
+
+/// I7: stops the writer of each part, deletes the part and forgets where its file was put.
+/// What is not there is skipped, and so is a part in a folder Hub keeps to itself.
+pub(crate) async fn discard(state: &AppState, parts: &[Part]) -> Result<(), ApiError> {
+    let mut paths = Vec::with_capacity(parts.len());
+    for p in parts {
+        match part_path(&p.id, &p.dest) {
+            Some(path) if p.dest.is_absolute() => paths.push(path),
+            _ => {
+                return Err(ApiError::bad_request(format!(
+                    "Not a file's path: {}",
+                    p.dest.display()
+                )));
+            }
+        }
+    }
+    let protected = protected(state).await?;
+    let table = &state.files.transfer_parts;
+    for (p, path) in parts.iter().zip(paths) {
+        let turn = table.take(&p.id).await;
+        let protected = protected.clone();
+        let removed = blocking(move || {
+            if path.parent().is_some_and(|dir| protected.inside_lock(dir)) {
+                return Ok(());
+            }
+            match fs::remove_file(&path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    Err(ItemError::from_io(&e).into_api())
+                }
+                _ => Ok(()),
+            }
+        })
+        .await;
+        drop(turn);
+        table.forget(&p.id);
+        removed?;
+    }
+    let ids: Vec<String> = parts.iter().map(|p| p.id.as_str().to_string()).collect();
+    state
+        .db
+        .call(move |c| {
+            let tx = c.transaction()?;
+            for id in &ids {
+                tx.execute("DELETE FROM transfer_placed WHERE id = ?1", [id])?;
+            }
+            tx.commit()
+        })
+        .await
+        .map_err(|e| state.internal("forget placed transfer files", e))
+}
+
+/// `{"parts": [{"id", "dest"}]}`, at most [`MAX_DISCARD_PARTS`].
+fn parse_discard(state: &AppState, body: &Map<String, Value>) -> Result<Vec<Part>, ApiError> {
+    let parts = body
+        .get("parts")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ApiError::bad_request("\"parts\" must be a list."))?;
+    if parts.len() > MAX_DISCARD_PARTS {
+        return Err(ApiError::bad_request(format!(
+            "At most {MAX_DISCARD_PARTS} parts can be dropped at a time."
+        )));
+    }
+    parts
+        .iter()
+        .map(|v| {
+            let bad = || ApiError::bad_request("Each part needs its \"id\" and \"dest\".");
+            let id = v
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(FileId::parse)
+                .ok_or_else(bad)?;
+            let dest = v.get("dest").and_then(Value::as_str).ok_or_else(bad)?;
+            Ok(Part {
+                id,
+                dest: absolute(state, dest)?,
+            })
+        })
+        .collect()
+}
+
+/// `POST /api/files/transfer/discard {"parts"}`: `{}`.
+pub(crate) async fn post_discard(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let done = async {
+        crate::files::allow_files(auth.as_deref(), &headers)?;
+        let body = crate::body::object(body)?;
+        let parts = parse_discard(&state, &body)?;
+        discard(&state, &parts).await
+    };
+    match done.await {
+        Ok(()) => Json(json!({})).into_response(),
         Err(e) => e.into_response(),
     }
 }

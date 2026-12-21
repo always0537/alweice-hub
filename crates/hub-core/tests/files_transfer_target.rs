@@ -888,3 +888,258 @@ fn finishing_takes_a_signed_in_browser() {
     assert_browser_only(&c, &cookie, "POST", FINISH, body.as_bytes());
     assert!(dest.is_dir());
 }
+
+const FILE: &str = "/api/files/transfer/file";
+const DISCARD: &str = "/api/files/transfer/discard";
+
+/// `/api/files/transfer/file?…` for `data`, put at `dest`.
+fn file_url(id: &str, dest: &Path, data: &[u8], conflict: &str) -> String {
+    format!(
+        "{FILE}?id={}&dest={}&size={}&sha256={}&mtime={MTIME}&mode=420&conflict={conflict}",
+        encode(id),
+        encode(&dest.to_string_lossy()),
+        data.len(),
+        sha256(data),
+    )
+}
+
+/// The part files in `dir`, a transfer's and an upload's alike.
+fn part_files(dir: &Path) -> Vec<String> {
+    names_in(dir)
+        .into_iter()
+        .filter(|n| n.contains(".alweice-part-"))
+        .collect()
+}
+
+#[test]
+fn a_small_file_is_put_at_its_name_in_one_request() {
+    let (c, cookie) = core();
+    let dir = c.home().join("in");
+    let dest = dir.join("s.txt");
+    let r = put(
+        &c,
+        &cookie,
+        &file_url(ID, &dest, b"hello world", "fail"),
+        b"hello world",
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json(), json!({"path": normalized(&c, &dest)}));
+    assert_eq!(fs::read(&dest).unwrap(), b"hello world");
+    assert_eq!(mtime_secs(&dest), (MTIME / 1000) as u64);
+    assert_mode(&dest, 0o644);
+    assert_eq!(
+        placed_row(&c, ID),
+        Some((normalized(&c, &dest), sha256(b"hello world")))
+    );
+
+    // Sent again, the body is not read and nothing changes.
+    let r = put(
+        &c,
+        &cookie,
+        &file_url(ID, &dest, b"other text", "fail"),
+        b"other text",
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json(), json!({"path": normalized(&c, &dest)}));
+    assert_eq!(fs::read(&dest).unwrap(), b"hello world");
+    assert_eq!(part_files(&dir), Vec::<String>::new());
+}
+
+#[test]
+fn a_small_file_that_is_not_what_was_sent_leaves_nothing() {
+    let (c, cookie) = core();
+    let dir = c.home().join("in");
+    fs::create_dir_all(&dir).unwrap();
+    let dest = dir.join("s.txt");
+    let mut url = file_url(ID, &dest, b"hello world", "fail");
+    let r = put(&c, &cookie, &url, b"hello wurld");
+    assert_error(&r, 409, "HASH_MISMATCH");
+    url = file_url(ID, &dest, b"hello world!", "fail");
+    let r = put(&c, &cookie, &url, b"hello world");
+    assert_error(&r, 409, "HASH_MISMATCH");
+    let r = put(
+        &c,
+        &cookie,
+        &file_url(ID, &dest, b"hi", "fail"),
+        b"hi there",
+    );
+    assert_error(&r, 409, "HASH_MISMATCH");
+    assert_eq!(names_in(&dir), Vec::<String>::new());
+    assert_eq!(placed_row(&c, ID), None);
+}
+
+#[test]
+fn a_small_file_over_8_mib_is_refused() {
+    let (c, cookie) = core();
+    let dest = c.home().join("in").join("s.bin");
+    let url = format!(
+        "{FILE}?id={ID}&dest={}&size={}&sha256={}&mtime={MTIME}&conflict=fail",
+        encode(&dest.to_string_lossy()),
+        8 * 1024 * 1024 + 1,
+        sha256(b""),
+    );
+    assert_error(&put(&c, &cookie, &url, b"abc"), 400, "BAD_REQUEST");
+    assert!(!dest.parent().unwrap().exists());
+}
+
+#[test]
+fn a_small_file_cut_short_leaves_nothing() {
+    let (c, cookie) = core();
+    let dir = c.home().join("in");
+    fs::create_dir_all(&dir).unwrap();
+    let dest = dir.join("s.bin");
+    let data = bytes(0, 1000);
+    let s = partial(
+        &c,
+        &cookie,
+        &file_url(ID, &dest, &data, "fail"),
+        1000,
+        &data[..10],
+    );
+    eventually(Duration::from_secs(10), "a part file is there", || {
+        !part_files(&dir).is_empty()
+    });
+    drop(s);
+    eventually(Duration::from_secs(10), "the part file goes", || {
+        part_files(&dir).is_empty()
+    });
+    assert!(!dest.exists());
+}
+
+#[test]
+fn a_small_file_meeting_one_of_its_name_goes_as_asked() {
+    let (c, cookie) = core();
+    let dir = c.home().join("in");
+    fs::create_dir_all(&dir).unwrap();
+    let dest = dir.join("x.txt");
+    fs::write(&dest, b"old").unwrap();
+    let r = put(&c, &cookie, &file_url(ID, &dest, b"new", "fail"), b"new");
+    assert_error(&r, 409, "SKIPPED_NEW_CONFLICT");
+    assert_eq!(names_in(&dir), vec!["x.txt"]);
+    let r = put(&c, &cookie, &file_url(ID, &dest, b"new", "keep"), b"new");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        r.json(),
+        json!({"path": normalized(&c, &dir.join("x (1).txt"))})
+    );
+}
+
+fn discard(c: &TestCore, cookie: &str, parts: Value) -> Resp {
+    post(c, cookie, DISCARD, &json!({ "parts": parts }))
+}
+
+#[test]
+fn discarding_drops_the_parts_and_what_was_noted() {
+    let (c, cookie) = core();
+    let dir = c.home().join("in");
+    let kept = dir.join("a.bin");
+    let gone = dir.join("b.bin");
+    write_part(&c, &cookie, ID, &kept, b"abc");
+    let placed_id = "01JF0000000000000000000000-20";
+    let small = dir.join("s.txt");
+    let r = put(
+        &c,
+        &cookie,
+        &file_url(placed_id, &small, b"s", "fail"),
+        b"s",
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(placed_row(&c, placed_id).is_some());
+
+    let r = discard(
+        &c,
+        &cookie,
+        json!([
+            {"id": ID, "dest": kept.to_string_lossy()},
+            {"id": "01JF0000000000000000000000-19", "dest": gone.to_string_lossy()},
+            {"id": placed_id, "dest": small.to_string_lossy()},
+        ]),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json(), json!({}));
+    assert!(!part_of(ID, &kept).exists());
+    assert_eq!(placed_row(&c, placed_id), None);
+    assert_eq!(fs::read(&small).unwrap(), b"s");
+}
+
+#[test]
+fn discarding_stops_a_writer() {
+    let (c, cookie) = core();
+    let dest = c.home().join("in").join("f.bin");
+    let part = part_of(ID, &dest);
+    let mut stuck = partial(
+        &c,
+        &cookie,
+        &part_url(ID, &dest, "offset=0"),
+        1_000_000,
+        &bytes(0, 5000),
+    );
+    eventually(Duration::from_secs(10), "the writer wrote", || {
+        fs::metadata(&part).is_ok_and(|m| m.len() == 5000)
+    });
+    let start = Instant::now();
+    let r = discard(
+        &c,
+        &cookie,
+        json!([{"id": ID, "dest": dest.to_string_lossy()}]),
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(!part.exists());
+    stuck
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    read_all(&mut stuck);
+}
+
+#[test]
+fn a_discard_of_too_many_or_bad_parts_is_refused() {
+    let (c, cookie) = core();
+    let dest = c.home().join("f.bin");
+    // The count is looked at first, so a short "dest" keeps the body under the body limit.
+    let parts: Vec<Value> = (0..1001)
+        .map(|i| json!({"id": format!("01JF0000000000000000000000-{i}"), "dest": "x"}))
+        .collect();
+    assert_error(&discard(&c, &cookie, json!(parts)), 400, "BAD_REQUEST");
+    write_part(&c, &cookie, ID, &dest, b"abc");
+    for bad in [
+        json!({"id": "../x", "dest": dest.to_string_lossy()}),
+        json!({"id": ID, "dest": "f.bin"}),
+        json!({"id": ID}),
+    ] {
+        let r = discard(
+            &c,
+            &cookie,
+            json!([{"id": ID, "dest": dest.to_string_lossy()}, bad]),
+        );
+        assert_error(&r, 400, "BAD_REQUEST");
+    }
+    assert!(part_of(ID, &dest).exists());
+}
+
+#[test]
+fn small_files_and_discards_take_a_signed_in_browser() {
+    let (c, _) = core();
+    let dest = c.home().join("in").join("s.txt");
+    let cookie = sign_in(&c);
+    assert_browser_only(
+        &c,
+        &cookie,
+        "PUT",
+        &file_url(ID, &dest, b"abc", "fail"),
+        b"abc",
+    );
+    assert_eq!(fs::read(&dest).unwrap(), b"abc");
+
+    let part_dest = c.home().join("in").join("f.bin");
+    let id = "01JF0000000000000000000000-30";
+    fs::write(part_of(id, &part_dest), b"x").unwrap();
+    let body = json!({"parts": [{"id": id, "dest": part_dest.to_string_lossy()}]}).to_string();
+    let cookie = sign_in(&c);
+    assert_browser_only(&c, &cookie, "POST", DISCARD, body.as_bytes());
+    assert!(!part_of(id, &part_dest).exists());
+}
