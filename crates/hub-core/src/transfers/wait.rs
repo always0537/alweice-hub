@@ -140,6 +140,9 @@ pub(crate) struct Waiter {
     /// Per transfer, the start of the waits after breaks it was told stuck for: the waits of
     /// one file that keeps breaking off tell it once.
     told: Mutex<HashMap<TransferId, Instant>>,
+    /// Per machine, when it was last connected again, by whichever wait: a machine several
+    /// transfers wait for is still connected at most once a minute.
+    connected: Mutex<HashMap<MachineId, Instant>>,
 }
 
 impl Waiter {
@@ -155,6 +158,7 @@ impl Waiter {
             on_change,
             on_stuck,
             told: Mutex::default(),
+            connected: Mutex::default(),
         }
     }
 
@@ -235,8 +239,7 @@ impl Waiter {
                     Seen::Link
                 }
                 Some(Why::Offline) => {
-                    if !stuck && last_try.is_none_or(|l| now - l >= TRY_EVERY) {
-                        last_try = Some(now);
+                    if !stuck && self.connect_due(m, now) {
                         tokio::select! {
                             _ = cancel.cancelled() => return Err(Cancelled),
                             _ = self.probe.connect(m) => {}
@@ -257,6 +260,16 @@ impl Waiter {
                 _ = tokio::time::sleep_until(now + ASK_EVERY) => {}
             }
         }
+    }
+
+    /// Whether machine `m` is to be connected again at `now`; if so, notes it was.
+    fn connect_due(&self, m: &MachineId, now: Instant) -> bool {
+        let mut connected = self.connected.lock().unwrap_or_else(|p| p.into_inner());
+        if connected.get(m).is_some_and(|l| now - *l < TRY_EVERY) {
+            return false;
+        }
+        connected.insert(m.clone(), now);
+        true
     }
 
     fn told_lock(&self) -> std::sync::MutexGuard<'_, HashMap<TransferId, Instant>> {

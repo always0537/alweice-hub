@@ -225,6 +225,32 @@ async fn after_an_hour_it_tells_once_and_stops_connecting_but_still_waits() {
     assert_eq!(s.stucks(), 1);
 }
 
+// ---- Two waits for one machine ----
+
+#[tokio::test(start_paused = true)]
+async fn a_machine_two_transfers_wait_for_is_connected_once_a_minute() {
+    let s = setup().await;
+    let probe = FakeProbe::new(Some(Why::Offline), false);
+    let waiter = s.waiter(probe.clone());
+    let start = Instant::now();
+    let first = wait(&waiter, &CancellationToken::new(), None);
+    sleep(20).await;
+    let second = wait(&waiter, &CancellationToken::new(), None);
+    sleep(HOUR - 22).await;
+    assert_eq!(probe.connects(start), each_minute(0, 60));
+    assert_eq!(s.stucks(), 0);
+    sleep(4).await;
+    assert_eq!(s.stucks(), 1, "the first at its hour");
+    sleep(20).await;
+    assert_eq!(s.stucks(), 2, "the second at its own");
+    // The second still tries once its first stopped, until its own hour.
+    assert_eq!(probe.connects(start), each_minute(0, 61));
+    sleep(600).await;
+    assert_eq!(probe.connects(start).len(), 61);
+    first.abort();
+    second.abort();
+}
+
 // ---- V3 ----
 
 #[tokio::test(start_paused = true)]
