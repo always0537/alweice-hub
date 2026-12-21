@@ -600,6 +600,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .merge(machines::api::routes())
         .merge(machines::forward::routes())
         .merge(update_api::routes())
+        .merge(crate::transfers::api::routes())
         .fallback(fallback)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(from_fn_with_state(state.clone(), auth::gate))
