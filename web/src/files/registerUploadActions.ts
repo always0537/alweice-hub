@@ -1,6 +1,6 @@
 // Registers uploading (PRD-38 C7) on the tree's extension points: the top Upload button, the
 // folder menu's items, and files dropped from the desktop. App imports it once.
-import UploadInputs from '../components/files/UploadInputs.vue'
+import UploadProgress from '../components/files/UploadProgress.vue'
 import { texts } from '../texts'
 import { touchPrimary } from '../touch'
 import { addPanelFooter } from './footer'
@@ -8,7 +8,7 @@ import { filesManage } from './manage'
 import { pickFiles, pickFolder } from './uploadPick'
 import { registerRowAction, registerTopAction, type EntryRow, type RowContext } from './treeActions'
 
-addPanelFooter('upload', 30, UploadInputs)
+addPanelFooter('upload', 30, UploadProgress)
 
 registerTopAction({
   id: 'upload',

@@ -1,12 +1,23 @@
 // Uploading from this device into a folder of any machine (PRD-38 C7). The core is asked first
 // where each item goes and which take a name already there; those are all asked about before
-// anything is sent (decision 16), then the items go one at a time.
+// anything is sent (decision 16), then the items go one at a time. One batch is uploaded at a
+// time, to the machine and folder it was started for whatever the panel shows meanwhile; others
+// chosen meanwhile wait their turn.
+import { reactive } from 'vue'
 import { ApiError, type MachineId, Unreachable } from '../api'
 import { texts } from '../texts'
 import { askConflicts } from './conflicts'
-import { type Answers, type Conflict, type ItemError, planUpload, uploadFile } from './manage'
+import {
+  type Answers,
+  type Conflict,
+  type ItemError,
+  planUpload,
+  UploadAborted,
+  uploadFile,
+} from './manage'
 import { notify, type NoticeItem } from './notice'
-import { baseName, joinPath, movedPath } from './path'
+import { baseName, joinPath, movedPath, parentOf, pathKey } from './path'
+import { refreshFolder, treeState } from './tree'
 
 /** One item to upload, by its path under the folder it goes in (`/` between names). */
 export interface UploadEntry {
@@ -107,39 +118,178 @@ function sentAs(m: MachineId, s: Send, path: string): NoticeItem {
   return { name }
 }
 
-/** Uploads `entries` into folder `dest` of machine `m`, and shows how it went. */
-async function uploadBatch(m: MachineId, dest: string, entries: UploadEntry[]): Promise<void> {
+/** The file being sent, for the bar at the bottom of the panel; `null` while none is. */
+export interface UploadProgress {
+  /** Which file of the batch, from 1. */
+  index: number
+  /** How many files the batch sends: not those skipped, nor empty folders. */
+  count: number
+  name: string
+  /** Bytes sent of the batch, and of all its files. */
+  done: number
+  total: number
+}
+
+export const uploadState = reactive({ progress: null as UploadProgress | null })
+
+interface Batch {
+  machine: MachineId
+  dest: string
+  entries: UploadEntry[]
+}
+
+/** The batch under way: whether it was called off, and how to stop the file being sent. */
+interface Running {
+  cancelled: boolean
+  abort: (() => void) | null
+}
+
+const waiting: Batch[] = []
+let running: Running | null = null
+
+/** Sends `s`; once more when a remote machine had to sign in again first (ADR-38-3). */
+async function send(m: MachineId, s: Send, run: Running, onProgress: (loaded: number) => void) {
+  for (let again = true; ; again = false) {
+    const upload = uploadFile(m, s.path, s.entry.file, s.conflict, onProgress)
+    run.abort = upload.abort
+    try {
+      return await upload.done
+    } catch (e) {
+      if (!(again && !run.cancelled && e instanceof ApiError && e.code === 'MACHINE_UNREACHABLE')) {
+        throw e
+      }
+    } finally {
+      run.abort = null
+    }
+  }
+}
+
+/** Reads again the folders of machine `m` the upload put items in, as far as the tree shows them. */
+function readAgain(m: MachineId, folders: string[]) {
+  const seen = new Set<string>()
+  for (const folder of folders) {
+    const key = pathKey(m, folder)
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (treeState.machine === m && treeState.folders.has(key)) void refreshFolder(m, folder)
+  }
+}
+
+/**
+ * Uploads `b`, and shows how it went; whether the batches waiting may go on (not once it was
+ * called off, nor once the connection failed: the next ones would most likely fail too).
+ */
+async function uploadBatch(b: Batch, run: Running): Promise<boolean> {
+  const m = b.machine
   let sends: Send[] | null
   try {
-    sends = await planned(m, dest, entries)
+    sends = await planned(m, b.dest, b.entries)
   } catch (e) {
     const error = errorOf(e)
     if (error === null) throw e
-    notify({ action: 'Uploaded', items: entries.map((x) => ({ name: lastName(x.rel), error })) })
-    return
+    notify({ action: 'Uploaded', items: b.entries.map((x) => ({ name: lastName(x.rel), error })) })
+    return true
   }
-  if (sends === null || sends.length === 0) return
+  if (sends === null || sends.length === 0) return true
+
+  const files = sends.filter((s) => s.entry.kind === 'file')
+  const progress: UploadProgress = {
+    index: 0,
+    count: files.length,
+    name: '',
+    done: 0,
+    total: files.reduce((n, s) => n + s.entry.size, 0),
+  }
   const items: NoticeItem[] = []
+  const folders = [b.dest]
+  let total = files.length
+  let goOn = true
+  let sent = 0
   for (const [i, s] of sends.entries()) {
+    if (run.cancelled) {
+      goOn = false
+      break
+    }
+    const isFile = s.entry.kind === 'file'
+    if (isFile) {
+      progress.index += 1
+      progress.name = lastName(s.entry.rel)
+      uploadState.progress = { ...progress }
+    }
+    const before = progress.done
     try {
-      const done = await uploadFile(m, s.path, s.entry.file, s.conflict, () => {}).done
+      sent += 1
+      const done = await send(m, s, run, (loaded) => {
+        if (isFile && uploadState.progress) uploadState.progress.done = before + loaded
+      })
       const moved = done.dirRenamed
       if (moved) {
         for (const later of sends.slice(i + 1)) {
           later.path = movedPath(m, later.path, moved.from, moved.to) ?? later.path
         }
+        folders.push(parentOf(m, moved.to) ?? b.dest)
       }
-      if (s.entry.kind === 'file') items.push(sentAs(m, s, done.path))
+      if (isFile) items.push(sentAs(m, s, done.path))
     } catch (e) {
+      if (e instanceof UploadAborted) {
+        goOn = false
+        break
+      }
       const error = errorOf(e)
       if (error === null) throw e
       items.push({ name: lastName(s.entry.rel), error })
+      // An empty folder counts only when it could not be made.
+      if (!isFile) total += 1
+      if (error.code === 'UPLOAD_STOPPED') {
+        goOn = false
+        break
+      }
+    } finally {
+      if (isFile) progress.done = before + s.entry.size
     }
   }
-  if (items.length > 0) notify({ action: 'Uploaded', items })
+  uploadState.progress = null
+  if (items.length > 0 || !goOn) notify({ action: 'Uploaded', items, total })
+  if (sent > 0) readAgain(m, folders)
+  return goOn
 }
 
-/** Uploads `entries` into folder `dest` of machine `m`. */
+async function runWaiting(): Promise<void> {
+  const run: Running = { cancelled: false, abort: null }
+  running = run
+  try {
+    for (let b = waiting.shift(); b && running === run; b = waiting.shift()) {
+      run.cancelled = false
+      if (!(await uploadBatch(b, run))) waiting.length = 0
+    }
+  } catch (e) {
+    waiting.length = 0
+    console.error(e)
+  } finally {
+    if (running === run) {
+      running = null
+      uploadState.progress = null
+    }
+  }
+}
+
+/** Uploads `entries` into folder `dest` of machine `m`, after the batches before it. */
 export function startUpload(m: MachineId, dest: string, entries: UploadEntry[]): void {
-  uploadBatch(m, dest, entries).catch((e) => console.error(e))
+  waiting.push({ machine: m, dest, entries })
+  if (running === null) void runWaiting()
+}
+
+/** Stops the file being sent (the core keeps nothing of it) and the batches waiting. */
+export function cancelUpload(): void {
+  waiting.length = 0
+  if (running === null) return
+  running.cancelled = true
+  running.abort?.()
+}
+
+/** Drops every batch, under way or waiting; for tests. */
+export function resetUploads(): void {
+  cancelUpload()
+  running = null
+  uploadState.progress = null
 }

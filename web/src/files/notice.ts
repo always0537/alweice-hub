@@ -15,6 +15,8 @@ export interface NoticeItem {
 export interface NoticeResult {
   action: NoticeAction
   items: NoticeItem[]
+  /** How many there were to do, when the rest was called off: more than `items` then. */
+  total?: number
   undo?: () => void
 }
 
@@ -55,9 +57,10 @@ export function notify(result: NoticeResult): void {
   const marked = items.filter((i) => i.error !== undefined || i.savedAs !== undefined)
   const failed = items.filter((i) => i.error !== undefined).length
   const ok = items.length - failed
+  const total = Math.max(result.total ?? 0, items.length)
   let text: string
-  if (marked.length > 0) {
-    text = texts.donePartly(action, ok, items.length, failed)
+  if (marked.length > 0 || total > items.length) {
+    text = texts.donePartly(action, ok, total, failed)
   } else if (items.length === 1) {
     text =
       action === 'Deleted'
