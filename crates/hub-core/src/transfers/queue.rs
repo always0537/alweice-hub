@@ -42,8 +42,6 @@ pub(crate) type Publish = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
 /// An end or a stuck wait, for the pushes (PRD39-S5, S6). `to` is `local` or a machine's id.
 #[derive(Debug, Clone)]
-// Read by the pushes, which come later.
-#[allow(dead_code)]
 pub(crate) enum TransferNotice {
     Ended {
         id: String,
@@ -321,8 +319,6 @@ impl Transfers {
     }
 
     /// Every end and every stuck wait from now on (a slow receiver may miss some).
-    // Read by the pushes of PRD39-S6, which come later; until then by the tests only.
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub(crate) fn notices(&self) -> broadcast::Receiver<TransferNotice> {
         self.0.notices.subscribe()
     }
@@ -878,7 +874,7 @@ impl Transfers {
 
     /// For PRD39-S5: transfer `t` has waited an hour; tells why it waits.
     // Called by the reconnecting of PRD39-S5, which comes later.
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub(crate) async fn notify_stuck(&self, t: &TransferId) {
         match self.row(t).await {
             Ok(Some(row)) => {

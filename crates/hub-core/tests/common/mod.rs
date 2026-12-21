@@ -478,6 +478,13 @@ impl TestCore {
             .block_on(server.run_transfer_for_test(op, from, paths, to, dest, no_trash))
     }
 
+    /// `RunningServer::notify_stuck_for_test`.
+    #[cfg(feature = "test-hooks")]
+    pub fn notify_stuck_for_test(&self, id: &str) {
+        let server = self.server.as_ref().unwrap();
+        self.rt.block_on(server.notify_stuck_for_test(id));
+    }
+
     /// `RunningServer::transfer_write_for_test`.
     #[cfg(feature = "test-hooks")]
     pub fn transfer_write(
