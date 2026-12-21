@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // Every tab in a list that drops down from a button (a disclosure, not a dialog): "⋯" (All tabs) at the end of the tab bar,
 // and the button with the number of tabs on the narrow-screen bar. A row goes to its tab and
-// closes the list; its × closes the tab and leaves the list open. Rows cannot be dragged: the
-// order is changed on the tab bar.
+// closes the list; its × or a middle click closes the tab and leaves the list open. Rows cannot be
+// dragged: the order is changed on the tab bar.
 import { computed, useId, useTemplateRef } from 'vue'
 import { sessionsOf, kindOf } from '../../sessions'
 import { texts } from '../../texts'
@@ -105,6 +105,8 @@ function pick(t: Tab) {
         :aria-current="currentKey === tabKey(t) ? 'page' : undefined"
         data-test="tab-list-item"
         @click="pick(t)"
+        @mousedown.middle.prevent
+        @auxclick.middle.prevent="closeTab(tabKey(t))"
       >
         <AgentLogo v-if="t.kind === 'session'" :kind="kindOfTab(t)" />
         <Icon v-else name="file" :size="14" />
