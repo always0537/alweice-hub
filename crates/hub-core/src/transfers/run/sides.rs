@@ -84,4 +84,9 @@ impl Sides for TransferSides {
         };
         Ok(Arc::new(RemoteSide::new(client)))
     }
+
+    #[cfg(feature = "test-hooks")]
+    fn replace_waiter_for_test(&self, waiter: Waiter) {
+        TransferSides::replace_waiter_for_test(self, waiter);
+    }
 }

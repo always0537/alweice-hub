@@ -327,3 +327,242 @@ fn a_machine_that_cannot_be_used_is_refused() {
     let r = t.post("/api/transfers/plan", &bad_op);
     assert_code(&r, 400, "BAD_REQUEST");
 }
+
+impl Two {
+    /// Plans `paths` to `dest` at B and starts it with `answers`: the transfer.
+    fn start(&self, paths: &[&str], dest: &str, answers: Value) -> Value {
+        let r = self.plan("copy", paths, dest);
+        assert_eq!(r.status, 200, "{}", r.body);
+        let plan = r.json()["plan"].clone();
+        let r = self.post("/api/transfers", &json!({"plan": plan, "answers": answers}));
+        assert_eq!(r.status, 200, "{}", r.body);
+        r.json()["transfer"].clone()
+    }
+
+    fn listed(&self) -> Vec<Value> {
+        let r = self.get("/api/transfers");
+        assert_eq!(r.status, 200, "{}", r.body);
+        r.json()["transfers"].as_array().unwrap().clone()
+    }
+
+    /// Transfer `id` once it ended, within `secs`.
+    fn ended(&self, id: &str, secs: u64) -> Value {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        loop {
+            let found = self.listed().into_iter().find(|t| t["id"] == id).unwrap();
+            if !found["ended"].is_null() {
+                return found;
+            }
+            assert!(std::time::Instant::now() < until, "{found}");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
+    /// Each item of transfer `id`: its `dest_rel` and answer.
+    fn items(&self, id: &str) -> Vec<(String, String)> {
+        let db = self.a.db();
+        let mut stmt = db
+            .prepare("SELECT dest_rel, answer FROM transfer_items WHERE transfer = ?1 ORDER BY seq")
+            .unwrap();
+        stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+}
+
+fn read_tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut found: Vec<(String, Vec<u8>)> = common::files_under(dir)
+        .into_iter()
+        .filter(|p| p.is_file())
+        .map(|p| {
+            let rel = p
+                .strip_prefix(dir)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            (rel, fs::read(&p).unwrap())
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+// ---- V7 ----
+
+#[test]
+fn a_planned_transfer_starts_and_ends() {
+    let t = two();
+    let (src, dest) = t.data();
+    let r = t.plan("copy", &[&src], &dest);
+    let plan = r.json()["plan"].clone();
+    let r = t.post("/api/transfers", &json!({"plan": plan}));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let transfer = r.json()["transfer"].clone();
+    let mut keys: Vec<&str> = transfer
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        [
+            "at",
+            "bytes",
+            "count",
+            "dest",
+            "doneBytes",
+            "doneFiles",
+            "ended",
+            "eta",
+            "failed",
+            "files",
+            "from",
+            "id",
+            "name",
+            "op",
+            "speed",
+            "state",
+            "to",
+            "wait"
+        ]
+    );
+    assert_eq!(transfer["id"], plan);
+    assert!(
+        ["queued", "running"].contains(&transfer["state"].as_str().unwrap()),
+        "{transfer}"
+    );
+    assert_eq!(
+        (
+            &transfer["op"],
+            &transfer["from"],
+            &transfer["to"],
+            &transfer["name"]
+        ),
+        (
+            &json!("copy"),
+            &json!("local"),
+            &json!("m1"),
+            &json!("data")
+        )
+    );
+    assert_eq!(
+        (transfer["files"].as_i64(), transfer["bytes"].as_i64()),
+        (Some(2), Some(8))
+    );
+    let done = t.ended(plan.as_str().unwrap(), 60);
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["doneFiles"], 2);
+    assert_eq!(
+        read_tree(&Path::new(&dest).join("data")),
+        read_tree(Path::new(&src))
+    );
+    let r = t.post("/api/transfers", &json!({"plan": plan}));
+    assert_code(&r, 404, "PLAN_GONE");
+}
+
+// ---- V8 ----
+
+#[test]
+fn the_answers_to_the_conflicts_are_followed() {
+    let t = two();
+    let (src, dest) = t.data();
+    let at_b = Path::new(&dest).join("data");
+    fs::create_dir_all(&at_b).unwrap();
+    fs::write(at_b.join("a.txt"), "old").unwrap();
+    // A file where a folder comes.
+    fs::write(at_b.join("sub"), "a file").unwrap();
+    let kept = t.start(
+        &[&src],
+        &dest,
+        json!({"data/a.txt": "keep", "data/sub": "skip"}),
+    );
+    let id = kept["id"].as_str().unwrap();
+    assert_eq!(
+        t.items(id),
+        [
+            ("data".into(), "fail".into()),
+            ("data/a.txt".into(), "keep".into())
+        ]
+    );
+    assert_eq!(t.ended(id, 60)["state"], "done");
+    let r = t.get(&format!("/api/transfers/{id}/results"));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let items = r.json()["items"].clone();
+    assert_eq!(items.as_array().unwrap().len(), 1, "{items}");
+    assert_eq!(items[0]["rel"], "data/a.txt");
+    let saved = items[0]["savedAs"].as_str().unwrap();
+    assert_ne!(saved, "data/a.txt");
+    assert_eq!(fs::read(Path::new(&dest).join(saved)).unwrap(), b"aaa");
+    assert_eq!(fs::read(at_b.join("a.txt")).unwrap(), b"old");
+    // Not answered: skipped.
+    let skipped = t.start(&[&src], &dest, json!({}));
+    let id = skipped["id"].as_str().unwrap();
+    let rels: Vec<String> = t.items(id).into_iter().map(|i| i.0).collect();
+    assert_eq!(rels, ["data"]);
+}
+
+// ---- V10 ----
+
+#[test]
+fn a_transfer_is_cancelled_once() {
+    let mut t = two();
+    t.a.transfer_item_delay = Some(std::time::Duration::from_secs(1));
+    t.a.restart();
+    connect_to(&t.a, "m1", &t.b);
+    t.cookie = sign_in(&t.a);
+    let (src, dest) = t.data();
+    let started = t.start(&[&src], &dest, json!({}));
+    let path = format!("/api/transfers/{}/cancel", started["id"].as_str().unwrap());
+    let r = t.post(&path, &json!({}));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let first = r.json()["transfer"].clone();
+    assert_eq!(first["state"], "cancelled", "{first}");
+    assert!(first["ended"].is_i64());
+    let r = t.post(&path, &json!({}));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["transfer"], first);
+    let r = t.post(&format!("/api/transfers/{ID}/cancel"), &json!({}));
+    assert_code(&r, 404, "TRANSFER_NOT_FOUND");
+    assert_eq!(
+        r.json()["error"]["message"],
+        "This transfer is no longer listed."
+    );
+}
+
+// ---- V11: Details ----
+
+#[test]
+fn the_results_list_the_items_that_failed_or_were_renamed() {
+    let t = two();
+    let (src, dest) = t.data();
+    let gone = s(&t.a.home().join("gone"));
+    let started = t.start(&[&gone, &src], &dest, json!({}));
+    let id = started["id"].as_str().unwrap();
+    assert_eq!(started["count"], 2);
+    assert_eq!(started["name"], "gone");
+    let ended = t.ended(id, 60);
+    assert_eq!(ended["state"], "partial", "{ended}");
+    // Two cores on one OS give no new names: one is written as the engine writes it.
+    t.a.db()
+        .execute(
+            "INSERT INTO transfer_items (transfer, seq, top, rel, kind, dest_rel, answer, state)
+             VALUES (?1, 99, ?2, 'a:b.png', 'file', 'data/a_b.png', 'fail', 'done')",
+            rusqlite::params![id, src],
+        )
+        .unwrap();
+    let r = t.get(&format!("/api/transfers/{id}/results"));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let items = r.json()["items"].clone();
+    assert_eq!(items[0]["rel"], "gone");
+    assert_eq!(items[0]["error"]["code"], "ITEM_GONE");
+    assert_eq!(
+        items[1],
+        json!({"rel": "data/a:b.png", "savedAs": "data/a_b.png"})
+    );
+    assert_eq!(items.as_array().unwrap().len(), 2, "{items}");
+    let r = t.get(&format!("/api/transfers/{ID}/results"));
+    assert_code(&r, 404, "TRANSFER_NOT_FOUND");
+}

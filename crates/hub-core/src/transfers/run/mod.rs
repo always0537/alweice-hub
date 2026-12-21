@@ -168,6 +168,11 @@ pub(crate) struct RunHandle {
 }
 
 impl RunHandle {
+    /// The events, for a caller that reads them apart from the handle; the handle keeps none.
+    pub(crate) fn take_events(&mut self) -> UnboundedReceiver<RunEvent> {
+        std::mem::replace(&mut self.events, unbounded_channel().1)
+    }
+
     /// After `Resumed`: its turn has come; it goes on running.
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub(crate) fn resume(&self) {

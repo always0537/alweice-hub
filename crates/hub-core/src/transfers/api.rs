@@ -19,6 +19,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use super::plan::{self, Env};
 use crate::auth::Auth;
 use crate::error::ApiError;
+use crate::files::manage::conflicts::parse_answers;
 use crate::lock::browser_sign_in;
 use crate::machines::MachineId;
 use crate::server::AppState;
@@ -67,7 +68,7 @@ async fn plan(
     let machine = move |m: &MachineId| machines.get(m).map(|view| (view, machines.is_updating(m)));
     let internal = |context: &str, e: String| state.internal(context, e);
     let env = Env {
-        sides: &*state.transfer_sides,
+        sides: &**state.transfers.sides(),
         db: &state.db,
         home: state.config.home.as_deref(),
         machine: &machine,
@@ -75,39 +76,59 @@ async fn plan(
         now: state.config.clock.now(),
         internal: &internal,
     };
-    answer(plan::post(&env, &state.transfer_plans, &body).await)
+    answer(plan::post(&env, state.transfers.plans(), &body).await)
 }
 
-/// `POST /api/transfers`: starts a planned transfer.
+/// `POST /api/transfers` with `{"plan", "answers"?, "noTrash"?}`: starts a planned transfer.
 async fn start(
-    State(_state): State<Arc<AppState>>,
+    State(state): State<Arc<AppState>>,
     auth: Option<Extension<Auth>>,
-    _body: Result<Bytes, BytesRejection>,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if let Err(resp) = browser_sign_in(auth) {
         return resp;
     }
-    answer(Err(ApiError::plan_gone()))
+    let started = async {
+        let body = crate::body::object(body)?;
+        let plan = crate::body::string_field(&body, "plan")?;
+        let answers = match body.get("answers") {
+            None => Default::default(),
+            Some(v) => parse_answers(v)?,
+        };
+        let no_trash = match body.get("noTrash") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.as_str()),
+            Some(_) => return Err(ApiError::bad_request("\"noTrash\" must be delete or keep.")),
+        };
+        state.transfers.start(plan, &answers, no_trash).await
+    };
+    answer(started.await)
 }
 
 /// `GET /api/transfers`: `{"transfers": [...]}`, the newest first.
-async fn list(State(_state): State<Arc<AppState>>, auth: Option<Extension<Auth>>) -> Response {
+async fn list(State(state): State<Arc<AppState>>, auth: Option<Extension<Auth>>) -> Response {
     if let Err(resp) = browser_sign_in(auth) {
         return resp;
     }
-    answer(Ok(json!({ "transfers": [] })))
+    answer(
+        state
+            .transfers
+            .list()
+            .await
+            .map(|transfers| json!({ "transfers": transfers })),
+    )
 }
 
-/// `POST /api/transfers/{id}/cancel`.
+/// `POST /api/transfers/{id}/cancel`: `{"transfer"}` once it stopped.
 async fn cancel(
-    State(_state): State<Arc<AppState>>,
+    State(state): State<Arc<AppState>>,
     auth: Option<Extension<Auth>>,
-    UrlPath(_id): UrlPath<String>,
+    UrlPath(id): UrlPath<String>,
 ) -> Response {
     if let Err(resp) = browser_sign_in(auth) {
         return resp;
     }
-    answer(Err(ApiError::transfer_not_found()))
+    answer(state.transfers.cancel(&id).await)
 }
 
 /// `POST /api/transfers/clear`: drops every transfer that ended.
@@ -120,12 +141,12 @@ async fn clear(State(_state): State<Arc<AppState>>, auth: Option<Extension<Auth>
 
 /// `GET /api/transfers/{id}/results`: the items that failed or got another name.
 async fn results(
-    State(_state): State<Arc<AppState>>,
+    State(state): State<Arc<AppState>>,
     auth: Option<Extension<Auth>>,
-    UrlPath(_id): UrlPath<String>,
+    UrlPath(id): UrlPath<String>,
 ) -> Response {
     if let Err(resp) = browser_sign_in(auth) {
         return resp;
     }
-    answer(Err(ApiError::transfer_not_found()))
+    answer(state.transfers.results(&id).await)
 }

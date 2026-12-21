@@ -30,7 +30,10 @@ fn view(id: &str, os: &str) -> MachineView {
 }
 
 /// What X holds: each top path's items under it (`""` for the top itself).
-type World = HashMap<String, Vec<(String, TransferKind, u64)>>;
+/// One item under a top: its path under it, kind and size.
+type Entry = (String, TransferKind, u64);
+
+type World = HashMap<String, Vec<Entry>>;
 
 fn last(path: &str) -> String {
     path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
@@ -80,11 +83,11 @@ struct Rig {
     local_windows: bool,
 }
 
-fn file(rel: &str, size: u64) -> (String, TransferKind, u64) {
+fn file(rel: &str, size: u64) -> Entry {
     (rel.to_string(), TransferKind::File, size)
 }
 
-fn dir(rel: &str) -> (String, TransferKind, u64) {
+fn dir(rel: &str) -> Entry {
     (rel.to_string(), TransferKind::Dir, 0)
 }
 
@@ -170,7 +173,7 @@ fn code(e: &ApiError) -> (u16, &str) {
     (e.status.as_u16(), e.code)
 }
 
-fn world(entries: &[(&str, Vec<(String, TransferKind, u64)>)]) -> World {
+fn world(entries: &[(&str, Vec<Entry>)]) -> World {
     entries
         .iter()
         .map(|(p, items)| (p.to_string(), items.clone()))
@@ -769,9 +772,9 @@ async fn x_s_plan_failing_is_answered() {
     // Y's side not there.
     let r = rig(world(&[("/x/a", vec![file("", 1)])]));
     r.fake.hook(|call| {
-        (call == "side m1").then(|| {
-            crate::transfers::fake::Act::Fail(SideError::Machine(LinkError::MachineOffline))
-        })
+        (call == "side m1").then_some(crate::transfers::fake::Act::Fail(SideError::Machine(
+            LinkError::MachineOffline,
+        )))
     });
     let e = r.post(body("copy", &["/x/a"])).await.unwrap_err();
     assert_eq!(code(&e), (409, "MACHINE_UNAVAILABLE"));

@@ -7,6 +7,7 @@ pub(crate) mod api;
 #[cfg(test)]
 pub(crate) mod fake;
 pub(crate) mod plan;
+pub(crate) mod queue;
 pub(crate) mod run;
 #[cfg(feature = "test-hooks")]
 pub(crate) mod testing;

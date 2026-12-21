@@ -64,6 +64,7 @@ use crate::self_update::{SelfUpdate, Updater};
 use crate::sessions::Sessions;
 use crate::sessions_api;
 use crate::transfers::TransferId;
+use crate::transfers::queue::Transfers;
 use crate::transfers::run::Runner;
 use crate::transfers::run::sides::TransferSides;
 use crate::transfers::wait::Waiter;
@@ -492,15 +493,9 @@ pub struct AppState {
     pub(crate) machines: Arc<Machines>,
     /// The file transfers' way to the machines (PRD-39).
     pub(crate) datalinks: DataLinks,
-    /// Both ends of the transfers (PRD-39 C3a): PRD39-S4b plans with them.
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
-    pub(crate) transfer_sides: Arc<TransferSides>,
-    /// Runs the transfers (PRD-39 C3a); PRD39-S4b puts it in its queue.
-    // Only the tests start a transfer until PRD39-S4b's queue does.
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
-    pub(crate) transfer_runner: Arc<Runner>,
-    /// The transfers planned and not started yet (PRD-39 I11).
-    pub(crate) transfer_plans: crate::transfers::plan::Plans,
+    /// The queue of file transfers between machines (PRD-39 C3b), with the engine that runs
+    /// them and both ends of each.
+    pub(crate) transfers: Transfers,
     /// The events of the connected machines (PRD-33), for the event sockets.
     pub(crate) relay: Relay,
     /// The host key checks waiting for the user (PRD-33); empty at start.
@@ -813,7 +808,7 @@ impl RunningServer {
     #[allow(dead_code)]
     pub(crate) fn replace_waiter_for_test(&self, waiter: Waiter) {
         if let Some(state) = self.transfers.upgrade() {
-            state.transfer_sides.replace_waiter_for_test(waiter);
+            state.transfers.replace_waiter_for_test(waiter);
         }
     }
 
@@ -1020,10 +1015,12 @@ pub async fn serve(
     let state = Arc::new_cyclic(|weak: &Weak<AppState>| {
         let links = Arc::new(datalinks.clone());
         let waiter = Waiter::new(db.clone(), links, Arc::new(|_: &TransferId| {}));
-        let transfer_sides = Arc::new(TransferSides::new(weak.clone(), waiter));
-        let runner = Runner::new(db.clone(), transfer_sides.clone(), config.clock.clone());
+        let sides = Arc::new(TransferSides::new(weak.clone(), waiter));
+        let runner = Runner::new(db.clone(), sides.clone(), config.clock.clone());
         #[cfg(feature = "test-hooks")]
         let runner = runner.with_item_delay(config.hooks.transfer_item_delay);
+        let transfers =
+            Transfers::new(db.clone(), sides, runner, config.clock.clone(), log.clone());
         AppState {
             port: addr.port(),
             log,
@@ -1043,9 +1040,7 @@ pub async fn serve(
             push,
             machines: machines.clone(),
             datalinks: datalinks.clone(),
-            transfer_sides,
-            transfer_runner: Arc::new(runner),
-            transfer_plans: Default::default(),
+            transfers,
             relay: relay.clone(),
             probes,
             add_jobs: Jobs::default(),

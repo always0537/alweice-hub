@@ -473,7 +473,7 @@ fn under(rel: &str, base: &str) -> bool {
 }
 
 /// `rel` itself and each folder above it.
-fn and_above(rel: &str) -> impl Iterator<Item = &str> {
+pub(super) fn and_above(rel: &str) -> impl Iterator<Item = &str> {
     rel.match_indices('/')
         .map(|(at, _)| &rel[..at])
         .chain([rel])

@@ -1,18 +1,20 @@
-//! A transfer planned, written and run the way PRD39-S4b's queue will, for the tests that run
-//! two real cores before that queue exists (`test-hooks` only).
+//! A transfer planned in one batch and written without new names or conflicts, then run by the
+//! queue as a started one is, for the tests of the engine between two real cores
+//! (`test-hooks` only).
 
 use std::path::PathBuf;
 
-use futures_util::StreamExt;
-use tokio_util::sync::CancellationToken;
+use std::time::Duration;
 
-use super::run::RunEvent;
-use super::run::side::Sides;
+use futures_util::StreamExt;
+use tokio::sync::broadcast::error::RecvError;
+
+use super::queue::TransferNotice;
 use crate::files::transfer::source::PlanLine;
 use crate::server::AppState;
 
 /// Plans `paths` on `from` (one batch), writes the transfer to `dest` on `to` with every item
-/// under its own name and the answer `fail`, and runs it: how it ended, or why it did not run.
+/// under its own name and the answer `fail`, and queues it: how it ended, or why it did not run.
 pub(crate) async fn run(
     state: &AppState,
     op: &str,
@@ -22,7 +24,7 @@ pub(crate) async fn run(
     dest: &str,
     no_trash: Option<&str>,
 ) -> String {
-    let x = match state.transfer_sides.side(&from.to_string()).await {
+    let x = match state.transfers.sides().side(&from.to_string()).await {
         Ok(x) => x,
         Err(e) => return format!("{e:?}"),
     };
@@ -131,15 +133,23 @@ pub(crate) async fn run(
     if let Err(e) = written {
         return e;
     }
-    let mut run = state.transfer_runner.start(id, CancellationToken::new());
-    while let Some(event) = run.events.recv().await {
-        match event {
-            RunEvent::Resumed => run.resume(),
-            RunEvent::Ended(end) => return end.name().to_string(),
-            _ => {}
+    let mut notices = state.transfers.notices();
+    state.transfers.enqueue(&id).await;
+    let ended = async {
+        loop {
+            match notices.recv().await {
+                Ok(TransferNotice::Ended { id: t, state, .. }) if t == id => {
+                    return state.name().to_string();
+                }
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return "the queue is gone".to_string(),
+            }
         }
-    }
-    "the run ended without an end".to_string()
+    };
+    // An engine that stops without an end tells no one: this does not wait for it forever.
+    tokio::time::timeout(Duration::from_secs(600), ended)
+        .await
+        .unwrap_or_else(|_| "the run ended without an end".to_string())
 }
 
 /// One write of a part (I5) on machine `m` through its side: `Ok(())` or the `SideError`, as
@@ -156,7 +166,7 @@ pub(crate) async fn write(
     let Some(id) = crate::files::transfer::target::FileId::parse(id) else {
         return "not a file id".to_string();
     };
-    let side = match state.transfer_sides.side(&m.to_string()).await {
+    let side = match state.transfers.sides().side(&m.to_string()).await {
         Ok(side) => side,
         Err(e) => return format!("{:?}", Err::<(), _>(e)),
     };
