@@ -133,6 +133,8 @@ pub(crate) fn make_link(target: &str, at: &Path) -> io::Result<()> {
     };
     made.map_err(|e| match e.raw_os_error() {
         Some(PRIVILEGE_NOT_HELD) => io::Error::new(io::ErrorKind::Unsupported, e),
+        // A folder entry (a folder or a folder link) at `at` gives access denied, not "exists".
+        _ if fs::symlink_metadata(at).is_ok() => io::Error::new(io::ErrorKind::AlreadyExists, e),
         _ => e,
     })
 }
