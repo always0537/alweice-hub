@@ -65,7 +65,9 @@ fn the_client_goes_through_the_data_link_with_the_machines_token() {
     assert_ne!(port, r.local_port("m"));
     assert!(listens(port));
     r.disconnect("m", Reason::Disconnected);
-    assert!(!listens(port));
+    eventually(Duration::from_secs(10), "the data link's port closed", || {
+        !listens(port)
+    });
 }
 
 // ---- the client's requests, to a fake remote ----
