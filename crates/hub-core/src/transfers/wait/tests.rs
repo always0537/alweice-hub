@@ -251,6 +251,45 @@ async fn a_machine_two_transfers_wait_for_is_connected_once_a_minute() {
     second.abort();
 }
 
+// ---- Detail 26: sign-in refused, host key changed ----
+
+#[tokio::test(start_paused = true)]
+async fn a_machine_connecting_again_cannot_mend_is_not_connected() {
+    let s = setup().await;
+    let probe = FakeProbe::new(Some(Why::OfflineUntilConnected), false);
+    let waiter = s.waiter(probe.clone());
+    let start = Instant::now();
+    let w = wait(&waiter, &CancellationToken::new(), None);
+    sleep(HOUR + 2).await;
+    assert!(probe.connects(start).is_empty());
+    assert_eq!(s.wait_column().await, Some(offline()));
+    assert_eq!(s.stucks(), 1);
+    // Connected by hand.
+    probe.set(None, true);
+    ends_within(w, 5).await;
+    assert!(probe.connects(start).is_empty());
+    assert_eq!(s.stucks(), 1);
+}
+
+#[test]
+fn only_a_refused_sign_in_or_a_changed_host_key_is_not_connected_again() {
+    use crate::machines::Reason;
+    for (reason, why) in [
+        (Some(Reason::AuthFailed), Why::OfflineUntilConnected),
+        (Some(Reason::HostKeyChanged), Why::OfflineUntilConnected),
+        (Some(Reason::Disconnected), Why::Offline),
+        (Some(Reason::Unreachable), Why::Offline),
+        (Some(Reason::Timeout), Why::Offline),
+        (Some(Reason::HostKeyUnknown), Why::Offline),
+        (Some(Reason::HubMissing), Why::Offline),
+        (Some(Reason::StartFailed), Why::Offline),
+        (Some(Reason::SshMissing), Why::Offline),
+        (None, Why::Offline),
+    ] {
+        assert_eq!(offline_for(reason), why, "{reason:?}");
+    }
+}
+
 // ---- V3 ----
 
 #[tokio::test(start_paused = true)]

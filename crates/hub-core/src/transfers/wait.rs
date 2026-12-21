@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::TransferId;
 use crate::machines::datalink::{DataLinks, LinkError, Older, TransferClient};
-use crate::machines::{MachineId, Machines, Route};
+use crate::machines::{MachineId, Machines, Reason, Route};
 use crate::server::Db;
 
 /// How often the machine is asked about again.
@@ -51,6 +51,10 @@ pub(crate) fn link_reason(m: &MachineId) -> Value {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Why {
     Offline,
+    /// Offline for a reason connecting again cannot mend (DESIGN-39 detail 26): its sign-in
+    /// was refused or its host key changed. Trying once a minute could get this machine's
+    /// address banned at the remote.
+    OfflineUntilConnected,
     Updating,
     /// `need` is the version the older Hub needs, `older` which Hub that is.
     Incompatible {
@@ -62,10 +66,18 @@ pub(crate) enum Why {
 impl From<Why> for LinkError {
     fn from(w: Why) -> LinkError {
         match w {
-            Why::Offline => LinkError::MachineOffline,
+            Why::Offline | Why::OfflineUntilConnected => LinkError::MachineOffline,
             Why::Updating => LinkError::Updating,
             Why::Incompatible { need, older } => LinkError::Incompatible { need, older },
         }
+    }
+}
+
+/// The [`Why`] of a machine offline for `reason`.
+fn offline_for(reason: Option<Reason>) -> Why {
+    match reason {
+        Some(Reason::AuthFailed | Reason::HostKeyChanged) => Why::OfflineUntilConnected,
+        _ => Why::Offline,
     }
 }
 
@@ -114,7 +126,7 @@ impl Probe for MachineProbe {
         }
         match self.machines.route(m) {
             Route::Up { .. } => None,
-            Route::Offline => Some(Why::Offline),
+            Route::Offline => Some(offline_for(self.machines.get(m).and_then(|v| v.reason))),
             Route::Incompatible => {
                 let (need, older) = self.datalinks.incompatible(m);
                 Some(Why::Incompatible { need, older })
