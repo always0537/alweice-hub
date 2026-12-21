@@ -15,6 +15,7 @@ import { stopWaiting } from '../src/localUpdate'
 import { resetLock } from '../src/lock'
 import { resetNotifications } from '../src/notifications'
 import { resetSessions } from '../src/sessions'
+import { resetTransfers } from '../src/files/transfers'
 import { hideToast } from '../src/toast'
 import { closeDialog, setDrawer, setRightDrawer } from '../src/ui'
 
@@ -250,6 +251,11 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
     /^(\/api\/machines\/[^/]+)?\/api\/files\/jobs$/.test(path)
   ) {
     reply = { status: 200, body: { jobs: [] } }
+  }
+  // The transfers between machines (PRD-39), read by whatever shows or counts them: none, unless
+  // a test says.
+  if (reply === undefined && method === 'GET' && path === '/api/transfers') {
+    reply = { status: 200, body: { transfers: [] } }
   }
   if (reply === undefined) throw new Error(`no answer for ${method} ${path}`)
   if (reply === 'network-error') return Promise.reject(new TypeError('Failed to fetch'))
@@ -631,6 +637,8 @@ export function useFakeCore() {
     wrapper?.unmount()
     clearTimers()
     resetSessions()
+    // One list for the page: a test that read it must not hand it to the next.
+    resetTransfers()
     vi.unstubAllGlobals()
   })
 }
