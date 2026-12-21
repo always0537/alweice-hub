@@ -399,6 +399,8 @@ impl Sides for FakeSides {
     ) -> Result<Arc<dyn Side>, Cancelled> {
         self.0.note(&format!("wait {m} broke={}", broke.is_some()));
         self.0.waits.lock().unwrap().push((m.clone(), broke));
+        // Time goes on while it waits, so a later wait starts at another moment.
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         let gate = self.0.wait_gate.lock().unwrap().clone();
         if let Some(gate) = gate {
             tokio::select! {

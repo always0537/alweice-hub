@@ -8,8 +8,10 @@
 pub(crate) mod db;
 mod file;
 pub(crate) mod local;
+mod moving;
 pub(crate) mod remote;
 pub(crate) mod side;
+pub(crate) mod sides;
 pub(crate) mod speed;
 
 use std::collections::HashMap;
@@ -627,6 +629,9 @@ impl Run {
                 while let Some(d) = open.pop() {
                     self.finish_dir(d).await?;
                 }
+                if let Some(done) = top.take() {
+                    self.close_top(&done).await?;
+                }
                 top = Some(self.items[i].top.clone());
             }
             while let Some(&d) = open.last() {
@@ -639,6 +644,11 @@ impl Run {
             }
             let it = &self.items[i];
             if it.state.ended() {
+                continue;
+            }
+            if it.state == ItemState::Placed {
+                self.drain(&mut pool).await?;
+                self.trash_original(i).await?;
                 continue;
             }
             match it.kind {
@@ -668,6 +678,9 @@ impl Run {
         self.drain(&mut pool).await?;
         while let Some(d) = open.pop() {
             self.finish_dir(d).await?;
+        }
+        if let Some(done) = top {
+            self.close_top(&done).await?;
         }
         Ok(())
     }
@@ -803,8 +816,13 @@ impl Run {
     /// File or link `i` is at Y, at `path`.
     async fn placed(&mut self, i: usize, path: &Path) -> Result<(), Stop> {
         let saved = self.saved_as(i, path);
-        self.set_item(i, ItemState::Done, None, saved, false).await;
-        Ok(())
+        if !self.transfer().is_move {
+            self.set_item(i, ItemState::Done, None, saved, false).await;
+            return Ok(());
+        }
+        // Written before the original goes: a restart then moves it, and does not send it again.
+        self.set_item(i, ItemState::Placed, None, saved, true).await;
+        self.trash_original(i).await
     }
 }
 

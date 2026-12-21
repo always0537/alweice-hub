@@ -292,3 +292,16 @@ pub(super) async fn add_discard(
     .await
     .map(|_| ())
 }
+
+/// The trash item a top's originals go into.
+pub(super) async fn set_entry(db: &Db, t: &str, seq: u64, entry: &str) -> Result<(), String> {
+    let (t, entry) = (t.to_string(), entry.to_string());
+    db.call(move |c| {
+        c.execute(
+            "UPDATE transfer_items SET entry = ?3 WHERE transfer = ?1 AND seq = ?2",
+            params![t, seq as i64, entry],
+        )
+    })
+    .await
+    .map(|_| ())
+}
