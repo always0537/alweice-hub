@@ -87,6 +87,16 @@ describe('a new folder (V8)', () => {
     expect(document.activeElement).toBe(itemOf('/w/p/docs/notes').element)
   })
 
+  it('in a folder already open, the field keeps the focus', async () => {
+    await tree()
+    await itemOf('/w/p/docs').trigger('click')
+    await settle()
+    await openMenu('/w/p/docs')
+    await pick('New folder here')
+    expect(byTest('tree-input').exists()).toBe(true)
+    expect(document.activeElement).toBe(fieldEl())
+  })
+
   it('the top New folder does the same in the root', async () => {
     await tree()
     await wrapper.get('[data-test=panel-action][data-action=new-folder]').trigger('click')
