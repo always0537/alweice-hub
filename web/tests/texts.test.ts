@@ -489,3 +489,10 @@ describe('updating the Hubs (PRD-35)', () => {
     expect(texts.batchSummary(0, 1, ['gpu'])).toBe('Already up to date: 1. Failed: gpu.')
   })
 })
+
+describe('the files panel (PRD-38)', () => {
+  it('the work-folder question counts one chat and several', () => {
+    expect(texts.workFoldersAsk(1)).toBe('1 chat works in this folder:')
+    expect(texts.workFoldersAsk(2)).toBe('2 chats work in this folder:')
+  })
+})

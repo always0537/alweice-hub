@@ -432,6 +432,20 @@ export const texts = {
   /** Asked when an item can't go to the trash: the dialog's title. */
   noTrashAsk: "Can't move this to the trash here. Delete it forever?",
   pasteTooMany: (n: number) => `Select at most ${n} items to paste.`,
+  // Cut, copy and paste in the tree (PRD-38 S6b); Copy is `copy`.
+  cut: 'Cut',
+  paste: 'Paste',
+  copyingProgress: (i: number, n: number, done: string, total: string) =>
+    `Copying ${i} of ${n} · ${done} / ${total}`,
+  movingProgress: (i: number, n: number, done: string, total: string) =>
+    `Moving ${i} of ${n} · ${done} / ${total}`,
+  /** An item done whose name is not known: "Copied 1 item." */
+  oneItem: '1 item',
+  /** Asked before changing a folder chats work in: the dialog's title. */
+  workFoldersAsk: (n: number) =>
+    `${counted(n, 'chat works', 'chats work')} in this folder:`,
+  workingNow: ' (working now)',
+  continue: 'Continue',
   /** An item the panel could not change because the machine did not answer. */
   cantReachShort: "Can't reach this machine.",
   uploadStopped: 'The upload stopped.',
