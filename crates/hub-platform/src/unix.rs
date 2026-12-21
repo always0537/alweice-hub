@@ -83,6 +83,22 @@ pub(crate) fn copy_link(link: &Path, to: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(fs::read_link(link)?, to)
 }
 
+/// See `crate::set_unix_mode`.
+pub(crate) fn set_unix_mode(path: &Path, mode: u32) -> io::Result<()> {
+    fs::set_permissions(path, Permissions::from_mode(mode))
+}
+
+/// See `crate::set_modified`. Opened for reading, which a folder allows: the owner may set the
+/// times through any descriptor.
+pub(crate) fn set_modified(path: &Path, time: std::time::SystemTime) -> io::Result<()> {
+    fs::File::open(path)?.set_modified(time)
+}
+
+/// See `crate::make_link`.
+pub(crate) fn make_link(target: &str, at: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, at)
+}
+
 fn c_path(path: &Path) -> io::Result<CString> {
     CString::new(path.as_os_str().as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path holds a NUL byte"))
@@ -757,5 +773,48 @@ mod tests {
         write_private_file(&f, b"newer").unwrap();
         assert_eq!(mode(&f), 0o600);
         assert!(tmp_leftovers(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn set_unix_mode_sets_the_bits() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("f");
+        fs::write(&f, b"x").unwrap();
+        crate::set_unix_mode(&f, 0o751).unwrap();
+        assert_eq!(mode(&f), 0o751);
+        let d = dir.path().join("d");
+        fs::create_dir(&d).unwrap();
+        crate::set_unix_mode(&d, 0o700).unwrap();
+        assert_eq!(mode(&d), 0o700);
+    }
+
+    #[test]
+    fn set_modified_sets_the_time_of_a_file_and_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("f");
+        fs::write(&f, b"x").unwrap();
+        let d = dir.path().join("d");
+        fs::create_dir(&d).unwrap();
+        for (path, ms) in [(&f, 1_766_205_600_123i64), (&d, -86_400_000)] {
+            crate::set_modified(path, ms).unwrap();
+            let got = fs::metadata(path).unwrap().modified().unwrap();
+            let want = if ms >= 0 {
+                std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms as u64)
+            } else {
+                std::time::UNIX_EPOCH - std::time::Duration::from_millis(ms.unsigned_abs())
+            };
+            assert_eq!(got, want);
+        }
+    }
+
+    #[test]
+    fn make_link_holds_the_target_word_for_word() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().join("l");
+        crate::make_link("/nonexistent/x", &at).unwrap();
+        assert_eq!(fs::read_link(&at).unwrap(), Path::new("/nonexistent/x"));
+        let e = crate::make_link("other", &at).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_link(&at).unwrap(), Path::new("/nonexistent/x"));
     }
 }

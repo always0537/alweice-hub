@@ -369,3 +369,70 @@ fn a_missing_root_is_an_error_with_its_path() {
     let message = plain[0].as_ref().unwrap_err().to_string();
     assert!(message.contains(&gone.display().to_string()), "{message}");
 }
+
+/// A part file named as a transfer names its own, holding `body`.
+fn part_with(dir: &Path, body: &[u8]) -> PathBuf {
+    let part = dir.join(".x.txt.alweice-part-01JF0000000000000000000000-1");
+    fs::write(&part, body).unwrap();
+    part
+}
+
+#[tokio::test]
+async fn place_part_puts_a_part_at_a_free_name() {
+    let t = tempfile::tempdir().unwrap();
+    let part = part_with(t.path(), b"new");
+    let dest = t.path().join("x.txt");
+    let placed = place_part(&part, &dest, OnExists::Fail).await.unwrap();
+    assert_eq!(placed, dest);
+    assert_eq!(fs::read(&dest).unwrap(), b"new");
+    assert!(!part.exists());
+}
+
+#[tokio::test]
+async fn place_part_leaves_the_part_when_the_name_is_taken() {
+    let t = tempfile::tempdir().unwrap();
+    let part = part_with(t.path(), b"new");
+    let dest = t.path().join("x.txt");
+    fs::write(&dest, b"old").unwrap();
+    let e = place_part(&part, &dest, OnExists::Fail).await.unwrap_err();
+    assert_eq!(e.code, ItemCode::SkippedNewConflict);
+    assert_eq!(e.code_str(), "SKIPPED_NEW_CONFLICT");
+    assert_eq!(fs::read(&dest).unwrap(), b"old");
+    assert_eq!(fs::read(&part).unwrap(), b"new");
+}
+
+#[tokio::test]
+async fn place_part_keeps_both() {
+    let t = tempfile::tempdir().unwrap();
+    let part = part_with(t.path(), b"new");
+    let dest = t.path().join("x.txt");
+    fs::write(&dest, b"old").unwrap();
+    let placed = place_part(&part, &dest, OnExists::KeepBoth).await.unwrap();
+    assert_eq!(placed, t.path().join("x (1).txt"));
+    assert_eq!(fs::read(&placed).unwrap(), b"new");
+    assert_eq!(fs::read(&dest).unwrap(), b"old");
+    assert!(!part.exists());
+}
+
+#[tokio::test]
+async fn place_part_hands_the_old_one_to_the_replacer() {
+    let t = tempfile::tempdir().unwrap();
+    let aside = t.path().join("aside");
+    fs::create_dir(&aside).unwrap();
+    let part = part_with(t.path(), b"new");
+    let dest = t.path().join("x.txt");
+    fs::write(&dest, b"old").unwrap();
+    let r = Aside {
+        aside: aside.clone(),
+        fail: false,
+        calls: Mutex::new(Vec::new()),
+    };
+    let placed = place_part(&part, &dest, OnExists::ReplaceVia(&r))
+        .await
+        .unwrap();
+    assert_eq!(placed, dest);
+    assert_eq!(*r.calls.lock().unwrap(), vec![dest.clone()]);
+    assert_eq!(fs::read(&dest).unwrap(), b"new");
+    assert_eq!(fs::read(aside.join("x.txt")).unwrap(), b"old");
+    assert!(!part.exists());
+}

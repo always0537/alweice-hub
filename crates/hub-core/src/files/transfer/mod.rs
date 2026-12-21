@@ -4,6 +4,7 @@
 //! this machine calls the same functions directly when this machine is the source (ADR-39-2).
 
 pub(crate) mod source;
+pub(crate) mod target;
 
 use serde::Serialize;
 

@@ -928,6 +928,7 @@ pub async fn serve(
     // Started before serving, as for the pictures; here because it needs the trash.
     files::trash::cleanup::at_start(&files.trash).await;
     files::trash::cleanup::start_cleanup(Arc::downgrade(&files.trash));
+    files::transfer::target::start_cleanup(db.clone(), config.clock.clone(), log.clone()).await;
     files::watch::start(
         &files.watch,
         Arc::downgrade(&sessions),
