@@ -763,12 +763,10 @@ async fn finish_dir(state: &AppState, f: &Finish) -> Result<PathBuf, ApiError> {
     let protected = protected(state).await?;
     let blocker = blocking(move || {
         if fs::metadata(&at).is_ok_and(|m| m.is_dir()) {
-            // Merged into as it is, but a folder Hub keeps to itself keeps its own time and mode,
-            // also through a link to it, which the times and mode would follow.
-            if let Some(lock) = protected
-                .item_lock(&at)
-                .or_else(|| protected.inside_lock_kind(&at))
-            {
+            // Merged into as it is, home and the folders above Hub's own included; only a
+            // folder Hub keeps to itself (reached through a link too, which the time and mode
+            // would follow) keeps its own.
+            if let Some(lock) = protected.inside_lock_kind(&at) {
                 return Err(path_locked(lock));
             }
             return Ok(false);

@@ -719,6 +719,30 @@ fn a_finish_sent_again_answers_the_same() {
 }
 
 #[test]
+fn home_and_the_folders_above_hubs_are_merged_into() {
+    let (c, cookie) = core();
+    // The home folder, and the temporary folder that holds the data folder.
+    for (n, dest) in [c.home(), c.dir.path().to_path_buf()]
+        .into_iter()
+        .enumerate()
+    {
+        let id = format!("01JF0000000000000000000000-{}", 40 + n);
+        let r = finish(&c, &cookie, &dir_finish(&id, &dest, "fail"));
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(r.json(), json!({"path": normalized(&c, &dest)}));
+        assert_eq!(mtime_secs(&dest), (MTIME / 1000) as u64);
+        assert_mode(&dest, 0o700);
+        // Restored so the next part of the test, and the folder's removal, can go on.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dest, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    assert!(c.data_dir().is_dir());
+}
+
+#[test]
 fn a_folder_hub_keeps_is_not_merged_into() {
     let (c, cookie) = core();
     let dest = c.data_dir();
