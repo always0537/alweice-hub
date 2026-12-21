@@ -61,6 +61,7 @@ const job = (id: string, over: Partial<Job> = {}): Job => ({
   state: 'running',
   conflicts: [],
   done: 0,
+  ok: 0,
   total: 0,
   bytes: 0,
   totalBytes: 0,
@@ -106,8 +107,9 @@ describe('how far it got (V5)', () => {
   it('the item it is on of how many, and the sizes; Cancel stops it', async () => {
     await local()
     expect(progress().exists()).toBe(false)
+    // Progress goes by `done`, which takes in what was skipped or failed; not by `ok`.
     await jobEvent(
-      job('J1', { done: 3, total: 10, bytes: 1048576, totalBytes: 4194304 }),
+      job('J1', { done: 3, ok: 1, total: 10, bytes: 1048576, totalBytes: 4194304 }),
     )
     expect(lines()).toEqual(['Copying 4 of 10 · 1.0 MB / 4.0 MB'])
     // Outside the tree, which only gets shorter.
@@ -163,23 +165,23 @@ describe('the end (V6)', () => {
   it('all done: the line goes, the notice says how many, the job is dismissed', async () => {
     await local()
     await jobEvent(job('J1', { done: 1, total: 3 }))
-    await jobEvent(job('J1', { state: 'done', done: 3, total: 3 }))
+    await jobEvent(job('J1', { state: 'done', done: 3, ok: 3, total: 3 }))
     expect(progress().exists()).toBe(false)
     expect(noticeText()).toBe('Copied 3 items.')
     expect(posts()).toEqual(['/api/files/jobs/J1/dismiss'])
     // Told once.
-    await jobEvent(job('J1', { state: 'done', done: 3, total: 3 }))
+    await jobEvent(job('J1', { state: 'done', done: 3, ok: 3, total: 3 }))
     expect(posts()).toEqual(['/api/files/jobs/J1/dismiss'])
   })
 
   it('what failed is listed in Details by its last name', async () => {
     await local()
     await jobEvent(job('J1', { done: 1, total: 3 }))
-    // A copy counts in `done` only what succeeded.
     await jobEvent(
       job('J1', {
         state: 'done',
-        done: 2,
+        done: 3,
+        ok: 2,
         total: 3,
         results: [{ rel: 'd/a.txt', error: { code: 'IN_USE', message: 'in use' } }],
       }),
@@ -189,7 +191,7 @@ describe('the end (V6)', () => {
     expect(posts()).toEqual(['/api/files/jobs/J1/dismiss'])
   })
 
-  it('a move on one disk, which counts what failed in `done` too, says the same', async () => {
+  it('a move says the same, by what it put there', async () => {
     answer('POST /api/files/jobs/J2/dismiss', { status: 204 })
     await local()
     await jobEvent(job('J2', { op: 'move', done: 1, total: 3 }))
@@ -198,6 +200,7 @@ describe('the end (V6)', () => {
         op: 'move',
         state: 'done',
         done: 3,
+        ok: 2,
         total: 3,
         results: [{ rel: 'a.txt', error: { code: 'IN_USE', message: 'in use' } }],
       }),
@@ -212,6 +215,7 @@ describe('the end (V6)', () => {
       job('J1', {
         state: 'cancelled',
         done: 2,
+        ok: 2,
         total: 5,
         results: [{ rel: 'a.txt', error: { code: 'IN_USE', message: 'in use' } }],
       }),
@@ -222,7 +226,7 @@ describe('the end (V6)', () => {
   it('cancelled: what was done is told, and it is dismissed', async () => {
     await local()
     await jobEvent(job('J1', { op: 'move', done: 1, total: 3 }))
-    await jobEvent(job('J1', { op: 'move', state: 'cancelled', done: 2, total: 3 }))
+    await jobEvent(job('J1', { op: 'move', state: 'cancelled', done: 2, ok: 2, total: 3 }))
     expect(progress().exists()).toBe(false)
     expect(noticeText()).toBe('Moved 2 items.')
     expect(posts()).toEqual(['/api/files/jobs/J1/dismiss'])
@@ -233,7 +237,7 @@ describe('the end (V6)', () => {
     answer(LIST('/w/p'), P)
     answer('GET /api/files/jobs', {
       status: 200,
-      body: { jobs: [job('J1', { state: 'done', done: 1, total: 1 })] },
+      body: { jobs: [job('J1', { state: 'done', done: 1, ok: 1, total: 1 })] },
     })
     answer('POST /api/files/jobs/J1/dismiss', { status: 204 })
     await openPanel()
@@ -248,8 +252,130 @@ describe('the end (V6)', () => {
     answer('POST /api/files/jobs', { status: 200, body: { job: job('J1', { state: 'checking' }) } })
     await openMenu('/w/p/docs')
     await pick('Paste')
-    await jobEvent(job('J1', { state: 'done', done: 1, total: 1 }))
+    await jobEvent(job('J1', { state: 'done', done: 1, ok: 1, total: 1 }))
     expect(noticeText()).toBe('Copied a.txt.')
+  })
+})
+
+describe('what the notice counts (PRD38-S9)', () => {
+  const HERE = page(
+    '/w/p',
+    [dir('docs'), dir('src'), file('a.txt'), file('b.txt'), file('c.txt')],
+    { parent: '/w' },
+  )
+  const failed = (rel: string, code = 'IN_USE') => ({ rel, error: { code, message: code } })
+
+  async function here() {
+    signedIn()
+    answer(LIST('/w/p'), HERE)
+    answer('POST /api/files/jobs/J1/dismiss', { status: 204 })
+    await openPanel()
+    await hello({})
+  }
+
+  /** Copies or cuts `names` in /w/p and pastes them into docs, as job J1. */
+  async function paste(op: 'Copy' | 'Cut', names: string[]) {
+    await here()
+    if (names.length === 1) {
+      await openMenu(`/w/p/${names[0]}`)
+      await pick(op)
+    } else {
+      for (const name of names) await itemOf(`/w/p/${name}`).trigger('click', { ctrlKey: true })
+      await settle()
+      await wrapper
+        .get(`[data-test=selection-bar] [data-action=${op.toLowerCase()}]`)
+        .trigger('click')
+      await settle()
+    }
+    const kind = op === 'Cut' ? 'move' : 'copy'
+    answer('POST /api/files/jobs', {
+      status: 200,
+      body: { job: job('J1', { op: kind, state: 'checking' }) },
+    })
+    await openMenu('/w/p/docs')
+    await pick('Paste')
+    return kind
+  }
+
+  it('one folder copied whole is named, not counted by its files (V1)', async () => {
+    const op = await paste('Copy', ['src'])
+    await jobEvent(job('J1', { op, state: 'done', done: 2, ok: 2, total: 2 }))
+    expect(noticeText()).toBe('Copied src.')
+  })
+
+  it('three files copied are counted (V2)', async () => {
+    const op = await paste('Copy', ['a.txt', 'b.txt', 'c.txt'])
+    await jobEvent(job('J1', { op, state: 'done', done: 3, ok: 3, total: 3 }))
+    expect(noticeText()).toBe('Copied 3 items.')
+  })
+
+  it('a folder that failed to move whole is one failed, none moved (V3)', async () => {
+    const op = await paste('Cut', ['src'])
+    await jobEvent(
+      job('J1', {
+        op,
+        state: 'done',
+        done: 10,
+        ok: 0,
+        total: 10,
+        results: [failed('src', 'SKIPPED_NEW_CONFLICT')],
+      }),
+    )
+    expect(noticeText()).toBe('Moved 0 of 1. 1 failed.')
+    expect(byTest('file-notice-details').exists()).toBe(true)
+  })
+
+  it('a file moved but not deleted is not counted as moved (V4)', async () => {
+    const op = await paste('Cut', ['a.txt', 'b.txt', 'c.txt'])
+    await jobEvent(
+      job('J1', {
+        op,
+        state: 'done',
+        done: 3,
+        ok: 2,
+        total: 3,
+        results: [failed('b.txt', 'PERMISSION_DENIED')],
+      }),
+    )
+    expect(noticeText()).toBe('Moved 2 of 3. 1 failed.')
+  })
+
+  it('what was skipped is not counted; the sources say what was done (V5)', async () => {
+    const op = await paste('Copy', ['a.txt', 'b.txt', 'c.txt'])
+    await jobEvent(job('J1', { op, state: 'done', done: 3, ok: 2, total: 3 }))
+    expect(noticeText()).toBe('Copied 3 items.')
+  })
+
+  it('all skipped: nothing to tell (V5)', async () => {
+    const op = await paste('Copy', ['src'])
+    await jobEvent(job('J1', { op, state: 'done', done: 2, ok: 0, total: 2 }))
+    expect(byTest('file-notice').exists()).toBe(false)
+    expect(posts()).toContain('/api/files/jobs/J1/dismiss')
+  })
+
+  it("another window's job is counted by the files it put there (V6)", async () => {
+    await here()
+    await jobEvent(job('J1', { state: 'done', done: 4, ok: 4, total: 4 }))
+    expect(noticeText()).toBe('Copied 4 items.')
+    hideNotice()
+    answer('POST /api/files/jobs/J2/dismiss', { status: 204 })
+    await jobEvent(job('J2', { state: 'done', done: 4, ok: 1, total: 4 }))
+    expect(noticeText()).toBe('Copied 1 item.')
+  })
+
+  it('files that failed in a copied folder: the files on both sides (V7)', async () => {
+    const op = await paste('Copy', ['src'])
+    await jobEvent(
+      job('J1', {
+        op,
+        state: 'done',
+        done: 5,
+        ok: 3,
+        total: 5,
+        results: [failed('src/f2'), failed('src/f4')],
+      }),
+    )
+    expect(noticeText()).toBe('Copied 3 of 5. 2 failed.')
   })
 })
 
@@ -289,6 +415,7 @@ describe('after a move (V7)', () => {
         state: 'done',
         // b.txt, refused before the work began, is counted in neither.
         done: 1,
+        ok: 1,
         total: 1,
         results: [{ rel: 'b.txt', error: { code: 'PATH_LOCKED', message: 'Hub needs this.' } }],
       }),
@@ -304,6 +431,7 @@ describe('after a move (V7)', () => {
         op,
         state: 'done',
         done: 1,
+        ok: 1,
         total: 1,
         results: [{ rel: 'b.txt', error: { code: 'ITEM_GONE', message: 'no longer here' } }],
       }),
@@ -313,7 +441,7 @@ describe('after a move (V7)', () => {
 
   it('not for a copy', async () => {
     const op = await paste('Copy')
-    await jobEvent(job('J1', { op, state: 'done', done: 2, total: 2 }))
+    await jobEvent(job('J1', { op, state: 'done', done: 2, ok: 2, total: 2 }))
     expect(heard).toEqual([])
   })
 
@@ -328,7 +456,7 @@ describe('after a move (V7)', () => {
     })
     await openMenu('/w/p/docs')
     await pick('Paste')
-    await jobEvent(job('J1', { op: 'move', state: 'done', done: 1, total: 1 }))
+    await jobEvent(job('J1', { op: 'move', state: 'done', done: 1, ok: 1, total: 1 }))
     expect(heard).toEqual([])
     give({ status: 200, body: { job: job('J1', { op: 'move', state: 'checking' }) } })
     await settle()

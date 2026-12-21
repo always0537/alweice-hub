@@ -49,6 +49,7 @@ const job = (over: Partial<Job> = {}): Job => ({
   state: 'checking',
   conflicts: [],
   done: 0,
+  ok: 0,
   total: 0,
   bytes: 0,
   totalBytes: 0,

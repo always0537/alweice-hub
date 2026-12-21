@@ -18,7 +18,10 @@ export interface Job {
   dest: string
   state: 'checking' | 'asking' | 'running' | 'done' | 'cancelled'
   conflicts: Conflict[]
+  /** Progress: what was dealt with, skipped and failed included. */
   done: number
+  /** The files put at the destination. */
+  ok: number
   total: number
   bytes: number
   totalBytes: number

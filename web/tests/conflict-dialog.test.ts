@@ -164,6 +164,7 @@ describe('JobQuestions', () => {
       { rel: 'd/b.txt', existing: 'file', incoming: 'file' },
     ],
     done: 0,
+    ok: 0,
     total: 2,
     bytes: 0,
     totalBytes: 2,

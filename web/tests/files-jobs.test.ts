@@ -45,6 +45,7 @@ const job = (id: string, over: Partial<Job> = {}): Job => ({
   state: 'running',
   conflicts: [],
   done: 0,
+  ok: 0,
   total: 2,
   bytes: 0,
   totalBytes: 10,
