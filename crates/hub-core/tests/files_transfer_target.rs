@@ -725,6 +725,22 @@ fn a_folder_hub_keeps_is_not_merged_into() {
     let r = finish(&c, &cookie, &dir_finish(ID, &dest, "fail"));
     assert_error(&r, 403, "PATH_LOCKED");
     assert_ne!(mtime_secs(&dest), (MTIME / 1000) as u64);
+
+    // Nor through a link to it.
+    let dir = c.home().join("proj");
+    fs::create_dir_all(&dir).unwrap();
+    if !can_make_links(&dir) {
+        return;
+    }
+    let link = dir.join("hubdata");
+    hub_platform::make_link(&dest.to_string_lossy(), &link).unwrap();
+    let r = finish(
+        &c,
+        &cookie,
+        &dir_finish("01JF0000000000000000000000-18", &link, "fail"),
+    );
+    assert_error(&r, 403, "PATH_LOCKED");
+    assert_ne!(mtime_secs(&dest), (MTIME / 1000) as u64);
 }
 
 fn dir_finish(id: &str, dest: &Path, conflict: &str) -> Value {
