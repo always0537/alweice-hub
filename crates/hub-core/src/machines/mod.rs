@@ -9,6 +9,12 @@
 //! (`/api/auth/state`) until it answers; only then are its `hubId` (which it reports only while
 //! running), token and API read.
 //!
+//! Each connection has a second forward, the data link (PRD-39, ADR-39-1), for the file
+//! transfers: ssh does not share connections, so it is another TCP connection, and a large file
+//! does not hold up the small requests and events of the first. It opens in the same steps, just
+//! before the machine is connected, and closes with the connection; one that cannot open, or
+//! ends by itself, leaves the machine connected (a transfer opens another).
+//!
 //! A machine goes offline when its forward ends (or by `disconnect`), and when its remote core
 //! stops answering through a forward that stays up ([`Machines::check_answers`], which the
 //! relay asks once its socket cannot be opened again for a while). Nothing connects it again
@@ -36,6 +42,7 @@ use crate::server::Db;
 pub(crate) mod add;
 pub(crate) mod api;
 mod cache;
+pub(crate) mod datalink;
 pub(crate) mod forward;
 pub(crate) mod probes;
 pub mod relay;
@@ -185,6 +192,8 @@ fn start_failed(detail: impl Into<String>) -> OpenError {
 /// [`Machines::attach`]; dropping it ends the forward.
 pub(crate) struct Opened {
     forward: Box<dyn Forward>,
+    /// The data link (ADR-39-1); `None` when it could not be opened.
+    data: Option<Box<dyn Forward>>,
     token: String,
     /// The remote core's port.
     pub remote_port: u16,
@@ -202,9 +211,9 @@ pub(crate) struct Opened {
 }
 
 impl Opened {
-    /// Ends the forward, for a caller that does not attach it.
+    /// Ends the forward and the data link, for a caller that does not attach it.
     pub(crate) async fn close(self) {
-        self.forward.close().await;
+        close_both(self.forward, self.data).await;
     }
 }
 
@@ -220,6 +229,34 @@ impl std::fmt::Debug for Opened {
     }
 }
 
+async fn close_both(forward: Box<dyn Forward>, data: Option<Box<dyn Forward>>) {
+    match data {
+        Some(data) => {
+            tokio::join!(forward.close(), data.close());
+        }
+        None => forward.close().await,
+    }
+}
+
+/// A connected machine's second forward, for file data (ADR-39-1): ended through `stop`
+/// (sent, or dropped with the [`Link`]); `watcher` owns it.
+struct DataTunnel {
+    // Read by `DataLinks`, which only the tests use yet.
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    local_port: u16,
+    /// Tells this tunnel from a later one of the same connection, for the watcher.
+    serial: u64,
+    stop: oneshot::Sender<()>,
+    watcher: JoinHandle<()>,
+}
+
+impl DataTunnel {
+    async fn end(self) {
+        let _ = self.stop.send(());
+        let _ = self.watcher.await;
+    }
+}
+
 /// A connected machine's forward, ended through `stop`; `watcher` owns it.
 struct Link {
     base: String,
@@ -231,13 +268,31 @@ struct Link {
     remote_port: u16,
     stop: oneshot::Sender<()>,
     watcher: JoinHandle<()>,
+    /// `None` once it ended by itself or could not open: the next transfer opens it again,
+    /// and nothing else does.
+    data: Option<DataTunnel>,
 }
 
 impl Link {
-    /// Ends the forward and waits until it has.
+    /// Ends the forward and the data link, and waits until they have.
     async fn end(self) {
         let _ = self.stop.send(());
-        let _ = self.watcher.await;
+        match self.data {
+            Some(data) => {
+                let _ = tokio::join!(self.watcher, data.end());
+            }
+            None => {
+                let _ = self.watcher.await;
+            }
+        }
+    }
+
+    /// Asks the forward and the data link to end, without waiting.
+    fn stop(self) {
+        let _ = self.stop.send(());
+        if let Some(data) = self.data {
+            let _ = data.stop.send(());
+        }
     }
 }
 
@@ -361,12 +416,18 @@ struct Table {
     /// The token `refresh_token` reads next for a machine of `connect_for_test`.
     #[cfg(feature = "test-hooks")]
     next_tokens: HashMap<MachineId, String>,
+    data_serial: u64,
 }
 
 impl Table {
     fn next_generation(&mut self) -> u64 {
         self.generation += 1;
         self.generation
+    }
+
+    fn next_data_serial(&mut self) -> u64 {
+        self.data_serial += 1;
+        self.data_serial
     }
 }
 
@@ -379,6 +440,7 @@ struct Inner {
     log: Log,
     publish: Publish,
     start_wait: Duration,
+    data_links: bool,
 }
 
 impl Inner {
@@ -411,8 +473,66 @@ impl Inner {
         self.log
             .info(&format!("Machine {} went offline: {e}", entry.row.name));
         // The watcher calling this owns the forward; dropping its handle does not stop it.
+        // Dropping the data link's handle does: its watcher closes it, outside this lock.
         drop(entry.go_offline(reason));
         self.emit(entry);
+    }
+
+    /// The data link `serial` of a connected machine ended by itself. The machine stays as it
+    /// is: the next transfer opens another.
+    fn on_data_closed(&self, id: &str, generation: u64, serial: u64, e: &SshError) {
+        let mut table = self.table();
+        let Some(entry) = table.entries.get_mut(id) else {
+            return;
+        };
+        if entry.generation != generation {
+            return;
+        }
+        let Some(link) = entry.link.as_mut() else {
+            return;
+        };
+        if link.data.as_ref().is_some_and(|d| d.serial == serial) {
+            link.data = None;
+            self.log.info(&format!(
+                "The data link of machine {} ended: {e}",
+                entry.row.name
+            ));
+        }
+    }
+}
+
+/// Makes `forward` the data link `serial` of the connection `generation` of machine `id`: a
+/// watcher owns it, and closes it once asked to (or once the handle is dropped).
+fn watch_data(
+    inner: &Arc<Inner>,
+    id: &MachineId,
+    generation: u64,
+    serial: u64,
+    mut forward: Box<dyn Forward>,
+) -> DataTunnel {
+    let (stop, stopped) = oneshot::channel::<()>();
+    let weak: Weak<Inner> = Arc::downgrade(inner);
+    let watched_id = id.clone();
+    let local_port = forward.local_port();
+    let watcher = tokio::spawn(async move {
+        let ended = tokio::select! {
+            e = forward.closed() => Some(e),
+            _ = stopped => None,
+        };
+        match ended {
+            Some(e) => {
+                if let Some(inner) = weak.upgrade() {
+                    inner.on_data_closed(&watched_id, generation, serial, &e);
+                }
+            }
+            None => forward.close().await,
+        }
+    });
+    DataTunnel {
+        local_port,
+        serial,
+        stop,
+        watcher,
     }
 }
 
@@ -431,6 +551,9 @@ pub(crate) struct Setup {
     pub log: Log,
     pub publish: Publish,
     pub start_wait: Duration,
+    /// Whether connecting opens a data link too (ADR-39-1). The unit tests that answer every
+    /// call to the remote in turn leave it out.
+    pub data_links: bool,
 }
 
 /// Every row of `machines`.
@@ -476,6 +599,7 @@ impl Machines {
                 log: setup.log,
                 publish: setup.publish,
                 start_wait: setup.start_wait,
+                data_links: setup.data_links,
             }),
         }
     }
@@ -597,7 +721,7 @@ impl Machines {
         let wanted_id = id.clone();
         let wanted = move || inner.is_current(&wanted_id, generation);
         let opened = match pinned_of(&row) {
-            Ok(p) => self.open_while(&p, &row.os, &wanted).await,
+            Ok(p) => self.open_while(&p, &row.os, &row.name, &wanted).await,
             Err(e) => Err(ssh_failed(e)),
         };
         match opened {
@@ -786,7 +910,7 @@ impl Machines {
             link: Some(link), ..
         }) = removed
         {
-            let _ = link.stop.send(());
+            link.stop();
         }
     }
 
@@ -832,7 +956,8 @@ impl Machines {
     /// The first half of the connection steps, for a machine not on the list yet (adding one):
     /// see [`Opened`].
     pub(crate) async fn open(&self, p: &Pinned, os: &str) -> Result<Opened, OpenError> {
-        self.open_while(p, os, &|| true).await
+        // Not on the list yet, so it has no name.
+        self.open_while(p, os, &p.target.host, &|| true).await
     }
 
     /// The second half: `opened` becomes the connection of machine `id` (on the list), which
@@ -842,11 +967,12 @@ impl Machines {
     }
 
     /// The steps up to a connection. `wanted` is asked after each one; once it says no, the
-    /// forward is closed and the steps give up.
+    /// forward is closed and the steps give up. `name` is for the log.
     async fn open_while(
         &self,
         p: &Pinned,
         os: &str,
+        name: &str,
         wanted: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<Opened, OpenError> {
         let kind = RemoteKind::of(os);
@@ -870,22 +996,55 @@ impl Machines {
             return Err(OpenError::Abandoned);
         }
         let local_port = forward.local_port();
-        match self.through(p, kind, port, local_port, wanted).await {
-            Ok(through) => Ok(Opened {
-                forward,
-                token: through.token,
-                remote_port: port,
-                hub_id: through.status.hub_id,
-                bound_to_session: through.status.bound_to_session,
-                linger: through.status.linger,
-                api: through.api,
-                version: through.version,
-                features: through.features,
-                warnings: through.warnings,
-            }),
+        let through = match self.through(p, kind, port, local_port, wanted).await {
+            Ok(through) => through,
             Err(e) => {
                 forward.close().await;
-                Err(e)
+                return Err(e);
+            }
+        };
+        // Before the machine is connected, not after: whatever counts the logins of a
+        // connection sees this one with it, and nothing logs in later by itself.
+        let data = if self.inner.data_links {
+            self.open_data(p, kind, port, name).await
+        } else {
+            None
+        };
+        if !wanted() {
+            close_both(forward, data).await;
+            return Err(OpenError::Abandoned);
+        }
+        Ok(Opened {
+            forward,
+            data,
+            token: through.token,
+            remote_port: port,
+            hub_id: through.status.hub_id,
+            bound_to_session: through.status.bound_to_session,
+            linger: through.status.linger,
+            api: through.api,
+            version: through.version,
+            features: through.features,
+            warnings: through.warnings,
+        })
+    }
+
+    /// Opens a data link to the remote core's `port`; `None` (logged) when it cannot be: the
+    /// connection does without, and a transfer tries again.
+    async fn open_data(
+        &self,
+        p: &Pinned,
+        kind: RemoteKind,
+        port: u16,
+        name: &str,
+    ) -> Option<Box<dyn Forward>> {
+        match self.inner.remote.forward(p, port, &kind.data_hold()).await {
+            Ok(data) => Some(data),
+            Err(e) => {
+                self.inner.log.info(&format!(
+                    "Couldn't open the data link of machine {name}: {e}"
+                ));
+                None
             }
         }
     }
@@ -1094,6 +1253,7 @@ impl Machines {
             Some(g) => g,
             None => table.next_generation(),
         };
+        let serial = table.next_data_serial();
         let Some(entry) = table.entries.get_mut(id) else {
             return Some(opened);
         };
@@ -1106,6 +1266,7 @@ impl Machines {
         }
         let Opened {
             mut forward,
+            data,
             token,
             remote_port,
             api,
@@ -1148,6 +1309,7 @@ impl Machines {
         {
             entry.for_test = false;
         }
+        let data = data.map(|data| watch_data(&self.inner, id, attach_generation, serial, data));
         entry.link = Some(Link {
             base,
             host: format!("127.0.0.1:{remote_port}"),
@@ -1156,6 +1318,7 @@ impl Machines {
             remote_port,
             stop,
             watcher,
+            data,
         });
         self.inner.emit(entry);
         None

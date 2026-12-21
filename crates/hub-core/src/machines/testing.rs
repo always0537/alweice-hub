@@ -68,6 +68,8 @@ impl Machines {
                 watcher: tokio::spawn(async move {
                     let _ = stopped.await;
                 }),
+                // No SSH, so no data link: a transfer goes to `base` (`DataLinks::client`).
+                data: None,
             });
             entry.generation = generation;
             entry.state = MachineState::Connected;
@@ -140,6 +142,14 @@ impl Machines {
             features,
             hub_id: None,
         })
+    }
+
+    pub(super) fn is_for_test(&self, id: &MachineId) -> bool {
+        self.inner
+            .table()
+            .entries
+            .get(id)
+            .is_some_and(|e| e.for_test)
     }
 
     /// `refresh_token` of a machine of `connect_for_test`; `None` for any other machine.

@@ -169,6 +169,17 @@ impl RemoteKind {
     }
 }
 
+impl RemoteKind {
+    /// The data link's remote command (ADR-39-1): only waits until its stdin closes, as the
+    /// end of [`RemoteKind::hold`] does. It starts nothing: the connection's forward did.
+    pub(crate) fn data_hold(self) -> RemoteCmd {
+        match self {
+            RemoteKind::Linux => RemoteCmd::sh("cat >/dev/null"),
+            RemoteKind::Windows => RemoteCmd::powershell("[void][Console]::In.ReadToEnd()"),
+        }
+    }
+}
+
 /// An open forward.
 #[async_trait::async_trait]
 pub(crate) trait Forward: Send {
