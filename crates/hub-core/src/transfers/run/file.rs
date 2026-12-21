@@ -490,7 +490,8 @@ impl Run {
             }
             let fresh = l.k == 0;
             let sha = Arc::new(Mutex::new(Sha256::new()));
-            if l.k < l.size {
+            // An empty file is written too: Y puts only a part it has.
+            if l.k < l.size || l.size == 0 {
                 let broke = Arc::new(AtomicBool::new(false));
                 let body = Tap {
                     inner: read.body,

@@ -1927,3 +1927,22 @@ async fn a_moved_top_stays_when_a_folder_in_it_did_not_arrive() {
         ("failed".into(), Some("PERMISSION_DENIED".into()))
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_large_file_cut_to_nothing_arrives_empty() {
+    let s = setup("copy", None, vec![dir(""), file("big", 9 * MIB)]).await;
+    s.fake.add_x("/x/src/big", Vec::new(), MTIME + 1);
+    assert_eq!(run(&s).await, EndState::Done);
+    assert_eq!(
+        s.fake.calls(),
+        vec![
+            "read /x/src/big@0",
+            "discard 1",
+            "read /x/src/big@0",
+            "write 1@0",
+            "finish 1 file",
+            "finish 0 dir",
+        ]
+    );
+    assert_eq!(s.fake.y.lock().unwrap()["/y/in/src/big"], Vec::<u8>::new());
+}

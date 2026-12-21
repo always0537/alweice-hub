@@ -296,6 +296,8 @@ impl Side for Fake {
                 length: Some(have),
             });
         }
+        // Opened as the target opens it, so an empty write leaves an empty part.
+        self.parts.lock().unwrap().entry(seq.clone()).or_default();
         let mut got = 0u64;
         while let Some(chunk) = body.next().await {
             match chunk {
