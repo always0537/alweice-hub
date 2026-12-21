@@ -8,6 +8,8 @@ use super::db::{self, ItemState};
 use super::{Run, Stop};
 use crate::files::transfer::TransferKind;
 
+const ITEM_GONE: &str = "ITEM_GONE";
+
 /// What happens to the originals of a top.
 enum Originals {
     /// Into the trash, or deleted (`forever`).
@@ -50,7 +52,7 @@ impl Run {
 
     /// The original of item `i`, which is at Y now, goes (I3b); when it cannot, the item failed
     /// and the original stays.
-    pub(super) async fn trash_original(&mut self, i: usize) -> Result<(), Stop> {
+    pub(super) async fn trash_original(&mut self, i: usize, again: bool) -> Result<(), Stop> {
         let t = self.top_of(i);
         let forever = match self.originals(t) {
             Originals::Go { forever } => forever,
@@ -67,15 +69,22 @@ impl Run {
         let (top, rel) = (PathBuf::from(&self.items[i].top), self.items[i].rel.clone());
         let from = self.ctx.from.clone();
         let (top, rel, entry) = (&top, rel.as_str(), entry.as_deref());
+        let mut sent = 0;
         let gone = self
-            .must(
-                &from,
-                |x| async move { x.trash(top, rel, entry, forever).await },
-            )
+            .must(&from, |x| {
+                sent += 1;
+                async move { x.trash(top, rel, entry, forever).await }
+            })
             .await?;
+        // Sent before (its answer lost, or the run stopped before it was written): gone now
+        // means it went then. Which trash item it went into is not known.
+        let again = again || sent > 1;
         match gone {
             Ok(entry) => {
                 self.keep_entry(t, entry).await;
+                self.set_item(i, ItemState::Done, None, None, false).await;
+            }
+            Err(e) if again && e.code() == Some(ITEM_GONE) => {
                 self.set_item(i, ItemState::Done, None, None, false).await;
             }
             Err(e) => {

@@ -659,7 +659,7 @@ impl Run {
             }
             if it.state == ItemState::Placed {
                 self.drain(&mut pool).await?;
-                self.trash_original(i).await?;
+                self.trash_original(i, true).await?;
                 continue;
             }
             match it.kind {
@@ -833,7 +833,7 @@ impl Run {
         }
         // Written before the original goes: a restart then moves it, and does not send it again.
         self.set_item(i, ItemState::Placed, None, saved, true).await;
-        self.trash_original(i).await
+        self.trash_original(i, false).await
     }
 }
 

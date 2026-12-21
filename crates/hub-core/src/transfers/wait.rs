@@ -81,16 +81,15 @@ impl Waiter {
     ) -> Result<TransferClient, Cancelled> {
         let mut said = self.said(t).await;
         loop {
-            if cancel.is_cancelled() {
-                return Err(Cancelled);
+            // First too: a machine whose link is up while every request to it fails would
+            // otherwise be asked, and run again, at once and again.
+            tokio::select! {
+                _ = cancel.cancelled() => return Err(Cancelled),
+                _ = tokio::time::sleep(ASK_EVERY) => {}
             }
             match self.links.client(m).await {
                 Ok(client) => return Ok(client),
                 Err(e) => self.say(t, &mut said, reason(m, &e)).await,
-            }
-            tokio::select! {
-                _ = cancel.cancelled() => return Err(Cancelled),
-                _ = tokio::time::sleep(ASK_EVERY) => {}
             }
         }
     }

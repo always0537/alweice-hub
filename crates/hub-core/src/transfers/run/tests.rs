@@ -1562,7 +1562,7 @@ async fn a_machine_that_goes_away_is_waited_for_and_the_file_goes_on() {
     );
     tokio::time::sleep(Duration::from_secs(12)).await;
     let asked = links.asked.lock().unwrap().clone();
-    assert_eq!(asked.len(), 3, "asked at 0, 5 and 10 seconds");
+    assert_eq!(asked.len(), 2, "asked at 5 and 10 seconds");
     assert_eq!(asked[1] - asked[0], Duration::from_secs(5));
     // The reason was written already.
     assert_eq!(changes.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -1945,4 +1945,140 @@ async fn a_large_file_cut_to_nothing_arrives_empty() {
         ]
     );
     assert_eq!(s.fake.y.lock().unwrap()["/y/in/src/big"], Vec::<u8>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_while_a_failed_part_is_dropped_notes_it() {
+    let s = setup("copy", None, vec![dir(""), file("big", 9 * MIB)]).await;
+    let gate = Arc::new(Semaphore::new(0));
+    let held = gate.clone();
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let is_down = down.clone();
+    let mut discards = 0;
+    s.fake.hook(move |call| match call {
+        "write 1@0" => Some(fail_with("DISK_FULL")),
+        "discard 1" => {
+            discards += 1;
+            (discards == 1).then(|| Act::Hold(held.clone()))
+        }
+        "side m1" if is_down.load(std::sync::atomic::Ordering::SeqCst) => {
+            Some(Act::Fail(SideError::Machine(LinkError::MachineOffline)))
+        }
+        _ => None,
+    });
+    let cancel = CancellationToken::new();
+    let h = runner(&s).start(T.to_string(), cancel.clone());
+    while !s.fake.calls().contains(&"discard 1".to_string()) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    down.store(true, std::sync::atomic::Ordering::SeqCst);
+    cancel.cancel();
+    assert_eq!(to_end(h).await.0, EndState::Cancelled);
+    assert_eq!(
+        discards_of(&s.db).await,
+        vec![(Y.to_string(), format!("{T}-1"), "/y/in/src/big".to_string())]
+    );
+    gate.add_permits(1);
+}
+
+async fn discards_of(db: &Db) -> Vec<(String, String, String)> {
+    db.call(|c| {
+        let mut stmt = c.prepare("SELECT machine, id, dest FROM transfer_discards")?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect()
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_link_that_stays_up_while_requests_fail_is_asked_every_5_seconds() {
+    let s = setup("copy", None, vec![dir(""), file("big", 9 * MIB)]).await;
+    let mut writes = 0;
+    s.fake.hook(move |call| {
+        (call == "write 1@0").then(|| {
+            writes += 1;
+            (writes <= 3).then_some(Act::Fail(SideError::Machine(LinkError::MachineOffline)))
+        })?
+    });
+    let links = Arc::new(Links {
+        up: std::sync::atomic::AtomicBool::new(true),
+        asked: Mutex::default(),
+    });
+    let sides = WaiterSides {
+        fake: s.fake.clone(),
+        waiter: crate::transfers::wait::Waiter::new(
+            s.db.clone(),
+            links,
+            Arc::new(|_: &crate::transfers::TransferId| {}),
+        ),
+    };
+    let r = Runner::new(
+        s.db.clone(),
+        Arc::new(sides),
+        Arc::new(ManualClock::new(NOW)),
+    );
+    let mut h = r.start(T.to_string(), CancellationToken::new());
+    let mut waiting = Vec::new();
+    loop {
+        match h.events.recv().await.unwrap() {
+            RunEvent::Waiting => waiting.push(tokio::time::Instant::now()),
+            RunEvent::Resumed => h.resume(),
+            RunEvent::Ended(end) => {
+                assert_eq!(end, EndState::Done);
+                break;
+            }
+            RunEvent::Progress => {}
+        }
+    }
+    assert_eq!(waiting.len(), 3);
+    for pair in waiting.windows(2) {
+        assert!(pair[1] - pair[0] >= Duration::from_secs(5), "{waiting:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_original_already_gone_when_its_trash_is_sent_again_is_done() {
+    let s = setup("move", None, three_files()).await;
+    let mut tries = 0;
+    s.fake.hook(move |call| {
+        call.starts_with("trash \"b\"").then(|| {
+            tries += 1;
+            if tries == 1 {
+                // It went, but the answer was lost.
+                Act::Fail(SideError::Interrupted("cut".into()))
+            } else {
+                fail_with("ITEM_GONE")
+            }
+        })
+    });
+    assert_eq!(run(&s).await, EndState::Done);
+    assert_eq!(states(&items(&s.db).await), vec!["done"; 4]);
+    assert!(s.fake.calls().iter().any(|c| c.starts_with("trash \"\"")));
+
+    // Gone at the first send is the item's own error.
+    let s = setup("move", None, three_files()).await;
+    s.fake.hook(|call| {
+        call.starts_with("trash \"b\"")
+            .then(|| fail_with("ITEM_GONE"))
+    });
+    assert_eq!(run(&s).await, EndState::Partial);
+    assert_eq!(
+        items(&s.db).await[2],
+        ("failed".into(), Some("ITEM_GONE".into()))
+    );
+
+    // A placed original whose trash was sent before the run stopped.
+    let s = setup(
+        "move",
+        None,
+        vec![dir(""), file("a", 10).state("placed"), file("b", 10)],
+    )
+    .await;
+    s.fake.hook(|call| {
+        call.starts_with("trash \"a\"")
+            .then(|| fail_with("ITEM_GONE"))
+    });
+    assert_eq!(run(&s).await, EndState::Done);
+    assert_eq!(states(&items(&s.db).await), vec!["done"; 3]);
 }

@@ -425,13 +425,18 @@ impl Run {
                 Step::Failed(e) => break Err(e),
             }
         };
-        self.large = None;
         self.items[i].size = l.size;
         self.items[i].mtime = l.mtime;
         match result {
-            Ok(path) => self.placed(i, &path).await,
+            Ok(path) => {
+                self.large = None;
+                self.placed(i, &path).await
+            }
             Err(e) => {
+                // Still the part under way until it is dropped or noted: a cancel meanwhile
+                // drops the request, and `cancelled` takes it over.
                 self.drop_part(&part).await;
+                self.large = None;
                 self.set_item(i, ItemState::Failed, Some(&e), None, false)
                     .await;
                 Ok(())

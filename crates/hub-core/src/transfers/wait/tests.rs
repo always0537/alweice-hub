@@ -112,7 +112,7 @@ async fn it_asks_every_5_seconds_and_writes_each_new_reason() {
         .iter()
         .map(|at| at.duration_since(start).as_secs())
         .collect();
-    assert_eq!(asked, vec![0, 5, 10, 15, 20]);
+    assert_eq!(asked, vec![5, 10, 15, 20, 25]);
     // offline, updating, incompatible: the second offline changed nothing.
     assert_eq!(s.changes.load(Ordering::SeqCst), 3);
     assert_eq!(
