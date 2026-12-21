@@ -435,6 +435,14 @@ export const texts = {
   /** An item the panel could not change because the machine did not answer. */
   cantReachShort: "Can't reach this machine.",
   uploadStopped: 'The upload stopped.',
+  // Uploading from this device (PRD-38 S7).
+  upload: 'Upload',
+  uploadHere: 'Upload here',
+  uploadFiles: 'Upload files',
+  uploadFolder: 'Upload folder',
+  /** The upload under way: which file of how many, its name, and the sizes already formatted. */
+  uploadingProgress: (i: number, n: number, name: string, done: string, total: string) =>
+    `Uploading ${i} of ${n} · ${name} · ${done} / ${total}`,
   /** A name conflict, asked one at a time: the dialog's title. */
   conflictExists: (name: string) => `${name} already exists here.`,
   replace: 'Replace',

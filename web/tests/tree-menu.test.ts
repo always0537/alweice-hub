@@ -80,6 +80,8 @@ describe('the menu (V2)', () => {
       'Rename',
       'Download as zip',
       'Delete',
+      'Upload here',
+      'Upload folder',
       'New folder here',
       'Set as root',
     ])
@@ -121,6 +123,8 @@ describe('the menu (V2)', () => {
       'Rename',
       'Download as zip',
       'Delete',
+      'Upload here',
+      'Upload folder',
       'New folder here',
       'Set as root',
     ])
@@ -161,12 +165,24 @@ describe('protected items (V3)', () => {
     expect(menuItems()).toEqual(['Download as zip', 'Set as root'])
     await openMenu('/w/p/up')
     expect(menuNotes()).toEqual(['Hub needs this folder.'])
-    expect(menuItems()).toEqual(['Download as zip', 'New folder here', 'Set as root'])
+    expect(menuItems()).toEqual([
+      'Download as zip',
+      'Upload here',
+      'Upload folder',
+      'New folder here',
+      'Set as root',
+    ])
     await openMenu('/w/p/trash')
     expect(menuNotes()).toEqual(['Use Recently deleted to manage the trash.'])
     await openMenu('/w/p/home')
     expect(menuNotes()).toEqual(["Drives and your home folder can't be changed."])
-    expect(menuItems()).toEqual(['Download as zip', 'New folder here', 'Set as root'])
+    expect(menuItems()).toEqual([
+      'Download as zip',
+      'Upload here',
+      'Upload folder',
+      'New folder here',
+      'Set as root',
+    ])
     await openMenu('/w/p/a.txt')
     expect(menuNotes()).toEqual([])
     expect(menuItems()).toEqual(['Rename', 'Change', 'Download', 'Delete'])
