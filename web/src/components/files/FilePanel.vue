@@ -10,10 +10,14 @@
 //
 // While it shows, the root and the open folders are watched (I16): a folder whose stat changed
 // is read again, and a machine back reads everything again (it may have changed meanwhile).
+//
+// Recently deleted (PRD-38 C8) takes the tree's place, and the notices about it, while it is
+// open (a path typed in the bar that cannot be opened still says why); the tree is only hidden, never unmounted, so it is scrolled and opened as it was after.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { filesSupport, type StatItem } from '../../files/api'
 import { panelReady, panelState, toggleExpanded } from '../../files/panel'
+import { trashView } from '../../files/trashView'
 import { joinPath, parentOf, pathKey } from '../../files/path'
 import { watchStat, type WatchChange } from '../../files/watch'
 import {
@@ -40,6 +44,7 @@ import FileTree from './FileTree.vue'
 import JobQuestions from './JobQuestions.vue'
 import PanelBar from './PanelBar.vue'
 import PanelFooter from './PanelFooter.vue'
+import TrashView from './TrashView.vue'
 
 const loc = computed(() => panelState.location)
 const machine = computed(() => loc.value?.machine ?? 'local')
@@ -238,54 +243,56 @@ const smallBtn =
 <template>
   <div class="flex min-h-0 flex-1 flex-col" data-test="file-panel">
     <PanelBar @fail="typedError = $event" />
-    <p
-      v-if="notice === 'offline'"
-      role="status"
-      :class="[notePlace, 'text-muted']"
-      data-test="panel-offline"
-    >
-      {{ offlineText }}
-    </p>
-    <div
-      v-else-if="notice === 'incompatible'"
-      role="status"
-      :class="[notePlace, 'flex flex-wrap items-center gap-1.5 text-muted']"
-      data-test="panel-incompatible"
-    >
-      <span>{{ incompatibleText }}</span>
-      <button
-        v-if="canUpdateIt"
-        type="button"
-        :class="smallBtn"
-        :disabled="remoteBlocked !== null"
-        :data-tip="remoteBlocked ?? undefined"
-        data-test="panel-update"
-        @click="asking = { local: false, machines: [machine] }"
+    <template v-if="!trashView.open">
+      <p
+        v-if="notice === 'offline'"
+        role="status"
+        :class="[notePlace, 'text-muted']"
+        data-test="panel-offline"
       >
-        {{ texts.update }}
-      </button>
-      <button
-        v-if="canUpdateLocal"
-        type="button"
-        :class="smallBtn"
-        :disabled="localBlocked !== null"
-        :data-tip="localBlocked ?? undefined"
-        data-test="panel-update-local"
-        @click="asking = { local: true, machines: [] }"
+        {{ offlineText }}
+      </p>
+      <div
+        v-else-if="notice === 'incompatible'"
+        role="status"
+        :class="[notePlace, 'flex flex-wrap items-center gap-1.5 text-muted']"
+        data-test="panel-incompatible"
       >
-        {{ texts.updateLocal }}
-      </button>
-    </div>
-    <p
-      v-else-if="notice === 'outdated'"
-      role="status"
-      :class="[notePlace, 'text-muted']"
-      data-test="panel-outdated"
-    >
-      {{ outdatedText }}
-    </p>
+        <span>{{ incompatibleText }}</span>
+        <button
+          v-if="canUpdateIt"
+          type="button"
+          :class="smallBtn"
+          :disabled="remoteBlocked !== null"
+          :data-tip="remoteBlocked ?? undefined"
+          data-test="panel-update"
+          @click="asking = { local: false, machines: [machine] }"
+        >
+          {{ texts.update }}
+        </button>
+        <button
+          v-if="canUpdateLocal"
+          type="button"
+          :class="smallBtn"
+          :disabled="localBlocked !== null"
+          :data-tip="localBlocked ?? undefined"
+          data-test="panel-update-local"
+          @click="asking = { local: true, machines: [] }"
+        >
+          {{ texts.updateLocal }}
+        </button>
+      </div>
+      <p
+        v-else-if="notice === 'outdated'"
+        role="status"
+        :class="[notePlace, 'text-muted']"
+        data-test="panel-outdated"
+      >
+        {{ outdatedText }}
+      </p>
+    </template>
     <div
-      v-if="typedError ?? rootError"
+      v-if="typedError ?? (trashView.open ? null : rootError)"
       role="alert"
       :class="[notePlace, 'flex flex-wrap items-center gap-1.5 text-error']"
       data-test="panel-error"
@@ -304,7 +311,14 @@ const smallBtn =
     <p v-if="loc === null" class="p-3 text-[13px] text-muted" data-test="tree-loading">
       {{ texts.loading }}
     </p>
-    <FileTree v-else :rows="rows" :machine="machine" :stale="stale && hasTree" />
+    <FileTree
+      v-else
+      v-show="!trashView.open"
+      :rows="rows"
+      :machine="machine"
+      :stale="stale && hasTree"
+    />
+    <TrashView v-if="trashView.open && loc !== null" :machine="machine" />
     <PanelFooter />
     <JobQuestions />
     <ConflictDialog />

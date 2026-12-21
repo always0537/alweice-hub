@@ -39,6 +39,7 @@ import { fitLayout, focusContent, rightPanel } from './workspace/layout'
 import { activeTab, fileLinkState, startTabs } from './workspace/tabs'
 import { startRetarget } from './files/manage'
 import { startFilePanel } from './files/panel'
+import { startTrashView } from './files/trashView'
 import { startPathLinks } from './files/pathLinks'
 
 const router = useRouter()
@@ -145,6 +146,7 @@ trackGone(router)
 startTabs(router)
 startFileTabs()
 startFilePanel()
+startTrashView()
 startRetarget()
 startPathLinks()
 

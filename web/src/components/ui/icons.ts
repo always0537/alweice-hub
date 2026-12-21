@@ -19,6 +19,7 @@ export const iconPaths = {
   home: '<path d="M2.5 7.5L8 2.8l5.5 4.7"/><path d="M4 6.4v7.1h8V6.4"/><path d="M6.6 13.5V10h2.8v3.5"/>',
   folder: '<path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/>',
   file: '<path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/>',
+  trash: '<path d="M2.5 4.5h11M6.5 4.5V3h3v1.5"/><path d="M4 4.5l.7 9h6.6l.7-9"/><path d="M6.8 7v4M9.2 7v4"/>',
   close: '<path d="M4 4l8 8M12 4l-8 8"/>',
   menu: '<path d="M2.5 4h11M2.5 8h11M2.5 12h11"/>',
   stop: '<rect x="4" y="4" width="8" height="8" rx="1.5"/>',
