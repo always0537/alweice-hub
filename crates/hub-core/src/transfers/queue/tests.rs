@@ -976,3 +976,89 @@ async fn an_end_and_a_stuck_wait_are_noticed() {
         other => panic!("{other:?}"),
     }
 }
+
+// ---- A stalled engine is set aside under one lock (review of 5dbca9f) ----
+
+/// Real time: the race is between tasks waiting for the queue's lock, which is fair.
+#[tokio::test]
+async fn an_engine_that_stops_without_an_end_is_not_started_again_meanwhile() {
+    let r = rig();
+    // Not a ULID: its engine stops at once, without an end.
+    r.add("bad", 0, "m1").await;
+    {
+        let mut queue = r.transfers.0.queue.lock().await;
+        queue.launched.push("bad".to_string());
+        r.transfers.launch(&mut queue.engines, "bad".to_string());
+        // Its reader saw the end of the events and waits for this lock now.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Another event's `next` waits for it after the reader.
+        let other = r.transfers.clone();
+        tokio::spawn(async move { other.next().await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let queue = r.transfers.0.queue.lock().await;
+    assert_eq!(queue.launched, ["bad"]);
+    assert!(queue.stalled.contains("bad"));
+    assert!(queue.engines.is_empty());
+}
+
+// ---- Running is told at once (review of 5dbca9f) ----
+
+/// The states of transfer `t`'s events, in order.
+fn states_of(r: &Rig, t: &str) -> Vec<String> {
+    r.events()
+        .iter()
+        .filter(|e| e["transfer"]["id"] == t)
+        .map(|e| e["transfer"]["state"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn running_is_told_when_a_transfer_starts_and_when_its_turn_comes_back() {
+    let r = rig();
+    let down = Arc::new(AtomicBool::new(true));
+    let held = down_and_held(&r.fake, "m2", down.clone(), B);
+    let gate = gate(&r.fake);
+    r.add(A, 0, "m2").await;
+    r.add(B, 1, "m1").await;
+    r.transfers.enqueue(&A.to_string()).await;
+    r.until(B, "running").await;
+    r.idle(1).await;
+    // B holds on its read: no progress tells it runs.
+    assert_eq!(states_of(&r, B), ["running"]);
+    assert_eq!(&states_of(&r, A)[..2], ["queued", "running"]);
+    down.store(false, Ordering::SeqCst);
+    gate.notify_one();
+    r.until(A, "queued").await;
+    r.idle(1).await;
+    let before = states_of(&r, A).len();
+    held.add_permits(10);
+    r.until(A, "done").await;
+    r.idle(1).await;
+    let after = states_of(&r, A);
+    assert_eq!(after[before - 1], "queued");
+    assert_eq!(after[before], "running", "{after:?}");
+}
+
+// ---- Clearing leaves a transfer whose end is not told yet (review of 5dbca9f) ----
+
+#[tokio::test(start_paused = true)]
+async fn clearing_leaves_a_transfer_whose_engine_is_still_here() {
+    let r = rig();
+    let held = hold_reads(&r.fake, A);
+    r.add(A, 0, "m1").await;
+    let mut notices = r.transfers.notices();
+    r.transfers.enqueue(&A.to_string()).await;
+    r.until(A, "running").await;
+    // As its engine writes its end before the queue handles its `Ended`.
+    r.set(A, "done", None, Some(1)).await;
+    assert!(r.transfers.clear().await.unwrap().is_empty());
+    r.transfers.cleanup().await;
+    assert_eq!(r.ids().await, [A]);
+    held.add_permits(10);
+    r.until(A, "done").await;
+    r.idle(1).await;
+    assert_eq!(ends(&mut notices), [(A.to_string(), EndState::Done)]);
+    assert_eq!(r.transfers.clear().await.unwrap(), [A]);
+}

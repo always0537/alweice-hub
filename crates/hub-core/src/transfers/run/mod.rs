@@ -55,6 +55,8 @@ pub(crate) enum RunEvent {
     Waiting,
     /// The machine came back: it goes on once [`RunHandle::resume`] is called.
     Resumed,
+    /// It is written running: it started, or its turn came again after a wait.
+    Running,
     Ended(EndState),
 }
 
@@ -371,6 +373,7 @@ impl Run {
         {
             return;
         }
+        self.send(RunEvent::Running);
         self.shared
             .speed()
             .start(Instant::now(), self.shared.progress().1);
@@ -603,6 +606,7 @@ impl Run {
             _ = self.shared.resume.notified() => {}
         }
         self.set_state("running", None).await;
+        self.send(RunEvent::Running);
         self.shared
             .speed()
             .start(Instant::now(), self.shared.progress().1);

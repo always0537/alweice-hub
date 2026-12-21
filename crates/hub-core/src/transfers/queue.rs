@@ -82,6 +82,9 @@ struct Queue {
     /// Transfers whose engine stopped without an end and left them queued: started again only
     /// once the core starts again, not at once and again.
     stalled: HashSet<TransferId>,
+    /// Every engine started, in order.
+    #[cfg(test)]
+    launched: Vec<TransferId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -542,6 +545,8 @@ impl Transfers {
                 // Its engine wrote it queued and has not said so yet: it is not started twice.
                 Some(_) => {}
                 None => {
+                    #[cfg(test)]
+                    queue.launched.push(t.clone());
                     self.launch(&mut queue.engines, t);
                     return;
                 }
@@ -574,8 +579,15 @@ impl Transfers {
             }
             // It stopped without an end (its row could not be read or written, or the core is
             // stopping): its row stays as it is, for the next start of the core.
-            me.drop_engine(&t).await;
-            me.0.queue.lock().await.stalled.insert(t);
+            // Set aside under the same lock it is dropped with: a `next` between the two would
+            // start it again while this engine may still be writing it.
+            {
+                let mut queue = me.0.queue.lock().await;
+                if let Some(e) = queue.engines.remove(&t) {
+                    e.gone.cancel();
+                }
+                queue.stalled.insert(t);
+            }
             me.next().await;
         });
     }
@@ -588,7 +600,7 @@ impl Transfers {
 
     async fn on_event(&self, t: &TransferId, event: RunEvent) {
         match event {
-            RunEvent::Progress => self.publish(t).await,
+            RunEvent::Progress | RunEvent::Running => self.publish(t).await,
             RunEvent::Waiting => {
                 if let Some(e) = self.0.queue.lock().await.engines.get_mut(t) {
                     e.phase = Phase::Waiting;
@@ -726,34 +738,42 @@ impl Transfers {
     }
 
     /// Drops the transfers that ended (all of them, or those that ended before `before`) with
-    /// their items, and tells the browsers.
+    /// their items, and tells the browsers. One whose engine is still here is not: its end is
+    /// written before its `Ended` is handled, which reads the row to tell the end once.
     async fn drop_ended(&self, before: Option<i64>) -> Result<Vec<String>, String> {
+        let queue = self.0.queue.lock().await;
+        let engines: Vec<&TransferId> = queue.engines.keys().collect();
+        let engines = json!(engines).to_string();
         let cleared: Vec<String> = self
             .0
             .db
             .call(move |c| {
                 let tx = c.transaction()?;
-                let chosen = format!(
-                    "state IN {ENDED} AND (?1 IS NULL OR (ended IS NOT NULL AND ended < ?1))"
-                );
                 let ids = {
-                    let mut stmt =
-                        tx.prepare(&format!("SELECT id FROM transfers WHERE {chosen}"))?;
-                    stmt.query_map([before], |r| r.get(0))?
+                    let mut stmt = tx.prepare(&format!(
+                        "SELECT id FROM transfers
+                         WHERE state IN {ENDED}
+                               AND (?1 IS NULL OR (ended IS NOT NULL AND ended < ?1))
+                               AND id NOT IN (SELECT value FROM json_each(?2))"
+                    ))?;
+                    stmt.query_map(rusqlite::params![before, engines], |r| r.get(0))?
                         .collect::<rusqlite::Result<Vec<String>>>()?
                 };
+                let chosen = json!(ids).to_string();
                 tx.execute(
-                    &format!(
-                        "DELETE FROM transfer_items
-                         WHERE transfer IN (SELECT id FROM transfers WHERE {chosen})"
-                    ),
-                    [before],
+                    "DELETE FROM transfer_items
+                     WHERE transfer IN (SELECT value FROM json_each(?1))",
+                    [&chosen],
                 )?;
-                tx.execute(&format!("DELETE FROM transfers WHERE {chosen}"), [before])?;
+                tx.execute(
+                    "DELETE FROM transfers WHERE id IN (SELECT value FROM json_each(?1))",
+                    [&chosen],
+                )?;
                 tx.commit()?;
                 Ok(ids)
             })
             .await?;
+        drop(queue);
         if !cleared.is_empty() {
             (self.0.publish)(CHANGED, json!({ "cleared": cleared }));
         }
