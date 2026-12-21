@@ -1,10 +1,12 @@
 <script setup lang="ts">
-// The question before an update (PRD-35): which Hubs restart, the conversations that ends, and
-// that this computer goes first when it is behind; Update sends it. A refusal stays here, in the
-// core's terms (update.ts). The machines dialog shows it in the row whose button asked, the
-// sidebar in a modal (UpdateConfirm.vue): the machines dialog is a modal already.
+// The question before an update (PRD-35): which Hubs restart, the conversations that ends, that
+// this computer goes first when it is behind, and the transfers it pauses (PRD-39); Update sends
+// it. A refusal stays here, in the core's terms (update.ts). The machines dialog shows it in the
+// row whose button asked, the sidebar in a modal (UpdateConfirm.vue): the machines dialog is a
+// modal already.
 import { computed, onMounted, ref, useTemplateRef } from 'vue'
 import { ApiError, getHubInfo, startUpdate } from '../../api'
+import { transfers } from '../../files/transfers'
 import { waitForLocalUpdate } from '../../localUpdate'
 import { machineOf, machinesState } from '../../machines'
 import { session } from '../../session'
@@ -13,7 +15,9 @@ import { texts } from '../../texts'
 import {
   confirmText,
   runningCount,
+  transfersPausedBy,
   updateErrorText,
+  updatesLocal,
   type ResultText,
   type UpdatePlan,
 } from '../../update'
@@ -32,6 +36,11 @@ const text = computed(() =>
     plan,
     (id) => machineOf(id)?.name ?? id,
     (id) => runningCount(sessionsOf(id).sessions),
+    // Counted as the update goes: this computer's Hub included when it goes first.
+    transfersPausedBy(
+      { local: updatesLocal(machinesState, plan), machines: plan.machines },
+      transfers().value,
+    ),
   ),
 )
 
@@ -71,6 +80,7 @@ async function confirm() {
     </p>
     <ul class="flex flex-col gap-1 text-[13px]">
       <li v-for="(line, i) in text.lines" :key="i" data-test="update-line">{{ line }}</li>
+      <li v-if="text.transfers" data-test="update-transfers">{{ text.transfers }}</li>
     </ul>
     <p v-if="error" class="text-xs text-error" role="alert" data-test="update-error">
       <span>{{ error.label }}</span>

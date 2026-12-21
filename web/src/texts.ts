@@ -180,6 +180,11 @@ export const texts = {
   localFirst: (v: string) => `This computer is updated to ${v} first.`,
   runningConversations: (n: number) =>
     `${n} ${n === 1 ? 'conversation is' : 'conversations are'} running; the update ends ${n === 1 ? 'it' : 'them'}.`,
+  /** The transfers between machines an update pauses (PRD-39 decision 15). */
+  transfersPause: (n: number) =>
+    n === 1
+      ? '1 transfer will pause and continue after the update.'
+      : `${n} transfers will pause and continue after the update.`,
   localUpdating: 'Updating this computer… The page reloads when Alweice Hub is back.',
   batchRunning: 'Updating…',
   /** Each part only when there is something to say: `Updated 2. Already up to date: 1. Failed: gpu, box.` */
