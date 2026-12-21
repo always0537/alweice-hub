@@ -208,7 +208,7 @@ describe('the end (V6)', () => {
     expect(noticeText()).toBe('Moved 2 of 3. 1 failed.')
   })
 
-  it('a copy cancelled after a failure counts what it got through', async () => {
+  it('a copy cancelled after a failure counts what it got through of all it had', async () => {
     await local()
     await jobEvent(job('J1', { done: 1, total: 5 }))
     await jobEvent(
@@ -220,7 +220,7 @@ describe('the end (V6)', () => {
         results: [{ rel: 'a.txt', error: { code: 'IN_USE', message: 'in use' } }],
       }),
     )
-    expect(noticeText()).toBe('Copied 2 of 3. 1 failed.')
+    expect(noticeText()).toBe('Copied 2 of 5. 1 failed.')
   })
 
   it('cancelled: what was done is told, and it is dismissed', async () => {
@@ -228,7 +228,7 @@ describe('the end (V6)', () => {
     await jobEvent(job('J1', { op: 'move', done: 1, total: 3 }))
     await jobEvent(job('J1', { op: 'move', state: 'cancelled', done: 2, ok: 2, total: 3 }))
     expect(progress().exists()).toBe(false)
-    expect(noticeText()).toBe('Moved 2 items.')
+    expect(noticeText()).toBe('Moved 2 of 3.')
     expect(posts()).toEqual(['/api/files/jobs/J1/dismiss'])
   })
 
@@ -361,6 +361,18 @@ describe('what the notice counts (PRD38-S9)', () => {
     answer('POST /api/files/jobs/J2/dismiss', { status: 204 })
     await jobEvent(job('J2', { state: 'done', done: 4, ok: 1, total: 4 }))
     expect(noticeText()).toBe('Copied 1 item.')
+  })
+
+  it('cancelled part way: what it put there of all it had, not the sources (V9)', async () => {
+    const op = await paste('Copy', ['a.txt', 'b.txt', 'c.txt'])
+    await jobEvent(job('J1', { op, state: 'cancelled', done: 1, ok: 1, total: 3 }))
+    expect(noticeText()).toBe('Copied 1 of 3.')
+  })
+
+  it('one folder cancelled part way is not named as copied (V9)', async () => {
+    const op = await paste('Copy', ['src'])
+    await jobEvent(job('J1', { op, state: 'cancelled', done: 2, ok: 2, total: 5 }))
+    expect(noticeText()).toBe('Copied 2 of 5.')
   })
 
   it('files that failed in a copied folder: the files on both sides (V7)', async () => {

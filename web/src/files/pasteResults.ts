@@ -33,10 +33,11 @@ const firstName = (rel: string) => rel.split(/[\\/]/).find((n) => n !== '') ?? r
 function itemsOf(m: MachineId, job: Job, sources: string[] | null): NoticeItem[] {
   const items: NoticeItem[] = job.results.map((r) => ({ name: lastName(r.rel), error: r.error }))
   // `ok` counts files, not the items pasted: with nothing failed, the sources known here say
-  // what was done; with something failed, files on both sides make the "n of m" agree.
+  // what was done; with something failed, files on both sides make the "n of m" agree. A
+  // cancelled job did not get through its sources, so they would say too much.
   let count = job.ok
   let name: string = texts.oneItem
-  if (items.length === 0 && sources && job.ok > 0) {
+  if (job.state === 'done' && items.length === 0 && sources && job.ok > 0) {
     count = sources.length
     if (sources.length === 1) name = baseName(m, sources[0]!)
   }
@@ -70,7 +71,10 @@ function finish(m: MachineId, job: Job) {
   const items = itemsOf(m, job, sources)
   // Nothing done and nothing failed (moved where it already was, called off before it began):
   // nothing to tell.
-  if (items.length > 0) notify({ action: job.op === 'move' ? 'Moved' : 'Copied', items })
+  if (items.length > 0) {
+    const action = job.op === 'move' ? 'Moved' : 'Copied'
+    notify(job.state === 'cancelled' ? { action, items, total: job.total } : { action, items })
+  }
   if (job.op === 'move' && job.state === 'done' && sources) followMove(m, job, sources)
   // Another window may dismiss it first; either way it is off the list.
   void dismissJob(m, job.id).catch(() => {})
