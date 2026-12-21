@@ -1888,3 +1888,42 @@ async fn the_bytes_of_a_transfer_follow_files_that_changed() {
     assert_eq!(bytes, (7 + 9 * MIB + 100) as i64);
     assert_eq!(done_bytes, bytes);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_changed_small_file_that_fails_counts_at_its_new_size() {
+    let s = setup("copy", None, vec![dir(""), file("a", 10)]).await;
+    s.fake.add_x("/x/src/a", content(1, 7), MTIME + 1);
+    s.fake
+        .hook(|call| (call == "put_small 1").then(|| fail_with("DISK_FULL")));
+    assert_eq!(run(&s).await, EndState::Failed);
+    let (bytes, done_bytes): (i64, i64) =
+        s.db.call(|c| {
+            c.query_row("SELECT bytes, done_bytes FROM transfers", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!((bytes, done_bytes), (7, 7));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_moved_top_stays_when_a_folder_in_it_did_not_arrive() {
+    let s = setup("move", None, vec![dir(""), dir("d"), file("a", 10)]).await;
+    s.fake
+        .hook(|call| (call == "finish 1 dir").then(|| fail_with("PERMISSION_DENIED")));
+    assert_eq!(run(&s).await, EndState::Done);
+    let calls = s.fake.calls();
+    assert!(
+        calls.contains(&"trash \"a\" entry=None forever=false".to_string()),
+        "{calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.starts_with("trash \"\"")),
+        "{calls:?}"
+    );
+    assert_eq!(
+        items(&s.db).await[1],
+        ("failed".into(), Some("PERMISSION_DENIED".into()))
+    );
+}

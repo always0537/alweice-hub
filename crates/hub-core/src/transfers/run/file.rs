@@ -343,6 +343,11 @@ impl Run {
                 self.placed(i, &path).await?;
             }
             Small::Failed(e) => {
+                // Counted at the size it had last, as the transfer's bytes are.
+                if let Some((size, mtime)) = self.ctx.memo(self.items[i].seq).replanned {
+                    self.items[i].size = size;
+                    self.items[i].mtime = Some(mtime);
+                }
                 self.set_item(i, ItemState::Failed, Some(&e), None, false)
                     .await;
             }

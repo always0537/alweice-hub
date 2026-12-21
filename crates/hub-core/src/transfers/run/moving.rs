@@ -102,6 +102,14 @@ impl Run {
         if self.items[t].kind != Some(TransferKind::Dir) {
             return Ok(());
         }
+        // A folder that did not arrive may hold nothing, and X would let it go: only a file or
+        // link left in it keeps it there by itself.
+        let folder_failed = self.items.iter().any(|it| {
+            it.top == top && it.kind == Some(TransferKind::Dir) && it.state == ItemState::Failed
+        });
+        if folder_failed {
+            return Ok(());
+        }
         let Originals::Go { forever } = self.originals(Some(t)) else {
             return Ok(());
         };
