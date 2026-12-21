@@ -101,7 +101,10 @@ impl DataLinks {
         match self.machines.route(m) {
             Route::Up { .. } => {}
             Route::Offline => return Err(LinkError::MachineOffline),
-            Route::Incompatible => return Err(self.incompatible(m)),
+            Route::Incompatible => {
+                let (need, older) = self.incompatible(m);
+                return Err(LinkError::Incompatible { need, older });
+            }
         }
         let base = self.data_base(m).await?;
         Ok(TransferClient {
@@ -111,20 +114,18 @@ impl DataLinks {
         })
     }
 
-    /// Which Hub is older, and the version it needs (DESIGN-39 detail 22).
-    fn incompatible(&self, m: &MachineId) -> LinkError {
+    /// For an incompatible machine `m`: the version the older Hub needs, and which Hub that is
+    /// (DESIGN-39 detail 22).
+    pub(crate) fn incompatible(&self, m: &MachineId) -> (String, Older) {
         let view = self.machines.get(m);
         let remote_api = view.as_ref().and_then(|v| v.remote_api);
         if remote_api.is_some_and(|api| api < crate::API_VERSION) {
-            LinkError::Incompatible {
-                need: self.local_version.clone(),
-                older: m.clone(),
-            }
+            (self.local_version.clone(), m.clone())
         } else {
-            LinkError::Incompatible {
-                need: view.and_then(|v| v.remote_version).unwrap_or_default(),
-                older: LOCAL.to_string(),
-            }
+            (
+                view.and_then(|v| v.remote_version).unwrap_or_default(),
+                LOCAL.to_string(),
+            )
         }
     }
 

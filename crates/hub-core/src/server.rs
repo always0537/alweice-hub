@@ -67,7 +67,7 @@ use crate::transfers::TransferId;
 use crate::transfers::queue::{Publish, Transfers};
 use crate::transfers::run::Runner;
 use crate::transfers::run::sides::TransferSides;
-use crate::transfers::wait::Waiter;
+use crate::transfers::wait::{MachineProbe, Waiter};
 use crate::update_api::{self, Updates};
 use crate::web::WebFiles;
 
@@ -1023,7 +1023,10 @@ pub async fn serve(
     let datalinks = DataLinks::new((*machines).clone(), config.hooks.version().to_string());
     // The engine reaches this machine through the state it is part of, so it is made with it.
     let state = Arc::new_cyclic(|weak: &Weak<AppState>| {
-        let links = Arc::new(datalinks.clone());
+        let probe = Arc::new(MachineProbe {
+            datalinks: datalinks.clone(),
+            machines: (*machines).clone(),
+        });
         // Called while a transfer waits, so it only hands the change to the queue.
         let state = weak.clone();
         let on_change = Arc::new(move |t: &TransferId| {
@@ -1031,7 +1034,8 @@ pub async fn serve(
                 state.transfers.changed(t);
             }
         });
-        let waiter = Waiter::new(db.clone(), links, on_change);
+        let on_stuck = Arc::new(|_: &TransferId| {});
+        let waiter = Waiter::new(db.clone(), probe, on_change, on_stuck);
         let sides = Arc::new(TransferSides::new(weak.clone(), waiter));
         let runner = Runner::new(db.clone(), sides.clone(), config.clock.clone());
         #[cfg(feature = "test-hooks")]
