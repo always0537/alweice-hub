@@ -205,6 +205,8 @@ struct Memo {
     resent: bool,
     /// When it first went waiting for breaking off.
     since: Option<Instant>,
+    /// Its size and time since it changed, for a try started again after a wait.
+    replanned: Option<(u64, i64)>,
 }
 
 impl Ctx {

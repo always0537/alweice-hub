@@ -95,6 +95,7 @@ async fn small(ctx: Arc<Ctx>, mut job: SmallJob) -> Small {
                     return Small::Failed(changed_error());
                 }
                 memo.changed = true;
+                memo.replanned = Some((size, mtime));
                 ctx.set_memo(job.seq, memo);
                 let _ = db::set_planned(&ctx.db, &ctx.t, job.seq, size, mtime).await;
                 if size > SMALL_MAX {
@@ -236,12 +237,16 @@ enum Step {
 impl Run {
     fn small_job(&self, i: usize) -> SmallJob {
         let it = &self.items[i];
+        let (size, mtime) = match self.ctx.memo(it.seq).replanned {
+            Some((size, mtime)) => (size, Some(mtime)),
+            None => (it.size, it.mtime),
+        };
         SmallJob {
             seq: it.seq,
             src: self.src(i),
             dest: self.dest(i),
-            size: it.size,
-            mtime: it.mtime,
+            size,
+            mtime,
             mode: it.mode,
             conflict: it.answer,
         }

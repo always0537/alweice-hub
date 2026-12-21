@@ -1831,3 +1831,35 @@ async fn a_large_file_at_y_counts_while_its_original_goes() {
     assert_eq!(to_end(h).await.0, EndState::Done);
     assert_eq!(transfer(&s.db).await.done_bytes, (9 * MIB) as i64);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_changed_small_file_started_again_after_a_wait_keeps_its_new_plan() {
+    let s = setup("copy", None, vec![dir(""), file("a", 10), file("b", 10)]).await;
+    s.fake.add_x("/x/src/a", content(1, 12), MTIME + 1);
+    // `a`, read again after its change, is under way when `b` finds Y gone: `b` is held
+    // until then, and `a` until it is dropped.
+    let (a_gate, b_gate) = (Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(0)));
+    let (mut a_puts, mut b_reads, mut b_puts) = (0, 0, 0);
+    s.fake.hook(move |call| match call {
+        "read /x/src/b@0" => {
+            b_reads += 1;
+            (b_reads == 1).then(|| Act::Hold(b_gate.clone()))
+        }
+        "put_small 1" => {
+            a_puts += 1;
+            (a_puts == 1).then(|| {
+                b_gate.add_permits(1);
+                Act::Hold(a_gate.clone())
+            })
+        }
+        "put_small 2" => {
+            b_puts += 1;
+            (b_puts == 1).then_some(Act::Fail(SideError::Machine(LinkError::MachineOffline)))
+        }
+        _ => None,
+    });
+    assert_eq!(run(&s).await, EndState::Done);
+    assert_eq!(states(&items(&s.db).await), vec!["done"; 3]);
+    assert_eq!(s.fake.y.lock().unwrap()["/y/in/src/a"], content(1, 12));
+    assert!(s.fake.calls().iter().any(|c| c.starts_with("wait m1")));
+}
