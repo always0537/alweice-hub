@@ -403,6 +403,61 @@ async fn no_trash_when_the_folder_cannot_be_made() {
     assert!(s.roots().is_empty());
 }
 
+/// Every path under `dir`, so a test can see that nothing was made.
+fn tree(dir: &Path) -> Vec<String> {
+    walk_no_follow(dir)
+        .map(|e| e.unwrap().rel)
+        .collect::<Vec<_>>()
+}
+
+#[tokio::test]
+async fn a_trash_folder_already_there_can_hold() {
+    let s = setup();
+    let first = s.home().join("a.txt");
+    fs::write(&first, b"a").unwrap();
+    s.trash.put(&first, Reason::Deleted).await.unwrap();
+    let (roots, files) = (s.roots(), tree(s.tmp.path()));
+    assert!(s.trash.can_hold(&s.home().join("b.txt")));
+    assert_eq!(s.roots(), roots);
+    assert_eq!(tree(s.tmp.path()), files);
+}
+
+#[tokio::test]
+async fn a_trash_folder_that_could_be_made_can_hold() {
+    let s = setup();
+    let other = s.tmp.path().join("other");
+    fs::create_dir(&other).unwrap();
+    s.volumes.add(&other, "other-drive");
+    let files = tree(s.tmp.path());
+    assert!(s.trash.can_hold(&s.home().join("a.txt")));
+    assert!(s.trash.can_hold(&other.join("a.txt")));
+    assert!(s.roots().is_empty());
+    assert_eq!(tree(s.tmp.path()), files);
+    assert!(!s.data().join("trash").exists());
+}
+
+#[tokio::test]
+async fn a_drive_root_or_a_missing_drive_cannot_hold() {
+    let s = setup();
+    let drive_root = s.tmp.path().ancestors().last().unwrap();
+    assert!(!s.trash.can_hold(drive_root));
+    let other = s.tmp.path().join("other");
+    s.volumes.add(&other, "other-drive");
+    assert!(!s.trash.can_hold(&other.join("a.txt")));
+    // Something that is not a folder at the trash folder's name.
+    let blocked = s.tmp.path().join("blocked");
+    fs::create_dir(&blocked).unwrap();
+    s.volumes.add(&blocked, "blocked-drive");
+    fs::write(
+        blocked.join(format!(".alweice-trash-{}", hub_tag(&s.data()))),
+        b"",
+    )
+    .unwrap();
+    assert!(!s.trash.can_hold(&blocked.join("a.txt")));
+    assert!(s.roots().is_empty());
+    assert!(!other.exists());
+}
+
 #[tokio::test]
 async fn an_item_already_gone_is_item_gone() {
     let s = setup();

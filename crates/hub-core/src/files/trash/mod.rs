@@ -234,6 +234,30 @@ impl Trash {
         Ok(id)
     }
 
+    /// Whether an item at `path` could go into a trash on its drive (ADR-38-1): its trash
+    /// folder is a folder already, or could be made in a folder that is there. Only looks:
+    /// nothing is made and `trash_roots` is not written. Touches the file system: call it off
+    /// the async threads. A wrong `true` costs nothing lasting; the move itself says `NO_TRASH`.
+    pub(crate) fn can_hold(&self, path: &Path) -> bool {
+        let Ok(root) = trash_folder(
+            &*self.volumes,
+            &self.data_dir,
+            self.home.as_deref(),
+            &self.tag,
+            path,
+        ) else {
+            return false;
+        };
+        match fs::symlink_metadata(&root) {
+            Ok(meta) => meta.is_dir(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => root
+                .parent()
+                .and_then(|p| fs::symlink_metadata(p).ok())
+                .is_some_and(|m| m.is_dir()),
+            Err(_) => false,
+        }
+    }
+
     /// Counts the bytes of the item at `at` in the background and writes them to its row.
     pub(crate) fn count_size(&self, id: &str, at: PathBuf) {
         let (db, events, log, id) = (

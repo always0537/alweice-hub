@@ -103,3 +103,15 @@ fn json_has_code_and_message() {
         json!({"code": "ITEM_GONE", "message": "This item is no longer here."})
     );
 }
+
+#[test]
+fn changed_is_a_409() {
+    let e = ItemError::changed();
+    assert_eq!(e.code, ItemCode::Changed);
+    assert_eq!(
+        (e.code_str(), e.status(), e.message.as_str()),
+        ("CHANGED", StatusCode::CONFLICT, "changed while copying")
+    );
+    let api = e.into_api();
+    assert_eq!((api.status, api.code), (StatusCode::CONFLICT, "CHANGED"));
+}

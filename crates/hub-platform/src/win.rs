@@ -83,6 +83,11 @@ pub(crate) fn is_file_in_use(error: &io::Error) -> bool {
     error.raw_os_error() == Some(32)
 }
 
+/// See `crate::unix_mode`.
+pub(crate) fn unix_mode(_meta: &fs::Metadata) -> Option<u32> {
+    None
+}
+
 /// See `crate::copy_link`. A junction reads as a folder link here, so it is copied as one.
 pub(crate) fn copy_link(link: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::fs::{FileTypeExt, symlink_dir, symlink_file};

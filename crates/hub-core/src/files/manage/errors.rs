@@ -17,6 +17,8 @@ pub(crate) enum ItemCode {
     PathLocked,
     NoTrash,
     SkippedNewConflict,
+    /// The item changed while it was being copied (PRD-39 decision 13).
+    Changed,
     Failed,
 }
 
@@ -71,6 +73,10 @@ impl ItemError {
         )
     }
 
+    pub(crate) fn changed() -> ItemError {
+        ItemError::new(ItemCode::Changed, "changed while copying")
+    }
+
     pub(crate) fn size_mismatch() -> ItemError {
         ItemError::new(ItemCode::Failed, SIZE_MISMATCH)
     }
@@ -88,6 +94,7 @@ impl ItemError {
             ItemCode::PathLocked => "PATH_LOCKED",
             ItemCode::NoTrash => "NO_TRASH",
             ItemCode::SkippedNewConflict => "SKIPPED_NEW_CONFLICT",
+            ItemCode::Changed => "CHANGED",
             ItemCode::Failed => "FAILED",
         }
     }
@@ -95,7 +102,9 @@ impl ItemError {
     pub(crate) fn status(&self) -> StatusCode {
         match self.code {
             ItemCode::ItemGone => StatusCode::NOT_FOUND,
-            ItemCode::InUse | ItemCode::SkippedNewConflict => StatusCode::CONFLICT,
+            ItemCode::InUse | ItemCode::SkippedNewConflict | ItemCode::Changed => {
+                StatusCode::CONFLICT
+            }
             ItemCode::PermissionDenied => StatusCode::BAD_REQUEST,
             ItemCode::DiskFull => StatusCode::INSUFFICIENT_STORAGE,
             ItemCode::PathLocked => StatusCode::FORBIDDEN,
