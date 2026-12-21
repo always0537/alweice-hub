@@ -175,7 +175,8 @@ impl Shared {
 }
 
 pub(crate) struct RunHandle {
-    /// Progress (at most once a second while running), Waiting, Resumed, then Ended once.
+    /// Running (once it starts, and each time its turn comes back), Progress (at most once a
+    /// second while running), Waiting, Resumed, then Ended once.
     pub events: UnboundedReceiver<RunEvent>,
     shared: Arc<Shared>,
 }

@@ -989,14 +989,23 @@ async fn an_engine_that_stops_without_an_end_is_not_started_again_meanwhile() {
         let mut queue = r.transfers.0.queue.lock().await;
         queue.launched.push("bad".to_string());
         r.transfers.launch(&mut queue.engines, "bad".to_string());
-        // Its reader saw the end of the events and waits for this lock now.
+        // A task waiting for a lock cannot be seen, so these two waits only put them in line:
+        // the reader, which saw the events end, then another event's `next`. Were a wait too
+        // short the race would not be met and the test would pass without proving anything; it
+        // cannot fail for it.
         tokio::time::sleep(Duration::from_millis(200)).await;
-        // Another event's `next` waits for it after the reader.
         let other = r.transfers.clone();
-        tokio::spawn(async move { other.next().await });
+        let next = tokio::spawn(async move { other.next().await });
         tokio::time::sleep(Duration::from_millis(200)).await;
+        drop(queue);
+        next.await.unwrap();
     }
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    for _ in 0..500 {
+        if r.transfers.0.queue.lock().await.stalled.contains("bad") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let queue = r.transfers.0.queue.lock().await;
     assert_eq!(queue.launched, ["bad"]);
     assert!(queue.stalled.contains("bad"));
