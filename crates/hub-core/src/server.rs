@@ -805,7 +805,7 @@ impl RunningServer {
     }
 
     /// The transfers wait through `waiter` from now on, one with fake machines.
-    // For the tests of PRD39-S5 and S6, inside this crate.
+    // For the tests of PRD39-S6.
     #[cfg(feature = "test-hooks")]
     #[allow(dead_code)]
     pub(crate) fn replace_waiter_for_test(&self, waiter: Waiter) {
@@ -1034,7 +1034,12 @@ pub async fn serve(
                 state.transfers.changed(t);
             }
         });
-        let on_stuck = Arc::new(|_: &TransferId| {});
+        let state = weak.clone();
+        let on_stuck = Arc::new(move |t: &TransferId| {
+            if let Some(state) = state.upgrade() {
+                state.transfers.stuck(t);
+            }
+        });
         let waiter = Waiter::new(db.clone(), probe, on_change, on_stuck);
         let sides = Arc::new(TransferSides::new(weak.clone(), waiter));
         let runner = Runner::new(db.clone(), sides.clone(), config.clock.clone());
