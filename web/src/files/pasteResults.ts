@@ -28,21 +28,21 @@ const lastName = (rel: string) =>
     .split(/[\\/]/)
     .filter((n) => n !== '')
     .at(-1) ?? rel
+/** A result for a whole source refused before the work began. */
+const refusedFirst = (r: Job['results'][number]) =>
+  !/[\\/]/.test(r.rel) && (r.error.code === 'PATH_LOCKED' || r.error.code === 'ITEM_GONE')
 const firstName = (rel: string) => rel.split(/[\\/]/).find((n) => n !== '') ?? rel
 
 function itemsOf(m: MachineId, job: Job, sources: string[] | null): NoticeItem[] {
   const items: NoticeItem[] = job.results.map((r) => ({ name: lastName(r.rel), error: r.error }))
   // Only one top item gives the name of what was done; else a count says it.
   const name = sources?.length === 1 ? baseName(m, sources[0]!) : texts.oneItem
-  // `done` counts only what a copy got through, but also what a move on one disk failed:
-  // finished, every item was dealt with, so `total` says it for both. Cancelled, only `done`
-  // says how far it got; a copy's failures are not in it, a move's may be.
-  const ok =
-    job.state === 'done'
-      ? Math.max(0, job.total - job.results.length)
-      : job.op === 'copy'
-        ? job.done
-        : Math.max(0, job.done - job.results.length)
+  // How the core counts (PRD38-S3): a copy raises `done` only for what it got through (or was
+  // told to skip); a move on one disk raises it also for what failed. A source refused before
+  // the work began (gone, or a protected item moved) has a result but is in neither `done` nor
+  // `total`, so it is not taken off a move's `done`.
+  const counted = job.results.filter((r) => !refusedFirst(r)).length
+  const ok = job.op === 'copy' ? job.done : Math.max(0, job.done - counted)
   for (let i = 0; i < ok; i++) items.push({ name })
   return items
 }

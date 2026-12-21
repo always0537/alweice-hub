@@ -287,12 +287,28 @@ describe('after a move (V7)', () => {
       job('J1', {
         op,
         state: 'done',
-        done: 2,
-        total: 2,
+        // b.txt, refused before the work began, is counted in neither.
+        done: 1,
+        total: 1,
         results: [{ rel: 'b.txt', error: { code: 'PATH_LOCKED', message: 'Hub needs this.' } }],
       }),
     )
     expect(heard).toEqual([{ machine: 'local', from: '/w/p/a.txt', to: '/w/p/docs/a.txt' }])
+    expect(noticeText()).toBe('Moved 1 of 2. 1 failed.')
+  })
+
+  it('a source gone before the move began is told as failed, the rest as moved', async () => {
+    const op = await paste('Cut')
+    await jobEvent(
+      job('J1', {
+        op,
+        state: 'done',
+        done: 1,
+        total: 1,
+        results: [{ rel: 'b.txt', error: { code: 'ITEM_GONE', message: 'no longer here' } }],
+      }),
+    )
+    expect(noticeText()).toBe('Moved 1 of 2. 1 failed.')
   })
 
   it('not for a copy', async () => {
