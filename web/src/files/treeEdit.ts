@@ -54,7 +54,8 @@ export function startRename(m: MachineId, row: EntryRow): void {
 /** Closes the field; the focus goes back to its row (a new folder's: the folder's). */
 export function cancelEdit(): void {
   const e = treeEdit.edit
-  if (!e) return
+  // Sent already: it happens whatever is pressed now, and the tree has to follow it.
+  if (!e || treeEdit.busy) return
   treeEdit.edit = null
   treeEdit.busy = false
   const path = e.kind === 'rename' ? e.path : e.root ? null : e.folder
@@ -85,21 +86,25 @@ export async function submitEdit(name: string): Promise<void> {
     if (edit.kind === 'new') {
       // An empty name goes too: the core says why it is not one.
       const path = await mkdir(m, edit.folder, name)
-      if (treeEdit.edit !== edit) return
-      treeEdit.edit = null
-      treeEdit.focus = { machine: m, path }
+      if (treeEdit.edit === edit) {
+        treeEdit.edit = null
+        treeEdit.focus = { machine: m, path }
+      }
       await refreshFolder(m, edit.folder)
       return
     }
     if (!(await confirmWorkFolders(m, [edit.path]))) {
+      treeEdit.busy = false
       if (treeEdit.edit === edit) cancelEdit()
       return
     }
     if (treeEdit.edit !== edit) return
     const path = await rename(m, edit.path, name)
-    if (treeEdit.edit !== edit) return
-    treeEdit.edit = null
-    treeEdit.focus = { machine: m, path }
+    // The panel may have moved meanwhile; what was renamed is followed all the same.
+    if (treeEdit.edit === edit) {
+      treeEdit.edit = null
+      treeEdit.focus = { machine: m, path }
+    }
     retargetSelection(m, edit.path, path)
     await retargetPath(m, edit.path, path)
     const parent = parentOf(m, path)

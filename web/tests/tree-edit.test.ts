@@ -8,7 +8,7 @@ import { clearSelection, provideConfirmWorkFolders, selection } from '../src/fil
 import { treeEdit } from '../src/files/treeEdit'
 import { activeTab, openFile } from '../src/workspace/tabs'
 import { closeRightPanel, resetRightPanel } from '../src/workspace/layout'
-import { answer, error, sessionOf, settle, useFakeCore, wrapper } from './harness'
+import { answer, error, later, sessionOf, settle, useFakeCore, wrapper } from './harness'
 import {
   byTest,
   dir,
@@ -243,6 +243,32 @@ describe('the field’s own menu', () => {
     expect(e.defaultPrevented).toBe(false)
     expect(wrapper.get('[data-test=row-menu]').attributes('data-open')).toBe('false')
     expect(document.activeElement).toBe(fieldEl())
+  })
+})
+
+describe('Escape once the name is sent', () => {
+  it('does not stop the tree, the tab and the selection following the rename', async () => {
+    await tree()
+    answer('POST /api/files/link', { status: 200, body: { code: 'c1' } })
+    answer('GET /api/files/content?path=%2Fw%2Fp%2Fa.md&offset=0', 'pending')
+    answer('GET /api/files/content?path=%2Fw%2Fp%2Ffinal.md&offset=0', 'pending')
+    openFile('local', '/w/p/a.md')
+    await settle()
+    await openMenu('/w/p/a.md')
+    await pick('Rename')
+    const slow = later()
+    answer(RENAME, slow.reply)
+    answer(LIST('/w/p'), page('/w/p', [dir('docs'), file('final.md')], { parent: '/w' }))
+    await field().setValue('final.md')
+    await field().trigger('keydown', { key: 'Enter' })
+    await field().trigger('keydown', { key: 'Escape' })
+    await settle()
+    expect(byTest('tree-name-field').exists()).toBe(true)
+    slow.give({ status: 200, body: { path: '/w/p/final.md' } })
+    await settle()
+    expect(activeTab.value).toEqual({ kind: 'file', machine: 'local', path: '/w/p/final.md' })
+    expect(names()).toEqual(['docs', 'final.md'])
+    expect(byTest('tree-name-field').exists()).toBe(false)
   })
 })
 
