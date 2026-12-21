@@ -123,6 +123,8 @@ describe('the folder menu (V1)', () => {
     await openMenu('/w/p/docs')
     expect(menuItems()).toEqual([
       'Rename',
+      'Copy',
+      'Cut',
       'Download as zip',
       'Delete',
       'Upload here',

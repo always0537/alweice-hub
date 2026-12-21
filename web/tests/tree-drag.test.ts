@@ -58,6 +58,9 @@ const job: Job = {
 class Carried {
   data = new Map<string, string>()
   effectAllowed = 'uninitialized'
+  // No files: the upload, given what is dragged as `Files`, finds nothing to send.
+  items = []
+  files = []
   get types() {
     return [...this.data.keys()]
   }
@@ -152,9 +155,10 @@ describe('dragging rows (V8)', () => {
 
   it("files from the computer, or rows of another machine, are not this drop's", async () => {
     await local()
+    // Files are the upload's (PRD38-S7), which takes them instead.
     const files = new Carried()
     files.setData('Files', '')
-    expect(fire(rowOf('/w/p/docs').element, 'dragover', files).defaultPrevented).toBe(false)
+    fire(rowOf('/w/p/docs').element, 'dragover', files)
     fire(rowOf('/w/p/docs').element, 'drop', files)
 
     const other = new Carried()
