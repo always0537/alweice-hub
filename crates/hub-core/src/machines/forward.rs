@@ -33,7 +33,7 @@ use axum::{Extension, Json, Router};
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 
-use super::{MachineId, Reason, Route};
+use super::{HttpClient, MachineId, Machines, Reason, Route};
 use crate::auth::Auth;
 use crate::error::ApiError;
 use crate::files::upload::idle_limited;
@@ -252,7 +252,9 @@ async fn forward(
         body,
         page_host,
     };
-    send_to(&state, &id, first, &out).await
+    send_to(&state.machines, &id, first, None, &out)
+        .await
+        .unwrap_or_else(NotSent::into_response)
 }
 
 /// `GET /api/<rest>` of machine `id`, sent by this core itself rather than passed on from a
@@ -286,51 +288,113 @@ pub(crate) async fn forward_get(
         body: Bytes::new(),
         page_host: None,
     };
-    send_to(state, id, first, &out).await
+    send_to(&state.machines, id, first, None, &out)
+        .await
+        .unwrap_or_else(NotSent::into_response)
+}
+
+/// What became of a request that got no answer to give back (see [`send_to`]).
+#[derive(Debug)]
+pub(crate) enum NotSent {
+    /// No answer: the connection could not be made or broke off. Nothing reads why yet: the
+    /// transfer client (PRD-39) will.
+    Unreachable(#[allow(dead_code)] String),
+    /// The request could not be put together.
+    Invalid,
+    /// Its token was read again, and then the machine was no longer up.
+    Gone(Route),
+    /// The remote's sign-in turned it away and its token could not be read again: the machine
+    /// was taken offline (`hub_missing`).
+    HubMissing,
+    /// A request sent once only was turned away at the remote's sign-in, and a new token was
+    /// read: it can be sent again from the start.
+    TokenRenewed,
+}
+
+impl NotSent {
+    /// The answer [`forward`] gives for it.
+    fn into_response(self) -> Response {
+        match self {
+            NotSent::Unreachable(_) | NotSent::TokenRenewed => ApiError::machine_unreachable(),
+            NotSent::Invalid => ApiError::not_found(),
+            NotSent::Gone(Route::Incompatible) => ApiError::machine_incompatible(),
+            NotSent::Gone(_) | NotSent::HubMissing => ApiError::machine_offline(),
+        }
+        .into_response()
+    }
 }
 
 /// Sends `out` to machine `id` at `first`; when the remote's sign-in turns it away, reads the
-/// machine's token again and sends it once more.
-async fn send_to(state: &AppState, id: &MachineId, first: Target, out: &Outgoing<'_>) -> Response {
-    match send(state, &first, out).await {
-        Ok(Tried::Answer(resp)) => return resp,
-        Ok(Tried::AuthError) => {}
-        Err(e) => return e.into_response(),
+/// machine's token again and sends it once more, to `base` when given and otherwise to the
+/// route's (the `Host` and token are always the route's).
+pub(crate) async fn send_to(
+    machines: &Machines,
+    id: &MachineId,
+    first: Target,
+    base: Option<&str>,
+    out: &Outgoing<'_>,
+) -> Result<Response, NotSent> {
+    match send(machines.http(), &first, out).await? {
+        Tried::Answer(resp) => return Ok(resp),
+        Tried::AuthError => {}
     }
     // The remote core restarted with a new token, or its hub is gone: the request was turned
     // away at its sign-in gate, so sending it again is safe whatever the method.
-    if !state.machines.refresh_token(id).await {
-        return hub_missing(state, id).await;
+    if !machines.refresh_token(id).await {
+        return Err(hub_missing(machines, id).await);
     }
-    let again = match state.machines.route(id) {
-        Route::Up { base, host, token } => Target { base, host, token },
-        Route::Offline => return ApiError::machine_offline().into_response(),
-        Route::Incompatible => return ApiError::machine_incompatible().into_response(),
+    let again = match machines.route(id) {
+        Route::Up {
+            base: route_base,
+            host,
+            token,
+        } => Target {
+            base: base.map_or(route_base, str::to_string),
+            host,
+            token,
+        },
+        gone => return Err(NotSent::Gone(gone)),
     };
-    match send(state, &again, out).await {
-        Ok(Tried::Answer(resp)) => resp,
-        Ok(Tried::AuthError) => hub_missing(state, id).await,
-        Err(e) => e.into_response(),
+    match send(machines.http(), &again, out).await? {
+        Tried::Answer(resp) => Ok(resp),
+        Tried::AuthError => Err(hub_missing(machines, id).await),
     }
 }
 
-struct Target {
-    base: String,
-    host: String,
-    token: String,
+/// Sends `req`, whose body cannot be sent again, to machine `id` at `to`, once. When the
+/// remote's sign-in turns it away, the machine's token is read again for the next request
+/// ([`NotSent::TokenRenewed`]), or the machine goes offline when it cannot be.
+pub(crate) async fn send_once(
+    machines: &Machines,
+    id: &MachineId,
+    to: &Target,
+    req: axum::http::Request<Body>,
+) -> Result<Response, NotSent> {
+    match exchange(machines.http(), to, req, None).await? {
+        Tried::Answer(resp) => Ok(resp),
+        Tried::AuthError if machines.refresh_token(id).await => Err(NotSent::TokenRenewed),
+        Tried::AuthError => Err(hub_missing(machines, id).await),
+    }
+}
+
+/// Where one try goes: `base` (`http://127.0.0.1:<port>`) with the remote's `Host` and token.
+pub(crate) struct Target {
+    pub(crate) base: String,
+    pub(crate) host: String,
+    pub(crate) token: String,
 }
 
 /// The request as it goes out, every try the same.
-struct Outgoing<'a> {
-    method: &'a Method,
+pub(crate) struct Outgoing<'a> {
+    pub(crate) method: &'a Method,
     /// With the query.
-    path: &'a str,
-    headers: &'a HeaderMap,
+    pub(crate) path: &'a str,
+    pub(crate) headers: &'a HeaderMap,
     /// Added after [`request_headers`], replacing any of the same name.
-    extra: HeaderMap,
-    body: Bytes,
+    pub(crate) extra: HeaderMap,
+    pub(crate) body: Bytes,
     /// For a picture page: the `Host` it was asked for here, which its policy is to name.
-    page_host: Option<&'a str>,
+    pub(crate) page_host: Option<&'a str>,
 }
 
 enum Tried {
@@ -354,21 +418,21 @@ pub(crate) fn is_auth_error(status: StatusCode, body: &[u8]) -> bool {
 }
 
 /// The remote's hub no longer lets this core in: the machine goes offline (`hub_missing`).
-async fn hub_missing(state: &AppState, id: &MachineId) -> Response {
-    state.machines.disconnect(id, Reason::HubMissing).await;
-    ApiError::machine_offline().into_response()
+async fn hub_missing(machines: &Machines, id: &MachineId) -> NotSent {
+    machines.disconnect(id, Reason::HubMissing).await;
+    NotSent::HubMissing
 }
 
 /// One try.
-async fn send(state: &AppState, to: &Target, out: &Outgoing<'_>) -> Result<Tried, ApiError> {
+async fn send(http: &HttpClient, to: &Target, out: &Outgoing<'_>) -> Result<Tried, NotSent> {
     let mut req = axum::http::Request::builder()
         .method(out.method.clone())
         .uri(format!("{}{}", to.base, out.path))
         .body(Body::from(out.body.clone()))
-        .map_err(|_| ApiError::not_found())?;
+        .map_err(|_| NotSent::Invalid)?;
     *req.headers_mut() = request_headers(out.headers, &to.host, &to.token);
     req.headers_mut().extend(out.extra.clone());
-    exchange(state, to, req, out.page_host).await
+    exchange(http, to, req, out.page_host).await
 }
 
 /// `files/upload` (ADR-38-3): the body goes on as it comes, never read whole, so the request
@@ -406,37 +470,30 @@ async fn send_upload(
         out.headers_mut()
             .insert(header::CONTENT_LENGTH, len.clone());
     }
-    match exchange(state, &to, out, None).await {
-        Ok(Tried::Answer(resp)) => resp,
-        Ok(Tried::AuthError) if state.machines.refresh_token(id).await => {
-            ApiError::machine_unreachable().into_response()
-        }
-        Ok(Tried::AuthError) => hub_missing(state, id).await,
-        Err(e) => e.into_response(),
-    }
+    send_once(&state.machines, id, &to, out)
+        .await
+        .unwrap_or_else(NotSent::into_response)
 }
 
 /// Sends `req` to the remote at `to`. Only an answer that may be an auth error is read whole
 /// (those are small); every other body is streamed.
 async fn exchange(
-    state: &AppState,
+    http: &HttpClient,
     to: &Target,
     req: axum::http::Request<Body>,
     page_host: Option<&str>,
-) -> Result<Tried, ApiError> {
-    let resp = state
-        .machines
-        .http()
+) -> Result<Tried, NotSent> {
+    let resp = http
         .request(req)
         .await
-        .map_err(|_| ApiError::machine_unreachable())?;
+        .map_err(|e| NotSent::Unreachable(e.to_string()))?;
     let (parts, incoming) = resp.into_parts();
     let headers = response_headers(&parts.headers);
     let body = match parts.status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::LOCKED => {
             let whole = axum::body::to_bytes(Body::new(incoming), BODY_LIMIT)
                 .await
-                .map_err(|_| ApiError::machine_unreachable())?;
+                .map_err(|e| NotSent::Unreachable(e.to_string()))?;
             if is_auth_error(parts.status, &whole) {
                 return Ok(Tried::AuthError);
             }
