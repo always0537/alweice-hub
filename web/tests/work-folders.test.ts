@@ -118,7 +118,7 @@ describe('the question (V9)', () => {
     await chats([sessionOf('S9', { title: 'Win', cwd: 'C:\\Work\\P' })], 'windows')
     const asked = confirmWorkFolders('m1', ['c:/work'])
     await settle()
-    expect(title()).toBe('1 chats work in this folder:')
+    expect(title()).toBe('1 chat works in this folder:')
     expect(named()).toEqual(['Win'])
     await press('Continue')
     expect(await asked).toBe(true)
