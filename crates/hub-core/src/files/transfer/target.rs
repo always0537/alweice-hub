@@ -1,6 +1,7 @@
 //! The target side of a transfer (PRD-39 C1b), on the machine the files arrive at: the check of
-//! names and conflicts (I4), and each file's part, written from where it stopped (I5). The
-//! routes and the transfer engine on this machine use the same functions.
+//! names and conflicts (I4), each file's part, written from where it stopped (I5), and putting
+//! a file whose hash is right, a folder or a link at its name (I6). The routes and the transfer
+//! engine on this machine use the same functions.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -32,8 +33,12 @@ use crate::files::list::ListError;
 use crate::files::manage::conflicts::{self, Conflict};
 use crate::files::manage::errors::{ItemCode, ItemError};
 use crate::files::manage::names;
+use crate::files::manage::place::{OnExists, place_part};
 use crate::files::manage::protect::{path_locked, protected};
-use crate::files::upload::{check_upload_headers, idle_limited, rel_ok, target};
+use crate::files::trash::{Reason, remove_item};
+use crate::files::upload::{
+    check_upload_headers, idle_limited, keep_folder_beside, rel_ok, target,
+};
 use crate::log::Log;
 use crate::server::{AppState, Db};
 
@@ -307,6 +312,17 @@ impl Parts {
         Turn { hashed, cancel }
     }
 
+    /// Drops what is kept for `id` once it is placed or discarded, unless someone waits for it.
+    fn forget(&self, id: &FileId) {
+        let mut by_id = self.by_id.lock().unwrap_or_else(|p| p.into_inner());
+        if by_id
+            .get(id)
+            .is_some_and(|slot| Arc::strong_count(slot) == 1)
+        {
+            by_id.remove(id);
+        }
+    }
+
     /// The length of the part at `part`; 0 when there is none.
     async fn length(&self, id: &FileId, part: &Path) -> Result<u64, ApiError> {
         let _turn = self.take(id).await;
@@ -544,6 +560,362 @@ pub(crate) async fn put_part(
             (e.status, Json(body)).into_response()
         }
         Err(WriteError::Api(e)) => e.into_response(),
+    }
+}
+
+/// What to do when the name is taken (decision 8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OnConflict {
+    Replace,
+    Keep,
+    Fail,
+}
+
+/// I6: what to put at `dest` for the file id `id`. A file needs `size`, `sha256` and `mtime`; a
+/// link needs `target`; `mode` is left out where the source has none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Finish {
+    pub id: FileId,
+    pub dest: PathBuf,
+    pub kind: TransferKind,
+    pub size: Option<u64>,
+    pub sha256: Option<String>,
+    pub mtime: Option<i64>,
+    pub mode: Option<u32>,
+    pub target: Option<String>,
+    pub conflict: OnConflict,
+}
+
+/// `409 PART_MISMATCH`: the part is not there, or not as long as the file.
+fn part_mismatch() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "PART_MISMATCH",
+        "The part of this file is missing or not its size.",
+    )
+}
+
+/// `409 HASH_MISMATCH`: what arrived is not the file that was sent.
+fn hash_mismatch() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "HASH_MISMATCH",
+        "What arrived does not match the file that was sent.",
+    )
+}
+
+/// Where the file id was put already, if it was.
+async fn placed(state: &AppState, id: &FileId) -> Result<Option<PathBuf>, ApiError> {
+    let id = id.as_str().to_string();
+    state
+        .db
+        .call(move |c| {
+            c.query_row(
+                "SELECT path FROM transfer_placed WHERE id = ?1",
+                [id],
+                |r| r.get::<_, String>(0),
+            )
+            .map(|p| Some(PathBuf::from(p)))
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                e => Err(e),
+            })
+        })
+        .await
+        .map_err(|e| state.internal("read the placed transfer files", e))
+}
+
+/// Notes that the file id is at `path` now, so a finish sent again answers the same. It is
+/// there whether or not this is written: a failure is logged, not answered.
+async fn record_placed(state: &AppState, id: &FileId, path: &Path, sha256: &str) {
+    let (id, path, sha256) = (
+        id.as_str().to_string(),
+        path.to_string_lossy().into_owned(),
+        sha256.to_string(),
+    );
+    let at = state.config.clock.now().saturating_mul(1000);
+    let written = state
+        .db
+        .call(move |c| {
+            c.execute(
+                "INSERT OR REPLACE INTO transfer_placed (id, path, sha256, at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![id, path, sha256, at],
+            )
+        })
+        .await;
+    if let Err(e) = written {
+        state
+            .log
+            .error(&format!("Could not note a placed transfer file: {e}"));
+    }
+}
+
+fn on_exists(state: &AppState, conflict: OnConflict) -> OnExists<'_> {
+    match conflict {
+        OnConflict::Replace => OnExists::ReplaceVia(&*state.files.trash),
+        OnConflict::Keep => OnExists::KeepBoth,
+        OnConflict::Fail => OnExists::Fail,
+    }
+}
+
+fn hex(digest: &[u8]) -> String {
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// I6: puts the file, folder or link of `f.id` at `f.dest`, or where `f.conflict` says. Where
+/// it went; the same place again, touching nothing, once the id was put somewhere.
+pub(crate) async fn finish(state: &AppState, f: &Finish) -> Result<PathBuf, ApiError> {
+    let part = checked_part(state, &f.id, &f.dest).await?;
+    let file = match f.kind {
+        TransferKind::File => {
+            let (Some(size), Some(sha256), Some(mtime)) = (f.size, f.sha256.as_deref(), f.mtime)
+            else {
+                return Err(ApiError::bad_request(
+                    "A file needs \"size\", \"sha256\" and \"mtime\".",
+                ));
+            };
+            if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(ApiError::bad_request("\"sha256\" must be 64 hex digits."));
+            }
+            Some((size, sha256.to_ascii_lowercase(), mtime))
+        }
+        TransferKind::Link if f.target.as_deref().is_none_or(str::is_empty) => {
+            return Err(ApiError::bad_request("A link needs its \"target\"."));
+        }
+        _ => None,
+    };
+    let parts = &state.files.transfer_parts;
+    let mut turn = parts.take(&f.id).await;
+    if let Some(path) = placed(state, &f.id).await? {
+        return Ok(path);
+    }
+    let done = match (f.kind, file) {
+        (TransferKind::File, Some((size, sha256, mtime))) => {
+            finish_file(state, f, &part, &mut turn, size, &sha256, mtime).await
+        }
+        (TransferKind::Dir, _) => finish_dir(state, f).await,
+        _ => finish_link(state, f, &part).await,
+    };
+    drop(turn);
+    if done.is_ok() {
+        parts.forget(&f.id);
+    }
+    done
+}
+
+async fn finish_file(
+    state: &AppState,
+    f: &Finish,
+    part: &Path,
+    turn: &mut Turn,
+    size: u64,
+    sha256: &str,
+    mtime: i64,
+) -> Result<PathBuf, ApiError> {
+    match tokio::fs::symlink_metadata(part).await {
+        Ok(meta) if meta.is_file() && meta.len() == size => {}
+        Ok(_) => return Err(part_mismatch()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(part_mismatch()),
+        Err(e) => return Err(ItemError::from_io(&e).into_api()),
+    }
+    let hashed = match &*turn.hashed {
+        Some(h) if h.len == size => h.clone(),
+        _ => hash_first(part, size)
+            .await
+            .map_err(|e| ItemError::from_io(&e).into_api())?,
+    };
+    if hex(&hashed.sha.finalize()) != sha256 {
+        *turn.hashed = None;
+        let _ = tokio::fs::remove_file(part).await;
+        return Err(hash_mismatch());
+    }
+    set_times(part, Some(mtime), f.mode).await?;
+    // A failure leaves the part: the engine discards it (I7) or tries again.
+    let path = place_part(part, &f.dest, on_exists(state, f.conflict))
+        .await
+        .map_err(ItemError::into_api)?;
+    record_placed(state, &f.id, &path, sha256).await;
+    Ok(path)
+}
+
+/// Sets the modification time (before a rename, which keeps it) and the Linux mode of `path`.
+async fn set_times(path: &Path, mtime: Option<i64>, mode: Option<u32>) -> Result<(), ApiError> {
+    let path = path.to_path_buf();
+    blocking(move || {
+        let set = || -> io::Result<()> {
+            if let Some(ms) = mtime {
+                hub_platform::set_modified(&path, ms)?;
+            }
+            if let Some(mode) = mode {
+                hub_platform::set_unix_mode(&path, mode)?;
+            }
+            Ok(())
+        };
+        set().map_err(|e| ItemError::from_io(&e).into_api())
+    })
+    .await
+}
+
+/// A folder: made, or merged with the folder already there; its time and mode set once all in
+/// it is done. A file or link of its name is a conflict.
+async fn finish_dir(state: &AppState, f: &Finish) -> Result<PathBuf, ApiError> {
+    let dest = f.dest.clone();
+    let at = dest.clone();
+    let blocker = blocking(move || {
+        if fs::metadata(&at).is_ok_and(|m| m.is_dir()) {
+            return Ok(false);
+        }
+        match fs::symlink_metadata(&at) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(ItemError::from_io(&e).into_api()),
+        }
+    })
+    .await?;
+    let mut path = dest.clone();
+    let mut kept = false;
+    if blocker {
+        match f.conflict {
+            OnConflict::Fail => return Err(ItemError::skipped_new_conflict().into_api()),
+            OnConflict::Replace => match state.files.trash.put(&dest, Reason::Replaced).await {
+                // Gone already: its name is free, as if it had been moved away.
+                Ok(_)
+                | Err(ItemError {
+                    code: ItemCode::ItemGone,
+                    ..
+                }) => {}
+                Err(e) => return Err(e.into_api()),
+            },
+            OnConflict::Keep => {
+                let from = dest.clone();
+                path = blocking(move || keep_folder_beside(&from)).await?;
+                kept = true;
+            }
+        }
+    }
+    let made = path.clone();
+    blocking(move || fs::create_dir_all(&made).map_err(|e| ItemError::from_io(&e).into_api()))
+        .await?;
+    set_times(&path, f.mtime, f.mode).await?;
+    // Only a folder kept beside a file is noted: sent again, it would make another.
+    if kept {
+        record_placed(state, &f.id, &path, "").await;
+    }
+    Ok(path)
+}
+
+/// A link: made at the part's name, then put at its own like a file, so a half-made link never
+/// has the real name.
+async fn finish_link(state: &AppState, f: &Finish, part: &Path) -> Result<PathBuf, ApiError> {
+    let target = f.target.clone().unwrap_or_default();
+    let (at, to) = (part.to_path_buf(), target.clone());
+    blocking(move || {
+        match remove_item(&at) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                return Err(ItemError::from_io(&e).into_api());
+            }
+            _ => {}
+        }
+        hub_platform::make_link(&to, &at).map_err(|e| match e.kind() {
+            io::ErrorKind::Unsupported => ItemError::link_unsupported(&to).into_api(),
+            _ => ItemError::from_io(&e).into_api(),
+        })
+    })
+    .await?;
+    match place_part(part, &f.dest, on_exists(state, f.conflict)).await {
+        Ok(path) => {
+            record_placed(state, &f.id, &path, "").await;
+            Ok(path)
+        }
+        Err(e) => {
+            let at = part.to_path_buf();
+            let _ = tokio::task::spawn_blocking(move || remove_item(&at)).await;
+            Err(e.into_api())
+        }
+    }
+}
+
+/// I6's body: `{"id", "dest", "kind", "size", "sha256", "mtime", "mode", "target", "conflict"}`.
+fn parse_finish(state: &AppState, body: &Map<String, Value>) -> Result<Finish, ApiError> {
+    let id = FileId::parse(crate::body::string_field(body, "id")?)
+        .ok_or_else(|| ApiError::bad_request("\"id\" must be <transfer id>-<number>."))?;
+    let dest = absolute(state, crate::body::string_field(body, "dest")?)?;
+    let kind = body
+        .get("kind")
+        .cloned()
+        .and_then(|k| serde_json::from_value::<TransferKind>(k).ok())
+        .ok_or_else(|| ApiError::bad_request("\"kind\" must be file, dir or link."))?;
+    let conflict = parse_conflict(body.get("conflict").and_then(Value::as_str))?;
+    let optional = |key: &str| match body.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => Ok(Some(v)),
+    };
+    let wrong = |key: &str| ApiError::bad_request(format!("\"{key}\" has the wrong type."));
+    let size = match optional("size")? {
+        None => None,
+        Some(v) => Some(v.as_u64().ok_or_else(|| wrong("size"))?),
+    };
+    let sha256 = match optional("sha256")? {
+        None => None,
+        Some(v) => Some(v.as_str().ok_or_else(|| wrong("sha256"))?.to_string()),
+    };
+    let mtime = match optional("mtime")? {
+        None => None,
+        Some(v) => Some(v.as_i64().ok_or_else(|| wrong("mtime"))?),
+    };
+    let mode = match optional("mode")? {
+        None => None,
+        Some(v) => Some(
+            v.as_u64()
+                .and_then(|m| u32::try_from(m).ok())
+                .ok_or_else(|| wrong("mode"))?,
+        ),
+    };
+    let target = match optional("target")? {
+        None => None,
+        Some(v) => Some(v.as_str().ok_or_else(|| wrong("target"))?.to_string()),
+    };
+    Ok(Finish {
+        id,
+        dest,
+        kind,
+        size,
+        sha256,
+        mtime,
+        mode,
+        target,
+        conflict,
+    })
+}
+
+fn parse_conflict(raw: Option<&str>) -> Result<OnConflict, ApiError> {
+    match raw {
+        Some("replace") => Ok(OnConflict::Replace),
+        Some("keep") => Ok(OnConflict::Keep),
+        Some("fail") => Ok(OnConflict::Fail),
+        _ => Err(ApiError::bad_request(
+            "\"conflict\" must be replace, keep or fail.",
+        )),
+    }
+}
+
+/// `POST /api/files/transfer/finish {...}`: `{"path"}`.
+pub(crate) async fn post_finish(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let done = async {
+        crate::files::allow_files(auth.as_deref(), &headers)?;
+        let body = crate::body::object(body)?;
+        let f = parse_finish(&state, &body)?;
+        finish(&state, &f).await
+    };
+    match done.await {
+        Ok(path) => Json(json!({ "path": path.to_string_lossy() })).into_response(),
+        Err(e) => e.into_response(),
     }
 }
 

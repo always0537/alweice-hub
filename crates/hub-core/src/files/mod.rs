@@ -192,6 +192,10 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
             transfer::PART_PATH,
             axum::routing::get(transfer::target::get_part).put(transfer::target::put_part),
         )
+        .route(
+            transfer::FINISH_PATH,
+            axum::routing::post(transfer::target::post_finish),
+        )
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),

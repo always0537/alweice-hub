@@ -16,6 +16,7 @@ pub(crate) const HASH_PATH: &str = "/api/files/transfer/hash";
 pub(crate) const TRASH_PATH: &str = "/api/files/transfer/trash";
 pub(crate) const CHECK_PATH: &str = "/api/files/transfer/check";
 pub(crate) const PART_PATH: &str = "/api/files/transfer/part";
+pub(crate) const FINISH_PATH: &str = "/api/files/transfer/finish";
 pub(crate) const FILE_PATH: &str = "/api/files/transfer/file";
 
 /// What an item of a transfer is. Anything else (a FIFO, a device) is not sent.

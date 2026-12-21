@@ -458,7 +458,7 @@ fn first_file(dir: &Path) -> Option<PathBuf> {
 }
 
 /// A new, empty folder beside `file`, named as "keep both" names a folder (`shots (1)`).
-fn keep_folder_beside(file: &Path) -> Result<PathBuf, ApiError> {
+pub(crate) fn keep_folder_beside(file: &Path) -> Result<PathBuf, ApiError> {
     let (Some(parent), Some(name)) = (file.parent(), file.file_name()) else {
         return Err(cannot_make_folder());
     };
