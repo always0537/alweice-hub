@@ -547,7 +547,8 @@ function toggleMenu(row: EntryRow) {
 }
 
 function onContextMenu(row: EntryRow, e: MouseEvent) {
-  if (stale) return
+  // A name being typed keeps the browser's own menu (paste, copy).
+  if (stale || renaming(row)) return
   e.preventDefault()
   openMenu(row, { x: e.clientX, y: e.clientY })
 }

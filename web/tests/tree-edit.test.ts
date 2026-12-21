@@ -232,6 +232,20 @@ describe('renaming (V10)', () => {
   })
 })
 
+describe('the field’s own menu', () => {
+  it('a right click in the name field is the browser’s, not the row’s', async () => {
+    await tree()
+    await openMenu('/w/p/a.md')
+    await pick('Rename')
+    const e = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+    field().element.dispatchEvent(e)
+    await settle()
+    expect(e.defaultPrevented).toBe(false)
+    expect(wrapper.get('[data-test=row-menu]').attributes('data-open')).toBe('false')
+    expect(document.activeElement).toBe(fieldEl())
+  })
+})
+
 describe('renaming: reasons (V11)', () => {
   it('the core’s reason shows beside the field, which stays', async () => {
     await tree()
