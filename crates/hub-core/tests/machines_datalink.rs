@@ -25,6 +25,15 @@ fn remote_cats(r: &common::machines::Rig) -> usize {
         .unwrap()
 }
 
+/// Waits until both forwards' remote commands run. ssh listens on the local end before the
+/// remote command has started, and the data link is the last step before the machine is
+/// connected, so its `cat` may come a moment after.
+fn until_two_cats(r: &common::machines::Rig) {
+    eventually(Duration::from_secs(10), "two remote cats", || {
+        remote_cats(r) == 2
+    });
+}
+
 #[test]
 fn the_data_link_opens_and_closes_with_the_connection() {
     let Some(mut r) = rig(true) else {
@@ -33,7 +42,7 @@ fn the_data_link_opens_and_closes_with_the_connection() {
     r.add_container("m");
     r.c.restart();
     r.wait_state("m", MachineState::Connected, CONNECT_WITHIN);
-    assert_eq!(remote_cats(&r), 2, "{}", r.log());
+    until_two_cats(&r);
 
     r.disconnect("m", Reason::Disconnected);
     eventually(Duration::from_secs(10), "no remote cat", || {
@@ -42,7 +51,7 @@ fn the_data_link_opens_and_closes_with_the_connection() {
 
     r.connect("m");
     assert_eq!(r.view("m").state, MachineState::Connected);
-    assert_eq!(remote_cats(&r), 2, "{}", r.log());
+    until_two_cats(&r);
     r.c.machines().remove(&"m".to_string());
     eventually(Duration::from_secs(10), "no remote cat", || {
         remote_cats(&r) == 0
