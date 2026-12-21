@@ -83,7 +83,6 @@ enum Try {
 }
 
 async fn small(ctx: Arc<Ctx>, mut job: SmallJob) -> Small {
-    ctx.delay().await;
     let mut memo = ctx.memo(job.seq);
     let mut breaks = 0;
     loop {
@@ -266,6 +265,8 @@ impl Run {
         while pool.order.len() >= SMALL_AT_ONCE {
             self.pump(pool).await?;
         }
+        // Here, not in the file's task: one file after another waits, as a large one does.
+        self.ctx.delay().await;
         pool.order.push_back(i);
         self.launch(pool, i);
         Ok(())

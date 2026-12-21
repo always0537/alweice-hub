@@ -104,6 +104,8 @@ impl Runner {
 
     /// Runs transfer `t` in the background until it ends or `cancel` fires. While a machine
     /// cannot be used it waits for it itself, saying so with [`RunEvent::Waiting`].
+    // Only the tests start a transfer until PRD39-S4b's queue does.
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub(crate) fn start(&self, t: TransferId, cancel: CancellationToken) -> RunHandle {
         let (events, rx) = unbounded_channel();
         let shared = Arc::new(Shared::default());
@@ -158,6 +160,8 @@ impl Shared {
     }
 }
 
+// Read by the tests until PRD39-S4b's queue reads it.
+#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
 pub(crate) struct RunHandle {
     /// Progress (at most once a second while running), Waiting, Resumed, then Ended once.
     pub events: UnboundedReceiver<RunEvent>,
@@ -166,6 +170,7 @@ pub(crate) struct RunHandle {
 
 impl RunHandle {
     /// After `Resumed`: its turn has come; it goes on running.
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pub(crate) fn resume(&self) {
         self.shared.resume.notify_one();
     }
@@ -226,7 +231,7 @@ impl Ctx {
 
     fn file_id(&self, seq: u64) -> FileId {
         FileId::parse(&format!("{}-{seq}", self.t))
-            .unwrap_or_else(|| unreachable!("a transfer id is a ULID"))
+            .unwrap_or_else(|| unreachable!("the run checked its id first"))
     }
 }
 
@@ -326,6 +331,10 @@ impl Run {
     }
 
     async fn run(mut self) {
+        // Its files' ids are made from it: anything but a ULID gives none.
+        if FileId::parse(&format!("{}-0", self.ctx.t)).is_none() {
+            return;
+        }
         let Ok(Some((transfer, items))) = db::load(&self.ctx.db, &self.ctx.t).await else {
             return;
         };
@@ -377,7 +386,8 @@ impl Run {
             .filter(|it| it.state == ItemState::Failed)
             .count() as u64;
         let ended = self.clock.now().saturating_mul(1000);
-        let written = db::end(
+        // Told even when it could not be written: the caller must not wait for it forever.
+        let _ = db::end(
             &self.ctx.db,
             &self.ctx.t,
             end.name(),
@@ -386,9 +396,7 @@ impl Run {
             self.shared.progress(),
         )
         .await;
-        if written.is_ok() {
-            self.send(RunEvent::Ended(end));
-        }
+        self.send(RunEvent::Ended(end));
     }
 
     /// What ends cancelled: the part of the large file under way is dropped (small ones Y drops

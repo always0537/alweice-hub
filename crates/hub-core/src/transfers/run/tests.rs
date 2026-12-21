@@ -1022,7 +1022,7 @@ async fn a_large_file_that_broke_off_goes_on_from_the_part_length() {
     let s = setup("copy", None, vec![dir(""), file("big", 9 * MIB)]).await;
     let mut once = true;
     s.fake.hook(move |call| {
-        (call == "read /x/src/big@0" && std::mem::take(&mut once)).then(|| Act::Short(5 * MIB))
+        (call == "read /x/src/big@0" && std::mem::take(&mut once)).then_some(Act::Short(5 * MIB))
     });
     assert_eq!(run(&s).await, EndState::Done);
     assert_eq!(
@@ -1522,7 +1522,7 @@ async fn a_machine_that_goes_away_is_waited_for_and_the_file_goes_on() {
         "read /x/src/big@0" => Some(Act::Short(5 * MIB)),
         "part_length 1" => {
             lengths += 1;
-            (lengths == 1).then(|| Act::Fail(SideError::Machine(LinkError::MachineOffline)))
+            (lengths == 1).then_some(Act::Fail(SideError::Machine(LinkError::MachineOffline)))
         }
         _ => None,
     });
@@ -1600,7 +1600,7 @@ async fn a_machine_that_goes_away_is_waited_for_and_the_file_goes_on() {
 async fn cancelling_while_waiting_ends_cancelled() {
     let s = setup("copy", None, vec![dir(""), file("big", 9 * MIB)]).await;
     s.fake.hook(|call| {
-        (call == "write 1@0").then(|| Act::Fail(SideError::Machine(LinkError::Updating)))
+        (call == "write 1@0").then_some(Act::Fail(SideError::Machine(LinkError::Updating)))
     });
     *s.fake.wait_gate.lock().unwrap() = Some(Arc::new(tokio::sync::Notify::new()));
     let cancel = CancellationToken::new();
@@ -1692,7 +1692,7 @@ async fn every_request_after_an_error_takes_the_side_again() {
     s.fake.hook(move |call| match call {
         "read /x/src/big@0" => {
             reads += 1;
-            (reads == 1).then(|| Act::Short(MIB))
+            (reads == 1).then_some(Act::Short(MIB))
         }
         "finish 1 file" => {
             finishes += 1;
@@ -1700,7 +1700,7 @@ async fn every_request_after_an_error_takes_the_side_again() {
         }
         "finish 2 link" => {
             links += 1;
-            (links == 1).then(|| Act::Fail(SideError::Machine(LinkError::MachineOffline)))
+            (links == 1).then_some(Act::Fail(SideError::Machine(LinkError::MachineOffline)))
         }
         _ => None,
     });
@@ -1752,10 +1752,12 @@ async fn what_is_in_a_kept_folder_goes_under_its_new_name() {
     });
     assert_eq!(run(&s).await, EndState::Done);
     assert_eq!(seen.lock().unwrap().as_deref(), Some("src/d (2)/a"));
-    let y = s.fake.y.lock().unwrap();
-    assert!(y.contains_key("/y/in/src/d (2)/a"), "{:?}", y.keys());
-    assert!(y.contains_key("/y/in/src/d (2)/big"), "{:?}", y.keys());
-    drop(y);
+    let keys: Vec<String> = s.fake.y.lock().unwrap().keys().cloned().collect();
+    assert!(keys.contains(&"/y/in/src/d (2)/a".to_string()), "{keys:?}");
+    assert!(
+        keys.contains(&"/y/in/src/d (2)/big".to_string()),
+        "{keys:?}"
+    );
     let saved: Vec<(Option<String>, String)> =
         s.db.call(|c| {
             let mut stmt =

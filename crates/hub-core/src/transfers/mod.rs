@@ -4,6 +4,8 @@
 //! machines goes through this one (decision 9).
 
 pub(crate) mod run;
+#[cfg(feature = "test-hooks")]
+pub(crate) mod testing;
 pub(crate) mod wait;
 
 /// A transfer's id: a ULID. Its files' ids are `<id>-<seq>`.

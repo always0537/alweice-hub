@@ -8,9 +8,6 @@
 //! user's, asked for in the browser) and nothing of this core's: no cookie, token or `Origin`.
 //! It has no overall time limit: a transfer fails only once its connection breaks.
 
-// Only the tests ask for a client yet; PRD39-S4a's transfer engine will.
-#![cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -244,6 +241,7 @@ impl std::fmt::Debug for TransferClient {
 
 impl TransferClient {
     /// Lets the tests tell the data link from the connection's first forward.
+    #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn local_port(&self) -> u16 {
         self.base
             .rsplit(':')

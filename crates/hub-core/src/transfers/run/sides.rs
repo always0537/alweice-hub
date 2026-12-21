@@ -10,22 +10,21 @@ use super::local::LocalSide;
 use super::remote::RemoteSide;
 use super::side::{BrokeOff, Side, SideError, Sides};
 use crate::machines::MachineId;
-use crate::machines::datalink::{DataLinks, LOCAL};
+use crate::machines::datalink::LOCAL;
 use crate::server::AppState;
 use crate::transfers::TransferId;
 use crate::transfers::wait::{AFTER_BREAKS, Cancelled, Waiter};
 
 pub(crate) struct TransferSides {
+    /// Weak: the engine lives in the state; once it cannot be had the core is stopping.
     state: Weak<AppState>,
-    links: DataLinks,
     waiter: RwLock<Arc<Waiter>>,
 }
 
 impl TransferSides {
-    pub(crate) fn new(state: Weak<AppState>, links: DataLinks, waiter: Waiter) -> TransferSides {
+    pub(crate) fn new(state: Weak<AppState>, waiter: Waiter) -> TransferSides {
         TransferSides {
             state,
-            links,
             waiter: RwLock::new(Arc::new(waiter)),
         }
     }
@@ -47,7 +46,8 @@ impl Sides for TransferSides {
         if m == LOCAL {
             return Ok(self.local());
         }
-        let client = self.links.client(m).await?;
+        let state = self.state.upgrade().ok_or_else(SideError::offline)?;
+        let client = state.datalinks.client(m).await?;
         Ok(Arc::new(RemoteSide::new(client)))
     }
 

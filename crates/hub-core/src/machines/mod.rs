@@ -241,8 +241,6 @@ async fn close_both(forward: Box<dyn Forward>, data: Option<Box<dyn Forward>>) {
 /// A connected machine's second forward, for file data (ADR-39-1): ended through `stop`
 /// (sent, or dropped with the [`Link`]); `watcher` owns it.
 struct DataTunnel {
-    // Read by `DataLinks`, which only the tests use yet.
-    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     local_port: u16,
     /// Tells this tunnel from a later one of the same connection, for the watcher.
     serial: u64,
