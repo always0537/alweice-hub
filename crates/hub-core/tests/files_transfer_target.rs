@@ -715,6 +715,16 @@ fn a_finish_sent_again_answers_the_same() {
     let again = finish(&c, &cookie, &body);
     assert_eq!(again.json(), first.json());
     assert_eq!(fs::read(dir.join("x (1).txt")).unwrap(), b"changed");
+    assert_eq!(c.transfer_parts_kept(), 0);
+}
+
+#[test]
+fn a_folder_hub_keeps_is_not_merged_into() {
+    let (c, cookie) = core();
+    let dest = c.data_dir();
+    let r = finish(&c, &cookie, &dir_finish(ID, &dest, "fail"));
+    assert_error(&r, 403, "PATH_LOCKED");
+    assert_ne!(mtime_secs(&dest), (MTIME / 1000) as u64);
 }
 
 fn dir_finish(id: &str, dest: &Path, conflict: &str) -> Value {
@@ -943,6 +953,8 @@ fn a_small_file_is_put_at_its_name_in_one_request() {
     assert_eq!(r.json(), json!({"path": normalized(&c, &dest)}));
     assert_eq!(fs::read(&dest).unwrap(), b"hello world");
     assert_eq!(part_files(&dir), Vec::<String>::new());
+    // Nothing is kept in memory for a file once it is placed.
+    assert_eq!(c.transfer_parts_kept(), 0);
 }
 
 #[test]

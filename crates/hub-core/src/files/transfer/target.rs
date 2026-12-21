@@ -317,6 +317,11 @@ impl Parts {
         Turn { hashed, cancel }
     }
 
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn kept(&self) -> usize {
+        self.by_id.lock().unwrap_or_else(|p| p.into_inner()).len()
+    }
+
     /// Drops what is kept for `id` once it is placed or discarded, unless someone waits for it.
     fn forget(&self, id: &FileId) {
         let mut by_id = self.by_id.lock().unwrap_or_else(|p| p.into_inner());
@@ -681,15 +686,14 @@ pub(crate) async fn finish(state: &AppState, f: &Finish) -> Result<PathBuf, ApiE
     };
     let parts = &state.files.transfer_parts;
     let mut turn = parts.take(&f.id).await;
-    if let Some(path) = placed(state, &f.id).await? {
-        return Ok(path);
-    }
-    let done = match (f.kind, file) {
-        (TransferKind::File, Some((size, sha256, mtime))) => {
+    let done = match (placed(state, &f.id).await, f.kind, file) {
+        (Err(e), ..) => Err(e),
+        (Ok(Some(path)), ..) => Ok(path),
+        (Ok(None), TransferKind::File, Some((size, sha256, mtime))) => {
             finish_file(state, f, &part, &mut turn, size, &sha256, mtime).await
         }
-        (TransferKind::Dir, _) => finish_dir(state, f).await,
-        _ => finish_link(state, f, &part).await,
+        (Ok(None), TransferKind::Dir, _) => finish_dir(state, f).await,
+        (Ok(None), ..) => finish_link(state, f, &part).await,
     };
     drop(turn);
     if done.is_ok() {
@@ -756,8 +760,13 @@ async fn set_times(path: &Path, mtime: Option<i64>, mode: Option<u32>) -> Result
 async fn finish_dir(state: &AppState, f: &Finish) -> Result<PathBuf, ApiError> {
     let dest = f.dest.clone();
     let at = dest.clone();
+    let protected = protected(state).await?;
     let blocker = blocking(move || {
         if fs::metadata(&at).is_ok_and(|m| m.is_dir()) {
+            // Merged into as it is, but a folder Hub keeps to itself keeps its own time and mode.
+            if let Some(lock) = protected.item_lock(&at) {
+                return Err(path_locked(lock));
+            }
             return Ok(false);
         }
         match fs::symlink_metadata(&at) {
@@ -943,10 +952,28 @@ pub(crate) async fn put_small(
         )));
     }
     checked_part(state, &f.id, &f.dest).await?;
-    let _turn = state.files.transfer_parts.take(&f.id).await;
-    if let Some(path) = placed(state, &f.id).await? {
-        return Ok(path);
+    let parts = &state.files.transfer_parts;
+    let turn = parts.take(&f.id).await;
+    let done = match placed(state, &f.id).await {
+        Ok(Some(path)) => Ok(path),
+        Ok(None) => write_small(state, f, size, &sha256, mtime, body).await,
+        Err(e) => Err(e),
+    };
+    drop(turn);
+    if done.is_ok() {
+        parts.forget(&f.id);
     }
+    done
+}
+
+async fn write_small(
+    state: &AppState,
+    f: &Finish,
+    size: u64,
+    sha256: &str,
+    mtime: i64,
+    body: impl Stream<Item = io::Result<Bytes>> + Send + Unpin,
+) -> Result<PathBuf, ApiError> {
     let Some(part) = PartFile::beside(&f.dest) else {
         return Err(ApiError::bad_request("The path must end with a name."));
     };
@@ -959,7 +986,7 @@ pub(crate) async fn put_small(
         .await?;
     }
     let digest = write_whole(part.path(), size, body).await?;
-    if digest.as_deref() != Some(sha256.as_str()) {
+    if digest.as_deref() != Some(sha256) {
         return Err(hash_mismatch());
     }
     set_times(part.path(), Some(mtime), f.mode).await?;
@@ -967,7 +994,7 @@ pub(crate) async fn put_small(
         .await
         .map_err(ItemError::into_api)?;
     part.keep();
-    record_placed(state, &f.id, &path, &sha256).await;
+    record_placed(state, &f.id, &path, sha256).await;
     Ok(path)
 }
 
