@@ -178,7 +178,8 @@ describe('dragging and dropping (V1)', () => {
 
   it('a row dragged goes to every handler; a selected one takes the whole selection', async () => {
     await tree()
-    expect(rowOf('/w/p/a.txt').attributes('draggable')).toBe(undefined)
+    // Paste (S6b) already takes rows dragged.
+    expect(rowOf('/w/p/a.txt').attributes('draggable')).toBe('true')
     const seen = vi.fn()
     undo.push(onRowDrag(seen))
     await settle()
