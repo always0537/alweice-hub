@@ -1,8 +1,9 @@
 <script setup lang="ts">
 // The tab bar above the main area on a wide screen (PRD-37): Show sidebar while the sidebar is
 // collapsed, the tabs (scrolled sideways when they do not fit; the current one is kept in view),
-// All tabs and Files. A tab goes to its own address; its × closes it, and a tab dragged onto
-// another takes that one's place. The focus on a closed tab goes to the tab current after it.
+// All tabs and Files. A tab goes to its own address; its × or a middle click closes it, and a tab
+// dragged onto another takes that one's place. The focus on a closed tab goes to the tab current
+// after it.
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { kindOf, sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
@@ -119,6 +120,8 @@ function onDrop(at: number) {
           :data-key="tabKey(t)"
           data-test="tab"
           @click="go(t)"
+          @mousedown.middle.prevent
+          @auxclick.middle.prevent="close(t, $event)"
           @dragstart="onDragStart(t, $event)"
           @dragend="dragging = null"
         >

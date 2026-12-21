@@ -181,6 +181,21 @@ describe('the tab bar', () => {
     expect(path()).toBe('/sessions/S3')
   })
 
+  it('a middle click closes a tab; another button does not', async () => {
+    kept([session('S1'), session('S2'), session('S3')])
+    signedInWith([sessionOf('S1'), sessionOf('S2'), sessionOf('S3')])
+    await open('/sessions/S2')
+
+    await tabOf(session('S1')).trigger('auxclick', { button: 2 })
+    await settle()
+    expect(ids()).toEqual(['S1', 'S2', 'S3'])
+
+    await tabOf(session('S2')).trigger('auxclick', { button: 1 })
+    await settle()
+    expect(ids()).toEqual(['S1', 'S3'])
+    expect(path()).toBe('/sessions/S3')
+  })
+
   it('All tabs lists every tab, goes to one, and closes one', async () => {
     kept([session('S1'), session('S2'), file('/w/a.md')])
     signedInWith([sessionOf('S1'), sessionOf('S2')])
@@ -206,6 +221,11 @@ describe('the tab bar', () => {
     await settle()
     expect(ids()).toEqual(['S2', '/w/a.md'])
     expect(rows()).toHaveLength(2)
+
+    await rows()[1]!.trigger('auxclick', { button: 1 })
+    await settle()
+    expect(ids()).toEqual(['S2'])
+    expect(path()).toBe('/sessions/S2')
   })
 
   it('no tabs: no All tabs', async () => {
