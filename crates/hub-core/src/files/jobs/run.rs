@@ -508,6 +508,7 @@ impl Work<'_> {
             {
                 let mut job = cell.lock();
                 job.done += step.files;
+                job.ok += step.files;
                 job.bytes += step.bytes;
                 job.current = Some(if step.rel.is_empty() {
                     n.to_string()
@@ -700,8 +701,9 @@ impl Work<'_> {
         if self.op == Op::Move
             && let Err(e) = blocking(move || remove_link(&s)).await.and_then(|r| r)
         {
-            self.fail(rel, ItemError::from_io(&e));
+            return self.fail(rel, ItemError::from_io(&e));
         }
+        self.progress(|job| job.ok += 1);
     }
 
     async fn file(&mut self, s: PathBuf, t: PathBuf, rel: String, len: u64) {
@@ -742,8 +744,9 @@ impl Work<'_> {
                 if self.op == Op::Move
                     && let Err(e) = blocking(move || fs::remove_file(&s)).await.and_then(|r| r)
                 {
-                    self.fail(rel, ItemError::from_io(&e));
+                    return self.fail(rel, ItemError::from_io(&e));
                 }
+                self.progress(|job| job.ok += 1);
             }
         }
     }

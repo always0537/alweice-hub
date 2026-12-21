@@ -137,6 +137,7 @@ describe('what asks it (V10)', () => {
         state: 'checking',
         conflicts: [],
         done: 0,
+        ok: 0,
         total: 0,
         bytes: 0,
         totalBytes: 0,

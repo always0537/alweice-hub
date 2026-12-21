@@ -83,7 +83,10 @@ pub(crate) struct Job {
     pub dest: PathBuf,
     pub state: JobState,
     pub conflicts: Vec<Conflict>,
+    /// Progress: what was dealt with, skipped and failed included.
     pub done: u64,
+    /// What was put at the destination (detail 39); a move's item counts once its source is gone.
+    pub ok: u64,
     pub total: u64,
     pub bytes: u64,
     pub total_bytes: u64,
@@ -108,6 +111,7 @@ impl Job {
             "state": self.state.as_str(),
             "conflicts": self.conflicts,
             "done": self.done,
+            "ok": self.ok,
             "total": self.total,
             "bytes": self.bytes,
             "totalBytes": self.total_bytes,
@@ -254,6 +258,7 @@ impl Jobs {
             },
             conflicts: Vec::new(),
             done: 0,
+            ok: 0,
             total: 0,
             bytes: 0,
             total_bytes: 0,

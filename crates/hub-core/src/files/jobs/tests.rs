@@ -334,6 +334,8 @@ async fn copies_without_conflicts() {
     assert!(s.exists("src/a/bin.dat") && s.exists("src/b.md"));
     assert_eq!((job.total, job.total_bytes), (files, bytes));
     assert_eq!((job.done, job.bytes), (files, bytes));
+    assert_eq!(job.ok, files);
+    assert_eq!(job.to_json()["ok"], files);
     assert!(job.results.is_empty());
     assert!(job.current.is_none());
     assert!(part_files(&s.path("dest")).is_empty());
@@ -352,6 +354,7 @@ async fn a_move_on_one_drive_renames() {
     assert_eq!(tree(&s.path("dest/a")), expected);
     assert_eq!(s.read("dest/b.md"), b"# b");
     assert_eq!((job.done, job.bytes), (files, job.total_bytes));
+    assert_eq!(job.ok, files);
 }
 
 #[tokio::test]
@@ -372,6 +375,7 @@ async fn a_move_to_another_drive_copies_then_deletes() {
     assert_eq!(tree(&s.path("dest/a")), expected);
     assert_eq!(s.read("dest/b.md"), b"# b");
     assert_eq!((job.done, job.bytes), (files, bytes));
+    assert_eq!(job.ok, files);
     assert!(job.results.is_empty());
 }
 
@@ -392,6 +396,7 @@ async fn a_full_disk_fails_one_file_and_the_rest_go_on() {
     let job = finished(&s, &job.id).await;
     assert_eq!(job.state, JobState::Done);
     assert_eq!(codes(&job), [("f2".to_string(), "DISK_FULL")]);
+    assert_eq!(job.ok, 2);
     assert_eq!(s.read("dest/f1"), b"f1");
     assert!(!s.exists("src/f1"));
     assert!(s.exists("src/f2") && !s.exists("dest/f2"));
@@ -433,6 +438,7 @@ async fn asks_then_merges_replaces_and_keeps_both() {
     let job = finished(&s, &job.id).await;
     assert_eq!(job.state, JobState::Done);
     assert!(job.results.is_empty(), "{:?}", job.results);
+    assert_eq!(job.ok, 3);
     assert_eq!(s.read("dest/a/x.txt"), b"new x");
     assert_eq!(s.replaced_rows(), 1);
     assert_eq!(s.read("dest/a/new.txt"), b"new");
@@ -458,6 +464,8 @@ async fn a_skip_and_a_missing_answer_leave_both_alone() {
     assert!(!s.exists("dest/b (1).md"));
     assert_eq!(s.read("dest/a/new.txt"), b"new");
     assert_eq!(s.replaced_rows(), 0);
+    // Progress counts the skipped items; `ok` only the one put at the destination.
+    assert_eq!((job.done, job.ok), (3, 1));
 }
 
 #[tokio::test]
@@ -532,10 +540,98 @@ async fn a_name_taken_after_the_check_is_skipped() {
         let job = finished(&s, &job.id).await;
         assert_eq!(job.state, JobState::Done);
         assert_eq!(codes(&job), [("b.md".to_string(), "SKIPPED_NEW_CONFLICT")]);
+        assert_eq!(job.ok, 1);
         assert_eq!(s.read("dest/b.md"), b"theirs");
         assert_eq!(s.read("dest/c.md"), b"c");
         assert!(s.exists("src/b.md"));
     }
+}
+
+#[tokio::test]
+async fn a_folder_copied_counts_its_files_as_put() {
+    let s = setup();
+    s.write("src/a/one.txt", b"1");
+    s.write("src/a/sub/two.txt", b"2");
+    s.mkdir("dest");
+    let job = s.start(Op::Copy, &["src/a"], "dest");
+    let job = finished(&s, &job.id).await;
+    assert!(job.results.is_empty(), "{:?}", job.results);
+    assert_eq!((job.done, job.ok), (2, 2));
+}
+
+#[tokio::test]
+async fn a_folder_that_fails_to_move_on_one_drive_puts_nothing() {
+    let dest = Arc::new(Mutex::new(PathBuf::new()));
+    let at = dest.clone();
+    let s = setup_with(|jobs| {
+        *jobs.after_checking.lock().unwrap() = Some(Box::new(move || {
+            fs::write(&*at.lock().unwrap(), b"theirs").unwrap();
+        }));
+    });
+    *dest.lock().unwrap() = s.path("dest/a");
+    for n in 0..10 {
+        s.write(&format!("src/a/f{n}"), b"f");
+    }
+    s.mkdir("dest");
+    let job = s.start(Op::Move, &["src/a"], "dest");
+    let job = finished(&s, &job.id).await;
+    assert_eq!(codes(&job), [("a".to_string(), "SKIPPED_NEW_CONFLICT")]);
+    assert_eq!((job.done, job.ok), (10, 0));
+    assert_eq!(tree(&s.path("src/a")).len(), 10);
+}
+
+#[tokio::test]
+async fn files_that_fail_in_a_copied_folder_are_not_counted_as_put() {
+    let s = setup();
+    for n in 1..=5 {
+        s.write(&format!("src/a/f{n}"), b"f");
+    }
+    s.mkdir("dest");
+    for n in [2, 4] {
+        s.opener
+            .plan
+            .lock()
+            .unwrap()
+            .insert(n, Opening::Fail(io::ErrorKind::StorageFull));
+    }
+    let job = s.start(Op::Copy, &["src/a"], "dest");
+    let job = finished(&s, &job.id).await;
+    assert_eq!(
+        codes(&job),
+        [
+            ("a/f2".to_string(), "DISK_FULL"),
+            ("a/f4".to_string(), "DISK_FULL")
+        ]
+    );
+    assert_eq!((job.ok, job.total), (3, 5));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_moved_to_another_drive_but_not_deleted_is_not_counted_as_put() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = setup();
+    s.write("src/f1", b"1");
+    s.write("stuck/f2", b"2");
+    s.write("src/f3", b"3");
+    s.mkdir("dest");
+    s.volumes.other(&s.path("dest"));
+    let stuck = s.path("stuck");
+    fs::set_permissions(&stuck, fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = stuck.join("probe");
+    if fs::write(&probe, b"p").is_ok() {
+        let _ = fs::remove_file(&probe);
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o755)).unwrap();
+        println!("skipped: this user writes into read-only folders (root)");
+        return;
+    }
+    let job = s.start(Op::Move, &["src/f1", "stuck/f2", "src/f3"], "dest");
+    let job = finished(&s, &job.id).await;
+    fs::set_permissions(&stuck, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(codes(&job), [("f2".to_string(), "PERMISSION_DENIED")]);
+    assert_eq!(s.read("dest/f2"), b"2");
+    assert!(s.exists("stuck/f2"));
+    assert_eq!((job.done, job.ok), (3, 2));
 }
 
 #[cfg(unix)]
@@ -591,6 +687,7 @@ async fn a_cancel_keeps_what_is_done_and_leaves_no_half_file() {
         assert!(!s.exists("dest/f2") && !s.exists("dest/f3"));
         assert!(part_files(&s.path("dest")).is_empty());
         assert_eq!(job.bytes, 3);
+        assert_eq!(job.ok, 1);
         assert!(s.exists("src/f2") && s.exists("src/f3"));
         assert_eq!(s.exists("src/f1"), op == Op::Copy);
     }

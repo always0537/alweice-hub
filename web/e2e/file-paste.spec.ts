@@ -108,7 +108,7 @@ test('the paste progress keeps the tree where it is (V11)', async ({ page }) => 
   expect(Math.abs((await scrollTopOf(page)) - 1400)).toBeLessThanOrEqual(1)
 
   await expect(progressOf(page)).toHaveCount(0, { timeout: 15_000 })
-  await expect(page.getByTestId('file-notice')).toContainText('Copied 50 items.')
+  await expect(page.getByTestId('file-notice')).toContainText('Copied big.')
   expect(Math.abs((await scrollTopOf(page)) - 1400)).toBeLessThanOrEqual(1)
   expect(existsSync(join(folder, 'zone', 'dest', 'big', 'b050.txt'))).toBe(true)
   await page.getByTestId('file-notice-close').click()
