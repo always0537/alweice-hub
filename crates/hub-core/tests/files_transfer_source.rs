@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 
 const VIA: (&str, &str) = ("X-Alweice-Via", "browser");
 const PLAN: &str = "/api/files/transfer/plan";
+const READ: &str = "/api/files/transfer/read";
+const HASH: &str = "/api/files/transfer/hash";
 
 /// A core with a password, and the cookie of a browser signed in to it.
 fn core() -> (TestCore, String) {
@@ -39,6 +41,35 @@ fn normalized(c: &TestCore, path: &Path) -> String {
 fn assert_error(r: &Resp, status: u16, code: &str) {
     assert_eq!(r.status, status, "{}", r.body);
     assert_eq!(r.code(), code, "{}", r.body);
+}
+
+/// Every byte but letters and digits percent-encoded, for a query value.
+fn encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+fn read_path(path: &Path, offset: &str) -> String {
+    format!(
+        "{READ}?path={}&offset={offset}",
+        encode(&path.to_string_lossy())
+    )
+}
+
+fn read(c: &TestCore, cookie: &str, path: &Path, offset: &str) -> Resp {
+    browser(c, cookie, "GET", &read_path(path, offset), None)
+}
+
+fn hash(c: &TestCore, cookie: &str, path: &Path) -> Resp {
+    post(c, cookie, HASH, &json!({ "path": path.to_string_lossy() }))
 }
 
 fn mtime(path: &Path) -> i64 {
@@ -206,14 +237,134 @@ fn a_plan_of_twelve_thousand_files() {
     );
 }
 
+/// 1 MiB and one byte, with NULs and bytes that are not UTF-8.
+fn big_bytes() -> Vec<u8> {
+    (0..1024 * 1024 + 1).map(|i| (i % 256) as u8).collect()
+}
+
+#[test]
+fn a_file_is_read_from_an_offset() {
+    let (c, cookie) = core();
+    let f = c.home().join("big.bin");
+    let want = big_bytes();
+    fs::write(&f, &want).unwrap();
+    let r = read(&c, &cookie, &f, "0");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.header("content-length"), Some("1048577"));
+    assert_eq!(r.header("x-alweice-size"), Some("1048577"));
+    assert_eq!(
+        r.header("x-alweice-mtime"),
+        Some(mtime(&f).to_string().as_str())
+    );
+    assert_eq!(r.header("content-type"), Some("application/octet-stream"));
+    assert!(r.bytes == want, "the bytes differ");
+
+    let r = read(&c, &cookie, &f, "1000000");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.header("content-length"), Some("48577"));
+    assert_eq!(r.header("x-alweice-size"), Some("1048577"));
+    assert!(r.bytes == want[1_000_000..], "the bytes differ");
+
+    let r = read(&c, &cookie, &f, "1048577");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.header("content-length"), Some("0"));
+    assert!(r.bytes.is_empty());
+}
+
+#[test]
+fn bad_reads() {
+    let (c, cookie) = core();
+    let f = c.home().join("a.bin");
+    fs::write(&f, b"abc").unwrap();
+    assert_error(
+        &read(&c, &cookie, &c.home().join("gone"), "0"),
+        404,
+        "ITEM_GONE",
+    );
+    assert_error(&read(&c, &cookie, &c.home(), "0"), 400, "NOT_A_FILE");
+    assert_error(&read(&c, &cookie, &f, "4"), 416, "RANGE_NOT_SATISFIABLE");
+    for offset in ["x", "-1", "", "1.5"] {
+        assert_error(&read(&c, &cookie, &f, offset), 400, "BAD_REQUEST");
+    }
+    let no_offset = format!("{READ}?path={}", encode(&f.to_string_lossy()));
+    assert_error(
+        &browser(&c, &cookie, "GET", &no_offset, None),
+        400,
+        "BAD_REQUEST",
+    );
+    assert_error(
+        &browser(
+            &c,
+            &cookie,
+            "GET",
+            &format!("{READ}?path=a%2Fb&offset=0"),
+            None,
+        ),
+        400,
+        "BAD_REQUEST",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_file_and_a_link_are_not_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let (c, cookie) = core();
+    let f = c.home().join("closed.bin");
+    fs::write(&f, b"abc").unwrap();
+    fs::set_permissions(&f, fs::Permissions::from_mode(0o000)).unwrap();
+    let r = read(&c, &cookie, &f, "0");
+    fs::set_permissions(&f, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_error(&r, 400, "PERMISSION_DENIED");
+    let link = c.home().join("link.bin");
+    std::os::unix::fs::symlink(&f, &link).unwrap();
+    assert_error(&read(&c, &cookie, &link, "0"), 400, "NOT_A_FILE");
+}
+
+#[test]
+fn a_file_is_hashed() {
+    use sha2::{Digest, Sha256};
+    let (c, cookie) = core();
+    let f = c.home().join("big.bin");
+    let bytes = big_bytes();
+    fs::write(&f, &bytes).unwrap();
+    let r = hash(&c, &cookie, &f);
+    assert_eq!(r.status, 200, "{}", r.body);
+    let want: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(
+        r.json(),
+        json!({"sha256": want, "size": bytes.len(), "mtime": mtime(&f)})
+    );
+    assert_error(&hash(&c, &cookie, &c.home().join("gone")), 404, "ITEM_GONE");
+    assert_error(&hash(&c, &cookie, &c.home()), 400, "NOT_A_FILE");
+    assert_error(
+        &post(&c, &cookie, HASH, &json!({"path": "a/b"})),
+        400,
+        "BAD_REQUEST",
+    );
+    assert_error(&post(&c, &cookie, HASH, &json!({})), 400, "BAD_REQUEST");
+}
+
 /// Each transfer route with a body it would take; `home` holds `keep.txt`.
 fn routes(home: &Path) -> Vec<(&'static str, String, Option<String>)> {
-    let keep = home.join("keep.txt").to_string_lossy().into_owned();
-    vec![(
-        "POST",
-        PLAN.to_string(),
-        Some(json!({ "paths": [keep] }).to_string()),
-    )]
+    let keep = home.join("keep.txt");
+    let keep_text = keep.to_string_lossy().into_owned();
+    vec![
+        (
+            "POST",
+            PLAN.to_string(),
+            Some(json!({ "paths": [keep_text] }).to_string()),
+        ),
+        ("GET", read_path(&keep, "0"), None),
+        (
+            "POST",
+            HASH.to_string(),
+            Some(json!({ "path": keep_text }).to_string()),
+        ),
+    ]
 }
 
 #[test]

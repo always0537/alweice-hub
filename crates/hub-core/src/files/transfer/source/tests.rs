@@ -93,3 +93,97 @@ fn lines_are_sent_in_the_shapes_of_i1() {
         serde_json::json!({"end": true, "files": 1, "bytes": 2})
     );
 }
+
+fn bytes_of(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i % 251) as u8).collect()
+}
+
+fn append(path: &Path, more: &[u8]) {
+    use std::io::Write;
+    let mut f = fs::OpenOptions::new().append(true).open(path).unwrap();
+    f.write_all(more).unwrap();
+}
+
+#[tokio::test]
+async fn a_read_ends_in_an_error_when_the_file_changed() {
+    use futures_util::StreamExt;
+    let t = tempfile::tempdir().unwrap();
+    let f = t.path().join("a.bin");
+    fs::write(&f, bytes_of(200 * 1024)).unwrap();
+    let mut reading = open_read(&f, 0).await.unwrap();
+    assert_eq!(reading.size, 200 * 1024);
+    let first = reading.body.next().await.unwrap();
+    assert!(first.is_ok());
+    append(&f, &[1; 10]);
+    let mut rest = Vec::new();
+    while let Some(item) = reading.body.next().await {
+        rest.push(item);
+    }
+    assert!(rest.last().unwrap().is_err(), "{rest:?}");
+    assert!(rest[..rest.len() - 1].iter().all(Result::is_ok));
+}
+
+#[tokio::test]
+async fn a_read_of_an_unchanged_file_ends_well() {
+    use futures_util::StreamExt;
+    let t = tempfile::tempdir().unwrap();
+    let f = t.path().join("a.bin");
+    let want = bytes_of(200 * 1024);
+    fs::write(&f, &want).unwrap();
+    for offset in [0u64, 1000, 200 * 1024] {
+        let reading = open_read(&f, offset).await.unwrap();
+        let items: Vec<_> = reading.body.collect().await;
+        let mut got = Vec::new();
+        for item in items {
+            got.extend_from_slice(&item.unwrap());
+        }
+        assert_eq!(got, want[offset as usize..]);
+    }
+}
+
+#[tokio::test]
+async fn reading_past_the_end_a_folder_or_nothing_is_refused() {
+    let t = tempfile::tempdir().unwrap();
+    let f = t.path().join("a.bin");
+    fs::write(&f, b"abc").unwrap();
+    let e = open_read(&f, 4).await.err().unwrap();
+    assert_eq!((e.status.as_u16(), e.code), (416, "RANGE_NOT_SATISFIABLE"));
+    let e = open_read(t.path(), 0).await.err().unwrap();
+    assert_eq!((e.status.as_u16(), e.code), (400, "NOT_A_FILE"));
+    let e = open_read(&t.path().join("gone"), 0).await.err().unwrap();
+    assert_eq!((e.status.as_u16(), e.code), (404, "ITEM_GONE"));
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_hash_is_of_the_whole_file() {
+    let t = tempfile::tempdir().unwrap();
+    let f = t.path().join("a.bin");
+    let want = bytes_of(1024 * 1024);
+    fs::write(&f, &want).unwrap();
+    let got = hash(&f).await.unwrap();
+    assert_eq!(got.sha256, sha256_hex(&want));
+    assert_eq!(got.size, want.len() as u64);
+    assert_eq!(
+        got.mtime,
+        crate::files::millis(fs::metadata(&f).unwrap().modified())
+    );
+}
+
+#[tokio::test]
+async fn a_hash_of_a_file_that_changed_is_changed() {
+    let t = tempfile::tempdir().unwrap();
+    let f = t.path().join("a.bin");
+    fs::write(&f, bytes_of(1024 * 1024)).unwrap();
+    let at = f.clone();
+    let e = hash_with(&f, move || append(&at, &[1; 10]))
+        .await
+        .unwrap_err();
+    assert_eq!((e.status.as_u16(), e.code), (409, "CHANGED"));
+}
