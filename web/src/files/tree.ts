@@ -7,7 +7,7 @@
 // replaces what was asked for since.
 import { markRaw, reactive, shallowReactive } from 'vue'
 import { ApiError, Unreachable, type MachineId } from '../api'
-import { listDir, type DirEntry, type DirPage } from './api'
+import { listDir, type DirEntry, type DirPage, type Lock } from './api'
 import type { PanelLocation } from './panel'
 import { joinPath, pathKey } from './path'
 
@@ -22,6 +22,10 @@ export type FolderState =
       total: number
       mtime: number
       loadingMore: boolean
+      /** `inside`: nothing may be put in this folder; `null` too from an older remote Hub. */
+      lock: 'inside' | null
+      /** Why the folder itself may not be changed; `null` when it may. */
+      selfLock: Lock | null
     }
   /** `retry`: a forward that timed out (`MACHINE_UNREACHABLE`), tried again only when asked. */
   | { status: 'error'; code: string; message: string; retry: boolean }
@@ -36,6 +40,10 @@ export type TreeRow =
       hidden: boolean
       depth: number
       expanded: boolean
+      /** Why the item may not be changed; `null` when it may (or an older remote Hub). */
+      lock: Lock | null
+      /** A folder's: `true` when nothing may be put in it; `undefined` for a file or an older Hub. */
+      inside: boolean | undefined
     }
   | { kind: 'loading' | 'empty' | 'more'; key: string; folder: string; depth: number }
   | { kind: 'error'; key: string; folder: string; depth: number; message: string; retry: boolean }
@@ -86,6 +94,8 @@ const readyOf = (page: DirPage, entries: DirEntry[]): Ready => ({
   total: page.total,
   mtime: page.mtime,
   loadingMore: false,
+  lock: page.lock ?? null,
+  selfLock: page.selfLock ?? null,
 })
 
 /** Folder `path` of machine `m` from its first page; the page, or `null` when not read. */
@@ -120,7 +130,8 @@ export async function loadFolder(m: MachineId, path: string): Promise<DirPage | 
 
 /**
  * The folder read as `from`, kept as `to` (the root's spelling once read, or the folder renamed
- * or moved in the Hub), not read again.
+ * or moved in the Hub), not read again. A new spelling of the same path (a Windows folder whose
+ * name changed only in case) keeps its key and takes the spelling its rows are made from.
  */
 export function rekeyFolder(from: string, to: string): void {
   const m = treeState.machine
@@ -128,7 +139,12 @@ export function rekeyFolder(from: string, to: string): void {
   const a = pathKey(m, from)
   const b = pathKey(m, to)
   const state = treeState.folders.get(a)
-  if (a === b || state === undefined || treeState.folders.has(b)) return
+  if (state === undefined) return
+  if (a === b) {
+    if (state.status === 'ready' && state.path !== to) treeState.folders.set(a, { ...state, path: to })
+    return
+  }
+  if (treeState.folders.has(b)) return
   treeState.folders.delete(a)
   // Its rows are made from the path it holds.
   treeState.folders.set(b, state.status === 'ready' ? { ...state, path: to } : state)
@@ -288,6 +304,8 @@ export function rowsOf(loc: PanelLocation): TreeRow[] {
         hidden: entry.hidden,
         depth,
         expanded,
+        lock: entry.lock ?? null,
+        inside: dir ? entry.inside : undefined,
       })
       if (expanded) walk(path, childKey, depth + 1)
     }

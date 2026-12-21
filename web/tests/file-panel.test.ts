@@ -171,6 +171,16 @@ const rows = () => wrapper.findAll('[data-test=tree-row]')
 const names = () => rows().map((r) => r.get('[data-test=tree-name]').text())
 const rowOf = (path: string) =>
   wrapper.get(`[data-test=tree-row][data-path="${path.replace(/\\/g, '\\\\')}"]`)
+/** The item `label` of row `path`'s menu, opened with its "⋯" button (PRD-38 decision 30). */
+async function menuItemOf(path: string, label: string) {
+  await rowOf(path).get('[data-test=tree-menu]').trigger('click')
+  await settle()
+  const item = wrapper
+    .findAll('[data-test=row-menu] [role=menuitem]')
+    .find((i) => i.text() === label)
+  if (!item) throw new Error(`no menu item ${label}`)
+  return item
+}
 const where = () => panelState.location
 const listed = (key: string) => calls.filter((c) => `${c.method} ${c.path}` === key).length
 const pathField = () => wrapper.get('[data-test=panel-path]')
@@ -292,15 +302,13 @@ describe('the tree (V12, V16, V18)', () => {
     signedInWith([S1])
     answer(LIST('/w/p'), P)
     await openPanel()
-    const readme = rowOf('/w/p/README.md').get('[data-test=tree-download]')
+    const readme = await menuItemOf('/w/p/README.md', 'Download')
     expect(readme.element.tagName).toBe('A')
     expect(readme.attributes('href')).toBe(downloadUrl('local', '/w/p/README.md'))
     expect(readme.attributes()).toHaveProperty('download')
-    expect(readme.attributes('aria-label')).toBe('Download')
-    const docs = rowOf('/w/p/docs').get('[data-test=tree-download]')
+    const docs = await menuItemOf('/w/p/docs', 'Download as zip')
     expect(docs.attributes('href')).toBe(downloadUrl('local', '/w/p/docs'))
-    expect(docs.attributes('aria-label')).toBe('Download as zip')
-    // Beside the row's button, not in it.
+    // In the row's menu, not in the row's button.
     expect(rowOf('/w/p/docs').get('[data-test=tree-item]').find('a').exists()).toBe(false)
   })
 
@@ -308,7 +316,7 @@ describe('the tree (V12, V16, V18)', () => {
     remote()
     answer(LIST('/r/x', 0, 'm1'), page('/r/x', [file('a.txt')], { parent: '/r' }))
     await openPanel('/m/m1/sessions/S9')
-    expect(rowOf('/r/x/a.txt').get('[data-test=tree-download]').attributes('href')).toBe(
+    expect((await menuItemOf('/r/x/a.txt', 'Download')).attributes('href')).toBe(
       '/api/machines/m1/api/files/download?path=%2Fr%2Fx%2Fa.txt',
     )
   })
@@ -412,8 +420,7 @@ describe('changing the root (V13)', () => {
     expect(where()).toEqual({ machine: 'local', root: '/', expanded: ['/w/q', '/w'] })
     expect(up().attributes()).toHaveProperty('disabled')
 
-    const setAsRoot = rowOf('/w').get('[data-test=tree-set-root]')
-    expect(setAsRoot.attributes('aria-label')).toBe('Set as root')
+    const setAsRoot = await menuItemOf('/w', 'Set as root')
     await setAsRoot.trigger('click')
     await settle()
     expect(where()).toEqual({ machine: 'local', root: '/w', expanded: ['/w/q'] })
@@ -1110,8 +1117,8 @@ describe('offline (V23, V26)', () => {
     expect(tree().classes()).toContain('opacity-60')
     expect(names()).toEqual(['d', 'in', 'k'])
     expect(rowOf('/r/x/k').get('[data-test=tree-item]').attributes()).toHaveProperty('disabled')
-    expect(rowOf('/r/x/k').get('[data-test=tree-download]').attributes('href')).toBe(undefined)
-    expect(rowOf('/r/x/d').get('[data-test=tree-set-root]').attributes()).toHaveProperty('disabled')
+    expect(rowOf('/r/x/k').get('[data-test=tree-menu]').attributes()).toHaveProperty('disabled')
+    expect(rowOf('/r/x/d').get('[data-test=tree-menu]').attributes()).toHaveProperty('disabled')
     expect((tree().element as HTMLElement).scrollTop).toBe(40)
 
     await machineState('connected')

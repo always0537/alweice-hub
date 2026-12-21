@@ -418,6 +418,19 @@ export const texts = {
   filesManageOutdated: (name: string, version: string) =>
     `${name} runs Hub ${version}. Update it in Machines to manage its files.`,
   downloadTooMany: (n: number) => `Select at most ${n} items to download.`,
+  // The tree's menu, the selection and its bar, and the items changed in the tree (PRD-38 S6a).
+  moreActions: 'More actions',
+  newFolderHere: 'New folder here',
+  newFolder: 'New folder',
+  select: 'Select',
+  deleteItem: 'Delete',
+  nSelected: (n: number) => `${n} selected`,
+  clearSelection: 'Clear selection',
+  lockHub: 'Hub needs this folder.',
+  lockTrash: 'Use Recently deleted to manage the trash.',
+  lockRoot: "Drives and your home folder can't be changed.",
+  /** Asked when an item can't go to the trash: the dialog's title. */
+  noTrashAsk: "Can't move this to the trash here. Delete it forever?",
   pasteTooMany: (n: number) => `Select at most ${n} items to paste.`,
   /** An item the panel could not change because the machine did not answer. */
   cantReachShort: "Can't reach this machine.",

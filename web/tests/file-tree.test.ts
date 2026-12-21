@@ -211,6 +211,8 @@ describe('rows (V10)', () => {
         hidden: false,
         depth: 0,
         expanded: true,
+        lock: null,
+        inside: undefined,
       },
       {
         kind: 'entry',
@@ -221,6 +223,8 @@ describe('rows (V10)', () => {
         hidden: false,
         depth: 1,
         expanded: false,
+        lock: null,
+        inside: undefined,
       },
       {
         kind: 'entry',
@@ -231,6 +235,8 @@ describe('rows (V10)', () => {
         hidden: true,
         depth: 0,
         expanded: false,
+        lock: null,
+        inside: undefined,
       },
       {
         kind: 'entry',
@@ -241,7 +247,35 @@ describe('rows (V10)', () => {
         hidden: false,
         depth: 0,
         expanded: false,
+        lock: null,
+        inside: undefined,
       },
+    ])
+  })
+
+  it('carries what may not be changed: the page, each item, and where items may go (PRD-38)', async () => {
+    answer(list('/h'), {
+      status: 200,
+      body: {
+        ...page('/h', []).body,
+        lock: 'inside',
+        selfLock: 'hub',
+        entries: [
+          { name: 'data', kind: 'dir', hidden: false, lock: 'hub', inside: true },
+          { name: 'up', kind: 'dir', hidden: false, lock: 'hub', inside: false },
+          { name: 'a.txt', kind: 'file', hidden: false, lock: null },
+        ],
+        total: 3,
+      },
+    })
+    await loadFolder('local', '/h')
+    const s = stateOf('/h')
+    expect(s?.status === 'ready' && [s.lock, s.selfLock]).toEqual(['inside', 'hub'])
+    const rows = rowsOf({ machine: 'local', root: '/h', expanded: [] })
+    expect(rows.map((r) => r.kind === 'entry' && [r.name, r.lock, r.inside])).toEqual([
+      ['data', 'hub', true],
+      ['up', 'hub', false],
+      ['a.txt', null, undefined],
     ])
   })
 

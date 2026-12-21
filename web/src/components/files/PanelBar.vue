@@ -16,6 +16,7 @@ import Btn from '../ui/Btn.vue'
 import Icon from '../ui/Icon.vue'
 import Select, { type SelectOption } from '../ui/Select.vue'
 import PlacesMenu from './PlacesMenu.vue'
+import TopActions from './TopActions.vue'
 
 const emit = defineEmits<{ fail: [message: string | null] }>()
 
@@ -138,6 +139,7 @@ const iconBtn =
         />
       </div>
       <PlacesMenu :machine="machine" />
+      <TopActions :machine="machine" />
     </div>
     <div class="flex min-w-0 items-center gap-1.5">
       <button
