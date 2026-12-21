@@ -8,9 +8,6 @@
 //! user's, asked for in the browser) and nothing of this core's: no cookie, token or `Origin`.
 //! It has no overall time limit: a transfer fails only once its connection breaks.
 
-// Only the tests ask for a client yet; PRD39-S4a's transfer engine will.
-#![cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -244,6 +241,7 @@ impl std::fmt::Debug for TransferClient {
 
 impl TransferClient {
     /// Lets the tests tell the data link from the connection's first forward.
+    #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn local_port(&self) -> u16 {
         self.base
             .rsplit(':')
@@ -325,6 +323,72 @@ impl TransferClient {
             Route::Incompatible => Err(TransferError::Unreachable(
                 "the machine is no longer compatible".to_string(),
             )),
+        }
+    }
+}
+
+#[cfg(test)]
+impl TransferClient {
+    /// A client of a machine `m1` that is up, whose requests go to `base`
+    /// (`http://127.0.0.1:<port>`) with the token `t`. Needs a tokio runtime.
+    pub(crate) fn for_test(base: &str) -> TransferClient {
+        use super::{Entry, Link, MachineRow, Setup, SshRemote, http_client};
+        let dir = std::env::temp_dir();
+        let ssh = hub_ssh::Ssh::new(dir.clone(), dir.join("askpass"));
+        let http = http_client();
+        let conn = rusqlite::Connection::open_in_memory().expect("an in-memory database");
+        let machines = Machines::new(
+            Vec::new(),
+            Setup {
+                remote: Arc::new(SshRemote {
+                    ssh: ssh.clone(),
+                    http: http.clone(),
+                }),
+                ssh,
+                http,
+                db: crate::server::Db::new(conn),
+                log: crate::log::Log::new(&dir),
+                publish: Arc::new(|_: &str, _: Value| {}),
+                start_wait: std::time::Duration::from_secs(1),
+                data_links: false,
+            },
+        );
+        let id: MachineId = "m1".to_string();
+        let mut entry = Entry::new(MachineRow {
+            id: id.clone(),
+            name: "box-m1".into(),
+            target: "wc@box.example".into(),
+            host_key_alias: "alweice-m1".into(),
+            remote_hub_id: None,
+            dedupe_key: "hub-m1".into(),
+            os: "linux".into(),
+            created_at: 0,
+        });
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let host = base.trim_start_matches("http://").to_string();
+        let port = host
+            .rsplit(':')
+            .next()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(0);
+        entry.state = MachineState::Connected;
+        entry.link = Some(Link {
+            base: base.to_string(),
+            host,
+            token: "t".to_string(),
+            local_port: port,
+            remote_port: port,
+            stop,
+            watcher: tokio::spawn(async move {
+                let _ = stopped.await;
+            }),
+            data: None,
+        });
+        machines.inner.table().entries.insert(id.clone(), entry);
+        TransferClient {
+            id,
+            base: base.to_string(),
+            machines,
         }
     }
 }

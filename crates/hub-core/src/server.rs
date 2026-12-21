@@ -13,7 +13,7 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use axum::Router;
@@ -63,6 +63,10 @@ use crate::relays::Relays;
 use crate::self_update::{SelfUpdate, Updater};
 use crate::sessions::Sessions;
 use crate::sessions_api;
+use crate::transfers::TransferId;
+use crate::transfers::run::Runner;
+use crate::transfers::run::sides::TransferSides;
+use crate::transfers::wait::Waiter;
 use crate::update_api::{self, Updates};
 use crate::web::WebFiles;
 
@@ -163,6 +167,10 @@ pub struct TestHooks {
     /// watch it run (`HUB_TEST_JOB_ITEM_DELAY_MS`); `None` waits not at all.
     #[cfg(feature = "test-hooks")]
     pub job_item_delay: Option<Duration>,
+    /// How long a transfer waits before each file or link, so a test can stop it on the way
+    /// (`HUB_TEST_TRANSFER_ITEM_DELAY_MS`); `None` waits not at all.
+    #[cfg(feature = "test-hooks")]
+    pub transfer_item_delay: Option<Duration>,
     /// How long an agent idles before its quota is read again; `None` is 15 minutes. Only for
     /// tests that run the core in-process.
     #[cfg(feature = "test-hooks")]
@@ -482,10 +490,15 @@ pub struct AppState {
     pub(crate) push: Arc<Push>,
     /// The remote machines (PRD-33) and their connections.
     pub(crate) machines: Arc<Machines>,
-    /// The file transfers' way to the machines (PRD-39). Nothing outside the tests asks for a
-    /// client yet: PRD39-S4a's transfer engine will.
-    #[allow(dead_code)]
+    /// The file transfers' way to the machines (PRD-39).
     pub(crate) datalinks: DataLinks,
+    /// Both ends of the transfers (PRD-39 C3a): PRD39-S4b plans with them.
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub(crate) transfer_sides: Arc<TransferSides>,
+    /// Runs the transfers (PRD-39 C3a); PRD39-S4b puts it in its queue.
+    // Only the tests start a transfer until PRD39-S4b's queue does.
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub(crate) transfer_runner: Arc<Runner>,
     /// The events of the connected machines (PRD-33), for the event sockets.
     pub(crate) relay: Relay,
     /// The host key checks waiting for the user (PRD-33); empty at start.
@@ -627,6 +640,9 @@ pub struct RunningServer {
     /// `AppState::datalinks`, for tests.
     #[cfg(feature = "test-hooks")]
     datalinks: DataLinks,
+    /// The state, for the tests of the transfer engine.
+    #[cfg(feature = "test-hooks")]
+    transfers: Weak<AppState>,
     relay: Relay,
     task: JoinHandle<io::Result<()>>,
 }
@@ -749,6 +765,53 @@ impl RunningServer {
     #[cfg(feature = "test-hooks")]
     pub fn transfer_parts_kept(&self) -> usize {
         self.transfer_parts.kept()
+    }
+
+    /// Plans `paths` on machine `from` (one batch), writes the transfer to `dest` on `to` as
+    /// PRD39-S4b would, without new names or conflicts (every answer `fail`), and runs it to its
+    /// end: `done`, `partial`, `failed` or `cancelled`, or why it could not run.
+    #[cfg(feature = "test-hooks")]
+    pub async fn run_transfer_for_test(
+        &self,
+        op: &str,
+        from: &str,
+        paths: Vec<String>,
+        to: &str,
+        dest: &str,
+        no_trash: Option<&str>,
+    ) -> String {
+        let Some(state) = self.transfers.upgrade() else {
+            return "the core stopped".to_string();
+        };
+        crate::transfers::testing::run(&state, op, from, paths, to, dest, no_trash).await
+    }
+
+    /// One write of a part (I5) on machine `m` (`local` too) through the transfer engine's
+    /// side of it: `Ok(())` or the error, as their `Debug` text.
+    #[cfg(feature = "test-hooks")]
+    pub async fn transfer_write_for_test(
+        &self,
+        m: &str,
+        id: &str,
+        dest: &str,
+        offset: u64,
+        len: u64,
+        body: Vec<u8>,
+    ) -> String {
+        let Some(state) = self.transfers.upgrade() else {
+            return "the core stopped".to_string();
+        };
+        crate::transfers::testing::write(&state, m, id, dest, offset, len, body).await
+    }
+
+    /// The transfers wait through `waiter` from now on, one with fake machines.
+    // For the tests of PRD39-S5 and S6, inside this crate.
+    #[cfg(feature = "test-hooks")]
+    #[allow(dead_code)]
+    pub(crate) fn replace_waiter_for_test(&self, waiter: Waiter) {
+        if let Some(state) = self.transfers.upgrade() {
+            state.transfer_sides.replace_waiter_for_test(waiter);
+        }
     }
 
     /// Stops accepting, closes the event sockets and the machines' forwards, lets open
@@ -950,32 +1013,45 @@ pub async fn serve(
     #[cfg(feature = "test-hooks")]
     let transfer_parts = files.transfer_parts.clone();
     let datalinks = DataLinks::new((*machines).clone(), config.hooks.version().to_string());
-    let state = Arc::new(AppState {
-        port: addr.port(),
-        log,
-        db,
-        sessions: sessions.clone(),
-        agent_mcp: agent_mcp.clone(),
-        web,
-        config,
-        login_limiter: tokio::sync::Mutex::default(),
-        stop_requested: stop_tx,
-        closing: closing_rx,
-        sockets: sockets_tx,
-        browsers: browsers_tx,
-        relays,
-        locks: Locks::default(),
-        passkey_challenges: Challenges::default(),
-        push,
-        machines: machines.clone(),
-        datalinks: datalinks.clone(),
-        relay: relay.clone(),
-        probes,
-        add_jobs: Jobs::default(),
-        self_update,
-        updates: Updates::new(plan.clone()),
-        files,
+    // The engine reaches this machine through the state it is part of, so it is made with it.
+    let state = Arc::new_cyclic(|weak: &Weak<AppState>| {
+        let links = Arc::new(datalinks.clone());
+        let waiter = Waiter::new(db.clone(), links, Arc::new(|_: &TransferId| {}));
+        let transfer_sides = Arc::new(TransferSides::new(weak.clone(), waiter));
+        let runner = Runner::new(db.clone(), transfer_sides.clone(), config.clock.clone());
+        #[cfg(feature = "test-hooks")]
+        let runner = runner.with_item_delay(config.hooks.transfer_item_delay);
+        AppState {
+            port: addr.port(),
+            log,
+            db,
+            sessions: sessions.clone(),
+            agent_mcp: agent_mcp.clone(),
+            web,
+            config,
+            login_limiter: tokio::sync::Mutex::default(),
+            stop_requested: stop_tx,
+            closing: closing_rx,
+            sockets: sockets_tx,
+            browsers: browsers_tx,
+            relays,
+            locks: Locks::default(),
+            passkey_challenges: Challenges::default(),
+            push,
+            machines: machines.clone(),
+            datalinks: datalinks.clone(),
+            transfer_sides,
+            transfer_runner: Arc::new(runner),
+            relay: relay.clone(),
+            probes,
+            add_jobs: Jobs::default(),
+            self_update,
+            updates: Updates::new(plan.clone()),
+            files,
+        }
     });
+    #[cfg(feature = "test-hooks")]
+    let transfers = Arc::downgrade(&state);
     let app = router(state.clone());
     let (stop, stopped) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
@@ -1012,6 +1088,8 @@ pub async fn serve(
         machines,
         #[cfg(feature = "test-hooks")]
         datalinks,
+        #[cfg(feature = "test-hooks")]
+        transfers,
         relay,
         task,
     })

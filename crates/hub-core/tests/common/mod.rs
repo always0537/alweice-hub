@@ -190,6 +190,9 @@ pub struct TestCore {
     /// `TestHooks::job_item_delay` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub job_item_delay: Option<Duration>,
+    /// `TestHooks::transfer_item_delay` (with the `test-hooks` feature only). Takes effect on
+    /// `restart()`.
+    pub transfer_item_delay: Option<Duration>,
     /// `TestHooks::quota_idle` (with the `test-hooks` feature only). Takes effect on
     /// `restart()`.
     pub quota_idle: Option<Duration>,
@@ -277,6 +280,7 @@ impl TestCore {
             upload_idle: None,
             upload_throttle: None,
             job_item_delay: None,
+            transfer_item_delay: None,
             quota_idle: None,
             quota_script: None,
             #[cfg(feature = "test-hooks")]
@@ -351,6 +355,7 @@ impl TestCore {
             upload_idle: self.upload_idle,
             upload_throttle: self.upload_throttle,
             job_item_delay: self.job_item_delay,
+            transfer_item_delay: self.transfer_item_delay,
             quota_idle: self.quota_idle,
             quota_script: self.quota_script.clone(),
             quota_starts: self.quota_starts.clone(),
@@ -455,6 +460,38 @@ impl TestCore {
     #[cfg(feature = "test-hooks")]
     pub fn browsers(&self) -> usize {
         self.server.as_ref().unwrap().browsers()
+    }
+
+    /// `RunningServer::run_transfer_for_test`: how the transfer ended.
+    #[cfg(feature = "test-hooks")]
+    pub fn run_transfer(
+        &self,
+        op: &str,
+        from: &str,
+        paths: Vec<String>,
+        to: &str,
+        dest: &str,
+        no_trash: Option<&str>,
+    ) -> String {
+        let server = self.server.as_ref().unwrap();
+        self.rt
+            .block_on(server.run_transfer_for_test(op, from, paths, to, dest, no_trash))
+    }
+
+    /// `RunningServer::transfer_write_for_test`.
+    #[cfg(feature = "test-hooks")]
+    pub fn transfer_write(
+        &self,
+        m: &str,
+        id: &str,
+        dest: &str,
+        offset: u64,
+        len: u64,
+        body: Vec<u8>,
+    ) -> String {
+        let server = self.server.as_ref().unwrap();
+        self.rt
+            .block_on(server.transfer_write_for_test(m, id, dest, offset, len, body))
     }
 
     /// How many file ids of transfers the core keeps a part's state for.

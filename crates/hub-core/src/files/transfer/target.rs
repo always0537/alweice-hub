@@ -442,8 +442,6 @@ pub(crate) async fn part_length(
 
 /// I5: writes `body` on at `offset` of the part of `id` for `dest`, making the folders above
 /// it. The part's length after; what was written stays when the body stops early.
-// For the transfer engine (PRD39-S4a); the route answers the offset's length itself.
-#[allow(dead_code)]
 pub(crate) async fn write_part(
     state: &AppState,
     id: &FileId,
@@ -669,7 +667,7 @@ fn on_exists(state: &AppState, conflict: OnConflict) -> OnExists<'_> {
     }
 }
 
-fn hex(digest: &[u8]) -> String {
+pub(crate) fn hex(digest: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
