@@ -79,6 +79,11 @@ async function read(m: MachineId) {
   mj.list.value = list
 }
 
+/** Reads machine `m`'s jobs again, when they may be behind what the core has. */
+export function refreshJobs(m: MachineId): Promise<void> {
+  return read(m)
+}
+
 function empty() {
   for (const mj of machines.values()) {
     mj.reads++

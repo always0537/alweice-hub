@@ -435,6 +435,12 @@ export const texts = {
   // Cut, copy and paste in the tree (PRD-38 S6b); Copy is `copy`.
   cut: 'Cut',
   paste: 'Paste',
+  copyingProgress: (i: number, n: number, done: string, total: string) =>
+    `Copying ${i} of ${n} · ${done} / ${total}`,
+  movingProgress: (i: number, n: number, done: string, total: string) =>
+    `Moving ${i} of ${n} · ${done} / ${total}`,
+  /** An item done whose name is not known: "Copied 1 item." */
+  oneItem: '1 item',
   /** An item the panel could not change because the machine did not answer. */
   cantReachShort: "Can't reach this machine.",
   uploadStopped: 'The upload stopped.',

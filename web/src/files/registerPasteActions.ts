@@ -1,12 +1,14 @@
 // Cut, copy and paste in the files panel's tree (PRD-38 C6b), registered on the tree's extension
 // point; App imports it once.
 import { ApiError, type MachineId, Unreachable } from '../api'
+import PasteProgress from '../components/files/PasteProgress.vue'
 import { texts } from '../texts'
 import { clipboard, setClipboard } from './clipboard'
-import { startJob } from './jobs'
+import { addPanelFooter } from './footer'
 import { filesManage } from './manage'
 import { notify } from './notice'
 import { isUnder } from './panel'
+import { startPaste } from './pasteResults'
 import { baseName } from './path'
 import {
   clearSelection,
@@ -15,6 +17,8 @@ import {
   type EntryRow,
   type RowContext,
 } from './treeActions'
+
+addPanelFooter('paste', 20, PasteProgress)
 
 function keep(op: 'copy' | 'move', rows: EntryRow[], ctx: RowContext) {
   setClipboard({ machine: ctx.machine, op, paths: rows.map((r) => r.path) })
@@ -37,7 +41,7 @@ export async function sendItems(
   if (paths.length === 0) return false
   if (op === 'move' && !(await confirmWorkFolders(m, paths))) return false
   try {
-    await startJob(m, op, paths, dest)
+    await startPaste(m, op, paths, dest)
     return true
   } catch (e) {
     let error: { code: string; message: string }

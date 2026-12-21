@@ -4,11 +4,14 @@
 // meanwhile waits, and is asked about once the panel opens. Another window may answer first; the
 // question then goes away without calling the job off.
 import { computed, onBeforeUnmount, type Ref, shallowRef, watch } from 'vue'
-import type { MachineId } from '../../api'
+import { ApiError, type MachineId, Unreachable } from '../../api'
 import { askConflicts } from '../../files/conflicts'
-import { answerJob, cancelJob, type Job, jobs } from '../../files/jobs'
+import { answerJob, cancelJob, type Job, jobs, refreshJobs } from '../../files/jobs'
 import { filesManage } from '../../files/manage'
+import { notify } from '../../files/notice'
 import { panelReady, panelState } from '../../files/panel'
+import { baseName } from '../../files/path'
+import { texts } from '../../texts'
 import { rightPanelShown } from '../../workspace/layout'
 
 const machine = computed<MachineId | null>(() => {
@@ -56,8 +59,24 @@ async function ask(m: MachineId, job: Job) {
   try {
     if (answers === null) await cancelJob(m, job.id)
     else await answerJob(m, job.id, answers)
-  } catch {
-    // The job stopped asking or is gone: its list was read again, which shows what became of it.
+  } catch (e) {
+    // A job that stopped asking or is gone says nothing: its list was read again, which shows
+    // what became of it.
+    const behind =
+      e instanceof ApiError && (e.code === 'JOB_NOT_FOUND' || e.code === 'JOB_NOT_ASKING')
+    if (!behind && (e instanceof ApiError || e instanceof Unreachable)) {
+      const error =
+        e instanceof ApiError
+          ? { code: e.code, message: e.message }
+          : { code: 'MACHINE_UNREACHABLE', message: texts.cantReachShort }
+      notify({
+        action: job.op === 'move' ? 'Moved' : 'Copied',
+        items: [{ name: baseName(m, job.dest), error }],
+      })
+      // Asked again once its list, read anew, says it still waits for answers.
+      await refreshJobs(m)
+      asked.delete(key)
+    }
   }
   check()
 }
