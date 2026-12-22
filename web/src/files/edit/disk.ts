@@ -2,7 +2,7 @@
 // changed; whether it did is asked of the core, which compares hashes. A read gives way: when
 // something newer happened to the entry while it was on its way (`epoch`), its answer is dropped
 // and the file is read again if there is still a reason to.
-import { ChangeSet } from '@codemirror/state'
+import { ChangeSet, type Text } from '@codemirror/state'
 import { ApiError } from '../../api'
 import { lockState } from '../../lock'
 import { answered, holdBack, wasLost } from './away'
@@ -60,6 +60,33 @@ export function wentAway(e: Entry): void {
 export const isEditing = (e: Entry) =>
   unsaved(e) || e.draft !== null || e.size > OPEN_BYTES
 
+/**
+ * Reads the file as the user picked. What was sent may have been the file as UTF-8 instead, and
+ * only its answer would have said that it was written: read as picked it would look like something
+ * others wrote.
+ */
+export async function readNow(
+  e: Entry,
+  editing: boolean,
+  known?: string,
+): Promise<EditText | EditSame> {
+  const { machine, path, picked } = e
+  const r = await readEdit(machine, path, { encoding: picked ?? undefined, known, editing })
+  if (r.same || picked === null || e.sents.length === 0 || ownOf(e, textOf(r.text))) return r
+  const converted = await readEdit(machine, path, { encoding: 'utf-8', editing })
+  if (converted.same || !ownOf(e, textOf(converted.text))) return r
+  e.picked = null
+  return converted
+}
+
+/** What this page shows or sent that is `text`, and what leads from it to what is shown. */
+function ownOf(e: Entry, text: Text): { doc: Text; rest: ChangeSet } | null {
+  if (e.doc.state === null) return null
+  const { doc } = e.doc.state
+  if (doc.eq(text)) return { doc, rest: ChangeSet.empty(doc.length) }
+  return e.sents.find((s) => s.doc.eq(text)) ?? null
+}
+
 /** Asks what the disk has now and acts on it. */
 export async function ask(e: Entry): Promise<void> {
   const { stat, path } = e
@@ -71,11 +98,7 @@ export async function ask(e: Entry): Promise<void> {
   let answer: EditText | EditSame | null = null
   let error: unknown = null
   try {
-    answer = await readEdit(e.machine, path, {
-      encoding: e.picked ?? undefined,
-      known: e.doc.state === null ? undefined : e.baseHash,
-      editing,
-    })
+    answer = await readNow(e, editing, e.doc.state === null ? undefined : e.baseHash)
   } catch (x) {
     error = x
   }
@@ -134,15 +157,9 @@ export function applied(e: Entry, r: EditText | EditSame): void {
 
 /** Whether what the disk has is what this page sent or shows: then it was saved. */
 export function takeOwn(e: Entry, r: EditText): boolean {
-  const theirs = textOf(r.text)
-  const { doc } = e.doc.state!
-  if (doc.eq(theirs)) {
-    rebase(e, doc, ChangeSet.empty(doc.length), r.hash)
-  } else {
-    const sent = e.sents.find((s) => s.doc.eq(theirs))
-    if (!sent) return false
-    rebase(e, sent.doc, sent.rest, r.hash)
-  }
+  const own = ownOf(e, textOf(r.text))
+  if (own === null) return false
+  rebase(e, own.doc, own.rest, r.hash)
   takeFormat(e, r)
   return true
 }
@@ -156,6 +173,7 @@ function takeFormat(e: Entry, r: EditText): void {
 
 /** Shows what is on the disk in place of what was shown. */
 export function take(e: Entry, r: EditText): void {
+  e.gone = false
   setContent(e, textOf(r.text), r.hash)
   takeFormat(e, r)
   e.doc.phase = 'ready'

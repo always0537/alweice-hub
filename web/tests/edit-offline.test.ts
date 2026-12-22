@@ -169,6 +169,45 @@ describe('keeping mine without an answer', () => {
   })
 })
 
+describe('an earlier save written late', () => {
+  /** `c` was sent and not answered; the disk had it only after the file was compared. */
+  async function late() {
+    const [file, doc] = await opened('local')
+    file.loseSaves('unwritten')
+    typeAtEnd(doc, 'c')
+    await wait(1000)
+    typeAtEnd(doc, 'd')
+    file.loseSaves(null)
+    await wait(4999)
+    const release = file.holdSaves()
+    await wait(1)
+    typeAtEnd(doc, 'e')
+    file.set('abc')
+    return { file, doc, release }
+  }
+
+  it('flush is done only once the rest is on the disk too', async () => {
+    const { file, doc, release } = await late()
+    const flushed = doc.flush()
+    release()
+    expect(await flushed).toBe(true)
+    expect(file.text).toBe('abcde')
+  })
+
+  it('and says so when the rest fails', async () => {
+    const { file, doc, release } = await late()
+    const flushed = doc.flush()
+    const releaseReads = file.holdReads()
+    release()
+    await arrive()
+    file.failSaves('DISK_FULL', 507)
+    releaseReads()
+    expect(await flushed).toBe(false)
+    expect(file.text).toBe('abc')
+    expect(doc.notice).toEqual({ kind: 'failed', detail: 'DISK_FULL' })
+  })
+})
+
 describe('the Hub that cannot be reached', () => {
   it('found out by the save: asked every 5 seconds, once for all files', async () => {
     const [one, doc] = await opened('local')

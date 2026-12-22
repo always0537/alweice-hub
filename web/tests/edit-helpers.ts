@@ -280,16 +280,19 @@ export function fakeFile(
       if (query.get('known') === hash) return { status: 200, body: { same: true, ...about } }
       if (file.text.startsWith('\0')) return failure(400, 'NOT_TEXT')
       const { encoding, bom, eol, readable } = file
+      const as = query.get('encoding') ?? encoding
+      // Read as another encoding, only what is ASCII is still itself.
+      const read = as === encoding ? file.text : file.text.replace(/[^\0-\x7f]/g, '\ufffd')
       return {
         status: 200,
         body: {
           path,
           ...about,
-          encoding: query.get('encoding') ?? encoding,
+          encoding: as,
           bom,
           eol,
           readable,
-          text: file.text,
+          text: read,
         },
       }
     },

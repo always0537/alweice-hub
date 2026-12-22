@@ -23,6 +23,7 @@ import {
   isBlocked,
   isEditing,
   look,
+  readNow,
   refused,
   take,
   takeOwn,
@@ -127,7 +128,10 @@ export async function flush(e: Entry): Promise<boolean> {
       continue
     }
     if (!canSave(e)) return false
-    return exclusive(e, () => save(e))
+    const before = e.baseHash
+    if (await exclusive(e, () => save(e))) return true
+    // Unless an earlier save turned out to be on the disk: then the rest goes now.
+    if (e.baseHash === before) return false
   }
   return !unsaved(e)
 }
@@ -140,8 +144,9 @@ export function saveLeaving(e: Entry): void {
 }
 
 async function save(e: Entry, leaving = false, convert = false): Promise<boolean> {
+  const { doc } = e.doc.state!
   const error = await send(e, planOf(e), { leaving, convert })
-  return error === null || (await failed(e, error))
+  return error === null || (await failed(e, error, doc))
 }
 
 /** Sends the text shown as it is now; the error, or `null` when it was saved. */
@@ -204,10 +209,16 @@ function landed(e: Entry, sent: Sent, saved: Saved, plan: Plan, convert: boolean
 }
 
 /**
- * What to do about a save that was not answered with `200`; whether it was saved after all.
+ * What to do about a save of `sent` that was not answered with `200`; whether that text is on the
+ * disk after all.
  * `chosen`: the user chose it, about a file deleted or changed.
  */
-async function failed(e: Entry, error: unknown, chosen = false): Promise<boolean> {
+async function failed(
+  e: Entry,
+  error: unknown,
+  sent: Text,
+  chosen = false,
+): Promise<boolean> {
   if (!isKept(e)) return false
   // It may be on the disk all the same, so what was sent is kept: `recover` compares.
   if (await isBlocked(e, error)) return false
@@ -219,9 +230,14 @@ async function failed(e: Entry, error: unknown, chosen = false): Promise<boolean
     const before = e.baseHash
     await ask(e)
     if (!isKept(e)) return false
-    if (e.baseHash !== before) return true
-    if (canSave(e)) typed(e)
-    return false
+    // Also an earlier text whose answer was lost: that one being there does not save this one.
+    if (e.baseHash !== before) return !unsaved(e) || e.base.eq(sent)
+    if (e.unread !== null || !canSave(e)) return false
+    if (e.refusedAt !== sent) {
+      e.refusedAt = sent
+      typed(e)
+      return false
+    }
   }
   // Refused: it is not on the disk.
   e.sents = []
@@ -276,11 +292,8 @@ async function readBase(e: Entry): Promise<void> {
   refresh(e)
 }
 
-const readWhole = async (e: Entry, encoding = e.picked) =>
-  (await readEdit(e.machine, e.path, {
-    encoding: encoding ?? undefined,
-    editing: isEditing(e),
-  })) as EditText
+/** Without `known`, the text always comes. */
+const readWhole = async (e: Entry) => (await readNow(e, isEditing(e))) as EditText
 
 /** Waits until nothing writes the file. */
 async function idle(e: Entry): Promise<void> {
@@ -319,7 +332,8 @@ export async function keepMine(
   convert = false,
 ): Promise<'saved' | 'stale' | 'failed'> {
   await idle(e)
-  if (!isKept(e) || !unsaved(e)) return 'saved'
+  if (!isKept(e)) return 'failed'
+  if (!unsaved(e)) return 'saved'
   if (!canWrite(e)) return 'failed'
   return exclusive(e, () => writeOver(e, seen, convert))
 }
@@ -342,23 +356,32 @@ async function writeOver(
     return e.gone ? 'stale' : 'failed'
   }
   if (!isKept(e)) return 'failed'
+  // The rest of what was typed, when the disk has something of the user's own by now.
+  const goOn = async () => {
+    if (!unsaved(e)) return 'saved'
+    if (!canSave(e)) return 'stale'
+    return (await save(e, false, convert)) ? 'saved' : 'failed'
+  }
   if (r.hash !== seen) {
     applied(e, r)
-    return unsaved(e) ? 'stale' : 'saved'
+    return goOn()
   }
   if (takeOwn(e, r)) {
     e.known = statKey(r)
     e.size = r.size
     refresh(e)
-    return 'saved'
+    return goOn()
   }
   const from = textOf(r.text)
-  const changes = spanOf(from, e.doc.state!.doc)
+  const { doc } = e.doc.state!
+  const changes = spanOf(from, doc)
   const { encoding, eol, bom } = r
   // `seen`, not what was just read again: between that read and the write it may change once more.
   const error = await send(e, { base: seen, from, changes, encoding, eol, bom }, { convert })
-  if (error === null || (await failed(e, error, true))) return 'saved'
+  if (error === null || (await failed(e, error, doc, true))) return 'saved'
+  if (!isKept(e)) return 'failed'
   const code = codeOf(error)
+  if (code === 'CHANGED' && e.unread === null) return goOn()
   return code === 'CHANGED' || code === 'ITEM_GONE' ? 'stale' : 'failed'
 }
 
@@ -386,8 +409,9 @@ export async function saveAgain(e: Entry, convert = false): Promise<void> {
   await exclusive(e, async () => {
     e.attempt = null
     refresh(e)
+    const { doc } = e.doc.state!
     const error = await send(e, { ...planOf(e), base: null }, { convert })
-    if (error !== null) await failed(e, error, true)
+    if (error !== null) await failed(e, error, doc, true)
   })
 }
 
@@ -411,7 +435,8 @@ export async function reopenWith(e: Entry, encoding: string): Promise<void> {
     if (unsaved(e)) continue
     done = await exclusive(e, async () => {
       try {
-        const r = await readWhole(e, encoding)
+        const opts = { encoding, editing: isEditing(e) }
+        const r = (await readEdit(e.machine, e.path, opts)) as EditText
         if (!isKept(e)) return true
         if (unsaved(e)) return false
         e.picked = encoding

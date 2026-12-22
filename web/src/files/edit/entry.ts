@@ -89,6 +89,8 @@ export interface Entry {
   attempt: Notice | null
   /** The hash of what others wrote, until the user chose what to do about it. */
   theirs: string | null
+  /** The text refused as changed although nobody had changed the file: tried again only once. */
+  refusedAt: Text | null
   /** The text that failed: only another one is tried again by itself. */
   failedAt: Text | null
   /** The encoding the user picked; a guessed one is not kept, so that it is guessed again. */

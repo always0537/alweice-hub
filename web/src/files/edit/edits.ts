@@ -93,6 +93,7 @@ function makeEntry(m: MachineId, path: string): Entry {
     running: null,
     timer: undefined,
     failure: null,
+    refusedAt: null,
     failedAt: null,
     unread: null,
     attempt: null,

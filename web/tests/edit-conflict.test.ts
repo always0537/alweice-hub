@@ -7,7 +7,7 @@ import { type EditDoc, openEdit } from '../src/files/edit/edits'
 import { session } from '../src/session'
 import { arrive, edit, type FakeFile, fakeFile, typeAtEnd } from './edit-helpers'
 import { filesChanged, openEvents } from './file-tab-helpers'
-import { useFakeCore } from './harness'
+import { answer, state, useFakeCore } from './harness'
 
 useFakeCore()
 
@@ -459,7 +459,67 @@ describe('a save that fails', () => {
   }
 })
 
+describe('a save refused as changed', () => {
+  it('the file cannot be read any more: tried once for each time something is typed', async () => {
+    await opened('ab')
+    typeAtEnd(doc, 'c')
+    file.set('\0')
+    await pause()
+    expect(doc).toMatchObject(stuckOn({ kind: 'failed', detail: 'FAILED' }))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(file.saves).toHaveLength(1)
+    typeAtEnd(doc, 'd')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(file.saves).toHaveLength(2)
+    expect(doc.text()).toBe('abcd')
+  })
+
+  it('nobody having changed it: tried once more, then said', async () => {
+    await opened('ab')
+    file.failSaves('CHANGED', 409)
+    typeAtEnd(doc, 'c')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(file.saves).toHaveLength(2)
+    expect(doc).toMatchObject(stuckOn({ kind: 'failed', detail: 'FAILED' }))
+    file.failSaves(null)
+    await doc.retry()
+    expect(doc).toMatchObject(SAVED)
+  })
+})
+
 describe('another encoding', () => {
+  it('converted without an answer, it is the same file', async () => {
+    answer('GET /api/auth/state', state(true, true))
+    await opened('中', { encoding: 'big5' })
+    await doc.reopenWith('big5')
+    typeAtEnd(doc, '😀')
+    await pause()
+    file.loseSaves('written')
+    await doc.convertToUtf8()
+    expect(file).toMatchObject({ text: '中😀', encoding: 'utf-8' })
+    file.loseSaves(null)
+    await vi.advanceTimersByTimeAsync(5000)
+    await arrive()
+    expect(doc).toMatchObject({ ...SAVED, encoding: 'utf-8' })
+    file.set('中')
+    await heard()
+    expect(file.reads.at(-1)).not.toHaveProperty('encoding')
+    expect(doc.text()).toBe('中')
+  })
+
+  it('read again when it is back, it can be edited again', async () => {
+    await opened('ab')
+    file.remove()
+    await heard()
+    file.set('new')
+    await doc.reopenWith('big5')
+    typeAtEnd(doc, '!')
+    await pause()
+    expect(file.text).toBe('new!')
+    expect(doc).toMatchObject(SAVED)
+  })
+
+
   it('what is unsaved is saved first, and the pick stays', async () => {
     await opened('ab')
     typeAtEnd(doc, 'c')
