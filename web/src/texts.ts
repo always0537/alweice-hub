@@ -423,6 +423,23 @@ export const texts = {
   modeEdit: 'Edit',
   /** Why the encoding cannot be changed now. */
   editSettleFirst: 'Save or discard your changes first.',
+  // Why what was typed is not saved, and what can be done about it.
+  editChanged: 'This file was changed while you were editing.',
+  editDeleted: 'This file was deleted or moved while you were editing.',
+  editOffline: (name: string) =>
+    `${name} is offline. Your text is kept in this browser and will be saved when it is back.`,
+  editNoHub:
+    "Can't reach Alweice Hub. Your text is kept in this browser and will be saved when it is back.",
+  editIncompatible:
+    "This machine's Alweice Hub version doesn't match this one. Your text is kept in this browser.",
+  editUnencodable: (encoding: string, char: string) => `${encoding} can't store "${char}".`,
+  editFailed: (reason: string) => `Could not save: ${reason}`,
+  editCannotKeep: "Not saved. This browser can't keep your text, so don't close this page.",
+  editKeepMine: 'Keep mine',
+  editUseTheirs: 'Use theirs',
+  editSaveAgain: 'Save it again',
+  editDiscard: 'Discard',
+  editConvert: 'Convert to UTF-8',
   // The files panel (PRD-37).
   places: 'Places',
   yourFolders: 'Your folders',
@@ -530,6 +547,7 @@ export const texts = {
   reasonInUse: 'in use by another program',
   reasonDenied: 'permission denied',
   reasonDiskFull: 'disk is full',
+  reasonUnknown: 'something went wrong',
   reasonGone: 'no longer here',
   reasonSkippedNew: 'skipped: a new item with this name appeared',
   savedAs: (name: string) => `saved as ${name}`,
