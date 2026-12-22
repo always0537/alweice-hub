@@ -8,8 +8,7 @@ import type { MachineId } from '../../api'
 import { filesManage } from '../../files/manage'
 import { panelState } from '../../files/panel'
 import { closeTransfers } from '../../files/transfersView'
-import { pathKey } from '../../files/path'
-import { treeState } from '../../files/tree'
+import { folderOf } from '../../files/tree'
 import { contextOf, registeredTopActions, type TopAction } from '../../files/treeActions'
 import { machineOf } from '../../machines'
 import { texts } from '../../texts'
@@ -32,7 +31,7 @@ const outdated = computed(() => {
 /** Whether the root is read: what it takes is known, and its path is the one the machine uses. */
 const rootRead = computed(() => {
   const r = root.value
-  return r !== null && treeState.machine === machine && treeState.folders.get(pathKey(machine, r))?.status === 'ready'
+  return r !== null && folderOf(machine, r)?.status === 'ready'
 })
 
 function disabled(a: TopAction): boolean {

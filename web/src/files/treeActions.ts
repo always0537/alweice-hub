@@ -7,7 +7,7 @@ import { ApiError, type MachineId, Unreachable } from '../api'
 import { filesManage } from './manage'
 import { panelReady, panelState } from './panel'
 import { baseName, movedPath, pathKey } from './path'
-import { treeState, type TreeRow } from './tree'
+import { folderOf, type TreeRow } from './tree'
 
 export type EntryRow = TreeRow & { kind: 'entry' }
 
@@ -61,7 +61,7 @@ export function registeredRowActions(): readonly RowAction[] {
  */
 function canPutInto(m: MachineId, folder: EntryRow | { path: string; root: true }): boolean {
   if ('root' in folder) {
-    const state = treeState.machine === m ? treeState.folders.get(pathKey(m, folder.path)) : null
+    const state = folderOf(m, folder.path)
     return state?.status !== 'ready' || state.lock !== 'inside'
   }
   return folder.inside !== true

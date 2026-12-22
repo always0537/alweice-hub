@@ -7,9 +7,9 @@ import { computed, ref, watch } from 'vue'
 import { ApiError, Unreachable } from '../../api'
 import { listDir, statPaths } from '../../files/api'
 import { goUp, moveCount, panelState, reveal, setMachine, setRoot } from '../../files/panel'
-import { parentOf, pathKey } from '../../files/path'
+import { parentOf } from '../../files/path'
 import { closeTransfers } from '../../files/transfersView'
-import { treeState } from '../../files/tree'
+import { folderOf } from '../../files/tree'
 import { machinesState, machineOf } from '../../machines'
 import { texts } from '../../texts'
 import { openFile } from '../../workspace/tabs'
@@ -65,8 +65,7 @@ function pickDrive(r: string) {
 /** The root as read: its folder, or an error reading it. */
 const root = computed(() => {
   const l = loc.value
-  if (!l || treeState.machine !== l.machine) return undefined
-  return treeState.folders.get(pathKey(l.machine, l.root))
+  return l ? folderOf(l.machine, l.root) : undefined
 })
 
 /** One level up from the root: as the machine says, or worked out when the root cannot be read. */

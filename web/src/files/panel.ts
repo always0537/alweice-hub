@@ -17,7 +17,14 @@ import { openRightPanel, rightPanelShown } from '../workspace/layout'
 import { activeTab, tabs, type Tab } from '../workspace/tabs'
 import { filesSupport } from './api'
 import { movedPath, osOf, pathKey } from './path'
-import { dropFoldersOutside, loadFolder, rekeyFolder, resetTree, treeState } from './tree'
+import {
+  dropFoldersOutside,
+  folderOf,
+  loadFolder,
+  rekeyFolder,
+  resetTree,
+  retargetFolders,
+} from './tree'
 
 export type PanelLocation = { machine: MachineId; root: string; expanded: string[] }
 
@@ -184,13 +191,7 @@ export function retargetRoots(m: MachineId, from: string, to: string): void {
     loc.machine !== m
       ? loc
       : { machine: m, root: moved(loc.root), expanded: loc.expanded.map(moved) }
-  if (treeState.machine === m) {
-    for (const state of [...treeState.folders.values()]) {
-      if (state.status !== 'ready') continue
-      const path = movedPath(m, state.path, from, to)
-      if (path !== null) rekeyFolder(state.path, path)
-    }
-  }
+  retargetFolders(m, from, to)
   const loc = panelState.location
   if (loc) panelState.location = retarget(loc)
   const shown = panelState.revealed
@@ -247,7 +248,7 @@ export function toggleExpanded(path: string): void {
 export function settleRoot(normalized: string): void {
   const loc = panelState.location
   if (!loc || loc.root === normalized) return
-  rekeyFolder(loc.root, normalized)
+  rekeyFolder(loc.machine, loc.root, normalized)
   loc.root = normalized
   if (panelState.owner !== null) record(panelState.owner, loc)
 }
@@ -422,7 +423,7 @@ export function startFilePanel(): void {
         return loc && [loc.machine, loc.root, ...loc.expanded].join('\u0000')
       },
       () => {
-        if (panelState.location) dropFoldersOutside(panelState.location)
+        if (panelState.location) dropFoldersOutside([panelState.location])
       },
     )
     // The root is read once the panel shows a place it has not read, on a machine whose files
@@ -432,9 +433,8 @@ export function startFilePanel(): void {
         const loc = panelState.location
         if (!loc || !rightPanelShown.value || !panelReady()) return null
         if (filesSupport(loc.machine) !== 'ok') return null
-        const key = pathKey(loc.machine, loc.root)
-        if (treeState.machine === loc.machine && treeState.folders.has(key)) return null
-        return key
+        if (folderOf(loc.machine, loc.root) !== undefined) return null
+        return pathKey(loc.machine, loc.root)
       },
       (key) => {
         const loc = panelState.location
@@ -447,8 +447,8 @@ export function startFilePanel(): void {
     watch(
       () => {
         const loc = panelState.location
-        if (!loc || treeState.machine !== loc.machine) return null
-        const state = treeState.folders.get(pathKey(loc.machine, loc.root))
+        if (!loc) return null
+        const state = folderOf(loc.machine, loc.root)
         return state?.status === 'ready' && state.path !== loc.root ? state.path : null
       },
       (path) => {

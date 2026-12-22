@@ -24,11 +24,11 @@ import { trashView } from '../../files/trashView'
 import { joinPath, parentOf, pathKey } from '../../files/path'
 import { watchStat, type WatchChange } from '../../files/watch'
 import {
+  folderOf,
   loadFolder,
   MACHINE_CODES,
   refreshFolder,
   rowsOf,
-  treeState,
   type FolderState,
 } from '../../files/tree'
 import { machineOf, machinesState } from '../../machines'
@@ -57,8 +57,7 @@ const name = computed(() => view.value?.name ?? machine.value)
 
 const root = computed(() => {
   const l = loc.value
-  if (!l || treeState.machine !== l.machine) return undefined
-  return treeState.folders.get(pathKey(l.machine, l.root))
+  return l ? folderOf(l.machine, l.root) : undefined
 })
 const rootCode = computed(() => (root.value?.status === 'error' ? root.value.code : null))
 const hasTree = computed(() => root.value?.status === 'ready')
@@ -129,9 +128,6 @@ function retry() {
   const l = loc.value
   if (l) void loadFolder(l.machine, l.root)
 }
-
-const folderOf = (m: MachineId, path: string): FolderState | undefined =>
-  treeState.machine === m ? treeState.folders.get(pathKey(m, path)) : undefined
 
 /** The root and every open folder read, each once: what is watched. */
 const watched = computed(() => {

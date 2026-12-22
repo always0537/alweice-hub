@@ -13,7 +13,7 @@ import { isCut } from '../../files/clipboard'
 import { filesManage } from '../../files/manage'
 import { panelReady, panelState, toggleExpanded } from '../../files/panel'
 import { parentOf, pathKey } from '../../files/path'
-import { loadFolder, loadMore, treeState, type TreeRow } from '../../files/tree'
+import { folderOf, loadFolder, loadMore, type TreeRow } from '../../files/tree'
 import {
   clearSelection,
   contextOf,
@@ -53,9 +53,9 @@ const isEntry = (r: Row | undefined): r is EntryRow => r?.kind === 'entry'
  */
 const rows = computed<Row[]>(() => {
   const e = treeEdit.edit
-  if (e?.kind !== 'new' || e.machine !== machine || treeState.machine !== machine) return given
+  if (e?.kind !== 'new' || e.machine !== machine) return given
   const key = pathKey(machine, e.folder)
-  if (treeState.folders.get(key)?.status !== 'ready') return given
+  if (folderOf(machine, e.folder)?.status !== 'ready') return given
   let at = 0
   let depth = 0
   if (!e.root) {
@@ -354,7 +354,7 @@ function onKey(e: KeyboardEvent) {
 
 /** Tries again what failed: the next page of a folder read, else the folder. */
 function retry(folder: string) {
-  const state = treeState.folders.get(pathKey(machine, folder))
+  const state = folderOf(machine, folder)
   if (state?.status === 'ready') void loadMore(machine, folder)
   else void loadFolder(machine, folder)
 }
@@ -365,10 +365,10 @@ const canRead = () => !stale && panelReady() && filesSupport(machine) === 'ok'
 watch(
   () => rows.value,
   () => {
-    if (!canRead() || treeState.machine !== machine) return
+    if (!canRead()) return
     for (const r of rows.value) {
       if (r.kind !== 'loading' || r.depth === 0) continue
-      if (!treeState.folders.has(pathKey(machine, r.folder))) void loadFolder(machine, r.folder)
+      if (folderOf(machine, r.folder) === undefined) void loadFolder(machine, r.folder)
     }
   },
   { immediate: true },
@@ -385,7 +385,7 @@ watch(
     for (let i = first; i < last; i++) {
       const r = rows.value[i]
       if (r?.kind !== 'more') continue
-      const state = treeState.folders.get(pathKey(machine, r.folder))
+      const state = folderOf(machine, r.folder)
       if (!state || askedMore.has(state)) continue
       askedMore.add(state)
       void loadMore(machine, r.folder)
