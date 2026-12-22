@@ -252,6 +252,12 @@ export function fakeFetch(path: string, init: RequestInit = {}): Promise<Respons
   ) {
     reply = { status: 200, body: { jobs: [] } }
   }
+  // The folders made root (PRD-43), read by Places and told by what makes one root: none kept,
+  // unless a test says.
+  if (reply === undefined && /^(\/api\/machines\/[^/]+)?\/api\/files\/roots$/.test(path)) {
+    if (method === 'GET') reply = { status: 200, body: { folders: [] } }
+    if (method === 'POST') reply = { status: 204 }
+  }
   // The transfers between machines (PRD-39), read by whatever shows or counts them: none, unless
   // a test says.
   if (reply === undefined && method === 'GET' && path === '/api/transfers') {
