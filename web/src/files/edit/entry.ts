@@ -26,13 +26,32 @@ export interface EditDoc {
   notice: Notice | null
   /** There are unsaved words that are not going to be saved by themselves. */
   stuck: boolean
+  /** While `changed`: the hash of what the disk has; it follows the disk. */
+  theirsHash: string | null
   text(): string
   /** Every transaction of the editor, in order: the state after it, and its changes. */
   update(state: EditorState, changes: ChangeSet): void
   /** Saves now; `true` once what was typed until now is on the disk. */
   flush(): Promise<boolean>
+  /** What the disk has; both empty when it could not be read. */
+  theirs(): Promise<{ text: string; hash: string }>
+  /**
+   * Writes what is shown over content `seen`, the one the user decided about. `stale`: the disk
+   * has other content by now, and it was left alone.
+   */
+  keepMine(seen: string): Promise<'saved' | 'stale' | 'failed'>
+  /** Shows what the disk has; what was typed is gone. */
+  useTheirs(): Promise<void>
+  /** Makes a deleted file again. */
+  saveAgain(): Promise<void>
   /** Reads again a file that could not be read, saves again what could not be saved. */
   retry(): Promise<void>
+  /** Saves the whole file as UTF-8 from now on. */
+  convertToUtf8(): Promise<void>
+  /** Reads the file again as `encoding`; does nothing while `stuck`. */
+  reopenWith(encoding: string): Promise<void>
+  /** Goes back to the content last known to be on the disk. */
+  discard(): void
 }
 
 /** A text sent to be saved, until it is known whether it was. */
@@ -59,6 +78,12 @@ export interface Entry {
   timer: ReturnType<typeof setTimeout> | undefined
   /** Why the last save failed, until one works. */
   failure: Notice | null
+  /** `failure` came from reading: a read that works ends it. */
+  failedRead: boolean
+  /** Why the user's choice about a file deleted or changed could not be written. */
+  attempt: Notice | null
+  /** The hash of what others wrote, until the user chose what to do about it. */
+  theirs: string | null
   /** The text that failed: only another one is tried again by itself. */
   failedAt: Text | null
   /** The encoding the user picked; a guessed one is not kept, so that it is guessed again. */
@@ -127,9 +152,16 @@ export const unsaved = (e: Entry) => !e.changes.empty || e.sents.length > 0
 export function refresh(e: Entry): void {
   const { doc } = e
   const waiting = unsaved(e)
-  const notice = noticeOf({ unsaved: waiting, failure: e.failure })
+  const notice = noticeOf({
+    unsaved: waiting,
+    deleted: e.gone,
+    changed: e.theirs !== null,
+    attempt: e.attempt,
+    failure: e.failure,
+  })
   // The same notice is not set again: the views would draw it again.
   if (JSON.stringify(notice) !== JSON.stringify(doc.notice)) doc.notice = notice
+  doc.theirsHash = waiting ? e.theirs : null
   doc.stuck = waiting && notice !== null
   if (e.touched) doc.status = !waiting ? 'saved' : notice ? 'not-saved' : 'saving'
 }
@@ -158,8 +190,17 @@ export function rebase(e: Entry, text: Text, rest: ChangeSet, hash: string): voi
   e.base = text
   e.baseHash = hash
   e.changes = rest
-  e.sents = []
+  settled(e)
   dropUndone(e)
+}
+
+/** Nothing of what went wrong before holds for the content there is now. */
+function settled(e: Entry): void {
+  e.sents = []
+  e.failure = null
+  e.failedRead = false
+  e.attempt = null
+  e.theirs = null
 }
 
 /** Shows `text`, on the disk with hash `hash`; nothing of what was there can be undone to. */
@@ -168,8 +209,7 @@ export function setContent(e: Entry, text: Text, hash: string): void {
   e.base = text
   e.baseHash = hash
   e.changes = ChangeSet.empty(text.length)
-  e.sents = []
-  e.failure = null
+  settled(e)
   showText(e, text)
 }
 
@@ -185,8 +225,7 @@ export function clearContent(e: Entry, phase: EditDoc['phase']): void {
   e.base = Text.empty
   e.baseHash = ''
   e.changes = ChangeSet.empty(0)
-  e.sents = []
-  e.failure = null
+  settled(e)
   if (e.doc.state !== null) e.doc.rev++
   e.shown = false
   e.doc.state = null

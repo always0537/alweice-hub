@@ -1,9 +1,30 @@
 // Edits as a save sends them (PRD-40): what of the text on the disk is replaced with what.
-import type { ChangeSet, Text } from '@codemirror/state'
+import { ChangeSet, type Text } from '@codemirror/state'
 import type { EditChange } from './api'
 
 const isHigh = (unit: number) => unit >= 0xd800 && unit < 0xdc00
 const isLow = (unit: number) => unit >= 0xdc00 && unit < 0xe000
+
+/** What makes `after` of `before`: all between what they start and end with alike. */
+export function spanOf(before: Text, after: Text): ChangeSet {
+  const a = before.toString()
+  const b = after.toString()
+  const most = Math.min(a.length, b.length)
+  let start = 0
+  while (start < most && a.charCodeAt(start) === b.charCodeAt(start)) start++
+  let end = 0
+  while (
+    end < most - start &&
+    a.charCodeAt(a.length - 1 - end) === b.charCodeAt(b.length - 1 - end)
+  ) {
+    end++
+  }
+  if (start === a.length && start === b.length) return ChangeSet.empty(a.length)
+  return ChangeSet.of(
+    { from: start, to: a.length - end, insert: after.slice(start, b.length - end) },
+    a.length,
+  )
+}
 
 /** Whether `at` is in the middle of a character of two code units. */
 function inCharacter(text: Text, at: number): boolean {

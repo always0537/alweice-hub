@@ -19,7 +19,20 @@ import {
   unsaved,
 } from './entry'
 import { reachOf } from './reach'
-import { flush, retrySave, saveLeaving, stopTimer, typed } from './save'
+import {
+  convertToUtf8,
+  discard,
+  flush,
+  keepMine,
+  reopenWith,
+  retrySave,
+  saveAgain,
+  saveLeaving,
+  stopTimer,
+  theirs,
+  typed,
+  useTheirs,
+} from './save'
 
 export { type EditDoc, editHistory } from './entry'
 export type { Notice } from './notice'
@@ -35,6 +48,7 @@ function makeEntry(m: MachineId, path: string): Entry {
     status: null,
     notice: null,
     stuck: false,
+    theirsHash: null,
     text: () => doc.state?.doc.toString() ?? '',
     update(state, changes) {
       if (doc.phase !== 'ready' || doc.state === null || doc.readonly !== null) return
@@ -51,6 +65,13 @@ function makeEntry(m: MachineId, path: string): Entry {
       if (doc.phase === 'failed' || doc.phase === 'not-text') reload(e)
       else await retrySave(e)
     },
+    theirs: () => theirs(e),
+    keepMine: (seen) => keepMine(e, seen),
+    useTheirs: () => useTheirs(e),
+    saveAgain: () => saveAgain(e),
+    convertToUtf8: () => convertToUtf8(e),
+    reopenWith: (encoding) => reopenWith(e, encoding),
+    discard: () => discard(e),
   } satisfies EditDoc as EditDoc) as EditDoc
   const e: Entry = {
     machine: m,
@@ -66,6 +87,9 @@ function makeEntry(m: MachineId, path: string): Entry {
     timer: undefined,
     failure: null,
     failedAt: null,
+    failedRead: false,
+    attempt: null,
+    theirs: null,
     picked: null,
     touched: false,
     shown: false,

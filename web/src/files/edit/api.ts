@@ -77,6 +77,9 @@ export function editSupport(m: MachineId): FilesSupport {
   return machineOf(m)?.features?.includes('files-edit') ? 'ok' : 'outdated'
 }
 
+/** The core's code for `error`; `null` when nothing answered. */
+export const codeOf = (error: unknown) => (error instanceof ApiError ? error.code : null)
+
 /** What failing to get an answer from machine `m` is, as `request` throws it. */
 const noAnswer = (m: MachineId) =>
   m === 'local' ? new Unreachable() : new ApiError(0, 'MACHINE_UNREACHABLE', texts.machineUnreachable)

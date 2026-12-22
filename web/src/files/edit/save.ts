@@ -3,29 +3,75 @@
 // that starts it returns, as a page being left gives no later moment.
 import { ChangeSet, type Text } from '@codemirror/state'
 import { ApiError } from '../../api'
-import { type Saved, type SaveBody, saveEdit } from './api'
-import { wireOf } from './changes'
+import {
+  codeOf,
+  type EditText,
+  type Eol,
+  readEdit,
+  type SaveBody,
+  type Saved,
+  saveEdit,
+} from './api'
+import { spanOf, wireOf } from './changes'
 import { checkOfDoc } from './check'
-import { ask, canAsk, look } from './disk'
-import { type Entry, isKept, rebase, refresh, type Sent, statKey, unsaved } from './entry'
+import {
+  applied,
+  ask,
+  canAsk,
+  failureOf,
+  isEditing,
+  look,
+  refused,
+  take,
+  takeOwn,
+  wentAway,
+} from './disk'
+import {
+  type Entry,
+  isKept,
+  rebase,
+  refresh,
+  type Sent,
+  showText,
+  statKey,
+  textOf,
+  unsaved,
+} from './entry'
+import type { Notice } from './notice'
 
 const TYPING_MS = 1000
 
 /** What a save is made to, and how. */
 interface Plan {
-  base: string
+  /** `null`: the file is made again. */
+  base: string | null
   from: Text
   changes: ChangeSet
+  encoding: string
+  eol: Eol
+  bom: boolean
 }
 
+/** What the user chose may be written. */
+const canWrite = (e: Entry) => e.doc.phase === 'ready' && e.doc.state !== null && canAsk(e)
+/** What is typed may be saved without asking. */
 const canSave = (e: Entry) =>
-  e.doc.phase === 'ready' && e.doc.state !== null && e.doc.readonly === null && canAsk(e)
+  canWrite(e) && e.doc.readonly === null && !e.gone && e.theirs === null
+
+const planOf = (e: Entry): Plan => ({
+  base: e.baseHash,
+  from: e.base,
+  changes: e.changes,
+  encoding: e.doc.encoding,
+  eol: e.doc.eol,
+  bom: e.bom,
+})
 
 /**
  * Runs `task` as the one thing that writes the file. It starts at once, so its first request goes
  * out before this returns; the caller sees to it that nothing else is `running`.
  */
-function exclusive(e: Entry, task: () => Promise<boolean>): Promise<boolean> {
+function exclusive<T>(e: Entry, task: () => Promise<T>): Promise<T> {
   // A read on its way may be of the content before this.
   e.epoch++
   const result = task()
@@ -44,6 +90,11 @@ export function typed(e: Entry): void {
   clearTimeout(e.timer)
   e.timer = setTimeout(() => {
     e.timer = undefined
+    // Taken back while others had changed the file: there is nothing to choose any more.
+    if (!unsaved(e) && e.theirs !== null) {
+      e.ask = true
+      look(e)
+    }
     autosave(e)
   }, TYPING_MS)
 }
@@ -85,14 +136,17 @@ export function saveLeaving(e: Entry): void {
   if (!e.running && canSave(e)) void exclusive(e, () => save(e, true))
 }
 
-async function save(e: Entry, leaving = false): Promise<boolean> {
-  const plan = { base: e.baseHash, from: e.base, changes: e.changes }
-  const error = await send(e, plan, leaving)
+async function save(e: Entry, leaving = false, convert = false): Promise<boolean> {
+  const error = await send(e, planOf(e), { leaving, convert })
   return error === null || (await failed(e, error))
 }
 
 /** Sends the text shown as it is now; the error, or `null` when it was saved. */
-async function send(e: Entry, plan: Plan, leaving: boolean): Promise<unknown> {
+async function send(
+  e: Entry,
+  plan: Plan,
+  { leaving = false, convert = false } = {},
+): Promise<unknown> {
   stopTimer(e)
   const doc = e.doc.state!.doc
   const sent: Sent = { doc, rest: ChangeSet.empty(doc.length) }
@@ -101,19 +155,24 @@ async function send(e: Entry, plan: Plan, leaving: boolean): Promise<unknown> {
   const body: SaveBody = {
     path: e.path,
     base: plan.base,
-    encoding: e.doc.encoding,
-    eol: e.doc.eol,
+    encoding: plan.encoding,
+    eol: plan.eol,
     changes: wireOf(plan.changes, plan.from, doc),
     check: checkOfDoc(doc),
+  }
+  if (convert) body.convert = 'utf-8'
+  if (plan.base === null) {
+    body.changes = [{ from: 0, to: 0, insert: doc.toString() }]
+    body.bom = plan.bom
   }
   for (;;) {
     try {
       const saved = await saveEdit(e.machine, body, leaving)
-      if (isKept(e)) landed(e, sent, saved)
+      if (isKept(e)) landed(e, sent, saved, plan, convert)
       return null
     } catch (error) {
       if (!isKept(e)) return error
-      if (codeOf(error) !== 'CHECK_FAILED' || body.full) return error
+      if (codeOf(error) !== 'CHECK_FAILED' || body.full || body.base === null) return error
       // The core and this page count positions differently: the whole text has none.
       body.full = true
       body.changes = [{ from: 0, to: plan.from.length, insert: doc.toString() }]
@@ -121,38 +180,259 @@ async function send(e: Entry, plan: Plan, leaving: boolean): Promise<unknown> {
   }
 }
 
-const codeOf = (error: unknown) => (error instanceof ApiError ? error.code : null)
-
-function landed(e: Entry, sent: Sent, saved: Saved): void {
+function landed(e: Entry, sent: Sent, saved: Saved, plan: Plan, convert: boolean): void {
   e.size = saved.size
   e.known = statKey(saved)
-  e.failure = null
+  e.gone = false
+  e.doc.encoding = convert ? 'utf-8' : plan.encoding
+  e.doc.eol = plan.eol
+  e.bom = plan.bom && !convert
+  if (convert) e.picked = null
+  // It could be written after all.
+  if (e.doc.readonly !== 'unreadable') e.doc.readonly = null
   rebase(e, sent.doc, sent.rest, saved.hash)
   refresh(e)
 }
 
-/** What to do about a save that was not answered with `200`; whether it was saved after all. */
-async function failed(e: Entry, error: unknown): Promise<boolean> {
+/**
+ * What to do about a save that was not answered with `200`; whether it was saved after all.
+ * `chosen`: the user chose it, about a file deleted or changed.
+ */
+async function failed(e: Entry, error: unknown, chosen = false): Promise<boolean> {
   if (!isKept(e)) return false
   const code = codeOf(error)
-  if (code === 'LOCKED') return false
   if (code === null || code === 'CHANGED' || code === 'MACHINE_UNREACHABLE') {
     // It may be on the disk all the same: the core says what is.
     const before = e.baseHash
     await ask(e)
     if (!isKept(e)) return false
     if (e.baseHash !== before) return true
-    typed(e)
+    if (canSave(e)) typed(e)
     return false
   }
+  // Refused: it is not on the disk.
   e.sents = []
-  e.failure = { kind: 'failed', detail: 'FAILED' }
-  e.failedAt = e.doc.state!.doc
+  if (code === 'LOCKED') {
+    refresh(e)
+    return false
+  }
+  if (code === 'ITEM_GONE') {
+    wentAway(e)
+    return false
+  }
+  const notice: Notice =
+    code === 'UNENCODABLE' ? { kind: 'unencodable', detail: detailOf(error) } : failureOf(error)
+  if (chosen) {
+    e.attempt = notice
+  } else {
+    e.failure = notice
+    e.failedRead = false
+    e.failedAt = e.doc.state!.doc
+  }
   refresh(e)
+  if (code === 'PATH_LOCKED') await readLock(e)
+  if (code === 'BAD_REQUEST' && !chosen) await readBase(e)
   return false
 }
 
-/** Tries again what failed. */
-export function retrySave(e: Entry): Promise<boolean> {
-  return e.failure === null ? Promise.resolve(false) : flush(e)
+const detailOf = (error: unknown) => (error instanceof ApiError ? error.detail : undefined)
+
+/** The core refuses to write a file of its own, without saying which kind it is. */
+async function readLock(e: Entry): Promise<void> {
+  try {
+    const r = await readEdit(e.machine, e.path, {
+      known: e.baseHash,
+      editing: isEditing(e),
+    })
+    if (isKept(e) && r.lock !== null) e.doc.readonly = r.lock
+  } catch {
+    // The next save is refused again, and asks again.
+  }
+}
+
+/** The changes did not fit the file: works them out anew from what it really holds. */
+async function readBase(e: Entry): Promise<void> {
+  let r: EditText
+  try {
+    r = await readWhole(e)
+  } catch {
+    return
+  }
+  if (!isKept(e)) return
+  if (r.hash !== e.baseHash) {
+    applied(e, r)
+    return
+  }
+  e.base = textOf(r.text)
+  e.changes = spanOf(e.base, e.doc.state!.doc)
+  refresh(e)
+}
+
+const readWhole = async (e: Entry, encoding = e.picked) =>
+  (await readEdit(e.machine, e.path, {
+    encoding: encoding ?? undefined,
+    editing: isEditing(e),
+  })) as EditText
+
+/** Waits until nothing writes the file. */
+async function idle(e: Entry): Promise<void> {
+  while (e.running) await e.running
+}
+
+/** Tries again what failed, also in a file that has become one that cannot be edited. */
+export async function retrySave(e: Entry): Promise<void> {
+  await idle(e)
+  if (!isKept(e) || !unsaved(e) || e.failure === null) return
+  if (canWrite(e) && !e.gone && e.theirs === null) await exclusive(e, () => save(e))
+}
+
+export async function theirs(e: Entry): Promise<{ text: string; hash: string }> {
+  const nothing = { text: '', hash: '' }
+  if (!isKept(e) || !canAsk(e)) return nothing
+  const { epoch } = e
+  // Something newer is known of the file, or is about to be.
+  const late = () => !isKept(e) || e.running !== null || e.epoch !== epoch
+  try {
+    const r = await readWhole(e)
+    if (!late()) {
+      applied(e, r)
+      resume(e)
+    }
+    return { text: r.text, hash: r.hash }
+  } catch (error) {
+    if (!late()) refused(e, error, e.theirs !== null)
+    return nothing
+  }
+}
+
+export async function keepMine(
+  e: Entry,
+  seen: string,
+  convert = false,
+): Promise<'saved' | 'stale' | 'failed'> {
+  await idle(e)
+  if (!isKept(e) || !unsaved(e)) return 'saved'
+  if (!canWrite(e)) return 'failed'
+  return exclusive(e, () => writeOver(e, seen, convert))
+}
+
+async function writeOver(
+  e: Entry,
+  seen: string,
+  convert: boolean,
+): Promise<'saved' | 'stale' | 'failed'> {
+  // Settled by itself meanwhile.
+  if (e.theirs === null && !e.gone) return (await save(e, false, convert)) ? 'saved' : 'failed'
+  e.attempt = null
+  refresh(e)
+  let r: EditText
+  try {
+    r = await readWhole(e)
+  } catch (error) {
+    if (!isKept(e)) return 'failed'
+    refused(e, error, true)
+    return e.gone ? 'stale' : 'failed'
+  }
+  if (!isKept(e)) return 'failed'
+  if (r.hash !== seen) {
+    applied(e, r)
+    return unsaved(e) ? 'stale' : 'saved'
+  }
+  if (takeOwn(e, r)) {
+    e.known = statKey(r)
+    e.size = r.size
+    refresh(e)
+    return 'saved'
+  }
+  const from = textOf(r.text)
+  const changes = spanOf(from, e.doc.state!.doc)
+  const { encoding, eol, bom } = r
+  // `seen`, not what was just read again: between that read and the write it may change once more.
+  const error = await send(e, { base: seen, from, changes, encoding, eol, bom }, { convert })
+  if (error === null || (await failed(e, error, true))) return 'saved'
+  const code = codeOf(error)
+  return code === 'CHANGED' || code === 'ITEM_GONE' ? 'stale' : 'failed'
+}
+
+export async function useTheirs(e: Entry): Promise<void> {
+  await idle(e)
+  if (!isKept(e) || !canWrite(e) || e.theirs === null) return
+  await exclusive(e, async () => {
+    try {
+      const r = await readWhole(e)
+      if (!isKept(e)) return
+      stopTimer(e)
+      e.size = r.size
+      e.known = statKey(r)
+      take(e, r)
+      refresh(e)
+    } catch (error) {
+      if (isKept(e)) refused(e, error, true)
+    }
+  })
+}
+
+export async function saveAgain(e: Entry, convert = false): Promise<void> {
+  await idle(e)
+  if (!isKept(e) || !unsaved(e) || !e.gone || !canWrite(e)) return
+  await exclusive(e, async () => {
+    e.attempt = null
+    refresh(e)
+    const error = await send(e, { ...planOf(e), base: null }, { convert })
+    if (error !== null) await failed(e, error, true)
+  })
+}
+
+export async function convertToUtf8(e: Entry): Promise<void> {
+  await idle(e)
+  if (!isKept(e) || !canWrite(e)) return
+  if (unsaved(e) && e.gone) return saveAgain(e, true)
+  if (unsaved(e) && e.theirs !== null) {
+    await keepMine(e, e.theirs, true)
+    return
+  }
+  if (canSave(e)) await exclusive(e, () => save(e, false, true))
+}
+
+export async function reopenWith(e: Entry, encoding: string): Promise<void> {
+  let done = false
+  while (!done) {
+    if (!isKept(e) || e.doc.stuck || !canWrite(e) || !(await flush(e))) return
+    await idle(e)
+    // Typed meanwhile: saved first, as it would be lost otherwise.
+    if (unsaved(e)) continue
+    done = await exclusive(e, async () => {
+      try {
+        const r = await readWhole(e, encoding)
+        if (!isKept(e)) return true
+        if (unsaved(e)) return false
+        e.picked = encoding
+        e.size = r.size
+        e.known = statKey(r)
+        take(e, r)
+        refresh(e)
+      } catch (error) {
+        // Only that it is gone matters: what is shown stays as it was read before.
+        if (isKept(e) && codeOf(error) === 'FILE_NOT_FOUND') wentAway(e)
+      }
+      return true
+    })
+  }
+}
+
+export function discard(e: Entry): void {
+  if (!unsaved(e)) return
+  stopTimer(e)
+  // One on its way may still be written: then this is one more change, saved after it.
+  const back = e.changes.invert(e.base)
+  if (e.running) for (const s of e.sents) s.rest = s.rest.compose(back)
+  else e.sents = []
+  e.changes = ChangeSet.empty(e.base.length)
+  showText(e, e.base)
+  e.failure = null
+  e.attempt = null
+  if (e.theirs !== null) e.ask = true
+  e.theirs = null
+  refresh(e)
+  look(e)
 }
