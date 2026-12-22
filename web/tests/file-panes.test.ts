@@ -1,6 +1,6 @@
 // Several file lists at once (PRD-43 I3): each has its own place, and they share the folders read,
-// the file marked and the selection. The app shows only the main list so far; a second one is put
-// in `panes.extra` and drawn beside the app.
+// the file marked and the selection. The second list here is put in `panes.extra` and drawn beside
+// the app.
 import { enableAutoUnmount, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { h } from 'vue'

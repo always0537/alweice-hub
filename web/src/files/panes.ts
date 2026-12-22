@@ -6,6 +6,7 @@ import { inject, type InjectionKey, provide, reactive, watch } from 'vue'
 import type { MachineId } from '../api'
 import {
   changeMain,
+  copyLocation,
   isUnder,
   keepMain,
   type PanelLocation,
@@ -92,12 +93,10 @@ export function onPaneLeft(left: (id: PaneId) => void): void {
   )
 }
 
-const copy = (loc: PanelLocation): PanelLocation => ({ ...loc, expanded: [...loc.expanded] })
-
 /** `pane` is at `loc` now (`null`: not known yet), kept nowhere. */
 export function moveTo(pane: Pane, loc: PanelLocation | null): void {
   pane.moves++
-  pane.location = loc && copy(loc)
+  pane.location = loc && copyLocation(loc)
 }
 
 /** A change the user made; the main list's is kept for its conversation. */

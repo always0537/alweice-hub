@@ -51,7 +51,7 @@ let tabSeen = false
 
 const ownerOf = (m: MachineId, id: string) => `${m}/${id}`
 const home = (m: MachineId = 'local'): PanelLocation => ({ machine: m, root: '~', expanded: [] })
-const copy = (loc: PanelLocation): PanelLocation => ({ ...loc, expanded: [...loc.expanded] })
+export const copyLocation = (loc: PanelLocation): PanelLocation => ({ ...loc, expanded: [...loc.expanded] })
 
 const isText = (x: unknown): x is string => typeof x === 'string'
 
@@ -110,7 +110,7 @@ function forgetRecords(): void {
 /** Keeps `loc` as `owner`'s place, as the one used last. */
 function record(owner: string, loc: PanelLocation): void {
   delete records[owner]
-  records[owner] = copy(loc)
+  records[owner] = copyLocation(loc)
   const keys = Object.keys(records)
   for (const key of keys.slice(0, Math.max(0, keys.length - PANEL_MAX))) delete records[key]
   writeRecords()
