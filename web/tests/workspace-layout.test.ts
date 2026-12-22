@@ -62,6 +62,8 @@ describe('several file lists side by side (V1)', () => {
     [1000, left, 240],
     [1000, gone, 520],
     [980, left, 220],
+    // The columns still show a few pixels below `NARROW_MAX`.
+    [765, gone, 285],
   ])('%i wide, the sidebar %o: the panel is %i wide, and nothing closes', (w, side, width) => {
     expect(listsWidth(w, side, [280, 280])).toBe(width)
     for (const changed of ['left', 'right', null] as const) {
@@ -76,7 +78,6 @@ describe('several file lists side by side (V1)', () => {
   })
 
   it('leaves a narrow screen as it is', () => {
-    expect(listsWidth(767, left, [280, 280])).toBe(560)
     expect(fitLists(767, left, true, null)).toEqual({ left, open: true })
   })
 })
@@ -95,7 +96,8 @@ describe('the last list beside the main one closed (V2)', () => {
     expect(fitLastList(979, left, main(280)).right.open).toBe(false)
   })
 
-  it('leaves the width of a panel that is closed', () => {
+  it('leaves the width of a panel that is closed, or a drawer', () => {
+    expect(fitLastList(767, left, main(280))).toEqual({ left, right: main(280) })
     expect(fitLastList(1000, left, main(280, false))).toEqual({ left, right: main(280, false) })
   })
 })

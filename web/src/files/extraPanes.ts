@@ -17,7 +17,6 @@ const widths = reactive(new Map<PaneId, number>())
 /** Counts on for as long as the page lives: an id is not used again. */
 let lastId = 0
 
-/** Whether there are lists beside the main one. */
 export const severalPanes = computed(() => panes.extra.length > 0)
 
 export function paneWidth(id: PaneId): number {
@@ -29,7 +28,6 @@ export function setPaneWidth(id: PaneId, width: number): void {
   else widths.set(id, clampWidth(width))
 }
 
-/** Every list's width, in the order of the lists. */
 export const paneWidths = computed(() => allPanes().map((p) => paneWidth(p.id)))
 
 export const paneElement = (id: PaneId): HTMLElement | null =>
@@ -80,7 +78,9 @@ function flash(id: PaneId): void {
 
 /**
  * Shows folder `path` of machine `m`, from a link, in a list of its own: the one added that has it
- * as its root, else a new one. The main list stays where it is, and so does the focus.
+ * as its root, else a new one. The main list stays where it is, and so does the focus. A narrow
+ * screen shows only the main list until it can go between lists (PRD43-S4b, released together with
+ * this): there the list is added, and is not seen before that.
  */
 export function openFolderLink(m: MachineId, path: string): void {
   const key = pathKey(m, path)

@@ -124,7 +124,6 @@ export function fitLayout(
  */
 export function listsWidth(w: number, left: Side, columns: number[]): number {
   const all = columns.reduce((sum, c) => sum + c, 0)
-  if (w <= NARROW_MAX) return all
   const room = w - (left.open ? left.width : 0) - MAIN_MIN_WIDTH
   return Math.min(all, Math.max(RIGHT_PANEL_WIDTH.min, room))
 }
@@ -145,7 +144,7 @@ export function fitLists(
 
 /** The last list beside the main one closed: the main one narrows to fit, the sidebar stays. */
 export function fitLastList(w: number, left: Side, main: Side): { left: Side; right: Side } {
-  if (!main.open) return { left: { ...left }, right: { ...main } }
+  if (!main.open || w <= NARROW_MAX) return { left: { ...left }, right: { ...main } }
   return fitLayout(w, left, { ...main, width: listsWidth(w, left, [main.width]) }, null)
 }
 

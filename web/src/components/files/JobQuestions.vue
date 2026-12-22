@@ -31,7 +31,6 @@ watch(
   },
   { immediate: true },
 )
-/** The jobs that wait for answers. */
 const waiting = computed(() =>
   sources.value.flatMap(({ machine, list }) =>
     list.value.filter((j) => j.state === 'asking').map((job) => ({ machine, job })),
