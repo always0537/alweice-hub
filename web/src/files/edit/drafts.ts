@@ -509,7 +509,12 @@ const leavingOf = (m: MachineId, path: string) =>
 
 /** Deletes a record of this window, and in time the one its words were copied from. */
 async function forgetRecord(key: Key, copied: Copied): Promise<void> {
-  const remove = () => transact('readwrite', (store) => store.delete(key))
+  const remove = () =>
+    transact('readwrite', (store) => {
+      store.delete(key)
+      // As in `write`: loaded again right away, the page would find the words given up.
+      store.transaction.commit()
+    })
   if (copied.from === undefined) return remove()
   transact(
     'readwrite',
