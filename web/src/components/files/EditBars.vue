@@ -116,7 +116,6 @@ const role = computed(() =>
 // Of the call, not of the notice: that may become another one while the call is on its way.
 const busy = ref(false)
 
-/** The button of the bar that has the focus. */
 function focusedButton(): HTMLElement | null {
   const el = document.activeElement
   return el instanceof HTMLElement && barEl.value?.contains(el) ? el : null
