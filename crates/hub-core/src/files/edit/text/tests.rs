@@ -653,3 +653,86 @@ fn edits_far_into_a_file() {
     let past_the_end = [change(100_001, 100_001, "文")];
     assert!(apply(&one_line, "big5", Eol::Lf, &past_the_end) == Err(ApplyError::BadChanges));
 }
+
+#[test]
+fn the_whole_file_in_utf8() {
+    let old = bytes_in("big5", "今天\r\n天氣\n很\r好\r\n");
+    let at = position(&old, "big5", "好");
+    assert_eq!(
+        convert_to_utf8(&old, "big5", Eol::Crlf, &[change(at, at, "😀\n")]).unwrap(),
+        "今天\r\n天氣\n很\r😀\r\n好\r\n".as_bytes()
+    );
+    assert_eq!(
+        convert_to_utf8(&old, "big5", Eol::Crlf, &[]).unwrap(),
+        "今天\r\n天氣\n很\r好\r\n".as_bytes()
+    );
+    // A pair whose half Big5 cannot write.
+    assert_eq!(
+        convert_to_utf8(b"\x88\x62", "big5", Eol::Lf, &[change(1, 1, "¥")]).unwrap(),
+        "Ê¥\u{304}".as_bytes()
+    );
+    assert_eq!(
+        convert_to_utf8(b"\xA4\xA4\rX\n", "big5", Eol::Lf, &[change(2, 3, "")]).unwrap(),
+        "中\n\n".as_bytes()
+    );
+    for encoding in ["utf-8", UTF16LE, UTF16BE] {
+        let marked = bytes_in(encoding, "\u{feff}中\r\n😀");
+        assert_eq!(
+            convert_to_utf8(&marked, encoding, Eol::Crlf, &[change(1, 1, "a")]).unwrap(),
+            "中a\r\n😀".as_bytes()
+        );
+        let twice = bytes_in(encoding, "\u{feff}\u{feff}a");
+        assert_eq!(
+            convert_to_utf8(&twice, encoding, Eol::Lf, &[]),
+            unencodable('\u{feff}', 0)
+        );
+    }
+    assert_eq!(
+        convert_to_utf8(b"a", "utf-8", Eol::Lf, &[change(2, 2, "b")]),
+        Err(ApplyError::BadChanges)
+    );
+    assert_eq!(
+        convert_to_utf8(b"a", "no-such", Eol::Lf, &[]),
+        Err(ApplyError::BadEncoding)
+    );
+}
+
+#[test]
+fn a_new_file_from_text() {
+    for encoding in ["utf-8", "big5", UTF16LE, UTF16BE] {
+        assert_eq!(
+            create("中\na\n", encoding, false, Eol::Crlf).unwrap(),
+            bytes_in(encoding, "中\r\na\r\n")
+        );
+        assert_eq!(
+            create("中\na\n", encoding, false, Eol::Lf).unwrap(),
+            bytes_in(encoding, "中\na\n")
+        );
+        assert_eq!(create("", encoding, false, Eol::Lf).unwrap(), b"");
+    }
+    for encoding in ["utf-8", UTF16LE, UTF16BE] {
+        assert_eq!(
+            create("中", encoding, true, Eol::Lf).unwrap(),
+            bytes_in(encoding, "\u{feff}中")
+        );
+        assert_eq!(
+            create("", encoding, true, Eol::Lf).unwrap(),
+            bytes_in(encoding, "\u{feff}")
+        );
+        assert_eq!(
+            create("\u{feff}a", encoding, false, Eol::Lf),
+            unencodable('\u{feff}', 0)
+        );
+    }
+    // Big5 has no mark.
+    assert_eq!(create("a", "big5", true, Eol::Lf).unwrap(), b"a");
+    assert_eq!(
+        create("中\n¥", "shift_jis", false, Eol::Crlf),
+        unencodable('¥', 2)
+    );
+    assert_eq!(create("a😀", "big5", false, Eol::Lf), unencodable('😀', 1));
+    assert_eq!(
+        create("a", "iso-2022-jp", false, Eol::Lf),
+        Err(ApplyError::BadEncoding)
+    );
+}

@@ -121,10 +121,42 @@ pub(crate) fn apply(
     if changes.is_empty() {
         return Ok(bytes.to_vec());
     }
-    let mark = mark_length(bytes, encoding);
-    let (spots, broken) = locate(bytes, mark, encoding, changes)?;
-    let mut out = Output::new(encoding, eol);
-    out.bytes.extend_from_slice(&bytes[..mark]);
+    let mark = &bytes[..mark_length(bytes, encoding)];
+    edit(bytes, changes, Output::new(encoding, encoding, eol, mark))
+}
+
+/// The whole file in UTF-8 without a byte order mark, with `changes` put in as [`apply`] does. The
+/// line ends it has stay as they are. Bytes that cannot be read become U+FFFD: only for a file
+/// that is [`Decoded::readable`].
+pub(crate) fn convert_to_utf8(
+    bytes: &[u8],
+    encoding: &str,
+    eol: Eol,
+    changes: &[Change],
+) -> Result<Vec<u8>, ApplyError> {
+    let encoding = writable(encoding)?;
+    edit(bytes, changes, Output::new(encoding, UTF_8, eol, b""))
+}
+
+/// A new file with `text`. `bom` counts only for an encoding that has a byte order mark.
+pub(crate) fn create(
+    text: &str,
+    encoding: &str,
+    bom: bool,
+    eol: Eol,
+) -> Result<Vec<u8>, ApplyError> {
+    let encoding = writable(encoding)?;
+    let mark = if bom { mark_of(encoding) } else { b"" };
+    let mut out = Output::new(encoding, encoding, eol, mark);
+    out.write(&one_line_end(text))?;
+    out.finish()
+}
+
+/// `bytes` with `changes`, written to `out`.
+fn edit(bytes: &[u8], changes: &[Change], mut out: Output) -> Result<Vec<u8>, ApplyError> {
+    let (source, target) = (out.source, out.encoding);
+    let mark = mark_length(bytes, source);
+    let (spots, broken) = locate(bytes, mark, source, changes)?;
     let mut kept_from = &Spot::between(mark);
     let mut old_position = 0;
     for (change, [from, to]) in changes.iter().zip(spots.as_chunks().0) {
@@ -136,16 +168,10 @@ pub(crate) fn apply(
     }
     out.write(&kept_from.tail)?;
     out.copy(&bytes[kept_from.end..]);
-    let out = out.bytes;
-    if mark == 0 && mark_length(&out, encoding) > 0 {
-        return Err(ApplyError::Unencodable {
-            ch: '\u{feff}',
-            at: 0,
-        });
-    }
+    let out = out.finish()?;
     if broken {
         // Bytes that cannot be read may join what is put next to them.
-        reads_as(&out, encoding, &changed(bytes, encoding, changes))?;
+        reads_as(&out, target, &changed(bytes, source, changes))?;
     }
     Ok(out)
 }
@@ -348,8 +374,12 @@ fn line_end_bytes(encoding: &'static Encoding) -> (&'static [u8], &'static [u8])
 /// The file being written.
 struct Output {
     bytes: Vec<u8>,
+    /// `bytes` started as a byte order mark.
+    marked: bool,
     /// How much text is in `bytes`; [`Output::copy`] leaves it to its caller.
     position: usize,
+    /// What the bytes given to [`Output::copy`] are in.
+    source: &'static Encoding,
     encoding: &'static Encoding,
     eol: Eol,
     encoder: Encoder,
@@ -358,10 +388,17 @@ struct Output {
 }
 
 impl Output {
-    fn new(encoding: &'static Encoding, eol: Eol) -> Output {
+    fn new(
+        source: &'static Encoding,
+        encoding: &'static Encoding,
+        eol: Eol,
+        mark: &[u8],
+    ) -> Output {
         Output {
-            bytes: Vec::new(),
+            bytes: mark.to_vec(),
+            marked: !mark.is_empty(),
             position: 0,
+            source,
             encoding,
             eol,
             encoder: encoding.new_encoder(),
@@ -388,7 +425,18 @@ impl Output {
         self.write(&to.head)
     }
 
+    /// Part of the old file, its line ends as they are.
     fn copy(&mut self, bytes: &[u8]) {
+        if self.source == self.encoding {
+            self.append(bytes);
+        } else {
+            // The other encoding is only ever UTF-8.
+            let (text, _) = self.source.decode_without_bom_handling(bytes);
+            self.append(text.as_bytes());
+        }
+    }
+
+    fn append(&mut self, bytes: &[u8]) {
         let (_, lf) = line_end_bytes(self.encoding);
         if bytes.starts_with(lf) {
             self.part_line_ends();
@@ -410,6 +458,17 @@ impl Output {
             self.position += ch.len_utf16();
         }
         Ok(())
+    }
+
+    fn finish(self) -> Result<Vec<u8>, ApplyError> {
+        if !self.marked && mark_length(&self.bytes, self.encoding) > 0 {
+            // The first character would be read as a byte order mark.
+            return Err(ApplyError::Unencodable {
+                ch: '\u{feff}',
+                at: 0,
+            });
+        }
+        Ok(self.bytes)
     }
 
     /// Call before a `\n`: a lone `\r` at the end would become one line end with it.
