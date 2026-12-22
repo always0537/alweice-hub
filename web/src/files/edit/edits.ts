@@ -111,6 +111,8 @@ function makeEntry(m: MachineId, path: string): Entry {
     kept: true,
     finding: false,
     draft: null,
+    heldBack: false,
+    found: Promise.resolve(),
     told: null,
     inTab: false,
     ask: false,
@@ -148,7 +150,7 @@ export function openEdit(m: MachineId, path: string): EditDoc {
   const found = findEntry(m, path)
   if (found) return found.doc
   const e = addEntry(m, path)
-  void begin(e)
+  e.found = begin(e)
   return e.doc
 }
 
@@ -181,12 +183,13 @@ async function begin(e: Entry): Promise<void> {
     e.finding = false
     if (!isKept(e)) return
     // Its Hub was replaced meanwhile: the draft stays where it is kept.
-    if (outdated()) cannotEdit(e)
+    if (outdated()) cannotEdit(e, draft !== null)
     else beginWith(e, draft)
   }
 }
 
 function beginWith(e: Entry, draft: Draft | null): void {
+  e.heldBack = false
   if (draft !== null) {
     if (draft.base === null) e.draft = draft
     if (draft.base === null || showDraft(e, textOf(draft.base), draft)) {
@@ -204,9 +207,13 @@ function beginWith(e: Entry, draft: Draft | null): void {
 /** The editing state of a file, made from its draft when it is not open (`draftHooks.ts`). */
 export function restoreEdit(m: MachineId, path: string, draft: Draft): EditDoc {
   const found = findEntry(m, path)
-  if (found) return found.doc
+  if (found) {
+    // It did not ask for the draft, as its Hub could not take it.
+    if (found.doc.readonly === 'outdated') cannotEdit(found, true)
+    return found.doc
+  }
   const e = addEntry(m, path)
-  if (e.reach === 'outdated') cannotEdit(e)
+  if (e.reach === 'outdated') cannotEdit(e, true)
   else beginWith(e, draft)
   return e.doc
 }
@@ -307,7 +314,7 @@ function reachChanged(e: Entry): void {
       e.doc.phase = 'loading'
       e.doc.readonly = null
       // One still asking for its draft goes on by itself.
-      if (!e.finding) void begin(e)
+      if (!e.finding) e.found = begin(e)
     } else {
       recover(e)
     }

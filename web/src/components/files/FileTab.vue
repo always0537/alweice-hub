@@ -190,7 +190,10 @@ function onChange(c: WatchChange) {
   }
   if (editing.value) {
     entry.gone = false
-    if (changed) entry.version++
+    if (!changed) return
+    entry.version++
+    // Not taken yet, with the editor there: a viewer mounted later must not start from it.
+    keepFirst(entry, null)
     return
   }
   if (

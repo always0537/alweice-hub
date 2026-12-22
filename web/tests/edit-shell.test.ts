@@ -145,7 +145,7 @@ async function openTab(path: string, m = 'local'): Promise<EditDoc> {
 }
 
 /** Loads the page again on the tab of `path`, in the same window. */
-async function reload(path = A, m = 'local') {
+async function reload(path = A, m = 'local', until = 1000) {
   const at = router.currentRoute.value.fullPath
   wrapper.unmount()
   resetDrafts()
@@ -157,7 +157,7 @@ async function reload(path = A, m = 'local') {
   answer('POST /api/files/link/resolve', { status: 200, body: { machine: m, path } })
   await openApp(at)
   // The other windows have a while to say that they are there.
-  await wait(1000)
+  await wait(until)
   connected(m)
   await arrive()
 }
@@ -292,6 +292,53 @@ describe('closing a tab', () => {
     await say('machine.state', m1())
     expect(textIn().endsWith('ac')).toBe(true)
     expect(editOf('m1', A)!.stuck).toBe(false)
+  })
+
+  it('right after loading the page, waits for the words kept to be found', async () => {
+    const file = fakeFile(A, 'ab')
+    file.failSaves('DISK_FULL')
+    await start()
+    await openTab(A)
+    typeIn('c')
+    await wait(1000)
+    // The other windows were not given their time to answer yet.
+    await reload(A, 'local', 0)
+    closer(A).click()
+    await arrive()
+    expect(paths()).toEqual([A])
+    await wait(1000)
+    expect(has('close-question')).toBe(true)
+    await press('close-cancel')
+    expect(textIn()).toBe('abc')
+    expect((await kept()).size).toBe(1)
+  })
+
+  it('asks when the Hub of its machine cannot edit any more', async () => {
+    const file = fakeFile(A, 'ab', {}, 'm1')
+    file.failSaves('DISK_FULL')
+    await start(m1())
+    await openTab(A, 'm1')
+    typeIn('c')
+    await wait(1000)
+    machinesAnswer(m1({ features: ['files'] }))
+    await reload(A, 'm1')
+    expect(editOf('m1', A)).toMatchObject({ readonly: 'outdated', state: null, stuck: true })
+    closer(A, 'm1').click()
+    await arrive()
+    expect(has('close-question')).toBe(true)
+    await press('close-cancel')
+    expect((await kept()).size).toBe(1)
+    // Updated: the words are there again.
+    await say('machine.state', m1())
+    expect(textIn()).toBe('abc')
+
+    machinesAnswer(m1({ features: ['files'] }))
+    await reload(A, 'm1')
+    closer(A, 'm1').click()
+    await arrive()
+    await press('close-discard')
+    expect(paths()).toEqual([])
+    expect((await kept()).size).toBe(0)
   })
 
   it('does not ask about them when the file is just being read', async () => {

@@ -3,6 +3,7 @@
 import { computed, reactive } from 'vue'
 import { tabKey, tabs, type Tab } from '../../workspace/tabs'
 import { baseName } from '../path'
+import { draftsRead } from './drafts'
 import { type EditDoc, editOf } from './edits'
 
 const docOf = (tab: Tab | null): EditDoc | null =>
@@ -67,6 +68,8 @@ export function dropGoneQuestions(): void {
 /** Saves the file of a tab being closed; when that cannot be done, the user is asked. */
 export async function mayClose(tab: Tab): Promise<boolean> {
   if (tab.kind !== 'file') return true
+  // Closed right after the page was loaded: there may be words of it that nobody saw yet.
+  await draftsRead()
   const doc = docOf(tab)
   while (doc !== null && docOf(tab) === doc) {
     if (!(await doc.flush())) return docOf(tab) !== doc || ask(tab)

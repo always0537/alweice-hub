@@ -154,8 +154,10 @@ function shown(e: Entry): Promise<void> {
 
 /** Saves now; whether everything typed until now is on the disk. */
 export async function flush(e: Entry): Promise<boolean> {
+  // Only then: a page going away gives a save no later moment.
+  if (e.finding) await e.found
   if (e.draft !== null) await shown(e)
-  if (e.draft !== null) return false
+  if (e.draft !== null || e.heldBack) return false
   while (isKept(e) && unsaved(e)) {
     if (e.running) {
       await e.running

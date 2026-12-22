@@ -586,6 +586,18 @@ describe('a file being edited in its tab (PRD-40)', () => {
     expect(has(md, 'mode-edit')).toBe(true)
   })
 
+  it('small when opened, too big since: the viewer shows what is there now', async () => {
+    openEvents()
+    const file = fakeFile('/w/a.txt', 'small')
+    const w = mountTab()
+    await flush()
+    file.set(BIG)
+    filesChanged('/w/a.txt')
+    await flush()
+    expect(has(w, 'edit-note')).toBe(true)
+    expect(w.get('[data-test=text-code]').text()).toMatch(/^x+$/)
+  })
+
   it('too big and grown: the viewer reads what is new, also after unlocking', async () => {
     openEvents()
     const file = fakeFile('/w/a.txt', BIG)

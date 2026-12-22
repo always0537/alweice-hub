@@ -819,6 +819,9 @@ export function startEdits(): Promise<void> {
   return reading
 }
 
+/** Settles once the files with words of this window have their `EditDoc`. Never rejects. */
+export const draftsRead = (): Promise<void> => reading
+
 function forget(): void {
   on = false
   for (const f of files.values()) stopTimers(f)
