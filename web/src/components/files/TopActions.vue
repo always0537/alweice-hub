@@ -35,6 +35,14 @@ const rootRead = computed(() => {
   return r !== null && folderOf(machine, r)?.status === 'ready'
 })
 
+/** The buttons to draw. One with a `when` waits for the root it is asked about. */
+const shown = computed(() => {
+  const r = root.value
+  return registeredTopActions().filter(
+    (a) => !a.when || (r !== null && a.when({ machine, root: r, pane: pane.id })),
+  )
+})
+
 function disabled(a: TopAction): boolean {
   const r = root.value
   if (r === null) return true
@@ -62,8 +70,8 @@ const iconBtn =
 </script>
 
 <template>
-  <div v-if="registeredTopActions().length > 0" class="flex shrink-0 items-center gap-1.5">
-    <div v-for="a in registeredTopActions()" :key="a.id" class="flex items-center">
+  <div v-if="shown.length > 0" class="flex shrink-0 items-center gap-1.5">
+    <div v-for="a in shown" :key="a.id" class="flex items-center">
       <button
         type="button"
         :class="iconBtn"

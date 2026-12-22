@@ -10,7 +10,6 @@ import { addPanelFooter } from './footer'
 import { filesManage } from './manage'
 import { notify } from './notice'
 import { outermost } from './panel'
-import { panes } from './panes'
 import { startPaste } from './pasteResults'
 import { baseName } from './path'
 import { filesTransfer, planAndStart } from './transfers'
@@ -154,10 +153,8 @@ registerRowAction({
  */
 const DRAGGED = 'application/x-alweice-paths'
 
-// The tree drags rows of the main list's machine.
-onRowDrag((rows, e) => {
-  const machine = panes.main.location?.machine
-  if (!e.dataTransfer || rows.length === 0 || !machine) return
+onRowDrag((rows, e, machine) => {
+  if (!e.dataTransfer || rows.length === 0) return
   e.dataTransfer.setData(DRAGGED, JSON.stringify({ machine, paths: rows.map((r) => r.path) }))
   e.dataTransfer.effectAllowed = 'copyMove'
 })

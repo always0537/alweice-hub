@@ -109,6 +109,8 @@ export interface TopAction {
   icon: string
   order: number
   mutates: boolean
+  /** `false` leaves the button out; without it the button is always there. */
+  when?(ctx: TopContext): boolean
   run(ctx: TopContext): void
   /** The items of a small arrow beside the button; none, or an empty list, for no arrow. */
   more?: () => TopActionItem[]
@@ -276,6 +278,11 @@ export interface DropTarget {
 
 export interface DropHandler {
   accepts(e: DragEvent): boolean
+  /**
+   * What dropping on `target` would do, for the pointer to say; `null` when it cannot be dropped
+   * there. Without it anything accepted can be, and the browser chooses the pointer.
+   */
+  effect?(target: DropTarget, e: DragEvent): 'move' | 'copy' | null
   drop(target: DropTarget, e: DragEvent): void
 }
 
@@ -294,7 +301,8 @@ export function dropHandlerFor(e: DragEvent): DropHandler | null {
   return dropHandlers.find((h) => h.accepts(e)) ?? null
 }
 
-export type RowDragHandler = (rows: EntryRow[], e: DragEvent) => void
+/** `machine`: the one the rows are on. */
+export type RowDragHandler = (rows: EntryRow[], e: DragEvent, machine: MachineId) => void
 
 const dragHandlers = shallowReactive<RowDragHandler[]>([])
 
@@ -312,8 +320,8 @@ export function rowsDraggable(): boolean {
   return dragHandlers.length > 0
 }
 
-export function startRowDrag(rows: EntryRow[], e: DragEvent): void {
-  for (const h of [...dragHandlers]) h(rows, e)
+export function startRowDrag(rows: EntryRow[], e: DragEvent, machine: MachineId): void {
+  for (const h of [...dragHandlers]) h(rows, e, machine)
 }
 
 type ConfirmWorkFolders = (m: MachineId, paths: string[]) => Promise<boolean>

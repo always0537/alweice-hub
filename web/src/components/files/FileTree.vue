@@ -457,7 +457,7 @@ function targetRows(row: EntryRow): EntryRow[] {
 }
 
 function onDragStart(row: EntryRow, e: DragEvent) {
-  startRowDrag(targetRows(row), e)
+  startRowDrag(targetRows(row), e, machine)
 }
 
 /** The key of the folder a drop would go in, for its look; the root's key for the root. */
@@ -489,7 +489,10 @@ function dropAt(e: DragEvent) {
   if (!target || !handler) return null
   const ctx = contextOf(machine, 'menu', pane.id)
   const can = target.row ? ctx.canPutInto(target.row) : ctx.canPutInto({ path: target.path, root: true })
-  return can ? { target, handler } : null
+  if (!can) return null
+  const into = { machine, folder: target.path }
+  const effect = handler.effect?.(into, e)
+  return effect === null ? null : { into, handler, effect }
 }
 
 function onDragOver(e: DragEvent) {
@@ -499,7 +502,8 @@ function onDragOver(e: DragEvent) {
     return
   }
   e.preventDefault()
-  dropKey.value = pathKey(machine, at.target.path)
+  if (at.effect && e.dataTransfer) e.dataTransfer.dropEffect = at.effect
+  dropKey.value = pathKey(machine, at.into.folder)
 }
 
 function onDragLeave(e: DragEvent) {
@@ -512,7 +516,7 @@ function onDrop(e: DragEvent) {
   dropKey.value = null
   if (!at) return
   e.preventDefault()
-  at.handler.drop({ machine, folder: at.target.path }, e)
+  at.handler.drop(at.into, e)
 }
 
 // The row with the focus taken away (deleted): the focus goes on the row now in its place.
