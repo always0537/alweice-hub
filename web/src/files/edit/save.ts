@@ -2,6 +2,7 @@
 // at a time; what is typed meanwhile waits for it. A save goes to the core before the function
 // that starts it returns, as a page being left gives no later moment.
 import { ChangeSet, type Text } from '@codemirror/state'
+import { watch } from 'vue'
 import { ApiError } from '../../api'
 import {
   codeOf,
@@ -31,6 +32,7 @@ import {
   wentAway,
 } from './disk'
 import {
+  entries,
   type Entry,
   isKept,
   rebase,
@@ -134,8 +136,26 @@ export function resume(e: Entry): void {
   autosave(e)
 }
 
+/** Waits for words that show once what they were typed into was read, unless it cannot be. */
+function shown(e: Entry): Promise<void> {
+  return new Promise((resolve) => {
+    const stop = watch(
+      () => [entries.size, e.doc.phase, e.doc.stuck],
+      () => {
+        if (isKept(e) && e.draft !== null && !e.doc.stuck) return
+        // Not at once: the first call comes before `stop` is there.
+        void Promise.resolve().then(() => stop())
+        resolve()
+      },
+      { immediate: true, flush: 'sync' },
+    )
+  })
+}
+
 /** Saves now; whether everything typed until now is on the disk. */
 export async function flush(e: Entry): Promise<boolean> {
+  if (e.draft !== null) await shown(e)
+  if (e.draft !== null) return false
   while (isKept(e) && unsaved(e)) {
     if (e.running) {
       await e.running

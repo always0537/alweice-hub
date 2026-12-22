@@ -203,7 +203,10 @@ export function refresh(e: Entry): void {
   // The same notice is not set again: the views would draw it again.
   if (JSON.stringify(notice) !== JSON.stringify(doc.notice)) doc.notice = notice
   doc.theirsHash = waiting ? e.theirs : null
-  doc.stuck = waiting && notice !== null
+  // Words kept without what they were typed into show only once that was read. While nothing can
+  // be read, or it could not be, they need the user as much as those that show.
+  const hidden = e.draft !== null && (hub.down || e.away !== null || doc.phase !== 'loading')
+  doc.stuck = hidden || (waiting && notice !== null)
   if (e.touched) doc.status = !waiting ? 'saved' : notice ? 'not-saved' : 'saving'
   tellDraft(e, waiting)
 }

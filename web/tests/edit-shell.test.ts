@@ -3,7 +3,7 @@
 // the Hub cannot be reached.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { undo, undoDepth } from '@codemirror/commands'
-import { watch } from 'vue'
+import { nextTick, watch } from 'vue'
 import type { MachineView } from '../src/api'
 import { resetKeepalive } from '../src/files/edit/api'
 import { setKept } from '../src/files/edit/draftHooks'
@@ -269,6 +269,51 @@ describe('closing a tab', () => {
     expect(document.activeElement?.getAttribute('aria-current')).toBe('page')
     file.failSaves(null)
     expect((await openTab(A)).text()).toBe('ab')
+  })
+
+  it('asks about words that wait, unseen, for a long file to be read', async () => {
+    // Too long to be kept with the first words, for 3 seconds.
+    fakeFile(A, 'a'.repeat(1024 * 1024 + 1), {}, 'm1')
+    await start(m1())
+    await openTab(A, 'm1')
+    await say('machine.state', m1({ state: 'offline' }))
+    typeIn('c')
+    await wait(1000)
+    machinesAnswer(m1({ state: 'offline' }))
+    await reload(A, 'm1')
+    expect(editOf('m1', A)).toMatchObject({ phase: 'loading', state: null, stuck: true })
+    closer(A, 'm1').click()
+    await arrive()
+    expect(has('close-question')).toBe(true)
+    await press('close-cancel')
+    expect(paths()).toEqual([A])
+    expect((await kept()).size).toBe(1)
+
+    await say('machine.state', m1())
+    expect(textIn().endsWith('ac')).toBe(true)
+    expect(editOf('m1', A)!.stuck).toBe(false)
+  })
+
+  it('does not ask about them when the file is just being read', async () => {
+    const file = fakeFile(A, 'a'.repeat(1024 * 1024 + 1))
+    file.failSaves('DISK_FULL')
+    await start()
+    await openTab(A)
+    typeIn('c')
+    await wait(1000)
+    file.failSaves(null)
+    const release = file.holdReads()
+    await reload()
+    expect(editOf('local', A)).toMatchObject({ phase: 'loading', stuck: false })
+    closer(A).click()
+    await arrive()
+    expect(has('close-question')).toBe(false)
+    expect(paths()).toEqual([A])
+    release()
+    await arrive()
+    expect(has('close-question')).toBe(false)
+    expect(paths()).toEqual([])
+    expect(file.text.endsWith('ac')).toBe(true)
   })
 
   it('from the list of tabs: the list stays, and Cancel goes back into it (V4)', async () => {
@@ -703,6 +748,31 @@ describe('a file in its tab', () => {
       expect(notices()).toEqual([])
       expect(textIn()).toBe('new')
     })
+  })
+
+  it('deleted and saved again: nothing says that it is gone', async () => {
+    const file = fakeFile(A, 'ab')
+    await start()
+    await openTab(A)
+    typeIn('c')
+    file.remove()
+    await heard()
+    expect(el('edit-bar').attributes('data-kind')).toBe('deleted')
+    const seen: boolean[] = []
+    const stop = watch(
+      () => editOf('local', A)!.notice,
+      async () => {
+        await nextTick()
+        seen.push(has('file-gone'))
+      },
+      { flush: 'post' },
+    )
+    await press('edit-save-again')
+    stop()
+    expect(file.text).toBe('abc')
+    expect(seen).not.toContain(true)
+    expect(has('file-gone')).toBe(false)
+    expect(wrapper.find('[data-test=file-tab] .opacity-60').exists()).toBe(false)
   })
 
   it('after unlocking nothing says the machine is offline before that is known', async () => {

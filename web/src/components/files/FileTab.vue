@@ -224,6 +224,14 @@ watch(isOther, (other) => {
   if (other) readAsOther()
   else if (doc.value) void readFirst()
 })
+// The user settled what was told of the file: made again or not, only the disk says. The watch
+// would take a while to; a new one is told at once.
+watch(told, (now) => {
+  if (now || !entry.gone) return
+  entry.gone = false
+  stopWatching()
+  stopWatching = watchStat(props.machine, [props.path], onChange)
+})
 // What the last watch heard of the machine: a new one tells `offline` again when it still is,
 // and never `online` for a machine back while this tab was not shown.
 entry.watchOffline = false
