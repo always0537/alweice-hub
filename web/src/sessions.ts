@@ -46,6 +46,7 @@ import {
 import { resetCommands } from './commands'
 import { resetConversationCache } from './conversations'
 import { clearAllDrafts } from './draft'
+import { clearEditDrafts } from './files/edit/drafts'
 import { resetWatches } from './files/watch'
 import {
   onMachineEvent,
@@ -546,11 +547,13 @@ export function watchSignIn(): void {
     { immediate: true },
   )
   // Not signed in (signed out, removed, or so when the page loaded): every draft goes (PRD-37
-  // decision 40).
+  // decision 40, PRD-40 decision 7).
   watch(
     () => session.phase === 'ready' && !session.signedIn,
     (signedOut) => {
-      if (signedOut) clearAllDrafts()
+      if (!signedOut) return
+      clearAllDrafts()
+      clearEditDrafts()
     },
     { immediate: true },
   )

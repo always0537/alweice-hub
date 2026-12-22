@@ -223,17 +223,34 @@ function tellDraft(e: Entry, waiting: boolean): void {
   draftHooks()?.changed(e.machine, e.path, () => draftOf(e))
 }
 
-const draftOf = (e: Entry): Draft => ({
-  base: e.base.toString(),
-  baseHash: e.baseHash,
-  encoding: e.doc.encoding,
-  picked: e.picked !== null,
-  bom: e.bom,
-  eol: e.doc.eol,
-  changes: e.changes.toJSON(),
-  sent: e.sents.at(-1)?.changes.toJSON() ?? null,
-  at: Date.now(),
-})
+const sentJson = new WeakMap<ChangeSet, unknown>()
+
+/** The same object for the same changes, so that a new `sent` is told without comparing it. */
+function sentOf(changes: ChangeSet): unknown {
+  if (!sentJson.has(changes)) sentJson.set(changes, changes.toJSON())
+  return sentJson.get(changes)
+}
+
+/** Asked for at every key: the texts, which may be long, are made only when they are read. */
+function draftOf(e: Entry): Draft {
+  const { base, changes } = e
+  const sent = e.sents.at(-1)
+  return {
+    get base() {
+      return base.toString()
+    },
+    baseHash: e.baseHash,
+    encoding: e.doc.encoding,
+    picked: e.picked !== null,
+    bom: e.bom,
+    eol: e.doc.eol,
+    get changes() {
+      return changes.toJSON()
+    },
+    sent: sent ? sentOf(sent.changes) : null,
+    at: Date.now(),
+  }
+}
 
 /**
  * Shows the words of draft `d` on top of `base`, the content they were typed into. `false` when
