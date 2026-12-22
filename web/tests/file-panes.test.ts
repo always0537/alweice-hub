@@ -1,10 +1,7 @@
 // Several file lists at once (PRD-43 I3): each has its own place, and they share the folders read,
-// the file marked and the selection. The second list here is put in `panes.extra` and drawn beside
-// the app.
-import { enableAutoUnmount, mount, type VueWrapper } from '@vue/test-utils'
+// the file marked and the selection. The second list here is put in `panes.extra` by the test.
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { h } from 'vue'
-import FilePanel from '../src/components/files/FilePanel.vue'
 import { PANEL_KEY, type PanelLocation } from '../src/files/panel'
 import {
   allPanes,
@@ -30,8 +27,8 @@ import {
 } from '../src/files/treeActions'
 import { clipboard, setClipboard } from '../src/files/clipboard'
 import { closeRightPanel, resetRightPanel } from '../src/workspace/layout'
-import { answer, later, router, setTouchPrimary, settle, useFakeCore, wrapper } from './harness'
-import { dir, file, LIST, listed, openPanel, page, remote, sent } from './tree-helpers'
+import { answer, later, setTouchPrimary, settle, useFakeCore, wrapper } from './harness'
+import { dir, file, type List, LIST, listed, listOf, openPanel, page, remote, sent } from './tree-helpers'
 
 useFakeCore()
 enableAutoUnmount(afterEach)
@@ -58,33 +55,29 @@ function addPane(id: string, location: PanelLocation): Pane {
   return panes.extra.at(-1)!
 }
 
-/** The list `pane`, drawn beside the app. */
-async function draw(pane: Pane): Promise<VueWrapper> {
-  const w = mount(FilePanel, {
-    props: { pane },
-    global: { plugins: [router] },
-    attachTo: document.body,
-  })
+/** The list `pane` as the panel draws it. */
+async function draw(pane: Pane): Promise<List> {
   await settle()
-  return w
+  return listOf(pane.id)
 }
+const mainList = () => listOf('main')
 
-const treeOf = (w: VueWrapper) => w.get('[data-test=tree]').element as HTMLElement
-const namesIn = (w: VueWrapper) => w.findAll('[data-test=tree-name]').map((n) => n.text())
-const rowIn = (w: VueWrapper, path: string) => w.get(`[data-test=tree-row][data-path="${path}"]`)
-const pressIn = async (w: VueWrapper, path: string, keys: { ctrlKey?: boolean } = {}) => {
+const treeOf = (w: List) => w.get('[data-test=tree]').element as HTMLElement
+const namesIn = (w: List) => w.findAll('[data-test=tree-name]').map((n) => n.text())
+const rowIn = (w: List, path: string) => w.get(`[data-test=tree-row][data-path="${path}"]`)
+const pressIn = async (w: List, path: string, keys: { ctrlKey?: boolean } = {}) => {
   await rowIn(w, path).get('[data-test=tree-item]').trigger('click', keys)
   await settle()
 }
-const pickIn = async (w: VueWrapper, path: string, action: string) => {
+const pickIn = async (w: List, path: string, action: string) => {
   await rowIn(w, path).get('[data-test=tree-menu]').trigger('click')
   await settle()
   await w.get(`[data-test=row-menu] [data-action=${action}]`).trigger('click')
   await settle()
 }
-const selectedIn = (w: VueWrapper) =>
+const selectedIn = (w: List) =>
   w.findAll('[data-test=tree-row][data-selected]').map((r) => r.attributes('data-path'))
-const markedIn = (w: VueWrapper) =>
+const markedIn = (w: List) =>
   w.findAll('[data-test=tree-row][data-revealed]').map((r) => r.attributes('data-path'))
 
 const P = page('/w/p', [dir('docs'), file('a.txt')], { parent: '/w' })
@@ -109,7 +102,7 @@ describe('the folders read are shared', () => {
     void refreshFolder('local', '/w/p')
     await settle()
     expect(listed(LIST('/w/p'))).toBe(2)
-    expect(namesIn(wrapper)).toEqual(['new.txt'])
+    expect(namesIn(mainList())).toEqual(['new.txt'])
     expect(namesIn(second)).toEqual(['new.txt'])
   })
 
@@ -169,9 +162,9 @@ describe('the lists (V6)', () => {
   it('what is in a list is about that list', async () => {
     answer(LIST('/r/x', 0, 'm1'), page('/r/x', [file('r.txt')], { parent: '/r' }))
     const { second } = await two(at('/r/x', [], 'm1'))
-    const path = (w: VueWrapper) => (w.get('[data-test=panel-path]').element as HTMLInputElement).value
-    expect([path(wrapper), path(second)]).toEqual(['/w/p', '/r/x'])
-    expect([namesIn(wrapper), namesIn(second)]).toEqual([['docs', 'a.txt'], ['r.txt']])
+    const path = (w: List) => (w.get('[data-test=panel-path]').element as HTMLInputElement).value
+    expect([path(mainList()), path(second)]).toEqual(['/w/p', '/r/x'])
+    expect([namesIn(mainList()), namesIn(second)]).toEqual([['docs', 'a.txt'], ['r.txt']])
     expect(second.get('[data-test=panel-machine] button').text()).toBe('B')
   })
 
@@ -191,16 +184,16 @@ describe('marking a file (V7, V8)', () => {
     const second = await draw(addPane('p1', at('/w/p')))
     return { second }
   }
-  const tops = (second: VueWrapper) => [treeOf(wrapper).scrollTop > 0, treeOf(second).scrollTop > 0]
+  const tops = (second: List) => [treeOf(mainList()).scrollTop > 0, treeOf(second).scrollTop > 0]
 
   it('every list marks it; only the main one scrolls unless another is named', async () => {
     const { second } = await big()
     reveal('local', '/w/p/f150')
     await settle()
     expect(tops(second)).toEqual([true, false])
-    expect(markedIn(wrapper)).toEqual(['/w/p/f150'])
+    expect(markedIn(mainList())).toEqual(['/w/p/f150'])
     // Marked in the second one too, drawn once scrolled there.
-    treeOf(second).scrollTop = treeOf(wrapper).scrollTop
+    treeOf(second).scrollTop = treeOf(mainList()).scrollTop
     await second.get('[data-test=tree]').trigger('scroll')
     expect(markedIn(second)).toEqual(['/w/p/f150'])
     expect(panes.extra[0]!.scrollTop).toBe(treeOf(second).scrollTop)
@@ -264,7 +257,8 @@ describe('a folder renamed (V9)', () => {
     const elsewhere = addPane('p2', at('/w/p/docs', [], 'm1'))
     toggleExpanded(panes.main, '/w/p/docs')
     await draw(pane)
-    reveal('local', '/w/p/docs/in/x', 'p1')
+    // Not there yet, so still to be scrolled to.
+    reveal('local', '/w/p/docs/in/later', 'p1')
     await settle()
     const moves = allPanes().map((p) => p.moves)
 
@@ -274,7 +268,7 @@ describe('a folder renamed (V9)', () => {
     expect(elsewhere.location).toEqual(at('/w/p/docs', [], 'm1'))
     expect(panelState.revealed).toEqual({
       machine: 'local',
-      path: '/w/p/notes/in/x',
+      path: '/w/p/notes/in/later',
       scrollIn: 'p1',
     })
     expect(folderOf('local', '/w/p/docs')).toBe(undefined)
@@ -288,12 +282,12 @@ describe('a folder renamed (V9)', () => {
 describe('one selection for all lists (V10)', () => {
   it('selecting in a list takes the selection from the other', async () => {
     const { second } = await two()
-    await pressIn(wrapper, '/w/p/a.txt', { ctrlKey: true })
-    expect(wrapper.find('[data-test=selection-bar]').exists()).toBe(true)
+    await pressIn(mainList(), '/w/p/a.txt', { ctrlKey: true })
+    expect(mainList().find('[data-test=selection-bar]').exists()).toBe(true)
     expect(second.find('[data-test=selection-bar]').exists()).toBe(false)
     await pressIn(second, '/w/p/docs', { ctrlKey: true })
-    expect([selectedIn(wrapper), selectedIn(second)]).toEqual([[], ['/w/p/docs']])
-    expect(wrapper.find('[data-test=selection-bar]').exists()).toBe(false)
+    expect([selectedIn(mainList()), selectedIn(second)]).toEqual([[], ['/w/p/docs']])
+    expect(mainList().find('[data-test=selection-bar]').exists()).toBe(false)
     expect(second.get('[data-test=selection-count]').text()).toBe('1 selected')
   })
 
@@ -303,20 +297,20 @@ describe('one selection for all lists (V10)', () => {
     await pickIn(second, '/w/p/a.txt', 'select')
     expect([selectMode('main'), selectMode('p1')]).toEqual([false, true])
     expect(second.findAll('[data-test=tree-check]')).toHaveLength(2)
-    expect(wrapper.findAll('[data-test=tree-check]')).toHaveLength(0)
-    await pressIn(wrapper, '/w/p/a.txt', { ctrlKey: true })
+    expect(mainList().findAll('[data-test=tree-check]')).toHaveLength(0)
+    await pressIn(mainList(), '/w/p/a.txt', { ctrlKey: true })
     expect([selectMode('main'), selectMode('p1')]).toEqual([false, false])
   })
 
   it('a plain click clears only the selection of its own list', async () => {
     const { second } = await two()
     answer(LIST('/w/p/docs'), page('/w/p/docs', [], { parent: '/w/p' }))
-    await pressIn(wrapper, '/w/p/a.txt', { ctrlKey: true })
+    await pressIn(mainList(), '/w/p/a.txt', { ctrlKey: true })
     await pressIn(second, '/w/p/docs')
     expect(rowIn(second, '/w/p/docs').attributes('aria-expanded')).toBe('true')
-    expect(selectedIn(wrapper)).toEqual(['/w/p/a.txt'])
-    await pressIn(wrapper, '/w/p/docs')
-    expect(selectedIn(wrapper)).toEqual([])
+    expect(selectedIn(mainList())).toEqual(['/w/p/a.txt'])
+    await pressIn(mainList(), '/w/p/docs')
+    expect(selectedIn(mainList())).toEqual([])
   })
 
   it('goes with its own list: another root, another machine, or the list gone', async () => {
@@ -380,12 +374,12 @@ describe('one selection for all lists (V10)', () => {
 })
 
 describe('a name typed (V11)', () => {
-  const fieldIn = (w: VueWrapper) => w.find('[data-test=tree-name-field]')
+  const fieldIn = (w: List) => w.find('[data-test=tree-name-field]')
 
   it('renaming shows in the list it was asked in, which gets the focus back', async () => {
     const { second } = await two()
     await pickIn(second, '/w/p/a.txt', 'rename')
-    expect([fieldIn(wrapper).exists(), fieldIn(second).exists()]).toEqual([false, true])
+    expect([fieldIn(mainList()).exists(), fieldIn(second).exists()]).toEqual([false, true])
 
     answer('POST /api/files/rename', { status: 200, body: { path: '/w/p/b.txt' } })
     answer(LIST('/w/p'), page('/w/p', [dir('docs'), file('b.txt')], { parent: '/w', mtime: 2 }))
@@ -393,7 +387,7 @@ describe('a name typed (V11)', () => {
     await fieldIn(second).trigger('keydown', { key: 'Enter' })
     await settle()
     expect(sent('POST /api/files/rename')).toHaveLength(1)
-    expect([namesIn(wrapper), namesIn(second)]).toEqual([
+    expect([namesIn(mainList()), namesIn(second)]).toEqual([
       ['docs', 'b.txt'],
       ['docs', 'b.txt'],
     ])
@@ -407,7 +401,7 @@ describe('a name typed (V11)', () => {
     answer(LIST('/w'), page('/w', [dir('p')]))
     await second.get('[data-test=panel-action][data-action=new-folder]').trigger('click')
     await settle()
-    expect([fieldIn(wrapper).exists(), fieldIn(second).exists()]).toEqual([false, true])
+    expect([fieldIn(mainList()).exists(), fieldIn(second).exists()]).toEqual([false, true])
     setRoot(panes.main, '/w')
     await settle()
     expect(fieldIn(second).exists()).toBe(true)
@@ -434,8 +428,8 @@ describe('Recently deleted (V12)', () => {
     await settle()
     expect([trashOpen('main'), trashOpen('p1')]).toEqual([false, true])
     expect(second.find('[data-test=trash]').exists()).toBe(true)
-    expect(wrapper.find('[data-test=trash]').exists()).toBe(false)
-    expect(treeOf(wrapper).style.display).toBe('')
+    expect(mainList().find('[data-test=trash]').exists()).toBe(false)
+    expect(treeOf(mainList()).style.display).toBe('')
     expect(treeOf(second).style.display).toBe('none')
 
     setRoot(panes.main, '/w')
@@ -453,19 +447,12 @@ describe('ids in the page (V18)', () => {
     remote()
     answer(LIST('/w/p'), P)
     await openPanel()
-    const pane = addPane('p1', at('/w/p'))
-    await settle()
-    wrapper.unmount()
-    // Both in one app, as they will be: `useId` tells apart only what is in the same app.
-    const both = mount(
-      { render: () => [panes.main, pane].map((p) => h(FilePanel, { pane: p, key: p.id })) },
-      { global: { plugins: [router] }, attachTo: document.body },
-    )
+    addPane('p1', at('/w/p'))
     await settle()
     const ids = [...document.querySelectorAll('[id]')].map((el) => el.id)
     expect(ids.length).toBeGreaterThan(0)
     expect(ids.filter((id, i) => ids.indexOf(id) !== i)).toEqual([])
-    const lists = both.findAll('[data-test=file-panel]')
+    const lists = wrapper.findAll('[data-test=file-panel]')
     expect(lists).toHaveLength(2)
     for (const list of lists) {
       const named = [

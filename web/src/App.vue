@@ -39,8 +39,18 @@ import { loadState } from './state'
 import { texts } from './texts'
 import { closeDialog, setDrawer, setRightDrawer, ui } from './ui'
 import { useSidebarLayout } from './useSidebarLayout'
-import { fitLayout, focusContent, rightPanel } from './workspace/layout'
+import {
+  fitLastList,
+  fitLayout,
+  fitLists,
+  focusContent,
+  listsWidth,
+  rightPanel,
+  type Side,
+  windowWidth,
+} from './workspace/layout'
 import { activeTab, fileLinkState, startTabs } from './workspace/tabs'
+import { paneWidths, severalPanes } from './files/extraPanes'
 import { startRetarget } from './files/manage'
 import { startFilePanel } from './files/panel'
 import { startTransfersView } from './files/transfersView'
@@ -52,12 +62,19 @@ const route = useRoute()
 
 const { width, collapsed } = useSidebarLayout()
 
+const sidebarSide = () => ({ open: !collapsed.value, width: width.value })
+const filesWidth = computed(() =>
+  severalPanes.value
+    ? listsWidth(windowWidth(), sidebarSide(), paneWidths.value)
+    : rightPanel.width,
+)
+
 /** The columns on a wide screen: the sidebar and the files panel where open, the main area. */
 const railCols = computed(() =>
   [
     collapsed.value ? null : `${width.value}px`,
     'minmax(0,1fr)',
-    rightPanel.open ? `${rightPanel.width}px` : null,
+    rightPanel.open ? `${filesWidth.value}px` : null,
   ]
     .filter((c) => c !== null)
     .join(' '),
@@ -68,12 +85,14 @@ const railCols = computed(() =>
  * `null` for the window resized or the page loaded.
  */
 function fit(changed: 'left' | 'right' | null) {
-  const out = fitLayout(
-    window.innerWidth,
-    { open: !collapsed.value, width: width.value },
-    { open: rightPanel.open, width: rightPanel.width },
-    changed,
-  )
+  if (severalPanes.value) {
+    const out = fitLists(window.innerWidth, sidebarSide(), rightPanel.open, changed)
+    collapsed.value = !out.left.open
+    width.value = out.left.width
+    rightPanel.open = out.open
+  } else apply(fitLayout(window.innerWidth, sidebarSide(), { ...rightPanel }, changed))
+}
+function apply(out: { left: Side; right: Side }) {
   collapsed.value = !out.left.open
   width.value = out.left.width
   rightPanel.open = out.right.open
@@ -151,6 +170,11 @@ trackGone(router)
 startTabs(router)
 startFileTabs()
 startFilePanel()
+// After the lists kept are back: the page loaded is fitted on mount.
+watch(severalPanes, (several) => {
+  if (several) fit('right')
+  else apply(fitLastList(window.innerWidth, sidebarSide(), { ...rightPanel }))
+})
 startTrashView()
 startTransfersView(router)
 startRetarget()

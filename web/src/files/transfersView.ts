@@ -1,6 +1,7 @@
-// Whether the files panel shows the transfers between machines (PRD-39 C6) in place of its tree.
-// As with Recently deleted the tree stays mounted, only hidden, so going back finds it scrolled
-// and opened as it was. Unlike Recently deleted the list is about every machine: the panel moving
+// Whether the files panel shows the transfers between machines (PRD-39 C6): in place of the main
+// list's tree while that list is alone, over all the lists when there are more (PRD-43). As with
+// Recently deleted the trees stay mounted, only hidden, so going back finds them scrolled and
+// opened as they were. Unlike Recently deleted the list is about every machine: the panel moving
 // on its own (another conversation's tab) leaves it open; the user moving it (Places, the bar)
 // closes it from there, and signing out or locking closes it here.
 //
@@ -11,7 +12,7 @@ import type { Router } from 'vue-router'
 import { lockState } from '../lock'
 import { session } from '../session'
 import { openRightPanel } from '../workspace/layout'
-import { MAIN } from './panes'
+import { MAIN, panes } from './panes'
 import { closeTrash } from './trashView'
 
 export const transfersView = reactive({ open: false })
@@ -19,20 +20,27 @@ export const transfersView = reactive({ open: false })
 /** What had the focus when the list opened, to give it back on the way out. */
 let returnTo: HTMLElement | null = null
 
-/**
- * Shows the list in place of the main list's tree (and of its Recently deleted); already shown,
- * nothing moves.
- */
+/** The list is drawn anew where it was open, which is not the user opening it. */
+let drawnAnew = false
+
+/** Shows the list; the main file list alone, its Recently deleted closes. Shown, nothing moves. */
 export function openTransfers(): void {
   if (transfersView.open) return
   const el = document.activeElement
   returnTo = el instanceof HTMLElement && el !== document.body ? el : null
-  closeTrash(MAIN)
+  if (panes.extra.length === 0) closeTrash(MAIN)
   transfersView.open = true
 }
 
 export function closeTransfers(): void {
   transfersView.open = false
+}
+
+/** Whether the list just drawn is to take the focus. */
+export function takesFocus(): boolean {
+  const takes = !drawnAnew
+  drawnAnew = false
+  return takes
 }
 
 /** The element to give the focus back to once the list closed; `null` when it is gone. */
@@ -49,8 +57,21 @@ export function startTransfersView(router: Router): void {
   scope?.stop()
   transfersView.open = false
   returnTo = null
+  drawnAnew = false
   scope = effectScope()
   scope.run(() => {
+    // The last list beside the main one gone (its machine removed) while the transfers are open:
+    // they go in the main one's tree's place, as if opened there. The focus stays with whoever
+    // has it, unless that is the transfers list itself.
+    watch(
+      () => panes.extra.length > 0,
+      (several) => {
+        if (several || !transfersView.open) return
+        closeTrash(MAIN)
+        const drawn = document.querySelector('[data-test=transfers]')
+        drawnAnew = drawn !== null && !drawn.contains(document.activeElement)
+      },
+    )
     watch(
       () => !session.signedIn || lockState.locked,
       (away) => {

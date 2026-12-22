@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// Asks about the name conflicts of the paste jobs of the panel's machine (PRD-38 I13): each job
-// that is `asking` is asked about once in this window. Only while the panel shows: a job asking
+// Asks about the name conflicts of the paste jobs of the file lists' machines (PRD-38 I13): each job
+// that is `asking` is asked about once in this window, one job at a time whichever machine it is
+// on. Only while the panel shows: a job asking
 // meanwhile waits, and is asked about once the panel opens. Another window may answer first; the
 // question then goes away without calling the job off.
 import { computed, onBeforeUnmount, type Ref, shallowRef, watch } from 'vue'
@@ -10,25 +11,35 @@ import { answerJob, cancelJob, type Job, jobs, refreshJobs } from '../../files/j
 import { filesManage } from '../../files/manage'
 import { notify } from '../../files/notice'
 import { panelReady } from '../../files/panel'
-import { panes } from '../../files/panes'
+import { paneMachines } from '../../files/panes'
 import { baseName } from '../../files/path'
 import { texts } from '../../texts'
 import { rightPanelShown } from '../../workspace/layout'
 
-const machine = computed<MachineId | null>(() => {
-  const m = panes.main.location?.machine ?? null
-  if (m === null || !rightPanelShown.value || !panelReady()) return null
-  return filesManage(m) === 'ok' ? m : null
-})
+const machines = computed(() =>
+  rightPanelShown.value && panelReady()
+    ? paneMachines().filter((m) => filesManage(m) === 'ok')
+    : [],
+)
 
-// The machine's shared list, taken outside the computed: the first take reads it from the core.
-const source = shallowRef<{ jobs: Ref<Job[]> } | null>(null)
-watch(machine, (m) => (source.value = m === null ? null : { jobs: jobs(m) }), { immediate: true })
-const list = computed<Job[]>(() => source.value?.jobs.value ?? [])
+// Each machine's shared list, taken outside the computed: the first take reads it from the core.
+const sources = shallowRef<{ machine: MachineId; list: Ref<Job[]> }[]>([])
+watch(
+  () => machines.value.join('\u0000'),
+  () => {
+    sources.value = machines.value.map((machine) => ({ machine, list: jobs(machine) }))
+  },
+  { immediate: true },
+)
+const waiting = computed(() =>
+  sources.value.flatMap(({ machine, list }) =>
+    list.value.filter((j) => j.state === 'asking').map((job) => ({ machine, job })),
+  ),
+)
 
 /** The jobs asked about in this window, by machine and id. */
 const asked = new Set<string>()
-let asking: { key: string; stop: AbortController } | null = null
+let asking: { machine: MachineId; key: string; stop: AbortController } | null = null
 let unmounted = false
 
 const keyOf = (m: MachineId, id: string) => `${m}\u0000${id}`
@@ -42,7 +53,7 @@ async function ask(m: MachineId, job: Job) {
   const key = keyOf(m, job.id)
   const stop = new AbortController()
   asked.add(key)
-  asking = { key, stop }
+  asking = { machine: m, key, stop }
   const answers = await askConflicts(
     job.conflicts.map((c) => ({
       key: c.rel,
@@ -84,25 +95,20 @@ async function ask(m: MachineId, job: Job) {
 
 function check() {
   if (unmounted) return
-  const m = machine.value
-  const now = m === null ? [] : list.value.filter((j) => j.state === 'asking')
-  if (asking && (m === null || !asking.key.startsWith(`${m}\u0000`))) {
-    // Not shown any more: asked again once it is.
-    asked.delete(asking.key)
-    asking.stop.abort()
-  } else if (asking && !now.some((j) => keyOf(m!, j.id) === asking!.key)) {
-    asking.stop.abort()
+  if (asking) {
+    const { machine, key, stop } = asking
+    if (!sources.value.some((s) => s.machine === machine)) {
+      // Not shown any more: asked again once it is.
+      asked.delete(key)
+      stop.abort()
+    } else if (!waiting.value.some((w) => keyOf(w.machine, w.job.id) === key)) stop.abort()
+    return
   }
-  if (asking || m === null) return
-  const next = now.find((j) => !asked.has(keyOf(m, j.id)))
-  if (next) void ask(m, next)
+  const next = waiting.value.find((w) => !asked.has(keyOf(w.machine, w.job.id)))
+  if (next) void ask(next.machine, next.job)
 }
 
-watch(
-  () => [machine.value, list.value] as const,
-  () => check(),
-  { immediate: true },
-)
+watch([sources, waiting], () => check(), { immediate: true })
 onBeforeUnmount(() => {
   unmounted = true
   asking?.stop.abort()

@@ -112,6 +112,10 @@ export async function openPanel(path = '/sessions/S1') {
   await settle()
 }
 
+/** File list `id` as the files panel draws it, from its left edge to its own bottom. */
+export const listOf = (id: string) => wrapper.get(`[data-test=file-pane][data-pane="${id}"]`)
+export type List = ReturnType<typeof listOf>
+
 export const byTest = (t: string) => wrapper.find(`[data-test=${t}]`)
 export const rows = () => wrapper.findAll('[data-test=tree-row]')
 export const names = () => rows().map((r) => r.find('[data-test=tree-name]').text())

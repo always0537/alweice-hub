@@ -1,0 +1,155 @@
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { Locator, Page } from '@playwright/test'
+import { coreUrl, expect, sidebarOf, signIn, test, work } from './helpers'
+
+// Several file lists side by side (PRD-43) in a real browser: what only layout shows. Each test has
+// a folder of its own under `work`, taken away after.
+
+let folder = ''
+
+test.beforeEach(({}, info) => {
+  folder = join(work, `lists-${info.testId}`)
+  rmSync(folder, { recursive: true, force: true })
+  mkdirSync(folder, { recursive: true })
+  for (let i = 0; i < 50; i++) writeFileSync(join(folder, `f${String(i).padStart(2, '0')}`), 'x')
+})
+
+test.afterEach(() => {
+  rmSync(folder, { recursive: true, force: true })
+})
+
+const lists = (page: Page) => page.getByTestId('file-pane')
+const columns = (page: Page) => page.getByTestId('files-columns')
+const scrollLeftOf = (page: Page) => columns(page).evaluate((el) => el.scrollLeft)
+
+async function boxOf(locator: Locator) {
+  const box = await locator.boundingBox()
+  if (!box) throw new Error('not drawn')
+  return { ...box, right: box.x + box.width }
+}
+
+/** Signed in, on a file's tab, the main list at the test's folder, `added` more beside it. */
+async function openLists(page: Page, width: number, added: number) {
+  await page.setViewportSize({ width, height: 800 })
+  await signIn(page)
+  const res = await page.request.post('/api/files/link', {
+    data: { machine: 'local', path: join(folder, 'f00') },
+    headers: { Origin: coreUrl, 'Content-Type': 'application/json' },
+  })
+  const { code } = (await res.json()) as { code: string }
+  await page.goto(`/files/${code}`)
+  await page.getByTestId('files-button').click()
+  await page.getByTestId('panel-path').fill(folder)
+  await page.getByTestId('panel-path').press('Enter')
+  await expect(page.getByTestId('tree').getByText('f00', { exact: true })).toBeVisible()
+  for (let i = 0; i < added; i++) {
+    await page.getByTestId('panel-new').click()
+    await expect(lists(page)).toHaveCount(i + 2)
+  }
+}
+
+test('lists that do not fit scroll sideways, and the main area keeps its room (V21)', async ({
+  page,
+}) => {
+  await openLists(page, 1280, 3)
+  const area = page.getByTestId('right-panel')
+  const inView = async (list: Locator) => {
+    const [l, a] = [await boxOf(list), await boxOf(area)]
+    return l.x >= a.x - 1 && l.right <= a.right + 1
+  }
+  await expect.poll(() => inView(lists(page).last())).toBe(true)
+  expect((await boxOf(area)).width).toBeLessThan(4 * 280)
+  expect((await boxOf(page.getByTestId('content'))).width).toBeGreaterThanOrEqual(480)
+  await expect(sidebarOf(page)).toBeVisible()
+
+  // The bottom, given something to show, stays while the lists scroll.
+  const footer = page.getByTestId('panel-footer')
+  await footer.evaluate((el) => (el.style.minHeight = '20px'))
+  const before = await boxOf(footer)
+  const end = await scrollLeftOf(page)
+  expect(end).toBeGreaterThan(0)
+  await columns(page).hover()
+  await page.mouse.wheel(-3000, 0)
+  await expect.poll(() => scrollLeftOf(page)).toBe(0)
+  expect(await inView(lists(page).first())).toBe(true)
+  expect(await boxOf(footer)).toEqual(before)
+  expect(before.width).toBeGreaterThan(500)
+
+  // Behind the transfers, no list loses its place.
+  const lastTree = lists(page).last().getByTestId('tree')
+  await lastTree.evaluate((el) => (el.scrollTop = 283))
+  await page.getByTestId('transfers-button').click()
+  await expect(columns(page)).toBeHidden()
+  await expect(area).toHaveCSS('border-left-width', '1px')
+  await page.getByTestId('transfers-back').click()
+  await expect(columns(page)).toBeVisible()
+  await expect(page.getByTestId('transfers-button')).toBeFocused()
+  await expect.poll(() => lastTree.evaluate((el) => el.scrollTop)).toBe(283)
+  expect(await scrollLeftOf(page)).toBe(0)
+
+  // The window narrower: the panel gives way first, and closes only below 220.
+  for (const [width, left] of [
+    [1100, 340],
+    [1000, 240],
+    [980, 220],
+  ] as const) {
+    await page.setViewportSize({ width, height: 800 })
+    await expect.poll(async () => (await boxOf(area)).width).toBe(left)
+    await expect(sidebarOf(page)).toBeVisible()
+  }
+  await page.setViewportSize({ width: 979, height: 800 })
+  await expect(area).toHaveCount(0)
+  await expect(sidebarOf(page)).toBeVisible()
+  await page.getByTestId('files-button').click()
+  await expect(lists(page)).toHaveCount(4)
+})
+
+test('the edge dragged follows the pointer, the right edge of its list staying (V21a)', async ({
+  page,
+}) => {
+  await openLists(page, 1280, 3)
+  const last = lists(page).last()
+  const handle = last.getByTestId('pane-resize')
+
+  /** Drags the edge by each of `steps` in turn, from where it was. */
+  async function drag(steps: number[]) {
+    const right = (await boxOf(last)).right
+    const at = await boxOf(handle)
+    const x = at.x + 2
+    await page.mouse.move(x, 400)
+    await page.mouse.down()
+    for (const by of steps) {
+      await page.mouse.move(x + by, 400)
+      await expect
+        .poll(async () => Math.abs((await boxOf(handle)).x - (at.x + by)))
+        .toBeLessThanOrEqual(2)
+      expect(Math.abs((await boxOf(last)).right - right)).toBeLessThanOrEqual(0.5)
+    }
+    await page.mouse.up()
+  }
+
+  await columns(page).evaluate((el) => (el.scrollLeft = el.scrollWidth))
+  await drag([-20, -40, -60, -50, -40, -30])
+  expect((await boxOf(last)).width).toBe(310)
+
+  // Where they fit, the panel itself grows and shrinks.
+  await page.setViewportSize({ width: 2000, height: 800 })
+  await expect.poll(() => columns(page).evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
+  await drag([-20, -40, -60, -30])
+  expect((await boxOf(last)).width).toBe(340)
+})
+
+test('the buttons of a list wrap where they do not fit, its machine staying wide enough', async ({
+  page,
+}) => {
+  await openLists(page, 1280, 1)
+  const last = lists(page).last()
+  await last.getByTestId('pane-resize').press('Home')
+  await expect.poll(async () => (await boxOf(last)).width).toBe(220)
+  const { right } = await boxOf(last)
+  for (const name of ['panel-places', 'panel-close', 'panel-go']) {
+    expect((await boxOf(last.getByTestId(name))).right, name).toBeLessThanOrEqual(right)
+  }
+  expect((await boxOf(last.getByTestId('panel-machine'))).width).toBeGreaterThanOrEqual(96)
+})

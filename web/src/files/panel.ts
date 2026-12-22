@@ -15,9 +15,10 @@ import { lockState } from '../lock'
 import { machineOf, machinesState } from '../machines'
 import { session } from '../session'
 import { sessionsOf } from '../sessions'
-import { openRightPanel, rightPanelShown } from '../workspace/layout'
+import { rightPanelShown } from '../workspace/layout'
 import { activeTab, tabs, type Tab } from '../workspace/tabs'
 import { filesSupport } from './api'
+import { closePanesGone, panesToKeep, restorePanes } from './extraPanes'
 import { noteLoaded } from './keptScroll'
 import {
   allPanes,
@@ -26,7 +27,6 @@ import {
   panelState,
   panes,
   reveal,
-  setRoot,
   settleRoot,
 } from './panes'
 import { osOf, pathKey } from './path'
@@ -113,7 +113,7 @@ function record(owner: string, loc: PanelLocation): void {
 }
 
 /** Another machine that is known not to be there any more. */
-const machineGone = (m: MachineId) =>
+export const machineGone = (m: MachineId) =>
   m !== 'local' && machinesState.loaded && !machinesState.order.includes(m)
 
 export function keepMain(): void {
@@ -168,17 +168,6 @@ export function outermost(m: MachineId, paths: string[]): string[] {
   const keys = paths.map((p) => pathKey(m, p))
   const seps = separatorsOf(m)
   return paths.filter((_, i) => !keys.some((base) => keyUnder(keys[i]!, base, seps)))
-}
-
-/** Opens the panel, the main list at folder `path` of machine `m` (PRD-37 I11). */
-export function showFolder(m: MachineId, path: string): void {
-  openRightPanel()
-  const loc = panes.main.location
-  if (!loc || loc.machine !== m) {
-    changeMain({ machine: m, root: path, expanded: [] })
-    return
-  }
-  setRoot(panes.main, path)
 }
 
 /** The first place of conversation `id` of machine `m`, once its list is there. */
@@ -304,11 +293,11 @@ const signedOut = () => session.phase === 'ready' && !session.signedIn
 function signOut(): void {
   forgetRecords()
   setPinned(false)
-  // After: unpinning is written as it happens.
+  restorePanes([])
+  // After: unpinning and closing the lists are written as they happen.
   forgetPanes()
   panelState.owner = null
   moveTo(panes.main, null)
-  panes.extra = []
   panelState.revealed = null
   pending = null
   tabSeen = false
@@ -353,7 +342,7 @@ export function startFilePanel(): void {
   panes.main.location = saved.pinned
   panes.main.scrollTop = 0
   panelState.owner = null
-  panes.extra = []
+  restorePanes(saved.extra)
   panelState.revealed = null
   pending = null
   tabSeen = false
@@ -362,9 +351,10 @@ export function startFilePanel(): void {
   records = readRecords()
   scope = effectScope()
   scope.run(() => {
+    const kept = () => ({ pinned: pinned.value ? panes.main.location : null, extra: panesToKeep() })
     watch(
-      () => (pinned.value ? JSON.stringify(panes.main.location) : null),
-      () => writePanes({ pinned: pinned.value ? panes.main.location : null }),
+      () => JSON.stringify(kept()),
+      () => writePanes(kept()),
       { flush: 'sync' },
     )
     watch(
@@ -411,6 +401,7 @@ export function startFilePanel(): void {
       },
       { immediate: true },
     )
+    closePanesGone()
     // Locking forgets the folders read; unlocking reads them again where the panel was.
     watch(
       () => lockState.locked,

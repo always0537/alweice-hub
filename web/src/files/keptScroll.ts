@@ -10,7 +10,7 @@ import { folderOf } from './tree'
 
 /** Whether `pane` comes back scrolled as it was; one that does not starts at the top. */
 export function keepsScroll(pane: Pane): boolean {
-  return pane.id === MAIN && pinned.value
+  return pane.id !== MAIN || pinned.value
 }
 
 const loaded = new Map<PaneId, Map<string, number>>()

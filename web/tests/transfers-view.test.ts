@@ -5,12 +5,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { lockState } from '../src/lock'
 import { session } from '../src/session'
+import { addPane } from '../src/files/extraPanes'
 import { panes } from '../src/files/panes'
 import { resetTree } from '../src/files/tree'
 import { hideNotice } from '../src/files/notice'
 import { transferPlanning, type Transfer, transfers } from '../src/files/transfers'
-import { transfersView } from '../src/files/transfersView'
-import { trashOpen } from '../src/files/trashView'
+import { openTransfers, transfersView } from '../src/files/transfersView'
+import { openTrash, trashOpen } from '../src/files/trashView'
 import { ui } from '../src/ui'
 import {
   closeRightPanel,
@@ -32,7 +33,7 @@ import {
   useFakeCore,
   wrapper,
 } from './harness'
-import { byTest, dir, hello, LIST, openPanel, page, remote, signedIn } from './tree-helpers'
+import { byTest, dir, file, hello, LIST, listOf, openPanel, page, remote, signedIn } from './tree-helpers'
 
 useFakeCore()
 
@@ -43,6 +44,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   setWidth(1024)
+  panes.extra = []
   closeRightPanel()
 })
 
@@ -114,7 +116,7 @@ async function openList() {
 }
 
 async function back() {
-  await wrapper.get('[aria-label="Back to files"]').trigger('click')
+  await wrapper.get('[data-test=transfers-back]').trigger('click')
   await settle()
 }
 
@@ -674,4 +676,85 @@ describe('`?transfers` (V8)', () => {
     expect(document.activeElement).toBe(focused)
     expect('transfers' in router.currentRoute.value.query).toBe(false)
   })
+})
+
+describe('with more file lists than the main one (PRD-43)', () => {
+  const MANY = Array.from({ length: 200 }, (_, i) => file(`f${i}`))
+  const columns = () => wrapper.get('[data-test=files-columns]').element as HTMLElement
+  const treeOf = (id: string) => listOf(id).get('[data-test=tree]').element as HTMLElement
+  const elsewhere = () => document.querySelector<HTMLElement>('[data-test=files-button]')!
+
+  /** The main list at `/w/p`, one added at `/w/x` and one on m1 at `/r/x`. */
+  async function three() {
+    answer('GET /api/files/trash', { status: 200, body: { items: [] } })
+    answer(LIST('/w/x'), page('/w/x', MANY, { parent: '/w' }))
+    await panelWith(transfer('T1'))
+    const here = addPane({ machine: 'local', path: '/w/x' })
+    const there = addPane({ machine: 'm1', path: '/r/x' })
+    await settle()
+    return { here, there }
+  }
+
+  it('covers them all, their tops too; Back finds each as it was (V18)', async () => {
+    const { here } = await three()
+    transferPlanning.value = true
+    openTrash('main')
+    treeOf(here).scrollTop = 840
+    treeOf(here).dispatchEvent(new Event('scroll'))
+    columns().scrollLeft = 120
+    await settle()
+    const places = JSON.stringify([panes.main.location, ...panes.extra.map((p) => p.location)])
+
+    await openList()
+    expect(shown(columns())).toBe(false)
+    expect(columns().querySelector('[data-test=transfers]')).toBe(null)
+    expect(wrapper.findAll('[data-test=transfers]')).toHaveLength(1)
+    expect(byTest('transfer-planning').exists()).toBe(true)
+    // As a browser has them without a layout.
+    treeOf(here).scrollTop = 0
+    treeOf(here).dispatchEvent(new Event('scroll'))
+    columns().scrollLeft = 0
+
+    await back()
+    transferPlanning.value = false
+    expect(shown(columns())).toBe(true)
+    expect(JSON.stringify([panes.main.location, ...panes.extra.map((p) => p.location)])).toBe(places)
+    expect(treeOf(here).scrollTop).toBe(840)
+    expect(columns().scrollLeft).toBe(120)
+    expect(trashOpen('main')).toBe(true)
+    expect(listOf('main').find('[data-test=trash]').exists()).toBe(true)
+    expect(document.activeElement).toBe(button().element)
+  })
+
+  it('opened with the focus nowhere, Back gives it to the main tree', async () => {
+    await three()
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    openTransfers()
+    await settle()
+    await back()
+    expect(document.activeElement).toBe(
+      listOf('main').get('[data-test=tree-item][tabindex="0"]').element,
+    )
+  })
+
+  it.each([false, true])(
+    'the last of them gone, it stays open in the main one; focus in it: %s',
+    async (inside) => {
+      await panelWith(transfer('T1'))
+      addPane({ machine: 'm1', path: '/r/x' })
+      await settle()
+      openTrash('main')
+      answer('GET /api/files/trash', { status: 200, body: { items: [] } })
+      await openList()
+      if (!inside) elsewhere().focus()
+      await machineEvent('machine.removed', { id: 'm1', name: 'linux-41' })
+      expect(panes.extra).toEqual([])
+      expect(transfersView.open).toBe(true)
+      expect(wrapper.findAll('[data-test=transfers]')).toHaveLength(1)
+      expect(listOf('main').find('[data-test=transfers]').exists()).toBe(true)
+      expect(listOf('main').find('[data-test=trash]').exists()).toBe(false)
+      expect(shown(columns())).toBe(true)
+      expect(document.activeElement).toBe(inside ? rows()[0]!.element : elsewhere())
+    },
+  )
 })

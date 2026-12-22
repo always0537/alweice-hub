@@ -2,6 +2,7 @@
 // and which of them is current. As with each conversation's place (panel.ts): per window in
 // sessionStorage, every change also in localStorage, where a new window starts from, and both
 // forgotten on signing out. How far a list is scrolled is not kept.
+import { clampWidth } from '../workspace/layout'
 import type { PanelLocation } from './panel'
 
 /** This window's lists (sessionStorage). */
@@ -9,9 +10,13 @@ export const PANES_KEY = 'alweice-hub-panes'
 /** The lists of the window changed last, where a new window starts (localStorage). */
 export const PANES_LAST_KEY = 'alweice-hub-panes-last'
 
+export type SavedPane = PanelLocation & { width: number }
+
 export interface SavedPanes {
   /** Where the main list is pinned; `null` when it is not. */
   pinned: PanelLocation | null
+  /** The lists added, from the left. */
+  extra: SavedPane[]
 }
 
 const isText = (x: unknown): x is string => typeof x === 'string'
@@ -25,7 +30,13 @@ export function asLocation(x: unknown): PanelLocation | null {
   return { machine: l.machine, root: l.root, expanded: [...(l.expanded as string[])] }
 }
 
-const asText = ({ pinned }: SavedPanes) => JSON.stringify({ pinned, extra: [], active: 0 })
+function asPane(x: unknown): SavedPane | null {
+  const loc = asLocation(x)
+  const width = loc && (x as { width?: unknown }).width
+  return loc && typeof width === 'number' ? { ...loc, width: clampWidth(width) } : null
+}
+
+const asText = ({ pinned, extra }: SavedPanes) => JSON.stringify({ pinned, extra, active: 0 })
 
 function parse(raw: string | null): SavedPanes {
   let saved: unknown = null
@@ -34,10 +45,14 @@ function parse(raw: string | null): SavedPanes {
   } catch {
     // Not what was written: as if nothing was.
   }
-  const { pinned } = (typeof saved === 'object' && saved !== null ? saved : {}) as {
+  const { pinned, extra } = (typeof saved === 'object' && saved !== null ? saved : {}) as {
     pinned?: unknown
+    extra?: unknown
   }
-  return { pinned: asLocation(pinned) }
+  return {
+    pinned: asLocation(pinned),
+    extra: Array.isArray(extra) ? extra.map(asPane).filter((p) => p !== null) : [],
+  }
 }
 
 /**
@@ -45,7 +60,7 @@ function parse(raw: string | null): SavedPanes {
  * again, it does not take up what another window pinned since.
  */
 export function readPanes(): SavedPanes {
-  let saved: SavedPanes = { pinned: null }
+  let saved: SavedPanes = { pinned: null, extra: [] }
   try {
     saved = parse(sessionStorage.getItem(PANES_KEY) ?? localStorage.getItem(PANES_LAST_KEY))
     sessionStorage.setItem(PANES_KEY, asText(saved))

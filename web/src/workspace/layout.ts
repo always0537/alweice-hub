@@ -14,7 +14,8 @@ export type Side = { open: boolean; width: number }
 
 const STORAGE_KEY = 'alweice-hub-right-panel'
 
-const clampWidth = (w: number) =>
+/** `w` as the width a file list can have. */
+export const clampWidth = (w: number) =>
   Math.round(Math.min(RIGHT_PANEL_WIDTH.max, Math.max(RIGHT_PANEL_WIDTH.min, w)))
 
 function readSaved(): Side {
@@ -54,9 +55,15 @@ export function resetRightPanel(): void {
 
 const narrow = () => window.innerWidth <= NARROW_MAX
 
-// `window.innerWidth` is not reactive: bumped on every resize so `rightPanelShown` reads it again.
+// `window.innerWidth` is not reactive: bumped on every resize so what depends on it reads it again.
 const resized = ref(0)
 window.addEventListener('resize', () => resized.value++)
+
+/** The window's width, read again on every resize. */
+export function windowWidth(): number {
+  void resized.value
+  return window.innerWidth
+}
 
 /** The files panel shows: open on a wide screen, or its drawer open on a narrow one. */
 export const rightPanelShown = computed(() => {
@@ -109,6 +116,36 @@ export function fitLayout(
     mine.width = Math.max(RIGHT_PANEL_WIDTH.min, w - MAIN_MIN_WIDTH)
   }
   return out
+}
+
+/**
+ * How wide the files panel is with its lists `columns` wide, side by side: all of them where they
+ * fit beside the main area, else what is left there, and the panel scrolls sideways.
+ */
+export function listsWidth(w: number, left: Side, columns: number[]): number {
+  const all = columns.reduce((sum, c) => sum + c, 0)
+  const room = w - (left.open ? left.width : 0) - MAIN_MIN_WIDTH
+  return Math.min(all, Math.max(RIGHT_PANEL_WIDTH.min, room))
+}
+
+/**
+ * `fitLayout` while there are lists beside the main one: the files panel gives way first, so a
+ * side closes only once less than one narrow list would be left of it.
+ */
+export function fitLists(
+  w: number,
+  left: Side,
+  open: boolean,
+  changed: 'left' | 'right' | null,
+): { left: Side; open: boolean } {
+  const out = fitLayout(w, left, { open, width: RIGHT_PANEL_WIDTH.min }, changed)
+  return { left: out.left, open: out.right.open }
+}
+
+/** The last list beside the main one closed: the main one narrows to fit, the sidebar stays. */
+export function fitLastList(w: number, left: Side, main: Side): { left: Side; right: Side } {
+  if (!main.open || w <= NARROW_MAX) return { left: { ...left }, right: { ...main } }
+  return fitLayout(w, left, { ...main, width: listsWidth(w, left, [main.width]) }, null)
 }
 
 /** Moves the focus to the main area's content, once it is drawn. */

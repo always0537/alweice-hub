@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import MarkdownViewer from '../src/components/files/MarkdownViewer.vue'
 import { resetFileTabs } from '../src/files/fileTabs'
-import { showFolder } from '../src/files/panel'
+import { openFolderLink } from '../src/files/extraPanes'
 import { transfersView } from '../src/files/transfersView'
 import { viewerFor } from '../src/files/viewers'
 import '../src/files/registerViewers'
@@ -28,9 +28,9 @@ vi.mock('../src/workspace/tabs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/workspace/tabs')>()),
   openFile: vi.fn(),
 }))
-vi.mock('../src/files/panel', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../src/files/panel')>()),
-  showFolder: vi.fn(),
+vi.mock('../src/files/extraPanes', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/files/extraPanes')>()),
+  openFolderLink: vi.fn(),
 }))
 
 useFakeCore()
@@ -82,7 +82,7 @@ function sized(el: HTMLElement, scrollHeight: number, clientHeight: number) {
 beforeEach(() => {
   resetFileTabs()
   vi.mocked(openFile).mockClear()
-  vi.mocked(showFolder).mockClear()
+  vi.mocked(openFolderLink).mockClear()
 })
 
 afterEach(() => {
@@ -159,7 +159,7 @@ describe('links (V11)', () => {
     const stat = calls.find((c) => c.path === '/api/files/stat')!
     expect(JSON.parse(stat.body!)).toEqual({ paths: ['/w/docs/b.md'] })
     expect(openFile).toHaveBeenCalledWith('local', '/w/docs/b.md')
-    expect(showFolder).not.toHaveBeenCalled()
+    expect(openFolderLink).not.toHaveBeenCalled()
   })
 
   it('shows a folder linked to in the files panel', async () => {
@@ -171,7 +171,7 @@ describe('links (V11)', () => {
     transfersView.open = true
     expect(click(w)).toBe(true)
     await flush()
-    expect(showFolder).toHaveBeenCalledWith('local', '/w/docs/d')
+    expect(openFolderLink).toHaveBeenCalledWith('local', '/w/docs/d')
     expect(transfersView.open).toBe(false)
     expect(openFile).not.toHaveBeenCalled()
   })
@@ -197,7 +197,7 @@ describe('links (V11)', () => {
     expect(click(w)).toBe(false)
     await flush()
     expect(openFile).not.toHaveBeenCalled()
-    expect(showFolder).not.toHaveBeenCalled()
+    expect(openFolderLink).not.toHaveBeenCalled()
     expect(calls.some((c) => c.path === '/api/files/stat')).toBe(false)
   })
 })

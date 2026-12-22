@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// The transfers between machines (PRD-39 C6), every machine's, in the files panel in place of the
-// tree: the same list on every device, newest first, kept up by the core's events. Rows of one
+// The transfers between machines (PRD-39 C6), every machine's, in the files panel in place of its
+// tree, or of all its file lists: the same list on every device, newest first, kept up by the core's events. Rows of one
 // fixed height, four lines each whatever the state, only those in view drawn: progress coming in
 // every second never moves the list, and a transfer added on top while the user is scrolled down
 // leaves the first row in view where it is on screen.
@@ -26,7 +26,10 @@ import {
   transfers,
   transfersStatus,
 } from '../../files/transfers'
-import { closeTransfers, focusBeforeTransfers } from '../../files/transfersView'
+import { paneElement } from '../../files/extraPanes'
+import { MAIN } from '../../files/panes'
+import { closeTransfers, focusBeforeTransfers, takesFocus } from '../../files/transfersView'
+import { trashOpen } from '../../files/trashView'
 import { texts } from '../../texts'
 import Icon from '../ui/Icon.vue'
 import TransferDetails from './TransferDetails.vue'
@@ -44,6 +47,7 @@ const status = transfersStatus()
 
 // The first row, or Back to files when there is none.
 onMounted(async () => {
+  if (!takesFocus()) return
   await nextTick()
   const row = rootEl.value?.querySelector<HTMLElement>('[data-test=transfer-row]')
   ;(row ?? backEl.value)?.focus()
@@ -189,15 +193,22 @@ async function clear() {
   }
 }
 
-/** Back to the tree, the focus where it was before (or on the tree's own row). */
+/**
+ * Back to the lists, the focus where it was before; else on the main one's own row, or on the
+ * Transfers button when its tree has none to show. The lists stay scrolled as they were.
+ */
 async function back() {
-  const panel = rootEl.value?.closest('[data-test=file-panel]')
   closeTransfers()
   await nextTick()
+  const main = paneElement(MAIN)
+  const row = trashOpen(MAIN)
+    ? null
+    : main?.querySelector<HTMLElement>('[data-test=tree] [data-test=tree-item][tabindex="0"]')
   const to =
     focusBeforeTransfers() ??
-    panel?.querySelector<HTMLElement>('[data-test=tree] [data-test=tree-item][tabindex="0"]')
-  to?.focus()
+    row ??
+    main?.querySelector<HTMLElement>('[data-test=transfers-button]')
+  to?.focus({ preventScroll: true })
 }
 
 const iconBtn =
