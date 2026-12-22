@@ -3,8 +3,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { MachineView, Session } from '../src/api'
 import FileTab from '../src/components/files/FileTab.vue'
-import { removeSessions } from '../src/sessions'
-import { session as appSession } from '../src/session'
+import { removeSessions, resetSessions } from '../src/sessions'
+import { resetSession, session as appSession } from '../src/session'
 import {
   activeTab,
   closeTab,
@@ -20,6 +20,8 @@ import {
   setCloseGuard,
   type Side,
   showTab,
+  TABS_KEY,
+  TABS_LAST_KEY,
   type Tab,
   tabKey,
   tabs,
@@ -530,5 +532,73 @@ describe('the address', () => {
     await settle()
     expect(address()).toBe('/sessions/S2')
     expect(tabs.value).toHaveLength(4)
+  })
+})
+
+describe('kept in this browser (V24)', () => {
+  const own = () => JSON.parse(sessionStorage.getItem(TABS_KEY)!)
+  const last = () => JSON.parse(localStorage.getItem(TABS_LAST_KEY)!)
+
+  /** Like loading the page again on `at`; `change` is what is kept by then. */
+  async function reload(at: string, change: (own: any) => unknown = (o) => o) {
+    const kept = change(own())
+    wrapper.unmount()
+    resetSession()
+    resetSessions()
+    sessionStorage.setItem(TABS_KEY, JSON.stringify(kept))
+    signedInWith(ALL.map((id) => sessionOf(id)))
+    await open(at)
+  }
+
+  it('loading the page again restores the parts, their sizes and what is current', async () => {
+    await two()
+    resizeSplit([], 0, 100, { width: 1000, height: 600 })
+    usePart(partOf('S1'))
+    await settle()
+    const before = JSON.parse(JSON.stringify(layout.value))
+    expect(own()).toEqual({ v: 2, layout: before, window: '' })
+    expect(last()).toEqual({
+      tabs: [session('S1'), session('S2'), session('S3')],
+      active: key('S2'),
+    })
+    await reload(address())
+    expect(layout.value).toEqual(before)
+    expect(active()).toBe('S2')
+    // The address decides which is current; a new part takes an id of its own.
+    await reload('/sessions/S3')
+    expect(shown()).toEqual(['S1 S2*', '[S3*]'])
+    const ids = parts.value.map((p) => p.id)
+    await split('S1', 'top', partOf('S2'))
+    expect(ids).not.toContain(partOf('S1'))
+  })
+
+  it.each<[string, (own: any) => unknown]>([
+    ['of another window', (o) => ({ ...o, window: 'w2' })],
+    ['that cannot be read', (o) => ({ ...o, layout: { ...o.layout, current: 'a999' } })],
+    ['of a version not known', (o) => ({ ...o, v: 3 })],
+  ])('what is kept %s counts for nothing: as a new window', async (_, change) => {
+    await two()
+    await reload('/', change)
+    expect(shown()).toEqual(['[S1 S2 S3*]'])
+    expect(address()).toBe('/sessions/S3')
+  })
+
+  it('what was kept before there were parts is one part', async () => {
+    await two()
+    await reload('/sessions/S2', () => ({ tabs: [session('S2'), session('S1')], active: key('S1') }))
+    expect(shown()).toEqual(['[S2* S1]'])
+  })
+
+  it('signing out forgets every part, and leaving the page writes none back', async () => {
+    answer('POST /api/auth/logout', { status: 204 })
+    await two()
+    await wrapper.get('[data-test=sign-out]').trigger('click')
+    await settle()
+    window.dispatchEvent(new Event('pagehide'))
+    window.dispatchEvent(new Event('beforeunload'))
+    await settle()
+    expect(shown()).toEqual(['[]'])
+    expect(sessionStorage.getItem(TABS_KEY)).toBeNull()
+    expect(localStorage.getItem(TABS_LAST_KEY)).toBeNull()
   })
 })

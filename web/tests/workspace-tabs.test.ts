@@ -541,6 +541,14 @@ describe('the conversation cache', () => {
 describe('kept in this browser', () => {
   const own = () => sessionStorage.getItem(TABS_KEY)
   const last = () => localStorage.getItem(TABS_LAST_KEY)
+  /** What this window keeps: its only part. */
+  const ownPart = () => {
+    const { v, layout, window } = JSON.parse(own()!)
+    expect({ v, window }).toEqual({ v: 2, window: '' })
+    expect(layout.root.kind).toBe('part')
+    expect(layout.current).toBe(layout.root.id)
+    return { tabs: layout.root.tabs, active: layout.root.active }
+  }
   const kept = (tabsKept: Tab[], active: Tab | null) =>
     JSON.stringify({ tabs: tabsKept, active: active && tabKey(active) })
 
@@ -554,19 +562,21 @@ describe('kept in this browser', () => {
   it('every change is written to both', async () => {
     await threeOpen()
     const file: Tab = { kind: 'file', machine: 'local', path: '/w/a.md', line: 3 }
-    expect(JSON.parse(own()!)).toEqual({
+    const all = {
       tabs: [session('S1'), session('S2'), session('S3')],
       active: tabKey(session('S3')),
-    })
-    expect(JSON.parse(last()!)).toEqual(JSON.parse(own()!))
+    }
+    expect(ownPart()).toEqual(all)
+    expect(JSON.parse(last()!)).toEqual(all)
     await go('/sessions/S1')
-    expect(JSON.parse(own()!).active).toBe(tabKey(session('S1')))
+    expect(ownPart().active).toBe(tabKey(session('S1')))
+    expect(JSON.parse(last()!).active).toBe(tabKey(session('S1')))
     moveTab(tabKey(session('S1')), { part: currentPart.value, index: 2 })
     await settle()
     expect(JSON.parse(last()!).tabs).toEqual([session('S2'), session('S3'), session('S1')])
     closeTab(tabKey(session('S2')))
     await settle()
-    expect(JSON.parse(own()!).tabs).toEqual([session('S3'), session('S1')])
+    expect(ownPart().tabs).toEqual([session('S3'), session('S1')])
     // A file's tab is kept as it is.
     reload()
     sessionStorage.setItem(TABS_KEY, kept([session('S1'), file], null))
@@ -574,7 +584,8 @@ describe('kept in this browser', () => {
     await open('/')
     moveTab(tabKey(file), { part: currentPart.value, index: 0 })
     await settle()
-    expect(JSON.parse(own()!)).toEqual({ tabs: [file, session('S1')], active: null })
+    expect(ownPart()).toEqual({ tabs: [file, session('S1')], active: null })
+    expect(JSON.parse(last()!)).toEqual({ tabs: [file, session('S1')], active: null })
   })
 
   it("loading the page again restores this window's tabs", async () => {
@@ -656,7 +667,7 @@ describe('kept in this browser', () => {
     setFileMode('local', '/w/none.md', 'edit')
     await settle()
     const edited = [at('/w/a.md', { line: 3, mode: 'edit' }), at('/w/b.md')]
-    expect(JSON.parse(own()!).tabs).toEqual(edited)
+    expect(ownPart().tabs).toEqual(edited)
     expect(JSON.parse(last()!).tabs).toEqual(edited)
     reload()
     await reopen()
@@ -665,7 +676,7 @@ describe('kept in this browser', () => {
 
     setFileMode('local', '/w/a.md', 'view')
     await settle()
-    expect(JSON.parse(own()!).tabs).toEqual([at('/w/a.md', { line: 3 }), at('/w/b.md')])
+    expect(ownPart().tabs).toEqual([at('/w/a.md', { line: 3 }), at('/w/b.md')])
   })
 
   it('signing out forgets them', async () => {

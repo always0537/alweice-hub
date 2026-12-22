@@ -26,9 +26,9 @@
 // memory until locking or signing out. A file's tab never closes because the file is gone; its tab
 // says so (FileTab).
 //
-// Each browser window keeps its own tabs (sessionStorage, so loading the page again restores
-// them); every change is also written to localStorage, where a new window starts from, going to
-// the tab that was current there. Signing out forgets both.
+// Each browser window keeps its own parts (sessionStorage, so loading the page again restores
+// them); its tabs are also written to localStorage on every change, where a new window starts
+// from, all in one part, going to the tab that was current there. Signing out forgets both.
 import {
   computed,
   type ComputedRef,
@@ -68,6 +68,7 @@ import {
   type PartId,
   partsIn,
   partWith,
+  readLayout,
   type Side,
   type Size,
   tabKey,
@@ -101,9 +102,9 @@ export interface PartView {
  */
 export type Target = { part: PartId; index?: number } | { part: PartId; side: Side }
 
-/** This window's tabs and current tab (sessionStorage). */
+/** This window's parts, as `{v: 2, layout, window}` (sessionStorage). */
 export const TABS_KEY = 'alweice-hub-tabs'
-/** The tabs of the window changed last, where a new window starts (localStorage). */
+/** The tabs of the window changed last, as `{tabs, active}`, where a new one starts (localStorage). */
 export const TABS_LAST_KEY = 'alweice-hub-tabs-last'
 
 const state = shallowRef<Layout>(oneEmptyPart('a1'))
@@ -562,39 +563,39 @@ export function closeGoneSession(r: Router, m: MachineId, id: string, notice: bo
 const signedOut = () => session.phase === 'ready' && !session.signedIn
 const ready = () => session.phase === 'ready' && session.signedIn && !lockState.locked
 
-type Saved = { tabs: Tab[]; active: string | null }
+/** Who writes what is kept: a window opened from another starts with a copy of that one's. */
+const WINDOW = ''
 
-const isText = (x: unknown): x is string => typeof x === 'string'
-
-/** What `storage` keeps under `key`; `null` when nothing, or nothing that can be read. */
-function readSaved(storage: () => Storage, key: string): Saved | null {
-  let raw: string | null
-  try {
-    raw = storage().getItem(key)
-  } catch {
-    return null
+/** What is kept without a version: tabs in one part. What is no tab is left out. */
+function asOnePart(saved: Record<string, unknown>): Layout {
+  const kept: Tab[] = []
+  for (const x of Array.isArray(saved.tabs) ? saved.tabs : []) {
+    const t = asTab(x)
+    if (t && !kept.some((k) => tabKey(k) === tabKey(t))) kept.push(t)
   }
-  if (raw === null) return null
+  const active = kept.map(tabKey).find((key) => key === saved.active) ?? null
+  return changeParts(oneEmptyPart(newId()), (p) => ({ ...p, tabs: kept, active }))
+}
+
+/** What `storage` keeps under `key`; `null` when nothing, or nothing of ours that can be read. */
+function readSaved(storage: () => Storage, key: string): Layout | null {
   let saved: unknown
   try {
-    saved = JSON.parse(raw)
+    saved = JSON.parse(storage().getItem(key) ?? 'null')
   } catch {
     return null
   }
   if (typeof saved !== 'object' || saved === null) return null
-  const { tabs: found, active } = saved as { tabs?: unknown; active?: unknown }
-  const out: Tab[] = []
-  for (const x of Array.isArray(found) ? found : []) {
-    const t = asTab(x)
-    if (t && !out.some((o) => tabKey(o) === tabKey(t))) out.push(t)
-  }
-  return { tabs: out, active: isText(active) ? active : null }
+  const fields = saved as Record<string, unknown>
+  if (!('v' in fields)) return asOnePart(fields)
+  return fields.v === 2 && fields.window === WINDOW ? readLayout(fields.layout) : null
 }
 
-function write(saved: string): void {
+function write(): void {
+  const active = activeTab.value && tabKey(activeTab.value)
   try {
-    sessionStorage.setItem(TABS_KEY, saved)
-    localStorage.setItem(TABS_LAST_KEY, saved)
+    sessionStorage.setItem(TABS_KEY, JSON.stringify({ v: 2, layout: state.value, window: WINDOW }))
+    localStorage.setItem(TABS_LAST_KEY, JSON.stringify({ tabs: tabs.value, active }))
   } catch {
     // Storage unavailable (private mode, quota): the tabs last until the page closes.
   }
@@ -607,14 +608,6 @@ function forget(): void {
   } catch {
     // Nothing kept that could be forgotten.
   }
-}
-
-/** What was kept, as the only part. */
-function onePart(saved: Saved | null): Layout {
-  const one = oneEmptyPart(newId())
-  if (saved === null) return one
-  const active = saved.tabs.some((t) => tabKey(t) === saved.active) ? saved.active : null
-  return changeParts(one, (p) => ({ ...p, tabs: saved.tabs, active }))
 }
 
 /**
@@ -887,7 +880,7 @@ export function startTabs(r: Router): void {
   // Only what this window kept says it is not new: what it writes from now on does not count.
   const own = readSaved(() => sessionStorage, TABS_KEY)
   const saved = own ?? readSaved(() => localStorage, TABS_LAST_KEY)
-  put(onePart(saved))
+  put(saved ?? oneEmptyPart(newId()))
   // Before the address is followed: the tabs may go, and nothing is written, once signed out.
   watch(
     signedOut,
@@ -926,13 +919,13 @@ export function startTabs(r: Router): void {
     { immediate: true },
   )
   watch(
-    () => JSON.stringify({ tabs: tabs.value, active: activeTab.value && tabKey(activeTab.value) }),
-    (now) => {
+    [state, activeTab],
+    () => {
       // Signing out empties the tabs: that must not be written back.
-      if (!signedOut()) write(now)
+      if (!signedOut()) write()
     },
   )
-  if (own === null && saved?.active && r.currentRoute.value.path === '/') goToSaved(r)
+  if (own === null && saved !== null && r.currentRoute.value.path === '/') goToSaved(r)
   onScopeDispose(() => {
     if (router !== r) return
     router = null
