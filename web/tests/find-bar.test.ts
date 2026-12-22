@@ -192,7 +192,7 @@ describe('Ctrl+F', () => {
     expect(bar().exists()).toBe(false)
 
     // In the composer's field: taken too.
-    const composer = document.getElementById('chat-input')!
+    const composer = document.querySelector<HTMLElement>('[data-test=chat-input]')!
     composer.focus()
     expect(await ctrlF(composer)).toBe(true)
     expect(bar().exists()).toBe(true)

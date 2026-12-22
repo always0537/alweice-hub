@@ -206,12 +206,12 @@ test('Stop, the menus and End show in both windows', async ({ browser }) => {
   await soon(b.getByTestId('stop')).toHaveCount(0)
   await soon(b.getByTestId('notice')).toHaveText('Interrupted.')
 
-  await a.locator('#session-model').click()
+  await a.locator('[id$=session-model]').click()
   await a.getByRole('option', { name: 'Big' }).click()
-  await soon(b.locator('#session-model')).toContainText('Big')
-  await a.locator('#session-mode').click()
+  await soon(b.locator('[id$=session-model]')).toContainText('Big')
+  await a.locator('[id$=session-mode]').click()
   await a.getByRole('option', { name: 'Plan only' }).click()
-  await soon(b.locator('#session-mode')).toContainText('Plan only')
+  await soon(b.locator('[id$=session-mode]')).toContainText('Plan only')
 
   await endShown(a)
   await soon(b.getByTestId('resume')).toBeVisible()

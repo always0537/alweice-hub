@@ -43,7 +43,6 @@ import {
   useTemplateRef,
   watch,
 } from 'vue'
-import { useRoute } from 'vue-router'
 import {
   ApiError,
   cancelQueued,
@@ -75,10 +74,11 @@ import { eventsState, onMachineResync, onResync, onSessionEvent } from '../../ev
 import { conversationPathsKey } from '../../files/pathLinks'
 import { machineOf, machinesState } from '../../machines'
 import { isRunning } from '../../update'
-import { selectedMachine } from '../../selected'
 import { session } from '../../session'
 import { removeSessions, replaceSession, sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
+import { partKey } from '../../workspace/partContext'
+import type { PartId } from '../../workspace/tabs'
 import Icon from '../ui/Icon.vue'
 import BackgroundDock from './BackgroundDock.vue'
 import ChangedFiles from './ChangedFiles.vue'
@@ -98,11 +98,15 @@ import { machineKey } from './machine'
 import { layoutTurns } from './turns'
 import { useProgressiveBlocks } from './useProgressiveBlocks'
 
-const route = useRoute()
-const id = computed(() => String(route.params.id))
+const props = defineProps<{ machine: MachineId; id: string; part: PartId }>()
+const id = computed(() => props.id)
 // The machine the conversation is on (PRD-33): every call about it goes there.
-const machine = computed<MachineId>(() => selectedMachine(route))
+const machine = computed(() => props.machine)
 provide(machineKey, machine)
+provide(
+  partKey,
+  computed(() => props.part),
+)
 // Which conversation is shown: an id alone could be another machine's too.
 const shownKey = computed(() => `${machine.value}/${id.value}`)
 const current = computed(
@@ -242,11 +246,12 @@ const foldControl: FoldControl = {
 provide(foldControlKey, foldControl)
 
 // Writing.
+const composer = useTemplateRef('composer')
 const text = ref('')
 // A draft was put back on a wide screen: the field to write in takes the focus once it is there.
 // On a narrow one it does not, so the keyboard does not come up by itself.
 let focusDraft = false
-// Which conversation the text in the field belongs to. The address may already show another one
+// Which conversation the text in the field belongs to. The props may already name another one
 // when a save comes due, and while the list is emptied (locking) none is shown.
 let typedFor: string | null = null
 // What that conversation's draft was when last read or kept here. Only a field changed since is
@@ -320,7 +325,7 @@ function specOf(q: QueuedPrompt): CommandSpec | null {
 function cancel(q: QueuedPrompt) {
   cancelQueued(id.value, q.queueId, machine.value).catch(() => {})
   // The row and its button go: the field to write in takes the focus.
-  document.getElementById('chat-input')?.focus()
+  composer.value?.focus()
 }
 
 /**
@@ -342,7 +347,7 @@ async function compact() {
   }
   // The button cannot be pressed now: the focus goes back to the field to write in.
   await nextTick()
-  if (at === shownKey.value) document.getElementById('chat-input')?.focus()
+  if (at === shownKey.value) composer.value?.focus()
 }
 
 // Stopping: "Stopping…" until the turn ends, or for 10 seconds; then Stop can be pressed again.
@@ -466,7 +471,7 @@ async function resume() {
     // cover the conversation).
     await nextTick()
     if (at === shownKey.value && window.matchMedia('(min-width: 761px)').matches) {
-      document.getElementById('chat-input')?.focus()
+      composer.value?.focus()
     }
   } catch (e) {
     if (!(e instanceof ApiError) || at !== shownKey.value) return
@@ -675,7 +680,7 @@ function anchorNow(): ConversationUi['anchor'] {
 /**
  * Stores how the conversation shown looks in its cache entry, before another is shown or the
  * window goes: where the reader is, what is open, and the turn running. Called while the page
- * still shows it; the address (and so `live`) may already be the next one's, so whether a turn
+ * still shows it; the props (and so `live`) may already be the next one's, so whether a turn
  * runs is read from the entry's own content.
  */
 function keepUi() {
@@ -737,7 +742,7 @@ async function show(target: CachedConversation) {
 }
 
 // Shown once the session is known to be on the list (after a reload the list may still be on
-// its way), and again whenever the address moves to another session.
+// its way), and again whenever the props name another session.
 watch(
   () => (current.value ? shownKey.value : null),
   (key, old) => {
@@ -790,8 +795,7 @@ function openEntry(sessionId: string, m: MachineId) {
 // that waited for its machine is read now.
 watch(readOnly, (now) => {
   if (now) {
-    const input = document.getElementById('chat-input')
-    if (input !== null && input === document.activeElement) input.blur()
+    composer.value?.blur()
   } else if (entry.value === null && current.value) {
     openEntry(id.value, machine.value)
   }
@@ -799,10 +803,9 @@ watch(readOnly, (now) => {
 // A draft put back takes the focus once the field to write in is there.
 function focusDraftWhenShown() {
   if (!focusDraft || view.value === null || !live.value) return
-  const input = document.getElementById('chat-input')
-  if (!input) return
+  if (!composer.value) return
   focusDraft = false
-  input.focus()
+  composer.value.focus()
 }
 watch(() => view.value !== null && live.value, focusDraftWhenShown, {
   immediate: true,
@@ -949,6 +952,7 @@ const notice = 'self-center text-center text-[13px] text-faint'
         <TaskDock v-if="live" :key="shownKey" />
         <Composer
           v-if="live"
+          ref="composer"
           v-model="text"
           :turn-running="turnRunning"
           :can-send="canSend"
