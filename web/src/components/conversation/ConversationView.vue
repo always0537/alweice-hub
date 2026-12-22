@@ -537,10 +537,33 @@ const visible = progressive.visible
 // The scroll position `scrolledUp` was last worked out at.
 let placeTop = 0
 
-function onScroll() {
+// The size of the scrolled area as last heard of; `null` before the first time.
+let observed: { width: number; height: number } | null = null
+// The block at the top as the last scroll left it, for when the width changes: every line is then
+// drawn anew, and by the time that is heard of the block may be somewhere else.
+let place: ConversationUi['anchor'] = null
+let placeFrame: number | null = null
+
+/**
+ * The browser may scroll by itself as the width changes, before `onResize` hears of that: where it
+ * ends up then is not where the reader was.
+ */
+const widthChanged = (el: HTMLElement) => observed !== null && el.clientWidth !== observed.width
+
+function readPlace() {
   if (!scroller.value) return
   scrolledUp.value = isScrolledUp(scroller.value)
   placeTop = scroller.value.scrollTop
+}
+
+function onScroll() {
+  if (!scroller.value || widthChanged(scroller.value)) return
+  readPlace()
+  // Every block is looked at: once a frame is enough.
+  placeFrame ??= requestAnimationFrame(() => {
+    placeFrame = null
+    if (scroller.value && placedDone && !widthChanged(scroller.value)) place = anchorNow()
+  })
 }
 
 function toBottom(smooth = false) {
@@ -628,26 +651,36 @@ watch(scrolledUp, (up) => {
 
 // The scrolled area changing height (the cards above the composer coming, going, opening or
 // changing rows, the window resized): a reader at the bottom stays there, one scrolled up stays
-// where they are (DESIGN-20 D7). Whether they were at the bottom is `scrolledUp` as the last
+// where they are (DESIGN-20 D7). Changing width (PRD-42), it draws every line anew: one scrolled up
+// keeps the block at the top where it was. Whether they were at the bottom is `scrolledUp` as the last
 // scroll left it: worked out again here, an area 148px shorter would count a reader at the bottom
-// as scrolled up. The first report after observing only notes the height, and so does any while
+// as scrolled up. The first report after observing only notes the size, and so does any while
 // `show` puts the conversation in place (it puts the reader at their anchor itself).
-let observedHeight: number | null = null
 let resizer: ResizeObserver | undefined
 
 function onResize(el: HTMLElement) {
-  const h = el.clientHeight
-  const before = observedHeight
-  observedHeight = h
-  if (before === null || h === before || !placedDone || scrolledUp.value) return
-  toBottom()
+  const now = { width: el.clientWidth, height: el.clientHeight }
+  const before = observed
+  observed = now
+  if (before === null || !placedDone) return
+  if (now.width === before.width && now.height === before.height) return
+  if (!scrolledUp.value) toBottom()
+  else if (now.width !== before.width) toPlace(el)
+}
+
+/** Puts the block at the top back where the last scroll left it. */
+function toPlace(el: HTMLElement) {
+  const block = place && el.querySelector(`[data-turn-key="${place.block}"]`)
+  if (!place || !block) return
+  el.scrollTop += block.getBoundingClientRect().top - el.getBoundingClientRect().top - place.offset
+  readPlace()
 }
 
 watch(
   scroller,
   (el) => {
     resizer?.disconnect()
-    observedHeight = null
+    observed = null
     if (!el) return
     resizer = new ResizeObserver(() => onResize(el))
     resizer.observe(el)
@@ -659,6 +692,7 @@ onBeforeUnmount(() => {
   flushDraft()
   window.removeEventListener('pagehide', flushDraft)
   resizer?.disconnect()
+  if (placeFrame !== null) cancelAnimationFrame(placeFrame)
   clearTimeout(stopTimer)
   stopEvents()
   stopResync()
@@ -747,8 +781,9 @@ async function show(target: CachedConversation) {
     toBottom()
   } else {
     // Where the reader is now, not where they were in the conversation shown before.
-    onScroll()
+    readPlace()
   }
+  place = anchorNow()
   markShown(target.id, target.machine)
   placedDone = true
 }

@@ -23,6 +23,7 @@ import {
   useFakeCore,
   wrapper,
 } from './harness'
+import { fakeResizes } from './resize-helpers'
 
 vi.mock('../src/workspace/tabs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/workspace/tabs')>()),
@@ -399,5 +400,42 @@ describe('registered (V17)', () => {
     expect(wrapper.find('[data-test=text-viewer]').exists()).toBe(false)
     expect(wrapper.get('[data-test=markdown-body] h1').text()).toBe('Hi')
     expect(wrapper.find('[data-test=mode-view]').exists()).toBe(true)
+  })
+})
+
+describe('its width changing (PRD-42 V21)', () => {
+  it('keeps what is at the top where it was', async () => {
+    const { resized, frame } = fakeResizes()
+    let width = 800
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => width)
+    // Each line of the file is as high as the text gets narrow.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const scroller = this.closest<HTMLElement>('[data-test=markdown-scroll]')
+      const high = 40000 / width
+      const line = Number(this.dataset.sourceLine ?? 1)
+      const top = this === scroller ? 0 : (line - 1) * high - (scroller?.scrollTop ?? 0)
+      return new DOMRect(0, top, width, high)
+    })
+    serveText(Array.from({ length: 20 }, (_, i) => `para ${i}`).join('\n\n'))
+    const w = mountViewer()
+    await flush()
+    resized()
+    const scroller = scrollerOf(w)
+    const scrollTo = (y: number) => {
+      scroller.scrollTop = y
+      scroller.dispatchEvent(new Event('scroll'))
+      frame()
+    }
+    // The paragraph of line 5 starts at 200.
+    scrollTo(210)
+    for (width of [400, 200, 800]) {
+      // As the browser may, before the change of width is told.
+      scrollTo(scroller.scrollTop + 300)
+      resized()
+      expect(scroller.scrollTop).toBe((4 * 40000) / width + 10)
+      scrollTo(scroller.scrollTop)
+    }
   })
 })

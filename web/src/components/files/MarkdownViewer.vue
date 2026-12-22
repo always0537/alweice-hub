@@ -136,6 +136,13 @@ function toEnd() {
   if (s) s.scrollTop = Math.max(0, s.scrollHeight - s.clientHeight)
 }
 
+/** Scrolls to where `saveScroll` last found it. */
+function toSaved() {
+  const saved = place.scroll
+  const at = saved ? elementAt(saved.line) : null
+  if (saved && at) setScroll(at.top + saved.offset)
+}
+
 function saveScroll() {
   const s = scrollEl.value
   if (s && lines.value) place.scroll = topAnchor(boxes(), s.scrollTop)
@@ -153,9 +160,18 @@ function onScroll() {
   if (frame !== null) return
   frame = requestAnimationFrame(() => {
     frame = null
-    if (alive) saveScroll()
+    // Its width just changed: the browser may have scrolled by itself, and the place to keep is the
+    // one before.
+    if (alive && scrollEl.value?.clientWidth === width) saveScroll()
   })
 }
+
+let width = 0
+const resizer = new ResizeObserver(() => {
+  const before = width
+  width = scrollEl.value?.clientWidth ?? 0
+  if (before !== 0 && width !== before) toSaved()
+})
 
 // --- The line gone to ---
 
@@ -189,8 +205,7 @@ function goToPlace() {
     return
   }
   markLine(false)
-  const at = saved ? elementAt(saved.line) : null
-  if (saved && at) setScroll(at.top + saved.offset)
+  toSaved()
 }
 
 // --- Showing ---
@@ -357,6 +372,8 @@ watch(
 )
 
 onMounted(async () => {
+  width = scrollEl.value!.clientWidth
+  resizer.observe(scrollEl.value!)
   if (!lines.value) {
     void refresh()
     return
@@ -370,6 +387,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   stopBarsShift?.()
+  resizer.disconnect()
   saveScroll()
   alive = false
   if (frame !== null) cancelAnimationFrame(frame)

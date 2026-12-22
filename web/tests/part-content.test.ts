@@ -50,6 +50,7 @@ import {
 } from '../src/workspace/tabs'
 import { fakeFile } from './edit-helpers'
 import { numbered } from './file-tab-helpers'
+import { fakeResizes } from './resize-helpers'
 import {
   answer,
   calls,
@@ -960,5 +961,67 @@ describe('what is seen, with several parts', () => {
     expect(all('narrow-bar')[0]!.querySelector('[role=img]')!.getAttribute('aria-label')).toBe('Idle')
     const current = cards.filter((c) => c.getAttribute('aria-current') === 'page')
     expect(current.map((c) => c.getAttribute('href'))).toEqual(['/sessions/S2'])
+  })
+})
+
+describe('a conversation whose width changes (V20)', () => {
+  async function opened() {
+    const size = layConversationsOut()
+    const { resized, frame } = fakeResizes()
+    serveSessions(['S1'])
+    serveItems('S1', Array.from({ length: 12 }, (_, i) => u(`turn ${i}`)))
+    await openPage('/sessions/S1')
+    resized()
+    const scroller = all('scroller')[0]!
+    /** How far the turn `key` is from the top of what shows. */
+    const topOf = (key: number) =>
+      scroller.querySelector(`[data-turn-key="${key}"]`)!.getBoundingClientRect().top
+    const atBottom = () =>
+      scroller.scrollTop === scroller.scrollHeight - scroller.clientHeight
+    return { size, resized, frame, scroller, topOf, atBottom }
+  }
+
+  it('keeps a reader at the bottom there', async () => {
+    const { size, resized, atBottom } = await opened()
+    expect(atBottom()).toBe(true)
+    size.width = 400
+    expect(atBottom()).toBe(false)
+    resized()
+    expect(atBottom()).toBe(true)
+    size.width = 1600
+    resized()
+    expect(atBottom()).toBe(true)
+  })
+
+  it('keeps the turn at the top of one scrolled up where it was', async () => {
+    const { size, resized, frame, scroller, topOf } = await opened()
+    scrollTo(scroller, 330)
+    frame()
+    expect(topOf(3)).toBe(-30)
+    for (const width of [400, 200, 500, 800]) {
+      size.width = width
+      // As the browser may, before the change of width is told.
+      scrollTo(scroller, scroller.scrollTop + 40)
+      frame()
+      resized()
+      expect(topOf(3)).toBe(-30)
+      scrollTo(scroller, scroller.scrollTop)
+      frame()
+    }
+  })
+
+  it('scrolls nothing for one scrolled up when only the height changes', async () => {
+    const { size, resized, frame, scroller, atBottom } = await opened()
+    scrollTo(scroller, 330)
+    frame()
+    size.height = 150
+    resized()
+    expect(scroller.scrollTop).toBe(330)
+
+    scrollTo(scroller, 2000)
+    frame()
+    size.height = 100
+    resized()
+    expect(atBottom()).toBe(true)
   })
 })
