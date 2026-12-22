@@ -448,6 +448,30 @@ describe('deleted while something is unsaved', () => {
     expect(doc).toMatchObject({ ...stuckOn({ kind: 'deleted' }), theirsHash: null })
   })
 
+  for (const again of [false, true]) {
+    const name = again ? 'deleted once more meanwhile, it is' : 'it is not deleted'
+    it(`said again to be gone while saveAgain is on its way: ${name}`, async () => {
+      await deleted()
+      const release = file.holdSaves()
+      const done = doc.saveAgain()
+      await heard()
+      const releaseReads = file.holdReads()
+      release()
+      await done
+      expect(file.there).toBe(true)
+      releaseReads()
+      if (again) file.remove()
+      typeAtEnd(doc, '!')
+      await (again ? heard() : pause())
+      if (again) {
+        expect(doc.notice).toEqual({ kind: 'deleted' })
+      } else {
+        expect(file.text).toBe('base mine!')
+        expect(doc).toMatchObject(SAVED)
+      }
+    })
+  }
+
   it('nothing is read while the disk is as it is known to be', async () => {
     await opened('base')
     typeAtEnd(doc, ' mine')

@@ -216,6 +216,8 @@ function landed(e: Entry, sent: Sent, saved: Saved, plan: Plan, convert: boolean
   e.size = saved.size
   e.known = statKey(saved)
   e.gone = false
+  // Not there, said while this was on its way: that may be from before it was written.
+  if (e.stat !== null && statKey(e.stat) === 'gone') e.ask = true
   answered(e)
   e.doc.encoding = convert ? 'utf-8' : plan.encoding
   e.doc.eol = plan.eol
