@@ -219,6 +219,42 @@ describe('request', () => {
   })
 })
 
+describe('a body sent as it is (PRD-40)', () => {
+  it('goes as an upload does, and only when asked to', async () => {
+    answer('PUT /api/x', { status: 200, body: {} })
+    await request('PUT', '/api/x', '{"a":"中"}', TIMEOUT_MS, { raw: true })
+    expect(calls.at(-1)).toMatchObject({
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        'Content-Type': 'application/octet-stream',
+        'X-Alweice-Upload': '1',
+      },
+      body: '{"a":"中"}',
+    })
+    await request('PUT', '/api/x', { a: '中' })
+    expect(calls.at(-1)!.headers).toEqual({
+      'X-Requested-With': 'XMLHttpRequest',
+      'Content-Type': 'application/json',
+    })
+    expect(calls.at(-1)!.body).toBe('{"a":"中"}')
+  })
+
+  it('an error says what it is about when the core does', async () => {
+    answer(
+      'PUT /api/x',
+      { status: 400, body: { error: { code: 'UNENCODABLE', message: 'm', detail: '😀' } } },
+      error(400, 'BAD_REQUEST', 'm'),
+    )
+    expect(await request('PUT', '/api/x').catch((e) => e)).toMatchObject({
+      code: 'UNENCODABLE',
+      detail: '😀',
+    })
+    const plain = await request('PUT', '/api/x').catch((e) => e)
+    expect(plain).toMatchObject({ code: 'BAD_REQUEST' })
+    expect(plain.detail).toBeUndefined()
+  })
+})
+
 describe('a locked device (PRD-27)', () => {
   it('a 423 locks the page', async () => {
     session.phase = 'ready'
