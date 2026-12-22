@@ -17,6 +17,8 @@ export interface SavedPanes {
   pinned: PanelLocation | null
   /** The lists added, from the left. */
   extra: SavedPane[]
+  /** Which one a narrow screen shows: 0 for the main one, then those added in their order. */
+  active: number
 }
 
 const isText = (x: unknown): x is string => typeof x === 'string'
@@ -36,7 +38,7 @@ function asPane(x: unknown): SavedPane | null {
   return loc && typeof width === 'number' ? { ...loc, width: clampWidth(width) } : null
 }
 
-const asText = ({ pinned, extra }: SavedPanes) => JSON.stringify({ pinned, extra, active: 0 })
+const asText = ({ pinned, extra, active }: SavedPanes) => JSON.stringify({ pinned, extra, active })
 
 function parse(raw: string | null): SavedPanes {
   let saved: unknown = null
@@ -45,13 +47,19 @@ function parse(raw: string | null): SavedPanes {
   } catch {
     // Not what was written: as if nothing was.
   }
-  const { pinned, extra } = (typeof saved === 'object' && saved !== null ? saved : {}) as {
+  const { pinned, extra, active } = (typeof saved === 'object' && saved !== null ? saved : {}) as {
     pinned?: unknown
     extra?: unknown
+    active?: unknown
   }
+  const read = Array.isArray(extra) ? extra.map(asPane) : []
+  const good = read.filter((p) => p !== null)
+  // Counted among the lists as they were written, before any that cannot be read is left out.
+  const current = typeof active === 'number' ? read[active - 1] : null
   return {
     pinned: asLocation(pinned),
-    extra: Array.isArray(extra) ? extra.map(asPane).filter((p) => p !== null) : [],
+    extra: good,
+    active: current ? good.indexOf(current) + 1 : 0,
   }
 }
 
@@ -60,7 +68,7 @@ function parse(raw: string | null): SavedPanes {
  * again, it does not take up what another window pinned since.
  */
 export function readPanes(): SavedPanes {
-  let saved: SavedPanes = { pinned: null, extra: [] }
+  let saved: SavedPanes = { pinned: null, extra: [], active: 0 }
   try {
     saved = parse(sessionStorage.getItem(PANES_KEY) ?? localStorage.getItem(PANES_LAST_KEY))
     sessionStorage.setItem(PANES_KEY, asText(saved))

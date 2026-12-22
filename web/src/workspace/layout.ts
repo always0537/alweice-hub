@@ -65,6 +65,12 @@ export function windowWidth(): number {
   return window.innerWidth
 }
 
+/** Whether the screen is narrow, read again on every resize. */
+export const narrowScreen = computed(() => {
+  void resized.value
+  return narrow()
+})
+
 /** The files panel shows: open on a wide screen, or its drawer open on a narrow one. */
 export const rightPanelShown = computed(() => {
   void resized.value

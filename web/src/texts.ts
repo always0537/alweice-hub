@@ -563,6 +563,8 @@ export const texts = {
   pinPanel: 'Pin this panel',
   unpinPanel: 'Unpin and follow the chat',
   newPanel: 'New panel',
+  /** The main list's tab on a narrow screen; the others are named by their folder. */
+  mainPanel: 'Main',
   closePanel: 'Close panel',
   colorTheme: 'Color theme',
   themeName: { monokai: 'Monokai', light: 'Light' },

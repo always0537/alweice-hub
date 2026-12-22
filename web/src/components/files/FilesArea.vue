@@ -4,16 +4,19 @@
 // of one list: the bottom (PRD-38: how pastes and uploads go, questions, the result of a change)
 // and the questions about name conflicts. The transfers between machines, open, cover the lists,
 // hidden meanwhile and never unmounted; the main list alone keeps its top and shows them itself
-// (FilePanel). On a narrow screen only the main list shows.
+// (FilePanel). On a narrow screen one list shows, picked with the tabs above them (PaneTabs); the
+// others are only hidden, so each is found as it was left.
 import { computed, useTemplateRef, watch } from 'vue'
-import { flashedPane, paneWidth, severalPanes } from '../../files/extraPanes'
+import { flashedPane, paneShown, paneWidth, severalPanes } from '../../files/extraPanes'
 import { allPanes, MAIN } from '../../files/panes'
 import { transfersView } from '../../files/transfersView'
+import { narrowScreen } from '../../workspace/layout'
 import ConflictDialog from './ConflictDialog.vue'
 import FilePanel from './FilePanel.vue'
 import JobQuestions from './JobQuestions.vue'
 import PaneResize from './PaneResize.vue'
 import PanelFooter from './PanelFooter.vue'
+import PaneTabs from './PaneTabs.vue'
 import TransfersView from './TransfersView.vue'
 
 const covered = computed(() => transfersView.open && severalPanes.value)
@@ -35,6 +38,7 @@ watch(
 
 <template>
   <div class="flex min-h-0 flex-1 flex-col" data-test="files-area">
+    <PaneTabs v-if="narrowScreen" />
     <div
       v-show="!covered"
       ref="columns"
@@ -46,12 +50,13 @@ watch(
       left of the main list is the panel's own, 1px of that list's width. -->
       <div
         v-for="pane in allPanes()"
+        v-show="paneShown(pane.id)"
         :key="pane.id"
         class="flex min-h-0 min-w-0 flex-col transition-colors duration-300 motion-reduce:transition-none"
         :class="[
           severalPanes ? 'relative shrink-0' : 'flex-1',
           pane.id !== MAIN
-            ? 'w-(--pane-width) border-l border-line max-md:hidden'
+            ? 'w-full border-line md:w-(--pane-width) md:border-l'
             : severalPanes
               ? 'w-full md:w-[calc(var(--pane-width)-1px)]'
               : '',

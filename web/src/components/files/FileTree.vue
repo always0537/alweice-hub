@@ -15,6 +15,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, wa
 import type { MachineId } from '../../api'
 import { filesSupport } from '../../files/api'
 import { isCut } from '../../files/clipboard'
+import { paneShown } from '../../files/extraPanes'
 import { forgetLoaded, keepsScroll, loadedBefore } from '../../files/keptScroll'
 import { filesManage } from '../../files/manage'
 import { panelReady } from '../../files/panel'
@@ -494,17 +495,35 @@ watch(
   { flush: 'sync' },
 )
 
-// The first row fully in view keeps its place on screen as the rows change.
+/**
+ * Whether `list` surely had every row there was when `pane.scrollTop` was noted. Told from the rows
+ * alone: the folders may have been read further since.
+ */
+const isWhole = (list: Row[]) =>
+  !list.some(
+    (r) =>
+      r.kind === 'loading' ||
+      ((r.kind === 'more' || r.kind === 'error') &&
+        loadedBefore(pane, pathKey(machine, r.folder)) > 0),
+  )
+
+// The first row fully in view keeps its place on screen as the rows change. `pane.scrollTop` is
+// where the tree is, or is to go back to: it moves along behind another list's tab too, where the
+// user can stay long, and on the way back once every row is there again. Behind another view of its
+// own list it stays.
 watch(
   () => rows.value,
   (now, before) => {
-    if (restoring || !before || before.length === 0) return
-    const at = Math.ceil(scrollTop.value / ROW_HEIGHT)
+    if (!before || before.length === 0) return
+    if (!shown && paneShown(pane.id)) return
+    if (restoring && !isWhole(before)) return
+    const at = Math.ceil(pane.scrollTop / ROW_HEIGHT)
     const anchor = before[at]
     if (!anchor) return
-    const offset = scrollTop.value - at * ROW_HEIGHT
     const moved = now.findIndex((r) => r.key === anchor.key)
-    if (moved >= 0 && moved !== at) scrollTo(moved * ROW_HEIGHT + offset)
+    if (moved < 0 || moved === at) return
+    pane.scrollTop += (moved - at) * ROW_HEIGHT
+    scrollTo(pane.scrollTop)
   },
 )
 

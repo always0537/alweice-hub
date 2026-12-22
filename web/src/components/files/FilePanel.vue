@@ -21,7 +21,7 @@ import type { MachineId } from '../../api'
 import { filesSupport, type StatItem } from '../../files/api'
 import { panelReady } from '../../files/panel'
 import { type Pane, providePane, toggleExpanded } from '../../files/panes'
-import { severalPanes } from '../../files/extraPanes'
+import { paneShown, severalPanes } from '../../files/extraPanes'
 import { transfersView } from '../../files/transfersView'
 import { trashOpen } from '../../files/trashView'
 import { joinPath, parentOf, pathKey } from '../../files/path'
@@ -330,9 +330,13 @@ const smallBtn =
       :rows="rows"
       :machine="machine"
       :stale="stale && hasTree"
-      :shown="!covered"
+      :shown="!covered && paneShown(pane.id)"
     />
-    <TrashView v-if="trashOpen(pane.id) && loc !== null" :machine="machine" />
+    <TrashView
+      v-if="trashOpen(pane.id) && loc !== null"
+      :machine="machine"
+      :shown="!transfersView.open && paneShown(pane.id)"
+    />
     <TransfersView v-if="transfersShown" />
     <PanelFooter scope="pane" />
     <UpdateConfirm v-if="asking" :plan="asking" @close="asking = null" />

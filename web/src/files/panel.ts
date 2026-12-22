@@ -18,7 +18,7 @@ import { sessionsOf } from '../sessions'
 import { rightPanelShown } from '../workspace/layout'
 import { activeTab, tabs, type Tab } from '../workspace/tabs'
 import { filesSupport } from './api'
-import { closePanesGone, panesToKeep, restorePanes } from './extraPanes'
+import { activeToKeep, closePanesGone, panesToKeep, restorePanes } from './extraPanes'
 import { noteLoaded } from './keptScroll'
 import {
   allPanes,
@@ -342,7 +342,7 @@ export function startFilePanel(): void {
   panes.main.location = saved.pinned
   panes.main.scrollTop = 0
   panelState.owner = null
-  restorePanes(saved.extra)
+  restorePanes(saved.extra, saved.active)
   panelState.revealed = null
   pending = null
   tabSeen = false
@@ -351,7 +351,11 @@ export function startFilePanel(): void {
   records = readRecords()
   scope = effectScope()
   scope.run(() => {
-    const kept = () => ({ pinned: pinned.value ? panes.main.location : null, extra: panesToKeep() })
+    const kept = () => ({
+      pinned: pinned.value ? panes.main.location : null,
+      extra: panesToKeep(),
+      active: activeToKeep(),
+    })
     watch(
       () => JSON.stringify(kept()),
       () => writePanes(kept()),
