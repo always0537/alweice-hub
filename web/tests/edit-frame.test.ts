@@ -12,7 +12,7 @@ import { fileTabEntry, resetFileTabs } from '../src/files/fileTabs'
 import { resetTextPrefs, TEXT_WRAP_KEY } from '../src/files/textPrefs'
 import { machinesState } from '../src/machines'
 import { session } from '../src/session'
-import { arrive, fakeFile } from './edit-helpers'
+import { arrive, fakeAbove, fakeFile } from './edit-helpers'
 import { box, filesChanged, numbered, openEvents } from './file-tab-helpers'
 import { setTouchPrimary, useFakeCore } from './harness'
 
@@ -365,35 +365,9 @@ describe('the slots', () => {
 })
 
 describe('what is above the editor', () => {
-  const isAbove = (el: Element) =>
-    el.parentElement?.getAttribute('data-test') === 'edit-frame' &&
-    el === el.parentElement.firstElementChild
-  let resized: (() => void)[] = []
-  let height = 32
-  beforeEach(() => {
-    resized = []
-    height = 32
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        constructor(readonly fn: () => void) {}
-        observe(el: Element) {
-          if (isAbove(el)) resized.push(this.fn)
-        }
-        unobserve() {}
-        disconnect() {}
-      },
-    )
-    const real = Element.prototype.getBoundingClientRect
-    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-      return isAbove(this) ? new DOMRect(0, 0, 100, height) : real.call(this)
-    })
-  })
+  let setHeight: ReturnType<typeof fakeAbove>
+  beforeEach(() => void (setHeight = fakeAbove()))
   afterEach(() => void vi.unstubAllGlobals())
-  function setHeight(px: number) {
-    height = px
-    for (const fn of resized) fn()
-  }
 
   it('getting higher or lower does not move the line being read (V17)', async () => {
     fakeFile(PATH, numbered(300))
@@ -448,7 +422,7 @@ describe('what is above the editor', () => {
     const w = mount(Host, { attachTo: document.body })
     mounted.push(w)
     await arrive()
-    height = 50
+    setHeight(50, false)
     await w.setProps({ other: true })
     setHeight(50)
     expect(told).toEqual([])

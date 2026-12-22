@@ -32,6 +32,19 @@ export type FileTabStatus =
   | 'outdated'
   | 'incompatible'
 
+/** Where the Markdown viewer was; its lines count from 1. */
+export interface RenderedPlace {
+  scroll: { line: number; offset: number } | null
+  /** The `line` it last went to, so that coming back goes there only when it changed. */
+  lineShown: number | null
+}
+
+/** What the Markdown viewer has read of the file, always whole, and the `version` it is of. */
+export interface RenderedFile extends RenderedPlace {
+  text: TextDoc | null
+  version: number
+}
+
 export interface FileTabEntry {
   machine: MachineId
   path: string
@@ -58,6 +71,11 @@ export interface FileTabEntry {
   scroll: { line: number; offset: number } | null
   /** The `line` the text viewer last went to, so that coming back goes there only when it changed. */
   lineShown: number | null
+  /**
+   * The Markdown viewer's own, made by it: the text viewer may show the same file in turn with it
+   * (one too big to edit), read only in part and in an encoding of its own.
+   */
+  rendered: RenderedFile | null
   /** The encoding picked by the user; `null` for the one found. */
   encoding: string | null
   /** The number of the tab's last read of the first piece; an answer to an older one is dropped. */
@@ -105,6 +123,7 @@ export function fileTabEntry(m: MachineId, path: string): FileTabEntry {
       textRev: 0,
       scroll: null,
       lineShown: null,
+      rendered: null,
       encoding: null,
       reading: 0,
     }) as FileTabEntry

@@ -32,6 +32,7 @@ import {
   replaceSetup,
   selectionAfter,
   setMark,
+  shiftScroll,
 } from '../../files/edit/editor'
 import { editHistory, openEdit } from '../../files/edit/edits'
 import { fileTabEntry } from '../../files/fileTabs'
@@ -132,16 +133,7 @@ function goToLine(v: EditorView, n: number) {
 /** `scrollTop` as the last scroll event, or a shift, left it. */
 let knownTop = 0
 const stopBarsShift = inject(onBarsShiftKey, null)?.((delta) => {
-  if (!view) return
-  const { scrollDOM } = view
-  let from = scrollDOM.scrollTop
-  // With more room at the end of the text the browser has scrolled back by itself already, by up
-  // to all of it, and its event for that is still to come.
-  if (delta < 0 && from >= scrollDOM.scrollHeight - scrollDOM.clientHeight - 1) {
-    from = Math.min(Math.max(from, knownTop), from - delta)
-  }
-  scrollDOM.scrollTop = Math.max(0, from + delta)
-  knownTop = scrollDOM.scrollTop
+  if (view) knownTop = shiftScroll(view.scrollDOM, delta, knownTop)
 })
 
 // A phone's keyboard covers the bottom of the page without making it smaller.

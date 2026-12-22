@@ -90,7 +90,8 @@ function route(method: string, url: string, body: string): Promise<Reply | Respo
   if (!file) return null
   if (what === 'edit') return file.answer(method, params, body)
   if (!file.there) return Promise.resolve(failure(404, 'FILE_NOT_FOUND'))
-  const bytes = new TextEncoder().encode(file.text).slice(Number(params.get('offset')))
+  const offset = Number(params.get('offset'))
+  const bytes = new TextEncoder().encode(file.text).slice(offset, offset + MIB)
   return Promise.resolve(
     new Response(bytes, {
       status: 200,
@@ -338,6 +339,37 @@ export function edit(doc: EditDoc, from: number, to: number, insert: string): vo
 export function typeAtEnd(doc: EditDoc, text: string): void {
   const { length } = doc.state!.doc
   edit(doc, length, length, text)
+}
+
+/**
+ * What is above the middle of an EditFrame, 32 px high until the function returned says otherwise
+ * (`tell`: the frame hears of it at once); call it before the frame is mounted.
+ */
+export function fakeAbove(): (px: number, tell?: boolean) => void {
+  const isAbove = (el: Element) =>
+    el.parentElement?.getAttribute('data-test') === 'edit-frame' &&
+    el === el.parentElement.firstElementChild
+  const resized: (() => void)[] = []
+  let height = 32
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(readonly fn: () => void) {}
+      observe(el: Element) {
+        if (isAbove(el)) resized.push(this.fn)
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  )
+  const real = Element.prototype.getBoundingClientRect
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    return isAbove(this) ? new DOMRect(0, 0, 100, height) : real.call(this)
+  })
+  return (px, tell = true) => {
+    height = px
+    if (tell) for (const fn of resized) fn()
+  }
 }
 
 /** Lets every answer on its way arrive, on a fake clock without moving it. */

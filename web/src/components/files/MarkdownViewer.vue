@@ -1,19 +1,49 @@
+<script lang="ts">
+import type { EditDoc } from '../../files/edit/edits'
+import type { RenderedPlace } from '../../files/fileTabs'
+
+/** Where the view of each file being edited was; the editor keeps its own place. */
+const places = new WeakMap<EditDoc, RenderedPlace>()
+
+function placeOf(doc: EditDoc): RenderedPlace {
+  let place = places.get(doc)
+  if (!place) places.set(doc, (place = { scroll: null, lineShown: null }))
+  return place
+}
+</script>
+
 <script setup lang="ts">
 // A Markdown file laid out the way GitHub shows it (PRD-37 C9), rendered and sanitized by
-// files/markdownFile.ts. What was read lives in the tab's state (files/fileTabs.ts), so going back
-// to the tab neither reads it again nor loses where it was scrolled to.
+// files/markdownFile.ts. Its text comes from one of two places, the same one for as long as this
+// is mounted:
+// - `doc`, the file being edited (PRD-40): what the editor has, saved or not. Nothing is read
+//   here, and `version` means nothing: a file changed on the disk comes as a new `rev`.
+// - without it, the file, read here. What was read lives in the tab's state (files/fileTabs.ts),
+//   so going back to the tab neither reads it again nor loses where it was scrolled to.
 //
 // Deliberately not done:
 // - The whole file is read before anything shows, whatever its size: laying it out needs all of
 //   its text (a list or a table may go on to its last line).
 // - No Copy button on code blocks and no check boxes in task lists: the allow list keeps neither
 //   `button` nor `input`, because the file's content is not trusted.
-// - No encoding menu: the file is read in the encoding the core found; the text viewer is where
-//   another one can be picked.
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
+// - No encoding menu: the file is read in the encoding the core found; the text viewer, or the
+//   frame around a file being edited, is where another one can be picked.
+import {
+  computed,
+  inject,
+  markRaw,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { ApiError } from '../../api'
 import { readChunk, statPaths } from '../../files/api'
-import { fileTabEntry, isKept, keepText } from '../../files/fileTabs'
+import { onBarsShiftKey, shiftScroll } from '../../files/edit/editor'
+import { fileTabEntry, isKept, type RenderedFile } from '../../files/fileTabs'
 import {
   classifyLink,
   renderMarkdownFile,
@@ -30,7 +60,6 @@ import {
   appendBytes,
   createDoc,
   firstDifference,
-  lineCount,
   linesOf,
   type TextDoc,
 } from '../../files/textDoc'
@@ -39,8 +68,29 @@ import { texts } from '../../texts'
 import { openFile } from '../../workspace/tabs'
 import Btn from '../ui/Btn.vue'
 
-const props = defineProps<ViewerProps>()
+const props = defineProps<ViewerProps & { doc?: EditDoc }>()
 const entry = fileTabEntry(props.machine, props.path)
+
+function fileOf(): RenderedFile {
+  entry.rendered ??= markRaw({ text: null, version: 0, scroll: null, lineShown: null })
+  return entry.rendered
+}
+/** What was read of the file; `null` with a `doc`. */
+const file = props.doc ? null : fileOf()
+const place: RenderedPlace = file ?? placeOf(props.doc!)
+
+/** The lines of `doc`, as `linesOf` gives a file's: none after the last `\n`. */
+function linesIn(doc: EditDoc): string[] {
+  const lines = doc.text().split('\n')
+  if (lines.at(-1) === '') lines.pop()
+  return lines
+}
+function linesNow(): readonly string[] | null {
+  if (props.doc) return linesIn(props.doc)
+  return file?.text ? linesOf(file.text) : null
+}
+/** What is shown; `null` until the file was read. */
+const lines = shallowRef(linesNow())
 
 /** What is left above a line gone to. */
 const ABOVE_LINE = 60
@@ -57,11 +107,9 @@ const ctx = computed<MdContext>(() => ({
   dir: parentOf(props.machine, props.path) ?? props.path,
 }))
 
-const html = computed(() => {
-  void entry.textRev
-  const doc = entry.text
-  return doc ? renderMarkdownFile(linesOf(doc).join('\n'), ctx.value) : null
-})
+const html = computed(() =>
+  lines.value === null ? null : renderMarkdownFile(lines.value.join('\n'), ctx.value),
+)
 
 /** Every element that knows the line it starts at, in the order of the file. */
 function boxes(): BlockBox[] {
@@ -97,11 +145,18 @@ function toEnd() {
 
 function saveScroll() {
   const s = scrollEl.value
-  if (s && entry.text) entry.scroll = topAnchor(boxes(), s.scrollTop)
+  if (s && lines.value) place.scroll = topAnchor(boxes(), s.scrollTop)
 }
+
+/** `scrollTop` as the last scroll event, or a shift, left it. */
+let knownTop = 0
+const stopBarsShift = inject(onBarsShiftKey, null)?.((delta) => {
+  if (scrollEl.value) knownTop = shiftScroll(scrollEl.value, delta, knownTop)
+})
 
 let frame: number | null = null
 function onScroll() {
+  knownTop = scrollEl.value?.scrollTop ?? 0
   if (frame !== null) return
   frame = requestAnimationFrame(() => {
     frame = null
@@ -120,10 +175,9 @@ function markLine(go: boolean) {
     el.classList.remove(MARK)
   }
   const n = props.line
-  const doc = entry.text
-  if (n === undefined || !doc) return
-  if (go) entry.lineShown = n
-  if (n > lineCount(doc)) {
+  if (n === undefined || !lines.value) return
+  if (go) place.lineShown = n
+  if (n > lines.value.length) {
     if (go) toEnd()
     return
   }
@@ -132,6 +186,42 @@ function markLine(go: boolean) {
   at.el.setAttribute('data-line-target', '')
   at.el.classList.add(MARK)
   if (go) setScroll(at.top - ABOVE_LINE)
+}
+
+// --- Showing ---
+
+/**
+ * Shows `next` in place of what was shown, kept in place by the rules of files/markdownFile.ts.
+ */
+async function show(next: readonly string[]) {
+  const old = lines.value
+  const s = scrollEl.value
+  const prev =
+    old && s
+      ? {
+          scrollTop: s.scrollTop,
+          anchor: topAnchor(boxes(), s.scrollTop),
+          endLine: visibleEndLine(boxes(), s.scrollTop, s.clientHeight, old.length),
+        }
+      : null
+  const changedAt = old ? firstDifference(old, next) + 1 : 0
+  lines.value = next
+  await nextTick()
+  if (!alive) return
+  if (prev && s) {
+    s.scrollTop = scrollAfterChange(
+      prev,
+      changedAt,
+      boxes(),
+      next.length,
+      s.scrollHeight,
+      s.clientHeight,
+    )
+    markLine(false)
+  } else {
+    markLine(true)
+  }
+  saveScroll()
 }
 
 // --- Reading ---
@@ -157,52 +247,25 @@ async function readAll(n: number): Promise<TextDoc | null> {
 
 /**
  * Reads the file and shows it in place of what was shown. The first time, a failure says so; once
- * something is shown, it stays (the tab tells when the file is gone or the machine offline), and
- * the view is kept in place by the rules of files/markdownFile.ts.
+ * something is shown, it stays (the tab tells when the file is gone or the machine offline).
  */
-async function readOnce() {
+async function readOnce(file: RenderedFile) {
   const n = ++seq
   const version = props.version
-  const old = entry.text
   let doc: TextDoc | null
   try {
     doc = await readAll(n)
   } catch (e) {
-    if (!live(n) || entry.text) return
+    if (!live(n) || file.text) return
     // A file gone: the tab says so, and reads it again once it is back.
     if (!(e instanceof ApiError && e.code === 'FILE_NOT_FOUND')) failed.value = true
     return
   }
   if (!doc) return
-  const s = scrollEl.value
-  const prev =
-    old && s
-      ? {
-          scrollTop: s.scrollTop,
-          anchor: topAnchor(boxes(), s.scrollTop),
-          endLine: visibleEndLine(boxes(), s.scrollTop, s.clientHeight, lineCount(old)),
-        }
-      : null
-  const changedAt = old ? firstDifference(linesOf(old), linesOf(doc)) + 1 : 0
   failed.value = false
-  entry.textVersion = version
-  keepText(entry, doc)
-  await nextTick()
-  if (!alive) return
-  if (prev && s) {
-    s.scrollTop = scrollAfterChange(
-      prev,
-      changedAt,
-      boxes(),
-      lineCount(doc),
-      s.scrollHeight,
-      s.clientHeight,
-    )
-    markLine(false)
-  } else {
-    markLine(true)
-  }
-  saveScroll()
+  file.version = version
+  file.text = doc
+  await show(linesOf(doc))
 }
 
 let busy = false
@@ -210,6 +273,7 @@ let again = false
 
 /** Reads the file, one read at a time: asked again meanwhile, it reads once more after. */
 async function refresh() {
+  if (!file) return
   if (busy) {
     again = true
     return
@@ -218,7 +282,7 @@ async function refresh() {
   try {
     do {
       again = false
-      await readOnce()
+      await readOnce(file)
     } while (again && alive)
   } finally {
     busy = false
@@ -276,19 +340,26 @@ watch(
   () => void refresh(),
 )
 watch(
+  () => props.doc?.rev,
+  () => {
+    // Without a `state` the frame is about to show something else.
+    if (props.doc?.state) void show(linesIn(props.doc))
+  },
+)
+watch(
   () => props.line,
   () => markLine(true),
 )
 
 onMounted(async () => {
-  if (!entry.text) {
+  if (!lines.value) {
     void refresh()
     return
   }
   await nextTick()
   if (!alive) return
-  const saved = entry.scroll
-  if (props.line !== undefined && (entry.lineShown !== props.line || saved === null)) {
+  const saved = place.scroll
+  if (props.line !== undefined && (place.lineShown !== props.line || saved === null)) {
     markLine(true)
   } else {
     markLine(false)
@@ -296,10 +367,11 @@ onMounted(async () => {
     if (saved && at) setScroll(at.top + saved.offset)
   }
   // Changed while another tab was shown.
-  if (entry.textVersion !== props.version) void refresh()
+  if (file && file.version !== props.version) void refresh()
 })
 
 onBeforeUnmount(() => {
+  stopBarsShift?.()
   saveScroll()
   alive = false
   if (frame !== null) cancelAnimationFrame(frame)
