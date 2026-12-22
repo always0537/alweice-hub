@@ -1,10 +1,16 @@
 // The parts of the main area (PRD-42): tabs opened, moved and closed in several of them, and the
 // address that follows the current tab of the current part.
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { effectScope } from 'vue'
 import type { MachineView, Session } from '../src/api'
 import FileTab from '../src/components/files/FileTab.vue'
 import { lockNow } from '../src/lock'
-import { removeSessions, resetSessions } from '../src/sessions'
+import {
+  openSession as openConversation,
+  removeSessions,
+  resetSessions,
+  startSeenReporter,
+} from '../src/sessions'
 import { resetSession, session as appSession } from '../src/session'
 import {
   activeTab,
@@ -504,6 +510,33 @@ describe('the address', () => {
     await settle()
     expect(links()).toHaveLength(2)
     expect(address()).toBe('/files/c1')
+  })
+
+  it('behind a file shown, its conversation is not the one open', async () => {
+    answer(LINK, { status: 500 })
+    serve('/w/a.md', 'hello')
+    serveEdit('/w/a.md', 'hello')
+    await opened('S1')
+    const scope = effectScope()
+    scope.run(() => startSeenReporter(router))
+    try {
+      const highlighted = () => wrapper.find('[data-test=session][aria-current=page]').exists()
+      expect(openConversation.value).toEqual({ machine: 'local', id: 'S1' })
+      expect(highlighted()).toBe(true)
+      openFile('local', '/w/a.md')
+      await settle()
+      appSession.phase = 'ready'
+      await settle()
+      expect(address()).toBe('/sessions/S1')
+      expect(openConversation.value).toBeNull()
+      expect(highlighted()).toBe(false)
+      openSession('local', 'S1')
+      await settle()
+      expect(openConversation.value).toEqual({ machine: 'local', id: 'S1' })
+      expect(highlighted()).toBe(true)
+    } finally {
+      scope.stop()
+    }
   })
 
   it('is not the one of a code no longer waited for (V21)', async () => {

@@ -25,7 +25,6 @@ import { useRoute } from 'vue-router'
 import type { AgentQuota, MachineId, QuotaWindow } from '../../api'
 import { machineOf, machineReady, machinesState } from '../../machines'
 import { useNow } from '../../now'
-import { selectedMachine, selectedSessionId } from '../../selected'
 import { kindOf, sessionsOf } from '../../sessions'
 import { texts } from '../../texts'
 import {
@@ -46,6 +45,7 @@ import {
 } from '../../usage'
 import AgentLogo from '../ui/AgentLogo.vue'
 import Icon from '../ui/Icon.vue'
+import { shownSession } from '../../workspace/tabs'
 
 // The countdowns count from this, moved on every second.
 const now = useNow(1000)
@@ -91,13 +91,13 @@ watch(
   { immediate: true },
 )
 
-// The machine and agent of the conversation on the address; null when there is none or it is
+// The machine and agent of the conversation shown; null when there is none or it is
 // not on its machine's list.
 const route = useRoute()
 const current = computed(() => {
-  const id = selectedSessionId(route)
-  if (id === null) return null
-  const machine = selectedMachine(route)
+  const shown = shownSession(route)
+  if (shown === null) return null
+  const { machine, id } = shown
   const agentId = sessionsOf(machine).sessions?.find((s) => s.id === id)?.agentId
   return agentId === undefined ? null : { machine, agentId }
 })

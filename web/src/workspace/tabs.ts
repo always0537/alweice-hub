@@ -211,6 +211,22 @@ function onSession(route: RouteLocationNormalizedLoaded, m: MachineId, id: strin
   return onConversation(route) && selectedMachine(route) === m && selectedSessionId(route) === id
 }
 
+/**
+ * The conversation the main area shows: the address's, unless another tab is the current one. The
+ * address may be behind, and stays so when the code of the file shown cannot be had.
+ */
+export function shownSession(
+  route: Pick<RouteLocationNormalizedLoaded, 'path' | 'params'>,
+): { machine: MachineId; id: string } | null {
+  const id = selectedSessionId(route)
+  if (id === null) return null
+  const machine = selectedMachine(route)
+  const tab = activeTab.value
+  // Without App nobody keeps the current tab in step with the address.
+  const other = tab !== null && tabKey(tab) !== tabKey(sessionTab(machine, id))
+  return other && router !== null ? null : { machine, id }
+}
+
 /** Another machine that is known not to be there any more. */
 function machineGone(m: MachineId): boolean {
   return m !== 'local' && machinesState.loaded && !machinesState.order.includes(m)

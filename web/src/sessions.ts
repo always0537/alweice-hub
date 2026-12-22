@@ -60,13 +60,13 @@ import {
   type SessionEvent,
 } from './events'
 import { lockState } from './lock'
-import { onConversation, selectedMachine, selectedSessionId } from './selected'
 import { machineReady, machinesState, resetMachines, setUpdateInfo } from './machines'
 import { sessionPath } from './paths'
 import { session } from './session'
 import { showToast } from './toast'
 import { texts } from './texts'
 import { loadQuotas, noteMachineStates, resetUsage } from './usage'
+import { shownSession } from './workspace/tabs'
 
 /** One machine's list and agents. */
 export interface SessionsState {
@@ -760,7 +760,7 @@ export function statusOf(s: Session, open: string | null = openId.value): Sessio
 }
 
 /**
- * Keeps `openId` to the conversation the address opens while the tab is in front and not locked,
+ * Keeps `openId` to the conversation shown (`shownSession`) while the tab is in front and not locked,
  * and tells the core when that conversation has a result not seen yet: once it opens, or once the
  * result arrives while it is open. Stops, and `openId` goes back to `null`, when the effect scope it was
  * started in ends; main.ts starts it once, after making the router.
@@ -771,21 +771,16 @@ export function startSeenReporter(router: Router): void {
     shown.value = document.visibilityState === 'visible'
   }
   document.addEventListener('visibilitychange', onVisibility)
+  // A locked page shows nothing, so nothing is seen.
+  const inFront = () =>
+    shown.value && !lockState.locked ? shownSession(router.currentRoute.value) : null
   watch(
     () => {
-      const route = router.currentRoute.value
-      // A locked page shows nothing, so nothing is seen.
-      return shown.value && !lockState.locked && onConversation(route)
-        ? `${selectedMachine(route)}/${selectedSessionId(route)}`
-        : null
+      const at = inFront()
+      return at && `${at.machine}/${at.id}`
     },
     () => {
-      const route = router.currentRoute.value
-      const id = selectedSessionId(route)
-      openConversationRef.value =
-        shown.value && !lockState.locked && id !== null
-          ? { machine: selectedMachine(route), id }
-          : null
+      openConversationRef.value = inFront()
     },
     { immediate: true, flush: 'sync' },
   )
