@@ -1,0 +1,484 @@
+// The main file list pinned (PRD-43 I6): it stays while the user goes between conversations, what
+// it does is kept for none of them, and unpinned it goes where the current conversation has it.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { MachineView, Session } from '../src/api'
+import { PANEL_KEY, PANEL_LAST_KEY, type PanelLocation } from '../src/files/panel'
+import {
+  goUp,
+  panelState,
+  panes,
+  retargetRoots,
+  setMachine,
+  setRoot,
+  toggleExpanded,
+} from '../src/files/panes'
+import { pinMain, pinned, unpinMain } from '../src/files/pin'
+import { folderOf, resetTree } from '../src/files/tree'
+import { sessionsOf } from '../src/sessions'
+import { closeRightPanel, openRightPanel, resetRightPanel } from '../src/workspace/layout'
+import { activeTab, closeTab, moveTab, openFile, tabKey, tabs, type Tab } from '../src/workspace/tabs'
+import {
+  answer,
+  calls,
+  error,
+  fakeFetch,
+  lastSocket,
+  later,
+  open,
+  router,
+  sessionOf,
+  settle,
+  state,
+  useFakeCore,
+  wrapper,
+} from './harness'
+import { byTest, dir, file, hello, LIST, m1, names, page } from './tree-helpers'
+
+useFakeCore()
+
+/**
+ * What a test does not answer itself: any folder is there and empty, any file a tab shows is `x`,
+ * a file's code is its path, and every stat says a path is unchanged (`kinds` for others).
+ */
+let kinds: Record<string, string> = {}
+let set = new Set<string>()
+const give = (key: string, ...r: Parameters<typeof answer> extends [string, ...infer R] ? R : never) => {
+  set.add(key)
+  answer(key, ...r)
+}
+
+function anyCore(path: string, init: RequestInit = {}): Promise<Response> {
+  const method = init.method ?? 'GET'
+  if (set.has(`${method} ${path}`)) return fakeFetch(path, init)
+  const json = (body: unknown) => {
+    calls.push({ method, path, headers: {}, body: init.body as string | undefined })
+    return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }))
+  }
+  const home = (p: string) => (p === '~' ? '/home/u' : p)
+  const list = /\/api\/files\/list\?path=([^&]*)&offset=0$/.exec(path)
+  if (list) return json(page(home(decodeURIComponent(list[1]!)), []).body)
+  if (/\/api\/files\/content\?/.test(path)) {
+    return Promise.resolve(
+      new Response('x', {
+        status: 200,
+        headers: { 'X-File-Size': '1', 'X-File-Mtime': '1', 'X-File-Kind': 'text' },
+      }),
+    )
+  }
+  if (path === '/api/files/link') {
+    const { machine, path: p } = JSON.parse(String(init.body)) as { machine: string; path: string }
+    return json({ code: encodeURIComponent(`${machine}:${p}`).replace(/%/g, '_') })
+  }
+  if (path === '/api/files/link/resolve') {
+    const { code } = JSON.parse(String(init.body)) as { code: string }
+    const [machine, p] = decodeURIComponent(code.replace(/_/g, '%')).split(':')
+    return json({ machine, path: p })
+  }
+  if (/\/api\/files\/watch$/.test(path)) return json({ lease: 'L1', watching: [], fallback: [] })
+  if (/\/api\/files\/stat$/.test(path)) {
+    const { paths } = JSON.parse(String(init.body)) as { paths: string[] }
+    return json({
+      items: paths.map((p) => ({ path: home(p), kind: kinds[p] ?? 'dir', size: 1, mtime: 1 })),
+    })
+  }
+  return fakeFetch(path, init)
+}
+
+beforeEach(() => {
+  kinds = {}
+  set = new Set()
+  vi.stubGlobal('fetch', vi.fn(anyCore))
+  resetRightPanel()
+  resetTree()
+})
+afterEach(() => {
+  closeRightPanel()
+})
+
+const S1 = sessionOf('S1', { cwd: '/w/p' })
+const S2 = sessionOf('S2', { cwd: '/w/q' })
+const S3 = sessionOf('S3', { cwd: '/w/r' })
+const S9 = sessionOf('S9', { cwd: '/r/x' })
+const LOCAL = [S1, S2, S3]
+
+function signedInWith(sessions: Session[] = LOCAL, machines: MachineView[] = [m1]) {
+  answer('GET /api/auth/state', state(true, true))
+  answer('GET /api/sessions', { status: 200, body: { sessions, seq: 0, run: 'R' } })
+  answer('GET /api/machines', { status: 200, body: { machines, configHosts: [] } })
+  for (const s of sessions) answer(`GET /api/sessions/${s.id}/items`, 'pending')
+  answer('GET /api/machines/m1/api/sessions', {
+    status: 200,
+    body: { sessions: [S9], seq: 0, run: 'Ra' },
+  })
+  answer('GET /api/machines/m1/api/agents', { status: 200, body: { agents: [] } })
+  answer('GET /api/machines/m1/api/sessions/S9/items', 'pending')
+}
+
+/** The page loaded at `path` with the panel open. */
+async function start(path = '/sessions/S1') {
+  signedInWith()
+  await open(path)
+  openRightPanel()
+  await settle()
+  await hello()
+}
+
+const loc = (root: string, expanded: string[] = [], machine = 'local'): PanelLocation => ({
+  machine,
+  root,
+  expanded,
+})
+const where = () => panes.main.location
+const go = async (path: string) => {
+  await router.push(path)
+  await settle()
+}
+async function openTab(path: string, m = 'local') {
+  openFile(m, path)
+  await settle()
+}
+const keyOf = (kind: 'session' | 'file', idOrPath: string) =>
+  tabKey(tabs.value.find((t) => t.kind === kind && (t.kind === 'session' ? t.id : t.path) === idOrPath)!)
+async function close(kind: 'session' | 'file', idOrPath: string) {
+  closeTab(keyOf(kind, idOrPath))
+  await settle()
+}
+const kept = () => [sessionStorage.getItem(PANEL_KEY), localStorage.getItem(PANEL_LAST_KEY)]
+const keptOf = (owner: string) =>
+  (JSON.parse(kept()[0] ?? '{}') as Record<string, PanelLocation>)[owner]
+const tree = () => wrapper.get('[data-test=tree]').element as HTMLElement
+async function scrollTree(top: number) {
+  tree().scrollTop = top
+  tree().dispatchEvent(new Event('scroll'))
+  await settle()
+}
+let seq = 0
+async function machineEvent(type: string, data: unknown) {
+  lastSocket().serverSend({ machine: 'local', seq: ++seq, type, session: null, data })
+  await settle()
+}
+const removeM1 = () => machineEvent('machine.removed', { id: 'm1', name: 'B' })
+
+describe('pinned, going between conversations (V1)', () => {
+  it('leaves the machine, the root, the folders open and the scroll', async () => {
+    give(LIST('/w/x'), page('/w/x', [dir('a'), ...Array.from({ length: 200 }, (_, i) => file(`f${i}`))]))
+    await start()
+    setRoot(panes.main, '/w/x')
+    toggleExpanded(panes.main, '/w/x/a')
+    await settle()
+    await scrollTree(840)
+    pinMain()
+    // Another conversation, one opened for the first time, one of another machine.
+    for (const path of ['/sessions/S2', '/sessions/S1', '/sessions/S3', '/m/m1/sessions/S9']) {
+      await go(path)
+      expect(where()).toEqual(loc('/w/x', ['/w/x/a']))
+      expect(tree().scrollTop).toBe(840)
+      expect(pinned.value).toBe(true)
+    }
+    expect(panelState.owner).toBe('m1/S9')
+  })
+
+  it("a first place still waited for no longer moves it, nor does an offline machine's", async () => {
+    signedInWith()
+    answer('GET /api/machines', {
+      status: 200,
+      body: { machines: [{ ...m1, state: 'offline' }], configHosts: [] },
+    })
+    answer(
+      'GET /api/machines/m1/api/sessions',
+      error(502, 'MACHINE_OFFLINE', 'B is offline.'),
+      { status: 200, body: { sessions: [S9], seq: 0, run: 'Ra' } },
+    )
+    await open('/m/m1/sessions/S9')
+    openRightPanel()
+    await settle()
+    expect(where()).toEqual(loc('~', [], 'm1'))
+    pinMain()
+    await hello()
+    await machineEvent('machine.state', { id: 'm1', state: 'connected' })
+    await machineEvent('machine.resync', { id: 'm1' })
+    expect(sessionsOf('m1').sessions?.map((s) => s.id)).toEqual(['S9'])
+    expect(pinned.value).toBe(true)
+    expect(where()).toEqual(loc('/home/u', [], 'm1'))
+    expect(kept()).toEqual([null, null])
+  })
+})
+
+describe('pinned, moved by the user (V2, V3)', () => {
+  it('goes there, stays pinned, and is kept for no conversation', async () => {
+    give(LIST('/w/p'), page('/w/p', [dir('docs')], { parent: '/w' }))
+    const drives = page('/w/typed', [], { parent: '/w' })
+    give(LIST('/w/typed'), { ...drives, body: { ...drives.body, roots: ['/', '/mnt'] } })
+    answer('GET /api/agents', { status: 200, body: { agents: [] } })
+    await start()
+    await go('/sessions/S2')
+    await go('/sessions/S1')
+    const before = kept()
+    expect(before[0]).toContain('/w/q')
+    await wrapper.get('[data-test=panel-pin]').trigger('click')
+    const at = async (expected: PanelLocation) => {
+      await settle()
+      expect(where()).toEqual(expected)
+      expect(pinned.value).toBe(true)
+      expect(kept()).toEqual(before)
+    }
+
+    toggleExpanded(panes.main, '/w/p/docs')
+    await at(loc('/w/p', ['/w/p/docs']))
+
+    await wrapper.get('[data-path="/w/p/docs"] [data-test=tree-menu]').trigger('click')
+    await settle()
+    await wrapper.get('[data-test=row-menu] [data-action=set-root]').trigger('click')
+    await at(loc('/w/p/docs'))
+
+    await wrapper.get('[data-test=panel-path]').setValue('/w/typed')
+    await wrapper.get('[data-test=panel-path]').trigger('keydown', { key: 'Enter' })
+    await at(loc('/w/typed'))
+
+    await wrapper.findAll('[data-test=panel-drive]')[1]!.trigger('click')
+    await at(loc('/mnt'))
+
+    goUp(panes.main, '/')
+    await at(loc('/', ['/mnt']))
+
+    await wrapper.get('[data-test=panel-places]').trigger('click')
+    await settle()
+    await wrapper.get('[data-test=place-home]').trigger('click')
+    // `~` read as the machine spells it.
+    await at(loc('/home/u'))
+
+    setMachine(panes.main, 'm1')
+    await at(loc('/home/u', [], 'm1'))
+
+    // The other conversations too, on the way to them.
+    await go('/sessions/S2')
+    await at(loc('/home/u', [], 'm1'))
+  })
+})
+
+describe('unpinned (V4, V5, V6)', () => {
+  it("goes at once where the current conversation has it, a new one to its folder", async () => {
+    await start()
+    setRoot(panes.main, '/w/p/src')
+    await go('/sessions/S2')
+    pinMain()
+    await go('/sessions/S1')
+    unpinMain()
+    expect(where()).toEqual(loc('/w/p/src'))
+    pinMain()
+    await go('/sessions/S3')
+    unpinMain()
+    expect(where()).toEqual(loc('/w/r'))
+    expect(keptOf('local/S3')).toEqual(loc('/w/r'))
+    // Following again.
+    await go('/sessions/S2')
+    expect(where()).toEqual(loc('/w/q'))
+  })
+
+  it("on a file's tab, where the last conversation's is", async () => {
+    await start()
+    pinMain()
+    await go('/sessions/S2')
+    await openTab('/w/a.md')
+    expect(activeTab.value?.kind).toBe('file')
+    unpinMain()
+    expect(where()).toEqual(loc('/w/q'))
+  })
+
+  it('with no tab of a conversation, at home, kept for none', async () => {
+    await start()
+    pinMain()
+    setRoot(panes.main, '/w/x')
+    await close('session', 'S1')
+    const before = kept()
+    unpinMain()
+    expect(where()).toEqual(loc('~'))
+    await settle()
+    toggleExpanded(panes.main, '/home/u/a')
+    expect(where()).toEqual(loc('/home/u', ['/home/u/a']))
+    expect(kept()).toEqual(before)
+    expect(panelState.owner).toBe(null)
+  })
+
+  it("the last conversation's tab closed, at home, not where it had the list (V5)", async () => {
+    await start()
+    setRoot(panes.main, '/w/p/src')
+    pinMain()
+    await openTab('/w/a.md')
+    await close('session', 'S1')
+    expect(activeTab.value?.kind).toBe('file')
+    const before = kept()
+    unpinMain()
+    await settle()
+    expect(where()).toEqual(loc('/home/u'))
+    expect(kept()).toEqual(before)
+  })
+
+  it('the conversation closed, others open: the tab nearest, the left one of two as near (V6)', async () => {
+    await start()
+    await go('/sessions/S2')
+    await go('/sessions/S3')
+    pinMain()
+    await openTab('/w/a.md')
+    await close('session', 'S3')
+    // S1, the file, S2.
+    moveTab(keyOf('file', '/w/a.md'), 1)
+    await settle()
+    expect(tabs.value.map((t: Tab) => t.kind)).toEqual(['session', 'file', 'session'])
+    unpinMain()
+    expect(where()).toEqual(loc('/w/p'))
+    expect(panelState.owner).toBe('local/S1')
+
+    pinMain()
+    await openTab('/w/b.md')
+    await close('session', 'S1')
+    unpinMain()
+    expect(where()).toEqual(loc('/w/q'))
+  })
+})
+
+describe('its machine removed (V7)', () => {
+  it('a conversation here is current: unpinned, where that one has it', async () => {
+    await start()
+    setRoot(panes.main, '/w/p/src')
+    pinMain()
+    setMachine(panes.main, 'm1')
+    await settle()
+    await removeM1()
+    expect(pinned.value).toBe(false)
+    expect(where()).toEqual(loc('/w/p/src'))
+    expect(keptOf('local/S1')).toEqual(loc('/w/p/src'))
+  })
+
+  it("the current conversation is that machine's: where the one gone to has it", async () => {
+    await start()
+    setRoot(panes.main, '/w/p/src')
+    await go('/m/m1/sessions/S9')
+    pinMain()
+    const before = keptOf('m1/S9')
+    await removeM1()
+    expect(activeTab.value).toMatchObject({ kind: 'session', id: 'S1' })
+    expect(pinned.value).toBe(false)
+    expect(where()).toEqual(loc('/w/p/src'))
+    // The home folder shown on the way is not kept for it.
+    expect(keptOf('m1/S9')).toEqual(before)
+  })
+
+  it("gone to a file's tab instead: the conversation nearest it", async () => {
+    await start()
+    await openTab('/w/a.md')
+    await go('/m/m1/sessions/S9')
+    pinMain()
+    await removeM1()
+    expect(activeTab.value).toMatchObject({ kind: 'file', path: '/w/a.md' })
+    expect(where()).toEqual(loc('/w/p'))
+    expect(panelState.owner).toBe('local/S1')
+  })
+
+  it('no other conversation: at home, kept for none', async () => {
+    await start('/m/m1/sessions/S9')
+    pinMain()
+    const before = kept()
+    await removeM1()
+    expect(tabs.value).toEqual([])
+    expect(pinned.value).toBe(false)
+    expect(where()).toEqual(loc('/home/u'))
+    expect(kept()).toEqual(before)
+  })
+
+  it('not pinned, at home for the same conversation, as before', async () => {
+    await start()
+    setMachine(panes.main, 'm1')
+    await settle()
+    await removeM1()
+    expect(where()).toEqual(loc('/home/u'))
+    expect(keptOf('local/S1')).toEqual(loc('/home/u'))
+  })
+})
+
+describe('what does not unpin it (V8)', () => {
+  it('its machine offline: greyed, still pinned', async () => {
+    give(LIST('/r/x', 0, 'm1'), page('/r/x', [file('r.txt')], { parent: '/r' }))
+    await start('/m/m1/sessions/S9')
+    pinMain()
+    await machineEvent('machine.state', { id: 'm1', state: 'offline' })
+    expect(names()).toEqual(['r.txt'])
+    expect(tree().dataset.stale).toBe('true')
+    expect(pinned.value).toBe(true)
+    expect(where()).toEqual(loc('/r/x', [], 'm1'))
+  })
+
+  it('its root gone: says why, and shows it once it is there again', async () => {
+    vi.useFakeTimers()
+    try {
+      give(LIST('/w/gone'), error(404, 'DIR_NOT_FOUND', 'No such folder.'))
+      kinds['/w/gone'] = 'missing'
+      await start()
+      pinMain()
+      setRoot(panes.main, '/w/gone')
+      await settle()
+      expect(byTest('panel-error').text()).toContain('No such folder.')
+      expect(pinned.value).toBe(true)
+
+      give(LIST('/w/gone'), page('/w/gone', [file('back.txt')]))
+      kinds['/w/gone'] = 'dir'
+      await vi.advanceTimersByTimeAsync(31_000)
+      await settle()
+      expect(names()).toEqual(['back.txt'])
+      expect(where()).toEqual(loc('/w/gone'))
+      expect(pinned.value).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('its root renamed: at the new path', async () => {
+    await start()
+    pinMain()
+    setRoot(panes.main, '/w/old/in')
+    await settle()
+    retargetRoots('local', '/w/old', '/w/new')
+    await settle()
+    expect(where()).toEqual(loc('/w/new/in'))
+    expect(folderOf('local', '/w/new/in')?.status).toBe('ready')
+    expect(pinned.value).toBe(true)
+  })
+})
+
+describe('the button (V9)', () => {
+  const pin = () => wrapper.get('[data-test=panel-pin]')
+
+  it('says and shows what it does, and keeps the focus', async () => {
+    await start()
+    ;(pin().element as HTMLElement).focus()
+    expect(pin().attributes('aria-label')).toBe('Pin this panel')
+    expect(pin().attributes()).not.toHaveProperty('data-pinned')
+    expect(pin().classes()).toContain('text-muted')
+    await pin().trigger('click')
+    expect(pin().attributes('aria-label')).toBe('Unpin and follow the chat')
+    expect(pin().attributes('data-tip')).toBe('Unpin and follow the chat')
+    expect(pin().attributes()).toHaveProperty('data-pinned')
+    expect(pin().classes()).toEqual(expect.arrayContaining(['bg-accent', 'text-accent-ink']))
+    expect(document.activeElement).toBe(pin().element)
+    await pin().trigger('click')
+    expect(pin().attributes('aria-label')).toBe('Pin this panel')
+    expect(document.activeElement).toBe(pin().element)
+  })
+
+  it('cannot be pressed while the place is not known', async () => {
+    const list = later()
+    signedInWith()
+    answer('GET /api/sessions', list.reply)
+    await open('/sessions/S1')
+    openRightPanel()
+    await settle()
+    expect(where()).toBe(null)
+    expect(pin().attributes('aria-disabled')).toBe('true')
+    await pin().trigger('click')
+    expect(pinned.value).toBe(false)
+    list.give({ status: 200, body: { sessions: LOCAL, seq: 0, run: 'R' } })
+    await settle()
+    expect(where()).toEqual(loc('/w/p'))
+    expect(pin().attributes()).not.toHaveProperty('aria-disabled')
+  })
+})

@@ -559,6 +559,9 @@ export const texts = {
   zoomLevel: (percent: number) => `${percent}%`,
   /** The files panel's machine list, as a screen reader names it. */
   panelMachine: 'Machine',
+  // The files panel's main list, which follows the conversations unless pinned.
+  pinPanel: 'Pin this panel',
+  unpinPanel: 'Unpin and follow the chat',
   colorTheme: 'Color theme',
   themeName: { monokai: 'Monokai', light: 'Light' },
   openConversationList: 'Open conversation list',

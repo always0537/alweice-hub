@@ -99,7 +99,7 @@ export function moveTo(pane: Pane, loc: PanelLocation | null): void {
   pane.location = loc && copyLocation(loc)
 }
 
-/** A change the user made; the main list's is kept for its conversation. */
+/** A change the user made; the main list's is kept for its conversation, unless pinned. */
 function change(pane: Pane, loc: PanelLocation): void {
   if (pane.id === MAIN) changeMain(loc)
   else moveTo(pane, loc)
