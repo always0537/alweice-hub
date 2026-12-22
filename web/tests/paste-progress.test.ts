@@ -3,6 +3,8 @@
 // that fails (V5–V7, V14).
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { addPane } from '../src/files/extraPanes'
+import { panes } from '../src/files/panes'
 import { setClipboard } from '../src/files/clipboard'
 import { resetConflicts } from '../src/files/conflicts'
 import type { Job } from '../src/files/jobs'
@@ -48,6 +50,7 @@ beforeEach(() => {
   seq = 0
 })
 afterEach(() => {
+  panes.extra = []
   closeRightPanel()
   setClipboard(null)
   hideNotice()
@@ -72,9 +75,9 @@ const job = (id: string, over: Partial<Job> = {}): Job => ({
 })
 
 let seq = 0
-async function jobEvent(j: Job) {
+async function jobEvent(j: Job, machine = 'local') {
   lastSocket().serverSend({
-    machine: 'local',
+    machine,
     seq: ++seq,
     type: 'files.job',
     session: null,
@@ -559,5 +562,32 @@ describe('an answer to its conflicts that fails (V14)', () => {
     await press('Replace')
     expect(byTest('file-notice').exists()).toBe(false)
     expect(dialog()).toBeNull()
+  })
+})
+
+describe('the machines of every list (PRD-43)', () => {
+  it('the jobs of each show once, however many lists are on it', async () => {
+    remote()
+    answer(LIST('/w/p'), P)
+    answer(LIST('/r', 0, 'm1'), page('/r', []))
+    answer(LIST('/s', 0, 'm1'), page('/s', []))
+    await openPanel()
+    await hello()
+    addPane({ machine: 'm1', path: '/r' })
+    await settle()
+    await jobEvent(job('J1', { done: 1, total: 3 }), 'm1')
+    expect(lines()).toEqual(['Copying 2 of 3 · 0 B / 0 B'])
+    addPane({ machine: 'm1', path: '/s' })
+    await settle()
+    expect(wrapper.findAll('[data-test=paste-progress]')).toHaveLength(1)
+    expect(lines()).toHaveLength(1)
+
+    // Ids are each machine's own.
+    await jobEvent(job('J1', { op: 'move', done: 0, total: 9 }))
+    expect(lines()).toEqual(['Moving 1 of 9 · 0 B / 0 B', 'Copying 2 of 3 · 0 B / 0 B'])
+    answer('POST /api/machines/m1/api/files/jobs/J1/cancel', { status: 204 })
+    await wrapper.findAll('[data-test=paste-cancel]')[1]!.trigger('click')
+    await flushPromises()
+    expect(calls.at(-1)?.path).toBe('/api/machines/m1/api/files/jobs/J1/cancel')
   })
 })

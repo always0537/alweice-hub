@@ -14,12 +14,14 @@
 // Recently deleted (PRD-38 C8) takes the tree's place, and the notices about it, while it is
 // open (a path typed in the bar that cannot be opened still says why); the tree is only hidden, never unmounted, so it is scrolled and opened as it was after.
 // The transfers between machines (PRD-39 C6) take its place the same way, but on any machine and
-// before the tree is read too: they are not about the place shown. The bottom stays for both.
+// before the tree is read too: they are not about the place shown. The bottom stays for both. With
+// more lists than the main one the transfers cover them all instead (FilesArea).
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { filesSupport, type StatItem } from '../../files/api'
 import { panelReady } from '../../files/panel'
-import { MAIN, type Pane, providePane, toggleExpanded } from '../../files/panes'
+import { type Pane, providePane, toggleExpanded } from '../../files/panes'
+import { severalPanes } from '../../files/extraPanes'
 import { transfersView } from '../../files/transfersView'
 import { trashOpen } from '../../files/trashView'
 import { joinPath, parentOf, pathKey } from '../../files/path'
@@ -237,10 +239,10 @@ watch(
   },
 )
 
-/** The transfers are drawn once, in the main list. */
-const transfersShown = computed(() => pane.id === MAIN && transfersView.open)
-/** Recently deleted or the transfers in the tree's place. */
-const covered = computed(() => trashOpen(pane.id) || transfersShown.value)
+/** The transfers in this tree's place: only where the main list is alone. */
+const transfersShown = computed(() => transfersView.open && !severalPanes.value)
+/** Recently deleted or the transfers in the tree's place, or the transfers over every list. */
+const covered = computed(() => trashOpen(pane.id) || transfersView.open)
 
 const notePlace = 'shrink-0 border-b border-line px-3 py-2 text-[12.5px]'
 const smallBtn =

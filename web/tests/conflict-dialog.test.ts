@@ -42,6 +42,7 @@ afterEach(() => {
   stopEvents()
   closeRightPanel()
   panes.main.location = null
+  panes.extra = []
   machinesState.list = []
 })
 
@@ -266,6 +267,38 @@ describe('JobQuestions', () => {
     openRightPanel()
     await flushPromises()
     expect(title()).toBe('a.txt already exists here.')
+  })
+
+  it('asks for the machines of every list, one job at a time and each once', async () => {
+    const list = (id: string, machine: string) => ({
+      id,
+      location: { machine, root: '/w', expanded: [] },
+      scrollTop: 0,
+      moves: 0,
+    })
+    panes.main.location!.machine = 'local'
+    panes.extra = [list('p1', 'm1'), list('p2', 'm1')]
+    for (const at of ['', '/api/machines/m1']) {
+      answer(`GET ${at}/api/files/jobs`, { status: 200, body: { jobs: [job('J1', 'asking')] } })
+      answer(`POST ${at}/api/files/jobs/J1/cancel`, {
+        status: 200,
+        body: { job: job('J1', 'cancelled') },
+      })
+    }
+    show(JobQuestions, ConflictDialog)
+    await flushPromises()
+    expect(document.querySelectorAll('dialog[open]')).toHaveLength(1)
+    await press('Close')
+    await flushPromises()
+    expect(posts().map(([path]) => path)).toEqual(['/api/files/jobs/J1/cancel'])
+    expect(dialog()).not.toBeNull()
+    await press('Close')
+    await flushPromises()
+    expect(posts().map(([path]) => path)).toEqual([
+      '/api/files/jobs/J1/cancel',
+      '/api/machines/m1/api/files/jobs/J1/cancel',
+    ])
+    expect(dialog()).toBeNull()
   })
 })
 

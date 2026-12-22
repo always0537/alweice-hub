@@ -2,19 +2,42 @@
 // The files panel (PRD-43): its file lists side by side, the main one first, each as wide as the
 // user made it and all of them scrolled sideways where they do not fit; and below them what is not
 // of one list: the bottom (PRD-38: how pastes and uploads go, questions, the result of a change)
-// and the questions about name conflicts. On a narrow screen only the main list shows.
+// and the questions about name conflicts. The transfers between machines, open, cover the lists,
+// hidden meanwhile and never unmounted; the main list alone keeps its top and shows them itself
+// (FilePanel). On a narrow screen only the main list shows.
+import { computed, useTemplateRef, watch } from 'vue'
 import { flashedPane, paneWidth, severalPanes } from '../../files/extraPanes'
 import { allPanes, MAIN } from '../../files/panes'
+import { transfersView } from '../../files/transfersView'
 import ConflictDialog from './ConflictDialog.vue'
 import FilePanel from './FilePanel.vue'
 import JobQuestions from './JobQuestions.vue'
 import PaneResize from './PaneResize.vue'
 import PanelFooter from './PanelFooter.vue'
+import TransfersView from './TransfersView.vue'
+
+const covered = computed(() => transfersView.open && severalPanes.value)
+
+const columnsEl = useTemplateRef<HTMLElement>('columns')
+// Hidden, the lists have no layout: how far they are scrolled sideways is put back after.
+let scrolledTo = 0
+watch(covered, (now) => {
+  if (now) scrolledTo = columnsEl.value?.scrollLeft ?? 0
+})
+watch(
+  covered,
+  (now) => {
+    if (!now && columnsEl.value) columnsEl.value.scrollLeft = scrolledTo
+  },
+  { flush: 'post' },
+)
 </script>
 
 <template>
   <div class="flex min-h-0 flex-1 flex-col" data-test="files-area">
     <div
+      v-show="!covered"
+      ref="columns"
       class="flex min-h-0 flex-1"
       :class="severalPanes ? 'scroll-thin overflow-x-auto overflow-y-hidden' : ''"
       data-test="files-columns"
@@ -40,6 +63,7 @@ import PanelFooter from './PanelFooter.vue'
         <PaneResize :pane="pane.id" />
       </div>
     </div>
+    <TransfersView v-if="covered" />
     <PanelFooter scope="area" />
     <JobQuestions />
     <ConflictDialog />

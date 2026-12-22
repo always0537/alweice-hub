@@ -58,6 +58,11 @@ export function allPanes(): Pane[] {
   return [panes.main, ...panes.extra]
 }
 
+/** The machines the lists are on, each once, in the order of the lists. */
+export function paneMachines(): MachineId[] {
+  return [...new Set(allPanes().flatMap((p) => (p.location ? [p.location.machine] : [])))]
+}
+
 export function paneOf(id: PaneId): Pane | undefined {
   return allPanes().find((p) => p.id === id)
 }
