@@ -425,6 +425,46 @@ describe('deleted while something is unsaved', () => {
     expect(file.text).toBe('other')
   })
 
+  it('back as it was before the watch heard of it, saving goes on', async () => {
+    await opened('base')
+    typeAtEnd(doc, ' mine')
+    file.remove()
+    expect(await doc.flush()).toBe(false)
+    expect(doc).toMatchObject(stuckOn({ kind: 'deleted' }))
+    file.restore()
+    await heard()
+    await pause()
+    expect(file.text).toBe('base mine')
+    expect(doc).toMatchObject(SAVED)
+  })
+
+  it('there for a moment only a read saw, and deleted again: deleted', async () => {
+    await deleted()
+    file.set('other')
+    await doc.theirs()
+    expect(doc).toMatchObject(stuckOn({ kind: 'changed' }))
+    file.remove()
+    await heard()
+    expect(doc).toMatchObject({ ...stuckOn({ kind: 'deleted' }), theirsHash: null })
+  })
+
+  it('nothing is read while the disk is as it is known to be', async () => {
+    await opened('base')
+    typeAtEnd(doc, ' mine')
+    await pause()
+    typeAtEnd(doc, '!')
+    file.failSaves('DISK_FULL', 507)
+    await pause()
+    const reads = file.reads.length
+    for (let i = 0; i < 5; i++) await heard()
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(file.reads).toHaveLength(reads)
+    file.remove()
+    await heard()
+    for (let i = 0; i < 5; i++) await heard()
+    expect(file.reads).toHaveLength(reads)
+  })
+
   it('saveAgain makes it, as it was', async () => {
     await opened('base', { encoding: 'utf-16le', eol: 'crlf', bom: true })
     typeAtEnd(doc, ' mine')

@@ -98,16 +98,16 @@ function exclusive<T>(e: Entry, task: () => Promise<T>): Promise<T> {
 // they saw when they chose: `rev` is another once the text shown was replaced (their words
 // discarded, others' loaded), `baseHash` once something of theirs was saved.
 
-/** The disk may not have `base`, and the watch, having said so once, does not say it again. */
+/** The disk may not have `base`. */
 const mayDiffer = (e: Entry) => e.theirs !== null || e.unread !== null
 
 export function typed(e: Entry): void {
   clearTimeout(e.timer)
   e.timer = setTimeout(() => {
     e.timer = undefined
-    // Taken back while others had changed the file: there is nothing to choose any more.
-    if (!unsaved(e) && mayDiffer(e)) {
-      e.ask = true
+    if (!unsaved(e)) {
+      // Taken back while others had changed the file: there is nothing to choose any more.
+      if (mayDiffer(e)) e.ask = true
       look(e)
     }
     autosave(e)

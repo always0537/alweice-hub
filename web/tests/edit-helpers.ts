@@ -24,6 +24,8 @@ export interface FakeFile {
   /** Only its time changes. */
   touch(): void
   remove(): void
+  /** Back as it was before `remove`, its time too. */
+  restore(): void
   /** It is at `path` from now on (renamed). */
   move(path: string): void
   /** Every save fails so, until `null`. */
@@ -221,6 +223,9 @@ export function fakeFile(
     },
     remove() {
       there = false
+    },
+    restore() {
+      there = true
     },
     move(to: string) {
       files.delete(keyOf(m, path))

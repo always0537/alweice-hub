@@ -7,7 +7,7 @@ import { computed, effectScope, type Ref } from 'vue'
 import type { MachineView } from '../src/api'
 import { resetKeepalive, type SaveBody } from '../src/files/edit/api'
 import { type Draft, restoreEdit, setDraftHooks, setKept } from '../src/files/edit/draftHooks'
-import { editOf, openEdit, stuckOn } from '../src/files/edit/edits'
+import { type EditDoc, editOf, openEdit, stuckOn } from '../src/files/edit/edits'
 import { type Conditions, type Notice, noticeOf } from '../src/files/edit/notice'
 import { lockState } from '../src/lock'
 import { machinesState } from '../src/machines'
@@ -167,6 +167,58 @@ describe('why it cannot be edited', () => {
       expect(doc.text()).toBe('y')
       calls.length = 0
     }
+  })
+
+  describe('its Hub replaced by one that cannot edit, with words unsaved', () => {
+    const OUTDATED = {
+      phase: 'ready',
+      readonly: 'outdated',
+      state: null,
+      status: null,
+      notice: null,
+      stuck: false,
+    }
+    let doc: EditDoc
+    let file: FakeFile
+    async function replaced(sent: boolean) {
+      machine()
+      file = fakeFile(PATH, 'ab', {}, 'm1')
+      doc = await opened(PATH, 'm1')
+      typeAtEnd(doc, 'c')
+      if (sent) {
+        file.loseSaves('unwritten')
+        await vi.advanceTimersByTimeAsync(1000)
+        await arrive()
+      }
+      machine({ features: ['files'] })
+      await arrive()
+      expect(doc).toMatchObject({ readonly: null, notice: { kind: 'offline' } })
+      expect(doc.text()).toBe('abc')
+    }
+
+    for (const sent of [false, true]) {
+      it(`discarded${sent ? ', a save of them in doubt' : ''}: as opened there`, async () => {
+        const cleared = vi.fn()
+        setDraftHooks({ find: async () => null, changed: () => {}, cleared, moved: () => {} })
+        await replaced(sent)
+        expect(cleared).not.toHaveBeenCalled()
+        doc.discard()
+        expect(doc).toMatchObject(OUTDATED)
+        expect(cleared).toHaveBeenCalledTimes(1)
+        file.loseSaves(null)
+        machine()
+        await arrive()
+        expect(doc).toMatchObject({ phase: 'ready', readonly: null })
+        expect(doc.text()).toBe('ab')
+      })
+    }
+
+    it('taken back by the user: the same', async () => {
+      await replaced(false)
+      edit(doc, 2, 3, '')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(doc).toMatchObject(OUTDATED)
+    })
   })
 
   for (const [readonly, over] of [

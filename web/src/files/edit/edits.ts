@@ -128,12 +128,18 @@ function watchFile(e: Entry): void {
   if (lockState.locked) return
   // In this scope: what `watchStat` follows would end with the view that opened the file.
   e.stopWatch = scope!.run(() =>
-    watchStat(e.machine, [e.path], (c) => {
-      // That the machine went and came back is followed by itself (`reachChanged`).
-      if (c.type !== 'changed') return
-      e.stat = c.item
-      look(e)
-    }),
+    watchStat(
+      e.machine,
+      [e.path],
+      (c) => {
+        // That the machine went and came back is followed by itself (`reachChanged`).
+        if (c.type !== 'changed') return
+        e.stat = c.item
+        look(e)
+      },
+      // What the disk has is known from reads and saves too: `look` compares with that.
+      { every: true },
+    ),
   )!
 }
 
@@ -285,6 +291,7 @@ function reachChanged(e: Entry): void {
   if (before === 'outdated') watchFile(e)
   if (now === 'outdated') {
     if (!unsaved(e)) cannotEdit(e)
+    else look(e)
   } else if (now === 'ok') {
     if (e.doc.readonly === 'outdated') {
       e.doc.phase = 'loading'
