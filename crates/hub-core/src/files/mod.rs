@@ -9,7 +9,6 @@
 
 pub(crate) mod content;
 pub(crate) mod download;
-#[allow(dead_code)] // Its endpoints come with PRD40-S2a.
 pub(crate) mod edit;
 pub(crate) mod jobs;
 mod link;
@@ -122,6 +121,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
         .route(stat::STAT_PATH, axum::routing::post(stat::stat))
         .route(content::CONTENT_PATH, axum::routing::get(content::content))
         .route(content::RAW_PATH, axum::routing::get(content::raw))
+        .route(edit::EDIT_PATH, axum::routing::get(edit::read::read))
         .route(
             download::DOWNLOAD_PATH,
             axum::routing::get(download::download),
