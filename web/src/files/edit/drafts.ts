@@ -509,7 +509,12 @@ const leavingOf = (m: MachineId, path: string) =>
 
 /** Deletes a record of this window, and in time the one its words were copied from. */
 async function forgetRecord(key: Key, copied: Copied): Promise<void> {
-  const remove = () => transact('readwrite', (store) => store.delete(key))
+  const remove = () =>
+    transact('readwrite', (store) => {
+      store.delete(key)
+      // As in `write`: loaded again right away, the page would find the words given up.
+      store.transaction.commit()
+    })
   if (copied.from === undefined) return remove()
   transact(
     'readwrite',
@@ -693,7 +698,14 @@ async function moveLeft(m: MachineId, from: string, to: string): Promise<void> {
           const draft = got.result as Stored
           if (key[0] === me && !isSettled(draft)) return
           store.delete(key)
-          store.put(draft, [key[0], m, path] satisfies Key)
+          const target: Key = [key[0], m, path]
+          const there = store.get(target)
+          there.onsuccess = () => {
+            const words = there.result as Stored | undefined
+            // One without words does not take the place of those of a file deleted there.
+            if (isSettled(draft) && words && !isSettled(words)) return
+            store.put(draft, target)
+          }
         }
       }
     }
@@ -813,6 +825,9 @@ export function startEdits(): Promise<void> {
   reading = restore()
   return reading
 }
+
+/** Settles once the files with words of this window have their `EditDoc`. Never rejects. */
+export const draftsRead = (): Promise<void> => reading
 
 function forget(): void {
   on = false

@@ -98,7 +98,7 @@ function route(method: string, url: string, body: string): Promise<Reply | Respo
       headers: {
         'X-File-Size': String(file.size),
         'X-File-Mtime': String(file.mtime),
-        'X-File-Kind': 'text',
+        'X-File-Kind': file.text.startsWith('\0') ? 'binary' : 'text',
         'X-File-Encoding': file.encoding,
       },
     }),

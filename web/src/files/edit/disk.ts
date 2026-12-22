@@ -267,14 +267,16 @@ export function recover(e: Entry): void {
 }
 
 /** Its Hub cannot edit files: the views show it as they did before there was editing. */
-export function cannotEdit(e: Entry): void {
+export function cannotEdit(e: Entry, hasDraft = e.draft !== null): void {
   // A draft stays where it is kept, for when the Hub is updated.
+  e.heldBack ||= hasDraft
   e.draft = null
   e.told = null
   clearContent(e, 'ready')
   e.touched = false
   e.doc.status = null
   e.doc.readonly = 'outdated'
+  refresh(e)
 }
 
 export function reload(e: Entry): void {

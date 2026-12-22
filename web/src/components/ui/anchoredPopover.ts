@@ -12,6 +12,8 @@ export function useAnchoredPopover(
   placeFor: (anchor: DOMRect) => Record<string, string>,
   /** What gets the focus once it is open; the panel when nothing. */
   focusOnOpen: () => HTMLElement | null | undefined = () => null,
+  /** While it answers `true` (a question asked over the panel), nothing elsewhere closes it. */
+  staysOpen: () => boolean = () => false,
 ) {
   const open = ref(false)
   const place = ref<Record<string, string>>({})
@@ -48,11 +50,12 @@ export function useAnchoredPopover(
     )
   }
   function onPointerDown(e: PointerEvent) {
-    if (open.value && !inside(e.target)) hide(false)
+    if (open.value && !staysOpen() && !inside(e.target)) hide(false)
   }
   /** For the panel's `focusout`: a focus outside the button and the panel closes it. */
   function onFocusOut(e: FocusEvent) {
-    if (open.value && e.relatedTarget !== null && !inside(e.relatedTarget)) hide(false)
+    if (!open.value || staysOpen()) return
+    if (e.relatedTarget !== null && !inside(e.relatedTarget)) hide(false)
   }
   // A resize's target is the window, not a node.
   function onScroll(e: Event) {

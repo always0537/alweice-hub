@@ -2,6 +2,7 @@
 // at a time; what is typed meanwhile waits for it. A save goes to the core before the function
 // that starts it returns, as a page being left gives no later moment.
 import { ChangeSet, type Text } from '@codemirror/state'
+import { watch } from 'vue'
 import { ApiError } from '../../api'
 import {
   codeOf,
@@ -31,6 +32,7 @@ import {
   wentAway,
 } from './disk'
 import {
+  entries,
   type Entry,
   isKept,
   rebase,
@@ -134,8 +136,28 @@ export function resume(e: Entry): void {
   autosave(e)
 }
 
+/** Waits for words that show once what they were typed into was read, unless it cannot be. */
+function shown(e: Entry): Promise<void> {
+  return new Promise((resolve) => {
+    const stop = watch(
+      () => [entries.size, e.doc.phase, e.doc.stuck],
+      () => {
+        if (isKept(e) && e.draft !== null && !e.doc.stuck) return
+        // Not at once: the first call comes before `stop` is there.
+        void Promise.resolve().then(() => stop())
+        resolve()
+      },
+      { immediate: true, flush: 'sync' },
+    )
+  })
+}
+
 /** Saves now; whether everything typed until now is on the disk. */
 export async function flush(e: Entry): Promise<boolean> {
+  // Only then: a page going away gives a save no later moment.
+  if (e.finding) await e.found
+  if (e.draft !== null) await shown(e)
+  if (e.draft !== null || e.heldBack) return false
   while (isKept(e) && unsaved(e)) {
     if (e.running) {
       await e.running
@@ -148,6 +170,23 @@ export async function flush(e: Entry): Promise<boolean> {
     if (e.baseHash === before) return false
   }
   return !unsaved(e)
+}
+
+/**
+ * Saves what is unsaved to `path`, where the file is by now: before `e` itself goes there, as
+ * another file's words still have that path. Whether nothing is left to save.
+ */
+export async function saveTo(e: Entry, path: string): Promise<boolean> {
+  while (isKept(e) && unsaved(e)) {
+    if (e.running) {
+      await e.running
+      continue
+    }
+    // That it is gone from the path it had says nothing.
+    if (!canWrite(e) || e.doc.readonly !== null || e.theirs !== null) return false
+    if ((await exclusive(e, () => send(e, planOf(e), { path }))) !== null) return false
+  }
+  return true
 }
 
 /** The page is going away or about to lock: what is not saved goes now. */
@@ -167,7 +206,7 @@ async function save(e: Entry, leaving = false, convert = false): Promise<boolean
 async function send(
   e: Entry,
   plan: Plan,
-  { leaving = false, convert = false } = {},
+  { leaving = false, convert = false, path }: { leaving?: boolean; convert?: boolean; path?: string } = {},
 ): Promise<unknown> {
   stopTimer(e)
   const doc = e.doc.state!.doc
@@ -180,7 +219,7 @@ async function send(
   e.sents = [...e.sents.filter((s) => !s.doc.eq(doc)), sent]
   refresh(e)
   const body: SaveBody = {
-    path: e.path,
+    path: path ?? e.path,
     base: plan.base,
     encoding: plan.encoding,
     eol: plan.eol,
@@ -200,7 +239,7 @@ async function send(
     } catch (error) {
       if (!isKept(e)) return error
       // Renamed in the Hub while the save was on its way.
-      if (codeOf(error) === 'ITEM_GONE' && body.path !== e.path) {
+      if (path === undefined && codeOf(error) === 'ITEM_GONE' && body.path !== e.path) {
         body.path = e.path
         continue
       }

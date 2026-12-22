@@ -55,7 +55,10 @@ and dated logs older than 30 days are deleted.
   screen, anyone at the device can unlock it. The lock is only as strong as what the browser
   keeps.
 - **A draft can be seen while locked.** Text typed but not sent stays in the page while it is
-  locked; the developer tools show it, even though the lock screen covers it.
+  locked; the developer tools show it, even though the lock screen covers it. The same goes for
+  files being edited: text that is not saved yet is kept in this browser (IndexedDB), also after
+  the page or the browser is closed, and what an open editor holds stays in the page's memory.
+  Signing out deletes both.
 - **Phones show a picture of the page among recent apps.** The lock comes when the page goes to
   the background, but the phone may already have taken that picture.
 - **A locked sign-in still counts as used.** Requests from a locked device (such as reading

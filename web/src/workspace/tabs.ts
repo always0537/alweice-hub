@@ -25,7 +25,7 @@ import { Unreachable, type MachineId } from '../api'
 import { setKeptConversations } from '../conversations'
 import { encodeFileLink, resolveFileLink } from '../files/api'
 import { retargetDrafts } from '../files/edit/drafts'
-import { retargetEdits } from '../files/edit/edits'
+import { retargetEdits, saveBeforeRetarget } from '../files/edit/edits'
 import { retargetFileTabs } from '../files/fileTabs'
 import { baseName, movedPath, parentOf, pathKey } from '../files/path'
 import { showGoneAt } from '../gone'
@@ -224,12 +224,44 @@ export function openFile(m: MachineId, path: string, line?: number): void {
   })()
 }
 
-/** Closes the tab; when it is the current one, the address goes to its right, else its left. */
-export function closeTab(key: string): void {
+let closeGuard: ((tab: Tab) => Promise<boolean>) | null = null
+/** The closings the guard has not answered yet, by tab. */
+const closing = new Map<string, Promise<boolean>>()
+
+/**
+ * `fn` says whether a tab the user closes may go; `null`: every one may. Not asked about the tabs
+ * that go by themselves (a conversation deleted, a machine removed).
+ */
+export function setCloseGuard(fn: ((tab: Tab) => Promise<boolean>) | null): void {
+  closeGuard = fn
+  closing.clear()
+}
+
+/**
+ * Closes the tab, if the guard lets it; when it is the current one by then, the address goes to
+ * its right, else its left. Whether it closed; without a guard it did before this returns.
+ */
+export function closeTab(key: string): Promise<boolean> {
+  const tab = list.value.find((t) => tabKey(t) === key)
+  if (!tab) return Promise.resolve(false)
+  if (closeGuard === null) return Promise.resolve(closeNow(key))
+  const before = closing.get(key)
+  if (before) return before
+  const asked: Promise<boolean> = closeGuard(tab)
+    .then((may) => may && closeNow(key))
+    .finally(() => {
+      if (closing.get(key) === asked) closing.delete(key)
+    })
+  closing.set(key, asked)
+  return asked
+}
+
+function closeNow(key: string): boolean {
   const wasActive = key === activeKey.value
   const at = takeOut(key)
-  if (at < 0 || !wasActive || !router) return
-  void leaveFor(router, neighbourOf(at), false)
+  if (at < 0) return false
+  if (wasActive && router) void leaveFor(router, neighbourOf(at), false)
+  return true
 }
 
 /** Moves the tab to `toIndex`; the current tab stays. */
@@ -491,6 +523,12 @@ function resolve(r: Router, at: string, code: string): void {
 }
 
 /**
+ * Goes up when a file moved onto the path of another one with a tab: that tab shows another file
+ * by now, though nothing else about it tells.
+ */
+export const replacedTabs = ref(0)
+
+/**
  * Moves the tabs of `from` and of everything in it on machine `m` to where they are once `from`
  * became `to` (renamed or moved in the Hub), keeping what they show and where they were. The new
  * codes are asked for first; until all of them are had nothing changes, and when one cannot be
@@ -512,12 +550,16 @@ export async function retargetFiles(m: MachineId, from: string, to: string): Pro
   } catch {
     return
   }
+  await saveBeforeRetarget(m, from, to)
   retargetFileTabs(m, from, to)
   retargetEdits(m, from, to)
   const moved = new Map<string, Tab & { kind: 'file' }>()
   const oldCodes = new Map<string, string>()
-  moving.forEach(({ tab, path }, i) => {
-    const key = tabKey(tab)
+  moving.forEach(({ tab: before, path }, i) => {
+    const key = tabKey(before)
+    // As it is by now; closed meanwhile, it takes no other one's place.
+    const tab = list.value.find((t) => tabKey(t) === key)
+    if (tab?.kind !== 'file') return
     const next: Tab & { kind: 'file' } = { ...tab, path }
     moved.set(key, next)
     const old = codeOfTab.get(key)
@@ -525,13 +567,23 @@ export async function retargetFiles(m: MachineId, from: string, to: string): Pro
     if (old !== undefined) oldCodes.set(key, old)
     remember(codes[i]!, next)
   })
-  list.value = list.value.map((t) => moved.get(tabKey(t)) ?? t)
+  // A file moved onto one that has a tab (deleted before): one tab is left, of the file moved.
+  const taken = new Map([...moved.values()].map((t) => [pathKey(m, t.path), t]))
+  const replacing = (t: Tab) =>
+    t.kind === 'file' && t.machine === m && !moved.has(tabKey(t))
+      ? taken.get(pathKey(m, t.path))
+      : undefined
+  const activeTabWas = activeTab.value
+  const inPlace = activeTabWas === null ? undefined : replacing(activeTabWas)
+  const kept = list.value.filter((t) => !replacing(t))
+  if (kept.length < list.value.length) replacedTabs.value++
+  list.value = kept.map((t) => moved.get(tabKey(t)) ?? t)
   if (previousActive !== null) {
     const was = moved.get(previousActive)
     if (was) previousActive = tabKey(was)
   }
   const activeWas = activeKey.value
-  const current = activeWas === null ? undefined : moved.get(activeWas)
+  const current = inPlace ?? (activeWas === null ? undefined : moved.get(activeWas))
   // The address still holds the current tab's old code until it is replaced: that code says the
   // new path meanwhile, so the address keeps its tab.
   for (const [key, old] of oldCodes) {

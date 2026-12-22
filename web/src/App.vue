@@ -7,6 +7,7 @@ import Machines from './components/dialogs/Machines.vue'
 import NewConversation from './components/dialogs/NewConversation.vue'
 import PasskeyPrompt from './components/dialogs/PasskeyPrompt.vue'
 import EmptyState from './components/EmptyState.vue'
+import CloseQuestion from './components/files/CloseQuestion.vue'
 import LocalUpdating from './components/LocalUpdating.vue'
 import LockScreen from './components/LockScreen.vue'
 import PasskeyUnlock from './components/PasskeyUnlock.vue'
@@ -21,6 +22,8 @@ import { reloadForProxy } from './api'
 import { useCommands } from './commands'
 import { startConversationCache } from './conversations'
 import { eventsState } from './events'
+import { startEdits } from './files/edit/drafts'
+import { hasText, losesWords, mayClose, saysNoHub } from './files/edit/tabEdits'
 import { startFileTabs } from './files/fileTabs'
 import './files/registerViewers'
 import './files/registerTreeActions'
@@ -49,7 +52,7 @@ import {
   type Side,
   windowWidth,
 } from './workspace/layout'
-import { activeTab, fileLinkState, startTabs } from './workspace/tabs'
+import { activeTab, fileLinkState, setCloseGuard, startTabs } from './workspace/tabs'
 import { paneWidths, severalPanes } from './files/extraPanes'
 import { startRetarget } from './files/manage'
 import { startFilePanel } from './files/panel'
@@ -129,10 +132,17 @@ function placeByState() {
  */
 const locked = computed(() => session.phase === 'ready' && session.signedIn && lockState.locked)
 
-/** Signed in, not locked and the core answering: the sidebar and the conversation area. */
+/**
+ * Signed in, not locked and the core answering: the sidebar and the conversation area. They also
+ * stay while the core cannot be reached and the current tab is a file being edited, which says so
+ * itself and can be typed into (PRD-40 decision 19).
+ */
 const workspace = computed(
   () =>
-    session.phase === 'ready' && session.signedIn && !lockState.locked && route.path !== '/login',
+    (session.phase === 'ready' || (session.phase === 'unreachable' && hasText(activeTab.value))) &&
+    session.signedIn &&
+    !lockState.locked &&
+    route.path !== '/login',
 )
 
 const sessionId = computed(() => selectedSessionId(route))
@@ -168,6 +178,14 @@ const content = computed(() => {
 // the address, and close a conversation gone, also while locked (workspace/tabs.ts).
 trackGone(router)
 startTabs(router)
+setCloseGuard(mayClose)
+onBeforeUnmount(() => setCloseGuard(null))
+// Only then: a browser told to ask does so every time the page is loaded again.
+const onLeave = (e: BeforeUnloadEvent) => {
+  if (losesWords()) e.preventDefault()
+}
+window.addEventListener('beforeunload', onLeave)
+onBeforeUnmount(() => window.removeEventListener('beforeunload', onLeave))
 startFileTabs()
 startFilePanel()
 // After the lists kept are back: the page loaded is fitted on mount.
@@ -197,11 +215,13 @@ watchSignIn()
 // unlocking (PRD-14, PRD-27). The Hub's command list is read then too (only once signed in: a 401
 // would sign out), quietly: a read that failed is tried again when a command is typed (PRD-21).
 // And this browser's push subscription goes to the sign-in, when it turned notifications on
-// (PRD-25 decision 15).
+// (PRD-25 decision 15). What this window kept of files being edited is there again (PRD-40).
 watch(
   () => session.signedIn && session.phase === 'ready' && !lockState.locked,
   (ready) => {
     if (!ready) return
+    // First, and so before a file's tab is mounted: a file opened from now on waits for its draft.
+    void startEdits()
     void connectAgain()
     startConversationCache()
     useCommands()
@@ -251,7 +271,7 @@ onMounted(async () => {
 
     <main class="flex min-h-0 min-w-0 flex-col">
       <p
-        v-if="eventsState.reconnecting && !localUpdateState.waiting"
+        v-if="eventsState.reconnecting && !localUpdateState.waiting && !saysNoHub(activeTab)"
         role="status"
         class="shrink-0 border-b border-error-border bg-error-tint px-4 py-1.5 text-center text-[13px] text-error"
         data-test="reconnecting"
@@ -311,6 +331,7 @@ onMounted(async () => {
     <PasskeyPrompt v-else-if="ui.dialog === 'passkeyPrompt'" @close="closeDialog()" />
     <Devices v-else-if="ui.dialog === 'devices'" @close="closeDialog()" />
     <Machines v-else-if="ui.dialog === 'machines'" @close="closeDialog()" />
+    <CloseQuestion />
     <Tooltip />
   </div>
   <main v-else class="mx-auto max-w-xl px-6 py-10">

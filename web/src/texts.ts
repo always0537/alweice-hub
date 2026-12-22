@@ -125,6 +125,9 @@ export const texts = {
   checkingMachine: 'Checking…',
   removeMachineConfirm: (name: string) =>
     `Remove "${name}"? Alweice Hub on it keeps running and is not uninstalled.`,
+  /** Under it when files there have words that are not saved. */
+  removeMachineUnsaved: (files: number) =>
+    `Unsaved text in ${files} ${files === 1 ? 'file' : 'files'} on this machine will be deleted.`,
   // The steps of adding a machine (and of installing its Hub again), in order.
   addStep: {
     connect: 'Connect',
@@ -441,6 +444,8 @@ export const texts = {
   editUseTheirs: 'Use theirs',
   editSaveAgain: 'Save it again',
   editDiscard: 'Discard',
+  editCloseAnyway: (name: string) =>
+    `${name} has changes that can't be saved. Close it anyway?`,
   editConvert: 'Convert to UTF-8',
   /** The two sides of the comparison. */
   editMine: 'Mine',

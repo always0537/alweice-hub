@@ -478,6 +478,27 @@ describe('a file another window has unsaved words of', () => {
     expect(await keys()).toEqual([])
   })
 
+  it('a record without words does not take the place of the words kept at the new path', async () => {
+    const row: Row = {
+      base: 'b',
+      baseHash: 'h',
+      encoding: 'utf-8',
+      picked: false,
+      bom: false,
+      eol: 'lf',
+      changes: [1, [0, '!']],
+      sent: null,
+      at: 1,
+    }
+    await keep(['w9', 'local', PATH], { ...row, base: null, changes: [], from: 'w8', fromAt: 1 })
+    await keep(['w9', 'local', '/w/b.txt'], row)
+    const one = await openWindow()
+    await one.start()
+    await one.retargetFiles('local', PATH, '/w/b.txt')
+    for (let i = 0; i < 3; i++) await wait(200)
+    expect([...(await kept())]).toEqual([['w9 local /w/b.txt', row]])
+  })
+
   it('nothing kept: a rename asks nobody and waits for nothing', async () => {
     const one = await openWindow()
     await one.retargetFiles('local', '/w', '/v')

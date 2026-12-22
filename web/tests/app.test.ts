@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { watch } from 'vue'
 import { page, type Session } from '../src/api'
-import { lockNow, lockState } from '../src/lock'
-import { resetSession } from '../src/session'
+import { lockNow, lockState, resetLock } from '../src/lock'
+import { resetSession, session } from '../src/session'
 import { resetSessions } from '../src/sessions'
+import { resumeState } from '../src/state'
 import { closeDialog, setDrawer } from '../src/ui'
 import {
   answer,
@@ -200,6 +202,40 @@ describe('the core cannot be reached', () => {
     )
     await open('/login')
     expect(wrapper.find('[data-test=unreachable]').exists()).toBe(true)
+  })
+
+  it('goes on where it was once the core answers again, without Loading…', async () => {
+    const cases = [
+      { auth: state(true, true), shows: 'empty', path: '/', phase: 'ready' },
+      { auth: state(true, true, 1, { locked: true }), shows: 'lock-screen', path: '/', phase: 'ready' },
+      { auth: state(true, false), shows: 'login', path: '/login', phase: 'ready' },
+      { auth: state(true, true, 2), shows: 'mismatch', path: '/', phase: 'mismatch' },
+    ]
+    for (const { auth, shows, path, phase } of cases) {
+      answer('GET /api/auth/state', state(true, true))
+      await open('/')
+      const phases: string[] = []
+      const stop = watch(
+        () => session.phase,
+        (now) => phases.push(now),
+        { flush: 'sync' },
+      )
+      resumeState(auth.body)
+      expect(phases).toEqual([])
+      session.phase = 'unreachable'
+      await settle()
+      expect(wrapper.find('[data-test=unreachable]').exists()).toBe(true)
+      resumeState(auth.body)
+      await settle()
+      stop()
+      expect(phases).toEqual(['unreachable', phase])
+      expect(router.currentRoute.value.path).toBe(path)
+      expect(wrapper.find(shows === 'login' ? '#password' : `[data-test=${shows}]`).exists()).toBe(true)
+      wrapper.unmount()
+      resetSession()
+      resetSessions()
+      resetLock()
+    }
   })
 
   it('when signing out fails to connect', async () => {

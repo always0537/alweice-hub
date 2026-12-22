@@ -2,9 +2,11 @@
 // what the `machine.*` events change in it.
 import { describe, expect, it } from 'vitest'
 import type { MachineView, UpdateResult } from '../src/api'
+import { openEdit } from '../src/files/edit/edits'
 import { session } from '../src/session'
 import { texts } from '../src/texts'
 import { openMachines as openMachinesAt, ui } from '../src/ui'
+import { fakeFile, typeAtEnd } from './edit-helpers'
 import { answer, calls, error, lastSocket, open, settle, state, useFakeCore, wrapper } from './harness'
 
 useFakeCore()
@@ -238,6 +240,35 @@ describe('managing a machine (PRD-33)', () => {
     expect(callsTo('/api/machines/a')).toEqual(['DELETE /api/machines/a'])
     await send('machine.removed', { id: 'a', name: 'gpu' })
     expect(rows().map((r) => r.attributes('data-id'))).toEqual(['b'])
+  })
+
+  it('warns of the unsaved text on it, however many files (PRD-40)', async () => {
+    const files = ['/w/1.txt', '/w/2.txt'].map((path) => {
+      const file = fakeFile(path, 'ab', {}, 'a')
+      file.failSaves('DISK_FULL')
+      return { path, file }
+    })
+    await openMachines([machine('a', { features: ['files', 'files-edit'] }), machine('b')])
+    const warning = (id: string) => row(id).find('[data-test=machine-remove-unsaved]')
+    const ask = (id: string) => row(id).get('[data-test=machine-remove]').trigger('click')
+    await ask('a')
+    expect(warning('a').exists()).toBe(false)
+    for (const [i, { path }] of files.entries()) {
+      const doc = openEdit('a', path)
+      await settle()
+      typeAtEnd(doc, 'c')
+      expect(await doc.flush()).toBe(false)
+      await settle()
+      expect(warning('a').text()).toBe(
+        [
+          'Unsaved text in 1 file on this machine will be deleted.',
+          'Unsaved text in 2 files on this machine will be deleted.',
+        ][i],
+      )
+    }
+    await ask('b')
+    expect(row('b').find('[data-test=machine-remove-text]').exists()).toBe(true)
+    expect(warning('b').exists()).toBe(false)
   })
 
   it('reconnects, not while connecting (V6)', async () => {

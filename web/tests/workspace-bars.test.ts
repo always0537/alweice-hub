@@ -8,6 +8,8 @@ import { resetSessions } from '../src/sessions'
 import { resetRightPanel } from '../src/workspace/layout'
 import { activeTab, openFile, TABS_KEY, tabKey, tabs, type Tab } from '../src/workspace/tabs'
 import { setDrawer, ui } from '../src/ui'
+import { viewOf } from './edit-view-helpers'
+import { serveEdit } from './file-tab-helpers'
 import {
   answer,
   later,
@@ -74,6 +76,7 @@ function servedFile(path: string, text = 'x') {
     status: 200,
     body: { items: [{ path, kind: 'file', size: raw.length, mtime: 1 }] },
   })
+  serveEdit(path, text)
 }
 
 /**
@@ -345,7 +348,8 @@ describe('a file tab', () => {
     signedInWith([])
     await open('/files/zz')
     expect(activeTab.value).toEqual(file('/w/b.txt'))
-    expect(wrapper.get('[data-test=content] [data-test=file-tab] [data-test=text-code]').text()).toBe('x')
+    expect(wrapper.find('[data-test=content] [data-test=file-tab]').exists()).toBe(true)
+    expect(viewOf(wrapper).state.doc.toString()).toBe('x')
     expect(tabOf(file('/w/b.txt')).attributes('aria-current')).toBe('page')
   })
 })

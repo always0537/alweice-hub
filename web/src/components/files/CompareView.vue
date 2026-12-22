@@ -37,6 +37,7 @@ import { setSeen } from '../../files/edit/compare'
 import { changeBase, editorBase, languageOf, mountInShadow } from '../../files/edit/editor'
 import type { EditDoc } from '../../files/edit/edits'
 import { textOf } from '../../files/edit/entry'
+import { reachOf } from '../../files/edit/reach'
 import { baseName } from '../../files/path'
 import { useWrap } from '../../files/textPrefs'
 import { texts } from '../../texts'
@@ -71,6 +72,8 @@ let reading = 0
 
 async function read() {
   const seq = ++reading
+  // Right after unlocking the machines are not read yet: nothing can be asked until they are.
+  if (reachOf(props.machine) !== 'ok') return
   const [theirs, language] = await Promise.all([
     props.doc.theirs(),
     // Before anything is drawn: lines only I have are colored once, when they are made.
@@ -138,6 +141,12 @@ watch(
   },
 )
 
+watch(
+  () => reachOf(props.machine),
+  (reach) => {
+    if (reach === 'ok' && shown.value === null && !failed.value) void read()
+  },
+)
 // The disk changed once more, or the file has another name.
 watch([() => props.doc.theirsHash, () => props.path], ([hash]) => {
   if (hash !== null) void read()

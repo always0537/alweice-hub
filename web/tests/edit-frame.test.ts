@@ -240,7 +240,7 @@ describe('a file that cannot be edited', () => {
 
   it('one on an older Hub: the text viewer until it is updated (V14)', async () => {
     const machine = (over: Partial<MachineView>) => {
-      machinesState.list = [box(over)]
+      machinesState.list = [box({ features: ['files'], ...over })]
       machinesState.order = ['local', 'm1']
       machinesState.loaded = true
     }

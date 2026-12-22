@@ -5,6 +5,7 @@
 import { type AuthState, getAuthState, Unreachable } from '../../api'
 import { lockState } from '../../lock'
 import { session } from '../../session'
+import { resumeState } from '../../state'
 import { codeOf } from './api'
 import { recover } from './disk'
 import { entries, type Entry, isKept, refresh } from './entry'
@@ -54,6 +55,7 @@ export function tunePoll(): void {
 function hubAnswered(state: AuthState): void {
   hub.held = !state.signedIn || state.locked === true
   setHubDown(false)
+  resumeState(state)
   if (!hub.held) recoverAll()
   tunePoll()
 }

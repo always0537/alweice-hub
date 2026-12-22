@@ -20,8 +20,9 @@ test('a file changed on disk shows its new content within a second', async ({ pa
   expect(res.ok(), `${res.status()} ${await res.text()}`).toBe(true)
   const { code } = (await res.json()) as { code: string }
   await page.goto(`/files/${code}`)
-  await expect(page.getByTestId('text-code').first()).toHaveText('first version')
+  const editor = page.getByTestId('text-editor').locator('.cm-content')
+  await expect(editor).toHaveText('first version')
 
   writeFileSync(FILE, 'second version\n')
-  await expect(page.getByTestId('text-code').first()).toHaveText('second version', { timeout: 1000 })
+  await expect(editor).toHaveText('second version', { timeout: 1000 })
 })

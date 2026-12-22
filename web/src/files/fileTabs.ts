@@ -54,6 +54,8 @@ export interface FileTabEntry {
   /** The size and time of change the tab last knew of. */
   size: number
   mtime: number
+  /** Whether it knew of any yet: a file being edited may never be read by the tab itself. */
+  statted: boolean
   /** Goes up each time the file changed on disk; the viewer reloads. */
   version: number
   /** The `version` the text viewer's content is of: behind `version`, it reads the file again. */
@@ -114,6 +116,7 @@ export function fileTabEntry(m: MachineId, path: string): FileTabEntry {
       kind: null,
       size: 0,
       mtime: 0,
+      statted: false,
       version: 0,
       textVersion: 0,
       gone: false,

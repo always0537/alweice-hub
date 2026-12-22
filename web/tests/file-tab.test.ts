@@ -1,15 +1,18 @@
 // A file's tab (PRD-37 C6): what it shows while loading, for an empty file, one that cannot be
 // shown or read, one gone and back, a machine offline or too old; the version its viewer gets
 // when the file changes; what it keeps while another tab is shown, and forgets on locking.
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest'
 import { defineComponent, h } from 'vue'
 import { downloadUrl } from '../src/files/api'
+import { editOf } from '../src/files/edit/edits'
 import { fileTabEntry, isKept, resetFileTabs } from '../src/files/fileTabs'
 import { resetTextPrefs } from '../src/files/textPrefs'
 import { registerViewer, viewersSnapshotForTest, type ViewerProps } from '../src/files/viewers'
 import { lockNow } from '../src/lock'
 import { machinesState } from '../src/machines'
-import { closeTab, tabKey, tabs } from '../src/workspace/tabs'
+import { closeTab, openFile, tabKey, tabs } from '../src/workspace/tabs'
+import { fakeFile } from './edit-helpers'
+import { viewOf } from './edit-view-helpers'
 import {
   box,
   contentCalls,
@@ -21,6 +24,7 @@ import {
   openEvents,
   piece,
   serve,
+  serveEdit,
   statOf,
   unmountTabsAfterEach,
   watched,
@@ -42,33 +46,43 @@ import {
 useFakeCore()
 unmountTabsAfterEach()
 
+/** What the editor of a tab holds. */
+const textIn = (w: Parameters<typeof viewOf>[0]) => viewOf(w).state.doc.toString()
+
 beforeEach(() => {
   resetFileTabs()
   resetTextPrefs()
 })
 
 describe('a file tab', () => {
-  it('shows Loading… then the text viewer with the first piece, read once (V3)', async () => {
+  it('shows Loading… then the editor, the first piece read once (V3)', async () => {
     const reply = later()
     answer(contentKey('/w/a.txt'), reply.reply)
     watched('/w/a.txt', 'local', statOf('/w/a.txt', 12, 1))
+    serveEdit('/w/a.txt', 'first line\nx')
     const w = mountTab()
     await flush()
     expect(w.get('[data-test=file-loading]').text()).toBe('Loading…')
+    expect(w.find('[data-test=edit-frame]').exists()).toBe(false)
     reply.give(piece('first line\nx'))
     await flush()
     expect(w.find('[data-test=file-loading]').exists()).toBe(false)
-    expect(w.find('[data-test=text-viewer]').exists()).toBe(true)
-    expect(w.get('[data-test=text-code]').text()).toContain('first line')
+    expect(w.find('[data-test=edit-frame]').exists()).toBe(true)
+    expect(textIn(w)).toBe('first line\nx')
     expect(contentCalls('/w/a.txt')).toHaveLength(1)
   })
 
-  it('says an empty file is empty, with no viewer (V4)', async () => {
-    serve('/w/a.txt', '')
+  it('an empty text file can be typed into; an empty picture only says so (V4)', async () => {
+    fakeFile('/w/a.txt', '')
+    fakeFile('/w/a.png', '')
     const w = mountTab()
+    const png = mountTab('/w/a.png')
     await flush()
-    expect(w.get('[data-test=file-empty]').text()).toBe('This file is empty.')
-    expect(w.find('[data-test=text-viewer]').exists()).toBe(false)
+    expect(w.find('[data-test=file-empty]').exists()).toBe(false)
+    viewOf(w).dispatch({ changes: { from: 0, insert: 'x' }, userEvent: 'input.type' })
+    expect(editOf('local', '/w/a.txt')!.text()).toBe('x')
+    expect(png.get('[data-test=file-empty]').text()).toBe('This file is empty.')
+    expect(png.find('[data-test=edit-frame]').exists()).toBe(false)
   })
 
   it('offers anything else for download (V4)', async () => {
@@ -123,6 +137,7 @@ describe('a file tab', () => {
       piece('hello'),
     )
     watched('/w/a.txt', 'local', statOf('/w/a.txt', 5, 1))
+    serveEdit('/w/a.txt', 'hello')
     const w = mountTab()
     await flush()
     expect(w.get('[data-test=file-error]').text()).toBe('Cannot read this file.')
@@ -132,13 +147,14 @@ describe('a file tab', () => {
     expect(w.get('[data-test=file-error]').text()).toBe('Cannot read this file.')
     await w.get('[data-test=file-retry]').trigger('click')
     await flush()
-    expect(w.get('[data-test=text-code]').text()).toBe('hello')
+    expect(textIn(w)).toBe('hello')
     expect(document.body.textContent).not.toContain("Can't reach")
   })
 
   it("a forward that timed out is not offline and is not tried again by itself (V28)", async () => {
     machinesState.list = [box()]
     answer(contentKey('/w/a.txt', 0, 'm1'), { status: 502 }, piece('hello'))
+    serveEdit('/w/a.txt', 'hello', 'm1')
     watched('/w/a.txt', 'm1', statOf('/w/a.txt', 5, 1))
     const w = mountTab('/w/a.txt', 'm1')
     await flush()
@@ -151,50 +167,47 @@ describe('a file tab', () => {
     await w.get('[data-test=file-retry]').trigger('click')
     await flush()
     expect(contentCalls('/w/a.txt', 0, 'm1')).toHaveLength(2)
-    expect(w.get('[data-test=text-code]').text()).toBe('hello')
+    expect(textIn(w)).toBe('hello')
   })
 
   it('a forward timing out keeps the content shown, with no offline notice (V28)', async () => {
     openEvents()
-    serve('/w/a.txt', 'hello')
+    const file = fakeFile('/w/a.txt', 'hello')
     const w = mountTab()
     await flush()
-    // Gone and back, read again: that read times out.
-    answer('POST /api/files/stat', statOf('/w/a.txt', 0, 0, 'missing'))
+    file.failReads('MACHINE_UNREACHABLE', 502)
+    file.set('other')
     filesChanged('/w/a.txt')
     await flush()
-    answer(contentKey('/w/a.txt'), error(502, 'MACHINE_UNREACHABLE', 'x'))
-    answer('POST /api/files/stat', statOf('/w/a.txt', 5, 2))
-    filesChanged('/w/a.txt')
-    await flush()
-    expect(w.get('[data-test=text-code]').text()).toBe('hello')
+    expect(file.reads.length).toBeGreaterThan(1)
+    expect(textIn(w)).toBe('hello')
     expect(w.find('[data-test=file-offline]').exists()).toBe(false)
     expect(w.find('[data-test=file-error]').exists()).toBe(false)
   })
 
   it('says a file is gone, keeping what it showed, and comes back with it (V6)', async () => {
     openEvents()
-    serve('/w/a.txt', 'hello')
+    const file = fakeFile('/w/a.txt', 'hello')
     const w = mountTab()
     await flush()
-    answer('POST /api/files/stat', statOf('/w/a.txt', 0, 0, 'missing'))
+    file.remove()
     filesChanged('/w/a.txt')
     await flush()
     const notice = w.get('[data-test=file-gone]')
     expect(notice.text()).toBe('This file is no longer here.')
     expect(notice.attributes('role')).toBe('status')
-    expect(w.get('[data-test=text-code]').text()).toBe('hello')
+    expect(textIn(w)).toBe('hello')
     expect(w.find('[data-gone]').exists()).toBe(true)
 
-    answer(contentKey('/w/a.txt'), piece('again', { mtime: 2 }))
-    answer('POST /api/files/stat', statOf('/w/a.txt', 5, 2))
-    const before = contentCalls('/w/a.txt').length
+    const before = file.reads.length
+    file.set('again')
     filesChanged('/w/a.txt')
     await flush()
     expect(w.find('[data-test=file-gone]').exists()).toBe(false)
     expect(w.find('[data-gone]').exists()).toBe(false)
-    expect(contentCalls('/w/a.txt').length).toBeGreaterThan(before)
-    expect(w.get('[data-test=text-code]').text()).toBe('again')
+    expect(file.reads.length).toBeGreaterThan(before)
+    expect(contentCalls('/w/a.txt')).toHaveLength(1)
+    expect(textIn(w)).toBe('again')
   })
 
   it('a file not there at first loads once it is (V6)', async () => {
@@ -205,10 +218,11 @@ describe('a file tab', () => {
     await flush()
     expect(w.get('[data-test=file-error]').text()).toBe('That file does not exist.')
     answer(contentKey('/w/a.txt'), piece('here'))
+    serveEdit('/w/a.txt', 'here')
     answer('POST /api/files/stat', statOf('/w/a.txt', 4, 1))
     filesChanged('/w/a.txt')
     await flush()
-    expect(w.get('[data-test=text-code]').text()).toBe('here')
+    expect(textIn(w)).toBe('here')
   })
 
   describe('a change (V7)', () => {
@@ -220,44 +234,44 @@ describe('a file tab', () => {
 
     beforeEach(() => {
       restore = viewersSnapshotForTest()
-      registerViewer('text', VersionOnly)
+      registerViewer('image', VersionOnly)
     })
     afterEach(() => restore())
 
     it("gives the viewer a new version when the file's time or size changed", async () => {
       openEvents()
-      serve('/w/a.txt', 'hello', { mtime: 1 })
-      const w = mountTab()
+      serve('/w/a.png', 'hello', { mtime: 1 })
+      const w = mountTab('/w/a.png')
       await flush()
       const version = () => w.get('[data-test=version]').text()
       // The watch's first stat is the same as the piece read.
       expect(version()).toBe('0')
-      answer('POST /api/files/stat', statOf('/w/a.txt', 5, 2))
-      filesChanged('/w/a.txt')
+      answer('POST /api/files/stat', statOf('/w/a.png', 5, 2))
+      filesChanged('/w/a.png')
       await flush()
       expect(version()).toBe('1')
-      answer('POST /api/files/stat', statOf('/w/a.txt', 7, 2))
-      filesChanged('/w/a.txt')
+      answer('POST /api/files/stat', statOf('/w/a.png', 7, 2))
+      filesChanged('/w/a.png')
       await flush()
       expect(version()).toBe('2')
       // The same again: nothing.
-      filesChanged('/w/a.txt')
+      filesChanged('/w/a.png')
       await flush()
       expect(version()).toBe('2')
-      expect(contentCalls('/w/a.txt')).toHaveLength(1)
+      expect(contentCalls('/w/a.png')).toHaveLength(1)
     })
 
     it('an empty file that gets content is read again and shown by its viewer', async () => {
       openEvents()
-      serve('/w/a.txt', '')
-      const w = mountTab()
+      serve('/w/a.png', '')
+      const w = mountTab('/w/a.png')
       await flush()
       expect(w.find('[data-test=file-empty]').exists()).toBe(true)
-      answer(contentKey('/w/a.txt'), piece('now'))
-      answer('POST /api/files/stat', statOf('/w/a.txt', 3, 2))
-      filesChanged('/w/a.txt')
+      answer(contentKey('/w/a.png'), piece('now'))
+      answer('POST /api/files/stat', statOf('/w/a.png', 3, 2))
+      filesChanged('/w/a.png')
       await flush()
-      expect(contentCalls('/w/a.txt')).toHaveLength(2)
+      expect(contentCalls('/w/a.png')).toHaveLength(2)
       expect(w.find('[data-test=file-empty]').exists()).toBe(false)
       expect(w.get('[data-test=version]').text()).toBe('0')
     })
@@ -266,32 +280,31 @@ describe('a file tab', () => {
   describe('another machine', () => {
     it('offline: keeps what it showed, greyed, with a notice; back: up to date (V8)', async () => {
       machinesState.list = [box()]
-      serve('/w/a.txt', 'hello', { mtime: 1 }, 'm1')
+      const file = fakeFile('/w/a.txt', 'hello', {}, 'm1')
       const w = mountTab('/w/a.txt', 'm1')
       await flush()
-      expect(w.get('[data-test=text-code]').text()).toBe('hello')
+      expect(textIn(w)).toBe('hello')
 
       machinesState.list[0]!.state = 'offline'
       await flush()
       const notice = w.get('[data-test=file-offline]')
       expect(notice.text()).toBe('box is offline. This may be out of date.')
       expect(notice.attributes('role')).toBe('status')
-      expect(w.get('[data-test=text-code]').text()).toBe('hello')
+      expect(textIn(w)).toBe('hello')
       expect(w.find('[data-stale]').exists()).toBe(true)
 
       // Changed while offline: the stat once back says so.
-      answer(contentKey('/w/a.txt', 0, 'm1'), piece('changed', { mtime: 2 }))
-      answer('POST /api/machines/m1/api/files/stat', statOf('/w/a.txt', 7, 2))
+      file.set('changed')
       machinesState.list[0]!.state = 'connected'
       await flush()
       expect(w.find('[data-test=file-offline]').exists()).toBe(false)
       expect(w.find('[data-stale]').exists()).toBe(false)
-      expect(w.get('[data-test=text-code]').text()).toBe('changed')
+      expect(textIn(w)).toBe('changed')
     })
 
     it('back online while another tab was shown: no offline notice on coming back', async () => {
       machinesState.list = [box()]
-      serve('/w/a.txt', 'hello', { mtime: 1 }, 'm1')
+      fakeFile('/w/a.txt', 'hello', {}, 'm1')
       const w = mountTab('/w/a.txt', 'm1')
       await flush()
       machinesState.list[0]!.state = 'offline'
@@ -302,22 +315,22 @@ describe('a file tab', () => {
       await flush()
       const again = mountTab('/w/a.txt', 'm1')
       await flush()
-      expect(again.get('[data-test=text-code]').text()).toBe('hello')
+      expect(textIn(again)).toBe('hello')
       expect(again.find('[data-test=file-offline]').exists()).toBe(false)
       expect(again.find('[data-stale]').exists()).toBe(false)
     })
 
     it('offline from the start: only says so, and reads once connected (V8)', async () => {
       machinesState.list = [box({ state: 'offline' })]
-      serve('/w/a.txt', 'hello', {}, 'm1')
+      fakeFile('/w/a.txt', 'hello', {}, 'm1')
       const w = mountTab('/w/a.txt', 'm1')
       await flush()
       expect(w.get('[data-test=file-offline]').text()).toBe('box is offline.')
-      expect(w.find('[data-test=text-viewer]').exists()).toBe(false)
+      expect(w.find('[data-test=edit-frame]').exists()).toBe(false)
       expect(contentCalls('/w/a.txt', 0, 'm1')).toHaveLength(0)
       machinesState.list[0]!.state = 'connected'
       await flush()
-      expect(w.get('[data-test=text-code]').text()).toBe('hello')
+      expect(textIn(w)).toBe('hello')
       expect(contentCalls('/w/a.txt', 0, 'm1')).toHaveLength(1)
     })
 
@@ -334,13 +347,13 @@ describe('a file tab', () => {
 
     it('a Hub updated while its tab is open: the file is read and watched', async () => {
       machinesState.list = [box({ features: undefined, remoteVersion: '0.7.0' })]
-      serve('/w/a.txt', 'hello', { mtime: 1 }, 'm1')
+      fakeFile('/w/a.txt', 'hello', {}, 'm1')
       const w = mountTab('/w/a.txt', 'm1')
       await flush()
       expect(w.find('[data-test=file-outdated]').exists()).toBe(true)
       machinesState.list = [box()]
       await flush()
-      expect(w.get('[data-test=text-code]').text()).toBe('hello')
+      expect(textIn(w)).toBe('hello')
       expect(calls.some((c) => c.path === '/api/machines/m1/api/files/watch')).toBe(true)
     })
 
@@ -369,33 +382,34 @@ describe('a file tab', () => {
   it('the notices sit outside what scrolls, and leave where it is scrolled to (V24)', async () => {
     openEvents()
     machinesState.list = [box()]
-    serve('/w/a.txt', numbered(300), {}, 'm1')
+    fakeFile('/w/a.txt', numbered(300), {}, 'm1')
     const w = mountTab('/w/a.txt', 'm1')
     await flush()
-    const scroll = w.get('[data-test=text-scroll]').element
+    const scroll = viewOf(w).scrollDOM
     scroll.scrollTop = 1980
-    scroll.dispatchEvent(new Event('scroll'))
-    await flush()
     machinesState.list[0]!.state = 'offline'
     await flush()
-    expect(scroll.contains(w.get('[data-test=file-offline]').element)).toBe(false)
-    expect(w.get('[data-test=text-scroll]').element).toBe(scroll)
+    expect(w.find('[data-test=file-offline]').exists()).toBe(true)
+    expect(w.get('[data-test=text-editor]').find('[data-test=file-offline]').exists()).toBe(false)
+    expect(viewOf(w).scrollDOM).toBe(scroll)
     expect(scroll.scrollTop).toBe(1980)
     machinesState.list[0]!.state = 'connected'
     await flush()
     expect(w.find('[data-test=file-offline]').exists()).toBe(false)
+    expect(viewOf(w).scrollDOM).toBe(scroll)
     expect(scroll.scrollTop).toBe(1980)
 
-    serve('/w/b.txt', numbered(300))
+    const file = fakeFile('/w/b.txt', numbered(300))
     const local = mountTab('/w/b.txt')
     await flush()
-    const localScroll = local.get('[data-test=text-scroll]').element
+    const localScroll = viewOf(local).scrollDOM
     localScroll.scrollTop = 400
-    localScroll.dispatchEvent(new Event('scroll'))
-    answer('POST /api/files/stat', statOf('/w/b.txt', 0, 0, 'missing'))
+    file.remove()
     filesChanged('/w/b.txt')
     await flush()
-    expect(localScroll.contains(local.get('[data-test=file-gone]').element)).toBe(false)
+    expect(local.get('[data-test=text-editor]').find('[data-test=file-gone]').exists()).toBe(false)
+    expect(local.find('[data-test=file-gone]').exists()).toBe(true)
+    expect(viewOf(local).scrollDOM).toBe(localScroll)
     expect(localScroll.scrollTop).toBe(400)
   })
 })
@@ -430,6 +444,7 @@ describe('a file tab among the tabs', () => {
     const reply = later()
     answer(contentKey('/w/a.txt'), reply.reply, piece('hello'))
     watched('/w/a.txt', 'local', statOf('/w/a.txt', 5, 1))
+    serveEdit('/w/a.txt', 'hello')
     await signedInOnFile()
     expect(wrapper.find('[data-test=file-loading]').exists()).toBe(true)
     await router.push('/sessions/S1')
@@ -441,14 +456,14 @@ describe('a file tab among the tabs', () => {
     await router.push('/files/c1')
     await settle()
     expect(path()).toBe('/files/c1')
-    expect(wrapper.get('[data-test=text-code]').text()).toBe('hello')
+    expect(textIn(wrapper)).toBe('hello')
     expect(contentCalls('/w/a.txt')).toHaveLength(2)
 
     await router.push('/sessions/S1')
     await settle()
     await router.push('/files/c1')
     await settle()
-    expect(wrapper.get('[data-test=text-code]').text()).toBe('hello')
+    expect(textIn(wrapper)).toBe('hello')
     expect(contentCalls('/w/a.txt')).toHaveLength(2)
 
     const entry = fileTabEntry('local', '/w/a.txt')
@@ -456,54 +471,203 @@ describe('a file tab among the tabs', () => {
     await settle()
     expect(tabs.value.some((t) => t.kind === 'file')).toBe(false)
     expect(isKept(entry)).toBe(false)
+    expect(editOf('local', '/w/a.txt')).toBeNull()
   })
 
-  it('locking forgets the content: unlocked, it is read again (V11)', async () => {
-    serve('/w/a.txt', 'hello', { mtime: 1 })
+  it('locking shows nothing of it; unlocked, a text goes on, anything else is read again (V11)', async () => {
+    fakeFile('/w/a.txt', 'hello')
+    serve('/w/a.bin', [0, 1], { kind: 'binary' })
     await signedInOnFile()
-    expect(wrapper.get('[data-test=text-code]').text()).toBe('hello')
-    expect(contentCalls('/w/a.txt')).toHaveLength(1)
+    expect(textIn(wrapper)).toBe('hello')
+    const unlock = async () => {
+      await settle()
+      expect(wrapper.find('[data-test=lock-screen]').exists()).toBe(true)
+      expect(wrapper.find('[data-test=file-tab]').exists()).toBe(false)
+      answer('POST /api/unlock', { status: 204 })
+      await wrapper.get('[data-test=lock-password]').setValue('pw')
+      await wrapper.get('[data-test=lock-screen] form').trigger('submit')
+      await settle()
+    }
     lockNow()
-    await settle()
-    answer('POST /api/unlock', { status: 204 })
-    await wrapper.get('[data-test=lock-password]').setValue('pw')
-    await wrapper.get('[data-test=lock-screen] form').trigger('submit')
-    await settle()
+    await unlock()
     expect(path()).toBe('/files/c1')
-    expect(wrapper.get('[data-test=text-code]').text()).toBe('hello')
-    expect(contentCalls('/w/a.txt')).toHaveLength(2)
+    expect(textIn(wrapper)).toBe('hello')
+    expect(contentCalls('/w/a.txt')).toHaveLength(1)
+
+    answer('POST /api/files/link', { status: 200, body: { code: 'c2' } })
+    openFile('local', '/w/a.bin')
+    await settle()
+    expect(wrapper.find('[data-test=other-viewer]').exists()).toBe(true)
+    expect(contentCalls('/w/a.bin')).toHaveLength(1)
+    answer('POST /api/files/link/resolve', { status: 200, body: { machine: 'local', path: '/w/a.bin' } })
+    lockNow()
+    await unlock()
+    expect(wrapper.find('[data-test=other-viewer]').exists()).toBe(true)
+    expect(contentCalls('/w/a.bin')).toHaveLength(2)
   })
 
-  it('coming back to the tab, it is scrolled where it was (V10)', async () => {
-    serve('/w/a.txt', numbered(300))
+  it('coming back to the tab, where it was scrolled to is still known (V10)', async () => {
+    fakeFile('/w/a.txt', numbered(300))
     await signedInOnFile()
-    const scroll = () => wrapper.get('[data-test=text-scroll]').element
-    scroll().scrollTop = 400
-    scroll().dispatchEvent(new Event('scroll'))
-    await settle()
+    const entry = fileTabEntry('local', '/w/a.txt')
+    expect(entry.scroll).toBeNull()
     await router.push('/sessions/S1')
     await settle()
+    const { scroll } = entry
+    expect(scroll).not.toBeNull()
     await router.push('/files/c1')
     await settle()
-    expect(scroll().scrollTop).toBe(400)
+    expect(fileTabEntry('local', '/w/a.txt').scroll).toEqual(scroll)
     expect(contentCalls('/w/a.txt')).toHaveLength(1)
   })
 
-  it('a change read while another tab is shown is read again on coming back', async () => {
+  it('a change read while another tab is shown is there on coming back', async () => {
     openEvents()
-    serve('/w/a.txt', 'one\n', { mtime: 1 })
+    const file = fakeFile('/w/a.txt', 'one\n')
     await signedInOnFile()
-    const reload = later()
-    answer(contentKey('/w/a.txt'), reload.reply, piece('two\n', { mtime: 2 }))
-    answer('POST /api/files/stat', statOf('/w/a.txt', 4, 2))
+    expect(textIn(wrapper)).toBe('one\n')
+    await router.push('/sessions/S1')
+    await settle()
+    file.set('two\n')
     filesChanged('/w/a.txt')
     await settle()
-    await router.push('/sessions/S1')
-    await settle()
-    reload.give(piece('two\n', { mtime: 2 }))
-    await settle()
     await router.push('/files/c1')
     await settle()
-    expect(wrapper.get('[data-test=text-code]').text()).toBe('two')
+    expect(textIn(wrapper)).toBe('two\n')
+  })
+})
+
+describe('a file being edited in its tab (PRD-40)', () => {
+  const has = (w: ReturnType<typeof mountTab>, name: string) =>
+    w.find(`[data-test=${name}]`).exists()
+  const BIG = 'x'.repeat(10 * 1024 * 1024 + 1)
+
+  it('is the editor at once, on this machine and another (V13)', async () => {
+    machinesState.list = [box()]
+    const files: [string, string, string][] = [
+      ['/w/config.json', '{}', 'local'],
+      ['/w/Makefile', 'all:', 'local'],
+      ['/w/.env', 'A=1', 'local'],
+      ['/w/a.txt', '', 'local'],
+      ['/w/config.json', '{}', 'm1'],
+      ['/w/a.txt', '', 'm1'],
+    ]
+    for (const [path, text, m] of files) {
+      fakeFile(path, text, {}, m)
+      const w = mountTab(path, m)
+      await flush()
+      expect(has(w, 'edit-frame')).toBe(true)
+      viewOf(w).dispatch({ changes: { from: 0, insert: '#' }, userEvent: 'input.type' })
+      expect(editOf(m, path)!.text()).toBe(`#${text}`)
+      expect(has(w, 'mode-view')).toBe(false)
+      w.unmount()
+    }
+  })
+
+  it('too big: only shown, saying so, until it is smaller (V15)', async () => {
+    openEvents()
+    const file = fakeFile('/w/a.txt', BIG)
+    const w = mountTab()
+    await flush()
+    expect(has(w, 'text-viewer')).toBe(true)
+    expect(has(w, 'text-editor')).toBe(false)
+    expect(has(w, 'edit-toolbar')).toBe(false)
+    expect(w.get('[data-test=edit-note]').text()).toBe('This file is too big to edit here.')
+    file.set('small')
+    filesChanged('/w/a.txt')
+    await flush()
+    expect(textIn(w)).toBe('small')
+    expect(has(w, 'edit-note')).toBe(false)
+
+    fakeFile('/w/a.md', BIG)
+    const md = mountTab('/w/a.md')
+    await flush()
+    expect(has(md, 'edit-toolbar')).toBe(true)
+    expect(has(md, 'mode-edit')).toBe(true)
+  })
+
+  it('small when opened, too big since: the viewer shows what is there now', async () => {
+    openEvents()
+    const file = fakeFile('/w/a.txt', 'small')
+    const w = mountTab()
+    await flush()
+    file.set(BIG)
+    filesChanged('/w/a.txt')
+    await flush()
+    expect(has(w, 'edit-note')).toBe(true)
+    expect(w.get('[data-test=text-code]').text()).toMatch(/^x+$/)
+  })
+
+  it('too big and grown: the viewer reads what is new, also after unlocking', async () => {
+    openEvents()
+    const file = fakeFile('/w/a.txt', BIG)
+    const first = mountTab()
+    await flush()
+    const { version } = fileTabEntry('local', '/w/a.txt')
+    expect(version).toBe(0)
+    file.set(`${BIG}y`)
+    filesChanged('/w/a.txt')
+    await flush()
+    expect(fileTabEntry('local', '/w/a.txt').version).toBe(1)
+    // As locking does. The first stat after it is where the tab starts from.
+    first.unmount()
+    resetFileTabs()
+    mountTab()
+    await flush()
+    expect(fileTabEntry('local', '/w/a.txt').version).toBe(0)
+    file.set(`${BIG}yz`)
+    filesChanged('/w/a.txt')
+    await flush()
+    expect(fileTabEntry('local', '/w/a.txt').version).toBe(1)
+  })
+
+  it('pictures and other files are as they were (V16)', async () => {
+    const restore = viewersSnapshotForTest()
+    onTestFinished(restore)
+    registerViewer('image', defineComponent({ setup: () => () => h('i', { 'data-test': 'image' }) }))
+    serve('/w/a.svg', '<svg/>')
+    serve('/w/a.bin', [0, 1], { kind: 'binary' })
+    const svg = mountTab('/w/a.svg')
+    const bin = mountTab('/w/a.bin')
+    await flush()
+    expect(has(svg, 'image')).toBe(true)
+    expect(has(bin, 'other-viewer')).toBe(true)
+    expect(editOf('local', '/w/a.svg')).toBeNull()
+    expect(editOf('local', '/w/a.bin')).toBeNull()
+  })
+
+  it('no text any more: offered for download, also on coming back, until it is text (V17)', async () => {
+    openEvents()
+    const file = fakeFile('/w/a.txt', 'hello')
+    const w = mountTab()
+    await flush()
+    file.set('\0\0')
+    filesChanged('/w/a.txt')
+    await flush()
+    expect(editOf('local', '/w/a.txt')!.phase).toBe('not-text')
+    expect(has(w, 'other-viewer')).toBe(true)
+    expect(w.get('[data-test=file-size]').text()).toBe('2 B')
+    expect(has(w, 'edit-frame')).toBe(false)
+    w.unmount()
+    const again = mountTab()
+    await flush()
+    expect(has(again, 'other-viewer')).toBe(true)
+    expect(has(again, 'edit-frame')).toBe(false)
+
+    const reads = contentCalls('/w/a.txt').length
+    file.set('text again')
+    filesChanged('/w/a.txt')
+    await flush()
+    expect(contentCalls('/w/a.txt').length).toBeGreaterThan(reads)
+    expect(textIn(again)).toBe('text again')
+
+    // While another tab is shown.
+    again.unmount()
+    file.set('\0')
+    filesChanged('/w/a.txt')
+    await flush()
+    const back = mountTab()
+    await flush()
+    expect(has(back, 'other-viewer')).toBe(true)
   })
 })

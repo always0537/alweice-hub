@@ -202,6 +202,28 @@ describe('forgetting', () => {
     await none()
   })
 
+  it('without waiting for an answer, as the page may be loaded again right away', async () => {
+    await opened()
+    typeAtEnd(doc, 'c')
+    file.failSaves('DISK_FULL')
+    await wait(1000)
+    await only()
+    const { delete: remove } = IDBObjectStore.prototype
+    const ended: ReturnType<typeof vi.spyOn>[] = []
+    vi.spyOn(IDBObjectStore.prototype, 'delete').mockImplementation(function (
+      this: IDBObjectStore,
+      key,
+    ) {
+      ended.push(vi.spyOn(this.transaction, 'commit'))
+      return remove.call(this, key)
+    })
+    doc.discard()
+    await arrive()
+    expect(ended).toHaveLength(1)
+    expect(ended[0]).toHaveBeenCalledTimes(1)
+    await none()
+  })
+
   it('not on locking', async () => {
     await opened()
     file.failSaves('DISK_FULL', 507)

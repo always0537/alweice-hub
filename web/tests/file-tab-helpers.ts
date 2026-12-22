@@ -3,8 +3,12 @@
 import { afterEach } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import type { MachineView } from '../src/api'
+import { defineComponent, h, onScopeDispose } from 'vue'
 import FileTab from '../src/components/files/FileTab.vue'
+import TextViewer from '../src/components/files/TextViewer.vue'
 import { startEvents } from '../src/events'
+import { fileTabEntry } from '../src/files/fileTabs'
+import { watchStat } from '../src/files/watch'
 import { answer, calls, lastSocket } from './harness'
 
 const mounted: VueWrapper[] = []
@@ -100,6 +104,49 @@ export function mountTab(path = '/w/a.txt', machine = 'local', line?: number) {
   return w
 }
 
+/** The text viewer by itself, as `mountTab` mounts a tab; it follows its file's changes. */
+export function mountTextViewer(path = '/w/a.txt', machine = 'local', line?: number) {
+  const entry = fileTabEntry(machine, path)
+  const Viewer = defineComponent({
+    props: { line: { type: Number, default: undefined } },
+    setup: (props) => {
+      onScopeDispose(
+        watchStat(machine, [path], (c) => {
+          if (c.type !== 'changed') return
+          const { size = 0, mtime = 0 } = c.item
+          if (entry.mtime !== 0 && (size !== entry.size || mtime !== entry.mtime)) entry.version++
+          Object.assign(entry, { size, mtime })
+        }),
+      )
+      return () => h(TextViewer, { machine, path, line: props.line, version: entry.version })
+    },
+  })
+  const w = mount(Viewer, { props: { line }, attachTo: document.body })
+  mounted.push(w)
+  return w
+}
+
+/** The core's answer for a file read to be edited. */
+export const editable = (path: string, text: string, mtime = 1) => ({
+  status: 200,
+  body: {
+    path,
+    text,
+    hash: `h${text.length}-${mtime}`,
+    size: bytesOf(text).length,
+    mtime,
+    encoding: 'utf-8',
+    bom: false,
+    eol: 'lf',
+    readable: true,
+    writable: true,
+    lock: null,
+  },
+})
+/** Answers reading `path` to edit it with `text`. */
+export const serveEdit = (path: string, text: string, m = 'local') =>
+  answer(`GET ${base(m)}/api/files/edit?path=${encodeURIComponent(path)}`, editable(path, text))
+
 export const box = (over: Partial<MachineView> = {}): MachineView => ({
   id: 'm1',
   name: 'box',
@@ -112,7 +159,7 @@ export const box = (over: Partial<MachineView> = {}): MachineView => ({
   compatible: true,
   remoteVersion: '0.8.0',
   remoteApi: 1,
-  features: ['files'],
+  features: ['files', 'files-edit'],
   ...over,
 })
 
