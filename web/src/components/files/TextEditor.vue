@@ -5,7 +5,7 @@
 // its `state` in here: setting it after a save would end a composition of the input method.
 import { defaultKeymap, historyKeymap, indentWithTab, undo } from '@codemirror/commands'
 import { indentUnit } from '@codemirror/language'
-import { type EditorState, type Extension, StateEffect } from '@codemirror/state'
+import type { EditorState, Extension } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 import {
   computed,
@@ -18,6 +18,7 @@ import {
 } from 'vue'
 import type { MachineId } from '../../api'
 import {
+  type BaseOptions,
   changeBase,
   editorBase,
   indentOf,
@@ -28,6 +29,7 @@ import {
   onBarsShiftKey,
   type Place,
   placeAfter,
+  replaceSetup,
   selectionAfter,
   setMark,
 } from '../../files/edit/editor'
@@ -53,11 +55,11 @@ const hostEl = useTemplateRef<HTMLDivElement>('host')
 let view: EditorView | null = null
 let language: Extension | null = null
 
-function extensions(state: EditorState): Extension {
+function extensions(state: EditorState, base: BaseOptions): Extension {
   return [
     editHistory,
     keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap]),
-    editorBase({ dark: dark.value, wrap: prefs.wrap, readOnly: readOnly.value, language }),
+    editorBase(base),
     indentUnit.of(indentOf(state.doc)),
     EditorView.contentAttributes.of(() => ({ 'aria-label': baseName(props.machine, props.path) })),
     markedLine,
@@ -79,11 +81,13 @@ defineExpose({
   },
 })
 
-const configured = (state: EditorState) =>
-  state.update({
+function configured(state: EditorState): EditorState {
+  const base = { dark: dark.value, wrap: prefs.wrap, readOnly: readOnly.value, language }
+  return state.update({
     // A mark an earlier view left does not come back.
-    effects: [StateEffect.reconfigure.of(extensions(state)), setMark.of(null)],
+    effects: [...replaceSetup(base, extensions(state, base)), setMark.of(null)],
   }).state
+}
 
 // --- Scrolling ---
 

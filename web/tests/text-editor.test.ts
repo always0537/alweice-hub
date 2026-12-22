@@ -6,7 +6,7 @@ import { languages } from '@codemirror/language-data'
 import { EditorSelection, EditorState, Text } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { mount, type VueWrapper } from '@vue/test-utils'
-import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, onTestFinished, vi } from 'vitest'
 import TextEditor from '../src/components/files/TextEditor.vue'
 import {
   type BaseOptions,
@@ -21,8 +21,9 @@ import {
 } from '../src/files/edit/editor'
 import { openEdit } from '../src/files/edit/edits'
 import { fileTabEntry, resetFileTabs } from '../src/files/fileTabs'
-import { resetTextPrefs } from '../src/files/textPrefs'
+import { resetTextPrefs, setWrap } from '../src/files/textPrefs'
 import { session } from '../src/session'
+import { useTheme } from '../src/theme'
 import { arrive, fakeFile } from './edit-helpers'
 import { filesChanged, numbered, openEvents } from './file-tab-helpers'
 import { useFakeCore } from './harness'
@@ -207,6 +208,29 @@ describe('the editor', () => {
     ])
     undoKey(again)
     expect(doc.text()).toBe(numbered(300))
+  })
+
+  it('made again, it is as things are now, not as they were (V4)', async () => {
+    const file = fakeFile(PATH, 'one')
+    openEvents()
+    const { doc, w } = await open()
+    viewOf(w).dispatch({ selection: { anchor: 2 } })
+    expect(viewOf(w).state.facet(EditorView.darkTheme)).toBe(true)
+    close(w)
+    file.writable = false
+    file.touch()
+    filesChanged(PATH)
+    await pause()
+    expect(doc.readonly).toBe('denied')
+    setWrap(true)
+    useTheme().value = 'light'
+    onTestFinished(() => void (useTheme().value = 'monokai'))
+    const { w: again } = await open()
+    const content = inside(again, '.cm-content')!
+    expect(content.getAttribute('contenteditable')).toBe('false')
+    expect(viewOf(again).state.readOnly).toBe(true)
+    expect(content.classList).toContain('cm-lineWrapping')
+    expect(viewOf(again).state.facet(EditorView.darkTheme)).toBe(false)
   })
 
   it('Ctrl+Z after a save takes it back, and that is saved too (V6)', async () => {
@@ -403,5 +427,6 @@ it('one step of indentation is what the first indented line has, or two spaces',
   expect(of('a\n    b\n\tc')).toBe('    ')
   expect(of('a\n   \n\tb')).toBe('\t')
   expect(of('a\n\t\tb')).toBe('\t')
+  expect(of('/**\n * Hi\n */\nclass A {\n    b')).toBe('    ')
   expect(of('a\nb')).toBe('  ')
 })

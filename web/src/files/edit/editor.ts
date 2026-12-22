@@ -143,6 +143,22 @@ export function changeBase<K extends keyof BaseOptions>(
 }
 
 /**
+ * Makes `extensions`, with `editorBase(options)` in them, the whole setup of a state that may have
+ * had one before. A compartment keeps what it held through `StateEffect.reconfigure`, whatever is
+ * in the new setup, so each is set as well: first, as CodeMirror would otherwise change the
+ * compartments of the old state.
+ */
+export function replaceSetup(options: BaseOptions, extensions: Extension): StateEffect<unknown>[] {
+  return [
+    changeBase('dark', options.dark),
+    changeBase('wrap', options.wrap),
+    changeBase('readOnly', options.readOnly),
+    changeBase('language', options.language),
+    StateEffect.reconfigure.of(extensions),
+  ]
+}
+
+/**
  * The language of a file named `name`, loaded when first asked for; `null` when it has none or
  * its code cannot be loaded: the file is then shown without colors.
  */
@@ -185,10 +201,13 @@ export function selectionAfter(
   return EditorSelection.single(moved(anchor), moved(head))
 }
 
-/** What one step of indentation is in `text`: as its first indented line has it. */
+/**
+ * What one step of indentation is in `text`: as its first indented line has it. The ` * ` lines of
+ * a comment on top are not indented, only lined up.
+ */
 export function indentOf(text: Text): string {
   for (const line of text.iterLines()) {
-    const indent = /^(?:\t| +)(?=\s*\S)/.exec(line)
+    const indent = /^(?:\t| +)(?!\s*(?:\*|$))/.exec(line)
     if (indent) return indent[0]
   }
   return '  '
