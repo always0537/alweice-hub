@@ -39,6 +39,8 @@ pub(crate) const TOKEN_LIFE_SECS: i64 = 120;
 /// The most tokens alive at once, every device's together.
 pub(crate) const MAX_TOKENS: usize = 50;
 const TOKEN_LEN: usize = 32;
+/// The most bytes of text kept for previews, every token's together.
+pub(crate) const MAX_TEXTS_BYTES: usize = 128 * 1024 * 1024;
 
 const NOT_FOUND: &str = "Not found.";
 const EXPIRED: &str = "This preview has expired. Close and reopen the file.";
@@ -75,10 +77,24 @@ pub(crate) struct Grant {
     /// `local` or a machine id.
     pub(crate) machine: String,
     pub(crate) style: PathStyle,
+    /// The page the token was asked for, spelled as [`path_of`] spells the address it is read
+    /// at ([`page_path`]).
+    pub(crate) path: String,
+}
+
+/// Why a text is not kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotKept {
+    /// The token is gone, or was issued to another device.
+    Gone,
+    /// The texts would be more than the limit together.
+    Full,
 }
 
 struct Entry {
     grant: Grant,
+    /// What the page reads as instead of its file. Not in `Grant`, which every read clones.
+    text: Option<Bytes>,
     /// Which was issued first: several can be issued within the same second.
     issued_seq: u64,
     expires_at: i64,
@@ -124,6 +140,7 @@ impl ViewTokens {
             token.clone(),
             Entry {
                 grant,
+                text: None,
                 issued_seq,
                 expires_at: now + TOKEN_LIFE_SECS,
             },
@@ -152,6 +169,47 @@ impl ViewTokens {
             .filter(|e| e.expires_at > now)
             .map(|e| e.grant.clone())
     }
+
+    /// Makes `token`'s page read as `text`, in place of any text it had. The token lives no
+    /// longer for it. When all the texts together would be more than `limit` bytes, nothing
+    /// changes.
+    pub(crate) fn keep_text(
+        &self,
+        token: &str,
+        id_hash: &str,
+        text: Bytes,
+        limit: usize,
+        now: i64,
+    ) -> Result<(), NotKept> {
+        let mut table = self.table();
+        // Expired tokens stay until something clears them: their texts must not count.
+        table.entries.retain(|_, e| e.expires_at > now);
+        let others: usize = table
+            .entries
+            .iter()
+            .filter(|(t, _)| t.as_str() != token)
+            .filter_map(|(_, e)| e.text.as_ref().map(Bytes::len))
+            .sum();
+        let entry = table
+            .entries
+            .get_mut(token)
+            .filter(|e| e.grant.id_hash == id_hash)
+            .ok_or(NotKept::Gone)?;
+        if others.saturating_add(text.len()) > limit {
+            return Err(NotKept::Full);
+        }
+        entry.text = Some(text);
+        Ok(())
+    }
+
+    /// The text kept for `path` (as [`path_of`] spells it), when it is the page of `token`.
+    pub(crate) fn text(&self, token: &str, path: &str, now: i64) -> Option<Bytes> {
+        self.table()
+            .entries
+            .get(token)
+            .filter(|e| e.expires_at > now && e.grant.path == path)
+            .and_then(|e| e.text.clone())
+    }
 }
 
 /// Bytes a path segment keeps as they are; `:` too, so `C:` reads as a drive.
@@ -169,23 +227,28 @@ fn encode_segment(segment: &str, out: &mut String) {
     }
 }
 
-/// The address of `path` (as `style` spells it) under `token`: forward slashes, without the one
-/// leading slash, each segment percent-encoded. `C:\a b` → `/files-view/<t>/C:/a%20b`,
-/// `\\s\sh\x` → `/files-view/<t>//s/sh/x`, `/home/x` → `/files-view/<t>/home/x`.
-pub(crate) fn view_url(token: &str, path: &str, style: PathStyle) -> String {
+/// What follows `/files-view/<token>/` in the address of `path` ([`view_url`]).
+fn address_rest(path: &str, style: PathStyle) -> String {
     let slashed = match style {
         PathStyle::Windows => path.replace('\\', "/"),
         PathStyle::Linux => path.to_string(),
     };
     let rest = slashed.strip_prefix('/').unwrap_or(&slashed);
-    let mut url = format!("{VIEW_PREFIX}{token}/");
+    let mut out = String::with_capacity(rest.len());
     for (i, segment) in rest.split('/').enumerate() {
         if i > 0 {
-            url.push('/');
+            out.push('/');
         }
-        encode_segment(segment, &mut url);
+        encode_segment(segment, &mut out);
     }
-    url
+    out
+}
+
+/// The address of `path` (as `style` spells it) under `token`: forward slashes, without the one
+/// leading slash, each segment percent-encoded. `C:\a b` → `/files-view/<t>/C:/a%20b`,
+/// `\\s\sh\x` → `/files-view/<t>//s/sh/x`, `/home/x` → `/files-view/<t>/home/x`.
+pub(crate) fn view_url(token: &str, path: &str, style: PathStyle) -> String {
+    format!("{VIEW_PREFIX}{token}/{}", address_rest(path, style))
 }
 
 fn hex(b: u8) -> Option<u8> {
@@ -224,6 +287,13 @@ pub(crate) fn path_of(rest: &str, style: PathStyle) -> Option<String> {
         PathStyle::Windows if decoded.starts_with('/') => format!("/{decoded}"),
         PathStyle::Windows => decoded,
     })
+}
+
+/// `path` as [`path_of`] gives it back from its address, so the two compare equal: `C:\a` is
+/// `C:/a` there.
+pub(crate) fn page_path(path: &str, style: PathStyle) -> String {
+    // Always decodes: the address was encoded from a `str`.
+    path_of(&address_rest(path, style), style).unwrap_or_default()
 }
 
 fn view_token_gone() -> ApiError {
@@ -286,6 +356,7 @@ pub(crate) async fn issue(
         id_hash,
         machine,
         style,
+        path: page_path(&path, style),
     };
     let token = state
         .files

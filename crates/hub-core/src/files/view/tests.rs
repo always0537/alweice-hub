@@ -1,12 +1,19 @@
-use super::{Grant, MAX_TOKENS, PathStyle, TOKEN_LIFE_SECS, ViewTokens, path_of, view_url};
+use axum::body::Bytes;
+
+use super::{
+    Grant, MAX_TOKENS, NotKept, PathStyle, TOKEN_LIFE_SECS, ViewTokens, page_path, path_of,
+    view_url,
+};
 
 const NOW: i64 = 1_800_000_000;
+const PAGE: &str = "/home/wc/index.html";
 
 fn grant(device: &str) -> Grant {
     Grant {
         id_hash: device.to_string(),
         machine: "local".to_string(),
         style: PathStyle::Linux,
+        path: PAGE.to_string(),
     }
 }
 
@@ -161,4 +168,118 @@ fn a_stray_percent_stays_and_bytes_that_are_not_utf8_do_not_decode() {
 fn the_os_string_picks_the_spelling() {
     assert_eq!(PathStyle::of_os("windows"), PathStyle::Windows);
     assert_eq!(PathStyle::of_os("linux"), PathStyle::Linux);
+}
+
+#[test]
+fn the_texts_kept_have_a_limit() {
+    const LIMIT: usize = 10;
+    let tokens = ViewTokens::default();
+    let keep = |token: &str, text: &'static str, now: i64| {
+        tokens.keep_text(token, "d1", Bytes::from_static(text.as_bytes()), LIMIT, now)
+    };
+    let text = |token: &str, now: i64| tokens.text(token, PAGE, now);
+    let a = tokens.issue(grant("d1"), NOW);
+    let b = tokens.issue(grant("d1"), NOW);
+    assert_eq!(keep(&a, "aaaaaa", NOW), Ok(()));
+    assert_eq!(keep(&b, "bbbbb", NOW), Err(NotKept::Full));
+    assert_eq!(text(&a, NOW).as_deref(), Some(&b"aaaaaa"[..]));
+    assert_eq!(text(&b, NOW), None);
+    assert_eq!(keep(&b, "bbbb", NOW), Ok(()));
+
+    // Its own old text is not counted, and stays when the new one does not fit.
+    assert_eq!(keep(&a, "AAAAAA", NOW), Ok(()));
+    assert_eq!(keep(&a, "aaaaaaa", NOW), Err(NotKept::Full));
+    assert_eq!(text(&a, NOW).as_deref(), Some(&b"AAAAAA"[..]));
+    assert_eq!(text(&b, NOW).as_deref(), Some(&b"bbbb"[..]));
+
+    // `a` expires, `b` was renewed: only `b` still counts.
+    assert!(tokens.renew(&b, "d1", NOW + 100));
+    let later = NOW + TOKEN_LIFE_SECS;
+    assert_eq!(text(&a, later), None);
+    assert_eq!(keep(&a, "", later), Err(NotKept::Gone));
+    assert_eq!(keep(&b, "bbbbbbbbbb", later), Ok(()));
+}
+
+#[test]
+fn a_token_pushed_out_takes_its_text_with_it() {
+    let tokens = ViewTokens::default();
+    let full = || Bytes::from_static(b"0123456789");
+    let first = tokens.issue(grant("d1"), NOW);
+    assert_eq!(tokens.keep_text(&first, "d1", full(), 10, NOW), Ok(()));
+    let mut last = String::new();
+    for _ in 0..MAX_TOKENS {
+        last = tokens.issue(grant("d1"), NOW);
+    }
+    assert_eq!(tokens.keep_text(&last, "d1", full(), 10, NOW), Ok(()));
+}
+
+#[test]
+fn a_text_neither_renews_its_token_nor_comes_from_another_device() {
+    let tokens = ViewTokens::default();
+    let token = tokens.issue(grant("d1"), NOW);
+    let keep = |device: &str, now: i64| {
+        tokens.keep_text(&token, device, Bytes::from_static(b"x"), 10, now)
+    };
+    assert_eq!(keep("d2", NOW), Err(NotKept::Gone));
+    assert_eq!(tokens.text(&token, PAGE, NOW), None);
+    assert_eq!(keep("d1", NOW + 100), Ok(()));
+    assert_eq!(tokens.get(&token, NOW + TOKEN_LIFE_SECS), None);
+}
+
+#[test]
+fn the_page_itself_and_nothing_else() {
+    let cases = [
+        (
+            "local",
+            PathStyle::Windows,
+            r"C:\a\b.html",
+            "C:/a/b.html",
+            "C:/a/c.html",
+        ),
+        (
+            "local",
+            PathStyle::Windows,
+            r"\\server\share\x.html",
+            "/server/share/x.html",
+            "server/share/x.html",
+        ),
+        (
+            "local",
+            PathStyle::Linux,
+            "/home/wc/a b/報告.html",
+            "home/wc/a%20b/%E5%A0%B1%E5%91%8A.html",
+            "home/wc/a%20b/style.css",
+        ),
+        (
+            "m1",
+            PathStyle::Windows,
+            r"D:\r\index.html",
+            "D:/r/index.html",
+            "C:/r/index.html",
+        ),
+        (
+            "m1",
+            PathStyle::Linux,
+            r"/r/a\b.html",
+            "r/a%5Cb.html",
+            "r/a/b.html",
+        ),
+    ];
+    for (machine, style, path, page, other) in cases {
+        let tokens = ViewTokens::default();
+        let token = tokens.issue(
+            Grant {
+                id_hash: "d1".to_string(),
+                machine: machine.to_string(),
+                style,
+                path: page_path(path, style),
+            },
+            NOW,
+        );
+        let text = Bytes::from_static(b"new");
+        assert_eq!(tokens.keep_text(&token, "d1", text, 10, NOW), Ok(()));
+        let read = |rest: &str| tokens.text(&token, &path_of(rest, style).unwrap(), NOW);
+        assert_eq!(read(page).as_deref(), Some(&b"new"[..]), "{path}");
+        assert_eq!(read(other), None, "{path}");
+    }
 }
