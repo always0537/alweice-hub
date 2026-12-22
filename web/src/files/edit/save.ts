@@ -55,6 +55,8 @@ interface Plan {
   bom: boolean
 }
 
+/** Not dropped, and still with a text: a Hub that cannot edit any more takes it away. */
+const hasText = (e: Entry) => isKept(e) && e.doc.state !== null
 /** What the user chose may be written. */
 const canWrite = (e: Entry) =>
   e.doc.phase === 'ready' && e.doc.state !== null && e.away === null && canAsk(e)
@@ -293,7 +295,7 @@ async function readBase(e: Entry): Promise<void> {
   } catch {
     return
   }
-  if (!isKept(e)) return
+  if (!hasText(e)) return
   if (r.hash !== e.baseHash) {
     applied(e, r)
     return
@@ -361,11 +363,11 @@ async function writeOver(
   try {
     r = await readWhole(e)
   } catch (error) {
-    if ((await isBlocked(e, error)) || !isKept(e)) return 'failed'
+    if ((await isBlocked(e, error)) || !hasText(e)) return 'failed'
     refused(e, error, true)
     return e.gone ? 'stale' : 'failed'
   }
-  if (!isKept(e)) return 'failed'
+  if (!hasText(e)) return 'failed'
   // The rest of what was typed, when the disk has something of the user's own by now.
   const goOn = async () => {
     if (e.doc.rev !== rev) return 'stale'
@@ -409,7 +411,7 @@ export async function useTheirs(e: Entry): Promise<void> {
   await exclusive(e, async () => {
     try {
       const r = await readWhole(e)
-      if (!isKept(e)) return
+      if (!hasText(e)) return
       if (e.doc.state!.doc !== doc) {
         // Typed since: those words were not among the ones given up.
         applied(e, r)
@@ -421,7 +423,7 @@ export async function useTheirs(e: Entry): Promise<void> {
       take(e, r)
       refresh(e)
     } catch (error) {
-      if (!(await isBlocked(e, error)) && isKept(e)) refused(e, error, true)
+      if (!(await isBlocked(e, error)) && hasText(e)) refused(e, error, true)
     }
   })
 }
@@ -476,7 +478,7 @@ export async function reopenWith(e: Entry, encoding: string): Promise<void> {
       try {
         const opts = { encoding, editing: isEditing(e) }
         const r = (await readEdit(e.machine, e.path, opts)) as EditText
-        if (!isKept(e)) return true
+        if (!hasText(e)) return true
         if (unsaved(e)) return false
         e.picked = encoding
         e.size = r.size
@@ -486,7 +488,7 @@ export async function reopenWith(e: Entry, encoding: string): Promise<void> {
       } catch (error) {
         // Otherwise what is shown stays, as it was read before.
         const blocked = await isBlocked(e, error)
-        if (!blocked && isKept(e) && codeOf(error) === 'FILE_NOT_FOUND') wentAway(e)
+        if (!blocked && hasText(e) && codeOf(error) === 'FILE_NOT_FOUND') wentAway(e)
       }
       return true
     })

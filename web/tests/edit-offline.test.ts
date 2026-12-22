@@ -167,6 +167,38 @@ describe('the Hub back while a machine is still away', () => {
   })
 })
 
+describe('a Hub that cannot edit any more, found out while a file is read', () => {
+  for (const [name, choose] of [
+    ['useTheirs', (doc: EditDoc) => doc.useTheirs()],
+    ['keepMine', (doc: EditDoc) => doc.keepMine(doc.theirsHash!)],
+    ['reopenWith', (doc: EditDoc) => doc.reopenWith('big5')],
+  ] as const) {
+    for (const fails of [false, true]) {
+      it(`${name}, the read ${fails ? 'failing' : 'answered'}: no text shows`, async () => {
+        machine()
+        const [file, doc] = await opened('m1')
+        if (name !== 'reopenWith') {
+          typeAtEnd(doc, 'c')
+          file.set('theirs')
+          await wait(1000)
+        }
+        if (fails) file.failReads('FILE_UNREADABLE')
+        const release = file.holdReads()
+        const done = choose(doc)
+        await arrive()
+        doc.discard()
+        machine({ features: ['files'] })
+        await arrive()
+        release()
+        await done
+        await arrive()
+        expect(doc).toMatchObject({ phase: 'ready', readonly: 'outdated', state: null })
+        expect(doc).toMatchObject({ notice: null, stuck: false })
+      })
+    }
+  }
+})
+
 describe('a choice made while the Hub cannot be reached', () => {
   it('is not carried out later: what it was about did not show', async () => {
     const [file, doc] = await opened('local')
