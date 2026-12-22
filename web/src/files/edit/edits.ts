@@ -112,7 +112,7 @@ function makeEntry(m: MachineId, path: string): Entry {
     told: null,
     inTab: false,
     ask: false,
-    asking: false,
+    asking: null,
     epoch: 0,
     reach: reachOf(m),
     stopWatch: () => {},

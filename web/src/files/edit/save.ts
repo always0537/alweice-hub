@@ -73,7 +73,8 @@ const planOf = (e: Entry): Plan => ({
 
 /**
  * Runs `task` as the one thing that writes the file. It starts at once, so its first request goes
- * out before this returns; the caller sees to it that nothing else is `running`.
+ * out before this returns. The caller waits until nothing is `running`, and awaits nothing between
+ * seeing that and this: all who waited for the same save go on together, and only one may start.
  */
 function exclusive<T>(e: Entry, task: () => Promise<T>): Promise<T> {
   // A read on its way may be of the content before this.
@@ -295,14 +296,9 @@ async function readBase(e: Entry): Promise<void> {
 /** Without `known`, the text always comes. */
 const readWhole = async (e: Entry) => (await readNow(e, isEditing(e))) as EditText
 
-/** Waits until nothing writes the file. */
-async function idle(e: Entry): Promise<void> {
-  while (e.running) await e.running
-}
-
 /** Tries again what failed, also in a file that has become one that cannot be edited. */
 export async function retrySave(e: Entry): Promise<void> {
-  await idle(e)
+  while (e.running) await e.running
   if (!isKept(e) || !unsaved(e) || (e.failure ?? e.unread) === null) return
   if (canWrite(e) && !e.gone && e.theirs === null) await exclusive(e, () => save(e))
 }
@@ -331,7 +327,7 @@ export async function keepMine(
   seen: string,
   convert = false,
 ): Promise<'saved' | 'stale' | 'failed'> {
-  await idle(e)
+  while (e.running) await e.running
   if (!isKept(e)) return 'failed'
   if (!unsaved(e)) return 'saved'
   if (!canWrite(e)) return 'failed'
@@ -362,6 +358,11 @@ async function writeOver(
     if (!canSave(e)) return 'stale'
     return (await save(e, false, convert)) ? 'saved' : 'failed'
   }
+  if (!unsaved(e)) {
+    // Discarded meanwhile: there is no mine to write any more.
+    applied(e, r)
+    return 'stale'
+  }
   if (r.hash !== seen) {
     applied(e, r)
     return goOn()
@@ -386,7 +387,7 @@ async function writeOver(
 }
 
 export async function useTheirs(e: Entry): Promise<void> {
-  await idle(e)
+  while (e.running) await e.running
   if (!isKept(e) || !canWrite(e) || e.theirs === null) return
   await exclusive(e, async () => {
     try {
@@ -404,7 +405,7 @@ export async function useTheirs(e: Entry): Promise<void> {
 }
 
 export async function saveAgain(e: Entry, convert = false): Promise<void> {
-  await idle(e)
+  while (e.running) await e.running
   if (!isKept(e) || !unsaved(e) || !e.gone || !canWrite(e)) return
   await exclusive(e, async () => {
     e.attempt = null
@@ -416,7 +417,7 @@ export async function saveAgain(e: Entry, convert = false): Promise<void> {
 }
 
 export async function convertToUtf8(e: Entry): Promise<void> {
-  await idle(e)
+  while (e.running) await e.running
   if (!isKept(e) || !canWrite(e)) return
   if (unsaved(e) && e.gone) return saveAgain(e, true)
   if (unsaved(e) && e.theirs !== null) {
@@ -430,7 +431,7 @@ export async function reopenWith(e: Entry, encoding: string): Promise<void> {
   let done = false
   while (!done) {
     if (!isKept(e) || e.doc.stuck || !canWrite(e) || !(await flush(e))) return
-    await idle(e)
+    while (e.running) await e.running
     // Typed meanwhile: saved first, as it would be lost otherwise.
     if (unsaved(e)) continue
     done = await exclusive(e, async () => {

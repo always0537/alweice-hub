@@ -121,8 +121,8 @@ export interface Entry {
   inTab: boolean
   /** To be read as soon as that can be. */
   ask: boolean
-  /** A read is on its way. */
-  asking: boolean
+  /** The `epoch` of the newest read on its way. An older one, overtaken, starts none again. */
+  asking: number | null
   /** Goes up when a read on its way is of no use any more. */
   epoch: number
   reach: Reach

@@ -1,7 +1,7 @@
 // Keeping an edited file and the disk together (PRD-40). The watch only says that a file may have
 // changed; whether it did is asked of the core, which compares hashes. A read gives way: when
 // something newer happened to the entry while it was on its way (`epoch`), its answer is dropped
-// and the file is read again if there is still a reason to.
+// and the file is read again.
 import { ChangeSet, type Text } from '@codemirror/state'
 import { ApiError } from '../../api'
 import { lockState } from '../../lock'
@@ -35,7 +35,7 @@ export const canAsk = (e: Entry) =>
  * did not answer the last time.
  */
 export function look(e: Entry, again = false): void {
-  if (!isKept(e) || e.finding || e.asking || e.running || !canAsk(e)) return
+  if (!isKept(e) || e.finding || e.asking !== null || e.running || !canAsk(e)) return
   if (e.away !== null && !again) return
   const changed = e.stat !== null && statKey(e.stat) !== e.known
   if (!changed) e.stat = null
@@ -49,6 +49,7 @@ export function look(e: Entry, again = false): void {
 }
 
 export function wentAway(e: Entry): void {
+  forgetUndone(e)
   if (!e.gone) e.attempt = null
   e.gone = true
   e.theirs = null
@@ -89,11 +90,11 @@ function ownOf(e: Entry, text: Text): { doc: Text; rest: ChangeSet } | null {
 
 /** Asks what the disk has now and acts on it. */
 export async function ask(e: Entry): Promise<void> {
-  const { stat, path } = e
+  const { stat } = e
   e.stat = null
   e.ask = false
-  e.asking = true
   const epoch = ++e.epoch
+  e.asking = epoch
   const editing = isEditing(e)
   let answer: EditText | EditSame | null = null
   let error: unknown = null
@@ -103,7 +104,7 @@ export async function ask(e: Entry): Promise<void> {
     error = x
   }
   const lost = error !== null && (await isBlocked(e, error))
-  e.asking = false
+  if (e.asking === epoch) e.asking = null
   if (!isKept(e)) return
   if (lost) {
     // Not at once again: what is in the way must go first.
@@ -112,16 +113,16 @@ export async function ask(e: Entry): Promise<void> {
   }
   answered(e)
   if (e.epoch !== epoch) {
-    // What the watch said of an old path says nothing of the new one.
-    if (stat === null || e.path !== path) e.ask = true
-    else e.stat ??= stat
+    // Not by what the watch said before it: that may be older than what is known by now.
+    e.ask = true
   } else if (answer !== null) {
     applied(e, answer)
   } else {
     // Typed in while it was read as a file nobody edits.
     if (!editing && isEditing(e) && codeOf(error) === 'TOO_BIG') return ask(e)
     refused(e, error)
-    if (stat !== null) e.known = statKey(stat)
+    // Not when it was not found: the watch saying that it is there is news then.
+    if (stat !== null && !e.gone) e.known = statKey(stat)
   }
   resume(e)
   look(e)
@@ -142,11 +143,16 @@ export function applied(e: Entry, r: EditText | EditSame): void {
     e.attempt = null
     // Nothing sent is there, but it may still be written: forgotten only when the disk has what
     // is shown.
-    if (e.changes.empty) e.sents = []
+    forgetUndone(e)
     if (!unsaved(e)) setAccess(e, r)
   } else if (!unsaved(e)) {
     take(e, r)
-  } else if (!takeOwn(e, r)) {
+  } else if (takeOwn(e, r)) {
+    // Saved after all.
+  } else if (e.changes.empty) {
+    // Only something sent was in doubt, and it is not there: the user has nothing to decide.
+    take(e, r)
+  } else {
     // What was sent can no longer be written once the disk has other content than it was made to.
     // With the content the user decided about still there, `keepMine` may yet be.
     if (r.hash !== e.theirs) e.sents = []
@@ -200,6 +206,7 @@ export async function isBlocked(e: Entry, error: unknown): Promise<boolean> {
 
 /** What a read that failed says of the file; `chosen`: it was for something the user chose. */
 export function refused(e: Entry, error: unknown, chosen = false): void {
+  forgetUndone(e)
   const code = codeOf(error)
   if (code === 'FILE_NOT_FOUND' && e.doc.state !== null) return wentAway(e)
   if (unsaved(e)) {
@@ -218,6 +225,11 @@ export function refused(e: Entry, error: unknown, chosen = false): void {
   e.doc.readonly = null
   e.size = 0
   e.known = null
+}
+
+/** What was sent and then undone is no unsaved word once the disk is known not to have it. */
+function forgetUndone(e: Entry): void {
+  if (e.changes.empty) e.sents = []
 }
 
 const REASONS = ['IN_USE', 'PERMISSION_DENIED', 'DISK_FULL']

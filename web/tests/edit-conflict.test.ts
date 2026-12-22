@@ -192,6 +192,25 @@ describe('keeping mine', () => {
   }
 })
 
+describe('choosing more than once', () => {
+  it('while a save is on its way: only one writes at a time', async () => {
+    await conflict('theirs')
+    const seen = doc.theirsHash!
+    const release = file.holdSaves()
+    const first = doc.keepMine(seen)
+    await arrive()
+    const others = [doc.keepMine(seen), doc.useTheirs(), doc.retry(), doc.keepMine(seen)]
+    typeAtEnd(doc, '!')
+    release()
+    expect(await first).toBe('saved')
+    await Promise.all(others)
+    await pause()
+    expect(file.saves).toHaveLength(2)
+    expect(file.text).toBe('one\ntwo\nthree\nmine!')
+    expect(doc).toMatchObject(SAVED)
+  })
+})
+
 describe('using theirs', () => {
   it('theirs is what the disk has', async () => {
     await conflict('theirs')
@@ -325,6 +344,32 @@ describe('deleted while something is unsaved', () => {
     file.set('new')
     await heard()
     expect(doc.text()).toBe('new')
+  })
+
+  it('discard while a save is on its way that others were faster than shows theirs', async () => {
+    await opened('base')
+    typeAtEnd(doc, ' mine')
+    const release = file.holdSaves()
+    await pause()
+    doc.discard()
+    file.set('theirs')
+    release()
+    await arrive()
+    expect(doc.text()).toBe('theirs')
+    expect(doc).toMatchObject(SAVED)
+  })
+
+  it('discard while keepMine reads: nothing is written over theirs', async () => {
+    await conflict('theirs')
+    const release = file.holdReads()
+    const kept = doc.keepMine(doc.theirsHash!)
+    await arrive()
+    doc.discard()
+    release()
+    expect(await kept).toBe('stale')
+    await pause()
+    expect(file).toMatchObject({ text: 'theirs', saves: [] })
+    expect(doc.text()).toBe('theirs')
   })
 
   it('discard of a file others changed shows theirs', async () => {
@@ -505,6 +550,15 @@ describe('another encoding', () => {
     await heard()
     expect(file.reads.at(-1)).not.toHaveProperty('encoding')
     expect(doc.text()).toBe('中')
+  })
+
+  it('converting a file others just changed shows theirs first', async () => {
+    await opened('ab', { encoding: 'big5' })
+    file.set('theirs')
+    await doc.convertToUtf8()
+    expect(doc.text()).toBe('theirs')
+    expect(doc).toMatchObject({ notice: null, stuck: false })
+    expect(file).toMatchObject({ text: 'theirs', encoding: 'big5' })
   })
 
   it('read again when it is back, it can be edited again', async () => {

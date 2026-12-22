@@ -6,7 +6,7 @@ import { resetKeepalive } from '../src/files/edit/api'
 import { type EditDoc, openEdit } from '../src/files/edit/edits'
 import { machinesState } from '../src/machines'
 import { session } from '../src/session'
-import { arrive, type FakeFile, fakeFile, typeAtEnd } from './edit-helpers'
+import { arrive, edit, type FakeFile, fakeFile, typeAtEnd } from './edit-helpers'
 import { box } from './file-tab-helpers'
 import { answer, calls, state, useFakeCore } from './harness'
 
@@ -206,6 +206,29 @@ describe('an earlier save written late', () => {
     expect(file.text).toBe('abc')
     expect(doc.notice).toEqual({ kind: 'failed', detail: 'DISK_FULL' })
   })
+})
+
+describe('a save without an answer, undone meanwhile', () => {
+  for (const [name, change, expected] of [
+    ['changed by others', (f: FakeFile) => f.set('theirs'), { phase: 'ready', text: 'theirs' }],
+    ['deleted', (f: FakeFile) => f.remove(), { phase: 'ready', text: 'ab' }],
+    ['binary by now', (f: FakeFile) => f.set('\0'), { phase: 'not-text', text: '' }],
+  ] as const) {
+    it(`${name}: there is nothing to decide, what is there shows`, async () => {
+      const [file, doc] = await opened('local')
+      file.loseSaves('unwritten')
+      typeAtEnd(doc, 'c')
+      await wait(1000)
+      const end = doc.state!.doc.length
+      edit(doc, end - 1, end, '')
+      file.loseSaves(null)
+      change(file)
+      await wait(60_000)
+      expect({ phase: doc.phase, text: doc.text() }).toEqual(expected)
+      expect(doc).toMatchObject({ notice: null, stuck: false })
+      expect(file.saves).toHaveLength(1)
+    })
+  }
 })
 
 describe('the Hub that cannot be reached', () => {
