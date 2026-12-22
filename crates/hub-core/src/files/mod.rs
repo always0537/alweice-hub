@@ -107,6 +107,10 @@ impl Files {
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(list::LIST_PATH, axum::routing::get(list::list))
+        .route(
+            roots::ROOTS_PATH,
+            axum::routing::get(roots::list).post(roots::add),
+        )
         .route(stat::STAT_PATH, axum::routing::post(stat::stat))
         .route(content::CONTENT_PATH, axum::routing::get(content::content))
         .route(content::RAW_PATH, axum::routing::get(content::raw))
