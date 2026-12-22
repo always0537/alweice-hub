@@ -18,6 +18,7 @@ import { sessionsOf } from '../sessions'
 import { openRightPanel, rightPanelShown } from '../workspace/layout'
 import { activeTab, tabs, type Tab } from '../workspace/tabs'
 import { filesSupport } from './api'
+import { closePanesGone, panesToKeep, restorePanes } from './extraPanes'
 import { noteLoaded } from './keptScroll'
 import {
   allPanes,
@@ -113,7 +114,7 @@ function record(owner: string, loc: PanelLocation): void {
 }
 
 /** Another machine that is known not to be there any more. */
-const machineGone = (m: MachineId) =>
+export const machineGone = (m: MachineId) =>
   m !== 'local' && machinesState.loaded && !machinesState.order.includes(m)
 
 export function keepMain(): void {
@@ -304,11 +305,11 @@ const signedOut = () => session.phase === 'ready' && !session.signedIn
 function signOut(): void {
   forgetRecords()
   setPinned(false)
-  // After: unpinning is written as it happens.
+  restorePanes([])
+  // After: unpinning and closing the lists are written as they happen.
   forgetPanes()
   panelState.owner = null
   moveTo(panes.main, null)
-  panes.extra = []
   panelState.revealed = null
   pending = null
   tabSeen = false
@@ -353,7 +354,7 @@ export function startFilePanel(): void {
   panes.main.location = saved.pinned
   panes.main.scrollTop = 0
   panelState.owner = null
-  panes.extra = []
+  restorePanes(saved.extra)
   panelState.revealed = null
   pending = null
   tabSeen = false
@@ -362,9 +363,10 @@ export function startFilePanel(): void {
   records = readRecords()
   scope = effectScope()
   scope.run(() => {
+    const kept = () => ({ pinned: pinned.value ? panes.main.location : null, extra: panesToKeep() })
     watch(
-      () => (pinned.value ? JSON.stringify(panes.main.location) : null),
-      () => writePanes({ pinned: pinned.value ? panes.main.location : null }),
+      () => JSON.stringify(kept()),
+      () => writePanes(kept()),
       { flush: 'sync' },
     )
     watch(
@@ -411,6 +413,7 @@ export function startFilePanel(): void {
       },
       { immediate: true },
     )
+    closePanesGone()
     // Locking forgets the folders read; unlocking reads them again where the panel was.
     watch(
       () => lockState.locked,

@@ -2,21 +2,30 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { MachineView, Session } from '../src/api'
 import { clipboard, setClipboard } from '../src/files/clipboard'
-import { addPane, closePane, paneWidth } from '../src/files/extraPanes'
+import { addPane, closePane, paneWidth, setPaneWidth } from '../src/files/extraPanes'
+import { retargetPath } from '../src/files/manage'
 import type { PanelLocation } from '../src/files/panel'
 import { panes, setMachine, setRoot, toggleExpanded } from '../src/files/panes'
+import { pinMain } from '../src/files/pin'
+import { PANES_KEY, PANES_LAST_KEY } from '../src/files/savedPanes'
 import { folderOf, resetTree } from '../src/files/tree'
 import { clearSelection, selection } from '../src/files/treeActions'
+import { lockNow, lockState } from '../src/lock'
+import { resetSession } from '../src/session'
+import { resetSessions } from '../src/sessions'
 import {
   closeRightPanel,
   openRightPanel,
   resetRightPanel,
   rightPanel,
 } from '../src/workspace/layout'
-import { give, useAnyCore } from './any-core'
+import { activeTab, openFile } from '../src/workspace/tabs'
+import { give, kinds, useAnyCore } from './any-core'
 import {
   answer,
   calls,
+  error,
+  lastSocket,
   later,
   open,
   router,
@@ -286,5 +295,263 @@ describe('the buttons of a list (V9)', () => {
     expect(has('main', both)).toEqual(both.map(() => true))
     expect(has(id, both)).toEqual(both.map(() => true))
     expect(listOf(id).get(added[0]!).attributes('aria-label')).toBe('Close panel')
+  })
+})
+
+const both = () => [sessionStorage.getItem(PANES_KEY), localStorage.getItem(PANES_LAST_KEY)]
+const kept = (...extra: unknown[]) => JSON.stringify({ pinned: null, extra, active: 0 })
+const places = () => panes.extra.map((p) => ({ ...p.location, width: paneWidth(p.id) }))
+
+/** The page loaded again: the storage stays, what the page knew goes. */
+async function reload() {
+  wrapper.unmount()
+  resetSession()
+  resetSessions()
+  resetRightPanel()
+  await start()
+}
+
+async function lockAndUnlock() {
+  lockNow()
+  await settle()
+  answer('POST /api/unlock', { status: 204 })
+  await wrapper.get('[data-test=lock-password]').setValue('pw')
+  await wrapper.get('[data-test=lock-screen] form').trigger('submit')
+  await settle()
+  expect(lockState.locked).toBe(false)
+}
+
+const MANY = Array.from({ length: 200 }, (_, i) => file(`f${i}`))
+const treeOf = (id: string) => listOf(id).get('[data-test=tree]').element as HTMLElement
+async function scrollTree(id: string, top: number) {
+  treeOf(id).scrollTop = top
+  treeOf(id).dispatchEvent(new Event('scroll'))
+  await settle()
+}
+
+let seq = 0
+async function machineEvent(type: string, data: unknown) {
+  lastSocket().serverSend({ machine: 'local', seq: ++seq, type, session: null, data })
+  await settle()
+}
+
+describe('kept for the window (V10, V11)', () => {
+  const X = { ...loc('/w/x', ['/w/x/a']), width: 300 }
+  const R = { ...loc('/r', [], 'm1'), width: 280 }
+
+  async function two() {
+    give(LIST('/w/x'), page('/w/x', [dir('a'), ...MANY]))
+    await start()
+    addPane({ machine: 'local', path: '/w/x' })
+    addPane({ machine: 'm1', path: '/r' })
+    toggleExpanded(extra(0), '/w/x/a')
+    setPaneWidth(ids()[0]!, 300)
+    await settle()
+  }
+
+  it('loaded again, the lists are as they were, from their top', async () => {
+    await two()
+    expect(both()).toEqual([kept(X, R), kept(X, R)])
+    await scrollTree(ids()[0]!, 840)
+    expect(extra(0).scrollTop).toBe(840)
+    const before = ids()
+
+    await reload()
+    expect(places()).toEqual([X, R])
+    expect(ids()).not.toEqual(before)
+    expect(drawn()).toEqual(['main', ...ids()])
+    expect(panes.extra.map((p) => p.scrollTop)).toEqual([0, 0])
+    expect(treeOf(ids()[0]!).scrollTop).toBe(0)
+  })
+
+  it('back before the page is fitted: the window leaves room, so the sidebar stays', async () => {
+    await two()
+    setWidth(1000)
+    await settle()
+    expect(cols()).toBe('280px minmax(0,1fr) 240px')
+    await reload()
+    expect(cols()).toBe('280px minmax(0,1fr) 240px')
+  })
+
+  it('locking keeps them; signing out forgets them', async () => {
+    answer('POST /api/auth/logout', { status: 204 })
+    await two()
+    await lockAndUnlock()
+    expect(places()).toEqual([X, R])
+    await wrapper.get('[data-test=sign-out]').trigger('click')
+    await settle()
+    expect(ids()).toEqual([])
+    expect(both()).toEqual([null, null])
+  })
+
+  it('a new window starts from the last one changed, and is on its own from there', async () => {
+    localStorage.setItem(PANES_LAST_KEY, kept(X, R))
+    await start()
+    expect(places()).toEqual([X, R])
+    // The other window closes one.
+    localStorage.setItem(PANES_LAST_KEY, kept(R))
+    await reload()
+    expect(places()).toEqual([X, R])
+  })
+
+  it('what cannot be read is left out, alone; a width goes back into 220 to 480', async () => {
+    const { width: _, ...noWidth } = X
+    sessionStorage.setItem(
+      PANES_KEY,
+      kept({ machine: 'local', width: 280 }, noWidth, { ...X, width: '300' }, null, X, {
+        ...R,
+        width: 9000,
+      }, { ...R, width: 1 }),
+    )
+    await start()
+    expect(places()).toEqual([X, { ...R, width: 480 }, { ...R, width: 220 }])
+  })
+
+  it('no list of lists is no lists', async () => {
+    sessionStorage.setItem(PANES_KEY, JSON.stringify({ pinned: null, extra: { 0: X }, active: 0 }))
+    await start()
+    expect(ids()).toEqual([])
+  })
+})
+
+describe('its machine and its folder (V12, V13)', () => {
+  it('the machine removed: its lists close, the others and the focus stay', async () => {
+    await start()
+    addPane({ machine: 'm1', path: '/r' })
+    addPane({ machine: 'local', path: '/w/x' })
+    addPane({ machine: 'm1', path: '/s' })
+    await settle()
+    const stays = ids()[1]!
+    const field = listOf(stays).get('[data-test=panel-path]').element as HTMLElement
+    field.focus()
+    await machineEvent('machine.removed', { id: 'm1', name: 'B' })
+    expect(ids()).toEqual([stays])
+    expect(document.activeElement).toBe(field)
+  })
+
+  it('kept on a machine: closed only once the machines are known not to have it', async () => {
+    sessionStorage.setItem(PANES_KEY, kept({ ...loc('/r', [], 'm1'), width: 280 }))
+    const machines = later()
+    signedInWith()
+    answer('GET /api/machines', machines.reply)
+    await open('/sessions/S1')
+    openRightPanel()
+    await settle()
+    expect(ids()).toHaveLength(1)
+    machines.give({ status: 200, body: { machines: [], configHosts: [] } })
+    await settle()
+    expect(ids()).toEqual([])
+  })
+
+  it('the machine offline: what was read stays, greyed, and the others go on', async () => {
+    give(LIST('/r', 0, 'm1'), page('/r', [file('r.txt')]))
+    await start()
+    const id = addPane({ machine: 'm1', path: '/r' })
+    await settle()
+    await machineEvent('machine.state', { id: 'm1', state: 'offline' })
+    expect(listOf(id).get('[data-test=tree-name]').text()).toBe('r.txt')
+    expect(treeOf(id).dataset.stale).toBe('true')
+    expect(listOf(id).find('[data-test=panel-offline]').exists()).toBe(true)
+    expect(treeOf('main').dataset.stale).toBeUndefined()
+    expect(listOf('main').find('[data-test=panel-offline]').exists()).toBe(false)
+  })
+
+  it('the folder gone: the list stays and says why', async () => {
+    give(LIST('/w/gone'), error(404, 'DIR_NOT_FOUND', 'No such folder.'))
+    await start()
+    const id = addPane({ machine: 'local', path: '/w/gone' })
+    await settle()
+    expect(ids()).toEqual([id])
+    expect(listOf(id).get('[data-test=panel-error]').text()).toContain('No such folder.')
+    expect(listOf('main').find('[data-test=panel-error]').exists()).toBe(false)
+  })
+
+  it('the folder renamed in the Hub: the list, and what is kept, go along', async () => {
+    await start()
+    addPane({ machine: 'local', path: '/w/old/in' })
+    await settle()
+    await retargetPath('local', '/w/old', '/w/new')
+    await settle()
+    expect(extra(0).location).toEqual(loc('/w/new/in'))
+    expect(both()[0]).toBe(kept({ ...loc('/w/new/in'), width: 280 }))
+    expect(folderOf('local', '/w/new/in')?.status).toBe('ready')
+  })
+})
+
+describe('how far a list is scrolled (V14)', () => {
+  it('is the same after the panel was closed', async () => {
+    give(LIST('/w/x'), page('/w/x', MANY))
+    await start()
+    const id = addPane({ machine: 'local', path: '/w/x' })
+    await settle()
+    await scrollTree(id, 840)
+    closeRightPanel()
+    await settle()
+    expect(byTest('tree').exists()).toBe(false)
+    openRightPanel()
+    await settle()
+    expect(treeOf(id).scrollTop).toBe(840)
+  })
+
+  it('and after locking, once as many items as before are read again', async () => {
+    const PAGE = 2000
+    const part = (offset: number) => {
+      const names = Array.from({ length: PAGE }, (_, i) => file(`b${offset + i}`))
+      const p = page('/w/x/big', names, { parent: '/w/x' })
+      return { ...p, body: { ...p.body, total: 5000, offset } }
+    }
+    give(LIST('/w/x'), page('/w/x', [dir('big'), ...MANY]))
+    for (const at of [0, PAGE]) give(LIST('/w/x/big', at), part(at))
+    give(LIST('/w/x/big', 2 * PAGE), 'pending')
+    await start()
+    const id = addPane({ machine: 'local', path: '/w/x' })
+    toggleExpanded(extra(0), '/w/x/big')
+    await settle()
+    await scrollTree(id, PAGE * 28 - 700)
+    expect(folderOf('local', '/w/x/big')).toMatchObject({ entries: { length: 2 * PAGE } })
+    const top = 1000 * 28
+    await scrollTree(id, top)
+    calls.length = 0
+    const second = later()
+    give(LIST('/w/x/big', PAGE), second.reply)
+
+    await lockAndUnlock()
+    expect([0, PAGE].map((at) => listed(LIST('/w/x/big', at)))).toEqual([1, 1])
+    // On the way back what the browser shows is not yet the list's place.
+    treeOf(id).scrollTop = 5000
+    treeOf(id).dispatchEvent(new Event('scroll'))
+    expect(extra(0).scrollTop).toBe(top)
+    second.give(part(PAGE))
+    await settle()
+    expect(treeOf(id).scrollTop).toBe(top)
+    expect(listed(LIST('/w/x/big', 2 * PAGE))).toBe(0)
+    await scrollTree(id, 560)
+    expect(extra(0).scrollTop).toBe(560)
+  })
+
+  it("a file's tab marks the file and leaves it; a path typed scrolls its list alone", async () => {
+    give(LIST('/w/x'), page('/w/x', MANY))
+    kinds['/w/x/f150'] = 'file'
+    await start()
+    setRoot(panes.main, '/w/x')
+    pinMain()
+    const id = addPane({ machine: 'local', path: '/w/x' })
+    const other = addPane({ machine: 'local', path: '/w/x' })
+    await settle()
+    const tops = () => ['main', id, other].map((i) => treeOf(i).scrollTop > 100 * 28)
+    openFile('local', '/w/x/f5')
+    await settle()
+    const marked = (i: string) => listOf(i).findAll('[data-test=tree-row][data-revealed]').length
+    expect(['main', id, other].map(marked)).toEqual([1, 1, 1])
+    openFile('local', '/w/x/f150')
+    await settle()
+    expect(tops()).toEqual([false, false, false])
+
+    const field = listOf(id).get('[data-test=panel-path]')
+    await field.setValue('/w/x/f150')
+    await field.trigger('keydown', { key: 'Enter' })
+    await settle()
+    expect(activeTab.value).toMatchObject({ kind: 'file', path: '/w/x/f150' })
+    expect(tops()).toEqual([false, true, false])
   })
 })

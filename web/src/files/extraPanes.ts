@@ -1,10 +1,13 @@
 // The file lists added beside the main one (PRD-43 I7): each stays where the user puts it, and has
-// a width of its own. What is the same for every list is in panes.ts.
-import { computed, nextTick, reactive } from 'vue'
+// a width of its own, kept with its place for this window (savedPanes.ts). What is the same for
+// every list is in panes.ts.
+import { computed, nextTick, reactive, watch } from 'vue'
 import type { MachineId } from '../api'
 import { clampWidth, openRightPanel, RIGHT_PANEL_WIDTH, rightPanel } from '../workspace/layout'
 import { forgetLoaded } from './keptScroll'
+import { machineGone } from './panel'
 import { allPanes, MAIN, type PaneId, panes } from './panes'
+import type { SavedPane } from './savedPanes'
 import { closeTransfers } from './transfersView'
 
 /** The widths of the lists added; the main one's is the files panel's own (`rightPanel`). */
@@ -60,6 +63,29 @@ export function addPane(at?: { machine: MachineId; path: string }): PaneId {
   openRightPanel()
   void showPane(id)
   return id
+}
+
+/** Puts back the lists kept, in place of any there. */
+export function restorePanes(saved: SavedPane[]): void {
+  widths.clear()
+  panes.extra = saved.map(({ width, ...location }) => {
+    const id = `p${++lastId}`
+    widths.set(id, width)
+    return { id, location, scrollTop: 0, moves: 0 }
+  })
+}
+
+/** The lists added, as they are kept. */
+export const panesToKeep = (): SavedPane[] =>
+  panes.extra.flatMap(({ id, location }) => (location ? [{ ...location, width: paneWidth(id) }] : []))
+
+/** Closes the lists on a machine once it is removed; the focus stays where it is. */
+export function closePanesGone(): void {
+  watch(
+    () => panes.extra.filter((p) => p.location && machineGone(p.location.machine)).map((p) => p.id),
+    (gone) => gone.forEach(closePane),
+    { immediate: true },
+  )
 }
 
 export function closePane(id: PaneId): void {

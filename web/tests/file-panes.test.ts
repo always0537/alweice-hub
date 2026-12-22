@@ -257,7 +257,8 @@ describe('a folder renamed (V9)', () => {
     const elsewhere = addPane('p2', at('/w/p/docs', [], 'm1'))
     toggleExpanded(panes.main, '/w/p/docs')
     await draw(pane)
-    reveal('local', '/w/p/docs/in/x', 'p1')
+    // Not there yet, so still to be scrolled to.
+    reveal('local', '/w/p/docs/in/later', 'p1')
     await settle()
     const moves = allPanes().map((p) => p.moves)
 
@@ -267,7 +268,7 @@ describe('a folder renamed (V9)', () => {
     expect(elsewhere.location).toEqual(at('/w/p/docs', [], 'm1'))
     expect(panelState.revealed).toEqual({
       machine: 'local',
-      path: '/w/p/notes/in/x',
+      path: '/w/p/notes/in/later',
       scrollIn: 'p1',
     })
     expect(folderOf('local', '/w/p/docs')).toBe(undefined)
