@@ -113,9 +113,11 @@ test('the list keeps its place when an item comes in above', async ({ page }) =>
         .map((r) => ({ id: r.dataset.id!, y: r.getBoundingClientRect().top }))
         .filter((r) => r.y >= top - 0.5)
         .sort((a, b) => a.y - b.y)
-      return rows[0]!
+      return rows[0] ?? null
     })
-  const before = await firstInView()
+  // Only the rows near the view are drawn, and those there now a moment after the scroll.
+  await expect.poll(firstInView).not.toBeNull()
+  const before = (await firstInView())!
   const height = await list.evaluate((el) => el.scrollHeight)
 
   // The new item goes on top, out of view: the list grown by its row says it was read.
