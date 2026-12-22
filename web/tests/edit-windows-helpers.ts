@@ -10,7 +10,7 @@ import type { Tab } from '../src/workspace/tabs'
 import { FakeBroadcastChannel, lastSocket } from './harness'
 
 export const PATH = '/w/a.txt'
-export type Row = Draft & { from?: string }
+export type Row = Draft & { from?: string; fromAt?: number }
 
 /** Fake timers and an empty IndexedDB; call it before each test, after `useFakeCore()`. */
 export function fakeBrowser(): void {

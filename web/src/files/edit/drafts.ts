@@ -34,19 +34,28 @@ const ANSWER_MS = 200
 /** `[window, machine, path]`, the path as it was spelled when written. */
 type Key = [string, MachineId, string]
 
-interface Stored extends Draft {
-  /** The window these words were copied from. */
+/** Where words came from that another window left; nothing for a window's own. */
+interface Copied {
+  /** That window. */
   from?: string
+  /**
+   * The `at` its record had then. With another one it was written since, by a window that was only
+   * frozen: those words are its own, and nobody else may delete them.
+   */
+  fromAt?: number
 }
+const copiedOf = ({ from, fromAt }: Copied): Copied =>
+  from === undefined ? {} : { from, fromAt }
+
+interface Stored extends Draft, Copied {}
 
 /** A file whose unsaved words this window keeps. */
-interface Kept {
+interface Kept extends Copied {
   machine: MachineId
   path: string
   now: () => Draft
   baseHash: string
   sent: unknown | null
-  from?: string
   /** The base may be written: it is short, or was not saved for long enough. */
   withBase: boolean
   baseTimer?: ReturnType<typeof setTimeout>
@@ -351,18 +360,21 @@ const copyNewest = (x: Finding) =>
       }
       const choose = () => {
         for (const { draft } of [...left.values()].filter((l) => isSettled(l.draft))) {
-          for (let id = draft.from; id !== undefined; ) {
-            const source = left.get(id)
-            if (!source || source.draft.at > draft.at) break
-            left.delete(id)
+          let copy: Copied = draft
+          while (copy.from !== undefined) {
+            const source = left.get(copy.from)
+            if (!source || source.draft.at !== copy.fromAt) break
+            left.delete(copy.from)
             store.delete(source.key)
-            id = source.draft.from
+            copy = source.draft
           }
         }
         let newest: Stored | null = null
         for (const [id, { key, draft }] of left) {
           if (isSettled(draft)) store.delete(key)
-          else if (newest === null || draft.at > newest.at) newest = { ...draft, from: id }
+          else if (newest === null || draft.at > newest.at) {
+            newest = { ...draft, from: id, fromAt: draft.at }
+          }
         }
         if (newest === null) return
         found(newest)
@@ -396,8 +408,8 @@ function write(f: Kept): void {
     changes: d.changes,
     sent: d.sent,
     at: d.at,
+    ...copiedOf(f),
   }
-  if (f.from !== undefined) record.from = f.from
   transact(
     'readwrite',
     (store) => {
@@ -436,9 +448,9 @@ function writeWaiting(): void {
 /**
  * Kept in place of words that were copied from another window and are saved or given up, until it
  * is known whether that window's record may go: the page may be gone before, and then that record
- * would be offered again. It has no words, only `from`.
+ * would be offered again. It has no words, only where they came from.
  */
-const settledCopy = (from: string, at: number): Stored => ({
+const settledCopy = (copied: Copied): Stored => ({
   base: null,
   baseHash: '',
   encoding: 'utf-8',
@@ -447,57 +459,54 @@ const settledCopy = (from: string, at: number): Stored => ({
   eol: 'lf',
   changes: [],
   sent: null,
-  at,
-  from,
+  at: Date.now(),
+  ...copiedOf(copied),
 })
 /** By its having no words: an empty `baseHash` is also that of a file that was deleted. */
 const isSettled = (d: Stored) =>
   d.sent === null && Array.isArray(d.changes) && d.changes.length === 0
 
 /** A copy that is settled, while the other windows are asked about its source. */
-interface Leaving {
+interface Leaving extends Copied {
   machine: MachineId
   path: string
-  from: string
 }
 const leaving = new Set<Leaving>()
 
-/**
- * Deletes a record of this window, and in time the one its words were copied from. `at`: when
- * they were settled.
- */
-async function forgetRecord(key: Key, from?: string, at = Date.now()): Promise<void> {
+/** Deletes a record of this window, and in time the one its words were copied from. */
+async function forgetRecord(key: Key, copied: Copied): Promise<void> {
   const remove = () => transact('readwrite', (store) => store.delete(key))
-  if (from === undefined) return remove()
+  if (copied.from === undefined) return remove()
   transact(
     'readwrite',
     (store) => {
-      store.put(settledCopy(from, at), key)
+      store.put(settledCopy(copied), key)
       store.transaction.commit()
     },
     (ok) => {
       if (!ok) remove()
     },
   )
-  const l: Leaving = { machine: key[1], path: key[2], from }
+  const l: Leaving = { machine: key[1], path: key[2], ...copiedOf(copied) }
   leaving.add(l)
   // The window taken for closed may be back.
   const back = await othersHave(l.machine, l.path)
   leaving.delete(l)
   await query<null>('readwrite', (store) => {
-    const removeOf = (id: string) =>
-      recordOf(store, id, l.machine, l.path, (k, left) => {
-        // Written since, by its window that was back: other words than those settled.
-        if (left.at > at) return
+    const removeSource = ({ from, fromAt }: Copied) => {
+      if (from === undefined) return
+      recordOf(store, from, l.machine, l.path, (k, left) => {
+        if (left.at !== fromAt) return
         store.delete(k)
         // That one may have been a copy too, never settled by its window.
-        if (left.from !== undefined) removeOf(left.from)
+        removeSource(left)
       })
+    }
     recordOf(store, me, l.machine, l.path, (k, own) => {
       // Typed in again since, it is a record of its own.
       if (isSettled(own)) store.delete(k)
     })
-    if (!back) removeOf(from)
+    if (!back) removeSource(copied)
   }, null)
 }
 
@@ -511,7 +520,7 @@ function goesOn(m: MachineId, path: string, draft: Stored): void {
     now: () => draft,
     baseHash: draft.baseHash,
     sent: draft.sent,
-    from: draft.from,
+    ...copiedOf(draft),
     // One already written must not be taken out again.
     withBase: draft.base !== null,
   }
@@ -534,7 +543,7 @@ async function find(x: Finding): Promise<Draft | null> {
   await Promise.all(moving)
   let { own, others } = await readFile(x.machine, x.path)
   if (own !== null && isSettled(own.draft)) {
-    await forgetRecord(own.key, own.draft.from, own.draft.at)
+    await forgetRecord(own.key, own.draft)
     ;({ own, others } = await readFile(x.machine, x.path))
   }
   if (own !== null && own.key[2] !== x.path) {
@@ -549,7 +558,7 @@ async function find(x: Finding): Promise<Draft | null> {
   }
   if (draft === null || !on) return null
   if (x.closed) {
-    void forgetRecord([me, x.machine, x.path], draft.from)
+    void forgetRecord([me, x.machine, x.path], draft)
     return null
   }
   goesOn(x.machine, x.path, draft)
@@ -570,8 +579,16 @@ const hooks: DraftHooks = {
     let f = files.get(fileKey(m, path))
     if (!f) {
       // Typed in right after a copy was settled: that is still to be ended with this one, too.
-      const from = [...leaving].find((l) => l.machine === m && l.path === path)?.from
-      f = { machine: m, path, now, baseHash: d.baseHash, sent: null, from, withBase: true }
+      const settled = [...leaving].find((l) => l.machine === m && l.path === path) ?? {}
+      f = {
+        machine: m,
+        path,
+        now,
+        baseHash: d.baseHash,
+        sent: null,
+        withBase: true,
+        ...copiedOf(settled),
+      }
       files.set(fileKey(m, path), f)
       newBase(f, d)
     }
@@ -590,7 +607,7 @@ const hooks: DraftHooks = {
     if (!f) return
     stopTimers(f)
     files.delete(fileKey(m, path))
-    void forgetRecord(keyOf(f), f.from)
+    void forgetRecord(keyOf(f), f)
   },
   moved(m, from, to) {
     for (const x of beingFound(m, from)) x.path = to
@@ -677,12 +694,12 @@ async function restore(): Promise<void> {
     const [, m, path] = key
     if (files.has(fileKey(m, path))) continue
     if (isSettled(draft)) {
-      void forgetRecord(key, draft.from, draft.at)
+      void forgetRecord(key, draft)
       continue
     }
     if (!open.has(pathKey(m, path)) || isGone(m)) {
       // A closed tab leaves nothing behind (decision 20): its record could not be deleted then.
-      void forgetRecord(key, draft.from)
+      void forgetRecord(key, draft)
       continue
     }
     // One that is being opened asks for it itself (`find`); one whose Hub cannot edit does not

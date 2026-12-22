@@ -265,6 +265,77 @@ describe('a file another window has unsaved words of', () => {
     expect(again.text()).toBe('abcnew')
   })
 
+  /** Freezes the windows opened since there were `from` channels, until the function is called. */
+  function freeze(from: number): () => void {
+    const frozen = FakeBroadcastChannel.open.slice(from)
+    FakeBroadcastChannel.open = FakeBroadcastChannel.open.slice(0, from)
+    return () => FakeBroadcastChannel.open.push(...frozen)
+  }
+
+  for (const how of ['discarded', 'saved'] as const) {
+    it(`only frozen, and typed in since: ${how} here, those words stay`, async () => {
+      const before = FakeBroadcastChannel.open.length
+      const one = await openWindow(PATH)
+      await one.start()
+      const source = await stuck(one, 'c')
+      const wake = freeze(before)
+      const two = await openWindow(PATH)
+      await two.start()
+      const doc = await two.opened()
+      await wait(200)
+      expect(doc.text()).toBe('abc')
+      const copied = (await kept()).get(recordOf(idOf(one)))!.at
+      expect((await kept()).get(recordOf(idOf(two)))).toMatchObject({ fromAt: copied })
+
+      wake()
+      typeAtEnd(source, 'new')
+      await wait(300)
+      // Gone by the time this one asks again.
+      one.close()
+      if (how === 'saved') file.failSaves(null)
+      if (how === 'discarded') doc.discard()
+      else expect(await doc.flush()).toBe(true)
+      await wait(500)
+      expect(await keys()).toEqual([recordOf(idOf(one))])
+      two.close()
+
+      const three = await openWindow(PATH)
+      await three.start()
+      const again = await three.opened()
+      await wait(200)
+      expect(again.text()).toBe('abcnew')
+      if (how === 'saved') expect(again.notice).toEqual({ kind: 'changed' })
+    })
+  }
+
+  it('a copy of a copy, the first one written since: it stays', async () => {
+    const { one, two } = await takenOver()
+    await wait(300)
+    two.close()
+    const three = await openWindow(PATH)
+    await three.start()
+    const doc = await three.opened()
+    await wait(200)
+    const row = (await kept()).get(recordOf(idOf(one)))!
+    await keep([idOf(one)!, 'local', PATH], { ...row, at: row.at + 1 })
+    doc.discard()
+    await wait(200)
+    expect(await keys()).toEqual([recordOf(idOf(one))])
+  })
+
+  it('a copy that does not say what it was copied from: that stays', async () => {
+    const { one, two } = await takenOver()
+    await wait(300)
+    two.close()
+    const { fromAt: _, ...row } = (await kept()).get(recordOf(idOf(two)))!
+    await keep([idOf(two)!, 'local', PATH], row)
+    const again = await two.duplicate(PATH)
+    await again.start()
+    again.editOf('local', PATH)!.discard()
+    await wait(200)
+    expect(await keys()).toEqual([recordOf(idOf(one))])
+  })
+
   it('typed in again right after it was settled: those words stay', async () => {
     const { two, doc } = await takenOver()
     doc.discard()
@@ -359,8 +430,8 @@ describe('a file another window has unsaved words of', () => {
     await wait(300)
     const [[key, row]] = [...(await kept())] as [[string, Row]]
     expect(key).toBe(recordOf(idOf(one), from))
-    await keep(['other', 'local', from], { ...row, from: idOf(one) })
-    await keep([idOf(one)!, 'local', from], { ...row, from: 'other' })
+    await keep(['other', 'local', from], { ...row, from: idOf(one), fromAt: row.at })
+    await keep([idOf(one)!, 'local', from], { ...row, from: 'other', fromAt: row.at })
     const put = vi.spyOn(IDBObjectStore.prototype, 'put')
     file.move(to)
     one.retargetEdits('local', from, to)
