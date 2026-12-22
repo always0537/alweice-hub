@@ -24,6 +24,7 @@ import {
   type MdContext,
 } from '../../files/markdownFile'
 import { showFolder } from '../../files/panel'
+import { closeTransfers } from '../../files/transfersView'
 import { parentOf } from '../../files/path'
 import {
   appendBytes,
@@ -259,8 +260,11 @@ async function onClick(e: MouseEvent) {
   } catch {
     item = undefined
   }
-  if (item?.kind === 'dir') showFolder(m, item.path)
-  else if (item?.kind === 'file') openFile(m, item.path)
+  if (item?.kind === 'dir') {
+    // The folder is shown in the tree, which the transfers list would keep hidden.
+    closeTransfers()
+    showFolder(m, item.path)
+  } else if (item?.kind === 'file') openFile(m, item.path)
   // Opened all the same: its tab says why it cannot be shown.
   else openFile(m, link.path)
 }

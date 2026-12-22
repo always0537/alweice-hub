@@ -11,6 +11,13 @@
 // `machine` is `local` for this machine's conversations, or another machine's id (PRD-34); a
 // message without one (from an older worker) is about this machine's.
 //
+// And about the transfers between machines (PRD-39 I15), neither naming a conversation:
+//
+// - `{ type: 'alweice-viewing-transfers?' }`, with a port: whether this tab shows the transfers
+//   list right now (in front, the panel open on it, not locked); only that yes or no goes back.
+// - `{ type: 'alweice-open-transfers' }`: a transfer's notice was clicked; the panel opens on the
+//   list (already open, nothing moves).
+//
 // Only messages from this address's own /sw.js count. An address with `?from=notification`
 // (from `alweice-open`, or a window the worker opened) is settled once that machine's list is
 // there and the page is not locked: the query goes if the conversation is on the list (read again
@@ -23,11 +30,13 @@
 import { getCurrentScope, onScopeDispose, watch } from 'vue'
 import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
 import type { MachineId } from './api'
+import { openTransfers, transfersView } from './files/transfersView'
 import { lockState } from './lock'
 import { machinesState } from './machines'
 import { noticeTag, sessionPath } from './paths'
 import { selectedMachine, selectedSessionId } from './selected'
 import { openSession, reloadSessions, sessionsOf } from './sessions'
+import { openRightPanel, rightPanelShown } from './workspace/layout'
 import { closeGoneSession } from './workspace/tabs'
 
 let registered: Promise<ServiceWorkerRegistration | null> = Promise.resolve(null)
@@ -70,7 +79,23 @@ function listen(router: Router, sw: ServiceWorkerContainer): void {
   const onMessage = (e: MessageEvent) => {
     if (!fromOwnWorker(e.source)) return
     const data = e.data as { type?: unknown; session?: unknown; machine?: unknown } | null
-    if (typeof data !== 'object' || data === null || typeof data.session !== 'string') return
+    if (typeof data !== 'object' || data === null) return
+    if (data.type === 'alweice-viewing-transfers?') {
+      e.ports[0]?.postMessage({
+        viewing:
+          document.visibilityState === 'visible' &&
+          transfersView.open &&
+          rightPanelShown.value &&
+          !lockState.locked,
+      })
+      return
+    }
+    if (data.type === 'alweice-open-transfers') {
+      openRightPanel()
+      openTransfers()
+      return
+    }
+    if (typeof data.session !== 'string') return
     const machine: MachineId = typeof data.machine === 'string' ? data.machine : 'local'
     if (data.type === 'alweice-viewing?') {
       const open = openSession.value

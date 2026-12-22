@@ -13,10 +13,13 @@
 //
 // Recently deleted (PRD-38 C8) takes the tree's place, and the notices about it, while it is
 // open (a path typed in the bar that cannot be opened still says why); the tree is only hidden, never unmounted, so it is scrolled and opened as it was after.
+// The transfers between machines (PRD-39 C6) take its place the same way, but on any machine and
+// before the tree is read too: they are not about the place shown. The bottom stays for both.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { filesSupport, type StatItem } from '../../files/api'
 import { panelReady, panelState, toggleExpanded } from '../../files/panel'
+import { transfersView } from '../../files/transfersView'
 import { trashView } from '../../files/trashView'
 import { joinPath, parentOf, pathKey } from '../../files/path'
 import { watchStat, type WatchChange } from '../../files/watch'
@@ -44,6 +47,7 @@ import FileTree from './FileTree.vue'
 import JobQuestions from './JobQuestions.vue'
 import PanelBar from './PanelBar.vue'
 import PanelFooter from './PanelFooter.vue'
+import TransfersView from './TransfersView.vue'
 import TrashView from './TrashView.vue'
 
 const loc = computed(() => panelState.location)
@@ -235,6 +239,9 @@ watch(
   },
 )
 
+/** Recently deleted or the transfers in the tree's place. */
+const covered = computed(() => trashView.open || transfersView.open)
+
 const notePlace = 'shrink-0 border-b border-line px-3 py-2 text-[12.5px]'
 const smallBtn =
   'h-6 shrink-0 rounded-md border border-line px-2 text-[11.5px] font-medium text-fg hover:bg-sunken disabled:cursor-not-allowed disabled:text-faint'
@@ -243,7 +250,7 @@ const smallBtn =
 <template>
   <div class="flex min-h-0 flex-1 flex-col" data-test="file-panel">
     <PanelBar @fail="typedError = $event" />
-    <template v-if="!trashView.open">
+    <template v-if="!covered">
       <p
         v-if="notice === 'offline'"
         role="status"
@@ -292,7 +299,7 @@ const smallBtn =
       </p>
     </template>
     <div
-      v-if="typedError ?? (trashView.open ? null : rootError)"
+      v-if="typedError ?? (covered ? null : rootError)"
       role="alert"
       :class="[notePlace, 'flex flex-wrap items-center gap-1.5 text-error']"
       data-test="panel-error"
@@ -308,17 +315,22 @@ const smallBtn =
         {{ texts.retry }}
       </button>
     </div>
-    <p v-if="loc === null" class="p-3 text-[13px] text-muted" data-test="tree-loading">
+    <p
+      v-if="loc === null && !transfersView.open"
+      class="p-3 text-[13px] text-muted"
+      data-test="tree-loading"
+    >
       {{ texts.loading }}
     </p>
     <FileTree
-      v-else
-      v-show="!trashView.open"
+      v-else-if="loc !== null"
+      v-show="!covered"
       :rows="rows"
       :machine="machine"
       :stale="stale && hasTree"
     />
     <TrashView v-if="trashView.open && loc !== null" :machine="machine" />
+    <TransfersView v-if="transfersView.open" />
     <PanelFooter />
     <JobQuestions />
     <ConflictDialog />

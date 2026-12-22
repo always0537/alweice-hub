@@ -17,6 +17,8 @@ const returnTo = document.activeElement instanceof HTMLElement ? document.active
 
 onMounted(() => dialogEl.value?.showModal())
 onBeforeUnmount(() => {
+  // Closed first: while it is open the page behind it is inert, and focus() there does nothing.
+  if (dialogEl.value?.open) dialogEl.value.close()
   if (returnTo?.isConnected) returnTo.focus()
 })
 

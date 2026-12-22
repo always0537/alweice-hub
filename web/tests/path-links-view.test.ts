@@ -3,6 +3,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Item, Session } from '../src/api'
 import { showFolder } from '../src/files/panel'
+import { transfersView } from '../src/files/transfersView'
 import { joinPath } from '../src/files/path'
 import { resetPathLinks } from '../src/files/pathLinks'
 import { machinesState } from '../src/machines'
@@ -192,8 +193,11 @@ describe('paths in an answer (V6, V7)', () => {
 
     await codeOf('src/a.ts:42').trigger('click')
     expect(openFile).toHaveBeenCalledWith('local', '/w/src/a.ts', 42)
+    // The transfers list open over the tree closes: the folder shows.
+    transfersView.open = true
     await codeOf('docs/').trigger('click')
     expect(showFolder).toHaveBeenCalledWith('local', '/w/docs')
+    expect(transfersView.open).toBe(false)
     expect(openFile).toHaveBeenCalledTimes(1)
 
     await codeOf('src/a.ts:42').trigger('keydown', { key: 'Enter' })

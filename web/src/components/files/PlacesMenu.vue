@@ -11,6 +11,7 @@ import { filesManage } from '../../files/manage'
 import { setRoot } from '../../files/panel'
 import { baseName, parentOf } from '../../files/path'
 import { mergePlaces } from '../../files/places'
+import { closeTransfers } from '../../files/transfersView'
 import { closeTrash, openTrash } from '../../files/trashView'
 import { machineOf } from '../../machines'
 import { sessionsOf } from '../../sessions'
@@ -79,6 +80,7 @@ function toggle() {
 function pick(path: string) {
   hide(true)
   closeTrash()
+  closeTransfers()
   setRoot(path, false)
 }
 
@@ -96,6 +98,8 @@ const trashBlocked = computed(() => {
 function pickTrash() {
   if (trashBlocked.value !== null) return
   hide(true)
+  // Here rather than in `openTrash`: trashView.ts and transfersView.ts would import each other.
+  closeTransfers()
   openTrash()
 }
 

@@ -44,8 +44,13 @@ const REASONS: Record<string, () => string> = {
   SKIPPED_NEW_CONFLICT: () => texts.reasonSkippedNew,
 }
 
+/** Why an item failed, in PRD-38's words: the core's own message for a code not among them. */
+export function errorReason(error: { code: string; message: string }): string {
+  return REASONS[error.code]?.() ?? error.message
+}
+
 function reasonOf(item: NoticeItem): string {
-  if (item.error) return REASONS[item.error.code]?.() ?? item.error.message
+  if (item.error) return errorReason(item.error)
   return texts.savedAs(item.savedAs ?? '')
 }
 
