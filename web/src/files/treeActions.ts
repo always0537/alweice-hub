@@ -135,8 +135,8 @@ export function registeredTopActions(): readonly TopAction[] {
 }
 
 // The items selected, all of one list, in the order they were selected: selecting in another list
-// replaces them (PRD-43 decision 35). `anchor`: the row a
-// Shift+click selects from. `mode`: touch's selection mode, where a tap ticks a row.
+// replaces them (PRD-43 decision 35). `anchor`: the row a Shift+click selects from. `mode`: touch's
+// selection mode, where a tap ticks a row.
 const selected = reactive({
   pane: null as PaneId | null,
   machine: null as MachineId | null,

@@ -1,7 +1,7 @@
 // The folders the files panel's trees have read (PRD-37 C5), of any machine and shared by every
-// file list (ADR-43-1), and a tree as the rows it shows. A folder is read a page at a time (I1, 2000
-// items): the next page is asked for as the tree scrolls to it, and a page whose folder changed
-// meanwhile (another `mtime`) starts it over.
+// file list (ADR-43-1), and a tree as the rows it shows. A folder is read a page at a time (I1,
+// 2000 items): the next page is asked for as the tree scrolls to it, and a page whose folder
+// changed meanwhile (another `mtime`) starts it over.
 //
 // Every request of a folder takes a number; an answer that is not the folder's latest, or comes
 // once the folder was forgotten, is dropped, so an old answer never replaces what was asked for
@@ -123,9 +123,10 @@ export async function loadFolder(m: MachineId, path: string): Promise<DirPage | 
 }
 
 /**
- * The folder of machine `m` read as `from`, kept as `to` (the root's spelling once read, or the folder renamed
- * or moved in the Hub), not read again. A new spelling of the same path (a Windows folder whose
- * name changed only in case) keeps its key and takes the spelling its rows are made from.
+ * The folder of machine `m` read as `from`, kept as `to` (the root's spelling once read, or the
+ * folder renamed or moved in the Hub), not read again. A new spelling of the same path (a Windows
+ * folder whose name changed only in case) keeps its key and takes the spelling its rows are made
+ * from.
  */
 export function rekeyFolder(m: MachineId, from: string, to: string): void {
   const a = pathKey(m, from)

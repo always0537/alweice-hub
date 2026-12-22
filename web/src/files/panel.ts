@@ -17,7 +17,16 @@ import { sessionsOf } from '../sessions'
 import { openRightPanel, rightPanelShown } from '../workspace/layout'
 import { activeTab, tabs, type Tab } from '../workspace/tabs'
 import { filesSupport } from './api'
-import { allPanes, moveTo, type Pane, panelState, panes, reveal, setRoot, settleRoot } from './panes'
+import {
+  allPanes,
+  moveTo,
+  type Pane,
+  panelState,
+  panes,
+  reveal,
+  setRoot,
+  settleRoot,
+} from './panes'
 import { osOf, pathKey } from './path'
 import { dropFoldersOutside, folderOf, loadFolder, resetTree } from './tree'
 
@@ -123,7 +132,7 @@ function place(loc: PanelLocation): void {
   keepMain()
 }
 
-/** A change the user made to the main list: it replaces a first place still waiting for its list. */
+/** The user moved the main list: a first place still waiting for its conversation is dropped. */
 export function changeMain(loc: PanelLocation): void {
   pending = null
   place(loc)

@@ -34,7 +34,10 @@ onPaneLeft((pane) => {
   if (treeEdit.focus?.pane === pane) treeEdit.focus = null
 })
 
-/** Asks for the name of a new folder in `folder` of machine `m` (`root`: the root of list `pane`). */
+/**
+ * Asks in list `pane` for the name of a new folder in `folder` of machine `m` (`root`: that list's
+ * root).
+ */
 export function startNewFolder(m: MachineId, folder: string, root: boolean, pane: PaneId): void {
   treeEdit.edit = { kind: 'new', pane, machine: m, folder, root, error: null }
   treeEdit.busy = false

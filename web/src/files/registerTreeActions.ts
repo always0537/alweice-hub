@@ -47,7 +47,8 @@ registerRowAction({
   mutates: false,
   // Several items go by a code, which an older remote Hub (no `files-manage`) cannot give; one
   // item downloads from its own address, which any Hub with files has.
-  when: (row, ctx) => filesManage(ctx.machine) === 'ok' || !partOfSeveral(ctx.machine, row, ctx.pane),
+  when: (row, ctx) =>
+    filesManage(ctx.machine) === 'ok' || !partOfSeveral(ctx.machine, row, ctx.pane),
   // One item downloads from its own address, a folder as a zip; several go in one zip by a code.
   href: (rows, ctx) => (rows.length === 1 ? downloadUrl(ctx.machine, rows[0]!.path) : undefined),
   run: (rows, ctx) =>
