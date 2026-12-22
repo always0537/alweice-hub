@@ -1,13 +1,14 @@
 // The file lists on a narrow screen (PRD-43): one at a time, picked with the tabs on top.
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { watch } from 'vue'
 import { clipboard, setClipboard } from '../src/files/clipboard'
-import { activePane, addPane, closePane, openFolderLink } from '../src/files/extraPanes'
+import { activePane, addPane, closePane, openFolderLink, showTab } from '../src/files/extraPanes'
 import { paneNames } from '../src/files/paneNames'
 import { MAIN, panes, setRoot, toggleExpanded } from '../src/files/panes'
 import { PANES_KEY, PANES_LAST_KEY } from '../src/files/savedPanes'
-import { refreshFolder, resetTree } from '../src/files/tree'
+import { folderOf, refreshFolder, resetTree } from '../src/files/tree'
 import { openTransfers, transfersView } from '../src/files/transfersView'
-import { openTrash } from '../src/files/trashView'
+import { closeTrash, openTrash } from '../src/files/trashView'
 import { lockNow } from '../src/lock'
 import { machinesState } from '../src/machines'
 import { resetSession } from '../src/session'
@@ -196,9 +197,13 @@ describe('going between them (V3)', () => {
     expect(panes.main.location?.root).toBe('/w/p')
   })
 
-  it.each([false, true])(
-    'the same row on top after files came above it meanwhile; the drawer opened anew: %s',
-    async (anew) => {
+  const FIVE = Array.from({ length: 5 }, (_, i) => file(`e${i}`))
+  const moreAbove = () => give(LIST('/w/x'), page('/w/x', [dir('a'), ...FIVE, ...MANY]))
+
+  it.each(['left', 'opened anew', 'behind its Recently deleted too'])(
+    'the same row on top after files came above it meanwhile: %s',
+    async (how) => {
+      give('GET /api/files/trash', { status: 200, body: { items: [] } })
       await start()
       const [p1] = (await add('/w/x')) as [string]
       await scrollTree(p1, 2800)
@@ -206,21 +211,44 @@ describe('going between them (V3)', () => {
       const nameAt = (i: number) =>
         listOf(p1).get(`[data-index="${i}"] [data-test=tree-name]`).text()
       const name = nameAt(top())
+      if (how.startsWith('behind')) {
+        openTrash(p1)
+        await settle()
+      }
       await go(MAIN)
-      if (anew) {
+      if (how === 'opened anew') {
         await click('[data-test=right-close]')
         await click('[data-test=narrow-files]')
       }
       treeOf(p1).scrollTop = 0
-      const five = Array.from({ length: 5 }, (_, i) => file(`e${i}`))
-      give(LIST('/w/x'), page('/w/x', [dir('a'), ...five, ...MANY]))
+      moreAbove()
       await refreshFolder('local', '/w/x')
       await settle()
       await go(p1)
+      closeTrash(p1)
+      await settle()
       expect(treeOf(p1).scrollTop).toBe(2800 + 5 * 28)
       expect(nameAt(top())).toBe(name)
     },
   )
+
+  it('the same row on top where the files come as its tab is pressed', async () => {
+    await start()
+    const [p1] = (await add('/w/x')) as [string]
+    await scrollTree(p1, 2800)
+    await go(MAIN)
+    moreAbove()
+    const stop = watch(
+      () => folderOf('local', '/w/x'),
+      () => showTab(p1),
+      { flush: 'sync' },
+    )
+    await refreshFolder('local', '/w/x')
+    stop()
+    await settle()
+    expect(shown()).toEqual([p1])
+    expect(treeOf(p1).scrollTop).toBe(2800 + 5 * 28)
+  })
 
   it('the same row on top where the tab was left while the folders were read after a lock', async () => {
     const PAGE = 2000
@@ -374,6 +402,28 @@ describe('New panel (V5)', () => {
       HTMLElement.prototype.getBoundingClientRect = rects
     }
   })
+})
+
+it("a narrower strip keeps the current list's tab in view", async () => {
+  const observed = new Map<Element, () => void>()
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(readonly report: () => void) {}
+      observe(el: Element) {
+        observed.set(el, this.report)
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  )
+  await start()
+  const [p1] = (await add('/w/x')) as [string]
+  const strip = byTest('pane-tabs').get('[role=tablist]').element
+  strip.getBoundingClientRect = () => new DOMRect(0, 0, 180, 40)
+  tabOf(p1).element.getBoundingClientRect = () => new DOMRect(100 - strip.scrollLeft, 0, 100, 40)
+  observed.get(strip)!()
+  expect(strip.scrollLeft).toBe(20)
 })
 
 describe('Close panel (V6)', () => {

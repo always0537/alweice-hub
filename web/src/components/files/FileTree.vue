@@ -507,24 +507,23 @@ const isWhole = (list: Row[]) =>
         loadedBefore(pane, pathKey(machine, r.folder)) > 0),
   )
 
-// The first row fully in view keeps its place on screen as the rows change. Behind another list's
-// tab, where the user can stay long, the place to go back to moves along instead; behind another
-// view of its own list it stays.
+// The first row fully in view keeps its place on screen as the rows change. `pane.scrollTop` is
+// where the tree is, or is to go back to: it moves along behind another list's tab too, where the
+// user can stay long, and on the way back once every row is there again. Behind another view of its
+// own list it stays.
 watch(
   () => rows.value,
   (now, before) => {
     if (!before || before.length === 0) return
-    if (!visible && paneShown(pane.id)) return
-    if (restoring && (visible || !isWhole(before))) return
-    const top = visible ? scrollTop.value : pane.scrollTop
-    const at = Math.ceil(top / ROW_HEIGHT)
+    if (!shown && paneShown(pane.id)) return
+    if (restoring && !isWhole(before)) return
+    const at = Math.ceil(pane.scrollTop / ROW_HEIGHT)
     const anchor = before[at]
     if (!anchor) return
     const moved = now.findIndex((r) => r.key === anchor.key)
     if (moved < 0 || moved === at) return
-    const to = moved * ROW_HEIGHT + top - at * ROW_HEIGHT
-    if (visible) scrollTo(to)
-    else pane.scrollTop = to
+    pane.scrollTop += (moved - at) * ROW_HEIGHT
+    scrollTo(pane.scrollTop)
   },
 )
 
