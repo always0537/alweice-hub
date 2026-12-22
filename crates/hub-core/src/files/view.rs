@@ -3,22 +3,30 @@
 //! same machine as they would opened straight from its disk. A sandboxed frame has an opaque
 //! origin and sends no cookie, so the token stands in for the sign-in: it is short-lived, tied
 //! to the device that asked for it, and only this core issues and checks it.
+//!
+//! The page itself can be shown as it is being edited (PRD-40 I3): the browser hands its text in
+//! with `PUT /api/files/view-text`, and the token then reads that instead of the file. The text
+//! lives with the token, in memory only; every other file is still read from the disk.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use axum::body::{Body, Bytes};
-use axum::extract::rejection::BytesRejection;
-use axum::extract::{Request, State};
+use axum::extract::rejection::{BytesRejection, QueryRejection};
+use axum::extract::{Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
+use futures_util::{Stream, StreamExt};
+use serde::Deserialize;
 use serde_json::json;
 use tokio_util::io::ReaderStream;
 
 use crate::auth::Auth;
 use crate::body::{object, string_field};
 use crate::error::ApiError;
+use crate::files::manage::errors::{ItemCode, ItemError};
+use crate::files::upload::{STOPPED, check_upload_headers, idle_limited};
 use crate::lock::browser_sign_in;
 use crate::machines::Route;
 use crate::machines::forward::forward_get;
@@ -26,6 +34,7 @@ use crate::server::AppState;
 
 pub(crate) const TOKEN_PATH: &str = "/api/files/view-token";
 pub(crate) const RENEW_PATH: &str = "/api/files/view-token/renew";
+pub(crate) const TEXT_PATH: &str = "/api/files/view-text";
 /// `/files-view/{token}/{*path}`, matched by hand; with the two that the catch-all misses, every
 /// address under `/files-view` lands here rather than on the web app's own page.
 pub(crate) const VIEW_ROOT: &str = "/files-view";
@@ -39,6 +48,10 @@ pub(crate) const TOKEN_LIFE_SECS: i64 = 120;
 /// The most tokens alive at once, every device's together.
 pub(crate) const MAX_TOKENS: usize = 50;
 const TOKEN_LEN: usize = 32;
+/// The most bytes one page's text may have.
+const MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
+/// The most bytes of text kept for previews, every token's together.
+pub(crate) const MAX_TEXTS_BYTES: usize = 128 * 1024 * 1024;
 
 const NOT_FOUND: &str = "Not found.";
 const EXPIRED: &str = "This preview has expired. Close and reopen the file.";
@@ -75,10 +88,23 @@ pub(crate) struct Grant {
     /// `local` or a machine id.
     pub(crate) machine: String,
     pub(crate) style: PathStyle,
+    /// The page the token was asked for, spelled as [`path_of`] spells the address it is read
+    /// at ([`page_path`]).
+    pub(crate) path: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotKept {
+    /// The token is gone, or was issued to another device.
+    Gone,
+    /// The texts would be more than the limit together.
+    Full,
 }
 
 struct Entry {
     grant: Grant,
+    /// What the page reads as instead of its file. Not in `Grant`, which every read clones.
+    text: Option<Bytes>,
     /// Which was issued first: several can be issued within the same second.
     issued_seq: u64,
     expires_at: i64,
@@ -124,6 +150,7 @@ impl ViewTokens {
             token.clone(),
             Entry {
                 grant,
+                text: None,
                 issued_seq,
                 expires_at: now + TOKEN_LIFE_SECS,
             },
@@ -152,6 +179,47 @@ impl ViewTokens {
             .filter(|e| e.expires_at > now)
             .map(|e| e.grant.clone())
     }
+
+    /// Makes `token`'s page read as `text`, in place of any text it had. The token lives no
+    /// longer for it. When all the texts together would be more than `limit` bytes, nothing
+    /// changes.
+    pub(crate) fn keep_text(
+        &self,
+        token: &str,
+        id_hash: &str,
+        text: Bytes,
+        limit: usize,
+        now: i64,
+    ) -> Result<(), NotKept> {
+        let mut table = self.table();
+        // Expired tokens stay until something clears them: their texts must not count.
+        table.entries.retain(|_, e| e.expires_at > now);
+        let others: usize = table
+            .entries
+            .iter()
+            .filter(|(t, _)| t.as_str() != token)
+            .filter_map(|(_, e)| e.text.as_ref().map(Bytes::len))
+            .sum();
+        let entry = table
+            .entries
+            .get_mut(token)
+            .filter(|e| e.grant.id_hash == id_hash)
+            .ok_or(NotKept::Gone)?;
+        if others.saturating_add(text.len()) > limit {
+            return Err(NotKept::Full);
+        }
+        entry.text = Some(text);
+        Ok(())
+    }
+
+    /// The text kept for `path` (as [`path_of`] spells it), when it is the page of `token`.
+    pub(crate) fn text(&self, token: &str, path: &str, now: i64) -> Option<Bytes> {
+        self.table()
+            .entries
+            .get(token)
+            .filter(|e| e.expires_at > now && e.grant.path == path)
+            .and_then(|e| e.text.clone())
+    }
 }
 
 /// Bytes a path segment keeps as they are; `:` too, so `C:` reads as a drive.
@@ -169,23 +237,28 @@ fn encode_segment(segment: &str, out: &mut String) {
     }
 }
 
-/// The address of `path` (as `style` spells it) under `token`: forward slashes, without the one
-/// leading slash, each segment percent-encoded. `C:\a b` → `/files-view/<t>/C:/a%20b`,
-/// `\\s\sh\x` → `/files-view/<t>//s/sh/x`, `/home/x` → `/files-view/<t>/home/x`.
-pub(crate) fn view_url(token: &str, path: &str, style: PathStyle) -> String {
+/// What follows `/files-view/<token>/` in the address of `path` ([`view_url`]).
+fn address_rest(path: &str, style: PathStyle) -> String {
     let slashed = match style {
         PathStyle::Windows => path.replace('\\', "/"),
         PathStyle::Linux => path.to_string(),
     };
     let rest = slashed.strip_prefix('/').unwrap_or(&slashed);
-    let mut url = format!("{VIEW_PREFIX}{token}/");
+    let mut out = String::with_capacity(rest.len());
     for (i, segment) in rest.split('/').enumerate() {
         if i > 0 {
-            url.push('/');
+            out.push('/');
         }
-        encode_segment(segment, &mut url);
+        encode_segment(segment, &mut out);
     }
-    url
+    out
+}
+
+/// The address of `path` (as `style` spells it) under `token`: forward slashes, without the one
+/// leading slash, each segment percent-encoded. `C:\a b` → `/files-view/<t>/C:/a%20b`,
+/// `\\s\sh\x` → `/files-view/<t>//s/sh/x`, `/home/x` → `/files-view/<t>/home/x`.
+pub(crate) fn view_url(token: &str, path: &str, style: PathStyle) -> String {
+    format!("{VIEW_PREFIX}{token}/{}", address_rest(path, style))
 }
 
 fn hex(b: u8) -> Option<u8> {
@@ -224,6 +297,13 @@ pub(crate) fn path_of(rest: &str, style: PathStyle) -> Option<String> {
         PathStyle::Windows if decoded.starts_with('/') => format!("/{decoded}"),
         PathStyle::Windows => decoded,
     })
+}
+
+/// `path` as [`path_of`] gives it back from its address, so the two compare equal: `C:\a` is
+/// `C:/a` there.
+pub(crate) fn page_path(path: &str, style: PathStyle) -> String {
+    // Always decodes: the address was encoded from a `str`.
+    path_of(&address_rest(path, style), style).unwrap_or_default()
 }
 
 fn view_token_gone() -> ApiError {
@@ -286,6 +366,7 @@ pub(crate) async fn issue(
         id_hash,
         machine,
         style,
+        path: page_path(&path, style),
     };
     let token = state
         .files
@@ -319,6 +400,90 @@ pub(crate) async fn renew(
     } else {
         view_token_gone().into_response()
     }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct TextQuery {
+    token: String,
+}
+
+/// `PUT /api/files/view-text?token=…` with the headers of an upload and UTF-8 text as the body:
+/// 204, and the token's page reads as that text from then on (an empty one too). Whatever is
+/// refused leaves the text the page had.
+pub(crate) async fn put_text(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<Auth>>,
+    headers: HeaderMap,
+    query: Result<Query<TextQuery>, QueryRejection>,
+    body: Body,
+) -> Response {
+    let id_hash = match browser_sign_in(auth) {
+        Ok(id_hash) => id_hash,
+        Err(refused) => return refused,
+    };
+    match take_text(&state, &id_hash, &headers, query, body).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn take_text(
+    state: &AppState,
+    id_hash: &str,
+    headers: &HeaderMap,
+    query: Result<Query<TextQuery>, QueryRejection>,
+    body: Body,
+) -> Result<(), ApiError> {
+    check_upload_headers(headers)?;
+    let Ok(Query(TextQuery { token })) = query else {
+        return Err(ApiError::bad_request("One \"token\" is needed."));
+    };
+    let tokens = &state.files.view_tokens;
+    let clock = &state.config.clock;
+    // Before the body, so that nothing is read for a token that cannot take it; `keep_text`
+    // checks again, since the token can go while the body comes in.
+    if tokens
+        .get(&token, clock.now())
+        .is_none_or(|grant| grant.id_hash != id_hash)
+    {
+        return Err(view_token_gone());
+    }
+    let data = idle_limited(
+        body.into_data_stream(),
+        state.config.hooks.upload_idle(),
+        None,
+    );
+    let text = read_text(Box::pin(data), MAX_TEXT_BYTES).await?;
+    tokens
+        .keep_text(&token, id_hash, text, MAX_TEXTS_BYTES, clock.now())
+        .map_err(|e| match e {
+            NotKept::Gone => view_token_gone(),
+            NotKept::Full => ItemError::new(
+                ItemCode::DiskFull,
+                "The previews open hold too much text already.",
+            )
+            .into_api(),
+        })
+}
+
+/// All of `data`, when it is UTF-8 and at most `max` bytes.
+pub(crate) async fn read_text(
+    mut data: impl Stream<Item = std::io::Result<Bytes>> + Unpin,
+    max: usize,
+) -> Result<Bytes, ApiError> {
+    let mut text = Vec::new();
+    while let Some(chunk) = data.next().await {
+        let chunk = chunk.map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "FAILED", STOPPED))?;
+        if text.len() + chunk.len() > max {
+            return Err(ApiError::payload_too_large());
+        }
+        text.extend_from_slice(&chunk);
+    }
+    if std::str::from_utf8(&text).is_err() {
+        return Err(ApiError::bad_request("The text is not UTF-8."));
+    }
+    // Boxed, so that no spare capacity, which the limits do not count, is kept with it.
+    Ok(Bytes::from(text.into_boxed_slice()))
 }
 
 /// The policy of every `/files-view` answer, for a page framed by the web app at `host` (the
@@ -408,11 +573,22 @@ async fn read(state: &AppState, address: &str) -> Response {
     let Some(path) = path_of(rest, grant.style) else {
         return plain(StatusCode::NOT_FOUND, NOT_FOUND);
     };
+    if let Some(text) = state.files.view_tokens.text(token, &path, now) {
+        return page_of(text);
+    }
     if grant.machine == LOCAL {
         read_here(state, &path).await
     } else {
         read_remote(state, &grant.machine, &path).await
     }
+}
+
+fn page_of(text: Bytes) -> Response {
+    let headers = [
+        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ];
+    (headers, text).into_response()
 }
 
 /// Every byte but letters and digits percent-encoded, for a query value.

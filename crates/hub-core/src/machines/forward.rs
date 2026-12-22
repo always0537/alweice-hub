@@ -63,10 +63,11 @@ fn under(rest: &str, prefix: &str) -> bool {
 /// `hub/stop`, `hub/update` (only this core updates a remote, with the remote token; PRD-35),
 /// `auth/*`, `activity`, `lock`, `unlock*`, `devices*`, `passkey/*`, `push/*` (this browser's
 /// sign-in, lock, devices and pushes are this core's), `files/link*` (a file tab's link is
-/// encrypted with this core's key, whatever machine it names), `files/view-token*` (an html
-/// preview's token is this core's, checked by this core when the preview reads), `transfers*`
-/// (the queue of transfers is only this core's, PRD-39 I11), nor a path with a `.` or `..`
-/// segment, which could name one of those once resolved.
+/// encrypted with this core's key, whatever machine it names), `files/view-token*` and
+/// `files/view-text` (an html preview's token is this core's, checked by this core when the
+/// preview reads, and the text handed in for it is kept with it), `transfers*` (the queue of
+/// transfers is only this core's, PRD-39 I11), nor a path with a `.` or `..` segment, which
+/// could name one of those once resolved.
 pub(crate) fn is_forwarded(rest: &str) -> bool {
     if rest.split('/').any(|s| s == "." || s == "..") {
         return false;
@@ -82,6 +83,7 @@ pub(crate) fn is_forwarded(rest: &str) -> bool {
         "push",
         "files/link",
         "files/view-token",
+        "files/view-text",
         "transfers",
     ];
     !(refused.iter().any(|p| under(rest, p))

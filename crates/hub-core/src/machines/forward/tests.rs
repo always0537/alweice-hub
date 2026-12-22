@@ -29,6 +29,7 @@ fn this_cores_own_routes_are_not_forwarded() {
         "files/link/resolve",
         "files/view-token",
         "files/view-token/renew",
+        "files/view-text",
         "transfers",
         "transfers/plan",
         "transfers/01JF/cancel",
@@ -55,6 +56,7 @@ fn this_cores_own_routes_are_not_forwarded() {
         "files/stat",
         "files/links",
         "files/view-tokens",
+        "files/view-texts",
     ] {
         assert!(is_forwarded(rest), "{rest}");
     }

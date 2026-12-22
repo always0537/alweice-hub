@@ -171,7 +171,7 @@ fn check_plan(protected: &Protected, dest: &Path, items: &[PlanItem]) -> Result<
 /// How long an upload may go without a byte before it counts as stopped (D3).
 pub(crate) const IDLE: Duration = Duration::from_secs(60);
 
-const STOPPED: &str = "The upload stopped.";
+pub(crate) const STOPPED: &str = "The upload stopped.";
 /// How many `name (n)` are tried for a folder kept beside a file before giving up.
 const KEEP_BOTH_TRIES: usize = 10_000;
 
