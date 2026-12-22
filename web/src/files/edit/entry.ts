@@ -8,7 +8,7 @@ import type { MachineId } from '../../api'
 import type { StatItem } from '../api'
 import { pathKey } from '../path'
 import type { Eol } from './api'
-import type { Notice } from './notice'
+import { noticeOf, type Notice } from './notice'
 import type { Reach } from './reach'
 
 export interface EditDoc {
@@ -29,8 +29,17 @@ export interface EditDoc {
   text(): string
   /** Every transaction of the editor, in order: the state after it, and its changes. */
   update(state: EditorState, changes: ChangeSet): void
-  /** Reads again a file that could not be read. */
+  /** Saves now; `true` once what was typed until now is on the disk. */
+  flush(): Promise<boolean>
+  /** Reads again a file that could not be read, saves again what could not be saved. */
   retry(): Promise<void>
+}
+
+/** A text sent to be saved, until it is known whether it was. */
+export interface Sent {
+  doc: Text
+  /** From `doc` to the text shown. */
+  rest: ChangeSet
 }
 
 export interface Entry {
@@ -42,6 +51,16 @@ export interface Entry {
   bom: boolean
   readable: boolean
   changes: ChangeSet
+  /** Oldest first. More than one when an answer did not come: any of them may be on the disk. */
+  sents: Sent[]
+  /** The save on its way, and what follows from its answer. Never rejects. */
+  running: Promise<void> | null
+  /** Runs while the user is typing. */
+  timer: ReturnType<typeof setTimeout> | undefined
+  /** Why the last save failed, until one works. */
+  failure: Notice | null
+  /** The text that failed: only another one is tried again by itself. */
+  failedAt: Text | null
   /** The encoding the user picked; a guessed one is not kept, so that it is guessed again. */
   picked: string | null
   /** Something was typed since it was opened. */
@@ -102,7 +121,46 @@ export const statKey = (s: { kind?: string; size?: number; mtime?: number }) =>
   s.kind === undefined || s.kind === 'file' ? `${s.size}:${s.mtime}` : 'gone'
 
 /** There are words that are not known to be on the disk. */
-export const unsaved = (e: Entry) => !e.changes.empty
+export const unsaved = (e: Entry) => !e.changes.empty || e.sents.length > 0
+
+/** Works out what the views read of the entry's state. */
+export function refresh(e: Entry): void {
+  const { doc } = e
+  const waiting = unsaved(e)
+  const notice = noticeOf({ unsaved: waiting, failure: e.failure })
+  // The same notice is not set again: the views would draw it again.
+  if (JSON.stringify(notice) !== JSON.stringify(doc.notice)) doc.notice = notice
+  doc.stuck = waiting && notice !== null
+  if (e.touched) doc.status = !waiting ? 'saved' : notice ? 'not-saved' : 'saving'
+}
+
+/** The user changed the text shown. */
+export function addChanges(e: Entry, state: EditorState, changes: ChangeSet): void {
+  e.changes = e.changes.compose(changes)
+  for (const s of e.sents) s.rest = s.rest.compose(changes)
+  e.doc.state = markRaw(state)
+  e.touched = true
+  dropUndone(e)
+}
+
+/** Typed and taken back: there is nothing to save. */
+function dropUndone(e: Entry): void {
+  const { doc } = e.doc.state!
+  if (e.sents.length === 0 && !e.changes.empty && doc.eq(e.base)) {
+    e.changes = ChangeSet.empty(doc.length)
+  }
+}
+
+/** `text`, which the user's own changes led to, is on the disk with hash `hash`; `rest` leads from
+ *  it to the text shown, which stays, with its undo history. */
+export function rebase(e: Entry, text: Text, rest: ChangeSet, hash: string): void {
+  e.epoch++
+  e.base = text
+  e.baseHash = hash
+  e.changes = rest
+  e.sents = []
+  dropUndone(e)
+}
 
 /** Shows `text`, on the disk with hash `hash`; nothing of what was there can be undone to. */
 export function setContent(e: Entry, text: Text, hash: string): void {
@@ -110,6 +168,8 @@ export function setContent(e: Entry, text: Text, hash: string): void {
   e.base = text
   e.baseHash = hash
   e.changes = ChangeSet.empty(text.length)
+  e.sents = []
+  e.failure = null
   showText(e, text)
 }
 
@@ -125,6 +185,8 @@ export function clearContent(e: Entry, phase: EditDoc['phase']): void {
   e.base = Text.empty
   e.baseHash = ''
   e.changes = ChangeSet.empty(0)
+  e.sents = []
+  e.failure = null
   if (e.doc.state !== null) e.doc.rev++
   e.shown = false
   e.doc.state = null

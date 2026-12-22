@@ -14,3 +14,13 @@ export interface Notice {
   detail?: string
   next?: Notice | null
 }
+
+export interface Conditions {
+  unsaved: boolean
+  failure: Notice | null
+}
+
+/** The one notice to show. */
+export function noticeOf(c: Conditions): Notice | null {
+  return c.unsaved ? c.failure : null
+}

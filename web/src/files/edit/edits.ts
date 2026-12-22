@@ -2,14 +2,24 @@
 // read it and hand it what the user types, and never ask the core themselves. It goes on without
 // a view: a tab in the background is watched, and saved, as the one in front.
 import { ChangeSet, Text } from '@codemirror/state'
-import { type EffectScope, effectScope, markRaw, reactive, watch } from 'vue'
+import { type EffectScope, effectScope, markRaw, onScopeDispose, reactive, watch } from 'vue'
 import type { MachineId } from '../../api'
+import { onBeforeLock } from '../../lock'
 import { machinesState } from '../../machines'
 import { pathKey } from '../path'
 import { watchStat } from '../watch'
 import { cannotEdit, look, recover, reload } from './disk'
-import { type EditDoc, entries, type Entry, findEntry, unsaved } from './entry'
+import {
+  addChanges,
+  type EditDoc,
+  entries,
+  type Entry,
+  findEntry,
+  refresh,
+  unsaved,
+} from './entry'
 import { reachOf } from './reach'
+import { flush, retrySave, saveLeaving, stopTimer, typed } from './save'
 
 export { type EditDoc, editHistory } from './entry'
 export type { Notice } from './notice'
@@ -28,14 +38,18 @@ function makeEntry(m: MachineId, path: string): Entry {
     text: () => doc.state?.doc.toString() ?? '',
     update(state, changes) {
       if (doc.phase !== 'ready' || doc.state === null || doc.readonly !== null) return
-      if (!changes.empty) {
-        e.changes = e.changes.compose(changes)
-        e.touched = true
+      if (changes.empty) {
+        doc.state = markRaw(state)
+        return
       }
-      doc.state = markRaw(state)
+      addChanges(e, state, changes)
+      refresh(e)
+      typed(e)
     },
+    flush: () => flush(e),
     retry: async () => {
       if (doc.phase === 'failed' || doc.phase === 'not-text') reload(e)
+      else await retrySave(e)
     },
   } satisfies EditDoc as EditDoc) as EditDoc
   const e: Entry = {
@@ -47,6 +61,11 @@ function makeEntry(m: MachineId, path: string): Entry {
     bom: false,
     readable: true,
     changes: ChangeSet.empty(0),
+    sents: [],
+    running: null,
+    timer: undefined,
+    failure: null,
+    failedAt: null,
     picked: null,
     touched: false,
     shown: false,
@@ -113,11 +132,31 @@ function reachChanged(e: Entry): void {
 
 let scope: EffectScope | null = null
 
-/** Follows the machines for as long as the page lives, not for the view that opened a file. */
+/** Saves every file now: the page may not come back. */
+function leave(): void {
+  for (const e of [...entries.values()]) saveLeaving(e)
+}
+
+const hidden = () => {
+  if (document.visibilityState === 'hidden') leave()
+}
+
+/**
+ * Follows the machines, and the page being left, for as long as the page lives, not for the view
+ * that opened a file.
+ */
 function start(): void {
   if (scope) return
   scope = effectScope(true)
   scope.run(() => {
+    window.addEventListener('pagehide', leave)
+    document.addEventListener('visibilitychange', hidden)
+    const stopBeforeLock = onBeforeLock(leave)
+    onScopeDispose(() => {
+      window.removeEventListener('pagehide', leave)
+      document.removeEventListener('visibilitychange', hidden)
+      stopBeforeLock()
+    })
     watch(
       () =>
         `${machinesState.loaded} ${machinesState.list.map((x) => `${x.id}=${reachOf(x.id)}`).join()}`,
@@ -130,7 +169,10 @@ function start(): void {
 
 /** Forgets every file, as a page that was just loaded (tests). */
 export function resetEdits(): void {
-  for (const e of entries.values()) e.stopWatch()
+  for (const e of entries.values()) {
+    e.stopWatch()
+    stopTimer(e)
+  }
   scope?.stop()
   scope = null
   entries.clear()

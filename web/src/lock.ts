@@ -92,12 +92,34 @@ function check(): void {
   }
 }
 
+const beforeLock = new Set<() => void>()
+
+/**
+ * Calls `fn` when this page is about to lock by itself, before the core is told: the last moment
+ * its requests are answered. Only what `fn` sends before it returns goes out first. Not called for
+ * a lock the core reported, which refuses requests already. Returns how to stop.
+ */
+export function onBeforeLock(fn: () => void): () => void {
+  beforeLock.add(fn)
+  return () => beforeLock.delete(fn)
+}
+
 /**
  * Locks the page. `tell`: the lock is this page's own, so the core (`POST /api/lock`) and the
  * other tabs are told.
  */
 function lockHere({ tell, keepalive }: { tell: boolean; keepalive: boolean }): void {
   if (lockState.locked) return
+  if (tell) {
+    for (const fn of [...beforeLock]) {
+      try {
+        fn()
+      } catch (e) {
+        // The page locks whatever happens.
+        console.error(e)
+      }
+    }
+  }
   lockState.locked = true
   lockGeneration++
   coreHasLock = false

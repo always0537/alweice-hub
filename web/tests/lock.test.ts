@@ -10,6 +10,7 @@ import {
   lockNow,
   lockState,
   markUnlocked,
+  onBeforeLock,
   startLockWatch,
   withSystemDialog,
   type LockMessage,
@@ -171,6 +172,68 @@ describe('the clock', () => {
     vi.advanceTimersByTime(minutes(10))
     expect(lockState.locked).toBe(true)
     expect(posts('/api/activity')).toHaveLength(0)
+  })
+})
+
+describe('before the page locks itself (PRD-40)', () => {
+  const stops: (() => void)[] = []
+  afterEach(() => {
+    for (const stop of stops.splice(0)) stop()
+  })
+  /** What `onBeforeLock` calls: whether the page was locked and the core told by then. */
+  function watched() {
+    const seen: { locked: boolean; told: number }[] = []
+    stops.push(
+      onBeforeLock(() => seen.push({ locked: lockState.locked, told: posts('/api/lock').length })),
+    )
+    return seen
+  }
+
+  for (const [name, lock] of [
+    ['a phone going to the background', () => setVisibility('hidden')],
+    ['Lock now', () => lockNow()],
+    ['no use', () => vi.advanceTimersByTime(minutes(5))],
+  ] as const) {
+    it(`${name}: called first, once`, async () => {
+      setTouchPrimary(true)
+      await load()
+      const seen = watched()
+      lock()
+      expect(lockState.locked).toBe(true)
+      expect(posts('/api/lock')).toHaveLength(1)
+      expect(seen).toEqual([{ locked: false, told: 0 }])
+    })
+  }
+
+  it('not called when the core or another tab locked it', async () => {
+    await load()
+    const seen = watched()
+    answer('GET /api/sessions', { status: 423, body: { error: { code: 'LOCKED', message: 'm' } } })
+    await listSessions().catch(() => {})
+    expect(lockState.locked).toBe(true)
+    await markUnlocked()
+    otherTab().post({ type: 'lock' })
+    expect(lockState.locked).toBe(true)
+    await markUnlocked()
+    startEvents(0, 'R')
+    lastSocket().serverClose(4423)
+    expect(lockState.locked).toBe(true)
+    expect(seen).toEqual([])
+  })
+
+  it('locks all the same when one of them fails', async () => {
+    await load()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    stops.push(
+      onBeforeLock(() => {
+        throw new Error('no')
+      }),
+    )
+    const seen = watched()
+    lockNow()
+    expect(lockState.locked).toBe(true)
+    expect(seen).toHaveLength(1)
+    error.mockRestore()
   })
 })
 
