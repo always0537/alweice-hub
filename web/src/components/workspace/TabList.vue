@@ -4,6 +4,7 @@
 // closes the list; its × or a middle click closes the tab and leaves the list open. Rows cannot be
 // dragged: the order is changed on the tab bar.
 import { computed, useId, useTemplateRef } from 'vue'
+import { closeQuestion } from '../../files/edit/tabEdits'
 import { sessionsOf, kindOf } from '../../sessions'
 import { texts } from '../../texts'
 import {
@@ -42,6 +43,9 @@ const { open, place, show, hide, onEscape, onFocusOut } = useAnchoredPopover(
   buttonEl,
   panelEl,
   placeFor,
+  () => null,
+  // Asked about a tab closed in here: the focus goes back to it if the tab stays.
+  () => closeQuestion.value !== null,
 )
 const onKey = (e: KeyboardEvent) => void onEscape(e)
 

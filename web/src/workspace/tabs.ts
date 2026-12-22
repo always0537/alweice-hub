@@ -224,12 +224,44 @@ export function openFile(m: MachineId, path: string, line?: number): void {
   })()
 }
 
-/** Closes the tab; when it is the current one, the address goes to its right, else its left. */
-export function closeTab(key: string): void {
+let closeGuard: ((tab: Tab) => Promise<boolean>) | null = null
+/** The closings the guard has not answered yet, by tab. */
+const closing = new Map<string, Promise<boolean>>()
+
+/**
+ * `fn` says whether a tab the user closes may go; `null`: every one may. Not asked about the tabs
+ * that go by themselves (a conversation deleted, a machine removed).
+ */
+export function setCloseGuard(fn: ((tab: Tab) => Promise<boolean>) | null): void {
+  closeGuard = fn
+  closing.clear()
+}
+
+/**
+ * Closes the tab, if the guard lets it; when it is the current one by then, the address goes to
+ * its right, else its left. Whether it closed; without a guard it did before this returns.
+ */
+export function closeTab(key: string): Promise<boolean> {
+  const tab = list.value.find((t) => tabKey(t) === key)
+  if (!tab) return Promise.resolve(false)
+  if (closeGuard === null) return Promise.resolve(closeNow(key))
+  const before = closing.get(key)
+  if (before) return before
+  const asked: Promise<boolean> = closeGuard(tab)
+    .then((may) => may && closeNow(key))
+    .finally(() => {
+      if (closing.get(key) === asked) closing.delete(key)
+    })
+  closing.set(key, asked)
+  return asked
+}
+
+function closeNow(key: string): boolean {
   const wasActive = key === activeKey.value
   const at = takeOut(key)
-  if (at < 0 || !wasActive || !router) return
-  void leaveFor(router, neighbourOf(at), false)
+  if (at < 0) return false
+  if (wasActive && router) void leaveFor(router, neighbourOf(at), false)
+  return true
 }
 
 /** Moves the tab to `toIndex`; the current tab stays. */

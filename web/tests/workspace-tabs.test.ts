@@ -13,6 +13,7 @@ import {
   fileModeOf,
   moveTab,
   openFile,
+  setCloseGuard,
   setFileMode,
   TABS_KEY,
   TABS_LAST_KEY,
@@ -199,6 +200,75 @@ describe('closing', () => {
     expect(ids()).toEqual(['S2', 'S3'])
     expect(path()).toBe('/sessions/S3')
     expect(replace).not.toHaveBeenCalled()
+  })
+})
+
+describe('asked before closing', () => {
+  /** Answers each tab asked about when the test says so. */
+  function guard() {
+    const asked: string[] = []
+    const answers: ((may: boolean) => void)[] = []
+    setCloseGuard((t) => {
+      asked.push(t.kind === 'session' ? t.id : t.path)
+      return new Promise((resolve) => answers.push(resolve))
+    })
+    return { asked, answer: (may: boolean) => answers.shift()!(may) }
+  }
+
+  it('without a guard the tab is closed before closeTab returns', async () => {
+    await threeOpen()
+    setCloseGuard(null)
+    const done = closeTab(tabKey(session('S1')))
+    expect(ids()).toEqual(['S2', 'S3'])
+    expect(await done).toBe(true)
+    expect(await closeTab(tabKey(session('S1')))).toBe(false)
+  })
+
+  it('closes once the guard says yes, stays when it says no, and is asked once at a time', async () => {
+    await threeOpen()
+    const { asked, answer: say } = guard()
+    const no = closeTab(tabKey(session('S3')))
+    const again = closeTab(tabKey(session('S3')))
+    await settle()
+    expect(asked).toEqual(['S3'])
+    expect(ids()).toEqual(['S1', 'S2', 'S3'])
+    say(false)
+    expect(await no).toBe(false)
+    expect(await again).toBe(false)
+    expect(ids()).toEqual(['S1', 'S2', 'S3'])
+    expect(path()).toBe('/sessions/S3')
+
+    const yes = closeTab(tabKey(session('S3')))
+    expect(asked).toEqual(['S3', 'S3'])
+    say(true)
+    expect(await yes).toBe(true)
+    await settle()
+    expect(ids()).toEqual(['S1', 'S2'])
+    expect(path()).toBe('/sessions/S2')
+  })
+
+  it('by the ×, a middle click and the × in the list', async () => {
+    await threeOpen()
+    const { asked } = guard()
+    await wrapper.findAll('[data-test=tab-close]')[0]!.trigger('click')
+    await wrapper.findAll('[data-test=tab]')[1]!.trigger('auxclick', { button: 1 })
+    await wrapper.findAll('[data-test=tab-list-close]')[2]!.trigger('click')
+    expect(asked).toEqual(['S1', 'S2', 'S3'])
+    expect(ids()).toEqual(['S1', 'S2', 'S3'])
+  })
+
+  it('not when its conversation is deleted, also while it is asked', async () => {
+    await threeOpen()
+    const { asked, answer: say } = guard()
+    await removed('S1', 1)
+    expect(ids()).toEqual(['S2', 'S3'])
+    expect(asked).toEqual([])
+    const closing = closeTab(tabKey(session('S2')))
+    await removed('S2', 2)
+    expect(ids()).toEqual(['S3'])
+    say(true)
+    expect(await closing).toBe(false)
+    expect(ids()).toEqual(['S3'])
   })
 })
 
@@ -825,6 +895,8 @@ describe('files', () => {
     openFile('local', '/w/a.md')
     await settle()
     expect(tabs.value).toHaveLength(3)
+    const asked = vi.fn(async () => false)
+    setCloseGuard(asked)
     lastSocket().serverSend({
       machine: 'local',
       seq: 1,
@@ -835,5 +907,6 @@ describe('files', () => {
     await settle()
     expect(tabs.value).toEqual([session('S1'), file('/w/a.md')])
     expect(path()).toBe('/files/c2')
+    expect(asked).not.toHaveBeenCalled()
   })
 })

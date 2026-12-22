@@ -7,6 +7,7 @@ import Machines from './components/dialogs/Machines.vue'
 import NewConversation from './components/dialogs/NewConversation.vue'
 import PasskeyPrompt from './components/dialogs/PasskeyPrompt.vue'
 import EmptyState from './components/EmptyState.vue'
+import CloseQuestion from './components/files/CloseQuestion.vue'
 import LocalUpdating from './components/LocalUpdating.vue'
 import LockScreen from './components/LockScreen.vue'
 import PasskeyUnlock from './components/PasskeyUnlock.vue'
@@ -21,6 +22,7 @@ import { reloadForProxy } from './api'
 import { useCommands } from './commands'
 import { startConversationCache } from './conversations'
 import { eventsState } from './events'
+import { mayClose } from './files/edit/tabEdits'
 import { startFileTabs } from './files/fileTabs'
 import './files/registerViewers'
 import './files/registerTreeActions'
@@ -49,7 +51,7 @@ import {
   type Side,
   windowWidth,
 } from './workspace/layout'
-import { activeTab, fileLinkState, startTabs } from './workspace/tabs'
+import { activeTab, fileLinkState, setCloseGuard, startTabs } from './workspace/tabs'
 import { paneWidths, severalPanes } from './files/extraPanes'
 import { startRetarget } from './files/manage'
 import { startFilePanel } from './files/panel'
@@ -168,6 +170,8 @@ const content = computed(() => {
 // the address, and close a conversation gone, also while locked (workspace/tabs.ts).
 trackGone(router)
 startTabs(router)
+setCloseGuard(mayClose)
+onBeforeUnmount(() => setCloseGuard(null))
 startFileTabs()
 startFilePanel()
 // After the lists kept are back: the page loaded is fitted on mount.
@@ -311,6 +315,7 @@ onMounted(async () => {
     <PasskeyPrompt v-else-if="ui.dialog === 'passkeyPrompt'" @close="closeDialog()" />
     <Devices v-else-if="ui.dialog === 'devices'" @close="closeDialog()" />
     <Machines v-else-if="ui.dialog === 'machines'" @close="closeDialog()" />
+    <CloseQuestion />
     <Tooltip />
   </div>
   <main v-else class="mx-auto max-w-xl px-6 py-10">

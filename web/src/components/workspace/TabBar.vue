@@ -49,24 +49,21 @@ function go(t: Tab) {
   else openFile(t.machine, t.path)
 }
 
-// Closing the current tab moves the address first; the focus follows once it has.
-let focusOnMove = false
+// Closing the current tab moves the address first; the focus waits on the strip until it has.
 watch(currentKey, () => {
-  if (!focusOnMove) return
-  focusOnMove = false
+  if (document.activeElement !== strip.value) return
   void nextTick(() => currentButton()?.focus())
 })
 
-function close(t: Tab, e: Event) {
+async function close(t: Tab, e: Event) {
   const item = (e.currentTarget as HTMLElement).parentElement
   const hadFocus = item?.contains(document.activeElement) ?? false
-  const key = tabKey(t)
-  const wasCurrent = key === currentKey.value
-  closeTab(key)
-  if (!hadFocus) return
+  if (!(await closeTab(tabKey(t))) || !hadFocus) return
+  await nextTick()
+  // It went with the tab, unless the user put it elsewhere while the tab was being saved.
+  if (document.activeElement !== document.body) return
   if (tabs.value.length === 0) focusContent()
-  else if (wasCurrent) focusOnMove = true
-  else void nextTick(() => (currentButton() ?? strip.value)?.focus())
+  else (currentButton() ?? strip.value)?.focus()
 }
 
 // The tab being dragged; kept here, as `dataTransfer` is not there everywhere.
