@@ -27,7 +27,10 @@ function keepInView() {
   if (tab && stripEl.value) scrollToShow(tab, stripEl.value)
 }
 onMounted(keepInView)
-watch(activePane, keepInView, { flush: 'post' })
+// The names too: a list moved to another folder has a wider or narrower tab.
+watch(() => [activePane.value, ...tabs.value.map((t) => t.name)].join('\u0000'), keepInView, {
+  flush: 'post',
+})
 
 function onKey(e: KeyboardEvent) {
   // Alt and an arrow is the browser's own Back.

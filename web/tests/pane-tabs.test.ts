@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { clipboard, setClipboard } from '../src/files/clipboard'
 import { activePane, addPane, closePane, openFolderLink } from '../src/files/extraPanes'
 import { paneNames } from '../src/files/paneNames'
-import { MAIN, panes, toggleExpanded } from '../src/files/panes'
+import { MAIN, panes, setRoot, toggleExpanded } from '../src/files/panes'
 import { PANES_KEY, PANES_LAST_KEY } from '../src/files/savedPanes'
 import { resetTree } from '../src/files/tree'
 import { openTransfers, transfersView } from '../src/files/transfersView'
@@ -256,6 +256,12 @@ describe('New panel (V5)', () => {
         )
         expect(strip.scrollLeft).toBe(at)
       }
+      // Its folder changed, so its name and how wide its tab is.
+      strip.scrollLeft = 100
+      setRoot(panes.extra.at(-1)!, '/w/reports')
+      await settle()
+      expect(tabTexts().at(-1)).toBe('reports')
+      expect(strip.scrollLeft).toBe(150)
       await go(MAIN)
       expect(strip.scrollLeft).toBe(0)
     } finally {
