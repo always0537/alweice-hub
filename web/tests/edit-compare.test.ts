@@ -358,11 +358,30 @@ describe('the disk cannot be read', () => {
     expect(button(w, 'compare-retry').textContent).toContain('Retry')
     expect(has(w, 'compare-host')).toBe(false)
     expect(button(w, 'edit-keep-mine').disabled).toBe(true)
+    // Nothing was to be saved: the bar does not say that it could not be.
+    expect(rowsOf(w)).toEqual([COMPARING])
     file.failReads(null)
     await press(w, 'compare-retry')
+    expect(rowsOf(w)).toEqual([COMPARING])
     expect(has(w, 'compare-error')).toBe(false)
     expect(onDisk(w)).toBe('one\ntheirs\nthree')
     expect(button(w, 'edit-keep-mine').disabled).toBe(false)
+  })
+
+  it('why Keep mine fails after that is still said (V13, V16)', async () => {
+    const { file, w } = await conflict()
+    file.failReads('IO')
+    await press(w, 'edit-compare')
+    await press(w, 'edit-back')
+    file.failReads('IN_USE')
+    await press(w, 'edit-keep-mine')
+    const why = ['Could not save: in use by another program']
+    expect(rowsOf(w)).toEqual([[CHANGED, 'Compare', 'Keep mine', 'Use theirs'], why])
+    file.failReads(null)
+    file.failSaves('DISK_FULL', 507)
+    await press(w, 'edit-compare')
+    await press(w, 'edit-keep-mine')
+    expect(rowsOf(w)).toEqual([COMPARING, ['Could not save: disk is full']])
   })
 
   it('an empty file is not one that cannot be read (V16)', async () => {

@@ -345,11 +345,11 @@ describe('using theirs', () => {
     expect(doc.theirsHash).toBe(file.hash)
   })
 
-  it('theirs that cannot be read is empty, and the notice says why', async () => {
+  it('theirs that cannot be read is empty, and only a file gone changes the notice', async () => {
     await conflict('theirs')
     file.failReads('FILE_UNREADABLE')
     expect(await doc.theirs()).toEqual({ text: '', hash: '' })
-    expect(doc.notice).toEqual({ kind: 'changed', next: { kind: 'failed', detail: 'FAILED' } })
+    expect(doc.notice).toEqual({ kind: 'changed' })
     file.failReads(null)
     file.remove()
     expect(await doc.theirs()).toEqual({ text: '', hash: '' })

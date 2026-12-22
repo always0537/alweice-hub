@@ -337,7 +337,9 @@ export async function theirs(e: Entry): Promise<{ text: string; hash: string }> 
     }
     return { text: r.text, hash: r.hash }
   } catch (error) {
-    if (!(await isBlocked(e, error)) && !late()) refused(e, error, e.theirs !== null)
+    // Any other reason is the caller's to tell: nothing was to be saved, so no notice is about it.
+    const blocked = await isBlocked(e, error)
+    if (!blocked && !late() && hasText(e) && codeOf(error) === 'FILE_NOT_FOUND') wentAway(e)
     return nothing
   }
 }
