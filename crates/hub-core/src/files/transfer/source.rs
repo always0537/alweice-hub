@@ -317,7 +317,8 @@ fn ndjson(lines: mpsc::Receiver<PlanLine>) -> Response {
 }
 
 /// A file opened for I2: its size and modification time when it was opened, and its bytes from
-/// the offset on. The body ends in an error when the file was not the same at the end.
+/// the offset on. When the file was not the same at the end, the body ends in an error in place
+/// of its last piece.
 pub(crate) struct Reading {
     pub size: u64,
     pub mtime: i64,
@@ -376,38 +377,32 @@ pub(crate) async fn open_read(path: &Path, offset: u64) -> Result<Reading, ApiEr
         size,
         mtime,
         left: size - offset,
-        done: false,
     };
     let body = futures_util::stream::unfold(state, |mut st| async move {
-        if st.done {
+        if st.left == 0 {
             return None;
         }
-        if st.left > 0 {
-            let mut buf = vec![0u8; CHUNK.min(usize::try_from(st.left).unwrap_or(CHUNK))];
-            return match st.file.read(&mut buf).await {
-                Ok(0) => {
-                    st.done = true;
-                    Some((Err(changed_error()), st))
+        let mut buf = vec![0u8; CHUNK.min(usize::try_from(st.left).unwrap_or(CHUNK))];
+        let read = match st.file.read(&mut buf).await {
+            Ok(0) => Err(changed_error()),
+            Ok(n) => {
+                buf.truncate(n);
+                st.left -= n as u64;
+                // Before the last piece is given, not after it: hyper, at either end, asks a
+                // body for nothing more once its Content-Length has gone, so an error after
+                // that is never seen.
+                if st.left == 0 && differs(&st.path, st.size, st.mtime).await {
+                    Err(changed_error())
+                } else {
+                    Ok(Bytes::from(buf))
                 }
-                Ok(n) => {
-                    buf.truncate(n);
-                    st.left -= n as u64;
-                    Some((Ok(Bytes::from(buf)), st))
-                }
-                Err(e) => {
-                    st.done = true;
-                    Some((Err(e), st))
-                }
-            };
+            }
+            Err(e) => Err(e),
+        };
+        if read.is_err() {
+            st.left = 0;
         }
-        // An error, not a plain end: hyper then cuts the answer off short of its
-        // Content-Length, and the reader sees it was not complete.
-        st.done = true;
-        if differs(&st.path, st.size, st.mtime).await {
-            Some((Err(changed_error()), st))
-        } else {
-            None
-        }
+        Some((read, st))
     });
     Ok(Reading {
         size,
@@ -422,7 +417,6 @@ struct ReadState {
     size: u64,
     mtime: i64,
     left: u64,
-    done: bool,
 }
 
 fn changed_error() -> io::Error {

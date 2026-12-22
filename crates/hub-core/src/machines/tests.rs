@@ -1051,6 +1051,25 @@ async fn connect_while_connecting_returns_at_once() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_first_try_is_over_once_it_connected_or_failed() {
+    let mut h = harness(vec![row("m1", 1)]);
+    let m1 = "m1".to_string();
+    // None was made yet.
+    h.machines.first_try_over(&m1).await;
+    h.machines.connect_all();
+    let machines = h.machines.clone();
+    let over = tokio::spawn(async move { machines.first_try_over(&m1).await });
+    let Call::Exec { reply, .. } = h.next().await else {
+        panic!("expected the first status");
+    };
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(!over.is_finished());
+    reply.send(Err(SshError::Timeout)).unwrap();
+    over.await.unwrap();
+    assert_eq!(h.view("m1").state, MachineState::Offline);
+}
+
+#[tokio::test(start_paused = true)]
 async fn connect_of_an_unknown_machine_does_nothing() {
     let mut h = harness(vec![]);
     h.machines.connect(&"nope".to_string()).await;
