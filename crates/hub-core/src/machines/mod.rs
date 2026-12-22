@@ -35,6 +35,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 use crate::log::Log;
 use crate::server::Db;
@@ -439,6 +440,8 @@ struct Inner {
     publish: Publish,
     start_wait: Duration,
     data_links: bool,
+    /// Per machine, fired once its attempt of [`Machines::connect_all`] is over.
+    first_tries: Mutex<HashMap<MachineId, CancellationToken>>,
 }
 
 impl Inner {
@@ -598,6 +601,7 @@ impl Machines {
                 publish: setup.publish,
                 start_wait: setup.start_wait,
                 data_links: setup.data_links,
+                first_tries: Mutex::default(),
             }),
         }
     }
@@ -639,8 +643,29 @@ impl Machines {
     pub(crate) fn connect_all(&self) {
         let ids: Vec<MachineId> = self.inner.table().entries.keys().cloned().collect();
         for id in ids {
+            let over = CancellationToken::new();
+            self.first_tries().insert(id.clone(), over.clone());
             let machines = self.clone();
-            tokio::spawn(async move { machines.connect(&id).await });
+            tokio::spawn(async move {
+                let _over = over.drop_guard();
+                machines.connect(&id).await;
+            });
+        }
+    }
+
+    fn first_tries(&self) -> MutexGuard<'_, HashMap<MachineId, CancellationToken>> {
+        self.inner
+            .first_tries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Waits until the attempt [`Machines::connect_all`] made for the machine is over, however
+    /// it ended; at once when it made none.
+    pub(crate) async fn first_try_over(&self, id: &MachineId) {
+        let over = self.first_tries().get(id).cloned();
+        if let Some(over) = over {
+            over.cancelled().await;
         }
     }
 

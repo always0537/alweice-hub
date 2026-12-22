@@ -368,6 +368,13 @@ impl Run {
         self.transfer = Some(transfer);
         self.items = items;
         self.count_done_before();
+        // Still queued meanwhile, and still its turn: just after the core started, a machine
+        // being connected is not one that cannot be used, for which the next would run.
+        tokio::select! {
+            _ = self.gone.cancelled() => return,
+            _ = self.cancel.cancelled() => {}
+            _ = self.first_tries_over() => {}
+        }
         if db::set_state(&self.ctx.db, &self.ctx.t, "running", None)
             .await
             .is_err()
@@ -422,6 +429,12 @@ impl Run {
         )
         .await;
         self.send(RunEvent::Ended(end));
+    }
+
+    async fn first_tries_over(&self) {
+        for m in [&self.ctx.from, &self.ctx.to] {
+            self.ctx.sides.first_try_over(m).await;
+        }
     }
 
     /// What ends cancelled: the part of the large file under way is dropped (small ones Y drops

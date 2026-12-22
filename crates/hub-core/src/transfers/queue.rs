@@ -1,7 +1,7 @@
 //! The queue of transfers (C3b): a planned transfer written to the database, then run one at a
 //! time in the order they were asked for (decisions 5, 6). While the one running waits for a
-//! machine the next one runs; once that machine is back it goes first among the queued ones,
-//! after the one running now. Every decision of the queue is taken holding [`Inner::queue`],
+//! machine the next one runs; once that machine is back it goes after the one running now, in
+//! its own place in the order: before the queued ones that never started. Every decision of the queue is taken holding [`Inner::queue`],
 //! so two events never start two transfers. Each change of a transfer is told on this core's
 //! bus (`transfers.changed`, I12), and each end or stuck wait to [`Transfers::notices`].
 
@@ -611,7 +611,11 @@ impl Transfers {
                 self.next().await;
             }
             RunEvent::Resumed => {
-                self.resumed(t).await;
+                // Its `seq` stays: of several back from a wait, the first asked for goes first,
+                // not the last whose machine came back.
+                if let Some(e) = self.0.queue.lock().await.engines.get_mut(t) {
+                    e.phase = Phase::Resumed;
+                }
                 self.publish(t).await;
                 self.next().await;
             }
@@ -621,33 +625,6 @@ impl Transfers {
                 self.drop_engine(t).await;
                 self.next().await;
             }
-        }
-    }
-
-    /// Transfer `t` is back from its wait, written queued by its engine: it goes before every
-    /// other queued one.
-    async fn resumed(&self, t: &TransferId) {
-        let mut queue = self.0.queue.lock().await;
-        if let Some(e) = queue.engines.get_mut(t) {
-            e.phase = Phase::Resumed;
-        }
-        let id = t.clone();
-        let moved = self
-            .0
-            .db
-            .call(move |c| {
-                c.execute(
-                    "UPDATE transfers
-                     SET seq = (SELECT MIN(seq) - 1 FROM transfers
-                                WHERE state = 'queued' AND id <> ?1)
-                     WHERE id = ?1 AND EXISTS (SELECT 1 FROM transfers
-                                               WHERE state = 'queued' AND id <> ?1)",
-                    [id],
-                )
-            })
-            .await;
-        if let Err(e) = moved {
-            self.0.log.error(&format!("put a transfer first: {e}"));
         }
     }
 
@@ -714,16 +691,20 @@ impl Transfers {
     }
 
     /// Once the core has started (decision 10): the transfers that ran or waited are queued
-    /// again, first as they were, and the queue goes on. A machine not connected yet is waited
-    /// for by the engine, and the next transfer runs meanwhile.
+    /// again, before those that were queued, each in the order they had, and the queue goes on.
+    /// The engine gives a machine being connected time for that; one that cannot be connected
+    /// it waits for, and the next transfer runs meanwhile.
     pub(crate) async fn start_up(&self) {
         let requeued = self
             .0
             .db
             .call(|c| {
                 c.execute(
-                    "UPDATE transfers SET state = 'queued', wait = NULL
-                     WHERE state IN ('running', 'waiting')",
+                    "UPDATE transfers SET seq = o.place, state = 'queued', wait = NULL
+                     FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY state = 'queued', seq) - 1
+                                      AS place
+                           FROM transfers WHERE state IN ('running', 'waiting', 'queued')) AS o
+                     WHERE transfers.id = o.id",
                     [],
                 )
             })

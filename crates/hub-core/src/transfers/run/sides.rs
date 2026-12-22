@@ -51,6 +51,14 @@ impl Sides for TransferSides {
         Ok(Arc::new(RemoteSide::new(client)))
     }
 
+    async fn first_try_over(&self, m: &MachineId) {
+        // The state is not held meanwhile, so the core can stop.
+        let machines = self.state.upgrade().map(|s| s.machines.clone());
+        if let Some(machines) = machines {
+            machines.first_try_over(m).await;
+        }
+    }
+
     async fn wait(
         &self,
         t: &TransferId,

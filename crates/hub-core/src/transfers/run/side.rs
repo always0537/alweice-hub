@@ -152,6 +152,9 @@ pub(crate) struct BrokeOff {
 pub(crate) trait Sides: Send + Sync {
     /// Machine `m`'s side now: `local` always, another machine through its data link.
     async fn side(&self, m: &MachineId) -> Result<Arc<dyn Side>, SideError>;
+    /// Waits until the attempt to connect `m` made when the core started is over, however it
+    /// ended.
+    async fn first_try_over(&self, _m: &MachineId) {}
     /// Waits until `m` can be used (I16) and gives its side; `Err` once `cancel` fires.
     /// `broke`: the wait is for a file that kept breaking off (detail 6), not for an error
     /// of the machine itself.

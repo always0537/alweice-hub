@@ -229,7 +229,7 @@ async fn one_runs_at_a_time_and_a_waiting_one_lets_the_next_run() {
     r.idle(3).await;
     assert_eq!(r.phase(A).await, Some(Phase::Resumed));
     assert_eq!(r.state(A).await, "queued");
-    assert_eq!(r.seq(A).await, 4);
+    assert_eq!(r.seq(A).await, 0);
     assert_eq!(r.state(C).await, "queued");
 
     held.add_permits(10);
@@ -804,6 +804,99 @@ async fn after_a_restart_what_ran_or_waited_is_queued_first_and_goes_on() {
     r.until(C, "done").await;
     let order: Vec<String> = ends(&mut notices).into_iter().map(|e| e.0).collect();
     assert_eq!(order, [A, B, C]);
+}
+
+/// Machine `m` is being connected as the core starts, until the token fires.
+fn connecting(fake: &Fake, m: &str) -> CancellationToken {
+    let over = CancellationToken::new();
+    let mut tries = fake.first_tries.lock().unwrap();
+    tries.insert(m.to_string(), over.clone());
+    over
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_restart_a_machine_connected_sooner_does_not_change_the_order() {
+    let r = rig();
+    let (m1, m2) = (connecting(&r.fake, "m1"), connecting(&r.fake, "m2"));
+    r.add(A, 0, "m1").await;
+    r.add(B, 1, "m1").await;
+    r.add(C, 2, "m2").await;
+    r.set(A, "running", None, None).await;
+    let mut notices = r.transfers.notices();
+    r.transfers.start_up().await;
+    m2.cancel();
+    r.idle(20).await;
+    for t in [A, B, C] {
+        assert_eq!(r.state(t).await, "queued", "{t}");
+    }
+    m1.cancel();
+    r.until(C, "done").await;
+    r.idle(1).await;
+    let order: Vec<String> = ends(&mut notices).into_iter().map(|e| e.0).collect();
+    assert_eq!(order, [A, B, C]);
+    // None of them waited: each had its machine when its turn came.
+    assert!(r.fake.waits.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_restart_a_machine_that_cannot_be_connected_lets_the_next_run() {
+    let r = rig();
+    let down = Arc::new(AtomicBool::new(true));
+    let held = down_and_held(&r.fake, "m1", down.clone(), C);
+    let gate = gate(&r.fake);
+    let m1 = connecting(&r.fake, "m1");
+    r.add(A, 0, "m1").await;
+    r.add(B, 1, "m1").await;
+    r.add(C, 2, "m2").await;
+    r.set(A, "running", None, None).await;
+    let mut notices = r.transfers.notices();
+    r.transfers.start_up().await;
+    r.idle(5).await;
+    assert_eq!(r.state(C).await, "queued");
+    m1.cancel();
+    r.until(C, "running").await;
+    r.until(B, "waiting").await;
+    assert_eq!(r.state(A).await, "waiting");
+    // Both are back while C runs: they go on in the order they had.
+    r.idle(2).await;
+    down.store(false, Ordering::SeqCst);
+    gate.notify_waiters();
+    r.until(A, "queued").await;
+    r.until(B, "queued").await;
+    held.add_permits(10);
+    r.until(B, "done").await;
+    r.idle(1).await;
+    let order: Vec<String> = ends(&mut notices).into_iter().map(|e| e.0).collect();
+    assert_eq!(order, [C, A, B]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_restart_what_ran_goes_before_what_was_queued_again() {
+    let r = rig();
+    // A came back from a wait and waited for its turn while B ran.
+    r.add(A, 0, "m1").await;
+    r.add(B, 1, "m1").await;
+    r.add(C, 2, "m1").await;
+    r.set(B, "running", None, None).await;
+    let mut notices = r.transfers.notices();
+    r.transfers.start_up().await;
+    r.until(C, "done").await;
+    r.idle(1).await;
+    let order: Vec<String> = ends(&mut notices).into_iter().map(|e| e.0).collect();
+    assert_eq!(order, [B, A, C]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_whose_machine_is_still_being_connected_is_cancelled() {
+    let r = rig();
+    let _m1 = connecting(&r.fake, "m1");
+    r.add(A, 0, "m1").await;
+    r.add(B, 1, "m2").await;
+    r.transfers.start_up().await;
+    r.idle(1).await;
+    let got = r.transfers.cancel(A).await.unwrap();
+    assert_eq!(got["transfer"]["state"], "cancelled");
+    r.until(B, "done").await;
 }
 
 // ---- V19 ----

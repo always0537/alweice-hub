@@ -110,6 +110,8 @@ pub(crate) struct Fake {
     pub small_max: AtomicUsize,
     /// What `wait` waits for before it answers; `None`: it answers at once.
     pub wait_gate: Mutex<Option<Arc<Notify>>>,
+    /// The machines being connected as the core starts, each fired once that is over.
+    pub first_tries: Mutex<HashMap<String, CancellationToken>>,
     /// The `broke` of each wait, in order.
     pub waits: Mutex<Vec<(String, Option<BrokeOff>)>>,
     plan_with: Mutex<Option<PlanFn>>,
@@ -157,6 +159,7 @@ impl Fake {
             small_now: AtomicUsize::new(0),
             small_max: AtomicUsize::new(0),
             wait_gate: Mutex::default(),
+            first_tries: Mutex::default(),
             waits: Mutex::default(),
             plan_with: Mutex::default(),
             check_with: Mutex::default(),
@@ -493,6 +496,13 @@ impl Sides for FakeSides {
         let act = self.0.note(&format!("side {m}"));
         Fake::obey(&act).await?;
         Ok(self.0.clone())
+    }
+
+    async fn first_try_over(&self, m: &MachineId) {
+        let over = self.0.first_tries.lock().unwrap().get(m).cloned();
+        if let Some(over) = over {
+            over.cancelled().await;
+        }
     }
 
     async fn wait(
