@@ -814,7 +814,7 @@ async fn a_small_file_whose_hash_is_wrong_is_sent_again_once() {
 
     let s = setup("copy", None, vec![dir(""), file("a", 10)]).await;
     s.fake.hook(hold(2, "put_small 1"));
-    assert_eq!(run(&s).await, EndState::Failed);
+    assert_eq!(run(&s).await, EndState::Partial);
     assert_eq!(
         items(&s.db).await[1],
         ("failed".into(), Some("HASH_MISMATCH".into()))
@@ -951,7 +951,7 @@ async fn a_small_file_that_changed_is_read_again_once() {
             Act::Headers(10, MTIME + n)
         })
     });
-    assert_eq!(run(&s).await, EndState::Failed);
+    assert_eq!(run(&s).await, EndState::Partial);
     assert_eq!(
         items(&s.db).await[1],
         ("failed".into(), Some("CHANGED".into()))
@@ -1006,7 +1006,7 @@ async fn a_read_past_the_end_starts_the_file_over_once() {
         call.starts_with("read /x/src/big@")
             .then(|| fail_with("RANGE_NOT_SATISFIABLE"))
     });
-    assert_eq!(run(&s).await, EndState::Failed);
+    assert_eq!(run(&s).await, EndState::Partial);
     assert_eq!(
         items(&s.db).await[1],
         ("failed".into(), Some("CHANGED".into()))
@@ -1137,15 +1137,17 @@ async fn some_files_failing_is_partial() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn every_file_failing_is_failed() {
+async fn every_item_failing_is_failed() {
     let s = setup("copy", None, vec![dir(""), file("a", 10), link("l", "/t")]).await;
     s.fake.hook(|call| match call {
         "put_small 1" => Some(fail_with("DISK_FULL")),
         "finish 2 link" => Some(fail_with("LINK_UNSUPPORTED")),
+        "finish 0 dir" => Some(fail_with("PERMISSION_DENIED")),
         _ => None,
     });
     assert_eq!(run(&s).await, EndState::Failed);
-    assert_eq!(transfer(&s.db).await.state, "failed");
+    let row = transfer(&s.db).await;
+    assert_eq!((row.state.as_str(), row.failed), ("failed", 3));
 }
 
 // ---- V13 ----
@@ -1831,7 +1833,7 @@ async fn a_small_file_that_grew_and_changed_again_fails_as_changed() {
             Act::Headers(9 * MIB, MTIME + reads)
         })
     });
-    assert_eq!(run(&s).await, EndState::Failed);
+    assert_eq!(run(&s).await, EndState::Partial);
     assert_eq!(
         items(&s.db).await[1],
         ("failed".into(), Some("CHANGED".into()))
@@ -1933,7 +1935,7 @@ async fn a_changed_small_file_that_fails_counts_at_its_new_size() {
     s.fake.add_x("/x/src/a", content(1, 7), MTIME + 1);
     s.fake
         .hook(|call| (call == "put_small 1").then(|| fail_with("DISK_FULL")));
-    assert_eq!(run(&s).await, EndState::Failed);
+    assert_eq!(run(&s).await, EndState::Partial);
     let (bytes, done_bytes): (i64, i64) =
         s.db.call(|c| {
             c.query_row("SELECT bytes, done_bytes FROM transfers", [], |r| {
@@ -1950,7 +1952,9 @@ async fn a_moved_top_stays_when_a_folder_in_it_did_not_arrive() {
     let s = setup("move", None, vec![dir(""), dir("d"), file("a", 10)]).await;
     s.fake
         .hook(|call| (call == "finish 1 dir").then(|| fail_with("PERMISSION_DENIED")));
-    assert_eq!(run(&s).await, EndState::Done);
+    assert_eq!(run(&s).await, EndState::Partial);
+    let row = transfer(&s.db).await;
+    assert_eq!((row.state.as_str(), row.failed), ("partial", 1));
     let calls = s.fake.calls();
     assert!(
         calls.contains(&"trash \"a\" entry=None forever=false".to_string()),

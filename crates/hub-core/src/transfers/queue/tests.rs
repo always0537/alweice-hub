@@ -641,6 +641,42 @@ async fn the_results_list_what_failed_or_got_another_name() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_folder_that_did_not_arrive_is_told_and_listed() {
+    let r = rig();
+    r.add(A, 0, "m1").await;
+    r.db.call(|c| {
+        c.execute(
+            "INSERT INTO transfer_items (transfer, seq, top, rel, kind, dest_rel, answer, state)
+             VALUES (?1, 2, ?2, 'd', 'dir', ?3, 'fail', 'todo')",
+            rusqlite::params![A, format!("/x/{A}"), format!("{A}/d")],
+        )
+    })
+    .await
+    .unwrap();
+    r.fake.hook(|call| {
+        (call == "finish 2 dir")
+            .then(|| Act::Fail(SideError::item("PERMISSION_DENIED", "not allowed")))
+    });
+    let mut notices = r.transfers.notices();
+    r.transfers.enqueue(&A.to_string()).await;
+    r.until(A, "partial").await;
+    r.idle(1).await;
+    match notices.try_recv().unwrap() {
+        TransferNotice::Ended { state, failed, .. } => {
+            assert_eq!((state, failed), (EndState::Partial, 1));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        r.transfers.results(A).await.unwrap(),
+        json!({"items": [
+            {"rel": format!("{A}/d"),
+             "error": {"code": "PERMISSION_DENIED", "message": "not allowed"}},
+        ]})
+    );
+}
+
 impl Rig {
     async fn set(&self, t: &str, state: &str, wait: Option<&str>, ended: Option<i64>) {
         let (t, state, wait) = (t.to_string(), state.to_string(), wait.map(str::to_string));
