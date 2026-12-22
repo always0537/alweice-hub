@@ -23,7 +23,7 @@ import {
   type BlockBox,
   type MdContext,
 } from '../../files/markdownFile'
-import { showFolder } from '../../files/panel'
+import { openFolderLink } from '../../files/extraPanes'
 import { closeTransfers } from '../../files/transfersView'
 import { parentOf } from '../../files/path'
 import {
@@ -261,9 +261,9 @@ async function onClick(e: MouseEvent) {
     item = undefined
   }
   if (item?.kind === 'dir') {
-    // The folder is shown in the tree, which the transfers list would keep hidden.
+    // The folder is shown in a file list, which the transfers list would keep hidden.
     closeTransfers()
-    showFolder(m, item.path)
+    openFolderLink(m, item.path)
   } else if (item?.kind === 'file') openFile(m, item.path)
   // Opened all the same: its tab says why it cannot be shown.
   else openFile(m, link.path)

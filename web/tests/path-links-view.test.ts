@@ -2,7 +2,7 @@
 // (PRD-37 C7): checked only once on screen, the text left as it is, followed on a click or Enter.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Item, Session } from '../src/api'
-import { showFolder } from '../src/files/panel'
+import { openFolderLink } from '../src/files/extraPanes'
 import { transfersView } from '../src/files/transfersView'
 import { joinPath } from '../src/files/path'
 import { resetPathLinks } from '../src/files/pathLinks'
@@ -29,9 +29,9 @@ vi.mock('../src/workspace/tabs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/workspace/tabs')>()),
   openFile: vi.fn(),
 }))
-vi.mock('../src/files/panel', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../src/files/panel')>()),
-  showFolder: vi.fn(),
+vi.mock('../src/files/extraPanes', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/files/extraPanes')>()),
+  openFolderLink: vi.fn(),
 }))
 
 useFakeCore()
@@ -41,7 +41,7 @@ beforeEach(() => {
   sessionsState.sessions = null
   sessionsState.hasAgents = null
   vi.mocked(openFile).mockClear()
-  vi.mocked(showFolder).mockClear()
+  vi.mocked(openFolderLink).mockClear()
 })
 
 const agent = {
@@ -196,21 +196,21 @@ describe('paths in an answer (V6, V7)', () => {
     // The transfers list open over the tree closes: the folder shows.
     transfersView.open = true
     await codeOf('docs/').trigger('click')
-    expect(showFolder).toHaveBeenCalledWith('local', '/w/docs')
+    expect(openFolderLink).toHaveBeenCalledWith('local', '/w/docs')
     expect(transfersView.open).toBe(false)
     expect(openFile).toHaveBeenCalledTimes(1)
 
     await codeOf('src/a.ts:42').trigger('keydown', { key: 'Enter' })
     expect(openFile).toHaveBeenCalledTimes(2)
     await codeOf('docs/').trigger('keydown', { key: 'Enter' })
-    expect(showFolder).toHaveBeenCalledTimes(2)
+    expect(openFolderLink).toHaveBeenCalledTimes(2)
 
     await codeOf('nope.md').trigger('click')
     await codeOf('nope.md').trigger('keydown', { key: 'Enter' })
     await wrapper.find('.md pre code').trigger('click')
     await codeOf('b.ts').trigger('click')
     expect(openFile).toHaveBeenCalledTimes(2)
-    expect(showFolder).toHaveBeenCalledTimes(2)
+    expect(openFolderLink).toHaveBeenCalledTimes(2)
   })
 })
 

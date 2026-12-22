@@ -1,14 +1,16 @@
 // The file lists added beside the main one (PRD-43 I7): each stays where the user puts it, and has
 // a width of its own, kept with its place for this window (savedPanes.ts). What is the same for
 // every list is in panes.ts.
-import { computed, nextTick, reactive, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import type { MachineId } from '../api'
 import { clampWidth, openRightPanel, RIGHT_PANEL_WIDTH, rightPanel } from '../workspace/layout'
 import { forgetLoaded } from './keptScroll'
 import { machineGone } from './panel'
 import { allPanes, MAIN, type PaneId, panes } from './panes'
+import { pathKey } from './path'
 import type { SavedPane } from './savedPanes'
 import { closeTransfers } from './transfersView'
+import { closeTrash } from './trashView'
 
 /** The widths of the lists added; the main one's is the files panel's own (`rightPanel`). */
 const widths = reactive(new Map<PaneId, number>())
@@ -63,6 +65,37 @@ export function addPane(at?: { machine: MachineId; path: string }): PaneId {
   openRightPanel()
   void showPane(id)
   return id
+}
+
+const FLASH_MS = 1000
+/** The list lit for a moment, to be found among the others. */
+export const flashedPane = ref<PaneId | null>(null)
+let flashEnds: ReturnType<typeof setTimeout> | undefined
+
+function flash(id: PaneId): void {
+  flashedPane.value = id
+  clearTimeout(flashEnds)
+  flashEnds = setTimeout(() => (flashedPane.value = null), FLASH_MS)
+}
+
+/**
+ * Shows folder `path` of machine `m`, from a link, in a list of its own: the one added that has it
+ * as its root, else a new one. The main list stays where it is, and so does the focus.
+ */
+export function openFolderLink(m: MachineId, path: string): void {
+  const key = pathKey(m, path)
+  const there = panes.extra.find(
+    ({ location: loc }) => loc?.machine === m && pathKey(m, loc.root) === key,
+  )
+  if (!there) {
+    addPane({ machine: m, path })
+    return
+  }
+  closeTransfers()
+  closeTrash(there.id)
+  openRightPanel()
+  void showPane(there.id)
+  flash(there.id)
 }
 
 /** Puts back the lists kept, in place of any there. */

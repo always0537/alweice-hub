@@ -15,7 +15,7 @@ import { lockState } from '../lock'
 import { machineOf, machinesState } from '../machines'
 import { session } from '../session'
 import { sessionsOf } from '../sessions'
-import { openRightPanel, rightPanelShown } from '../workspace/layout'
+import { rightPanelShown } from '../workspace/layout'
 import { activeTab, tabs, type Tab } from '../workspace/tabs'
 import { filesSupport } from './api'
 import { closePanesGone, panesToKeep, restorePanes } from './extraPanes'
@@ -27,7 +27,6 @@ import {
   panelState,
   panes,
   reveal,
-  setRoot,
   settleRoot,
 } from './panes'
 import { osOf, pathKey } from './path'
@@ -169,17 +168,6 @@ export function outermost(m: MachineId, paths: string[]): string[] {
   const keys = paths.map((p) => pathKey(m, p))
   const seps = separatorsOf(m)
   return paths.filter((_, i) => !keys.some((base) => keyUnder(keys[i]!, base, seps)))
-}
-
-/** Opens the panel, the main list at folder `path` of machine `m` (PRD-37 I11). */
-export function showFolder(m: MachineId, path: string): void {
-  openRightPanel()
-  const loc = panes.main.location
-  if (!loc || loc.machine !== m) {
-    changeMain({ machine: m, root: path, expanded: [] })
-    return
-  }
-  setRoot(panes.main, path)
 }
 
 /** The first place of conversation `id` of machine `m`, once its list is there. */

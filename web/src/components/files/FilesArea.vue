@@ -3,7 +3,7 @@
 // user made it and all of them scrolled sideways where they do not fit; and below them what is not
 // of one list: the bottom (PRD-38: how pastes and uploads go, questions, the result of a change)
 // and the questions about name conflicts. On a narrow screen only the main list shows.
-import { paneWidth, severalPanes } from '../../files/extraPanes'
+import { flashedPane, paneWidth, severalPanes } from '../../files/extraPanes'
 import { allPanes, MAIN } from '../../files/panes'
 import ConflictDialog from './ConflictDialog.vue'
 import FilePanel from './FilePanel.vue'
@@ -23,15 +23,17 @@ import PanelFooter from './PanelFooter.vue'
       <div
         v-for="pane in allPanes()"
         :key="pane.id"
-        class="flex min-h-0 min-w-0 flex-col"
+        class="flex min-h-0 min-w-0 flex-col transition-colors duration-300 motion-reduce:transition-none"
         :class="[
           severalPanes
             ? 'relative w-full shrink-0 border-line md:w-(--pane-width) md:border-l'
             : 'flex-1',
           pane.id === MAIN ? '' : 'max-md:hidden',
+          flashedPane === pane.id ? 'bg-accent-tint' : '',
         ]"
         :style="{ '--pane-width': `${paneWidth(pane.id)}px` }"
         :data-pane="pane.id"
+        :data-flash="flashedPane === pane.id || undefined"
         data-test="file-pane"
       >
         <FilePanel :pane="pane" />

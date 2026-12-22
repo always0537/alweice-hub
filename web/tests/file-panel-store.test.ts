@@ -2,11 +2,11 @@
 // window, the first place of a conversation, file tabs, signing out and locking, and I11.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MachineView, Session } from '../src/api'
+import { openFolderLink } from '../src/files/extraPanes'
 import {
   PANEL_KEY,
   PANEL_LAST_KEY,
   PANEL_MAX,
-  showFolder,
   type PanelLocation,
 } from '../src/files/panel'
 import { goUp, panelState, panes, reveal, setRoot, toggleExpanded } from '../src/files/panes'
@@ -398,29 +398,31 @@ describe('signing out (V5)', () => {
   })
 })
 
-describe('showFolder (V6)', () => {
-  it('opens the panel there and keeps it for the conversation', async () => {
+describe('openFolderLink (V6)', () => {
+  it('opens the panel with a list there; the main one, and what is kept of it, stay', async () => {
     signedInWith([S1], [m1])
     await open('/sessions/S1')
     toggleExpanded(panes.main, '/w/docs/a')
-    toggleExpanded(panes.main, '/w/p/b')
+    const main = where()
+    const kept = saved(sessionStorage, PANEL_KEY)
     expect(rightPanel.open).toBe(false)
-    showFolder('local', '/w/docs')
+    openFolderLink('local', '/w/docs')
     expect(rightPanel.open).toBe(true)
-    expect(where()).toEqual(loc('/w/docs', ['/w/docs/a']))
-    expect(saved(sessionStorage, PANEL_KEY)!['local/S1']).toEqual(loc('/w/docs', ['/w/docs/a']))
-
-    showFolder('m1', '/r')
-    expect(where()).toEqual(loc('/r', [], 'm1'))
+    openFolderLink('m1', '/r')
+    expect(panes.extra.map((p) => p.location)).toEqual([loc('/w/docs'), loc('/r', [], 'm1')])
+    expect(where()).toEqual(main)
+    expect(saved(sessionStorage, PANEL_KEY)).toEqual(kept)
   })
 
   it('opens the drawer on a narrow screen', async () => {
     signedInWith([S1])
     await open('/sessions/S1')
+    const main = where()
     setWidth(375)
-    showFolder('local', '/w/docs')
+    openFolderLink('local', '/w/docs')
     expect(ui.rightDrawer).toBe(true)
-    expect(where()).toEqual(loc('/w/docs'))
+    expect(panes.extra.map((p) => p.location)).toEqual([loc('/w/docs')])
+    expect(where()).toEqual(main)
   })
 })
 

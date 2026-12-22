@@ -315,7 +315,7 @@ describe('what is not recorded (V3)', () => {
     await settle()
     await wrapper.get('[data-test=path-link]').trigger('click')
     await settle()
-    expect(panes.main.location?.root).toBe('/w/p/docs')
+    expect(panes.extra.map((p) => p.location?.root)).toEqual(['/w/p/docs'])
     expect(records()).toEqual([])
   })
 })

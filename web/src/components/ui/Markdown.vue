@@ -4,7 +4,7 @@
 // Code blocks and code inside links are not checked: a block is a whole program, a link already goes somewhere.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { StatItem } from '../../files/api'
-import { showFolder } from '../../files/panel'
+import { openFolderLink } from '../../files/extraPanes'
 import { closeTransfers } from '../../files/transfersView'
 import { pathKey } from '../../files/path'
 import {
@@ -130,9 +130,9 @@ function follow(el: Element): boolean {
   const item = memo.get(named.key)
   const m = ctx.value.machine
   if (item?.kind === 'dir') {
-    // The folder is shown in the tree, which the transfers list would keep hidden.
+    // The folder is shown in a file list, which the transfers list would keep hidden.
     closeTransfers()
-    showFolder(m, item.path)
+    openFolderLink(m, item.path)
   } else if (item?.kind === 'file') openFile(m, item.path, named.line)
   else return false
   return true

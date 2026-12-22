@@ -1,14 +1,22 @@
 // The file lists beside the main one (PRD-43 I7): added, closed, each with its own place and width.
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MachineView, Session } from '../src/api'
 import { clipboard, setClipboard } from '../src/files/clipboard'
-import { addPane, closePane, paneWidth, setPaneWidth } from '../src/files/extraPanes'
+import {
+  addPane,
+  closePane,
+  openFolderLink,
+  paneWidth,
+  setPaneWidth,
+} from '../src/files/extraPanes'
 import { retargetPath } from '../src/files/manage'
 import type { PanelLocation } from '../src/files/panel'
 import { panes, setMachine, setRoot, toggleExpanded } from '../src/files/panes'
-import { pinMain } from '../src/files/pin'
+import { pinMain, unpinMain } from '../src/files/pin'
 import { PANES_KEY, PANES_LAST_KEY } from '../src/files/savedPanes'
 import { folderOf, resetTree } from '../src/files/tree'
+import { transfersView } from '../src/files/transfersView'
+import { trashOpen } from '../src/files/trashView'
 import { clearSelection, selection } from '../src/files/treeActions'
 import { lockNow, lockState } from '../src/lock'
 import { resetSession } from '../src/session'
@@ -553,5 +561,78 @@ describe('how far a list is scrolled (V14)', () => {
     await settle()
     expect(activeTab.value).toMatchObject({ kind: 'file', path: '/w/x/f150' })
     expect(tops()).toEqual([false, true, false])
+  })
+})
+
+describe('a folder link (V15, V16, V17)', () => {
+  const lit = () => wrapper.findAll('[data-flash]').map((p) => p.attributes('data-pane'))
+
+  it('opens a list of its own; the main one, pinned or not, and the focus stay', async () => {
+    await start()
+    toggleExpanded(panes.main, '/w/p/a')
+    await settle()
+    const focused = byTest('files-button').element as HTMLElement
+    focused.focus()
+    for (const pin of [unpinMain, pinMain]) {
+      pin()
+      // Also the folder the main list is at.
+      openFolderLink('local', pin === pinMain ? '/w/p' : '/w/docs')
+      await settle()
+      expect(panes.main.location).toEqual(loc('/w/p', ['/w/p/a']))
+      expect(document.activeElement).toBe(focused)
+    }
+    expect(panes.extra.map((p) => p.location)).toEqual([loc('/w/docs'), loc('/w/p')])
+    expect(lit()).toEqual([])
+    expect(recorded()).toBe(0)
+  })
+
+  it('already open in a list added: that one lights for a second, and shows the folder', async () => {
+    answer('GET /api/files/trash', { status: 200, body: { items: [] } })
+    await start()
+    openFolderLink('local', '/w/docs')
+    openFolderLink('m1', '/w/docs')
+    await settle()
+    const [here, there] = ids() as [string, string]
+    expect(extra(1).location).toEqual(loc('/w/docs', [], 'm1'))
+    await press(here, 'panel-places')
+    await press(here, 'place-trash')
+    expect(trashOpen(here)).toBe(true)
+    vi.useFakeTimers()
+    try {
+      openFolderLink('local', '/w/docs/')
+      await settle()
+      expect(lit()).toEqual([here])
+      expect(trashOpen(here)).toBe(false)
+      vi.advanceTimersByTime(700)
+      // Asked for again: a whole second from here.
+      openFolderLink('local', '/w/docs')
+      vi.advanceTimersByTime(700)
+      await settle()
+      expect(lit()).toEqual([here])
+      vi.advanceTimersByTime(300)
+      await settle()
+      expect(lit()).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(ids()).toEqual([here, there])
+  })
+
+  it('opens the panel, the sidebar staying where 220 is left; closes the transfers', async () => {
+    setWidth(1000)
+    signedInWith()
+    await open('/sessions/S1')
+    expect(cols()).toBe('280px minmax(0,1fr)')
+    openFolderLink('local', '/w/docs')
+    await settle()
+    expect(rightPanel.open).toBe(true)
+    expect(cols()).toBe('280px minmax(0,1fr) 240px')
+
+    for (const path of ['/w/docs', '/w/more']) {
+      transfersView.open = true
+      openFolderLink('local', path)
+      expect(transfersView.open).toBe(false)
+    }
+    expect(ids()).toHaveLength(2)
   })
 })
