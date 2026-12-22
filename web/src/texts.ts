@@ -410,6 +410,8 @@ export const texts = {
   download: 'Download',
   // The files panel (PRD-37).
   places: 'Places',
+  yourFolders: 'Your folders',
+  agentFolders: 'Agent folders',
   home: 'Home',
   upOneLevel: 'Up one level',
   setAsRoot: 'Set as root',

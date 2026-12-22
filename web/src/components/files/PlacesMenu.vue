@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Places (PRD-37 decisions 31, 47): a list that drops down from its button, with the machine's
-// home folder first and below it the folders its agents used last, read again on every opening.
+// home folder first and below it two groups, the folders made root on purpose (PRD-43) and those
+// its agents used last, read again on every opening. A group with nothing in it is left out.
 // Picking one makes it the panel's root, every folder closed. Last comes Recently deleted (PRD-38
 // C8), there also while the folders load; it cannot open on a machine whose files cannot be
 // changed now.
@@ -11,6 +12,7 @@ import { filesManage } from '../../files/manage'
 import { setRoot, usePane } from '../../files/panes'
 import { baseName, parentOf } from '../../files/path'
 import { mergePlaces } from '../../files/places'
+import { listRoots } from '../../files/roots'
 import { closeTransfers } from '../../files/transfersView'
 import { closeTrash, openTrash } from '../../files/trashView'
 import { machineOf } from '../../machines'
@@ -22,7 +24,8 @@ import Icon from '../ui/Icon.vue'
 const { machine } = defineProps<{ machine: MachineId }>()
 const pane = usePane()
 
-const panelId = `places-${useId()}`
+const uid = useId()
+const panelId = `places-${uid}`
 const buttonEl = useTemplateRef<HTMLButtonElement>('button')
 const panelEl = useTemplateRef<HTMLDivElement>('panel')
 
@@ -47,7 +50,14 @@ const onKey = (e: KeyboardEvent) => void onEscape(e)
 
 const loading = ref(false)
 const home = ref<string | null>(null)
+const roots = ref<string[]>([])
 const recent = ref<RecentFolder[]>([])
+const groups = computed(() =>
+  [
+    { id: 'root', title: texts.yourFolders, paths: roots.value },
+    { id: 'recent', title: texts.agentFolders, paths: recent.value.map((f) => f.path) },
+  ].filter((g) => g.paths.length > 0),
+)
 let generation = 0
 
 async function read() {
@@ -55,6 +65,7 @@ async function read() {
   const m = machine
   loading.value = true
   home.value = null
+  roots.value = []
   recent.value = []
   const homePath = statPaths(m, ['~'], { quiet: true }).then(
     (items) => (items[0] && items[0].kind !== 'missing' ? items[0].path : null),
@@ -62,9 +73,10 @@ async function read() {
   )
   const agents = sessionsOf(m).agents ?? []
   const lists = Promise.all(agents.map((a) => listRecentFolders(a.id, m).catch(() => [])))
-  const [h, all] = await Promise.all([homePath, lists])
+  const [h, made, all] = await Promise.all([homePath, listRoots(m), lists])
   if (mine !== generation) return
   home.value = h
+  roots.value = made
   recent.value = mergePlaces(m, h, all)
   loading.value = false
 }
@@ -155,22 +167,33 @@ const item =
       {{ texts.loading }}
     </p>
     <template v-else>
-      <div v-for="f in recent" :key="f.path" role="listitem">
-        <button
-          type="button"
-          :class="item"
-          :data-tip="f.path"
-          data-test="place-recent"
-          @click="pick(f.path)"
+      <div v-for="g in groups" :key="g.id" role="listitem">
+        <p
+          :id="`places-${g.id}-${uid}`"
+          class="px-2 pt-2 pb-1 text-xs font-medium text-muted"
+          data-test="places-title"
         >
-          <Icon name="folder" :size="14" class="mt-0.5 shrink-0 text-muted" />
-          <span class="min-w-0 flex-1">
-            <span class="block truncate" data-test="place-name">{{ baseName(machine, f.path) }}</span>
-            <span class="block truncate font-mono text-xs text-muted" data-test="place-parent">{{
-              parentOf(machine, f.path) ?? ''
-            }}</span>
-          </span>
-        </button>
+          {{ g.title }}
+        </p>
+        <div role="list" :aria-labelledby="`places-${g.id}-${uid}`">
+          <div v-for="path in g.paths" :key="path" role="listitem">
+            <button
+              type="button"
+              :class="item"
+              :data-tip="path"
+              :data-test="`place-${g.id}`"
+              @click="pick(path)"
+            >
+              <Icon name="folder" :size="14" class="mt-0.5 shrink-0 text-muted" />
+              <span class="min-w-0 flex-1">
+                <span class="block truncate" data-test="place-name">{{ baseName(machine, path) }}</span>
+                <span class="block truncate font-mono text-xs text-muted" data-test="place-parent">{{
+                  parentOf(machine, path) ?? ''
+                }}</span>
+              </span>
+            </button>
+          </div>
+        </div>
       </div>
     </template>
     <div role="listitem" class="mt-1 border-t border-line pt-1">
