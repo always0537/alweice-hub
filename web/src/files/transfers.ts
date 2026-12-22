@@ -249,7 +249,8 @@ interface Plan {
   noTrash?: string[]
 }
 
-const nameOf = (m: MachineId) =>
+/** What machine `m` is called on the page. */
+export const nameOf = (m: MachineId) =>
   m === 'local' ? texts.localMachine : (machineOf(m)?.name ?? m)
 
 /**

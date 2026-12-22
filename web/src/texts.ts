@@ -464,6 +464,24 @@ export const texts = {
   // The transfers between machines, in the files panel (PRD-39 S8).
   transfersButton: (n: number) => (n === 0 ? 'Transfers' : `Transfers ${n}`),
   transfersTitle: 'Transfers',
+  transferName: (name: string, count: number) =>
+    count > 1 ? `${name} and ${count - 1} more` : name,
+  transferDirection: (from: string, to: string) => `${from} → ${to}`,
+  /** Sizes, speed and time left already formatted; `notKnown` for a speed or time not known. */
+  transferProgress: (done: string, total: string, pct: number, speed: string, eta: string) =>
+    `${done} / ${total} · ${pct}% · ${speed}/s · ${eta} left`,
+  notKnown: '—',
+  transferQueued: 'Queued',
+  transferWaitOffline: (machine: string) => `Waiting — ${machine} is offline`,
+  transferWaitNeeds: (machine: string, version: string) =>
+    `Waiting — ${machine} needs Hub ${version}`,
+  transferWaitUpdating: (machine: string) => `Waiting — ${machine} is updating`,
+  transferDone: 'Done',
+  transferPartly: (n: number) => `Partly done · ${n} failed`,
+  transferFailed: 'Failed',
+  clearFinished: 'Clear finished',
+  noTransfers: 'No transfers.',
+  transfersUnreadable: "Can't load transfers.",
   uploadStopped: 'The upload stopped.',
   // Uploading from this device (PRD-38 S7).
   upload: 'Upload',
