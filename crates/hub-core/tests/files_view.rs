@@ -674,7 +674,6 @@ fn assert_refused(r: &Resp, status: u16, code: &str, what: &str) {
     assert_eq!(r.code(), code, "{what}");
 }
 
-/// `url` reads as `text`.
 fn assert_shows(c: &TestCore, url: &str, text: &str, what: &str) {
     let r = view(c, url);
     assert_eq!(r.status, 200, "{what}: {}", r.body);

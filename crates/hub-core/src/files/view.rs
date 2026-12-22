@@ -93,7 +93,6 @@ pub(crate) struct Grant {
     pub(crate) path: String,
 }
 
-/// Why a text is not kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NotKept {
     /// The token is gone, or was issued to another device.
@@ -584,7 +583,6 @@ async fn read(state: &AppState, address: &str) -> Response {
     }
 }
 
-/// The page as the text handed in for it.
 fn page_of(text: Bytes) -> Response {
     let headers = [
         (header::CONTENT_TYPE, "text/html; charset=utf-8"),
