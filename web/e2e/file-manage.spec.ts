@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import type { Locator, Page } from '@playwright/test'
 import { coreUrl, expect, signIn, test, work } from './helpers'
 
@@ -129,6 +129,24 @@ test('the selection bar keeps the tree where it is (V15)', async ({ page }) => {
   await page.getByRole('button', { name: 'Clear selection' }).click()
   await expect(barOf(page)).toHaveCount(0)
   expect(Math.abs((await scrollTopOf(page)) - scrolled)).toBeLessThanOrEqual(1)
+})
+
+test('the wheel scrolls away from the row with the focus, also after Set as root', async ({ page }) => {
+  await openFolder(page)
+  await page.getByTestId('panel-up').click()
+  const name = basename(folder)
+  await expect(rowNamed(page, name)).toHaveAttribute('aria-expanded', 'true')
+  await pick(page, name, 'Set as root')
+  await expect(page.getByTestId('panel-path')).toHaveValue(folder)
+  await waitForRows(page, FILES + 2)
+
+  const box = (await treeOf(page).boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  for (let i = 0; i < 6; i++) await page.mouse.wheel(0, 400)
+  await expect.poll(() => scrollTopOf(page)).toBeGreaterThanOrEqual(2000)
+  const top = await scrollTopOf(page)
+  await page.waitForTimeout(500)
+  expect(await scrollTopOf(page)).toBe(top)
 })
 
 test('the result notice keeps the tree where it is (V16)', async ({ page }) => {
