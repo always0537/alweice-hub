@@ -1,6 +1,6 @@
 // Dragging rows from one file list to another (PRD-43): moved on the same machine, copied with Ctrl
-// or to another machine, refused where the two cannot send to each other, and what a drop takes
-// from rows dragged in from another window.
+// or to another machine, refused where the two cannot send to each other, what a drop takes from
+// rows dragged in from another window, and what the pointer says meanwhile.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { MachineView } from '../src/api'
 import { endDragging } from '../src/files/dragging'
@@ -13,7 +13,7 @@ import { resetTree } from '../src/files/tree'
 import { clearSelection } from '../src/files/treeActions'
 import { closeRightPanel, resetRightPanel } from '../src/workspace/layout'
 import { give, useAnyCore } from './any-core'
-import { answer, settle, useFakeCore } from './harness'
+import { answer, settle, useFakeCore, wrapper } from './harness'
 import {
   dir,
   file,
@@ -253,5 +253,72 @@ describe('the row dragged', () => {
     row.dispatchEvent(new MouseEvent('dragend', { bubbles: true }))
     await settle()
     expect(row.isConnected).toBe(false)
+  })
+})
+
+describe('beside the pointer (V13)', () => {
+  const hints = () => wrapper.findAll('[data-test=drop-hint]').map((h) => h.text())
+  async function over(el: Element, carried: Carried, init: MouseEventInit = {}) {
+    fire(el, 'dragover', carried, init)
+    await settle()
+    return hints()
+  }
+
+  it('Move on the same machine, Copy with Ctrl or on another, once on the page', async () => {
+    const id = await two('/r', 'm1')
+    const carried = drag(MAIN, '/w/p/a.txt')
+    expect(hints()).toEqual([])
+    expect(await over(rowIn(MAIN, '/w/p/docs'), carried)).toEqual(['Move'])
+    expect(await over(rowIn(MAIN, '/w/p/docs'), carried, { ctrlKey: true })).toEqual(['Copy'])
+    expect(await over(treeOf(id), carried)).toEqual(['Copy'])
+  })
+
+  it('beside it, on its other side where the window ends', async () => {
+    await two()
+    const carried = drag(MAIN, '/w/p/a.txt')
+    const style = () => wrapper.get<HTMLElement>('[data-test=drop-hint]').element.style
+    await over(treeOf(MAIN), carried, { clientX: 100, clientY: 100 })
+    expect([style().left, style().top]).toEqual(['114px', '114px'])
+    await over(treeOf(MAIN), carried, {
+      clientX: window.innerWidth - 10,
+      clientY: window.innerHeight - 10,
+    })
+    expect([style().right, style().bottom]).toEqual(['24px', '24px'])
+  })
+
+  it('gone out of the tree, where nothing can be dropped, once dropped, and as the drag ends', async () => {
+    give(LIST('/w/hub'), page('/w/hub', [], { parent: '/w', lock: 'inside' }))
+    const id = await two('/w/hub')
+    const carried = drag(MAIN, '/w/p/a.txt')
+    const main = treeOf(MAIN)
+    const shows = async () => expect(await over(main, carried)).toEqual(['Move'])
+
+    await shows()
+    fire(main, 'dragleave', carried, { relatedTarget: rowIn(MAIN, '/w/p/docs') })
+    await settle()
+    expect(hints()).toEqual(['Move'])
+    fire(main, 'dragleave', carried, { relatedTarget: document.body })
+    await settle()
+    expect(hints()).toEqual([])
+    await shows()
+    expect(await over(treeOf(id), carried)).toEqual([])
+    await shows()
+    fire(rowIn(MAIN, '/w/p/a.txt'), 'dragend', carried)
+    await settle()
+    expect(hints()).toEqual([])
+    const again = drag(MAIN, '/w/p/a.txt')
+    expect(await over(main, again)).toEqual(['Move'])
+    fire(main, 'drop', again)
+    await settle()
+    expect(hints()).toEqual([])
+  })
+
+  it('nothing for files from the desktop, nor for rows from another window', async () => {
+    await two()
+    const files = new Carried()
+    files.setData('Files', '')
+    expect(await over(treeOf(MAIN), files)).toEqual([])
+    const rows = fromElsewhere({ machine: 'local', paths: ['/w/z/z.txt'] })
+    expect(await over(treeOf(MAIN), rows)).toEqual([])
   })
 })

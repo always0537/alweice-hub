@@ -15,6 +15,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, wa
 import type { MachineId } from '../../api'
 import { filesSupport } from '../../files/api'
 import { isCut } from '../../files/clipboard'
+import { dragSource, dropHint } from '../../files/dragging'
 import { paneShown } from '../../files/extraPanes'
 import { forgetLoaded, keepsScroll, loadedBefore } from '../../files/keptScroll'
 import { filesManage } from '../../files/manage'
@@ -644,6 +645,9 @@ function dropAt(e: DragEvent) {
 
 function onDragOver(e: DragEvent) {
   const at = dropAt(e)
+  // Said only of rows from this window: of others it is not known before the drop.
+  dropHint.value =
+    at?.effect && dragSource() ? { effect: at.effect, x: e.clientX, y: e.clientY } : null
   if (!at) {
     dropKey.value = null
     return
@@ -655,12 +659,15 @@ function onDragOver(e: DragEvent) {
 
 function onDragLeave(e: DragEvent) {
   const to = e.relatedTarget
-  if (!(to instanceof Node && treeEl.value?.contains(to))) dropKey.value = null
+  if (to instanceof Node && treeEl.value?.contains(to)) return
+  dropKey.value = null
+  dropHint.value = null
 }
 
 function onDrop(e: DragEvent) {
   const at = dropAt(e)
   dropKey.value = null
+  dropHint.value = null
   if (!at) return
   e.preventDefault()
   at.handler.drop(at.into, e)
