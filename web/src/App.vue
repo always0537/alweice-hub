@@ -43,6 +43,7 @@ import { fitLayout, focusContent, rightPanel } from './workspace/layout'
 import { activeTab, fileLinkState, startTabs } from './workspace/tabs'
 import { startRetarget } from './files/manage'
 import { startFilePanel } from './files/panel'
+import { startTransfersView } from './files/transfersView'
 import { startTrashView } from './files/trashView'
 import { startPathLinks } from './files/pathLinks'
 
@@ -151,6 +152,7 @@ startTabs(router)
 startFileTabs()
 startFilePanel()
 startTrashView()
+startTransfersView()
 startRetarget()
 startPathLinks()
 

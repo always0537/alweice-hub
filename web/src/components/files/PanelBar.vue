@@ -8,6 +8,7 @@ import { ApiError, Unreachable } from '../../api'
 import { listDir, statPaths } from '../../files/api'
 import { goUp, moveCount, panelState, reveal, setMachine, setRoot } from '../../files/panel'
 import { parentOf, pathKey } from '../../files/path'
+import { closeTransfers } from '../../files/transfersView'
 import { treeState } from '../../files/tree'
 import { machinesState, machineOf } from '../../machines'
 import { texts } from '../../texts'
@@ -17,6 +18,7 @@ import Icon from '../ui/Icon.vue'
 import Select, { type SelectOption } from '../ui/Select.vue'
 import PlacesMenu from './PlacesMenu.vue'
 import TopActions from './TopActions.vue'
+import TransfersButton from './TransfersButton.vue'
 
 const emit = defineEmits<{ fail: [message: string | null] }>()
 
@@ -39,12 +41,26 @@ const options = computed<SelectOption[]>(() =>
   }),
 )
 
+// Every move the user makes here closes the transfers list: what moves is the tree it hides.
 const picked = computed({
   get: () => machine.value,
   set: (id: string) => {
-    if (id !== machine.value || !loc.value) setMachine(id)
+    if (id !== machine.value || !loc.value) {
+      closeTransfers()
+      setMachine(id)
+    }
   },
 })
+
+function goUpTo(parent: string) {
+  closeTransfers()
+  goUp(parent)
+}
+
+function pickDrive(r: string) {
+  closeTransfers()
+  setRoot(r, false)
+}
 
 /** The root as read: its folder, or an error reading it. */
 const root = computed(() => {
@@ -98,11 +114,13 @@ async function go() {
     if (stale() || !item) return
     if (item.kind === 'dir') {
       emit('fail', null)
+      closeTransfers()
       setRoot(item.path)
       return
     }
     if (item.kind === 'file') {
       emit('fail', null)
+      closeTransfers()
       setRoot(parentOf(m, item.path) ?? item.path)
       reveal(m, item.path)
       openFile(m, item.path)
@@ -112,6 +130,7 @@ async function go() {
     const page = await listDir(m, text, 0)
     if (stale()) return
     emit('fail', null)
+    closeTransfers()
     setRoot(page.path)
   } catch (e) {
     if (stale()) return
@@ -140,6 +159,7 @@ const iconBtn =
       </div>
       <PlacesMenu :machine="machine" />
       <TopActions :machine="machine" />
+      <TransfersButton />
     </div>
     <div class="flex min-w-0 items-center gap-1.5">
       <button
@@ -149,7 +169,7 @@ const iconBtn =
         :aria-label="texts.upOneLevel"
         :data-tip="texts.upOneLevel"
         data-test="panel-up"
-        @click="up !== null && goUp(up)"
+        @click="up !== null && goUpTo(up)"
       >
         <Icon name="arrowUp" :size="14" />
       </button>
@@ -171,7 +191,7 @@ const iconBtn =
         type="button"
         class="rounded-md border border-line px-2 py-0.5 font-mono text-xs text-muted hover:text-fg"
         data-test="panel-drive"
-        @click="setRoot(r, false)"
+        @click="pickDrive(r)"
       >
         {{ r }}
       </button>

@@ -5,6 +5,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { StatItem } from '../../files/api'
 import { showFolder } from '../../files/panel'
+import { closeTransfers } from '../../files/transfersView'
 import { pathKey } from '../../files/path'
 import {
   checkPath,
@@ -128,8 +129,11 @@ function follow(el: Element): boolean {
   if (!ctx || !on.value || !named) return false
   const item = memo.get(named.key)
   const m = ctx.value.machine
-  if (item?.kind === 'dir') showFolder(m, item.path)
-  else if (item?.kind === 'file') openFile(m, item.path, named.line)
+  if (item?.kind === 'dir') {
+    // The folder is shown in the tree, which the transfers list would keep hidden.
+    closeTransfers()
+    showFolder(m, item.path)
+  } else if (item?.kind === 'file') openFile(m, item.path, named.line)
   else return false
   return true
 }

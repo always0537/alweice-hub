@@ -148,7 +148,11 @@ async function press(text: string) {
   await settle()
 }
 const toast = () => wrapper.find('[data-test=toast]')
-const transferCalls = () => calls.filter((c) => c.path.startsWith('/api/transfers'))
+// The list read the panel's Transfers button counts from is not one.
+const transferCalls = () =>
+  calls.filter(
+    (c) => c.path.startsWith('/api/transfers') && `${c.method} ${c.path}` !== 'GET /api/transfers',
+  )
 
 describe('planning and starting (V5)', () => {
   it('plans once, starts with no answers, and the transfer comes first in the list', async () => {

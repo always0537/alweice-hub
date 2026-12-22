@@ -461,6 +461,9 @@ export const texts = {
   keepOriginals: 'Keep originals',
   /** An item the panel could not change because the machine did not answer. */
   cantReachShort: "Can't reach this machine.",
+  // The transfers between machines, in the files panel (PRD-39 S8).
+  transfersButton: (n: number) => (n === 0 ? 'Transfers' : `Transfers ${n}`),
+  transfersTitle: 'Transfers',
   uploadStopped: 'The upload stopped.',
   // Uploading from this device (PRD-38 S7).
   upload: 'Upload',

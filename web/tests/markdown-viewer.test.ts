@@ -6,6 +6,7 @@ import { mount, type VueWrapper } from '@vue/test-utils'
 import MarkdownViewer from '../src/components/files/MarkdownViewer.vue'
 import { resetFileTabs } from '../src/files/fileTabs'
 import { showFolder } from '../src/files/panel'
+import { transfersView } from '../src/files/transfersView'
 import { viewerFor } from '../src/files/viewers'
 import '../src/files/registerViewers'
 import { openFile } from '../src/workspace/tabs'
@@ -166,9 +167,12 @@ describe('links (V11)', () => {
     answer('POST /api/files/stat', statOf('/w/docs/d', 0, 0, 'dir'))
     const w = mountViewer()
     await flush()
+    // The transfers list open over the tree closes: the folder shows.
+    transfersView.open = true
     expect(click(w)).toBe(true)
     await flush()
     expect(showFolder).toHaveBeenCalledWith('local', '/w/docs/d')
+    expect(transfersView.open).toBe(false)
     expect(openFile).not.toHaveBeenCalled()
   })
 

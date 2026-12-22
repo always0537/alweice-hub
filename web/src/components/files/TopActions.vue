@@ -7,6 +7,7 @@ import { computed } from 'vue'
 import type { MachineId } from '../../api'
 import { filesManage } from '../../files/manage'
 import { panelState } from '../../files/panel'
+import { closeTransfers } from '../../files/transfersView'
 import { pathKey } from '../../files/path'
 import { treeState } from '../../files/tree'
 import { contextOf, registeredTopActions, type TopAction } from '../../files/treeActions'
@@ -49,7 +50,11 @@ const tip = (a: TopAction) => (a.mutates && manage.value === 'outdated' ? outdat
 
 function run(a: TopAction) {
   const r = root.value
-  if (r !== null && !disabled(a)) a.run({ machine, root: r })
+  if (r === null || disabled(a)) return
+  // What it does shows in the tree (a name field, the root changed), which the transfers list
+  // would keep hidden.
+  closeTransfers()
+  a.run({ machine, root: r })
 }
 
 const iconBtn =

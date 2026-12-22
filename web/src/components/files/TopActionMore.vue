@@ -3,6 +3,7 @@
 // doing the same, in a list that drops down from it.
 import { useId, useTemplateRef } from 'vue'
 import type { MachineId } from '../../api'
+import { closeTransfers } from '../../files/transfersView'
 import type { TopAction } from '../../files/treeActions'
 import { useAnchoredPopover } from '../ui/anchoredPopover'
 import Icon from '../ui/Icon.vue'
@@ -34,6 +35,8 @@ const onKey = (e: KeyboardEvent) => void onEscape(e)
 
 function pick(run: (ctx: { machine: MachineId; root: string }) => void) {
   hide(true)
+  // As the button beside it: the tree, where it shows, comes back from under the transfers list.
+  closeTransfers()
   run({ machine, root })
 }
 </script>
