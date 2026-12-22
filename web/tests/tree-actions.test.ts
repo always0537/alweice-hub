@@ -1,9 +1,7 @@
 // The tree's extension point (PRD-38 I19, V1): actions registered by order, where each is offered,
 // what `run` is given, and dragging rows and dropping on folders.
-import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
-import FilePanel from '../src/components/files/FilePanel.vue'
 import { panes } from '../src/files/panes'
 import { resetTree } from '../src/files/tree'
 import {
@@ -20,12 +18,13 @@ import {
   type RowAction,
 } from '../src/files/treeActions'
 import { closeRightPanel, resetRightPanel } from '../src/workspace/layout'
-import { answer, router, settle, useFakeCore, wrapper } from './harness'
+import { answer, settle, useFakeCore, wrapper } from './harness'
 import {
   dir,
   file,
   itemOf,
   LIST,
+  listOf,
   openMenu,
   openPanel,
   page,
@@ -268,16 +267,11 @@ describe('rows dragged from another list (PRD-43 I4)', () => {
       scrollTop: 0,
       moves: 0,
     })
-    const second = mount(FilePanel, {
-      props: { pane: panes.extra[0]! },
-      global: { plugins: [router] },
-      attachTo: document.body,
-    })
     undo.push(() => {
-      second.unmount()
       panes.extra = []
     })
     await settle()
+    const second = listOf('p1')
     const seen = vi.fn()
     undo.push(onRowDrag(seen))
     const setData = vi.fn()

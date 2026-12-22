@@ -1,9 +1,8 @@
 // The folders made root (PRD-43 S6): what tells the machine's core of one and what does not, and
 // the two groups of Places.
-import { enableAutoUnmount, mount, type VueWrapper } from '@vue/test-utils'
+import { enableAutoUnmount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TIMEOUT_MS } from '../src/api'
-import FilePanel from '../src/components/files/FilePanel.vue'
 import type { PanelLocation } from '../src/files/panel'
 import { type Pane, panes } from '../src/files/panes'
 import { resetPathLinks } from '../src/files/pathLinks'
@@ -29,7 +28,9 @@ import {
   file,
   hello,
   itemOf,
+  type List,
   LIST,
+  listOf,
   openMenu,
   openPanel,
   page,
@@ -103,17 +104,12 @@ async function openRemote() {
   await hello()
 }
 
-/** A second list, drawn beside the app. */
-async function second(location: PanelLocation): Promise<{ pane: Pane; drawn: VueWrapper }> {
+/** A second list, beside the main one. */
+async function second(location: PanelLocation): Promise<{ pane: Pane; drawn: List }> {
   panes.extra.push({ id: 'p1', location, scrollTop: 0, moves: 0 })
   const pane = panes.extra[0]!
-  const drawn = mount(FilePanel, {
-    props: { pane },
-    global: { plugins: [router] },
-    attachTo: document.body,
-  })
   await settle()
-  return { pane, drawn }
+  return { pane, drawn: listOf('p1') }
 }
 
 async function setAsRoot(path: string) {

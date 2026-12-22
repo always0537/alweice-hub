@@ -191,8 +191,8 @@ describe('the bottom of the files panel', () => {
     const list = get('file-panel')
     expect(inside(list).slice(-2)).toEqual(['tree', 'pane-footer'])
     expect(inside(get('pane-footer'))).toEqual(['selection'])
-    // The panel's come right after the list.
-    expect(inside(get('files-area')).slice(0, 2)).toEqual(['file-panel', 'panel-footer'])
+    // The panel's come right after the lists.
+    expect(inside(get('files-area')).slice(0, 2)).toEqual(['files-columns', 'panel-footer'])
     expect(inside(get('panel-footer'))).toEqual(['paste', 'upload', 'ask', 'file-notice'])
   })
 })

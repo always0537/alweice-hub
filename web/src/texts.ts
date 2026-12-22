@@ -562,6 +562,8 @@ export const texts = {
   // The files panel's main list, which follows the conversations unless pinned.
   pinPanel: 'Pin this panel',
   unpinPanel: 'Unpin and follow the chat',
+  newPanel: 'New panel',
+  closePanel: 'Close panel',
   colorTheme: 'Color theme',
   themeName: { monokai: 'Monokai', light: 'Light' },
   openConversationList: 'Open conversation list',

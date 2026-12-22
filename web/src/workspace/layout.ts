@@ -55,9 +55,15 @@ export function resetRightPanel(): void {
 
 const narrow = () => window.innerWidth <= NARROW_MAX
 
-// `window.innerWidth` is not reactive: bumped on every resize so `rightPanelShown` reads it again.
+// `window.innerWidth` is not reactive: bumped on every resize so what depends on it reads it again.
 const resized = ref(0)
 window.addEventListener('resize', () => resized.value++)
+
+/** The window's width, read again on every resize. */
+export function windowWidth(): number {
+  void resized.value
+  return window.innerWidth
+}
 
 /** The files panel shows: open on a wide screen, or its drawer open on a narrow one. */
 export const rightPanelShown = computed(() => {
