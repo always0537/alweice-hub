@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -33,6 +34,8 @@ pub(crate) enum Act {
     Fail(SideError),
     /// A read whose body stops with an error after this many bytes.
     Short(u64),
+    /// A read whose body waits this long before each MiB.
+    Slow(Duration),
     /// A read that says this size and time.
     Headers(u64, i64),
     /// The call waits for a permit of this first.
@@ -267,7 +270,18 @@ impl Side for Fake {
         if cut.is_some() {
             chunks.push(Err(std::io::Error::other("broke off")));
         }
-        let body: ByteStream = Box::pin(futures_util::stream::iter(chunks));
+        let wait = match act {
+            Some(Act::Slow(wait)) => Some(wait),
+            _ => None,
+        };
+        let body: ByteStream = Box::pin(futures_util::stream::iter(chunks).then(
+            move |chunk| async move {
+                if let Some(wait) = wait {
+                    tokio::time::sleep(wait).await;
+                }
+                chunk
+            },
+        ));
         Ok(ReadStream { size, mtime, body })
     }
 
@@ -450,7 +464,7 @@ impl Sides for FakeSides {
         self.0.note(&format!("wait {m} broke={}", broke.is_some()));
         self.0.waits.lock().unwrap().push((m.clone(), broke));
         // Time goes on while it waits, so a later wait starts at another moment.
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
         let gate = self.0.wait_gate.lock().unwrap().clone();
         if let Some(gate) = gate {
             tokio::select! {

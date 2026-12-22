@@ -410,11 +410,6 @@ impl Run {
             self.end_state()
         };
         self.flush().await;
-        let failed = self
-            .items
-            .iter()
-            .filter(|it| it.state == ItemState::Failed)
-            .count() as u64;
         let ended = self.clock.now().saturating_mul(1000);
         // Told even when it could not be written: the caller must not wait for it forever.
         let _ = db::end(
@@ -422,7 +417,7 @@ impl Run {
             &self.ctx.t,
             end.name(),
             ended,
-            failed,
+            self.failed(),
             self.shared.progress(),
         )
         .await;
@@ -468,31 +463,21 @@ impl Run {
         self.shared.bytes.store(bytes, Ordering::SeqCst);
     }
 
-    /// Done when nothing failed; failed when no file or link made it; partial otherwise.
-    /// Folders count only in a transfer of nothing but folders.
+    fn failed(&self) -> u64 {
+        self.items
+            .iter()
+            .filter(|it| it.state == ItemState::Failed)
+            .count() as u64
+    }
+
+    /// Done when nothing failed; failed when nothing made it; partial otherwise. Folders count
+    /// as files and links do.
     fn end_state(&self) -> EndState {
-        let (mut done, mut failed) = (0, 0);
-        let mut folder_failed = false;
-        for it in &self.items {
-            match (it.kind, it.state) {
-                (Some(TransferKind::Dir), ItemState::Failed) => folder_failed = true,
-                (Some(TransferKind::Dir), _) => {}
-                (_, ItemState::Failed) => failed += 1,
-                (_, ItemState::Done) => done += 1,
-                _ => {}
-            }
-        }
-        if done + failed == 0 {
-            return if folder_failed {
-                EndState::Failed
-            } else {
-                EndState::Done
-            };
-        }
-        match (done, failed) {
+        let any_done = self.items.iter().any(|it| it.state == ItemState::Done);
+        match (any_done, self.failed()) {
             (_, 0) => EndState::Done,
-            (0, _) => EndState::Failed,
-            _ => EndState::Partial,
+            (true, _) => EndState::Partial,
+            (false, _) => EndState::Failed,
         }
     }
 

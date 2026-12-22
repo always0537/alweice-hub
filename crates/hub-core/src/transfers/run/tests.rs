@@ -814,7 +814,7 @@ async fn a_small_file_whose_hash_is_wrong_is_sent_again_once() {
 
     let s = setup("copy", None, vec![dir(""), file("a", 10)]).await;
     s.fake.hook(hold(2, "put_small 1"));
-    assert_eq!(run(&s).await, EndState::Failed);
+    assert_eq!(run(&s).await, EndState::Partial);
     assert_eq!(
         items(&s.db).await[1],
         ("failed".into(), Some("HASH_MISMATCH".into()))
@@ -951,7 +951,7 @@ async fn a_small_file_that_changed_is_read_again_once() {
             Act::Headers(10, MTIME + n)
         })
     });
-    assert_eq!(run(&s).await, EndState::Failed);
+    assert_eq!(run(&s).await, EndState::Partial);
     assert_eq!(
         items(&s.db).await[1],
         ("failed".into(), Some("CHANGED".into()))
@@ -1006,7 +1006,7 @@ async fn a_read_past_the_end_starts_the_file_over_once() {
         call.starts_with("read /x/src/big@")
             .then(|| fail_with("RANGE_NOT_SATISFIABLE"))
     });
-    assert_eq!(run(&s).await, EndState::Failed);
+    assert_eq!(run(&s).await, EndState::Partial);
     assert_eq!(
         items(&s.db).await[1],
         ("failed".into(), Some("CHANGED".into()))
@@ -1137,15 +1137,17 @@ async fn some_files_failing_is_partial() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn every_file_failing_is_failed() {
+async fn every_item_failing_is_failed() {
     let s = setup("copy", None, vec![dir(""), file("a", 10), link("l", "/t")]).await;
     s.fake.hook(|call| match call {
         "put_small 1" => Some(fail_with("DISK_FULL")),
         "finish 2 link" => Some(fail_with("LINK_UNSUPPORTED")),
+        "finish 0 dir" => Some(fail_with("PERMISSION_DENIED")),
         _ => None,
     });
     assert_eq!(run(&s).await, EndState::Failed);
-    assert_eq!(transfer(&s.db).await.state, "failed");
+    let row = transfer(&s.db).await;
+    assert_eq!((row.state.as_str(), row.failed), ("failed", 3));
 }
 
 // ---- V13 ----
@@ -1185,6 +1187,61 @@ async fn a_running_transfer_has_a_speed_after_2_seconds() {
     assert_eq!(h.speed(), Some(0));
     gate.add_permits(1);
     assert_eq!(to_end(h).await.0, EndState::Done);
+}
+
+#[tokio::test(start_paused = true)]
+async fn bytes_that_arrive_are_told_within_2_seconds() {
+    const SIZE: u64 = 12 * MIB;
+    const LIMIT: Duration = Duration::from_secs(2);
+    let s = setup("copy", None, vec![dir(""), file("big", SIZE)]).await;
+    // Held once all bytes are sent, so the last of them must be told before the end tells them.
+    let gate = Arc::new(Semaphore::new(0));
+    let held = gate.clone();
+    s.fake.hook(move |call| match call {
+        "read /x/src/big@0" => Some(Act::Slow(Duration::from_millis(700))),
+        "finish 1 file" => Some(Act::Hold(held.clone())),
+        _ => None,
+    });
+    let mut h = start(&s);
+    let mut arrived: Vec<(tokio::time::Instant, u64)> = Vec::new();
+    // What a reader of the transfer sees at each `Progress`.
+    let mut told: Vec<(tokio::time::Instant, u64)> = Vec::new();
+    loop {
+        tokio::select! {
+            e = h.events.recv() => match e.unwrap() {
+                RunEvent::Progress => {
+                    let at = tokio::time::Instant::now();
+                    told.push((at, transfer(&s.db).await.done_bytes as u64));
+                }
+                RunEvent::Ended(end) => {
+                    assert_eq!(end, EndState::Done);
+                    break;
+                }
+                _ => {}
+            },
+            _ = tokio::time::sleep(Duration::from_millis(10)) => {
+                let now = tokio::time::Instant::now();
+                let bytes = h.shared.progress().1;
+                match arrived.last() {
+                    Some((at, last)) if *last == bytes => {
+                        if bytes == SIZE && now - *at > LIMIT {
+                            gate.add_permits(1);
+                        }
+                    }
+                    _ => arrived.push((now, bytes)),
+                }
+            }
+        }
+    }
+    arrived.retain(|(_, bytes)| *bytes > 0);
+    assert_eq!(arrived.len() as u64, SIZE / MIB, "{arrived:?}");
+    for (at, bytes) in arrived {
+        assert!(
+            told.iter()
+                .any(|(when, seen)| *when >= at && *when - at <= LIMIT && *seen >= bytes),
+            "{bytes} at {at:?}: {told:?}"
+        );
+    }
 }
 
 // ---- V7: a file that keeps breaking off waits for its machine ----
@@ -1316,6 +1373,42 @@ async fn an_original_in_use_stays_and_its_file_failed() {
     assert_eq!(transfer(&s.db).await.failed, 1);
     // Y has every file.
     assert_eq!(s.fake.y.lock().unwrap().len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_original_whose_copy_failed_stays() {
+    let s = setup("move", None, three_files()).await;
+    s.fake.hook(|call| match call {
+        "put_small 2" => Some(fail_with("DISK_FULL")),
+        // What X answers while `b` is still in the top.
+        c if c.starts_with("trash \"\"") => Some(fail_with("NOT_EMPTY")),
+        _ => None,
+    });
+    assert_eq!(run(&s).await, EndState::Partial);
+    let trashed: Vec<String> = s
+        .fake
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("trash"))
+        .collect();
+    assert_eq!(
+        trashed,
+        vec![
+            "trash \"a\" entry=None forever=false",
+            "trash \"c\" entry=Some(\"E1\") forever=false",
+            "trash \"\" entry=Some(\"E1\") forever=false",
+        ]
+    );
+    assert_eq!(
+        items(&s.db).await,
+        vec![
+            ("done".into(), None),
+            ("done".into(), None),
+            ("failed".into(), Some("DISK_FULL".into())),
+            ("done".into(), None),
+        ]
+    );
+    assert_eq!(transfer(&s.db).await.failed, 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1831,7 +1924,7 @@ async fn a_small_file_that_grew_and_changed_again_fails_as_changed() {
             Act::Headers(9 * MIB, MTIME + reads)
         })
     });
-    assert_eq!(run(&s).await, EndState::Failed);
+    assert_eq!(run(&s).await, EndState::Partial);
     assert_eq!(
         items(&s.db).await[1],
         ("failed".into(), Some("CHANGED".into()))
@@ -1933,7 +2026,7 @@ async fn a_changed_small_file_that_fails_counts_at_its_new_size() {
     s.fake.add_x("/x/src/a", content(1, 7), MTIME + 1);
     s.fake
         .hook(|call| (call == "put_small 1").then(|| fail_with("DISK_FULL")));
-    assert_eq!(run(&s).await, EndState::Failed);
+    assert_eq!(run(&s).await, EndState::Partial);
     let (bytes, done_bytes): (i64, i64) =
         s.db.call(|c| {
             c.query_row("SELECT bytes, done_bytes FROM transfers", [], |r| {
@@ -1950,7 +2043,9 @@ async fn a_moved_top_stays_when_a_folder_in_it_did_not_arrive() {
     let s = setup("move", None, vec![dir(""), dir("d"), file("a", 10)]).await;
     s.fake
         .hook(|call| (call == "finish 1 dir").then(|| fail_with("PERMISSION_DENIED")));
-    assert_eq!(run(&s).await, EndState::Done);
+    assert_eq!(run(&s).await, EndState::Partial);
+    let row = transfer(&s.db).await;
+    assert_eq!((row.state.as_str(), row.failed), ("partial", 1));
     let calls = s.fake.calls();
     assert!(
         calls.contains(&"trash \"a\" entry=None forever=false".to_string()),
