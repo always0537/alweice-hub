@@ -435,11 +435,17 @@ export const texts = {
   editUnencodable: (encoding: string, char: string) => `${encoding} can't store "${char}".`,
   editFailed: (reason: string) => `Could not save: ${reason}`,
   editCannotKeep: "Not saved. This browser can't keep your text, so don't close this page.",
+  editCompare: 'Compare',
+  editBack: 'Back to editing',
   editKeepMine: 'Keep mine',
   editUseTheirs: 'Use theirs',
   editSaveAgain: 'Save it again',
   editDiscard: 'Discard',
   editConvert: 'Convert to UTF-8',
+  /** The two sides of the comparison. */
+  editMine: 'Mine',
+  editOnDisk: 'On disk',
+  editMoreLines: (n: number | string) => `${n} more lines`,
   // The files panel (PRD-37).
   places: 'Places',
   yourFolders: 'Your folders',

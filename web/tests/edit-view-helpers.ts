@@ -1,11 +1,14 @@
-// A file being edited, put together as its tab does (PRD-40): the frame, with the bars above it.
+// A file being edited, put together as its tab does (PRD-40): the frame, with the bars above it and,
+// while comparing, the comparison in place of the editor.
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { EditorView } from '@codemirror/view'
 import { afterEach, beforeEach, vi } from 'vitest'
 import { defineComponent, h, nextTick } from 'vue'
+import CompareView from '../src/components/files/CompareView.vue'
 import EditBars from '../src/components/files/EditBars.vue'
 import EditFrame from '../src/components/files/EditFrame.vue'
 import { resetKeepalive } from '../src/files/edit/api'
+import { comparing } from '../src/files/edit/compare'
 import { type EditDoc, openEdit } from '../src/files/edit/edits'
 import { resetFileTabs } from '../src/files/fileTabs'
 import { resetTextPrefs } from '../src/files/textPrefs'
@@ -20,8 +23,11 @@ export const PATH = '/w/a.txt'
 const Tab = defineComponent({
   props: { machine: { type: String, required: true }, path: { type: String, required: true } },
   setup(props) {
+    const file = openEdit(props.machine, props.path)
     const bars = ({ doc }: { doc: EditDoc }) => [h(EditBars, { ...props, doc })]
-    return () => h(EditFrame, { ...props }, { bars })
+    const middle = ({ doc }: { doc: EditDoc }) => [h(CompareView, { ...props, doc })]
+    return () =>
+      h(EditFrame, { ...props }, comparing(file) ? { bars, default: middle } : { bars })
   },
 })
 export type View = VueWrapper

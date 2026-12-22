@@ -49,7 +49,7 @@ async function deleted() {
 }
 
 describe('what it says', () => {
-  const changed = [CHANGED, 'Keep mine', 'Use theirs']
+  const changed = [CHANGED, 'Compare', 'Keep mine', 'Use theirs']
   const gone = [DELETED, 'Save it again', 'Discard']
   const diskFull = 'Could not save: disk is full'
   const cases: [string, Notice, string[][]][] = [
@@ -241,7 +241,7 @@ describe('its buttons', () => {
     file.set('unseen')
     await press(w, 'edit-keep-mine')
     expect(file.text).toBe('unseen')
-    expect(rowsOf(w)).toEqual([[CHANGED, 'Keep mine', 'Use theirs']])
+    expect(rowsOf(w)).toEqual([[CHANGED, 'Compare', 'Keep mine', 'Use theirs']])
     await press(w, 'edit-keep-mine')
     expect(file.text).toBe('one mine')
   })

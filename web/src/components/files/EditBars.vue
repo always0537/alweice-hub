@@ -4,6 +4,7 @@
 // there is only ever one bar, with a row for each notice under the first.
 import { computed, inject, nextTick, ref, useTemplateRef } from 'vue'
 import type { MachineId } from '../../api'
+import { closeCompare, comparing, openCompare, seenHash } from '../../files/edit/compare'
 import { focusEditorKey } from '../../files/edit/editor'
 import type { EditDoc, Notice } from '../../files/edit/edits'
 import { errorReason } from '../../files/notice'
@@ -18,6 +19,9 @@ interface Action {
   test: string
   label: string
   act: () => Promise<unknown> | void
+  /** It only changes what is shown, so it also works while another is on its way. */
+  view?: boolean
+  disabled?: boolean
 }
 interface Row {
   kind: Notice['kind']
@@ -54,8 +58,15 @@ function textOf(notice: Notice): string {
 }
 
 async function keepMine() {
-  const seen = props.doc.theirsHash
-  if (seen !== null) await props.doc.keepMine(seen)
+  const { doc } = props
+  // What the user looked at: the notice may be of something newer already.
+  const seen = comparing(doc) ? seenHash(doc) : doc.theirsHash
+  if (seen !== null) await doc.keepMine(seen)
+}
+
+function goBack() {
+  closeCompare(props.doc)
+  focusEditor()
 }
 
 function actionsOf({ kind }: Notice): Action[] {
@@ -68,7 +79,15 @@ function actionsOf({ kind }: Notice): Action[] {
       ]
     case 'changed':
       return [
-        { test: 'edit-keep-mine', label: texts.editKeepMine, act: keepMine },
+        comparing(doc)
+          ? { test: 'edit-back', label: texts.editBack, act: goBack, view: true }
+          : { test: 'edit-compare', label: texts.editCompare, act: () => openCompare(doc), view: true },
+        {
+          test: 'edit-keep-mine',
+          label: texts.editKeepMine,
+          act: keepMine,
+          disabled: comparing(doc) && !seenHash(doc),
+        },
         { test: 'edit-use-theirs', label: texts.editUseTheirs, act: () => doc.useTheirs() },
       ]
     case 'unencodable':
@@ -106,18 +125,25 @@ function focusedButton(): HTMLElement | null {
   return el instanceof HTMLElement && barEl.value?.contains(el) ? el : null
 }
 
-async function run(action: Action) {
+async function run(action: Action, event: MouseEvent) {
+  if (action.view) {
+    // Compare is Back to editing next, the same element; not every browser gives it the focus.
+    ;(event.currentTarget as HTMLElement).focus()
+    void action.act()
+    return
+  }
   if (busy.value) return
   const pressed = focusedButton()
+  const compared = comparing(props.doc)
   busy.value = true
   await action.act()
   busy.value = false
   await nextTick()
   // Disabled or gone, it lost the focus; the user may have put it elsewhere since.
   const lost = document.activeElement === document.body || document.activeElement === null
-  if (pressed === null || !lost) return
-  if (pressed.isConnected) pressed.focus()
-  else focusEditor()
+  if (!lost) return
+  if (pressed?.isConnected) pressed.focus()
+  else if (pressed !== null || (compared && props.doc.notice === null)) focusEditor()
 }
 </script>
 
@@ -145,12 +171,12 @@ async function run(action: Action) {
         class="flex flex-wrap justify-center gap-1.5 max-md:w-full"
       >
         <Btn
-          v-for="action in row.actions"
-          :key="action.test"
+          v-for="(action, at) in row.actions"
+          :key="at"
           size="sm"
-          :disabled="busy"
+          :disabled="action.disabled || (busy && !action.view)"
           :data-test="action.test"
-          @click="run(action)"
+          @click="run(action, $event)"
         >
           {{ action.label }}
         </Btn>

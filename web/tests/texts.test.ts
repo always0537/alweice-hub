@@ -88,6 +88,11 @@ describe('texts', () => {
     expect(texts.editCannotKeep).toBe(
       "Not saved. This browser can't keep your text, so don't close this page.",
     )
+    expect(texts.editCompare).toBe('Compare')
+    expect(texts.editBack).toBe('Back to editing')
+    expect(texts.editMine).toBe('Mine')
+    expect(texts.editOnDisk).toBe('On disk')
+    expect(texts.editMoreLines(3)).toBe('3 more lines')
     expect(texts.editKeepMine).toBe('Keep mine')
     expect(texts.editUseTheirs).toBe('Use theirs')
     expect(texts.editSaveAgain).toBe('Save it again')
