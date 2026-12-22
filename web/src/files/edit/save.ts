@@ -45,7 +45,6 @@ import type { Notice } from './notice'
 
 const TYPING_MS = 1000
 
-/** What a save is made to, and how. */
 interface Plan {
   /** `null`: the file is made again. */
   base: string | null
@@ -102,7 +101,6 @@ function exclusive<T>(e: Entry, task: () => Promise<T>): Promise<T> {
 /** The disk may not have `base`, and the watch, having said so once, does not say it again. */
 const mayDiffer = (e: Entry) => e.theirs !== null || e.unread !== null
 
-/** The user typed. */
 export function typed(e: Entry): void {
   clearTimeout(e.timer)
   e.timer = setTimeout(() => {

@@ -45,7 +45,6 @@ export interface EditDoc {
   keepMine(seen: string): Promise<'saved' | 'stale' | 'failed'>
   /** Shows what the disk has; what was typed is gone. */
   useTheirs(): Promise<void>
-  /** Makes a deleted file again. */
   saveAgain(): Promise<void>
   /** Reads again a file that could not be read, saves again what could not be saved. */
   retry(): Promise<void>
@@ -104,7 +103,6 @@ export interface Entry {
   failedAt: Text | null
   /** The encoding the user picked; a guessed one is not kept, so that it is guessed again. */
   picked: string | null
-  /** Something was typed since it was opened. */
   touched: boolean
   /** It had content before: the next one is a new `rev`. */
   shown: boolean
@@ -114,7 +112,6 @@ export interface Entry {
   known: string | null
   /** What the watch last said and nothing dealt with yet. */
   stat: StatItem | null
-  /** The file is not there. */
   gone: boolean
   /** Its machine did not answer the last request, or is not connected. */
   away: 'offline' | 'incompatible' | null
@@ -182,7 +179,6 @@ export const unsaved = (e: Entry) => !e.changes.empty || e.sents.length > 0
 export const hasNoWords = (e: Entry) =>
   e.changes.empty || (e.discarded !== null && e.doc.state!.doc.eq(e.discarded))
 
-/** Works out what the views read of the entry's state. */
 export function refresh(e: Entry): void {
   const { doc } = e
   const waiting = unsaved(e)
@@ -273,7 +269,6 @@ export function showDraft(e: Entry, base: Text, d: Draft): boolean {
   return true
 }
 
-/** The user changed the text shown. */
 export function addChanges(e: Entry, state: EditorState, changes: ChangeSet): void {
   e.changes = e.changes.compose(changes)
   for (const s of e.sents) s.rest = s.rest.compose(changes)
@@ -326,7 +321,6 @@ export function showText(e: Entry, text: Text): void {
   e.doc.state = markRaw(EditorState.create({ doc: text, extensions: [editHistory] }))
 }
 
-/** Shows no text (the file cannot be shown any more). */
 export function clearContent(e: Entry, phase: EditDoc['phase']): void {
   e.epoch++
   e.base = Text.empty

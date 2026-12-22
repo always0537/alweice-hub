@@ -44,7 +44,7 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
-    /** What the error is about; only `UNENCODABLE` (PRD-40) has it: the character. */
+    /** What the error is about, when the core names it: for `UNENCODABLE`, the character. */
     readonly detail?: string,
   ) {
     super(message)

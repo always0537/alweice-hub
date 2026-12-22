@@ -208,7 +208,6 @@ export function editOf(m: MachineId, path: string): EditDoc | null {
   return findEntry(m, path)?.doc ?? null
 }
 
-/** How many files of machine `m` are `stuck`. */
 export function stuckOn(m: MachineId): number {
   return [...entries.values()].filter((e) => e.machine === m && e.doc.stuck).length
 }
@@ -260,7 +259,6 @@ function drop(e: Entry): void {
 const openInTabs = () =>
   new Set(tabs.value.flatMap((t) => (t.kind === 'file' ? [pathKey(t.machine, t.path)] : [])))
 
-/** Forgets the files whose tab was closed. */
 function followTabs(): void {
   const open = openInTabs()
   for (const e of [...entries.values()]) {
@@ -300,7 +298,6 @@ function reachChanged(e: Entry): void {
 
 let scope: EffectScope | null = null
 
-/** Saves every file now: the page may not come back. */
 function leave(): void {
   for (const e of [...entries.values()]) saveLeaving(e)
 }

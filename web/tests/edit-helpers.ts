@@ -31,7 +31,6 @@ export interface FakeFile {
   failReads(code: string | null, status?: number): void
   /** No answer comes to a save: the file is not written, or it is. */
   loseSaves(how: 'unwritten' | 'written' | null): void
-  /** No answer comes to a read. */
   loseReads(on: boolean): void
   /** Saves wait, unwritten, until the function returned is called. */
   holdSaves(): () => void
@@ -331,7 +330,6 @@ export function edit(doc: EditDoc, from: number, to: number, insert: string): vo
   doc.update(tr.state, tr.changes)
 }
 
-/** The user types `text` at the end. */
 export function typeAtEnd(doc: EditDoc, text: string): void {
   const { length } = doc.state!.doc
   edit(doc, length, length, text)

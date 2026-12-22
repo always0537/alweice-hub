@@ -103,7 +103,6 @@ export async function wasLost(e: Entry, error: unknown): Promise<boolean> {
   return true
 }
 
-/** The file's machine answered. */
 export function answered(e: Entry): void {
   if (e.away === null) return
   e.away = null

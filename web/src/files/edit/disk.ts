@@ -95,7 +95,6 @@ function ownOf(e: Entry, text: Text): { doc: Text; rest: ChangeSet } | null {
   return e.sents.find((s) => s.doc.eq(text)) ?? null
 }
 
-/** Asks what the disk has now and acts on it. */
 export async function ask(e: Entry): Promise<void> {
   const { stat } = e
   e.stat = null

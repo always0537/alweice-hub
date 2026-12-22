@@ -8,7 +8,6 @@ export interface Check {
   sum: number
 }
 
-/** The check of the text `parts` make together. */
 export function checkOf(parts: Iterable<string>): Check {
   let length = 0
   let sum = 2166136261

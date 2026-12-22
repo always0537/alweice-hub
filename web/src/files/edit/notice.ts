@@ -25,7 +25,6 @@ export interface Conditions {
   changed: boolean
   /** Why what the user chose about a file deleted or changed could not be written. */
   attempt: Notice | null
-  /** Why saving by itself failed. */
   failure: Notice | null
   /** Why the file, not what it was any more, cannot be read. */
   unread: Notice | null
