@@ -152,7 +152,6 @@ pub(crate) fn create(
     out.finish()
 }
 
-/// `bytes` with `changes`, written to `out`.
 fn edit(bytes: &[u8], changes: &[Change], mut out: Output) -> Result<Vec<u8>, ApplyError> {
     let (source, target) = (out.source, out.encoding);
     let mark = mark_length(bytes, source);
@@ -171,7 +170,8 @@ fn edit(bytes: &[u8], changes: &[Change], mut out: Output) -> Result<Vec<u8>, Ap
     let out = out.finish()?;
     if broken {
         // Bytes that cannot be read may join what is put next to them.
-        reads_as(&out, target, &changed(bytes, source, changes))?;
+        let text = changed(bytes, source, changes).ok_or(ApplyError::BadChanges)?;
+        reads_as(&out, target, &text)?;
     }
     Ok(out)
 }
@@ -287,7 +287,7 @@ struct Sequences<'a> {
     ended: bool,
     broken: bool,
     lf: &'static [u8],
-    /// Where the last block looked at ends, so no block is looked at twice.
+    /// No block is looked at before here: the end of the last one, so none is read twice.
     block_end: usize,
 }
 
@@ -339,7 +339,7 @@ impl<'a> Sequences<'a> {
     /// Adds what the next sequence reads as to `text`; `false` at the end.
     fn read(&mut self, text: &mut String) -> bool {
         let before = text.len();
-        // The decoder is between two sequences here, where an ASCII byte is always itself.
+        // Between two sequences an ASCII byte is always itself.
         if let Some(byte) = self.bytes.get(self.at)
             && self.ascii
             && byte.is_ascii()
@@ -353,7 +353,13 @@ impl<'a> Sequences<'a> {
             let next = self.bytes.get(self.at..=self.at).unwrap_or_default();
             self.ended = next.is_empty();
             let (_, _, errors) = self.decoder.decode_to_string(next, text, self.ended);
-            self.broken |= errors;
+            if errors {
+                // The decoder may hold on to a byte it could not use, so from here on only it can
+                // say what the bytes read as.
+                self.broken = true;
+                self.ascii = false;
+                self.block_end = usize::MAX;
+            }
             self.at += next.len();
         }
         text.len() > before
@@ -537,8 +543,8 @@ impl Output {
     }
 }
 
-/// The text of `bytes` with `changes`, whose positions are known to be good.
-fn changed(bytes: &[u8], encoding: &'static Encoding, changes: &[Change]) -> String {
+/// The text of `bytes` with `changes`; `None` when they are past its end.
+fn changed(bytes: &[u8], encoding: &'static Encoding, changes: &[Change]) -> Option<String> {
     let old: Vec<u16> = decode(bytes, Some(encoding.name()))
         .text
         .encode_utf16()
@@ -546,12 +552,12 @@ fn changed(bytes: &[u8], encoding: &'static Encoding, changes: &[Change]) -> Str
     let mut new = Vec::with_capacity(old.len());
     let mut kept_from = 0;
     for change in changes {
-        new.extend_from_slice(&old[kept_from..change.from]);
+        new.extend_from_slice(old.get(kept_from..change.from)?);
         new.extend(one_line_end(&change.insert).encode_utf16());
         kept_from = change.to;
     }
-    new.extend_from_slice(&old[kept_from..]);
-    String::from_utf16_lossy(&new)
+    new.extend_from_slice(old.get(kept_from..)?);
+    Some(String::from_utf16_lossy(&new))
 }
 
 fn reads_as(bytes: &[u8], encoding: &'static Encoding, text: &str) -> Result<(), ApplyError> {

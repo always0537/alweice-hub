@@ -736,3 +736,26 @@ fn a_new_file_from_text() {
         Err(ApplyError::BadEncoding)
     );
 }
+
+/// A byte that cannot be read, around where one block ends and the next starts.
+#[test]
+fn unreadable_bytes_across_a_block() {
+    for before in BLOCK - 4..=BLOCK {
+        for (encoding, bad) in [
+            ("utf-8", &b"\xE4\xE4\xB8\xAD\nb"[..]),
+            ("utf-8", b"\xF0\x9F\xE4\xB8\xAD\r\nb"),
+            ("gb18030", b"\x81\x30\x81\xA4\x81\x30\nb"),
+        ] {
+            let file = joined(&[&vec![b'a'; before], bad]);
+            let length = utf16_length(&decode(&file, Some(encoding)).text);
+            let insert = |at| apply(&file, encoding, Eol::Lf, &[change(at, at, "x")]);
+            assert!(insert(length).unwrap() == joined(&[&file, b"x"]));
+            for past in 1..4 {
+                assert!(
+                    insert(length + past) == Err(ApplyError::BadChanges),
+                    "{before} {bad:02X?} {past}"
+                );
+            }
+        }
+    }
+}
