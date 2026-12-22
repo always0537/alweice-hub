@@ -123,6 +123,29 @@ async fn a_read_ends_in_an_error_when_the_file_changed() {
     assert!(rest[..rest.len() - 1].iter().all(Result::is_ok));
 }
 
+/// Written in place after it was opened, its length the same: the body stops short of it, as one
+/// that is whole would be taken for the file.
+#[tokio::test]
+async fn a_changed_file_never_gives_all_its_bytes() {
+    use futures_util::StreamExt;
+    let t = tempfile::tempdir().unwrap();
+    let f = t.path().join("a.bin");
+    for (len, offset) in [(200 * 1024, 0), (200 * 1024, 1000), (10, 0)] {
+        fs::write(&f, bytes_of(len)).unwrap();
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        let file = fs::File::options().write(true).open(&f).unwrap();
+        file.set_modified(then).unwrap();
+        drop(file);
+        let reading = open_read(&f, offset).await.unwrap();
+        fs::write(&f, vec![7; len]).unwrap();
+        let items: Vec<_> = reading.body.collect().await;
+        let (last, pieces) = items.split_last().unwrap();
+        assert!(last.is_err());
+        let got: usize = pieces.iter().map(|p| p.as_ref().unwrap().len()).sum();
+        assert!(got < len - offset as usize, "{got} of {len} from {offset}");
+    }
+}
+
 #[tokio::test]
 async fn a_read_of_an_unchanged_file_ends_well() {
     use futures_util::StreamExt;

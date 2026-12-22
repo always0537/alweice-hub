@@ -273,6 +273,38 @@ fn a_file_is_read_from_an_offset() {
 }
 
 #[test]
+fn a_file_that_changes_while_it_is_read_is_cut_off() {
+    use std::io::{Read, Write};
+    // Far more than the sockets hold: the core has not read to the end when it changes.
+    const LEN: usize = 64 * 1024 * 1024;
+    let (c, cookie) = core();
+    let f = c.home().join("big.bin");
+    fs::write(&f, vec![1u8; LEN]).unwrap();
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", c.port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    write!(
+        s,
+        "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n",
+        read_path(&f, "0"),
+        c.port
+    )
+    .unwrap();
+    let mut start = [0u8; 4096];
+    let n = s.read(&mut start).unwrap();
+    let start = String::from_utf8_lossy(&start[..n]).to_ascii_lowercase();
+    assert!(start.starts_with("http/1.1 200"), "{start}");
+    assert!(start.contains(&format!("content-length: {LEN}")), "{start}");
+    let mut file = fs::File::options().write(true).open(&f).unwrap();
+    file.write_all(&[2]).unwrap();
+    drop(file);
+    let mut rest = Vec::new();
+    let _ = s.read_to_end(&mut rest);
+    let head = start.find("\r\n\r\n").unwrap() + 4;
+    let got = n - head + rest.len();
+    assert!(got < LEN, "all {got} bytes came");
+}
+
+#[test]
 fn bad_reads() {
     let (c, cookie) = core();
     let f = c.home().join("a.bin");

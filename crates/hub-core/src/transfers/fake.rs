@@ -3,7 +3,7 @@
 //! test's hook can answer any of them instead. Any machine id gets the same fake; a hook on
 //! `side <id>` makes one unusable. A plan (I1) and a check (I4) answer what the test scripted.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, Semaphore};
 use tokio_util::sync::CancellationToken;
 
-use crate::files::transfer::source::{Hashed, PlanLine};
+use crate::files::transfer::source::{Hashed, PlanLine, open_read};
 use crate::files::transfer::target::{Checked, FileId, Finish, Incoming, Part};
 use crate::machines::MachineId;
 use crate::transfers::TransferId;
@@ -27,6 +27,9 @@ use crate::transfers::wait::Cancelled;
 
 pub(crate) const X: &str = "local";
 pub(crate) const Y: &str = "m1";
+
+/// The bytes and times a file is to have, one after the other.
+pub(crate) type Changes = Arc<Mutex<VecDeque<(Vec<u8>, i64)>>>;
 
 /// What a hook answers a call with instead.
 #[derive(Clone)]
@@ -40,8 +43,26 @@ pub(crate) enum Act {
     Headers(u64, i64),
     /// The call waits for a permit of this first.
     Hold(Arc<Semaphore>),
+    /// A read of the real file at `path` as the source reads it. Once the first
+    /// piece of it was read, the file is written over with the next of `changes`, if one is left.
+    Real {
+        path: PathBuf,
+        changes: Changes,
+    },
     /// A finish that answers this path.
     Placed(String),
+}
+
+/// Writes `data` over the file at `path`, last modified at `mtime` (milliseconds).
+pub(crate) fn write_real(path: &Path, data: &[u8], mtime: i64) {
+    std::fs::write(path, data).unwrap();
+    let at = std::time::UNIX_EPOCH + Duration::from_millis(mtime as u64);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
 }
 
 type Hook = Box<dyn FnMut(&str) -> Option<Act> + Send>;
@@ -246,6 +267,22 @@ impl Side for Fake {
     async fn read(&self, path: &Path, offset: u64) -> Result<ReadStream, SideError> {
         let act = self.note(&format!("read {}@{offset}", key(path)));
         Fake::obey(&act).await?;
+        if let Some(Act::Real { path, changes }) = act {
+            let reading = open_read(&path, offset).await?;
+            let mut first = true;
+            let body = reading.body.inspect(move |_| {
+                if std::mem::take(&mut first)
+                    && let Some((data, mtime)) = changes.lock().unwrap().pop_front()
+                {
+                    write_real(&path, &data, mtime);
+                }
+            });
+            return Ok(ReadStream {
+                size: reading.size,
+                mtime: reading.mtime,
+                body: Box::pin(body),
+            });
+        }
         let Some((data, mtime)) = self.x.lock().unwrap().get(&key(path)).cloned() else {
             return Err(SideError::item("ITEM_GONE", "gone"));
         };
@@ -361,7 +398,11 @@ impl Side for Fake {
         // Opened as the target opens it, so an empty write leaves an empty part.
         self.parts.lock().unwrap().entry(seq.clone()).or_default();
         let mut got = 0u64;
-        while let Some(chunk) = body.next().await {
+        // As over HTTP, nothing is asked of the body once `len` bytes came.
+        while got < len {
+            let Some(chunk) = body.next().await else {
+                break;
+            };
             match chunk {
                 Ok(c) => {
                     got += c.len() as u64;

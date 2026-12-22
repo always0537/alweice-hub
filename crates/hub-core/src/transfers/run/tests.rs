@@ -13,7 +13,7 @@ use super::side::{ByteStream, Side, SideError, written};
 use crate::error::ApiError;
 use crate::files::manage::errors::{ItemCode, ItemError};
 use crate::files::transfer::TransferKind;
-use crate::files::transfer::source::{PlanItem, PlanLine, Top};
+use crate::files::transfer::source::{PlanItem, PlanLine, Top, open_read};
 use crate::files::transfer::target::{FileId, Part};
 use crate::machines::datalink::{LinkError, TransferClient, TransferError};
 
@@ -328,6 +328,27 @@ async fn a_remote_write_whose_source_breaks_off_is_interrupted() {
 }
 
 #[tokio::test]
+async fn a_remote_write_of_a_file_that_changes_meanwhile_is_interrupted() {
+    let base = part_route(length).await;
+    let side = RemoteSide::new(TransferClient::for_test(&base));
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("f");
+    write_real(&f, &[1; 200_000], MTIME);
+    let reading = open_read(&f, 0).await.unwrap();
+    write_real(&f, &[2; 200_000], MTIME + 5);
+    let got = side
+        .write(
+            &file_id(),
+            &PathBuf::from("/in/a"),
+            0,
+            200_000,
+            reading.body,
+        )
+        .await;
+    assert!(matches!(got, Err(SideError::Interrupted(_))), "{got:?}");
+}
+
+#[tokio::test]
 async fn a_remote_write_that_ends_short_is_interrupted() {
     // The target answers the length it got, less than was to come.
     let base = part_route(|got| length(got / 2)).await;
@@ -385,7 +406,7 @@ use super::speed::{Speed, eta};
 use super::{EndState, RunEvent, RunHandle, Runner};
 use crate::clock::ManualClock;
 use crate::server::Db;
-use crate::transfers::fake::{Act, Fake, FakeSides, X, Y};
+use crate::transfers::fake::{Act, Changes, Fake, FakeSides, X, Y, write_real};
 
 const T: &str = "01JF0000000000000000000000";
 const MIB: u64 = 1024 * 1024;
@@ -890,6 +911,54 @@ async fn a_file_that_changes_twice_fails_as_changed() {
         .unwrap();
     assert!(message.contains("changed while copying"), "{message}");
     assert_eq!(rows[2].0, "done");
+}
+
+/// `rel` is a real file at X, written over while it is read, `changes` times over the reads.
+/// Each change makes it the next version (`content` of the next seq), a millisecond later.
+fn changes_while_read(s: &Setup, seq: usize, rel: &str, size: u64, changes: usize) {
+    let path = s._dir.path().join(rel);
+    write_real(&path, &content(seq, size), MTIME);
+    let read = format!("read {}@", src(rel));
+    let changes: Changes = Arc::new(Mutex::new(
+        (1..=changes)
+            .map(|n| (content(seq + n, size), MTIME + n as i64))
+            .collect(),
+    ));
+    s.fake.hook(move |call| {
+        call.starts_with(&read).then(|| Act::Real {
+            path: path.clone(),
+            changes: changes.clone(),
+        })
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_that_changes_while_it_is_read_is_sent_again_as_it_is_then() {
+    for size in [9 * MIB, 100_000] {
+        let s = setup("copy", None, vec![dir(""), file("f", size)]).await;
+        changes_while_read(&s, 1, "f", size, 1);
+        assert_eq!(run(&s).await, EndState::Done, "{size}");
+        assert!(
+            s.fake.y.lock().unwrap()["/y/in/src/f"] == content(2, size),
+            "{size}: not the new version"
+        );
+        assert_eq!(transfer(&s.db).await.failed, 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_that_changes_again_while_it_is_sent_again_fails_and_the_rest_goes_on() {
+    for size in [9 * MIB, 100_000] {
+        let s = setup("copy", None, vec![dir(""), file("f", size), file("ok", 10)]).await;
+        changes_while_read(&s, 1, "f", size, 2);
+        assert_eq!(run(&s).await, EndState::Partial, "{size}");
+        let rows = items(&s.db).await;
+        assert_eq!(rows[1], ("failed".into(), Some("CHANGED".into())));
+        assert_eq!(rows[2].0, "done");
+        let y = s.fake.y.lock().unwrap();
+        assert!(!y.contains_key("/y/in/src/f"), "{size}");
+        assert_eq!(y["/y/in/src/ok"], content(2, 10));
+    }
 }
 
 #[tokio::test(start_paused = true)]
