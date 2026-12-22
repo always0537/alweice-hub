@@ -8,7 +8,8 @@
 //
 // Each window keeps its own records, under an id that lasts as long as its `sessionStorage`. The
 // windows of this address ask each other over a BroadcastChannel; who does not answer in time is
-// taken for closed, though it may only be frozen by the browser.
+// taken for closed, though it may only be frozen by the browser: the words it left are copied,
+// and its own record goes only once the copy was saved or given up.
 import { effectScope, type EffectScope, onScopeDispose, watch } from 'vue'
 import type { MachineId } from '../../api'
 import { machinesState } from '../../machines'
@@ -33,6 +34,11 @@ const ANSWER_MS = 200
 /** `[window, machine, path]`, the path as it was spelled when written. */
 type Key = [string, MachineId, string]
 
+interface Stored extends Draft {
+  /** The window these words were copied from. */
+  from?: string
+}
+
 /** A file whose unsaved words this window keeps. */
 interface Kept {
   machine: MachineId
@@ -40,6 +46,7 @@ interface Kept {
   now: () => Draft
   baseHash: string
   sent: unknown | null
+  from?: string
   /** The base may be written: it is short, or was not saved for long enough. */
   withBase: boolean
   baseTimer?: ReturnType<typeof setTimeout>
@@ -65,6 +72,9 @@ type Message =
   /** Who uses window id `id`? `at` and `nonce`: when the one asking was loaded. */
   | { type: 'who-is'; ask: string; id: string; at: number; nonce: string }
   | { type: 'i-am'; ask: string }
+  /** Who has unsaved words of this file? */
+  | { type: 'who-has'; ask: string; machine: MachineId; path: string }
+  | { type: 'i-have'; ask: string }
 
 let channel: BroadcastChannel | null = null
 /** The questions waiting for an answer, by number. */
@@ -96,14 +106,22 @@ const isLater = (a: Loaded, b: Loaded) => (a.at === b.at ? a.nonce > b.nonce : a
 
 function heard({ data }: MessageEvent): void {
   const d = data as Message
-  if (d?.type === 'i-am') {
+  if (d?.type === 'i-am' || d?.type === 'i-have') {
     asking.get(d.ask)?.(true)
   } else if (d?.type === 'who-is' && d.id === (me || claim?.id)) {
     // Both being loaded: the one loaded later gives the id up, and does not claim it here.
     if (claim && isLater(claim, d)) claim.giveUp()
     else channel?.postMessage({ type: 'i-am', ask: d.ask } satisfies Message)
+  } else if (d?.type === 'who-has') {
+    const wanted = pathKey(d.machine, d.path)
+    if ([...files.values()].some((f) => pathKey(f.machine, f.path) === wanted)) {
+      channel?.postMessage({ type: 'i-have', ask: d.ask } satisfies Message)
+    }
   }
 }
+
+const othersHave = (machine: MachineId, path: string) =>
+  askOthers((ask) => ({ type: 'who-has', ask, machine, path }))
 
 function openChannel(): void {
   if (channel !== null || typeof BroadcastChannel !== 'function') return
@@ -249,49 +267,94 @@ function transact(
   })
 }
 
-const keyOf = (f: Kept): Key => [me, f.machine, f.path]
-
 // Reading
 
 /** What `read` finds; `otherwise` when the database cannot be read. */
 function query<T>(
+  mode: IDBTransactionMode,
   read: (store: IDBObjectStore, found: (value: T) => void) => void,
   otherwise: T,
 ): Promise<T> {
   return new Promise((resolve) => {
     let value = otherwise
     transact(
-      'readonly',
+      mode,
       (store) => read(store, (v) => (value = v)),
-      (ok) => resolve(ok ? value : otherwise),
+      // What was read holds, also when what was to be written then could not be.
+      () => resolve(value),
     )
   })
 }
 
+type Found = { key: Key; draft: Stored }
+
 /** Every record of this window. */
 const readOwn = () =>
-  query<{ key: Key; draft: Draft }[]>((store, found) => {
+  query<Found[]>('readonly', (store, found) => {
     const mine = IDBKeyRange.bound([me], [me, []])
     const keys = store.getAllKeys(mine)
     const drafts = store.getAll(mine)
     drafts.onsuccess = () =>
-      found(keys.result.map((key, i) => ({ key: key as Key, draft: drafts.result[i] as Draft })))
+      found(keys.result.map((key, i) => ({ key: key as Key, draft: drafts.result[i] as Stored })))
   }, [])
 
-/** This window's record of a file, however its path is spelled there. */
+/** Calls `use` with the keys of a file's records, of any window and however its path is spelled. */
+function keysOf(store: IDBObjectStore, m: MachineId, path: string, use: (keys: Key[]) => void) {
+  const req = store.getAllKeys()
+  req.onsuccess = () => {
+    const wanted = pathKey(m, path)
+    use((req.result as Key[]).filter((k) => k[1] === m && pathKey(m, k[2]) === wanted))
+  }
+}
+
+/** Calls `use` with the record window `id` has of a file, if any. */
+function recordOf(
+  store: IDBObjectStore,
+  id: string,
+  m: MachineId,
+  path: string,
+  use: (key: Key, draft: Stored) => void,
+): void {
+  keysOf(store, m, path, (keys) => {
+    const key = keys.find((k) => k[0] === id)
+    if (key === undefined) return
+    const req = store.get(key)
+    req.onsuccess = () => use(key, req.result as Stored)
+  })
+}
+
+/** This window's record of a file, and whether other windows have any. */
 const readFile = (m: MachineId, path: string) =>
-  query<{ key: Key; draft: Draft } | null>((store, found) => {
-    const keys = store.getAllKeys(IDBKeyRange.bound([me, m], [me, m, []]))
-    keys.onsuccess = () => {
-      const wanted = pathKey(m, path)
-      const key = (keys.result as Key[]).find((k) => pathKey(m, k[2]) === wanted)
-      if (key === undefined) return
+  query<{ own: Found | null; others: boolean }>('readonly', (store, found) => {
+    keysOf(store, m, path, (keys) => {
+      const key = keys.find((k) => k[0] === me)
+      if (key === undefined) return found({ own: null, others: keys.length > 0 })
       const req = store.get(key)
-      req.onsuccess = () => found({ key, draft: req.result as Draft })
-    }
+      req.onsuccess = () => found({ own: { key, draft: req.result as Stored }, others: false })
+    })
+  }, { own: null, others: false })
+
+/** Copies the newest record other windows left of a file, as this window's own. */
+const copyNewest = (x: Finding) =>
+  query<Stored | null>('readwrite', (store, found) => {
+    keysOf(store, x.machine, x.path, (keys) => {
+      let newest: Stored | null = null
+      keys.forEach((key, i) => {
+        const req = store.get(key)
+        req.onsuccess = () => {
+          const draft = req.result as Stored
+          if (newest === null || draft.at > newest.at) newest = { ...draft, from: key[0] }
+          if (i < keys.length - 1) return
+          found(newest)
+          store.put(newest, [me, x.machine, x.path] satisfies Key)
+        }
+      })
+    })
   }, null)
 
 // Writing
+
+const keyOf = (f: Kept): Key => [me, f.machine, f.path]
 
 function stopTimers(f: Kept): void {
   clearTimeout(f.timer)
@@ -304,7 +367,7 @@ function write(f: Kept): void {
   clearTimeout(f.timer)
   f.timer = undefined
   const d = f.now()
-  const record: Draft = {
+  const record: Stored = {
     base: f.withBase ? d.base : null,
     baseHash: d.baseHash,
     encoding: d.encoding,
@@ -315,6 +378,7 @@ function write(f: Kept): void {
     sent: d.sent,
     at: d.at,
   }
+  if (f.from !== undefined) record.from = f.from
   transact(
     'readwrite',
     (store) => {
@@ -350,8 +414,26 @@ function writeWaiting(): void {
   for (const f of files.values()) if (f.timer !== undefined) write(f)
 }
 
+/** Deletes a record of this window, and in time the one its words were copied from. */
+function forgetRecord(key: Key, from?: string): void {
+  transact('readwrite', (store) => store.delete(key))
+  if (from !== undefined) void forgetSource(key[1], key[2], from)
+}
+
+async function forgetSource(m: MachineId, path: string, from: string): Promise<void> {
+  // The window taken for closed may be back.
+  if (await othersHave(m, path)) return
+  const remove = (store: IDBObjectStore, id: string) =>
+    recordOf(store, id, m, path, (key, left) => {
+      store.delete(key)
+      // That one may have been a copy too, never settled by its window.
+      if (left.from !== undefined) remove(store, left.from)
+    })
+  transact('readwrite', (store) => remove(store, from))
+}
+
 /** The file goes on from `draft`, a record of this window. */
-function goesOn(m: MachineId, path: string, draft: Draft): void {
+function goesOn(m: MachineId, path: string, draft: Stored): void {
   const before = files.get(fileKey(m, path))
   if (before) stopTimers(before)
   const f: Kept = {
@@ -360,6 +442,7 @@ function goesOn(m: MachineId, path: string, draft: Draft): void {
     now: () => draft,
     baseHash: draft.baseHash,
     sent: draft.sent,
+    from: draft.from,
     // One already written must not be taken out again.
     withBase: draft.base !== null,
   }
@@ -379,16 +462,16 @@ const beingFound = (m: MachineId, path: string) =>
 
 async function find(x: Finding): Promise<Draft | null> {
   await reading
-  const found = await readFile(x.machine, x.path)
-  if (found === null || !on) return null
-  const { key, draft } = found
-  if (x.closed) {
-    transact('readwrite', (store) => store.delete(key))
-    return null
+  const { own, others } = await readFile(x.machine, x.path)
+  if (own !== null && own.key[2] !== x.path) {
+    transact('readwrite', (store) => move(store, me, x.machine, own.key[2], x.path))
   }
-  if (key[2] !== x.path) {
-    const to: Key = [me, x.machine, x.path]
-    transact('readwrite', (store) => move(store, key, to))
+  let draft = own?.draft ?? null
+  if (others && !(await othersHave(x.machine, x.path)) && !x.closed) draft = await copyNewest(x)
+  if (draft === null || !on) return null
+  if (x.closed) {
+    forgetRecord([me, x.machine, x.path], draft.from)
+    return null
   }
   goesOn(x.machine, x.path, draft)
   return draft
@@ -426,7 +509,7 @@ const hooks: DraftHooks = {
     if (!f) return
     stopTimers(f)
     files.delete(fileKey(m, path))
-    transact('readwrite', (store) => store.delete(keyOf(f)))
+    forgetRecord(keyOf(f), f.from)
   },
   moved(m, from, to) {
     for (const x of beingFound(m, from)) x.path = to
@@ -436,17 +519,20 @@ const hooks: DraftHooks = {
       f.path = to
       files.set(fileKey(m, to), f)
     }
-    transact('readwrite', (store) => move(store, [me, m, from], [me, m, to]))
+    transact('readwrite', (store) => move(store, me, m, from, to))
   },
 }
 
-function move(store: IDBObjectStore, from: Key, to: Key): void {
-  const req = store.get(from)
-  req.onsuccess = () => {
-    if (req.result === undefined) return
-    store.delete(from)
-    store.put(req.result, to)
-  }
+/**
+ * Moves window `id`'s record of a file, with the one it was copied from: that is found by the path
+ * once this one is settled.
+ */
+function move(store: IDBObjectStore, id: string, m: MachineId, from: string, to: string): void {
+  recordOf(store, id, m, from, (key, draft) => {
+    store.delete(key)
+    store.put(draft, [id, m, to] satisfies Key)
+    if (draft.from !== undefined) move(store, draft.from, m, from, to)
+  })
 }
 
 // Starting and ending
@@ -483,7 +569,7 @@ async function restore(): Promise<void> {
     if (files.has(fileKey(m, path))) continue
     if (!open.has(pathKey(m, path)) || isGone(m)) {
       // A closed tab leaves nothing behind (decision 20): its record could not be deleted then.
-      transact('readwrite', (store) => store.delete(key))
+      forgetRecord(key, draft.from)
       continue
     }
     // One that is being opened asks for it itself (`find`).

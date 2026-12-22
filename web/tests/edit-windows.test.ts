@@ -151,3 +151,188 @@ describe('a tab that was duplicated', () => {
     })
   }
 })
+
+describe('a file another window has unsaved words of', () => {
+  it('that window open: each has its own', async () => {
+    const one = await openWindow(PATH)
+    await one.start()
+    await stuck(one, 'c')
+    const two = await openWindow(PATH)
+    await two.start()
+    one.lockState.locked = true
+    const doc = await two.opened()
+    await wait(200)
+    expect(doc).toMatchObject({ phase: 'ready', status: null })
+    expect(doc.text()).toBe('ab')
+
+    typeAtEnd(doc, 'x')
+    await wait(300)
+    doc.discard()
+    await wait(500)
+    expect(await keys()).toEqual([recordOf(idOf(one))])
+    file.failSaves(null)
+    typeAtEnd(doc, 'z')
+    await wait(1500)
+    expect(file.text).toBe('abz')
+    expect(await keys()).toEqual([recordOf(idOf(one))])
+    expect(one.editOf('local', PATH)!.text()).toBe('abc')
+  })
+
+  /** Window `one` typed `c` and was closed; `two` opened the file. */
+  async function takenOver() {
+    const one = await openWindow(PATH)
+    await one.start()
+    await stuck(one, 'c')
+    one.close()
+    const two = await openWindow(PATH)
+    await two.start()
+    const doc = await two.opened()
+    expect(doc.phase).toBe('loading')
+    await wait(199)
+    expect(doc.phase).toBe('loading')
+    await wait(1)
+    expect(doc.text()).toBe('abc')
+    return { one, two, doc }
+  }
+
+  it('closed: its words are copied, and stay until the copy is saved', async () => {
+    const { one, two, doc } = await takenOver()
+    expect(await keys()).toEqual([recordOf(idOf(one)), recordOf(idOf(two))].sort())
+    file.failSaves(null)
+    typeAtEnd(doc, 'd')
+    await wait(1000)
+    expect(file.text).toBe('abcd')
+    expect(await keys()).toEqual([recordOf(idOf(one))])
+    await wait(200)
+    expect(await keys()).toEqual([])
+  })
+
+  it('discarded, or its tab closed: the same', async () => {
+    for (const how of ['discard', 'close']) {
+      const { two, doc } = await takenOver()
+      if (how === 'discard') doc.discard()
+      else two.setTabs([])
+      await wait(200)
+      expect(await keys()).toEqual([])
+      two.close()
+    }
+  })
+
+  it('back by then: its words stay', async () => {
+    const { one, doc } = await takenOver()
+    const again = await one.duplicate(PATH)
+    await again.start()
+    expect(again.editOf('local', PATH)!.text()).toBe('abc')
+    doc.discard()
+    await wait(1000)
+    expect(await keys()).toEqual([recordOf(idOf(one))])
+  })
+
+  it('loaded again in between, both still go', async () => {
+    const { two } = await takenOver()
+    const again = await two.reload(PATH)
+    await again.start()
+    again.editOf('local', PATH)!.discard()
+    await wait(200)
+    expect(await keys()).toEqual([])
+  })
+
+  it('a copy of a copy: all go', async () => {
+    const { two } = await takenOver()
+    await wait(300)
+    two.close()
+    const three = await openWindow(PATH)
+    await three.start()
+    const doc = await three.opened()
+    await wait(200)
+    expect(await keys()).toHaveLength(3)
+    doc.discard()
+    await wait(200)
+    expect(await keys()).toEqual([])
+  })
+
+  it('renamed in between, both still go', async () => {
+    const { one, two, doc } = await takenOver()
+    file.move('/w/b.txt')
+    two.retargetEdits('local', PATH, '/w/b.txt')
+    two.setTabs(['/w/b.txt'])
+    await arrive()
+    const moved = [one, two].map((w) => recordOf(idOf(w), '/w/b.txt'))
+    expect(await keys()).toEqual(moved.sort())
+    doc.discard()
+    await wait(200)
+    expect(await keys()).toEqual([])
+  })
+
+  it('spelled otherwise there, it is the same file', async () => {
+    const windows = 'C:\\w\\a.txt'
+    file = fakeFile(windows, 'ab')
+    const one = await openWindow(windows)
+    one.machinesState.localOs = 'windows'
+    await one.start()
+    file.failSaves('DISK_FULL', 507)
+    typeAtEnd(await one.opened(windows), 'c')
+    await wait(1000)
+    one.close()
+    const other = 'c:\\W\\A.txt'
+    fakeFile(other, 'ab').failSaves('DISK_FULL', 507)
+    const two = await openWindow(other)
+    two.machinesState.localOs = 'windows'
+    await two.start()
+    const doc = await two.opened(other)
+    await wait(200)
+    expect(doc.text()).toBe('abc')
+    doc.discard()
+    await wait(200)
+    expect(await keys()).toEqual([])
+  })
+
+  it('closed again while it is asked for: nothing is copied', async () => {
+    const one = await openWindow(PATH)
+    await one.start()
+    await stuck(one, 'c')
+    one.close()
+    const two = await openWindow(PATH)
+    await two.start()
+    await two.opened()
+    two.setTabs([])
+    await wait(500)
+    expect(two.editOf('local', PATH)).toBeNull()
+    expect(await keys()).toEqual([recordOf(idOf(one))])
+  })
+
+  it('left by several, the newest is taken and the others stay', async () => {
+    const words = ['x', 'newest', 'z']
+    const all = [await openWindow(PATH), await openWindow(PATH), await openWindow(PATH)]
+    for (const w of all) {
+      await w.start()
+      await w.opened()
+    }
+    // Typed in another order than the ids have.
+    for (const i of [0, 2, 1]) await stuck(all[i]!, words[i]!)
+    for (const w of all) w.close()
+    const last = await openWindow(PATH)
+    await last.start()
+    const doc = await last.opened()
+    await wait(200)
+    expect(doc.text()).toBe('abnewest')
+    expect(await keys()).toHaveLength(4)
+    doc.discard()
+    await wait(200)
+    expect(await keys()).toEqual([recordOf(idOf(all[0]!)), recordOf(idOf(all[2]!))].sort())
+  })
+
+  it('none has: opening does not wait, also in a page loaded again', async () => {
+    const one = await openWindow('/w/other.txt')
+    await one.start()
+    fakeFile('/w/other.txt', 'x').failSaves('DISK_FULL', 507)
+    typeAtEnd(await one.opened('/w/other.txt'), 'y')
+    await wait(300)
+    one.close()
+    const two = await openWindow()
+    await two.start()
+    const again = await two.reload()
+    await again.start()
+    expect((await again.opened()).phase).toBe('ready')
+  })
+})
