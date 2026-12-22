@@ -411,17 +411,30 @@ fn replace(
     // Not a `PartFile` for as long as it is in use: for a moment it is the old content.
     let aside = part_beside(target)?.path().to_path_buf();
     let copy = copy_name(target);
+    let (copy, far_copy) = (
+        target.with_file_name(&copy),
+        data_dir.join(FAR_COPIES).join(&copy),
+    );
     let replaced = hub_platform::replace_contents(
         target,
         &content,
         &ReplacePaths {
             temp: temp.path(),
             aside: &aside,
-            copy: &target.with_file_name(&copy),
-            far_copy: &data_dir.join(FAR_COPIES).join(&copy),
+            copy: &copy,
+            far_copy: &far_copy,
         },
         &|| fs::metadata(target).is_ok_and(|now| looks_same(&now, &read_as)),
     );
+    if replaced.is_err()
+        && let Some(kept) = [&copy, &far_copy].into_iter().find(|p| p.exists())
+    {
+        log.error(&format!(
+            "save {}: failed half way; the old content is in {}",
+            request.path,
+            kept.display()
+        ));
+    }
     match replaced.map_err(|e| io_error(&e))? {
         Replaced::Done => saved(target, &content),
         Replaced::Changed => Err(changed()),

@@ -90,6 +90,17 @@ fn a_read_only_file_is_not_replaced() {
 }
 
 #[test]
+fn both_names_of_a_hard_link_change() {
+    let p = place();
+    let other = p.dir.join("b.txt");
+    fs::hard_link(&p.target, &other).unwrap();
+    assert_eq!(p.replace(b"new", &|| true).unwrap(), Replaced::Done);
+    assert_eq!(fs::read(&p.target).unwrap(), b"new");
+    assert_eq!(fs::read(&other).unwrap(), b"new");
+    p.assert_only(&["a.txt", "b.txt"]);
+}
+
+#[test]
 fn a_file_changed_meanwhile_is_left_alone() {
     let p = place();
     assert_eq!(p.replace(b"new", &|| false).unwrap(), Replaced::Changed);
@@ -183,19 +194,16 @@ mod linux {
     }
 
     #[test]
-    fn both_names_of_a_hard_link_change() {
+    fn a_hard_link_keeps_its_inode_and_mode() {
         let p = place();
         let other = p.dir.join("b.txt");
         fs::hard_link(&p.target, &other).unwrap();
         set_mode(&p.target, 0o4755);
         let before = fs::metadata(&p.target).unwrap().ino();
-        assert_eq!(p.replace(b"new", &|| true).unwrap(), Replaced::Done);
-        assert_eq!(fs::read(&p.target).unwrap(), b"new");
-        assert_eq!(fs::read(&other).unwrap(), b"new");
+        p.replace(b"new", &|| true).unwrap();
         let after = fs::metadata(&p.target).unwrap();
         assert_eq!(after.ino(), before);
         assert_eq!(after.mode() & 0o7777, 0o4755);
-        p.assert_only(&["a.txt", "b.txt"]);
     }
 
     #[test]

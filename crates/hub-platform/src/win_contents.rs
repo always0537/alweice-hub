@@ -2,12 +2,15 @@
 
 use std::fs::{self, File, Metadata};
 use std::io;
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
 use windows::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, WIN32_ERROR,
+    ERROR_ACCESS_DENIED, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, HANDLE, WIN32_ERROR,
 };
-use windows::Win32::Storage::FileSystem::{REPLACE_FILE_FLAGS, ReplaceFileW};
+use windows::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle, REPLACE_FILE_FLAGS, ReplaceFileW,
+};
 use windows::core::PCWSTR;
 
 use crate::contents::{Swap, open_to_write, takes_no_file, write_new};
@@ -25,6 +28,10 @@ pub(crate) fn swap_in(
     paths: &ReplacePaths<'_>,
     unchanged: &dyn Fn() -> bool,
 ) -> io::Result<Swap> {
+    if links(&file)? > 1 {
+        // The other names would keep the old content.
+        return Ok(Swap::InPlace(file));
+    }
     match write_new(paths.temp, content, create_private_file, |_| {}) {
         Err(e) if takes_no_file(&e) => return Ok(Swap::InPlace(file)),
         other => other?,
@@ -44,6 +51,14 @@ pub(crate) fn swap_in(
         Err(e) if is_code(&e, ERROR_ACCESS_DENIED) => open_to_write(target).map(Swap::InPlace),
         other => other.map(Swap::Done),
     }
+}
+
+/// How many names the file has.
+fn links(file: &File) -> io::Result<u32> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open for as long as the call takes, and `info` is an out value.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info)? };
+    Ok(info.nNumberOfLinks)
 }
 
 fn is_code(e: &io::Error, code: WIN32_ERROR) -> bool {

@@ -134,9 +134,10 @@ pub enum Replaced {
 ///
 /// The content goes into a new file that then takes the name, so nobody reads half of it. Linux:
 /// that file is given the owner, mode and extended attributes first. Windows: `ReplaceFileW`
-/// keeps the ACL and the attributes. Where that cannot keep everything (Linux: a file with several
-/// names, one mounted by itself, an owner or attribute this user may not set; Windows: a file this
-/// user may write to but not delete) or the folder takes no new file, the file itself is written to, after a copy of it is made.
+/// keeps the ACL and the attributes. Where that cannot keep everything (a file with several names;
+/// Linux: one mounted by itself, an owner or attribute this user may not set; Windows: a file this
+/// user may write to but not delete) or the folder takes no new file, the file itself is written
+/// to, after a copy of it is made.
 ///
 /// A plain function rather than a [`Platform`] method, and without a fake, like
 /// [`rename_no_replace`]: it only changes real paths the caller chose, and tests replace real

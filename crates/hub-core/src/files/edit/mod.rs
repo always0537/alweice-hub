@@ -16,6 +16,7 @@ use encoding_rs::Encoding;
 use sha2::{Digest, Sha256};
 
 use crate::error::ApiError;
+use crate::files::transfer::target::hex;
 
 pub(crate) const EDIT_PATH: &str = "/api/files/edit";
 
@@ -50,8 +51,5 @@ fn read_at_most(file: &mut File, limit: u64) -> io::Result<Option<Vec<u8>>> {
 
 /// SHA-256 as lowercase hex.
 fn hash(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hex(&Sha256::digest(bytes))
 }
