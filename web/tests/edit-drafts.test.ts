@@ -584,6 +584,43 @@ describe('loaded again', () => {
     await none()
   })
 
+  it('a Hub that cannot edit, the file opened first: they go with its tab', async () => {
+    await left({}, 'm1')
+    win = await win.reload(`m1 ${PATH}`)
+    win.machine([box1({ features: ['files'] })])
+    const started = win.startEdits()
+    win.openEdit('m1', PATH)
+    await wait(200)
+    await started
+    await only()
+    win.setTabs([])
+    await arrive()
+    await none()
+  })
+
+  it('a Hub found out to be one that cannot edit while they are asked for', async () => {
+    await left({}, 'm1')
+    win = await win.reload(`m1 ${PATH}`)
+    void win.startEdits()
+    doc = win.openEdit('m1', PATH)
+    await wait(50)
+    const outdated = { phase: 'ready', readonly: 'outdated', state: null, status: null }
+    // It says so, then can, then cannot again: they are asked for once.
+    for (const features of [['files'], ['files', 'files-edit'], ['files']]) {
+      win.machine([box1({ features })])
+      await arrive()
+    }
+    await wait(200)
+    expect(doc).toMatchObject(outdated)
+    expect(wordsOf((await only())[1])).toBe('abc')
+    win.machine([box1()])
+    await arrive()
+    expect(doc.text()).toBe('abc')
+    await wait(1000)
+    expect(file.text).toBe('abc')
+    await none()
+  })
+
   it('a browser that cannot read them: files open as they are', async () => {
     await left()
     win = await win.reload(PATH)

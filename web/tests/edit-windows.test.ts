@@ -7,9 +7,11 @@ import {
   arrive,
   closeWindows,
   fakeBrowser,
+  keep,
   kept,
   openWindow,
   PATH,
+  type Row,
   wait,
   type Win,
 } from './edit-windows-helpers'
@@ -262,6 +264,29 @@ describe('a file another window has unsaved words of', () => {
     doc.discard()
     await wait(200)
     expect(await keys()).toEqual([])
+  })
+
+  it('copied from each other, renamed only in case: it ends', async () => {
+    const from = 'C:\\w\\a.txt'
+    const to = 'C:\\w\\A.txt'
+    file = fakeFile(from, 'ab')
+    const one = await openWindow(from)
+    one.machinesState.localOs = 'windows'
+    await one.start()
+    file.failSaves('DISK_FULL', 507)
+    typeAtEnd(await one.opened(from), 'c')
+    await wait(300)
+    const [[key, row]] = [...(await kept())] as [[string, Row]]
+    expect(key).toBe(recordOf(idOf(one), from))
+    await keep(['other', 'local', from], { ...row, from: idOf(one) })
+    await keep([idOf(one)!, 'local', from], { ...row, from: 'other' })
+    const put = vi.spyOn(IDBObjectStore.prototype, 'put')
+    file.move(to)
+    one.retargetEdits('local', from, to)
+    one.setTabs([to])
+    await arrive()
+    expect(put).toHaveBeenCalledTimes(2)
+    expect(await keys()).toEqual([recordOf(idOf(one), to), recordOf('other', to)].sort())
   })
 
   it('spelled otherwise there, it is the same file', async () => {

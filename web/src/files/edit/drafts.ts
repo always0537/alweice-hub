@@ -527,11 +527,23 @@ const hooks: DraftHooks = {
  * Moves window `id`'s record of a file, with the one it was copied from: that is found by the path
  * once this one is settled.
  */
-function move(store: IDBObjectStore, id: string, m: MachineId, from: string, to: string): void {
+function move(
+  store: IDBObjectStore,
+  id: string,
+  m: MachineId,
+  from: string,
+  to: string,
+  moved: string[] = [],
+): void {
   recordOf(store, id, m, from, (key, draft) => {
     store.delete(key)
     store.put(draft, [id, m, to] satisfies Key)
-    if (draft.from !== undefined) move(store, draft.from, m, from, to)
+    // Two windows may have copied from each other, and `from` finds `to` when only its case is
+    // another one.
+    const done = [...moved, id]
+    if (draft.from !== undefined && !done.includes(draft.from)) {
+      move(store, draft.from, m, from, to, done)
+    }
   })
 }
 
@@ -572,8 +584,11 @@ async function restore(): Promise<void> {
       forgetRecord(key, draft.from)
       continue
     }
-    // One that is being opened asks for it itself (`find`).
-    if (editOf(m, path) === null) goesOn(m, path, draft)
+    // One that is being opened asks for it itself (`find`); one whose Hub cannot edit does not
+    // until it can, but its words go with its tab all the same.
+    const doc = editOf(m, path)
+    const waits = doc?.readonly === 'outdated' && beingFound(m, path).length === 0
+    if (doc === null || waits) goesOn(m, path, draft)
     restoreEdit(m, path, draft)
   }
 }

@@ -170,7 +170,8 @@ function addEntry(m: MachineId, path: string): Entry {
 /** Starts a file from its draft when there is one, else from the disk. */
 async function begin(e: Entry): Promise<void> {
   const hooks = draftHooks()
-  if (e.reach === 'outdated') {
+  const outdated = () => e.reach === 'outdated'
+  if (outdated()) {
     cannotEdit(e)
   } else if (hooks === null) {
     beginWith(e, null)
@@ -178,7 +179,10 @@ async function begin(e: Entry): Promise<void> {
     e.finding = true
     const draft = await hooks.find(e.machine, e.path)
     e.finding = false
-    if (isKept(e)) beginWith(e, draft)
+    if (!isKept(e)) return
+    // Its Hub was replaced meanwhile: the draft stays where it is kept.
+    if (outdated()) cannotEdit(e)
+    else beginWith(e, draft)
   }
 }
 
@@ -296,7 +300,8 @@ function reachChanged(e: Entry): void {
     if (e.doc.readonly === 'outdated') {
       e.doc.phase = 'loading'
       e.doc.readonly = null
-      void begin(e)
+      // One still asking for its draft goes on by itself.
+      if (!e.finding) void begin(e)
     } else {
       recover(e)
     }
