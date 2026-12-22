@@ -59,10 +59,21 @@ impl PartFile {
     /// A new part file's name beside `dest` (`.<name>.alweice-part-<random>`), not made yet;
     /// `None` when `dest` has no name.
     pub(crate) fn beside(dest: &Path) -> Option<PartFile> {
+        PartFile::named(dest, "part")
+    }
+
+    /// As [`PartFile::beside`], for the new content of a file being edited
+    /// (`.<name>.alweice-edit-<random>`).
+    #[allow(dead_code)] // Saving, later in PRD40-S2a, uses it.
+    pub(crate) fn beside_edited(dest: &Path) -> Option<PartFile> {
+        PartFile::named(dest, "edit")
+    }
+
+    fn named(dest: &Path, what: &str) -> Option<PartFile> {
         let (parent, name) = (dest.parent()?, dest.file_name()?);
         let mut part_name = OsString::from(".");
         part_name.push(name);
-        part_name.push(format!(".alweice-part-{}", new_hex_id()));
+        part_name.push(format!(".alweice-{what}-{}", new_hex_id()));
         Some(PartFile {
             path: parent.join(part_name),
             placed: false,

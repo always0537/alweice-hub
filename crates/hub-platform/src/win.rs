@@ -169,7 +169,7 @@ pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 /// `path` as a NUL-terminated UTF-16 string, in the `\\?\` form when it is absolute: without it
 /// `MoveFileExW` stops at 260 characters (the executable does not declare `longPathAware`),
 /// where the standard library, which adds the prefix itself, does not.
-fn wide_path(path: &Path) -> Vec<u16> {
+pub(crate) fn wide_path(path: &Path) -> Vec<u16> {
     verbatim(path)
         .as_os_str()
         .encode_wide()
@@ -522,17 +522,29 @@ fn as_user_sees(path: &str) -> String {
 
 pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     replace_file(path, bytes, |tmp| {
-        // Nobody else may open the file while it exists under this name (share mode 0), and its
-        // ACL is replaced through this handle before the first byte is written.
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .access_mode(GENERIC_WRITE | WRITE_DAC.0)
-            .share_mode(0)
-            .open(tmp)?;
+        let file = open_new_private(tmp)?;
         set_private_dacl(HANDLE(file.as_raw_handle()))?;
         Ok(file)
     })
+}
+
+/// Nobody else may open the file while this handle is open (share mode 0), so an ACL set through
+/// it is there before anyone can read the first byte.
+fn open_new_private(path: &Path) -> io::Result<fs::File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .access_mode(GENERIC_WRITE | WRITE_DAC.0)
+        .share_mode(0)
+        .open(path)
+}
+
+/// A new file with the ACL of [`write_private_file`], or with none on a drive that has no ACLs
+/// (exFAT).
+pub(crate) fn create_private_file(path: &Path) -> io::Result<fs::File> {
+    let file = open_new_private(path)?;
+    let _ = set_private_dacl(HANDLE(file.as_raw_handle()));
+    Ok(file)
 }
 
 /// A SID in a buffer this struct owns (u64 so it is aligned like the OS expects).

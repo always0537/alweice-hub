@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod common;
+mod contents;
 #[cfg(any(test, feature = "fake"))]
 mod fake;
 mod paths;
@@ -19,18 +20,26 @@ mod profile;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
+mod unix_contents;
+#[cfg(unix)]
 mod unix_manage;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+mod win_contents;
 #[cfg(windows)]
 mod win_manage;
 
 #[cfg(unix)]
 use unix as os;
 #[cfg(unix)]
+use unix_contents as os_contents;
+#[cfg(unix)]
 use unix_manage as manage;
 #[cfg(windows)]
 use win as os;
+#[cfg(windows)]
+use win_contents as os_contents;
 #[cfg(windows)]
 use win_manage as manage;
 #[cfg(not(any(windows, unix)))]
@@ -94,6 +103,51 @@ pub fn is_file_in_use(error: &io::Error) -> bool {
 /// tests rename real items in a temporary folder, so there is no OS state to fake.
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     os::rename_no_replace(from, to)
+}
+
+/// The names [`replace_contents`] may use, none of them taken. All are in the target's folder
+/// except `far_copy`, whose folder is made when it is needed.
+#[derive(Debug, Clone, Copy)]
+pub struct ReplacePaths<'a> {
+    /// Where the new content is written first.
+    pub temp: &'a Path,
+    /// Windows: where the old file is for a moment while the new one takes its name.
+    pub aside: &'a Path,
+    /// Where the old content is kept while the file itself is written to. One still there
+    /// afterwards is the only whole one.
+    pub copy: &'a Path,
+    /// Where that copy goes when the target's folder takes no new file.
+    pub far_copy: &'a Path,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Replaced {
+    Done,
+    /// `unchanged` said no: the file was left alone.
+    Changed,
+}
+
+/// Gives the file at `target` (not a link) new `content` and keeps everything else about it.
+/// `unchanged` is asked at the last moment whether the file is still the one the content was made
+/// from. On an error the file has its old content, or `copy` (or `far_copy`) has it. A file this
+/// user may not write to is `ErrorKind::PermissionDenied`, whatever its folder allows.
+///
+/// The content goes into a new file that then takes the name, so nobody reads half of it. Linux:
+/// that file is given the owner, mode and extended attributes first. Windows: `ReplaceFileW`
+/// keeps the ACL and the attributes. Where that cannot keep everything (Linux: a file with several
+/// names, one mounted by itself, an owner or attribute this user may not set) or the folder takes
+/// no new file, the file itself is written to, after a copy of it is made.
+///
+/// A plain function rather than a [`Platform`] method, and without a fake, like
+/// [`rename_no_replace`]: it only changes real paths the caller chose, and tests replace real
+/// files in a temporary folder, so there is no OS state to fake.
+pub fn replace_contents(
+    target: &Path,
+    content: &[u8],
+    paths: &ReplacePaths<'_>,
+    unchanged: &dyn Fn() -> bool,
+) -> io::Result<Replaced> {
+    contents::replace_contents(target, content, paths, unchanged)
 }
 
 /// Makes a new link at `to` holding the same target as the link at `link`, word for word; what

@@ -436,3 +436,19 @@ async fn place_part_hands_the_old_one_to_the_replacer() {
     assert_eq!(fs::read(aside.join("x.txt")).unwrap(), b"old");
     assert!(!part.exists());
 }
+
+#[test]
+fn an_edits_part_file_has_its_own_name_and_goes_when_dropped() {
+    let t = tempfile::tempdir().unwrap();
+    let dest = t.path().join("a.txt");
+    let part = PartFile::beside_edited(&dest).unwrap();
+    let path = part.path().to_path_buf();
+    assert_eq!(path.parent(), Some(t.path()));
+    let name = path.file_name().unwrap().to_str().unwrap();
+    let id = name.strip_prefix(".a.txt.alweice-edit-").unwrap();
+    assert_eq!(id.len(), 32, "{name}");
+    assert!(id.bytes().all(|b| b.is_ascii_hexdigit()), "{name}");
+    fs::write(&path, b"half").unwrap();
+    drop(part);
+    assert!(!path.exists());
+}

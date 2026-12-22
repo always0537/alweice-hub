@@ -1,0 +1,83 @@
+//! Windows: `ReplaceFileW`, which keeps the ACL and the attributes of the file it replaces.
+
+use std::fs::{self, File, Metadata};
+use std::io;
+use std::path::Path;
+
+use windows::Win32::Foundation::ERROR_UNABLE_TO_MOVE_REPLACEMENT_2;
+use windows::Win32::Storage::FileSystem::{REPLACE_FILE_FLAGS, ReplaceFileW};
+use windows::core::PCWSTR;
+
+use crate::contents::{Swap, takes_no_file, write_new};
+use crate::win::{create_private_file, rename_no_replace, wide_path};
+use crate::{ReplacePaths, Replaced};
+
+pub(crate) fn create_copy(path: &Path, _of: &Metadata) -> io::Result<File> {
+    create_private_file(path)
+}
+
+pub(crate) fn swap_in(
+    file: File,
+    target: &Path,
+    content: &[u8],
+    paths: &ReplacePaths<'_>,
+    unchanged: &dyn Fn() -> bool,
+) -> io::Result<Swap> {
+    match write_new(paths.temp, content, create_private_file, |_| {}) {
+        Err(e) if takes_no_file(&e) => return Ok(Swap::InPlace(file)),
+        other => other?,
+    }
+    drop(file);
+    let replaced = if unchanged() {
+        replace_with(target, paths, replace_file_w).map(|()| Replaced::Done)
+    } else {
+        Ok(Replaced::Changed)
+    };
+    if !matches!(replaced, Ok(Replaced::Done)) {
+        let _ = fs::remove_file(paths.temp);
+    }
+    replaced.map(Swap::Done)
+}
+
+/// Puts `paths.temp` at `target` with `replace` (`ReplaceFileW`, given so that tests can make it
+/// fail half way).
+fn replace_with(
+    target: &Path,
+    paths: &ReplacePaths<'_>,
+    replace: impl FnOnce(&Path, &Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let done = replace(target, paths.temp, paths.aside);
+    match &done {
+        Ok(()) => {
+            let _ = fs::remove_file(paths.aside);
+        }
+        // Of its failures only this one leaves the old file under the backup's name.
+        Err(e) if e.raw_os_error() == Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2.0 as i32) => {
+            if rename_no_replace(paths.aside, target).is_err() {
+                // Under the name it has now it would be cleaned up as a leftover.
+                let _ = rename_no_replace(paths.aside, paths.copy);
+            }
+        }
+        Err(_) => {}
+    }
+    done
+}
+
+fn replace_file_w(target: &Path, new: &Path, backup: &Path) -> io::Result<()> {
+    let (target, new, backup) = (wide_path(target), wide_path(new), wide_path(backup));
+    // SAFETY: all three are NUL-terminated UTF-16 strings that outlive the call.
+    unsafe {
+        ReplaceFileW(
+            PCWSTR(target.as_ptr()),
+            PCWSTR(new.as_ptr()),
+            PCWSTR(backup.as_ptr()),
+            REPLACE_FILE_FLAGS(0),
+            None,
+            None,
+        )
+    }
+    .map_err(io::Error::from)
+}
+
+#[cfg(test)]
+mod tests;
