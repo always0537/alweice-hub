@@ -5,7 +5,7 @@ import { activePane, addPane, closePane, openFolderLink } from '../src/files/ext
 import { paneNames } from '../src/files/paneNames'
 import { MAIN, panes, setRoot, toggleExpanded } from '../src/files/panes'
 import { PANES_KEY, PANES_LAST_KEY } from '../src/files/savedPanes'
-import { resetTree } from '../src/files/tree'
+import { refreshFolder, resetTree } from '../src/files/tree'
 import { openTransfers, transfersView } from '../src/files/transfersView'
 import { openTrash } from '../src/files/trashView'
 import { machinesState } from '../src/machines'
@@ -193,6 +193,32 @@ describe('going between them (V3)', () => {
     expect(treeOf(MAIN).scrollTop).toBe(1400)
     expect(panes.main.location?.root).toBe('/w/p')
   })
+
+  it.each([false, true])(
+    'the same row on top after files came above it meanwhile; the drawer opened anew: %s',
+    async (anew) => {
+      await start()
+      const [p1] = (await add('/w/x')) as [string]
+      await scrollTree(p1, 2800)
+      const top = () => Math.ceil(treeOf(p1).scrollTop / 28)
+      const nameAt = (i: number) =>
+        listOf(p1).get(`[data-index="${i}"] [data-test=tree-name]`).text()
+      const name = nameAt(top())
+      await go(MAIN)
+      if (anew) {
+        await click('[data-test=right-close]')
+        await click('[data-test=narrow-files]')
+      }
+      treeOf(p1).scrollTop = 0
+      const five = Array.from({ length: 5 }, (_, i) => file(`e${i}`))
+      give(LIST('/w/x'), page('/w/x', [dir('a'), ...five, ...MANY]))
+      await refreshFolder('local', '/w/x')
+      await settle()
+      await go(p1)
+      expect(treeOf(p1).scrollTop).toBe(2800 + 5 * 28)
+      expect(nameAt(top())).toBe(name)
+    },
+  )
 
   it('Recently deleted too, also with an item more in it meanwhile', async () => {
     const items = (n: number) => ({

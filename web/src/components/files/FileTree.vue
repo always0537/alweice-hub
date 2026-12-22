@@ -15,6 +15,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, wa
 import type { MachineId } from '../../api'
 import { filesSupport } from '../../files/api'
 import { isCut } from '../../files/clipboard'
+import { paneShown } from '../../files/extraPanes'
 import { forgetLoaded, keepsScroll, loadedBefore } from '../../files/keptScroll'
 import { filesManage } from '../../files/manage'
 import { panelReady } from '../../files/panel'
@@ -494,17 +495,36 @@ watch(
   { flush: 'sync' },
 )
 
-// The first row fully in view keeps its place on screen as the rows change.
+/** Whether `list` had every row there was when `pane.scrollTop` was noted. */
+function isWhole(list: Row[]): boolean {
+  const loc = pane.location
+  if (!loc || list.some((r) => r.kind === 'loading')) return false
+  return [loc.root, ...loc.expanded].every((path) => {
+    const state = folderOf(machine, path)
+    if (state?.status !== 'ready') return true
+    const want = Math.min(loadedBefore(pane, pathKey(machine, path)), state.total)
+    return state.entries.length >= want
+  })
+}
+
+// The first row fully in view keeps its place on screen as the rows change. Behind another list's
+// tab, where the user can stay long, the place to go back to moves along instead; behind another
+// view of its own list it stays.
 watch(
   () => rows.value,
   (now, before) => {
-    if (restoring || !before || before.length === 0) return
-    const at = Math.ceil(scrollTop.value / ROW_HEIGHT)
+    if (!before || before.length === 0) return
+    if (!visible && paneShown(pane.id)) return
+    if (restoring && (visible || !isWhole(before))) return
+    const top = visible ? scrollTop.value : pane.scrollTop
+    const at = Math.ceil(top / ROW_HEIGHT)
     const anchor = before[at]
     if (!anchor) return
-    const offset = scrollTop.value - at * ROW_HEIGHT
     const moved = now.findIndex((r) => r.key === anchor.key)
-    if (moved >= 0 && moved !== at) scrollTo(moved * ROW_HEIGHT + offset)
+    if (moved < 0 || moved === at) return
+    const to = moved * ROW_HEIGHT + top - at * ROW_HEIGHT
+    if (visible) scrollTo(to)
+    else pane.scrollTop = to
   },
 )
 
