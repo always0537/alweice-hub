@@ -13,6 +13,7 @@ pub(crate) mod jobs;
 mod link;
 pub(crate) mod list;
 pub(crate) mod manage;
+mod roots;
 mod stat;
 pub(crate) mod transfer;
 pub(crate) mod trash;
