@@ -62,6 +62,8 @@ function extensions(state: EditorState): Extension {
   ]
 }
 
+defineExpose({ focus: () => view?.focus() })
+
 const configured = (state: EditorState) =>
   state.update({
     // A mark an earlier view left does not come back.

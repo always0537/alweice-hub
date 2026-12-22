@@ -461,7 +461,10 @@ onMounted(async () => {
   }
   const saved = entry.scroll
   if (saved) {
+    // The editor may have been there, with nothing of the file read in here yet.
+    await readTo(saved.line + 1)
     await nextTick()
+    if (!alive) return
     setScroll(lineTop(saved.line) + saved.offset)
   }
   void loadMore()

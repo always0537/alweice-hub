@@ -29,11 +29,18 @@ import {
   lineNumbers,
 } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
+import type { InjectionKey } from 'vue'
 
 /** The shadow root of `host`; a host can only ever have one, so the one there is used again. */
 export function mountInShadow(host: HTMLElement): ShadowRoot {
   return host.shadowRoot ?? host.attachShadow({ mode: 'open' })
 }
+
+/**
+ * Puts the focus into the editor of the frame, its cursor where it was, once what is changing is
+ * drawn; nothing while something else is shown in its place.
+ */
+export const focusEditorKey: InjectionKey<() => void> = Symbol('focusEditor')
 
 export interface BaseOptions {
   dark: boolean
