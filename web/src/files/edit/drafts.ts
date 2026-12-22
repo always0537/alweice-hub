@@ -436,7 +436,7 @@ function writeWaiting(): void {
 /**
  * Kept in place of words that were copied from another window and are saved or given up, until it
  * is known whether that window's record may go: the page may be gone before, and then that record
- * would be offered again. It has no words, only `from`; the hash is one no file has.
+ * would be offered again. It has no words, only `from`.
  */
 const settledCopy = (from: string, at: number): Stored => ({
   base: null,
@@ -450,7 +450,9 @@ const settledCopy = (from: string, at: number): Stored => ({
   at,
   from,
 })
-const isSettled = (d: Stored) => d.baseHash === ''
+/** By its having no words: an empty `baseHash` is also that of a file that was deleted. */
+const isSettled = (d: Stored) =>
+  d.sent === null && Array.isArray(d.changes) && d.changes.length === 0
 
 /** A copy that is settled, while the other windows are asked about its source. */
 interface Leaving {

@@ -401,6 +401,32 @@ describe('loaded again', () => {
     expect(wordsOf((await only())[1])).toBe('abc')
   })
 
+  it('deleted while a discard was being saved, then typed in: the words are kept', async () => {
+    await opened()
+    typeAtEnd(doc, 'c')
+    const release = file.holdSaves()
+    await wait(1000)
+    doc.discard()
+    release()
+    // That one is written; the save that takes it out again finds the file gone.
+    const releaseNext = file.holdSaves()
+    await arrive()
+    expect(file.text).toBe('abc')
+    file.remove()
+    releaseNext()
+    await arrive()
+    typeAtEnd(doc, 'new')
+    await wait(1000)
+    const [, row] = await only()
+    expect(row.baseHash).toBe('')
+    win = await win.reload(PATH)
+    await win.start()
+    doc = win.editOf('local', PATH)!
+    expect(doc.notice).toEqual({ kind: 'deleted' })
+    expect(doc.text()).toBe('abnew')
+    expect(wordsOf((await only())[1])).toBe('abnew')
+  })
+
   it('its machine offline: the words show', async () => {
     await left({}, 'm1')
     win = await win.reload(`m1 ${PATH}`)
