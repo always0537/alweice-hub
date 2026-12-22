@@ -372,6 +372,33 @@ describe('deleted while something is unsaved', () => {
     expect(doc.text()).toBe('theirs')
   })
 
+  it('discard after a read that failed reads again: others may have changed the file', async () => {
+    await opened('base')
+    typeAtEnd(doc, ' mine')
+    file.failReads('FILE_UNREADABLE')
+    file.set('theirs')
+    await heard()
+    expect(doc).toMatchObject(stuckOn({ kind: 'failed', detail: 'FAILED' }))
+    file.failReads(null)
+    doc.discard()
+    await arrive()
+    expect(doc.text()).toBe('theirs')
+    expect(doc).toMatchObject(SAVED)
+  })
+
+  it('undone after a read that failed, it is read again too', async () => {
+    await opened('base')
+    typeAtEnd(doc, '!')
+    file.failReads('FILE_UNREADABLE')
+    file.set('theirs')
+    await heard()
+    file.failReads(null)
+    edit(doc, 4, 5, '')
+    await pause()
+    expect(doc.text()).toBe('theirs')
+    expect(doc).toMatchObject(SAVED)
+  })
+
   it('discard of a file others changed shows theirs', async () => {
     await conflict('theirs')
     doc.discard()
@@ -443,6 +470,63 @@ describe('a save that fails', () => {
       expect(doc).toMatchObject(SAVED)
     })
   }
+
+  it('an older failure does not hold back words that only a read got in the way of', async () => {
+    await opened('ab')
+    file.failSaves('DISK_FULL', 507)
+    typeAtEnd(doc, 'c')
+    await pause()
+    file.failSaves(null)
+    file.failReads('FILE_UNREADABLE')
+    file.set('theirs')
+    typeAtEnd(doc, 'd')
+    await pause()
+    expect(doc).toMatchObject(stuckOn({ kind: 'failed', detail: 'FAILED' }))
+    file.failReads(null)
+    file.set('ab')
+    await heard()
+    expect(file.text).toBe('abcd')
+    expect(doc).toMatchObject(SAVED)
+  })
+
+  it('what was typed while the save that fails was on its way is tried', async () => {
+    await opened('ab')
+    const release = file.holdSaves()
+    typeAtEnd(doc, 'c')
+    await pause()
+    typeAtEnd(doc, 'd')
+    await pause()
+    file.failSaves('DISK_FULL', 507)
+    release()
+    await arrive()
+    expect(file.saves).toHaveLength(2)
+    expect(lastSave().changes).toEqual([{ from: 2, to: 2, insert: 'cd' }])
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(file.saves).toHaveLength(2)
+  })
+
+  it('undone, the failure is over: what is typed next was not tried yet', async () => {
+    await opened('ab')
+    file.failSaves('DISK_FULL', 507)
+    typeAtEnd(doc, 'c')
+    await pause()
+    edit(doc, 2, 3, '')
+    expect(doc).toMatchObject(SAVED)
+    typeAtEnd(doc, 'd')
+    expect(doc).toMatchObject({ status: 'saving', notice: null, stuck: false })
+    await pause()
+    expect(doc).toMatchObject(stuckOn({ kind: 'failed', detail: 'DISK_FULL' }))
+  })
+
+  it('undone, the failure of what was chosen is over too', async () => {
+    await conflict('theirs')
+    file.failSaves('DISK_FULL', 507)
+    await doc.keepMine(doc.theirsHash!)
+    const end = doc.state!.doc.length
+    edit(doc, end - 4, end, '')
+    typeAtEnd(doc, 'd')
+    expect(doc.notice).toEqual({ kind: 'changed' })
+  })
 
   it('retry tries at once', async () => {
     await opened('ab')

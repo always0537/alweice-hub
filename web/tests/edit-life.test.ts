@@ -598,6 +598,21 @@ describe('drafts', () => {
     expect(log.at(-1)).toBe('cleared')
   })
 
+  it('are told when only a lost save was in doubt and the file cannot be read', async () => {
+    const file = fakeFile(PATH, 'ab')
+    const doc = await opened()
+    file.loseSaves('unwritten')
+    typeAtEnd(doc, 'c')
+    await pause()
+    edit(doc, 2, 3, '')
+    expect(log.at(-1)).toBe('changed')
+    file.failReads('FILE_UNREADABLE')
+    await vi.advanceTimersByTimeAsync(5000)
+    await arrive()
+    expect(doc).toMatchObject({ phase: 'failed', status: 'saved', notice: null, stuck: false })
+    expect(log.at(-1)).toBe('cleared')
+  })
+
   it('found when a file is opened: it starts from them, without waiting for the disk', async () => {
     const file = fakeFile(PATH, 'ab')
     found = draft(file)

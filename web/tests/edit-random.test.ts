@@ -2,9 +2,11 @@
 // file, answers that are slow or lost, locking, and the user's choices, in orders nobody would
 // think of. Whatever happened, once it is quiet the page and the disk must agree on what is
 // unsaved, and nothing may go on asking. The sequences are made from fixed seeds, so a failure
-// happens again; the seeds listed by number are ones that did fail once.
+// happens again; the seeds listed by number are ones that did fail once, with the steps there were
+// then.
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { resetKeepalive } from '../src/files/edit/api'
+import { resetKeepalive, type SaveBody } from '../src/files/edit/api'
+import { checkOf } from '../src/files/edit/check'
 import { type EditDoc, openEdit, resetEdits } from '../src/files/edit/edits'
 import { lockState } from '../src/lock'
 import { session } from '../src/session'
@@ -19,6 +21,8 @@ const FAILED_ONCE = [15, 7070, 7524, 10339]
 const SEEDS = [...FAILED_ONCE, ...Array.from({ length: 200 }, (_, i) => 20_000 + i)]
 /** More requests than any sequence needs: something asks over and over. */
 const TOO_MANY = 1000
+/** How many of the steps `FAILED_ONCE` was found with. */
+const FIRST_STEPS = 19
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -89,9 +93,12 @@ async function play(seed: number, file: FakeFile, doc: EditDoc, path: string) {
       lockState.locked = false
     },
     () => void doc.flush(),
+    () => (random(2) ? file.failSaves('DISK_FULL', 507) : file.failSaves(null)),
+    () => void doc.retry(),
   ]
+  const known = FAILED_ONCE.includes(seed) ? FIRST_STEPS : steps.length
   for (let i = 0; i < STEPS; i++) {
-    await steps[random(steps.length)]!()
+    await steps[random(known)]!()
     if (random(2)) filesChanged(path)
     if (random(2)) await vi.advanceTimersByTimeAsync([0, 500, 1000, 5000][random(4)]!)
   }
@@ -99,15 +106,26 @@ async function play(seed: number, file: FakeFile, doc: EditDoc, path: string) {
   ;(reads as (() => void) | null)?.()
   file.loseSaves(null)
   file.loseReads(false)
+  file.failSaves(null)
   await vi.advanceTimersByTimeAsync(60_000)
 }
 
+/** Right only for the very text that failed, which nothing tries again by itself but `retry`. */
+async function stillFailed(file: FakeFile, doc: EditDoc): Promise<string | null> {
+  const { check } = file.saves.at(-1) as SaveBody
+  if (JSON.stringify(check) !== JSON.stringify(checkOf([doc.text()]))) return 'failed, but not tried'
+  await doc.retry()
+  const saved = doc.status === 'saved' && doc.notice === null && doc.text() === file.text
+  return saved ? null : 'failed, and retry does not save it'
+}
+
 /** What is wrong once everything is quiet; `null` when nothing is. */
-function wrong(file: FakeFile, doc: EditDoc): string | null {
+async function wrong(file: FakeFile, doc: EditDoc): Promise<string | null> {
   const kind = doc.notice?.kind ?? null
   if (doc.status === 'saving') return 'never saved'
   if (!file.there) return kind === null || kind === 'deleted' ? null : `gone, but ${kind}`
   if (kind === 'changed') return doc.theirsHash === file.hash ? null : 'not what the disk has'
+  if (kind === 'failed') return stillFailed(file, doc)
   if (kind !== null) return `there, but ${kind}`
   return doc.phase === 'ready' && doc.text() === file.text ? null : 'shows what is not there'
 }
@@ -131,7 +149,7 @@ it('the page and the disk agree in the end, and it is quiet', { timeout: 60_000 
     await vi.advanceTimersByTimeAsync(20_000)
     const busy = file.saves.length + file.reads.length > length + reads
     const looped = calls.length - from > TOO_MANY
-    const what = looped ? 'asks over and over' : busy ? 'not quiet' : wrong(file, doc)
+    const what = looped ? 'asks over and over' : busy ? 'not quiet' : await wrong(file, doc)
     if (what) failures.push(`${seed}: ${what}`)
     vi.stubGlobal('fetch', plain)
     resetEdits()

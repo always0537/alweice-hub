@@ -90,13 +90,16 @@ function exclusive<T>(e: Entry, task: () => Promise<T>): Promise<T> {
   return e.running.then(() => result)
 }
 
+/** The disk may not have `base`, and the watch, having said so once, does not say it again. */
+const mayDiffer = (e: Entry) => e.theirs !== null || e.unread !== null
+
 /** The user typed. */
 export function typed(e: Entry): void {
   clearTimeout(e.timer)
   e.timer = setTimeout(() => {
     e.timer = undefined
     // Taken back while others had changed the file: there is nothing to choose any more.
-    if (!unsaved(e) && e.theirs !== null) {
+    if (!unsaved(e) && mayDiffer(e)) {
       e.ask = true
       look(e)
     }
@@ -117,7 +120,10 @@ function autosave(e: Entry): void {
 /** Saves what is left, unless the user is typing or the same content just failed. */
 export function resume(e: Entry): void {
   if (e.timer !== undefined) return
-  if ((e.failure ?? e.unread) !== null && e.failedAt === e.doc.state?.doc) return
+  const doc = e.doc.state?.doc
+  // Each its own: words a read got in the way of were not tried when an older save failed.
+  if (e.failure !== null && e.failedAt === doc) return
+  if (e.unread !== null && e.unreadAt === doc) return
   autosave(e)
 }
 
@@ -252,7 +258,7 @@ async function failed(
     e.attempt = notice
   } else {
     e.failure = notice
-    e.failedAt = e.doc.state!.doc
+    e.failedAt = sent
   }
   refresh(e)
   if (code === 'PATH_LOCKED') await readLock(e)
@@ -460,6 +466,7 @@ export function discard(e: Entry): void {
   stopTimer(e)
   // One on its way may still be written: then this is one more change, saved after it.
   const back = e.changes.invert(e.base)
+  const inDoubt = mayDiffer(e)
   if (e.running) for (const s of e.sents) s.rest = s.rest.compose(back)
   else e.sents = []
   e.changes = ChangeSet.empty(e.base.length)
@@ -467,7 +474,7 @@ export function discard(e: Entry): void {
   e.failure = null
   e.unread = null
   e.attempt = null
-  if (e.theirs !== null) e.ask = true
+  if (inDoubt) e.ask = true
   e.theirs = null
   refresh(e)
   look(e)

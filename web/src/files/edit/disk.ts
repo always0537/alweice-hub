@@ -215,7 +215,7 @@ export function refused(e: Entry, error: unknown, chosen = false): void {
       e.attempt = notice
     } else {
       e.unread = notice
-      e.failedAt = e.doc.state!.doc
+      e.unreadAt = e.doc.state!.doc
     }
     refresh(e)
     return
@@ -225,6 +225,7 @@ export function refused(e: Entry, error: unknown, chosen = false): void {
   e.doc.readonly = null
   e.size = 0
   e.known = null
+  refresh(e)
 }
 
 /** What was sent and then undone is no unsaved word once the disk is known not to have it. */

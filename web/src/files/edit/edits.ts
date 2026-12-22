@@ -96,6 +96,7 @@ function makeEntry(m: MachineId, path: string): Entry {
     refusedAt: null,
     failedAt: null,
     unread: null,
+    unreadAt: null,
     attempt: null,
     theirs: null,
     picked: null,

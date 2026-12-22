@@ -85,6 +85,8 @@ export interface Entry {
   failure: Notice | null
   /** Why the last read failed, until one works. */
   unread: Notice | null
+  /** The text there was when it did. */
+  unreadAt: Text | null
   /** Why the user's choice about a file deleted or changed could not be written. */
   attempt: Notice | null
   /** The hash of what others wrote, until the user chose what to do about it. */
@@ -173,6 +175,11 @@ export const unsaved = (e: Entry) => !e.changes.empty || e.sents.length > 0
 export function refresh(e: Entry): void {
   const { doc } = e
   const waiting = unsaved(e)
+  if (!waiting) {
+    // They were about words that are gone: the next ones were not tried yet.
+    e.failure = null
+    e.attempt = null
+  }
   const notice = noticeOf({
     unsaved: waiting,
     notKept: !e.kept,
