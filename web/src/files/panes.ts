@@ -4,6 +4,7 @@
 // is not of one list, the conversation followed and the file marked, is in `panelState`.
 import { inject, type InjectionKey, provide, reactive, watch } from 'vue'
 import type { MachineId } from '../api'
+import { forgetLoaded, forgetLoadedOutside } from './keptScroll'
 import {
   changeMain,
   copyLocation,
@@ -25,7 +26,9 @@ export interface Pane {
   id: PaneId
   /** `null` while not known yet (the main list's, waiting for its conversation's). */
   location: PanelLocation | null
-  /** How far its tree is scrolled; only in memory. */
+  /**
+   * How far its tree is scrolled, or is to be once what it showed is read again; only in memory.
+   */
   scrollTop: number
   /**
    * How many times the list moved (the user, another conversation, signing out): an answer asked
@@ -45,10 +48,10 @@ export const panelState = reactive({
   /** The conversation the main list follows (`machine/id`); `null` for none. */
   owner: null as string | null,
   /**
-   * The file to mark in every tree that shows it. `scrollIn`: the list that scrolls to it; the
-   * main one when not given.
+   * The file to mark in every tree that shows it. `scrollIn`: the list that scrolls to it; when
+   * not given the main one, unless pinned; `null` for none (an added list has scrolled to it).
    */
-  revealed: null as { machine: MachineId; path: string; scrollIn?: PaneId } | null,
+  revealed: null as { machine: MachineId; path: string; scrollIn?: PaneId | null } | null,
 })
 
 export function allPanes(): Pane[] {
@@ -93,13 +96,21 @@ export function onPaneLeft(left: (id: PaneId) => void): void {
   )
 }
 
-/** `pane` is at `loc` now (`null`: not known yet), kept nowhere. */
+/** `pane` is at `loc` now (`null`: not known yet), kept nowhere. Another root starts at its top. */
 export function moveTo(pane: Pane, loc: PanelLocation | null): void {
+  const rootOf = (at: PanelLocation | null) => at && pathKey(at.machine, at.root)
+  const sameRoot = rootOf(pane.location) === rootOf(loc)
   pane.moves++
   pane.location = loc && copyLocation(loc)
+  if (sameRoot) {
+    forgetLoadedOutside(pane)
+    return
+  }
+  pane.scrollTop = 0
+  forgetLoaded(pane)
 }
 
-/** A change the user made; the main list's is kept for its conversation. */
+/** A change the user made; the main list's is kept for its conversation, unless pinned. */
 function change(pane: Pane, loc: PanelLocation): void {
   if (pane.id === MAIN) changeMain(loc)
   else moveTo(pane, loc)

@@ -1,13 +1,14 @@
 <script setup lang="ts">
 // The files panel's top (PRD-37 C5): which machine, Places, up one level, the root's path to
-// type over, and the drives of a machine with more than one. A typed path that is a file opens
-// it and makes its folder the root (decision 33); one that cannot be opened says why (`fail`)
-// and leaves the panel where it was.
+// type over, and the drives of a machine with more than one; the main list's also has its pin. A
+// typed path that is a file opens it and makes its folder the root (decision 33); one that cannot
+// be opened says why (`fail`) and leaves the panel where it was.
 import { computed, ref, useId, watch } from 'vue'
 import { ApiError, Unreachable } from '../../api'
 import { listDir, statPaths } from '../../files/api'
-import { goUp, reveal, setMachine, setRoot, usePane } from '../../files/panes'
+import { goUp, MAIN, reveal, setMachine, setRoot, usePane } from '../../files/panes'
 import { parentOf } from '../../files/path'
+import { pinMain, pinned, unpinMain } from '../../files/pin'
 import { recordRoot } from '../../files/roots'
 import { closeTransfers } from '../../files/transfersView'
 import { folderOf } from '../../files/tree'
@@ -145,6 +146,8 @@ async function go() {
   }
 }
 
+const pinLabel = computed(() => (pinned.value ? texts.unpinPanel : texts.pinPanel))
+
 const uid = useId()
 const machineId = `panel-machine-${uid}`
 const pathId = `panel-path-${uid}`
@@ -155,9 +158,9 @@ const iconBtn =
 
 <template>
   <div class="flex shrink-0 flex-col gap-2 border-b border-line p-2">
-    <div class="flex min-w-0 items-center gap-1.5">
+    <div class="flex min-w-0 flex-wrap items-center gap-1.5">
       <span :id="`${machineId}-label`" class="sr-only">{{ texts.panelMachine }}</span>
-      <div class="min-w-0 flex-1" data-test="panel-machine">
+      <div class="min-w-24 flex-1" data-test="panel-machine">
         <Select
           :id="machineId"
           v-model="picked"
@@ -169,6 +172,26 @@ const iconBtn =
       <PlacesMenu :machine="machine" />
       <TopActions :machine="machine" />
       <TransfersButton />
+      <!-- `aria-disabled`, not `disabled`: unpinned, the list may wait for its place, and a button
+      disabled then would lose the focus. -->
+      <button
+        v-if="pane.id === MAIN"
+        type="button"
+        class="inline-grid size-8 shrink-0 place-items-center rounded-lg border aria-disabled:opacity-40"
+        :class="
+          pinned
+            ? 'border-accent bg-accent text-accent-ink'
+            : 'border-line text-muted not-aria-disabled:hover:bg-sunken not-aria-disabled:hover:text-fg'
+        "
+        :aria-disabled="loc === null || undefined"
+        :aria-label="pinLabel"
+        :data-tip="pinLabel"
+        :data-pinned="pinned || undefined"
+        data-test="panel-pin"
+        @click="pinned ? unpinMain() : pinMain()"
+      >
+        <Icon name="pin" :size="14" />
+      </button>
     </div>
     <div class="flex min-w-0 items-center gap-1.5">
       <button

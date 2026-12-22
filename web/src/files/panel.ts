@@ -1,7 +1,8 @@
 // Where the main file list is (PRD-37 C5): each conversation keeps its own place, and the list
 // follows the current tab's conversation (its owner); a file's tab leaves it where it is and marks
-// that file in it. Also what every list (panes.ts) needs done as it moves: its root read, and the
-// folders none shows forgotten.
+// that file in it. Pinned (pin.ts), it stays, and where it goes is kept for no conversation. Also
+// what every list (panes.ts) needs done as it moves: its root read, and the folders none shows
+// forgotten.
 //
 // The places are kept per browser window (sessionStorage, so loading the page again restores
 // them), and every change is also written to localStorage, where a new window starts from. At
@@ -17,6 +18,7 @@ import { sessionsOf } from '../sessions'
 import { openRightPanel, rightPanelShown } from '../workspace/layout'
 import { activeTab, tabs, type Tab } from '../workspace/tabs'
 import { filesSupport } from './api'
+import { noteLoaded } from './keptScroll'
 import {
   allPanes,
   moveTo,
@@ -28,6 +30,8 @@ import {
   settleRoot,
 } from './panes'
 import { osOf, pathKey } from './path'
+import { pinned, setPinned } from './pin'
+import { asLocation, forgetPanes, readPanes, writePanes } from './savedPanes'
 import { dropFoldersOutside, folderOf, loadFolder, resetTree } from './tree'
 
 export type PanelLocation = { machine: MachineId; root: string; expanded: string[] }
@@ -46,22 +50,14 @@ let scope: EffectScope | null = null
  * shown meanwhile is its offline machine's home folder.
  */
 let pending: { m: MachineId; id: string; provisional: boolean } | null = null
-/** Whether a tab was current since the page loaded. */
+/** Whether a tab was current since the page loaded, or since the pinned list's machine went. */
 let tabSeen = false
+/** The tab followed last: once it closes, `activeTab` no longer says what it was. */
+let lastTab: Tab | null = null
 
 const ownerOf = (m: MachineId, id: string) => `${m}/${id}`
 const home = (m: MachineId = 'local'): PanelLocation => ({ machine: m, root: '~', expanded: [] })
 export const copyLocation = (loc: PanelLocation): PanelLocation => ({ ...loc, expanded: [...loc.expanded] })
-
-const isText = (x: unknown): x is string => typeof x === 'string'
-
-function asLocation(x: unknown): PanelLocation | null {
-  if (typeof x !== 'object' || x === null) return null
-  const l = x as Record<string, unknown>
-  if (!isText(l.machine) || !isText(l.root)) return null
-  if (!Array.isArray(l.expanded) || !l.expanded.every(isText)) return null
-  return { machine: l.machine, root: l.root, expanded: [...(l.expanded as string[])] }
-}
 
 function readRecords(): Record<string, PanelLocation> {
   let raw: string | null = null
@@ -122,10 +118,10 @@ const machineGone = (m: MachineId) =>
 
 export function keepMain(): void {
   const loc = panes.main.location
-  if (loc && panelState.owner !== null) record(panelState.owner, loc)
+  if (loc && panelState.owner !== null && !pinned.value) record(panelState.owner, loc)
 }
 
-/** Puts the main list at `loc`, kept for the owner when there is one. */
+/** Puts the main list at `loc`, kept for the owner when there is one and the list is not pinned. */
 function place(loc: PanelLocation): void {
   moveTo(panes.main, loc)
   keepMain()
@@ -224,9 +220,14 @@ function enterOwner(m: MachineId, id: string): void {
   settlePending()
 }
 
-/** The conversation tab nearest the tab at `at`, the left one of two as near. */
-function nearestSession(list: readonly Tab[], at: number): (Tab & { kind: 'session' }) | null {
-  for (let d = 1; d < list.length; d++) {
+type SessionTab = Tab & { kind: 'session' }
+
+/**
+ * The conversation tab nearest the tab at `at` (itself when it is one; `at` -1 for no current
+ * tab: from the left), the left one of two as near.
+ */
+function nearestSession(list: readonly Tab[], at: number): SessionTab | null {
+  for (let d = 0; d <= list.length; d++) {
     for (const i of [at - d, at + d]) {
       const t = list[i]
       if (t?.kind === 'session') return t
@@ -235,19 +236,64 @@ function nearestSession(list: readonly Tab[], at: number): (Tab & { kind: 'sessi
   return null
 }
 
+/** The conversation the main list is to follow: the owner while its tab is open, else the nearest. */
+function currentSession(): SessionTab | null {
+  // The tabs of a machine removed are about to close.
+  const list = tabs.value.filter((t) => !machineGone(t.machine))
+  const own = list.find((t) => t.kind === 'session' && ownerOf(t.machine, t.id) === panelState.owner)
+  if (own) return own as SessionTab
+  const tab = activeTab.value
+  return nearestSession(list, tab ? list.indexOf(tab) : -1)
+}
+
+/** At this computer's home folder, following no conversation: kept for none. */
+function goHome(): void {
+  panelState.owner = null
+  pending = null
+  moveTo(panes.main, home())
+}
+
+/** Puts the main list where the current conversation has it. */
+export function followCurrent(): void {
+  const tab = currentSession()
+  if (tab) enterOwner(tab.machine, tab.id)
+  else goHome()
+}
+
+/** A first place still waiting for its conversation no longer moves the main list. */
+export function dropFirstPlace(): void {
+  pending = null
+}
+
+/** The pinned list's machine was removed. */
+function leaveGoneMachine(): void {
+  setPinned(false)
+  if (lastTab === null || !machineGone(lastTab.machine)) {
+    followCurrent()
+    return
+  }
+  // The current tab closes with its machine: the tab gone to next is followed, a file's to the
+  // conversation nearest it, as when the page loads.
+  goHome()
+  tabSeen = false
+}
+
 function followTab(tab: Tab | null): void {
   const first = !tabSeen
+  lastTab = tab
   if (tab) tabSeen = true
   if (tab?.kind === 'session') {
     panelState.revealed = null
-    enterOwner(tab.machine, tab.id)
+    if (pinned.value) panelState.owner = ownerOf(tab.machine, tab.id)
+    else enterOwner(tab.machine, tab.id)
     return
   }
   if (tab === null) panelState.revealed = null
   if (panelState.owner === null) {
     const list = tabs.value
     const near = first && tab ? nearestSession(list, list.indexOf(tab)) : null
-    if (near) enterOwner(near.machine, near.id)
+    if (near && pinned.value) panelState.owner = ownerOf(near.machine, near.id)
+    else if (near) enterOwner(near.machine, near.id)
     else if (panes.main.location === null && pending === null) moveTo(panes.main, home())
   }
   if (tab?.kind === 'file') reveal(tab.machine, tab.path)
@@ -257,12 +303,16 @@ const signedOut = () => session.phase === 'ready' && !session.signedIn
 
 function signOut(): void {
   forgetRecords()
+  setPinned(false)
+  // After: unpinning is written as it happens.
+  forgetPanes()
   panelState.owner = null
   moveTo(panes.main, null)
   panes.extra = []
   panelState.revealed = null
   pending = null
   tabSeen = false
+  lastTab = null
   resetTree()
 }
 
@@ -297,16 +347,26 @@ function rootsToSettle(): { pane: Pane; path: string }[] {
  */
 export function startFilePanel(): void {
   scope?.stop()
+  // Before the tab is followed, which would move a list not pinned.
+  const saved = readPanes()
+  setPinned(saved.pinned !== null)
+  panes.main.location = saved.pinned
+  panes.main.scrollTop = 0
   panelState.owner = null
-  panes.main.location = null
   panes.extra = []
   panelState.revealed = null
   pending = null
   tabSeen = false
+  lastTab = null
   resetTree()
   records = readRecords()
   scope = effectScope()
   scope.run(() => {
+    watch(
+      () => (pinned.value ? JSON.stringify(panes.main.location) : null),
+      () => writePanes({ pinned: pinned.value ? panes.main.location : null }),
+      { flush: 'sync' },
+    )
     watch(
       signedOut,
       (out) => {
@@ -345,14 +405,19 @@ export function startFilePanel(): void {
         return loc !== null && machineGone(loc.machine)
       },
       (gone) => {
-        if (gone) changeMain(home())
+        if (!gone) return
+        if (pinned.value) leaveGoneMachine()
+        else changeMain(home())
       },
+      { immediate: true },
     )
     // Locking forgets the folders read; unlocking reads them again where the panel was.
     watch(
       () => lockState.locked,
       (locked) => {
-        if (locked) resetTree()
+        if (!locked) return
+        noteLoaded()
+        resetTree()
       },
     )
     // Memory holds only the folders of where the lists are. While the main one's place is not

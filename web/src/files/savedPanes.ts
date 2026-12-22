@@ -1,0 +1,75 @@
+// The file lists as the browser keeps them (PRD-43): where the main one is pinned, the lists added
+// and which of them is current. As with each conversation's place (panel.ts): per window in
+// sessionStorage, every change also in localStorage, where a new window starts from, and both
+// forgotten on signing out. How far a list is scrolled is not kept.
+import type { PanelLocation } from './panel'
+
+/** This window's lists (sessionStorage). */
+export const PANES_KEY = 'alweice-hub-panes'
+/** The lists of the window changed last, where a new window starts (localStorage). */
+export const PANES_LAST_KEY = 'alweice-hub-panes-last'
+
+export interface SavedPanes {
+  /** Where the main list is pinned; `null` when it is not. */
+  pinned: PanelLocation | null
+}
+
+const isText = (x: unknown): x is string => typeof x === 'string'
+
+/** `x`, read from storage, as a place; `null` when it is not one. */
+export function asLocation(x: unknown): PanelLocation | null {
+  if (typeof x !== 'object' || x === null) return null
+  const l = x as Record<string, unknown>
+  if (!isText(l.machine) || !isText(l.root)) return null
+  if (!Array.isArray(l.expanded) || !l.expanded.every(isText)) return null
+  return { machine: l.machine, root: l.root, expanded: [...(l.expanded as string[])] }
+}
+
+const asText = ({ pinned }: SavedPanes) => JSON.stringify({ pinned, extra: [], active: 0 })
+
+function parse(raw: string | null): SavedPanes {
+  let saved: unknown = null
+  try {
+    saved = JSON.parse(raw ?? 'null')
+  } catch {
+    // Not what was written: as if nothing was.
+  }
+  const { pinned } = (typeof saved === 'object' && saved !== null ? saved : {}) as {
+    pinned?: unknown
+  }
+  return { pinned: asLocation(pinned) }
+}
+
+/**
+ * The lists this window starts with. They are its own from then on, also when unchanged: loaded
+ * again, it does not take up what another window pinned since.
+ */
+export function readPanes(): SavedPanes {
+  let saved: SavedPanes = { pinned: null }
+  try {
+    saved = parse(sessionStorage.getItem(PANES_KEY) ?? localStorage.getItem(PANES_LAST_KEY))
+    sessionStorage.setItem(PANES_KEY, asText(saved))
+  } catch {
+    // Storage unavailable: what was read, if anything, still counts.
+  }
+  return saved
+}
+
+export function writePanes(panes: SavedPanes): void {
+  const saved = asText(panes)
+  try {
+    sessionStorage.setItem(PANES_KEY, saved)
+    localStorage.setItem(PANES_LAST_KEY, saved)
+  } catch {
+    // Storage unavailable (private mode, quota): only what loading the page again finds is lost.
+  }
+}
+
+export function forgetPanes(): void {
+  try {
+    sessionStorage.removeItem(PANES_KEY)
+    localStorage.removeItem(PANES_LAST_KEY)
+  } catch {
+    // Nothing kept that could be forgotten.
+  }
+}
