@@ -10,6 +10,7 @@ import { lockNow, lockState } from '../src/lock'
 import {
   activeTab,
   closeTab,
+  currentPart,
   fileModeOf,
   moveTab,
   openFile,
@@ -162,9 +163,9 @@ describe('opening and switching', () => {
 
   it('moving a tab keeps the current one', async () => {
     await threeOpen()
-    moveTab(tabKey(session('S1')), 2)
+    moveTab(tabKey(session('S1')), { part: currentPart.value, index: 2 })
     expect(ids()).toEqual(['S2', 'S3', 'S1'])
-    moveTab(tabKey(session('S1')), 0)
+    moveTab(tabKey(session('S1')), { part: currentPart.value, index: 0 })
     expect(ids()).toEqual(['S1', 'S2', 'S3'])
     expect(currentId()).toBe('S3')
   })
@@ -560,7 +561,7 @@ describe('kept in this browser', () => {
     expect(JSON.parse(last()!)).toEqual(JSON.parse(own()!))
     await go('/sessions/S1')
     expect(JSON.parse(own()!).active).toBe(tabKey(session('S1')))
-    moveTab(tabKey(session('S1')), 2)
+    moveTab(tabKey(session('S1')), { part: currentPart.value, index: 2 })
     await settle()
     expect(JSON.parse(last()!).tabs).toEqual([session('S2'), session('S3'), session('S1')])
     closeTab(tabKey(session('S2')))
@@ -571,7 +572,7 @@ describe('kept in this browser', () => {
     sessionStorage.setItem(TABS_KEY, kept([session('S1'), file], null))
     signedInWith([sessionOf('S1')])
     await open('/')
-    moveTab(tabKey(file), 0)
+    moveTab(tabKey(file), { part: currentPart.value, index: 0 })
     await settle()
     expect(JSON.parse(own()!)).toEqual({ tabs: [file, session('S1')], active: null })
   })

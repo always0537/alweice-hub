@@ -4,12 +4,10 @@ import { session } from './session'
 import { openAgentSettings } from './ui'
 import LoginView from './views/LoginView.vue'
 import ConversationView from './components/conversation/ConversationView.vue'
-import FileTabPage from './components/workspace/FileTabPage.vue'
 
 // `/` draws nothing itself: App.vue shows the empty state there (and for an address whose
-// conversation is not on the list). A file's address (PRD-37) draws the current file tab
-// (`FileTabPage`); while its code is read, once it no longer works and once its machine is
-// removed, App.vue shows Loading…, "This link no longer works." and the empty state instead.
+// conversation is not on the list). Nor does a file's address (PRD-37): a file's tab is drawn by
+// App.vue whatever the address is, as its code may still be asked for (`FileTabPage`).
 const Nothing = { render: () => null }
 
 /**
@@ -40,8 +38,8 @@ export function makeRouter(history: RouterHistory = createWebHistory()) {
       // A conversation of another machine (PRD-33).
       { path: '/m/:machine/sessions/:id', component: ConversationView },
       // A file of this machine or another (PRD-37): the code stands for its path.
-      { path: '/files/:code', component: FileTabPage },
-      { path: '/m/:machine/files/:code', component: FileTabPage },
+      { path: '/files/:code', component: Nothing },
+      { path: '/m/:machine/files/:code', component: Nothing },
       { path: '/:rest(.*)*', redirect: '/' },
     ],
   })

@@ -99,7 +99,7 @@ async function load(paths: string[]) {
   const drafts = await import('../src/files/edit/drafts')
   const hooks = await import('../src/files/edit/draftHooks')
   const edits = await import('../src/files/edit/edits')
-  const { retargetFiles, tabs } = await import('../src/workspace/tabs')
+  const { insertTab, retargetFiles, tabKey, tabs, takeTab } = await import('../src/workspace/tabs')
   const { session } = await import('../src/session')
   const { lockState } = await import('../src/lock')
   const { machinesState } = await import('../src/machines')
@@ -118,10 +118,13 @@ async function load(paths: string[]) {
   let seq = 0
 
   const setTabs = (list: string[]) => {
-    ;(tabs as unknown as { value: Tab[] }).value = list.map((p) => {
+    const next = list.map((p): Tab => {
       const [machine, path] = p.includes(' ') ? p.split(' ') : ['local', p]
       return { kind: 'file', machine: machine!, path: path! }
     })
+    const keys = next.map(tabKey)
+    for (const t of tabs.value) if (!keys.includes(tabKey(t))) takeTab(tabKey(t))
+    for (const t of next) insertTab(t, null)
   }
   setTabs(paths)
   let storage: Record<string, string> = {}

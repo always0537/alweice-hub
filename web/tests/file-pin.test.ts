@@ -19,7 +19,16 @@ import { lockNow, lockState } from '../src/lock'
 import { resetSession } from '../src/session'
 import { resetSessions, sessionsOf } from '../src/sessions'
 import { closeRightPanel, openRightPanel, resetRightPanel } from '../src/workspace/layout'
-import { activeTab, closeTab, moveTab, openFile, tabKey, tabs, type Tab } from '../src/workspace/tabs'
+import {
+  activeTab,
+  closeTab,
+  currentPart,
+  moveTab,
+  openFile,
+  tabKey,
+  tabs,
+  type Tab,
+} from '../src/workspace/tabs'
 import {
   answer,
   calls,
@@ -275,7 +284,7 @@ describe('unpinned (V4, V5, V6)', () => {
     await openTab('/w/a.md')
     await close('session', 'S3')
     // S1, the file, S2.
-    moveTab(keyOf('file', '/w/a.md'), 1)
+    moveTab(keyOf('file', '/w/a.md'), { part: currentPart.value, index: 1 })
     await settle()
     expect(tabs.value.map((t: Tab) => t.kind)).toEqual(['session', 'file', 'session'])
     unpinMain()

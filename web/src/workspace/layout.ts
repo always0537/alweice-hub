@@ -154,7 +154,13 @@ export function fitLastList(w: number, left: Side, main: Side): { left: Side; ri
   return fitLayout(w, left, { ...main, width: listsWidth(w, left, [main.width]) }, null)
 }
 
-/** Moves the focus to the main area's content, once it is drawn. */
+/**
+ * Moves the focus to the main area's content, once it is drawn. Already in there, it stays: a
+ * conversation with a draft takes it to its input.
+ */
 export function focusContent(): void {
-  void nextTick(() => document.getElementById('workspace-content')?.focus())
+  void nextTick(() => {
+    const content = document.getElementById('workspace-content')
+    if (!content?.contains(document.activeElement)) content?.focus()
+  })
 }

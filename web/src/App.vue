@@ -12,6 +12,7 @@ import LocalUpdating from './components/LocalUpdating.vue'
 import LockScreen from './components/LockScreen.vue'
 import PasskeyUnlock from './components/PasskeyUnlock.vue'
 import Sidebar from './components/sidebar/Sidebar.vue'
+import FileTabPage from './components/workspace/FileTabPage.vue'
 import NarrowBar from './components/workspace/NarrowBar.vue'
 import RightPanel from './components/workspace/RightPanel.vue'
 import TabBar from './components/workspace/TabBar.vue'
@@ -52,7 +53,7 @@ import {
   type Side,
   windowWidth,
 } from './workspace/layout'
-import { activeTab, fileLinkState, setCloseGuard, startTabs } from './workspace/tabs'
+import { activeTab, fileLinkState, setCloseGuard, startTabs, tabKey } from './workspace/tabs'
 import { paneWidths, severalPanes } from './files/extraPanes'
 import { startRetarget } from './files/manage'
 import { startFilePanel } from './files/panel'
@@ -149,22 +150,22 @@ const sessionId = computed(() => selectedSessionId(route))
 const machine = computed(() => selectedMachine(route))
 
 /**
- * What the main area shows: the empty state on /, Loading… until the list is there, otherwise
- * the conversation. An address whose conversation is not on the list once the list is there
- * shows the empty state and stays as it is; a conversation open as a tab that goes meanwhile
- * closes its tab, and the address moves to the tab next to it or to / (workspace/tabs.ts). A
- * file's address shows Loading… while its code is read, "This link no longer works." when the
- * code does not work (or is another machine's), the empty state once its machine is removed,
- * otherwise the file's tab. /agents draws nothing: it opens Agent settings and goes to /.
+ * What the main area shows. The current tab when it is a file: its address may come later, or not
+ * at all while the core cannot be reached. Otherwise what the address says: the empty state on /,
+ * Loading… until the list is there, then the conversation. An address whose conversation is not on
+ * the list once the list is there shows the empty state and stays as it is; a conversation open as
+ * a tab that goes meanwhile closes its tab, and the address moves to the tab next to it or to /
+ * (workspace/tabs.ts). A file's address shows Loading… while its code is read, "This link no longer works." when the
+ * code does not work (or is another machine's), the empty state once its machine is removed.
+ * /agents draws nothing: it opens Agent settings and goes to /.
  */
 const content = computed(() => {
+  if (activeTab.value?.kind === 'file') return 'file'
   if (route.path === '/') return 'empty'
   if (typeof route.params.code === 'string') {
     const m = typeof route.params.machine === 'string' ? route.params.machine : 'local'
     if (machinesState.loaded && !machinesState.order.includes(m)) return 'empty'
-    if (fileLinkState.state === 'gone') return 'link-gone'
-    if (fileLinkState.state === 'resolving' || activeTab.value?.kind !== 'file') return 'loading'
-    return 'page'
+    return fileLinkState.state === 'gone' ? 'link-gone' : 'loading'
   }
   if (sessionId.value === null) return 'address'
   // Another machine not (or no longer) on the list: its conversation is gone too.
@@ -174,8 +175,9 @@ const content = computed(() => {
   return list.some((s) => s.id === sessionId.value) ? 'page' : 'empty'
 })
 
-// "That conversation no longer exists." (gone.ts) until the address moves on; the tabs follow
-// the address, and close a conversation gone, also while locked (workspace/tabs.ts).
+// "That conversation no longer exists." (gone.ts) until the address moves on; the tabs and the
+// address follow each other, and a conversation gone closes, also while locked
+// (workspace/tabs.ts).
 trackGone(router)
 startTabs(router)
 setCloseGuard(mayClose)
@@ -199,9 +201,11 @@ startRetarget()
 startPathLinks()
 
 watch(() => [session.phase, session.signedIn, route.path], placeByState)
-// Picking a conversation or a file on a narrow screen closes the drawer it was picked in.
+// Picking a conversation or a file on a narrow screen closes the drawer it was picked in, also
+// when the file's address cannot be had.
 watch(
-  () => route.fullPath,
+  // One text: a new array would count as a change whenever anything about the tab changes.
+  () => `${route.fullPath} ${activeTab.value ? tabKey(activeTab.value) : ''}`,
   () => {
     const fromRight = ui.rightDrawer
     setDrawer(false)
@@ -289,15 +293,16 @@ onMounted(async () => {
         data-test="content"
       >
         <p
-          v-if="conversationGone && content === 'page'"
+          v-if="conversationGone && (content === 'page' || content === 'file')"
           role="status"
           class="shrink-0 px-6 pt-6 text-center text-[13.5px] text-muted"
           data-test="conversation-gone"
         >
           {{ texts.conversationGone }}
         </p>
-        <!-- The conversation scrolls itself. -->
+        <!-- A conversation and a file scroll themselves. -->
         <RouterView v-if="content === 'page'" />
+        <FileTabPage v-else-if="content === 'file'" />
         <div v-else class="min-h-0 flex-1 overflow-y-auto">
           <p
             v-if="conversationGone && content === 'empty'"
