@@ -279,6 +279,22 @@ mod windows {
     }
 
     #[test]
+    fn a_file_that_may_be_written_but_not_deleted() {
+        let p = place();
+        icacls(&p.target, &["/deny", "*S-1-1-0:(DE)"]);
+        icacls(&p.dir, &["/deny", "*S-1-1-0:(DC)"]);
+        assert!(fs::remove_file(&p.target).is_err());
+        // Only what is there may not be deleted: the files made on the way are this user's own.
+        let done = p.replace(b"new", &|| true);
+        let names = names_in(&p.dir);
+        icacls(&p.dir, &["/remove:d", "*S-1-1-0"]);
+        icacls(&p.target, &["/remove:d", "*S-1-1-0"]);
+        assert_eq!(done.unwrap(), Replaced::Done);
+        assert_eq!(fs::read(&p.target).unwrap(), b"new");
+        assert_eq!(names, ["a.txt"]);
+    }
+
+    #[test]
     fn a_folder_that_takes_no_new_file_keeps_its_file() {
         let p = place();
         take_no_new_file(&p.dir);

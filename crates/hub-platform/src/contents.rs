@@ -23,11 +23,15 @@ pub(crate) fn replace_contents(
 ) -> io::Result<Replaced> {
     // Swapping a file only asks its folder for permission: opening it is what finds a read-only
     // one.
-    let file = File::options().read(true).write(true).open(target)?;
+    let file = open_to_write(target)?;
     match os::swap_in(file, target, content, paths, unchanged)? {
         Swap::Done(replaced) => Ok(replaced),
         Swap::InPlace(file) => write_in_place(file, content, paths, unchanged, &mut write_whole),
     }
+}
+
+pub(crate) fn open_to_write(target: &Path) -> io::Result<File> {
+    File::options().read(true).write(true).open(target)
 }
 
 /// The error of a folder where this user cannot make a file, whatever may be done with those in

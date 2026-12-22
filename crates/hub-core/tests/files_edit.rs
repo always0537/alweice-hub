@@ -1000,3 +1000,24 @@ fn old_leftovers_of_the_same_file_go() {
     assert!(!names.contains(&old), "{names:?}");
     assert_eq!(names, want);
 }
+
+#[test]
+fn a_file_with_the_longest_name_is_saved() {
+    let (c, cookie) = core();
+    for name in ["a".repeat(255), "中".repeat(85)] {
+        let path = file(&c, &name, b"text");
+        let body = edits(&path, b"text", "text", &[(0, 0, "x")]);
+        assert_saved(&save(&c, &cookie, &body), &path, b"xtext");
+        // Written to in place, the file has its copy beside it for a while.
+        let other = c.home().join("other");
+        fs::hard_link(&path, &other).unwrap();
+        let body = edits(&path, b"xtext", "xtext", &[(0, 1, "")]);
+        assert_saved(&save(&c, &cookie, &body), &path, b"text");
+        fs::remove_file(&other).unwrap();
+        fs::remove_file(&path).unwrap();
+        let r = save(&c, &cookie, &new_file(&path, "again"));
+        assert_saved(&r, &path, b"again");
+        assert_alone(&path);
+        fs::remove_file(&path).unwrap();
+    }
+}

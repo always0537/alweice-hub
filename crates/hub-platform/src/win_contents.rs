@@ -4,11 +4,13 @@ use std::fs::{self, File, Metadata};
 use std::io;
 use std::path::Path;
 
-use windows::Win32::Foundation::ERROR_UNABLE_TO_MOVE_REPLACEMENT_2;
+use windows::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, WIN32_ERROR,
+};
 use windows::Win32::Storage::FileSystem::{REPLACE_FILE_FLAGS, ReplaceFileW};
 use windows::core::PCWSTR;
 
-use crate::contents::{Swap, takes_no_file, write_new};
+use crate::contents::{Swap, open_to_write, takes_no_file, write_new};
 use crate::win::{create_private_file, rename_no_replace, wide_path};
 use crate::{ReplacePaths, Replaced};
 
@@ -36,7 +38,16 @@ pub(crate) fn swap_in(
     if !matches!(replaced, Ok(Replaced::Done)) {
         let _ = fs::remove_file(paths.temp);
     }
-    replaced.map(Swap::Done)
+    match replaced {
+        // Replacing takes the right to delete the old file, which writing to it does not. Both
+        // files still have their own names.
+        Err(e) if is_code(&e, ERROR_ACCESS_DENIED) => open_to_write(target).map(Swap::InPlace),
+        other => other.map(Swap::Done),
+    }
+}
+
+fn is_code(e: &io::Error, code: WIN32_ERROR) -> bool {
+    e.raw_os_error() == Some(code.0 as i32)
 }
 
 /// Puts `paths.temp` at `target` with `replace` (`ReplaceFileW`, given so that tests can make it
@@ -52,7 +63,7 @@ fn replace_with(
             let _ = fs::remove_file(paths.aside);
         }
         // Of its failures only this one leaves the old file under the backup's name.
-        Err(e) if e.raw_os_error() == Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2.0 as i32) => {
+        Err(e) if is_code(e, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) => {
             if rename_no_replace(paths.aside, target).is_err() {
                 // Under the name it has now it would be cleaned up as a leftover.
                 let _ = rename_no_replace(paths.aside, paths.copy);

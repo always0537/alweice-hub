@@ -453,3 +453,16 @@ fn an_edits_part_file_has_its_own_name_and_goes_when_dropped() {
     drop(part);
     assert!(!path.exists());
 }
+
+#[test]
+fn a_long_name_is_cut_to_leave_room() {
+    let cut = |os, name: &str| with_room(os, OsStr::new(name), 47);
+    let (fits, long) = ("a".repeat(208), "a".repeat(209));
+    let chinese = "中".repeat(70);
+    for os in [Os::Linux, Os::Windows] {
+        assert_eq!(cut(os, &fits), OsStr::new(&fits));
+        assert_eq!(cut(os, &long), OsStr::new(&fits));
+    }
+    assert_eq!(cut(Os::Windows, &chinese), OsStr::new(&chinese));
+    assert_eq!(cut(Os::Linux, &chinese), OsStr::new(&"中".repeat(69)));
+}

@@ -25,7 +25,7 @@ use crate::auth::Auth;
 use crate::error::ApiError;
 use crate::files::manage::errors::{ItemCode, ItemError};
 use crate::files::manage::names;
-use crate::files::manage::place::{PartFile, PlaceError, edited_name, place_no_replace};
+use crate::files::manage::place::{PartFile, PlaceError, edited_name, place_no_replace, with_room};
 use crate::files::manage::protect::{Protected, path_locked, protected};
 use crate::files::upload::{check_upload_headers, idle_limited};
 use crate::files::view::read_text;
@@ -336,9 +336,19 @@ fn saved(path: &Path, content: &[u8]) -> Result<Value, ApiError> {
 /// Deletes what stopped saves of the file at `target` left beside it. What cannot be deleted stays:
 /// this save is done either way.
 fn remove_leftovers(target: &Path) {
-    let (Some(folder), Some(name)) = (target.parent(), target.file_name()) else {
+    let Some(folder) = target.parent() else {
         return;
     };
+    // As a part file has it: a long name is cut short there.
+    let Ok(part) = part_beside(target) else {
+        return;
+    };
+    let part_name = part
+        .path()
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let name = edited_name(&part_name);
     let Ok(items) = fs::read_dir(folder) else {
         return;
     };
@@ -351,7 +361,8 @@ fn remove_leftovers(target: &Path) {
                 .and_then(|t| now.duration_since(t).ok());
             meta.is_file() && age.is_some_and(|age| age > LEFTOVER_AGE)
         };
-        if edited_name(&item.file_name().to_string_lossy()).is_some_and(|of| name == of)
+        if name.is_some()
+            && edited_name(&item.file_name().to_string_lossy()) == name
             && item.metadata().is_ok_and(is_old)
         {
             let _ = fs::remove_file(item.path());
@@ -359,10 +370,12 @@ fn remove_leftovers(target: &Path) {
     }
 }
 
-/// `<name>.alweice-backup-<random>`.
+/// `<name>.alweice-backup-<random>`, a long name cut short.
 fn copy_name(target: &Path) -> OsString {
-    let mut name = target.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".alweice-backup-{}", new_hex_id()));
+    let end = format!(".alweice-backup-{}", new_hex_id());
+    let name = target.file_name().unwrap_or_default();
+    let mut name = with_room(hub_platform::host_os(), name, end.len());
+    name.push(end);
     name
 }
 
