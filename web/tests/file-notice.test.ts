@@ -4,7 +4,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import FileNotice from '../src/components/files/FileNotice.vue'
-import FilePanel from '../src/components/files/FilePanel.vue'
+import FilesArea from '../src/components/files/FilesArea.vue'
 import { addPanelFooter, panelFooter } from '../src/files/footer'
 import { hideNotice, notify } from '../src/files/notice'
 import { panes } from '../src/files/panes'
@@ -171,28 +171,28 @@ describe('the bottom of the files panel', () => {
     resetTree()
   })
 
-  it('comes after the tree, outside it, with the parts in order and the notice last', async () => {
+  it('has the parts of a list in it, then those of the panel, the notice last', async () => {
     session.phase = 'ready'
     session.signedIn = true
     const part = (name: string) => defineComponent({ render: () => h('p', { 'data-part': name }) })
-    addPanelFooter('upload', 30, part('upload'))
-    addPanelFooter('bar', 10, part('bar'))
-    addPanelFooter('paste', 20, part('paste'))
-    addPanelFooter('bar', 10, part('bar'))
+    addPanelFooter('upload', 30, part('upload'), 'area')
+    addPanelFooter('selection', 10, part('selection'), 'pane')
+    addPanelFooter('ask', 90, part('ask'), 'area')
+    addPanelFooter('paste', 20, part('paste'), 'area')
+    addPanelFooter('selection', 10, part('selection'), 'pane')
     panes.main.location = { machine: 'local', root: '/w', expanded: [] }
     notify({ action: 'Copied', items: items('a') })
-    panel = mount(FilePanel, { props: { pane: panes.main }, attachTo: document.body })
+    panel = mount(FilesArea, { attachTo: document.body })
     await flushPromises()
-    const root = panel.find('[data-test=file-panel]').element
-    const tree = panel.find('[data-test=tree]').element
-    const footer = panel.find('[data-test=panel-footer]').element
-    expect(footer.parentElement).toBe(root)
-    expect(tree.contains(footer)).toBe(false)
-    const children = [...root.children]
-    expect(tree.parentElement).toBe(root)
-    expect(children.indexOf(footer)).toBe(children.indexOf(tree) + 1)
-    expect(
-      [...footer.children].map((c) => c.getAttribute('data-part') ?? c.getAttribute('data-test')),
-    ).toEqual(['bar', 'paste', 'upload', 'file-notice'])
+    const get = (test: string) => panel!.get(`[data-test=${test}]`).element
+    const inside = (el: Element) =>
+      [...el.children].map((c) => c.getAttribute('data-part') ?? c.getAttribute('data-test'))
+    // Beside the tree, not in it: the list ends with its own parts, right after its tree.
+    const list = get('file-panel')
+    expect(inside(list).slice(-2)).toEqual(['tree', 'pane-footer'])
+    expect(inside(get('pane-footer'))).toEqual(['selection'])
+    // The panel's come right after the list.
+    expect(inside(get('files-area')).slice(0, 2)).toEqual(['file-panel', 'panel-footer'])
+    expect(inside(get('panel-footer'))).toEqual(['paste', 'upload', 'ask', 'file-notice'])
   })
 })

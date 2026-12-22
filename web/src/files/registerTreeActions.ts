@@ -19,10 +19,10 @@ import {
 } from './treeActions'
 import { startNewFolder, startRename } from './treeEdit'
 
-addPanelFooter('selection', 10, SelectionBar)
+addPanelFooter('selection', 10, SelectionBar, 'pane')
 // With the panel's bottom, which shows also while Recently deleted hides the tree: the selection
 // bar's Delete can ask it from there.
-addPanelFooter('forever-confirm', 90, ForeverConfirm)
+addPanelFooter('forever-confirm', 90, ForeverConfirm, 'area')
 
 /** Whether an action on `row` is for several items: it is one of a selection of more. */
 function partOfSeveral(m: MachineId, row: EntryRow, pane: PaneId): boolean {

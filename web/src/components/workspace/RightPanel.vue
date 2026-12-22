@@ -5,9 +5,8 @@
 import { ref } from 'vue'
 import { texts } from '../../texts'
 import { setRightDrawer, ui } from '../../ui'
-import { panes } from '../../files/panes'
 import { RIGHT_PANEL_WIDTH, rightPanel } from '../../workspace/layout'
-import FilePanel from '../files/FilePanel.vue'
+import FilesArea from '../files/FilesArea.vue'
 import Icon from '../ui/Icon.vue'
 
 const clamp = (w: number) =>
@@ -74,7 +73,7 @@ function onResizeKey(e: KeyboardEvent) {
         <Icon name="close" />
       </button>
     </div>
-    <FilePanel :pane="panes.main" />
+    <FilesArea />
     <div
       role="separator"
       aria-orientation="vertical"

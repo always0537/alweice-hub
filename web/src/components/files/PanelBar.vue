@@ -3,7 +3,7 @@
 // type over, and the drives of a machine with more than one. A typed path that is a file opens
 // it and makes its folder the root (decision 33); one that cannot be opened says why (`fail`)
 // and leaves the panel where it was.
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { ApiError, Unreachable } from '../../api'
 import { listDir, statPaths } from '../../files/api'
 import { goUp, reveal, setMachine, setRoot, usePane } from '../../files/panes'
@@ -140,6 +140,10 @@ async function go() {
   }
 }
 
+const uid = useId()
+const machineId = `panel-machine-${uid}`
+const pathId = `panel-path-${uid}`
+
 const iconBtn =
   'inline-grid size-8 shrink-0 place-items-center rounded-lg border border-line text-muted enabled:hover:bg-sunken enabled:hover:text-fg disabled:opacity-40'
 </script>
@@ -147,12 +151,12 @@ const iconBtn =
 <template>
   <div class="flex shrink-0 flex-col gap-2 border-b border-line p-2">
     <div class="flex min-w-0 items-center gap-1.5">
-      <span id="panel-machine-label" class="sr-only">{{ texts.panelMachine }}</span>
+      <span :id="`${machineId}-label`" class="sr-only">{{ texts.panelMachine }}</span>
       <div class="min-w-0 flex-1" data-test="panel-machine">
         <Select
-          id="panel-machine"
+          :id="machineId"
           v-model="picked"
-          labelledby="panel-machine-label"
+          :labelledby="`${machineId}-label`"
           icon="server"
           :options="options"
         />
@@ -173,9 +177,9 @@ const iconBtn =
       >
         <Icon name="arrowUp" :size="14" />
       </button>
-      <label class="sr-only" for="panel-path">{{ texts.folderCurrent }}</label>
+      <label class="sr-only" :for="pathId">{{ texts.folderCurrent }}</label>
       <input
-        id="panel-path"
+        :id="pathId"
         v-model="typed"
         class="h-8 min-w-0 flex-1 rounded-lg border border-line bg-bg px-2.5 font-mono text-[12.5px] text-fg focus:border-accent focus:outline-none"
         spellcheck="false"

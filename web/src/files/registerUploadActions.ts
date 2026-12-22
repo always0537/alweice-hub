@@ -16,7 +16,7 @@ import {
 import { pickFiles, pickFolder } from './uploadPick'
 import { startUpload } from './uploads'
 
-addPanelFooter('upload', 30, UploadProgress)
+addPanelFooter('upload', 30, UploadProgress, 'area')
 
 registerTopAction({
   id: 'upload',

@@ -26,9 +26,9 @@ import {
 // imported here so it is provided before any of them runs.
 import './workFolders'
 
-addPanelFooter('paste', 20, PasteProgress)
+addPanelFooter('paste', 20, PasteProgress, 'area')
 // With the panel's bottom, which shows also while Recently deleted hides the tree.
-addPanelFooter('work-folders-ask', 95, WorkFoldersAsk)
+addPanelFooter('work-folders-ask', 95, WorkFoldersAsk, 'area')
 
 function keep(op: 'copy' | 'move', rows: EntryRow[], ctx: RowContext) {
   setClipboard({ machine: ctx.machine, op, paths: rows.map((r) => r.path) })

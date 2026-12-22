@@ -1,9 +1,9 @@
 <script setup lang="ts">
-// One file list of the files panel (PRD-37 C5, PRD-43): the bar at its top, a notice when the machine cannot
-// be read or the root cannot be opened, the tree, the one part that scrolls, and the bottom
-// (PRD-38: bars added by later parts, the result of a change). The notices sit outside the tree:
-// one coming or going changes the tree's height, never its scroll position. The questions about
-// name conflicts are asked from here too.
+// One file list of the files panel (PRD-37 C5, PRD-43): the bar at its top, a notice when the
+// machine cannot be read or the root cannot be opened, the tree, the one part that scrolls, and
+// the list's own bottom (PRD-38: the selection bar). The notices sit outside the tree: one coming
+// or going changes the tree's height, never its scroll position. What is not of one list is in
+// FilesArea.
 //
 // Another machine offline or with a Hub that does not match keeps the tree read before, greyed
 // (decision 34); one whose Hub has no file routes says to update it in Machines (decision 19).
@@ -43,9 +43,7 @@ import {
   type UpdatePlan,
 } from '../../update'
 import UpdateConfirm from '../dialogs/UpdateConfirm.vue'
-import ConflictDialog from './ConflictDialog.vue'
 import FileTree from './FileTree.vue'
-import JobQuestions from './JobQuestions.vue'
 import PanelBar from './PanelBar.vue'
 import PanelFooter from './PanelFooter.vue'
 import TransfersView from './TransfersView.vue'
@@ -333,9 +331,7 @@ const smallBtn =
     />
     <TrashView v-if="trashOpen(pane.id) && loc !== null" :machine="machine" />
     <TransfersView v-if="transfersShown" />
-    <PanelFooter />
-    <JobQuestions />
-    <ConflictDialog />
+    <PanelFooter scope="pane" />
     <UpdateConfirm v-if="asking" :plan="asking" @close="asking = null" />
   </div>
 </template>

@@ -3,6 +3,7 @@
 // in `panes.extra` and drawn beside the app.
 import { enableAutoUnmount, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { h } from 'vue'
 import FilePanel from '../src/components/files/FilePanel.vue'
 import { PANEL_KEY, type PanelLocation } from '../src/files/panel'
 import {
@@ -444,6 +445,41 @@ describe('Recently deleted (V12)', () => {
     await settle()
     expect(trashOpen('p1')).toBe(false)
     expect(treeOf(second).style.display).toBe('')
+  })
+})
+
+describe('ids in the page (V18)', () => {
+  it('are of one element each, and labels are of their own list', async () => {
+    remote()
+    answer(LIST('/w/p'), P)
+    await openPanel()
+    const pane = addPane('p1', at('/w/p'))
+    await settle()
+    wrapper.unmount()
+    // Both in one app, as they will be: `useId` tells apart only what is in the same app.
+    const both = mount(
+      { render: () => [panes.main, pane].map((p) => h(FilePanel, { pane: p, key: p.id })) },
+      { global: { plugins: [router] }, attachTo: document.body },
+    )
+    await settle()
+    const ids = [...document.querySelectorAll('[id]')].map((el) => el.id)
+    expect(ids.length).toBeGreaterThan(0)
+    expect(ids.filter((id, i) => ids.indexOf(id) !== i)).toEqual([])
+    const lists = both.findAll('[data-test=file-panel]')
+    expect(lists).toHaveLength(2)
+    for (const list of lists) {
+      const named = [
+        ...list.findAll('label[for]').map((l) => l.attributes('for')!),
+        ...list
+          .findAll('[aria-labelledby]')
+          .flatMap((el) => el.attributes('aria-labelledby')!.split(' ')),
+      ]
+      expect(named.length).toBeGreaterThan(2)
+      for (const id of named) {
+        const el = document.getElementById(id)
+        expect(el && list.element.contains(el), id).toBe(true)
+      }
+    }
   })
 })
 
